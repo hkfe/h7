@@ -10,8 +10,8 @@
 # `[areas.<name>] v1` lists the v1 code of an area: a pull request that
 # deletes a file there, or renames it out of the area's v1 paths, fails
 # while the area has rows that are not done. The base branch's ledger counts
-# too, and while an area has rows that are not done a pull request may not
-# drop it, one of its v1 paths or one of its rows. qa/parity/coverage.py
+# too: no pull request drops one of its rows, and while an area has rows
+# that are not done none may drop it or one of its v1 paths. qa/parity/coverage.py
 # checks all this (README.md in this folder).
 #
 # Row fields: id, area, given, when, then, status ("open" or "done"), prs

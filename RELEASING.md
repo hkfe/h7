@@ -311,6 +311,14 @@ These live in GitHub, not in files, so the workflows cannot set them.
      `master` only once `master` holds `parity.yml` (after the first
      release that brings it): a hotfix branch cut from a `master` without
      it cannot produce the check, and its PR would wait for it forever.
+     `staging` may require it at once, with one gap until that release:
+     `tag-release.yml` on such a `master` dispatches only `ci.yml` for
+     the back-merge, and its PR, opened with `GITHUB_TOKEN`, starts no
+     `pull_request` runs, so `parity` never reports on it. Start it by
+     hand: close and reopen the back-merge PR, or push a commit to its
+     branch as yourself (merge `origin/staging` into it). A pull
+     request's runs take `parity.yml` from the merge with `staging`, so
+     the check then runs.
      Do not require the per-job checks (`rust (...)`, `tui (...)`,
      ...): they skip when a change does not need them. Do not
      require `hygiene`, `dispatch-link` or `dispatch-ci`: they skip forks

@@ -24,11 +24,12 @@ library only.
         v1 code of an area fails while that area has rows that are not
         done. FILE (--base-ledger) is the ledger of the base branch (an
         empty file means the base has none): its areas, v1 paths and rows
-        are kept too, and while an area has rows that are not done the pull
-        request may not drop the area, one of its v1 paths or one of its
-        rows. --merge is for a branch merge (v2 into staging, staging into
-        v2, a release into master): its rows were ticked by the pull requests that did
-        them, so it skips the tick rules and keeps the others.
+        are kept too. The pull request may not drop one of its rows, and
+        while an area has rows that are not done it may not drop the area,
+        one of its v1 paths or move one of its rows away. --merge is for
+        a branch merge (v2 into staging, staging into v2, a release into
+        master): its rows were ticked by the pull requests that did them,
+        so it skips the tick rules and keeps the others.
     coverage.py report [--root DIR]
         Done rows per area, as a Markdown table.
 
@@ -52,18 +53,23 @@ that the two agree):
   src/bin/, tests/, or a manifest's target paths), since Cargo compiles
   no others.
 The file (or Rust test module) must also hold a test case: `#[test]`
-without `#[ignore]`, `def test...` in a TestCase class with neither under
-a `@skip` (nor in `if __name__ == "__main__":`), `test(` or `it(` outside
-a `test.skip(`, `test.todo(`, `describe.skip(` or `describe.if(false)(`
-call, `it(` in Luau, or a scenario's `[[step]]`. A Rust case counts in
-the test builds CI runs: each crate with its default features, and
-h7-core and h7-server with testkit for the tests the ci-testkit filter
-picks; a cfg false there removes the item, a module or the file. A
-marker inside a skipped or removed case, or in the comment lines right
-above it, does not count.
+without `#[ignore]` (or a `#[cfg_attr(pred, ignore)]` whose pred holds),
+`def test...` in a class based on TestCase (`async def test...` only on
+IsolatedAsyncioTestCase) with neither under a `@skip` (nor in `if
+__name__ == "__main__":`), `test(` or `it(` outside a `test.skip(`,
+`test.todo(`, `describe.skip(` or bun conditional (`describe.if(c)(`,
+`it.skipIf(c)(`) call, `it(` in Luau, or a scenario's `[[step]]`. A
+conditional call runs with the literal that runs it, or in a file the e2e
+job runs. A Rust case counts in the test builds CI runs, on each of its
+platforms: each crate with its default features, and h7-core and
+h7-server with testkit for the tests the ci-testkit filter picks; a cfg
+false there removes the item, a module or the file. A marker inside a
+skipped or removed case, or in the comment lines right above it, does not
+count.
 A marker inside a string (a Python triple-quoted string, a TypeScript
 template or regular expression, a Luau `[[ ]]` string, a TOML multiline
-string) does not count, nor does a marker whose ids run into other text.
+string) or a block comment (`/* */`, `--[[ ]]`) does not count, nor does
+a marker whose ids run into other text.
 Problems are printed as GitHub `::error` lines and make the exit code 1.
 A Markdown summary goes to $GITHUB_STEP_SUMMARY when that is set.
 """
@@ -115,11 +121,24 @@ LUAU_CASE = re.compile(r"(?<![\w.])(?:\w+\.)?it\s*\(")
 RUST_FN = re.compile(r"((?:#\[[^\]]*\]\s*)+)(?:pub(?:\([^)]*\))?\s+)?(?:(?:async|const|unsafe)\s+)*fn\b")
 RUST_TEST_ATTR = re.compile(r"#\[\s*(?:\w+::)*test\s*[\](]")
 RUST_IGNORE_ATTR = re.compile(r"#\[\s*ignore\b")
-# A JavaScript call that never runs its body: `describe.skip(`,
-# `test.todo(`, `describe.if(false)(`, `it.skipIf(true)(` and the like.
+# A JavaScript call that may not run its body: `describe.skip(`,
+# `test.todo(`, and bun's conditional `test.if(c)(`, `it.skipIf(c)(`,
+# `describe.todoIf(c)(` (group 1, before the condition).
 JS_SKIPPED = re.compile(r"(?<![\w.$])(?:describe|test|it)(?:\.\w+)*?"
-                        r"(?:\.(?:skip|todo)\b|\.if\s*\(\s*false\s*\)|\.skipIf\s*\(\s*true\s*\))")
+                        r"(?:\.(?:skip|todo)\b(?!\s*If)|\.(if|skipIf|todoIf)\s*\()")
 JS_CHAIN = re.compile(r"\s*(?:\.\s*\w+|\()")
+# The files the e2e job runs (`bun test e2e.test`, with H7_SERVER set and
+# NO_SKIPS=1, so a skipped test fails it): a conditional case there runs.
+E2E_FILTER = "e2e.test"
+
+
+def _js_paren_end(code, i):
+    """After the `)` that closes the `(` before i."""
+    depth, n = 1, len(code)
+    while i < n and depth:
+        depth += {"(": 1, ")": -1}.get(code[i], 0)
+        i += 1
+    return i
 
 
 def _js_call_end(code, i):
@@ -137,13 +156,25 @@ def _js_call_end(code, i):
     return i
 
 
-def js_scan(code):
+def js_scan(code, e2e=False):
     """(whether there is a `test(` or `it(` call outside the skipped calls,
-    [(start, end)] of the skipped calls)."""
+    [(start, end)] of the skipped calls). A conditional call is skipped
+    unless its condition is the literal that runs it (`if(true)`,
+    `skipIf(false)`), or the file is one the e2e job runs (`e2e`): the
+    tui job runs every file without H7_SERVER, so `skipIf(!SERVER)`
+    skips there."""
     out = list(code)
     dead = []
     for m in JS_SKIPPED.finditer(code):
-        dead.append((m.start(), _js_call_end(code, m.end())))
+        end = m.end()
+        if m.group(1):
+            end = _js_paren_end(code, end)
+            cond = code[m.end():end - 1].strip()
+            if e2e and cond != ("false" if m.group(1) == "if" else "true"):
+                continue
+            if cond == ("true" if m.group(1) == "if" else "false"):
+                continue
+        dead.append((m.start(), _js_call_end(code, end)))
         for k in range(*dead[-1]):
             if out[k] != "\n":
                 out[k] = " "
@@ -154,64 +185,130 @@ def js_scan(code):
 # A cfg predicate's words: a name, a string, or one other character.
 CFG_TOKEN = re.compile(r'\s*(?:(\w+)|"((?:[^"\\]|\\.)*)"|(\S))')
 CFG_BODY = re.compile(r"#!?\[\s*cfg\s*\((.*)\)\s*\]", re.DOTALL)
+CFG_ATTR_BODY = re.compile(r"#\[\s*cfg_attr\s*\((.*)\)\s*\]", re.DOTALL)
 # An attribute, outer or inner, in masked code (strings blanked).
 RUST_ATTR = re.compile(r"#!?\[[^\]]*\]")
 RUST_INNER_CFG = re.compile(r"#!\[\s*cfg\s*\([^\]]*\]")
 
 
+# The platforms of CI's Rust test runs (ci.yml's rust job: Windows, Linux,
+# macOS on Apple silicon), as their cfg values.
+PLATFORMS = {
+    "windows-latest": {"windows": True, "unix": False, "target_os": "windows", "target_family": "windows",
+                       "target_arch": "x86_64", "target_env": "msvc", "target_vendor": "pc"},
+    "ubuntu-latest": {"windows": False, "unix": True, "target_os": "linux", "target_family": "unix",
+                      "target_arch": "x86_64", "target_env": "gnu", "target_vendor": "unknown"},
+    "macos-latest": {"windows": False, "unix": True, "target_os": "macos", "target_family": "unix",
+                     "target_arch": "aarch64", "target_env": "", "target_vendor": "apple"},
+}
+# The same on all of them; test builds use the dev profile.
+CFG_COMMON = {"test": True, "debug_assertions": True, "target_pointer_width": "64",
+              "target_endian": "little", "panic": "unwind"}
+
+
+class Build(frozenset):
+    """The features on in a crate's test build, with the cfg values of the
+    platform it runs on (PLATFORMS), or none: then a platform cfg is
+    unknown (None)."""
+
+    def __new__(cls, features=(), platform=None):
+        self = super().__new__(cls, features)
+        self.platform = platform
+        return self
+
+
+def _cfg_tokens(body):
+    return [(("name", t.group(1)) if t.group(1) is not None else ("str", t.group(2))
+             if t.group(2) is not None else ("char", t.group(3)))
+            for t in CFG_TOKEN.finditer(body) if t.group().strip()]
+
+
+def _cfg_parse(tokens, pos, features):
+    """(the value of the cfg predicate at tokens[pos], the position after
+    it). Raises IndexError or ValueError on one that does not parse."""
+    platform = getattr(features, "platform", None)
+    values = {**CFG_COMMON, **platform} if platform is not None else {"test": True}
+    kind, word = tokens[pos]
+    pos += 1
+    if kind != "name":
+        raise ValueError(word)
+    if pos < len(tokens) and tokens[pos] == ("char", "="):
+        kind, value = tokens[pos + 1]
+        pos += 2
+        if kind != "str":
+            raise ValueError(value)
+        if word == "feature":
+            return value in features, pos
+        if platform is None:
+            return None, pos
+        if word == "target_has_atomic":
+            return value in ("8", "16", "32", "64", "ptr"), pos
+        # Any other key (one set with --cfg, say) is unset in CI.
+        return values.get(word) == value, pos
+    if pos < len(tokens) and tokens[pos] == ("char", "("):
+        pos += 1
+        args = []
+        while tokens[pos] != ("char", ")"):
+            value, pos = _cfg_parse(tokens, pos, features)
+            args.append(value)
+            if tokens[pos] == ("char", ","):
+                pos += 1
+        pos += 1
+        if word == "not" and len(args) == 1:
+            return (None if args[0] is None else not args[0]), pos
+        if word == "all":
+            return (False if False in args else (True if all(a is True for a in args) else None)), pos
+        if word == "any":
+            return (True if True in args else (False if all(a is False for a in args) else None)), pos
+        return None, pos
+    if platform is None:
+        return (True if word == "test" else None), pos
+    # A name no platform sets (miri, doc, one set with --cfg) is off in CI.
+    return values.get(word) is True, pos
+
+
 def cfg_value(attr, features):
     """What a `#[cfg(...)]` attribute's predicate is in a test build with
-    `features` on: True, False, or None when it depends on the platform
-    (`unix`, `target_os = "macos"`), which some CI runner has. None too
+    `features` on: True or False. With no platform (a Build's), None when
+    it depends on the platform (`unix`, `target_os = "macos"`). None too
     for an attribute that is no cfg or does not parse."""
     m = CFG_BODY.fullmatch(attr.strip())
     if not m:
         return None
-    tokens = [(("name", t.group(1)) if t.group(1) is not None else ("str", t.group(2))
-               if t.group(2) is not None else ("char", t.group(3)))
-              for t in CFG_TOKEN.finditer(m.group(1)) if t.group().strip()]
-    pos = 0
-
-    def parse():
-        nonlocal pos
-        kind, word = tokens[pos]
-        pos += 1
-        if kind != "name":
-            raise ValueError(word)
-        if pos < len(tokens) and tokens[pos] == ("char", "="):
-            kind, value = tokens[pos + 1]
-            pos += 2
-            if kind != "str":
-                raise ValueError(value)
-            return value in features if word == "feature" else None
-        if pos < len(tokens) and tokens[pos] == ("char", "("):
-            pos += 1
-            args = []
-            while tokens[pos] != ("char", ")"):
-                args.append(parse())
-                if tokens[pos] == ("char", ","):
-                    pos += 1
-            pos += 1
-            if word == "not" and len(args) == 1:
-                return None if args[0] is None else not args[0]
-            if word == "all":
-                return False if False in args else (True if all(a is True for a in args) else None)
-            if word == "any":
-                return True if True in args else (False if all(a is False for a in args) else None)
-            return None
-        return True if word == "test" else None
-
+    tokens = _cfg_tokens(m.group(1))
     try:
-        value = parse()
+        value, pos = _cfg_parse(tokens, 0, features)
         return value if pos == len(tokens) else None
     except (IndexError, ValueError):
         return None
+
+
+def cfg_attr_ignores(attr, features):
+    """Whether a `#[cfg_attr(pred, ignore)]` attribute ignores its test in
+    a test build with `features` on: unless pred is false (one that does
+    not parse ignores it, failing closed)."""
+    m = CFG_ATTR_BODY.fullmatch(attr.strip())
+    if not m:
+        return False
+    tokens = _cfg_tokens(m.group(1))
+    try:
+        value, pos = _cfg_parse(tokens, 0, features)
+    except (IndexError, ValueError):
+        value, pos = None, 0
+    return ("name", "ignore") in tokens[pos:] and value is not False
 
 
 def cfg_off(code, raw, features):
     """Whether attributes (`code` masked, `raw` the same text as written)
     hold a cfg that is false in a test build with `features` on."""
     return any(cfg_value(raw[m.start():m.end()], features) is False for m in RUST_ATTR.finditer(code))
+
+
+def rust_ignored(code, raw, features):
+    """Whether attributes (as for cfg_off) ignore a test: `#[ignore]`, or
+    a `#[cfg_attr(pred, ignore)]` whose pred is not false."""
+    return bool(RUST_IGNORE_ATTR.search(code)) or any(
+        cfg_attr_ignores(raw[m.start():m.end()], features) for m in RUST_ATTR.finditer(code))
 
 
 def _rust_item_end(code, i):
@@ -231,10 +328,12 @@ def _rust_item_end(code, i):
 def rust_scan(raw, code, features=frozenset(), runs=None):
     """(whether Rust code holds a test case, [(start, end)] of the code
     that never runs). `code` is `raw` masked. A case is a `#[test]` fn
-    (or `#[tokio::test]` and the like) with no `#[ignore]` and no cfg
-    that is false with `features` on, outside the modules whose cfg is.
-    `runs(fn name, [names of the modules around it])`, when given, says
-    whether the test run picks the case (a nextest filter)."""
+    (or `#[tokio::test]` and the like) with no `#[ignore]` (nor a
+    `#[cfg_attr(..., ignore)]` that applies) and no cfg that is false
+    with `features` on, outside the modules whose cfg is. `runs(fn name,
+    [names of the modules around it])`, when given, says whether the test
+    run picks the case (a nextest filter); a case it does not pick never
+    runs either."""
     mods = rust_mods(raw, code)
     if rust_cfg_off(raw, code, mods, features):
         return False, [(0, len(code))]
@@ -245,15 +344,18 @@ def rust_scan(raw, code, features=frozenset(), runs=None):
         start = m.start()
         if any(a <= start < b for a, b in off_mods):
             continue
-        attrs = m.group(1)
-        if RUST_IGNORE_ATTR.search(attrs) or cfg_off(attrs, raw[m.start(1):m.end(1)], features):
+        attrs, raw_attrs = m.group(1), raw[m.start(1):m.end(1)]
+        if rust_ignored(attrs, raw_attrs, features) or cfg_off(attrs, raw_attrs, features):
             dead.append((start, _rust_item_end(code, m.end())))
             continue
-        if has or not RUST_TEST_ATTR.search(attrs):
+        if not RUST_TEST_ATTR.search(attrs):
             continue
         name = re.match(r"\s*(\w*)", code[m.end():]).group(1)
         around = [x["name"] for x in mods if x["body"] and x["body"][0] <= start < x["body"][1]]
-        has = runs is None or runs(name, around)
+        if runs is None or runs(name, around):
+            has = True
+        else:
+            dead.append((start, _rust_item_end(code, m.end())))
     return has, dead
 
 
@@ -297,17 +399,26 @@ def _py_classes(body):
                 yield from _py_classes(getattr(node, field, None) or [])
 
 
+# unittest's test case classes: "async" for the one that awaits its
+# `async def` tests.
+PY_TEST_CASES = {"TestCase": "sync", "IsolatedAsyncioTestCase": "async"}
+
+
 def _py_test_case(cls, local, seen=()):
-    """Whether a class is a TestCase: a base named so (`unittest.TestCase`,
-    `IsolatedAsyncioTestCase`), or a class of the same module that is
-    one. A base from another module is not followed (it fails closed)."""
+    """Whether a class is a TestCase: "async" when it is an
+    IsolatedAsyncioTestCase (which awaits `async def` tests), "sync" for
+    another TestCase, None when it is none. A TestCase has a base named
+    exactly so (`unittest.TestCase`, `IsolatedAsyncioTestCase`), or a
+    class of the same module that is one. A base from another module is
+    not followed (it fails closed)."""
+    kinds = set()
     for base in cls.bases:
-        if "TestCase" in ast.unparse(base):
-            return True
-        if isinstance(base, ast.Name) and base.id in local and base.id not in seen \
-                and _py_test_case(local[base.id], local, {*seen, cls.name}):
-            return True
-    return False
+        name = base.attr if isinstance(base, ast.Attribute) else getattr(base, "id", None)
+        if name in PY_TEST_CASES:
+            kinds.add(PY_TEST_CASES[name])
+        elif isinstance(base, ast.Name) and base.id in local and base.id not in seen:
+            kinds.add(_py_test_case(local[base.id], local, {*seen, cls.name}))
+    return "async" if "async" in kinds else ("sync" if "sync" in kinds else None)
 
 
 def _line_starts(text):
@@ -319,9 +430,11 @@ def _line_starts(text):
 def python_scan(text):
     """(whether the file has a case, [(start, end)] of the code that never
     runs as a test). A case is a `def test...` method in the body of a
-    TestCase class, neither one under an unconditional skip. The code
-    that never runs: skipped classes and functions, with their
-    decorators, and the `if __name__ == "__main__":` block. `text` is the
+    TestCase class (`async def` only in an IsolatedAsyncioTestCase: a
+    plain TestCase never awaits it), neither one under an unconditional
+    skip. The code that never runs: skipped classes and functions, with
+    their decorators, those `async def` tests, and the `if __name__ ==
+    "__main__":` block. `text` is the
     file itself (not masked): one that does not parse loads no tests."""
     try:
         module = ast.parse(text)
@@ -340,14 +453,20 @@ def python_scan(text):
     dead += [span(node) for node in module.body if _py_main_guard(node)]
     classes = list(_py_classes(module.body))
     local = {cls.name: cls for cls in classes}
+    has = False
     for cls in classes:
-        if not _py_test_case(cls, local) or _py_skipped(cls):
+        kind = _py_test_case(cls, local)
+        if not kind or _py_skipped(cls):
             continue
         for node in cls.body:
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test") \
-                    and not _py_skipped(node):
-                return True, dead
-    return False, dead
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) or not node.name.startswith("test") \
+                    or _py_skipped(node):
+                continue
+            if isinstance(node, ast.AsyncFunctionDef) and kind != "async":
+                dead.append(span(node, node.decorator_list[0].lineno if node.decorator_list else None))
+            else:
+                has = True
+    return has, dead
 
 
 
@@ -378,7 +497,7 @@ def scan(rel, code, text, features=frozenset(), runs=None):
     if suffix == ".py":
         return python_scan(text)
     if suffix in JS_SUFFIXES:
-        return js_scan(code)
+        return js_scan(code, E2E_FILTER in rel)
     if suffix == ".luau":
         return bool(LUAU_CASE.search(code)), []
     return scenario_has_steps(text), []
@@ -508,20 +627,23 @@ def is_test_file(rel, crates=(), packages=()):
 
 
 def rust_mask(text, comments=True):
-    """Rust source with its strings and char literals blanked, and its
-    comments too unless `comments` is false (same length, newlines kept),
-    so braces, `mod` and markers in them do not count."""
+    """Rust source with its strings, char literals and block comments
+    blanked, and its line comments too unless `comments` is false (same
+    length, newlines kept), so braces, `mod` and markers in them do not
+    count. With `comments` false, block comments are filled with
+    BLOCK_FILL instead of spaces."""
     out = list(text)
     n = len(text)
 
-    def blank(a, b):
+    def blank(a, b, fill=" "):
         for k in range(a, b):
             if out[k] != "\n":
-                out[k] = " "
+                out[k] = fill
 
     i = 0
     while i < n:
         c = text[i]
+        block = False
         ident_before = i > 0 and (text[i - 1].isalnum() or text[i - 1] == "_")
         comment = False
         if text.startswith("//", i):
@@ -529,7 +651,7 @@ def rust_mask(text, comments=True):
             j = text.find("\n", i)
             j = n if j < 0 else j
         elif text.startswith("/*", i):
-            comment = True
+            block = True
             depth, j = 1, i + 2
             while j < n and depth:
                 if text.startswith("/*", j):
@@ -552,7 +674,7 @@ def rust_mask(text, comments=True):
             i += 1
             continue
         if comments or not comment:
-            blank(i, j)
+            blank(i, j, BLOCK_FILL if block and not comments else " ")
         i = j
     return "".join(out)
 
@@ -720,17 +842,26 @@ SCANNERS = {
 }
 
 
+# What a block comment turns into when line comments are kept: not
+# whitespace, so a comment after it on its line is no comment line.
+BLOCK_FILL = "*"
+# How a block comment starts, by file type (Python and TOML have none).
+BLOCK_COMMENT = {".luau": re.compile(r"--\[=*\["), **{s: re.compile(r"/\*") for s in JS_SUFFIXES}}
+
+
 def mask_strings(text, suffix, comments=False):
     """A Python, TOML, Luau or JavaScript file with its strings blanked
-    (same length, newlines kept), and its comments too when `comments`,
-    so a marker line inside a multiline string does not count."""
+    and its block comments filled with BLOCK_FILL (same length, newlines
+    kept), and all its comments blanked when `comments`, so a marker line
+    inside a multiline string or a block comment does not count."""
     comment_end, string_end = SCANNERS[suffix]
+    block = BLOCK_COMMENT.get(suffix)
     out = list(text)
 
-    def blank(a, b):
+    def blank(a, b, fill=" "):
         for k in range(a, b):
             if out[k] != "\n":
-                out[k] = " "
+                out[k] = fill
 
     i, n = 0, len(text)
     while i < n:
@@ -738,6 +869,8 @@ def mask_strings(text, suffix, comments=False):
         if end is not None:
             if comments:
                 blank(i, end)
+            elif block and block.match(text, i):
+                blank(i, end, BLOCK_FILL)
             i = end
             continue
         end = string_end(text, i)
@@ -821,11 +954,12 @@ TESTKIT_BINARY = re.compile(r"testkit|crash|chaos_\w*")
 
 
 def crate_features(manifest, extra=()):
-    """The features a test build turns on in a crate: its default ones
-    and `extra`, with those they turn on in the same crate. A feature
-    that only another crate turns on is off (it fails closed)."""
+    """The features a test build turns on in a crate: `default` (when the
+    crate has it), its default ones and `extra`, with those they turn on
+    in the same crate. A feature that only another crate turns on is off
+    (it fails closed)."""
     table = (manifest or {}).get("features") or {}
-    on, todo = set(), [*(table.get("default") or []), *extra]
+    on, todo = {"default"} & set(table), [*(table.get("default") or []), *extra]
     while todo:
         name = todo.pop()
         if isinstance(name, str) and name != "default" and name in table and name not in on:
@@ -834,24 +968,29 @@ def crate_features(manifest, extra=()):
     return on
 
 
-def testkit_picks(binaries, inner, name, around):
+def testkit_picks(places, name, around):
     """Whether the ci-testkit filter picks a case: by its test binary, or
-    by `testkit` in its test name (the file's path in its crate, the
-    modules around the case and its fn name stand for that name)."""
-    return any(TESTKIT_BINARY.fullmatch(b) for b in binaries) or \
-        any(TESTKIT_FEATURE in w for w in [inner, *around, name])
+    by `testkit` in its test name, `a::b::name` (the module path of its
+    file in the binary, the modules around the case in the file, its fn
+    name). `places` are the (binary, module path) the file is compiled
+    at; the binary is "" for a crate's own (unit test) binary."""
+    return any(TESTKIT_BINARY.fullmatch(binary) or TESTKIT_FEATURE in "::".join([*path, *around, name])
+               for binary, path in places)
 
 
 def rust_builds(crates, manifests):
-    """The Rust test runs of CI: [(crates, {crate: features}, picks)].
-    `picks(binaries, path in the crate, fn name, module names)` says
-    whether the run picks a case; None when it runs them all."""
+    """The Rust test runs of CI, on each platform (PLATFORMS): [(crates,
+    {crate: Build}, picks)]. `picks(places, fn name, module names)` says
+    whether the run picks a case (testkit_picks); None when it runs them
+    all."""
     manifests = manifests or {}
-    builds = [(set(crates), {c: crate_features(manifests.get(c)) for c in crates}, None)]
     kit = {c for c in TESTKIT_CRATES if c in crates}
-    if kit:
-        builds.append((kit, {c: crate_features(manifests.get(c), [TESTKIT_FEATURE]) for c in kit},
-                       testkit_picks))
+    builds = []
+    for platform in PLATFORMS.values():
+        builds.append((set(crates), {c: Build(crate_features(manifests.get(c)), platform) for c in crates}, None))
+        if kit:
+            builds.append((kit, {c: Build(crate_features(manifests.get(c), [TESTKIT_FEATURE]), platform)
+                                 for c in kit}, testkit_picks))
     return builds
 
 
@@ -920,18 +1059,19 @@ def crate_targets(crates, files, manifests=None):
 
 
 def rust_modules(sources, crates=(), manifests=None, features=None, only=None):
-    """(reached, tests, targets): the Rust files Cargo compiles, walking
+    """(reached, tests, places): the Rust files Cargo compiles, walking
     `mod name;` items from the crate roots (crate_targets), those of them
     that are test code (test targets, the files of `#[cfg(test)] mod
-    name;` and every module below either) and {file: the test targets
-    that reach it}. A file no crate root reaches is not compiled, so
+    name;` and every module below either) and {file: {(crate root, its
+    module path there, a tuple of names)}}. A file no crate root reaches is not compiled, so
     nothing in it counts; nor does one that a cfg false with `features`
     ({crate: features on}) removes. `only` limits the crate roots to
     some crates. `sources` maps paths to text."""
     features = features or {}
     roots = crate_targets(crates, sources, manifests)
-    # (path, test, whether it is reached as a crate root, the root)
-    pending = [(rel, test, True, rel) for rel, test in roots.items()
+    # (path, test, whether it is reached as a crate root, the root, the
+    # module path from the root)
+    pending = [(rel, test, True, rel, ()) for rel, test in roots.items()
                if only is None or crate_of(rel, crates) in only]
     seen, live = set(), set()
     while pending:
@@ -939,7 +1079,7 @@ def rust_modules(sources, crates=(), manifests=None, features=None, only=None):
         if entry in seen:
             continue
         seen.add(entry)
-        rel, test, root, target = entry
+        rel, test, root, target, modpath = entry
         text = sources[rel]
         code = rust_mask(text)
         mods = rust_mods(text, code)
@@ -950,12 +1090,12 @@ def rust_modules(sources, crates=(), manifests=None, features=None, only=None):
             if not item["inline"] and not item["off"]:
                 path = rust_mod_file(rel, item, sources, root)
                 if path is not None:
-                    pending.append((path, test or item["test"], False, target))
-    targets = {}
-    for rel, _, _, target in live:
-        if roots[target]:
-            targets.setdefault(rel, set()).add(target)
-    return {e[0] for e in live}, {e[0] for e in live if e[1]}, targets
+                    pending.append((path, test or item["test"], False, target,
+                                    (*modpath, *item["path"], item["name"])))
+    places = {}
+    for rel, _, _, target, modpath in live:
+        places.setdefault(rel, set()).add((target, modpath))
+    return {e[0] for e in live}, {e[0] for e in live if e[1]}, places
 
 
 def test_parts(rel, text, rust=(set(), set()), packages=(), features=frozenset()):
@@ -1014,6 +1154,7 @@ def find_tests(root=ROOT):
     rust_sources = {rel: text for rel, text in sources.items() if rel.endswith(".rs")}
     runs = [(rust_modules(rust_sources, crates, manifests, features, only), features, picks)
             for only, features, picks in rust_builds(crates, manifests)]
+    test_roots = {rel for rel, test in crate_targets(crates, rust_sources, manifests).items() if test}
     found = {}
 
     def add(rel, counted, code, raw, features=frozenset(), picks=None):
@@ -1037,13 +1178,12 @@ def find_tests(root=ROOT):
                 add(rel, *part)
             continue
         crate = crate_of(rel, crates)
-        inner = rel if crate in (None, ".") else rel[len(crate) + 1:]
-        for (reached, tests, targets), features, picks in runs:
+        for (reached, tests, places), features, picks in runs:
             on = features.get(crate, set())
             if picks is not None:
-                binaries = [test_binary(t) for t in targets.get(rel, ())]
-                picks = (lambda name, around, picks=picks, binaries=binaries:
-                         picks(binaries, inner, name, around))
+                # A crate's own test binary matches no binary() filter.
+                at = [(test_binary(t) if t in test_roots else "", path) for t, path in places.get(rel, ())]
+                picks = (lambda name, around, picks=picks, at=at: picks(at, name, around))
             for part in test_parts(rel, text, (reached, tests), features=on):
                 add(rel, *part, on, picks)
     return found
@@ -1193,8 +1333,15 @@ def check_pr(ledger, tests, body, removed, renamed=(), base=None, pr=None, merge
         return [rid for rid in area_rows.get(name, [])
                 if (rows.get(rid) or base_rows.get(rid) or {}).get("status") != "done"]
 
+    # A row stays once the base has it, done or not: dropping a done row
+    # would let a later pull request delete its test (spec §22.1).
+    for rid in base_rows:
+        if isinstance(rid, str) and rid not in rows:
+            problems.append(f"{rid}: dropped, but the base branch's ledger has it (rows are never removed)")
+
     # An area with rows left keeps its v1 paths and rows: dropping them
-    # here would let a later pull request delete its code.
+    # here would let a later pull request delete its code. A finished
+    # area may drop its v1 paths (its code goes once its rows are done).
     head_areas = ledger.get("areas") or {}
     for name, area in (base.get("areas") or {}).items():
         rest = left(name)
@@ -1209,7 +1356,7 @@ def check_pr(ledger, tests, body, removed, renamed=(), base=None, pr=None, merge
             if path not in kept:
                 problems.append(f"[areas.{name}]: drops v1 path {path}, but {why}")
         for rid, row in base_rows.items():
-            if row.get("area") == name and (rows.get(rid) or {}).get("area") != name:
+            if row.get("area") == name and rid in rows and rows[rid].get("area") != name:
                 problems.append(f"{rid}: removed from area {name}, but {why}")
 
     for path, name in deletions(removed, renamed, v1_prefixes(base, ledger)):
