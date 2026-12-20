@@ -28,6 +28,8 @@ OUT = HERE / "out"
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 VERSION_TIMEOUT = 15
 CAPTURE_TIMEOUT = 180
+# The word a steered line asks for (server/h7-claude/src/steer.rs).
+STEER_MARKER = "pineapple"
 UUID = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", re.I)
 TYPES = {
     dict: "object", list: "array", str: "string", bool: "boolean",
@@ -182,7 +184,7 @@ def load_scenarios():
             name = header[1]
             if name in reserved or name in scenarios:
                 raise RecordError(f"scenarios.toml: name already used: {name}")
-            scenario = scenarios[name] = {"messages": [], "tools": {}}
+            scenario = scenarios[name] = {"messages": [], "tools": {}, "steer": None}
             continue
         key, sep, text = line.partition(" = ")
         if scenario is None or not sep:
@@ -196,6 +198,10 @@ def load_scenarios():
             if tool[1] in scenario["tools"] or value not in ("allow", "deny", "auto"):
                 raise RecordError(f"scenarios.toml:{number}: invalid tool rule")
             scenario["tools"][tool[1]] = value
+        elif key == "steer" and scenario["steer"] is None:
+            if not isinstance(value, str) or STEER_MARKER not in value.lower():
+                raise RecordError(f"scenarios.toml:{number}: a steer line asks for {STEER_MARKER}")
+            scenario["steer"] = value
         else:
             raise RecordError(f"scenarios.toml:{number}: invalid scenario entry")
     if not scenarios or any(not s["messages"] for s in scenarios.values()):
@@ -474,10 +480,13 @@ def capture(claude, scenario, scratch, raw, problems):
         "--no-session-persistence", "--tools", ",".join(tools),
     ]
     messages = iter(scenario["messages"])
+    steer = scenario.get("steer")
     lines = []
     requested = Counter()
 
     def exchange(proc):
+        nonlocal steer
+
         def send(value):
             proc.stdin.write((json.dumps(value) + "\n").encode("utf-8"))
             proc.stdin.flush()
@@ -503,6 +512,10 @@ def capture(claude, scenario, scratch, raw, problems):
                 request = line.get("request")
                 if tag(request, "subtype") == "can_use_tool":
                     requested[tag(request, "tool_name")] += 1
+                    # Mid-turn: the turn waits on this answer.
+                    if steer is not None:
+                        send({"type": "user", "message": {"role": "user", "content": steer}})
+                        steer = None
                 send(control_response(line, tools, scratch, problems))
             elif line.get("type") == "result":
                 if line.get("subtype") != "success" or line.get("is_error") is True:
@@ -512,6 +525,8 @@ def capture(claude, scenario, scratch, raw, problems):
                     next_turn()
         if not proc.stdin.closed:
             problems.append("claude ended before the final result")
+        if steer is not None:
+            problems.append("no tool request to steer during")
 
     with raw.open("wb") as stream:
         _, status = run_claude(args, raw.with_suffix(".stderr"), CAPTURE_TIMEOUT, exchange,
@@ -523,6 +538,14 @@ def capture(claude, scenario, scratch, raw, problems):
     if missing := {tool for tool, rule in tools.items() if rule != "auto"} - requested.keys():
         problems.append("missing can_use_tool for " + ", ".join(sorted(missing)))
     return lines
+
+
+def steer_proven(lines):
+    # One turn that answered the steered line; see steer.rs `proven`.
+    results = [line for line in lines if line.get("type") == "result"]
+    return (len(results) == 1 and results[0].get("is_error") is not True
+            and isinstance(results[0].get("result"), str)
+            and STEER_MARKER in results[0]["result"].lower())
 
 
 def sampled_paths(entries, observed, optional):
@@ -625,6 +648,9 @@ def record(args):
                 print(json.dumps(line), file=out)
         files.append(target)
         issues.extend(("inconclusive", f"{name}: {problem}") for problem in problems)
+        if scenario.get("steer") is not None:
+            verdict = "proven" if steer_proven(lines) else "not proven"
+            issues.append(("steer", f"{name}: {verdict} (one result that answers the steered line)"))
 
     denied = any("deny" in s["tools"].values() for s in scenarios.values())
     changes = recording_changes(old, list(read_lines(files)), denied)

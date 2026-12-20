@@ -26,7 +26,7 @@ folder name and full home path.
 Each scenario gets a fresh temporary working folder and a three-turn
 limit. Hooks and session persistence are disabled. The recorder allows
 15 seconds for `--version` and 180 seconds per scenario. Omit
-`--scenario NAME` to run all five.
+`--scenario NAME` to run all six.
 
 | Name | Prompt and permission response |
 | --- | --- |
@@ -35,6 +35,24 @@ limit. Hooks and session persistence are disabled. The recorder allows
 | `write_file` | Allow Write to create `written.txt`. |
 | `deny_bash` | Deny the Bash request to write `declined.txt`. |
 | `first_option` | Answer each AskUserQuestion question with its first option. |
+| `steer_mid_turn` | Allow one Bash call; a second user line goes in while it waits. |
+
+### Steering
+
+A scenario with `steer = "..."` sends that user line while the turn
+waits on its first tool request, before H7 answers it. The line must ask
+for the word `pineapple`. The report adds `steer: <name>: proven` when
+the run has one result whose text has the word (the CLI took the line
+into the running turn), and `not proven` otherwise (for example two
+results: it answered the line as a turn of its own). This does not
+change the exit code.
+
+H7 steers Claude Code only after this is proven. To turn it on, promote
+a reviewed `steer_mid_turn.jsonl` to
+`server/h7-claude/tests/fixtures/steer.jsonl` and set `STEER_SINCE` in
+`server/h7-claude/src/steer.rs` to the version it was recorded with.
+`cargo test -p h7-claude --test steer` replays it and fails if it does
+not prove steering.
 
 In `scenarios.toml`, use a fresh `[name]` distinct from every fixture
 stem. Keep `messages = ["first prompt", "next prompt"]` on one line.

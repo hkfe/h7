@@ -18,3 +18,10 @@ tools.Bash = "deny"
 [first_option]
 messages = ["Use AskUserQuestion once to ask which color I prefer, Blue or Green. Reply with my choice."]
 tools.AskUserQuestion = "allow"
+
+# Steering: the steer line goes in while the turn waits on its Bash
+# request. Proven when one result answers it (server/h7-claude/src/steer.rs).
+[steer_mid_turn]
+messages = ["Use Bash once to run 'echo one'. Then reply done."]
+tools.Bash = "allow"
+steer = "One more thing: end your reply with the word pineapple."

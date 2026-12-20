@@ -409,6 +409,47 @@ print(json.dumps({"type": "result", "subtype": "success"}))
         self.assertIn("missing can_use_tool for Bash", report)
         self.assertNotIn("missing can_use_tool for Read", report)
 
+    # The steered line goes in while the turn waits on its first tool
+    # request: before H7's answer, so the turn is still running.
+    STEERED = FAKE_START + """
+print(json.dumps({"type": "control_request", "request_id": "r",
+                  "request": {"subtype": "can_use_tool", "tool_name": "Bash",
+                              "input": {"command": "echo one"}}}), flush=True)
+steered = json.loads(input())
+reply = json.loads(input())
+assert steered["type"] == "user" and reply["type"] == "control_response"
+text = "done, " + steered["message"]["content"].split()[-1].strip(".")
+for _ in range(RESULTS):
+    print(json.dumps({"type": "result", "subtype": "success", "is_error": False,
+                      "result": text, "usage": {}}), flush=True)
+"""
+
+    def steer_record(self, results):
+        scenario = {"messages": ["run it"], "tools": {"Bash": "allow"},
+                    "steer": "Also end with the word pineapple."}
+        self.claude.write_text(self.STEERED.replace("RESULTS", str(results)), encoding="utf-8")
+        with mock.patch.object(drift, "load_scenarios", return_value={"steer_mid_turn": scenario}):
+            return self.record("steer_mid_turn")
+
+    def test_a_steered_line_answered_in_the_same_turn_proves_steering(self):
+        _, report = self.steer_record(1)
+        self.assertIn("steer: steer_mid_turn: proven", report)
+
+    def test_a_steered_line_answered_as_a_turn_of_its_own_proves_nothing(self):
+        _, report = self.steer_record(2)
+        self.assertIn("steer: steer_mid_turn: not proven", report)
+
+    def test_a_steer_scenario_needs_the_marker_word(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "scenarios.toml"
+            path.write_text('[steer_x]\nmessages = ["go"]\nsteer = "no marker"\n', encoding="utf-8")
+            with mock.patch.object(drift, "SCENARIOS", path), self.assertRaises(drift.RecordError):
+                drift.load_scenarios()
+
+    def test_the_steer_scenario_is_listed(self):
+        steer = drift.load_scenarios()["steer_mid_turn"]["steer"]
+        self.assertIn(drift.STEER_MARKER, steer.lower())
+
     def test_keeps_child_stderr_and_tool_names_off_the_console(self):
         self.claude.write_text('import sys\nprint("private CLI", file=sys.stderr)\n' + FAKE_START + """
 for tool in ("sensitive_one", "sensitive_two"):
