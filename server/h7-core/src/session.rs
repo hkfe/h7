@@ -166,12 +166,16 @@ struct State {
     /// Messages sent while a turn ran: each is written when the turn
     /// before it ends, so one message is one turn and `busy` holds until
     /// the last one is answered. Left while idle only paused: a kept
-    /// queue ([`Session::set_queue`]), or one Claude stopped before (or
-    /// could not take); it goes on with [`Session::send_queued_now`].
+    /// queue ([`Session::set_queue`]), or one the user stopped, a turn
+    /// failed or Claude stopped before (or could not take); it goes on
+    /// with [`Session::send_queued_now`].
     queued: Queue,
     /// The queue waits: no turn's end sends its next message (the server
     /// is stopping, and keeps the queue as it is).
     queue_held: bool,
+    /// The user stopped the running turn ([`Session::interrupt`]): the
+    /// queue paused then, and the turn's end is no failure of its own.
+    interrupted: bool,
     /// The queued message on its way: out of the queue, but kept first in
     /// [`Snapshot::queued`] (and so in what the server keeps) until the
     /// backend takes it, so a crash meanwhile does not lose it. Listed
@@ -300,6 +304,7 @@ impl Session {
             pending: HashMap::new(),
             queued: Queue::default(),
             queue_held: false,
+            interrupted: false,
             sending: None,
             sending_taken: false,
             closing: false,
@@ -1082,13 +1087,20 @@ impl Session {
         state.claude_mut()?.answer(request_id, &input, &answers)
     }
 
-    /// Stops the running turn.
+    /// Stops the running turn. Esc means stop: the queue pauses, so the
+    /// turn's end sends no queued message (one sent after this still goes;
+    /// the others wait for [`Session::send_queued_now`]).
     pub fn interrupt(&self) -> io::Result<()> {
         let mut state = self.state();
-        match state.claude.as_mut() {
-            Some(claude) => claude.interrupt(),
-            None => Ok(()),
+        let Some(claude) = state.claude.as_mut() else {
+            return Ok(());
+        };
+        claude.interrupt()?;
+        if state.status.busy {
+            state.interrupted = true;
+            state.pause_queue("Stopped");
         }
+        Ok(())
     }
 
     /// Switches the model now, or for the launch if `claude` is not running.
@@ -1250,9 +1262,15 @@ fn follow(inner: &Arc<Inner>, generation: u64, mut event: Event) -> bool {
     state.fold(&event);
     let changes = state.agents.fold(&event, now_ms());
     let turn_ended = matches!(event, Event::TurnEnded { .. });
+    let failed = matches!(event, Event::TurnEnded { is_error: true, .. });
     state.broadcast(event);
     state.tell(changes);
     if turn_ended {
+        // A failed turn pauses the queue; a stopped one paused it already.
+        let stopped = std::mem::take(&mut state.interrupted);
+        if failed && !stopped {
+            state.pause_queue("The turn failed");
+        }
         // A new setting waits: the next message restarts `claude` with
         // it, which waits for the old one to exit, off this thread.
         let taken = if state.sending.is_some() {
@@ -1853,18 +1871,24 @@ impl State {
                 {
                     self.queued.put_front(item);
                 }
+                self.interrupted = false;
                 // Kept, paused: a new `claude` starts only when asked.
-                if !self.queued.is_empty() && !self.queue_held {
-                    self.queued.pause();
-                    self.broadcast(Event::Notice {
-                        text: "Claude stopped: the queued messages wait. Send one now to \
-                               go on."
-                            .into(),
-                    });
-                }
+                self.pause_queue("Claude stopped");
             }
             _ => {}
         }
+    }
+
+    /// Pauses the queue, if messages wait (and the server does not hold
+    /// it), and tells why: none goes until one is sent now.
+    fn pause_queue(&mut self, why: &str) {
+        if self.queued.is_empty() || self.queue_held {
+            return;
+        }
+        self.queued.pause();
+        self.broadcast(Event::Notice {
+            text: format!("{why}: the queued messages wait. Send one now to go on."),
+        });
     }
 
     /// The next queued message to send at a turn's end, if one goes:

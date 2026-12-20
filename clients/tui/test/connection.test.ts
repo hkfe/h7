@@ -658,7 +658,14 @@ test("the mock lists the queue as the server does: image counts, edits, and none
     await client.request({ type: "session.queue", session_id: id, item: "q1", rev: 1, op: { kind: "edit", text: "see these" } })
     await waitFor(() => record?.queued?.[0]?.rev === 2, "the edit")
     expect(record!.queued).toEqual([{ id: "q1", rev: 2, text: "see these", images: 2 }])
+    await client.request({ type: "session.queue", session_id: id, item: "q1", rev: 2, op: { kind: "move", to: 0 } })
+    await client.request({ type: "session.send", session_id: id, text: "slow" })
+    await waitFor(() => record?.queued?.length === 2, "the second queued")
+    await client.request({ type: "session.queue", session_id: id, item: "q2", rev: 1, op: { kind: "withdraw" } })
+    await waitFor(() => record?.queued?.length === 1, "the withdrawal")
     await client.request({ type: "session.interrupt", session_id: id })
+    await waitFor(() => record?.busy === false, "the turn to stop")
+    await client.request({ type: "session.queue", session_id: id, item: "q1", rev: 2, op: { kind: "send_now" } })
     await waitFor(() => record !== undefined && !("queued" in record), "the queue to drain")
     // A second turn, sent straight: busy again at a new rev, never at the
     // rev that said idle.
@@ -669,6 +676,43 @@ test("the mock lists the queue as the server does: image counts, edits, and none
     expect(record!.rev!).toBeGreaterThan(idle)
     const { sessions } = await client.request({ type: "sessions.list" })
     expect(sessions.find((x) => x.session_id === id)?.busy).toBe(true)
+  } finally {
+    client.close()
+    await server.close()
+  }
+})
+
+// Esc means stop, as on the server: the mock sent the next queued message
+// as soon as an interrupt ended the turn.
+test("the mock pauses the queue at an interrupt: only a message sent after it goes", async () => {
+  const { address, server } = await mock()
+  const client = await Client.connect(address)
+  let record: SessionInfo | undefined
+  const notices: string[] = []
+  client.onEvent((m) => {
+    if (m.event.kind === "session_updated") record = m.event.session
+    if (m.event.kind === "notice") notices.push(m.event.text)
+  })
+  try {
+    const { session } = await client.request({ type: "session.open", cwd: "/work/demo" })
+    const id = session.session_id
+    await client.request({ type: "session.send", session_id: id, text: "slow" })
+    await waitFor(() => record?.busy === true, "the turn to start")
+    await client.request({ type: "session.send", session_id: id, text: "old" })
+    await waitFor(() => record?.queued?.length === 1, "the queued record")
+    await client.request({ type: "session.interrupt", session_id: id })
+    await waitFor(() => record?.busy === false, "the turn to stop")
+    expect(notices.some((n) => n.startsWith("Stopped: the queued messages wait"))).toBe(true)
+    expect(record!.queued!.map((q) => q.text)).toEqual(["old"])
+    // A new message starts a turn; one sent during it goes ahead of the
+    // waiting one, which stays after both.
+    await client.request({ type: "session.send", session_id: id, text: "slow" })
+    await waitFor(() => record?.busy === true, "the new turn")
+    await client.request({ type: "session.send", session_id: id, text: "pong" })
+    await waitFor(() => record?.queued?.length === 2, "the second queued")
+    expect(record!.queued!.map((q) => q.text)).toEqual(["pong", "old"])
+    await waitFor(() => record?.queued?.length === 1 && record.busy === false, "both turns to end")
+    expect(record!.queued!.map((q) => q.text)).toEqual(["old"])
   } finally {
     client.close()
     await server.close()
@@ -731,7 +775,7 @@ test("the mock's record says busy at the rev that starts a queued turn", async (
     await waitFor(() => record?.busy === true, "the turn to start")
     await client.request({ type: "session.send", session_id: id, text: "slow again" })
     await waitFor(() => record?.queued !== undefined, "the queued record")
-    await client.request({ type: "session.interrupt", session_id: id })
+    // The turn ends on its own: an interrupt would pause the queue.
     await waitFor(() => record?.queued === undefined, "the queued turn to start")
     const { sessions } = await client.request({ type: "sessions.list" })
     const listed = sessions.find((s) => s.session_id === id)!
@@ -760,7 +804,7 @@ test("the mock's record says idle after the last queued turn", async () => {
     await waitFor(() => record?.busy === true, "the turn to start")
     await client.request({ type: "session.send", session_id: id, text: "slow again" })
     await waitFor(() => record?.queued !== undefined, "the queued record")
-    await client.request({ type: "session.interrupt", session_id: id })
+    // The turn ends on its own: an interrupt would pause the queue.
     await waitFor(() => record?.queued === undefined, "the queued turn to start")
     const busy = record!.rev!
     await client.request({ type: "session.interrupt", session_id: id })

@@ -391,7 +391,10 @@ export class MockServer {
         if (session!.info.busy) {
           const attachments = (m.attachments ?? []).filter((a) => a.kind === "image")
           const images = attachments.length
-          session!.queued.push({ id: `q${session!.nextQueued++}`, rev: 1, text: m.text, ...(images > 0 ? { images } : {}), attachments })
+          // As the server does: it goes ahead of the messages that wait.
+          const waiting = session!.queued.findIndex((q) => q.waits)
+          const item = { id: `q${session!.nextQueued++}`, rev: 1, text: m.text, ...(images > 0 ? { images } : {}), attachments }
+          session!.queued.splice(waiting < 0 ? session!.queued.length : waiting, 0, item)
           this.listQueue(session!)
           this.emit(session!, { kind: "notice", text: "Queued: this message is sent when the current turn ends.", level: "info" })
           return
@@ -414,6 +417,9 @@ export class MockServer {
         else s.queued.splice(at, 1)
         if (op.kind === "move") s.queued.splice(Math.min(op.to, s.queued.length), 0, item)
         if (op.kind === "send_now") {
+          // As the server does: "send now" goes on with a paused queue.
+          for (const q of s.queued) delete q.waits
+          delete item.waits
           if (s.info.busy) {
             s.queued.unshift(item)
             this.emit(s, { kind: "notice", text: "It goes next: Claude cannot take a message in the middle of a turn, so it is sent when this turn ends.", level: "info" })
@@ -441,7 +447,15 @@ export class MockServer {
       case "session.interrupt":
         if (!needSession()) return
         this.ok(c, m.id)
-        if (session!.info.busy) this.endTurn(session!, true)
+        if (session!.info.busy) {
+          // As the server does: Esc means stop, so the queued messages wait.
+          if (session!.queued.length > 0) {
+            for (const q of session!.queued) q.waits = true
+            this.listQueue(session!)
+            this.emit(session!, { kind: "notice", text: "Stopped: the queued messages wait. Send one now to go on.", level: "info" })
+          }
+          this.endTurn(session!, true)
+        }
         return
       case "session.set_model":
       case "session.set_mode":
@@ -700,7 +714,7 @@ export class MockServer {
     s.info.busy = false
     this.status(s)
     // The next queued message, as the server sends it once a turn ends.
-    const next = s.queued.shift()
+    const next = s.queued[0]?.waits ? undefined : s.queued.shift()
     if (next !== undefined) {
       // Busy again in the record that drops it from the queue: no rev says both.
       s.info.busy = true

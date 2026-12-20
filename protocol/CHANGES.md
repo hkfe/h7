@@ -122,9 +122,10 @@ client declares (`protocol/rust/src/caps.rs`).
   A change, or a message queued, is kept before it is answered and
   before any window hears of it (a server that cannot write its file
   logs it and answers all the same: the change stands, but a crash may
-  lose it). A queue kept across a restart, or left when Claude stopped
-  or could not take the next message, waits: nothing goes until a
-  `send_now`, and then the rest follow one per turn. Each message that
+  lose it). A queue kept across a restart, or left when the user
+  stopped the turn (`session.interrupt`), a turn failed, or Claude
+  stopped or could not take the next message, waits: nothing goes until
+  a `send_now`, and then the rest follow one per turn. Each message that
   waits so is listed with `waits`. A message sent during a turn while
   it waits goes ahead of the waiting ones, and is sent when the turn
   ends; the order listed is the order sent (one moved ahead of a waiting

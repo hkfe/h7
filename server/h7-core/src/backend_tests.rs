@@ -228,14 +228,7 @@ fn a_queued_message_at_a_turns_end_restarts_the_driver_for_a_new_effort() {
 }
 
 fn turn_ended() -> Event {
-    Event::TurnEnded {
-        usage: json!({}),
-        context_tokens: 0,
-        context_window: 0,
-        cost_usd: 0.0,
-        duration_ms: 0,
-        is_error: false,
-    }
+    turn_ended_with(false)
 }
 
 /// The ids of the queued messages, as the session lists them.
@@ -512,4 +505,133 @@ fn dont_ask_again_from_a_window_without_scopes_allows_once_where_session_is_not_
     );
     assert!(session.rules().is_empty());
     assert!(!home.path().join("h7").join("rules.json").exists());
+}
+
+/// Waits for a turn's end, and for the session to have acted on it.
+fn ended(events: &Receiver<Event>, session: &Session) {
+    until(events, |e| matches!(e, Event::TurnEnded { .. }));
+    // Taken once the session is done with the event.
+    let _ = session.snapshot();
+}
+
+/// A turn's end, failed or not.
+fn turn_ended_with(is_error: bool) -> Event {
+    Event::TurnEnded {
+        usage: json!({}),
+        context_tokens: 0,
+        context_window: 0,
+        cost_usd: 0.0,
+        duration_ms: 0,
+        is_error,
+    }
+}
+
+/// The texts the session sent to driver `handle`.
+fn sends(handle: &h7_backend::fake::Handle) -> Vec<String> {
+    (handle.calls().into_iter())
+        .filter_map(|call| match call {
+            Call::Send { text, .. } => Some(text),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The queue's texts now.
+fn queued_texts(session: &Session) -> Vec<String> {
+    (session.snapshot().queued.iter())
+        .map(|item| item.text.clone())
+        .collect()
+}
+
+// Esc means stop: the turn ended after an interrupt sent the next queued
+// message at once, so the user could not stop a queue.
+#[test]
+fn an_interrupt_pauses_the_queue_and_the_turns_end_sends_nothing() {
+    let fake = FakeBackend::new("fake");
+    let session = on(&fake, None);
+    let events = session.subscribe();
+    session.send("go").unwrap();
+    session.send("next").unwrap();
+    session.send("after that").unwrap();
+    session.interrupt().unwrap();
+    until(
+        &events,
+        |e| matches!(e, Event::Notice { text } if text.starts_with("Stopped")),
+    );
+    let handle = fake.handles()[0].clone();
+    handle.emit(turn_ended_with(true));
+    ended(&events, &session);
+    assert_eq!(sends(&handle), ["go"]);
+    assert_eq!(queued_texts(&session), ["next", "after that"]);
+    let snapshot = session.snapshot();
+    assert!(snapshot.queue_paused);
+    assert!(!session.status().busy);
+
+    // "Send now" goes on: that one, then the rest, one per turn.
+    session.send_queued_now("q1", 1).unwrap();
+    assert_eq!(sends(&handle), ["go", "next"]);
+    handle.emit(turn_ended_with(false));
+    ended(&events, &session);
+    assert_eq!(sends(&handle), ["go", "next", "after that"]);
+}
+
+// What the user types after Esc is what they want next: it goes once
+// the stopped turn ends; the messages queued before it wait.
+#[test]
+fn a_message_sent_after_an_interrupt_goes_and_the_queue_before_it_waits() {
+    let fake = FakeBackend::new("fake");
+    let session = on(&fake, None);
+    let events = session.subscribe();
+    session.send("go").unwrap();
+    session.send("old").unwrap();
+    session.interrupt().unwrap();
+    session.send("instead").unwrap();
+    let handle = fake.handles()[0].clone();
+    handle.emit(turn_ended_with(true));
+    ended(&events, &session);
+    assert_eq!(sends(&handle), ["go", "instead"]);
+    assert_eq!(queued_texts(&session), ["old"]);
+    handle.emit(turn_ended_with(false));
+    ended(&events, &session);
+    assert_eq!(sends(&handle), ["go", "instead"]);
+    assert!(session.snapshot().queue_paused);
+}
+
+// A failed turn sent the next queued message as if all went well.
+#[test]
+fn a_failed_turn_pauses_the_queue() {
+    let fake = FakeBackend::new("fake");
+    let session = on(&fake, None);
+    let events = session.subscribe();
+    session.send("go").unwrap();
+    session.send("next").unwrap();
+    let handle = fake.handles()[0].clone();
+    handle.emit(turn_ended_with(true));
+    until(
+        &events,
+        |e| matches!(e, Event::Notice { text } if text.starts_with("The turn failed")),
+    );
+    assert_eq!(sends(&handle), ["go"]);
+    assert_eq!(queued_texts(&session), ["next"]);
+    assert!(session.snapshot().queue_paused);
+}
+
+// A turn that ends well still sends the next queued message, and an
+// interrupt while idle pauses nothing.
+#[test]
+fn without_a_stop_or_a_failure_the_queue_goes_on() {
+    let fake = FakeBackend::new("fake");
+    let session = on(&fake, None);
+    let events = session.subscribe();
+    session.send("go").unwrap();
+    let handle = fake.handles()[0].clone();
+    handle.emit(turn_ended_with(false));
+    ended(&events, &session);
+    session.interrupt().unwrap();
+    session.send("two").unwrap();
+    session.send("three").unwrap();
+    handle.emit(turn_ended_with(false));
+    ended(&events, &session);
+    assert_eq!(sends(&handle), ["go", "two", "three"]);
+    assert!(!session.snapshot().queue_paused);
 }

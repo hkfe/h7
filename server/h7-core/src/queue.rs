@@ -8,7 +8,8 @@
 //! against an older rev (another window edited it meanwhile) is refused.
 //!
 //! A queue can be paused: no turn's end sends its next message. It is
-//! paused when it comes back after a restart, when Claude stopped, and
+//! paused when it comes back after a restart, when the user stops a
+//! turn (Esc means stop), when a turn fails, when Claude stopped, and
 //! when a queued message could not be sent; "send now" on an item goes
 //! on. A message queued while it is paused goes ahead of the items that
 //! wait, and is sent when the running turn ends: only those wait. A

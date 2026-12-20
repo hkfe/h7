@@ -1397,3 +1397,32 @@ fn a_full_queue_refuses_another_message() {
     assert_eq!(queued(&session).len(), h7_core::queue::MAX_QUEUED);
     session.close();
 }
+
+// Esc means stop: with messages queued, the stopped turn's end sent the
+// next one at once, so Claude went on working.
+#[test]
+fn esc_with_queued_messages_sends_nothing() {
+    let world = World::new();
+    let dir = asking_folder(&world, "queue_esc", 2);
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    let events = session.subscribe();
+    session.send("start").unwrap();
+    let asked = until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    session.send("next").unwrap();
+    session.interrupt().unwrap();
+    let told = until(
+        &events,
+        |e| matches!(e, Event::Notice { text } if text.starts_with("Stopped")),
+    );
+    assert!(!told.is_empty());
+    allow_and_end(&session, &events, &asked);
+    let snapshot = session.snapshot();
+    assert!(snapshot.queue_paused);
+    assert_eq!(queued(&session), [("q1".into(), 1, "next".into())]);
+    assert!(!session.status().busy);
+    assert_eq!(sent_texts(&dir), ["start"]);
+    // Nothing goes later either, until the user says so.
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(sent_texts(&dir), ["start"]);
+    session.close();
+}
