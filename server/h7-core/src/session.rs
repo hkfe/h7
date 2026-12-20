@@ -563,11 +563,15 @@ impl Session {
         Ok(())
     }
 
-    /// Sends queued message `id` now: at once if no turn runs; else it
-    /// goes next, when the running turn ends (writing it into a running
-    /// turn needs the backend to take it, which is not proven yet). A
-    /// paused queue goes on: the others follow, one per turn.
+    /// Sends queued message `id` now: at once if no turn runs; into the
+    /// running turn where the backend takes that ([`Caps::steer`]); else
+    /// it goes next, when the running turn ends. A paused queue goes on:
+    /// the others follow, one per turn.
+    ///
+    /// [`Caps::steer`]: h7_backend::Caps::steer
     pub fn send_queued_now(&self, id: &str, rev: u64) -> Result<(), QueueError> {
+        // Asked first: a probe may run the CLI once, not under the lock.
+        let steers = self.inner.backend.caps().steer;
         // Held from the check to the send: no other window's message
         // starts a turn in between, and this one goes first. The server
         // that stops waits for it (see [`Session::hold_queue`]).
@@ -580,6 +584,12 @@ impl Session {
                 return Err(QueueError::Unsent(closed));
             }
             state.not_sending(id)?;
+            if steers && state.steerable() {
+                let item = state.queued.withdraw(id, rev)?;
+                state.queued.resume();
+                let (text, images) = (item.text.clone(), item.images.clone());
+                return (state.steer(&text, &images, Some(item))).map_err(QueueError::Unsent);
+            }
             if state.turn_runs() {
                 state.queued.move_to(id, rev, 0)?;
                 state.queued.resume();
@@ -595,7 +605,7 @@ impl Session {
             state.sending = Some(Arc::clone(&item));
             item
         };
-        let sent = self.send_held(&item.text, &item.images, Some(Arc::clone(&item)));
+        let sent = self.send_held(&item.text, &item.images, Some(Arc::clone(&item)), None);
         sent.map_err(|e| {
             // Not lost: it waits first in line again, and the queue
             // waits with it. The session cannot close meanwhile: closing
@@ -741,17 +751,47 @@ impl Session {
     /// Sends a user message with images (see [`Session::send`]).
     pub fn send_with(&self, text: &str, images: &[Image]) -> io::Result<()> {
         let _transition = self.transition();
-        self.send_held(text, images, None)
+        self.send_held(text, images, None, None)
+    }
+
+    /// Steers (`ctrl+enter`, D10): writes the message into the running
+    /// turn where the backend takes that ([`Caps::steer`]); elsewhere,
+    /// or while a stopped turn ends, it goes first in the queue, sent
+    /// when the turn ends, and the user is told. With no turn running it
+    /// is sent as any message.
+    ///
+    /// [`Caps::steer`]: h7_backend::Caps::steer
+    pub fn steer_with(&self, text: &str, images: &[Image]) -> io::Result<()> {
+        // Asked first: a probe may run the CLI once, not under the lock.
+        let steers = self.inner.backend.caps().steer;
+        let _transition = self.transition();
+        {
+            let mut state = self.state();
+            if steers && state.steerable() && !state.closed() {
+                return state.steer(text, images, None);
+            }
+        }
+        let why = match steers {
+            true => "Queued first: it is sent when this turn ends.",
+            false => {
+                "Queued first: Claude cannot take a message in the middle of a turn \
+                 here, so it is sent when this turn ends."
+            }
+        };
+        self.send_held(text, images, None, Some(why))
     }
 
     /// [`Session::send_with`], with [`Session::transition`] held by the
     /// caller. `queued`: the queued item it is, which waits first in line
-    /// again (as it was) if a turn runs after all.
+    /// again (as it was) if a turn runs after all. `first`: a new message
+    /// that waits for a running turn goes first in the queue, and the
+    /// user is told this.
     fn send_held(
         &self,
         text: &str,
         images: &[Image],
         queued: Option<Arc<queue::Item>>,
+        first: Option<&str>,
     ) -> io::Result<()> {
         let closed = || io::Error::new(io::ErrorKind::NotConnected, "the session is closed");
         // A sleeping session reads its chat again first.
@@ -769,6 +809,7 @@ impl Session {
         // one's result, which ends `busy` while Claude still works. A
         // queued message a turn's end took goes first, too.
         if state.turn_runs() {
+            let new = queued.is_none();
             let item = match queued {
                 Some(item) => {
                     state.sending = None;
@@ -802,6 +843,12 @@ impl Session {
                     }
                 },
             };
+            if let Some(why) = first.filter(|_| new) {
+                // New, so its rev is its first: the move cannot be refused.
+                let _ = state.queued.move_to(&item.id, item.rev, 0);
+                state.broadcast(Event::Notice { text: why.into() });
+                return Ok(());
+            }
             let text = match state.queued.is_paused() {
                 true if state.queued.is_going(&item.id) => {
                     "Queued, ahead of the messages that wait: it is sent when the current \
@@ -1611,6 +1658,44 @@ impl State {
     /// message waits in the queue.
     fn turn_runs(&self) -> bool {
         (self.status.busy && self.claude.is_some()) || self.sending_taken
+    }
+
+    /// A running turn can take a message now: not one the user stopped,
+    /// nor while a queued message a turn's end took waits to go.
+    fn steerable(&self) -> bool {
+        self.status.busy
+            && self.claude.is_some()
+            && !self.sending_taken
+            && !self.interrupted
+            && !self.queue_held
+    }
+
+    /// Writes a message into the running turn ([`State::steerable`]).
+    /// Not sent, the `queued` item it is waits first in line again, the
+    /// queue paused.
+    fn steer(
+        &mut self,
+        text: &str,
+        images: &[Image],
+        queued: Option<Arc<queue::Item>>,
+    ) -> io::Result<()> {
+        let sent = match self.claude.as_mut() {
+            Some(claude) => claude.send(text, images),
+            None => Err(io::Error::new(
+                io::ErrorKind::NotConnected,
+                "claude is not running",
+            )),
+        };
+        if let Err(error) = sent {
+            if let Some(item) = queued {
+                self.queued.put_front(item);
+                self.queued.pause();
+                self.version += 1;
+            }
+            return Err(error);
+        }
+        self.broadcast(Event::UserMessage { text: text.into() });
+        Ok(())
     }
 
     fn phase(&self) -> Phase {

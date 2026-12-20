@@ -667,3 +667,105 @@ fn without_a_stop_or_a_failure_the_queue_goes_on() {
     assert_eq!(sends(&handle), ["go", "two", "three"]);
     assert!(!session.snapshot().queue_paused);
 }
+
+/// A fake backend that takes a message in the middle of a turn.
+fn steering() -> FakeBackend {
+    FakeBackend::new("fake").with_caps(h7_backend::Caps {
+        text_deltas: true,
+        resume: true,
+        steer: true,
+        ..h7_backend::Caps::default()
+    })
+}
+
+// ctrl+enter (D10): where the backend takes a message mid-turn, it goes
+// into the running turn at once, and the turn's end sends nothing more.
+#[test]
+fn a_steered_message_goes_into_the_running_turn() {
+    let fake = steering();
+    let session = on(&fake, None);
+    let events = session.subscribe();
+    session.send("go").unwrap();
+    session.steer_with("also the docs", &[]).unwrap();
+    let handle = fake.handles()[0].clone();
+    assert_eq!(sends(&handle), ["go", "also the docs"]);
+    until(
+        &events,
+        |e| matches!(e, Event::UserMessage { text } if text == "also the docs"),
+    );
+    assert!(queued_texts(&session).is_empty());
+    assert!(session.status().busy);
+    handle.emit(turn_ended_with(false));
+    ended(&events, &session);
+    assert_eq!(sends(&handle), ["go", "also the docs"]);
+    assert!(!session.status().busy);
+}
+
+// Elsewhere ctrl+enter queues the message first, sent when the turn
+// ends, and says so.
+#[test]
+fn without_steering_a_steered_message_goes_first_in_the_queue() {
+    let fake = FakeBackend::new("fake");
+    let session = on(&fake, None);
+    let events = session.subscribe();
+    session.send("go").unwrap();
+    session.send("later").unwrap();
+    session.steer_with("now", &[]).unwrap();
+    until(
+        &events,
+        |e| matches!(e, Event::Notice { text } if text.contains("first")),
+    );
+    let handle = fake.handles()[0].clone();
+    assert_eq!(sends(&handle), ["go"]);
+    assert_eq!(queued_texts(&session), ["now", "later"]);
+    handle.emit(turn_ended_with(false));
+    ended(&events, &session);
+    assert_eq!(sends(&handle), ["go", "now"]);
+}
+
+// With no turn running a steered message is a plain send.
+#[test]
+fn a_steered_message_while_idle_is_sent() {
+    let fake = steering();
+    let session = on(&fake, None);
+    session.steer_with("hello", &[]).unwrap();
+    assert_eq!(sends(&fake.handles()[0]), ["hello"]);
+    assert!(session.status().busy);
+}
+
+// Esc means stop: a stopped turn takes nothing more; the message goes
+// first once it ends.
+#[test]
+fn a_stopped_turn_is_not_steered() {
+    let fake = steering();
+    let session = on(&fake, None);
+    let events = session.subscribe();
+    session.send("go").unwrap();
+    session.interrupt().unwrap();
+    session.steer_with("instead", &[]).unwrap();
+    let handle = fake.handles()[0].clone();
+    assert_eq!(sends(&handle), ["go"]);
+    assert_eq!(queued_texts(&session), ["instead"]);
+    handle.emit(turn_ended_with(true));
+    ended(&events, &session);
+    assert_eq!(sends(&handle), ["go", "instead"]);
+}
+
+// "Send now" on a queued message steers it into the running turn too;
+// the others wait for the turn's end as before.
+#[test]
+fn send_now_steers_a_queued_message_into_the_running_turn() {
+    let fake = steering();
+    let session = on(&fake, None);
+    let events = session.subscribe();
+    session.send("go").unwrap();
+    session.send("a").unwrap();
+    session.send("b").unwrap();
+    session.send_queued_now("q2", 1).unwrap();
+    let handle = fake.handles()[0].clone();
+    assert_eq!(sends(&handle), ["go", "b"]);
+    assert_eq!(queued_texts(&session), ["a"]);
+    handle.emit(turn_ended_with(false));
+    ended(&events, &session);
+    assert_eq!(sends(&handle), ["go", "b", "a"]);
+}
