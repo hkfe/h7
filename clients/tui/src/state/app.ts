@@ -1304,7 +1304,8 @@ export class App {
         this.cutHead = { id: session.session_id, text: input.paste, ...this.putFor(input.paste) }
       }
     }
-    // The server replays the session's status and panel pieces after the reply.
+    // The server replays the session's status, panel and label pieces after
+    // the reply (a new transcript holds no labels).
     this.segments.clear()
     this.corner.clear()
     this.panels.clear()
@@ -1794,10 +1795,10 @@ export class App {
       return this.changed()
     }
     // The thread the connection is on, not shown again yet: kept for when
-    // it is (see `behind`). Of the thread shown, only status and panel
-    // pieces: drawing it again clears just those, the rest ran already.
+    // it is (see `behind`). Of the thread shown, only status, panel and
+    // label pieces: drawing it again clears just those, the rest ran already.
     // Pieces of a thread this window is not on go no further.
-    const redrawn = !elsewhere && piece.kind !== "status" && piece.kind !== "panel"
+    const redrawn = !elsewhere && piece.kind !== "status" && piece.kind !== "panel" && piece.kind !== "label"
     if (id && id === this.behind?.id && !redrawn) this.behind.later.push({ ui: message })
     if (id && id !== this.session?.session_id) return
     this.piece(message)

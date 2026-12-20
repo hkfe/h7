@@ -2856,6 +2856,7 @@ test("an overtaken switch back to the thread shown runs its script pieces once",
   ui({ type: "ui", ui_id: "p1", session_id: "s1", piece: { kind: "pick", title: "Pick", options: [{ label: "one" }] } })
   ui({ type: "ui", ui_id: "p1", session_id: "s1", piece: { kind: "answered", ui_id: "p1" } })
   ui({ type: "ui", ui_id: "k1", session_id: "s1", piece: { kind: "status", key: "k", text: "on" } })
+  ui({ type: "ui", ui_id: "l1", session_id: "s1", piece: { kind: "label", target: "t1", text: "tests" } })
   expect(app.picker).toBeUndefined()
   held.opens.shift()!()
   await c
@@ -2867,6 +2868,8 @@ test("an overtaken switch back to the thread shown runs its script pieces once",
   expect(app.picker).toBeUndefined()
   // Status is cleared when the thread is drawn again: it comes back.
   expect(app.segments.get("k")).toBeDefined()
+  // So are thought labels: a new transcript holds none.
+  expect(app.transcript.labels.get("t1")?.text).toBe("tests")
 })
 
 test("a thread that does not open after one overtaken put the connection back runs the shown thread's script pieces once", async () => {
@@ -2888,12 +2891,14 @@ test("a thread that does not open after one overtaken put the connection back ru
   ui({ type: "ui", ui_id: "n1", session_id: "s1", piece: { kind: "notice", text: "from a script", level: "info" } })
   ui({ type: "ui", ui_id: "p1", session_id: "s1", piece: { kind: "pick", title: "Pick", options: [{ label: "one" }] } })
   ui({ type: "ui", ui_id: "p1", session_id: "s1", piece: { kind: "answered", ui_id: "p1" } })
+  ui({ type: "ui", ui_id: "l1", session_id: "s1", piece: { kind: "label", target: "t1", text: "tests" } })
   held.opens.shift()!()
   await c
   await Bun.sleep(20)
   expect(app.session?.session_id).toBe("s1")
   expect(app.transcript.items.filter((item) => item.kind === "notice" && item.text === "from a script").length).toBe(1)
   expect(app.picker).toBeUndefined()
+  expect(app.transcript.labels.get("t1")?.text).toBe("tests")
 })
 
 test("the chat picker's filter typed while a thread opens stays in the picker", async () => {
