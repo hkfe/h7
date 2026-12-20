@@ -35,7 +35,11 @@ Since 2.0.
 function Get(self, name: string): any
 ```
 
-A dependency's exports, loading it if lazy. Annotate: local groups: Exports_groups = Plugins:Get("groups")
+A dependency's exports, loading it if lazy. Annotate:
+
+```text
+local groups: Exports_groups = Plugins:Get("groups")
+```
 
 Since 2.0.
 

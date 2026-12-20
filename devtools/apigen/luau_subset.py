@@ -53,11 +53,12 @@ class Doc:
     deprecated: str | None = None
 
     def add(self, line: str) -> None:
-        """Adds one doc line (without its `---`); ValueError on an unknown tag."""
-        if not line.startswith("@"):
-            self.text.append(line)
+        """Adds one doc line (without its `---`); ValueError on an unknown tag.
+        A text line keeps its indent, so lists and aligned tables survive."""
+        if not line.strip().startswith("@"):
+            self.text.append(line.rstrip())
             return
-        tag, _, rest = line.partition(" ")
+        tag, _, rest = line.strip().partition(" ")
         rest = rest.strip()
         if tag not in TAGS:
             raise ValueError(f"unknown doc tag {tag}")
@@ -179,7 +180,8 @@ class _Parser:
 
     def doc_line(self, doc: Doc, i: int) -> None:
         try:
-            doc.add(self.lines[i].strip()[3:].strip())
+            body = self.lines[i].strip()[3:]
+            doc.add(body[1:] if body.startswith(" ") else body)
         except ValueError as err:
             raise self.fail(i + 1, str(err)) from None
 

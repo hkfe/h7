@@ -19,7 +19,11 @@ Keeps its own data
 GetStore: <T>(self: Storage, name: string) -> Store<T>
 ```
 
-A store plugin.toml declares. Name the value type at the call (an annotation on the local is not enough: Luau infers Store<unknown>): local titles = Storage:GetStore<<TitleState>>("titles")
+A store plugin.toml declares. Name the value type at the call (an annotation on the local is not enough: Luau infers Store<unknown>):
+
+```text
+local titles = Storage:GetStore<<TitleState>>("titles")
+```
 
 Since 2.0.
 
@@ -29,7 +33,11 @@ Since 2.0.
 GetRecord: <T>(self: Storage, name: string) -> Record<T>
 ```
 
-A store declared with record = true, typed the same way: local titles = Storage:GetRecord<<TitleState>>("titles")
+A store declared with record = true, typed the same way:
+
+```text
+local titles = Storage:GetRecord<<TitleState>>("titles")
+```
 
 Since 2.0.
 

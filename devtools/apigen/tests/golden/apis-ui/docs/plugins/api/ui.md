@@ -65,7 +65,9 @@ Since 2.0.
 
 ```luau
 export type Common = {
-	--- Keeps identity in a live list.
+	--- Keeps identity in a live list:
+	---   - unique among its siblings;
+	---   - the same on every render.
 	Key: string?,
 	Visible: CanBeState<boolean>?,
 }

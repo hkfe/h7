@@ -158,6 +158,14 @@ export type BackgroundEnd =
 	| { Reason: "dropped", Text: string }
 ```
 
-How a background thread this plugin started ended, by Reason: turn_ended  one of its turns ended; Turn is that turn ended       its process exited (after its turns, or before one ended: a crash, a bad model, a stop); Text is the backend's reason, if any dropped     after ended, no chat kept it and it was dropped
+How a background thread this plugin started ended, by Reason:
+
+```text
+turn_ended  one of its turns ended; Turn is that turn
+ended       its process exited (after its turns, or before one ended:
+            a crash, a bad model, a stop); Text is the backend's
+            reason, if any
+dropped     after ended, no chat kept it and it was dropped
+```
 
 Since 2.0.

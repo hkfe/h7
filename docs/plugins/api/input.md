@@ -89,7 +89,14 @@ Since 2.0.
 export type Mode = "global" | "composer" | "transcript" | "surface"
 ```
 
-Where a key map applies. global      everywhere unless a more specific mode maps the key composer    while the input has focus and is not empty transcript  while moving through the chat's rows (Esc in an empty input) surface     while one of this plugin's floats, screens or splits has focus
+Where a key map applies.
+
+```text
+global      everywhere unless a more specific mode maps the key
+composer    while the input has focus and is not empty
+transcript  while moving through the chat's rows (Esc in an empty input)
+surface     while one of this plugin's floats, screens or splits has focus
+```
 
 Since 2.0.
 

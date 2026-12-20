@@ -191,7 +191,8 @@ class ComponentsTest(unittest.TestCase):
                          {"type": "CanBeState<string>", "required": True, "kind": "state", "doc": 'The text, "quoted" too.'})
         self.assertEqual(self.props("Text")["Overflow"],
                          {"type": '"wrap" | "clip"', "required": False, "kind": "static", "doc": ""})
-        self.assertEqual(self.props("Text")["Key"]["doc"], "Keeps identity in a live list.")
+        self.assertEqual(self.props("Text")["Key"]["doc"],
+                         "Keeps identity in a live list:\n- unique among its siblings;\n- the same on every render.")
 
     def test_prop_kinds(self):
         box = self.props("Box")
@@ -266,6 +267,13 @@ class DocsTest(unittest.TestCase):
                       'Since 2.1. Needs `write`, `alpha.read if id is "x"`.\n', beta)
         self.assertIn("Deprecated: use Get.", beta)
         self.assertIn("### `Item`\n\n```luau\nexport type Item = { Name: string, Size: number? }\n```\n", beta)
+
+    def test_lists_and_tables_keep_their_lines(self):
+        beta = self.files["docs/plugins/api/beta.md"]
+        self.assertIn("How an item sorts, by mode:\n\n```text\nname    by its Name, then\n        by its Size\n"
+                      "newest  last added first\n```\n\nTies keep their order. A sort is one of:\n\n"
+                      "- stable, which keeps ties;\n- fast, which may not.\n\nAnnotate the local:\n\n"
+                      '```text\nlocal item: Item = { Name = "a" }\n```\n', beta)
 
     def test_overloads_and_signals(self):
         alpha = self.files["docs/plugins/api/alpha.md"]

@@ -63,4 +63,23 @@ Deprecated: use Get.
 export type Item = { Name: string, Size: number? }
 ```
 
+How an item sorts, by mode:
+
+```text
+name    by its Name, then
+        by its Size
+newest  last added first
+```
+
+Ties keep their order. A sort is one of:
+
+- stable, which keeps ties;
+- fast, which may not.
+
+Annotate the local:
+
+```text
+local item: Item = { Name = "a" }
+```
+
 Since 2.0.

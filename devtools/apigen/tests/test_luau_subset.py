@@ -34,6 +34,12 @@ class ClassTest(unittest.TestCase):
         self.assertEqual(delay.doc.text, ["Once, after ms."])
         self.assertEqual(delay.doc.since, "2.0")
 
+    def test_doc_lines_keep_their_indent(self):
+        item = fixture("beta/Item.d.luau").types[0]
+        self.assertEqual(item.doc.text[:3], ["How an item sorts, by mode:", "  name    by its Name, then",
+                                             "          by its Size"])
+        self.assertEqual(item.doc.text[5], "  - stable, which keeps ties;")
+
     def test_overloads_keep_their_doc_apart(self):
         first, second = self.cls.members[1:3]
         self.assertEqual(first.signature, '(self, name: "a"): number')

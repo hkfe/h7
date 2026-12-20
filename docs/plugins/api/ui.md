@@ -402,7 +402,15 @@ Since 2.0.
 export type BarName = "status" | "top" | "composer.left" | "composer.right" | "winbar"
 ```
 
-Bars that take segments. status          right side of the status line under the composer top             right corner of the top line composer.left   bottom-left edge of the composer box composer.right  bottom-right edge of the composer box winbar          a line at the top of the transcript (per window)
+Bars that take segments.
+
+```text
+status          right side of the status line under the composer
+top             right corner of the top line
+composer.left   bottom-left edge of the composer box
+composer.right  bottom-right edge of the composer box
+winbar          a line at the top of the transcript (per window)
+```
 
 Since 2.0.
 
@@ -422,7 +430,16 @@ Since 2.0.
 export type Placement = "replace" | "below" | "label" | "gutter"
 ```
 
-Where a decoration draws relative to its row. replace  instead of the row's body (the base row stays as the fallback) below    lines under the row label    a few words after the row's summary (today's ctx.label) gutter   a one-cell marker left of the row Any plugin with the UI service may replace any row, tool rows included. Rows with a pending approval are refused: approval cards are core's and can never be decorated, hidden or replaced (spec 9.5).
+Where a decoration draws relative to its row.
+
+```text
+replace  instead of the row's body (the base row stays as the fallback)
+below    lines under the row
+label    a few words after the row's summary (today's ctx.label)
+gutter   a one-cell marker left of the row
+```
+
+Any plugin with the UI service may replace any row, tool rows included. Rows with a pending approval are refused: approval cards are core's and can never be decorated, hidden or replaced (spec 9.5).
 
 Since 2.0.
 

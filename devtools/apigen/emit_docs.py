@@ -32,10 +32,43 @@ def _code(lines: list[str]) -> list[str]:
     return ["```luau", *lines, "```", ""]
 
 
+def _markdown(text: str) -> str:
+    """Doc text as Markdown: `- ` items stay a list, other indented lines
+    (aligned tables, code) go in a text block, each set off by a blank line."""
+    out: list[str] = []
+    block: list[str] = []
+
+    def flush() -> None:
+        cut = min(len(b) - len(b.lstrip()) for b in block)
+        out.extend(["```text", *(b[cut:] for b in block), "```"])
+        block.clear()
+
+    before = None  # the kind of the line before: "plain", "list" or "block"
+    for line in text.split("\n"):
+        if not line:
+            kind = None
+        elif line.lstrip().startswith("- "):
+            kind = "list"
+        else:
+            kind = "block" if line[:1].isspace() else "plain"
+        if before == "block" and kind != "block":
+            flush()
+        if before and kind and before != kind:
+            out.append("")
+        if kind == "block":
+            block.append(line)
+        else:
+            out.append(line.lstrip() if kind == "list" else line)
+        before = kind
+    if block:
+        flush()
+    return "\n".join(out)
+
+
 def _meta(doc: Doc, signal: bool = False) -> list[str]:
     """The doc text, then one line of facts: signal, since, scopes."""
     out = []
-    text = doc_text(doc)
+    text = _markdown(doc_text(doc))
     if text:
         out += [text, ""]
     facts = []

@@ -70,16 +70,25 @@ def level(svc: Service, what: str, value: object, levels: dict[str, str]) -> str
     return str(value)
 
 
+def _kept(line: str) -> bool:
+    """An indented line or a `- ` item: it keeps its own line."""
+    return line[:1].isspace() or line.startswith("- ")
+
+
 def doc_text(doc: Doc) -> str:
-    """The doc lines as paragraphs: lines joined by a space, a blank `---`
-    line between paragraphs."""
+    """The doc lines as paragraphs, a blank line between them. Plain lines
+    join with a space; an indented line or a `- ` item keeps its own line
+    and indent, and the line after one starts a new line too."""
     paragraphs, current = [], []
     for line in doc.text:
-        if line:
+        if not line:
+            if current:
+                paragraphs.append("\n".join(current))
+                current = []
+        elif current and not _kept(line) and not _kept(current[-1]):
+            current[-1] += " " + line
+        else:
             current.append(line)
-        elif current:
-            paragraphs.append(" ".join(current))
-            current = []
     if current:
-        paragraphs.append(" ".join(current))
+        paragraphs.append("\n".join(current))
     return "\n\n".join(paragraphs)

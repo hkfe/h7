@@ -10,7 +10,7 @@
           "type": "string",
           "required": false,
           "kind": "static",
-          "doc": "Keeps identity in a live list."
+          "doc": "Keeps identity in a live list:\n- unique among its siblings;\n- the same on every render."
         },
         "Visible": {
           "type": "CanBeState<boolean>",
@@ -46,7 +46,7 @@
           "type": "string",
           "required": false,
           "kind": "static",
-          "doc": "Keeps identity in a live list."
+          "doc": "Keeps identity in a live list:\n- unique among its siblings;\n- the same on every render."
         },
         "Visible": {
           "type": "CanBeState<boolean>",
@@ -88,7 +88,7 @@
           "type": "string",
           "required": false,
           "kind": "static",
-          "doc": "Keeps identity in a live list."
+          "doc": "Keeps identity in a live list:\n- unique among its siblings;\n- the same on every render."
         },
         "Visible": {
           "type": "CanBeState<boolean>",
