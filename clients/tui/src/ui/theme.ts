@@ -156,7 +156,7 @@ export function themeColors(colors: Record<string, unknown>): { palette: Palette
   }
   for (const [key, value] of named) {
     const name = own(ALIASES, value) ?? value
-    const found = mine[name] ?? own(FALLBACK, name)
+    const found = own(mine, name) ?? own(FALLBACK, name)
     if (found && value !== "fg") mine[key] = found
     else bad.push(`${key} = ${value}`)
   }

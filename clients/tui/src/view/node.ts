@@ -17,8 +17,19 @@ import { type Line, type Style, clip, cutTo, oneRow, span, width, wrap } from ".
 /** What this renderer draws. */
 export const COMPONENTS: readonly string[] = ["Text", "Row", "Column", "Stack", "Box", "Spacer"]
 
-/** The most rows a view or any node in it is drawn, unless the rows given are more. */
+/**
+ * The most rows a view draws, unless the rows given are more. It is a
+ * budget, not a per-node cap: the children of a Column or Box and its
+ * borders share it, so many tall children cannot add up to more.
+ */
 export const MAX_VIEW_ROWS = 1000
+
+/**
+ * The most cells one render draws, over all nodes and levels. Layers of a
+ * Stack overlap, so they cannot share rows; this bounds them (and deep
+ * trees) instead. Once used, the nodes left draw no rows.
+ */
+export const MAX_VIEW_CELLS = 4_000_000
 
 export interface RenderOptions {
   /** Exactly this many rows: cut or padded. Without it, as many as the view needs. */
@@ -53,6 +64,8 @@ interface Ctx {
   mono: boolean
   /** Each node drawn once per size in a render: a parent may draw a child twice to size it. */
   memo?: WeakMap<object, Map<string, Drawn>>
+  /** The cells this render may still draw (`MAX_VIEW_CELLS` to start). */
+  cells?: number
 }
 
 interface Drawn {
@@ -62,14 +75,14 @@ interface Drawn {
 
 /** `tree` drawn `columns` wide. */
 export function renderView(tree: ViewNode, columns: number, options: RenderOptions = {}): Rendered {
-  const ctx: Ctx = { known: new Set(options.components ?? COMPONENTS), mono: options.color === "none", memo: new WeakMap() }
+  const ctx: Ctx = { known: new Set(options.components ?? COMPONENTS), mono: options.color === "none", memo: new WeakMap(), cells: MAX_VIEW_CELLS }
   columns = Math.max(0, Math.floor(columns))
   const rows = options.rows === undefined ? undefined : Math.max(0, Math.floor(options.rows))
   if (!visible(tree)) {
     const empty = grid(columns, rows ?? 0)
     return { lines: toLines(empty), columns, hits: [], owners: ownersOf(empty) }
   }
-  const { g, hits } = draw(tree, [], columns, rows, ctx)
+  const { g, hits } = draw(tree, [], columns, rows, ctx, Math.max(rows ?? 0, MAX_VIEW_ROWS))
   if (rows !== undefined && g.rows.length !== rows) {
     const exact = grid(columns, rows)
     blit(exact, g, 0, 0)
@@ -275,45 +288,51 @@ function textWidth(text: string): number {
 
 // Drawing
 
-/** `node` drawn `w` wide, and `h` rows high when given (else as high as it needs). */
-function draw(node: ViewNode, path: number[], w: number, h: number | undefined, ctx: Ctx): Drawn {
-  const key = `${path.join(",")}:${w}:${h ?? ""}`
+/**
+ * `node` drawn `w` wide, and `h` rows high when given (else as high as it
+ * needs); `max` is the most rows it and everything under it may draw.
+ */
+function draw(node: ViewNode, path: number[], w: number, h: number | undefined, ctx: Ctx, max: number): Drawn {
+  const key = `${path.join(",")}:${w}:${h ?? ""}:${max}`
   const seen = ctx.memo?.get(node)?.get(key)
   if (seen) return seen
-  const out = drawNode(node, path, w, h, ctx)
+  if (ctx.cells !== undefined && ctx.cells <= 0) return { g: grid(w, 0), hits: [] }
+  const out = drawNode(node, path, w, h === undefined ? undefined : Math.min(h, max), ctx, Math.max(0, max))
   if (ctx.memo) {
     let sizes = ctx.memo.get(node)
     if (!sizes) ctx.memo.set(node, (sizes = new Map()))
     sizes.set(key, out)
   }
+  // A row with no columns is still a row to hold.
+  if (ctx.cells !== undefined) ctx.cells -= Math.max(1, w) * out.g.rows.length
   return out
 }
 
-function drawNode(node: ViewNode, path: number[], w: number, h: number | undefined, ctx: Ctx): Drawn {
+function drawNode(node: ViewNode, path: number[], w: number, h: number | undefined, ctx: Ctx, max: number): Drawn {
   const p = props(node)
   const own: Hit = { path, x: 0, y: 0, w, h: 0 }
   let out: Drawn
   switch (kind(node, ctx)) {
     case "Text":
-      out = drawText(str(p.text) ?? "", p, w, h, ctx)
+      out = drawText(str(p.text) ?? "", p, w, h, ctx, max)
       break
     case "Spacer":
       out = { g: grid(w, h ?? 0), hits: [] }
       break
     case "Row":
-      out = drawRow(node, path, w, h, ctx)
+      out = drawRow(node, path, w, h, ctx, max)
       break
     case "Column":
-      out = drawColumn(node, path, w, h, ctx)
+      out = drawColumn(node, path, w, h, ctx, max)
       break
     case "Stack":
-      out = drawStack(node, path, w, h, ctx)
+      out = drawStack(node, path, w, h, ctx, max)
       break
     case "Box":
-      out = drawBox(node, path, w, h, ctx)
+      out = drawBox(node, path, w, h, ctx, max)
       break
     default:
-      out = drawText(fallbackText(node), p, w, h, ctx)
+      out = drawText(fallbackText(node), p, w, h, ctx, max)
   }
   own.h = out.g.rows.length
   // The cells no child drew are this node's own.
@@ -321,12 +340,12 @@ function drawNode(node: ViewNode, path: number[], w: number, h: number | undefin
   return { g: out.g, hits: [own, ...out.hits] }
 }
 
-/** `n` rows, at most the `h` given, or `MAX_VIEW_ROWS` without one. */
-function capRows(n: number, h: number | undefined): number {
-  return Math.min(n, h ?? MAX_VIEW_ROWS)
+/** `n` rows, at most the `h` given and at most the `max` left. */
+function capRows(n: number, h: number | undefined, max: number): number {
+  return Math.max(0, Math.min(n, h ?? max, max))
 }
 
-function drawText(text: string, p: Props, w: number, h: number | undefined, ctx: Ctx): Drawn {
+function drawText(text: string, p: Props, w: number, h: number | undefined, ctx: Ctx, max: number): Drawn {
   const style = textStyle(p, ctx.mono ? "none" : undefined)
   const mode = p.overflow === "wrap" || p.overflow === "clip" ? p.overflow : "ellipsis"
   const rows: Line[] = []
@@ -337,7 +356,7 @@ function drawText(text: string, p: Props, w: number, h: number | undefined, ctx:
     else if (mode === "clip") rows.push(clip(line, w))
     else rows.push([span(cutTo(part, w), style)])
   }
-  const height = h ?? capRows(rows.length, undefined)
+  const height = h ?? capRows(rows.length, undefined, max)
   const g = fromLines(rows.slice(0, height), w)
   while (g.rows.length < height) g.rows.push(new Array(g.w).fill(undefined))
   // A background covers the Text's whole room, not just its characters.
@@ -376,7 +395,9 @@ function place(into: Drawn, child: Drawn, x: number, y: number): void {
   }
 }
 
-function drawRow(node: ViewNode, path: number[], w: number, h: number | undefined, ctx: Ctx): Drawn {
+// Side by side, a Row's children share its columns, so each may take all
+// of `max`: the cells stay within `w` by `max` (and `MAX_VIEW_CELLS`).
+function drawRow(node: ViewNode, path: number[], w: number, h: number | undefined, ctx: Ctx, max: number): Drawn {
   const p = props(node)
   const kids = shown(node)
   const gap = cells(p.gap)
@@ -387,8 +408,8 @@ function drawRow(node: ViewNode, path: number[], w: number, h: number | undefine
   )
   const drawn = kids.map((c, i) => {
     const ch = length(props(c.node).height)
-    const rows = typeof ch === "number" ? capRows(ch, h) : ch === "fill" ? h : undefined
-    return draw(c.node, [...path, c.index], widths[i]!, rows, ctx)
+    const rows = typeof ch === "number" ? capRows(ch, h, max) : ch === "fill" ? h : undefined
+    return draw(c.node, [...path, c.index], widths[i]!, rows, ctx, max)
   })
   const height = h ?? Math.max(0, ...drawn.map((d) => d.g.rows.length))
   const out: Drawn = { g: grid(w, height), hits: [] }
@@ -409,18 +430,28 @@ function crossWidth(c: ViewNode, w: number, how: Align | undefined, ctx: Ctx): n
   return w
 }
 
-function drawColumn(node: ViewNode, path: number[], w: number, h: number | undefined, ctx: Ctx): Drawn {
+function drawColumn(node: ViewNode, path: number[], w: number, h: number | undefined, ctx: Ctx, max: number): Drawn {
   const p = props(node)
   const how = alignOf(p.align)
-  return stackRows(shown(node), path, w, h, capRows(cells(p.gap), h), how, ctx)
+  return stackRows(shown(node), path, w, h, capRows(cells(p.gap), h, max), how, ctx, max)
 }
 
-/** Children top to bottom; with `h` given, growers share the spare rows and the rest is cut. */
-function stackRows(kids: Child[], path: number[], w: number, h: number | undefined, gap: number, how: Align | undefined, ctx: Ctx): Drawn {
+/**
+ * Children top to bottom; with `h` given, growers share the spare rows and
+ * the rest is cut. Each child gets the rows left of `h` (or `max`) after
+ * those above it; once none are left, the rest are not drawn.
+ */
+function stackRows(kids: Child[], path: number[], w: number, h: number | undefined, gap: number, how: Align | undefined, ctx: Ctx, max: number): Drawn {
   const widths = kids.map((c) => crossWidth(c.node, w, how, ctx))
-  const first = kids.map((c, i) => {
+  const room = h ?? max
+  let used = 0
+  const first = kids.map((c, i): Drawn => {
+    const left = room - used
+    if (left <= 0) return { g: grid(widths[i]!, 0), hits: [] }
     const size = length(props(c.node).height)
-    return draw(c.node, [...path, c.index], widths[i]!, typeof size === "number" ? capRows(size, h) : undefined, ctx)
+    const d = draw(c.node, [...path, c.index], widths[i]!, typeof size === "number" ? capRows(size, h, left) : undefined, ctx, left)
+    used += d.g.rows.length + gap
+    return d
   })
   const gaps = gap * Math.max(0, kids.length - 1)
   let drawn = first
@@ -430,9 +461,9 @@ function stackRows(kids: Child[], path: number[], w: number, h: number | undefin
       kids.map((c, i) => claim(c.node, length(props(c.node).height), () => first[i]!.g.rows.length, ctx)),
       h - gaps,
     )
-    drawn = kids.map((c, i) => (heights[i] === first[i]!.g.rows.length ? first[i]! : draw(c.node, [...path, c.index], widths[i]!, heights[i], ctx)))
+    drawn = kids.map((c, i) => (heights[i] === first[i]!.g.rows.length ? first[i]! : draw(c.node, [...path, c.index], widths[i]!, heights[i], ctx, max)))
   }
-  const total = h ?? capRows(heights.reduce((a, b) => a + b, 0) + gaps, undefined)
+  const total = h ?? capRows(heights.reduce((a, b) => a + b, 0) + gaps, undefined, max)
   const out: Drawn = { g: grid(w, total), hits: [] }
   let y = 0
   drawn.forEach((d, i) => {
@@ -442,13 +473,14 @@ function stackRows(kids: Child[], path: number[], w: number, h: number | undefin
   return out
 }
 
-function drawStack(node: ViewNode, path: number[], w: number, h: number | undefined, ctx: Ctx): Drawn {
+/** Layers over each other, each within `max`; `MAX_VIEW_CELLS` bounds how many are drawn. */
+function drawStack(node: ViewNode, path: number[], w: number, h: number | undefined, ctx: Ctx, max: number): Drawn {
   const how = alignOf(props(node).align)
   const drawn = shown(node).map((c) => {
     const cw = crossWidth(c.node, w, how, ctx)
     const size = length(props(c.node).height)
-    const rows = typeof size === "number" ? capRows(size, h) : size === "fill" ? h : undefined
-    return { d: draw(c.node, [...path, c.index], cw, rows, ctx), cw }
+    const rows = typeof size === "number" ? capRows(size, h, max) : size === "fill" ? h : undefined
+    return { d: draw(c.node, [...path, c.index], cw, rows, ctx, max), cw }
   })
   const height = h ?? Math.max(0, ...drawn.map(({ d }) => d.g.rows.length))
   const out: Drawn = { g: grid(w, height), hits: [] }
@@ -468,15 +500,16 @@ function boxFrame(p: Props): { edge: number; pad: number } {
   return { edge, pad }
 }
 
-function drawBox(node: ViewNode, path: number[], w: number, h: number | undefined, ctx: Ctx): Drawn {
+function drawBox(node: ViewNode, path: number[], w: number, h: number | undefined, ctx: Ctx, max: number): Drawn {
   const p = props(node)
   const box = boxFrame(p)
   // Under two rows there is no room for a top and bottom border: the children only.
-  const edge = h !== undefined && h < 2 ? 0 : box.edge
+  const edge = (h ?? max) < 2 ? 0 : box.edge
   const pad = box.pad
   const inner = Math.max(0, w - 2 * edge - 2 * pad)
   const innerH = h === undefined ? undefined : Math.max(0, h - 2 * edge)
-  const body = stackRows(shown(node), path, inner, innerH, 0, undefined, ctx)
+  // The borders come out of the rows the body may use.
+  const body = stackRows(shown(node), path, inner, innerH, 0, undefined, ctx, max - 2 * edge)
   const bodyH = body.g.rows.length
   const out: Drawn = { g: grid(w, bodyH + 2 * edge), hits: [] }
   if (edge) {

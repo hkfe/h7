@@ -229,6 +229,29 @@ test("heights and gaps are capped: at the rows given, or MAX_VIEW_ROWS without t
   expect(performance.now() - start).toBeLessThan(500)
 })
 
+test("the row cap is one budget for the whole view: many tall children draw in time", () => {
+  const tall = "x\n".repeat(2000)
+  const kids = (make: () => ViewNode) => Array.from({ length: 400 }, make)
+  const start = performance.now()
+  expect(draw(n("Column", {}, kids(() => txt(tall))), 80).length).toBe(MAX_VIEW_ROWS)
+  expect(draw(n("Column", {}, kids(() => n("Spacer", { height: 1e6 }))), 80).length).toBe(MAX_VIEW_ROWS)
+  expect(draw(n("Column", {}, kids(() => n("Column", {}, [txt(tall)]))), 80).length).toBe(MAX_VIEW_ROWS)
+  expect(draw(n("Stack", {}, kids(() => n("Spacer", { height: 1e6 }))), 80).length).toBe(MAX_VIEW_ROWS)
+  expect(draw(n("Row", {}, kids(() => n("Spacer", { height: 1e6 }))), 80).length).toBe(MAX_VIEW_ROWS)
+  // Wider than the Row: most get no columns, and still cost their rows.
+  expect(draw(n("Row", {}, kids(() => txt(tall, { width: 80 }))), 80).length).toBe(MAX_VIEW_ROWS)
+  expect(draw(n("Stack", {}, kids(() => n("Column", {}, kids(() => txt(tall))))), 80).length).toBe(MAX_VIEW_ROWS)
+  expect(performance.now() - start).toBeLessThan(1000)
+})
+
+test("a Box's borders come out of the row budget: it never draws more than MAX_VIEW_ROWS", () => {
+  expect(draw(n("Box", {}, [txt("a", { height: 5000 })]), 6).length).toBe(MAX_VIEW_ROWS)
+  expect(draw(n("Box", {}, [txt("x\n".repeat(5000))]), 6).length).toBe(MAX_VIEW_ROWS)
+  const lines = draw(n("Box", {}, Array.from({ length: 300 }, () => n("Spacer", { height: 1e6 }))), 6)
+  expect(lines.length).toBe(MAX_VIEW_ROWS)
+  expect(lines.at(-1)).toBe("╰────╯")
+})
+
 test("a malformed tree draws what it can and never throws", () => {
   const bad = { t: "Row", p: { gap: "wide", align: 7 }, c: [{ t: "Text", p: null }, { t: 5 }, txt("ok")] } as unknown as ViewNode
   expect(draw(bad, 4)).toEqual(["ok  "])
