@@ -437,6 +437,17 @@ test("line endings a diff or a file does not show are said", () => {
   expect(write("abc")).toContain("no newline at the end")
   expect(write("abc\r\n")).toContain("line endings: CRLF")
   expect(write("abc\n")).not.toContain("line endings")
+  // Two edits of one text that differ only in which line keeps its CRLF draw two pages.
+  expect(edit("a\r\nb\r\n", "a\nb\r\n")).not.toBe(edit("a\r\nb\r\n", "a\r\nb\n"))
+  expect(edit("a\r\nb\r\n", "a\nb\r\n")).toContain("CRLF ends the new text's line 2")
+  expect(edit("a\r\nb\n", "a\nb\r\n")).toContain("CRLF ends the old text's line 1; CRLF ends the new text's line 2")
+  // Every line CRLF ends, past the eighth too.
+  const many = (last: string) => write(`${"x\r\n".repeat(20)}y\n${last}`)
+  expect(many("z\r\n")).not.toBe(many("z\n"))
+  expect(many("z\r\n")).toContain("CRLF ends its lines 1-20, 22")
+  const notebook = (new_source: string) => approvalPage({ kind: "approval", requestId: "r", tool: "NotebookEdit", input: { notebook_path: "a.ipynb", new_source } }, "").text()
+  expect(notebook("a\r\nb")).toContain("the new source: line endings: CRLF")
+  expect(notebook("a\r\nb")).not.toBe(notebook("a\nb"))
 })
 
 test("a running tool's page says what it does not keep, and is made again when the result comes", async () => {
@@ -676,10 +687,13 @@ test("on rejoin, a card whose request now asks another thing is a new card", asy
   press(w.app, key("enter"))
   await Bun.sleep(20)
   expect(sent(w, "session.approve")).toEqual([])
-  // The same request again keeps what was typed: Enter opened the confirmation.
+  // The same cut request again may be another one cut the same: what was typed goes.
   type(w.app, "allow")
   app.show(session, [{ kind: "approval_needed", request_id: "r1", tool: "Bash", input: { command: "rm -rf /" }, cut: true }])
-  expect((w.app.cards[0] as { confirm?: { typed: string } }).confirm?.typed).toBe("allow")
+  expect((w.app.cards[0] as { confirm?: unknown }).confirm).toBeUndefined()
+  press(w.app, key("enter"))
+  await Bun.sleep(20)
+  expect(sent(w, "session.approve")).toEqual([])
 })
 
 test("another thread's card with the same request id waits out the guard", async () => {
@@ -759,6 +773,14 @@ test("a hit on screen stays on screen when the window narrows", () => {
   expect(view(p, 40, 12).join("\n")).toContain("needle")
 })
 
+test("a hit at the end stays on screen when the window narrows and the end moves", () => {
+  const p = new Pager("t", [...numbered(30).split("\n").map((text) => ({ text })), { text: "needle" }, { text: "word ".repeat(100) }])
+  view(p, 200, 12)
+  for (const k of [char("/"), ...[..."needle"].map((c) => char(c)), key("enter")]) p.key(k, 10)
+  expect(view(p, 200, 12).join("\n")).toContain("needle")
+  expect(view(p, 40, 12).join("\n")).toContain("needle")
+})
+
 test("each row's hits are found once per query, not once per row drawn", () => {
   const p = new Pager("t", Array.from({ length: 10000 }, (_, i) => ({ text: `row ${i}` })))
   p.query = "x".repeat(2000)
@@ -826,6 +848,15 @@ test("the approval box offers ctrl+o for an input it does not draw", () => {
   // A character it does not draw.
   expect(box("Bash", { command: "ls\u200B -la" })).toContain("ctrl+o see all")
   expect(box("Bash", { command: "ls -la" })).not.toContain("ctrl+o")
+  // An emoji's variation selector and joiners are how it is drawn: not escapes.
+  for (const emoji of ["\u2764\uFE0F", "\u{1F468}\u200D\u{1F4BB}", "\u{1F3F3}\uFE0F\u200D\u{1F308}"]) {
+    expect(box("Bash", { command: `echo ${emoji}` })).not.toContain("ctrl+o")
+    expect(view(approvalPage({ kind: "approval", requestId: "r", tool: "Bash", input: { command: `echo ${emoji}` } }, ""), 80, 12).join("\n")).not.toContain("<U+")
+  }
+  // A joiner or selector not in an emoji still is.
+  expect(box("Bash", { command: "a\u200Db" })).toContain("ctrl+o see all")
+  expect(box("Bash", { command: "a\uFE0F" })).toContain("ctrl+o see all")
+  expect(box("Bash", { command: "\u{1F468}\u200D" })).toContain("ctrl+o see all")
 })
 
 test("in a short window a cut approval keeps its cut note, its options, and the keys that answer", async () => {
@@ -861,6 +892,20 @@ test("a reconnect keeps an approval's edit while the replay replaces its request
   expect(w.app.editing).toBe("r1")
 })
 
+test("a reconnect keeps an approval's edit when the replay has an earlier turn's end", async () => {
+  for (const end of [{ kind: "turn_ended", context_used: 0, context_window: 0, cost_usd: 0 }, { kind: "ended" }]) {
+    w?.close()
+    w = await world()
+    serverSays(w, { kind: "approval_needed", request_id: "r1", tool: "Write", input: { file_path: "x", content: "abc" } })
+    w.advance(5 * GUARD_MS)
+    press(w.app, char("e"))
+    expect(w.app.editing).toBe("r1")
+    const app = w.app as unknown as { show(session: unknown, transcript: unknown[]): void }
+    app.show({ ...w.app.session!, busy: true, waiting: true }, [end, { kind: "approval_needed", request_id: "r1", tool: "Write", input: { file_path: "x", content: "abc" } }])
+    expect(w.app.editing).toBe("r1")
+  }
+})
+
 test("a tool's page shows the patch Codex asked about, not its first draft", () => {
   const t = new Transcript()
   t.apply({ kind: "tool_call", id: "p", name: "Patch", input: { changes: [{ path: "notes", diff: "first\n" }] } })
@@ -872,11 +917,39 @@ test("a tool's page shows the patch Codex asked about, not its first draft", () 
   expect(tool.input).toEqual({ changes: [{ path: "notes", diff: "revised\n" }] })
 })
 
+test("an open tool page shows the patch Codex revised when it asks", async () => {
+  w = await world()
+  serverSays(w, { kind: "tool_call", id: "p", name: "Patch", input: { changes: [{ path: "notes", diff: "first\n" }] } })
+  press(w.app, char("o", { alt: true }))
+  expect(w.app.pager?.text()).toContain("first")
+  serverSays(w, { kind: "approval_needed", request_id: "codex-n2", tool: "Patch", tool_use_id: "p", input: { changes: [{ path: "notes", diff: "revised\n" }] } })
+  expect(w.app.pager?.text()).toContain("revised")
+  expect(w.app.pager?.text()).not.toContain("first")
+})
+
+test("search finds the escapes an approval's page draws", () => {
+  const p = approvalPage({ kind: "approval", requestId: "r", tool: "Bash", input: { command: "a\tb\u200Bc" } }, "")
+  // The command's row: the note above it shows escapes too.
+  const command = p.text().split("\n").length - 1
+  const search = (q: string) => {
+    for (const k of [char("/"), ...[...q].map((c) => char(c)), key("enter")]) p.key(k, 10)
+    return p.hits().filter((h) => h.row === command)
+  }
+  expect(search("\\t")).toEqual([{ row: command, at: 1 }])
+  expect(search("u+200b")).toEqual([{ row: command, at: 3 }])
+  // A hit across an escape and the text after it.
+  expect(search("\\tb")).toEqual([{ row: command, at: 1 }])
+})
+
 test("a failed edit says its line is not known", () => {
   const tool: Tool = { id: "t", name: "Edit", input: { file_path: "a.txt", old_string: "x", new_string: "y" }, result: { output: "String not found", isError: true }, ended: true }
   const text = toolPage(tool, "").text()
   expect(text).toContain("@@ line not known")
   expect(text).not.toContain("@@ line 1")
+  // A deletion that worked: its text is gone, so where it was is not known either.
+  const deleted = toolPage({ ...tool, input: { file_path: "a.txt", old_string: "x\n", new_string: "" }, result: { output: "The file a.txt has been updated.", isError: false } }, "").text()
+  expect(deleted).toContain("@@ line not known")
+  expect(deleted).not.toContain("@@ line 1")
 })
 
 test("a search hit stays on screen when a running tool's full output replaces its tail", () => {
@@ -903,6 +976,23 @@ test("stepping from a main-chat tool stays in the main chat while a subagent's i
   ;(w.app as unknown as { viewing: string }).viewing = "a1"
   press(w.app, key("left"))
   expect(w.app.pager?.text()).toContain("echo main one")
+})
+
+test("in a window too narrow for a subagent's view, a click on a cut row opens the main chat's tool", async () => {
+  w = await world()
+  serverSays(w, { kind: "tool_call", id: "m1", name: "Bash", input: { command: "echo main" } })
+  serverSays(w, { kind: "agent", agent: { id: "a1", n: 1, name: "helper", kind: "task", state: "running", started_at: 0, tools: 0, tokens: 0, todos: [] } })
+  serverSays(w, { kind: "agent_event", agent_id: "a1", index: 0, event: { kind: "tool_call", id: "s1", name: "Bash", input: { command: "echo agent" } } })
+  ;(w.app as unknown as { viewing: string }).viewing = "a1"
+  const at = w.app.transcript.items.findIndex((i) => i.kind === "tool")
+  screen(w.app, 15, 24)
+  w.app.click(at, true)
+  expect(w.app.pager?.text()).toContain("echo main")
+  // Wide enough, the subagent's chat is drawn and clicked.
+  press(w.app, char("q"))
+  screen(w.app, 80, 24)
+  w.app.click(0, true)
+  expect(w.app.pager?.text()).toContain("echo agent")
 })
 
 test("a drag in the pager leaves the chat following", async () => {

@@ -89,8 +89,8 @@ function layout(app: App, columns: number, rows: number, now: number): Screen {
   }
   const script = app.screenOnTop()
   if (script) return pluginScreen(app, script, columns, rows, now)
-  const viewing = app.agentOf(app.viewing)
-  if (viewing && columns >= 20 && rows >= 8) return agentScreen(app, viewing, columns, rows, now)
+  const viewing = app.agentOf(app.agentShown())
+  if (viewing) return agentScreen(app, viewing, columns, rows, now)
   // Boxes over the chat keep a column clear on each side, when there is room.
   const margin = columns >= 24 ? 1 : 0
   const bw = columns - 2 * margin

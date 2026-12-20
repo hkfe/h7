@@ -264,7 +264,7 @@ export class App {
    */
   private pagerTool: { id: string; nth: number; agent: string | undefined } | undefined
   /** What the tool's page was made from: when its output grows or its result comes, the page is made again. */
-  private pagerFrom: { result: unknown; live: unknown; ended: boolean } | undefined
+  private pagerFrom: { input: unknown; result: unknown; live: unknown; ended: boolean } | undefined
   /** Until when a second Ctrl+C quits. */
   private quitArmed: number | undefined
   /** This folder's latest chats, for the home screen, newest first. */
@@ -482,7 +482,7 @@ export class App {
 
   /** Folds or unfolds one tool or thought, or a folded batch (`batchKey`). */
   toggle(index: number) {
-    if (this.viewing !== undefined) {
+    if (this.agentShown() !== undefined) {
       if (!this.agentExpanded.delete(index)) this.agentExpanded.add(index)
       return this.changed()
     }
@@ -1059,7 +1059,11 @@ export class App {
     // Only a card that still asks the same: a request sent again with its id but asking another thing is a new card.
     this.cards = this.cards.map((card) => {
       const old = kept.get(cardId(card))
-      return old && asked.get(old) === asked.get(card) ? old : card
+      if (!old || asked.get(old) !== asked.get(card)) return card
+      // A cut input is its start and its size: two requests may send the
+      // same. An allow typed for the one before is not kept for this one.
+      if (old.kind === "approval" && old.cut) old.confirm = undefined
+      return old
     })
     // The approval being edited is gone, or asks another thing: the composer gets its draft back.
     const editing = this.editing
@@ -1190,14 +1194,15 @@ export class App {
       case "turn_ended":
         // A subagent may still ask after the main turn ends.
         this.cards = this.cards.filter((card) => card.agentId !== undefined)
-        // An edit of a subagent's card that still waits goes on.
-        if (this.editing !== undefined && !this.cards.some((c) => cardId(c) === this.editing)) this.endEdit()
+        // An edit of a subagent's card that still waits goes on. On a replay
+        // `show` ends the edit once it knows which cards still wait.
+        if (live && this.editing !== undefined && !this.cards.some((c) => cardId(c) === this.editing)) this.endEdit()
         this.context = { used: event.context_used, window: event.context_window }
         this.cost = event.cost_usd
         break
       case "ended":
         this.cards = []
-        this.endEdit()
+        if (live) this.endEdit()
         this.setBusy(false)
         break
       case "status":
@@ -2146,11 +2151,6 @@ export class App {
     this.changed()
   }
 
-  /** The chat in view: a subagent's, or the main one. */
-  private shownTranscript(): Transcript {
-    return this.viewing !== undefined ? this.agentTranscript(this.viewing) : this.transcript
-  }
-
   /**
    * Tool `index` (the newest when none is given) in the pager, whole;
    * left and right then step to the tools before and after it. `agent`:
@@ -2169,7 +2169,7 @@ export class App {
     const id = item.tool.id
     this.pager = toolPage(item.tool, transcript.cwd, true)
     this.pagerTool = { id, nth: transcript.items.slice(0, at).filter((i) => i.kind === "tool" && i.tool.id === id).length, agent }
-    this.pagerFrom = { result: item.tool.result, live: item.tool.live, ended: item.tool.ended }
+    this.pagerFrom = { input: item.tool.input, result: item.tool.result, live: item.tool.live, ended: item.tool.ended }
     this.changed()
   }
 
@@ -2185,11 +2185,13 @@ export class App {
     const transcript = this.pagerTranscript()
     const item = transcript.items[this.pagerToolAt(transcript.items)]
     const from = this.pagerFrom
-    if (item?.kind !== "tool" || (item.tool.result === from?.result && item.tool.live === from?.live && item.tool.ended === from?.ended)) return
-    const page = toolPage(item.tool, transcript.cwd, true)
+    const tool = item?.kind === "tool" ? item.tool : undefined
+    // Its input too: Codex revises a patch when it asks.
+    if (!tool || (tool.input === from?.input && tool.result === from?.result && tool.live === from?.live && tool.ended === from?.ended)) return
+    const page = toolPage(tool, transcript.cwd, true)
     page.follow(this.pager)
     this.pager = page
-    this.pagerFrom = { result: item.tool.result, live: item.tool.live, ended: item.tool.ended }
+    this.pagerFrom = { input: tool.input, result: tool.result, live: tool.live, ended: tool.ended }
   }
 
   /** Where in `items` the tool the pager shows is: the same one of those with its id, else the last; -1 if none. */
@@ -2238,8 +2240,16 @@ export class App {
    * other row folds or unfolds the item.
    */
   click(index: number, seeAll = false) {
-    if (seeAll && this.shownTranscript().items[index]?.kind === "tool") return this.openTool(index)
+    // The chat the screen draws: a window too small for a subagent's view draws the main one.
+    const agent = this.agentShown()
+    const items = (agent !== undefined ? this.agentTranscript(agent) : this.transcript).items
+    if (seeAll && items[index]?.kind === "tool") return this.openToolIn(index, agent)
     this.toggle(index)
+  }
+
+  /** The subagent whose chat the screen draws: none in a window too small for its view, which draws the main chat. */
+  agentShown(): string | undefined {
+    return this.agentOf(this.viewing) && this.size.columns >= 20 && this.size.rows >= 8 ? this.viewing : undefined
   }
 
   /**

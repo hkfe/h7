@@ -113,10 +113,13 @@ async fn a_cut_approval_asked_again_uncut_can_be_edited() {
         .request(json!({"type":"session.send","session_id":id,"text":"write it"}))
         .await
         .unwrap();
-    let first = client.events_until("approval_needed").await;
-    assert_eq!(first.last().unwrap()["event"]["cut"], true);
-    let again = client.events_until("approval_needed").await;
-    let approval = again.last().unwrap()["event"].clone();
+    // The cut one first; a client that falls behind may be sent only the
+    // one that replaced it.
+    let mut approval =
+        client.events_until("approval_needed").await.last().unwrap()["event"].clone();
+    if approval["cut"] == true {
+        approval = client.events_until("approval_needed").await.last().unwrap()["event"].clone();
+    }
     assert_eq!(approval["cut"], Value::Null, "{approval}");
 
     let mut input = approval["input"].clone();

@@ -131,6 +131,43 @@ function fold(text: string): { lower: string; start: number[]; end: number[] } {
   return { lower, start, end }
 }
 
+/**
+ * Where `q` (folded) is in `text` as the page draws it (`reveal`: with
+ * escapes, else a tab as four spaces), each as a range of `text`: a hit in
+ * a drawn escape covers its character.
+ */
+function findShown(text: string, q: string, reveal: boolean): [number, number][] {
+  // What draws other than itself, as `piece` finds it.
+  const unseen = [...text.matchAll(reveal ? UNSEEN : /\t/g)]
+  if (unseen.length === 0) return find(text, q)
+  // The drawn text, and for each of its code units the part of `text` it draws.
+  let drawn = ""
+  const start: number[] = []
+  const end: number[] = []
+  const put = (d: string, from: number, to: number, each: boolean) => {
+    drawn += d
+    for (let i = 0; i < d.length; i++) {
+      start.push(each ? from + i : from)
+      end.push(each ? from + i + 1 : to)
+    }
+  }
+  let from = 0
+  for (const m of unseen) {
+    put(text.slice(from, m.index), from, m.index, true)
+    put(reveal ? escapeOf(m[0]) : "    ", m.index, m.index + m[0].length, false)
+    from = m.index + m[0].length
+  }
+  put(text.slice(from), from, text.length, true)
+  const out: [number, number][] = []
+  for (const [a, b] of find(drawn, q)) {
+    const range: [number, number] = [start[a]!, end[b - 1]!]
+    const last = out[out.length - 1]
+    if (last && range[0] < last[1]) last[1] = Math.max(last[1], range[1])
+    else out.push(range)
+  }
+  return out
+}
+
 /** Where `q` (folded) is in `text`, each as a range of `text`, two apart. */
 function find(text: string, q: string): [number, number][] {
   if (!q) return []
@@ -210,7 +247,7 @@ export class Pager {
       const found: NonNullable<Pager["found"]> = { query: this.query, hits: [], ranges: new Map() }
       if (q) {
         this.rows.forEach((r, row) => {
-          const ranges = find(r.text, q)
+          const ranges = findShown(r.text, q, this.reveal)
           if (ranges.length === 0) return
           found.ranges.set(row, ranges)
           for (const [at] of ranges) found.hits.push({ row, at })
@@ -431,12 +468,13 @@ export class Pager {
     const keepHit = resized && this.hitOnScreen()
     this.size = { columns, rows }
     const layout = this.lay()
+    const max = this.maxTop()
+    this.top = this.atEnd ? max : Math.max(0, Math.min(this.top, max))
+    // Checked where the top now is: at the end, the end moved with the size.
     if (keepHit && !this.hitOnScreen()) {
       this.atEnd = false
       this.showHit(layout)
     }
-    const max = this.maxTop()
-    this.top = this.atEnd ? max : Math.max(0, Math.min(this.top, max))
     const height = Math.max(1, rows - 2)
     const body = layout.lines.slice(this.top, this.top + height)
     const first = layout.owner[this.top] ?? 0
@@ -507,12 +545,14 @@ function drawnKeys(input: Input, kinds: Record<string, Kind>): string[] {
   return Object.keys(kinds).filter((k) => k in input && (Array.isArray(input[k]) ? "array" : typeof input[k]) === kinds[k])
 }
 
+const MIXED = "mixed CRLF and LF"
+
 /** How a text's lines end: CRLF, LF, mixed, or undefined with no line break. */
 function endingOf(text: string): string | undefined {
   const crlf = text.match(/\r\n/g)?.length ?? 0
   const lf = (text.match(/\n/g)?.length ?? 0) - crlf
   if (crlf === 0 && lf === 0) return undefined
-  return crlf === 0 ? "LF" : lf === 0 ? "CRLF" : "mixed CRLF and LF"
+  return crlf === 0 ? "LF" : lf === 0 ? "CRLF" : MIXED
 }
 
 /** Each line break, CRLF or LF, in order. */
@@ -534,9 +574,12 @@ function endings(whole: string, wholeFresh: string): PageRow[] {
   const [old, fresh] = [uncut(whole), uncut(wholeFresh)]
   const out: PageRow[] = []
   const [from, to] = [endingOf(old), endingOf(fresh)]
-  if (from && to && from !== to) out.push(note(`line endings change from ${from} to ${to}`))
-  else if (from === "mixed CRLF and LF" && to === from && breaks(old) !== breaks(fresh)) out.push(note("which lines end in CRLF changes"))
-  else if (!from !== !to && (from ?? to) !== "LF") out.push(note(`${from ? "the old text's" : "the new text's"} line endings: ${from ?? to}`))
+  // Mixed endings name the lines CRLF ends: the rows drawn do not show them.
+  const which = (text: string, kind: string | undefined, whose: string) => (kind === MIXED ? `; CRLF ends ${whose} ${crlfLines(text)}` : "")
+  const both = which(old, from, "the old text's") + which(fresh, to, "the new text's")
+  if (from && to && from !== to) out.push(note(`line endings change from ${from} to ${to}${both}`))
+  else if (from === MIXED && to === from && breaks(old) !== breaks(fresh)) out.push(note(`which lines end in CRLF changes${both}`))
+  else if (!from !== !to && (from ?? to) !== "LF") out.push(note(`${from ? "the old text's" : "the new text's"} line endings: ${from ?? to}${both}`))
   const [a, b] = [finalOf(old), finalOf(fresh)]
   if (old !== whole || fresh !== wholeFresh) return out
   if (!a !== !b) out.push(note(a ? "the final newline is removed" : "a final newline is added"))
@@ -544,14 +587,18 @@ function endings(whole: string, wholeFresh: string): PageRow[] {
   return out
 }
 
-/** The lines of `text` that end in CRLF, counted from 1: at most `max`, then how many more. */
-function crlfLines(text: string, max = 8): string {
-  const at: number[] = []
+/** The lines of `text` that end in CRLF, counted from 1, all of them: runs as ranges, `lines 1-40, 42`. */
+function crlfLines(text: string): string {
+  const runs: [number, number][] = []
+  let n = 0
   text.split("\n").forEach((line, i, all) => {
-    if (i < all.length - 1 && line.endsWith("\r")) at.push(i + 1)
+    if (i === all.length - 1 || !line.endsWith("\r")) return
+    n++
+    const last = runs[runs.length - 1]
+    if (last && last[1] === i) last[1] = i + 1
+    else runs.push([i + 1, i + 1])
   })
-  const more = at.length > max ? `, and ${at.length - max} more` : ""
-  return `${at.length === 1 ? "line" : "lines"} ${at.slice(0, max).join(", ")}${more}`
+  return `${n === 1 ? "line" : "lines"} ${runs.map(([a, b]) => (a === b ? `${a}` : `${a}-${b}`)).join(", ")}`
 }
 
 /**
@@ -563,7 +610,7 @@ function textNotes(whole: string, what = "", final = true): PageRow[] {
   const text = uncut(whole)
   const kind = endingOf(text)
   const of = what ? `${what}: ` : ""
-  if (kind === "mixed CRLF and LF") out.push(note(`${of}line endings: ${kind}; CRLF ends its ${crlfLines(text)}`))
+  if (kind === MIXED) out.push(note(`${of}line endings: ${kind}; CRLF ends its ${crlfLines(text)}`))
   else if (kind && kind !== "LF") out.push(note(`${of}line endings: ${kind}`))
   // Where the server cut it, its end is not known.
   if (final && text && text === whole && !text.endsWith("\n")) out.push(note(`${of}no newline at the end`))
@@ -587,7 +634,8 @@ function diff(edits: unknown[], path: string, starts: number[] | "file", each: b
     }
     const old = str(edit, "old_string")
     const fresh = str(edit, "new_string")
-    const start = starts === "file" ? (path ? startLine(path, old) : 1) : starts[i]
+    // A deletion's new text is nowhere to find: where it was is not known.
+    const start = starts === "file" ? (path ? startLine(path, old) : 1) : fresh === "" ? undefined : starts[i]
     const all = each && edit.replace_all === true ? "   (replace all)" : ""
     out.push({ text: `@@ ${start === undefined ? "line not known" : `line ${start}`}${all}`, style: HEAD })
     append(out, endings(old, fresh))
@@ -649,7 +697,7 @@ function inputRows(tool: string, input: unknown, cwd: string, starts: number[] |
     }
     case "NotebookEdit":
       kinds = { notebook_path: "string", new_source: "string" }
-      rows = [{ text: str(given, "notebook_path"), style: T1 }, { text: "" }, ...text("new_source")]
+      rows = [{ text: str(given, "notebook_path"), style: T1 }, ...textNotes(str(given, "new_source"), "the new source", false), { text: "" }, ...text("new_source")]
       break
     case "ExitPlanMode":
       kinds = { plan: "string" }

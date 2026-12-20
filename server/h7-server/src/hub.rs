@@ -1406,6 +1406,8 @@ impl Hub {
                 } => {
                     let cwd = &live.snapshot.status.cwd;
                     let what = h7_core::one_line(&h7_core::agents::action(tool, input, cwd));
+                    // Sent again with its id: it replaces the one before.
+                    live.asks.retain(|(id, _)| id != request_id);
                     live.asks.push((request_id.clone(), what));
                 }
                 Event::Question {
@@ -1415,6 +1417,7 @@ impl Hub {
                 } => {
                     let first = questions.first().map(|q| q.question.as_str());
                     let what = h7_core::one_line(first.unwrap_or("a question"));
+                    live.asks.retain(|(id, _)| id != request_id);
                     live.asks.push((request_id.clone(), what));
                 }
                 Event::ApprovalResolved { request_id }
@@ -1472,6 +1475,7 @@ impl Hub {
                     } else {
                         live.cut.remove(request_id);
                     }
+                    revise_tool_call(log, &event);
                     log.push(Arc::new(event.clone()));
                 }
                 Event::Agent { agent } => {
@@ -2282,6 +2286,57 @@ fn streams(event: &Event) -> bool {
     )
 }
 
+/// Codex revises a patch before it asks, with no event of its own: the
+/// logged tool call takes what was asked, as a window shows it live, so a
+/// window that attaches later, after the ask is gone, shows the same. Only
+/// the call's own keys, not from an input cut to send, and not once the
+/// tool has its result.
+fn revise_tool_call(log: &mut [Arc<Event>], ask: &Event) {
+    let Event::ApprovalNeeded {
+        tool,
+        input: serde_json::Value::Object(asked),
+        agent_id: None,
+        tool_use_id: Some(use_id),
+        cut: false,
+        ..
+    } = ask
+    else {
+        return;
+    };
+    if log
+        .iter()
+        .any(|e| matches!(&**e, Event::ToolResult { id, .. } if id == use_id))
+    {
+        return;
+    }
+    let Some(call) = log
+        .iter_mut()
+        .rev()
+        .find(|e| matches!(&***e, Event::ToolCall { id, .. } if id == use_id))
+    else {
+        return;
+    };
+    let Event::ToolCall {
+        id,
+        name,
+        input: serde_json::Value::Object(first),
+    } = &**call
+    else {
+        return;
+    };
+    if name != tool {
+        return;
+    }
+    let input = (first.iter())
+        .map(|(k, v)| (k.clone(), asked.get(k).unwrap_or(v).clone()))
+        .collect();
+    *call = Arc::new(Event::ToolCall {
+        id: id.clone(),
+        name: name.clone(),
+        input: serde_json::Value::Object(input),
+    });
+}
+
 fn is_delta(event: &Event) -> bool {
     matches!(event, Event::TextDelta { .. } | Event::ThinkingDelta { .. })
 }
@@ -2370,6 +2425,35 @@ mod tests {
             },
         );
         assert_eq!(texts(&log), [(*notice).clone()]);
+    }
+
+    #[test]
+    fn the_logged_tool_call_takes_the_patch_codex_asked_about() {
+        let call = |diff: &str| Event::ToolCall {
+            id: "p".into(),
+            name: "Patch".into(),
+            input: serde_json::json!({"changes": [{"path": "notes", "diff": diff}]}),
+        };
+        let ask = |input: serde_json::Value, cut: bool| Event::ApprovalNeeded {
+            request_id: "codex-n2".into(),
+            tool: "Patch".into(),
+            input,
+            always: None,
+            always_scopes: None,
+            agent_id: None,
+            tool_use_id: Some("p".into()),
+            cut,
+        };
+        let mut log = vec![Arc::new(call("first\n"))];
+        let revised = serde_json::json!({"changes": [{"path": "notes", "diff": "revised\n"}], "reason": "Add notes"});
+        revise_tool_call(&mut log, &ask(revised, false));
+        assert_eq!(texts(&log), [call("revised\n")]);
+        // A cut input is not what the tool was given.
+        revise_tool_call(
+            &mut log,
+            &ask(serde_json::json!({"changes": "[cut]"}), true),
+        );
+        assert_eq!(texts(&log), [call("revised\n")]);
     }
 
     #[test]

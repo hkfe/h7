@@ -60,9 +60,11 @@ export function plain(line: Line): string {
  * Characters that draw as nothing, or as something they are not: tabs and
  * other controls, bidi controls, zero-width and other format characters,
  * variation selectors, Hangul fillers and all else Unicode says may be
- * ignored, line and paragraph separators.
+ * ignored, line and paragraph separators. Not those an emoji is drawn
+ * with: U+FE0F after a pictograph, and a joiner between two (as in 👨‍💻).
  */
-export const UNSEEN = /[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u2028\u2029]/gu
+export const UNSEEN =
+  /(?!(?<=\p{Extended_Pictographic})\uFE0F)(?!(?<=\p{Extended_Pictographic}\uFE0F?\p{Emoji_Modifier}?)\u200D(?=\p{Extended_Pictographic}))[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u2028\u2029]/gu
 
 /** True when `text` has a character that draws as nothing, or as something else. */
 export const hasUnseen = (text: string): boolean => new RegExp(UNSEEN.source, "u").test(text)
