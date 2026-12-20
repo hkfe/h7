@@ -249,7 +249,10 @@ fn v1_method(method: &str) -> Option<(&'static str, &'static str)> {
         "todos" => (SESSION, "v2 has the live field .Todos"),
         "agents" => (SESSION, "v2 has Agents:For(session)"),
         "history" => (SESSION, "v2 has Chat:Transcript(session)"),
-        "meta" => (SESSION, "v2 has Chat:Of(session)"),
+        "meta" | "set_meta" => (
+            SESSION,
+            "per-chat data moves to a Storage store with scope = \"thread\" (Storage:GetStore or GetRecord, keyed by the chat id)",
+        ),
         "fork" => (SESSION, "v2 has Chat:Fork(session, opts)"),
         "off" => (
             "event handle",
@@ -686,9 +689,11 @@ impl Rewrite<'_> {
     /// that `h7.require`d this one; v2 shares it through `Plugins:Export`.
     fn exported(&mut self, at: usize) {
         self.found.exports = true;
+        self.use_service("Plugins");
+        let plugins = self.local("Plugins");
         self.todo(
             at,
-            "v1 handed this value to the plugins that h7.require this one: in v2 call Plugins:Export(value) at load, declare `export type Exports` in src/exports.luau and [exports] in plugin.toml",
+            format!("v1 handed this value to the plugins that h7.require this one: in v2 call {plugins}:Export(value) at load, declare `export type Exports` in src/exports.luau and [exports] in plugin.toml"),
         );
     }
 
@@ -1750,6 +1755,10 @@ impl Rewrite<'_> {
                             format!("{var}.Window:OpenSession({sessions}:Get("),
                         );
                         self.edit(id.end, call.close.1, "))");
+                        self.todo(
+                            chain.start,
+                            format!("{sessions}:Get returns nil for an unknown id and {var}.Window:OpenSession takes a Session: check the result for nil first (--!strict rejects it as is)"),
+                        );
                     }
                     _ => self.todo(
                         chain.start,
@@ -1988,7 +1997,13 @@ impl Rewrite<'_> {
             self.edit(start, end, format!("{var}.Args"));
         } else if s.ctx.as_deref() == Some(name) {
             match s.kind {
-                Kind::Invocation => self.edit(start, end, var.clone()),
+                Kind::Invocation => {
+                    self.edit(start, end, var.clone());
+                    self.todo(
+                        start,
+                        format!("`{name}` (the v1 ctx) passed on is now the Invocation `{var}`: it has only Window, Session, Args and Row, so update the code that reads ctx.notify, ctx.session or ctx.window from it"),
+                    );
+                }
                 Kind::Event => self.todo(
                     start,
                     format!("`{name}` (the v1 ctx) is gone: pass `{var}` instead"),
@@ -2347,7 +2362,28 @@ mod tests {
         );
         assert_eq!(found.scopes["windows"], BTreeSet::from(["drive"]));
         assert!(!found.services.contains("windows"));
-        assert!(!out.contains(TODO), "{out}");
+        assert!(
+            out.contains("TODO(migrate): Sessions:Get returns nil for an unknown id"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_forwarded_ctx_becomes_inv_with_a_todo() {
+        let (out, _) = run("h7.command(\"wt\", \"Worktrees\", function(args, ctx)\n  \
+             show(ctx, args)\nend)\n");
+        assert!(out.contains("  show(inv, inv.Args)"), "{out}");
+        assert!(
+            out.contains("TODO(migrate): `ctx` (the v1 ctx) passed on is now the Invocation `inv`"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn meta_points_to_a_thread_store() {
+        let (out, _) = run("local function f(s)\n  s:meta()\nend\n");
+        assert!(out.contains("scope = \"thread\""), "{out}");
+        assert!(!out.contains("Chat:Of"), "{out}");
     }
 
     #[test]
@@ -2644,11 +2680,13 @@ mod tests {
             "h7.key(\"idle\", \"screensaver\", function(ctx)\n  draw(ctx)\nend, { after_ms = 300000 })\n",
         );
         assert!(
-            out.contains("Input:Idle({ AfterMs = 300000, Run = function(inv)\n  draw(inv)\nend })"),
+            out.contains("Input:Idle({ AfterMs = 300000, Run = function(inv)\n"),
             "{out}"
         );
+        assert!(out.contains("  draw(inv)\nend })"), "{out}");
         assert!(found.keys.is_empty() && found.services.contains("input"));
-        assert!(!out.contains("Input:Map") && !out.contains(TODO), "{out}");
+        assert!(!out.contains("Input:Map"), "{out}");
+        assert!(out.contains("passed on is now the Invocation"), "{out}");
 
         let (out, _) = run("h7.key(\"idle\", \"x\", function() end)\n");
         assert!(
@@ -3018,8 +3056,34 @@ mod tests {
         let (out, found) = rewrite("local m = {}\nreturn m\n", &plugin).unwrap();
         assert!(found.exports);
         assert!(out.contains("Plugins:Export(value)"), "{out}");
+        assert!(found.services.contains("plugins"));
+        assert!(
+            out.contains("local Plugins = h7:GetService(\"Plugins\")"),
+            "{out}"
+        );
         let (_, found) = run("local m = {}\nreturn m\n");
         assert!(!found.exports, "another module returns its table");
+    }
+
+    #[test]
+    fn a_conditional_return_in_init_exports_it() {
+        let plugin = Plugin {
+            init: true,
+            ..plugin()
+        };
+        let src = "local function f() return 1 end\nif f() then\n  return { a = 1 }\nelse\n  return {}\nend\n";
+        let (out, found) = rewrite(src, &plugin).unwrap();
+        assert!(found.exports);
+        assert!(
+            out.contains("then\n  -- TODO(migrate): v1 handed this value"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_raw_colour_in_a_shorthand_call_gets_a_todo() {
+        let (out, _) = run("local c = paint \"#ff8f40\"\n");
+        assert!(out.contains("raw colour \"#ff8f40\""), "{out}");
     }
 
     #[test]

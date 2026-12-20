@@ -105,12 +105,12 @@ pub fn migrate(dir: &Path, out: Option<&Path>) -> Result<Report, String> {
         // As v1 read it: a folder with only an init.luau is a schema 1
         // plugin named after the folder.
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            let folder = dir.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            let folder = real_name(dir).unwrap_or_default();
             if folder.is_empty() {
                 return Err(format!("{} has no plugin.toml", dir.display()));
             }
             let mut t = Table::new();
-            t.insert("name".into(), Value::from(folder));
+            t.insert("name".into(), Value::from(folder.as_str()));
             t
         }
         Err(e) => return Err(format!("cannot read {}: {e}", manifest_path.display())),
@@ -192,8 +192,13 @@ pub fn migrate(dir: &Path, out: Option<&Path>) -> Result<Report, String> {
         return Err(format!("{} already has a src folder", dir.display()));
     }
     if let Some(link) = folder_link(dir) {
+        let what = if fs::metadata(&link).is_err() {
+            "is a broken link"
+        } else {
+            "links to a folder"
+        };
         return Err(format!(
-            "{} links to a folder: replace the link with a copy, or remove it, and migrate again",
+            "{} {what}: replace the link with a copy, or remove it, and migrate again",
             link.display()
         ));
     }
@@ -229,19 +234,26 @@ pub fn migrate(dir: &Path, out: Option<&Path>) -> Result<Report, String> {
     // A doc is found whatever its case (readme.md); one that is there but
     // cannot be read (not UTF-8) is left alone.
     let existing = |file: &str| -> (String, std::io::Result<Option<String>>) {
-        let found = (fs::read_dir(&target).into_iter().flatten().flatten())
+        let (sub, base) = file.rsplit_once('/').unwrap_or(("", file));
+        let folder = target.join(sub);
+        let found = (fs::read_dir(&folder).into_iter().flatten().flatten())
             .filter_map(|e| e.file_name().into_string().ok())
-            .filter(|n| n.eq_ignore_ascii_case(file))
+            .filter(|n| n.eq_ignore_ascii_case(base))
             .min();
         match found {
             Some(real) => {
-                let text = fs::read_to_string(target.join(&real)).map(Some);
-                (real, text)
+                let text = fs::read_to_string(folder.join(&real)).map(Some);
+                let file = if sub.is_empty() {
+                    real
+                } else {
+                    format!("{sub}/{real}")
+                };
+                (file, text)
             }
             None => (file.to_string(), Ok(None)),
         }
     };
-    match existing("CHANGELOG.md") {
+    match existing(&changelog_path(&table)) {
         (file, Ok(text)) => {
             files.insert(file, changelog(text.as_deref(), &name, &version));
         }
@@ -358,6 +370,45 @@ fn stub_name(tests: &Path) -> String {
         n += 1;
     }
     name
+}
+
+/// The folder's name as the folder itself spells it: on a case-blind
+/// disk, `migrate DEMO` finds `demo/`, and the plugin is `demo`.
+fn real_name(dir: &Path) -> Option<String> {
+    let typed = dir.file_name()?.to_str()?;
+    let parent = match dir.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    let names: Vec<String> = (fs::read_dir(parent).into_iter().flatten().flatten())
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
+    if names.iter().any(|n| n == typed) {
+        return Some(typed.to_string());
+    }
+    let mut same = names.into_iter().filter(|n| n.eq_ignore_ascii_case(typed));
+    match (same.next(), same.next()) {
+        (Some(real), None) => Some(real),
+        _ => Some(typed.to_string()),
+    }
+}
+
+/// Where the manifest says the changelog is (`changelog = "./NEWS.md"`),
+/// relative with `/`; `CHANGELOG.md` when it does not say, or names a
+/// place outside the plugin.
+fn changelog_path(table: &Table) -> String {
+    table
+        .get("changelog")
+        .and_then(Value::as_str)
+        .map(|p| p.replace('\\', "/"))
+        .map(|p| p.trim_start_matches("./").to_string())
+        .filter(|p| {
+            !p.is_empty()
+                && Path::new(p)
+                    .components()
+                    .all(|c| matches!(c, std::path::Component::Normal(_)))
+        })
+        .unwrap_or_else(|| "CHANGELOG.md".into())
 }
 
 /// The first link to a folder (or a junction, or a broken link) under
@@ -931,6 +982,55 @@ mod tests {
         }
         let e = migrate(&dir, Some(&tmp.path().join("out"))).unwrap_err();
         assert!(e.contains("links to a folder"), "{e}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_broken_link_is_called_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = v1(tmp.path(), "demo", true);
+        std::os::unix::fs::symlink(tmp.path().join("gone"), dir.join("old")).unwrap();
+        let e = migrate(&dir, Some(&tmp.path().join("out"))).unwrap_err();
+        assert!(e.contains("old is a broken link"), "{e}");
+    }
+
+    #[test]
+    fn a_folder_typed_in_another_case_keeps_its_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = v1(tmp.path(), "demo", false);
+        fs::write(dir.join("x.luau"), "return 1\n").unwrap();
+        fs::write(dir.join("init.luau"), "local x = h7.require(\"demo/x\")\n").unwrap();
+        let typed = tmp.path().join("DEMO");
+        if !typed.exists() {
+            return; // a case-aware disk: DEMO is another folder
+        }
+        let report = migrate(&typed, Some(&tmp.path().join("out"))).unwrap();
+        assert_eq!(report.name, "demo");
+        let manifest = fs::read_to_string(tmp.path().join("out/plugin.toml")).unwrap();
+        assert!(!manifest.contains("[dependencies]"), "{manifest}");
+    }
+
+    #[test]
+    fn a_declared_changelog_gets_the_entry() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = v1(tmp.path(), "demo", false);
+        fs::write(
+            dir.join("plugin.toml"),
+            "schema = 2\nname = \"demo\"\nversion = \"0.1.0\"\nauthors = [\"me\"]\nchangelog = \"./NEWS.md\"\n",
+        )
+        .unwrap();
+        fs::write(dir.join("NEWS.md"), "# demo\n\n## 0.1.0\n\n- First.\n").unwrap();
+        migrate(&dir, None).unwrap();
+        let news = fs::read_to_string(dir.join("NEWS.md")).unwrap();
+        assert!(
+            news.contains("## 0.2.0") && news.contains("## 0.1.0"),
+            "{news}"
+        );
+        assert!(!dir.join("CHANGELOG.md").exists());
+        assert_eq!(
+            changelog_path(&"changelog = \"../x.md\"".parse().unwrap()),
+            "CHANGELOG.md"
+        );
     }
 
     #[test]

@@ -5,8 +5,8 @@
 
 use full_moon::ast::{
     Ast, Block, Call, Expression, Field, FunctionArgs, FunctionBody, FunctionCall, GenericFor,
-    Index, LastStmt, LocalAssignment, LocalFunction, NumericFor, Parameter, Prefix, Repeat, Suffix,
-    TableConstructor, Var, VarExpression,
+    Index, LastStmt, LocalAssignment, LocalFunction, NumericFor, Parameter, Prefix, Repeat, Stmt,
+    Suffix, TableConstructor, Var, VarExpression,
 };
 use full_moon::node::Node;
 use full_moon::tokenizer::{StringLiteralQuoteType, Token, TokenReference, TokenType};
@@ -144,16 +144,37 @@ pub struct Scan {
 pub fn scan(ast: &Ast) -> Scan {
     let mut scan = Scan::default();
     scan.visit_ast(ast);
-    if let Some(LastStmt::Return(r)) = ast.nodes().last_stmt()
-        && !r.returns().is_empty()
-    {
-        scan.returns = Some(start(r));
-    }
+    scan.returns = top_return(ast.nodes());
     scan.chains.sort_by_key(|c| (c.start, c.end));
     scan.names.sort_by_key(|n| n.start);
     scan.strings.sort_by_key(|s| s.0);
     scan.long.sort();
     scan
+}
+
+/// The first `return <values>` the file's own code runs: at its end, or
+/// inside a top-level `if`, `do` or loop (not inside a function).
+fn top_return(block: &Block) -> Option<usize> {
+    for stmt in block.stmts() {
+        let found = match stmt {
+            Stmt::If(s) => top_return(s.block())
+                .or_else(|| (s.else_if().into_iter().flatten()).find_map(|e| top_return(e.block())))
+                .or_else(|| s.else_block().and_then(top_return)),
+            Stmt::Do(s) => top_return(s.block()),
+            Stmt::While(s) => top_return(s.block()),
+            Stmt::Repeat(s) => top_return(s.block()),
+            Stmt::NumericFor(s) => top_return(s.block()),
+            Stmt::GenericFor(s) => top_return(s.block()),
+            _ => None,
+        };
+        if found.is_some() {
+            return found;
+        }
+    }
+    match block.last_stmt() {
+        Some(LastStmt::Return(r)) if !r.returns().is_empty() => Some(start(r)),
+        _ => None,
+    }
 }
 
 fn start(node: &impl Node) -> usize {
@@ -525,6 +546,15 @@ impl Visitor for Scan {
 
     fn visit_interpolated_string_segment(&mut self, token: &Token) {
         self.long_token(token);
+    }
+
+    /// `f "text"`: a string passed without parentheses.
+    fn visit_function_args(&mut self, node: &FunctionArgs) {
+        if let FunctionArgs::String(token) = node
+            && let Some(text) = string(token)
+        {
+            self.strings.push((start(token), text));
+        }
     }
 
     fn visit_expression(&mut self, node: &Expression) {

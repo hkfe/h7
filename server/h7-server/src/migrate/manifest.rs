@@ -251,6 +251,16 @@ fn load(out: &mut String, table: &Table, found: &Found) {
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let schema = table.get("schema").and_then(Value::as_integer).unwrap_or(1);
+    // Spec §7.3: approvals.narrow forces eager (a narrower must never be
+    // missed).
+    if found
+        .scopes
+        .get("approvals")
+        .is_some_and(|s| s.contains("narrow"))
+    {
+        out.push_str("\n[load]\n# approvals.narrow forces eager loading: keep it\neager = true\n");
+        return;
+    }
     if schema < 2 || !lazy {
         let _ = write!(
             out,
@@ -590,6 +600,17 @@ fn services(out: &mut String, table: &Table, found: &Found, writes_data: bool) {
         if let Some(todo) = &e.todo {
             let _ = writeln!(out, "# {TODO} {key}: {todo}");
         }
+        // `h7 plugin check` allows at most WHY_MAX characters.
+        let why = e.why.as_deref().map(|w| {
+            if w.chars().count() <= WHY_MAX {
+                return w.to_string();
+            }
+            let _ = writeln!(
+                out,
+                "# {TODO} {key}: the v1 reason was cut to {WHY_MAX} characters, the limit: reword it"
+            );
+            w.chars().take(WHY_MAX - 1).chain(['…']).collect()
+        });
         if e.scopes.is_empty() && e.why.is_none() && e.params.is_empty() {
             let _ = writeln!(out, "{key} = \"^2.0\"");
             continue;
@@ -602,7 +623,7 @@ fn services(out: &mut String, table: &Table, found: &Found, writes_data: bool) {
         for (k, v) in &e.params {
             parts.push(format!("{k} = {v}"));
         }
-        if let Some(w) = &e.why {
+        if let Some(w) = &why {
             parts.push(format!("why = {}", Value::from(w.as_str())));
         }
         let _ = writeln!(out, "{key} = {{ {} }}", parts.join(", "));
@@ -611,6 +632,9 @@ fn services(out: &mut String, table: &Table, found: &Found, writes_data: bool) {
         let _ = writeln!(out, "# {TODO} {text}");
     }
 }
+
+/// The longest `why` a service may give (spec §13.2).
+const WHY_MAX: usize = 200;
 
 /// A bare key when it can be one, else quoted.
 fn key(k: &str) -> String {
@@ -796,6 +820,38 @@ mod tests {
             rewrite(&eager, &Found::default())
                 .unwrap()
                 .contains("eager = true")
+        );
+    }
+
+    #[test]
+    fn a_narrower_stays_eager() {
+        let src = "schema = 2\nname = \"d\"\n[load]\nlazy = true\nevents = [\"turn_ended\"]\n";
+        let table: Table = src.parse().unwrap();
+        let mut found = Found::default();
+        found.scopes.insert("approvals", BTreeSet::from(["narrow"]));
+        let out = rewrite(&table, &found).unwrap();
+        assert!(out.contains("eager = true"), "{out}");
+        assert!(
+            !out.contains("eager = false") && !out.contains("drop eager"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_long_reason_is_cut_with_a_todo() {
+        let long = "x".repeat(250);
+        let src = format!(
+            "schema = 2\nname = \"d\"\nversion = \"1.0.0\"\nauthors = [\"h7\"]\n\
+             [permissions]\npresence = \"{long}\"\n"
+        );
+        let table: Table = src.parse().unwrap();
+        let out = rewrite(&table, &Found::default()).unwrap();
+        let parsed: Table = out.parse().unwrap();
+        let why = parsed["services"]["presence"]["why"].as_str().unwrap();
+        assert_eq!(why.chars().count(), 200);
+        assert!(
+            out.contains("presence: the v1 reason was cut to 200"),
+            "{out}"
         );
     }
 
