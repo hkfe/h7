@@ -212,6 +212,12 @@ export class App {
   private transit = 0
   /** When `transit` last went up from 0. */
   private transitFrom = 0
+  /**
+   * The thread a move left while threads only on the way show, with its
+   * cards: what the user did on them (an approval's input being edited)
+   * is kept if the move comes back to it.
+   */
+  private away: { sessionId: string; cards: Card[] } | undefined
   /** Attaches waiting for the one on its way (see `attach`). */
   private queued = 0
   /** `open_agent` moves waiting for the attaches before them (see `openAgentIn`). */
@@ -672,6 +678,8 @@ export class App {
         const whole = await this.fetchWhole(id, sessionId)
         if (!whole || !(await stays()) || !same()) return
       }
+      // `stays` decided before its await gave way: a choice made since is newer.
+      if (this.navs !== nav || this.session?.session_id !== sessionId) return
       this.openAgent(id)
       this.viewBack = this.viewing === id ? back : undefined
     } catch (error) {
@@ -702,6 +710,11 @@ export class App {
    */
   private untransit() {
     this.transit--
+    if (this.transit === 0 && this.away) {
+      // The move ended on another thread: the edit kept for the one it left is over.
+      if (this.away.sessionId !== this.session?.session_id) this.endEdit()
+      this.away = undefined
+    }
     const chat = this.pluginOnTop() === undefined && this.viewing === undefined
     if (this.transit === 0 && chat && (this.burst.heldAt() ?? -1) >= this.transitFrom) {
       this.burst.drop(this.now())
@@ -896,7 +909,10 @@ export class App {
    * goes to (the same session, or a chat or session not known to differ)
    * waits for it, and that one's reply shows: the thread it shows is only
    * on the way, and takes no keys until the later one is done. A new chat,
-   * or another named thread, goes at once, unless one waits already.
+   * or another named thread, goes at once, unless one waits already; one
+   * that goes while the shown thread is only on the way keeps it so until
+   * it is done. If it fails after the one it overtook landed, the
+   * connection goes back to the shown thread (see `send`).
    *
    * The latest move asked for decides: a waiting one that a newer one
    * overtook (it went at once, or waits too) is not sent. Waiters wake
@@ -908,7 +924,16 @@ export class App {
     const heading = this.heading
     const fresh = request.session_id === undefined && request.chat_id === undefined
     const other = heading?.sessionId !== undefined && request.session_id !== undefined && heading.sessionId !== request.session_id
-    if (!heading || (this.queued === 0 && (fresh || other))) return this.send(request)
+    if (!heading || (this.queued === 0 && (fresh || other))) {
+      if (this.transit === 0) return this.send(request)
+      // The shown thread is only on the way (a move that waited is not done): it stays so until this one is done.
+      this.intransit()
+      try {
+        return await this.send(request)
+      } finally {
+        this.untransit()
+      }
+    }
     this.queued++
     this.intransit()
     let waiting = true
@@ -944,6 +969,17 @@ export class App {
     this.lastSent = done
     try {
       await done
+    } catch (error) {
+      // The latest move failed after one it overtook landed: the connection
+      // is on a thread the window does not show, and opening that one would
+      // get no transcript. It goes back to the shown thread, before any
+      // move waiting for this one wakes (they then wait for it).
+      const shown = this.session?.session_id
+      const back = shown !== undefined && this.on !== undefined && this.on !== shown && request.session_id !== shown
+      if (back && n === this.attaches && !this.reconnecting) {
+        void this.send({ type: "session.open", session_id: shown, cwd: this.session?.cwd || this.cwd }).catch(() => undefined)
+      }
+      throw error
     } finally {
       if (this.heading?.n === n) this.heading = undefined
     }
@@ -1031,13 +1067,21 @@ export class App {
     // The same thread again (back after a drop): its cards still waiting
     // keep what the user did on them (an answer half given, an input
     // being edited), as the server still waits on the same requests.
-    const rejoin = before?.session_id === session.session_id
-    const kept = new Map<string, Card>(rejoin ? this.cards.map((card) => [cardId(card), card] as const) : [])
+    // Back to the thread a move left, after threads shown only on the way: the same.
+    const same = before?.session_id === session.session_id
+    const back = !same && this.away?.sessionId === session.session_id ? this.away : undefined
+    const rejoin = same || back !== undefined
+    const kept = new Map<string, Card>((same ? this.cards : (back?.cards ?? [])).map((card) => [cardId(card), card] as const))
+    if (back) this.away = undefined
+    // Left for a thread only on the way (a move waits behind this one): its cards wait for the move's end.
+    else if (!same && before && this.transit > 0) this.away ??= { sessionId: before.session_id, cards: this.cards }
+    // An edit kept for the thread left stays open until the move ends.
+    const holds = this.away !== undefined
     this.session = session
     this.gone.delete(session.session_id)
     this.keepRecord(session)
     this.cards = []
-    if (!rejoin) this.endEdit()
+    if (!rejoin && !holds) this.endEdit()
     // The server replays the session's status and panel pieces after the reply.
     this.views.clearBars()
     this.expanded.clear()
@@ -1061,7 +1105,7 @@ export class App {
     }
     this.cards = this.cards.map((card) => kept.get(cardId(card)) ?? card)
     // The approval being edited is gone: the composer gets its draft back.
-    if (this.editing !== undefined && !this.cards.some((card) => cardId(card) === this.editing)) this.endEdit()
+    if (!holds && this.editing !== undefined && !this.cards.some((card) => cardId(card) === this.editing)) this.endEdit()
     // Another thread's turn has its own clock: a busy one starts a fresh one.
     if (before?.session_id !== session.session_id) {
       this.turnStarted = undefined
@@ -1160,14 +1204,14 @@ export class App {
       case "turn_ended":
         // A subagent may still ask after the main turn ends.
         this.cards = this.cards.filter((card) => card.agentId !== undefined)
-        // An edit of a subagent's card that still waits goes on.
-        if (this.editing !== undefined && !this.cards.some((c) => cardId(c) === this.editing)) this.endEdit()
+        // An edit of a subagent's card that still waits goes on, and one kept for the thread a move left.
+        if (!this.away && this.editing !== undefined && !this.cards.some((c) => cardId(c) === this.editing)) this.endEdit()
         this.context = { used: event.context_used, window: event.context_window }
         this.cost = event.cost_usd
         break
       case "ended":
         this.cards = []
-        this.endEdit()
+        if (!this.away) this.endEdit()
         this.setBusy(false)
         break
       case "status":
@@ -1731,7 +1775,8 @@ export class App {
     }
     if (this.lastInput === 0) this.lastInput = now
     // A running turn or a box waiting on the user is not idle either.
-    if (this.session?.busy || this.cards.length > 0) this.lastInput = now
+    // Nor is a move on its way: the thread shown meanwhile is not the one the key is for.
+    if (this.session?.busy || this.cards.length > 0 || this.transit > 0) this.lastInput = now
     for (const binding of this.bindings) {
       if (binding.after_ms === undefined || this.idleSent.has(binding.key)) continue
       const left = binding.after_ms - (now - this.lastInput)

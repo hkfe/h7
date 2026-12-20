@@ -442,7 +442,25 @@ function holdMoves(w: World) {
     refuse: () => {
       for (const { refuse } of held.splice(0)) refuse()
     },
+    /** Sends the oldest held one (`ok`), or fails it. */
+    next: (ok = true) => {
+      const first = held.shift()!
+      if (ok) first.send()
+      else first.refuse()
+    },
   }
+}
+
+/** The threads the window sends messages to. */
+function watchSends(w: World): string[] {
+  const server = w.app.server
+  const request = server.request.bind(server)
+  const sends: string[] = []
+  server.request = ((r: { type: string; session_id?: string }, attached?: unknown) => {
+    if (r.type === "session.send") sends.push(r.session_id!)
+    return request(r as never, attached as never)
+  }) as typeof server.request
+  return sends
 }
 
 /** A second thread, written in so leaving it keeps it; the window is back on the first. */
@@ -1512,4 +1530,150 @@ test("keys held on the way for an agent's view or a script's form reach it after
     await w.close()
     w = undefined
   }
+})
+
+// B opened by chat id went at once, C waited and went after it, and D went
+// at once while C was on its way: C's end let B take keys while D was
+// still on its way, and Enter sent the draft to B.
+test("a thread shown on the way takes no keys until a third move that went at once lands", async () => {
+  w = await agents()
+  const b = await keptThread(w)
+  const c = await keptThread(w)
+  const d = await keptThread(w)
+  const chat = w.app.threads.get(b)!.chat_id!
+  const moves = holdMoves(w)
+  const sends = watchSends(w)
+  const toB = w.app.open(chat)
+  await waitFor(() => moves.waiting() === 1, "the move to b")
+  const toC = w.app.openSession(c)
+  await Bun.sleep(10)
+  moves.next()
+  await toB
+  await waitFor(() => moves.waiting() === 1, "the move to c")
+  const between = w.app.session!.session_id
+  expect([c, d]).not.toContain(between)
+  const toD = w.app.openSession(d)
+  await waitFor(() => moves.waiting() === 2, "the move to d")
+  moves.next()
+  await toC
+  w.app.composer.set("meant for d")
+  w.advance(GUARD_MS)
+  press(w.app, "enter")
+  await Bun.sleep(20)
+  expect(sends).toEqual([])
+  expect(w.app.composer.text()).toBe("meant for d")
+  expect(w.app.session!.session_id).toBe(between)
+  moves.next()
+  await toD
+  await Bun.sleep(20)
+  expect(w.app.session!.session_id).toBe(d)
+  expect(sends).toEqual([])
+})
+
+// The older open_agent's lookup decided it still stood before its await
+// gave way; a newer open_agent read in the same chunk opened its agent,
+// then the older one opened its own over it.
+test("an older open_agent that resumes after a newer one opened its agent changes nothing", async () => {
+  w = await agents()
+  const known = w.app.agentList()[0]!.id
+  const id = w.app.session!.session_id
+  const app = w.app as unknown as { ui: (m: unknown) => void; event: (m: unknown) => void }
+  app.ui({ type: "ui", ui_id: "u1", piece: { kind: "action", name: "open_agent", arg: "a7" } })
+  app.event({ type: "event", session_id: id, event: { kind: "agent", agent: agentSeven } })
+  app.ui({ type: "ui", ui_id: "u2", piece: { kind: "action", name: "open_agent", arg: known } })
+  expect(w.app.viewing).toBe(known)
+  await Bun.sleep(20)
+  expect(w.app.viewing).toBe(known)
+})
+
+// The approval being edited on A went when B, shown only on the way back
+// to A, came in: A came back with the card but not the edit.
+test("an approval being edited survives a thread shown on the way back to its thread", async () => {
+  w = await agents()
+  const a = w.app.session!.session_id
+  const b = await keptThread(w)
+  const chat = w.app.threads.get(b)!.chat_id!
+  w.advance(GUARD_MS)
+  w.app.composer.set("my draft")
+  press(w.app, { name: "char", char: "e" })
+  const editing = w.app.editing
+  expect(editing).toBeDefined()
+  w.app.composer.set("edited input")
+  const moves = holdMoves(w)
+  const toB = w.app.open(chat)
+  await waitFor(() => moves.waiting() === 1, "the move to b")
+  const back = w.app.openSession(a)
+  await Bun.sleep(10)
+  moves.next()
+  await toB
+  await waitFor(() => moves.waiting() === 1, "the move back")
+  expect(w.app.session!.session_id).not.toBe(a)
+  moves.next()
+  await back
+  await Bun.sleep(20)
+  expect(w.app.session!.session_id).toBe(a)
+  expect(w.app.editing).toBe(editing)
+  expect(w.app.composer.text()).toBe("edited input")
+  press(w.app, "escape")
+  expect(w.app.composer.text()).toBe("my draft")
+})
+
+// B landed but its reply was overtaken by C, which failed: the connection
+// stayed on B while the window showed A, and opening B again got no
+// transcript, so B showed empty.
+test("a move that fails after the one it overtook landed takes the connection back to the shown thread", async () => {
+  w = await agents()
+  const a = w.app.session!.session_id
+  const b = await keptThread(w)
+  const c = await keptThread(w)
+  const moves = holdMoves(w)
+  const toB = w.app.openSession(b)
+  await waitFor(() => moves.waiting() === 1, "the move to b")
+  const toC = w.app.openSession(c).catch((error) => error)
+  await waitFor(() => moves.waiting() === 2, "the move to c")
+  moves.next()
+  await toB
+  moves.next(false)
+  expect(await toC).toBeInstanceOf(Error)
+  await waitFor(() => moves.waiting() === 1, "the move back")
+  moves.next()
+  await Bun.sleep(20)
+  expect(w.app.session!.session_id).toBe(a)
+  expect(w.app.cards.length).toBe(1)
+  const again = w.app.openSession(b)
+  await waitFor(() => moves.waiting() === 1, "the move to b again")
+  moves.next()
+  await again
+  expect(w.app.session!.session_id).toBe(b)
+  expect(w.app.transcript.items.some((i) => i.kind === "user" && i.text === "keep me")).toBe(true)
+})
+
+// The server skips some of an agent's events (usage) but counts them, so
+// visible indices have gaps and `next` is past the last one, not the count.
+test("an agent's events with gaps in their indices show once after a fetch", async () => {
+  w = await agents()
+  const b = await keptThread(w)
+  agentNine(w, b)
+  w.server.play(b, { kind: "agent_event", agent_id: "a9", index: 0, event: { kind: "text", text: "One." } })
+  w.server.play(b, { kind: "agent_event", agent_id: "a9", index: 2, event: { kind: "text", text: "Two." } })
+  await w.app.openSession(b)
+  expect(w.app.agents.has("a9")).toBe(true)
+  const fetch = holdAgentFetch(w)
+  const asked = w.server.received.length
+  w.app.openAgent("a9")
+  await waitFor(fetch.asked, "the fetch")
+  // The reply is built before these come.
+  await waitFor(() => w!.server.received.slice(asked).some((m) => m.type === "session.agent"), "the server")
+  w.server.play(b, { kind: "agent_event", agent_id: "a9", index: 2, event: { kind: "text", text: "Two." } })
+  w.server.play(b, { kind: "agent_event", agent_id: "a9", index: 3, event: { kind: "text", text: "Three." } })
+  w.server.play(b, { kind: "agent_event", agent_id: "a2", index: 100, event: { kind: "text", text: "Marker." } })
+  await waitFor(() => texts(w!, "a2").includes("Marker."), "the held events")
+  let next: number | undefined
+  await fetch.answer((reply) => {
+    next = reply.next
+    return reply
+  })
+  await waitFor(() => texts(w!, "a9").includes("Three."), "the live event")
+  expect(next).toBe(3)
+  expect(texts(w, "a9")).toEqual(["One.", "Two.", "Three."])
 })

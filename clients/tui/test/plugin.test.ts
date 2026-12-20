@@ -159,6 +159,25 @@ test("idle goes once after after_ms without input; a screen gets a tick every ti
   expect(keysSent(w).filter((k) => k === "idle")).toHaveLength(1)
 })
 
+// The idle key went to a thread shown only on the way, and the thread
+// the move ended on never got it.
+test("the idle key waits while a move is on its way", async () => {
+  w = await world(script)
+  await waitFor(() => w!.app.bindings.length > 0, "the bindings")
+  const app = w.app as unknown as { transit: number }
+  const t0 = w.app.now()
+  w.app.timers(t0)
+  app.transit = 1
+  w.app.timers(t0 + 400000)
+  app.transit = 0
+  w.app.timers(t0 + 400001)
+  await Bun.sleep(20)
+  expect(keysSent(w)).toEqual([])
+  w.app.timers(t0 + 700500)
+  await waitFor(() => keysSent(w!).length === 1, "idle")
+  expect(keysSent(w)).toEqual(["idle"])
+})
+
 // The screensaver came up while the user read with the wheel or waited
 // on a box, and covered the box.
 test("the wheel counts as input for the idle key", async () => {

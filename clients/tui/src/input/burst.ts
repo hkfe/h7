@@ -47,7 +47,8 @@ export class Burst {
     this.held += c
     this.last = now
     // Before it is a paste, at most RUN characters are held, so counting them stays cheap.
-    if (!this.paste && ([...this.held].length >= RUN || c === "\r" || c === "\t")) this.paste = true
+    // A run that starts right after a paste was handed on or dropped is that paste going on.
+    if (!this.paste && (goesOn || [...this.held].length >= RUN || c === "\r" || c === "\t")) this.paste = true
     return out
   }
 
