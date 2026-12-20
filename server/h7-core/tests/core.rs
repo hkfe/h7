@@ -954,7 +954,7 @@ fn a_message_sent_mid_turn_waits_for_the_turn_and_busy_holds_until_it_is_answere
         next,
         Event::UserMessage {
             text: "also update the docs".into(),
-            send_id: None,
+            send_id: Some("t2".into()),
         }
     );
     let asked = until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
