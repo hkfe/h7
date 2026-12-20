@@ -1268,12 +1268,13 @@ mod tests {
             .collect();
         assert_eq!(
             texts,
+            // Each place as the TUI draws it: top, status, panels, labels.
             [
                 "\"status\"=\"fix/login\"",
                 "\"status\"=\"1 file\"",
+                "\"panel\"=null",
                 "\"label\"=\"z\"",
                 "\"label\"=\"y\"",
-                "\"panel\"=null",
             ]
         );
     }
