@@ -1,15 +1,18 @@
 # Protocol changes
 
 The protocol between `h7-server` and its clients (`protocol/rust`). A
-server serves its own protocol and the one before it (`MIN_PROTOCOL` to
-`PROTOCOL`); new behaviour within a protocol is gated by a capability a
-client declares (`protocol/rust/src/caps.rs`).
+server serves the protocols from `MIN_PROTOCOL` to `PROTOCOL`; new
+behaviour within a protocol is gated by a capability a client declares
+(`protocol/rust/src/caps.rs`).
 
 ## 8
 
 - Plugin views. The server mounts a tree of nodes in a window
   (`view.mount`: `view`, `window`, `surface`, `rev`, `tree`), changes it
   (`view.patch`: `rev` and `ops`) and takes it down (`view.unmount`).
+  A view's `rev` only grows on a connection: a new mount of an id that
+  was unmounted takes the next `rev`, so an event from the old mount is
+  stale.
   A node is `{t, k?, p, c?}`: its component, key, props and children.
   The wire has this one node type, so a new component or prop is not a
   protocol change.
@@ -49,13 +52,15 @@ client declares (`protocol/rust/src/caps.rs`).
   declaration has a `view` (and never to a client of kind `debug`, which
   is read-only), saying what the client draws: `components`, `surfaces`,
   `anim`, `color` (`none`, `16`, `256`, `truecolor`) and `min_columns`.
-  A `view` that is not an object, or out of its limits (at most 256
-  components and 32 surfaces, names of 1 to 32 characters without
-  control characters) refuses the hello. The 0.5.0 design (§6.6) had
+  A `view` that is `null` is read as absent. One that is not an object,
+  or out of its limits (at most 256 components and 32 surfaces, names of
+  1 to 32 characters without control characters) refuses the hello. The 0.5.0 design (§6.6) had
   these in an object `hello.caps.view`; here `caps` stays a list of
   names, as every other capability is, and what the client draws is
   `declaration.view`. Without the capability, `view.*` requests are
-  `bad_request`. No plugin mounts a view yet, so a view named is
+  `bad_request`, except from a debug client, which gets `forbidden` as
+  for any request that is not read-only (`bad_request` without
+  `errors.v2`). No plugin mounts a view yet, so a view named is
   `not_found` (the error repeats at most 64 characters of its id).
 - `view.*` messages go only to a client granted `view`. A mount larger
   than 256 KiB of JSON is not sent, nor is a view message nesting more

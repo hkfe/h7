@@ -725,6 +725,9 @@ describe("the mock's protocol 8", () => {
       { type: "view.size", window: 1, columns: 120, rows: -1 },
       { type: "view.size", window: 1, columns: 1.5, rows: 40 },
       { type: "view.size", columns: 120, rows: 40 },
+      { type: "view.size", window: 1e20, columns: 120, rows: 40 },
+      { type: "view.size", window: 2 ** 64, columns: 120, rows: 40 },
+      { type: "view.event", view: "v", node: [0], event: "activate", rev: 2 ** 64 },
       { type: "view.resync" },
       { type: "view.resync", view: 5 },
       { type: "view.event", view: "v", node: "0", event: "activate", rev: 1 },
@@ -742,9 +745,14 @@ describe("the mock's protocol 8", () => {
   })
 
   test("a debug client is not granted view: it is read-only", async () => {
-    const debug = { ...declaration(["view", "debug"], { components: ["Text"] }), kind: "debug" }
-    const [hello] = await exchange([{ type: "hello", protocol: 8, min_protocol: 8, client: "t", version: "0", declaration: debug }])
-    expect(hello?.caps ?? []).not.toContain("view")
+    const debug = (caps: string[]) => ({ ...declaration(caps, { components: ["Text"] }), kind: "debug" })
+    const size = { type: "view.size", window: 1, columns: 120, rows: 40 }
+    const v2 = await exchange([{ type: "hello", protocol: 8, min_protocol: 8, client: "t", version: "0", declaration: debug(["view", "errors.v2", "debug"]) }, size])
+    expect(v2[0]).toMatchObject({ type: "hello_ok", caps: ["errors.v2", "debug"] })
+    expect(v2[1]).toMatchObject({ type: "error", code: "forbidden" })
+    const older = await exchange([{ type: "hello", protocol: 8, min_protocol: 8, client: "t", version: "0", declaration: debug(["view", "debug"]) }, size])
+    expect(older[0]).toMatchObject({ type: "hello_ok", caps: ["debug"] })
+    expect(older[1]).toMatchObject({ type: "error", code: "bad_request" })
   })
 
   test("a hello refused for its declaration closes the connection, as h7-server does", async () => {

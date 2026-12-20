@@ -386,7 +386,10 @@ pub enum ServerMessage {
     /// `surface`, as `tree`, at `rev`. One over
     /// [`crate::view::MAX_MOUNT_BYTES`], or with a tree nesting past
     /// [`crate::view::MAX_TREE_NESTING`], is not sent. A mount
-    /// of a view already there replaces it (after `view.resync`).
+    /// of a view already there replaces it (after `view.resync`). A
+    /// view's `rev` only grows on the connection: a new mount of an id
+    /// that was unmounted takes the next `rev`, so events from the old
+    /// mount are stale.
     #[serde(rename = "view.mount")]
     ViewMount {
         view: String,

@@ -89,7 +89,8 @@ export function viewCapsError(view: unknown): string | undefined {
 }
 
 const isU32 = (n: unknown) => Number.isInteger(n) && (n as number) >= 0 && (n as number) < 2 ** 32
-const isU64 = (n: unknown) => Number.isInteger(n) && (n as number) >= 0
+// serde refuses a u64 past 2^64 - 1 (and 1e20, say, is one).
+const isU64 = (n: unknown) => Number.isInteger(n) && (n as number) >= 0 && (n as number) < 2 ** 64
 
 /** As h7-server reads a `view.*` request: why it cannot, if it cannot. */
 export function viewRequestError(m: Record<string, unknown>): string | undefined {
@@ -113,8 +114,8 @@ function cutId(id: string): string {
   return chars.length > 64 ? `${chars.slice(0, 64).join("")}...` : id
 }
 
-/** The capabilities the mock grants, as h7-server's `caps::ALL`. */
-const CAPS = ["ui.screen", "ui.keys", "ui.list", "images", "lanes", "view"]
+/** The capabilities the mock grants: h7-server's `caps::ALL` but `ui.form`. */
+const CAPS = ["ui.screen", "ui.keys", "ui.list", "images", "errors.v2", "lanes", "debug", "view"]
 
 interface Connection {
   socket: Socket
@@ -124,6 +125,8 @@ interface Connection {
   /** The protocol it speaks, and the capabilities it was granted. */
   protocol?: number
   caps?: string[]
+  /** Its declaration's kind is `debug`: it is read-only. */
+  debug?: boolean
   /** The one thread it is on. */
   on?: string
 }
@@ -284,6 +287,7 @@ export class MockServer {
       const draws = spoken >= 8 && m.declaration?.view != null && m.declaration.kind !== "debug"
       const caps = spoken >= 7 ? CAPS.filter((cap) => (m.declaration?.caps ?? []).includes(cap) && (cap !== "view" || draws)) : []
       c.caps = caps
+      c.debug = m.declaration?.kind === "debug"
       const limits = {
         max_line: 16 << 20, backlog: 4 << 20, max_backlog: 64 << 20,
         ...(caps.includes("lanes") ? { in_flight: 64, in_flight_bytes: 32 << 20 } : {}),
@@ -429,6 +433,8 @@ export class MockServer {
         // As the server does: a request it cannot read is refused before anything else.
         const unread = viewRequestError(m as unknown as Record<string, unknown>)
         if (unread) return this.error(c, m.id, "bad_request", unread)
+        // As the server does: a debug client is read-only (`bad_request` without `errors.v2`).
+        if (c.debug) return this.error(c, m.id, c.caps?.includes("errors.v2") ? "forbidden" : "bad_request", "a debug client is read-only")
         // As the server does: no plugin mounts a view yet.
         if (!c.caps?.includes("view")) return this.error(c, m.id, "bad_request", "needs the view capability")
         // A window is its connection: `hello_ok.conn`.
