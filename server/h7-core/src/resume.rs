@@ -1,0 +1,569 @@
+//! "Resume at": a thread that hits the plan's usage limit mid-turn sends
+//! "continue" once the limit resets (spec §18 R7, decision D5).
+//!
+//! It is on by default and always tells the user: a notice when it starts
+//! waiting ("limit reached · resumes at 14:05 · esc cancels"), a note when
+//! it resumes, and one when it gives up. Esc, or a message the user sends,
+//! cancels the wait. A resumed run that fails waits again with a growing
+//! backoff; after [`MAX_FAILURES`] failed runs in a row it stops.
+//!
+//! [`Resume`] is pure: it reads the time only as the `now` (Unix ms) it is
+//! given, and only says what to do ([`Action`]). The session sends, shows
+//! the notices and calls [`Resume::tick`] at [`Resume::due`].
+
+use crate::Event;
+
+/// Failed resumed runs in a row after which it stops.
+pub const MAX_FAILURES: u32 = 3;
+
+/// How long after the reset it sends, so the plan has surely reset.
+pub const GRACE_MS: u64 = 30_000;
+
+/// The wait after the first failed run; it doubles with each further one.
+pub const BACKOFF_MS: u64 = 60_000;
+
+/// What it sends to resume.
+pub const CONTINUE: &str = "continue";
+
+/// What the session should do.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Action {
+    /// It waits to resume at `at_ms` (Unix ms): tell the thread.
+    Waiting { at_ms: u64 },
+    /// Send [`CONTINUE`] now, and tell the thread it resumes.
+    Send,
+    /// It stopped after [`MAX_FAILURES`] failed runs: tell the thread.
+    GaveUp,
+    /// The user cancelled the wait: tell the thread.
+    Cancelled,
+}
+
+impl Action {
+    /// The line the thread shows, with `clock` writing a time (Unix ms)
+    /// as the user reads it, such as `14:05`.
+    pub fn notice(&self, clock: impl Fn(u64) -> String) -> String {
+        match self {
+            Action::Waiting { at_ms } => {
+                format!("limit reached · resumes at {} · esc cancels", clock(*at_ms))
+            }
+            Action::Send => "limit reset · continuing".into(),
+            Action::GaveUp => format!("auto-resume stopped after {MAX_FAILURES} failed runs"),
+            Action::Cancelled => "auto-resume cancelled".into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum State {
+    /// Nothing to resume.
+    Idle,
+    /// It sends at `at_ms`.
+    Waiting { at_ms: u64 },
+    /// It sent [`CONTINUE`]; the run has not ended yet.
+    Running,
+}
+
+/// One thread's auto-resume.
+#[derive(Debug, Clone)]
+pub struct Resume {
+    enabled: bool,
+    state: State,
+    /// A turn runs (the user's, Claude's own or a resumed one).
+    in_turn: bool,
+    /// The last turn ended in an error: a limit reported just after it
+    /// cut it.
+    cut: bool,
+    /// Failed resumed runs in a row.
+    failures: u32,
+}
+
+impl Default for Resume {
+    /// On (decision D5).
+    fn default() -> Resume {
+        Resume::new(true)
+    }
+}
+
+impl Resume {
+    pub fn new(enabled: bool) -> Resume {
+        Resume {
+            enabled,
+            state: State::Idle,
+            in_turn: false,
+            cut: false,
+            failures: 0,
+        }
+    }
+
+    /// Whether it resumes threads at all.
+    pub fn enabled(&self) -> bool {
+        self.enabled
+    }
+
+    /// Turns it on or off; off cancels a wait, quietly.
+    pub fn set_enabled(&mut self, enabled: bool) {
+        self.enabled = enabled;
+        if !enabled {
+            self.reset();
+        }
+    }
+
+    /// When [`Resume::tick`] must be called next (Unix ms), if it waits.
+    pub fn due(&self) -> Option<u64> {
+        match self.state {
+            State::Waiting { at_ms } => Some(at_ms),
+            _ => None,
+        }
+    }
+
+    /// Whether it waits to resume.
+    pub fn waiting(&self) -> bool {
+        matches!(self.state, State::Waiting { .. })
+    }
+
+    /// Follows one of the thread's events, at `now` (Unix ms).
+    pub fn event(&mut self, event: &Event, now: u64) -> Vec<Action> {
+        match event {
+            Event::UserMessage { .. } => {
+                // The user's own message takes over a wait; while running,
+                // it is the one sent to resume.
+                if self.waiting() {
+                    self.reset();
+                }
+                self.in_turn = true;
+                self.cut = false;
+                Vec::new()
+            }
+            Event::TextDelta { .. }
+            | Event::ThinkingDelta { .. }
+            | Event::ThinkingStarted
+            | Event::Thinking { .. }
+            | Event::Text { .. }
+            | Event::ToolCall { .. } => {
+                self.in_turn = true;
+                Vec::new()
+            }
+            Event::Limits(limits) if limits.limited => self.limited(limits.resets_at_ms, now),
+            Event::TurnEnded { is_error, .. } => {
+                self.in_turn = false;
+                self.cut = *is_error;
+                match self.state {
+                    State::Running if *is_error => self.failed(None, now),
+                    State::Running => {
+                        self.reset();
+                        Vec::new()
+                    }
+                    _ => Vec::new(),
+                }
+            }
+            Event::Ended { .. } => {
+                self.in_turn = false;
+                match self.state {
+                    State::Running => self.failed(None, now),
+                    _ => Vec::new(),
+                }
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// The time is `now` (Unix ms): [`Action::Send`] once the wait is
+    /// over.
+    pub fn tick(&mut self, now: u64) -> Vec<Action> {
+        match self.state {
+            State::Waiting { at_ms } if at_ms <= now => {
+                self.state = State::Running;
+                vec![Action::Send]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Esc: cancels the wait, or makes a resumed run that is stopped not
+    /// count as failed.
+    pub fn cancel(&mut self) -> Vec<Action> {
+        let was = self.state;
+        self.reset();
+        match was {
+            State::Waiting { .. } => vec![Action::Cancelled],
+            _ => Vec::new(),
+        }
+    }
+
+    /// Sending [`CONTINUE`] failed at `now`: a failed run.
+    pub fn send_failed(&mut self, now: u64) -> Vec<Action> {
+        match self.state {
+            State::Running => self.failed(None, now),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The plan is limited until `reset` (Unix ms, if known).
+    fn limited(&mut self, reset: Option<u64>, now: u64) -> Vec<Action> {
+        match self.state {
+            State::Running => self.failed(reset, now),
+            // A later reset moves the wait; a sooner one does not, so a
+            // backoff is kept.
+            State::Waiting { at_ms } => match reset.map(|ms| ms.saturating_add(GRACE_MS)) {
+                Some(later) if later > at_ms => self.wait(later),
+                _ => Vec::new(),
+            },
+            // Only a turn the limit cut has something to continue.
+            State::Idle if self.enabled && (self.in_turn || self.cut) => {
+                let at = match reset {
+                    Some(ms) => ms.saturating_add(GRACE_MS).max(now),
+                    None => now.saturating_add(BACKOFF_MS),
+                };
+                self.wait(at)
+            }
+            State::Idle => Vec::new(),
+        }
+    }
+
+    /// A resumed run failed at `now`, the plan limited until `reset` if
+    /// known: it waits for the later of the reset and the backoff, or
+    /// stops after [`MAX_FAILURES`].
+    fn failed(&mut self, reset: Option<u64>, now: u64) -> Vec<Action> {
+        self.failures += 1;
+        if self.failures >= MAX_FAILURES {
+            self.reset();
+            return vec![Action::GaveUp];
+        }
+        let backoff = BACKOFF_MS.saturating_mul(1 << (self.failures - 1));
+        let at = now.saturating_add(backoff);
+        let at = reset.map_or(at, |ms| ms.saturating_add(GRACE_MS).max(at));
+        self.wait(at)
+    }
+
+    fn wait(&mut self, at_ms: u64) -> Vec<Action> {
+        self.state = State::Waiting { at_ms };
+        vec![Action::Waiting { at_ms }]
+    }
+
+    fn reset(&mut self) {
+        self.state = State::Idle;
+        self.failures = 0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Limits;
+
+    /// 14:00 on some day, Unix ms.
+    const T0: u64 = 1_800_000_000_000;
+    const MIN: u64 = 60_000;
+
+    fn limited(resets_at_ms: Option<u64>) -> Event {
+        Event::Limits(Limits {
+            session: Some(1.0),
+            weekly: Some(0.4),
+            resets_at_ms,
+            limited: true,
+        })
+    }
+
+    fn allowed() -> Event {
+        Event::Limits(Limits {
+            session: Some(0.1),
+            weekly: Some(0.4),
+            resets_at_ms: None,
+            limited: false,
+        })
+    }
+
+    fn user(text: &str) -> Event {
+        Event::UserMessage { text: text.into() }
+    }
+
+    fn text() -> Event {
+        Event::Text { text: "ok".into() }
+    }
+
+    fn ended(is_error: bool) -> Event {
+        Event::TurnEnded {
+            usage: serde_json::Value::Null,
+            context_tokens: 0,
+            context_window: 0,
+            cost_usd: 0.0,
+            duration_ms: 0,
+            is_error,
+        }
+    }
+
+    /// A thread whose turn hit the limit at T0, resetting at T0 + 5 min.
+    fn hit() -> Resume {
+        let mut resume = Resume::default();
+        assert!(resume.event(&user("fix it"), T0).is_empty());
+        assert!(resume.event(&text(), T0).is_empty());
+        let reset = T0 + 5 * MIN;
+        assert_eq!(
+            resume.event(&limited(Some(reset)), T0),
+            [Action::Waiting {
+                at_ms: reset + GRACE_MS
+            }]
+        );
+        assert!(resume.event(&ended(true), T0).is_empty());
+        resume
+    }
+
+    /// Sends at the due time and runs the resumed turn up to its end.
+    fn resume_run(resume: &mut Resume, ok: bool) -> (u64, Vec<Action>) {
+        let at = resume.due().expect("waiting");
+        assert!(resume.tick(at - 1).is_empty(), "not before it is due");
+        assert_eq!(resume.tick(at), [Action::Send]);
+        assert_eq!(resume.due(), None);
+        // The session tells of the message it sent.
+        assert!(resume.event(&user(CONTINUE), at).is_empty());
+        if ok {
+            assert!(resume.event(&allowed(), at).is_empty());
+            assert!(resume.event(&text(), at).is_empty());
+        }
+        (at, resume.event(&ended(!ok), at + 1))
+    }
+
+    #[test]
+    fn it_is_on_by_default() {
+        assert!(Resume::default().enabled());
+    }
+
+    #[test]
+    fn a_turn_that_hits_the_limit_continues_after_the_reset() {
+        let mut resume = hit();
+        assert!(resume.waiting());
+        assert_eq!(resume.due(), Some(T0 + 5 * MIN + GRACE_MS));
+        let (_, after) = resume_run(&mut resume, true);
+        assert!(after.is_empty());
+        assert!(!resume.waiting());
+        assert_eq!(resume.due(), None);
+    }
+
+    #[test]
+    fn the_limit_hit_while_idle_resumes_nothing() {
+        let mut resume = Resume::default();
+        assert!(resume.event(&limited(Some(T0 + MIN)), T0).is_empty());
+        assert_eq!(resume.due(), None);
+        // Nor after a turn that ended before it.
+        resume.event(&user("hi"), T0);
+        resume.event(&ended(false), T0);
+        assert!(resume.event(&limited(Some(T0 + MIN)), T0).is_empty());
+    }
+
+    #[test]
+    fn a_limit_told_just_after_the_failed_turn_still_resumes() {
+        let mut resume = Resume::default();
+        resume.event(&user("fix it"), T0);
+        resume.event(&ended(true), T0);
+        assert_eq!(
+            resume.event(&limited(Some(T0 + MIN)), T0),
+            [Action::Waiting {
+                at_ms: T0 + MIN + GRACE_MS
+            }]
+        );
+    }
+
+    #[test]
+    fn off_it_never_waits() {
+        let mut resume = Resume::new(false);
+        resume.event(&user("fix it"), T0);
+        assert!(resume.event(&limited(Some(T0 + MIN)), T0).is_empty());
+        assert_eq!(resume.due(), None);
+        // Turned off while waiting, it stops waiting.
+        let mut resume = hit();
+        resume.set_enabled(false);
+        assert_eq!(resume.due(), None);
+        assert!(resume.tick(T0 + 60 * MIN).is_empty());
+    }
+
+    #[test]
+    fn esc_cancels_the_wait() {
+        let mut resume = hit();
+        assert_eq!(resume.cancel(), [Action::Cancelled]);
+        assert_eq!(resume.due(), None);
+        assert!(resume.tick(T0 + 60 * MIN).is_empty());
+        // Nothing to cancel then.
+        assert!(resume.cancel().is_empty());
+    }
+
+    #[test]
+    fn a_message_the_user_sends_while_waiting_takes_over() {
+        let mut resume = hit();
+        assert!(resume.event(&user("something else"), T0 + MIN).is_empty());
+        assert_eq!(resume.due(), None);
+        assert!(resume.tick(T0 + 60 * MIN).is_empty());
+    }
+
+    #[test]
+    fn a_failed_run_waits_again_with_a_growing_backoff() {
+        let mut resume = hit();
+        let (at, after) = resume_run(&mut resume, false);
+        assert_eq!(
+            after,
+            [Action::Waiting {
+                at_ms: at + 1 + BACKOFF_MS
+            }]
+        );
+        let (at, after) = resume_run(&mut resume, false);
+        assert_eq!(
+            after,
+            [Action::Waiting {
+                at_ms: at + 1 + 2 * BACKOFF_MS
+            }]
+        );
+    }
+
+    #[test]
+    fn it_stops_after_three_failed_runs() {
+        let mut resume = hit();
+        resume_run(&mut resume, false);
+        resume_run(&mut resume, false);
+        let (_, after) = resume_run(&mut resume, false);
+        assert_eq!(after, [Action::GaveUp]);
+        assert_eq!(resume.due(), None);
+        // A later hit starts over, with three runs again.
+        resume.event(&user("again"), T0 + 60 * MIN);
+        let reset = T0 + 70 * MIN;
+        assert_eq!(
+            resume.event(&limited(Some(reset)), T0 + 60 * MIN),
+            [Action::Waiting {
+                at_ms: reset + GRACE_MS
+            }]
+        );
+    }
+
+    #[test]
+    fn a_success_clears_the_failures() {
+        let mut resume = hit();
+        resume_run(&mut resume, false);
+        resume_run(&mut resume, false);
+        resume_run(&mut resume, true);
+        // Hit again: three more runs before it stops.
+        resume.event(&user("go on"), T0 + 60 * MIN);
+        resume.event(&limited(Some(T0 + 70 * MIN)), T0 + 60 * MIN);
+        resume_run(&mut resume, false);
+        let (_, after) = resume_run(&mut resume, false);
+        assert!(matches!(after[..], [Action::Waiting { .. }]));
+    }
+
+    #[test]
+    fn a_resumed_run_limited_again_waits_for_the_new_reset() {
+        let mut resume = hit();
+        let at = resume.due().unwrap();
+        resume.tick(at);
+        resume.event(&user(CONTINUE), at);
+        // Still limited, until later: the later of the reset and the
+        // backoff.
+        let reset = at + 30 * MIN;
+        assert_eq!(
+            resume.event(&limited(Some(reset)), at),
+            [Action::Waiting {
+                at_ms: reset + GRACE_MS
+            }]
+        );
+        // That run's end is not one more failure.
+        assert!(resume.event(&ended(true), at).is_empty());
+        assert_eq!(resume.due(), Some(reset + GRACE_MS));
+    }
+
+    #[test]
+    fn a_reset_sooner_than_the_backoff_waits_for_the_backoff() {
+        let mut resume = hit();
+        let at = resume.due().unwrap();
+        resume.tick(at);
+        resume.event(&user(CONTINUE), at);
+        assert_eq!(
+            resume.event(&limited(Some(at)), at),
+            [Action::Waiting {
+                at_ms: at + BACKOFF_MS
+            }]
+        );
+    }
+
+    #[test]
+    fn an_unknown_reset_waits_the_backoff() {
+        let mut resume = Resume::default();
+        resume.event(&user("fix it"), T0);
+        assert_eq!(
+            resume.event(&limited(None), T0),
+            [Action::Waiting {
+                at_ms: T0 + BACKOFF_MS
+            }]
+        );
+    }
+
+    #[test]
+    fn a_new_reset_while_waiting_moves_the_wait() {
+        let mut resume = hit();
+        let later = T0 + 20 * MIN;
+        assert_eq!(
+            resume.event(&limited(Some(later)), T0 + MIN),
+            [Action::Waiting {
+                at_ms: later + GRACE_MS
+            }]
+        );
+        // The same again changes nothing.
+        assert!(resume.event(&limited(Some(later)), T0 + MIN).is_empty());
+    }
+
+    #[test]
+    fn a_claude_that_exits_during_a_resumed_run_is_a_failed_run() {
+        let mut resume = hit();
+        let at = resume.due().unwrap();
+        resume.tick(at);
+        resume.event(&user(CONTINUE), at);
+        let gone = Event::Ended {
+            reason: "exit".into(),
+        };
+        assert_eq!(
+            resume.event(&gone, at),
+            [Action::Waiting {
+                at_ms: at + BACKOFF_MS
+            }]
+        );
+    }
+
+    #[test]
+    fn a_send_that_fails_is_a_failed_run() {
+        let mut resume = hit();
+        let at = resume.due().unwrap();
+        resume.tick(at);
+        assert_eq!(
+            resume.send_failed(at),
+            [Action::Waiting {
+                at_ms: at + BACKOFF_MS
+            }]
+        );
+        resume.tick(at + BACKOFF_MS);
+        resume.send_failed(at + BACKOFF_MS);
+        resume.tick(at + 3 * BACKOFF_MS);
+        assert_eq!(resume.send_failed(at + 3 * BACKOFF_MS), [Action::GaveUp]);
+    }
+
+    #[test]
+    fn esc_during_a_resumed_run_is_not_a_failure() {
+        let mut resume = hit();
+        let at = resume.due().unwrap();
+        resume.tick(at);
+        resume.event(&user(CONTINUE), at);
+        // Stopping the run is not cancelling a wait: no notice.
+        assert!(resume.cancel().is_empty());
+        assert!(resume.event(&ended(true), at).is_empty());
+        assert_eq!(resume.due(), None);
+    }
+
+    #[test]
+    fn the_notices_read_as_the_spec_says() {
+        let clock = |ms: u64| format!("t{ms}");
+        assert_eq!(
+            Action::Waiting { at_ms: 5 }.notice(clock),
+            "limit reached · resumes at t5 · esc cancels"
+        );
+        assert_eq!(Action::Send.notice(clock), "limit reset · continuing");
+        assert_eq!(
+            Action::GaveUp.notice(clock),
+            "auto-resume stopped after 3 failed runs"
+        );
+        assert_eq!(Action::Cancelled.notice(clock), "auto-resume cancelled");
+    }
+}
