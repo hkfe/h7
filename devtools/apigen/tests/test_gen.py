@@ -142,6 +142,12 @@ class CheckTest(Temp):
     def names(api):
         return {"out/names.txt": "".join(f"{s.name}\n" for s in api.services)}
 
+    def test_list_prints_every_output_and_writes_nothing(self):
+        code, out = self.run_main("--list", emitters=[self.names, lambda api: {"a/first.rs": "x\n"}])
+        self.assertEqual(code, 0)
+        self.assertEqual(out.splitlines(), ["a/first.rs", "out/names.txt"])
+        self.assertFalse((self.tmp / "out").exists())
+
     def test_check_with_no_emitters_only_loads(self):
         self.assertEqual(self.run_main("--check", emitters=[]), (0, ""))
 

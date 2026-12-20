@@ -1,0 +1,57 @@
+//! The hosts behind `h7:GetService`, by service name. h7-server builds one
+//! registry and hands each plugin's VM a `GetService` for its own grant.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use mlua::{Function, Lua, Table, Value};
+
+use crate::error::{UNAVAILABLE, thrown};
+use crate::grant::Grant;
+use crate::{Host, registry};
+
+/// Every service host this server has.
+#[derive(Clone, Default)]
+pub struct ServiceRegistry {
+    hosts: BTreeMap<&'static str, Host>,
+}
+
+impl ServiceRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds a host; the one it replaces, if any.
+    pub fn insert(&mut self, host: Host) -> Option<Host> {
+        self.hosts.insert(host.name(), host)
+    }
+
+    /// The host of a service, by name: `Tasks`.
+    pub fn host(&self, name: &str) -> Option<&Host> {
+        self.hosts.get(name)
+    }
+
+    /// The table `h7:GetService(name)` returns to the plugin `grant`
+    /// belongs to: the service must be declared, in range and hosted.
+    pub fn handle(&self, lua: &Lua, grant: &Arc<Grant>, name: &str) -> mlua::Result<Table> {
+        let Some(service) = registry::service(name) else {
+            return Err(grant.undeclared(name));
+        };
+        grant.check_service(service)?;
+        match self.hosts.get(name) {
+            Some(host) => host.handle(lua, Arc::clone(grant)),
+            None => Err(thrown(
+                UNAVAILABLE,
+                format!("{name} is not available in this build of H7"),
+            )),
+        }
+    }
+
+    /// `h7:GetService` for one plugin: call it with a colon.
+    pub fn get_service(self: &Arc<Self>, lua: &Lua, grant: Arc<Grant>) -> mlua::Result<Function> {
+        let registry = Arc::clone(self);
+        lua.create_function(move |lua, (_h7, name): (Value, String)| {
+            registry.handle(lua, &grant, &name)
+        })
+    }
+}

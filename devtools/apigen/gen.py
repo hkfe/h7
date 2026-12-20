@@ -4,6 +4,7 @@ file) and writes what is generated from it (design spec 12.2).
 
     python devtools/apigen/gen.py                  # rewrite the outputs
     python devtools/apigen/gen.py --check          # exit 1 if any is out of date
+    python devtools/apigen/gen.py --list           # print every output's path
     python devtools/apigen/gen.py semver --base origin/staging
                                                    # the per-service semver gate
 
@@ -12,6 +13,7 @@ file) and writes what is generated from it (design spec 12.2).
 (EMITTERS, the emit_*.py files) write:
 
     server/h7-api/src/gen/registry.rs       emit_registry
+    server/h7-api/src/gen/mod.rs, <key>.rs  emit_host (the hosted services)
     server/h7-manifest/src/gen/services.rs  emit_manifest
     server/h7-api/types/h7.d.luau, h7-test.d.luau, and the GetService
       overloads of apis/_shared/Global.d.luau  emit_bundle
@@ -214,10 +216,12 @@ def default_emitters() -> list[Emitter]:
     import emit_bundle
     import emit_components
     import emit_docs
+    import emit_host
     import emit_manifest
     import emit_registry
 
-    return [emit_registry.emit, emit_manifest.emit, emit_bundle.emit, emit_components.emit, emit_docs.emit]
+    return [emit_registry.emit, emit_host.emit, emit_manifest.emit, emit_bundle.emit, emit_components.emit,
+            emit_docs.emit]
 
 
 # None runs default_emitters(); tests set a list.
@@ -263,6 +267,8 @@ def main(argv: list[str]) -> int:
         return semver.main(argv[1:])
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--check", action="store_true", help="fail if an output is out of date")
+    parser.add_argument("--list", action="store_true",
+                        help="print the path of every output, one per line (scripts/check-deps.py rule A2)")
     parser.add_argument("--apis", type=Path, help="the apis/ folder (default: <root>/apis)")
     parser.add_argument("--root", type=Path, default=ROOT, help="the repo root outputs are written under")
     args = parser.parse_args(argv)
@@ -272,6 +278,10 @@ def main(argv: list[str]) -> int:
     except ApiError as err:
         print(f"apigen: {err}")
         return 1
+    if args.list:
+        for rel in sorted(files):
+            print(rel)
+        return 0
     owned = OWNED if OWNED is not None else (default_owned() if EMITTERS is None else [])
     if owned and apis.resolve() != (args.root / "apis").resolve():
         # A fixture apis/ emits only its own services: every other page

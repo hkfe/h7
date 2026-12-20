@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import emit_bundle  # noqa: E402
 import emit_components  # noqa: E402
 import emit_docs  # noqa: E402
+import emit_host  # noqa: E402
 import emit_manifest  # noqa: E402
 import emit_registry  # noqa: E402
 import gen  # noqa: E402
@@ -51,8 +52,8 @@ class GoldenTest(unittest.TestCase):
 
     def test_every_emitter_is_run(self):
         self.assertIsNone(gen.EMITTERS)
-        self.assertEqual(gen.default_emitters(), [emit_registry.emit, emit_manifest.emit, emit_bundle.emit,
-                                        emit_components.emit, emit_docs.emit])
+        self.assertEqual(gen.default_emitters(), [emit_registry.emit, emit_host.emit, emit_manifest.emit,
+                                                  emit_bundle.emit, emit_components.emit, emit_docs.emit])
 
 
 class RegistryTest(Temp):
