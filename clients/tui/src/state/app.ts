@@ -1447,7 +1447,22 @@ export class App {
         this.quit = true
         return this.changed()
       case "clear_screen":
-        return void this.open().catch((error) => this.fail("could not start a new chat", error))
+        return void this.clear().catch((error) => this.fail("could not start a new chat", error))
+    }
+  }
+
+  /**
+   * `/clear`: a new chat in the shown thread's folder. If that folder is
+   * gone, the new chat opens in the window's folder instead, and says so.
+   */
+  private async clear() {
+    const folder = this.here()
+    try {
+      await this.open(undefined, folder)
+    } catch (error) {
+      if (folder === this.cwd) throw error
+      await this.open(undefined, this.cwd)
+      this.notice(`could not start a new chat in ${folder} (${(error as Error).message}): this one is in ${this.cwd}`, "warn")
     }
   }
 

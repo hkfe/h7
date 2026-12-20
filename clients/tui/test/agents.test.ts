@@ -6,7 +6,7 @@ import { frame, frameText, screen } from "../src/ui/screen"
 import { char, ctrl } from "../src/input/key"
 import { WINDOW_MS } from "../src/input/burst"
 import { GUARD_MS, TOAST_MS } from "../src/state/app"
-import { type World, demo, press, type, waitFor, world } from "./helpers"
+import { type World, demo, hasText, press, type, waitFor, world } from "./helpers"
 
 let w: World | undefined
 afterEach(async () => {
@@ -1099,4 +1099,28 @@ test("a key a script bound, pressed in an agent's view, closes the view and goes
   press(w.app, { name: "char", char: "b", ctrl: true })
   expect(w.app.viewing).toBeUndefined()
   await waitFor(() => w!.server.keys.some((k) => k.type === "ui.key" && k.key === "ctrl+b"), "ctrl+b to the script")
+})
+
+test("/clear in a thread whose folder is gone starts the new chat in the window's folder, and says so", async () => {
+  w = await world()
+  const { Client } = await import("../src/connection/client")
+  const background = await Client.connect(w.address)
+  try {
+    const other = await background.request({ type: "session.open", cwd: "/work/gone" })
+    const id = other.session.session_id
+    w.server.ui({ kind: "action", name: "open_session", arg: id })
+    await waitFor(() => w!.app.session?.session_id === id, "the switch")
+    // The folder is deleted while the thread is shown.
+    w.server.missing.add("/work/gone")
+    const opens = w.server.received.filter((m) => m.type === "session.open").length
+    w.server.ui({ kind: "action", name: "clear_screen" })
+    await waitFor(() => w!.app.session !== undefined && w!.app.session.session_id !== id, "the new chat")
+    expect(w.app.session!.cwd).toBe("/work/demo")
+    const open = w.server.received.filter((m) => m.type === "session.open").slice(opens)
+    expect(open.map((m) => (m as { cwd: string }).cwd)).toEqual(["/work/gone", "/work/demo"])
+    await waitFor(() => hasText(w!.app, "could not start a new chat in /work/gone"), "the notice")
+    expect(hasText(w.app, "this one is in /work/demo")).toBe(true)
+  } finally {
+    background.close()
+  }
 })

@@ -104,6 +104,8 @@ export class MockServer {
   readonly after: Event[][] = []
   /** Status and panel pieces each new thread starts with, as a plugin's would be. */
   readonly startPieces: Extract<UiPiece, { kind: "status" | "panel" }>[] = []
+  /** Folders gone from disk: a new chat there is refused, as the server's is. */
+  readonly missing = new Set<string>()
   onStop: (() => void) | undefined
 
   constructor(
@@ -252,6 +254,7 @@ export class MockServer {
         if (held) return this.attach(c, m.id, held)
         const stored = m.chat_id ? this.chats(m.cwd).find((chat) => chat.id === m.chat_id) : undefined
         if (m.chat_id && !stored) return this.error(c, m.id, "not_found", `no chat ${m.chat_id}`)
+        if (this.missing.has(stored?.cwd ?? m.cwd)) return this.error(c, m.id, "bad_request", `${m.cwd} is not a folder`)
         const id = `s${this.epoch}-${this.nextId++}`
         const s: Session = {
           info: {
