@@ -139,29 +139,150 @@ async fn a_full_disk_for_the_threads_loses_nothing_once_it_clears() {
     file_is_whole(&server.home);
 }
 
-// Case 9b: a full disk that clears with nothing more to keep. The
-// threads are kept on their own, and the window hears of the full disk
-// and of the room after it, once each.
+/// The text of the next disk notice `client` gets.
+async fn disk_notice(client: &mut Client) -> String {
+    loop {
+        let message = client.next().await.expect("connection closed");
+        let text = message["piece"]["text"].as_str().unwrap_or_default();
+        if message["piece"]["kind"] == "notice" && text.starts_with("The disk") {
+            return text.to_string();
+        }
+    }
+}
+
+/// The text of the next health segment of the status line `client`
+/// gets: empty when all is well.
+async fn health_status(client: &mut Client) -> String {
+    loop {
+        let message = client.next().await.expect("connection closed");
+        let piece = &message["piece"];
+        if piece["kind"] == "status" && piece["key"] == "!h7.health" {
+            return piece["text"].as_str().unwrap_or_default().to_string();
+        }
+    }
+}
+
+/// Disk notices `client` gets within `limit`.
+async fn more_disk_notices(client: &mut Client, limit: Duration) -> Vec<String> {
+    let mut heard = Vec::new();
+    let _ = tokio::time::timeout(limit, async {
+        while let Some(message) = client.next().await {
+            let text = message["piece"]["text"].as_str().unwrap_or_default();
+            if message["piece"]["kind"] == "notice" && text.starts_with("The disk") {
+                heard.push(text.to_string());
+            }
+        }
+    })
+    .await;
+    heard
+}
+
+// Case 9b: a full disk that clears with nothing more to keep. The write
+// fails twice running, so the threads are kept by the retry timer on
+// its own; the window hears of the full disk and of the room after it,
+// once each, and its status line says so meanwhile.
 #[tokio::test]
 async fn a_full_disk_clears_on_its_own_and_the_window_hears_it() {
-    let server = Server::start_with(&[("H7_CHAOS", "kept.write=enospc:2-2")]);
+    let server = Server::start_with(&[("H7_CHAOS", "kept.write=enospc:2-3")]);
     let mut client = server.client().await;
     // Its write fails; nothing else changes after it.
     let id = kept_thread(&server, &mut client).await;
     let id = id.as_str().unwrap();
+    assert!(
+        disk_notice(&mut client)
+            .await
+            .starts_with("The disk is full")
+    );
+    assert!(health_status(&mut client).await.contains("disk full"));
     wait_for("the thread was not kept once the disk cleared", || {
         threads(&server.home).contains(id)
     });
-    let mut heard = Vec::new();
-    while heard.len() < 2 {
-        let message = client.next().await.expect("connection closed");
-        let text = message["piece"]["text"].as_str().unwrap_or_default();
-        if message["piece"]["kind"] == "notice" && text.starts_with("The disk") {
-            heard.push(text.to_string());
-        }
-    }
-    assert!(heard[0].starts_with("The disk is full"), "{heard:?}");
-    assert!(heard[1].starts_with("The disk has room again"), "{heard:?}");
+    assert!(
+        disk_notice(&mut client)
+            .await
+            .starts_with("The disk has room again")
+    );
+    assert_eq!(health_status(&mut client).await, "");
+    let more = more_disk_notices(&mut client, Duration::from_millis(500)).await;
+    assert!(more.is_empty(), "{more:?}");
+    let log = fs::read_to_string(server.home.join("server.log")).unwrap();
+    assert_eq!(log.matches("cannot keep the threads").count(), 1, "{log}");
+    assert_eq!(log.matches("The disk is full").count(), 1, "{log}");
+    file_is_whole(&server.home);
+}
+
+// Case 9c: one write of chats.json fails for lack of room, off the news
+// thread (a chat Claude resumed under a new id), and the retry gets it
+// through at once. The window hears both, in order, and nothing is lost.
+#[tokio::test]
+async fn a_chats_write_that_fails_once_is_news_and_so_is_the_room_after_it() {
+    let server = Server::start_with(&[("H7_CHAOS", "chats.write=enospc:1-1")]);
+    let dir = server.folder("chat", "text.jsonl");
+    let project = server.claude_dir().join("projects").join(project_key(&dir));
+    fs::create_dir_all(&project).unwrap();
+    let user = json!({"type":"user","message":{"role":"user","content":"earlier question"},
+                      "cwd":dir,"sessionId":"chat-1"});
+    fs::write(project.join("chat-1.jsonl"), format!("{user}\n")).unwrap();
+    let chats = server.home.join("chats.json");
+    fs::write(&chats, r#"{"chat-1": {"name": "Release prep"}}"#).unwrap();
+    let mut client = server.client().await;
+    let opened = client
+        .request(json!({"type":"session.open","chat_id":"chat-1","cwd":dir}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].clone();
+    client
+        .request(json!({"type":"session.send","session_id":id,"text":"hi"}))
+        .await
+        .unwrap();
+    // The fixture's Claude answers under another id: the name follows it.
+    let new_id = "4dc73d39-8383-4de2-9a29-ae27cf1d62c5";
+    assert!(
+        disk_notice(&mut client)
+            .await
+            .starts_with("The disk is full")
+    );
+    assert!(
+        disk_notice(&mut client)
+            .await
+            .starts_with("The disk has room again")
+    );
+    wait_for("the moved name was not kept", || {
+        let text = fs::read_to_string(&chats).unwrap_or_default();
+        text.contains(new_id) && text.contains("Release prep")
+    });
+    file_is_whole(&server.home);
+}
+
+// Case 9d: the status line says the disk is full while it is, to every
+// window: one that comes later, and one that moves to another thread
+// (the window clears its status line then).
+#[tokio::test]
+async fn the_status_line_says_the_disk_is_full_on_every_window() {
+    let server = Server::start_with(&[("H7_CHAOS", "kept.write=enospc:2-100000")]);
+    let mut first = server.client().await;
+    let id = kept_thread(&server, &mut first).await;
+    assert!(health_status(&mut first).await.contains("disk full"));
+    // A window that comes later, as after a reconnect.
+    let mut later = server.client().await;
+    assert!(
+        disk_notice(&mut later)
+            .await
+            .starts_with("The disk is full")
+    );
+    assert!(health_status(&mut later).await.contains("disk full"));
+    // It moves to a thread, then to another.
+    later
+        .request(json!({"type":"session.open","session_id":id,"cwd":""}))
+        .await
+        .unwrap();
+    assert!(health_status(&mut later).await.contains("disk full"));
+    let other = server.folder("other", "text.jsonl");
+    later
+        .request(json!({"type":"session.open","cwd":other}))
+        .await
+        .unwrap();
+    assert!(health_status(&mut later).await.contains("disk full"));
     file_is_whole(&server.home);
 }
 

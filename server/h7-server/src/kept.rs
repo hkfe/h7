@@ -208,6 +208,11 @@ fn keep_aside(bad: &Path, text: &str) -> io::Result<()> {
     h7_core::atomic::write(bad, text.as_bytes())
 }
 
+/// threads.json in `home`.
+pub fn path(home: &Path) -> PathBuf {
+    home.join(FILE)
+}
+
 /// The epoch in a thread id `s{epoch}-{n}`.
 fn id_epoch(id: &str) -> Option<u64> {
     let (epoch, n) = id.strip_prefix('s')?.split_once('-')?;
@@ -302,29 +307,36 @@ pub(crate) fn write_synced(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<(
 }
 
 /// Removes the temporary files of servers that died writing (killed
-/// between writing one and renaming it): in the home (threads.json,
-/// run.state, chats.json), its crash records and its plugin stores. Only at start, with the home's lock held: no other server is
-/// writing.
+/// between writing one and renaming it): only those of the files a
+/// server writes, and that no other program does. Only at start, with
+/// the home's lock held: no other server is writing.
 fn remove_temps(home: &Path) {
-    // `h7 config set` holds no home lock: its file is left alone.
-    h7_core::atomic::remove_temps(home, &["config.toml"]);
-    remove_temps_below(&home.join(crate::crash::DIR), 0);
-    remove_temps_below(&home.join("plugin-data"), 3);
+    // Not config.toml (`h7 config set` holds no home lock), nor any file
+    // H7 does not write: another program's temporary file is its own.
+    let bad = format!("{FILE}.bad");
+    h7_core::atomic::remove_temps(home, |name| {
+        [FILE, bad.as_str(), crate::crash::RUN_STATE, "chats.json"].contains(&name)
+    });
+    // The server's crash records; the TUI writes its own.
+    h7_core::atomic::remove_temps(&home.join(crate::crash::DIR), |name| {
+        name.starts_with("server-") && name.ends_with(".json")
+    });
+    remove_store_temps(&home.join("plugin-data"), 3);
 }
 
-/// [`h7_core::atomic::remove_temps`] in folder `dir` and its folders,
-/// `depth` deep at most. Links are not followed: nothing outside the
-/// home is touched.
-fn remove_temps_below(dir: &Path, depth: usize) {
+/// [`h7_core::atomic::remove_temps`] for the plugin stores
+/// (`store.json`) in folder `dir` and its folders, `depth` deep at most.
+/// Links are not followed: nothing outside the home is touched.
+fn remove_store_temps(dir: &Path, depth: usize) {
     if !fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
         return;
     }
-    h7_core::atomic::remove_temps(dir, &[]);
+    h7_core::atomic::remove_temps(dir, |name| name == "store.json");
     let Some(depth) = depth.checked_sub(1) else {
         return;
     };
     for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
-        remove_temps_below(&entry.path(), depth);
+        remove_store_temps(&entry.path(), depth);
     }
 }
 
@@ -361,7 +373,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_start_removes_the_temporary_files_of_every_writer() {
+    fn a_start_removes_the_temporary_files_of_its_own_writers_only() {
         let home = tempfile::tempdir().unwrap();
         let home = home.path();
         let crashes = home.join(crate::crash::DIR);
@@ -373,17 +385,31 @@ mod tests {
             home.join("run.state.12-1.tmp"),
             crashes.join("server-1.json.12-2.tmp"),
             store.join("store.json.12-3.tmp"),
+            home.join("chats.json.12-7.tmp"),
+            home.join("threads.json.bad.12-8.tmp"),
         ];
         for temp in &temps {
             fs::write(temp, "").unwrap();
         }
-        let mine = home.join("threads.json.backup.tmp");
-        fs::write(&mine, "").unwrap();
+        // Files H7 does not write, or that another program may be
+        // writing now: left alone.
+        let others = [
+            home.join("threads.json.backup.tmp"),
+            home.join("other.json.12-0.tmp"),
+            home.join("config.toml.12-4.tmp"),
+            crashes.join("tui-1.json.12-5.tmp"),
+            store.join("other.json.12-6.tmp"),
+        ];
+        for other in &others {
+            fs::write(other, "").unwrap();
+        }
         start(home).unwrap();
         for temp in &temps {
             assert!(!temp.exists(), "{}", temp.display());
         }
-        assert!(mine.exists());
+        for other in &others {
+            assert!(other.exists(), "{}", other.display());
+        }
     }
 
     /// v0.2.0's thread, frozen: a server rolled back to v0.2.x must still

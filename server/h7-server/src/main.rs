@@ -19,6 +19,7 @@ mod debug_chrome;
 mod debug_cmd;
 mod debug_stats;
 mod events;
+mod health;
 mod hub;
 mod job;
 mod kept;
@@ -207,13 +208,15 @@ async fn serve(home: &Path, core: Core, key: Arc<str>) -> ExitCode {
     ));
     // Kept for the server's life: dropping a JoinHandle does not stop it.
     let _trace = tap::trace_to_dir();
+    // A change to chats.json that finds the disk full waits in memory.
+    core.keep_unwritten_chats();
     let hub = Hub::new(core, &held, stores);
     // A full disk is said once, and once more when there is room again;
     // at once if a write before this one (run.state) found it full.
     let disk = Arc::downgrade(&hub);
-    h7_core::atomic::on_change(move |full| {
+    h7_core::atomic::on_change(move || {
         if let Some(hub) = disk.upgrade() {
-            hub.disk_changed(full);
+            hub.disk_changed();
         }
     });
     // The last server's threads are back before any client is served: one

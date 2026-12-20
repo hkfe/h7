@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
@@ -120,9 +121,9 @@ fn unchanged(path: &Path, error: io::Error) -> io::Error {
 }
 
 /// Writes `path` whole (see [`crate::atomic`]): a full disk keeps the
-/// old file.
+/// old file. A file the user opened to others stays open to them.
 pub fn write_replacing(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    crate::atomic::write_checked(path, bytes, || crate::testkit::fault("home.write"))
+    crate::atomic::write_keeping_mode(path, bytes, || crate::testkit::fault("home.write"))
 }
 
 /// A folder as `trusted.json` keys it: resolved, without Windows' `\\?\`
@@ -444,6 +445,9 @@ pub fn load_extras(home: &Path) -> AllExtras {
 
 fn read_extras_keeping(home: &Path, keep_bad: bool) -> io::Result<AllExtras> {
     let path = extras_path(home);
+    if let Some(waiting) = unwritten().get(&path) {
+        return Ok(waiting.clone());
+    }
     let raw = match fs::read_to_string(&path) {
         Ok(text) => text,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(AllExtras::new()),
@@ -765,10 +769,79 @@ pub fn copy_inheritable(home: &Path, from: &str, to: &str) -> io::Result<()> {
     save_extras(home, &extras)
 }
 
+/// Writes `extras` as chats.json. While [`keep_unwritten_extras`] is on,
+/// a write that fails for lack of room keeps them in memory instead:
+/// read from there, and written by [`write_unwritten_extras`].
 pub fn save_extras(home: &Path, extras: &AllExtras) -> io::Result<()> {
-    fs::create_dir_all(home)?;
+    let path = extras_path(home);
     let text = serde_json::to_string_pretty(extras).map_err(io::Error::other)?;
-    write_replacing(&extras_path(home), text.as_bytes())
+    let written = fs::create_dir_all(home).and_then(|()| write_extras(&path, text.as_bytes()));
+    settle(
+        path,
+        extras,
+        written,
+        KEEP_UNWRITTEN.load(Ordering::Relaxed),
+    )
+}
+
+/// What a write of `extras` to `path` comes to: one that failed for lack
+/// of room is kept in memory if `keep`.
+fn settle(
+    path: PathBuf,
+    extras: &AllExtras,
+    written: io::Result<()>,
+    keep: bool,
+) -> io::Result<()> {
+    match written {
+        Ok(()) => {
+            unwritten().remove(&path);
+            Ok(())
+        }
+        Err(e) if keep && crate::atomic::is_disk_full(&e) => {
+            unwritten().insert(path, extras.clone());
+            Ok(())
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// From now on, a change to chats.json that finds the disk full is kept
+/// in memory and written later (see [`write_unwritten_extras`]): for the
+/// server, which lives on. A command that exits says the error instead.
+pub fn keep_unwritten_extras() {
+    KEEP_UNWRITTEN.store(true, Ordering::Relaxed);
+}
+
+/// Writes the chats.json kept in memory for lack of room, if there is
+/// one. An error while it still cannot be written: it stays in memory.
+pub fn write_unwritten_extras(home: &Path) -> io::Result<()> {
+    let _held = extras_held();
+    let path = extras_path(home);
+    let Some(extras) = unwritten().get(&path).cloned() else {
+        return Ok(());
+    };
+    let text = serde_json::to_string_pretty(&extras).map_err(io::Error::other)?;
+    write_extras(&path, text.as_bytes())?;
+    unwritten().remove(&path);
+    Ok(())
+}
+
+/// [`write_replacing`] for chats.json: a fault at `chats.write` fails it.
+fn write_extras(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    crate::atomic::write_keeping_mode(path, bytes, || {
+        crate::testkit::fault("home.write")?;
+        crate::testkit::fault("chats.write")
+    })
+}
+
+static KEEP_UNWRITTEN: AtomicBool = AtomicBool::new(false);
+
+/// chats.json files changed while the disk was full, by path: what they
+/// hold now.
+static UNWRITTEN: Mutex<BTreeMap<PathBuf, AllExtras>> = Mutex::new(BTreeMap::new());
+
+fn unwritten() -> std::sync::MutexGuard<'static, BTreeMap<PathBuf, AllExtras>> {
+    UNWRITTEN.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[cfg(test)]
@@ -779,6 +852,38 @@ mod tests {
     fn meta_of(home: &Path, chat: &str, plugin: &str) -> Map<String, Value> {
         let extras = read_extras(home).unwrap().remove(chat).unwrap_or_default();
         plugin_meta(&extras, plugin)
+    }
+
+    #[test]
+    fn chats_kept_for_lack_of_room_are_read_from_memory_and_written_later() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let path = extras_path(home);
+        fs::write(&path, r#"{"c1": {"name": "old"}}"#).unwrap();
+        let mut extras = read_extras(home).unwrap();
+        extras.get_mut("c1").unwrap().name = Some("new".into());
+        let full = || Err(io::Error::from(io::ErrorKind::StorageFull));
+        // A command that exits is told.
+        assert!(settle(path.clone(), &extras, full(), false).is_err());
+        assert_eq!(
+            read_extras(home).unwrap()["c1"].name.as_deref(),
+            Some("old")
+        );
+        // The server keeps the change: read from memory, the old file kept.
+        settle(path.clone(), &extras, full(), true).unwrap();
+        assert_eq!(
+            read_extras(home).unwrap()["c1"].name.as_deref(),
+            Some("new")
+        );
+        assert_eq!(load_extras(home)["c1"].name.as_deref(), Some("new"));
+        assert!(fs::read_to_string(&path).unwrap().contains("old"));
+        write_unwritten_extras(home).unwrap();
+        assert!(fs::read_to_string(&path).unwrap().contains("new"));
+        assert!(!unwritten().contains_key(&path));
+        // Nothing waits: nothing is written.
+        fs::remove_file(&path).unwrap();
+        write_unwritten_extras(home).unwrap();
+        assert!(!path.exists());
     }
 
     #[test]

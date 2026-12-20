@@ -4,11 +4,12 @@
 //! file as it was and no temporary file behind. The caller keeps what it
 //! meant to write in memory and tries again later.
 //!
-//! A full disk is also news: [`on_change`] hears once when writes start
-//! failing for lack of room, and once when no file is still waiting for
-//! room, so the server says so once rather than at every failed write.
+//! A full disk is also news: each time writes start failing for lack of
+//! room, and each time no file is still waiting for room, is a change
+//! ([`take_changes`], in order; [`on_change`] hears that there is one),
+//! so the server says so once rather than at every failed write.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -17,7 +18,7 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 /// Writes `path` whole (see the module's doc). The new file is private to
-/// its owner on Unix, as the one it replaces was.
+/// its owner on Unix, whatever the one it replaces was.
 pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     write_checked(path, bytes, || Ok(()))
 }
@@ -29,7 +30,36 @@ pub fn write_checked(
     bytes: &[u8],
     before_rename: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
-    let result = write_via(path, bytes, before_rename, |file, bytes| {
+    write_noted(path, bytes, Mode::Private, before_rename)
+}
+
+/// [`write_checked`] for a file the user may have opened to others
+/// (config.toml, say): a new one is private, one that replaces another
+/// on Unix has its mode.
+pub fn write_keeping_mode(
+    path: &Path,
+    bytes: &[u8],
+    before_rename: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    write_noted(path, bytes, Mode::Kept, before_rename)
+}
+
+/// Who may read the new file on Unix.
+#[derive(Clone, Copy)]
+enum Mode {
+    /// Its owner only.
+    Private,
+    /// As the file it replaces (if any) allowed.
+    Kept,
+}
+
+fn write_noted(
+    path: &Path,
+    bytes: &[u8],
+    mode: Mode,
+    before_rename: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    let result = write_via(path, bytes, mode, before_rename, |file, bytes| {
         file.write_all(bytes)
     });
     note(path, &result);
@@ -60,18 +90,25 @@ pub fn disk_full() -> bool {
     health().full()
 }
 
-/// Sets what hears that the disk became full (`true`) or has room again
-/// (`false`); only the first call counts. It is called on the writing
-/// thread, once per change, and at once if the disk is already full.
-/// Two changes close together may be heard out of order: [`disk_full`]
-/// is the state now.
-pub fn on_change(hear: impl Fn(bool) + Send + Sync + 'static) {
-    if HEAR.set(Box::new(hear)).is_ok()
-        && disk_full()
-        && let Some(hear) = HEAR.get()
-    {
-        hear(true);
+/// Sets what hears that the disk became full or has room again: it then
+/// takes the changes ([`take_changes`]). Only the first call counts. It
+/// is called on the writing thread, after each change, and at once if
+/// one waits already.
+pub fn on_change(hear: impl Fn() + Send + Sync + 'static) {
+    if HEAR.set(Box::new(hear)).is_err() {
+        return;
     }
+    let waiting = !health().changes.is_empty();
+    if waiting && let Some(hear) = HEAR.get() {
+        hear();
+    }
+}
+
+/// The changes since the last call, in the order they came: `true` when
+/// the disk became full, `false` when it had room again. Only the last
+/// two are kept: a full disk and the room after it.
+pub fn take_changes() -> Vec<bool> {
+    health().changes.drain(..).collect()
 }
 
 /// Notes the result of a write of `path` that did not go through
@@ -81,15 +118,15 @@ pub fn note<T>(path: &Path, result: &io::Result<T>) {
     let change = health().record(path, result, Instant::now());
     // Not under the lock: what hears may write (a panic in it writes a
     // crash record).
-    if let Some(full) = change
+    if change.is_some()
         && let Some(hear) = HEAR.get()
     {
-        hear(full);
+        hear();
     }
 }
 
 static HEALTH: Mutex<Health> = Mutex::new(Health::new());
-type Hear = Box<dyn Fn(bool) + Send + Sync>;
+type Hear = Box<dyn Fn() + Send + Sync>;
 static HEAR: OnceLock<Hear> = OnceLock::new();
 
 fn health() -> MutexGuard<'static, Health> {
@@ -103,15 +140,18 @@ fn health() -> MutexGuard<'static, Health> {
 const STALE: Duration = Duration::from_secs(60);
 
 /// Whether the disk is full, from the writes' results: the files whose
-/// last write failed for lack of room, and when.
+/// last write failed for lack of room, and when; and the changes not yet
+/// taken.
 struct Health {
     failing: BTreeMap<PathBuf, Instant>,
+    changes: VecDeque<bool>,
 }
 
 impl Health {
     const fn new() -> Self {
         Self {
             failing: BTreeMap::new(),
+            changes: VecDeque::new(),
         }
     }
 
@@ -136,7 +176,15 @@ impl Health {
             Err(_) => return None,
         }
         let full = self.full();
-        (was != full).then_some(full)
+        if was == full {
+            return None;
+        }
+        // Under the lock, so they are taken in the order they came.
+        if self.changes.len() == 2 {
+            self.changes.pop_front();
+        }
+        self.changes.push_back(full);
+        Some(full)
     }
 }
 
@@ -145,6 +193,7 @@ impl Health {
 fn write_via(
     path: &Path,
     bytes: &[u8],
+    mode: Mode,
     before_rename: impl FnOnce() -> io::Result<()>,
     put: impl FnOnce(&mut fs::File, &[u8]) -> io::Result<()>,
 ) -> io::Result<()> {
@@ -154,11 +203,15 @@ fn write_via(
         put(&mut file, bytes)?;
         file.sync_all()?;
         drop(file);
-        // The new file is as private as the one it replaces.
+        // Made owner-only (see [`private`]); a shared one stays shared.
         #[cfg(unix)]
-        if let Ok(meta) = fs::metadata(path) {
+        if matches!(mode, Mode::Kept)
+            && let Ok(meta) = fs::metadata(path)
+        {
             let _ = fs::set_permissions(&temp, meta.permissions());
         }
+        #[cfg(not(unix))]
+        let _ = mode;
         before_rename()?;
         replace(&temp, path)
     })();
@@ -185,34 +238,28 @@ fn new_temp(path: &Path, next: &AtomicU64) -> io::Result<(PathBuf, fs::File)> {
 }
 
 /// Removes the temporary files in `dir` that writers killed between
-/// writing one and renaming it left behind, but those of the files named
-/// in `others`: writers that may be at work now. Only while no other
-/// writer of the rest runs.
-pub fn remove_temps(dir: &Path, others: &[&str]) {
+/// writing one and renaming it left behind: those of the files `ours`
+/// says yes to (by name), whose writers are known not to run now. Any
+/// other file, a temporary one of another program's too, is left alone.
+pub fn remove_temps(dir: &Path, ours: impl Fn(&str) -> bool) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        let theirs = others
-            .iter()
-            .any(|file| name.strip_prefix(file).is_some_and(|r| r.starts_with('.')));
-        if is_temp(&name) && !theirs {
+        if temp_of(&name).is_some_and(&ours) {
             let _ = fs::remove_file(entry.path());
         }
     }
 }
 
-/// A name this writer gives its temporary files: `<name>.<pid>-<n>.tmp`.
-pub fn is_temp(name: &str) -> bool {
-    let Some((name, rest)) = name.strip_suffix(".tmp").and_then(|r| r.rsplit_once('.')) else {
-        return false;
-    };
-    let Some((pid, n)) = rest.split_once('-') else {
-        return false;
-    };
+/// The file a temporary file of this writer's, `<name>.<pid>-<n>.tmp`,
+/// was to become: `<name>`.
+pub fn temp_of(name: &str) -> Option<&str> {
+    let (name, rest) = name.strip_suffix(".tmp")?.rsplit_once('.')?;
+    let (pid, n) = rest.split_once('-')?;
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-    !name.is_empty() && digits(pid) && digits(n)
+    (!name.is_empty() && digits(pid) && digits(n)).then_some(name)
 }
 
 /// A new file only its owner reads.
@@ -273,6 +320,7 @@ mod tests {
         let failed = write_via(
             &path,
             b"new and longer",
+            Mode::Private,
             || Ok(()),
             |file, bytes| {
                 file.write_all(&bytes[..4])?;
@@ -305,6 +353,27 @@ mod tests {
         assert_eq!(files(dir.path()), ["config.toml"]);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_private_file_stays_owner_only_and_a_shared_one_shared() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let private = dir.path().join("threads.json");
+        let shared = dir.path().join("config.toml");
+        for path in [&private, &shared] {
+            fs::write(path, "old").unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        write(&private, b"new").unwrap();
+        assert_eq!(mode(&private), 0o600);
+        write_keeping_mode(&shared, b"new", || Ok(())).unwrap();
+        assert_eq!(mode(&shared), 0o644);
+        let new = dir.path().join("trusted.json");
+        write_keeping_mode(&new, b"new", || Ok(())).unwrap();
+        assert_eq!(mode(&new), 0o600);
+    }
+
     #[test]
     fn a_stale_temporary_file_is_skipped_and_left_alone() {
         let dir = tempfile::tempdir().unwrap();
@@ -334,6 +403,21 @@ mod tests {
         assert_eq!(health.record(a, &Ok(()), now), Some(false));
         assert_eq!(health.record(a, &Ok(()), now), None);
         assert!(!health.full());
+        assert_eq!(Vec::from(health.changes.clone()), [true, false]);
+    }
+
+    #[test]
+    fn changes_are_taken_in_order_and_the_last_two_kept() {
+        let mut health = Health::new();
+        let now = Instant::now();
+        let a = Path::new("a");
+        let full: io::Result<()> = Err(enospc());
+        // A full disk that clears before anyone took the news: both come.
+        health.record(a, &full, now);
+        health.record(a, &Ok(()), now);
+        assert_eq!(Vec::from(health.changes.clone()), [true, false]);
+        health.record(a, &full, now);
+        assert_eq!(Vec::from(health.changes.clone()), [false, true]);
     }
 
     #[test]
@@ -366,13 +450,13 @@ mod tests {
 
     #[test]
     fn only_temporary_files_of_this_writer_are_temporary() {
-        for name in [
-            "threads.json.12-0.tmp",
-            "threads.json.bad.12-345.tmp",
-            "run.state.7-1.tmp",
-            "store.json.7-1.tmp",
+        for (name, of) in [
+            ("threads.json.12-0.tmp", "threads.json"),
+            ("threads.json.bad.12-345.tmp", "threads.json.bad"),
+            ("run.state.7-1.tmp", "run.state"),
+            ("store.json.7-1.tmp", "store.json"),
         ] {
-            assert!(is_temp(name), "{name}");
+            assert_eq!(temp_of(name), Some(of), "{name}");
         }
         for name in [
             "threads.json",
@@ -386,7 +470,7 @@ mod tests {
             ".12-0.tmp",
             "12-0.tmp",
         ] {
-            assert!(!is_temp(name), "{name}");
+            assert_eq!(temp_of(name), None, "{name}");
         }
     }
 
@@ -398,15 +482,21 @@ mod tests {
             "run.state",
             "mine.tmp",
             "config.toml.8-0.tmp",
+            "other.json.12-0.tmp",
         ];
         for name in names {
             fs::write(dir.path().join(name), "").unwrap();
         }
-        // Another writer's, maybe at work.
-        remove_temps(dir.path(), &["config.toml"]);
+        // config.toml's writer may be at work; other.json is not H7's.
+        remove_temps(dir.path(), |name| name == "run.state");
         assert_eq!(
             files(dir.path()),
-            ["config.toml.8-0.tmp", "mine.tmp", "run.state"]
+            [
+                "config.toml.8-0.tmp",
+                "mine.tmp",
+                "other.json.12-0.tmp",
+                "run.state"
+            ]
         );
     }
 

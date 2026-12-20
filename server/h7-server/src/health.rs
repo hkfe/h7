@@ -1,0 +1,223 @@
+//! H7's health as the windows show it: a full disk (H7 cannot save its
+//! files) and low memory, in the status line while they last, and a
+//! notice when the disk fills and when it has room again.
+
+use h7_protocol::{ServerMessage, Span, Style, UiPiece};
+
+/// The status line segment's key: it sorts before the plugins' own.
+pub const KEY: &str = "!h7.health";
+
+/// What the windows were last told.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Told {
+    pub disk_full: bool,
+    pub memory_low: bool,
+}
+
+impl Told {
+    /// The status line segment saying so; an empty one (which removes it)
+    /// when all is well.
+    pub fn status(self) -> ServerMessage {
+        let mut words = Vec::new();
+        if self.disk_full {
+            words.push("disk full: not saving");
+        }
+        if self.memory_low {
+            words.push("memory low");
+        }
+        let text = words.join(" · ");
+        let spans = (!text.is_empty()).then(|| {
+            vec![Span {
+                text: format!("! {text}"),
+                style: Some(Style {
+                    fg: Some("err".into()),
+                    ..Style::default()
+                }),
+            }]
+        });
+        ServerMessage::Ui {
+            ui_id: h7_lua::next_ui_id(),
+            session_id: None,
+            piece: UiPiece::Status {
+                key: KEY.into(),
+                text: spans
+                    .as_ref()
+                    .map(|s| s[0].text.clone())
+                    .unwrap_or_default(),
+                style: None,
+                spans,
+                slot: None,
+            },
+        }
+    }
+
+    /// Whether all is well: nothing to show.
+    pub fn well(self) -> bool {
+        self == Told::default()
+    }
+}
+
+/// The notice every window gets when the disk becomes full, or has room
+/// again.
+pub fn disk_notice(full: bool) -> ServerMessage {
+    let level = if full {
+        h7_protocol::Level::Warn
+    } else {
+        h7_protocol::Level::Info
+    };
+    ServerMessage::Ui {
+        ui_id: h7_lua::next_ui_id(),
+        session_id: None,
+        piece: UiPiece::Notice {
+            text: disk_text(full).into(),
+            level,
+        },
+    }
+}
+
+/// What H7 says when the disk becomes full, or has room again.
+pub fn disk_text(full: bool) -> &'static str {
+    if full {
+        "The disk is full: H7 cannot save its files. Threads, chat names and \
+         plugin data stay in memory and are saved once there is room; a \
+         settings change is refused until then."
+    } else {
+        "The disk has room again: H7 saves its files."
+    }
+}
+
+/// What H7 says when memory runs low, or no longer does.
+pub fn memory_text(low: bool) -> &'static str {
+    if low {
+        "Memory is low: less than a tenth of it is free."
+    } else {
+        "Memory is no longer low."
+    }
+}
+
+/// The disk changes (`true`: it became full) the windows have not heard,
+/// given what they were last told: each one that differs, in order.
+pub fn news(told: bool, changes: &[bool]) -> Vec<bool> {
+    let mut now = told;
+    let mut news = Vec::new();
+    for &full in changes {
+        if full != now {
+            news.push(full);
+            now = full;
+        }
+    }
+    news
+}
+
+/// Whether memory is low now: less than a tenth free. `None` where it
+/// cannot be known.
+pub fn memory_low() -> Option<bool> {
+    if h7_core::testkit::ON
+        && let Ok(said) = std::env::var("H7_TEST_MEMORY")
+    {
+        return Some(said == "low");
+    }
+    let (available, total) = memory()?;
+    Some(low(available, total))
+}
+
+fn low(available: u64, total: u64) -> bool {
+    total > 0 && available < total / 10
+}
+
+/// Memory free and in all, in bytes.
+#[cfg(target_os = "linux")]
+fn memory() -> Option<(u64, u64)> {
+    meminfo(&std::fs::read_to_string("/proc/meminfo").ok()?)
+}
+
+/// `MemAvailable` and `MemTotal` from `/proc/meminfo`'s text.
+#[cfg(any(target_os = "linux", test))]
+fn meminfo(text: &str) -> Option<(u64, u64)> {
+    let field = |name: &str| {
+        text.lines()
+            .find_map(|line| line.strip_prefix(name)?.strip_prefix(':'))
+            .and_then(|rest| rest.split_whitespace().next()?.parse::<u64>().ok())
+            .map(|kb| kb * 1024)
+    };
+    Some((field("MemAvailable")?, field("MemTotal")?))
+}
+
+#[cfg(windows)]
+fn memory() -> Option<(u64, u64)> {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    // SAFETY: a zeroed MEMORYSTATUSEX is valid; its length is set as the
+    // call requires, and the call only writes into it.
+    unsafe {
+        let mut status: MEMORYSTATUSEX = std::mem::zeroed();
+        status.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+        if GlobalMemoryStatusEx(&mut status) == 0 {
+            return None;
+        }
+        Some((status.ullAvailPhys, status.ullTotalPhys))
+    }
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
+fn memory() -> Option<(u64, u64)> {
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    fn status_text(told: Told) -> String {
+        let ServerMessage::Ui {
+            piece: UiPiece::Status { text, key, .. },
+            ..
+        } = told.status()
+        else {
+            panic!("not a status");
+        };
+        assert_eq!(key, KEY);
+        text
+    }
+
+    #[test]
+    fn the_status_line_says_what_is_wrong_and_nothing_when_all_is_well() {
+        assert_eq!(status_text(Told::default()), "");
+        let full = Told {
+            disk_full: true,
+            memory_low: false,
+        };
+        assert_eq!(status_text(full), "! disk full: not saving");
+        let both = Told {
+            disk_full: true,
+            memory_low: true,
+        };
+        assert_eq!(status_text(both), "! disk full: not saving · memory low");
+        assert!(Told::default().well());
+        assert!(!both.well());
+    }
+
+    #[test]
+    fn each_change_the_windows_have_not_heard_is_news_in_order() {
+        // A write that failed and then got through before anyone was
+        // told: both, in order.
+        assert_eq!(news(false, &[true, false]), [true, false]);
+        // Already told the disk is full: only the room.
+        assert_eq!(news(true, &[true, false]), [false]);
+        assert_eq!(news(true, &[true]), Vec::<bool>::new());
+        assert_eq!(news(false, &[]), Vec::<bool>::new());
+    }
+
+    #[test]
+    fn memory_is_low_under_a_tenth_free() {
+        assert!(low(9, 100));
+        assert!(!low(10, 100));
+        assert!(!low(0, 0));
+        let text = "MemTotal:       16000000 kB\nMemFree:  100 kB\nMemAvailable:    1000000 kB\n";
+        let (available, total) = meminfo(text).unwrap();
+        assert_eq!((available, total), (1_024_000_000, 16_384_000_000));
+        assert!(low(available, total));
+        assert!(meminfo("MemTotal: 1 kB\n").is_none());
+    }
+}

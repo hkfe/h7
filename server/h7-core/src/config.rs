@@ -80,6 +80,12 @@ impl fmt::Display for ConfigError {
             ConfigError::NotATable(key) => {
                 write!(f, "config.toml: {key} is not a table; it was not changed")
             }
+            // An edit is the user's, told at once: kept nowhere else, it
+            // is theirs to make again.
+            ConfigError::Io(e) if crate::atomic::is_disk_full(e) => write!(
+                f,
+                "config.toml: the disk is full ({e}); it was not changed: try again once there is room"
+            ),
             ConfigError::Io(e) => write!(f, "config.toml: {e}"),
         }
     }
@@ -90,6 +96,9 @@ impl std::error::Error for ConfigError {}
 impl From<ConfigError> for io::Error {
     fn from(e: ConfigError) -> io::Error {
         match e {
+            ConfigError::Io(ref inner) if crate::atomic::is_disk_full(inner) => {
+                io::Error::new(inner.kind(), e.to_string())
+            }
             ConfigError::Io(e) => {
                 io::Error::new(e.kind(), format!("config.toml: {e}; it was not changed"))
             }
@@ -537,6 +546,16 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    #[test]
+    fn an_edit_that_finds_the_disk_full_says_so_and_that_nothing_changed() {
+        let full = || ConfigError::Io(io::ErrorKind::StorageFull.into());
+        for said in [full().to_string(), io::Error::from(full()).to_string()] {
+            assert!(said.contains("the disk is full"), "{said}");
+            assert!(said.contains("it was not changed"), "{said}");
+        }
+        assert!(crate::atomic::is_disk_full(&io::Error::from(full())));
+    }
 
     fn home(text: &str) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();

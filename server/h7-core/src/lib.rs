@@ -360,6 +360,19 @@ impl Core {
         home::load_extras(&self.h7_home)
     }
 
+    /// From now on, a change to chats.json that finds the disk full is
+    /// kept in memory, read from there, and written by
+    /// [`Core::write_unwritten_chats`]: for the server, which lives on.
+    pub fn keep_unwritten_chats(&self) {
+        home::keep_unwritten_extras();
+    }
+
+    /// Writes the chats.json kept in memory for lack of room, if any; an
+    /// error while it still cannot be.
+    pub fn write_unwritten_chats(&self) -> io::Result<()> {
+        home::write_unwritten_extras(&self.h7_home)
+    }
+
     fn update_extras(&self, id: &str, change: impl FnOnce(&mut ChatExtras)) -> io::Result<()> {
         home::update_extras(&self.h7_home, id, change)
     }

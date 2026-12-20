@@ -271,7 +271,16 @@ pub fn started(home: &Path) -> Option<PathBuf> {
 
 /// Called on a clean stop.
 pub fn stopped(home: &Path) {
-    let _ = write_state(&home.join(RUN_STATE), "stopped\n");
+    stop(&home.join(RUN_STATE), write_state);
+}
+
+/// Says the server stopped cleanly, at `path`, with `write`. A write that
+/// fails (a full disk has no room for the new file) removes the file:
+/// none is no unclean exit, while the `running` left would be one.
+fn stop(path: &Path, write: impl FnOnce(&Path, &str) -> io::Result<()>) {
+    if write(path, "stopped\n").is_err() {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 /// The pid and start (RFC 3339) of a server `state` says was running.
@@ -450,6 +459,19 @@ mod tests {
         stopped(home);
         assert!(started(home).is_none());
         assert_eq!(all(home).len(), 2);
+    }
+
+    #[test]
+    fn a_clean_stop_on_a_full_disk_is_no_unclean_exit_at_the_next_start() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        assert!(started(home).is_none());
+        stop(&home.join(RUN_STATE), |_, _| {
+            Err(io::ErrorKind::StorageFull.into())
+        });
+        assert!(!home.join(RUN_STATE).exists());
+        assert!(started(home).is_none());
+        assert!(all(home).is_empty());
     }
 
     #[test]
