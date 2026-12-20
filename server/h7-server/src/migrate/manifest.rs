@@ -74,7 +74,14 @@ pub fn rewrite(table: &Table, found: &Found) -> Result<String, String> {
         let _ = writeln!(out, "name = {v}");
     }
     let version = str_of("version").map_or_else(|| "0.1.0".to_string(), bump);
-    let _ = writeln!(out, "version = {}", Value::from(version));
+    if let Some(old) = str_of("version") {
+        // A breaking bump: ranges written for the old version refuse it.
+        let _ = writeln!(
+            out,
+            "# {TODO} the version went from {old} to {version} (a breaking change): plugins that depend on this one with a range for {old} must widen it; check the ranges under [dependencies] too"
+        );
+    }
+    let _ = writeln!(out, "version = {}", Value::from(version.as_str()));
     match table.get("description") {
         Some(v) => {
             let _ = writeln!(out, "description = {v}");
@@ -102,8 +109,7 @@ pub fn rewrite(table: &Table, found: &Found) -> Result<String, String> {
         }
     }
     if let Some(v) = table.get("keywords") {
-        todos.push("categories come from a fixed list: check these (they were keywords)".into());
-        let _ = writeln!(out, "categories = {v}");
+        let _ = writeln!(out, "keywords = {v}");
     }
     if let Some(v) = table.get("default") {
         let _ = writeln!(out, "default = {v}");
@@ -612,6 +618,14 @@ fn services(out: &mut String, table: &Table, found: &Found, writes_data: bool) {
             w.chars().take(WHY_MAX - 1).chain(['…']).collect()
         });
         if e.scopes.is_empty() && e.why.is_none() && e.params.is_empty() {
+            if *key == "fs" {
+                // Fs.d.luau: Join and Parent check no permission; schema 3
+                // (h7-manifest parse/v3.rs) refuses an fs with no paths.
+                let _ = writeln!(
+                    out,
+                    "# {TODO} fs: the code calls only Fs:Join or Fs:Parent, which check no permission, but schema 3 refuses fs without read or write: add the paths it needs, or drop Fs"
+                );
+            }
             let _ = writeln!(out, "{key} = \"^2.0\"");
             continue;
         }
@@ -688,7 +702,9 @@ mod tests {
         let out = rewrite(&table, &found()).unwrap();
         assert_eq!(
             out,
-            "schema = 3\nname = \"demo\"\nversion = \"0.5.0\"\ndescription = \"d\"\nauthors = [\"h7\"]\ndefault = true\n\
+            "schema = 3\nname = \"demo\"\n\
+             # TODO(migrate): the version went from 0.4.0 to 0.5.0 (a breaking change): plugins that depend on this one with a range for 0.4.0 must widen it; check the ranges under [dependencies] too\n\
+             version = \"0.5.0\"\ndescription = \"d\"\nauthors = [\"h7\"]\ndefault = true\n\
              \n[h7]\nmin = \"0.5.0\"\n\
              \n[services]\ninput = \"^2.0\"\nsessions = { version = \"^2.0\", scopes = [\"read\"] }\n\
              exec = { version = \"^2.0\", programs = [\"gh\"] }\n\
@@ -928,7 +944,10 @@ mod tests {
             ..Found::default()
         };
         let out = rewrite(&src.parse().unwrap(), &helpers).unwrap();
-        assert!(out.contains("\nfs = \"^2.0\"\n"), "{out}");
+        assert!(
+            out.contains("schema 3 refuses fs without read or write: add the paths it needs, or drop Fs\nfs = \"^2.0\"\n"),
+            "{out}"
+        );
         assert!(!out.contains("$workspace"), "{out}");
         let reads = Found {
             fs_reads: true,
@@ -1016,6 +1035,34 @@ mod tests {
         assert!(!out.contains("authors"), "{out}");
         let parsed: Table = out.parse().unwrap();
         assert_eq!(parsed["description"].as_str(), Some(""));
+    }
+
+    #[test]
+    fn keywords_stay_keywords() {
+        let src = "name = \"d\"\nkeywords = [\"presence\", \"discord\"]\n";
+        let out = rewrite(&src.parse().unwrap(), &Found::default()).unwrap();
+        let parsed: Table = out.parse().unwrap();
+        assert_eq!(
+            parsed["keywords"].as_array().map(Vec::len),
+            Some(2),
+            "{out}"
+        );
+        assert!(parsed.get("categories").is_none(), "{out}");
+    }
+
+    #[test]
+    fn a_breaking_bump_asks_to_check_the_ranges() {
+        let out = rewrite(
+            &"name = \"d\"\nversion = \"1.2.3\"\n".parse().unwrap(),
+            &Found::default(),
+        )
+        .unwrap();
+        assert!(
+            out.contains("went from 1.2.3 to 2.0.0 (a breaking change)"),
+            "{out}"
+        );
+        let out = rewrite(&"name = \"d\"\n".parse().unwrap(), &Found::default()).unwrap();
+        assert!(!out.contains("went from"), "{out}");
     }
 
     #[test]

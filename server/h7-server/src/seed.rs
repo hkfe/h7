@@ -296,9 +296,10 @@ pub fn write_lock(home: &Path, lock: &Lock) -> io::Result<()> {
 }
 
 /// A default's folder that has no `init.luau`: emptied or half removed,
-/// not edited.
+/// not edited. One `h7 plugin migrate` moved to the v2 layout
+/// (`src/init.luau`) is an edit, kept as the user's.
 fn damaged(dir: &Path) -> bool {
-    dir.is_dir() && !dir.join("init.luau").is_file()
+    dir.is_dir() && !dir.join("init.luau").is_file() && !dir.join("src/init.luau").is_file()
 }
 
 /// A plugin's content hash: SHA-256 over its files, sorted by their path
@@ -808,6 +809,30 @@ mod tests {
         assert!(!lock.plugins.contains_key("saver"));
         assert_eq!(seed(home.path()).unwrap(), Report::new());
         assert!(!plugins.join("saver").exists());
+    }
+
+    #[test]
+    fn a_migrated_default_is_kept_by_the_next_seed() {
+        let home = home();
+        seed(home.path()).unwrap();
+        let dir = plugins_dir(home.path()).join("themes");
+        let init = dir.join("init.luau");
+        let edited = format!("{}\n-- mine\n", code("themes"));
+        fs::write(&init, &edited).unwrap();
+        crate::migrate::migrate(&dir, None).unwrap();
+        assert!(!init.exists() && dir.join("src/init.luau").is_file());
+        let migrated = fs::read_to_string(dir.join("src/init.luau")).unwrap();
+        assert!(migrated.contains("-- mine"));
+
+        assert_eq!(seed(home.path()).unwrap(), Report::new());
+        assert!(!init.exists(), "not reinstalled");
+        assert_eq!(
+            fs::read_to_string(dir.join("src/init.luau")).unwrap(),
+            migrated
+        );
+        // reset-defaults keeps it too, unless forced.
+        let report = reset(home.path(), &["themes".to_string()], false).unwrap();
+        assert!(!init.exists(), "{report:?}");
     }
 
     // An update deleted the folder, then wrote file by file: a failure

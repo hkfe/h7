@@ -84,8 +84,10 @@ fn files(dir: &Path) -> BTreeMap<String, Vec<u8>> {
 }
 
 /// What schema 3 (h7-manifest's parse/v3.rs) refuses in a migrated
-/// manifest, for the parts the codemod writes or carries over.
-fn schema_3_problems(m: &toml::Table) -> Vec<String> {
+/// manifest, for the parts the codemod writes or carries over. `text` is
+/// the manifest as written: a bare `fs` (refused by v3.rs) must have a
+/// TODO above it.
+fn schema_3_problems(m: &toml::Table, text: &str) -> Vec<String> {
     const TOP: &[&str] = &[
         "schema",
         "name",
@@ -170,6 +172,27 @@ fn schema_3_problems(m: &toml::Table) -> Vec<String> {
             }
         }
     }
+    let lines: Vec<&str> = text.lines().collect();
+    for (i, line) in lines.iter().enumerate() {
+        if line.trim() == "fs = \"^2.0\""
+            && !(i > 0 && lines[i - 1].starts_with("# TODO(migrate): fs:"))
+        {
+            out.push("a bare fs with no TODO".into());
+        }
+    }
+    let services = table("services");
+    for (name, decl) in services.into_iter().flatten() {
+        let has = |k: &str| decl.get(k).is_some();
+        if name == "fs" && decl.is_table() && !has("read") && !has("write") {
+            out.push("fs with neither read nor write".into());
+        }
+        if name == "approvals"
+            && !table("load")
+                .is_some_and(|l| l.get("eager").and_then(toml::Value::as_bool) == Some(true))
+        {
+            out.push("approvals.narrow without eager = true".into());
+        }
+    }
     if let Some(exports) = table("exports")
         && exports.keys().any(|k| k != "version")
     {
@@ -244,7 +267,8 @@ fn every_v1_plugin_migrates_to_code_that_parses_with_stable_todo_counts() {
             .unwrap();
         assert_eq!(manifest["schema"].as_integer(), Some(3), "{name}");
         assert_eq!(manifest["name"].as_str(), Some(name));
-        let problems = schema_3_problems(&manifest);
+        let text = String::from_utf8_lossy(&out["plugin.toml"]);
+        let problems = schema_3_problems(&manifest, &text);
         assert!(problems.is_empty(), "{name}: {problems:?}");
         let mut todos = 0;
         for (file, bytes) in &out {
@@ -517,12 +541,51 @@ fn registry_plugins_keep_their_meaning() {
     );
     assert!(motion["src/init.luau"].contains("Plugins:Export(value)"));
 
+    // Each signal passes its own values: ToolFinished the call, then the
+    // result; Closed the session only.
+    let timeline = migrated(tmp.path(), "timeline");
+    assert!(
+        timeline["src/init.luau"]
+            .contains("Sessions.ToolFinished:Connect(function(session, call, event)"),
+        "timeline"
+    );
+    assert!(
+        timeline["src/init.luau"].contains("`event` is now the ToolResult"),
+        "timeline"
+    );
+
+    // Join and Parent alone still declare fs, with a TODO for schema 3.
+    let fs_only = tmp.path().join("fs-only");
+    fs::create_dir_all(&fs_only).unwrap();
+    fs::write(
+        fs_only.join("plugin.toml"),
+        "name = \"fs-only\"\nversion = \"0.1.0\"\ndescription = \"d\"\n",
+    )
+    .unwrap();
+    fs::write(
+        fs_only.join("init.luau"),
+        "print(h7.fs.join(\"a\", \"b\"))\n",
+    )
+    .unwrap();
+    assert!(migrate(&fs_only, &[]).status.success());
+    let text = fs::read_to_string(fs_only.join("plugin.toml")).unwrap();
+    assert!(
+        schema_3_problems(&text.parse().unwrap(), &text).is_empty(),
+        "{text}"
+    );
+    assert!(text.contains("# TODO(migrate): fs:"), "{text}");
+
     // The approvals hook is a narrower, with its service and scope.
     let approvals = migrated(tmp.path(), "approvals");
     assert!(approvals["src/init.luau"].contains("Approvals:Narrow(decide)"));
     assert!(
         approvals["plugin.toml"]
             .contains("approvals = { version = \"^2.0\", scopes = [\"narrow\"] }"),
+        "{}",
+        approvals["plugin.toml"]
+    );
+    assert!(
+        approvals["plugin.toml"].contains("\neager = true\n"),
         "{}",
         approvals["plugin.toml"]
     );

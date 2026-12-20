@@ -160,6 +160,23 @@ pub(super) fn signal(kind: &str) -> Option<(&'static str, &'static str)> {
     })
 }
 
+/// What a v2 signal passes after the session (Sessions.d.luau,
+/// Agents.d.luau): its types, in order.
+fn signal_args(name: &str) -> &'static [&'static str] {
+    match name {
+        "Opened" | "Closed" => &[],
+        "UserSent" => &["UserMessage"],
+        "TurnEnded" | "BackgroundEnded" => &["TurnResult"],
+        "ToolCalled" => &["ToolCall"],
+        "ToolFinished" => &["ToolCall", "ToolResult"],
+        "TextFinished" => &["TextBlock"],
+        "ThinkingFinished" => &["ThinkingBlock"],
+        "Notice" => &["SessionNotice"],
+        "Ended" => &["string"],
+        _ => &["any"],
+    }
+}
+
 /// Calls that only change their name: v1 path -> (service, method).
 fn renamed(path: &str) -> Option<(&'static str, &'static str)> {
     Some(match path {
@@ -189,6 +206,24 @@ fn reshaped(path: &str) -> Option<(&'static str, &'static str)> {
         "approvals.on_request" => ("Approvals", "Narrow"),
         _ => return None,
     })
+}
+
+/// The scope a reshaped call needs, called or passed as a value.
+fn reshaped_scope(path: &str) -> Option<(&'static str, &'static str)> {
+    match path {
+        "agents.start" => Some(("agents", "start")),
+        "approvals.on_request" => Some(("approvals", "narrow")),
+        _ => None,
+    }
+}
+
+/// Whether `text` is a plain Lua name (`opts`, not `a.b` or `f()`).
+fn is_name(text: &str) -> bool {
+    let mut chars = text.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// `h7.http.request{...}` fields -> Net's Request.
@@ -753,6 +788,9 @@ impl Rewrite<'_> {
             (p, None) if renamed(p).is_some() || reshaped(p).is_some() => {
                 let (service, method) = renamed(p).or_else(|| reshaped(p)).unwrap_or_default();
                 self.use_service(service);
+                if let Some((key, scope)) = reshaped_scope(p) {
+                    self.need_scope(key, scope);
+                }
                 self.found.fs_reads |= matches!(p, "fs.read" | "fs.exists");
                 let local = self.local(service);
                 self.todo(
@@ -898,8 +936,8 @@ impl Rewrite<'_> {
     fn reshaped(&mut self, chain: &Chain, call: &CallArgs, path: &str, callee_end: usize) {
         let (service, method) = reshaped(path).unwrap_or_default();
         self.use_service(service);
-        if path == "agents.start" {
-            self.need_scope("agents", "start");
+        if let Some((key, scope)) = reshaped_scope(path) {
+            self.need_scope(key, scope);
         }
         let local = self.local(service);
         self.edit(chain.start, callee_end, format!("{local}:{method}"));
@@ -1194,6 +1232,10 @@ impl Rewrite<'_> {
         }
         let Some((service, name)) = signal(&kind) else {
             let text = match kind.split_once('.') {
+                // Claude's hook calls (`claude.pre_tool_use`), not the bus.
+                Some(("claude", hook)) => format!(
+                    "the v1 Claude hook event \"{kind}\" is Backends.Hook in v2 (Signal<Session, RawHook>, observe only): connect it, keep the calls whose Name is the {hook} hook, and declare backends with scopes = [\"hooks\"]"
+                ),
                 // `<plugin>.<name>`: another plugin's bus event.
                 Some((provider, _)) if !provider.is_empty() => format!(
                     "the v1 bus event \"{kind}\" is gone (v2 has no bus): read what {provider} shares through Plugins:Get(\"{provider}\") (its exports) and add it under [dependencies]"
@@ -1229,26 +1271,42 @@ impl Rewrite<'_> {
                 format!("h7.on options dropped ({}): v1 from_folders applied to bus events from folder plugins only, and a v2 signal takes no options", self.short(opts.start, opts.end)),
             );
         }
+        let args = signal_args(name);
+        let shape = std::iter::once("Session")
+            .chain(args.iter().copied())
+            .collect::<Vec<_>>()
+            .join(", ");
         match &handler.kind {
             ArgKind::Func(f) => {
                 let whole = (f.params_open, f.body.1);
                 let var = self.param("session", whole);
                 let event = f.params.first().filter(|p| *p != "_" && *p != "...");
-                let mut params = match event {
-                    Some(event) => {
+                let mut params = var.clone();
+                match (event, args) {
+                    (Some(event), []) => self.todo(
+                        handler.start,
+                        format!("{service}.{name} passes the session only: `{event}` (the v1 event) is gone, read what it held from the session"),
+                    ),
+                    (Some(event), [.., last]) => {
+                        // The v1 event is the last value: for ToolFinished
+                        // the ToolResult, after the ToolCall.
+                        if args.len() > 1 {
+                            let call = self.fresh("call", Some(whole), &[var.clone(), event.clone()]);
+                            params.push_str(&format!(", {call}"));
+                        }
+                        params.push_str(&format!(", {event}"));
                         self.todo(
                             handler.start,
-                            format!("{service}.{name} passes (session, ...): check the fields used on `{event}`"),
+                            format!("{service}.{name} passes ({shape}): `{event}` is now the {last}; check the fields used on it"),
                         );
-                        format!("{var}, {event}")
                     }
-                    None => var.clone(),
-                };
+                    _ => {}
+                }
                 if f.params.last().is_some_and(|p| p == "...") {
                     params.push_str(", ...");
                     self.todo(
                         handler.start,
-                        format!("the handler takes ...: v1 passed (event, ctx), {service}.{name} passes (session, ...): check what it reads from ..."),
+                        format!("the handler takes ...: v1 passed (event, ctx), {service}.{name} passes ({shape}): check what it reads from ..."),
                     );
                 }
                 self.edit(f.params_open, f.params_close + 1, format!("({params})"));
@@ -1263,9 +1321,7 @@ impl Rewrite<'_> {
             }
             _ => self.todo(
                 handler.start,
-                format!(
-                    "{service}.{name} passes (session, ...), not (event, ctx): update the handler"
-                ),
+                format!("{service}.{name} passes ({shape}), not (event, ctx): update the handler"),
             ),
         }
         true
@@ -1372,6 +1428,17 @@ impl Rewrite<'_> {
             }) => (fields.iter())
                 .find(|f| f.key.as_ref().is_some_and(|k| k.0 == "after_ms"))
                 .map(|f| self.text(f.value.start, f.value.end).to_string()),
+            // `nil` is no options.
+            Some(opts) if self.text(opts.start, opts.end).trim() == "nil" => None,
+            // A name may be nil: guard it, as v1 read nil.after_ms as nil.
+            Some(opts) if is_name(self.text(opts.start, opts.end).trim()) => {
+                let o = self.text(opts.start, opts.end).trim().to_string();
+                self.todo(
+                    chain.start,
+                    format!("AfterMs comes from {o}.after_ms (0 when it is nil, where the v1 idle key never fired): check it"),
+                );
+                Some(format!("{o} and {o}.after_ms or 0"))
+            }
             Some(opts) => Some(format!("({}).after_ms", self.text(opts.start, opts.end))),
             None => None,
         };
@@ -1452,7 +1519,18 @@ impl Rewrite<'_> {
             .strip_prefix(&format!("plugins.{me}."))
             .or_else(|| key.strip_prefix(&format!("{me}.")));
         match own {
-            Some(own) if !own.contains('.') => self.setting(chain.start, chain.end, own),
+            Some(own) if !own.contains('.') => {
+                self.setting(chain.start, chain.end, own);
+                // v1 h7.config read the stored value: nil while unset,
+                // whatever the declared default. (Optional settings get
+                // their own TODO; a secret stays nil while unset.)
+                if (self.plugin.settings.get(own)).is_some_and(|s| !s.secret && !s.optional) {
+                    self.todo(
+                        chain.start,
+                        format!("v1 h7.config read \"{own}\" raw (nil while unset, no default); the Settings getter gives the declared default: check the nil tests"),
+                    );
+                }
+            }
             _ => self.todo(
                 chain.start,
                 format!("h7.config(\"{key}\") reads a key that is not this plugin's: v2 plugins read only their own settings"),
@@ -1905,19 +1983,32 @@ impl Rewrite<'_> {
         }
         self.use_service("UI");
         let mut bar = "status";
-        if let Some(Arg {
-            kind: ArgKind::Table(opts),
-            ..
-        }) = call.args.get(2)
-            && let Some(slot) = opts
-                .iter()
-                .find(|f| f.key.as_ref().is_some_and(|k| k.0 == "slot"))
-        {
-            match &slot.value.kind {
-                ArgKind::Str(s) if s == "top" => bar = "top",
-                ArgKind::Str(_) => {}
-                _ => self.todo(chain.start, "ctx.status with a computed slot: pick the Bar"),
+        match call.args.get(2) {
+            Some(Arg {
+                kind: ArgKind::Table(opts),
+                ..
+            }) => {
+                if let Some(slot) = opts
+                    .iter()
+                    .find(|f| f.key.as_ref().is_some_and(|k| k.0 == "slot"))
+                {
+                    match &slot.value.kind {
+                        ArgKind::Str(s) if s == "top" => bar = "top",
+                        ArgKind::Str(_) => {}
+                        _ => {
+                            self.todo(chain.start, "ctx.status with a computed slot: pick the Bar")
+                        }
+                    }
+                }
             }
+            Some(opts) if self.text(opts.start, opts.end).trim() != "nil" => {
+                let o = self.short(opts.start, opts.end);
+                self.todo(
+                    chain.start,
+                    format!("ctx.status placement ({o}) dropped: its slot = \"top\" is Bar = \"top\" (else \"status\"): pick the Bar"),
+                );
+            }
+            _ => {}
         }
         self.found.segments += 1;
         let id = match self.plugin.segments + self.found.segments {
@@ -2597,6 +2688,15 @@ mod tests {
             "{out}"
         );
         assert!(out.contains("TODO(migrate): UI:Segment is made once"));
+        assert!(!out.contains("placement"), "{out}");
+
+        let (out, _) =
+            run("h7.on(\"turn_ended\", function(e, ctx)\n  ctx.status(spans, nil, where)\nend)\n");
+        assert!(out.contains("Bar = \"status\""), "{out}");
+        assert!(
+            out.contains("ctx.status placement (where) dropped"),
+            "{out}"
+        );
     }
 
     #[test]
@@ -2696,9 +2796,19 @@ mod tests {
         assert!(out.contains("had no after_ms, so it never fired"));
         let (out, _) = run("h7.key(\"idle\", \"x\", f, opts)\n");
         assert!(
-            out.contains("Input:Idle({ AfterMs = (opts).after_ms, Run = f })"),
+            out.contains("Input:Idle({ AfterMs = opts and opts.after_ms or 0, Run = f })"),
             "{out}"
         );
+        assert!(out.contains("AfterMs comes from opts.after_ms"), "{out}");
+        let (out, _) = run("h7.key(\"idle\", \"x\", f, nil)\n");
+        assert!(
+            out.contains("Input:Idle({ AfterMs = 0, Run = f })"),
+            "{out}"
+        );
+        assert!(out.contains("had no after_ms, so it never fired"), "{out}");
+        assert!(!out.contains("(nil)"), "{out}");
+        let (out, _) = run("h7.key(\"idle\", \"x\", f, get())\n");
+        assert!(out.contains("AfterMs = (get()).after_ms"), "{out}");
     }
 
     #[test]
@@ -2914,7 +3024,9 @@ mod tests {
             "{out}"
         );
         assert!(out.contains("v2 passes only the Invocation (inv), so ... is empty"));
-        assert!(out.contains("Sessions.TurnEnded passes (session, ...): check what it reads"));
+        assert!(
+            out.contains("Sessions.TurnEnded passes (Session, TurnResult): check what it reads")
+        );
     }
 
     #[test]
@@ -2951,6 +3063,96 @@ mod tests {
         assert!(!out.contains("lower case"));
         assert!(!out.contains("no mechanical v2 equivalent"), "{out}");
         assert_eq!(found.scopes["approvals"], ["narrow"].into());
+    }
+
+    #[test]
+    fn an_approvals_hook_passed_as_a_value_keeps_its_scope_and_eager() {
+        let (out, found) = run("local hook = h7.approvals.on_request\nhook(decide)\n");
+        assert!(out.contains("call Approvals:Narrow instead"), "{out}");
+        assert_eq!(found.scopes["approvals"], ["narrow"].into());
+        let table: toml::Table =
+            "schema = 2\nname = \"demo\"\n[load]\nlazy = true\nevents = [\"turn_ended\"]\n"
+                .parse()
+                .unwrap();
+        let manifest = super::super::manifest::rewrite(&table, &found).unwrap();
+        assert!(
+            manifest.contains("approvals = { version = \"^2.0\", scopes = [\"narrow\"] }"),
+            "{manifest}"
+        );
+        assert!(
+            manifest.contains("eager = true") && !manifest.contains("eager = false"),
+            "{manifest}"
+        );
+    }
+
+    #[test]
+    fn each_signal_gets_its_own_parameters() {
+        let (out, _) =
+            run("h7.on(\"closed\", function(e, ctx)\n  print(e.id, ctx.session.id)\nend)\n");
+        assert!(
+            out.contains("Sessions.Closed:Connect(function(session)\n"),
+            "{out}"
+        );
+        assert!(
+            out.contains("Sessions.Closed passes the session only: `e` (the v1 event) is gone"),
+            "{out}"
+        );
+        let (out, _) = run("h7.on(\"tool_result\", function(e, ctx)\n  print(e.is_error)\nend)\n");
+        assert!(
+            out.contains("Sessions.ToolFinished:Connect(function(session, call, e)\n"),
+            "{out}"
+        );
+        assert!(
+            out.contains("passes (Session, ToolCall, ToolResult): `e` is now the ToolResult"),
+            "{out}"
+        );
+        let (out, _) = run("h7.on(\"tool_result\", function(call, ctx) end)\n");
+        assert!(
+            out.contains("Sessions.ToolFinished:Connect(function(session, call2, call)"),
+            "{out}"
+        );
+        let (out, _) = run("h7.on(\"user\", function(m) end)\nh7.on(\"opened\", f)\n");
+        assert!(
+            out.contains("Sessions.UserSent:Connect(function(session, m)"),
+            "{out}"
+        );
+        assert!(out.contains("`m` is now the UserMessage"), "{out}");
+        assert!(
+            out.contains("Sessions.Opened passes (Session), not (event, ctx)"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn claude_hooks_point_to_backends_hook() {
+        let (out, _) = run("h7.on(\"claude.pre_tool_use\", function(e) end)\n");
+        assert!(out.contains("is Backends.Hook in v2"), "{out}");
+        assert!(out.contains("scopes = [\"hooks\"]"), "{out}");
+        assert!(!out.contains("Plugins:Get"), "{out}");
+        assert!(!out.contains("bus"), "{out}");
+    }
+
+    #[test]
+    fn raw_config_reads_get_a_default_todo() {
+        let (out, _) =
+            run("local n = h7.config(\"plugins.demo.every\")\nlocal m = h7.settings.every\n");
+        assert!(out.contains("Settings:Number(\"every\"):Get()"), "{out}");
+        assert_eq!(
+            out.matches("h7.config read \"every\" raw").count(),
+            1,
+            "only the raw read: {out}"
+        );
+    }
+
+    #[test]
+    fn a_method_self_is_not_the_handlers() {
+        let (out, _) = run("h7.command(\"x\", \"X\", function(args, self)\n  \
+             local t = {}\n  function t:get() return self.notify end\n  self.notify(\"hi\")\nend)\n");
+        assert!(
+            out.contains("function t:get() return self.notify end"),
+            "{out}"
+        );
+        assert!(!out.contains("  self.notify(\"hi\")"), "{out}");
     }
 
     #[test]

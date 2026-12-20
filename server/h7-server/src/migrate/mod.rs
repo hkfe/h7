@@ -48,11 +48,17 @@ pub fn command(args: impl Iterator<Item = OsString>) -> ExitCode {
         }
     }
     let dir = dir.unwrap_or_else(|| ".".into());
+    // The folder as typed names a manifestless plugin, as v1 loaded it
+    // (a link's own name, on every OS); the resolved one is where it is.
+    let typed = lexical(
+        PathBuf::new(),
+        &std::path::absolute(&dir).unwrap_or_else(|_| dir.clone()),
+    );
     let dir = resolve(&dir);
     let out = out.as_deref().map(resolve);
     let done = std::thread::Builder::new()
         .stack_size(STACK)
-        .spawn(move || migrate(&dir, out.as_deref()))
+        .spawn(move || migrate_named(&dir, &typed, out.as_deref()))
         .map_err(|e| e.to_string())
         .and_then(|t| t.join().map_err(|_| "the codemod panicked".to_string()));
     match done {
@@ -97,6 +103,12 @@ pub struct Todo {
 
 /// Migrates the v1 plugin in `dir`, into `out` or in place.
 pub fn migrate(dir: &Path, out: Option<&Path>) -> Result<Report, String> {
+    migrate_named(dir, dir, out)
+}
+
+/// [`migrate`], with `typed` the folder as the user named it: a plugin
+/// with no manifest takes that folder's name.
+fn migrate_named(dir: &Path, typed: &Path, out: Option<&Path>) -> Result<Report, String> {
     let manifest_path = dir.join("plugin.toml");
     let table: Table = match fs::read_to_string(&manifest_path) {
         Ok(text) => text
@@ -105,7 +117,7 @@ pub fn migrate(dir: &Path, out: Option<&Path>) -> Result<Report, String> {
         // As v1 read it: a folder with only an init.luau is a schema 1
         // plugin named after the folder.
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            let folder = real_name(dir).unwrap_or_default();
+            let folder = real_name(typed).unwrap_or_default();
             if folder.is_empty() {
                 return Err(format!("{} has no plugin.toml", dir.display()));
             }
@@ -183,6 +195,27 @@ pub fn migrate(dir: &Path, out: Option<&Path>) -> Result<Report, String> {
         .and_then(|t| t.get("version").and_then(Value::as_str).map(String::from))
         .unwrap_or_default();
     files.insert("plugin.toml".into(), manifest);
+    // The changelog must not land on a file the migration writes or
+    // moves (`changelog = "src/init.luau"`, "plugin.toml", "init.luau"),
+    // whatever the case.
+    let clash = |file: &str| {
+        let file = file.to_lowercase();
+        (files.keys().map(|f| f.to_lowercase()))
+            .chain(
+                sources
+                    .values()
+                    .filter_map(|(p, _)| Some(p.file_name()?.to_string_lossy().to_lowercase())),
+            )
+            .chain(["readme.md".to_string()])
+            .any(|f| f == file)
+            || is_luau(Path::new(&file))
+    };
+    let declared = changelog_path(&table);
+    if clash(&declared) {
+        return Err(format!(
+            "plugin.toml: changelog = \"{declared}\" names a file the migration writes or moves: point it at a Markdown file (CHANGELOG.md) and migrate again"
+        ));
+    }
 
     let target = out.map_or_else(|| dir.to_path_buf(), Path::to_path_buf);
     let mut notes = Vec::new();
@@ -253,7 +286,7 @@ pub fn migrate(dir: &Path, out: Option<&Path>) -> Result<Report, String> {
             None => (file.to_string(), Ok(None)),
         }
     };
-    match existing(&changelog_path(&table)) {
+    match existing(&declared) {
         (file, Ok(text)) => {
             files.insert(file, changelog(text.as_deref(), &name, &version));
         }
@@ -271,6 +304,13 @@ pub fn migrate(dir: &Path, out: Option<&Path>) -> Result<Report, String> {
             format!("tests/{}", stub_name(&target.join("tests"))),
             SPEC_STUB.into(),
         );
+    }
+    if dir.join(".h7-types").is_dir() {
+        notes.push(Todo {
+            file: ".h7-types".into(),
+            line: 1,
+            text: "the v1 editor types: refresh them (h7 plugin types) or delete the folder".into(),
+        });
     }
     for file in nested_luau(dir, dir) {
         let text = if file.starts_with("tests/") {
@@ -433,12 +473,23 @@ fn folder_link(dir: &Path) -> Option<PathBuf> {
     None
 }
 
+/// A dot folder (`.h7-types`, `.git`, `.vscode`): tooling, not the
+/// plugin's own files.
+fn dot_folder(path: &Path) -> bool {
+    path.is_dir()
+        && path
+            .file_name()
+            .is_some_and(|n| n.to_string_lossy().starts_with('.'))
+}
+
 /// The `.luau` files below the root of `root` (`dir` is where to look),
-/// relative with `/`, in a stable order: left as they were.
+/// relative with `/`, in a stable order: left as they were. Dot folders
+/// are left out.
 fn nested_luau(root: &Path, dir: &Path) -> Vec<String> {
     let mut out = Vec::new();
     let mut entries: Vec<PathBuf> = (fs::read_dir(dir).into_iter().flatten().flatten())
         .map(|e| e.path())
+        .filter(|p| !dot_folder(p))
         .collect();
     entries.sort();
     for path in entries {
@@ -655,13 +706,16 @@ fn settings(table: &Table) -> BTreeMap<String, luau::Setting> {
 
 /// With `--out`: what is not code or the manifest goes along unchanged.
 /// Only the root's `.luau` files and `plugin.toml` are rewritten; nested
-/// ones (tests, assets) are copied.
+/// ones (tests, assets) are copied. Dot folders (editor types, `.git`)
+/// are not.
 fn copy_other_files(dir: &Path, target: &Path, root: bool) -> Result<(), String> {
     fs::create_dir_all(target).map_err(|e| format!("cannot create {}: {e}", target.display()))?;
     for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
         let path = entry.map_err(|e| e.to_string())?.path();
         let name = path.file_name().unwrap_or_default();
-        if root && path.is_file() && (is_luau(&path) || name == "plugin.toml") {
+        if (root && path.is_file() && (is_luau(&path) || name == "plugin.toml"))
+            || dot_folder(&path)
+        {
             continue;
         }
         if path.is_dir() {
@@ -1031,6 +1085,74 @@ mod tests {
             changelog_path(&"changelog = \"../x.md\"".parse().unwrap()),
             "CHANGELOG.md"
         );
+    }
+
+    #[test]
+    fn a_changelog_on_a_written_file_is_refused() {
+        for declared in [
+            "src/init.luau",
+            "plugin.toml",
+            "PLUGIN.TOML",
+            "Init.luau",
+            "README.md",
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = v1(tmp.path(), "demo", false);
+            let manifest = format!(
+                "schema = 2\nname = \"demo\"\nversion = \"0.1.0\"\nchangelog = \"{declared}\"\n"
+            );
+            fs::write(dir.join("plugin.toml"), &manifest).unwrap();
+            for out in [None, Some(tmp.path().join("out"))] {
+                let e = migrate(&dir, out.as_deref()).unwrap_err();
+                assert!(
+                    e.contains("names a file the migration writes"),
+                    "{declared}: {e}"
+                );
+                assert_eq!(
+                    fs::read_to_string(dir.join("plugin.toml")).unwrap(),
+                    manifest
+                );
+                assert!(dir.join("init.luau").is_file());
+                assert!(!dir.join("src").exists());
+                assert!(out.is_none_or(|o| !o.exists()), "{declared}");
+            }
+        }
+    }
+
+    #[test]
+    fn dot_folders_are_not_v1_files_and_not_copied() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = v1(tmp.path(), "demo", true);
+        fs::create_dir_all(dir.join(".h7-types")).unwrap();
+        fs::write(dir.join(".h7-types/h7.d.luau"), "declare h7: any\n").unwrap();
+        fs::create_dir_all(dir.join(".git")).unwrap();
+        fs::write(dir.join(".git/x.luau"), "x\n").unwrap();
+        let out = tmp.path().join("out");
+        let report = migrate(&dir, Some(&out)).unwrap();
+        let notes: Vec<(&str, &str)> = (report.todos.iter())
+            .filter(|t| t.file.starts_with('.'))
+            .map(|t| (t.file.as_str(), t.text.as_str()))
+            .collect();
+        assert_eq!(
+            notes,
+            [(
+                ".h7-types",
+                "the v1 editor types: refresh them (h7 plugin types) or delete the folder"
+            )]
+        );
+        assert!(!out.join(".h7-types").exists());
+        assert!(!out.join(".git").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_plugin_is_named_after_the_link() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real = v1(tmp.path(), "real", false);
+        let link = tmp.path().join("demo");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let report = migrate_named(&resolve(&link), &link, Some(&tmp.path().join("out"))).unwrap();
+        assert_eq!(report.name, "demo");
     }
 
     #[test]

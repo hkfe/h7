@@ -4,9 +4,9 @@
 //! the rewrite edits text and keeps comments and layout as they were.
 
 use full_moon::ast::{
-    Ast, Block, Call, Expression, Field, FunctionArgs, FunctionBody, FunctionCall, GenericFor,
-    Index, LastStmt, LocalAssignment, LocalFunction, NumericFor, Parameter, Prefix, Repeat, Stmt,
-    Suffix, TableConstructor, Var, VarExpression,
+    Ast, Block, Call, Expression, Field, FunctionArgs, FunctionBody, FunctionCall,
+    FunctionDeclaration, GenericFor, Index, LastStmt, LocalAssignment, LocalFunction, NumericFor,
+    Parameter, Prefix, Repeat, Stmt, Suffix, TableConstructor, Var, VarExpression,
 };
 use full_moon::node::Node;
 use full_moon::tokenizer::{StringLiteralQuoteType, Token, TokenReference, TokenType};
@@ -139,6 +139,9 @@ pub struct Scan {
     /// Where the `repeat` whose block comes next ends: its `until` test
     /// sees the block's locals.
     repeat_end: Option<usize>,
+    /// The function body next is a `function t:m()` method's: it binds
+    /// an implicit `self`.
+    method: bool,
 }
 
 pub fn scan(ast: &Ast) -> Scan {
@@ -500,6 +503,14 @@ impl Visitor for Scan {
     fn visit_function_body(&mut self, node: &FunctionBody) {
         let (_, close) = node.parameters_parentheses().tokens();
         let body = (end(close), start(node.end_token()));
+        if std::mem::take(&mut self.method) {
+            self.binders.push(Binder {
+                name: "self".into(),
+                from: body.0,
+                to: body.1,
+                param: true,
+            });
+        }
         for p in node.parameters() {
             match p {
                 Parameter::Name(token) => self.bind(token, body.0, body.1, true),
@@ -507,6 +518,10 @@ impl Visitor for Scan {
                 _ => {}
             }
         }
+    }
+
+    fn visit_function_declaration(&mut self, node: &FunctionDeclaration) {
+        self.method = node.name().method_name().is_some();
     }
 
     fn visit_local_assignment(&mut self, node: &LocalAssignment) {
