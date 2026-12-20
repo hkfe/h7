@@ -123,6 +123,10 @@ async fn a_send_id_is_sent_once_and_a_crash_mid_turn_says_interrupted() {
         again,
         json!({"send_id":"w1-1","state":"accepted","duplicate":true})
     );
+    let chat = sessions(&mut a).await[0]["chat_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let queued = send(&mut a, &id, "and test it", "w1-2").await;
     assert_eq!(queued["state"], "queued", "{queued}");
     assert_eq!(users(&dir).len(), 1, "{:?}", users(&dir));
@@ -132,22 +136,18 @@ async fn a_send_id_is_sent_once_and_a_crash_mid_turn_says_interrupted() {
         .await;
     assert_eq!(plain.unwrap_err()["code"], "bad_request");
 
-    let chat = sessions(&mut a).await[0]["chat_id"]
-        .as_str()
-        .unwrap()
-        .to_string();
     stored_chat(&server, &dir, &chat);
-    until("the receipts are kept", || {
-        let kept = threads(&server);
-        kept.contains("\"interrupted\": true") && kept.contains("w1-2")
-    })
-    .await;
+    // Kept before each reply: no wait before the crash.
+    let kept = threads(&server);
+    assert!(kept.contains("\"interrupted\": true"), "{kept}");
+    assert!(kept.contains("w1-2"), "{kept}");
 
-    // The server dies mid-turn.
+    // The server dies mid-turn, right after the window heard back.
     server.kill();
     server.restart();
     let mut b = server.client().await;
     let again = listed(&mut b, &chat).await;
+    assert_eq!(again["interrupted"], true, "{again}");
     let attached = b
         .request(json!({"type":"session.open","session_id":again["session_id"],"cwd":""}))
         .await
@@ -172,6 +172,26 @@ async fn a_send_id_is_sent_once_and_a_crash_mid_turn_says_interrupted() {
     assert_eq!(users(&dir).len(), 1, "{:?}", users(&dir));
     assert_eq!(launches(&dir).len(), 1, "{:?}", launches(&dir));
 
+    // A second restart, with no turn in between: it is still interrupted.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    server.kill();
+    server.restart();
+    let mut b = server.client().await;
+    let again = listed(&mut b, &chat).await;
+    assert_eq!(again["interrupted"], true, "{again}");
+    let attached = b
+        .request(json!({"type":"session.open","session_id":again["session_id"],"cwd":""}))
+        .await
+        .unwrap();
+    let last = attached["transcript"].as_array().unwrap().last().unwrap();
+    assert!(
+        last["text"].as_str().unwrap().contains("interrupted"),
+        "{last}"
+    );
+    let id = again["session_id"].clone();
+    let cut = send(&mut b, &id, "write it", "w1-1").await;
+    assert_eq!(cut["state"], "interrupted", "{cut}");
+
     // One message goes on with the chat.
     let went = send(&mut b, &id, "continue", "w2-1").await;
     assert_eq!(went["state"], "accepted", "{went}");
@@ -184,6 +204,71 @@ async fn a_send_id_is_sent_once_and_a_crash_mid_turn_says_interrupted() {
     let sent = users(&dir);
     assert_eq!(sent.len(), 2, "{sent:?}");
     assert!(sent[1].contains("continue"), "{sent:?}");
+    // A turn ran: no longer interrupted.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let now = listed(&mut b, &chat).await;
+        if now.get("interrupted").is_none() {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{now}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+// A receipt that could not be kept was logged, and the message went all
+// the same: after a crash, a retry sent it twice.
+#[tokio::test]
+async fn a_message_whose_receipt_cannot_be_kept_is_not_sent() {
+    let server = Server::start();
+    let dir = server.folder("chat", "text.jsonl");
+    let mut a = server.client().await;
+    let opened = a
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].clone();
+    // threads.json cannot be written over: a folder is in its place.
+    let file = server.home.join("threads.json");
+    let _ = fs::remove_file(&file);
+    fs::create_dir(&file).unwrap();
+    let refused = a
+        .request(json!({"type":"session.send","session_id":id,"text":"hi","send_id":"k1"}))
+        .await;
+    assert!(refused.is_err(), "{refused:?}");
+    assert!(users(&dir).is_empty(), "{:?}", users(&dir));
+    // Kept again: the same id goes now, once.
+    fs::remove_dir(&file).unwrap();
+    let went = send(&mut a, &id, "hi", "k1").await;
+    assert_eq!(went["state"], "accepted", "{went}");
+    a.events_until("turn_ended").await;
+    assert_eq!(users(&dir).len(), 1, "{:?}", users(&dir));
+    assert!(threads(&server).contains("k1"));
+}
+
+// A new thread's first message had no receipt on disk until Claude named
+// its chat: a crash before that lost the receipt and the thread.
+#[tokio::test]
+async fn a_new_thread_keeps_its_first_receipt_before_it_has_a_chat() {
+    let mut server = Server::start();
+    let dir = server.folder("chat", "text.jsonl");
+    // Claude never answers: the thread never gets a chat id.
+    fs::write(dir.join("fake-claude.stall"), "").unwrap();
+    let mut a = server.client().await;
+    let opened = a
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].clone();
+    let went = send(&mut a, &id, "hi", "n1").await;
+    assert_eq!(went["state"], "accepted", "{went}");
+    let kept = threads(&server);
+    assert!(kept.contains("n1"), "{kept}");
+    server.kill();
+    server.restart();
+    let mut b = server.client().await;
+    let again = send(&mut b, &id, "hi", "n1").await;
+    assert_eq!(again["duplicate"], true, "{again}");
 }
 
 // A crash between writing threads.json and chats.json lost a chat's name
@@ -192,31 +277,38 @@ async fn a_send_id_is_sent_once_and_a_crash_mid_turn_says_interrupted() {
 async fn a_change_a_crash_cut_short_is_finished_at_start() {
     const OLD: &str = "11111111-1111-1111-1111-111111111111";
     const FORK: &str = "22222222-2222-2222-2222-222222222222";
+    const RENAMED: &str = "33333333-3333-3333-3333-333333333333";
     let mut server = Server::start();
     let dir = server.folder("chat", "resume.jsonl");
     stored_chat(&server, &dir, CHAT);
     stored_chat(&server, &dir, OLD);
     stored_chat(&server, &dir, FORK);
+    stored_chat(&server, &dir, RENAMED);
     Client::connect(&server.endpoint).await.hello().await;
     server.kill();
     fs::write(
         server.home.join("chats.json"),
         json!({
-            OLD: {"name": "my work", "pinned": true},
-            CHAT: {"plugins": {"tagger": {"group": "work", "seen": 3, "__inherit": ["group"]}}},
+            OLD: {"name": "my work", "pinned": true,
+                  "plugins": {"tagger": {"group": "work", "seen": 3, "__inherit": ["group"]}}},
+            RENAMED: {"name": "renamed since"},
         })
         .to_string(),
     )
     .unwrap();
-    // The chat resumed as CHAT and a fork of it got FORK: threads.json
-    // says so, chats.json does not follow yet.
+    // The chat resumed as CHAT and a fork of it (made while it was OLD)
+    // got FORK: threads.json says so, chats.json does not follow yet. No
+    // thread holds OLD at start: the fork finds its parent by the ids kept
+    // threads had. Another fork was renamed since it got its id.
     fs::write(
         server.home.join("threads.json"),
         json!({"epoch": 1, "threads": [
             {"id": "s1-1", "chat_id": CHAT, "cwd": dir, "aliases": [OLD],
              "settle": {"from": OLD}},
             {"id": "s1-2", "chat_id": FORK, "cwd": dir,
-             "settle": {"from": CHAT, "fork": true, "name": "fork: my work"}},
+             "settle": {"from": OLD, "fork": true, "name": "fork: my work"}},
+            {"id": "s1-3", "chat_id": RENAMED, "cwd": dir,
+             "settle": {"from": OLD, "fork": true, "name": "fork: my work"}},
         ]})
         .to_string(),
     )
@@ -228,6 +320,8 @@ async fn a_change_a_crash_cut_short_is_finished_at_start() {
     assert_eq!(moved["pinned"], true, "{moved}");
     let fork = listed(&mut b, FORK).await;
     assert_eq!(fork["name"], "fork: my work", "{fork}");
+    let renamed = listed(&mut b, RENAMED).await;
+    assert_eq!(renamed["name"], "renamed since", "{renamed}");
     let extras = chats(&server);
     assert!(extras.get(OLD).is_none(), "{extras}");
     assert_eq!(extras[FORK]["plugins"]["tagger"]["group"], "work");
@@ -238,4 +332,46 @@ async fn a_change_a_crash_cut_short_is_finished_at_start() {
         kept.contains(FORK) && !kept.contains("settle")
     })
     .await;
+}
+
+// A fork not started yet whose folder is on a drive not mounted now was
+// opened at start, which needs the folder: it failed, and the next write
+// dropped it for good.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_fork_on_a_drive_not_mounted_is_held_again() {
+    let mut server = Server::start();
+    let letter = ('E'..='Z')
+        .rev()
+        .find(|l| fs::metadata(format!("{l}:\\")).is_err())
+        .expect("a drive letter no drive has");
+    let dir = std::path::PathBuf::from(format!("{letter}:\\h7-offline\\work"));
+    stored_chat(&server, &dir, CHAT);
+    Client::connect(&server.endpoint).await.hello().await;
+    server.kill();
+    fs::write(
+        server.home.join("threads.json"),
+        json!({"epoch": 1, "threads": [
+            {"id": "s1-7", "cwd": dir, "fork": {"of": CHAT, "name": "later"}},
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    for _ in 0..2 {
+        server.restart();
+        let mut b = server.client().await;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let all = sessions(&mut b).await;
+            if let Some(fork) = all.iter().find(|s| s["session_id"] == "s1-7") {
+                assert_eq!(fork["name"], "later", "{fork}");
+                break;
+            }
+            assert!(Instant::now() < deadline, "{all:?}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        // Written again by this server before it stops.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        server.kill();
+    }
 }

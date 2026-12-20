@@ -96,6 +96,18 @@ pub enum Sent {
     Queued,
 }
 
+/// What became of a message sent with a tag (see [`Session::deliver`])
+/// after it was queued or written: see [`Session::take_fates`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Fate {
+    /// The queue wrote it to the agent: its turn runs.
+    Started(String),
+    /// The queue dropped it (the agent stopped first): it was not sent.
+    Dropped(String),
+    /// The agent stopped during its turn: whether it read it is not known.
+    Cut(String),
+}
+
 /// A session's status and phase, read together.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Snapshot {
@@ -104,6 +116,8 @@ pub struct Snapshot {
     /// Goes up with every event the session sends; a later snapshot has a
     /// version at least as high.
     pub version: u64,
+    /// The tag of the message whose turn runs, or ran last.
+    pub send: Option<String>,
     /// Its "don't ask again" rules.
     pub rules: Vec<Rule>,
 }
@@ -162,7 +176,12 @@ struct State {
     /// Messages sent while a turn ran: each is written when the turn
     /// before it ends, so one message is one turn and `busy` holds until
     /// the last one is answered. Never filled while idle.
-    queued: VecDeque<(String, Vec<Image>)>,
+    queued: VecDeque<(String, Vec<Image>, Option<String>)>,
+    /// The tag of the message whose turn runs, or ran last.
+    turn_send: Option<String>,
+    /// What became of tagged messages since the last
+    /// [`Session::take_fates`].
+    fates: Vec<Fate>,
     /// What "don't ask again" allowed for the rest of the session.
     rules: Vec<Rule>,
     /// Approvals held while plugin hooks decide on them: clients have not
@@ -273,6 +292,8 @@ impl Session {
             claude: None,
             pending: HashMap::new(),
             queued: VecDeque::new(),
+            turn_send: None,
+            fates: Vec::new(),
             rules: Vec::new(),
             gating: HashMap::new(),
             regating: HashMap::new(),
@@ -355,6 +376,17 @@ impl Session {
         self.state().fork.as_ref().map(|(chat, _)| chat.clone())
     }
 
+    /// The message a fork not started yet ends at, if not the last.
+    pub fn forking_at(&self) -> Option<String> {
+        self.state().fork.as_ref().and_then(|(_, at)| at.clone())
+    }
+
+    /// What became of tagged messages since it was last asked, oldest
+    /// first (see [`Session::deliver`]).
+    pub fn take_fates(&self) -> Vec<Fate> {
+        std::mem::take(&mut self.state().fates)
+    }
+
     /// Marks a session made with no transcript as asleep.
     pub(crate) fn doze(&self) {
         self.state().life = Life::Asleep;
@@ -411,7 +443,10 @@ impl Session {
             if state.life != Life::Asleep {
                 return Ok(false);
             }
-            (state.store.clone(), state.status.session_id.clone())
+            // A fork not started yet reads the chat it forks.
+            let id = (state.status.session_id.clone())
+                .or_else(|| state.fork.as_ref().map(|(chat, _)| chat.clone()));
+            (state.store.clone(), id)
         };
         let stored = match (store, id) {
             (Some(store), Some(id)) => match crate::load_chat(&store, &id) {
@@ -517,6 +552,7 @@ impl Session {
             status: state.status.clone(),
             phase: state.phase(),
             version: state.version,
+            send: state.turn_send.clone(),
             rules: state.rules.clone(),
         }
     }
@@ -561,12 +597,14 @@ impl Session {
 
     /// Sends a user message with images (see [`Session::send`]).
     pub fn send_with(&self, text: &str, images: &[Image]) -> io::Result<()> {
-        self.deliver(text, images).map(|_| ())
+        self.deliver(text, images, None).map(|_| ())
     }
 
     /// [`Session::send_with`], saying whether the message went to the
-    /// agent now or waits for the running turn to end.
-    pub fn deliver(&self, text: &str, images: &[Image]) -> io::Result<Sent> {
+    /// agent now or waits for the running turn to end. A message with a
+    /// `tag` is told of later too (see [`Session::take_fates`]), and its
+    /// turn is [`Snapshot::send`] while it runs.
+    pub fn deliver(&self, text: &str, images: &[Image], tag: Option<&str>) -> io::Result<Sent> {
         let _transition = self.transition();
         let closed = || io::Error::new(io::ErrorKind::NotConnected, "the session is closed");
         // A sleeping session reads its chat again first.
@@ -618,7 +656,7 @@ impl Session {
         // CLI would queue it and answer it as a turn of its own after this
         // one's result, which ends `busy` while Claude still works.
         if state.status.busy && state.claude.is_some() {
-            state.queued.push_back((text.into(), images.to_vec()));
+            (state.queued).push_back((text.into(), images.to_vec(), tag.map(str::to_string)));
             state.broadcast(Event::Notice {
                 text: "Queued: this message is sent when the current turn ends.".into(),
             });
@@ -630,6 +668,7 @@ impl Session {
         // Shown as sent only once it is on its way: a message `claude`
         // could not take is not in the chat (the window gives it back).
         state.claude_mut()?.send(text, images)?;
+        state.turn_send = tag.map(str::to_string);
         state.broadcast(Event::UserMessage { text: text.into() });
         state.status.busy = true;
         Ok(Sent::Now)
@@ -1479,13 +1518,19 @@ impl State {
                 }
             }
             Event::Ended { .. } => {
+                // A turn cut short: the agent may or may not have read it.
+                if status.busy
+                    && let Some(tag) = self.turn_send.clone()
+                {
+                    self.fates.push(Fate::Cut(tag));
+                }
                 status.busy = false;
                 status.running = false;
                 self.pending.clear();
                 self.forget_gating();
                 self.claude = None;
                 if !self.queued.is_empty() {
-                    self.queued.clear();
+                    self.drop_queued();
                     self.broadcast(Event::Notice {
                         text: "Claude stopped: the queued messages were not sent.".into(),
                     });
@@ -1497,7 +1542,7 @@ impl State {
 
     /// After a turn ends, starts the next queued message's turn.
     fn send_queued(&mut self) {
-        let Some((text, images)) = self.queued.pop_front() else {
+        let Some((text, images, tag)) = self.queued.pop_front() else {
             return;
         };
         let sent = match self.claude.as_mut() {
@@ -1509,16 +1554,27 @@ impl State {
         };
         match sent {
             Ok(()) => {
+                if let Some(tag) = &tag {
+                    self.fates.push(Fate::Started(tag.clone()));
+                }
+                self.turn_send = tag;
                 self.broadcast(Event::UserMessage { text: text.clone() });
                 self.status.busy = true;
             }
             Err(error) => {
-                self.queued.clear();
+                self.fates.extend(tag.map(Fate::Dropped));
+                self.drop_queued();
                 self.broadcast(Event::Notice {
                     text: format!("The queued message was not sent: {error}"),
                 });
             }
         }
+    }
+
+    /// Empties the queue: its tagged messages were not sent.
+    fn drop_queued(&mut self) {
+        let dropped = (self.queued.drain(..)).filter_map(|(_, _, tag)| tag);
+        self.fates.extend(dropped.map(Fate::Dropped));
     }
 
     fn broadcast(&mut self, event: Event) {

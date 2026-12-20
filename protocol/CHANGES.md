@@ -106,6 +106,11 @@ client declares (`protocol/rust/src/caps.rs`).
   it or while it was queued). The thread keeps the last 32 ids across
   restarts, and an id it has is never sent again (`duplicate: true`). An
   empty `send_id`, or one over 128 bytes, is `bad_request`.
+  `accepted` means written to the agent's input: if the agent stops
+  during that turn, the id becomes `unknown`. One the queue dropped
+  (the agent stopped first) was not sent, and may be sent again.
+- `SessionInfo.interrupted`: the thread was held again after the server
+  stopped mid-turn, and no turn ran since. Sending `continue` goes on.
 
 ## 6
 

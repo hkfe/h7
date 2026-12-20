@@ -29,7 +29,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use h7_core::Rule;
+use h7_core::{Fate, Rule};
 use h7_protocol::{Background, SendState};
 use serde::{Deserialize, Serialize};
 
@@ -151,24 +151,71 @@ pub struct Receipt {
 /// The most receipts a thread keeps.
 pub const RECEIPTS: usize = 32;
 
+/// A thread's receipts as they are written: the message whose turn runs
+/// or ran last (`turn`) reached the agent, even if the queue sent it and
+/// the hub has not heard yet; while that turn runs (`running`), it is
+/// written as `interrupted`, which it is if the server stops now.
+pub fn to_keep(sends: &[Receipt], turn: Option<&str>, running: bool) -> Vec<Receipt> {
+    let mut sends = sends.to_vec();
+    let had = (sends.iter_mut()).find(|r| Some(r.id.as_str()) == turn);
+    if let Some(had) = had
+        && matches!(
+            had.state,
+            SendState::Sending | SendState::Queued | SendState::Accepted
+        )
+    {
+        had.state = match running {
+            true => SendState::Interrupted,
+            false => SendState::Accepted,
+        };
+    }
+    sends
+}
+
 /// A thread's receipts as the next server holds them: what was being sent
 /// or waited in the queue when the server stopped is not known to have
-/// reached the agent (`unknown`); the last message the agent had is
-/// `interrupted` if its turn was cut short.
-pub fn after_restart(sends: &[Receipt], interrupted: bool) -> Vec<Receipt> {
+/// reached the agent (`unknown`). The turn a crash cut short was written
+/// as `interrupted` (see [`to_keep`]).
+pub fn after_restart(sends: &[Receipt]) -> Vec<Receipt> {
     let mut sends = sends.to_vec();
     for receipt in &mut sends {
         if matches!(receipt.state, SendState::Sending | SendState::Queued) {
             receipt.state = SendState::Unknown;
         }
     }
-    // The turn cut short is the last one the agent had.
-    let last = (sends.iter_mut().rev())
-        .find(|r| matches!(r.state, SendState::Accepted | SendState::Interrupted));
-    if interrupted && let Some(last) = last {
-        last.state = SendState::Interrupted;
-    }
     sends
+}
+
+/// Takes in what became of messages after they were queued or written: one
+/// the queue sent was `accepted`; one it dropped was not sent, so its id
+/// may be sent again; one whose turn the agent cut short (it stopped) is
+/// `unknown`.
+pub fn told(sends: &mut Vec<Receipt>, fates: Vec<Fate>) {
+    for fate in fates {
+        let (id, state) = match fate {
+            Fate::Started(id) => (id, Some(SendState::Accepted)),
+            Fate::Dropped(id) => (id, None),
+            Fate::Cut(id) => (id, Some(SendState::Unknown)),
+        };
+        match state {
+            Some(state) => (sends.iter_mut().filter(|r| r.id == id)).for_each(|r| r.state = state),
+            None => sends.retain(|r| r.id != id),
+        }
+    }
+}
+
+/// Drops the oldest receipts past [`RECEIPTS`], but never one still on its
+/// way (`sending`, `queued`): its id would be sent again.
+pub fn evict(sends: &mut Vec<Receipt>) {
+    let mut over = sends.len().saturating_sub(RECEIPTS);
+    sends.retain(|r| {
+        let going = matches!(r.state, SendState::Sending | SendState::Queued);
+        if over > 0 && !going {
+            over -= 1;
+            return false;
+        }
+        true
+    });
 }
 
 fn is_zero(cost: &f64) -> bool {
@@ -694,7 +741,7 @@ mod tests {
             receipt("c", Queued),
             receipt("d", Sending),
         ];
-        let cut = after_restart(&sends, true);
+        let cut = after_restart(&to_keep(&sends, Some("b"), true));
         assert_eq!(
             cut,
             vec![
@@ -704,10 +751,69 @@ mod tests {
                 receipt("d", Unknown),
             ]
         );
-        let ended = after_restart(&sends[..2], false);
+        let ended = after_restart(&to_keep(&sends[..2], Some("b"), false));
         assert_eq!(ended, sends[..2].to_vec());
         // Read back after one more restart, nothing changes.
-        assert_eq!(after_restart(&cut, true), cut);
+        assert_eq!(after_restart(&to_keep(&cut, None, false)), cut);
+    }
+
+    // w1 ran and ended, w2 was queued and then sent, and the server died:
+    // w1 was marked interrupted and w2 unknown.
+    #[test]
+    fn a_crash_after_the_queue_sent_a_message_cuts_short_that_message() {
+        use SendState::*;
+        let sends = vec![receipt("w1", Accepted), receipt("w2", Queued)];
+        let cut = after_restart(&to_keep(&sends, Some("w2"), true));
+        assert_eq!(
+            cut,
+            vec![receipt("w1", Accepted), receipt("w2", Interrupted)]
+        );
+        // Its turn ended before the crash: the agent had it.
+        let ended = after_restart(&to_keep(&sends, Some("w2"), false));
+        assert_eq!(
+            ended,
+            vec![receipt("w1", Accepted), receipt("w2", Accepted)]
+        );
+        // A message without an id ran last: nothing is cut short.
+        assert_eq!(to_keep(&sends, None, true), sends);
+    }
+
+    #[test]
+    fn what_became_of_a_message_later_is_taken_in() {
+        use SendState::*;
+        let mut sends = vec![
+            receipt("a", Queued),
+            receipt("b", Accepted),
+            receipt("c", Queued),
+        ];
+        let fates = vec![
+            Fate::Started("a".into()),
+            Fate::Cut("a".into()),
+            Fate::Dropped("c".into()),
+        ];
+        told(&mut sends, fates);
+        // c was not sent: the same id may be sent again.
+        assert_eq!(sends, vec![receipt("a", Unknown), receipt("b", Accepted)]);
+    }
+
+    // A held id could be pushed out by 32 newer ones, or by one that then
+    // failed, and a retry of it was sent twice.
+    #[test]
+    fn a_receipt_on_its_way_is_never_dropped() {
+        use SendState::*;
+        let mut sends = vec![receipt("going", Sending), receipt("waits", Queued)];
+        for n in 0..RECEIPTS {
+            sends.push(receipt(&format!("r{n}"), Accepted));
+        }
+        evict(&mut sends);
+        assert_eq!(sends.len(), RECEIPTS);
+        assert_eq!(sends[0], receipt("going", Sending));
+        assert_eq!(sends[1], receipt("waits", Queued));
+        assert_eq!(sends[2], receipt("r2", Accepted));
+        // Under the cap, nothing goes.
+        let mut few = vec![receipt("a", Accepted)];
+        evict(&mut few);
+        assert_eq!(few.len(), 1);
     }
 
     #[test]

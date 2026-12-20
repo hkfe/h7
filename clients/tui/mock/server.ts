@@ -86,6 +86,8 @@ export class MockServer {
   private readonly epoch = ++MockServer.epochs
   /** Connections made, for each one's number. */
   private connected = 0
+  /** The next this many `session.send` requests fail, as a send cut off. */
+  refuseSends = 0
   /** Every request received, in order. */
   readonly received: ClientMessage[] = []
   private server: NetServer | undefined
@@ -298,15 +300,27 @@ export class MockServer {
       }
       case "session.send": {
         if (!needSession()) return
+        if (this.refuseSends > 0) {
+          this.refuseSends--
+          return this.error(c, m.id, "claude_failed", "the send was cut off")
+        }
         const sendId = m.send_id
         if (sendId !== undefined) {
-          // As the server does: an id is sent at most once.
-          if (sendId.length === 0 || sendId.length > 128) return this.error(c, m.id, "bad_request", "a send_id is 1 to 128 bytes")
+          // As the server does: an id (1 to 128 bytes) is sent at most once.
+          const bytes = new TextEncoder().encode(sendId).length
+          if (bytes === 0 || bytes > 128) return this.error(c, m.id, "bad_request", "a send_id is 1 to 128 bytes")
           const had = session!.sends.get(sendId)
           if (had) return this.ok(c, m.id, { send_id: sendId, state: had, duplicate: true })
         }
         const state: SendState = session!.info.busy ? "queued" : "accepted"
-        if (sendId !== undefined) session!.sends.set(sendId, state)
+        if (sendId !== undefined) {
+          session!.sends.set(sendId, state)
+          // As the server does: the last 32 ids.
+          for (const old of session!.sends.keys()) {
+            if (session!.sends.size <= 32) break
+            session!.sends.delete(old)
+          }
+        }
         this.ok(c, m.id, sendId === undefined ? {} : { send_id: sendId, state })
         // As the server does: a message sent during a turn waits for it to end.
         if (session!.info.busy) {

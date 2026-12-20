@@ -432,8 +432,8 @@ end)
   chat (`claude --fork-session`); the thread forked keeps its chat. The
   fork keeps the mode (approvals turned off become `default`), model and
   effort, not "don't ask again" rules, and of each plugin's meta only the
-  keys marked `inherit`. A fork that never ran is not held again after a
-  restart. `at_entry` (a message's id) needs a `claude` with
+  keys marked `inherit`. A fork that never ran is held again after a
+  restart, by its id and name, still to start. `at_entry` (a message's id) needs a `claude` with
   `--resume-session-at`, else it is an error. Another plugin's thread
   only with what driving it needs (`sessions`).
 - `h7.clients()` lists every connected client that has said hello. Each

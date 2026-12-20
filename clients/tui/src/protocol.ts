@@ -116,6 +116,7 @@ export type SessionInfo = {
   attached_clients: number,
   background?: Background,
   dormant?: boolean,
+  interrupted?: boolean,
 };
 
 export type Background = {

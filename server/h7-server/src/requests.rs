@@ -365,7 +365,9 @@ fn send_once(
             format!("a send_id is 1 to {MAX_SEND_ID} bytes"),
         ));
     }
-    match hub.send(session_id, send_id, |s| s.deliver(text, images)) {
+    match hub.send(session_id, send_id, |s, id| {
+        s.deliver(text, images, Some(id))
+    }) {
         None => Err(no_session(session_id)),
         Some(Ok(result)) => Ok(json!(result)),
         Some(Err(e)) => Err(session_failure(session_id, e)),

@@ -274,6 +274,8 @@ export class App {
   /** A clipboard image is being read; messages taken from the input so far. */
   private readingClipboard = false
   private sends = 0
+  /** The last message that could not be sent, and its `send_id`: sent again as it was, it keeps the id, so the server never sends it twice. */
+  private unsent: { session: string; text: string; images: number; sendId: string } | undefined
   /** The session's subagents, by id. */
   agents = new Map<string, Agent>()
   /** Each subagent's own transcript, by its id. */
@@ -2048,6 +2050,9 @@ export class App {
   }
 
   private submit() {
+    // One key to go on with a turn a server crash cut short.
+    const cut = this.session?.interrupted === true && !this.session.busy && this.editing === undefined
+    if (this.composer.text().trim().length === 0 && cut && this.cards.length === 0) this.composer.set("continue")
     if (this.composer.text().trim().length === 0) return
     // The draft stays until the thread is open again.
     if (this.reconnecting) return this.showToast("Reconnecting to h7-server: send once it is back")
@@ -2099,12 +2104,22 @@ export class App {
           this.changed()
         }
         const attachments = images.map((image) => ({ kind: "image" as const, ...image }))
-        await this.server.request({
+        const again = this.unsent
+        const same = again?.session === session.session_id && again.text === text && again.images === images.length
+        const sendId = same ? again.sendId : crypto.randomUUID()
+        this.unsent = { session: session.session_id, text, images: images.length, sendId }
+        const result = await this.server.request({
           type: "session.send",
           session_id: session.session_id,
           text,
           ...(attachments.length > 0 ? { attachments } : {}),
+          send_id: sendId,
         })
+        if (this.unsent?.sendId === sendId) this.unsent = undefined
+        if ("duplicate" in result && result.duplicate) {
+          const what = result.state === "unknown" ? "it may not have reached Claude: the transcript shows" : `it is ${result.state}`
+          this.showToast(`Sent already: ${what}`)
+        }
       } catch (error) {
         // Not sent (a thread that is gone, a dropped connection): the
         // message, images too, waits in the input, unless something else

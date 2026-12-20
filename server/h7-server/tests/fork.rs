@@ -205,10 +205,9 @@ async fn a_fork_is_a_new_chat_and_leaves_the_thread_it_forks() {
     // its id and name, still to start.
     let unstarted = run(&mut a, &parent, &dir, "forkit", "later").await;
     assert_eq!(session(&mut a, &unstarted).await["name"], "later");
-    until("the unstarted fork is kept", || {
-        threads(&server).contains("later")
-    })
-    .await;
+    // Kept before the reply: a crash right after it does not lose it.
+    let kept = threads(&server);
+    assert!(kept.contains("later"), "{kept}");
     server.kill();
     server.restart();
     let mut b = server.client().await;

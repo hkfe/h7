@@ -33,7 +33,7 @@ pub use h7_history::{
 };
 pub use home::{AllExtras, ChatExtras, Config, RuleHome, RulesFile, folder_key, write_replacing};
 pub use rules::Rule;
-pub use session::{EFFORTS, Phase, Sent, Session, Snapshot, Status, Transition, Update};
+pub use session::{EFFORTS, Fate, Phase, Sent, Session, Snapshot, Status, Transition, Update};
 
 use h7_history::Entry;
 
@@ -243,6 +243,17 @@ impl Core {
             session.set_mode("default")?;
         }
         Ok(session.with_fork(at))
+    }
+
+    /// [`Core::fork`], dormant (see [`Core::dormant`]): nothing is read,
+    /// so a fork kept in a folder that cannot be reached now (a drive not
+    /// mounted) is held again all the same.
+    pub fn dormant_fork(&self, chat_id: &str, at: Option<String>, cwd: PathBuf) -> Session {
+        let session = self.dormant(chat_id, cwd);
+        if session.status().mode == "bypassPermissions" {
+            let _ = session.set_mode("default");
+        }
+        session.with_fork(at)
     }
 
     /// A session for stored chat `chat_id` in folder `cwd`, dormant: its

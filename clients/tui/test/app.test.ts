@@ -159,6 +159,35 @@ test("a key held back for paste detection still tells the screen, which then tic
   expect(w.app.composer.text()).toBe("y")
 })
 
+// R5: the window never gave a send_id, so a message sent again after a
+// send cut off could go twice.
+test("a message sent again after it failed keeps its send_id; a new one gets its own", async () => {
+  w = await world()
+  w.server.refuseSends = 1
+  type(w.app, "Reply with exactly: pong")
+  press(w.app, "enter")
+  await waitFor(() => w.app.composer.text() === "Reply with exactly: pong", "the message back in the input")
+  press(w.app, "enter")
+  await waitFor(() => hasReply(w.app, "pong") && idle(w)(), "the reply")
+  const [first, second] = sent(w, "session.send") as Extract<ClientMessage, { type: "session.send" }>[]
+  expect(first!.send_id).toBeString()
+  expect(second!.send_id).toBe(first!.send_id)
+  type(w.app, "Reply with exactly: pong")
+  press(w.app, "enter")
+  await waitFor(() => sent(w, "session.send").length === 3, "the third send")
+  const third = sent(w, "session.send")[2] as Extract<ClientMessage, { type: "session.send" }>
+  expect(third.send_id).not.toBe(first!.send_id)
+})
+
+test("Enter on an empty input goes on with a turn a server crash cut short", async () => {
+  w = await world()
+  w.server.record(w.app.session!.session_id, { interrupted: true })
+  await waitFor(() => w.app.session?.interrupted === true, "the interrupted record")
+  press(w.app, "enter")
+  await waitFor(() => sent(w, "session.send").length === 1, "the send")
+  expect(sent(w, "session.send")[0]).toMatchObject({ text: "continue" })
+})
+
 test("an empty message is not sent", async () => {
   w = await world()
   type(w.app, "   ")

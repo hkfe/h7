@@ -545,12 +545,14 @@ pub enum SendState {
     Sending,
     /// It waits for the running turn to end.
     Queued,
-    /// The agent has it.
+    /// Written to the agent's input. Should the agent stop before its
+    /// turn ends, it becomes `unknown`.
     Accepted,
     /// The agent had it, and the server stopped before its turn ended.
     Interrupted,
-    /// The server stopped while sending it, or while it was queued:
-    /// whether the agent got it is not known. The transcript shows.
+    /// The server stopped while sending it, or while it was queued, or
+    /// the agent stopped during its turn: whether the agent got it is not
+    /// known. The transcript shows.
     Unknown,
 }
 

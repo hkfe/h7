@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
-use h7_core::{Approval, Core, Event, Open, Phase, Scope, Sent};
+use h7_core::{Approval, Core, Event, Fate, Open, Phase, Scope, Sent};
 use serde_json::{Value, json};
 
 fn fake_claude() -> PathBuf {
@@ -295,6 +295,36 @@ fn after_claude_exits_the_next_message_restarts_it_with_resume() {
     let args = log_args(&dir);
     assert_eq!(args.len(), 2);
     assert!(args[1].contains(&"4dc73d39-8383-4de2-9a29-ae27cf1d62c5".to_string()));
+}
+
+// A message written to a `claude` that then died was reported as had,
+// and one dropped from the queue as still waiting: a retry with the same
+// id was taken for a duplicate, and the message was lost.
+#[test]
+fn a_turn_claude_cut_short_and_a_queue_it_dropped_are_told() {
+    let world = World::new();
+    let dir = world.folder("cut", "text.jsonl");
+    let chaos = json!({"pause_after_lines": 2, "exit_after_lines": 2});
+    fs::write(dir.join("fake-claude.chaos.json"), chaos.to_string()).unwrap();
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    let events = session.subscribe();
+    assert_eq!(session.deliver("one", &[], Some("c1")).unwrap(), Sent::Now);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !dir.join("fake-claude.reached").exists() {
+        assert!(std::time::Instant::now() < deadline, "claude never paused");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        session.deliver("two", &[], Some("c2")).unwrap(),
+        Sent::Queued
+    );
+    fs::write(dir.join("fake-claude.go"), "").unwrap();
+    until(&events, |e| matches!(e, Event::Ended { .. }));
+    assert_eq!(
+        session.take_fates(),
+        [Fate::Cut("c1".into()), Fate::Dropped("c2".into())]
+    );
+    session.close();
 }
 
 // The CLI counts each process's cost from 0: a chat's cost goes on
@@ -884,13 +914,18 @@ fn a_message_sent_mid_turn_waits_for_the_turn_and_busy_holds_until_it_is_answere
     fs::write(dir.join("fake-claude.jsonl"), format!("{turn}\n{turn}")).unwrap();
     let session = world.core.open(Open::New(dir.clone())).unwrap();
     let events = session.subscribe();
-    assert_eq!(session.deliver("create a file", &[]).unwrap(), Sent::Now);
+    assert_eq!(
+        session.deliver("create a file", &[], Some("t1")).unwrap(),
+        Sent::Now
+    );
+    assert_eq!(session.snapshot().send.as_deref(), Some("t1"));
     let asked = until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
     let Some(Event::ApprovalNeeded { request_id, .. }) = asked.last() else {
         unreachable!()
     };
-    let queued = session.deliver("also update the docs", &[]).unwrap();
+    let queued = (session.deliver("also update the docs", &[], Some("t2"))).unwrap();
     assert_eq!(queued, Sent::Queued);
+    assert!(session.take_fates().is_empty());
     // Held: claude got one message so far.
     let users = |dir: &Path| {
         (log_lines(dir).into_iter())
@@ -919,6 +954,9 @@ fn a_message_sent_mid_turn_waits_for_the_turn_and_busy_holds_until_it_is_answere
         unreachable!()
     };
     assert!(session.status().busy, "the queued message's turn runs");
+    // Its tag is told: a crash now cuts short its turn, not the first.
+    assert_eq!(session.take_fates(), [Fate::Started("t2".into())]);
+    assert_eq!(session.snapshot().send.as_deref(), Some("t2"));
     session.approve(request_id, Approval::Allow).unwrap();
     until(&events, |e| matches!(e, Event::TurnEnded { .. }));
     assert!(!session.status().busy);
