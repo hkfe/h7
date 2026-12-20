@@ -94,6 +94,7 @@ fn a_plugin_for_another_api_does_not_load() {
     let (scripts, said) = load(dir.path());
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(said[0].contains("h7/api_mismatch"), "{said:?}");
+    assert!(said[0].contains("(at h7.api)"), "{said:?}");
     assert!(said[0].ends_with("(not loaded)"), "{said:?}");
     assert!(commands(&scripts).is_empty());
 }
@@ -275,9 +276,11 @@ fn an_optional_dependency_that_is_refused_does_not_block_its_dependent() {
     // API, so its version does not matter.
     schema_3(dir.path(), "newer", "2.0.0");
     let (scripts, said) = load(dir.path());
+    // Schema 3 has no [h7] api: the problem points at its schema.
     assert!(
-        said.iter()
-            .any(|t| t.contains("newer") && t.contains("h7/api_mismatch")),
+        said.iter().any(|t| t.contains("newer")
+            && t.contains("h7/api_mismatch")
+            && t.contains("(at schema)")),
         "{said:?}"
     );
     assert!(
@@ -329,18 +332,18 @@ fn a_plugin_refused_for_a_conflict_with_an_old_one_blocks_its_dependent() {
     assert_eq!(commands(&scripts), ["legacy"]);
 }
 
-/// A schema-3 plugin `name` at `version`, whose code registers command
-/// `name` at load.
+/// A schema-3 plugin `name` at `version`, laid out as schema 3 has it
+/// (`src/init.luau`), whose code registers command `name` at load.
 fn schema_3(dir: &Path, name: &str, version: &str) {
     let plugin = dir.join(name);
-    fs::create_dir_all(&plugin).unwrap();
+    fs::create_dir_all(plugin.join("src")).unwrap();
     fs::write(
         plugin.join("plugin.toml"),
         format!("schema = 3\nname = \"{name}\"\nversion = \"{version}\"\ndescription = \"x\"\n"),
     )
     .unwrap();
     fs::write(
-        plugin.join("init.luau"),
+        plugin.join("src").join("init.luau"),
         format!("h7.command(\"{name}\", \"x\", function() end)"),
     )
     .unwrap();

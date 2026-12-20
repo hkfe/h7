@@ -136,7 +136,7 @@ pub(super) fn v3(ck: &mut Ck<'_>) -> Option<Manifest> {
         m.h7.min = ck.version(h7, &at, "min");
     }
     relations(ck, t, &mut m, name.as_deref());
-    commands(ck, t, &mut m);
+    commands(ck, t, &mut m, true);
     keys(ck, t, &mut m);
     tools(ck, t, &mut m);
     services_table(ck, t, &mut m);
@@ -146,7 +146,7 @@ pub(super) fn v3(ck: &mut Ck<'_>) -> Option<Manifest> {
         .cloned()
         .unwrap_or_default();
     settings(ck, t, &mut m, &network, true);
-    errors(ck, t, &mut m);
+    errors(ck, t, &mut m, true);
     exports(ck, t, &mut m);
     storage(ck, t, &mut m);
     name.map(|_| m)
@@ -172,6 +172,10 @@ fn keys(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
         return;
     };
     for (action, v) in keys {
+        // `x-` keys are free and declare nothing.
+        if action.starts_with("x-") {
+            continue;
+        }
         let p = path!["keys", action];
         if !command_name(action) {
             ck.bad(

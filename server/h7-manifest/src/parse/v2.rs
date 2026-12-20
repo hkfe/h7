@@ -141,7 +141,7 @@ pub(super) fn v2(ck: &mut Ck<'_>) -> Option<Manifest> {
     }
 
     // [commands], [keys]
-    commands(ck, t, &mut m);
+    commands(ck, t, &mut m, false);
     if let Some(keys) = ck.table(t, &[], "keys") {
         for (key, v) in keys {
             let p = path!["keys", key];
@@ -187,7 +187,7 @@ pub(super) fn v2(ck: &mut Ck<'_>) -> Option<Manifest> {
     settings(ck, t, &mut m, &network, false);
 
     // [errors]
-    errors(ck, t, &mut m);
+    errors(ck, t, &mut m, false);
     // [exports]
     if let Some(exports) = ck.table(t, &[], "exports") {
         let at = path!["exports"];
@@ -429,10 +429,13 @@ pub(super) fn relations(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest, name: Opti
     }
 }
 
-/// `[commands]`.
-pub(super) fn commands(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
+/// `[commands]`. In schema 3 (`v3`), `x-` keys are free and declare nothing.
+pub(super) fn commands(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest, v3: bool) {
     if let Some(commands) = ck.table(t, &[], "commands") {
         for (cmd, v) in commands {
+            if v3 && cmd.starts_with("x-") {
+                continue;
+            }
             let p = path!["commands", cmd];
             if !command_name(cmd) {
                 ck.bad(
@@ -456,9 +459,12 @@ pub(super) fn commands(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
 }
 
 /// `[settings]`, in file order. `network`: the hosts a secret may go to.
+/// In schema 3 (`v3`), `x-` keys are free and declare nothing.
 pub(super) fn settings(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest, network: &[String], v3: bool) {
     if let Some(settings) = ck.table(t, &[], "settings") {
-        let mut keys: Vec<&String> = settings.keys().collect();
+        let mut keys: Vec<&String> = (settings.keys())
+            .filter(|k| !(v3 && k.starts_with("x-")))
+            .collect();
         keys.sort_by_key(|k| ck.doc.offset(&["settings".to_string(), (*k).clone()]));
         for key in keys {
             let p = path!["settings", key];
@@ -491,10 +497,13 @@ pub(super) fn settings(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest, network: &[
     }
 }
 
-/// `[errors]`.
-pub(super) fn errors(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
+/// `[errors]`. In schema 3 (`v3`), `x-` keys are free and declare nothing.
+pub(super) fn errors(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest, v3: bool) {
     if let Some(errors) = ck.table(t, &[], "errors") {
         for (code, v) in errors {
+            if v3 && code.starts_with("x-") {
+                continue;
+            }
             let p = path!["errors", code];
             if !valid_local_code(code) {
                 ck.bad(

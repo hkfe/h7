@@ -1659,12 +1659,18 @@ impl Scripts {
                     continue;
                 }
                 let name = &m.name;
+                // Schema 3 has no [h7] api: its schema sets the API.
+                let key = if m.schema >= 3 {
+                    vec!["schema".into()]
+                } else {
+                    vec!["h7".into(), "api".into()]
+                };
                 let p = h7_manifest::Problem::core(
                     name,
                     "api_mismatch",
                     format!("{name} needs plugin API {}; this H7 has {api}", m.h7.api),
                 )
-                .with_key(vec!["h7".into(), "api".into()]);
+                .with_key(key);
                 notices.push(format!("script {file}: {p} (not loaded)"));
                 book.why_not.insert(name.clone(), p.to_string());
                 refused.push(name.clone());
@@ -4318,11 +4324,24 @@ fn scan(dirs: &[(PathBuf, Origin)]) -> Vec<Found> {
             .into_iter()
             .flatten()
             .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| p.join("init.luau").is_file())
+            .filter(|p| p.join("init.luau").is_file() || src_plugin(p))
             .collect();
         plugins.sort();
         for plugin in plugins {
             let folder = file_name(&plugin);
+            if !plugin.join("init.luau").is_file() {
+                // A schema-3 plugin keeps its code in src/: only its entry
+                // is found, so its manifest is read and the plugin refused
+                // (this runtime cannot run it).
+                let path = plugin.join("src").join("init.luau");
+                all.push(found(
+                    path,
+                    folder.clone(),
+                    format!("{folder}/src/init.luau"),
+                    true,
+                ));
+                continue;
+            }
             for path in luau_files(&plugin) {
                 let file = file_name(&path);
                 let entry = file == "init.luau";
@@ -4343,13 +4362,19 @@ fn scan(dirs: &[(PathBuf, Origin)]) -> Vec<Found> {
     all
 }
 
+/// A plugin folder laid out as schema 3 has it: `plugin.toml` and
+/// `src/init.luau`.
+fn src_plugin(folder: &Path) -> bool {
+    folder.join("plugin.toml").is_file() && folder.join("src").join("init.luau").is_file()
+}
+
 /// The script files and their change times.
-/// The `plugin.toml` beside each plugin folder's `init.luau`, and its
-/// change time.
+/// The `plugin.toml` of each plugin folder's `init.luau`, and its change
+/// time.
 fn manifest_stamps(found: &[Found]) -> Vec<(PathBuf, Option<SystemTime>)> {
     (found.iter())
         .filter(|f| f.entry && f.path.file_name().is_some_and(|n| n == "init.luau"))
-        .filter_map(|f| f.path.parent().map(|d| d.join("plugin.toml")))
+        .filter_map(|f| settings::plugin_folder(&f.path).map(|d| d.join("plugin.toml")))
         .map(|p| {
             let time = fs::metadata(&p).and_then(|m| m.modified()).ok();
             (p, time)

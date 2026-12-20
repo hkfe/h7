@@ -34,13 +34,27 @@ pub enum Read {
     },
 }
 
+/// The plugin folder of entry file `entry`: the folder that holds it, or
+/// for a schema-3 `src/init.luau`, the folder above with the
+/// `plugin.toml`.
+pub fn plugin_folder(entry: &Path) -> Option<&Path> {
+    let dir = entry.parent()?;
+    if dir.file_name().is_some_and(|n| n == "src") && !dir.join("plugin.toml").is_file() {
+        let up = dir.parent()?;
+        if up.join("plugin.toml").is_file() {
+            return Some(up);
+        }
+    }
+    Some(dir)
+}
+
 /// The manifest of plugin `name`, whose entry file is `entry`: a plugin
-/// folder's `init.luau` beside a `plugin.toml`.
+/// folder's `init.luau` (or `src/init.luau`) with a `plugin.toml`.
 pub fn manifest_for(entry: &Path, name: &str) -> Read {
     if entry.file_name().is_none_or(|f| f != "init.luau") {
         return Read::Nothing;
     }
-    let Some(dir) = entry.parent() else {
+    let Some(dir) = plugin_folder(entry) else {
         return Read::Nothing;
     };
     let file = dir.join("plugin.toml");
