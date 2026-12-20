@@ -470,7 +470,7 @@ export class App {
     for (const id of message.removed ?? []) {
       this.threads.delete(id)
       this.gone.add(id)
-      if (id === this.onThread?.session.session_id) this.onThread = undefined
+      if (id === this.onThread?.session.session_id) this.letGo()
     }
     // The shown thread was closed (from another window, or a plugin). Not
     // one the window already left for a thread it is about to show, nor
@@ -791,13 +791,15 @@ export class App {
         // Back on the shown thread, which missed nothing: what shows is current.
         const current = !again && !this.reconnecting && id === this.session?.session_id && reply.seq === this.shownSeq
         if (current) {
-          this.onThread = undefined
+          this.letGo()
           // The server sends its status, panel and label pieces again, after
           // this reply: only the ones that still exist.
           this.views.clearBars()
           this.transcript.labels.clear()
-        } else if (!again) this.onThread = { session: reply.session, transcript: [...reply.transcript], seq: reply.seq, after: [] }
-        else if (this.onThread) this.onThread.session = reply.session
+        } else if (!again) {
+          this.letGo()
+          this.onThread = { session: reply.session, transcript: [...reply.transcript], seq: reply.seq, after: [] }
+        } else if (this.onThread) this.onThread.session = reply.session
         if (n !== this.attaches) return current ? this.kept(reply.session) : undefined
         const held = this.onThread
         this.onThread = undefined
@@ -841,6 +843,22 @@ export class App {
       } else this.piece(message)
     }
     if (held.after.length > 0) this.changed()
+  }
+
+  /**
+   * The held reply gives way without showing: a later attach went
+   * elsewhere, or its thread went. The pieces that came for the shown
+   * thread meanwhile apply now, in order, as they would have live (a
+   * screen the script closed closes, an answered pick closes); its events
+   * go with the reply.
+   */
+  private letGo() {
+    const held = this.onThread
+    this.onThread = undefined
+    if (held === undefined || held.session.session_id !== this.session?.session_id) return
+    const pieces = held.after.filter((message) => message.type !== "event")
+    for (const message of pieces) this.piece(message)
+    if (pieces.length > 0) this.changed()
   }
 
   /** Opens the shown thread again; one the server no longer has leaves a new chat. */

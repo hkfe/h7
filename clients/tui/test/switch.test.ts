@@ -759,3 +759,23 @@ test("the shown thread closed while a switch waits for its reply ends on the thr
   expect(texts(h.app)).toEqual(["two"])
   expect(h.requests.filter((r) => r.type === "session.open")).toHaveLength(2)
 })
+
+// Round 7: the shown thread's reply was held when the plugin closed its
+// screen; a later attach went to another thread and dropped the close.
+test("a screen closed while the shown thread's reply is held stays closed when a later attach goes elsewhere", async () => {
+  const h = held()
+  const first = h.app.openSession("s1")
+  await h.reply("s1", [user("one")], 1)
+  await first
+  h.answers["session.agent"] = { agent: undefined, events: [], next: 0 }
+  h.screen("s1", "watch", "a1")
+  expect(h.app.screens.has("watch")).toBe(true)
+  const moves = [h.app.openSession("s2"), h.app.openSession("s1"), h.app.openSession("s2")]
+  await h.reply("s2", [user("two")], 1)
+  await h.reply("s1", [user("one"), user("more")], 2)
+  h.close("s1", "watch")
+  await h.reply("s2", [user("two")], 1)
+  await Promise.all(moves)
+  expect(h.app.session!.session_id).toBe("s2")
+  expect(h.app.screens.has("watch")).toBe(false)
+})
