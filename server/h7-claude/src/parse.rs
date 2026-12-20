@@ -223,21 +223,23 @@ impl Parser {
         }
         limits.session = session.or(limits.session);
         limits.weekly = weekly.or(limits.weekly);
+        let reset = (info["resetsAt"].as_u64())
+            .or_else(|| windows[window]["resetsAt"].as_u64())
+            .or_else(|| {
+                (window == "overage")
+                    .then(|| info["overageResetsAt"].as_u64())
+                    .flatten()
+            })
+            .map(|s| s.saturating_mul(1000));
+        // Kept whatever the status, so a later rejection that names no
+        // reset can still use it.
+        self.remember_resets(info, window, reset);
         if known {
             let overage = info["isUsingOverage"] == true
                 || matches!(
                     info["overageStatus"].as_str(),
                     Some("allowed" | "allowed_warning")
                 );
-            let reset = (info["resetsAt"].as_u64())
-                .or_else(|| windows[window]["resetsAt"].as_u64())
-                .or_else(|| {
-                    (window == "overage")
-                        .then(|| info["overageResetsAt"].as_u64())
-                        .flatten()
-                })
-                .map(|s| s.saturating_mul(1000));
-            self.remember_resets(info, window, reset);
             let reset =
                 reset.or_else(|| (self.resets.get(window).copied()).filter(|&ms| ms > now_ms()));
             limits.limited = status == Some("rejected") && !overage;

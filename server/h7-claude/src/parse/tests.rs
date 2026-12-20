@@ -592,11 +592,28 @@ fn extra_usage_running_out_resets_at_its_own_reset() {
 }
 
 #[test]
+fn a_reset_in_an_event_without_a_status_is_kept() {
+    let mut parser = Parser::new();
+    // No known status, only the five-hour window's use and reset.
+    let update = json!({"type": "rate_limit_event", "rate_limit_info": {
+        "unifiedWindows": {"five_hour": {"utilization": 0.8, "resetsAt": LATER}}}});
+    let seen = limits(parser.line(&update.to_string()));
+    assert_eq!(seen[0].session, Some(0.8));
+    assert!(!seen[0].limited);
+    // The five-hour rejection that follows names no reset.
+    let seen = limits(parser.line(&bare(json!({"overageStatus": "rejected"}))));
+    assert!(seen[0].limited);
+    assert_eq!(seen[0].resets_at_ms, Some(LATER * 1000));
+}
+
+#[test]
 fn a_reset_is_not_kept_for_another_window() {
     let mut parser = Parser::new();
-    let session = json!({"overageStatus": "rejected"});
+    // A five-hour reset that has not passed yet.
+    let session = json!({"overageStatus": "rejected", "resetsAt": LATER, "unifiedWindows": {
+        "five_hour": {"utilization": 1.0, "resetsAt": LATER, "status": "rejected"}}});
     let seen = limits(parser.line(&rate_limit_with("rejected", session)));
-    assert_eq!(seen[0].resets_at_ms, Some(1_796_593_800_000));
+    assert_eq!(seen[0].resets_at_ms, Some(LATER * 1000));
     // The weekly window now binds, with no reset of its own anywhere.
     let weekly = json!({"resetsAt": null, "overageStatus": "rejected", "unifiedWindows": null,
         "rateLimitType": "seven_day"});
