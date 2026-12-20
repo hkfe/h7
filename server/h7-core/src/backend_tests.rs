@@ -643,6 +643,48 @@ fn a_message_sent_now_during_a_failed_turn_still_goes() {
     assert!(session.snapshot().queue_paused);
 }
 
+// A message sent now during a turn, then another moved ahead of it: the
+// failed turn's end sends neither.
+#[test]
+fn a_message_moved_ahead_of_one_sent_now_ends_its_going_next() {
+    let fake = FakeBackend::new("fake");
+    let session = on(&fake, None);
+    let events = session.subscribe();
+    session.send("go").unwrap();
+    session.send("later").unwrap();
+    session.send("now").unwrap();
+    session.send_queued_now("q2", 1).unwrap();
+    session.move_queued("q1", 1, 0).unwrap();
+    let handle = fake.handles()[0].clone();
+    handle.emit(turn_ended_with(true));
+    until(
+        &events,
+        |e| matches!(e, Event::Notice { text } if text.starts_with("After the failed turn")),
+    );
+    let _ = session.snapshot();
+    assert_eq!(sends(&handle), ["go"]);
+    assert_eq!(queued_texts(&session), ["later", "now"]);
+    assert!(session.snapshot().queue_paused);
+}
+
+// A message sent now, alone in the queue, moved past the end stayed first
+// but no longer went next: the failed turn held it back.
+#[test]
+fn a_message_sent_now_moved_past_the_end_alone_still_goes() {
+    let fake = FakeBackend::new("fake");
+    let session = on(&fake, None);
+    let events = session.subscribe();
+    session.send("go").unwrap();
+    session.send("now").unwrap();
+    session.send_queued_now("q1", 1).unwrap();
+    session.move_queued("q1", 1, 2).unwrap();
+    let handle = fake.handles()[0].clone();
+    handle.emit(turn_ended_with(true));
+    ended(&events, &session);
+    assert_eq!(sends(&handle), ["go", "now"]);
+    assert!(queued_texts(&session).is_empty());
+}
+
 // A turn's end took a queued message for a relaunch, then Claude started
 // a turn of its own, which failed: its end still sent the message.
 #[test]

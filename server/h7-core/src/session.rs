@@ -564,9 +564,10 @@ impl Session {
             None => to,
         };
         state.queued.move_to(id, rev, to)?;
-        // Another put first, or this one moved away: no longer next.
-        let now = state.next_now.as_deref() == Some(id);
-        if (to == 0) != now {
+        // Another put first, or this one moved away: no longer next. One
+        // moved past the end of a queue it is alone in stays first.
+        let first = (state.next_now.as_deref()).is_some_and(|now| state.queued.is_first(now));
+        if !first {
             state.next_now = None;
         }
         state.version += 1;
