@@ -50,14 +50,14 @@ TITLE = "h7-agent co-author"
 # Dubois"), or a person at an assistant's company, is not one.
 OTHER = re.compile(
     r"^[ \t]*co-authored-by[ \t]*:[ \t]*("
-    r"(claude( (code|opus|sonnet|haiku)\b[^<]*)?|codex|(github )?copilot|cursor( agent)?|gemini( cli| code assist)?)(\[bot\])?\s*(<|$)"
-    r"|[^<\n]*<(no-?reply@(anthropic|openai|cursor)\.com|codex@openai\.com|cursoragent@cursor\.com)>"
+    r"(claude( (code|opus|sonnet|haiku)\b[^<]*)?|(openai )?codex|(github )?copilot|cursor( agent)?|gemini( cli| code assist)?|opencode)(\[bot\])?\s*(<|$)"
+    r"|[^<\n]*<(no-?reply@(anthropic|openai|cursor|opencode)\.(com|ai)|codex@openai\.com|cursoragent@cursor\.com)>"
     r"|[^<\n]*<([0-9]+\+)?(claude|codex|copilot|cursor|gemini)(-swe-agent|-agent|-code-assist)?(\[bot\])?@users\.noreply\.github\.com>"
     r")"
     # Only blanks and an emoji may come before it: a Markdown quote
     # ("> Generated with ...") or one quoted in prose ('- "Generated
     # with') is none.
-    r"|^[ \t]*(?:[^\x00-\x7f]+[ \t]*)?generated with \[?(claude|codex|cursor|(github )?copilot|gemini)\b",
+    r"|^[ \t]*(?:[^\x00-\x7f]+[ \t]*)?generated with \[?(claude|(openai )?codex|cursor|(github )?copilot|gemini|opencode)\b",
     re.IGNORECASE | re.MULTILINE,
 )
 # Any h7-agent co-author line, right or wrong: by its name or its address,
@@ -80,9 +80,11 @@ PARAGRAPH_CODE = re.compile(
     r"\\[\s\S]|(?<!`)(`+)(?!`)[^`]*?(?<!`)\1(?!`)|(<code\b[^>]*>.*?</code\s*>)", re.IGNORECASE | re.DOTALL
 )
 # An HTML block that shows its text as is (CommonMark type 1), maybe in a
-# list item, and its end.
+# list item or after other tags on its line ("<details><summary>Example
+# </summary><pre>"), and its end.
 RAW_HTML = re.compile(
-    r"^ {0,3}(?:(?:[-*+]|[0-9]{1,9}[.)])[ \t]+)*<(pre|script|style|textarea)(?=[ \t>]|$)", re.IGNORECASE
+    r"^ {0,3}(?:(?:[-*+]|[0-9]{1,9}[.)])[ \t]+)*(?:<[A-Za-z/][^>]*>[^<]*)*<(pre|script|style|textarea)(?=[ \t>]|$)",
+    re.IGNORECASE,
 )
 RAW_HTML_END = re.compile(r"</(pre|script|style|textarea)>", re.IGNORECASE)
 # Markdown code: a fence (maybe in a list item) opens a fenced block; 4
@@ -353,8 +355,9 @@ def visible(text: str) -> str:
                 opens_code = False
                 kept.append("")
                 continue
-            if RAW_HTML.match(rest):
-                raw_html = not RAW_HTML_END.search(rest)
+            opened = RAW_HTML.match(rest)
+            if opened:
+                raw_html = not RAW_HTML_END.search(rest, opened.end())
                 raw_depth = depth
                 opens_code = True
                 kept.append("")
@@ -412,7 +415,8 @@ def uncommented(line: str) -> tuple[str, bool]:
     the last one is still open at its end."""
     out = ""
     while True:
-        masked = CODE_SPAN.sub(mask_code, line)
+        # An escaped "<" ("\\<!--") opens no comment either.
+        masked = CODE_SPAN.sub(lambda m: re.sub(r"[^\n]", "x", m.group(0)), line)
         start = masked.find("<!--")
         if start < 0:
             return out + line, False
@@ -500,7 +504,7 @@ def warnings(
     found = []
     total = pr.get("commits") if total is None else total
     if isinstance(total, int) and len(commits) < total:
-        # Said only once the pull request counts as an agent's (below).
+        # Said on every pull request: the unread commits may be an agent's.
         found.append(f"Only {len(commits)} of {total} commits could be read; the rest are not checked.")
     # A sync or release description is not an agent's.
     body = "" if is_integration(pr) else visible(pr.get("body") or "")
@@ -515,7 +519,7 @@ def warnings(
     folds = [folded_lines(m) for m in messages]
     bot_commit = any(is_agent_user(c.get("author")) for c in own)
     if not is_agent_account(pr) and not bot_commit and not any(is_agent_text(t) for t in [body, *texts, *folds]):
-        return []
+        return found
     for c, message, text, fold in zip(own, messages, texts, folds):
         name = f"Commit {c['sha'][:7]} ({message.splitlines()[0] if message else ''})"
         if not commit_has_trailer(message):
@@ -527,7 +531,7 @@ def warnings(
             found.append(f"{name} has a malformed h7-agent line: {line}. Use exactly: {TRAILER}")
         if has_other_attribution(text) or has_other_attribution(fold):
             found.append(f"{name} carries another assistant's attribution. Remove it: the h7-agent line is the only one.")
-        for line in other_co_authors(text):
+        for line in dict.fromkeys(other_co_authors(text) + other_co_authors(fold)):
             found.append(f"{name} has another co-author line: {line}. Agent commits carry only the h7-agent line.")
     if is_integration(pr):
         return found

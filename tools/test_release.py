@@ -194,6 +194,13 @@ class ChangelogFromLabelsTest(unittest.TestCase):
         # Bot text appended after the trailer is not the author's.
         self.assertEqual(release.changelog_lines("## Changelog\nNone.\n\n" + trailer + "\n\nSummary by a bot"), [])
         self.assertEqual(release.changelog_lines("## Changelog\n- A.\n\n" + trailer + "\n\n- Bot note"), ["A."])
+        # So is a bot's own Changelog section after it.
+        self.assertIsNone(release.changelog_lines("Body.\n\n" + trailer + "\n\n## Changelog\n- Bot bullet\n"))
+        self.assertIsNone(release.changelog_lines("Body.\n\n" + trailer + "\n\n## Changelog\nNone\n"))
+        self.assertEqual(release.changelog_lines("## Changelog\n- A.\n\n" + trailer + "\n\n## Changelog\nNone\n"), ["A."])
+        # A trailer quoted in a <pre> after other tags ends nothing.
+        details = "## Changelog\n- One\n<details><summary>Example</summary><pre>\n" + trailer + "\n</pre></details>\n\n- Two\n"
+        self.assertEqual(release.changelog_lines(details)[-1], "Two")
         # A heading ends the section even after an escaped backtick.
         notes = "## Changelog\n- Fix pasting \\` here\n## Tests\n- Tried \\` there"
         self.assertEqual(release.changelog_lines(notes), ["Fix pasting \\` here"])

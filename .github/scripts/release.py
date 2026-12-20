@@ -275,6 +275,10 @@ def changelog_lines(body: str | None) -> list[str] | None:
     shown = coauthor_check.visible(text).split("\n")
     section: list[tuple[str, str]] | None = None
     for line, seen in zip(text.split("\n"), shown):
+        if coauthor_check.is_trailer(seen):
+            # What follows the trailer is a bot's: its own `## Changelog`
+            # section does not count.
+            break
         if re.match(r"^\s{0,3}#{1,2}(?:\s|$)", seen):
             if section is not None:
                 break

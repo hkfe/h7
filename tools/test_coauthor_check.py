@@ -221,6 +221,10 @@ class TrailerTest(unittest.TestCase):
             "Co-authored-by: Gemini <gemini@ex.org>",
             "Co-authored-by: gemini-code-assist[bot] <176961590+gemini-code-assist[bot]@users.noreply.github.com>",
             "Co-authored-by: Copilot[bot] <copilot[bot]@users.noreply.github.com>",
+            "Co-authored-by: opencode <noreply@opencode.ai>",
+            "Generated with OpenCode",
+            "\U0001f916 Generated with [opencode](https://opencode.ai)",
+            "Generated with [OpenAI Codex](https://openai.com/codex)",
         ]:
             self.assertTrue(check.has_other_attribution("x\n\n" + line), line)
 
@@ -365,6 +369,16 @@ class TrailerTest(unittest.TestCase):
         self.assertFalse(check.body_has_trailer("x <!-- a `b` \n" + TRAILER + "\n-->"))
         self.assertFalse(check.body_has_trailer("See ``<!--`\n" + TRAILER + "\n-->"))
         self.assertTrue(check.body_has_trailer("x <!-- a --> y <!-- b\nc --> " + TRAILER))
+        # An escaped "<" opens no comment; an escaped backslash before one does.
+        self.assertTrue(check.body_has_trailer("Mention \\<!-- here.\n\n" + TRAILER))
+        self.assertFalse(check.body_has_trailer("Mention \\\\<!-- here.\n\n" + TRAILER))
+
+    def test_a_pre_block_after_other_tags_is_not_visible(self):
+        body = "- One\n<details><summary>Example</summary><pre>\n" + TRAILER + "\n</pre></details>\n\n- Two\n"
+        self.assertFalse(check.body_has_trailer(body))
+        self.assertIn("- Two", check.visible(body))
+        # Closed on its own line, it hides nothing after it.
+        self.assertTrue(check.body_has_trailer("<details><pre>x</pre></details>\n\n" + TRAILER))
 
 
 class WarningsTest(unittest.TestCase):
@@ -574,6 +588,11 @@ class WarningsTest(unittest.TestCase):
         folded = "One\n\n" + TRAILER.replace(" <", "\n  <")
         self.assertEqual(check.warnings(pr("Body\n\n" + TRAILER), [commit(folded)]), [])
         self.assertEqual(check.warnings(pr("Plain."), [commit("One\n\nCo-authored-by: Claude\n  Dubois <cd@ex.org>")]), [])
+        # A person's co-author line folded into another trailer is warned too.
+        bob = "Co-authored-by: Bob <bob@example.org>"
+        found = check.warnings(pr("Body\n\n" + TRAILER), [commit("One\n\nSigned-off-by: x\n  " + bob + "\n" + TRAILER)])
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("another co-author line: " + bob, found[0])
 
     def test_a_folded_trailer_gets_no_warning(self):
         folded = "One\n\nCo-authored-by:\n  h7-agent[bot] <371237253+h7-agent[bot]@users.noreply.github.com>"
@@ -613,14 +632,16 @@ class WarningsTest(unittest.TestCase):
         found = check.warnings({"body": None, "head": {"ref": "x"}, "base": {"ref": "staging"}, "user": {"login": "hkfe"}}, [commit("One\n\n" + TRAILER)])
         self.assertEqual(len(found), 1)
 
-    def test_a_truncated_commit_list_is_warned_on_agent_prs_only(self):
+    def test_a_truncated_commit_list_is_warned_on_every_pr(self):
         data = dict(pr("Body\n\n" + TRAILER), commits=300)
         found = check.warnings(data, [commit("Fix\n\n" + TRAILER)])
         self.assertEqual(found, ["Only 1 of 300 commits could be read; the rest are not checked."])
-        # A human pull request, and a release one, get no warning.
-        self.assertEqual(check.warnings(dict(pr("Plain change."), commits=300), [commit("Fix a typo")]), [])
+        # The unread commits may be an agent's: a human or release pull
+        # request gets the note too.
+        note = ["Only 1 of 300 commits could be read; the rest are not checked."]
+        self.assertEqual(check.warnings(dict(pr("Plain change."), commits=300), [commit("Fix a typo")]), note)
         release = dict(pr("Release", branch="release/v0.5.0", base="master"), commits=300)
-        self.assertEqual(check.warnings(release, [commit("Release v0.5.0", author="github-actions[bot]")]), [])
+        self.assertEqual(check.warnings(release, [commit("Release v0.5.0", author="github-actions[bot]")]), note)
         # A full list read another way (a compare) is not cut.
         self.assertEqual(check.warnings(data, [commit("Fix\n\n" + TRAILER)], total=1), [])
 
@@ -781,11 +802,14 @@ class DocsTest(unittest.TestCase):
         text = (ROOT / ".github" / "workflows" / "pr-hygiene.yml").read_text(encoding="utf-8")
         self.assertIn(".github/scripts/coauthor_check.py", text)
         self.assertIn("continue-on-error: true", text)
-        # It runs even when the Label step fails.
         # PRs into v2 (plan-outline.md) are checked too.
         self.assertIn("branches: [staging, master, v2]", text)
-        step = text[text.index("- name: Co-author"):]
-        self.assertIn("if: ${{ !cancelled() }}", step)
+        # A read-only job of its own, apart from labelling: it runs on fork
+        # PRs and when the Label step fails.
+        job = text[text.index("\n  co-author:"):]
+        self.assertNotIn("head.repo.full_name", job)
+        self.assertNotIn("write", job)
+        self.assertNotIn("Co-author", text[: text.index("\n  co-author:")].split("jobs:")[1])
 
     def test_ci_runs_these_tests_when_the_docs_change(self):
         spec = importlib.util.spec_from_file_location("changes", ROOT / ".github" / "scripts" / "changes.py")
