@@ -423,7 +423,7 @@ fn run(options: &Options, shared: &(Mutex<Shared>, Condvar)) {
             if s.stop {
                 break;
             }
-            (s.used, s.changes, app_id(&*s))
+            (s.used, s.changes, app_id(&s))
         };
         let now = Instant::now();
         // How long to sleep, unless something changes.
@@ -464,7 +464,7 @@ fn run(options: &Options, shared: &(Mutex<Shared>, Condvar)) {
                         let mut s = locked();
                         // The app id changed during the handshake: this
                         // connection is the old app's. Reconnect first.
-                        if app_id(&*s) != *connected {
+                        if app_id(&s) != *connected {
                             continue;
                         }
                         // Discord that quits or restarts closes the
