@@ -130,9 +130,10 @@ impl Resume {
     }
 
     /// When [`Resume::tick`] must be called next (Unix ms), if it waits.
+    /// Not while a turn runs: the wait then ends with the turn.
     pub fn due(&self) -> Option<u64> {
         match self.state {
-            State::Waiting { at_ms } => Some(at_ms),
+            State::Waiting { at_ms } if !self.in_turn => Some(at_ms),
             _ => None,
         }
     }
@@ -146,15 +147,20 @@ impl Resume {
     pub fn event(&mut self, event: &Event, now: u64) -> Vec<Action> {
         match event {
             Event::UserMessage { .. } => {
-                // The user's own message takes over a wait; while running,
-                // it is the one sent to resume.
-                if self.waiting() {
+                // The user's own message takes over a wait, with a notice;
+                // while running, it is the one sent to resume.
+                let took_over = self.waiting();
+                if took_over {
                     self.reset();
                 }
                 self.in_turn = true;
                 self.cut = false;
                 self.held = false;
-                Vec::new()
+                if took_over {
+                    vec![Action::Cancelled]
+                } else {
+                    Vec::new()
+                }
             }
             Event::TextDelta { .. }
             | Event::ThinkingDelta { .. }
@@ -189,12 +195,14 @@ impl Resume {
                     }
                     // The turn the wait came from finished: nothing to
                     // continue unless the limit cut it.
-                    State::Waiting { .. } if self.from_turn => {
-                        self.from_turn = false;
-                        if !*is_error {
-                            self.reset();
-                        }
+                    State::Waiting { .. } if self.from_turn && !*is_error => {
+                        self.reset();
                         Vec::new()
+                    }
+                    // A wait that fell due while the turn ran sends now.
+                    State::Waiting { .. } => {
+                        self.from_turn = false;
+                        self.tick(now)
                     }
                     // Refused while still limited: the plan tells no new
                     // limit when it is the same as the last one.
@@ -224,10 +232,10 @@ impl Resume {
     }
 
     /// The time is `now` (Unix ms): [`Action::Send`] once the wait is
-    /// over.
+    /// over and no turn runs.
     pub fn tick(&mut self, now: u64) -> Vec<Action> {
         match self.state {
-            State::Waiting { at_ms } if at_ms <= now => {
+            State::Waiting { at_ms } if at_ms <= now && !self.in_turn => {
                 self.state = State::Running;
                 vec![Action::Send]
             }
@@ -545,9 +553,34 @@ mod tests {
     #[test]
     fn a_message_the_user_sends_while_waiting_takes_over() {
         let mut resume = hit();
-        assert!(resume.event(&user("something else"), T0 + MIN).is_empty());
+        assert_eq!(
+            resume.event(&user("something else"), T0 + MIN),
+            [Action::Cancelled]
+        );
         assert_eq!(resume.due(), None);
         assert!(resume.tick(T0 + 60 * MIN).is_empty());
+    }
+
+    #[test]
+    fn a_wait_due_while_claude_runs_a_turn_sends_when_it_ends() {
+        let mut resume = hit();
+        let at = resume.due().unwrap();
+        // Claude starts a turn itself, still running at the due time.
+        resume.event(&text(), at - 1);
+        assert_eq!(resume.due(), None);
+        assert!(resume.tick(at).is_empty());
+        assert!(resume.waiting());
+        // Its end does not count as the resumed run: it sends now.
+        assert_eq!(resume.event(&ended(true), at + 1), [Action::Send]);
+        assert!(resume.event(&user(CONTINUE), at + 1).is_empty());
+        assert!(resume.event(&ended(false), at + 2).is_empty());
+        assert!(!resume.waiting());
+        // Ended before the due time, it waits on.
+        let mut resume = hit();
+        let at = resume.due().unwrap();
+        resume.event(&text(), at - 2);
+        assert!(resume.event(&ended(false), at - 1).is_empty());
+        assert_eq!(resume.due(), Some(at));
     }
 
     #[test]
