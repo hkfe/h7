@@ -545,6 +545,7 @@ mod tests {
         // The failure is gone too: three runs again on the next hit.
         resume.event(&user("again"), at + 60 * MIN);
         resume.event(&limited(Some(at + 70 * MIN)), at + 60 * MIN);
+        resume.event(&ended(true), at + 60 * MIN);
         resume_run(&mut resume, false);
         let (_, after) = resume_run(&mut resume, false);
         assert!(matches!(after[..], [Action::Waiting { .. }]));
@@ -649,6 +650,7 @@ mod tests {
         // Hit again: three more runs before it stops.
         resume.event(&user("go on"), T0 + 60 * MIN);
         resume.event(&limited(Some(T0 + 70 * MIN)), T0 + 60 * MIN);
+        resume.event(&ended(true), T0 + 60 * MIN);
         resume_run(&mut resume, false);
         let (_, after) = resume_run(&mut resume, false);
         assert!(matches!(after[..], [Action::Waiting { .. }]));
