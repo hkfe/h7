@@ -26,9 +26,9 @@ fn short_tempdir() -> tempfile::TempDir {
 
 /// Runs `h7-server --self-test` (with `dir` after it) from `temp/work`, with
 /// an empty H7 home, a Claude folder of its own, a fake `claude` first on
-/// `PATH`, and `TMPDIR` (`TMP`, `TEMP`) at `tmp`. Checks that it passed and
-/// touched none of those: `claude` never ran (fake-cli would log to its
-/// working folder).
+/// `PATH`, `TMPDIR` (`TMP`, `TEMP`) at `tmp`, and a relative `H7_TRACE_DIR`.
+/// Checks that it passed and touched none of those: `claude` never ran
+/// (fake-cli would log to its working folder), and no trace was written.
 fn self_test(temp: &Path, dir: Option<&Path>, tmp: &Path) {
     let home = temp.join("home");
     let claude = temp.join("claude");
@@ -50,6 +50,7 @@ fn self_test(temp: &Path, dir: Option<&Path>, tmp: &Path) {
         .env("TMPDIR", tmp)
         .env("TMP", tmp)
         .env("TEMP", tmp)
+        .env("H7_TRACE_DIR", "trace")
         .output()
         .unwrap();
     let stdout = String::from_utf8_lossy(&out.stdout);

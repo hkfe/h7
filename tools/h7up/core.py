@@ -30,18 +30,21 @@ replace. On Windows nothing is started with a console window of its own.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
 import shutil
+import signal
 import socket
+import sys
 import subprocess
 import tempfile
 import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, Iterator, Optional
 
 WINDOWS = os.name == "nt"
 EXE = ".exe" if WINDOWS else ""
@@ -50,6 +53,17 @@ STATE_VERSION = 1
 STOP_TIMEOUT = 30.0
 #: Seconds a new build's ``h7-server`` has for each step of its self-test.
 SELF_TEST_TIMEOUT = 30.0
+#: Seconds an update waits for another one in the same home to finish.
+UPDATE_LOCK_TIMEOUT = 300.0
+#: The exit code a self-tested ``h7-server`` that was stopped gets on Windows
+#: (elsewhere it is killed by SIGKILL): any other code, it exited by itself.
+KILLED = 0x48375354
+#: The longest socket path the system takes, in bytes (``sun_path`` less its
+#: closing NUL): 104 on macOS and the BSDs, 108 on Linux.
+SOCKET_PATH_MAX = 107 if sys.platform.startswith("linux") else 103
+#: What ``h7-server --self-test <dir>`` adds to ``<dir>`` for its socket:
+#: ``/h7st-<pid>-<8 hex>/h7.sock``, with a pid of up to 10 digits.
+SELF_TEST_SOCKET = len("/h7st-") + 10 + len("-") + 8 + len("/h7.sock")
 
 Say = Callable[[str], None]
 
@@ -197,12 +211,18 @@ class System:
         exist. It is made in the temp folder (``/tmp`` on Unix: a socket
         path must be short, and a macOS ``TMPDIR`` is too long for one),
         else in ``home`` (the H7 home). Raises ``OSError`` when it can be
-        made in neither."""
+        made in neither, or (on Unix) when the self-test's socket would not
+        fit in either: that is no fault of the build."""
         error: Optional[OSError] = None
         for where, prefix in ((None if WINDOWS else "/tmp", "h7up-"), (str(home), ".self-test-")):
             tmp = None
             try:
                 tmp = Path(tempfile.mkdtemp(prefix=prefix, dir=where))
+                if not socket_fits(tmp):
+                    raise OSError(
+                        f"{tmp} is too long a path for the self-test's socket "
+                        f"(at most {SOCKET_PATH_MAX - SELF_TEST_SOCKET} bytes)"
+                    )
                 (tmp / "home").mkdir()
                 (tmp / "claude").mkdir()
                 # An older server lists Claude's chats and asks `claude
@@ -221,8 +241,10 @@ class System:
     def scratch_env(self, tmp: Path) -> dict[str, str]:
         """The environment a build is tried in: ``H7_HOME`` and
         ``CLAUDE_CONFIG_DIR`` in ``tmp`` (see ``scratch``), never the
-        user's."""
-        return {**self.env, "H7_HOME": str(tmp / "home"), "CLAUDE_CONFIG_DIR": str(tmp / "claude")}
+        user's, and no ``H7_TRACE_DIR`` (a server would write its trace
+        there, outside ``tmp``)."""
+        env = {k: v for k, v in self.env.items() if k.upper() != "H7_TRACE_DIR"}
+        return {**env, "H7_HOME": str(tmp / "home"), "CLAUDE_CONFIG_DIR": str(tmp / "claude")}
 
     def self_test(self, server: list[str], timeout: float, tmp: Path) -> tuple[bool, str]:
         """Runs ``server --self-test <tmp>`` in ``scratch_env(tmp)``. It
@@ -254,9 +276,11 @@ class System:
                         time.sleep(0.1)
             finally:
                 if proc.poll() is None:
-                    proc.kill()
-                    killed = True
+                    _kill(proc)
                     proc.wait()
+                    # It may have exited by itself after poll(): then its
+                    # own exit code is kept.
+                    killed = proc.returncode == (KILLED if WINDOWS else -signal.SIGKILL)
             out.seek(0)
             said = out.read().decode("utf-8", "replace").strip()
         # It listened, and was still serving when it was stopped: one that
@@ -295,6 +319,31 @@ class System:
             if (folder / ("h7" + EXE)).is_file() and (folder / ("h7-server" + EXE)).is_file():
                 return folder
         return None
+
+
+def _kill(proc: subprocess.Popen) -> None:
+    """Kills ``proc``; on Windows with the exit code ``KILLED``, which
+    ``Popen.kill`` cannot give (it uses 1, which a crash gives too). One
+    that has exited already keeps its own exit code."""
+    if not WINDOWS:
+        proc.kill()
+        return
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+    kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    kernel32.TerminateProcess.restype = wintypes.BOOL
+    kernel32.TerminateProcess(int(proc._handle), KILLED)  # type: ignore[attr-defined]
+
+
+def socket_fits(folder: Path, windows: bool = WINDOWS) -> bool:
+    """Whether ``h7-server --self-test <folder>`` can bind its socket: on
+    Unix its path must fit in ``sun_path``. A pipe's name on Windows does
+    not depend on the folder."""
+    if windows:
+        return True
+    return len(os.fsencode(os.path.realpath(folder))) + SELF_TEST_SOCKET <= SOCKET_PATH_MAX
 
 
 def pipe_name(home: Path) -> str:
@@ -611,6 +660,34 @@ class Home:
         if path.is_symlink() or not path.is_file() or path.read_bytes() != text.encode("utf-8"):
             _write_atomic(path, text, 0o755)
 
+    @contextlib.contextmanager
+    def update_lock(self, say: Say, timeout: float = UPDATE_LOCK_TIMEOUT) -> Iterator[None]:
+        """Holds ``<home>/update.lock`` while a version is self-tested,
+        switched to and the others deleted, so two updates in one home never
+        do that at once: one could delete the version the other just put in
+        use. Waits up to ``timeout`` seconds for another update."""
+        self.path.mkdir(parents=True, exist_ok=True)
+        fd = os.open(self.path / "update.lock", os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            deadline = time.monotonic() + timeout
+            waiting = False
+            while not _try_lock(fd):
+                if time.monotonic() >= deadline:
+                    raise Failure(
+                        f"another h7 update in {self.path} did not finish within {timeout:g} seconds. "
+                        "Nothing was switched; try again once it is done."
+                    )
+                if not waiting:
+                    say(f"waiting for another h7 update in {self.path} to finish")
+                    waiting = True
+                time.sleep(0.2)
+            try:
+                yield
+            finally:
+                _unlock(fd)
+        finally:
+            os.close(fd)
+
     def discard(self, name: str) -> None:
         """Deletes ``versions/<name>``. It is first moved out of the way
         (``prune`` deletes what is left of it): a file Windows will not
@@ -639,6 +716,40 @@ class Home:
             except OSError as e:
                 left.append(f"could not delete {folder}: {e}")
         return left
+
+
+def _try_lock(fd: int) -> bool:
+    """Takes the lock on ``fd`` if it is free (``LockFileEx`` on its first
+    byte on Windows, ``flock`` elsewhere: both held per open file, so also
+    against another thread of this process)."""
+    if WINDOWS:
+        import msvcrt
+
+        os.lseek(fd, 0, os.SEEK_SET)
+        try:
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        except OSError:
+            return False
+        return True
+    import fcntl
+
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return False
+    return True
+
+
+def _unlock(fd: int) -> None:
+    if WINDOWS:
+        import msvcrt
+
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        return
+    import fcntl
+
+    fcntl.flock(fd, fcntl.LOCK_UN)
 
 
 # --- Stopping the server, switching ------------------------------------------
@@ -732,7 +843,7 @@ def self_test(
         return
     # By folder, not by name: where case is ignored (Windows, macOS),
     # 0.5.0-RC and 0.5.0-rc are one folder.
-    kept = [home.folder(v) for v in (old, *state.previous) if v]
+    kept = [home.folder(v) for v in (old, home.in_use(), *state.previous) if v]
     if not any(_same_folder(home.folder(name), folder) for folder in kept):
         home.discard(name)
     raise Failure(f"{name} failed its self-test ({detail}). Nothing was switched: H7 stays on {old}.")
@@ -760,7 +871,22 @@ def switch(
     """Self-tests ``name`` when it replaces another version, then stops the
     server, points ``bin/`` at ``name``, keeps the version it replaces as the
     previous one and deletes the others. ``replacing`` is the version in use
-    when the home records none (an unpacked archive H7 runs from)."""
+    when the home records none (an unpacked archive H7 runs from). It
+    holds the home's update lock throughout."""
+    with home.update_lock(say):
+        _switch(home, state, name, system, say, timeout, stopper, replacing)
+
+
+def _switch(
+    home: Home,
+    state: State,
+    name: str,
+    system: System,
+    say: Say,
+    timeout: float,
+    stopper: Optional[Path],
+    replacing: Optional[str],
+) -> None:
     old = home.in_use() or state.current or replacing
     if old and old != name:
         self_test(home, state, name, system, say, replacing)

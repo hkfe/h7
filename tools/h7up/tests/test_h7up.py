@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import time
 import unittest
 import unittest.mock
@@ -506,6 +507,25 @@ class UpdateTest(Case):
         self.assertIn("h7-server: crashed", w.text())
         self.assertEqual(w.in_use(), self.first)
 
+    def test_an_older_server_that_exits_just_before_it_is_stopped_is_refused(self):
+        # It exits by itself between poll() and kill(): that is a crash, not
+        # a server that was stopped while it served.
+        w = self.w
+        w.push("olddies")
+        real = subprocess.Popen
+
+        class Late(real):  # type: ignore[misc,valid-type]
+            def poll(self):
+                if "--self-test" in self.args and (Path(self.args[-1]) / "home" / "fake-listening").exists():
+                    real.wait(self)
+                    return None
+                return real.poll(self)
+
+        with unittest.mock.patch.object(core.subprocess, "Popen", Late):
+            self.assertEqual(w.run("update"), 1, w.text())
+        self.assertIn("h7-server: crashed", w.text())
+        self.assertEqual(w.in_use(), self.first)
+
     def test_a_failed_build_is_never_left_in_part(self):
         # Windows may not delete a file of it yet: what is left must not be
         # taken for that version.
@@ -549,6 +569,30 @@ class UpdateTest(Case):
         self.assertEqual(len(made), 1)
         self.assertEqual(Path(made[0]).parent, w.home)
         self.assertFalse(Path(made[0]).exists())
+
+    @unittest.skipIf(WINDOWS, "a pipe's name does not depend on the folder")
+    def test_a_socket_path_too_long_keeps_the_build_and_switches_nothing(self):
+        # Without /tmp the self-test runs in the H7 home: a long one leaves
+        # no room for its socket, which is no fault of the build.
+        w = self.w
+        new = w.push("two")
+        name = f"0.2.0-{new[:7]}"
+        room = len(os.fsencode(os.path.realpath(w.home))) + core.SELF_TEST_SOCKET + 5
+        real = tempfile.mkdtemp
+
+        def no_tmp(prefix=None, dir=None, **kwargs):
+            if dir == "/tmp":
+                raise OSError(28, "No space left on device")
+            return real(prefix=prefix, dir=dir, **kwargs)
+
+        with unittest.mock.patch.object(core.tempfile, "mkdtemp", no_tmp):
+            with unittest.mock.patch.object(core, "SOCKET_PATH_MAX", room):
+                self.assertEqual(w.run("update"), 1, w.text())
+        self.assertIn("too long a path for the self-test's socket", w.text())
+        self.assertNotIn("failed its self-test", w.text())
+        self.assertEqual(w.in_use(), self.first)
+        self.assertTrue(w.h7home.complete(name))
+        self.assertFalse([v for v in os.listdir(w.home) if v.startswith(".self-test-")])
 
     def test_no_folder_to_self_test_in_keeps_the_build_and_switches_nothing(self):
         w = self.w
@@ -813,6 +857,89 @@ class PiecesTest(unittest.TestCase):
             with self.assertRaises(core.Failure):
                 core.self_test(home, core.State(current="0.5.0-RC"), "0.5.0-rc", Broken({}), lambda _: None)
             self.assertTrue((live / ("h7-server" + EXE)).is_file())
+
+    def test_two_updates_never_switch_at_once(self):
+        # One update's self-test of X fails while another switches to X: the
+        # first must not delete X once it is in use.
+        with tempfile.TemporaryDirectory() as tmp:
+            home = core.Home(Path(tmp) / "home")
+            for v in ("Y", "X"):
+                home.folder(v).mkdir(parents=True)
+                for exe in ("h7", "h7-server"):
+                    (home.folder(v) / (exe + EXE)).write_text("")
+            home.link("Y")
+            probing, b_waits = threading.Event(), threading.Event()
+
+            class Fake(core.System):
+                def __init__(self, passes):
+                    super().__init__({})
+                    self.passes = passes
+
+                def run(self, argv, *args, **kwargs):
+                    return subprocess.CompletedProcess(argv, 0, "h7-server x\n", "")
+
+                def self_test(self, server, timeout, tmp):
+                    if not self.passes:
+                        probing.set()
+                        b_waits.wait(10)
+                        return False, "broken"
+                    return True, "self-test ok"
+
+                def server_state(self, home):
+                    return "gone"
+
+                def sleep(self, seconds):
+                    pass
+
+            errors = {}
+
+            def update(key, passes, say):
+                try:
+                    core.switch(home, core.State(current="Y"), "X", Fake(passes), say)
+                except core.Failure as e:
+                    errors[key] = str(e)
+
+            def say_b(line):
+                if "waiting for another h7 update" in line:
+                    b_waits.set()
+
+            a = threading.Thread(target=update, args=("a", False, lambda _: None))
+            a.start()
+            self.assertTrue(probing.wait(10))
+            b = threading.Thread(target=update, args=("b", True, say_b))
+            b.start()
+            b.join(30)
+            b_waits.set()
+            a.join(30)
+            self.assertIn("failed its self-test", errors["a"])
+            self.assertTrue(home.complete(home.in_use()), (home.in_use(), errors))
+
+    def test_an_update_lock_held_too_long_fails_clearly(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = core.Home(Path(tmp) / "home")
+            said = []
+            with home.update_lock(said.append):
+                with self.assertRaises(core.Failure) as caught:
+                    with home.update_lock(said.append, timeout=0.3):
+                        self.fail("the lock was taken twice")
+            self.assertIn("did not finish within 0.3 seconds", str(caught.exception))
+            self.assertIn("waiting for another h7 update", said[0])
+            # Released: it is taken at once.
+            with home.update_lock(said.append, timeout=0):
+                pass
+
+    def test_a_self_test_runs_without_the_users_trace_folder(self):
+        env = core.System({"H7_TRACE_DIR": "trace", "PATH": "p"}).scratch_env(Path("t"))
+        self.assertNotIn("H7_TRACE_DIR", env)
+        self.assertEqual(env["PATH"], "p")
+
+    def test_a_self_test_socket_must_fit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = os.path.realpath(tmp)
+            room = core.SOCKET_PATH_MAX - core.SELF_TEST_SOCKET - len(os.fsencode(base)) - 1
+            self.assertTrue(core.socket_fits(Path(base) / ("a" * room), windows=False))
+            self.assertFalse(core.socket_fits(Path(base) / ("a" * (room + 1)), windows=False))
+            self.assertTrue(core.socket_fits(Path(base) / ("a" * (room + 1)), windows=True))
 
     def test_a_new_build_is_renamed_in_once_nothing_holds_it(self):
         with tempfile.TemporaryDirectory() as tmp:
