@@ -19,12 +19,14 @@
 // testkit build of H7_SERVER, as h7-qa does.
 // Exit 0: same (or written); 1: a difference or a failed scene; 2: setup error.
 
+import "./clean_env"
+
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs"
 import { basename, dirname, join, relative, resolve } from "node:path"
 
 import { canonicalHome } from "../src/connection/address"
 import type { Scene } from "./scene"
-import { type Frame, NAME, STAGE_ENV, TESTKIT_ENV, playWindows } from "./stage"
+import { type Frame, NAME, STAGE_ENV, TESTKIT_ENV, TUNING_ENV, playWindows } from "./stage"
 import type { World } from "./world"
 
 const ROOT = join(import.meta.dir, "..", "..", "..")
@@ -39,7 +41,8 @@ export interface Scenario {
   scripts?: Record<string, string>
   repos?: Record<string, { branch: string; fake_claude?: string }>
   env?: Record<string, string>
-  step?: { send?: Record<string, unknown> }[]
+  clients?: string[]
+  step?: { client?: string; send?: Record<string, unknown> }[]
 }
 
 /** A single file name, as h7-qa's `plain_name`: ASCII letters, digits, `.`, `_` and `-`, not starting with `.`. */
@@ -103,8 +106,9 @@ export function checkScenario(scenario: Scenario, cwd = ""): void {
   if (scenario.fake_claude !== undefined && !relativePath(scenario.fake_claude)) throw new Error(`fake_claude: ${JSON.stringify(scenario.fake_claude)} is not a relative path`)
   for (const [key, value] of Object.entries(scenario.env ?? {})) {
     if (STAGE_ENV.some((own) => own.toLowerCase() === key.toLowerCase())) throw new Error(`env may not set ${key}: the stage sets it`)
-    const testkit = TESTKIT_ENV.find((own) => own.toLowerCase() === key.toLowerCase() && own !== key)
-    if (testkit) throw new Error(`env sets ${key}: the server reads ${testkit}`)
+    // Windows would apply another case, Linux and macOS would not.
+    const own = [...TESTKIT_ENV, ...TUNING_ENV].find((own) => own.toLowerCase() === key.toLowerCase() && own !== key)
+    if (own) throw new Error(`env sets ${key}: the server reads ${own}`)
     if (typeof value !== "string") throw new Error(`env.${key} is not a string`)
   }
   if (cwd !== "" && !plainName(cwd)) throw new Error(`the scene's cwd ${JSON.stringify(cwd)} is not a plain name`)
@@ -119,6 +123,47 @@ export function checkSize(scenario: Scenario, size: [number, number]): void {
       throw new Error(`the scenario's ui.key is ${send.columns}x${send.rows}, the scene ${size[0]}x${size[1]}`)
     }
   }
+}
+
+/**
+ * What the user does in a scenario, as its scene does it: `window N` where
+ * a client first opens a thread (its window, in that order), and `N: text`
+ * for each `session.send` and `command.run` (as `/name args`) of window N.
+ */
+export function scenarioInputs(scenario: Scenario): string[] {
+  const windows: string[] = []
+  const out: string[] = []
+  for (const step of scenario.step ?? []) {
+    const send = step.send
+    if (!send) continue
+    const client = step.client ?? scenario.clients?.[0] ?? ""
+    if (send.type === "session.open" && !windows.includes(client)) {
+      windows.push(client)
+      out.push(`window ${windows.length}`)
+    }
+    const n = windows.indexOf(client) + 1
+    if (send.type === "session.send") out.push(`${n}: ${send.text}`)
+    if (send.type === "command.run") out.push(`${n}: /${send.name}${send.args ? ` ${send.args}` : ""}`)
+  }
+  return out
+}
+
+/**
+ * The same of a scene, read from its source: its first window, each
+ * `const x = await s.window(...)`, and the text each window types
+ * (`send`, `type`, `answer`), in the order they come.
+ */
+export function sceneInputs(source: string): string[] {
+  const windows = ["s"]
+  const out = ["window 1"]
+  const said = /\bconst (\w+) = await s\.window\(|\b(\w+)\.(?:send|type)\("([^"]*)"|\banswer\((\w+), "([^"]*)"/g
+  for (const m of source.matchAll(said)) {
+    if (m[1]) {
+      windows.push(m[1])
+      out.push(`window ${windows.length}`)
+    } else out.push(`${windows.indexOf((m[2] ?? m[4])!) + 1}: ${m[3] ?? m[5]}`)
+  }
+  return out
 }
 
 /** A fixture by name, found as h7-qa finds it: next to the scenario, else in qa/fixtures or h7-claude's. */

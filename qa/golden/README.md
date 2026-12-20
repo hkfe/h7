@@ -50,7 +50,8 @@ H7_SERVER=../../target/debug/h7-server bun snap/golden.ts --repeat 2          # 
   last one came; then the last state of each piece that lasts, by thread
   and where the server keeps it (a status segment by slot and key, a
   panel by key, a label by target), in the order the TUI shows them (the
-  order each first came; one cleared and shown again goes last); then,
+  order each first came; one cleared and shown again goes last; a
+  thread's status segments by key, in each slot); then,
   when it changed, the thread list the client was told of
   (`sessions_changed` folded, as a `threads` line by session id). Last,
   the `claude` lines: what H7 answered fake-claude's permission requests

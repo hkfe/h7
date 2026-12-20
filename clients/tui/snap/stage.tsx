@@ -191,6 +191,10 @@ export async function playWindows(serverPath: string, scene: Scene, make: (temp:
         if (m.event.kind === "turn_ended") turns++
       })
       const app = new App(client, { cwd, version: "0.0.0", home: world.user, now: () => clock })
+      // The scene's size from the start, as a real window's: its renderer
+      // is only made after the scene plays (a `ui.key` says the size, a
+      // list pages by it).
+      app.size = { columns: scene.size[0], rows: scene.size[1] }
       await within(app.open(chat), 15_000)
       apps.push(app)
       const stage: Stage = {

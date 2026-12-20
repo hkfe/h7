@@ -140,8 +140,8 @@ pub struct Setup {
 
 /// What a server in `root` runs with. Refuses a `config` that sets
 /// `claude` or `discord`, an `env` that sets one of [`OWN_ENV`], and a
-/// testkit variable spelled in another case (on Linux and macOS the
-/// server would not read it).
+/// testkit or tuning variable spelled in another case (Windows would
+/// apply it, Linux and macOS would not).
 pub fn setup(
     root: &Path,
     fake_claude: &Path,
@@ -165,8 +165,8 @@ pub fn setup(
         if OWN_ENV.iter().any(|own| own.eq_ignore_ascii_case(key)) {
             return Err(format!("env may not set {key}"));
         }
-        if let Some(own) =
-            (TESTKIT_ENV.iter()).find(|own| own.eq_ignore_ascii_case(key) && *own != key)
+        if let Some(own) = (TESTKIT_ENV.iter().chain(TUNING_ENV))
+            .find(|own| own.eq_ignore_ascii_case(key) && *own != key)
         {
             return Err(format!("env sets {key}: the server reads {own}"));
         }
@@ -175,8 +175,8 @@ pub fn setup(
     let mut all: Vec<(String, String)> = env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
     all.extend([
         // Nothing of the machine's own: its home, zone and language.
-        ("HOME".to_string(), path(root.join("user"))),
-        ("USERPROFILE".to_string(), path(root.join("user"))),
+        ("HOME".to_string(), path(user_dir(root))),
+        ("USERPROFILE".to_string(), path(user_dir(root))),
         ("TZ".to_string(), "UTC".to_string()),
         ("LANG".to_string(), "C.UTF-8".to_string()),
         ("H7_HOME".to_string(), path(home.clone())),
@@ -198,6 +198,19 @@ pub fn setup(
         config,
         env: all,
     })
+}
+
+/// The sandbox's home folder (`HOME`, `USERPROFILE`).
+fn user_dir(root: &Path) -> PathBuf {
+    root.join("user")
+}
+
+/// `$WORK`, inside the sandbox's home: Claude Code's project folders
+/// (h7-history's `project_dirs`) stop at the home folder, so they never
+/// walk up past the sandbox into the real profile (on Windows `%TEMP%`
+/// is inside it).
+fn work_dir(root: &Path) -> PathBuf {
+    user_dir(root).join("work")
 }
 
 /// A temp folder, removed when dropped unless kept.
@@ -261,7 +274,7 @@ impl Sandbox {
         let setup = setup_of(&root.path)?;
         let io = |e: std::io::Error| e.to_string();
         fs::create_dir_all(&setup.claude_dir).map_err(io)?;
-        fs::create_dir_all(root.path.join("user")).map_err(io)?;
+        fs::create_dir_all(user_dir(&root.path)).map_err(io)?;
         let home = transport::canonical_home(&setup.home).map_err(io)?;
         let mut setup = setup;
         for (key, value) in &mut setup.env {
@@ -270,7 +283,7 @@ impl Sandbox {
             }
         }
         fs::write(home.join("config.toml"), &setup.config).map_err(io)?;
-        let work = root.path.join("work");
+        let work = work_dir(&root.path);
         fs::create_dir_all(&work).map_err(io)?;
         let endpoint = transport::endpoint(&home);
         let sandbox = Sandbox {
@@ -552,6 +565,33 @@ mod tests {
         let why = setup(Path::new("/r"), fake, None, &env("h7_test_seed")).unwrap_err();
         assert!(why.contains("H7_TEST_SEED"), "{why}");
         assert!(setup(Path::new("/r"), fake, None, &env("H7_TEST_SEED")).is_ok());
+    }
+
+    #[test]
+    fn a_tuning_variable_in_another_case_is_refused() {
+        let env = |key: &str| BTreeMap::from([(key.to_string(), "1".to_string())]);
+        let fake = Path::new("/bin/fake-claude");
+        let why = setup(Path::new("/r"), fake, None, &env("h7_plugin_budget_ms")).unwrap_err();
+        assert!(why.contains("H7_PLUGIN_BUDGET_MS"), "{why}");
+        assert!(setup(Path::new("/r"), fake, None, &env("H7_PLUGIN_BUDGET_MS")).is_ok());
+    }
+
+    #[test]
+    fn the_work_folder_is_inside_the_sandbox_home() {
+        let bins = Bins {
+            server: PathBuf::from("h7-server"),
+            fake_claude: PathBuf::from("fake-claude"),
+        };
+        let fake = Path::new("/bin/fake-claude");
+        let sandbox =
+            Sandbox::start(&bins, |root| setup(root, fake, None, &BTreeMap::new())).unwrap();
+        let env: BTreeMap<_, _> = sandbox.setup.env.iter().cloned().collect();
+        for key in ["HOME", "USERPROFILE"] {
+            let home = Path::new(&env[key]);
+            assert!(sandbox.work.starts_with(home), "{key} = {}", home.display());
+            assert_ne!(sandbox.work, home);
+        }
+        assert!(sandbox.work.is_dir());
     }
 
     #[test]

@@ -4,7 +4,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { GIT_CONFIG, GOLDEN, checkScenario, checkSize, coverage, goldenWorld, inside, needsTestkit, scenarioIds, sceneIds, toml } from "../snap/golden"
+import { forgetDev } from "../snap/clean_env"
+import { GIT_CONFIG, GOLDEN, checkScenario, checkSize, coverage, goldenWorld, inside, needsTestkit, scenarioIds, scenarioInputs, sceneIds, sceneInputs, toml } from "../snap/golden"
 import { answers, asked } from "../snap/golden/approve"
 import { LABEL, STAGE_ENV, TESTKIT_ENV, TUNING_ENV, inherited } from "../snap/stage"
 
@@ -35,6 +36,23 @@ describe("golden world", () => {
     // Another case would not reach the server on Linux and macOS.
     expect(() => checkScenario({ env: { h7_test_clock: "1" } })).toThrow("the server reads H7_TEST_CLOCK")
     expect(() => checkScenario({ env: { H7_TEST_CLOCK: "1" } })).not.toThrow()
+    // A tuning variable too: Windows would apply it, Linux and macOS not.
+    expect(() => checkScenario({ env: { h7_plugin_budget_ms: "1" } })).toThrow("the server reads H7_PLUGIN_BUDGET_MS")
+    expect(() => checkScenario({ env: { H7_PLUGIN_BUDGET_MS: "1" } })).not.toThrow()
+  })
+
+  test("the snapshot runners draw no dev badge from the shell they run in", () => {
+    const env: Record<string, string | undefined> = { PATH: "/bin", H7_DEV: "1", H7_DEV_LABEL: "main@abc" }
+    forgetDev(env)
+    expect(env).toEqual({ PATH: "/bin" })
+    // Imported first, it runs before chrome.ts reads H7_DEV: a dev shell draws no badge.
+    const probe = 'import "./snap/clean_env"; import { tabTitle } from "./src/ui/chrome"; console.log(tabTitle({ title: () => "" }))'
+    const run = Bun.spawnSync([process.execPath, "-e", probe], { cwd: join(import.meta.dir, ".."), env: { ...process.env, H7_DEV: "1" }, windowsHide: true })
+    expect(run.stdout.toString().trim()).toBe("h7")
+    for (const runner of ["run.ts", "golden.ts"]) {
+      const source = readFileSync(join(import.meta.dir, "..", "snap", runner), "utf8")
+      expect([runner, source.match(/^import .*$/m)?.[0]]).toEqual([runner, 'import "./clean_env"'])
+    }
   })
 
   test("the server gets no testkit or stage variable from the stage's own environment", () => {
@@ -196,6 +214,31 @@ describe("golden coverage", () => {
   test("every golden scenario has its scene, and every scene its scenario", () => {
     expect(scenarioIds().length).toBeGreaterThan(0)
     expect(coverage(scenarioIds(), sceneIds())).toEqual([])
+  })
+
+  test("each scene opens its windows and types what its scenario sends, in its order", () => {
+    for (const id of sceneIds()) {
+      const scenario = Bun.TOML.parse(readFileSync(join(GOLDEN, "scenarios", `${id}.toml`), "utf8"))
+      const source = readFileSync(join(import.meta.dir, "..", "snap", "golden", `${id}.scene.ts`), "utf8")
+      expect([id, ...sceneInputs(source)]).toEqual([id, ...scenarioInputs(scenario)])
+    }
+  })
+
+  test("a scene's inputs are read window by window", () => {
+    const source = 'const beta = await s.window(x)\nawait s.send("ping")\nawait beta.send("read it")\ns.type("/fork a")\nawait answer(s, "write it", "enter")'
+    expect(sceneInputs(source)).toEqual(["window 1", "window 2", "1: ping", "2: read it", "1: /fork a", "1: write it"])
+    const scenario = {
+      clients: ["a", "b"],
+      step: [
+        { client: "a", send: { type: "session.open" } },
+        { client: "b", send: { type: "session.open" } },
+        { client: "a", send: { type: "session.send", text: "ping" } },
+        { client: "b", send: { type: "session.send", text: "read it" } },
+        { client: "a", send: { type: "command.run", name: "fork", args: "a" } },
+        { client: "a", send: { type: "session.open" } },
+      ],
+    }
+    expect(scenarioInputs(scenario)).toEqual(["window 1", "window 2", "1: ping", "2: read it", "1: /fork a"])
   })
 
   test("every golden scenario's world can be made", () => {
