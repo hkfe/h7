@@ -48,7 +48,8 @@
 //! With `--fork-session` its `init` line reports the `--resume` id plus
 //! `-fork` as the chat's id. `--resume-session-at` is refused as an unknown
 //! option unless `FAKE_CLAUDE_FORK_AT=1`, and always by a copy named
-//! `old-claude` (an older CLI a test switches to).
+//! `old-claude` (an older CLI a test switches to). Asked `--help`, it
+//! appends its file name to the file `FAKE_CLAUDE_HELP_LOG` names, if set.
 //!
 //! With `--output-format json` (a one-off headless call, as `h7.complete`
 //! makes) it reads the prompt from stdin, logs it as
@@ -320,8 +321,19 @@ fn forks_at() -> bool {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    // Asked what it can do: it answers, and writes nothing.
+    // Asked what it can do: it answers, and writes only who was asked.
     if args == ["--help"] {
+        if let (Some(log), Ok(exe)) = (
+            std::env::var_os("FAKE_CLAUDE_HELP_LOG"),
+            std::env::current_exe(),
+        ) {
+            let name = exe.file_stem().unwrap_or_default().to_string_lossy();
+            let _ = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(log)
+                .and_then(|mut file| writeln!(file, "{name}"));
+        }
         let at = forks_at();
         println!("Usage: claude [options]\n  --resume <id>\n  --fork-session");
         if at {
