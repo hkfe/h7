@@ -188,15 +188,22 @@ impl Backends {
     }
 }
 
-/// `[backends.claude].program`, if that table is one H7 can use (as
-/// [`Backends::from_table`] reads it): the `claude` every session runs.
-pub fn claude_program(table: Option<&toml::Value>) -> Option<PathBuf> {
-    let value = table?.get(DEFAULT).filter(|v| v.is_table())?;
-    let config: BackendConfig = value.clone().try_into().ok()?;
-    if built_in_error(DEFAULT, &config).is_some() {
-        return None;
+/// `[backends.claude].program`: the `claude` every session runs. An
+/// error, why, if that table is not one H7 can use (as
+/// [`Backends::from_table`] reads it).
+pub fn claude_program(table: Option<&toml::Value>) -> Result<Option<PathBuf>, String> {
+    let Some(value) = table.and_then(|t| t.get(DEFAULT)) else {
+        return Ok(None);
+    };
+    if !value.is_table() {
+        return Err(format!("[backends.{DEFAULT}]: must be a table"));
     }
-    config.program
+    let config: BackendConfig = (value.clone().try_into())
+        .map_err(|e: toml::de::Error| format!("[backends.{DEFAULT}]: {e}"))?;
+    if let Some(why) = built_in_error(DEFAULT, &config) {
+        return Err(format!("[backends.{DEFAULT}]: {why}"));
+    }
+    Ok(config.program)
 }
 
 /// Why built-in backend `id` cannot use `config`, which then is left out
@@ -438,12 +445,17 @@ mod tests {
             assert_eq!(backends.default_backend().id(), "claude:claude");
             assert!(backends.get("codex").is_none());
             let value: toml::Value = toml::from_str(&text).unwrap();
-            assert_eq!(claude_program(value.get("backends")), None);
+            let why = claude_program(value.get("backends")).unwrap_err();
+            assert!(why.contains("program is empty"), "{why}");
         }
         let value: toml::Value = toml::from_str("[backends.claude]\nprogram = \"/c\"\n").unwrap();
         assert_eq!(
             claude_program(value.get("backends")),
-            Some(PathBuf::from("/c"))
+            Ok(Some(PathBuf::from("/c")))
         );
+        let value: toml::Value = toml::from_str("[backends.codex]\nprogram = \"/x\"\n").unwrap();
+        assert_eq!(claude_program(value.get("backends")), Ok(None));
+        let value: toml::Value = toml::from_str("[backends.claude]\ncommand = [\"x\"]\n").unwrap();
+        assert!(claude_program(value.get("backends")).is_err());
     }
 }

@@ -251,7 +251,8 @@ fn spawn(home: &Path, claude_dir: &Path, env: &[(String, String)]) -> Child {
         .unwrap()
 }
 
-fn fake_claude() -> PathBuf {
+/// The fake-claude binary, built next to the server.
+pub fn fake_claude() -> PathBuf {
     let server = PathBuf::from(env!("CARGO_BIN_EXE_h7-server"));
     let path = server
         .parent()

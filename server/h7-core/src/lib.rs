@@ -155,7 +155,7 @@ impl Core {
     /// The `claude` executable: `[backends.claude].program`, read now,
     /// else the top-level `claude`, else the one on the PATH.
     pub fn claude_program(&self) -> PathBuf {
-        backends_claude(&self.h7_home)
+        backends_claude(&self.h7_home, |why| self.backends.warn(why))
             .or_else(|| self.config.claude.clone())
             .unwrap_or_else(default_claude)
     }
@@ -395,21 +395,25 @@ fn named(mut chat: ChatSummary, extras: &home::AllExtras) -> (ChatSummary, ChatE
     (chat, extra)
 }
 
-/// The `claude` to run when config.toml names none: `claude` on the PATH.
 /// `[backends.claude].program` in H7 home `home`, read now. While
 /// `config.toml` does not parse, the one of the last time it did: a typo
-/// must not switch sessions to another `claude`.
-fn backends_claude(home: &Path) -> Option<PathBuf> {
-    backends::claude_program(home::setting(home, "backends").as_ref())
+/// must not switch sessions to another `claude`. A table H7 cannot use
+/// names none, and `warn` is told why.
+fn backends_claude(home: &Path, warn: impl FnOnce(&str)) -> Option<PathBuf> {
+    backends::claude_program(home::setting(home, "backends").as_ref()).unwrap_or_else(|why| {
+        warn(&format!("config.toml [backends]: {why}"));
+        None
+    })
 }
 
 /// The `claude` H7 home `home` names, as [`Core::claude_program`] picks
 /// it with the top-level `claude` read now: `[backends.claude].program`,
 /// else `claude`. `None` when it names none (the one on the PATH runs).
 pub fn configured_claude(home: &Path) -> Option<PathBuf> {
-    backends_claude(home).or_else(|| Config::load(home).ok().and_then(|c| c.claude))
+    backends_claude(home, |_| {}).or_else(|| Config::load(home).ok().and_then(|c| c.claude))
 }
 
+/// The `claude` to run when config.toml names none: `claude` on the PATH.
 fn default_claude() -> PathBuf {
     claude_on_path(cfg!(windows), std::env::var_os("PATH"))
 }
@@ -511,9 +515,12 @@ mod tests {
         assert_eq!(claude_on_path(true, None), PathBuf::from("claude"));
     }
 
-    /// Records the `claude` each session is given.
+    /// Records the `claude` each session is given, and each warning.
     #[derive(Default)]
-    struct Recording(std::sync::Mutex<Vec<PathBuf>>);
+    struct Recording(
+        std::sync::Mutex<Vec<PathBuf>>,
+        std::sync::Mutex<Vec<String>>,
+    );
 
     impl BackendFactory for Recording {
         fn default_backend(&self, program: PathBuf) -> Arc<dyn Backend> {
@@ -538,6 +545,10 @@ mod tests {
         ) -> Option<Arc<dyn Backend>> {
             None
         }
+
+        fn warn(&self, message: &str) {
+            self.1.lock().unwrap().push(message.into());
+        }
     }
 
     #[test]
@@ -561,5 +572,23 @@ mod tests {
         std::fs::write(home.join("config.toml"), "claude = \"/top/claude\"\n").unwrap();
         assert_eq!(core.claude_program(), PathBuf::from("/top/claude"));
         assert_eq!(configured_claude(&home), Some(PathBuf::from("/top/claude")));
+        assert!(factory.1.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_backends_claude_h7_cannot_use_is_logged_when_a_session_opens() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("h7");
+        std::fs::create_dir_all(&home).unwrap();
+        let config = "claude = \"/top/claude\"\n[backends.claude]\nprogram = \" \"\n";
+        std::fs::write(home.join("config.toml"), config).unwrap();
+        let factory = Arc::new(Recording::default());
+        let core = Core::new(home, dir.path().join("claude"), factory.clone()).unwrap();
+        // No backends.list first: opening a session is enough.
+        drop(core.open(Open::New(dir.path().to_path_buf())).unwrap());
+        assert_eq!(*factory.0.lock().unwrap(), [PathBuf::from("/top/claude")]);
+        let warnings = factory.1.lock().unwrap();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("program is empty"), "{warnings:?}");
     }
 }

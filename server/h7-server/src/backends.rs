@@ -42,6 +42,10 @@ impl BackendFactory for Drivers {
     ) -> Option<Arc<dyn Backend>> {
         Some(Arc::new(AcpBackend::custom(id, name, command, env)))
     }
+
+    fn warn(&self, message: &str) {
+        crate::log::write(message);
+    }
 }
 
 fn on_path(name: &str) -> PathBuf {

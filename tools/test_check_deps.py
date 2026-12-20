@@ -188,6 +188,17 @@ class RustTest(Base):
         )
         self.assertEqual(self.tree(crates=crates).rust(), [])
 
+    def test_r10_reaches_through_a_target_build_dependency(self):
+        crates = dict(BASE)
+        crates["server/h7-claude"] = crate("h7-claude")
+        crates["server/h7-history"] = crate(
+            "h7-history", "", "\n[target.'cfg(windows)'.build-dependencies]\nh7-claude = { path = \"../h7-claude\" }\n"
+        )
+        crates["server/h7-core"] = crate("h7-core", 'h7-history = { path = "../h7-history" }\n')
+        problems = self.tree(crates=crates).rust()
+        self.assertRule(problems, "R10")
+        self.assertIn("through server/h7-history", problems[0])
+
     def test_r10_matches_package_names_not_folders(self):
         # A driver moved to another folder is still a driver.
         crates = dict(BASE)

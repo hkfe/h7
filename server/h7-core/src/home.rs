@@ -58,17 +58,24 @@ pub fn setting(home: &Path, key: &str) -> Option<toml::Value> {
     Some(value.clone())
 }
 
-/// `config.toml` as a table: the last one that parsed while it does not.
+/// `config.toml` as a table: the last one that parsed while it does not,
+/// or cannot be read (not UTF-8, say). `None` once it is gone.
 fn config_table(home: &Path) -> Option<toml::Table> {
     static LAST: Mutex<BTreeMap<PathBuf, toml::Table>> = Mutex::new(BTreeMap::new());
-    let text = fs::read_to_string(home.join("config.toml")).ok()?;
+    let read = fs::read_to_string(home.join("config.toml"));
+    if read
+        .as_ref()
+        .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+    {
+        return None;
+    }
     let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
-    match toml::from_str::<toml::Table>(&text) {
-        Ok(table) => {
+    match read.ok().map(|text| toml::from_str::<toml::Table>(&text)) {
+        Some(Ok(table)) => {
             last.insert(home.to_path_buf(), table.clone());
             Some(table)
         }
-        Err(_) => last.get(home).cloned(),
+        _ => last.get(home).cloned(),
     }
 }
 
@@ -1202,6 +1209,24 @@ mod tests {
             Some("off")
         );
         assert_eq!(setting(dir.path(), "thinking.nope"), None);
+    }
+
+    #[test]
+    fn a_config_that_cannot_be_read_keeps_the_last_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.toml");
+        fs::write(&config, "model = 'haiku'\n").unwrap();
+        let model = || setting(dir.path(), "model").and_then(|v| v.as_str().map(str::to_owned));
+        assert_eq!(model().as_deref(), Some("haiku"));
+        // Saved as UTF-16 (Windows PowerShell): not UTF-8.
+        let utf16: Vec<u8> = (b"\xff\xfe".iter().copied())
+            .chain("model = 'opus'\n".encode_utf16().flat_map(u16::to_le_bytes))
+            .collect();
+        fs::write(&config, utf16).unwrap();
+        assert_eq!(model().as_deref(), Some("haiku"));
+        // Gone: no settings.
+        fs::remove_file(&config).unwrap();
+        assert_eq!(model(), None);
     }
 
     #[test]

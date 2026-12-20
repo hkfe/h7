@@ -32,4 +32,8 @@ pub trait BackendFactory: Send + Sync {
         command: &[String],
         env: &[(String, String)],
     ) -> Option<Arc<dyn Backend>>;
+
+    /// Something wrong in the backends' settings that the user should see
+    /// later (the server writes it to its log). Dropped by default.
+    fn warn(&self, _message: &str) {}
 }
