@@ -6,13 +6,15 @@
 // Store and fail when run), and taking the first that runs and is
 // Python 3.9 or later.
 //
-// `reset-defaults` needs no Python: the default plugins ship in
-// h7-server, so it runs `h7-server seed --reset`.
+// Some commands need no Python and run h7-server instead (`serverArgs`):
+// `reset-defaults` (the default plugins ship in h7-server), and `new` and
+// `check` (h7-server makes and checks plugin folders).
 
 import { spawnSync } from "node:child_process"
 import { existsSync, lstatSync, statSync } from "node:fs"
 import { delimiter, dirname, join } from "node:path"
 
+import { runServer } from "./bug"
 import { h7Home } from "./connection/address"
 import { serverPath } from "./connection/start"
 
@@ -105,17 +107,19 @@ function serverVersion(server: string): string | undefined {
   return done.status === 0 ? done.stdout.trim().split(/\s+/).pop() : undefined
 }
 
+/** h7-server's arguments for `h7 plugin <argv>`, when h7-server runs it rather than h7pkg. */
+export function serverArgs(argv: string[]): [string, ...string[]] | undefined {
+  if (argv[0] === "reset-defaults") return ["seed", "--reset", ...argv.slice(1)]
+  if (argv[0] === "new" || argv[0] === "check") return ["plugin", ...argv]
+  return undefined
+}
+
 /** Runs `h7 plugin <argv>`; returns the exit code. Output goes to this terminal. */
 export function runPlugin(argv: string[], env: NodeJS.ProcessEnv = process.env): number {
   const server = serverPath(env)
-  if (argv[0] === "reset-defaults") {
-    if (!existsSync(server)) {
-      process.stderr.write(`h7: h7-server not found at ${server} (set H7_SERVER)\n`)
-      return 1
-    }
-    const done = spawnSync(server, ["seed", "--reset", ...argv.slice(1)], { stdio: "inherit", windowsHide: true, env })
-    return done.status ?? 1
-  }
+  const args = serverArgs(argv)
+  // H7_SERVER may be a bare name on PATH: spawn finds it, or says why not.
+  if (args) return runServer(args[0], args.slice(1), env)
   const python = findPython(env.PATH ?? env.Path)
   if (!python) {
     process.stderr.write(`${NO_PYTHON}\n`)

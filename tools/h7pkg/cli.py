@@ -23,10 +23,14 @@ h7 plugin <command> [options]
   list                   List installed plugins
   reset-defaults [name...]
                          Bring the default plugins back as H7 ships them
-  new <name>             Create a plugin in a new or empty folder
+  new <name> [--with ui,tools,storage] [--dir PATH]
+                         Create a plugin in a new or empty folder
+                         (h7-server runs it)
   test [path]            Run a plugin's tests (default: current folder)
-  check [path...]        Check plugin folders' manifests without running
-                         them (default: current folder)
+  check [--fix] [path...]
+                         Check plugin folders without running them:
+                         manifest, layout, types, style, lint and docs
+                         (default: current folder; h7-server runs it)
   types [path]           Copy H7's Luau definitions into .h7-types/
 
 Options:
@@ -37,13 +41,6 @@ Options:
                          removed the plugin. If H7 is running, it deletes
                          the data on its next read or write.
   --dev                  Reserved (no effect in this version)
-
-Options for new:
-  --template minimal|ui|hook
-                         Start with a command (default), a list or a hook
-                         (for h7.http, declare hosts under [permissions] network)
-  --dir PATH             Create the plugin under PATH (default: current folder)
-  --editor vscode        Configure luau-lsp for VS Code
 """
 
 

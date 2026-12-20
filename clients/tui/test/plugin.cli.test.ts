@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { CANDIDATES, candidates, handlerPath, NO_PYTHON, repoTool } from "../src/plugin"
+import { CANDIDATES, candidates, handlerPath, NO_PYTHON, repoTool, runPlugin, serverArgs } from "../src/plugin"
 
 function touch(path: string) {
   mkdirSync(join(path, ".."), { recursive: true })
@@ -55,4 +55,29 @@ test("the compiled h7 never looks for the tools in the folder it was built from"
   expect(repoTool("h7up", "B:\\~BUN\\root")).toBeUndefined()
   expect(repoTool("h7up", "B:/~BUN/root")).toBeUndefined()
   expect(repoTool("h7pkg", join("/work", "h7", "clients", "tui", "src"))).toBe(join("/work", "h7", "tools", "h7pkg"))
+})
+
+test("h7-server runs `new`, `check` and `reset-defaults`, without Python or h7pkg", () => {
+  expect(serverArgs(["new", "demo", "--with", "ui"])).toEqual(["plugin", "new", "demo", "--with", "ui"])
+  expect(serverArgs(["check", "--fix", "a", "b"])).toEqual(["plugin", "check", "--fix", "a", "b"])
+  expect(serverArgs(["check"])).toEqual(["plugin", "check"])
+  expect(serverArgs(["reset-defaults", "git"])).toEqual(["seed", "--reset", "git"])
+  expect(serverArgs(["install", "x"])).toBeUndefined()
+  expect(serverArgs(["test"])).toBeUndefined()
+  expect(serverArgs([])).toBeUndefined()
+
+  // No Python on PATH: `check` still goes to h7-server, here a missing one.
+  const missing = join(tmpdir(), "h7-no-such-server")
+  const written: string[] = []
+  const write = process.stderr.write
+  process.stderr.write = ((text: string) => {
+    written.push(text)
+    return true
+  }) as typeof process.stderr.write
+  try {
+    expect(runPlugin(["check"], { H7_SERVER: missing, PATH: "" })).toBe(1)
+  } finally {
+    process.stderr.write = write
+  }
+  expect(written.join("")).toStartWith(`h7: cannot run h7-server (${missing}): `)
 })
