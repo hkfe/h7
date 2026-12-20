@@ -119,6 +119,16 @@ class CompareTest(unittest.TestCase):
         self.assertIn(f"{key}.five_hour.resetsAt: number -> missing", report)
         self.assertIn(f"{key}.seven_day.resetsAt: number -> string", report)
 
+    def test_any_window_reset_is_read(self):
+        def event(reset):
+            window = {"resetsAt": reset, "status": "allowed"}
+            return [{"type": "rate_limit_event",
+                     "rate_limit_info": {"unifiedWindows": {"seven_day_opus": window}}}]
+        status, report = self.compare_files(event(1), event("1"))
+        self.assertEqual(status, 1)
+        self.assertIn("breaking: rate_limit_event rate_limit_info.unifiedWindows"
+                      ".seven_day_opus.resetsAt: number -> string", report)
+
     def test_losing_an_overage_reset_breaks(self):
         def event(info):
             return [{"type": "rate_limit_event", "rate_limit_info": info}]

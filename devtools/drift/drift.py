@@ -139,6 +139,20 @@ def read_paths(rules, key):
     return read
 
 
+def is_read(path, read):
+    """Whether `path` is in `read`, where a `*` part matches any one part."""
+    if path in read:
+        return True
+    parts = path.split(".")
+    for pattern in read:
+        if "*" not in pattern:
+            continue
+        wanted = pattern.split(".")
+        if len(wanted) == len(parts) and all(w in ("*", p) for w, p in zip(wanted, parts)):
+            return True
+    return False
+
+
 def path_types(entries):
     types = defaultdict(set)
     for entry in entries:
@@ -158,14 +172,15 @@ def compare(old, new, *, breaking_keys=(), rules=None):
         read = read_paths(rules, key)
         before = path_types(old[key])
         if key not in new:
-            yield ("breaking" if read & before.keys() else "cosmetic"), f"{key} removed"
+            lost = any(is_read(path, read) for path in before)
+            yield ("breaking" if lost else "cosmetic"), f"{key} removed"
             continue
         after = path_types(new[key])
         for path in sorted(before.keys() | after.keys()):
             if path not in before:
                 yield "new", f"{key} {path}:{after[path]}"
             elif before[path] != after.get(path):
-                severity = "breaking" if path in read else "cosmetic"
+                severity = "breaking" if is_read(path, read) else "cosmetic"
                 yield severity, f"{key} {path}: {before[path]} -> {after.get(path, 'missing')}"
 
 
@@ -558,7 +573,7 @@ def recording_changes(old, lines, denied):
     # A changed discriminator can hide a group that H7 reads.
     rules = load_reads()
     missing_types = {key.partition("|")[0] for key in old.keys() - new.keys()
-                     if read_paths(rules, key).intersection(path_types(old[key]))}
+                     if any(is_read(path, read_paths(rules, key)) for path in path_types(old[key]))}
     missing_types.add("?")
     broken = {"system", "result", "stream_event|event=", "stream_event|event=|nested"}
     broken.update(key for key in new.keys() - old.keys() if key.partition("|")[0] in missing_types)

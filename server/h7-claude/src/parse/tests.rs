@@ -607,6 +607,45 @@ fn a_reset_in_an_event_without_a_status_is_kept() {
 }
 
 #[test]
+fn a_reset_only_event_is_kept() {
+    let mut parser = Parser::new();
+    // No status and no use: nothing to report, but the reset is kept.
+    let update = json!({"type": "rate_limit_event", "rate_limit_info": {
+        "rateLimitType": "five_hour", "resetsAt": LATER}});
+    assert!(parser.line(&update.to_string()).is_empty());
+    let seen = limits(parser.line(&bare(json!({"overageStatus": "rejected"}))));
+    assert!(seen[0].limited);
+    assert_eq!(seen[0].resets_at_ms, Some(LATER * 1000));
+}
+
+#[test]
+fn a_reset_learned_after_the_rejection_ends_it() {
+    let mut parser = Parser::new();
+    let seen = limits(parser.line(&bare(json!({"overageStatus": "rejected"}))));
+    assert!(seen[0].limited);
+    assert_eq!(seen[0].resets_at_ms, None);
+    // The window's reset, in an event with no status.
+    let update = json!({"type": "rate_limit_event", "rate_limit_info": {
+        "unifiedWindows": {"five_hour": {"utilization": 1.0, "resetsAt": LATER}}}});
+    let seen = limits(parser.line(&update.to_string()));
+    assert!(seen[0].limited);
+    assert_eq!(seen[0].resets_at_ms, Some(LATER * 1000));
+    // A top-level reset with no use counts too.
+    let mut parser = Parser::new();
+    parser.line(&bare(json!({"overageStatus": "rejected"})));
+    let update = json!({"type": "rate_limit_event", "rate_limit_info": {
+        "rateLimitType": "five_hour", "resetsAt": LATER}});
+    let seen = limits(parser.line(&update.to_string()));
+    assert_eq!(seen[0].resets_at_ms, Some(LATER * 1000));
+    // Another window's reset does not.
+    let mut parser = Parser::new();
+    parser.line(&bare(json!({"overageStatus": "rejected"})));
+    let update = json!({"type": "rate_limit_event", "rate_limit_info": {
+        "rateLimitType": "seven_day", "resetsAt": LATER}});
+    assert!(parser.line(&update.to_string()).is_empty());
+}
+
+#[test]
 fn a_reset_is_not_kept_for_another_window() {
     let mut parser = Parser::new();
     // A five-hour reset that has not passed yet.

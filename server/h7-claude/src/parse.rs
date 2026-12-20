@@ -48,6 +48,9 @@ pub struct Parser {
     /// limiting then: a later rejection that names no reset uses its own
     /// window's, while it is still ahead. `overage` is extra usage's.
     resets: HashMap<String, u64>,
+    /// The window the last known status was about: while limited, the
+    /// one whose reset ends the rejection.
+    limited_by: String,
 }
 
 impl Parser {
@@ -183,8 +186,11 @@ impl Parser {
     /// (overage) is in use or allowed. Any other status leaves `limited`
     /// as it was. The reset is the top-level `resetsAt`, else the limiting
     /// window's (`overageResetsAt` for the `overage` window), else the last
-    /// one known for that same window if it has not passed. Info with no
-    /// known status and no use says nothing.
+    /// one known for that same window if it has not passed. Every reset
+    /// named is kept, whatever the status. While limited, info with no
+    /// known status that names a reset for the limiting window, still
+    /// ahead, sets it. Other info with no known status and no use says
+    /// nothing.
     fn limits(&mut self, info: &Value) -> Vec<Event> {
         if !info.is_object() {
             return Vec::new();
@@ -218,11 +224,6 @@ impl Parser {
         let (session, weekly) = (used("five_hour"), used("seven_day"));
         let status = info["status"].as_str();
         let known = matches!(status, Some("allowed" | "allowed_warning" | "rejected"));
-        if !known && session.is_none() && weekly.is_none() {
-            return Vec::new();
-        }
-        limits.session = session.or(limits.session);
-        limits.weekly = weekly.or(limits.weekly);
         let reset = (info["resetsAt"].as_u64())
             .or_else(|| windows[window]["resetsAt"].as_u64())
             .or_else(|| {
@@ -234,7 +235,28 @@ impl Parser {
         // Kept whatever the status, so a later rejection that names no
         // reset can still use it.
         self.remember_resets(info, window, reset);
+        // A reset for the window that limits now, learned after the
+        // rejection.
+        let late = (!known && limits.limited && !self.limited_by.is_empty())
+            .then(|| {
+                if self.limited_by == window {
+                    reset
+                } else {
+                    window_reset(info, &self.limited_by)
+                }
+            })
+            .flatten()
+            .filter(|&ms| ms > now_ms());
+        if !known && session.is_none() && weekly.is_none() && late.is_none() {
+            return Vec::new();
+        }
+        limits.session = session.or(limits.session);
+        limits.weekly = weekly.or(limits.weekly);
+        if late.is_some() {
+            limits.resets_at_ms = late;
+        }
         if known {
+            self.limited_by = window.to_string();
             let overage = info["isUsingOverage"] == true
                 || matches!(
                     info["overageStatus"].as_str(),
@@ -256,13 +278,15 @@ impl Parser {
     /// limiting window's `reset`, each `unifiedWindows` entry's and extra
     /// usage's `overageResetsAt`.
     fn remember_resets(&mut self, info: &Value, window: &str, reset: Option<u64>) {
-        let ms = |value: &Value| value.as_u64().map(|s| s.saturating_mul(1000));
-        for (name, entry) in info["unifiedWindows"].as_object().into_iter().flatten() {
-            if let Some(reset) = ms(&entry["resetsAt"]) {
+        for name in (info["unifiedWindows"].as_object())
+            .into_iter()
+            .flat_map(|w| w.keys())
+        {
+            if let Some(reset) = window_reset(info, name) {
                 self.resets.insert(name.clone(), reset);
             }
         }
-        if let Some(reset) = ms(&info["overageResetsAt"]) {
+        if let Some(reset) = window_reset(info, "overage") {
             self.resets.insert("overage".to_string(), reset);
         }
         if let Some(reset) = reset.filter(|_| !window.is_empty()) {
@@ -839,6 +863,19 @@ fn replace_lone_surrogates(line: &str) -> String {
     }
     out.push_str(&line[start..]);
     out
+}
+
+/// The reset `info` names for window `name` (Unix ms): its
+/// `unifiedWindows` entry's `resetsAt`, or `overageResetsAt` for extra
+/// usage.
+fn window_reset(info: &Value, name: &str) -> Option<u64> {
+    (info["unifiedWindows"][name]["resetsAt"].as_u64())
+        .or_else(|| {
+            (name == "overage")
+                .then(|| info["overageResetsAt"].as_u64())
+                .flatten()
+        })
+        .map(|s| s.saturating_mul(1000))
 }
 
 /// The wall clock in Unix milliseconds.
