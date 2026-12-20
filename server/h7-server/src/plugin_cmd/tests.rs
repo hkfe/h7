@@ -511,6 +511,38 @@ fn fix_with_stylua_missing_warns_once() {
 }
 
 #[test]
+fn a_plugins_tool_configs_must_match_h7s() {
+    let root = tempfile::tempdir().unwrap();
+    let home = home(root.path());
+    fs::write(
+        home.join("tools").join("stylua.toml"),
+        "indent_type = \"Tabs\"\n",
+    )
+    .unwrap();
+    let dir = new::create("cfg", root.path(), Features::default(), &home).unwrap();
+    let layout = |dir: &Path| -> Vec<String> {
+        (check::check(dir, &home, &Fake::default(), false).problems)
+            .iter()
+            .filter(|p| p.code.as_str() == "h7/layout")
+            .map(|p| p.message.clone())
+            .collect()
+    };
+    // The same bytes, or with CRLF line endings, match.
+    fs::write(dir.join(".stylua.toml"), "indent_type = \"Tabs\"\r\n").unwrap();
+    fs::write(dir.join("selene.toml"), "").unwrap();
+    assert!(layout(&dir).is_empty(), "{:?}", layout(&dir));
+    fs::write(dir.join(".stylua.toml"), "indent_type = \"Spaces\"\n").unwrap();
+    fs::write(dir.join("selene.toml"), "std = \"roblox\"\n").unwrap();
+    let got = layout(&dir);
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert!(got[0].starts_with(".stylua.toml differs"), "{got:?}");
+    assert!(got[1].starts_with("selene.toml differs"), "{got:?}");
+    // Without H7's copy there is nothing to compare with.
+    fs::remove_file(home.join("tools").join("selene.toml")).unwrap();
+    assert_eq!(layout(&dir).len(), 1);
+}
+
+#[test]
 fn the_newest_installed_version_wins_by_number() {
     assert_eq!(
         check::folder_version("stylua", "stylua-0.20.0-windows-x86_64-ab12"),

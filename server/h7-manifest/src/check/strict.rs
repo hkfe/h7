@@ -2,6 +2,9 @@
 //! starts with `--!strict`, no file turns it off later with `--!nonstrict`
 //! or `--!nocheck`, and a `.luaurc` sets no other `languageMode`. The
 //! plugin does not choose how strictly its types are checked.
+//!
+//! In the same files, no comment turns off a check: `-- selene: allow(...)`
+//! (h7/lint) and `-- stylua: ignore` (h7/style) are refused.
 
 use std::path::Path;
 use std::sync::OnceLock;
@@ -42,6 +45,7 @@ fn file(plugin: &str, rel: &str, text: &str) -> Vec<Problem> {
     if first.trim_end() != "--!strict" {
         out.push(at(
             plugin,
+            "types",
             rel,
             1,
             format!("{rel} does not start with --!strict; every plugin file is strict"),
@@ -55,17 +59,45 @@ fn file(plugin: &str, rel: &str, text: &str) -> Vec<Problem> {
         {
             out.push(at(
                 plugin,
+                "types",
                 rel,
                 i + 1,
                 format!("{mode} turns strict mode off; every plugin file is strict"),
+            ));
+        }
+        if let Some((code, tool)) = suppression(line) {
+            out.push(at(
+                plugin,
+                code,
+                rel,
+                i + 1,
+                format!("a `{tool}:` comment turns {tool} off; a plugin cannot silence h7/{code}"),
             ));
         }
     }
     out
 }
 
-fn at(plugin: &str, rel: &str, line: usize, message: String) -> Problem {
-    let mut p = Problem::core(plugin, "types", message);
+/// The check and tool a comment on `line` turns off: `-- selene: allow(...)`
+/// or `--# selene: ...` (lint), `-- stylua: ignore` and its `start`/`end`
+/// forms (style). A block comment counts too.
+fn suppression(line: &str) -> Option<(&'static str, &'static str)> {
+    static RE: OnceLock<Option<Regex>> = OnceLock::new();
+    let re = RE
+        .get_or_init(|| {
+            Regex::new(r"--(?:\[=*\[)?\s*#?\s*(?:(selene)\s*:|(stylua)\s*:\s*ignore)").ok()
+        })
+        .as_ref()?;
+    let c = re.captures(line)?;
+    if c.get(1).is_some() {
+        Some(("lint", "selene"))
+    } else {
+        Some(("style", "stylua"))
+    }
+}
+
+fn at(plugin: &str, code: &str, rel: &str, line: usize, message: String) -> Problem {
+    let mut p = Problem::core(plugin, code, message);
     p.at = Some((rel.to_string(), u32::try_from(line).unwrap_or(u32::MAX), 1));
     p
 }
@@ -137,5 +169,36 @@ mod tests {
         let later = file("p", "src/a.luau", "--!strict\n--!nonstrict\n");
         assert_eq!(later.len(), 1);
         assert_eq!(later[0].at.as_ref().map(|a| a.1), Some(2));
+    }
+
+    #[test]
+    fn selene_and_stylua_comments_are_refused() {
+        let code = |text: &str| -> Vec<String> {
+            file("p", "src/a.luau", &format!("--!strict\n{text}\n"))
+                .iter()
+                .map(|p| p.code.to_string())
+                .collect()
+        };
+        for text in [
+            "-- selene: allow(unused_variable)",
+            "--# selene: allow(shadowing)",
+            "local x = 1 --selene:allow(global_usage)",
+        ] {
+            assert_eq!(code(text), ["h7/lint"], "{text:?}");
+        }
+        for text in [
+            "-- stylua: ignore",
+            "-- stylua: ignore start",
+            "--[[ stylua: ignore ]]",
+        ] {
+            assert_eq!(code(text), ["h7/style"], "{text:?}");
+        }
+        for text in [
+            "-- selene is a linter",
+            "-- stylua formats this",
+            "local s = 1",
+        ] {
+            assert!(code(text).is_empty(), "{text:?}");
+        }
     }
 }

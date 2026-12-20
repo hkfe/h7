@@ -114,7 +114,9 @@ fn check_command(args: &[OsString], options: bool) -> ExitCode {
     if dirs.is_empty() {
         dirs.push(".".into());
     }
-    // A check reads the home (types, tools) and never creates it.
+    // A check reads the home's types and tools. It writes only H7's own
+    // bundle, `<home>/types/h7.d.luau`, when luau-lsp is installed and the
+    // bundle is missing.
     let home = transport::resolve_home();
     let home = std::path::absolute(&home).unwrap_or(home);
     let tools = check::Installed { home: home.clone() };

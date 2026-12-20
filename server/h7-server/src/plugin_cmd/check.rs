@@ -118,6 +118,7 @@ pub(crate) fn check(dir: &Path, home: &Path, tools: &dyn Toolbox, fix: bool) -> 
     problems.extend(h7_manifest::check_dir(dir));
     if let Some(m) = manifest.as_ref().filter(|m| m.schema >= 3) {
         let mut luau = Luau::new(dir, home, tools, &m.name);
+        luau.configs();
         luau.types();
         luau.style();
         luau.lint();
@@ -242,6 +243,34 @@ impl<'a> Luau<'a> {
         line.replace(&prefix, "")
     }
 
+    /// A plugin's own `.stylua.toml` and `selene.toml` must match H7's
+    /// (spec §13.1); line endings aside. Skipped when H7's copy is missing:
+    /// the style and lint stages say so.
+    fn configs(&mut self) {
+        for (own, h7) in [
+            (".stylua.toml", "stylua.toml"),
+            ("selene.toml", "selene.toml"),
+        ] {
+            let path = self.dir.join(own);
+            if !std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
+                continue;
+            }
+            let Ok(want) = std::fs::read(self.home.join("tools").join(h7)) else {
+                continue;
+            };
+            let got = std::fs::read(&path).unwrap_or_default();
+            if crlf_to_lf(&got) != crlf_to_lf(&want) {
+                self.error(
+                    "layout",
+                    format!(
+                        "{own} differs from H7's {}; remove it or copy H7's",
+                        self.home.join("tools").join(h7).display()
+                    ),
+                );
+            }
+        }
+    }
+
     fn types(&mut self) {
         let Some(lsp) = self.tool("types", "luau-lsp") else {
             return;
@@ -346,6 +375,16 @@ impl<'a> Luau<'a> {
 
 /// The version in a tool folder's name, `<tool>-<version>-...`, as numbers
 /// (`0.20.0` is newer than `0.9.0`); `None` for another tool's folder.
+fn crlf_to_lf(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len());
+    for (i, &b) in bytes.iter().enumerate() {
+        if !(b == b'\r' && bytes.get(i + 1) == Some(&b'\n')) {
+            out.push(b);
+        }
+    }
+    out
+}
+
 pub(crate) fn folder_version(tool: &str, folder: &str) -> Option<Vec<u64>> {
     let rest = folder.strip_prefix(tool)?.strip_prefix('-')?;
     let version = rest.split('-').next()?;

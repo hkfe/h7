@@ -1,0 +1,9 @@
+{
+  "problems": [
+    "error h7/lint src/init.luau:2",
+    "error h7/lint src/init.luau:4",
+    "error h7/style src/init.luau:5",
+    "error h7/style tests/main.spec.luau:2",
+    "error h7/style tests/main.spec.luau:4"
+  ]
+}
