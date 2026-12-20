@@ -160,7 +160,16 @@ export class Transcript {
       case "tool_output": {
         const tool = this.tool(event.id)
         if (tool) {
-          const live = [...(tool.live ?? []), ...event.text.replace(/\r/g, "").replace(/\n$/, "").split("\n")]
+          // A delta may end mid-line: the next goes on with that line.
+          const text = event.text.replace(/\r/g, "")
+          const parts = text.split("\n")
+          const open = parts[parts.length - 1] !== ""
+          if (!open) parts.pop()
+          const live = [...(tool.live ?? [])]
+          if (tool.liveOpen && live.length > 0 && parts.length > 0) live[live.length - 1] += parts.shift()!
+          live.push(...parts)
+          // A line that never ends is ended at 64K, as each line kept is bounded.
+          if (text) tool.liveOpen = open && (live[live.length - 1]?.length ?? 0) < 64 * 1024
           // Only the last 20 lines are kept while it runs: the pager says how many went.
           if (live.length > 20) tool.liveCut = (tool.liveCut ?? 0) + live.length - 20
           tool.live = live.slice(-20)

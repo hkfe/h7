@@ -624,6 +624,21 @@ test("a paste goes into a question's Other answer being typed, as one line", asy
   expect(w.app.composer.text()).toBe("draft")
 })
 
+test("a paste into a question's Other does not hold its Enter, as typed characters do not", async () => {
+  w = await world()
+  serverSays(w, {
+    kind: "question",
+    request_id: "q9",
+    questions: [{ question: "Which?", header: "Pick", multi_select: false, options: [{ label: "A", description: "" }] }],
+  })
+  w.advance(GUARD_MS)
+  press(w.app, "down")
+  press(w.app, "enter")
+  w.app.pasted("deep blue")
+  press(w.app, "enter")
+  await waitFor(() => w.app.cards.length === 0, "the answer")
+})
+
 // An approval answered in another window stayed open in this one.
 test("an approval answered elsewhere leaves this window", async () => {
   w = await world()

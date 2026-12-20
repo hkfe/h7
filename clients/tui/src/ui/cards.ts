@@ -106,15 +106,37 @@ function inside(row: Line, columns: number): Line {
   return [span("│ ", BORDER), ...fill(clip(row, inner), inner), span("│", BORDER)]
 }
 
-/** The box: `rows` between the edges; the top rows go when it is taller than `max`. */
-function emberBox(title: Line, right: Line, hint: Line, rows: Line[], columns: number, max: number, queue: Queue = {}): Line[] {
-  columns = Math.max(12, columns)
+/** The rows `emberBox` draws between its edges: the last that fit in `max`. */
+function boxRows(rows: Line[], max: number, queue: Queue): Line[] {
   const all = queue.next ? [...rows, [], queue.next] : rows
   const keep = Math.max(1, max - 2)
-  const body = all.length > keep ? all.slice(all.length - keep) : all
+  return all.length > keep ? all.slice(all.length - keep) : all
+}
+
+/**
+ * True when `emberBox` would not show all of `input`, the rows `from` on
+ * in `rows`: some left out at the top, or cut at the edge.
+ */
+function clipped(rows: Line[], from: number, input: Line[], columns: number, max: number, queue: Queue): boolean {
+  const inner = Math.max(12, columns) - 3
+  const gone = rows.length + (queue.next ? 2 : 0) - boxRows(rows, max, queue).length
+  return (input.length > 0 && gone > from) || input.some((r) => width(plain(r)) > inner)
+}
+
+/**
+ * The box: `rows` between the edges; the top rows go when it is taller
+ * than `max`. The bottom edge drops the kept draft before the keys, and
+ * the keys for `short` when they do not fit.
+ */
+function emberBox(title: Line, right: Line, hint: Line, rows: Line[], columns: number, max: number, queue: Queue = {}, short: Line = []): Line[] {
+  columns = Math.max(12, columns)
+  const body = boxRows(rows, max, queue)
   const head = queue.tag ? [span(queue.tag, T1), span(" · ", T4), ...title] : title
-  const draft = queue.draft ? [span("your draft is kept", T3)] : []
-  return [edge("╭", "╮", columns, head, right), ...body.map((r) => inside(r, columns)), edge("╰", "╯", columns, draft, hint)]
+  const draft: Line = queue.draft ? [span("your draft is kept", T3)] : []
+  // A label takes its width and a space each side; the edge leaves five columns for its corners and rule.
+  const fits = (...labels: Line[]) => labels.reduce((n, l) => n + (l.length > 0 ? width(plain(l)) + 2 : 0), 0) <= columns - 5
+  const [left, keys] = fits(draft, hint) ? [draft, hint] : fits(hint) || short.length === 0 ? [[], hint] : fits(short) ? [[], short] : [[], short.slice(0, 1)]
+  return [edge("╭", "╮", columns, head, right), ...body.map((r) => inside(r, columns)), edge("╰", "╯", columns, left, keys)]
 }
 
 /**
@@ -309,9 +331,13 @@ export function approvalBox(
   const hint = confirm
     ? [span("enter", T2), span(" allow · ", T3), span("esc", T2), span(" back", T3)]
     : [span(`1-${options.length}`, T2), span(" or ", T3), span("↑↓", T2), span(" enter", T3)]
-  if (!confirm && (hidden || capped || extra || card.cut)) hint.push(span(" · ", T3), span("ctrl+o", T2), span(" see all", T3))
+  // Rows the box itself cuts (a long path, the top rows it has no room for): ctrl+o shows them too.
+  const seeAll = !confirm && (hidden || capped || extra || card.cut || clipped(content, 1, body, columns, rows, queue ?? {}))
+  if (seeAll) hint.push(span(" · ", T3), span("ctrl+o", T2), span(" see all", T3))
   if (!confirm && hidden && !card.cut) hint.push(span(" · ", T3), span("e", T2), span(" edit", T3))
-  return emberBox([span(title, ACCB)], right, hint, content, columns, rows, queue)
+  // Too narrow for all the keys: the one that shows what the box cannot comes first.
+  const short = seeAll ? [span("ctrl+o", T2), span(" see all", T3)] : []
+  return emberBox([span(title, ACCB)], right, hint, content, columns, rows, queue, short)
 }
 
 /**

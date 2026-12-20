@@ -94,6 +94,29 @@ test("an edit whose lines run past the box ends them in …, and the hint says c
   expect(approvalBox(short, 0, 80, "", 24).map(plain).at(-1)).not.toContain("see all")
 })
 
+test("what the box itself cuts says ctrl+o sees all, before the kept draft when both do not fit", () => {
+  // A long path is cut at the box's edge.
+  const path = `/w/${"deep/".repeat(30)}a.txt`
+  const edit = { kind: "approval" as const, requestId: "a", tool: "Edit", input: { file_path: path, old_string: "a", new_string: "b" } }
+  expect(approvalBox(edit, 0, 70, "", 30).map(plain).at(-1)).toContain("ctrl+o see all")
+  // The top rows go when the window is short.
+  const bash = { kind: "approval" as const, requestId: "a", tool: "Bash", input: { command: "ls" } }
+  expect(approvalBox(bash, 0, 70, "", 24).map(plain).at(-1)).not.toContain("see all")
+  expect(approvalBox(bash, 0, 70, "", 7).map(plain).at(-1)).not.toContain("see all")
+  expect(approvalBox(bash, 0, 70, "", 6).map(plain).at(-1)).toContain("ctrl+o see all")
+  // An option cut at the edge is not input: ctrl+o would not show it.
+  expect(approvalBox(bash, 0, 32, "", 24).map(plain).at(-1)).toContain("1-2 or ↑↓ enter")
+  // Too narrow for the draft and the keys: the keys stay; narrower, ctrl+o alone.
+  const queue = { draft: true }
+  const narrow = approvalBox(edit, 0, 48, "", 30, undefined, queue).map(plain).at(-1)!
+  expect(narrow).toContain("ctrl+o see all")
+  expect(narrow).not.toContain("draft")
+  const tiny = approvalBox(edit, 0, 24, "", 30, undefined, queue).map(plain).at(-1)!
+  expect(tiny).toContain("ctrl+o see all")
+  expect(width(tiny)).toBe(24)
+  expect(approvalBox(edit, 0, 20, "", 30).map(plain).at(-1)).toContain("ctrl+o")
+})
+
 test("a long command capped to its first rows says ctrl+o shows it all, and e edits it unless its input was cut", () => {
   const command = Array.from({ length: 40 }, (_, i) => `echo ${i}`).join("\n")
   const card = { kind: "approval" as const, requestId: "a", tool: "Bash", input: { command } }

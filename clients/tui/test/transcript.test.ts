@@ -130,6 +130,20 @@ describe("transcript", () => {
     expect(rows[11]).toBe(you("row 12"))
   })
 
+  test("a running tool's output split mid-line across deltas stays one line, and none are counted as dropped", () => {
+    const t = new Transcript()
+    t.apply(bash("1", "cargo test"), 1000)
+    for (const text of ["Compi", "ling a\nCompiling", " b\n", "Running", " tests"]) t.apply({ kind: "tool_output", id: "1", text }, 1200)
+    const tool = (t.items.find((i) => i.kind === "tool") as Extract<(typeof t.items)[number], { kind: "tool" }>).tool
+    expect(tool.live).toEqual(["Compiling a", "Compiling b", "Running tests"])
+    expect(tool.liveCut).toBeUndefined()
+    for (let i = 0; i < 25; i++) t.apply({ kind: "tool_output", id: "1", text: i % 2 ? `${i}\n` : `part ${i} ` }, 1200)
+    // The first two end the open line; then 11 lines and one still open: 15 lines, none dropped.
+    expect(tool.live).toHaveLength(15)
+    expect(tool.live?.[2]).toBe("Running testspart 0 1")
+    expect(tool.liveCut).toBeUndefined()
+  })
+
   test("a running tool: a spinner in its kind's colour, how long it has run, and the last three lines it printed", () => {
     const t = new Transcript()
     t.apply(bash("1", "cargo test"), 1000)

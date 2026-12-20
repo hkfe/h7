@@ -67,6 +67,8 @@ export interface Tool {
   live?: string[]
   /** How many earlier lines of `live` were not kept. */
   liveCut?: number
+  /** The last line of `live` has not ended yet: more of it may come. */
+  liveOpen?: boolean
   /** An Edit's or MultiEdit's first line, per edit: found once, when its result came. */
   starts?: number[]
 }

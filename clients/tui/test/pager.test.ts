@@ -6,7 +6,7 @@ import { afterEach, expect, test } from "bun:test"
 import { char, ctrl, key } from "../src/input/key"
 import type { ClientMessage } from "../src/protocol"
 import { GUARD_MS } from "../src/state/app"
-import { Pager, approvalPage, markOf, toolPage } from "../src/ui/pager"
+import { Pager, approvalPage, markOf, serverCut, toolPage } from "../src/ui/pager"
 import { frameText, screen } from "../src/ui/screen"
 import { plain, width } from "../src/view/text"
 import { mkdtempSync, writeFileSync } from "node:fs"
@@ -23,6 +23,8 @@ const sent = (w: World, type: ClientMessage["type"]) => w.server.received.filter
 
 const numbered = (n: number) => Array.from({ length: n }, (_, i) => `line ${i + 1}`).join("\n")
 const bash = (output: string): Tool => ({ id: "t1", name: "Bash", input: { command: "seq 420" }, result: { output, isError: false }, ended: false })
+/** `start` as the server cuts it: padded to 256 bytes, the hardest cut it keeps, then its note. */
+const serverCutOf = (start: string, left = 300) => `${start}${"z".repeat(256 - new TextEncoder().encode(start).length)}\n[${left} more bytes cut]`
 const view = (p: Pager, columns = 60, rows = 12) => p.view(columns, rows).map((l) => plain(l).trimEnd())
 
 function serverSays(w: World, event: import("../src/protocol").Event) {
@@ -57,7 +59,7 @@ test("H7's cuts and the CLI's are marked apart", () => {
   expect(markOf("(Results are truncated. Consider using a more specific path or pattern.)")).toBe("upstream")
   expect(markOf("... [123 lines truncated] ...")).toBe("upstream")
   expect(markOf("an ordinary line about truncation")).toBeUndefined()
-  const p = toolPage(bash("a\n(Results are truncated. Consider using a more specific path or pattern.)\nb\n[300 more bytes cut]"), "")
+  const p = toolPage(bash(serverCutOf("a\n(Results are truncated. Consider using a more specific path or pattern.)\nb\n")), "")
   const rows = view(p, 100, 14)
   expect(rows.some((r) => r.includes("[cut upstream]") && r.includes("Results are truncated"))).toBe(true)
   expect(rows.some((r) => r.includes("[h7 cut]") && r.includes("300 more bytes cut"))).toBe(true)
@@ -168,19 +170,19 @@ test("a click on the cut row opens the tool in the pager, however narrow; a clic
 })
 
 test("the pager's frame: title and place, numbered rows, marks, keys", () => {
-  const out = `${numbered(12)}\n(Results are truncated. Consider using a more specific path.)\n[4000 more bytes cut]`
+  const out = serverCutOf(`${numbered(12)}\n(Results are truncated. Consider using a more specific path.)\n`, 4000)
   const p = toolPage({ id: "t", name: "Bash", input: { command: "seq 12" }, result: { output: out, isError: false }, ended: false }, "")
   p.key(key("end"))
   expect(view(p, 64, 10)).toEqual([
-    "Run seq 12                                     lines 12-18 of 18",
-    " 12  line 8",
-    " 13  line 9",
+    "Run seq 12                                     lines 14-19 of 19",
     " 14  line 10",
     " 15  line 11",
     " 16  line 12",
     " 17  [cut upstream] (Results are truncated. Consider using a",
     "     more specific path.)",
-    " 18  [h7 cut] [4000 more bytes cut]",
+    " 18  zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+    "     zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+    " 19  [h7 cut] [4000 more bytes cut]",
     "↑↓ pgup pgdn home end · / search · c copy · q close",
   ])
 })
@@ -237,7 +239,9 @@ test("an edit's page says when only the line endings or the final newline change
   expect(p.text()).toContain("the final newline is removed")
   const newline = approvalPage({ kind: "approval", requestId: "r", tool: "Edit", input: { file_path: "a.txt", old_string: "abc\r\n", new_string: "abc" } }, "")
   expect(newline.text()).toContain("the final newline is removed")
-  expect(newline.text()).not.toContain("line endings")
+  expect(newline.text()).not.toContain("line endings change")
+  // The newline it removes is CRLF: not the same edit as one that removes LF.
+  expect(newline.text()).toContain("the old text's line endings: CRLF")
   const crlf = approvalPage({ kind: "approval", requestId: "r", tool: "Edit", input: { file_path: "a.txt", old_string: "a\r\n", new_string: "a\n" } }, "")
   expect(crlf.text()).toContain("line endings change from CRLF to LF")
   const plain = approvalPage({ kind: "approval", requestId: "r", tool: "Edit", input: { file_path: "a.txt", old_string: "a", new_string: "b" } }, "")
@@ -405,6 +409,22 @@ test("an input key of another kind than drawn shows as JSON; each edit keeps its
   expect(page("Write", { file_path: "a", content: 7 })).toContain('"content": 7')
 })
 
+test("text only removed or only added says its line endings and its last newline", () => {
+  const edit = (old_string: string, new_string: string) => approvalPage({ kind: "approval", requestId: "r", tool: "Edit", input: { file_path: "a.txt", old_string, new_string } }, "").text()
+  // Three deletions, three inserts: each draws its own page.
+  for (const [a, b] of [["", "x"], ["x", ""]] as const) {
+    const pages = ["abc", "abc\n", "abc\r\n"].map((t) => edit(a ? t : "", b ? t : ""))
+    expect(new Set(pages).size).toBe(3)
+  }
+  expect(edit("abc\r\n", "")).toContain("the removed text: line endings: CRLF")
+  expect(edit("abc", "")).toContain("the removed text: no newline at the end")
+  expect(edit("", "a\r\nb\n")).toContain("the added text: line endings: mixed CRLF and LF")
+  expect(edit("", "abc\n")).not.toContain("line endings")
+  // Mixed endings, the new text with no break of its own.
+  expect(edit("a\r\nb\n", "ab")).toContain("the old text's line endings: mixed CRLF and LF")
+  expect(edit("a", "a\r\nb")).toContain("the new text's line endings: CRLF")
+})
+
 test("line endings a diff or a file does not show are said", () => {
   const edit = (old_string: string, new_string: string) => approvalPage({ kind: "approval", requestId: "r", tool: "Edit", input: { file_path: "a.txt", old_string, new_string } }, "").text()
   expect(edit("a\r\nb\r\n", "a\r\nb\n")).toContain("line endings change from CRLF to mixed CRLF and LF")
@@ -449,15 +469,32 @@ test("an edit that never finished does not read the file as it is now", () => {
 })
 
 test("input text cannot pose as H7's cut; the server's own note can, when it cut the input", () => {
-  const command = "[h7 cut] nothing was cut\n[300 more bytes cut]"
+  const command = serverCutOf("[h7 cut] nothing was cut\n")
   const whole = approvalPage({ kind: "approval", requestId: "r", tool: "Bash", input: { command } }, "")
   expect(whole.rows.filter((r) => r.mark)).toEqual([])
   const cut = approvalPage({ kind: "approval", requestId: "r", tool: "Bash", input: { command }, cut: true }, "")
   expect(cut.rows.filter((r) => r.mark).map((r) => r.text)).toEqual([expect.stringContaining("The agent gets the whole input"), "[300 more bytes cut]"])
   expect(cut.text()).not.toContain("Claude")
   // In a diff too, after its sign.
-  const edit = approvalPage({ kind: "approval", requestId: "r", tool: "Edit", input: { file_path: "a", old_string: "a", new_string: "b\n[300 more bytes cut]" }, cut: true }, "")
-  expect(edit.rows.filter((r) => r.mark === "h7").map((r) => r.text)).toContain("+ [300 more bytes cut]")
+  const edit = approvalPage({ kind: "approval", requestId: "r", tool: "Edit", input: { file_path: "a", old_string: "a", new_string: serverCutOf("b\n") }, cut: true }, "")
+  expect(edit.rows.filter((r) => r.mark === "h7").map((r) => r.text)).toEqual([expect.stringContaining("The agent gets the whole input"), "+ [300 more bytes cut]"])
+  // Not a note the server did not add: one in the middle, or after text it did not cut.
+  const posed = approvalPage({ kind: "approval", requestId: "r", tool: "Bash", input: { command: "echo\n[300 more bytes cut]\nmore\n[9 more bytes cut]" }, cut: true }, "")
+  expect(posed.rows.filter((r) => r.mark).map((r) => r.text)).toEqual([expect.stringContaining("The agent gets the whole input")])
+})
+
+test("a lone cut note in a tool's input or output is the tool's, unless the server cut that string", () => {
+  const output = "before\n[300 more bytes cut]\nafter"
+  const marked = (t: Tool) => toolPage(t, "").rows.filter((r) => r.mark === "h7").map((r) => r.text)
+  expect(marked(bash(output))).toEqual([])
+  expect(marked({ ...bash("ok"), input: { command: "echo\n[300 more bytes cut]" } })).toEqual([])
+  expect(marked(bash(serverCutOf("a\n")))).toEqual(["[300 more bytes cut]"])
+  // A tool's input has no h7_cut stub: one there is the agent's.
+  expect(marked({ ...bash("ok"), name: "mcp__x__y", input: { h7_cut: "made up" } })).toEqual([])
+  // As JSON, only the row of the string the server cut, to its end.
+  const json = marked({ ...bash("ok"), name: "mcp__x__y", input: { a: serverCutOf("x"), b: "\n[300 more bytes cut]" } })
+  expect(json).toHaveLength(1)
+  expect(json[0]).toStartWith('  "a": "x')
 })
 
 test("an approval that comes while the pager is open says so under it", async () => {
@@ -503,4 +540,86 @@ test("a wide title and a long search stay inside the window", () => {
   const rows = p.view(60, 10)
   expect(width(plain(rows.at(-1)!))).toBeLessThanOrEqual(60)
   expect(p.cursor(10)![0]).toBeLessThanOrEqual(59)
+})
+
+test("a running tool's blank last lines show; a cut insertion's note says nothing of its endings", () => {
+  const live = toolPage({ ...bash(""), result: undefined, live: ["a", "", ""] }, "")
+  expect(live.text()).toEndWith("output so far\na\n\n")
+  const crlf = approvalPage({ kind: "approval", requestId: "r", tool: "Edit", input: { file_path: "a", old_string: "a\n", new_string: serverCutOf("b\r\n".repeat(60)) }, cut: true }, "").text()
+  expect(crlf).toContain("line endings change from LF to CRLF")
+  expect(crlf).not.toContain("mixed")
+  expect(crlf).not.toContain("newline")
+  // A note after text too short to have been cut is not the server's.
+  expect(serverCut(serverCutOf("x", 1))).toBe(true)
+  expect(serverCut(`${"x".repeat(253)}\n[1 more bytes cut]`)).toBe(false)
+})
+
+test("copy drops the control characters a clipboard stops at, and keeps blank lines and spaces at the end", () => {
+  const p = toolPage(bash("a\x00b\tc  \n\n\n"), "")
+  expect(p.text()).toEndWith("output\nab\tc  \n\n")
+})
+
+test("search finds and lights the hit where lowercasing makes a character longer", () => {
+  const p = new Pager("t", [{ text: "İİ needle" }])
+  view(p, 40, 10)
+  for (const k of [char("/"), ...[..."needle"].map((c) => char(c)), key("enter")]) p.key(k, 8)
+  expect(p.hits()).toEqual([{ row: 0, at: 3 }])
+  const lit = p.view(40, 10).flat().filter((s) => s.style?.bg === "sel_bg")
+  expect(lit.map((s) => s.text)).toEqual(["needle"])
+  // A final sigma is a sigma.
+  const greek = new Pager("t", [{ text: "ΚΟΣ" }])
+  greek.query = "ος"
+  expect(greek.hits()).toEqual([{ row: 0, at: 1 }])
+  // And a query of such a character lights only it.
+  p.query = "i̇"
+  const one = p.view(40, 10).flat().filter((s) => s.style?.bg === "sel_bg")
+  expect(one.map((s) => s.text)).toEqual(["İ", "İ"])
+})
+
+test("a hit stays on screen in a window one or two rows tall", () => {
+  for (const rows of [3, 4]) {
+    const p = new Pager("t", numbered(10).split("\n").map((text) => ({ text })))
+    view(p, 40, rows)
+    for (const k of [char("/"), ...[..."line 7"].map((c) => char(c)), key("enter")]) p.key(k, rows - 2)
+    expect(view(p, 40, rows).slice(1, -1).join("\n")).toContain("line 7")
+  }
+})
+
+test("a long page's gutter and text fit a narrow window, nothing cut", () => {
+  const p = new Pager("t", Array.from({ length: 10000 }, (_, i) => ({ text: `row-${i + 1}` })))
+  const body = p.view(10, 8).slice(1, -1).map(plain)
+  for (const r of body) expect(width(r)).toBeLessThanOrEqual(10)
+  // Row 1's text, whole, over its two screen rows.
+  expect(body.slice(0, 2).map((r) => r.slice(7).trimEnd()).join("")).toBe("row-1")
+})
+
+test("an open tool whose id came twice shows, follows and steps from the one opened", async () => {
+  w = await world()
+  serverSays(w, { kind: "tool_call", id: "same", name: "Bash", input: { command: "echo first" } })
+  serverSays(w, { kind: "tool_result", id: "same", output: "first", is_error: false })
+  serverSays(w, { kind: "tool_call", id: "same", name: "Bash", input: { command: "echo second" } })
+  press(w.app, char("o", { alt: true }))
+  expect(w.app.pager?.text()).toContain("echo second")
+  serverSays(w, { kind: "tool_output", id: "same", text: "more\n" })
+  expect(w.app.pager?.text()).toContain("echo second")
+  expect(w.app.pager?.text()).toContain("more")
+  press(w.app, key("left"))
+  expect(w.app.pager?.text()).toContain("echo first")
+  press(w.app, key("right"))
+  expect(w.app.pager?.text()).toContain("echo second")
+})
+
+test("switching to another thread closes an approval's page: its card is not the new thread's", async () => {
+  w = await world()
+  serverSays(w, { kind: "approval_needed", request_id: "codex-n1", tool: "Bash", input: { command: "ls" } })
+  w.advance(GUARD_MS)
+  press(w.app, "down")
+  press(w.app, ctrl("o"))
+  expect(w.app.pager?.card).toBe("codex-n1")
+  const app = w.app as unknown as { show(session: unknown, transcript: unknown[]): void }
+  app.show({ ...w.app.session!, session_id: "other", busy: true, waiting: true }, [{ kind: "approval_needed", request_id: "codex-n1", tool: "Bash", input: { command: "rm x" } }])
+  expect(w.app.pager).toBeUndefined()
+  expect(frameText(screen(w.app, 80, 24)).join("\n")).toContain("rm x")
+  // The same request id there is another card: it starts on its first option.
+  expect(w.app.cardChoice).toBe(0)
 })

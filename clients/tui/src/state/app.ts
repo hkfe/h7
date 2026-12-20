@@ -242,8 +242,11 @@ export class App {
   selection: Selection | undefined
   /** The pager, over the whole window while it is open. */
   pager: Pager | undefined
-  /** The tool the pager shows, by id: left and right step from it. */
-  private pagerTool: string | undefined
+  /**
+   * The tool the pager shows, by id and which of the tools with that id
+   * (a CLI may use one twice): left and right step from it.
+   */
+  private pagerTool: { id: string; nth: number } | undefined
   /** What the tool's page was made from: when its output grows or its result comes, the page is made again. */
   private pagerFrom: { result: unknown; live: unknown; ended: boolean } | undefined
   /** Until when a second Ctrl+C quits. */
@@ -1002,6 +1005,13 @@ export class App {
     this.keepRecord(session)
     this.cards = []
     if (!rejoin) this.endEdit()
+    // The pager shows the chat it was opened on: another thread's card or tool is not the one it shows.
+    if (!rejoin) {
+      this.pager = undefined
+      this.pagerTool = undefined
+      // A card with the same request id there is another card: it starts on its first option.
+      this.topCard = undefined
+    }
     // The server replays the session's status and panel pieces after the reply.
     this.segments.clear()
     this.corner.clear()
@@ -1476,11 +1486,14 @@ export class App {
       for (const c of text) if (!/\p{Cc}/u.test(c)) this.picker.picker.typeChar(c)
       return
     }
-    this.typed()
-    if (this.composer.isEmpty()) this.pickedForClaude = undefined
     // A card hides the composer: a paste goes into an `Other` answer being
     // typed, as one line, and is dropped otherwise.
     const card = this.cards[0]
+    // A paste is typing, and holds a card's guard; but not into a field the
+    // card has open, as characters typed into it do not.
+    const field = this.editing === undefined && card && (card.kind === "questions" ? card.questions.typing !== undefined : card.confirm !== undefined)
+    if (!field) this.typed()
+    if (this.composer.isEmpty()) this.pickedForClaude = undefined
     if (this.editing === undefined && card) {
       if (card.kind === "questions" && card.questions.typing !== undefined) {
         card.questions.typing += text.replace(/\r\n?|\n/g, " ").replace(/\p{Cc}/gu, "")
@@ -2099,9 +2112,9 @@ export class App {
     const at = index ?? transcript.items.findLastIndex((item) => item.kind === "tool")
     const item = transcript.items[at]
     if (item?.kind !== "tool") return this.showToast("No tool to show yet")
-    this.pagerTool = undefined
+    const id = item.tool.id
     this.pager = toolPage(item.tool, transcript.cwd, true)
-    this.pagerTool = item.tool.id
+    this.pagerTool = { id, nth: transcript.items.slice(0, at).filter((i) => i.kind === "tool" && i.tool.id === id).length }
     this.pagerFrom = { result: item.tool.result, live: item.tool.live, ended: item.tool.ended }
     this.changed()
   }
@@ -2110,7 +2123,7 @@ export class App {
   private followTool() {
     if (!this.pager || this.pagerTool === undefined) return
     const transcript = this.shownTranscript()
-    const item = transcript.items.find((i) => i.kind === "tool" && i.tool.id === this.pagerTool)
+    const item = transcript.items[this.pagerToolAt(transcript.items)]
     const from = this.pagerFrom
     if (item?.kind !== "tool" || (item.tool.result === from?.result && item.tool.live === from?.live && item.tool.ended === from?.ended)) return
     const page = toolPage(item.tool, transcript.cwd, true)
@@ -2119,11 +2132,26 @@ export class App {
     this.pagerFrom = { result: item.tool.result, live: item.tool.live, ended: item.tool.ended }
   }
 
+  /** Where in `items` the tool the pager shows is: the same one of those with its id, else the last; -1 if none. */
+  private pagerToolAt(items: Transcript["items"]): number {
+    const shown = this.pagerTool
+    if (shown === undefined) return -1
+    let last = -1
+    let n = 0
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i]!
+      if (item.kind !== "tool" || item.tool.id !== shown.id) continue
+      if (n++ === shown.nth) return i
+      last = i
+    }
+    return last
+  }
+
   /** From the tool the pager shows to the one before (`step` -1) or after. */
   private stepTool(step: 1 | -1) {
     const items = this.shownTranscript().items
     // By id: the chat may have been loaded again since it opened.
-    const from = items.findIndex((item) => item.kind === "tool" && item.tool.id === this.pagerTool)
+    const from = this.pagerToolAt(items)
     if (from < 0) return this.showToast("That tool is no longer in the chat")
     for (let i = from + step; i >= 0 && i < items.length; i += step) {
       if (items[i]!.kind === "tool") return this.openTool(i)
