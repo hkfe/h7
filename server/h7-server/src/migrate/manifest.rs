@@ -75,8 +75,17 @@ pub fn rewrite(table: &Table, found: &Found) -> Result<String, String> {
     }
     let version = str_of("version").map_or_else(|| "0.1.0".to_string(), bump);
     let _ = writeln!(out, "version = {}", Value::from(version));
-    if let Some(v) = table.get("description") {
-        let _ = writeln!(out, "description = {v}");
+    match table.get("description") {
+        Some(v) => {
+            let _ = writeln!(out, "description = {v}");
+        }
+        None => {
+            // Schema 3 requires it.
+            let _ = writeln!(
+                out,
+                "# {TODO} say in one line what the plugin does\ndescription = \"\""
+            );
+        }
     }
     match (table.get("authors"), str_of("author")) {
         (Some(v), _) => {
@@ -85,7 +94,7 @@ pub fn rewrite(table: &Table, found: &Found) -> Result<String, String> {
         (None, Some(a)) => {
             let _ = writeln!(out, "authors = {}", Value::Array(vec![Value::from(a)]));
         }
-        (None, None) => todos.push("authors is required".into()),
+        (None, None) => {}
     }
     for key in ["license", "repository"] {
         if let Some(v) = table.get(key) {
@@ -165,7 +174,7 @@ pub fn rewrite(table: &Table, found: &Found) -> Result<String, String> {
         }
     }
 
-    exports(&mut out, table);
+    exports(&mut out, table, found.exports);
     load(&mut out, table, found);
 
     let mut commands: BTreeMap<String, String> = found.commands.clone();
@@ -326,10 +335,14 @@ fn file_trigger(file: &str) -> (Option<String>, Option<String>) {
 }
 
 /// `[exports]`: schema 2's provided interfaces become one version; what
-/// it used becomes a TODO for `[dependencies]`.
-fn exports(out: &mut String, table: &Table) {
-    let Some(Value::Table(exports)) = table.get("exports") else {
-        return;
+/// it used becomes a TODO for `[dependencies]`. A v1 `init.luau` that
+/// returns a value (`returns`) shared it with the plugins that required
+/// this one.
+fn exports(out: &mut String, table: &Table, returns: bool) {
+    let empty = Table::new();
+    let exports = match table.get("exports") {
+        Some(Value::Table(exports)) => exports,
+        _ => &empty,
     };
     let listed = |key: &str| -> Vec<(String, String)> {
         match exports.get(key) {
@@ -346,6 +359,12 @@ fn exports(out: &mut String, table: &Table) {
             .collect::<Vec<_>>()
             .join(", ")
     };
+    if provides.is_empty() && returns {
+        let _ = write!(
+            out,
+            "\n[exports]\n# {TODO} v1 init.luau returned a value for the plugins that h7.require this one: declare `export type Exports` in src/exports.luau and call Plugins:Export at load\nversion = \"1.0.0\"\n"
+        );
+    }
     if !provides.is_empty() {
         let triple = |v: &str| -> (u64, u64, u64) {
             let mut p = v.split('.').map(|n| n.parse::<u64>().unwrap_or(0));
@@ -521,7 +540,7 @@ fn services(out: &mut String, table: &Table, found: &Found, writes_data: bool) {
     }
     for (service, scope) in [
         ("sessions", "read"),
-        ("agents", "start"),
+        ("agents", "read"),
         ("history", "usage"),
     ] {
         if let Some(e) = entries.get_mut(service)
@@ -882,5 +901,55 @@ mod tests {
             out.contains("not carried over: permissions \"agents\"; run \"git\""),
             "{out}"
         );
+    }
+
+    #[test]
+    fn agents_from_code_get_read_and_the_permission_start() {
+        let table: Table = "name = \"d\"\n".parse().unwrap();
+        let found = Found {
+            services: ["agents"].into(),
+            scopes: [("agents", BTreeSet::new())].into(),
+            ..Found::default()
+        };
+        let out = rewrite(&table, &found).unwrap();
+        assert!(
+            out.contains("agents = { version = \"^2.0\", scopes = [\"read\"] }"),
+            "{out}"
+        );
+        let found = Found {
+            permissions: vec!["agents".into()],
+            ..found
+        };
+        let out = rewrite(&table, &found).unwrap();
+        assert!(
+            out.contains("agents = { version = \"^2.0\", scopes = [\"start\"] }"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_missing_description_is_written_with_a_todo_and_authors_are_optional() {
+        let out = rewrite(&"name = \"d\"\n".parse().unwrap(), &Found::default()).unwrap();
+        assert!(
+            out.contains(
+                "# TODO(migrate): say in one line what the plugin does\ndescription = \"\"\n"
+            ),
+            "{out}"
+        );
+        assert!(!out.contains("authors"), "{out}");
+        let parsed: Table = out.parse().unwrap();
+        assert_eq!(parsed["description"].as_str(), Some(""));
+    }
+
+    #[test]
+    fn an_init_that_returns_a_value_gets_exports() {
+        let found = Found {
+            exports: true,
+            ..Found::default()
+        };
+        let out = rewrite(&"name = \"motion\"\n".parse().unwrap(), &found).unwrap();
+        let parsed: Table = out.parse().unwrap();
+        assert_eq!(parsed["exports"]["version"].as_str(), Some("1.0.0"));
+        assert!(out.contains("call Plugins:Export at load"), "{out}");
     }
 }

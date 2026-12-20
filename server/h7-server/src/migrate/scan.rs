@@ -5,11 +5,11 @@
 
 use full_moon::ast::{
     Ast, Block, Call, Expression, Field, FunctionArgs, FunctionBody, FunctionCall, GenericFor,
-    Index, LocalAssignment, LocalFunction, NumericFor, Parameter, Prefix, Suffix, TableConstructor,
-    Var, VarExpression,
+    Index, LastStmt, LocalAssignment, LocalFunction, NumericFor, Parameter, Prefix, Repeat, Suffix,
+    TableConstructor, Var, VarExpression,
 };
 use full_moon::node::Node;
-use full_moon::tokenizer::{Token, TokenReference, TokenType};
+use full_moon::tokenizer::{StringLiteralQuoteType, Token, TokenReference, TokenType};
 use full_moon::visitors::Visitor;
 
 /// `head.a.b(args)` or `head.a.b`: a name, then field names, then maybe a
@@ -68,7 +68,7 @@ pub struct Arg {
 
 #[derive(Debug)]
 pub enum ArgKind {
-    /// A plain string literal (its text, escapes left as written).
+    /// A plain string literal: its value, escapes read.
     Str(String),
     /// `function(params) body end`.
     Func(Func),
@@ -128,13 +128,23 @@ pub struct Scan {
     /// Strings and comments that span lines: where they start and end.
     /// A line that starts inside one is not a line of code.
     pub long: Vec<(usize, usize)>,
+    /// The file's own `return <values>` at its end: where it starts.
+    pub returns: Option<usize>,
     /// Where the blocks being visited end.
     blocks: Vec<usize>,
+    /// Where the `repeat` whose block comes next ends: its `until` test
+    /// sees the block's locals.
+    repeat_end: Option<usize>,
 }
 
 pub fn scan(ast: &Ast) -> Scan {
     let mut scan = Scan::default();
     scan.visit_ast(ast);
+    if let Some(LastStmt::Return(r)) = ast.nodes().last_stmt()
+        && !r.returns().is_empty()
+    {
+        scan.returns = Some(start(r));
+    }
     scan.chains.sort_by_key(|c| (c.start, c.end));
     scan.names.sort_by_key(|n| n.start);
     scan.strings.sort_by_key(|s| s.0);
@@ -157,11 +167,80 @@ fn identifier(token: &TokenReference) -> Option<String> {
     }
 }
 
+/// A string literal's value: escapes read; a long string as written,
+/// less the newline right after its `[[`.
 fn string(token: &TokenReference) -> Option<String> {
     match token.token_type() {
-        TokenType::StringLiteral { literal, .. } => Some(literal.to_string()),
+        TokenType::StringLiteral {
+            literal,
+            quote_type: StringLiteralQuoteType::Brackets,
+            ..
+        } => {
+            let text = literal.as_str();
+            let text = (text.strip_prefix("\r\n"))
+                .or_else(|| text.strip_prefix('\n'))
+                .unwrap_or(text);
+            Some(text.to_string())
+        }
+        TokenType::StringLiteral { literal, .. } => Some(unescape(literal.as_str())),
         _ => None,
     }
+}
+
+/// A quoted Luau string's text with its escapes read.
+fn unescape(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        let Some(e) = chars.next() else {
+            out.push('\\');
+            break;
+        };
+        match e {
+            'n' | '\n' => out.push('\n'),
+            '\r' => {
+                out.push('\n');
+                chars.next_if_eq(&'\n');
+            }
+            't' => out.push('\t'),
+            'r' => out.push('\r'),
+            'a' => out.push('\u{7}'),
+            'b' => out.push('\u{8}'),
+            'f' => out.push('\u{c}'),
+            'v' => out.push('\u{b}'),
+            'z' => while chars.next_if(|c| c.is_whitespace()).is_some() {},
+            'x' => {
+                let hex: String = (0..2)
+                    .filter_map(|_| chars.next_if(char::is_ascii_hexdigit))
+                    .collect();
+                let code = u32::from_str_radix(&hex, 16).unwrap_or(0);
+                out.push(char::from_u32(code).unwrap_or('\u{fffd}'));
+            }
+            'u' if chars.next_if_eq(&'{').is_some() => {
+                let hex: String =
+                    std::iter::from_fn(|| chars.next_if(char::is_ascii_hexdigit)).collect();
+                chars.next_if_eq(&'}');
+                let code = u32::from_str_radix(&hex, 16).unwrap_or(0xfffd);
+                out.push(char::from_u32(code).unwrap_or('\u{fffd}'));
+            }
+            d if d.is_ascii_digit() => {
+                let mut code = d.to_digit(10).unwrap_or(0);
+                for _ in 0..2 {
+                    match chars.next_if(char::is_ascii_digit) {
+                        Some(d) => code = code * 10 + d.to_digit(10).unwrap_or(0),
+                        None => break,
+                    }
+                }
+                out.push(char::from_u32(code).unwrap_or('\u{fffd}'));
+            }
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 fn call_args(args: &FunctionArgs) -> Option<CallArgs> {
@@ -377,7 +456,12 @@ impl Visitor for Scan {
     }
 
     fn visit_block(&mut self, node: &Block) {
-        self.blocks.push(end(node));
+        let end = self.repeat_end.take().unwrap_or_else(|| end(node));
+        self.blocks.push(end);
+    }
+
+    fn visit_repeat(&mut self, node: &Repeat) {
+        self.repeat_end = Some(end(node));
     }
 
     fn visit_block_end(&mut self, _node: &Block) {
@@ -439,5 +523,17 @@ impl Visitor for Scan {
         {
             self.strings.push((start(token), text));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::unescape;
+
+    #[test]
+    fn escapes_are_read() {
+        assert_eq!(unescape(r#"a\"b\\c\n"#), "a\"b\\c\n");
+        assert_eq!(unescape(r"\x41\65\u{e9}\z   x"), "AAéx");
+        assert_eq!(unescape(r"tab\tend\"), "tab\tend\\");
     }
 }

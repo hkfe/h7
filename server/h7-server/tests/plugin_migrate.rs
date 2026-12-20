@@ -1,7 +1,8 @@
 //! `h7-server plugin-migrate` (`h7 plugin migrate`) on every v1 plugin of
-//! the registry: the result has the v2 layout, its Luau parses, its
-//! manifest is schema 3, two runs write the same bytes, and the number of
-//! TODOs left per plugin is the one in `plugin_migrate_todos.txt`.
+//! the registry (a frozen copy in `tests/fixtures/migrate-v1`): the result
+//! has the v2 layout, its Luau compiles, its manifest is schema 3, two
+//! runs write the same bytes, and the number of TODOs left per plugin is
+//! the one in `plugin_migrate_todos.txt`.
 //!
 //! When the codemod changes on purpose, rewrite that file with
 //! `H7_UPDATE_MIGRATE_TODOS=1` and review the diff.
@@ -43,8 +44,11 @@ const V1: [&str; 24] = [
 
 const TODOS: &str = "tests/plugin_migrate_todos.txt";
 
-fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+/// The v1 source of a registry plugin, as it was before the port.
+fn v1_source(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/migrate-v1")
+        .join(name)
 }
 
 fn migrate(cwd: &Path, args: &[&Path]) -> Output {
@@ -113,6 +117,24 @@ fn schema_3_problems(m: &toml::Table) -> Vec<String> {
             out.push(format!("unknown key {k}"));
         }
     }
+    // Required (h7-manifest's parse/v2.rs header): authors is not.
+    for k in ["name", "version", "description"] {
+        if m.get(k).and_then(toml::Value::as_str).is_none() {
+            out.push(format!("no {k}"));
+        }
+    }
+    for kind in ["commands", "keys"] {
+        let all = m.get(kind).and_then(toml::Value::as_table);
+        for (name, decl) in all.into_iter().flatten() {
+            if decl
+                .get("description")
+                .and_then(toml::Value::as_str)
+                .is_none()
+            {
+                out.push(format!("[{kind}.{name}] has no description"));
+            }
+        }
+    }
     let table = |k: &str| m.get(k).and_then(toml::Value::as_table);
     if table("h7").is_some_and(|t| t.contains_key("api")) {
         out.push("[h7] api".into());
@@ -156,16 +178,22 @@ fn schema_3_problems(m: &toml::Table) -> Vec<String> {
     out
 }
 
-/// Parses Luau on a big stack, as the codemod does.
-fn parses(src: String) -> Result<(), String> {
+/// Parses Luau on a big stack, as the codemod does, then compiles it with
+/// the Luau compiler (which also refuses what parses but cannot run, such
+/// as `...` outside a vararg function).
+fn compiles(src: String) -> Result<(), String> {
     std::thread::Builder::new()
         .stack_size(64 * 1024 * 1024)
         .spawn(move || {
             let result = full_moon::parse_fallible(&src, full_moon::LuaVersion::luau());
-            match result.errors().first() {
-                Some(e) => Err(e.to_string()),
-                None => Ok(()),
+            if let Some(e) = result.errors().first() {
+                return Err(e.to_string());
             }
+            let lua = mlua::Lua::new();
+            lua.load(&src)
+                .into_function()
+                .map(drop)
+                .map_err(|e| e.to_string())
         })
         .unwrap()
         .join()
@@ -177,11 +205,8 @@ fn every_v1_plugin_migrates_to_code_that_parses_with_stable_todo_counts() {
     let tmp = tempfile::tempdir().unwrap();
     let mut counts = BTreeMap::new();
     for name in V1 {
-        let source = root().join("plugin-registry").join(name);
-        assert!(
-            source.join("init.luau").is_file(),
-            "the v1 source of {name} is gone: keep a copy for this test"
-        );
+        let source = v1_source(name);
+        assert!(source.join("init.luau").is_file(), "{name}");
         let before = files(&source);
         let first = tmp.path().join("a").join(name);
         let second = tmp.path().join("b").join(name);
@@ -227,8 +252,8 @@ fn every_v1_plugin_migrates_to_code_that_parses_with_stable_todo_counts() {
             todos += text.matches("TODO(migrate):").count();
             if file.ends_with(".luau") {
                 assert!(text.starts_with("--!strict\n"), "{name}/{file}");
-                if let Err(e) = parses(text) {
-                    panic!("{name}/{file} does not parse: {e}");
+                if let Err(e) = compiles(text) {
+                    panic!("{name}/{file} does not compile: {e}");
                 }
             }
         }
@@ -353,21 +378,15 @@ fn out_inside_the_plugin_is_refused() {
 fn a_failed_in_place_migration_puts_everything_back() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = v1_plugin(tmp.path(), "demo", "init.luau");
+    fs::write(dir.join("CHANGELOG.md"), "# demo\n").unwrap();
+    // A file named tests: the spec stub cannot be written.
+    fs::write(dir.join("tests"), "x").unwrap();
     let before = files(&dir);
-    // plugin.toml is written last; read-only, it fails.
-    let manifest = dir.join("plugin.toml");
-    let mut perms = fs::metadata(&manifest).unwrap().permissions();
-    perms.set_readonly(true);
-    fs::set_permissions(&manifest, perms.clone()).unwrap();
-    if fs::OpenOptions::new().append(true).open(&manifest).is_ok() {
-        // Root writes read-only files: nothing to show here.
-        return;
-    }
     let done = migrate(&dir, &[]);
     assert!(!done.status.success());
-    perms.set_readonly(false);
-    fs::set_permissions(&manifest, perms).unwrap();
     assert_eq!(files(&dir), before, "the folder is as it was");
+    assert!(!dir.join("src").exists());
+    fs::remove_file(dir.join("tests")).unwrap();
 
     let again = migrate(&dir, &[]);
     assert!(
@@ -412,7 +431,7 @@ fn an_upper_case_extension_is_migrated() {
 /// The migrated text of a registry plugin's files, by relative path.
 fn migrated(tmp: &Path, name: &str) -> BTreeMap<String, String> {
     let out = tmp.join(name);
-    let source = root().join("plugin-registry").join(name);
+    let source = v1_source(name);
     let done = migrate(tmp, &[Path::new("--out"), &out, &source]);
     assert!(
         done.status.success(),
@@ -487,4 +506,24 @@ fn registry_plugins_keep_their_meaning() {
     // Header permissions are carried over: no false TODO.
     let worktrees = migrated(tmp.path(), "worktrees");
     assert!(!worktrees["plugin.toml"].contains("not carried over"));
+
+    // What init.luau returned is the plugin's exports.
+    let again = tempfile::tempdir().unwrap();
+    let motion = migrated(again.path(), "motion");
+    assert!(
+        motion["plugin.toml"].contains("\n[exports]\n"),
+        "{}",
+        motion["plugin.toml"]
+    );
+    assert!(motion["src/init.luau"].contains("Plugins:Export(value)"));
+
+    // The approvals hook is a narrower, with its service and scope.
+    let approvals = migrated(tmp.path(), "approvals");
+    assert!(approvals["src/init.luau"].contains("Approvals:Narrow(decide)"));
+    assert!(
+        approvals["plugin.toml"]
+            .contains("approvals = { version = \"^2.0\", scopes = [\"narrow\"] }"),
+        "{}",
+        approvals["plugin.toml"]
+    );
 }

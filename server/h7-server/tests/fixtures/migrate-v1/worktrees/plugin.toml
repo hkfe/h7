@@ -1,0 +1,8 @@
+name = "worktrees"
+version = "0.1.0"
+description = "/wt starts a thread in its own Git worktree, lists worktrees and their threads, and removes finished worktrees"
+author = "h7"
+requires = []
+min_h7 = "0.3.0"
+permissions = ["run", "agents"]
+run = ["git"]

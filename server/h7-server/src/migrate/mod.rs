@@ -162,11 +162,13 @@ pub fn migrate(dir: &Path, out: Option<&Path>) -> Result<Report, String> {
         settings: settings(&table),
         taken: Default::default(),
         segments: 0,
+        init: false,
     };
 
     let mut found = luau::Found::default();
     let mut files: BTreeMap<String, String> = BTreeMap::new();
     for (module, (_, src)) in &sources {
+        plugin.init = module == "init";
         let (text, f) = luau::rewrite(src, &plugin).map_err(|e| format!("{module}.luau: {e}"))?;
         plugin.taken.extend(f.keys.keys().cloned());
         plugin.segments += f.segments;
@@ -211,34 +213,40 @@ pub fn migrate(dir: &Path, out: Option<&Path>) -> Result<Report, String> {
         undo.out = Some((target.clone(), existed));
         let copied = copy_other_files(dir, &target, true);
         if let Err(e) = copied {
-            undo.roll_back();
+            let _ = undo.roll_back();
             return Err(e);
         }
     } else {
         claim(&target)?;
         undo.dirs.push(target.join("src"));
     }
-    // A doc that is there but cannot be read (not UTF-8) is left alone.
-    let existing = |file: &str| match fs::read_to_string(target.join(file)) {
-        Ok(text) => Ok(Some(text)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e),
+    // A doc is found whatever its case (readme.md); one that is there but
+    // cannot be read (not UTF-8) is left alone.
+    let existing = |file: &str| -> (String, std::io::Result<Option<String>>) {
+        let found = (fs::read_dir(&target).into_iter().flatten().flatten())
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|n| n.eq_ignore_ascii_case(file))
+            .min();
+        match found {
+            Some(real) => {
+                let text = fs::read_to_string(target.join(&real)).map(Some);
+                (real, text)
+            }
+            None => (file.to_string(), Ok(None)),
+        }
     };
     match existing("CHANGELOG.md") {
-        Ok(text) => {
-            files.insert(
-                "CHANGELOG.md".into(),
-                changelog(text.as_deref(), &name, &version),
-            );
+        (file, Ok(text)) => {
+            files.insert(file, changelog(text.as_deref(), &name, &version));
         }
-        Err(e) => notes.push(Todo {
-            file: "CHANGELOG.md".into(),
+        (file, Err(e)) => notes.push(Todo {
+            file,
             line: 1,
             text: format!("cannot read it ({e}): add the {version} entry by hand"),
         }),
     }
-    if let Ok(None) = existing("README.md") {
-        files.insert("README.md".into(), readme(&name, &table, &found));
+    if let (file, Ok(None)) = existing("README.md") {
+        files.insert(file, readme(&name, &table, &found));
     }
     if !has_spec(&target.join("tests")) {
         files.insert("tests/basic.spec.luau".into(), SPEC_STUB.into());
@@ -270,9 +278,12 @@ pub fn migrate(dir: &Path, out: Option<&Path>) -> Result<Report, String> {
         undo.write(&target.join("plugin.toml"), &files["plugin.toml"])
     })();
     if let Err(e) = written {
-        undo.roll_back();
-        return Err(e);
+        return Err(match undo.roll_back() {
+            Ok(()) => e,
+            Err(kept) => format!("{e}; putting the folder back failed too: {kept}"),
+        });
     }
+    undo.commit();
 
     let mut todos: Vec<Todo> = files
         .iter()
@@ -311,7 +322,8 @@ fn claim(target: &Path) -> Result<(), String> {
 }
 
 /// Whether `tests` holds a `.spec.luau` file directly (§13.1: a spec in
-/// a subfolder does not count).
+/// a subfolder does not count), named as `h7 plugin test` finds it: the
+/// exact bytes, whatever the file system's case rules.
 fn has_spec(tests: &Path) -> bool {
     fs::read_dir(tests)
         .into_iter()
@@ -319,11 +331,7 @@ fn has_spec(tests: &Path) -> bool {
         .flatten()
         .any(|e| {
             let path = e.path();
-            path.is_file()
-                && path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.to_ascii_lowercase().ends_with(".spec.luau"))
+            path.is_file() && path.as_os_str().as_encoded_bytes().ends_with(b".spec.luau")
         })
 }
 
@@ -408,11 +416,14 @@ fn canonical(path: &Path) -> PathBuf {
     }
 }
 
-/// What a migration wrote or removed, to put back on failure.
+/// What a migration wrote or removed, to put back on failure. What was
+/// there before is renamed aside (so links and modes stay) and deleted
+/// only once the migration is done.
 #[derive(Default)]
 struct Undo {
-    /// Files written or removed, with what was there before.
-    files: Vec<(PathBuf, Option<Vec<u8>>)>,
+    /// Files written or removed: the path, whether this run wrote it, and
+    /// where what was there before was moved.
+    files: Vec<(PathBuf, bool, Option<PathBuf>)>,
     /// Folders made, outermost first.
     dirs: Vec<PathBuf>,
     /// With `--out`: the target, and whether it was there (empty) before.
@@ -432,28 +443,42 @@ impl Undo {
                 .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
             self.dirs.extend(made.into_iter().rev());
         }
-        let before = match fs::read(path) {
-            Ok(bytes) => Some(bytes),
+        let before = match fs::symlink_metadata(path) {
+            Ok(_) => Some(set_aside(path)?),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
         };
-        self.files.push((path.to_path_buf(), before));
+        self.files.push((path.to_path_buf(), true, before));
         fs::write(path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))
     }
 
     fn remove(&mut self, path: &Path) -> Result<(), String> {
-        let before = fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-        self.files.push((path.to_path_buf(), Some(before)));
-        fs::remove_file(path).map_err(|e| format!("cannot remove {}: {e}", path.display()))
+        let aside = set_aside(path)?;
+        self.files.push((path.to_path_buf(), false, Some(aside)));
+        Ok(())
     }
 
-    /// Best effort: each step is tried even when one fails.
-    fn roll_back(&mut self) {
-        for (path, before) in self.files.drain(..).rev() {
-            let _ = match before {
-                Some(bytes) => fs::write(&path, bytes),
-                None => fs::remove_file(&path),
-            };
+    /// Puts back what was there. Each file is tried even when one fails;
+    /// then, only if every original is back, the folders made go. The
+    /// error names the originals still set aside.
+    fn roll_back(&mut self) -> Result<(), String> {
+        let mut kept = Vec::new();
+        for (path, wrote, before) in self.files.drain(..).rev() {
+            if wrote {
+                let _ = fs::remove_file(&path);
+            }
+            if let Some(aside) = before
+                && let Err(e) = fs::rename(&aside, &path)
+            {
+                kept.push(format!(
+                    "{} is at {} ({e})",
+                    path.display(),
+                    aside.display()
+                ));
+            }
+        }
+        if !kept.is_empty() {
+            return Err(kept.join("; "));
         }
         for dir in self.dirs.drain(..).rev() {
             let _ = fs::remove_dir_all(&dir);
@@ -474,7 +499,32 @@ impl Undo {
             }
             None => {}
         }
+        Ok(())
     }
+
+    /// The migration is done: the originals set aside go.
+    fn commit(&mut self) {
+        for (_, _, before) in self.files.drain(..) {
+            if let Some(aside) = before {
+                let _ = fs::remove_file(aside);
+            }
+        }
+    }
+}
+
+/// Renames `path` to a free `.<name>.migrate-<n>` next to it.
+fn set_aside(path: &Path) -> Result<PathBuf, String> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    for n in 0.. {
+        let aside = path.with_file_name(format!(".{name}.migrate-{n}"));
+        if fs::symlink_metadata(&aside).is_ok() {
+            continue;
+        }
+        return fs::rename(path, &aside)
+            .map(|()| aside)
+            .map_err(|e| format!("cannot move {} aside: {e}", path.display()));
+    }
+    Err(format!("cannot move {} aside", path.display()))
 }
 
 /// Declared settings: their types, and whether they are secret or
@@ -748,5 +798,117 @@ mod tests {
             changelog(None, "demo", "0.5.0"),
             "# demo\n\n## 0.5.0\n\n- Plugin API v2 (`h7 plugin migrate`).\n\n"
         );
+    }
+
+    #[test]
+    fn a_spec_must_end_in_spec_luau_exactly() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = v1(tmp.path(), "demo", true);
+        fs::create_dir_all(dir.join("tests")).unwrap();
+        fs::write(dir.join("tests/Smoke.SPEC.LUAU"), "-- spec\n").unwrap();
+        migrate(&dir, None).unwrap();
+        assert!(
+            dir.join("tests/basic.spec.luau").is_file(),
+            "h7 plugin test would run no spec"
+        );
+    }
+
+    #[test]
+    fn lower_case_docs_are_found() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = v1(tmp.path(), "demo", true);
+        fs::write(dir.join("readme.md"), "# mine\n").unwrap();
+        fs::write(dir.join("changelog.md"), "# demo\n\n## 0.1.0\n\n- First.\n").unwrap();
+        migrate(&dir, None).unwrap();
+        let names: Vec<String> = (fs::read_dir(&dir).unwrap())
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.to_ascii_lowercase().ends_with(".md"))
+            .collect();
+        assert_eq!(names.len(), 2, "no second README or CHANGELOG: {names:?}");
+        assert_eq!(
+            fs::read_to_string(dir.join("readme.md")).unwrap(),
+            "# mine\n"
+        );
+        let log = fs::read_to_string(dir.join("changelog.md")).unwrap();
+        assert!(log.contains("## 0.2.0"), "{log}");
+    }
+
+    #[test]
+    #[allow(clippy::permissions_set_readonly_false)]
+    fn roll_back_renames_the_originals_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("p");
+        fs::create_dir_all(&dir).unwrap();
+        let (init, manifest) = (dir.join("init.luau"), dir.join("plugin.toml"));
+        fs::write(&init, "-- v1\n").unwrap();
+        fs::write(&manifest, "name = \"p\"\n").unwrap();
+        let mut perms = fs::metadata(&init).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&init, perms.clone()).unwrap();
+
+        let mut undo = Undo::default();
+        undo.write(&dir.join("src/init.luau"), "--!strict\n")
+            .unwrap();
+        undo.remove(&init).unwrap();
+        undo.write(&manifest, "schema = 3\n").unwrap();
+        undo.roll_back().unwrap();
+        assert_eq!(fs::read_to_string(&init).unwrap(), "-- v1\n");
+        assert!(fs::metadata(&init).unwrap().permissions().readonly());
+        assert_eq!(fs::read_to_string(&manifest).unwrap(), "name = \"p\"\n");
+        assert!(!dir.join("src").exists());
+        let left: Vec<_> = fs::read_dir(&dir).unwrap().collect();
+        assert_eq!(left.len(), 2, "no file set aside is left");
+        perms.set_readonly(false);
+        fs::set_permissions(&init, perms).unwrap();
+    }
+
+    #[test]
+    fn a_failed_restore_keeps_the_original_and_the_folders() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("p");
+        fs::create_dir_all(&dir).unwrap();
+        let init = dir.join("init.luau");
+        fs::write(&init, "-- v1\n").unwrap();
+        let mut undo = Undo::default();
+        undo.write(&dir.join("src/init.luau"), "--!strict\n")
+            .unwrap();
+        undo.remove(&init).unwrap();
+        // Something now stands where the original goes back.
+        fs::create_dir_all(init.join("x")).unwrap();
+        let e = undo.roll_back().unwrap_err();
+        let aside = dir.join(".init.luau.migrate-0");
+        assert!(e.contains(&aside.display().to_string()), "{e}");
+        assert_eq!(fs::read_to_string(&aside).unwrap(), "-- v1\n");
+        assert!(dir.join("src").is_dir(), "the folder made stays");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_and_modes_survive_a_roll_back() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("p");
+        fs::create_dir_all(&dir).unwrap();
+        let real = tmp.path().join("real.toml");
+        fs::write(&real, "name = \"p\"\n").unwrap();
+        let manifest = dir.join("plugin.toml");
+        std::os::unix::fs::symlink(&real, &manifest).unwrap();
+        let init = dir.join("init.luau");
+        fs::write(&init, "-- v1\n").unwrap();
+        fs::set_permissions(&init, fs::Permissions::from_mode(0o751)).unwrap();
+
+        let mut undo = Undo::default();
+        undo.remove(&init).unwrap();
+        undo.write(&manifest, "schema = 3\n").unwrap();
+        assert_eq!(fs::read_to_string(&real).unwrap(), "name = \"p\"\n");
+        undo.roll_back().unwrap();
+        assert!(
+            fs::symlink_metadata(&manifest)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        let mode = fs::metadata(&init).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o751);
     }
 }

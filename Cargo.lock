@@ -650,6 +650,7 @@ dependencies = [
  "h7-notify",
  "h7-protocol",
  "h7-search",
+ "mlua",
  "proptest",
  "rustls",
  "serde",

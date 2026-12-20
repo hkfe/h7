@@ -37,6 +37,9 @@ pub struct Plugin {
     pub taken: BTreeSet<String>,
     /// Status segments the files rewritten before this one made.
     pub segments: usize,
+    /// The file being rewritten is `init.luau`: what it returns is what
+    /// v1 handed to other plugins' `h7.require`.
+    pub init: bool,
 }
 
 /// What the rewrite found that the manifest must declare.
@@ -62,6 +65,8 @@ pub struct Found {
     pub programs: Vec<String>,
     /// Status segments made in this file.
     pub segments: usize,
+    /// `init.luau` returns a value: v1 shared it with other plugins.
+    pub exports: bool,
 }
 
 impl Found {
@@ -79,6 +84,7 @@ impl Found {
         self.permissions.extend(other.permissions);
         self.programs.extend(other.programs);
         self.segments += other.segments;
+        self.exports |= other.exports;
     }
 }
 
@@ -167,6 +173,7 @@ fn reshaped(path: &str) -> Option<(&'static str, &'static str)> {
         "http.get" => ("Net", "Get"),
         "http.post" => ("Net", "Post"),
         "http.request" => ("Net", "Request"),
+        "approvals.on_request" => ("Approvals", "Narrow"),
         _ => return None,
     })
 }
@@ -253,7 +260,13 @@ fn v1_method(method: &str) -> Option<(&'static str, &'static str)> {
 
 /// The v1 spec fields of a call that took a callback, and their v2 names
 /// (RunSpec, CompleteSpec, StartSpec); then the fields of its result.
-fn spec_fields(path: &str) -> Option<(&'static [(&'static str, &'static str)], &'static str)> {
+type Spec = (
+    &'static [(&'static str, &'static str)],
+    &'static str,
+    &'static [&'static str],
+);
+
+fn spec_fields(path: &str) -> Option<Spec> {
     Some(match path {
         "run" => (
             &[
@@ -265,6 +278,7 @@ fn spec_fields(path: &str) -> Option<(&'static [(&'static str, &'static str)], &
                 ("env", "Env"),
             ],
             "Code, Stdout, Stderr",
+            &["Program"],
         ),
         "complete" => (
             &[
@@ -275,6 +289,7 @@ fn spec_fields(path: &str) -> Option<(&'static [(&'static str, &'static str)], &
                 ("max_tokens", "MaxTokens"),
             ],
             "Text, Model",
+            &["Prompt"],
         ),
         "agents.start" => (
             &[
@@ -286,6 +301,7 @@ fn spec_fields(path: &str) -> Option<(&'static [(&'static str, &'static str)], &
                 ("backend", "Backend"),
             ],
             "the started Session",
+            &["Cwd", "Prompt", "Name"],
         ),
         _ => return None,
     })
@@ -473,7 +489,9 @@ impl Rewrite<'_> {
     }
 
     fn todo(&mut self, at: usize, text: impl Into<String>) {
-        self.todos.insert((self.line_start(at), text.into()));
+        // A comment is one line: a string's newlines would end it.
+        let text = text.into().replace(['\n', '\r'], " ");
+        self.todos.insert((self.line_start(at), text));
     }
 
     fn line_start(&self, at: usize) -> usize {
@@ -546,11 +564,24 @@ impl Rewrite<'_> {
 
     fn run(&mut self, scan: &Scan) {
         self.header();
+        if self.plugin.init
+            && let Some(at) = scan.returns
+        {
+            self.exported(at);
+        }
         // Handlers first: they open the scopes the `ctx` rules need. An
         // `h7` the file binds itself is not the API.
         for chain in &scan.chains {
-            if chain.head == "h7" && !self.bound("h7", chain.start) {
+            if chain.head != "h7" {
+                continue;
+            }
+            if !self.bound("h7", chain.start) {
                 self.h7(chain);
+            } else if let Some((field, _)) = chain.fields.first() {
+                self.todo(
+                    chain.start,
+                    format!("h7 is a local name here: if it holds the v1 API, migrate h7.{field} by hand"),
+                );
             }
         }
         for chain in &scan.chains {
@@ -625,6 +656,16 @@ impl Rewrite<'_> {
         }
     }
 
+    /// `return x` at the end of `init.luau`: v1 handed `x` to the plugins
+    /// that `h7.require`d this one; v2 shares it through `Plugins:Export`.
+    fn exported(&mut self, at: usize) {
+        self.found.exports = true;
+        self.todo(
+            at,
+            "v1 handed this value to the plugins that h7.require this one: in v2 call Plugins:Export(value) at load, declare `export type Exports` in src/exports.luau and [exports] in plugin.toml",
+        );
+    }
+
     fn h7(&mut self, chain: &Chain) {
         let path = chain
             .fields
@@ -639,7 +680,16 @@ impl Rewrite<'_> {
         // From `h7` to the end of the last field: what a rename replaces.
         let callee_end = chain.fields.last().map_or(chain.head_end, |f| f.1);
         match (path.as_str(), call) {
-            ("on", Some(call)) => self.on(chain, call),
+            ("on", Some(call)) => {
+                let connected = self.on(chain, call);
+                match &chain.after_method {
+                    Some((method, start, end)) if connected && method == "off" => {
+                        self.edit(*start, *end, "Disconnect");
+                    }
+                    _ => self.after_method(chain, "on"),
+                }
+            }
+            ("approvals.on_request", Some(call)) => self.narrow(chain, call, callee_end),
             ("command", Some(call)) => self.command(chain, call),
             ("key", Some(call)) => self.key(chain, call),
             ("config", Some(call)) => self.config(chain, call),
@@ -698,6 +748,11 @@ impl Rewrite<'_> {
             ("on", None) => self.todo(
                 chain.start,
                 "h7.on passed as a value: connect v2 signals instead",
+            ),
+            // `h7["x"]`, `h7(...)`: a v1 call the rewrite cannot name.
+            ("", _) if matches!(chain.next, Next::Other | Next::Call(_)) => self.todo(
+                chain.start,
+                "h7 indexed with a computed key: migrate this v1 API access by hand",
             ),
             ("", _) => {}
             (p, _) => self.todo(
@@ -810,6 +865,9 @@ impl Rewrite<'_> {
     fn reshaped(&mut self, chain: &Chain, call: &CallArgs, path: &str, callee_end: usize) {
         let (service, method) = reshaped(path).unwrap_or_default();
         self.use_service(service);
+        if path == "agents.start" {
+            self.need_scope("agents", "start");
+        }
         let local = self.local(service);
         self.edit(chain.start, callee_end, format!("{local}:{method}"));
         match path {
@@ -834,12 +892,28 @@ impl Rewrite<'_> {
             }
             _ => {}
         }
-        let Some((fields, result)) = spec_fields(path) else {
+        let Some((fields, result, required)) = spec_fields(path) else {
             return;
         };
         let mut left = Vec::new();
-        match call.args.first().map(|a| &a.kind) {
-            Some(ArgKind::Table(table)) => {
+        let mut missing = Vec::new();
+        match call.args.first() {
+            Some(Arg {
+                kind: ArgKind::Table(table),
+                start: open,
+                ..
+            }) => {
+                let given =
+                    |v1: &str| (table.iter()).any(|f| f.key.as_ref().is_some_and(|k| k.0 == v1));
+                for (v1, v2) in fields {
+                    if required.contains(v2) && !given(v1) {
+                        missing.push(*v2);
+                    }
+                }
+                if path == "run" && !given("timeout") {
+                    // v1 waited 60 s by default, v2 waits 30 s.
+                    self.edit(open + 1, open + 1, " TimeoutMs = 60000,");
+                }
                 for field in table {
                     let Some((name, start, end)) = &field.key else {
                         left.push(
@@ -855,18 +929,30 @@ impl Rewrite<'_> {
                     match fields.iter().find(|(v1, _)| *v1 == name.as_str()) {
                         Some((v1, v2)) => {
                             self.edit(*start, *end, *v2);
-                            let value = self.text(field.value.start, field.value.end);
-                            if *v1 == "timeout" && value != "nil" {
-                                // v1 counted seconds.
-                                self.edit(field.value.start, field.value.start, "(");
-                                self.edit(field.value.end, field.value.end, ") * 1000");
+                            if *v1 == "timeout" {
+                                // v1 counted seconds, 60 when nil.
+                                let (from, to) = (field.value.start, field.value.end);
+                                let ms = match self.text(from, to).parse::<u64>() {
+                                    Ok(s) => s.saturating_mul(1000).to_string(),
+                                    Err(_) if self.text(from, to) == "nil" => "60000".into(),
+                                    Err(_) => format!("({} or 60) * 1000", self.text(from, to)),
+                                };
+                                self.edit(from, to, ms);
                             }
                         }
                         None => left.push(name.clone()),
                     }
                 }
             }
-            _ => left.push("a spec built elsewhere".into()),
+            _ => {
+                left.push("a spec built elsewhere".into());
+                if path == "run" {
+                    left.push(
+                        "its timeout (v1: seconds, default 60; v2: TimeoutMs, default 30000)"
+                            .into(),
+                    );
+                }
+            }
         }
         let mut todo = match call.args.as_slice() {
             [spec, callback] => {
@@ -881,6 +967,22 @@ impl Rewrite<'_> {
         };
         if !left.is_empty() {
             todo.push_str(&format!("; spec fields not renamed: {}", left.join(", ")));
+        }
+        if !missing.is_empty() {
+            todo.push_str(&format!("; v2 requires {}", missing.join(", ")));
+        }
+        self.todo(chain.start, todo);
+    }
+
+    /// `h7.approvals.on_request(fn)` -> `Approvals:Narrow(fn)`.
+    fn narrow(&mut self, chain: &Chain, call: &CallArgs, callee_end: usize) {
+        self.use_service("Approvals");
+        self.need_scope("approvals", "narrow");
+        let local = self.local("Approvals");
+        self.edit(chain.start, callee_end, format!("{local}:Narrow"));
+        let mut todo = "the request's fields are Id, Session, Tool, AgentId and Offer, and the verdict is { Verdict = \"ask\" or \"deny\", Reason, Offer } (v1: lower case); the narrower cannot yield".to_string();
+        if call.args.len() != 1 {
+            todo.push_str("; Narrow takes the function only");
         }
         self.todo(chain.start, todo);
     }
@@ -1001,14 +1103,15 @@ impl Rewrite<'_> {
 
     /// `h7.on("turn_ended", function(event, ctx) ... end)` ->
     /// `Sessions.TurnEnded:Connect(function(session, event) ... end)`.
-    fn on(&mut self, chain: &Chain, call: &CallArgs) {
+    /// Whether the call now connects a signal.
+    fn on(&mut self, chain: &Chain, call: &CallArgs) -> bool {
         let (kind, opts) = match call.args.as_slice() {
             [first, _] | [first, _, _] if !matches!(first.kind, ArgKind::Str(_)) => {
                 self.todo(
                     chain.start,
                     "h7.on with a computed event: connect each v2 signal by hand",
                 );
-                return;
+                return false;
             }
             [
                 Arg {
@@ -1030,7 +1133,7 @@ impl Rewrite<'_> {
                     chain.start,
                     "h7.on takes (event, fn, opts): connect each v2 signal by hand",
                 );
-                return;
+                return false;
             }
         };
         if kind == "*" {
@@ -1038,16 +1141,25 @@ impl Rewrite<'_> {
                 chain.start,
                 "h7.on(\"*\"): v2 has no wildcard; pick signals or bind values",
             );
-            return;
+            return false;
         }
         let Some((service, name)) = signal(&kind) else {
-            self.todo(
-                chain.start,
-                format!("no v2 signal is the v1 event \"{kind}\": bind a value (Session.State, Agents:For) or pick a signal"),
-            );
-            return;
+            let text = match kind.split_once('.') {
+                // `<plugin>.<name>`: another plugin's bus event.
+                Some((provider, _)) if !provider.is_empty() => format!(
+                    "the v1 bus event \"{kind}\" is gone (v2 has no bus): read what {provider} shares through Plugins:Get(\"{provider}\") (its exports) and add it under [dependencies]"
+                ),
+                _ => format!(
+                    "no v2 signal is the v1 event \"{kind}\": bind a value (Session.State, Agents:For) or pick a signal"
+                ),
+            };
+            self.todo(chain.start, text);
+            return false;
         };
         self.use_service(service);
+        if service == "Agents" {
+            self.need_scope("agents", "read");
+        }
         let local = self.local(service);
         let handler = &call.args[1];
         self.edit(
@@ -1059,7 +1171,7 @@ impl Rewrite<'_> {
             self.edit(handler.end, opts.end, "");
             self.todo(
                 chain.start,
-                format!("h7.on options dropped ({}): a v2 signal passes every session (v1 from_folders), so check the ones the handler should skip", self.short(opts.start, opts.end)),
+                format!("h7.on options dropped ({}): v1 from_folders applied to bus events from folder plugins only, and a v2 signal takes no options", self.short(opts.start, opts.end)),
             );
         }
         match &handler.kind {
@@ -1067,17 +1179,24 @@ impl Rewrite<'_> {
                 let whole = (f.params_open, f.body.1);
                 let var = self.param("session", whole);
                 let event = f.params.first().filter(|p| *p != "_" && *p != "...");
-                let params = match event {
+                let mut params = match event {
                     Some(event) => {
                         self.todo(
                             handler.start,
                             format!("{service}.{name} passes (session, ...): check the fields used on `{event}`"),
                         );
-                        format!("({var}, {event})")
+                        format!("{var}, {event}")
                     }
-                    None => format!("({var})"),
+                    None => var.clone(),
                 };
-                self.edit(f.params_open, f.params_close + 1, params);
+                if f.params.last().is_some_and(|p| p == "...") {
+                    params.push_str(", ...");
+                    self.todo(
+                        handler.start,
+                        format!("the handler takes ...: v1 passed (event, ctx), {service}.{name} passes (session, ...): check what it reads from ..."),
+                    );
+                }
+                self.edit(f.params_open, f.params_close + 1, format!("({params})"));
                 self.scopes.push(Scope {
                     whole,
                     body: f.body,
@@ -1094,6 +1213,7 @@ impl Rewrite<'_> {
                 ),
             ),
         }
+        true
     }
 
     /// `h7.command(name, desc, function(args, ctx) ... end)` ->
@@ -1223,7 +1343,16 @@ impl Rewrite<'_> {
             ArgKind::Func(f) => {
                 let whole = (f.params_open, f.body.1);
                 let var = self.param("inv", whole);
-                self.edit(f.params_open, f.params_close + 1, format!("({var})"));
+                let rest = if f.params.last().is_some_and(|p| p == "...") {
+                    self.todo(
+                        run.start,
+                        format!("the handler takes ...: v2 passes only the Invocation ({var}), so ... is empty: read {var}.Args and {var}.Session instead"),
+                    );
+                    ", ..."
+                } else {
+                    ""
+                };
+                self.edit(f.params_open, f.params_close + 1, format!("({var}{rest})"));
                 let named = |i: usize| {
                     f.params
                         .get(i)
@@ -1288,7 +1417,7 @@ impl Rewrite<'_> {
         if setting.secret {
             self.use_service("Secrets");
             let local = self.local("Secrets");
-            self.edit(start, end, format!("{local}:Get(\"{key}\")"));
+            self.edit(start, end, format!("{local}:Get({key:?})"));
             self.todo(
                 start,
                 format!("\"{key}\" is a secret: Secrets:Get gives a handle (nil while unset) that only Net takes, as a header value"),
@@ -1304,7 +1433,7 @@ impl Rewrite<'_> {
         };
         self.use_service("Settings");
         let local = self.local("Settings");
-        self.edit(start, end, format!("{local}:{getter}(\"{key}\"):Get()"));
+        self.edit(start, end, format!("{local}:{getter}({key:?}):Get()"));
         if getter == "List" && matches!(setting.item.as_str(), "bool" | "int" | "float" | "number")
         {
             let item = &setting.item;
@@ -1344,7 +1473,8 @@ impl Rewrite<'_> {
         let me = &self.plugin.name;
         if let Some(module) = name.strip_prefix(&format!("{me}/")) {
             if self.plugin.modules.contains(module) {
-                self.edit(chain.start, chain.end, format!("require(\"./{module}\")"));
+                let path = format!("./{module}");
+                self.edit(chain.start, chain.end, format!("require({path:?})"));
             } else {
                 self.todo(
                     chain.start,
@@ -1360,7 +1490,7 @@ impl Rewrite<'_> {
             self.use_service("Plugins");
             self.found.dependencies.insert(name.clone());
             let local = self.local("Plugins");
-            self.edit(chain.start, chain.end, format!("{local}:Get(\"{name}\")"));
+            self.edit(chain.start, chain.end, format!("{local}:Get({name:?})"));
             self.todo(
                 chain.start,
                 format!("{name}'s exported functions run in its VM and return a Future in v2: :Await() or :Then the calls (v1 called them directly); its exported values are read-only mirrors"),
@@ -1447,8 +1577,26 @@ impl Rewrite<'_> {
             return;
         }
         let Some((field, field_end)) = field else {
+            // `ctx["notify"](...)`: a v1 ctx read the rewrite cannot name.
+            if (in_handler || v1_ctx) && matches!(chain.next, Next::Other | Next::Call(_)) {
+                self.todo(
+                    chain.start,
+                    format!(
+                        "{} indexed with a computed key: there is no ctx in v2; migrate it by hand",
+                        chain.head
+                    ),
+                );
+            }
             return;
         };
+        if chain.head == "ctx" && !in_handler && !v1_ctx && scope.is_none() {
+            self.todo(
+                chain.start,
+                format!(
+                    "ctx is a local name here: if it holds a v1 ctx, migrate ctx.{field} by hand"
+                ),
+            );
+        }
         let shorthand = match &chain.next {
             Next::Call(call) | Next::Method(_, Some(call)) => !call.paren,
             _ => false,
@@ -1959,6 +2107,7 @@ mod tests {
             .into(),
             taken: BTreeSet::new(),
             segments: 0,
+            init: false,
         }
     }
 
@@ -2153,7 +2302,7 @@ mod tests {
         );
         assert!(
             out.contains(
-                "Exec:Run({ Program = \"gh\", Args = a, TimeoutMs = (300) * 1000, extra = 1 }):Then(function(r, ctx) end)"
+                "Exec:Run({ Program = \"gh\", Args = a, TimeoutMs = 300000, extra = 1 }):Then(function(r, ctx) end)"
             ),
             "{out}"
         );
@@ -2418,8 +2567,25 @@ mod tests {
                    local ctx = { status = function(x) end }\nctx.status(\"x\")\n\
                    for _, ctx in ipairs(all) do ctx.notify(\"x\") end\n";
         let (out, found) = run(src);
-        assert_eq!(out, format!("--!strict\n{src}"));
+        let code: String = (out.lines())
+            .filter(|l| !l.trim_start().starts_with("--"))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        assert_eq!(code, src, "the code is left as it was");
         assert!(found.services.is_empty());
+        // But each use is marked.
+        assert!(
+            out.contains("-- TODO(migrate): h7 is a local name here: if it holds the v1 API, migrate h7.now_ms by hand\nlocal function now"),
+            "{out}"
+        );
+        assert!(
+            out.contains("migrate ctx.status by hand\nctx.status"),
+            "{out}"
+        );
+        assert!(
+            out.contains("migrate ctx.notify by hand\nfor _, ctx"),
+            "{out}"
+        );
         // A helper's ctx parameter is still the v1 ctx.
         let (out, _) = run("local function draw(ctx)\n  ctx.status(\"x\")\nend\n");
         assert!(out.contains("UI:Segment("), "{out}");
@@ -2517,6 +2683,144 @@ mod tests {
         let (out, found) = run("h7.command(\"a\", USAGE, function() end)\n");
         assert!(out.contains("a computed description: write it as description under [commands.a]"));
         assert_eq!(found.commands.get("a").map(String::as_str), Some(""));
+    }
+
+    #[test]
+    fn background_ended_needs_only_the_read_scope() {
+        let (_, found) = run("h7.on(\"background_ended\", function(e) end)\n");
+        assert_eq!(found.scopes["agents"], ["read"].into());
+        let (_, found) = run("h7.agents.start({ cwd = c, prompt = p, name = n })\n");
+        assert_eq!(found.scopes["agents"], ["start"].into());
+    }
+
+    #[test]
+    fn variadic_handlers_keep_their_dots() {
+        let (out, _) = run("h7.on(\"turn_ended\", function(...) print(...) end)\n\
+             h7.command(\"a\", \"A\", function(...) print(...) end)\n");
+        assert!(
+            out.contains("Sessions.TurnEnded:Connect(function(session, ...) print(...) end)"),
+            "{out}"
+        );
+        assert!(
+            out.contains("Run = function(inv, ...) print(...) end })"),
+            "{out}"
+        );
+        assert!(out.contains("v2 passes only the Invocation (inv), so ... is empty"));
+        assert!(out.contains("Sessions.TurnEnded passes (session, ...): check what it reads"));
+    }
+
+    #[test]
+    fn computed_api_reads_get_a_todo() {
+        let (out, _) = run("local t = h7[\"now_ms\"]()\n\
+             h7.command(\"a\", \"A\", function(args, ctx)\n  ctx[\"notify\"](args)\nend)\n");
+        assert!(
+            out.contains("-- TODO(migrate): h7 indexed with a computed key: migrate this v1 API access by hand\nlocal t"),
+            "{out}"
+        );
+        assert!(
+            out.contains(
+                "  -- TODO(migrate): ctx indexed with a computed key: there is no ctx in v2"
+            ),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn the_approvals_hook_becomes_a_narrower() {
+        let (out, found) = run("h7.approvals.on_request(function(req) return nil end)\n");
+        assert!(
+            out.contains("Approvals:Narrow(function(req) return nil end)"),
+            "{out}"
+        );
+        assert!(out.contains("local Approvals = h7:GetService(\"Approvals\")"));
+        assert!(out.contains("the verdict is { Verdict = \"ask\" or \"deny\""));
+        assert!(!out.contains("no mechanical v2 equivalent"), "{out}");
+        assert_eq!(found.scopes["approvals"], ["narrow"].into());
+    }
+
+    #[test]
+    fn exec_keeps_the_v1_timeout() {
+        let (out, _) = run("h7.run({ cmd = \"gh\", timeout = opts.timeout }, f)\n\
+             h7.run({ cmd = \"gh\" }, f)\nh7.run({ cmd = \"gh\", timeout = nil }, f)\nh7.run(spec, f)\n");
+        assert!(
+            out.contains("Exec:Run({ Program = \"gh\", TimeoutMs = (opts.timeout or 60) * 1000 })"),
+            "{out}"
+        );
+        assert!(
+            out.contains("Exec:Run({ TimeoutMs = 60000, Program = \"gh\" })"),
+            "{out}"
+        );
+        assert!(
+            out.contains("Exec:Run({ Program = \"gh\", TimeoutMs = 60000 })"),
+            "{out}"
+        );
+        assert!(
+            out.contains("its timeout (v1: seconds, default 60; v2: TimeoutMs, default 30000)")
+        );
+    }
+
+    #[test]
+    fn missing_required_spec_fields_get_a_todo() {
+        let (out, _) = run("h7.agents.start({ prompt = p })\nh7.run({ args = a })\n");
+        assert!(out.contains("v2 requires Cwd, Name"), "{out}");
+        assert!(out.contains("v2 requires Program"), "{out}");
+    }
+
+    #[test]
+    fn a_local_in_repeat_is_seen_by_until() {
+        let (out, _) = run("h7.command(\"a\", \"A\", function(args)\n  \
+             repeat local args = f() until args == nil\n  print(args)\nend)\n");
+        assert!(
+            out.contains("repeat local args = f() until args == nil"),
+            "{out}"
+        );
+        assert!(out.contains("print(inv.Args)"), "{out}");
+    }
+
+    #[test]
+    fn escaped_strings_are_read_as_values() {
+        let (out, found) = run(
+            "h7.command(\"hi\", \"Say \\\"hi\\\"\\n\", function() end)\n\
+             h7.key(\"ctrl+b\", \"A \\\"b\\\"\", function() end)\n",
+        );
+        assert_eq!(found.commands["hi"], "Say \"hi\"\n");
+        assert_eq!(found.keys["a_b"].1, "A \"b\"");
+        assert!(out.contains("Description = \"Say \\\"hi\\\"\\n\""), "{out}");
+    }
+
+    #[test]
+    fn a_bus_event_points_to_the_provider() {
+        let (out, _) = run("h7.on(\"git.status\", function(p) end)\n");
+        assert!(
+            out.contains("the v1 bus event \"git.status\" is gone (v2 has no bus): read what git shares through Plugins:Get(\"git\")"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_chained_off_becomes_disconnect() {
+        let (out, _) = run("h7.on(\"turn_ended\", f):off()\nh7.on(\"odd\", f):off()\n");
+        assert!(
+            out.contains("Sessions.TurnEnded:Connect(f):Disconnect()"),
+            "{out}"
+        );
+        assert!(
+            out.contains(":off is gone: a v2 signal's :Connect returns a Connection"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn init_that_returns_a_value_exports_it() {
+        let plugin = Plugin {
+            init: true,
+            ..plugin()
+        };
+        let (out, found) = rewrite("local m = {}\nreturn m\n", &plugin).unwrap();
+        assert!(found.exports);
+        assert!(out.contains("Plugins:Export(value)"), "{out}");
+        let (_, found) = run("local m = {}\nreturn m\n");
+        assert!(!found.exports, "another module returns its table");
     }
 
     #[test]

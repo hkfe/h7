@@ -46,6 +46,7 @@ toml.workspace = true
 
 [dev-dependencies]
 flate2 = "1"
+mlua.workspace = true
 proptest = { version = "1", default-features = false, features = ["std"] }
 tempfile.workspace = true
 
