@@ -5,12 +5,13 @@ ToolView, the view tree, the hub split, each plugin port) can be checked
 against it. See spec §22.2 of the 0.5.0 design.
 
 ```
-cargo build --locked -p h7-server -p fake-claude -p h7-qa -j 2
+cargo build --locked -p h7-server -p fake-claude -p h7-qa -j 2 --features h7-server/testkit
 target/debug/h7-qa golden qa/golden                       # capture again, write v1/
 target/debug/h7-qa golden qa/golden --check --repeat 2    # compare, write nothing
+target/debug/h7-qa golden qa/golden --check --out kept    # ... and keep what it captured
 cd clients/tui
 H7_SERVER=../../target/debug/h7-server bun snap/golden.ts --update            # the TUI's render
-H7_SERVER=../../target/debug/h7-server bun snap/golden.ts --repeat 2          # compare it
+H7_SERVER=../../target/debug/h7-server bun snap/golden.ts --repeat 2          # compare it (--out DIR keeps the frames)
 ```
 
 - `scenarios/<area>/<name>.toml` are `h7-qa` scenarios (see
@@ -20,14 +21,24 @@ H7_SERVER=../../target/debug/h7-server bun snap/golden.ts --repeat 2          # 
   `probe.txt` for its Windows path; `write-refused.jsonl` is
   `write-deny.jsonl` with the approvals plugin's refusal as the result).
 - Each scenario waits for what it captures (a turn's end, the title that
-  comes after it) with `expect` steps, not with time.
+  comes after it) with `expect` steps, not with time. A scenario whose
+  plugins read the clock sets `H7_TEST_CLOCK` in `[env]`, which only a
+  `testkit` server reads (h7-qa refuses any other).
+- Both sides start the same: the scenario's config with
+  `motion.reduced` on (unless it says), and its clients as the scene's
+  windows: a window's client says `kind = "tui"` (`[client.<name>]`),
+  a `ui.key` says the scene's size. Each scenario has its scene and each
+  scene its scenario (`clients/tui/test/golden.test.ts`).
 - `v1/<area>/<name>.jsonl` is what each client got, client by client
   and step by step: before each step that sends, the capture waits for
-  the clients to be quiet, and what came before that step is the steps'
-  before it. Within a step: its events and transcripts in order (a paged
+  every client to be quiet for one 300 ms window they share (a capture
+  that is not quiet in 10 s fails), and what came before that step is
+  the steps' before it. Within a step: its events and transcripts in order (a paged
   transcript put together), each thread's last `session_updated`, then
   the UI pieces (a `ui.load` reply's too; notices and actions in order,
-  and the last piece of each plugin file and thread).
+  and the last state of each piece that lasts, by thread and where the
+  server keeps it: a status segment by slot and key, a panel by key, a
+  label by target).
 - `v1/<area>/<name>.txt` renders the same lines as text, one per event.
 - `v1/<area>/<name>.snap` is the TUI's render: the scene
   `clients/tui/snap/golden/<area>/<name>.scene.ts` plays the same
@@ -44,17 +55,18 @@ its last one within a step.
 The CI `qa` job runs `--check --repeat 2` on every OS, and the `snap`
 job compares the TUI's renders. When a capture changes on purpose,
 capture again, commit `v1/`, and say why in the PR (a failed check
-uploads what it captured: `qa-<os>/golden-v1`, `golden-snap-<os>`);
+uploads what that check captured: `qa-<os>/golden-v1`,
+`golden-snap-<os>`);
 once `v2` replays these, intended differences go in `DIFFERENCES.md`.
 
 | Area | Scenario | Shows |
 |---|---|---|
 | transcript | `text` | a plain turn |
-| transcript | `tool-kinds` | one call of each tool kind (hand-built fixture) |
-| agents | `subagents` | todos and a subagent batch with an approval |
+| transcript | `tool-kinds` | one call of each tool kind (hand-built fixture), the batch unfolded |
+| agents | `subagents` | todos and a batch of two subagents, one asking an approval (fixed clock) |
 | approvals | `allowed`, `denied` | an approval answered allow or deny |
 | approvals | `narrowed` | the approvals plugin's deny list refuses a call; no one is asked |
 | chats | `reopened` | a stored chat's transcript, then a turn |
 | chats | `fork` | `/fork` on a stored chat, the new thread opened |
-| windows | `two-repos` | two windows, each on a repository of its own, each with a turn |
-| saver | `idle` | the `idle` key after five quiet minutes, and the saver's screen (seeded) |
+| windows | `two-repos` | two TUI windows, each on a repository of its own, each with a turn |
+| saver | `idle` | a chat open, the `idle` key after five quiet minutes, and the saver's screen (seeded, 60x20) |

@@ -1,11 +1,17 @@
-# A subagent batch: todos, a Task whose agent asks to run Bash, and its
-# result.
+# A subagent batch: todos, then two Tasks at once (two-agents.jsonl is
+# h7-claude's subagents.jsonl with a second agent that reads and answers),
+# one agent asking to run Bash, and their results.
 name = "golden-subagents"
-fake_claude = "subagents.jsonl"
+fake_claude = "two-agents.jsonl"
 
-# The status line's "1 done" stays while the capture settles.
+# The status line's "2 done" stays while the capture settles. The status
+# plugin counts its fade-out from os.time(): on a fixed clock, it is the
+# same whenever the capture runs (needs a testkit server).
 [config.plugins.status]
 done_seconds = 3600
+
+[env]
+H7_TEST_CLOCK = "1766100000000"
 
 # The theme and keys the TUI loads before it opens a chat.
 [[step]]

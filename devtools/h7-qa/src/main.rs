@@ -5,7 +5,7 @@
 //! h7-qa run PATH... [--server BIN] [--json] [--keep] [--filter TEXT]
 //! h7-qa repl [--home DIR] [--client NAME]... [--server BIN]
 //! h7-qa record TRACE [--conn N] [--name NAME] [--reviewed --out FILE]
-//! h7-qa golden [DIR] [--check] [--server BIN] [--filter TEXT]
+//! h7-qa golden [DIR] [--check [--out DIR]] [--repeat N] [--server BIN] [--filter TEXT]
 //! ```
 //!
 //! PATH is a scenario file or a folder of them (`protocol/conformance`,
@@ -25,7 +25,7 @@ use std::process::ExitCode;
 const USAGE: &str = "usage: h7-qa run PATH... [--server BIN] [--json] [--keep] [--filter TEXT]
        h7-qa repl [--home DIR] [--client NAME]... [--server BIN]
        h7-qa record TRACE [--conn N] [--name NAME] [--reviewed --out FILE]
-       h7-qa golden [DIR] [--check] [--server BIN] [--filter TEXT]";
+       h7-qa golden [DIR] [--check [--out DIR]] [--repeat N] [--server BIN] [--filter TEXT]";
 
 struct Args {
     paths: Vec<PathBuf>,
@@ -122,6 +122,7 @@ async fn main() -> ExitCode {
         keep: args.keep,
         settle: std::time::Duration::from_millis(200),
         checkpoints: false,
+        reduced_motion: false,
     };
     let mut failed = 0;
     let mut ran = 0;

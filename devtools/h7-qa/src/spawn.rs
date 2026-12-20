@@ -78,6 +78,30 @@ const OWN_ENV: &[&str] = &[
     "H7_TRACE_DIR",
 ];
 
+/// Variables only a testkit build of the server reads (`h7_core::testkit`):
+/// any other build would run on, on the real clock, with no word.
+const TESTKIT_ENV: &[&str] = &["H7_TEST_CLOCK", "H7_TEST_SEED", "H7_CHAOS"];
+
+/// Whether `env` sets a variable only a testkit server reads.
+pub fn needs_testkit(env: &BTreeMap<String, String>) -> Option<&str> {
+    (env.keys()).find_map(|key| {
+        (TESTKIT_ENV.iter())
+            .any(|own| own.eq_ignore_ascii_case(key))
+            .then_some(key.as_str())
+    })
+}
+
+/// Whether `server` is a testkit build: its `--version` says `+testkit`.
+pub fn is_testkit(server: &Path) -> Result<bool, String> {
+    let mut command = Command::new(server);
+    command.arg("--version").stdin(Stdio::null());
+    no_window(&mut command);
+    let out = command
+        .output()
+        .map_err(|e| format!("{}: {e}", server.display()))?;
+    Ok(String::from_utf8_lossy(&out.stdout).contains("+testkit"))
+}
+
 /// The server's `config.toml` and environment for a sandbox at `root`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Setup {
@@ -429,6 +453,14 @@ mod tests {
         }
         let env = BTreeMap::from([("h7_home".to_string(), "/home/me/.h7".to_string())]);
         assert!(setup(Path::new("/r"), fake, None, &env).is_err());
+    }
+
+    #[test]
+    fn a_test_clock_needs_a_testkit_server() {
+        let env = |key: &str| BTreeMap::from([(key.to_string(), "1".to_string())]);
+        assert_eq!(needs_testkit(&env("H7_TEST_CLOCK")), Some("H7_TEST_CLOCK"));
+        assert_eq!(needs_testkit(&env("h7_test_seed")), Some("h7_test_seed"));
+        assert_eq!(needs_testkit(&env("H7_PLUGIN_BUDGET_MS")), None);
     }
 
     #[test]

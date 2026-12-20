@@ -5,12 +5,15 @@
 // repositories), and its frame is qa/golden/v1/<area>/<name>.snap. A
 // scene's other windows are <name>.2.snap and on.
 //
-//   bun snap/golden.ts [--scene <glob>] [--update] [--repeat N]
+//   bun snap/golden.ts [--scene <glob>] [--update] [--repeat N] [--out DIR]
 //
 // H7_SERVER names a built h7-server with fake-claude next to it. Without
 // --update it compares each frame with the one in qa/golden/v1 and fails
-// on a difference, or (with no --scene) on a `.snap` there with no scene.
-// --repeat N plays each scene N times and fails if the frames differ.
+// on a difference, or (with no --scene) on a `.snap` there with no scene
+// or a scenario with no scene. --repeat N plays each scene N times and
+// fails if the frames differ. --out DIR keeps the frames the check drew
+// there, as qa/golden/v1 would have them (a play that differed from the
+// first as <name>.play<N>.snap).
 // Exit 0: same (or written); 1: a difference or a failed scene; 2: setup error.
 
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs"
@@ -32,6 +35,69 @@ export interface Scenario {
   config?: Record<string, unknown>
   scripts?: Record<string, string>
   repos?: Record<string, { branch: string; fake_claude?: string }>
+  step?: { send?: Record<string, unknown> }[]
+}
+
+/** A single file name, as h7-qa's `plain_name`: ASCII letters, digits, `.`, `_` and `-`, not starting with `.`. */
+const plainName = (name: string) => /^[A-Za-z0-9._-]{1,128}$/.test(name) && !name.startsWith(".")
+
+/** A relative path that stays below where it starts on every system, as h7-qa's `relative`. */
+const relativePath = (path: string) => path !== "" && !/[\\:]/.test(path) && path.split("/").every((p) => p !== "" && p !== "." && p !== "..")
+
+/** Whether a config value says `claude` anywhere, in a key or a string. */
+function mentionsClaude(value: unknown): boolean {
+  if (typeof value === "string") return value.toLowerCase().includes("claude")
+  if (Array.isArray(value)) return value.some(mentionsClaude)
+  if (value && typeof value === "object") return Object.entries(value).some(([k, v]) => mentionsClaude(k) || mentionsClaude(v))
+  return false
+}
+
+/**
+ * Checks what of `scenario` becomes paths, as h7-qa's `Scenario::check`
+ * does, before anything is written: an error says what is wrong.
+ */
+export function checkScenario(scenario: Scenario, cwd = ""): void {
+  const config = scenario.config ?? {}
+  for (const key of ["claude", "discord"]) if (key in config) throw new Error(`config may not set \`${key}\`: QA runs fake-claude, with no Discord`)
+  if (mentionsClaude(config)) throw new Error("config may not mention claude: QA runs fake-claude only")
+  for (const [what, names] of [
+    ["scripts", Object.keys(scenario.scripts ?? {})],
+    ["repos", Object.keys(scenario.repos ?? {})],
+    ["chats", Object.keys(scenario.chats ?? {})],
+  ] as const) {
+    const folded = new Set<string>()
+    for (const name of names) {
+      // One file on Windows and macOS.
+      if (folded.has(name.toLowerCase())) throw new Error(`${what}: ${JSON.stringify(name)} differs from another only in case`)
+      folded.add(name.toLowerCase())
+    }
+  }
+  for (const name of Object.keys(scenario.scripts ?? {})) {
+    const parts = name.split("/")
+    if (parts.length > 2 || !parts.every(plainName)) throw new Error(`scripts: ${JSON.stringify(name)} is not a plain file name, or one in a plugin folder`)
+  }
+  for (const [name, repo] of Object.entries(scenario.repos ?? {})) {
+    if (!plainName(name)) throw new Error(`repos: ${JSON.stringify(name)} is not a plain name`)
+    if (typeof repo.branch !== "string" || !relativePath(repo.branch)) throw new Error(`repos.${name}: ${JSON.stringify(repo.branch)} is not a branch name`)
+    if (repo.fake_claude !== undefined && !relativePath(repo.fake_claude)) throw new Error(`repos.${name}: ${JSON.stringify(repo.fake_claude)} is not a relative path`)
+  }
+  for (const [id, fixture] of Object.entries(scenario.chats ?? {})) {
+    if (!plainName(id)) throw new Error(`chats: ${JSON.stringify(id)} is not a plain id`)
+    if (!relativePath(fixture)) throw new Error(`chats.${id}: ${JSON.stringify(fixture)} is not a relative path`)
+  }
+  if (scenario.fake_claude !== undefined && !relativePath(scenario.fake_claude)) throw new Error(`fake_claude: ${JSON.stringify(scenario.fake_claude)} is not a relative path`)
+  if (cwd !== "" && !plainName(cwd)) throw new Error(`the scene's cwd ${JSON.stringify(cwd)} is not a plain name`)
+}
+
+/** A `ui.key` the scenario sends with a window size must say the scene's size: the plugins draw for it. */
+export function checkSize(scenario: Scenario, size: [number, number]): void {
+  for (const step of scenario.step ?? []) {
+    const send = step.send
+    if (send?.type !== "ui.key" || (send.columns === undefined && send.rows === undefined)) continue
+    if (send.columns !== size[0] || send.rows !== size[1]) {
+      throw new Error(`the scenario's ui.key is ${send.columns}x${send.rows}, the scene ${size[0]}x${size[1]}`)
+    }
+  }
 }
 
 /** A fixture by name, found as h7-qa finds it: next to the scenario, else in qa/fixtures or h7-claude's. */
@@ -66,6 +132,7 @@ const projectKey = (cwd: string) => cwd.replace(/[^A-Za-z0-9]/g, "-")
 
 /** The world of `scenario` (in `scenarioDir`); the first window opens in `cwd` under the work folder. */
 export function goldenWorld(scenario: Scenario, scenarioDir: string, cwd = "") {
+  checkScenario(scenario, cwd)
   return (temp: string, fakeClaude: string): World => {
     const user = join(temp, "home")
     const home = canonicalHome(join(user, ".h7"))
@@ -100,6 +167,28 @@ export function goldenWorld(scenario: Scenario, scenarioDir: string, cwd = "") {
     }
     return { user, home, claudeDir, cwd: join(work, cwd) }
   }
+}
+
+/** The `<area>/<name>` of each file under `dir` ending in `suffix`, sorted. */
+function ids(dir: string, suffix: string): string[] {
+  if (!existsSync(dir)) return []
+  const out: string[] = []
+  for (const area of readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory())) {
+    for (const f of readdirSync(join(dir, area.name))) if (f.endsWith(suffix)) out.push(`${area.name}/${f.slice(0, -suffix.length)}`)
+  }
+  return out.sort()
+}
+
+/** Every golden scenario (qa/golden/scenarios) and scene (snap/golden), by `<area>/<name>`. */
+export const scenarioIds = () => ids(join(GOLDEN, "scenarios"), ".toml")
+export const sceneIds = () => ids(SCENES, ".scene.ts")
+
+/** What does not match between the scenarios and the scenes: each must have the other. */
+export function coverage(scenarios: string[], scenes: string[]): string[] {
+  return [
+    ...scenarios.filter((id) => !scenes.includes(id)).map((id) => `scenarios/${id}.toml: no golden scene plays it (snap/golden/${id}.scene.ts)`),
+    ...scenes.filter((id) => !scenarios.includes(id)).map((id) => `snap/golden/${id}.scene.ts: no scenario qa/golden/scenarios/${id}.toml`),
+  ]
 }
 
 /** Every golden scene, as `<area>/<name>` and the scene. */
@@ -141,22 +230,24 @@ function difference(was: string, now: string): string | undefined {
 }
 
 function usage(text: string): never {
-  console.error(`golden: ${text}\nusage: bun snap/golden.ts [--scene <glob>] [--update] [--repeat N]`)
+  console.error(`golden: ${text}\nusage: bun snap/golden.ts [--scene <glob>] [--update] [--repeat N] [--out DIR]`)
   process.exit(2)
 }
 
 if (import.meta.main) {
-  const o = { scene: undefined as string | undefined, update: false, repeat: 1 }
+  const o = { scene: undefined as string | undefined, update: false, repeat: 1, out: undefined as string | undefined }
   const argv = process.argv.slice(2)
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
     if (a === "--scene") o.scene = argv[++i] ?? usage("--scene needs a glob")
     else if (a === "--update") o.update = true
+    else if (a === "--out") o.out = argv[++i] ?? usage("--out needs a folder")
     else if (a === "--repeat") {
       o.repeat = Number(argv[++i])
       if (!Number.isInteger(o.repeat) || o.repeat < 1 || o.repeat > 10) usage("--repeat takes 1 to 10")
     } else usage(`unknown argument ${a}`)
   }
+  if (o.out && o.update) usage("--out goes with a check, not --update")
   const server = process.env.H7_SERVER
   if (!server) usage("set H7_SERVER to a built h7-server, with fake-claude next to it")
   const all = await loadGolden().catch((e) => usage(String(e)))
@@ -170,12 +261,25 @@ if (import.meta.main) {
       const file = join(GOLDEN, "scenarios", `${id}.toml`)
       if (!existsSync(file)) throw new Error(`no scenario ${relative(ROOT, file)}`)
       const scenario = Bun.TOML.parse(readFileSync(file, "utf8")) as Scenario
+      checkSize(scenario, scene.size)
       const make = goldenWorld(scenario, dir, scene.cwd)
       const plays: string[][] = []
       for (let i = 0; i < o.repeat; i++) plays.push(await playWindows(server, scene, make))
       const first = plays[0]!
+      const keep = (frames: string[], name: string) => {
+        if (!o.out) return
+        for (const [n, frame] of frames.entries()) {
+          const path = join(o.out, relative(join(GOLDEN, "v1"), snapPath(name, n)))
+          mkdirSync(dirname(path), { recursive: true })
+          writeFileSync(path, frame)
+        }
+      }
+      keep(first, id)
       const other = plays.findIndex((p) => p.join("\n") !== first.join("\n"))
-      if (other > 0) throw new Error(`play ${other + 1} of ${o.repeat} drew another frame`)
+      if (other > 0) {
+        keep(plays[other]!, `${id}.play${other + 1}`)
+        throw new Error(`play ${other + 1} of ${o.repeat} drew another frame`)
+      }
       for (const [n, frame] of first.entries()) {
         const path = snapPath(id, n)
         written.add(relative(join(GOLDEN, "v1"), path).replaceAll("\\", "/"))
@@ -198,6 +302,12 @@ if (import.meta.main) {
     for (const orphan of snaps(join(GOLDEN, "v1")).filter((s) => !written.has(s))) {
       bad++
       console.log(`FAIL  v1/${orphan}: no golden scene draws it`)
+    }
+  }
+  if (!o.scene) {
+    for (const why of coverage(scenarioIds(), all.map(([id]) => id))) {
+      bad++
+      console.log(`FAIL  ${why}`)
     }
   }
   console.log(`${chosen.length} golden scene(s), ${bad} failed`)

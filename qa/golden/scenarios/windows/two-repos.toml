@@ -1,7 +1,14 @@
 # Two windows, each on a repository of its own: each opens a thread there
-# and sends a turn, and sees only its own thread.
+# and sends a turn, and sees only its own thread. Both are TUI windows, as
+# in the scene: each thread has its one window attached.
 name = "golden-two-repos"
 clients = ["a", "b"]
+
+[client.a]
+kind = "tui"
+
+[client.b]
+kind = "tui"
 
 [repos.alpha]
 branch = "main"
@@ -40,7 +47,7 @@ expect = { type = "event", session_id = "$sa", event = { kind = "turn_ended" } }
 
 [[step]]
 client = "a"
-expect = { type = "event", session_id = "$sa", event = { kind = "session_updated", session = { title = "Fake answer" } } }
+expect = { type = "event", session_id = "$sa", event = { kind = "session_updated", session = { title = "Fake answer", attached_clients = 1 } } }
 within_ms = 20000
 
 [[step]]
@@ -53,7 +60,7 @@ expect = { type = "event", session_id = "$sb", event = { kind = "turn_ended" } }
 
 [[step]]
 client = "b"
-expect = { type = "event", session_id = "$sb", event = { kind = "session_updated", session = { title = "Fake answer" } } }
+expect = { type = "event", session_id = "$sb", event = { kind = "session_updated", session = { title = "Fake answer", attached_clients = 1 } } }
 within_ms = 20000
 
 [assert]

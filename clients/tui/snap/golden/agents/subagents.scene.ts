@@ -1,4 +1,4 @@
-// Todos and a subagent batch whose agent asks to run Bash (qa/golden/scenarios/agents/subagents.toml).
+// Todos and a batch of two subagents, one asking to run Bash (qa/golden/scenarios/agents/subagents.toml).
 import type { Scene } from "../../scene"
 import { answer } from "../approve"
 

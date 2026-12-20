@@ -22,6 +22,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use h7_protocol::ClientKind;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -89,6 +90,11 @@ pub struct ClientSpec {
     /// would (default: this build's range, with a declaration).
     #[serde(default)]
     pub protocol: Option<u32>,
+    /// The kind of client its hello says: `qa` by default; `tui`, `web`,
+    /// `desktop` or `mobile` for a window, which counts among a thread's
+    /// `attached_clients` and takes the server's start-up warnings.
+    #[serde(default)]
+    pub kind: Option<ClientKind>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -193,6 +199,21 @@ impl Scenario {
                 return Err("config may not mention claude: QA runs fake-claude only".into());
             }
         }
+        // Names that differ only in case are one file on Windows and macOS.
+        for (what, names) in [
+            ("scripts", self.scripts.keys().collect::<Vec<_>>()),
+            ("repos", self.repos.keys().collect()),
+            ("chats", self.chats.keys().collect()),
+        ] {
+            let mut folded = std::collections::BTreeSet::new();
+            for name in names {
+                if !folded.insert(name.to_ascii_lowercase()) {
+                    return Err(format!(
+                        "{what}: {name:?} differs from another only in case"
+                    ));
+                }
+            }
+        }
         for name in self.scripts.keys() {
             // A file, or a file in a plugin folder: `hi.luau`, `hi/plugin.toml`.
             let parts: Vec<&str> = name.split('/').collect();
@@ -231,9 +252,12 @@ impl Scenario {
         {
             return Err(format!("fake_claude: {fixture:?} is not a relative path"));
         }
-        for name in self.client.keys() {
+        for (name, spec) in &self.client {
             if !self.clients.contains(name) {
                 return Err(format!("[client.{name}] is not in clients"));
+            }
+            if spec.kind == Some(ClientKind::Other) {
+                return Err(format!("client.{name}: kind is not one this build knows"));
             }
         }
         if self.clients.is_empty() {
@@ -393,11 +417,12 @@ pub fn plain_name(name: &str) -> bool {
         && (name.chars()).all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
 }
 
-/// A relative path that stays below where it starts.
+/// A relative path that stays below where it starts, on every system: no
+/// `\` and no `:` (a Windows drive or stream), whatever this one is.
 pub fn relative(path: &str) -> bool {
-    let path = Path::new(path);
-    !path.as_os_str().is_empty()
-        && (path.components()).all(|c| matches!(c, std::path::Component::Normal(_)))
+    !path.contains(['\\', ':'])
+        && !Path::new(path).as_os_str().is_empty()
+        && (Path::new(path).components()).all(|c| matches!(c, std::path::Component::Normal(_)))
 }
 
 /// Whether a TOML value says `claude` anywhere, in a key or a string.
@@ -538,6 +563,20 @@ await = "slow"
                 "fake_claude = \"/home/me/.claude/x.jsonl\"\n",
                 "relative path",
             ),
+            ("fake_claude = 'C:\\x.jsonl'\n", "relative path"),
+            ("fake_claude = 'C:x.jsonl'\n", "relative path"),
+            ("fake_claude = '..\\x.jsonl'\n", "relative path"),
+            ("fake_claude = '\\\\srv\\share\\x.jsonl'\n", "relative path"),
+            ("[repos]\nx = { branch = 'a\\b' }\n", "branch name"),
+            (
+                "[repos]\nalpha = { branch = \"main\" }\nAlpha = { branch = \"main\" }\n",
+                "only in case",
+            ),
+            (
+                "[scripts]\n\"hi.luau\" = \"\"\n\"HI.luau\" = \"\"\n",
+                "only in case",
+            ),
+            ("[client.a]\nkind = \"toaster\"\n", "kind"),
         ];
         for (part, why) in refused {
             let text = format!("name = \"x\"\nclients = [\"a\"]\n{part}");
@@ -546,6 +585,9 @@ await = "slow"
         }
         let fine = "name = \"x\"\nclients = [\"a\"]\n[scripts]\n\"hi.luau\" = \"\"\n";
         Scenario::parse(fine).unwrap();
+        let window = "name = \"x\"\nclients = [\"a\"]\n[client.a]\nkind = \"tui\"\n";
+        let window = Scenario::parse(window).unwrap();
+        assert_eq!(window.client["a"].kind, Some(ClientKind::Tui));
     }
 
     #[test]

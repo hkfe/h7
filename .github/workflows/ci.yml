@@ -361,7 +361,9 @@ jobs:
         with:
           shared-key: rust
           save-if: false
-      - run: cargo build --locked -p h7-server -p fake-claude -p h7-qa -j 2
+      # testkit: a golden scenario runs on a fixed clock (H7_TEST_CLOCK);
+      # with none of its variables set, the server is any other build.
+      - run: cargo build --locked -p h7-server -p fake-claude -p h7-qa -j 2 --features h7-server/testkit
       - name: Scenarios
         env:
           # Nothing may touch the runner's ~/.h7, even by mistake.
@@ -376,19 +378,14 @@ jobs:
             | tee "$RUNNER_TEMP/qa/results.jsonl"
       # The golden captures (qa/golden): each scenario, captured twice,
       # must be what is committed. A difference is a change in what v1
-      # shows; record it with `h7-qa golden` and explain it in the PR. On
-      # a difference, what it captures now is uploaded (qa/golden-v1).
+      # shows; record it with `h7-qa golden` and explain it in the PR.
+      # What the check captured is uploaded (qa/golden-v1): the very runs
+      # that failed, a second that differed as `<name>.run2.jsonl`.
       - name: Golden captures
         if: ${{ !cancelled() }}
         env:
           H7_HOME: ${{ runner.temp }}/h7-home
-        run: |
-          if ! target/debug/h7-qa golden qa/golden --check --repeat 2; then
-            target/debug/h7-qa golden qa/golden || true
-            mkdir -p "$RUNNER_TEMP/qa/golden-v1"
-            cp -r qa/golden/v1/. "$RUNNER_TEMP/qa/golden-v1/"
-            exit 1
-          fi
+        run: target/debug/h7-qa golden qa/golden --check --repeat 2 --out "$RUNNER_TEMP/qa/golden-v1"
       - name: Failed scenarios
         if: failure()
         run: |
@@ -545,21 +542,16 @@ jobs:
           CODE: ${{ steps.check.outputs.code }}
         run: test "$CODE" = 0
       # The TUI's render of the golden captures (qa/golden/v1/**/*.snap),
-      # each played twice. On a difference, the frames drawn now are
-      # uploaded (golden-snap-<os>).
+      # each played twice. On a difference, the frames the check drew are
+      # uploaded (golden-snap-<os>; a second play that differed as
+      # `<name>.play2.snap`).
       - name: Golden captures (the TUI's render)
         if: ${{ !cancelled() }}
         working-directory: clients/tui
         env:
           H7_SERVER: ${{ github.workspace }}/target/debug/h7-server${{ runner.os == 'Windows' && '.exe' || '' }}
           H7_HOME: ${{ runner.temp }}/h7-home
-        run: |
-          if ! node_modules/.bin/bun snap/golden.ts --repeat 2; then
-            node_modules/.bin/bun snap/golden.ts --update || true
-            mkdir -p "$RUNNER_TEMP/golden-snap"
-            (cd ../../qa/golden/v1 && find . -name '*.snap' | tar -cf - -T - | tar -xf - -C "$RUNNER_TEMP/golden-snap")
-            exit 1
-          fi
+        run: node_modules/.bin/bun snap/golden.ts --repeat 2 --out "$RUNNER_TEMP/golden-snap"
       - uses: actions/upload-artifact@v4
         if: failure()
         with:

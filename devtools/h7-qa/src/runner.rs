@@ -53,12 +53,15 @@ pub struct Options {
     /// last, read until the clients are quiet (see [`QUIET`]), and mark
     /// where each step began in what they got. `settle` is not used.
     pub checkpoints: bool,
+    /// For a golden capture: `motion.reduced` is on unless the scenario
+    /// says, as in the TUI's render of it (`clients/tui/snap/golden.ts`).
+    pub reduced_motion: bool,
 }
 
 /// A client that has had nothing for this long is quiet.
 const QUIET: Duration = Duration::from_millis(300);
 /// The longest a wait for quiet clients takes.
-const QUIET_MOST: Duration = Duration::from_secs(5);
+const QUIET_MOST: Duration = Duration::from_secs(10);
 
 /// One client: its connection and everything it got, with how far the
 /// steps have matched.
@@ -67,6 +70,8 @@ struct Window {
     no_hello: bool,
     /// The only protocol its hello speaks; `None`: this build's range.
     protocol: Option<u32>,
+    /// The kind its hello says (`qa` unless the scenario says).
+    kind: ClientKind,
     client: Option<Client>,
     seen: Vec<Value>,
     /// With checkpoints: each step that sent, and how much the client had
@@ -198,13 +203,21 @@ impl<'a> Run<'a> {
         bins: &Bins,
         options: &Options,
     ) -> Result<Run<'a>, String> {
+        if let Some(key) = spawn::needs_testkit(&scenario.env)
+            && !spawn::is_testkit(&bins.server)?
+        {
+            return Err(format!(
+                "env sets {key}, which only a testkit server reads: build it with \
+                 `cargo build -p h7-server --features testkit`"
+            ));
+        }
+        let config = if options.reduced_motion {
+            Some(with_reduced_motion(scenario.config.as_ref()))
+        } else {
+            scenario.config.clone()
+        };
         let mut sandbox = Sandbox::start(bins, |root| {
-            spawn::setup(
-                root,
-                &bins.fake_claude,
-                scenario.config.as_ref(),
-                &scenario.env,
-            )
+            spawn::setup(root, &bins.fake_claude, config.as_ref(), &scenario.env)
         })?;
         let fixture = scenario.fake_claude.as_deref().unwrap_or("text.jsonl");
         let fixture = spawn::fixture(fixture, file)?;
@@ -244,6 +257,7 @@ impl<'a> Run<'a> {
                     name: name.clone(),
                     no_hello: spec.no_hello,
                     protocol: spec.protocol,
+                    kind: spec.kind.unwrap_or(ClientKind::Qa),
                     client: None,
                     seen: Vec::new(),
                     marks: Vec::new(),
@@ -283,7 +297,7 @@ impl<'a> Run<'a> {
         client.set_wait(WITHIN);
         if !window.no_hello {
             let mut opts = HelloOpts::new("h7-qa", env!("CARGO_PKG_VERSION"))
-                .kind(ClientKind::Qa)
+                .kind(window.kind)
                 .label(&window.name);
             if let Some(protocol) = window.protocol {
                 opts = opts.only(protocol);
@@ -310,7 +324,9 @@ impl<'a> Run<'a> {
             let n = i + 1;
             let at = self.index(scenario.client_of(step));
             if self.checkpoints && (step.send.is_some() || step.send_raw.is_some()) {
-                self.quiet().await;
+                if let Err(why) = self.quiet().await {
+                    return Err(self.fail(n, why, None, at));
+                }
                 for window in &mut self.windows {
                     window.marks.push((n, window.seen.len()));
                 }
@@ -321,7 +337,9 @@ impl<'a> Run<'a> {
         }
         // Whatever is still on its way counts for `never`.
         if self.checkpoints {
-            self.quiet().await;
+            self.quiet()
+                .await
+                .map_err(|why| self.fail(0, why, None, 0))?;
         } else {
             for at in 0..self.windows.len() {
                 self.drain(at, self.settle).await;
@@ -552,33 +570,9 @@ impl<'a> Run<'a> {
     }
 
     /// Reads what every client gets until none has had a message for
-    /// [`QUIET`], or [`QUIET_MOST`] has gone by.
-    async fn quiet(&mut self) {
-        let deadline = tokio::time::Instant::now() + QUIET_MOST;
-        loop {
-            let mut got = false;
-            for window in &mut self.windows {
-                let Some(client) = window.client.as_mut() else {
-                    continue;
-                };
-                loop {
-                    let left = deadline.saturating_duration_since(tokio::time::Instant::now());
-                    if left.is_zero() {
-                        break;
-                    }
-                    match client.next_value_within(QUIET.min(left)).await {
-                        Ok(message) => {
-                            window.seen.push(message);
-                            got = true;
-                        }
-                        Err(_) => break,
-                    }
-                }
-            }
-            if !got || tokio::time::Instant::now() >= deadline {
-                return;
-            }
-        }
+    /// [`QUIET`] (see [`quiet`]).
+    async fn quiet(&mut self) -> Result<(), String> {
+        quiet(&mut self.windows, QUIET, QUIET_MOST).await
     }
 
     /// The next message of client `at` matching `want`, after what earlier
@@ -673,6 +667,62 @@ impl<'a> Run<'a> {
     }
 }
 
+/// `config` with `motion.reduced = true` unless it sets `motion.reduced`.
+fn with_reduced_motion(config: Option<&toml::Table>) -> toml::Table {
+    let mut config = config.cloned().unwrap_or_default();
+    let motion = (config.entry("motion")).or_insert_with(|| toml::Value::Table(toml::Table::new()));
+    if let toml::Value::Table(motion) = motion {
+        motion
+            .entry("reduced")
+            .or_insert(toml::Value::Boolean(true));
+    }
+    config
+}
+
+/// Reads what every connected client gets until, for one window of
+/// `quiet` they all share, none got anything; an error when they are not
+/// quiet within `most`, or when a connection fails. Each window reads
+/// every client to its end: what came to one while another was read is
+/// waiting by then, and is read before the window counts as quiet.
+async fn quiet(windows: &mut [Window], quiet: Duration, most: Duration) -> Result<(), String> {
+    let deadline = tokio::time::Instant::now() + most;
+    loop {
+        let end = tokio::time::Instant::now() + quiet;
+        let mut got = false;
+        for window in windows.iter_mut() {
+            let Some(client) = window.client.as_mut() else {
+                continue;
+            };
+            loop {
+                // At least a moment, to take a line already there.
+                let left = (end.saturating_duration_since(tokio::time::Instant::now()))
+                    .max(Duration::from_millis(5));
+                match client.next_value_within(left).await {
+                    Ok(message) => {
+                        window.seen.push(message);
+                        got = true;
+                    }
+                    Err(ServerError::TimedOut) => break,
+                    Err(e) => return Err(format!("client {}: {e}", window.name)),
+                }
+                if tokio::time::Instant::now() >= deadline {
+                    break;
+                }
+            }
+        }
+        if !got {
+            return Ok(());
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(format!(
+                "the clients were not quiet for {} ms within {} ms",
+                quiet.as_millis(),
+                most.as_millis()
+            ));
+        }
+    }
+}
+
 /// Whether an `expect` is about a reply: `ok`, `error`, `hello_ok`, or no
 /// `type` at all.
 pub(crate) fn is_reply_shape(expect: &Value) -> bool {
@@ -684,7 +734,113 @@ pub(crate) fn is_reply_shape(expect: &Value) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
     use super::*;
+
+    fn window(name: &str) -> (Window, tokio::io::DuplexStream) {
+        let (ours, theirs) = tokio::io::duplex(1 << 16);
+        let window = Window {
+            name: name.into(),
+            no_hello: true,
+            protocol: None,
+            kind: ClientKind::Qa,
+            client: Some(Client::over(Box::new(ours))),
+            seen: Vec::new(),
+            marks: Vec::new(),
+            cursor: 0,
+            next_id: 1000,
+        };
+        (window, theirs)
+    }
+
+    async fn say(to: &mut tokio::io::DuplexStream, n: u64) {
+        use tokio::io::AsyncWriteExt;
+        let line = format!("{}\n", json!({"type":"event","seq":n}));
+        to.write_all(line.as_bytes()).await.unwrap_or_default();
+    }
+
+    #[tokio::test]
+    async fn quiet_clients_share_one_window() {
+        let (a, mut to_a) = window("a");
+        let (b, mut to_b) = window("b");
+        let mut windows = vec![a, b];
+        say(&mut to_b, 1).await;
+        // `a` gets one while `b` is being read: it is read before the
+        // clients count as quiet.
+        let late = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(450)).await;
+            say(&mut to_a, 2).await;
+            to_a
+        });
+        let begun = std::time::Instant::now();
+        quiet(
+            &mut windows,
+            Duration::from_millis(300),
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+        let took = begun.elapsed();
+        assert_eq!(windows[1].seen.len(), 1);
+        if took > Duration::from_millis(450) {
+            assert_eq!(
+                windows[0].seen.len(),
+                1,
+                "a's message came at 450 ms, quiet at {took:?}"
+            );
+        }
+        drop((late.await, to_b));
+    }
+
+    #[tokio::test]
+    async fn clients_never_quiet_and_a_closed_one_are_errors() {
+        let (a, mut to_a) = window("a");
+        let mut windows = vec![a];
+        let chatty = tokio::spawn(async move {
+            for n in 0..40 {
+                say(&mut to_a, n).await;
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        });
+        let why = quiet(
+            &mut windows,
+            Duration::from_millis(100),
+            Duration::from_millis(300),
+        )
+        .await
+        .unwrap_err();
+        assert!(why.contains("not quiet"), "{why}");
+        chatty.abort();
+        let (b, to_b) = window("b");
+        drop(to_b);
+        let mut windows = vec![b];
+        let why = quiet(
+            &mut windows,
+            Duration::from_millis(100),
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap_err();
+        assert!(why.starts_with("client b:"), "{why}");
+    }
+
+    #[test]
+    fn a_golden_capture_reduces_motion_unless_the_scenario_says() {
+        let table = |text: &str| text.parse::<toml::Table>().unwrap();
+        assert_eq!(
+            with_reduced_motion(None),
+            table("[motion]\nreduced = true\n")
+        );
+        assert_eq!(
+            with_reduced_motion(Some(&table(
+                "[motion]\nfps = 30\n[plugins.status]\nx = 1\n"
+            ))),
+            table("[motion]\nfps = 30\nreduced = true\n[plugins.status]\nx = 1\n")
+        );
+        let theirs = table("[motion]\nreduced = false\n");
+        assert_eq!(with_reduced_motion(Some(&theirs)), theirs);
+    }
 
     #[test]
     fn replies_are_ok_error_hello_ok_or_untyped() {
