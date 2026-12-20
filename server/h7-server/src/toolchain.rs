@@ -71,7 +71,8 @@ pub const CHECK_TOOLS: &[&str] = &["luau-analyze", "stylua", "selene"];
 /// How long one download may take, all of it.
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(600);
 
-/// How long [`Toolchain::runs`] waits for a tool's `--version`.
+/// How long [`Toolchain::runs`] waits for a tool's probe (from the
+/// manifest: `--version`, or `--help` for luau-analyze).
 const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// What an install did.
@@ -522,7 +523,7 @@ fn digest_path(path: &Path) -> PathBuf {
 /// Whether the binary at `path` is there and is still what [`install`]
 /// wrote: a binary damaged since, or without its SHA-256, is installed
 /// again. One that lost its executable bit is made executable again (not
-/// intact when that fails).
+/// intact when that fails); one its owner can run keeps its mode.
 fn intact(path: &Path) -> bool {
     let Ok(expected) = fs::read_to_string(digest_path(path)) else {
         return false;
@@ -535,16 +536,8 @@ fn intact(path: &Path) -> bool {
 
 /// Whether the file at `path` can be run, after making it executable when
 /// it is not.
-#[cfg(unix)]
 fn runnable(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    fs::metadata(path).is_ok_and(|meta| meta.permissions().mode() & 0o111 == 0o111)
-        || executable(path).is_ok()
-}
-
-#[cfg(not(unix))]
-fn runnable(_: &Path) -> bool {
-    true
+    executable(path).is_ok()
 }
 
 /// Checks `archive` against `build`'s hash, then writes the tool's binary
@@ -612,10 +605,18 @@ fn rename_retrying(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
+/// Makes the file at `path` executable unless its owner can run it
+/// already (its mode is then kept): adds the execute bit for its owner and
+/// for whoever may read it (0644 becomes 0755, 0600 becomes 0700).
 #[cfg(unix)]
 fn executable(path: &Path) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755))
+    let mode = fs::metadata(path)?.permissions().mode();
+    if mode & 0o100 != 0 {
+        return Ok(());
+    }
+    let mode = (mode & 0o7777) | 0o100 | ((mode & 0o044) >> 2);
+    fs::set_permissions(path, fs::Permissions::from_mode(mode))
 }
 
 #[cfg(not(unix))]
@@ -842,7 +843,13 @@ fn install_and_probe(
             done
         }
     };
-    write_configs(home).map_err(|e| format!("cannot write the configs: {e}"))?;
+    if let Err(e) = write_configs(home) {
+        let first = format!("cannot write the configs: {e}");
+        return Err(([first].into_iter())
+            .chain(failed_lines(&failed))
+            .collect::<Vec<_>>()
+            .join("\n"));
+    }
     let mut lines = Vec::new();
     let mut broken = Vec::new();
     // Lines of optional tools that failed: kept when the command fails.

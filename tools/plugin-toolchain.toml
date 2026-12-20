@@ -15,6 +15,8 @@
 # Platforms are <os>-<arch> as Rust names them. A platform without a build
 # here cannot run that tool; H7 says so, and `plugin tools` fails when
 # `h7 plugin check` cannot run (luau-analyze, StyLua or selene missing).
+# Windows on arm64 uses a tool's windows-x86_64 build (same URL and hash)
+# when it has no arm64 one: Windows 11 runs x64 programs under emulation.
 #
 # `needs` names what a build needs that H7 itself does not (H7 runs on
 # glibc 2.28, on Windows without the Visual C++ Redistributable, and on
@@ -35,6 +37,12 @@ probe_prints = "Usage:"
 url = "https://github.com/luau-lang/luau/releases/download/0.751/luau-windows.zip"
 sha256 = "07381c4c45006cbf4e26082729163ad89a7dea41430430c5dbb1322ab99e1752"
 needs = "the Microsoft Visual C++ Redistributable (x64)"
+
+# Windows on arm64 runs the x64 build (no arm64 build is published).
+[luau-analyze.builds.windows-aarch64]
+url = "https://github.com/luau-lang/luau/releases/download/0.751/luau-windows.zip"
+sha256 = "07381c4c45006cbf4e26082729163ad89a7dea41430430c5dbb1322ab99e1752"
+needs = "Windows 11, which runs this x64 build under emulation, and the Microsoft Visual C++ Redistributable (x64)"
 
 [luau-analyze.builds.linux-x86_64]
 url = "https://github.com/luau-lang/luau/releases/download/0.751/luau-ubuntu.zip"
@@ -84,6 +92,12 @@ url = "https://github.com/Kampfkarren/selene/releases/download/0.33.0/selene-0.3
 sha256 = "6f8f04a0958bc2a68ba7c2498db38395f31621c871d9a39a34d3d864e6b12795"
 needs = "the Microsoft Visual C++ Redistributable (x64)"
 
+# Windows on arm64 runs the x64 build (no arm64 build is published).
+[selene.builds.windows-aarch64]
+url = "https://github.com/Kampfkarren/selene/releases/download/0.33.0/selene-0.33.0-windows.zip"
+sha256 = "6f8f04a0958bc2a68ba7c2498db38395f31621c871d9a39a34d3d864e6b12795"
+needs = "Windows 11, which runs this x64 build under emulation, and the Microsoft Visual C++ Redistributable (x64)"
+
 [selene.builds.linux-x86_64]
 url = "https://github.com/Kampfkarren/selene/releases/download/0.33.0/selene-0.33.0-linux.zip"
 sha256 = "713a9c35758e51ca008a00f6fdc2bdfe36504a04212f06e63013fa5a6fe41168"
@@ -101,6 +115,12 @@ version = "1.71.0"
 [luau-lsp.builds.windows-x86_64]
 url = "https://github.com/JohnnyMorganz/luau-lsp/releases/download/1.71.0/luau-lsp-win64.zip"
 sha256 = "161e790671463b39b2f5060df1846c2e7cb1caa62bb579d0e49c695045cf1693"
+
+# Windows on arm64 runs the x64 build (no arm64 build is published).
+[luau-lsp.builds.windows-aarch64]
+url = "https://github.com/JohnnyMorganz/luau-lsp/releases/download/1.71.0/luau-lsp-win64.zip"
+sha256 = "161e790671463b39b2f5060df1846c2e7cb1caa62bb579d0e49c695045cf1693"
+needs = "Windows 11, which runs this x64 build under emulation"
 
 [luau-lsp.builds.linux-x86_64]
 url = "https://github.com/JohnnyMorganz/luau-lsp/releases/download/1.71.0/luau-lsp-linux-x86_64.zip"

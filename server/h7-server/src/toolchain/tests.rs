@@ -267,6 +267,36 @@ fn builds_say_what_they_need_beyond_what_h7_needs() {
     assert!(header.contains("macOS 26"), "{header}");
 }
 
+/// Windows 11 on arm64 runs x64 programs under emulation: a tool without
+/// an arm64 build uses its hash-pinned x64 one, and says what that needs.
+#[test]
+fn windows_on_arm64_runs_the_x64_build_where_there_is_no_arm64_one() {
+    let pinned = pinned();
+    for tool in ["luau-analyze", "selene", "luau-lsp"] {
+        let builds = &pinned.tools[tool].builds;
+        let (arm, x64) = (&builds["windows-aarch64"], &builds["windows-x86_64"]);
+        assert_eq!((&arm.url, &arm.sha256), (&x64.url, &x64.sha256), "{tool}");
+        let needs = arm.needs.clone().unwrap_or_default();
+        assert!(
+            needs.starts_with("Windows 11, which runs this x64 build under emulation"),
+            "{tool}: {needs}"
+        );
+        if let Some(x64_needs) = &x64.needs {
+            assert!(
+                needs.ends_with(&format!(", and {x64_needs}")),
+                "{tool}: {needs}"
+            );
+        }
+    }
+    // StyLua publishes its own arm64 build.
+    let stylua = &pinned.tools["stylua"].builds["windows-aarch64"];
+    assert!(
+        stylua.url.ends_with("-windows-aarch64.zip"),
+        "{}",
+        stylua.url
+    );
+}
+
 #[test]
 fn each_tool_is_probed_with_what_it_answers() {
     // luau-analyze has no `--version` (it says "Unrecognized option" and
@@ -391,7 +421,27 @@ fn a_cached_binary_that_lost_its_executable_bit_runs_again() {
     fs::set_permissions(&selene, fs::Permissions::from_mode(0o600)).unwrap();
     fs::remove_file(offline.path().join("selene.zip")).unwrap();
     chain.install_offline(home.path(), offline.path()).unwrap();
-    assert_eq!(mode(&selene), 0o755);
+    assert_eq!(mode(&selene), 0o700);
+}
+
+/// A cached binary its owner can run keeps its mode: the check does not
+/// open it to others.
+#[cfg(unix)]
+#[test]
+fn a_cached_binary_its_owner_can_run_keeps_its_mode() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    let chain = offline_chain(&["selene"]);
+    let home = tempfile::tempdir().unwrap();
+    let offline = tempfile::tempdir().unwrap();
+    fs::write(offline.path().join("selene.zip"), archive_of("selene")).unwrap();
+    chain.install_offline(home.path(), offline.path()).unwrap();
+    let selene = installed_at(home.path(), &chain, "selene");
+    fs::set_permissions(&selene, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::remove_file(offline.path().join("selene.zip")).unwrap();
+    let done = chain.install_offline(home.path(), offline.path()).unwrap();
+    assert_eq!(done.installed, vec![("selene".to_string(), selene.clone())]);
+    assert_eq!(mode(&selene), 0o700);
 }
 
 #[test]
@@ -570,6 +620,31 @@ fn a_refused_luau_lsp_archive_stays_in_a_failed_install() {
     assert_eq!(
         lines[0],
         format!("{} lacks selene.zip", dir.path().display())
+    );
+    assert!(
+        lines[1].starts_with("luau-lsp: refused luau-lsp: ") && lines[1].contains("SHA-256"),
+        "{error}"
+    );
+    assert_eq!(lines.len(), 2, "{error}");
+}
+
+#[test]
+fn a_refused_luau_lsp_archive_is_said_when_the_configs_cannot_be_written() {
+    let chain = offline_chain(&["luau-analyze", "luau-lsp", "selene", "stylua"]);
+    let home = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    for tool in ["luau-analyze", "selene", "stylua"] {
+        fs::write(dir.path().join(format!("{tool}.zip")), archive_of(tool)).unwrap();
+    }
+    fs::write(dir.path().join("luau-lsp.zip"), b"tampered").unwrap();
+    // A folder where a config goes: the configs cannot be written.
+    fs::create_dir_all(home.path().join("tools").join("stylua.toml").join("x")).unwrap();
+
+    let error = run(&chain, home.path(), Some(dir.path()), |_, _| Ok(())).unwrap_err();
+    let lines: Vec<&str> = error.lines().collect();
+    assert!(
+        lines[0].starts_with("cannot write the configs: "),
+        "{error}"
     );
     assert!(
         lines[1].starts_with("luau-lsp: refused luau-lsp: ") && lines[1].contains("SHA-256"),
@@ -971,7 +1046,8 @@ fn check_runs_where_its_tools_are_built_and_says_where_not() {
     let ready: Vec<(&str, Result<(), String>)> = (RELEASE_TARGETS.iter())
         .map(|target| (*target, pinned.check_ready(target)))
         .collect();
-    // luau-analyze and selene publish no build for these three.
+    // luau-analyze and selene publish no build for these three. Windows on
+    // arm64 runs their x64 builds.
     let missing = |target: &str| {
         Err(format!(
             "`h7 plugin check` cannot run on {target}: no build of luau-analyze, selene"
@@ -981,7 +1057,7 @@ fn check_runs_where_its_tools_are_built_and_says_where_not() {
         ready,
         vec![
             ("windows-x86_64", Ok(())),
-            ("windows-aarch64", missing("windows-aarch64")),
+            ("windows-aarch64", Ok(())),
             ("linux-x86_64", Ok(())),
             ("linux-aarch64", missing("linux-aarch64")),
             ("macos-x86_64", missing("macos-x86_64")),
@@ -998,7 +1074,7 @@ fn the_configs_are_written_next_to_the_tools() {
     let stylua = fs::read_to_string(tools.join("stylua.toml")).unwrap();
     assert!(stylua.contains("indent_type = \"Tabs\""));
     assert!(stylua.contains("column_width = 120"));
-    assert!(stylua.contains("AutoPreferDouble"));
+    assert!(stylua.contains("quote_style = \"ForceDouble\""));
     let selene = fs::read_to_string(tools.join("selene.toml")).unwrap();
     assert!(selene.contains("std = \"h7\""));
     assert!(selene.contains("unscoped_variables = \"deny\""));
@@ -1055,15 +1131,33 @@ fn every_pinned_archive_matches_its_hash() {
         eprintln!("skipped: set H7_NETWORK_TESTS=1 to download every pinned archive");
         return;
     }
-    let mut checked = BTreeMap::new();
+    let mut archives = BTreeMap::new();
     for (tool, spec) in &pinned().tools {
         for (platform, build) in &spec.builds {
-            let got = (checked.entry(build.url.clone()))
-                .or_insert_with(|| sha256(&download(&build.url).unwrap()));
-            assert_eq!(*got, build.sha256, "{tool} on {platform}: {}", build.url);
+            let archive = (archives.entry(build.url.clone()))
+                .or_insert_with(|| download(&build.url).unwrap());
+            assert_eq!(
+                sha256(archive),
+                build.sha256,
+                "{tool} on {platform}: {}",
+                build.url
+            );
+            // The binary H7 keeps is at the archive's root, named as the
+            // platform names executables.
+            let exe = if platform.starts_with("windows") {
+                ".exe"
+            } else {
+                ""
+            };
+            let binary = extract(archive, &format!("{tool}{exe}"));
+            assert!(
+                binary.is_ok_and(|binary| !binary.is_empty()),
+                "{tool} on {platform}: {}",
+                build.url
+            );
         }
     }
-    assert!(checked.len() >= 14, "{checked:?}");
+    assert!(archives.len() >= 14, "{:?}", archives.keys());
 }
 
 /// Every pinned tool built for this platform downloads from its real URL,
