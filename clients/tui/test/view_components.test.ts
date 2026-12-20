@@ -122,6 +122,11 @@ test("Spinner: Spinning false shows the still frame, not moving", () => {
   expect(styleOf(lines, "⠋")).toBeUndefined()
 })
 
+test("Spinner: without sent presets, the still frame is the built-in preset's", () => {
+  const { lines } = renderView(n("Spinner", { preset: "spinner_line", spinning: false }), 1)
+  expect(plain(lines[0]!)).toBe("-")
+})
+
 test("Spinner: a preset that is not a name is the default one; without colour it still spins", () => {
   const { lines } = renderView(n("Spinner", { preset: "#fff", color: "accent" }), 1, { color: "none" })
   expect(styleOf(lines, "⠋")).toEqual({ bold: true, anim: { preset: "spinner" }, mono: true })

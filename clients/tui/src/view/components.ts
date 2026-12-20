@@ -243,7 +243,7 @@ export const SCHEMA: Schema = {
       "children": false,
       "props": {
         "preset": {
-          "type": "token"
+          "type": "anim"
         },
         "color": {
           "type": "token"

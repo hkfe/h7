@@ -13,6 +13,8 @@
 
 import type { Anim, AnimKind, ClientMessage, ViewColor, ViewEventKind, ViewNode } from "../protocol"
 import { ago } from "../ui/list"
+import { FALLBACK_MOTION } from "../ui/motion"
+import { own } from "../ui/theme"
 import { COMPONENT_NAMES, SCHEMA } from "./components"
 import { type Align, type Claim, type Grid, align, blit, distribute, fromLines, grid, toLines, under } from "./layout"
 import { type Line, type Style, clip, cutTo, oneRow, plain, span, width, wrap } from "./text"
@@ -371,9 +373,10 @@ function spinPreset(p: Props): string {
   return token(p.preset) ?? "spinner"
 }
 
-/** A Spinner's still frame: its preset's first. The client spins it by its `anim`. */
+/** A Spinner's still frame: its preset's first, found as the motion module finds it. The client spins it by its `anim`. */
 function stillFrame(p: Props, ctx: Ctx): string {
-  const preset = ctx.presets && Object.hasOwn(ctx.presets, spinPreset(p)) ? ctx.presets[spinPreset(p)] : undefined
+  const name = spinPreset(p)
+  const preset = (ctx.presets && own(ctx.presets, name)) ?? own(FALLBACK_MOTION.presets, name)
   const first = Array.isArray(preset?.frames) && typeof preset.frames[0] === "string" ? oneRow(preset.frames[0]) : ""
   return first !== "" ? first : "⠋"
 }

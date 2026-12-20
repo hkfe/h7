@@ -92,7 +92,7 @@
     "Spinner": {
       "children": false,
       "props": {
-        "preset": { "type": "token" },
+        "preset": { "type": "anim" },
         "color": { "type": "token" },
         "spinning": { "type": "boolean" }
       }

@@ -28,11 +28,12 @@ pub enum Kind {
     String,
     Number,
     Boolean,
-    /// A theme token: a palette name, never a colour value.
+    /// A theme token: one of [`TOKENS`], never a colour value.
     Token,
     /// Cells, `fill` or `fit`.
     Length,
-    /// A preset's name, or an anim object (the client checks its fields).
+    /// A motion preset: one of [`PRESETS`]. The server never sends frames
+    /// or anim objects.
     Anim,
     /// Key hints: a list of `[key, label]` pairs.
     Keys,
@@ -180,7 +181,7 @@ pub fn fits(spec: &Prop, value: &Value) -> bool {
             value.as_f64().is_some_and(|n| n >= 0.0)
                 || matches!(value.as_str(), Some("fill" | "fit"))
         }
-        Kind::Anim => value.as_str().is_some_and(is_token) || value.is_object(),
+        Kind::Anim => value.as_str().is_some_and(is_preset),
         Kind::Keys => value.as_array().is_some_and(|keys| {
             keys.iter().all(|pair| {
                 pair.as_array()
@@ -200,7 +201,7 @@ fn wants(spec: &Prop) -> String {
         Kind::Boolean => "true or false".into(),
         Kind::Token => "a theme token (a palette name such as `accent`)".into(),
         Kind::Length => "cells, `fill` or `fit`".into(),
-        Kind::Anim => "a preset name or an anim".into(),
+        Kind::Anim => "a motion preset (such as `pulse`)".into(),
         Kind::Keys => "a list of `[key, label]` pairs".into(),
         Kind::Enum => {
             let values: Vec<String> = spec.values.iter().map(|v| format!("`{v}`")).collect();
@@ -209,12 +210,96 @@ fn wants(spec: &Prop) -> String {
     }
 }
 
-/// A theme token: a lower-case palette name of 1 to 32 characters.
+/// The theme tokens, as `Token` in `apis/theme/Theme.d.luau`. Kept by hand
+/// until apigen (M1.2) emits it.
+pub const TOKENS: &[&str] = &[
+    "fg",
+    "t0",
+    "t0b",
+    "t1",
+    "t2",
+    "t3",
+    "t4",
+    "hair",
+    "faint",
+    "cursor",
+    "accent",
+    "accent_dim",
+    "accent_deep",
+    "ok",
+    "warn",
+    "err",
+    "err_dim",
+    "user_bg",
+    "user_mark",
+    "user_fg",
+    "assistant",
+    "strong",
+    "code",
+    "heading",
+    "code_kw",
+    "code_str",
+    "lnum",
+    "tool_text",
+    "look",
+    "edit",
+    "create",
+    "run",
+    "fail",
+    "web",
+    "mcp",
+    "agent",
+    "think",
+    "think_txt",
+    "plan",
+    "add_fg",
+    "del_fg",
+    "add_bg",
+    "del_bg",
+    "diff_txt",
+    "sel_bg",
+    "meter_on",
+    "meter_off",
+    "agent_band",
+    "agent_rail",
+    "head_bg",
+    "badge_bg",
+    "badge_fg",
+    "gold",
+    "forge_1",
+    "forge_2",
+    "forge_3",
+    "forge_4",
+    "forge_light",
+];
+
+/// The motion presets, as `Preset` in `apis/theme/Theme.d.luau`. Kept by
+/// hand until apigen (M1.2) emits it.
+pub const PRESETS: &[&str] = &[
+    "spinner",
+    "spinner_dots",
+    "spinner_line",
+    "twinkle",
+    "flicker",
+    "pulse",
+    "ember_sweep",
+    "bead",
+    "bead_idle",
+    "sparkle_text",
+    "sparkle_star",
+    "fade_in",
+    "fade_out",
+    "tween",
+];
+
+/// A theme token: one of [`TOKENS`].
 pub fn is_token(s: &str) -> bool {
-    let mut chars = s.chars();
-    s.len() <= 32
-        && chars.next().is_some_and(|c| c.is_ascii_lowercase())
-        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+    TOKENS.contains(&s)
+}
+
+/// A motion preset: one of [`PRESETS`].
+pub fn is_preset(s: &str) -> bool {
+    PRESETS.contains(&s)
 }
 
 #[cfg(test)]
@@ -342,7 +427,29 @@ mod tests {
         assert!(!is_token("#ff0000"));
         assert!(!is_token("Accent"));
         assert!(!is_token("3t"));
-        assert!(!is_token(&"a".repeat(33)));
+        assert!(!is_token("acent"));
+        assert!(!is_token("pulse"));
+    }
+
+    #[test]
+    fn anims_are_preset_names() {
+        let mut tree = node(json!({"t": "Column", "c": [
+            {"t": "Text", "p": {"text": "a", "anim": "pulse"}},
+            {"t": "Text", "p": {"text": "b", "anim": "puls"}},
+            {"t": "Text", "p": {"text": "c", "anim": {"kind": "spin", "frames": ["x"]}}},
+            {"t": "Spinner", "p": {"preset": "spinner_line"}},
+            {"t": "Spinner", "p": {"preset": "accent"}},
+        ]}));
+        assert_eq!(
+            messages(&check(&mut tree)),
+            [
+                "`Text.anim`: wants a motion preset (such as `pulse`)",
+                "`Text.anim`: wants a motion preset (such as `pulse`)",
+                "`Spinner.preset`: wants a motion preset (such as `pulse`)",
+            ]
+        );
+        assert_eq!(tree.c[0].p["anim"], "pulse");
+        assert_eq!(tree.c[3].p["preset"], "spinner_line");
     }
 
     #[test]
