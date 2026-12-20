@@ -79,9 +79,9 @@ pub fn disk_notice(full: bool) -> ServerMessage {
 /// What H7 says when the disk becomes full, or has room again.
 pub fn disk_text(full: bool) -> &'static str {
     if full {
-        "The disk is full: H7 cannot save its files. Threads, chat names and \
-         plugin data stay in memory and are saved once there is room; a \
-         settings change is refused until then."
+        "The disk is full: H7 cannot save its files. Threads, chat names, \
+         settings and plugin data stay in memory and are saved once there \
+         is room."
     } else {
         "The disk has room again: H7 saves its files."
     }
@@ -159,7 +159,34 @@ fn memory() -> Option<(u64, u64)> {
     }
 }
 
-#[cfg(not(any(target_os = "linux", windows)))]
+/// macOS says how much of memory is free, in percent, as
+/// `kern.memorystatus_level`: what its own memory-pressure gauge reads.
+#[cfg(target_os = "macos")]
+fn memory() -> Option<(u64, u64)> {
+    let mut level: libc::c_int = 0;
+    let mut size = std::mem::size_of::<libc::c_int>();
+    // SAFETY: the name is NUL-terminated, and the call writes at most
+    // `size` bytes into `level`, which is that big.
+    let failed = unsafe {
+        libc::sysctlbyname(
+            c"kern.memorystatus_level".as_ptr(),
+            (&raw mut level).cast(),
+            &raw mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    percent_free(failed == 0, level)
+}
+
+/// A percentage of memory free as (available, total).
+#[cfg(any(target_os = "macos", test))]
+fn percent_free(read: bool, level: i32) -> Option<(u64, u64)> {
+    let level = u64::try_from(level).ok().filter(|l| read && *l <= 100)?;
+    Some((level, 100))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 fn memory() -> Option<(u64, u64)> {
     None
 }
@@ -220,5 +247,19 @@ mod tests {
         assert_eq!((available, total), (1_024_000_000, 16_384_000_000));
         assert!(low(available, total));
         assert!(meminfo("MemTotal: 1 kB\n").is_none());
+        // macOS: a percentage.
+        assert!(low(percent_free(true, 9).unwrap().0, 100));
+        assert!(!low(percent_free(true, 40).unwrap().0, 100));
+        assert!(percent_free(false, 9).is_none());
+        assert!(percent_free(true, -1).is_none());
+        assert!(percent_free(true, 101).is_none());
+    }
+
+    /// Whatever this OS is, it says how much memory is free.
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    #[test]
+    fn memory_is_known_on_every_os_h7_runs_on() {
+        let (available, total) = memory().unwrap();
+        assert!(total > 0 && available <= total, "{available} of {total}");
     }
 }

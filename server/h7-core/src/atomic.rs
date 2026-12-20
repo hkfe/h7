@@ -120,6 +120,15 @@ pub fn take_changes() -> Vec<bool> {
     health().changes.drain(..).collect()
 }
 
+/// Forgets the files that failed for lack of room and were not written
+/// for [`STALE`]: their writers gave up (a one-shot write: a setting, a
+/// crash record). Called now and then by the server's news thread while
+/// the disk is full, so the news that it has room again comes even when
+/// no write follows; then it takes the changes ([`take_changes`]).
+pub fn expire() {
+    health().expire(Instant::now());
+}
+
 /// Notes the result of a write of `path` that did not go through
 /// [`write`] (a folder made or synced for it): a full disk counts as for
 /// any other write.
@@ -143,9 +152,9 @@ fn health() -> MutexGuard<'static, Health> {
 }
 
 /// A file that failed for lack of room and was not written since is
-/// forgotten after this long once another write succeeds: one its writer
-/// gave up on must not keep the disk full for ever. Writers that retry
-/// do so well within it.
+/// forgotten after this long (once another write succeeds, or at
+/// [`expire`]): one its writer gave up on must not keep the disk full for
+/// ever. Writers that retry do so well within it.
 const STALE: Duration = Duration::from_secs(60);
 
 /// Whether the disk is full, from the writes' results: the files whose
@@ -176,14 +185,31 @@ impl Health {
         match result {
             Ok(_) => {
                 self.failing.remove(path);
-                self.failing
-                    .retain(|_, at| now.saturating_duration_since(*at) < STALE);
+                self.forget_stale(now);
             }
             Err(e) if is_disk_full(e) => {
                 self.failing.insert(path.to_path_buf(), now);
             }
             Err(_) => return None,
         }
+        self.changed(was)
+    }
+
+    /// Forgets the files given up on (see [`STALE`]): the new state if it
+    /// changed.
+    fn expire(&mut self, now: Instant) -> Option<bool> {
+        let was = self.full();
+        self.forget_stale(now);
+        self.changed(was)
+    }
+
+    fn forget_stale(&mut self, now: Instant) {
+        self.failing
+            .retain(|_, at| now.saturating_duration_since(*at) < STALE);
+    }
+
+    /// Notes the change from `was`, if there is one.
+    fn changed(&mut self, was: bool) -> Option<bool> {
         let full = self.full();
         if was == full {
             return None;
@@ -455,6 +481,23 @@ mod tests {
         assert_eq!(health.record(Path::new("b"), &Ok(()), soon), None);
         let later = then + STALE;
         assert_eq!(health.record(Path::new("b"), &Ok(()), later), Some(false));
+    }
+
+    #[test]
+    fn a_file_given_up_on_is_forgotten_in_time_with_no_later_write() {
+        let mut health = Health::new();
+        let then = Instant::now();
+        let full: io::Result<()> = Err(enospc());
+        assert_eq!(
+            health.record(Path::new("config.toml"), &full, then),
+            Some(true)
+        );
+        assert_eq!(health.expire(then + STALE / 2), None);
+        assert!(health.full());
+        assert_eq!(health.expire(then + STALE), Some(false));
+        assert!(!health.full());
+        assert_eq!(Vec::from(health.changes.clone()), [true, false]);
+        assert_eq!(health.expire(then + STALE * 2), None, "said once");
     }
 
     #[test]

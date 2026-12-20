@@ -2709,18 +2709,12 @@ impl Host {
     }
 }
 
-/// `plugins.disabled` in config.toml (empty without the file or the key);
-/// `None` while the file cannot be read or parsed (being saved, a typo).
+/// `plugins.disabled` in config.toml (empty without the file or the key;
+/// an edit kept in memory for lack of room counts); `None` while the file
+/// cannot be read or parsed (being saved, a typo).
 fn disabled_plugins(core: &Core) -> Option<Vec<String>> {
-    let text = match std::fs::read_to_string(core.h7_home().join("config.toml")) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(Vec::new()),
-        Err(_) => return None,
-    };
-    let table: toml::Table = toml::from_str(&text).ok()?;
-    let listed = (table.get("plugins"))
-        .and_then(|p| p.get("disabled"))
-        .and_then(|d| d.as_array());
+    let listed = h7_core::config::get(core.h7_home(), &["plugins", "disabled"]).ok()?;
+    let listed = listed.as_ref().and_then(|d| d.as_array());
     Some(
         listed
             .into_iter()

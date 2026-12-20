@@ -79,6 +79,8 @@ pub struct Hub {
     /// Why chats.json, kept in memory for lack of room, could not be
     /// written last time, if it could not: said once.
     chats_failed: Mutex<Option<String>>,
+    /// The same for a settings edit (config.toml).
+    config_failed: Mutex<Option<String>>,
 }
 
 /// What a fork is (see [`Hub::fork`]).
@@ -320,6 +322,7 @@ impl Hub {
                 forks_at: OnceLock::new(),
                 health: Mutex::default(),
                 chats_failed: Mutex::default(),
+                config_failed: Mutex::default(),
             }
         })
     }
@@ -737,23 +740,29 @@ impl Hub {
     /// comes later hears what holds when it says hello (see
     /// [`Hub::greet`]).
     fn tell_disk(&self) {
-        // The hub's lock first, as [`Hub::greet`] takes them.
-        let state = self.state();
-        let mut told = self.health();
-        let news = health::news(told.disk_full, &h7_core::atomic::take_changes());
-        let Some(&now) = news.last() else {
-            return;
+        let news = {
+            // The hub's lock first, as [`Hub::greet`] takes them.
+            let state = self.state();
+            let mut told = self.health();
+            let news = health::news(told.disk_full, &h7_core::atomic::take_changes());
+            let Some(&now) = news.last() else {
+                return;
+            };
+            let windows: Vec<&Conn> = state.conns.values().filter(|c| c.is_window()).collect();
+            for &full in &news {
+                for conn in &windows {
+                    conn.send(health::disk_notice(full));
+                }
+            }
+            told.disk_full = now;
+            for conn in &windows {
+                conn.send(told.status());
+            }
+            news
         };
-        let windows: Vec<&Conn> = state.conns.values().filter(|c| c.is_window()).collect();
+        // Logged once the locks are let go: no file I/O under them.
         for full in news {
             log::write(health::disk_text(full).to_string());
-            for conn in &windows {
-                conn.send(health::disk_notice(full));
-            }
-        }
-        told.disk_full = now;
-        for conn in &windows {
-            conn.send(told.status());
         }
     }
 
@@ -766,15 +775,48 @@ impl Hub {
         if self.health().memory_low == low {
             return;
         }
-        let state = self.state();
-        let mut told = self.health();
-        if told.memory_low == low {
-            return;
+        {
+            let state = self.state();
+            let mut told = self.health();
+            if told.memory_low == low {
+                return;
+            }
+            told.memory_low = low;
+            for conn in state.conns.values().filter(|c| c.is_window()) {
+                conn.send(told.status());
+            }
         }
+        // Not under the locks: no file I/O there.
         log::write(health::memory_text(low).to_string());
-        told.memory_low = low;
-        for conn in state.conns.values().filter(|c| c.is_window()) {
-            conn.send(told.status());
+    }
+
+    /// Writes config.toml if a settings edit waits in memory for room.
+    /// False while one still waits. One the file changed under (by hand)
+    /// is dropped: the later change wins.
+    fn write_config(&self) -> bool {
+        let written = self.core.write_unwritten_config();
+        let mut failed = self.config_failed.lock().unwrap_or_else(|p| p.into_inner());
+        match written {
+            Ok(()) => {
+                *failed = None;
+                true
+            }
+            Err(h7_core::config::ConfigError::Stale { .. }) => {
+                *failed = None;
+                log::write(
+                    "config.toml changed meanwhile: the settings change kept in memory \
+                     for lack of room was dropped",
+                );
+                true
+            }
+            Err(e) => {
+                let why = e.to_string();
+                if failed.as_ref() != Some(&why) {
+                    log::write(format!("cannot keep a settings change: {why}"));
+                }
+                *failed = Some(why);
+                false
+            }
         }
     }
 
@@ -1834,6 +1876,10 @@ impl Hub {
             log::write("a change to chats.json could not be kept at shutdown");
             kept = false;
         }
+        if !self.write_config() {
+            log::write("a settings change could not be kept at shutdown");
+            kept = false;
+        }
         // What shows on Discord goes with H7.
         self.presence.stop(Duration::from_secs(2));
         kept
@@ -2138,6 +2184,12 @@ fn tell(hub: Weak<Hub>, woken: Receiver<()>) {
         // Kept first: what a window has heard of survives a crash.
         retry = !hub.save();
         retry |= !hub.write_chats();
+        retry |= !hub.write_config();
+        // A one-shot write (a crash record, trusted.json) is not tried
+        // again: once given up on, it no longer keeps the disk full, even
+        // if no write follows. Looked at again soon while it does.
+        h7_core::atomic::expire();
+        retry |= h7_core::atomic::disk_full();
         hub.tell();
         hub.tell_disk();
     }

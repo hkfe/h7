@@ -208,8 +208,10 @@ async fn serve(home: &Path, core: Core, key: Arc<str>) -> ExitCode {
     ));
     // Kept for the server's life: dropping a JoinHandle does not stop it.
     let _trace = tap::trace_to_dir();
-    // A change to chats.json that finds the disk full waits in memory.
+    // A change to chats.json or config.toml that finds the disk full
+    // waits in memory.
     core.keep_unwritten_chats();
+    core.keep_unwritten_config();
     let hub = Hub::new(core, &held, stores);
     // A full disk is said once, and once more when there is room again;
     // at once if a write before this one (run.state) found it full.

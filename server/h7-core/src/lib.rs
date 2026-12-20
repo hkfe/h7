@@ -373,6 +373,19 @@ impl Core {
         home::write_unwritten_extras(&self.h7_home)
     }
 
+    /// From now on, a settings edit that finds the disk full is kept in
+    /// memory, read from there, and written by
+    /// [`Core::write_unwritten_config`]: for the server, which lives on.
+    pub fn keep_unwritten_config(&self) {
+        config::keep_unwritten();
+    }
+
+    /// Writes the settings edit kept in memory for lack of room, if any
+    /// (see [`config::write_unwritten`]).
+    pub fn write_unwritten_config(&self) -> Result<(), config::ConfigError> {
+        config::write_unwritten(&self.h7_home)
+    }
+
     fn update_extras(&self, id: &str, change: impl FnOnce(&mut ChatExtras)) -> io::Result<()> {
         home::update_extras(&self.h7_home, id, change)
     }

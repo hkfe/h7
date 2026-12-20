@@ -6,6 +6,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -28,10 +29,11 @@ pub struct Config {
 }
 
 impl Config {
-    /// Reads `config.toml` in `home`; a missing file is the default config.
+    /// Reads `config.toml` in `home` (an edit kept in memory for lack of
+    /// room, if one waits); a missing file is the default config.
     pub fn load(home: &Path) -> io::Result<Config> {
         let path = home.join("config.toml");
-        match fs::read_to_string(&path) {
+        match config_text(home) {
             Ok(text) => toml::from_str(&text).map_err(|e| {
                 io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -62,7 +64,7 @@ pub fn setting(home: &Path, key: &str) -> Option<toml::Value> {
 /// `config.toml` as a table: the last one that parsed while it does not.
 fn config_table(home: &Path) -> Option<toml::Table> {
     static LAST: Mutex<BTreeMap<PathBuf, toml::Table>> = Mutex::new(BTreeMap::new());
-    let text = fs::read_to_string(home.join("config.toml")).ok()?;
+    let text = config_text(home).ok()?;
     let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
     match toml::from_str::<toml::Table>(&text) {
         Ok(table) => {
@@ -70,6 +72,15 @@ fn config_table(home: &Path) -> Option<toml::Table> {
             Some(table)
         }
         Err(_) => last.get(home).cloned(),
+    }
+}
+
+/// `config.toml`'s text: an edit kept in memory for lack of room, if one
+/// waits (see [`crate::config::keep_unwritten`]).
+fn config_text(home: &Path) -> io::Result<String> {
+    match crate::config::unwritten_text(home) {
+        Some(text) => Ok(text),
+        None => fs::read_to_string(home.join("config.toml")),
     }
 }
 
@@ -508,6 +519,29 @@ fn extras_held() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// `lock` ([`EXTRAS`]), waiting at most `wait`: `None` if another still
+/// holds it then.
+fn held_within(lock: &Mutex<()>, wait: Duration) -> Option<std::sync::MutexGuard<'_, ()>> {
+    let deadline = Instant::now() + wait;
+    loop {
+        match lock.try_lock() {
+            Ok(held) => return Some(held),
+            Err(std::sync::TryLockError::Poisoned(p)) => return Some(p.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(std::sync::TryLockError::WouldBlock) => return None,
+        }
+    }
+}
+
+/// How long writing chats.json kept in memory waits for another writer.
+const EXTRAS_WAIT: Duration = if cfg!(test) {
+    Duration::from_millis(100)
+} else {
+    Duration::from_secs(2)
+};
+
 /// Changes one chat's extras: read, change, written through a temporary
 /// file. Refuses, changing nothing, when the file cannot be read.
 pub fn update_extras(
@@ -817,8 +851,24 @@ pub fn keep_unwritten_extras() {
 /// Writes the chats.json kept in memory for lack of room, if there is
 /// one. An error while it still cannot be written: it stays in memory.
 pub fn write_unwritten_extras(home: &Path) -> io::Result<()> {
-    let _held = extras_held();
+    write_unwritten_held(home, &EXTRAS)
+}
+
+/// [`write_unwritten_extras`], with `lock` held as [`EXTRAS`].
+fn write_unwritten_held(home: &Path, lock: &Mutex<()>) -> io::Result<()> {
     let path = extras_path(home);
+    // Most of the time nothing waits: the lock is not even taken.
+    if !unwritten().contains_key(&path) {
+        return Ok(());
+    }
+    // Bounded: a plugin stuck inside a write of chats.json holds it, and
+    // the server's stop must not wait for it for ever.
+    let Some(_held) = held_within(lock, EXTRAS_WAIT) else {
+        return Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "another write of chats.json is still at work",
+        ));
+    };
     let Some(extras) = unwritten().get(&path).cloned() else {
         return Ok(());
     };
@@ -886,6 +936,38 @@ mod tests {
         fs::remove_file(&path).unwrap();
         write_unwritten_extras(home).unwrap();
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn chats_kept_in_memory_never_wait_for_ever_on_a_stuck_writer() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let path = extras_path(home);
+        // EXTRAS's stand-in: the other tests' writers are not held up.
+        static LOCK: Mutex<()> = Mutex::new(());
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        let (taken, is_taken) = std::sync::mpsc::channel::<()>();
+        // A writer stuck inside a write of chats.json.
+        let stuck = std::thread::spawn(move || {
+            let _held = LOCK.lock().unwrap();
+            taken.send(()).unwrap();
+            let _ = wait.recv();
+        });
+        is_taken.recv().unwrap();
+        // Nothing waits: done at once, the lock not taken.
+        write_unwritten_held(home, &LOCK).unwrap();
+        // Something waits: given up on in time, still kept.
+        let extras = AllExtras::new();
+        unwritten().insert(path.clone(), extras);
+        let started = Instant::now();
+        let error = write_unwritten_held(home, &LOCK).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(unwritten().contains_key(&path));
+        drop(release);
+        stuck.join().unwrap();
+        write_unwritten_held(home, &LOCK).unwrap();
+        assert!(!unwritten().contains_key(&path));
     }
 
     #[test]

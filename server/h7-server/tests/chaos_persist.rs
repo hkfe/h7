@@ -319,3 +319,25 @@ async fn a_full_disk_for_the_epoch_stops_the_start_until_it_clears() {
     let hello = Client::connect(&server.endpoint).await.hello().await;
     assert_eq!(hello["epoch"], 1);
 }
+
+// Case 12: memory runs low (as the OS would say). Every window's status
+// line says so, and the log once.
+#[tokio::test]
+async fn low_memory_shows_in_the_status_line() {
+    let server = Server::start_with(&[
+        ("H7_TEST_MEMORY", "low"),
+        // The sweeper, which looks at memory, runs every 100 ms.
+        ("H7_IDLE_TIMEOUT_MS", "400"),
+    ]);
+    let mut client = server.client().await;
+    assert_eq!(health_status(&mut client).await, "! memory low");
+    let log = server.home.join("server.log");
+    wait_for("low memory was not logged", || {
+        fs::read_to_string(&log)
+            .unwrap_or_default()
+            .contains("Memory is low")
+    });
+    // A window that comes later hears it at once.
+    let mut later = server.client().await;
+    assert_eq!(health_status(&mut later).await, "! memory low");
+}

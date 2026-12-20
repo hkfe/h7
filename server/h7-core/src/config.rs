@@ -7,12 +7,19 @@
 //! [`Rev`] of the file it was based on: when the file changed since, the
 //! write is refused ([`ConfigError::Stale`]) instead of undoing the other
 //! change (two windows' settings forms).
+//!
+//! In the server ([`keep_unwritten`]), an edit that finds the disk full is
+//! kept in memory: read from there, and written once there is room
+//! ([`write_unwritten`]), unless the file changed on disk meanwhile.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
+use std::time::SystemTime;
 
 use sha2::{Digest, Sha256};
 use toml_edit::{DocumentMut, Item, Table, TableLike};
@@ -80,8 +87,8 @@ impl fmt::Display for ConfigError {
             ConfigError::NotATable(key) => {
                 write!(f, "config.toml: {key} is not a table; it was not changed")
             }
-            // An edit is the user's, told at once: kept nowhere else, it
-            // is theirs to make again.
+            // A command's edit, told at once: kept nowhere else, it is
+            // theirs to make again. (The server keeps its own.)
             ConfigError::Io(e) if crate::atomic::is_disk_full(e) => write!(
                 f,
                 "config.toml: the disk is full ({e}); it was not changed: try again once there is room"
@@ -114,8 +121,17 @@ pub fn path(home: &Path) -> PathBuf {
     home.join("config.toml")
 }
 
-/// The file's bytes; none when it does not exist.
+/// The file's bytes (an edit kept in memory for lack of room, if one
+/// waits); none when it does not exist.
 fn read(home: &Path) -> Result<Vec<u8>, ConfigError> {
+    if let Some(waiting) = unwritten().get(&path(home)) {
+        return Ok(waiting.bytes.clone());
+    }
+    read_disk(home)
+}
+
+/// The file's bytes on disk; none when it does not exist.
+fn read_disk(home: &Path) -> Result<Vec<u8>, ConfigError> {
     match fs::read(path(home)) {
         Ok(bytes) => Ok(bytes),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
@@ -260,6 +276,9 @@ pub fn edit(
     let _one = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
     fs::create_dir_all(home).map_err(ConfigError::Io)?;
     let guard = lock_file(home)?;
+    // An edit kept in memory that the file changed under gives way first:
+    // this one builds on the file, never undoing that change.
+    drop_stale(home)?;
     let bytes = read(home)?;
     let current = Rev::of(&bytes);
     if let Some(based_on) = based_on
@@ -293,9 +312,154 @@ pub fn edit(
     if bytes.starts_with("\u{feff}".as_bytes()) {
         out.insert(0, '\u{feff}');
     }
-    crate::home::write_replacing(&path(home), out.as_bytes()).map_err(ConfigError::Io)?;
+    let written = crate::home::write_replacing(&path(home), out.as_bytes());
+    // What is on disk: the file read, unless it was an edit still waiting.
+    let on = (unwritten().get(&path(home)))
+        .map(|waiting| waiting.on.clone())
+        .unwrap_or(current);
+    settle(
+        home,
+        out.as_bytes(),
+        on,
+        written,
+        KEEP_UNWRITTEN.load(Ordering::Relaxed),
+    )?;
     drop(guard);
     Ok(Rev::of(out.as_bytes()))
+}
+
+/// What a write of `bytes` comes to: one that failed for lack of room is
+/// kept in memory if `keep`, with `on`, the revision on disk it replaces.
+fn settle(
+    home: &Path,
+    bytes: &[u8],
+    on: Rev,
+    written: io::Result<()>,
+    keep: bool,
+) -> Result<(), ConfigError> {
+    match written {
+        Ok(()) => {
+            unwritten().remove(&path(home));
+            Ok(())
+        }
+        Err(e) if keep && crate::atomic::is_disk_full(&e) => {
+            let waiting = Unwritten {
+                on,
+                bytes: bytes.to_vec(),
+                at: SystemTime::now(),
+            };
+            unwritten().insert(path(home), waiting);
+            // Tried again soon, even if the disk was full already.
+            crate::atomic::nudge();
+            Ok(())
+        }
+        Err(e) => Err(ConfigError::Io(e)),
+    }
+}
+
+/// From now on, an edit that finds the disk full is kept in memory and
+/// written later (see [`write_unwritten`]): for the server, which lives
+/// on. A command that exits says the error instead.
+pub fn keep_unwritten() {
+    KEEP_UNWRITTEN.store(true, Ordering::Relaxed);
+}
+
+/// Writes the edit kept in memory for lack of room, if one waits. When
+/// the file changed on disk since (by hand, or `h7-server config`), that
+/// change wins: the edit is dropped, and the error is [`ConfigError::Stale`].
+/// Any other error: it still waits.
+pub fn write_unwritten(home: &Path) -> Result<(), ConfigError> {
+    let path = path(home);
+    if !unwritten().contains_key(&path) {
+        return Ok(());
+    }
+    // Bounded, as the lock file is: a writer stuck in this process must
+    // not hold up the server's stop.
+    let _one = writing_within(LOCK_WAIT)?;
+    let _guard = lock_file(home)?;
+    if drop_stale(home)? {
+        return Err(ConfigError::Stale {
+            current: Rev::of(&read_disk(home)?),
+        });
+    }
+    let Some(waiting) = unwritten().get(&path).cloned() else {
+        return Ok(());
+    };
+    crate::home::write_replacing(&path, &waiting.bytes).map_err(ConfigError::Io)?;
+    unwritten().remove(&path);
+    Ok(())
+}
+
+/// Drops the edit kept in memory if the file on disk is no longer the
+/// one it replaces (changed by hand, or by `h7-server config`): that
+/// later change wins. True if one was dropped. Called with the locks.
+fn drop_stale(home: &Path) -> Result<bool, ConfigError> {
+    let path = path(home);
+    let Some(on) = unwritten().get(&path).map(|waiting| waiting.on.clone()) else {
+        return Ok(false);
+    };
+    if Rev::of(&read_disk(home)?) == on {
+        return Ok(false);
+    }
+    unwritten().remove(&path);
+    // No longer waits for room.
+    crate::atomic::note(&path, &Ok(()));
+    Ok(true)
+}
+
+/// [`WRITING`], waiting at most `wait`.
+fn writing_within(
+    wait: std::time::Duration,
+) -> Result<std::sync::MutexGuard<'static, ()>, ConfigError> {
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        match WRITING.try_lock() {
+            Ok(held) => return Ok(held),
+            Err(std::sync::TryLockError::Poisoned(p)) => return Ok(p.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err(std::sync::TryLockError::WouldBlock) => {
+                return Err(ConfigError::Io(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "another edit of config.toml is still at work",
+                )));
+            }
+        }
+    }
+}
+
+/// When `config.toml` last changed: an edit kept in memory counts.
+pub fn changed_at(home: &Path) -> Option<SystemTime> {
+    if let Some(waiting) = unwritten().get(&path(home)) {
+        return Some(waiting.at);
+    }
+    fs::metadata(path(home)).and_then(|m| m.modified()).ok()
+}
+
+/// The text an edit kept in memory gave `config.toml`, if one waits.
+pub(crate) fn unwritten_text(home: &Path) -> Option<String> {
+    let waiting = unwritten().get(&path(home))?.bytes.clone();
+    let text = String::from_utf8(waiting).ok()?;
+    Some(text.strip_prefix('\u{feff}').unwrap_or(&text).to_string())
+}
+
+/// An edit that found the disk full: what the file is to hold, the
+/// revision on disk it replaces, and when it was made.
+#[derive(Clone)]
+struct Unwritten {
+    on: Rev,
+    bytes: Vec<u8>,
+    at: SystemTime,
+}
+
+static KEEP_UNWRITTEN: AtomicBool = AtomicBool::new(false);
+
+/// Edits that found the disk full, by path.
+static UNWRITTEN: Mutex<BTreeMap<PathBuf, Unwritten>> = Mutex::new(BTreeMap::new());
+
+fn unwritten() -> std::sync::MutexGuard<'static, BTreeMap<PathBuf, Unwritten>> {
+    UNWRITTEN.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// The table at `key` (a `[table]` or an inline one), made when missing
@@ -555,6 +719,72 @@ mod tests {
             assert!(said.contains("it was not changed"), "{said}");
         }
         assert!(crate::atomic::is_disk_full(&io::Error::from(full())));
+    }
+
+    #[test]
+    fn an_edit_kept_for_lack_of_room_is_read_from_memory_and_written_later() {
+        let home = home("model = \"opus\"\n");
+        let on = rev(home.path()).unwrap();
+        let full = || Err(io::Error::from(io::ErrorKind::StorageFull));
+        // A command is told.
+        let new = b"model = \"sonnet\"\n";
+        assert!(settle(home.path(), new, on.clone(), full(), false).is_err());
+        assert!(text(&home).contains("opus"));
+        // The server keeps it: read from memory, the old file kept.
+        settle(home.path(), new, on, full(), true).unwrap();
+        assert_eq!(
+            get(home.path(), &["model"]).unwrap().unwrap().as_str(),
+            Some("sonnet")
+        );
+        assert_eq!(rev(home.path()).unwrap(), Rev::of(new));
+        assert!(text(&home).contains("opus"));
+        assert!(changed_at(home.path()).is_some());
+        write_unwritten(home.path()).unwrap();
+        assert_eq!(text(&home), "model = \"sonnet\"\n");
+        assert!(!unwritten().contains_key(&path(home.path())));
+        // Nothing waits: nothing is written.
+        write_unwritten(home.path()).unwrap();
+        // A later edit builds on one that waits, and writes both.
+        let on = rev(home.path()).unwrap();
+        settle(home.path(), b"model = \"haiku\"\n", on, full(), true).unwrap();
+        set(home.path(), &["effort"], Some("high".into()), None).unwrap();
+        assert_eq!(text(&home), "model = \"haiku\"\neffort = \"high\"\n");
+        assert!(!unwritten().contains_key(&path(home.path())));
+    }
+
+    #[test]
+    fn an_edit_kept_for_lack_of_room_gives_way_to_a_change_made_meanwhile() {
+        let home = home("[plugins.allowed]\nsaver = [\"model\"]\n");
+        let on = rev(home.path()).unwrap();
+        let full = || Err(io::Error::from(io::ErrorKind::StorageFull));
+        let granted = b"[plugins.allowed]\nsaver = [\"model\", \"shell\"]\n";
+        settle(home.path(), granted, on, full(), true).unwrap();
+        // The user takes the permission away by hand meanwhile.
+        fs::write(home.path().join("config.toml"), "[plugins.allowed]\n").unwrap();
+        // An edit made now builds on the file, not on the kept one.
+        set(home.path(), &["model"], Some("opus".into()), None).unwrap();
+        let now = text(&home);
+        assert!(
+            now.contains("model = \"opus\"") && !now.contains("shell"),
+            "{now}"
+        );
+        assert!(!unwritten().contains_key(&path(home.path())));
+        // As does the retry, when no edit came between.
+        let on = rev(home.path()).unwrap();
+        settle(home.path(), granted, on, full(), true).unwrap();
+        fs::write(home.path().join("config.toml"), "[plugins.allowed]\n").unwrap();
+        let dropped = write_unwritten(home.path());
+        assert!(
+            matches!(dropped, Err(ConfigError::Stale { .. })),
+            "{dropped:?}"
+        );
+        assert_eq!(text(&home), "[plugins.allowed]\n");
+        assert!(!unwritten().contains_key(&path(home.path())));
+        assert!(
+            get(home.path(), &["plugins", "allowed", "saver"])
+                .unwrap()
+                .is_none()
+        );
     }
 
     fn home(text: &str) -> tempfile::TempDir {
