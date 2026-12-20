@@ -41,7 +41,10 @@ that the two agree):
   protocol/conformance/ and qa/scenarios/smoke/;
 - Rust, in a workspace crate: `tests/*.rs` and `tests/*/main.rs` and the
   modules they declare, the `#[cfg(test)] mod name { }` blocks of its
-  other files, and the files of `#[cfg(test)] mod name;`.
+  other files, and the files of `#[cfg(test)] mod name;`; only files that
+  `mod` items reach from a crate root (src/lib.rs, src/main.rs,
+  src/bin/, tests/, or a manifest's target paths), since Cargo compiles
+  no others.
 The file (or Rust test module) must also hold a test case: `#[test]`,
 `def test...` in a TestCase class, `test(` or `it(`, or `it(` in Luau.
 A marker inside a string (a Python triple-quoted string, a TypeScript
@@ -76,7 +79,10 @@ SKIP_PATHS = {"qa/parity"}
 BUN_TEST = re.compile(r"[._](?:test|spec)\.(?:ts|tsx|js|mjs)$")
 # Where the tui and e2e jobs run bun test.
 BUN_DIRS = ("clients/tui/",)
-# The folders whose plugins' specs the luau job runs.
+# The folders whose plugins' specs the luau job runs. v1's layout: the
+# pull request that moves plugins to plugins/<name>/ (M8, M9.1) adds
+# "plugins" here and to ci.yml's luau loop, with the v2 runner. Until
+# then a spec under plugins/ does not count (it fails closed).
 PLUGIN_DIRS = ("plugin-registry",)
 # The python job's `unittest discover -s START -p PATTERN` runs (the
 # default pattern is test*.py).
@@ -179,7 +185,7 @@ def is_test_file(rel, crates=(), packages=()):
     """Whether a CI job runs a file as a test, by its path (relative, `/`
     separators). `crates` are the workspace's crate folders and `packages`
     the Python package folders. The modules a Rust test declares are found
-    by rust_test_files."""
+    by rust_modules."""
     name = rel.rsplit("/", 1)[-1]
     parts = rel.split("/")
     if name.endswith(".luau"):
@@ -499,48 +505,73 @@ def rust_mod_file(rel, item, files):
     return next((c for c in candidates if c in files), None)
 
 
-def rust_test_files(sources, crates=()):
-    """The Rust files that are test modules: those of `#[cfg(test)] mod
-    name;` (also inside a test module), of every `mod name;` in a test
-    target (tests/x.rs), and of every `mod name;` in such a file.
-    `sources` maps paths to text; only files of `crates` count."""
-    found = set()
-    pending = []
-    for rel, text in sources.items():
-        if crate_of(rel, crates) is None:
+def crate_targets(crates, files, manifests=None):
+    """{path: whether it is a test target} of the workspace's Rust crate
+    roots: src/lib.rs, src/main.rs, src/bin/x.rs, src/bin/x/main.rs,
+    tests/x.rs and tests/x/main.rs, and the `path` of a crate manifest's
+    [lib], [[bin]] and [[test]] tables. `files` are the repository's Rust
+    files; `manifests` maps a crate folder to its parsed Cargo.toml."""
+    targets = {}
+    for rel in files:
+        crate = crate_of(rel, crates)
+        if crate is None:
             continue
+        inner = (rel if crate == "." else rel[len(crate) + 1:]).split("/")
         if is_test_file(rel, crates):
-            pending += [(rel, m) for m in rust_mods(text) if not m["inline"]]
-        elif "cfg" in text and "test" in text:
-            pending += [(rel, m) for m in rust_mods(text) if not m["inline"] and m["test"]]
+            targets[rel] = True
+        elif inner in (["src", "lib.rs"], ["src", "main.rs"]) or (
+                inner[:2] == ["src", "bin"] and (len(inner) == 3 or (len(inner) == 4 and inner[3] == "main.rs"))):
+            targets.setdefault(rel, False)
+    for crate, manifest in (manifests or {}).items():
+        tables = [(manifest.get("lib") or {}, False)]
+        tables += [(t, False) for t in manifest.get("bin") or []]
+        tables += [(t, True) for t in manifest.get("test") or []]
+        for table, test in tables:
+            path = table.get("path") if isinstance(table, dict) else None
+            if isinstance(path, str):
+                rel = join_path("" if crate == "." else crate, norm_path(path))
+                if rel in files:
+                    targets[rel] = targets.get(rel, False) or test
+    return targets
+
+
+def rust_modules(sources, crates=(), manifests=None):
+    """(reached, tests): the Rust files Cargo compiles, walking `mod name;`
+    items from the crate roots (crate_targets), and those of them that
+    are test code: test targets, the files of `#[cfg(test)] mod name;`
+    and every module below either. A file no crate root reaches is not
+    compiled, so nothing in it counts. `sources` maps paths to text."""
+    pending = list(crate_targets(crates, sources, manifests).items())
+    seen = set()
     while pending:
-        rel, item = pending.pop()
-        path = rust_mod_file(rel, item, sources)
-        if path is None or path in found:
+        rel, test = pending.pop()
+        if (rel, test) in seen:
             continue
-        found.add(path)
-        pending += [(path, m) for m in rust_mods(sources[path]) if not m["inline"]]
-    return found
+        seen.add((rel, test))
+        for item in rust_mods(sources[rel]):
+            if not item["inline"]:
+                path = rust_mod_file(rel, item, sources)
+                if path is not None:
+                    pending.append((path, test or item["test"]))
+    return {rel for rel, _ in seen}, {rel for rel, test in seen if test}
 
 
-def test_parts(rel, text, crates=(), rust_tests=(), packages=()):
+def test_parts(rel, text, rust=(set(), set()), packages=()):
     """[(text, code)]: the parts of a file whose markers count, each with
     its strings blanked (so a marker line inside one does not count) and
     again as code, with its comments blanked too. All of a test file;
-    each test module of another Rust file of a crate, outside its tests/
-    folder; else none."""
+    each test module of another Rust file that a crate compiles; else
+    none. `rust` is rust_modules' (reached, tests)."""
     if rel.endswith(".rs"):
-        crate = crate_of(rel, crates)
-        if crate is None:
-            return []
-        if is_test_file(rel, crates) or rel in rust_tests:
+        reached, tests = rust
+        if rel in tests:
             return [(rust_mask(text, comments=False), rust_mask(text))]
-        if (rel if crate == "." else rel[len(crate) + 1:]).startswith("tests/"):
-            return []  # not a test target, nor a module of one
+        if rel not in reached:
+            return []  # no crate root reaches it: Cargo never compiles it
         code = rust_mask(text)
         keep = rust_mask(text, comments=False)
         return [(keep[a:b], code[a:b]) for a, b in rust_test_blocks(text, code)]
-    if not is_test_file(rel, crates, packages):
+    if not is_test_file(rel, packages=packages):
         return []
     suffix = "." + rel.rsplit(".", 1)[-1]
     return [(mask_strings(text, suffix), mask_strings(text, suffix, comments=True))]
@@ -577,12 +608,18 @@ def find_tests(root=ROOT):
                 continue
             if path.suffix == ".rs" or "parity:" in text:
                 sources[path.relative_to(root).as_posix()] = text
-    rust_tests = rust_test_files({rel: text for rel, text in sources.items() if rel.endswith(".rs")}, crates)
+    manifests = {}
+    for crate in crates:
+        try:
+            manifests[crate] = tomllib.loads(read_text(root / crate / "Cargo.toml"))
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+            pass
+    rust = rust_modules({rel: text for rel, text in sources.items() if rel.endswith(".rs")}, crates, manifests)
     found = {}
     for rel, text in sources.items():
         if "parity:" not in text:
             continue
-        for counted, code in test_parts(rel, text, crates, rust_tests, packages):
+        for counted, code in test_parts(rel, text, rust, packages):
             if not has_cases(rel, code):
                 continue
             for match in MARKER.finditer(counted):

@@ -5,6 +5,7 @@ import contextlib
 import importlib.util
 import io
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -157,7 +158,7 @@ class FindTestsTest(RepoCase):
             "clients/tui/src/git.test.ts": f"// {MARK} P-GIT-01\n",
             "plugin-registry/git/tests/branch.spec.luau": f"  -- {MARK} P-GIT-02\n",
             "qa/scenarios/smoke/git/branch.toml": f"# {MARK} P-SAVER-01\n",
-            "server/h7-api/src/lib.rs": f"// {MARK} P-NOTIFY-01\n#[cfg(test)]\nfn helper() {{}}\n"
+            "server/h7-api/src/lib.rs": f"mod net;\n// {MARK} P-NOTIFY-01\n#[cfg(test)]\nfn helper() {{}}\n"
                                         f"#[cfg(test)]\nmod tests {{\n    #[test]\n    fn t() {{\n        // {MARK} P-NOTIFY-02\n"
                                         f"    }}\n}}\n// {MARK} P-NOTIFY-03\n",
             "server/h7-api/src/net.rs": f"#[cfg(test)]\nmod tests;\n// {MARK} P-NOTIFY-04\n",
@@ -367,6 +368,37 @@ class FindTestsTest(RepoCase):
             "P-NOTIFY-02": ["server/h7-core/src/agents/tests/deep.rs"],
         })
 
+    def test_only_rust_files_a_crate_root_reaches_count(self):
+        # Cargo compiles the files `mod` items reach from a crate's roots;
+        # a test module in any other file never runs.
+        test_mod = f"#[cfg(test)]\nmod tests {{\n    // {MARK} P-GIT-01\n    #[test]\n    fn t() {{}}\n}}\n"
+        repo = self.repo(files={
+            "server/h7-api/src/lib.rs": "pub fn f() {}\n",
+            "server/h7-api/src/net.rs": "#[cfg(test)]\nmod tests;\n" + test_mod,
+            "server/h7-api/src/net/tests.rs": f"// {MARK} P-GIT-02\n",
+            "server/h7-core/src/orphan/mod.rs": test_mod,
+            "server/h7-server/src/main.rs": "mod cli;\n",
+            "server/h7-server/src/cli.rs": f"#[cfg(test)]\nmod t {{\n    // {MARK} P-SAVER-01\n    #[test]\n    fn t() {{}}\n}}\n",
+            "server/h7-server/src/bin/tool.rs": f"#[cfg(test)]\nmod t {{\n    // {MARK} P-NOTIFY-01\n    #[test]\n    fn t() {{}}\n}}\n",
+            "server/h7-server/src/bin/big/main.rs": "#[cfg(test)]\nmod checks;\n",
+            "server/h7-server/src/bin/big/checks.rs": f"// {MARK} P-NOTIFY-02\n",
+        })
+        self.assertEqual(repo.tests(), {
+            "P-SAVER-01": ["server/h7-server/src/cli.rs"],
+            "P-NOTIFY-01": ["server/h7-server/src/bin/tool.rs"],
+            "P-NOTIFY-02": ["server/h7-server/src/bin/big/checks.rs"],
+        })
+        # A manifest's target paths are roots too.
+        repo = self.repo(files={
+            "server/h7-api/Cargo.toml": CRATE + '\n[lib]\npath = "lib/api.rs"\n\n[[test]]\nname = "e"\npath = "e2e/run.rs"\n',
+            "server/h7-api/lib/api.rs": f"#[cfg(test)]\nmod t {{\n    // {MARK} P-GIT-01\n    #[test]\n    fn t() {{}}\n}}\n",
+            "server/h7-api/e2e/run.rs": f"// {MARK} P-GIT-02\n",
+        })
+        self.assertEqual(repo.tests(), {
+            "P-GIT-01": ["server/h7-api/lib/api.rs"],
+            "P-GIT-02": ["server/h7-api/e2e/run.rs"],
+        })
+
     def test_braces_in_strings_comments_and_chars_do_not_end_a_test_module(self):
         lib = (
             "#[cfg(test)]\nmod tests {\n"
@@ -401,7 +433,7 @@ class FindTestsTest(RepoCase):
     def test_a_marker_inside_a_rust_string_does_not_count(self):
         raw = 'r#"\n' + f"// {MARK} P-GIT-01\n" + '"#'
         repo = self.repo(files={
-            "server/h7-api/src/lib.rs": "#[cfg(test)]\nmod tests;\n",
+            "server/h7-api/src/lib.rs": "#[cfg(test)]\nmod tests;\nmod x;\n",
             "server/h7-api/src/tests.rs": f"const S: &str = {raw};\n// {MARK} P-GIT-02\n",
             "server/h7-api/src/x.rs": '#[cfg(test)]\nmod tests {\n    const C: &CStr = cr#"}"#;\n'
                                       f'    const D: &CStr = c"}}";\n    // {MARK} P-SAVER-01\n    #[test]\n    fn t() {{}}\n}}\n',
@@ -906,6 +938,85 @@ class MainTest(RepoCase):
         repo.write("diff", "D\0plugin-registry/git/a\tb.luau\0R087\0x/y.luau\0z.luau\0")
         self.assertEqual(coverage.read_name_status(repo.root / "diff"),
                          (["plugin-registry/git/a\tb.luau"], [("x/y.luau", "z.luau")]))
+
+    def workflow_step(self, root, event, pr_list="", pr="", ref="staging"):
+        """Runs parity.yml's step in `root` (a git repository with an
+        `origin`) as GitHub would for `event`, with a stand-in gh that
+        lists `pr_list` as the branch's open pull request: (exit code,
+        output)."""
+        bash = shutil.which("bash") if os.name != "nt" else None
+        if os.name == "nt" and shutil.which("git"):
+            # Git for Windows' bash, not WSL's: git is in cmd/ or mingw64/bin/.
+            found = [p / "bin" / "bash.exe" for p in Path(shutil.which("git")).resolve().parents[:3]]
+            bash = next((str(b) for b in found if b.is_file()), None)
+        if not bash:
+            self.skipTest("no bash")
+        workflow = (ROOT / ".github" / "workflows" / "parity.yml").read_text(encoding="utf-8")
+        lines = workflow[workflow.index("name: Parity lines and deleted v1 code"):].splitlines()
+        start = lines.index("        run: |") + 1
+        end = next((i for i in range(start, len(lines)) if lines[i].strip() and not lines[i].startswith(" " * 10)),
+                   len(lines))
+        script = textwrap.dedent("\n".join(lines[start:end])) + "\n"
+        tools = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tools, True)
+        python = sys.executable.replace("\\", "/")
+        (tools / "python3").write_text(f'#!/bin/sh\nexec "{python}" "$@"\n', encoding="utf-8", newline="\n")
+        (tools / "gh").write_text('#!/bin/sh\ncase "$1" in pr) printf "%s" "$PR_LIST" ;; api) printf "" ;; esac\n',
+                                  encoding="utf-8", newline="\n")
+        (tools / "step.sh").write_text(script, encoding="utf-8", newline="\n")
+        for name in ("python3", "gh"):
+            (tools / name).chmod(0o755)
+        env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("GIT_", "GITHUB_"))}
+        env.update(RUNNER_TEMP=str(tools), GH_TOKEN="x", REPO="o/r", OWNER="o", EVENT=event, PR=pr,
+                   HEAD_REF=ref, SAME_REPO="true", PR_LIST=pr_list, GIT_CONFIG_NOSYSTEM="1",
+                   GIT_CONFIG_GLOBAL=str(tools / "gitconfig"))
+        (tools / "gitconfig").write_text("", encoding="utf-8")
+        tools_posix = subprocess.run([bash, "-c", 'cd "$1" && pwd', "_", str(tools)], capture_output=True,
+                                     text=True, env=env).stdout.strip()
+        done = subprocess.run([bash, "-c", f'PATH="{tools_posix}:$PATH" exec bash "$1"', "_", str(tools / "step.sh")],
+                              cwd=root, env=env, capture_output=True, text=True, encoding="utf-8")
+        return done.returncode, done.stdout + done.stderr
+
+    def test_the_workflow_checks_deletions_on_every_event(self):
+        # A push (a merge into staging) and a dispatch (how the release
+        # workflows start Parity on release/* and back-merge/*) run the
+        # deletion rule, not just the ledger check.
+        origin = self.repo()
+        shutil.copytree(ROOT / "qa" / "parity", origin.root / "qa" / "parity", dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns("ledger.toml", "__pycache__"))
+        origin.write("plugin-registry/git/init.lua", "return {}\n")
+        run = self.git(origin.root)
+        run("init", "-q", "-b", "master")
+        run("add", "-A")
+        run("commit", "-qm", "base")
+        clone = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, clone, True)
+        run("clone", "-q", str(origin.root), str(clone))
+        run = self.git(clone)
+        run("switch", "-qc", "release/v1")
+        (clone / "plugin-registry/git/init.lua").unlink()
+        run("commit", "-qam", "delete")
+        (clone / "notes.txt").write_text("x\n", encoding="utf-8")
+        run("add", "-A")
+        run("commit", "-qm", "later")
+        code, out = self.workflow_step(clone, "workflow_dispatch", pr_list="7 master", ref="release/v1")
+        self.assertEqual(code, 1, out)
+        self.assertIn("plugin-registry/git/init.lua: deletes v1 code of area git", out)
+        # No open pull request: the ledger alone.
+        code, out = self.workflow_step(clone, "workflow_dispatch", ref="release/v1")
+        self.assertEqual(code, 0, out)
+        self.assertIn("checking the ledger only", out)
+        # A push diffs HEAD^1..HEAD.
+        run("reset", "-q", "--hard", "HEAD^1")
+        code, out = self.workflow_step(clone, "push")
+        self.assertEqual(code, 1, out)
+        self.assertIn("plugin-registry/git/init.lua: deletes v1 code of area git", out)
+        run("reset", "-q", "--hard", "HEAD^1")
+        (clone / "notes.txt").write_text("x\n", encoding="utf-8")
+        run("add", "-A")
+        run("commit", "-qm", "other")
+        code, out = self.workflow_step(clone, "push")
+        self.assertEqual(code, 0, out)
 
     def test_report(self):
         repo = self.repo()

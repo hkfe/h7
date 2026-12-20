@@ -114,7 +114,13 @@ GROUPS = {
         "plugin-registry/*", "scripts/registry.py", "tools/h7pkg/*",
         "server/h7-manifest/*", "server/h7-lua/src/api_version.rs",
     ],
-    "luau": ["plugin-registry/*"],
+    # The registry test and the plugin specs run the plugins on the server
+    # and its Luau runtime (h7-lua, h7-server's plugin-test): the server's
+    # crates and how they build, not the dev tools and scenarios.
+    "luau": [
+        "plugin-registry/*", "server/*", "protocol/*", "crates/*",
+        "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rust-toolchain", ".cargo/*",
+    ],
     "actionlint": [".github/workflows/*", ".github/actions/*"],
     # Release archives (build.yml): what changes how they are built.
     "build": [

@@ -27,15 +27,15 @@ class PlanTest(unittest.TestCase):
 
     def test_qa_scenarios_run_rust_and_qa(self):
         self.assertEqual(runs(["qa/scenarios/smoke/open-send.toml"]), {"rust", "e2e", "qa", "snap"})
-        self.assertEqual(runs(["protocol/conformance/hello-v6.toml"]), {"rust", "e2e", "qa", "snap"})
+        self.assertEqual(runs(["protocol/conformance/hello-v6.toml"]), {"rust", "e2e", "qa", "snap", "luau"})
         # The manifest fixtures are the Python tools' and the server's, not h7-qa's.
         self.assertNotIn("qa", runs(["qa/fixtures/manifest/api-errors.toml"]))
 
     def test_a_crate_runs_rust_and_e2e(self):
-        self.assertEqual(runs(["server/h7-core/src/lib.rs"]), {"rust", "e2e", "qa", "snap"})
+        self.assertEqual(runs(["server/h7-core/src/lib.rs"]), {"rust", "e2e", "qa", "snap", "luau"})
 
     def test_the_protocol_runs_the_tui_too(self):
-        self.assertEqual(runs(["protocol/rust/src/message.rs"]), {"rust", "e2e", "qa", "snap", "tui"})
+        self.assertEqual(runs(["protocol/rust/src/message.rs"]), {"rust", "e2e", "qa", "snap", "tui", "luau"})
 
     def test_tui_source(self):
         self.assertEqual(runs(["clients/tui/src/view/app.tsx"]), {"tui", "e2e", "snap"})
@@ -47,6 +47,12 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(runs(["plugin-registry/motion/init.luau"]), {"rust", "e2e", "qa", "snap", "index", "luau"})
         for path in ("plugin-registry/index.v2.json", "plugin-registry/yanked.toml", "server/h7-lua/src/api_version.rs"):
             self.assertIn("index", runs([path]), path)
+
+    def test_the_luau_runtime_runs_the_plugin_specs(self):
+        for path in ("server/h7-lua/src/runtime.rs", "server/h7-server/src/plugin_test.rs", "Cargo.lock"):
+            self.assertIn("luau", runs([path]), path)
+        for path in ("clients/tui/src/view/app.tsx", "qa/scenarios/smoke/open-send.toml", "devtools/fake-claude/src/main.rs"):
+            self.assertNotIn("luau", runs([path]), path)
 
     def test_python_tools(self):
         self.assertEqual(runs(["tools/h7up/core.py"]), {"python"})
@@ -66,10 +72,10 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(runs(["devtools/drift/drift.py"]), {"python"})
         self.assertEqual(runs(["devtools/drift/reads.toml"]), {"rust", "e2e", "qa", "snap", "python"})
         for name in ["text.jsonl", "shape.json"]:
-            self.assertEqual(runs([f"server/h7-claude/tests/fixtures/{name}"]), {"rust", "e2e", "qa", "snap", "python"})
+            self.assertEqual(runs([f"server/h7-claude/tests/fixtures/{name}"]), {"rust", "e2e", "qa", "snap", "python", "luau"})
 
     def test_the_manifest_checker_runs_the_index_job(self):
-        self.assertEqual(runs(["server/h7-manifest/src/parse.rs"]), {"rust", "e2e", "qa", "snap", "index"})
+        self.assertEqual(runs(["server/h7-manifest/src/parse.rs"]), {"rust", "e2e", "qa", "snap", "index", "luau"})
 
     def test_workflows_run_actionlint(self):
         self.assertEqual(runs([".github/workflows/site.yml"]), {"actionlint"})
@@ -137,7 +143,7 @@ class PlanTest(unittest.TestCase):
 
     def test_legacy_paths_still_plan(self):
         # Branches from before the move to layout C (check-deps fails them).
-        self.assertEqual(runs(["crates/x/src/lib.rs"]), {"rust", "e2e", "qa", "snap"})
+        self.assertEqual(runs(["crates/x/src/lib.rs"]), {"rust", "e2e", "qa", "snap", "luau"})
         self.assertEqual(runs(["tui/src/main.tsx"]), {"tui", "e2e"})
 
     def test_every_tracked_path_is_planned(self):

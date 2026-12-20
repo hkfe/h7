@@ -259,13 +259,15 @@ node_modules\.bin\bun scripts\render-readme-images.tsx
 queue, and on pushes to `staging` and `master`. Its first job,
 `changes`, reads the pull request's changed paths
 (`.github/scripts/changes.py`) and the other jobs run only when the
-change needs them. Its last job, **`ci`**, is the one required check: it
-passes when every job that had to run passed. A job skipped as
-irrelevant counts as passed; a failed or cancelled one fails it.
+change needs them. Its last job, **`ci`**, is one of the two required
+checks (the other is `parity`, below): it passes when every job that had
+to run passed. A job skipped as irrelevant counts as passed; a failed or
+cancelled one fails it.
 
 | Change | Jobs that run |
 | --- | --- |
 | `protocol/`, `server/`, `devtools/fake-claude/`, `devtools/h7-qa/`, `devtools/h7-snap/`, `qa/scenarios/`, `qa/fixtures/*.jsonl`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `.cargo/`, `clippy.toml`, `.config/nextest.toml` | rust, e2e, qa, snap |
+| `protocol/`, `server/`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `.cargo/` (the server and Luau runtime the plugins run on) | luau too |
 | `devtools/h7-fuzz-targets/`, `devtools/fuzz/regressions/` | rust, e2e, qa, snap |
 | `protocol/rust/` | rust, e2e, qa, snap, tui |
 | `clients/tui/` | tui, e2e, snap (`clients/tui/src/protocol.ts`: rust too) |

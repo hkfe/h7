@@ -651,7 +651,11 @@ jobs:
         run: cargo test --locked -p h7-server --test registry
       # Each plugin's tests/*.spec.luau (the parity gate counts markers in
       # these files only: qa/parity/coverage.py, PLUGIN_DIRS). The runner
-      # fails a spec that registers no test case.
+      # fails a spec that registers no test case. This fits the v1 layout
+      # (plugin-registry/<name>/, one plugin staged at a time): the pull
+      # request that moves plugins to plugins/<name>/ (M8, M9.1) must add
+      # plugins/ here and to PLUGIN_DIRS and switch to the v2 runner, which
+      # stages a plugin's dependencies.
       - name: Plugin specs
         env:
           H7_HOME: ${{ runner.temp }}/h7-home
@@ -776,8 +780,9 @@ jobs:
             target/llvm-cov/html/
           retention-days: 30
 
-  # The one required check. Passes when every job that had to run passed;
-  # a job skipped as irrelevant counts as passed, a cancelled one fails.
+  # A required check, with `parity` (parity.yml). Passes when every job
+  # that had to run passed; a job skipped as irrelevant counts as passed,
+  # a cancelled one fails.
   ci:
     name: ci
     needs: [changes, rust, tui, e2e, qa, snap, python, actionlint, index, luau, build, coverage, report]

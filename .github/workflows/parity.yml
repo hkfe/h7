@@ -40,43 +40,74 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          # The merge commit and its parents: HEAD^1 is the base branch.
-          fetch-depth: 2
-      - name: Ledger
-        if: github.event_name != 'pull_request'
-        run: python3 qa/parity/coverage.py check
-      # A branch merge (v2 into staging, a release or back-merge) brings
-      # rows other pull requests ticked, so it skips the tick rules
-      # (--merge); the rest still holds.
+          # A pull request's merge commit and its parents (HEAD^1 is the
+          # base branch), or a pushed commit and its parent. A dispatch
+          # runs on a branch tip, so it needs the history to the base.
+          fetch-depth: ${{ github.event_name != 'workflow_dispatch' && 2 || 0 }}
+      # Every event checks the deletion rules, not just the ledger. A pull
+      # request and a dispatch with an open pull request (the release
+      # workflows start release/*, back-merge/* and packages/* runs this
+      # way) read its description and diff against its base. A push to
+      # staging or master and a merge queue group diff HEAD^1..HEAD and,
+      # with no description, run as a branch merge (--merge). A branch
+      # merge (v2 into staging, a release or back-merge) brings rows other
+      # pull requests ticked, so it skips the tick rules; the rest holds.
       - name: Parity lines and deleted v1 code
-        if: github.event_name == 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+          EVENT: ${{ github.event_name }}
           PR: ${{ github.event.pull_request.number }}
-          HEAD_REF: ${{ github.head_ref }}
+          HEAD_REF: ${{ github.event_name == 'pull_request' && github.head_ref || github.ref_name }}
           # A fork's branch may be called anything.
-          SAME_REPO: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+          SAME_REPO: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
         run: |
           set -euo pipefail
           dir="$RUNNER_TEMP"
+          base=HEAD^1
+          : > "$dir/body"
+          pr=()
           merge=()
-          if [ "$SAME_REPO" = true ]; then
-            case "$HEAD_REF" in
-              v2 | staging | master | release/* | back-merge/*) merge=(--merge) ;;
-            esac
+          if [ "$EVENT" = workflow_dispatch ]; then
+            # This repository's branch, not a fork's of the same name.
+            open=$(gh pr list --repo "$REPO" --head "$HEAD_REF" --state open \
+              --json number,baseRefName,headRepositoryOwner \
+              --jq '[.[] | select(.headRepositoryOwner.login == env.OWNER)][0] | select(.)
+                    | "\(.number) \(.baseRefName)"')
+            if [ -z "$open" ]; then
+              echo "No open pull request for $HEAD_REF: checking the ledger only."
+              python3 qa/parity/coverage.py check
+              exit 0
+            fi
+            read -r PR base_ref <<< "$open"
+            git fetch --no-tags origin "+refs/heads/$base_ref:refs/remotes/origin/$base_ref"
+            # The base tip's ledger, but only this branch's own changes.
+            base_ledger_rev="origin/$base_ref"
+            base=$(git merge-base "origin/$base_ref" HEAD)
           fi
-          # Read now, not from the event: a re-run sees the latest edit.
-          gh api "repos/$REPO/pulls/$PR" --jq '.body // ""' > "$dir/body"
+          if [ -n "$PR" ]; then
+            # Read now, not from the event: a re-run sees the latest edit.
+            gh api "repos/$REPO/pulls/$PR" --jq '.body // ""' > "$dir/body"
+            pr=(--pr "$PR")
+            if [ "$SAME_REPO" = true ]; then
+              case "$HEAD_REF" in
+                v2 | staging | master | release/* | back-merge/*) merge=(--merge) ;;
+              esac
+            fi
+          else
+            merge=(--merge)
+          fi
           # Deletions and renames from git, not the files API (which stops
           # at 3,000 files); -z keeps odd paths unquoted. Past git's rename
           # limit a rename shows as a deletion, which fails closed.
-          git diff --name-status -z -M --diff-filter=DR HEAD^1 HEAD > "$dir/diff"
+          git diff --name-status -z -M --diff-filter=DR "$base" HEAD > "$dir/diff"
           # The base branch's ledger; empty while the base has none.
-          if git cat-file -e "HEAD^1:qa/parity/ledger.toml" 2>/dev/null; then
-            git show "HEAD^1:qa/parity/ledger.toml" > "$dir/base-ledger.toml"
+          rev="${base_ledger_rev:-$base}"
+          if git cat-file -e "$rev:qa/parity/ledger.toml" 2>/dev/null; then
+            git show "$rev:qa/parity/ledger.toml" > "$dir/base-ledger.toml"
           else
             : > "$dir/base-ledger.toml"
           fi
           python3 qa/parity/coverage.py pr --body "$dir/body" --diff "$dir/diff" \
-            --base-ledger "$dir/base-ledger.toml" --pr "$PR" "${merge[@]}"
+            --base-ledger "$dir/base-ledger.toml" "${pr[@]}" "${merge[@]}"

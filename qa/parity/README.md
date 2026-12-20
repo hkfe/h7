@@ -16,7 +16,12 @@ Rows marked `new = true` are v2 behaviour that v1 does not have.
    comment lines in files that a CI job runs count:
    - Luau: `plugin-registry/<plugin>/tests/*.spec.luau` (the luau job
      runs each plugin's `tests/` folder, not its subfolders, with
-     `h7-server plugin-test`);
+     `h7-server plugin-test`). This is v1's layout: the pull request
+     that moves plugins to `plugins/<name>/` (M8, M9.1) must add
+     `plugins` to `PLUGIN_DIRS` in `coverage.py`, extend the luau job's
+     loop in `ci.yml` and switch it to the v2 runner, which stages a
+     plugin's dependencies. Until then specs under `plugins/` do not
+     count;
    - TypeScript and JavaScript: `*.test.*`, `*_test.*`, `*.spec.*` and
      `*_spec.*` under `clients/tui/` (bun test);
    - Python: the files the python job's `unittest discover` runs find
@@ -64,6 +69,10 @@ The `parity` check (`.github/workflows/parity.yml`, required next to
   rows that are not `done`, a pull request may not drop the area, one of
   its `v1` paths or one of its rows.
 - Deletions and renames come from `git diff` against the base branch.
+  Every event runs these rules: a pull request; a dispatch (how the
+  release workflows start Parity on `release/*`, `back-merge/*` and
+  `packages/*`) against its open pull request's base; a push to
+  `staging` or `master` against `HEAD^1`, as a branch merge.
 
 The job reads the description when it starts. Parity runs on `edited`
 events too, so editing the description starts a new Parity run (not a

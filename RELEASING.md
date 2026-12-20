@@ -301,12 +301,13 @@ These live in GitHub, not in files, so the workflows cannot set them.
    - restrict deletions, block force pushes;
    - require a pull request, 0 approvals (a solo project), merge method
      **merge** only;
-   - require one status check (GitHub Actions): `ci`, the gate at the
-     end of `.github/workflows/ci.yml`. It passes when every job the change
-     needed passed; jobs skipped as irrelevant count as passed. It runs on
-     every PR (and in a merge queue, `merge_group`, should one become
-     available), and the release workflows start it on the branches they
-     push. Do not require the per-job checks (`rust (...)`, `tui (...)`,
+   - require two status checks (GitHub Actions): `ci`, the gate at the
+     end of `.github/workflows/ci.yml`, and `parity`
+     (`.github/workflows/parity.yml`, the parity ledger's gate). `ci`
+     passes when every job the change needed passed; jobs skipped as
+     irrelevant count as passed. Both run on every PR (and in a merge
+     queue, `merge_group`, should one become available), and the release
+     workflows start both on the branches they push. Do not require the per-job checks (`rust (...)`, `tui (...)`,
      ...): they skip when a change does not need them. Do not
      require `hygiene`, `dispatch-link` or `dispatch-ci`: they skip forks
      and non-dispatch PRs.
