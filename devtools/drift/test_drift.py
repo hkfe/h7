@@ -139,6 +139,19 @@ class CompareTest(unittest.TestCase):
         self.assertIn("breaking: rate_limit_event rate_limit_info.unifiedWindows"
                       ".seven_day_opus_4\\.6.resetsAt: number -> string", report)
 
+    def test_a_backslash_in_a_window_name_cannot_fake_a_dot(self):
+        # `tier\` with a reset, then without one next to a key `tier.resetsAt`.
+        def event(windows):
+            return [{"type": "rate_limit_event", "rate_limit_info": {"unifiedWindows": windows}}]
+        old = event({"tier\\": {"resetsAt": 1}})
+        new = event({"tier\\": {"status": "allowed"}, "tier.resetsAt": 1})
+        status, report = self.compare_files(old, new)
+        self.assertEqual(status, 1)
+        self.assertIn("breaking: rate_limit_event rate_limit_info.unifiedWindows"
+                      ".tier\\\\.resetsAt: number -> missing", report)
+        self.assertEqual(drift.split_path("a.tier\\\\.resetsAt"), ["a", "tier\\\\", "resetsAt"])
+        self.assertEqual(drift.split_path("a.tier\\.resetsAt"), ["a", "tier\\.resetsAt"])
+
     def test_losing_an_overage_reset_breaks(self):
         def event(info):
             return [{"type": "rate_limit_event", "rate_limit_info": info}]

@@ -79,8 +79,9 @@ def paths(value, path=""):
             # Model names and tool call ids change between recordings.
             if path in ("modelUsage", "model_usage_since_last_result", "wire_tool_inputs"):
                 name = "*"
-            # A `.` inside a key is escaped, so it stays one part.
-            name = name.replace(".", "\\.")
+            # A `.` inside a key is escaped, so it stays one part; a `\`
+            # is escaped first, so the escape cannot be faked.
+            name = name.replace("\\", "\\\\").replace(".", "\\.")
             yield from paths(child, f"{path}.{name}" if path else name)
     elif isinstance(value, list):
         for child in value:
@@ -141,11 +142,28 @@ def read_paths(rules, key):
     return read
 
 
+def split_path(path):
+    """`path`'s parts, split at each `.` that is not escaped."""
+    parts, part, escaped = [], "", False
+    for ch in path:
+        if escaped or ch not in "\\.":
+            part += ch
+            escaped = False
+        elif ch == "\\":
+            part += ch
+            escaped = True
+        else:
+            parts.append(part)
+            part = ""
+    parts.append(part)
+    return parts
+
+
 def is_read(path, read):
     """Whether `path` is in `read`, where a `*` part matches any one part."""
     if path in read:
         return True
-    parts = re.split(r"(?<!\\)\.", path)
+    parts = split_path(path)
     for pattern in read:
         if "*" not in pattern:
             continue
