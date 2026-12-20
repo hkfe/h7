@@ -381,8 +381,12 @@ fn start_once(mut command: Command, timeout: Duration) -> Result<Ran, String> {
             Ok(None) => {
                 let _ = child.kill();
                 let _ = child.wait();
+                let args: Vec<String> = (command.get_args())
+                    .map(|arg| arg.to_string_lossy().into_owned())
+                    .collect();
                 return Err(format!(
-                    "`--version` did not finish in {} s",
+                    "`{}` did not finish in {} s",
+                    args.join(" "),
                     timeout.as_secs()
                 ));
             }
@@ -408,9 +412,13 @@ fn start_once(mut command: Command, timeout: Duration) -> Result<Ran, String> {
 
 /// Why a tool that exited with `code` (None: a signal killed it) and
 /// printed `stderr` did not really run: the system's loader refused it, or
-/// it crashed. None when neither is known: [`Ran::verdict`] still checks
-/// its exit code and output.
+/// it crashed. None when neither is known, or when it exited 0 (a loader
+/// warning then says nothing): [`Ran::verdict`] still checks its exit
+/// code and output.
 fn start_failure(code: Option<i32>, stderr: &str) -> Option<String> {
+    if code == Some(0) {
+        return None;
+    }
     // The loaders' own words. glibc's: "version `GLIBC_2.34' not found
     // (required by ...)", "error while loading shared libraries: ...",
     // "symbol lookup error: ...". macOS's dyld: "dyld[123]: Library not
@@ -513,7 +521,8 @@ fn digest_path(path: &Path) -> PathBuf {
 
 /// Whether the binary at `path` is there and is still what [`install`]
 /// wrote: a binary damaged since, or without its SHA-256, is installed
-/// again.
+/// again. One that lost its executable bit is made executable again (not
+/// intact when that fails).
 fn intact(path: &Path) -> bool {
     let Ok(expected) = fs::read_to_string(digest_path(path)) else {
         return false;
@@ -521,7 +530,21 @@ fn intact(path: &Path) -> bool {
     let Ok(binary) = fs::read(path) else {
         return false;
     };
-    format!("{:x}", Sha256::digest(&binary)) == expected.trim()
+    format!("{:x}", Sha256::digest(&binary)) == expected.trim() && runnable(path)
+}
+
+/// Whether the file at `path` can be run, after making it executable when
+/// it is not.
+#[cfg(unix)]
+fn runnable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(path).is_ok_and(|meta| meta.permissions().mode() & 0o111 == 0o111)
+        || executable(path).is_ok()
+}
+
+#[cfg(not(unix))]
+fn runnable(_: &Path) -> bool {
+    true
 }
 
 /// Checks `archive` against `build`'s hash, then writes the tool's binary

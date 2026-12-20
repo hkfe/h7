@@ -138,8 +138,11 @@ fn unchanged(path: &Path, error: io::Error) -> io::Error {
 /// renamed over it, so a reader never sees half of it and two writers
 /// never share a temporary file. On Windows a program that has `path` open
 /// for a moment (an indexer, an antivirus, an editor) makes the rename
-/// fail: it is tried again a few times.
+/// fail with access denied or a sharing violation: it is tried again a
+/// few times.
 pub fn write_replacing(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    // ERROR_SHARING_VIOLATION, which std has no ErrorKind for.
+    const SHARING_VIOLATION: i32 = 32;
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let name = path.file_name().unwrap_or_default().to_string_lossy();
@@ -156,7 +159,10 @@ pub fn write_replacing(path: &Path, bytes: &[u8]) -> io::Result<()> {
         match fs::rename(&temp, path) {
             Ok(()) => return Ok(()),
             Err(e)
-                if cfg!(windows) && tries < 10 && e.kind() == io::ErrorKind::PermissionDenied =>
+                if cfg!(windows)
+                    && tries < 10
+                    && (e.kind() == io::ErrorKind::PermissionDenied
+                        || e.raw_os_error() == Some(SHARING_VIOLATION)) =>
             {
                 tries += 1;
                 std::thread::sleep(std::time::Duration::from_millis(20 * tries));
@@ -1320,5 +1326,29 @@ mod tests {
             saved["a"],
             serde_json::json!({"name": "A", "pinned": true, "colour": "red", "tags": [1, 2]})
         );
+    }
+
+    /// A scanner that holds the file for a moment, sharing nothing (the
+    /// rename then fails with access denied or a sharing violation): the
+    /// write waits for it instead of failing.
+    #[cfg(windows)]
+    #[test]
+    fn a_write_waits_out_a_sharing_violation() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("digest");
+        fs::write(&path, "old").unwrap();
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            drop(held);
+        });
+        write_replacing(&path, b"new").unwrap();
+        release.join().unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "new");
     }
 }

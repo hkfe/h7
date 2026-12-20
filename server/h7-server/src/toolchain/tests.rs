@@ -364,6 +364,36 @@ fn a_damaged_binary_is_installed_again() {
     assert_eq!(fs::read(&path).unwrap(), BINARY);
 }
 
+/// A cached binary that lost its executable bit (a copied home, a backup
+/// tool) is made executable again, not left to fail every probe.
+#[cfg(unix)]
+#[test]
+fn a_cached_binary_that_lost_its_executable_bit_runs_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    let archive = fake_archive();
+    let (url, count) = serve(archive.clone());
+    let chain = toolchain(&url, &sha256(&archive));
+    let home = tempfile::tempdir().unwrap();
+    let path = chain.ensure(home.path(), "fake-tool").unwrap();
+
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(chain.ensure(home.path(), "fake-tool").unwrap(), path);
+    assert_eq!(mode(&path), 0o755);
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+
+    // Offline, the same: kept and made executable.
+    let chain = offline_chain(&["selene"]);
+    let offline = tempfile::tempdir().unwrap();
+    fs::write(offline.path().join("selene.zip"), archive_of("selene")).unwrap();
+    let selene = installed_at(home.path(), &chain, "selene");
+    chain.install_offline(home.path(), offline.path()).unwrap();
+    fs::set_permissions(&selene, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::remove_file(offline.path().join("selene.zip")).unwrap();
+    chain.install_offline(home.path(), offline.path()).unwrap();
+    assert_eq!(mode(&selene), 0o755);
+}
+
 #[test]
 fn offline_repairs_a_damaged_binary_from_a_good_archive() {
     let chain = offline_chain(&["selene"]);
@@ -701,6 +731,9 @@ fn a_probe_that_does_not_finish_fails_and_is_killed() {
     let start = std::time::Instant::now();
     let error = start_once(blocking, Duration::from_millis(300)).unwrap_err();
     assert!(error.contains("did not finish"), "{error}");
+    // It names what the tool was started with, not always `--version`.
+    assert!(!error.contains("--version"), "{error}");
+    assert!(error.contains("60"), "{error}");
     // It was killed and reaped, not waited out.
     assert!(
         start.elapsed() < Duration::from_secs(20),
@@ -747,6 +780,11 @@ fn a_loader_refusal_is_told_from_a_tool_that_ran() {
         Some("dyld[4021]: Symbol not found: _$s7SwiftUI4ViewMn")
     );
     assert!(start_failure(Some(1), "dyld: Library not loaded: @rpath/x.dylib").is_some());
+    // A tool that exited 0 ran, whatever the loader warned about.
+    assert_eq!(
+        start_failure(Some(0), "dyld[4021]: warning: unknown option"),
+        None
+    );
     let glibc = "./selene: /lib/x86_64-linux-gnu/libc.so.6: version `GLIBC_2.34' not found (required by ./selene)\n";
     assert_eq!(start_failure(Some(1), glibc).as_deref(), Some(glibc.trim()));
     assert!(
@@ -805,6 +843,15 @@ fn a_probe_passes_only_on_exit_0_with_what_it_should_print() {
     assert_eq!(
         ran(None, "", "").verdict("--version", "1"),
         Err("it crashed: a signal killed it".to_string())
+    );
+    // macOS: a dyld warning beside the right version is not a refusal.
+    assert_eq!(
+        ran(Some(0), "selene 0.33.0\n", "dyld[88]: warning: x\n").verdict("--version", "0.33.0"),
+        Ok(())
+    );
+    assert_eq!(
+        ran(Some(1), "", "dyld[88]: Library not loaded: x\n").verdict("--version", "1"),
+        Err("dyld[88]: Library not loaded: x".to_string())
     );
 }
 
