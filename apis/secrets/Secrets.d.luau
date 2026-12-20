@@ -3,8 +3,10 @@
 -- and redaction of text before it leaves H7.
 
 declare extern type Secrets with
-	--- The handle for a secret setting, or nil while unset (always nil for a
-	--- folder's view).
+	--- The handle for one of this plugin's own secret settings, or nil while
+	--- unset (always nil for a folder's view). key is a setting of the
+	--- calling plugin's plugin.toml; another plugin's secrets are out of
+	--- reach, and Net refuses a Secret another plugin got.
 	--- @since 2.0
 	function Get(self, key: string): Secret?
 	--- Take home paths, user names, emails, tokens, keys and account or session

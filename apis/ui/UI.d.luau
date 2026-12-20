@@ -78,8 +78,11 @@ end
 export type Rendered = CanBeState<Node?>
 
 --- Keys handled while a surface has focus, by key name ("enter", "q",
---- "ctrl+d"). Each becomes an Input action "<plugin>.<surface>.<key>" the user
+--- "ctrl+e"). Each becomes an Input action "<plugin>.<surface>.<key>" the user
 --- can remap; which-key lists them. Esc always closes floats and screens.
+--- A key H7 reserves (ctrl+c, ctrl+d and the rest Input:Map lists) is never
+--- a surface key, as with Map and Rebind: it is dropped from Keys, and
+--- core's action runs.
 --- @since 2.0
 export type SurfaceKeys = { [string]: { Desc: string, Run: (win: Window) -> () } }
 
@@ -144,8 +147,10 @@ export type ScreenSpec = {
 	Title: CanBeState<string>?,
 	Keys: SurfaceKeys?,
 	--- True: any key closes the screen, a screen saver. That key goes
-	--- nowhere else: not to Keys, not to the action it is bound to. A card
-	--- shown over the screen still takes its own keys first.
+	--- nowhere else: not to Keys, not to the action it is bound to. A key
+	--- H7 reserves (ctrl+c, ctrl+d and the rest Input:Map lists) closes the
+	--- screen and still runs its own action, so quit and interrupt always
+	--- work. A card shown over the screen still takes its own keys first.
 	AnyKeyCloses: boolean?,
 	Render: (scope: Scope, win: Window, props: any) -> Rendered,
 }

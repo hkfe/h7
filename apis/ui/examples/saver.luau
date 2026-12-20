@@ -1,8 +1,9 @@
 --!strict
 -- A screen saver: after five idle minutes a screen covers the window, and
--- any key closes it without running what that key is bound to.
+-- any key closes it without running what that key is bound to. Input:Idle
+-- is lasting, so it covers windows that were open before the plugin loaded.
 local UI = h7:GetService("UI")
-local Windows = h7:GetService("Windows")
+local Input = h7:GetService("Input")
 
 local saver = UI:Screen({
 	Id = "saver",
@@ -12,10 +13,11 @@ local saver = UI:Screen({
 	end,
 })
 
-Windows.Opened:Connect(function(win: Window)
-	win.IdleMs.Changed:Connect(function(ms: number)
-		if ms >= 5 * 60 * 1000 and not saver:IsOpen(win):Get() then
-			saver:Open(win)
+Input:Idle({
+	AfterMs = 5 * 60 * 1000,
+	Run = function(inv: Invocation)
+		if not saver:IsOpen(inv.Window):Get() then
+			saver:Open(inv.Window)
 		end
-	end)
-end)
+	end,
+})

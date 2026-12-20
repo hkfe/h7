@@ -59,6 +59,9 @@ PARAM_TYPES = {"paths", "programs", "hosts", "enum-list", "tool-list"}
 STABILITY = {"stable", "preview"}
 TIERS = ["official", "verified", "community", "unverified"]
 PLACEHOLDER = re.compile(r"\{([^{}]*)\}")
+# Names Windows cannot hold as a file or folder, with any extension.
+RESERVED = {"con", "prn", "aux", "nul", *(f"com{n}" for n in range(1, 10)), *(f"lpt{n}" for n in range(1, 10))}
+BLOCK_OPEN = re.compile(r"\[(=*)\[")
 
 
 class ApisError(Exception):
@@ -190,6 +193,32 @@ def fail_files(apis: Path) -> list[Path]:
     return sorted((p for p in folder.iterdir() if p.name.endswith(".luau")), key=lambda p: p.name)
 
 
+def code_lines(text: str) -> list[str]:
+    """text's lines with block comments (--[[ ]], --[==[ ]==]) blanked, one
+    entry per line so numbers stay right: a declaration or tag inside one
+    is not seen by luau-lsp, so it does not count here either. Line
+    comments stay, since the doc tags live in them."""
+    lines, close = [], None
+    for line in text.splitlines():
+        kept, i = "", 0
+        while i <= len(line):
+            if close is not None:
+                end = line.find(close, i)
+                if end < 0:
+                    break
+                i, close = end + len(close), None
+                continue
+            start = line.find("--", i)
+            opened = BLOCK_OPEN.match(line, start + 2) if start >= 0 else None
+            if not opened:
+                kept += line[i:]
+                break
+            kept += line[i:start]
+            i, close = opened.end(), f"]{opened.group(1)}]"
+        lines.append(kept if kept.strip() else "")
+    return lines
+
+
 def check(apis: Path) -> list[str]:
     try:
         return _check(apis)
@@ -283,6 +312,13 @@ def _check(apis: Path) -> list[str]:
     for folder in sorted((p for p in apis.iterdir() if p.is_dir()), key=lambda p: p.name):
         if not folder.name.startswith("_") and folder.name not in keys:
             problems.append(f"apis/{folder.name}: not listed in apis.toml [sets]")
+    listed_defs = set(listed_files(idx, "shared")) | set(listed_files(idx, "test"))
+    for folder in sorted((p for p in apis.iterdir() if p.is_dir() and p.name.startswith("_") and p.name != "_fail"),
+                         key=lambda p: p.name):
+        for path in sorted(folder.rglob(f"*{SUFFIX}"), key=lambda p: p.as_posix()):
+            rel = path.relative_to(apis).as_posix()
+            if rel not in listed_defs:
+                problems.append(f"apis/{rel}: not in apis.toml `shared` or `test`, so no bundle has it")
     top = {"apis.toml", "_fail"} | keys | {PurePosixPath(rel).parts[0] for key in ("shared", "test") for rel in listed_files(idx, key)}
     problems.extend(case_problems(apis, top, "apis"))
     for svc in listed:
@@ -298,10 +334,10 @@ def _check(apis: Path) -> list[str]:
         if not exact_case(apis, path):
             problems.append(f"apis/{rel}: missing")
             continue
-        lines = path.read_text(encoding="utf-8").splitlines()
-        if lines[:1] != [STRICT]:
+        text = path.read_text(encoding="utf-8")
+        if text.splitlines()[:1] != [STRICT]:
             problems.append(f"apis/{rel}: the first line must be {STRICT}")
-        for number, line in enumerate(lines, 1):
+        for number, line in enumerate(code_lines(text), 1):
             if re.match(r"\s*declare\s+class\b", line):
                 problems.append(f"apis/{rel}:{number}: Luau no longer parses `declare class`; write `declare extern type <Name> with`")
     for svc in listed:
@@ -340,8 +376,18 @@ def clashes(names: list[str], where: str) -> list[str]:
     return problems
 
 
+def reserved(names: list[str], where: str) -> list[str]:
+    """Names Windows cannot hold (aux.luau, CON, com1.d.luau): Linux makes
+    them, Windows cannot check them out."""
+    return [f"{where}/{name}: Windows cannot hold a file or folder named {name.split('.')[0]}"
+            for name in sorted(names) if name.split(".")[0].strip().casefold() in RESERVED]
+
+
 def folder_clashes(folder: Path, where: str) -> list[str]:
-    return clashes([p.name for p in folder.iterdir()], where) if folder.is_dir() else []
+    if not folder.is_dir():
+        return []
+    names = [p.name for p in folder.iterdir()]
+    return clashes(names, where) + reserved(names, where)
 
 
 def check_shape(where: str, meta: dict, services: set[str]) -> list[str]:
@@ -402,6 +448,12 @@ def check_shape(where: str, meta: dict, services: set[str]) -> list[str]:
                 problems.append(f"{head} plain must be a non-empty string")
             elif any(name != param for name in PLACEHOLDER.findall(text)):
                 problems.append(f"{head} plain may fill in only {{{param}}}")
+    shown = set(PLACEHOLDER.findall(meta["plain"])) if isinstance(meta.get("plain"), str) else set()
+    for param, spec in params.items():
+        own = spec.get("plain")
+        if param not in shown and not (isinstance(own, str) and f"{{{param}}}" in own):
+            problems.append(f"{at}: [params.{param}] is in no prompt: name {{{param}}} in the service's plain, "
+                            f"or give [params.{param}] a plain that does")
     if isinstance(meta.get("plain"), str):
         for name in PLACEHOLDER.findall(meta["plain"]):
             if name not in params:
@@ -477,7 +529,7 @@ def check_file(apis: Path, path: Path, key: str, scopes: dict[str, set[str]], us
         if tagged_signal:
             problems.append(f"apis/{rel}:{tagged_signal}: @signal is not in the doc comment of a member")
 
-    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+    for number, line in enumerate(code_lines(path.read_text(encoding="utf-8")), 1):
         if TYPE_START.match(line):
             in_type, previous = True, ""
         elif TYPE_END.match(line):
@@ -573,7 +625,7 @@ def test_only_probes(apis: Path) -> list[tuple[str, str]]:
         path = apis / rel
         if not path.is_file():
             continue
-        for line in path.read_text(encoding="utf-8").splitlines():
+        for line in code_lines(path.read_text(encoding="utf-8")):
             value, kind = TEST_GLOBAL.match(line), TEST_TYPE.match(line)
             if value:
                 name = value.group(1) or value.group(2)

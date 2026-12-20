@@ -15,6 +15,10 @@ export type Folder = {
 	Trusted: boolean,
 	--- Live threads in it.
 	Threads: number,
+	--- Those live threads, oldest first, as handles. Without sessions:read
+	--- only their Id can be read, which is enough for Window:OpenSession:
+	--- the worktrees plugin opens a live thread that has no window.
+	Sessions: { Session },
 }
 
 declare extern type Workspace with

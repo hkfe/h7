@@ -53,9 +53,16 @@ export type ToolCall = {
 	Kind: ToolKind,
 	--- "Run", "Read", "Edit", "Task"...
 	Verb: string,
-	--- What it works on: a command's first line, a relative path, a URL.
+	--- What it works on, for display: a command's first line, a relative
+	--- path, a URL. Never match a policy on it; use Subjects.
 	Target: string,
-	--- The raw input, read-only. Prefer Kind/Verb/Target.
+	--- What approval patterns match, in full: for a command, the whole
+	--- command, then each part split at ;, &, | and line breaks, trimmed;
+	--- for a file tool, its path with \ read as /; for a web fetch, the
+	--- URL's host, lowercased. {} for any other tool. The approvals
+	--- plugin's v1 matcher sees the same texts, so policy is unchanged.
+	Subjects: { string },
+	--- The raw input, read-only. Prefer Kind/Verb/Subjects.
 	Input: any,
 	--- Set for a call made inside a subagent.
 	AgentId: string?,

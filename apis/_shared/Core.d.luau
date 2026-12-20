@@ -167,12 +167,14 @@ export type Timer = Handle & {
 }
 
 --- A secret setting's value, which the plugin never sees. Only Net accepts it,
---- as a header value, for the hosts the setting lists.
+--- as a header value, for the hosts the setting lists. Opaque: only
+--- Secrets:Get makes one, so a table with a Format function is not a Secret.
 --- @since 2.0
-export type Secret = {
+declare extern type Secret with
 	--- "Bearer {}" wraps the value; returns another Secret.
-	Format: (self: Secret, pattern: string) -> Secret,
-}
+	--- @since 2.0
+	function Format(self, pattern: string): Secret
+end
 
 --- JSON data as plugins store, send and receive it. h7.null and h7:Array()
 --- round-trip null and []. nil is not JSON: write h7.null (a JsonNull) for

@@ -11,7 +11,7 @@ plain = "Your threads"
 primitive = "server/h7-core/src/session.rs + h7-server SessionList port (exists; reactive layer to build)"
 
 [scopes.read]
-plain = "Sees your threads: their folder, model, state and what the agent does"
+plain = "Sees your threads: their folder, model, state and what the agent does, and reads your messages and the agent's replies, including messages queued but not sent yet"
 
 [scopes.drive]
 plain = "Sends messages to your threads, stops them and changes their model or mode"

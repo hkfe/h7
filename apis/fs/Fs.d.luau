@@ -1,6 +1,16 @@
 --!strict
 -- Fs: files under the paths plugin.toml lists. H7's secrets.toml is never
 -- readable. Paths are compared after resolving . and .. and symlinks.
+--
+-- Write never writes, whatever write lists, to a path that would get a
+-- plugin past the approval gate (spec 9.4) or run code later:
+--   - H7's home (<home>, config.toml with its [approvals] allow list),
+--     except the plugin's own $data;
+--   - a .claude/ folder, in any folder or in the user's home (claude reads
+--     its allow rules there before H7's gate sees a call);
+--   - a folder's .h7/;
+--   - .git/config and .git/hooks/ of any repository.
+-- Those writes fail with h7/fs_denied.
 
 --- @since 2.0
 export type DirEntry = { Name: string, Dir: boolean, Size: number }
@@ -16,7 +26,8 @@ declare extern type Fs with
 	--- @scope read
 	--- @since 2.0
 	function List(self, dir: string): { DirEntry }?
-	--- Atomic: the old file stays if the disk is full.
+	--- Atomic: the old file stays if the disk is full. Fails with
+	--- h7/fs_denied outside write, and on the paths the header lists.
 	--- @scope write
 	--- @since 2.0
 	function Write(self, path: string, text: string): (boolean, H7Error?)

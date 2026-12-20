@@ -447,6 +447,109 @@ class LayoutTest(unittest.TestCase):
         self.assertEqual(meta["params"]["read"]["plain"], "reads {read}")
         self.assertEqual(meta["params"]["write"]["plain"], "writes {write}")
 
+    def test_fs_write_refuses_paths_past_the_gate(self):
+        # Spec 9.4: claude reads its own allow rules (.claude/, launched with
+        # project settings) and H7's [approvals] before the gate sees a call.
+        header = (APIS / "fs" / "Fs.d.luau").read_text(encoding="utf-8")
+        for words in ("H7's home", "except the plugin's own $data", "a .claude/ folder, in any folder or in the user's home",
+                      "a folder's .h7/", ".git/config and .git/hooks/", "h7/fs_denied"):
+            self.assertIn(words, header)
+        self.assertIn("--- h7/fs_denied outside write, and on the paths the header lists.",
+                      tags("fs/Fs.d.luau", "declare extern type Fs with")["Write"])
+
+    def test_surface_keys_never_take_reserved_keys(self):
+        # Input:Map and Plugins:Rebind refuse them; surfaces do too, and a
+        # saver's any-key still lets quit and interrupt run.
+        text = (APIS / "ui" / "UI.d.luau").read_text(encoding="utf-8")
+        keys = text[text.index("--- Keys handled while a surface has focus"):text.index("export type SurfaceKeys")]
+        self.assertNotIn('"ctrl+d"', keys)
+        self.assertNotIn('"ctrl+c"', keys)
+        for words in ("is never", "a surface key, as with Map and Rebind", "core's action runs"):
+            self.assertIn(words, keys)
+        spec = " ".join(line.strip() for line in block("ui/UI.d.luau", "export type ScreenSpec = {"))
+        for words in ("ctrl+c, ctrl+d", "screen and still runs its own action", "quit and interrupt always"):
+            self.assertIn(words, spec)
+        reserved = " ".join(tags("input/Input.d.luau", "declare extern type Input with")["Map"])
+        self.assertIn("ctrl+c, ctrl+d", reserved)
+
+    def test_tool_call_subjects_match_the_approvals_plugin(self):
+        # Spec 16.2: approvals v2 matches on the canonical call, unchanged in
+        # policy. Target is a command's first line; Subjects is every text
+        # the v1 matcher globs, so a deny on line 2 still matches.
+        import fnmatch
+        import re
+        fields = block("sessions/Sessions.d.luau", "export type ToolCall = {")
+        self.assertIn("\tSubjects: { string },", fields)
+        doc = " ".join(line.strip().removeprefix("--- ") for line in fields if line.strip().startswith("---"))
+        self.assertIn("the whole command, then each part split at ;, &, | and line breaks, trimmed", doc)
+        self.assertIn("Never match a policy on it; use Subjects.", doc)
+        plugin = (ROOT / "plugin-registry" / "approvals" / "init.luau").read_text(encoding="utf-8")
+        self.assertIn('string.gmatch(input.command, "[^;&|\\n]+")', plugin)
+
+        def subjects(command: str) -> list[str]:
+            # The rule Subjects documents.
+            parts = [part.strip() for part in re.split(r"[;&|\n]", command)]
+            return [command, *(p for p in parts if p and p != command)]
+
+        command = "git status\nrm -rf build"
+        target = command.splitlines()[0]
+        self.assertFalse(fnmatch.fnmatchcase(target, "rm -rf *"))
+        self.assertTrue(any(fnmatch.fnmatchcase(text, "rm -rf *") for text in subjects(command)))
+        self.assertEqual(subjects("a && b | c; d"), ["a && b | c; d", "a", "b", "c", "d"])
+
+    def test_worktrees_can_open_a_live_thread(self):
+        # P-WT-02: Enter opens a live thread with no window, and the planned
+        # grants have workspace and windows:drive but not sessions:read.
+        fields = [line.strip() for line in block("workspace/Workspace.d.luau", "export type Folder = {")]
+        self.assertIn("Sessions: { Session },", fields)
+        self.assertIn("--- only their Id can be read, which is enough for Window:OpenSession:", fields)
+        session = tags("sessions/Sessions.d.luau", "declare extern type Session with")
+        self.assertNotIn("--- @scope read", session["Id"])
+        self.assertIn("\tfunction OpenSession(self, session: Session): ()",
+                      (APIS / "windows" / "Windows.d.luau").read_text(encoding="utf-8").splitlines())
+
+    def test_sessions_read_prompt_names_messages(self):
+        # read also gives Queued, UserSent, TextFinished and ThinkingFinished.
+        meta = tomllib.loads((APIS / "sessions" / "service.toml").read_text(encoding="utf-8"))
+        plain = meta["scopes"]["read"]["plain"]
+        for words in ("reads your messages", "the agent's replies", "queued but not sent yet"):
+            self.assertIn(words, plain)
+        text = (APIS / "sessions" / "Sessions.d.luau").read_text(encoding="utf-8")
+        for member in ("Queued", "UserSent", "TextFinished", "ThinkingFinished"):
+            self.assertIn(f"\t{member}:", text)
+
+    def test_secret_is_opaque_and_per_plugin(self):
+        core = (APIS / "_shared" / "Core.d.luau").read_text(encoding="utf-8")
+        self.assertIn("declare extern type Secret with", core)
+        self.assertNotIn("export type Secret", core)
+        doc = " ".join(tags("secrets/Secrets.d.luau", "declare extern type Secrets with")["Get"])
+        for words in ("this plugin's own secret settings", "another plugin's secrets are out of"):
+            self.assertIn(words, doc)
+        self.assertIn("secret-is-opaque.luau", {p.name for p in apis_bundle.fail_files(APIS)})
+
+    def test_saver_uses_the_lasting_idle_trigger(self):
+        # Windows.Opened misses windows open before an install or reload.
+        example = (APIS / "ui" / "examples" / "saver.luau").read_text(encoding="utf-8")
+        self.assertIn("Input:Idle({", example)
+        self.assertNotIn("Windows.Opened", example)
+
+    def test_typed_storage_example_matches_its_store(self):
+        # The header declares titles as a thread record that needs at_ms.
+        header = (APIS / "storage" / "Storage.d.luau").read_text(encoding="utf-8")
+        self.assertIn('scope = "thread"', header)
+        self.assertIn('at_ms = "number"', header)
+        example = (APIS / "storage" / "examples" / "typed.luau").read_text(encoding="utf-8")
+        self.assertIn("at_ms: number", example)
+        self.assertIn("at_ms = now", example)
+        self.assertIn("titles:Set(session,", example)
+        self.assertNotIn('titles:Get("")', example)
+        self.assertNotIn('titles:Set("",', example)
+
+    def test_contributing_names_the_theme_python_rule(self):
+        # changes.py runs the python tests for the TUI palette.
+        text = (ROOT / "CONTRIBUTING.md").read_text(encoding="utf-8")
+        self.assertIn("`src/ui/theme.ts`: python too", text)
+
 
 class CheckTest(unittest.TestCase):
     """What check() refuses, on a fixture."""
@@ -799,6 +902,55 @@ class CheckMoreTest(unittest.TestCase):
         names = [p.name for p in apis_bundle.service_files(self.root, apis_bundle.services(self.root)[0])]
         self.assertEqual(names, ["UI.d.luau", "View.d.luau", "a.d.luau"])
 
+    def test_block_comments_are_not_declarations(self):
+        # A tagged copy inside --[[ ]] must not cover the live, untagged one.
+        live = LOG.replace("\t--- @scope write\n", "")
+        commented = "--[[\ndeclare extern type Old with\n\t--- @scope write\n\t--- @since 2.0\n\tfunction Put(self): ()\nend\n]]\n"
+        write(self.root, "log/Log.d.luau", live + commented)
+        self.assertProblem("'write' has no `--- @scope write`")
+        write(self.root, "log/Log.d.luau", live + commented.replace("--[[", "--[==[").replace("]]", "]==]"))
+        self.assertProblem("'write' has no `--- @scope write`")
+        write(self.root, "log/Log.d.luau", LOG + "--[[ declare class Old ]]\n")
+        self.assertEqual(self.problems(), [])
+
+    def test_code_lines_keep_numbers_and_line_comments(self):
+        lines = apis_bundle.code_lines("a --[[ x\ny ]] b\n--- @since 2.0\nc -- d\n--[=[ ]] ]=] e")
+        self.assertEqual(lines, ["a ", " b", "--- @since 2.0", "c -- d", " e"])
+
+    def test_every_param_reaches_a_prompt(self):
+        # A parameter named in no plain drops out of the consent prompt.
+        hosts = '[params.hosts]\ntype = "hosts"\nrequired = true\n'
+        write(self.root, "log/Log.d.luau", LOG.replace("\t--- @signal\n", "\t--- @scope hosts\n\t--- @signal\n"))
+        write(self.root, "log/service.toml", LOG_TOML + hosts)
+        self.assertProblem("[params.hosts] is in no prompt")
+        write(self.root, "log/service.toml", LOG_TOML + hosts + 'plain = "to {hosts}"\n')
+        self.assertEqual(self.problems(), [])
+        write(self.root, "log/service.toml", LOG_TOML.replace('plain = "Logs"', 'plain = "Logs to {hosts}"') + hosts)
+        self.assertEqual(self.problems(), [])
+
+    def test_windows_reserved_names(self):
+        # Linux makes aux.luau; Windows cannot check it out.
+        self.assertEqual(apis_bundle.reserved(["aux.luau", "a.luau", "CON", "com1.d.luau", "lpt9", "com0.luau", "auxx.luau"],
+                                              "apis/ui/examples"),
+                         ["apis/ui/examples/CON: Windows cannot hold a file or folder named CON",
+                          "apis/ui/examples/aux.luau: Windows cannot hold a file or folder named aux",
+                          "apis/ui/examples/com1.d.luau: Windows cannot hold a file or folder named com1",
+                          "apis/ui/examples/lpt9: Windows cannot hold a file or folder named lpt9"])
+        try:
+            write(self.root, "ui/examples/aux.luau", "--!strict\n")
+        except OSError:
+            return  # Windows: it cannot be made, which is the point
+        self.assertProblem("apis/ui/examples/aux.luau", "Windows cannot hold")
+
+    def test_unlisted_shared_and_test_definitions(self):
+        # In no bundle, so luau-lsp never sees them.
+        write(self.root, "_shared/More.d.luau", "not luau\n")
+        self.assertProblem("apis/_shared/More.d.luau", "not in apis.toml `shared` or `test`")
+        write(self.root, "_test/Extra.d.luau", "--!strict\n")
+        self.assertProblem("apis/_test/Extra.d.luau", "not in apis.toml")
+        write(self.root, "_other/X.d.luau", "--!strict\n")
+        self.assertProblem("apis/_other/X.d.luau", "not in apis.toml")
+
 
 class BundleTest(unittest.TestCase):
     def setUp(self):
@@ -846,6 +998,14 @@ class BundleTest(unittest.TestCase):
     def test_each_test_only_name_is_probed(self):
         # A leaked describe would pass a probe that only looks for H7Test.
         probes = dict(apis_bundle.test_only_probes(APIS))
+        # The harness inventory, written out here rather than read from
+        # _test: a name moved to _shared drops out of the probes and of
+        # this list's match, so the move is caught.
+        self.assertEqual(sorted(probes), sorted([
+            "describe", "it", "beforeEach", "expect", "H7Test",
+            "Expectation", "FakeSessionSpec", "FakeSession", "FakeSubagent", "FakeWindow", "FakeClock",
+            "ModelMock", "ExecMock", "NetMock", "GitMock", "H7TestHarness",
+        ]))
         for name in ("describe", "it", "beforeEach", "expect", "H7Test"):
             self.assertEqual(probes[name], f"--!strict\nlocal _ = {name}\n")
         for name in ("H7TestHarness", "FakeWindow", "Expectation"):
