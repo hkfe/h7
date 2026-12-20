@@ -98,6 +98,10 @@ export class Composer {
   private sent: Sent[] = []
   /** Position in `sent` while recalling. */
   private recall: number | undefined
+  /** The message last recalled, while the input holds it, edited or not (see `recalledKept`). */
+  private recalled: Sent | undefined
+  /** Its `/` menu pick, kept while its command is (see `recalledPick`). */
+  private recallPick: string | undefined
   /** Large pastes and images: the placeholder in `text` and what it stands for. */
   private pastes: Chip[] = []
   /** The width the composer was last laid out at, for Up and Down. */
@@ -120,6 +124,8 @@ export class Composer {
     this._text = text
     this.cursor = text.length
     this.recall = undefined
+    this.recalled = undefined
+    this.recallPick = undefined
     this.pastes = []
   }
 
@@ -146,6 +152,8 @@ export class Composer {
     this._text = draft.text
     this.cursor = Math.min(draft.cursor, draft.text.length)
     this.recall = undefined
+    this.recalled = undefined
+    this.recallPick = undefined
     this.pastes = [...draft.pastes]
   }
 
@@ -164,19 +172,24 @@ export class Composer {
   takeMessage(picked?: string, draft = this.save()): { text: string; images: Image[] } {
     const { text, images } = this.message()
     const present = this.pastes.filter((p) => this._text.includes(p.label))
-    // A kept draft sent (recalled with Up): it is a sent message now, not kept twice.
-    this.sent = this.sent.filter((e) => !(e.kept && e.draft && sameDraft(e.draft, draft)))
+    // A kept draft sent (recalled with Up): it is a sent message now, not
+    // kept twice. Only that one: another the same is another thread's.
+    const kept = this.recalledEntry()
+    if (kept) this.sent = this.sent.filter((e) => e !== kept)
     if (text.trim().length > 0) this.remember({ text: this._text, chips: present, picked, draft })
     this._text = ""
     this.cursor = 0
     this.recall = undefined
+    this.recalled = undefined
+    this.recallPick = undefined
     this.pastes = []
     return { text, images }
   }
 
   /**
    * Keeps `draft`, a message not sent, for recall as the newest (once: the
-   * same message, see `sameDraft`, is not kept twice). Up in an empty input
+   * entry `takeMessage` made of this very draft goes; another the same,
+   * from another thread, stays as it is). Up in an empty input
    * brings it back, images too, however many are sent after it. A message
    * being recalled stays in the input, still recalled.
    */
@@ -184,8 +197,10 @@ export class Composer {
     if (draft.text.trim().length === 0) return
     const chips = draft.pastes.filter((p) => draft.text.includes(p.label))
     const recalled = this.recall === undefined ? undefined : this.sent[this.recall]
-    this.sent = this.sent.filter((e) => !(e.draft && sameDraft(e.draft, draft)))
+    this.sent = this.sent.filter((e) => e.draft !== draft)
     this.remember({ text: draft.text, chips, picked, draft, kept: true })
+    // The one last recalled was this draft's entry: it is the new one now.
+    if (this.recalled && !this.sent.includes(this.recalled)) this.recalled = this.sent[this.sent.length - 1]
     if (!recalled) return
     const at = this.sent.indexOf(recalled)
     if (at >= 0) this.recall = at
@@ -196,9 +211,30 @@ export class Composer {
     }
   }
 
-  /** The `/` menu pick of the sent message recalled and not edited, if any. */
+  /**
+   * The `/` menu pick of the sent message recalled, if any: kept while it
+   * is edited (arguments typed after the command), as long as it still
+   * starts with the command picked.
+   */
   recalledPick(): string | undefined {
-    return this.recall === undefined ? undefined : this.sent[this.recall]?.picked
+    if (this.recall !== undefined) return this.sent[this.recall]?.picked
+    return this.recallPick
+  }
+
+  /** The draft kept (see `keep`) that the input holds, recalled with its text as it was, if any. */
+  recalledKept(): Draft | undefined {
+    return this.recalledEntry()?.draft
+  }
+
+  private recalledEntry(): Sent | undefined {
+    const entry = this.recall === undefined ? this.recalled : this.sent[this.recall]
+    return entry?.kept && entry.text === this._text ? entry : undefined
+  }
+
+  /** An edit: the text is no longer the recalled message's; its pick goes once its command does. */
+  private edited() {
+    this.recall = undefined
+    if (this.recallPick !== undefined && /^\/(\S+)/.exec(this._text)?.[1] !== this.recallPick) this.recallPick = undefined
   }
 
   /**
@@ -262,7 +298,7 @@ export class Composer {
     const from = Math.max(0, this.cursor - count)
     this._text = this._text.slice(0, from) + text + this._text.slice(this.cursor)
     this.cursor = from + text.length
-    this.recall = undefined
+    this.edited()
   }
 
   /** Inserts pasted text; a large paste goes in as one placeholder, sent as the text it stands for. */
@@ -282,15 +318,19 @@ export class Composer {
 
   insert(raw: string) {
     const text = normalize(raw)
-    this.recall = undefined
     // Never into a chip: that would break its label, and lose what it stands for.
     this.settle()
     this._text = this._text.slice(0, this.cursor) + text + this._text.slice(this.cursor)
     this.cursor += text.length
+    this.edited()
   }
 
   backspace() {
-    this.recall = undefined
+    this.eraseBack()
+    this.edited()
+  }
+
+  private eraseBack() {
     // A chip the cursor ends, or is inside, goes whole.
     const chip = this.chipAt((a, b) => this.cursor > a && this.cursor <= b)
     if (chip) {
@@ -307,7 +347,11 @@ export class Composer {
   }
 
   delete() {
-    this.recall = undefined
+    this.eraseForward()
+    this.edited()
+  }
+
+  private eraseForward() {
     // A chip the cursor starts, or is inside, goes whole.
     const chip = this.chipAt((a, b) => this.cursor >= a && this.cursor < b)
     if (chip) {
@@ -384,6 +428,8 @@ export class Composer {
     else next = this.recall < last ? this.recall + 1 : undefined
     this.recall = next
     const entry = next === undefined ? undefined : this.sent[next]!
+    this.recalled = entry
+    this.recallPick = entry?.picked
     this._text = entry?.text ?? ""
     this.pastes = entry ? [...entry.chips] : []
     this.cursor = this._text.length

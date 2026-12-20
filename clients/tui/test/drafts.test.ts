@@ -16,7 +16,8 @@ const user = (text: string): Event => ({ kind: "user", text })
 
 /**
  * An app on a fake server: `session.open` answers at once (a new chat
- * waits while `holdNew` is set; `ui.load` while `holdUi` is); a
+ * waits while `holdNew` is set, a thread named while `holdOpen` is;
+ * `ui.load` while `holdUi` is); a
  * `session.send` waits for the test. As h7-server does, a new chat nobody
  * wrote in ends when the window leaves it.
  */
@@ -24,8 +25,8 @@ function fake() {
   const runs: Record<string, unknown>[] = []
   const sends: { request: Record<string, unknown>; settle: (error?: Error) => void }[] = []
   const transcripts: Record<string, Event[]> = {}
-  const held: { news: (() => void)[]; ui: (() => void)[] } = { news: [], ui: [] }
-  const hold = { holdNew: false, holdUi: false }
+  const held: { news: (() => void)[]; opens: (() => void)[]; ui: (() => void)[] } = { news: [], opens: [], ui: [] }
+  const hold = { holdNew: false, holdOpen: false, holdUi: false }
   let fresh = 0
   let on: string | undefined
   const used = new Set<string>()
@@ -66,6 +67,7 @@ function fake() {
           return result
         }
         if (!asked && hold.holdNew) return new Promise((resolve) => held.news.push(() => resolve(open() as never)))
+        if (asked && hold.holdOpen) return new Promise((resolve) => held.opens.push(() => resolve(open() as never)))
         return Promise.resolve(open())
       }
       if (r.type === "command.run") {
@@ -197,8 +199,8 @@ test("a failed send in the shown thread comes back into the input", async () => 
   await waitFor(() => app.composer.text() === "try again", "the draft back")
 })
 
-test("a send to a thread closed meanwhile comes back in the new chat the window moved on to", async () => {
-  const { app, sends, end } = fake()
+test("a send to a thread closed meanwhile comes back in the new chat the window moved on to, behind the guard", async () => {
+  const { app, sends, end, advance } = fake()
   await app.openSession("s1")
   type(app, "do not lose me")
   press(app, "enter")
@@ -207,6 +209,14 @@ test("a send to a thread closed meanwhile comes back in the new chat the window 
   sends[0]!.settle(Object.assign(new Error("no such session"), { code: "not_found" }))
   await waitFor(() => app.session?.session_id === "new1", "the new chat")
   await waitFor(() => app.composer.text() === "do not lose me", "the draft back")
+  // A second press of the Enter that sent it does not send it to the new chat unseen.
+  press(app, "enter")
+  await Bun.sleep(5)
+  expect(sends.length).toBe(1)
+  advance(GUARD_MS)
+  press(app, "enter")
+  await waitFor(() => sends.length === 2, "the second send")
+  expect(sends[1]!.request).toMatchObject({ session_id: "new1", text: "do not lose me" })
 })
 
 const notFound = () => Object.assign(new Error("no such session"), { code: "not_found" })
@@ -372,7 +382,7 @@ test("the exit print has pasted text in full, not its placeholder", async () => 
 })
 
 test("a failed send of Claude's command picked in the / menu still goes to Claude when sent again", async () => {
-  const { app, sends, runs } = fake()
+  const { app, sends, runs, advance } = fake()
   await app.openSession("s1")
   await waitFor(() => app.commands.length > 0, "the commands")
   type(app, "/status")
@@ -382,6 +392,7 @@ test("a failed send of Claude's command picked in the / menu still goes to Claud
   await waitFor(() => sends.length === 1, "the send")
   sends[0]!.settle(new Error("connection lost"))
   await waitFor(() => app.composer.text() === "/status", "the draft back")
+  advance(GUARD_MS)
   press(app, "enter")
   await waitFor(() => sends.length === 2, "the second send")
   expect(runs).toEqual([])
@@ -796,4 +807,147 @@ test("the exit print keeps a closed thread's screenshot that shows as the input'
   await waitFor(() => notices(app).some((n) => n.includes("closed thread (/w/s1)")), "the notice")
   app.composer.attach(png("MINE"))
   expect(app.draft()).toBe("[/w/s2]\n[Image #1]\n\n[/w/s1]\n[Image #1]")
+})
+
+test("keys paste detection holds when the window switches go to the thread they were typed in", async () => {
+  const { app, advance } = fake()
+  await app.openSession("s1")
+  app.input(char("x"))
+  await app.openSession("s2")
+  advance(1000)
+  app.tick()
+  expect(app.composer.text()).toBe("")
+  await app.openSession("s1")
+  expect(app.composer.text()).toBe("x")
+})
+
+test("keys held when a draft is put back do not lift its guard", async () => {
+  const { app, sends, advance } = fake()
+  await app.openSession("s1")
+  type(app, "not yet")
+  await app.openSession("s2")
+  app.input(char("y"))
+  await app.openSession("s1")
+  advance(100)
+  app.tick()
+  expect(app.composer.text()).toBe("not yet")
+  press(app, "enter")
+  await Bun.sleep(5)
+  expect(sends.length).toBe(0)
+  advance(GUARD_MS)
+  await app.openSession("s2")
+  expect(app.composer.text()).toBe("y")
+})
+
+test("a draft put back has the menu row typing it would highlight, not the row another input left", async () => {
+  const { app, runs, advance, commandsFor } = fake()
+  const both: Command[] = [
+    { name: "mode", description: "", source: "script", runs: true },
+    { name: "model", description: "", source: "script", runs: true },
+  ]
+  commandsFor.s1 = both
+  commandsFor.s2 = both
+  await app.openSession("s1")
+  await waitFor(() => app.commands.length === 2, "the commands")
+  type(app, "/mode")
+  await app.openSession("s2")
+  type(app, "/mo")
+  press(app, "down")
+  expect(app.menu()![app.menuSelected]!.name).toBe("model")
+  await app.openSession("s1")
+  await Bun.sleep(5)
+  expect(app.composer.text()).toBe("/mode")
+  advance(GUARD_MS)
+  press(app, "enter")
+  await waitFor(() => runs.length === 1, "the command")
+  expect(runs[0]).toMatchObject({ name: "mode" })
+})
+
+test("two threads' identical drafts are two: sending one keeps the other in the exit print", async () => {
+  const { app, sends, end } = fake()
+  await app.openSession("s1")
+  type(app, "same")
+  await app.openSession("s3")
+  type(app, "same")
+  await app.openSession("s2")
+  end("s1")
+  end("s3")
+  await waitFor(() => notices(app).filter((n) => n.includes("closed thread")).length === 2, "the notices")
+  press(app, "up")
+  press(app, "enter")
+  await waitFor(() => sends.length === 1, "the send")
+  expect(app.draft()).toBe("[/w/s1]\nsame")
+})
+
+test("a recalled command picked for Claude still goes to Claude once arguments are typed", async () => {
+  const { app, sends, runs, end } = fake()
+  await app.openSession("s1")
+  await waitFor(() => app.commands.length > 0, "the commands")
+  type(app, "/status")
+  press(app, "down")
+  press(app, "tab")
+  await app.openSession("s2")
+  end("s1")
+  await waitFor(() => notices(app).some((n) => n.includes("closed thread (/w/s1)")), "the notice")
+  press(app, "up")
+  expect(app.composer.text()).toBe("/status ")
+  type(app, "now")
+  press(app, "enter")
+  await waitFor(() => sends.length === 1, "the send")
+  expect(sends[0]!.request).toMatchObject({ text: "/status now" })
+  expect(runs).toEqual([])
+})
+
+test("a thread picked while the connection comes back is shown, even when its reply comes after the UI loads", async () => {
+  const { app, hold, held } = fake()
+  await app.openSession("s1")
+  hold.holdUi = true
+  app.lost()
+  const back = app.reconnected()
+  await waitFor(() => held.ui.length === 1, "the reconnect")
+  hold.holdOpen = true
+  const pick = app.openSession("s2")
+  await waitFor(() => held.opens.length === 1, "the pick")
+  hold.holdOpen = false
+  hold.holdUi = false
+  held.ui[0]!()
+  await Bun.sleep(5)
+  held.opens[0]!()
+  await pick
+  await back
+  expect(app.session?.session_id).toBe("s2")
+  expect(app.reconnecting).toBe(false)
+})
+
+test("a message that comes after the last paint of a thread left shows as new below when it is shown again", async () => {
+  const { app, transcripts, emit } = fake()
+  transcripts.s1 = Array.from({ length: 50 }, (_, i) => user(`line ${i}`))
+  await app.openSession("s1")
+  app.scroll.window(100, 10, app.transcript.changes)
+  app.scroll.by(-30)
+  emit("s1", user("before the paint"))
+  await app.openSession("s2")
+  transcripts.s1 = [...transcripts.s1, user("before the paint")]
+  await app.openSession("s1")
+  app.scroll.window(102, 10, app.transcript.changes)
+  expect(app.scroll.newBelow).toBe(true)
+})
+
+test("a draft put back highlights its command in its own thread's list, not the one shown before", async () => {
+  const { app, runs, advance, commandsFor } = fake()
+  const deploy: Command = { name: "deploy", description: "", source: "script", runs: true }
+  const prod: Command = { name: "deploy-prod", description: "", source: "script", runs: true }
+  commandsFor.s1 = [deploy, prod]
+  commandsFor.s2 = [prod]
+  await app.openSession("s1")
+  await waitFor(() => app.commands.length === 2, "s1's commands")
+  type(app, "/deploy")
+  await app.openSession("s2")
+  await waitFor(() => app.commands.length === 1, "s2's commands")
+  await app.openSession("s1")
+  await waitFor(() => app.commands.length === 2, "s1's commands again")
+  advance(GUARD_MS)
+  press(app, "enter")
+  await waitFor(() => runs.length === 1, "the command")
+  expect(runs[0]).toMatchObject({ name: "deploy" })
 })

@@ -125,7 +125,7 @@ export class Transcript {
   /** Short labels scripts gave thoughts, by the thought's id, with their style (a fade in, say). */
   labels = new Map<string, Label>()
   private cache = new Map<Item, { key: string; lines: Line[] }>()
-  /** Counts what came: events, notices, records. Unfolding or a resize does not count. */
+  /** Counts what came: the chat's events, notices, records. Unfolding, a resize or a status does not count. */
   changes = 0
   /** Items the window added (notices, help, records), not the server's: a replay of the chat lacks them. */
   private own = new WeakSet<Item>()
@@ -135,7 +135,6 @@ export class Transcript {
 
   /** Applies a server event; `now` when it comes live, to time tools and thoughts. */
   apply(event: Event, now?: number) {
-    this.changes++
     // The server's last item: a notice of the window's own after a reply
     // still streaming does not cut it in two.
     const last = this.lastServer()
@@ -208,8 +207,10 @@ export class Transcript {
         this.items.push({ kind: "notice", text: event.reason, level: "info" })
         break
       default:
-        break
+        // Nothing of the chat changed (a status, usage).
+        return
     }
+    this.changes++
   }
 
   private lastServer(): Item | undefined {

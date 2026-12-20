@@ -70,3 +70,34 @@ test("a change after the count a position was put back at is new", () => {
   scroll.window(102, 20, 6, 80)
   expect(scroll.newBelow).toBe(true)
 })
+
+test("a view a selection held is put back held: the selection gone, it follows again", () => {
+  const scroll = new Scroll()
+  scroll.window(100, 20, 1, 80)
+  scroll.hold()
+  const spot = scroll.save()
+  scroll.reset()
+  scroll.restore(spot)
+  expect(scroll.window(100, 20, 1, 80)).toBe(80)
+  scroll.release()
+  expect(scroll.following).toBe(true)
+})
+
+test("a change since the last paint is new below in a position saved", () => {
+  const scroll = new Scroll()
+  scroll.window(100, 20, 1, 80)
+  scroll.by(-30)
+  expect(scroll.save(1).newBelow).toBe(false)
+  expect(scroll.save(2).newBelow).toBe(true)
+})
+
+test("a position put back and saved again before a paint has nothing new", () => {
+  const scroll = new Scroll()
+  scroll.window(100, 20, 1, 80)
+  scroll.by(-30)
+  const spot = scroll.save(1)
+  scroll.reset()
+  scroll.window(50, 20, 40, 80)
+  scroll.restore(spot, false, 3)
+  expect(scroll.save(3).newBelow).toBe(false)
+})

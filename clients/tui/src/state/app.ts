@@ -347,6 +347,8 @@ export class App {
   private stray: { label: string; draft: Draft }[] = []
   /** Threads that went while shown, and the new chat the window moved on to from each. */
   private movedTo = new Map<string, string>()
+  /** Attaches waiting for their reply (see `attach`). */
+  private attaching = new Set<Promise<void>>()
   private listeners: (() => void)[] = []
   readonly now: () => number
 
@@ -917,6 +919,16 @@ export class App {
    */
   private async attach(request: Extract<Request, { type: "session.open" }>, carry?: string, shown?: (session: SessionInfo) => void) {
     const n = ++this.attaches
+    const done = this.attachReply(request, n, carry, shown)
+    this.attaching.add(done)
+    try {
+      await done
+    } finally {
+      this.attaching.delete(done)
+    }
+  }
+
+  private async attachReply(request: Extract<Request, { type: "session.open" }>, n: number, carry?: string, shown?: (session: SessionInfo) => void) {
     await this.server.request(request, (reply) => {
       const id = reply.session.session_id
       const again = id === this.on
@@ -951,7 +963,10 @@ export class App {
     const drop = this.drops
     try {
       await this.loadUi()
-      // Read after the wait: a thread the user picked meanwhile is the one to open again.
+      // A thread the user picked meanwhile is the one to open again: its
+      // reply is waited for, not overtaken.
+      while (this.attaching.size > 0) await Promise.allSettled([...this.attaching])
+      if (drop !== this.drops) return
       const before = this.session
       const cwd = before?.cwd || this.cwd
       const chat = before?.chat_id
@@ -1011,6 +1026,10 @@ export class App {
    * again).
    */
   private show(session: SessionInfo, transcript: Event[], carry?: string) {
+    // Keys paste detection still holds were typed into the thread shown
+    // until now: they go there, not into the one shown next. The same
+    // thread again: a paste still coming goes on.
+    if (this.session?.session_id !== session.session_id) this.give(this.burst.flush())
     // Popups belong to the chat they were opened on: a box left open would
     // act for that chat from this one. They close, and their scripts hear it.
     const before = this.session
@@ -1112,16 +1131,10 @@ export class App {
     this.restoredFrom = Number.NEGATIVE_INFINITY
     const kept = this.parked.get(to)
     this.parked.delete(to)
-    // A draft put back waits out the guard before Enter sends it: a second
-    // press of the Enter that picked the thread must not send it unseen.
-    const refill = (draft: Draft, picked?: string) => {
-      this.restoreInput(draft, picked)
-      this.restoredFrom = this.now()
-    }
     if (carry || from === undefined) {
       if (!kept?.draft) return {}
       if (this.composer.isEmpty()) {
-        refill(kept.draft, kept.picked)
+        this.restoreInput(kept.draft, kept.picked)
         return {}
       }
       return { stray: { draft: kept.draft, label: kept.label, closed: false, picked: kept.picked } }
@@ -1129,14 +1142,14 @@ export class App {
     const left: Parked = {
       draft: this.composer.draft(),
       picked: this.pickedForClaude,
-      scroll: this.scroll.save(),
+      scroll: this.scroll.save(this.transcript.changes),
       expanded: new Set(this.expanded),
       own: this.transcript.ownItems(),
       marks: this.transcript.marks(),
       label: label(from),
     }
     if (!this.gone.has(from.session_id)) this.parked.set(from.session_id, left)
-    if (kept?.draft) refill(kept.draft, kept.picked)
+    if (kept?.draft) this.restoreInput(kept.draft, kept.picked)
     else {
       this.composer.clear()
       this.pickedForClaude = undefined
@@ -1147,12 +1160,18 @@ export class App {
 
   /**
    * Puts `draft` in the input, with its `/` menu pick: the menu's highlight
-   * goes to the picked command, so Enter sends it where it was picked to go.
+   * goes to the picked command, so Enter sends it where it was picked to
+   * go, else where typing the draft would put it (never a row another
+   * input left highlighted). It waits out the guard before Enter sends
+   * it: a second press of the Enter that picked the thread, or that sent
+   * the message, must not send it unseen.
    */
   private restoreInput(draft: Draft, picked?: string) {
     this.composer.restore(draft)
     this.pickedForClaude = picked
+    this.menuSelected = this.menuStart()
     this.highlightPick()
+    this.restoredFrom = this.now()
   }
 
   /** The `/` menu's highlight on the command picked for Claude, if one is. */
@@ -1245,12 +1264,17 @@ export class App {
       })
       // A reply after a switch lists the chat left's commands.
       if (this.session?.session_id !== sessionId) return
-      // The menu's highlight stays on the same command (one picked for Claude, say).
+      // The menu's highlight stays on the command the user moved it to (one
+      // picked for Claude, say); else it starts where typing puts it in
+      // this list (a draft put back was given the thread left's list).
       const entries = this.menu()
-      const was = entries?.[Math.min(this.menuSelected, entries.length - 1)]
+      const selected = entries ? Math.min(this.menuSelected, entries.length - 1) : -1
+      const moved = entries !== undefined && selected !== this.menuStart()
+      const was = moved ? entries[selected] : undefined
       this.commands = commands
       const at = was ? (this.menu() ?? []).findIndex((e) => e.name === was.name && e.source === was.source) : -1
       if (at >= 0) this.menuSelected = at
+      else if (!moved) this.menuSelected = this.menuStart()
       // A draft put back before this list came: its pick is found in this one.
       this.highlightPick()
       this.changed()
@@ -2280,7 +2304,9 @@ export class App {
     }
     const draft = this.composer.save()
     // One kept with nowhere to go and brought back with Up: it goes now.
-    this.stray = this.stray.filter((s) => !sameDraft(s.draft, draft))
+    // Only that one: another thread's the same is still not sent.
+    const recalled = this.composer.recalledKept()
+    if (recalled) this.stray = this.stray.filter((s) => s.draft !== recalled)
     // A message recalled with Up goes where it was picked to go.
     if (this.pickedForClaude === undefined) this.pickedForClaude = this.composer.recalledPick()
     const taken = this.composer.takeMessage(this.editing === undefined ? this.pickedForClaude : undefined, draft)

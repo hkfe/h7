@@ -6,10 +6,10 @@
 
 /**
  * A saved scroll position: the first row shown (none while following),
- * the rows the chat had, the width they were laid out at, and whether
- * new messages waited below.
+ * the rows the chat had, the width they were laid out at, whether new
+ * messages waited below, and whether a selection held it (see `hold`).
  */
-export type ScrollSpot = { top: number | undefined; total: number; width: number | undefined; newBelow: boolean }
+export type ScrollSpot = { top: number | undefined; total: number; width: number | undefined; newBelow: boolean; held: boolean }
 
 export class Scroll {
   /** The first row shown, while not following. */
@@ -121,9 +121,16 @@ export class Scroll {
     this.by(direction * Math.max(1, this.height - 2))
   }
 
-  /** Where the view is, to put back with `restore` (a chat shown again after another). */
-  save(): ScrollSpot {
-    return { top: this.top, total: this.total, width: this.width, newBelow: this.newBelow }
+  /**
+   * Where the view is, to put back with `restore` (a chat shown again
+   * after another). `changes`: the content's change count now; anything
+   * that came since the last `window` was not shown, so it is new below.
+   */
+  save(changes?: number): ScrollSpot {
+    // Put back and not shown since: the count `restore` was told is the last shown.
+    const shown = this.restored ? this.restoredChanges : this.changes
+    const came = this.top !== undefined && changes !== undefined && shown !== undefined && changes !== shown
+    return { top: this.top, total: this.total, width: this.width, newBelow: this.newBelow || came, held: this.held }
   }
 
   /**
@@ -140,6 +147,7 @@ export class Scroll {
     this.total = spot.total
     this.width = spot.width
     this.newBelow = spot.newBelow || came
+    this.held = spot.held
     this.restored = true
   }
 

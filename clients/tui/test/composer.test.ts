@@ -238,6 +238,38 @@ describe("recall history", () => {
     expect(c.text()).toBe("not sent")
   })
 
+  test("two drafts kept with the same text are two, each with its own pick", () => {
+    const c = new Composer()
+    c.keep({ text: "/status", cursor: 7, pastes: [] }, "status")
+    c.keep({ text: "/status", cursor: 7, pastes: [] })
+    c.up()
+    expect(c.recalledPick()).toBeUndefined()
+    c.up()
+    expect(c.text()).toBe("/status")
+    expect(c.recalledPick()).toBe("status")
+  })
+
+  test("a recalled command's pick stays while arguments are typed, and goes with the command", () => {
+    const c = new Composer()
+    c.keep({ text: "/status", cursor: 7, pastes: [] }, "status")
+    c.up()
+    c.insert(" now")
+    expect(c.recalledPick()).toBe("status")
+    for (let i = 0; i < 11; i++) c.backspace()
+    c.insert("/status now")
+    expect(c.recalledPick()).toBeUndefined()
+  })
+
+  test("a kept draft recalled and sent with its text as it was is not kept on", () => {
+    const c = new Composer()
+    c.keep({ text: "kept", cursor: 4, pastes: [] })
+    c.up()
+    // Delete at the end changes nothing.
+    c.delete()
+    c.takeMessage()
+    expect(c.recallSize().messages).toBe(1)
+  })
+
   test("a kept draft is never trimmed away, and keeps its images", () => {
     const c = new Composer()
     const image = { media_type: "image/png", data: "AAAA" }
