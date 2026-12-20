@@ -662,8 +662,9 @@ fn download(url: &str) -> Result<Vec<u8>, String> {
         .user_agent(concat!("h7/", env!("CARGO_PKG_VERSION")))
         .tls_config(tls);
     // This machine (the tests' fake server) is never behind a proxy;
-    // everything else uses the proxy in the environment (HTTPS_PROXY and
-    // the like). Windows' own proxy setting is not read.
+    // everything else uses the proxy in the environment (ALL_PROXY,
+    // HTTPS_PROXY and the like; SOCKS works too). Windows' own proxy
+    // setting is not read.
     if url.starts_with("http://127.0.0.1:") {
         config = config.proxy(None);
     }
