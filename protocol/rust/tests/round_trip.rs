@@ -133,8 +133,19 @@ fn client_messages() {
             session_id: "s1".into(),
             text: "hi".into(),
             attachments: None,
+            steer: false,
         },
         json!({"type":"session.send","id":6,"session_id":"s1","text":"hi"}),
+    );
+    check(
+        C::SessionSend {
+            id: 6,
+            session_id: "s1".into(),
+            text: "also this".into(),
+            attachments: None,
+            steer: true,
+        },
+        json!({"type":"session.send","id":6,"session_id":"s1","text":"also this","steer":true}),
     );
     check(
         C::SessionSend {
@@ -145,6 +156,7 @@ fn client_messages() {
                 media_type: "image/png".into(),
                 data: "iVBORw0K".into(),
             }]),
+            steer: false,
         },
         json!({"type":"session.send","id":7,"session_id":"s1","text":"what is in [Image #1]?",
                "attachments":[{"kind":"image","media_type":"image/png","data":"iVBORw0K"}]}),

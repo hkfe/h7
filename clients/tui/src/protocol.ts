@@ -12,7 +12,7 @@ export type ClientMessage =
   | { "type": "session.open", id: number, session_id?: string, chat_id?: string, cwd: string }
   | { "type": "session.detach", id: number, session_id: string }
   | { "type": "session.close", id: number, session_id: string }
-  | { "type": "session.send", id: number, session_id: string, text: string, attachments?: Array<Attachment> }
+  | { "type": "session.send", id: number, session_id: string, text: string, attachments?: Array<Attachment>, steer?: boolean }
   | { "type": "session.approve", id: number, session_id: string, request_id: string, decision: Decision, input?: unknown, reason?: string, scope?: ApproveScope }
   | { "type": "session.answer", id: number, session_id: string, request_id: string, answers: Record<string, string> }
   | { "type": "session.interrupt", id: number, session_id: string }

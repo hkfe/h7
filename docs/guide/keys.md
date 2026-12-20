@@ -10,7 +10,8 @@ description: The keys of the input, the chat, approvals and the command menu.
 
 | Key | What it does |
 | --- | --- |
-| Enter | send |
+| Enter | send (while Claude works, it is queued) |
+| Ctrl+Enter | steer: add it to the running turn where the CLI takes that; else it goes first in the queue (Claude Code: first in the queue for now) |
 | Shift+Enter, Ctrl+J | a new line |
 | Up, Down | recall what you sent |
 | Esc | stop the turn |

@@ -466,3 +466,16 @@ test("A short window shows fewer queued messages, and none with no room, where U
   press(w.app, "up")
   expect(w.app.queuePick).toBeUndefined()
 })
+
+test("ctrl+enter steers: the message goes with steer, Enter does not", async () => {
+  w = await world()
+  type(w.app, "slow")
+  press(w.app, "enter")
+  await waitFor(() => w.app.session?.busy === true, "the turn to start")
+  type(w.app, "also the docs")
+  press(w.app, key("enter", { ctrl: true }))
+  await waitFor(() => sent(w, "session.send").length === 2, "the steered message")
+  const sends = sent(w, "session.send") as Extract<ClientMessage, { type: "session.send" }>[]
+  expect(sends.map((m) => [m.text, m.steer ?? false])).toEqual([["slow", false], ["also the docs", true]])
+  expect(w.app.composer.isEmpty()).toBe(true)
+})

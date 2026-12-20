@@ -69,6 +69,7 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
             session_id,
             text,
             attachments,
+            steer,
             ..
         } => match images(attachments.unwrap_or_default()) {
             // A `sessions.list` right after lists the message if it was
@@ -79,7 +80,10 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
                 let queued = Cell::new(false);
                 let sent = with_session(hub, &session_id, |s| {
                     let before = s.snapshot().queue_next;
-                    let sent = s.send_with(&text, &images);
+                    let sent = match steer {
+                        true => s.steer_with(&text, &images),
+                        false => s.send_with(&text, &images),
+                    };
                     queued.set(s.snapshot().queue_next != before);
                     sent
                 });

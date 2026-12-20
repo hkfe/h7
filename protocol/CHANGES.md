@@ -132,6 +132,14 @@ client declares (`protocol/rust/src/caps.rs`).
   message goes too, one moved behind it waits). Once `server.stop` is
   answered no queued message starts, and a change to a queue, or a
   message that would be queued, is `unavailable`.
+- `session.send` gains `steer` (the TUI's `ctrl+enter`). While a turn
+  runs, a steered message is written into that turn where the CLI
+  takes one, and `send_now` writes a queued one in the same way; else
+  a steered message goes first in the queue and a notice says so. A
+  stopped turn takes nothing more. While idle it is a plain send. An
+  older server ignores the field and queues the message last. Claude
+  Code is not steered yet: a recorded fixture must first show that its
+  CLI takes such a line.
 
 ## 6
 

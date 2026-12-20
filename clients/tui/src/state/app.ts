@@ -27,7 +27,8 @@ import { Questions, type Step } from "./questions"
 type AgentEvent = Extract<Event, { kind: "agent_event" }>
 
 const HELP: [string, string][] = [
-  ["enter", "send"],
+  ["enter", "send (while Claude works: queue it)"],
+  ["ctrl+enter", "steer: add it to the running turn, or send it first after it"],
   ["shift+enter, ctrl+j", "new line"],
   ["up, down", "recall sent messages"],
   ["esc", "stop the turn"],
@@ -160,7 +161,7 @@ const CORE_KEYS = new Set(["ctrl+c", "ctrl+d", "ctrl+r", "ctrl+j", "ctrl+o", "ct
  * never fires.
  */
 const TUI_KEYS = new Set([
-  "enter", "shift+enter", "alt+enter", "esc", "tab", "shift+tab", "up", "down", "left", "right",
+  "enter", "shift+enter", "alt+enter", "ctrl+enter", "esc", "tab", "shift+tab", "up", "down", "left", "right",
   "home", "end", "pageup", "pagedown", "backspace", "delete",
 ])
 
@@ -1856,8 +1857,9 @@ export class App {
     else if ((key.ctrl && c === "j") || c === "\n") this.composer.insert("\n")
     else if (key.name === "enter" && (key.shift || key.alt)) this.composer.insert("\n")
     // Just back after a card or a popup: Enter waits, so a second press does not send the draft.
+    // ctrl+enter steers (D10): into the running turn, or first in the queue.
     else if (key.name === "enter") {
-      if (!this.held) this.submit()
+      if (!this.held) this.submit(key.ctrl === true)
     } else if (key.name === "escape" && this.editing !== undefined) this.endEdit()
     else if (key.name === "escape" && this.queueEdit !== undefined) this.endQueueEdit()
     else if (key.name === "escape" && this.session?.busy) this.interrupt()
@@ -2251,7 +2253,8 @@ export class App {
       .catch((error) => this.failed("could not interrupt", error, session.session_id))
   }
 
-  private submit() {
+  /** Sends the composer's message; `steer`: into the running turn, or first in the queue. */
+  private submit(steer = false) {
     if (this.composer.text().trim().length === 0) return
     // The draft stays until the thread is open again.
     if (this.reconnecting) return this.showToast("Reconnecting to h7-server: send once it is back")
@@ -2310,6 +2313,7 @@ export class App {
           session_id: session.session_id,
           text,
           ...(attachments.length > 0 ? { attachments } : {}),
+          ...(steer ? { steer } : {}),
         })
       } catch (error) {
         // Not sent (a thread that is gone, a dropped connection): the
