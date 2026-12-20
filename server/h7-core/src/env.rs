@@ -1256,7 +1256,7 @@ mod tests {
         let base = Path::new(if cfg!(windows) {
             r"C:\Fnm\1_2"
         } else {
-            "/fnm/1_2"
+            "/Fnm/1_2"
         });
         let dir = base.join("bin");
         assert_eq!(under(&dir, base), Some(PathBuf::from("bin")));
