@@ -387,7 +387,7 @@ export class App {
    * server sends none of these, as the connection is on it already: this
    * is shown instead.
    */
-  private behind: { id: string; transcript: Event[]; later: ({ event: Event } | { ui: UiMessage })[] } | undefined
+  private behind: { id: string; session: SessionInfo; transcript: Event[]; later: ({ event: Event } | { ui: UiMessage })[] } | undefined
   /** The connection dropped and is not back, or the thread is not open again yet. */
   reconnecting = false
   /** It dropped because the server was stopped on purpose (`h7 stop`): the window waits for one to appear. */
@@ -1074,7 +1074,15 @@ export class App {
     const others = [...this.attaching].filter((p) => p !== done)
     if (others.length > 0) await Promise.allSettled(others)
     const shown = this.session
-    if (n !== this.attaches || this.reconnecting || !shown || this.on === undefined || this.on === shown.session_id) return
+    if (n !== this.attaches || this.reconnecting || !shown || this.on === undefined) return
+    if (this.on === shown.session_id) {
+      // An attach overtaken put the connection back here: what came while
+      // it was away is in what that attach sent (see `behind`).
+      const behind = this.behind
+      this.behind = undefined
+      if (behind?.id === shown.session_id) this.showBehind({ ...behind, session: shown })
+      return
+    }
     try {
       await this.attach({ type: "session.open", session_id: shown.session_id, cwd: shown.cwd || this.cwd }, shown.session_id)
     } catch (error) {
@@ -1090,7 +1098,7 @@ export class App {
       const behind = this.behind?.id === id ? this.behind : undefined
       if (n !== this.attaches) {
         // Not shown: kept, should this thread be asked for again (see `behind`).
-        if (!again) this.behind = { id, transcript: reply.transcript, later: [] }
+        if (!again) this.behind = { id, session: reply.session, transcript: reply.transcript, later: [] }
         else if (!behind) this.behind = undefined
         return
       }
@@ -1098,14 +1106,8 @@ export class App {
       this.opening = undefined
       // An attach overtaken put the connection here and kept what it sent
       // (the thread shown too: what came while the connection was away).
-      if (again && behind) {
-        this.show(reply.session, behind.transcript, carry)
-        for (const later of behind.later) {
-          if ("event" in later) this.follow(later.event)
-          else this.piece(later.ui)
-        }
-        this.changed()
-      } else if (again && id === this.session?.session_id) {
+      if (again && behind) this.showBehind({ ...behind, session: reply.session }, carry)
+      else if (again && id === this.session?.session_id) {
         // The thread it is on already (opened again): nothing it shows changes.
         // The `/` menu is back: a pick put back meanwhile gets its highlight (see `restoreInput`).
         this.highlightPick()
@@ -1113,6 +1115,23 @@ export class App {
       } else this.show(reply.session, reply.transcript, carry)
       shown?.(reply.session)
     })
+  }
+
+  /**
+   * Shows the thread the connection is on from what an attach overtaken
+   * kept (see `behind`). Events of the thread shown were followed as they
+   * came: they join the replay, so the window's own items and the scroll
+   * are matched against all of them, and nothing comes out again.
+   */
+  private showBehind(behind: NonNullable<typeof this.behind>, carry?: string) {
+    const seen = behind.id === this.session?.session_id
+    const events = seen ? behind.later.flatMap((later) => ("event" in later ? [later.event] : [])) : []
+    this.show(behind.session, [...behind.transcript, ...events], carry)
+    for (const later of behind.later) {
+      if ("ui" in later) this.piece(later.ui)
+      else if (!seen) this.follow(later.event)
+    }
+    this.changed()
   }
 
   /** The connection dropped: the window says so and waits for it to come back; `stopped`: on purpose. */

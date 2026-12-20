@@ -2779,6 +2779,63 @@ test("a thread that does not open after one it overtook leaves the connection on
   expect(app.transcript.items.some((item) => item.kind === "user" && item.text === "live")).toBe(true)
 })
 
+test("a thread that does not open after one overtaken put the connection back on the thread shown shows what came meanwhile", async () => {
+  const { app, transcripts, hold, held, end, emit, busy } = fake()
+  busy.add("s1")
+  await app.openSession("s3")
+  await app.openSession("s2")
+  await app.openSession("s1")
+  end("s3", false)
+  hold.holdOpen = true
+  const b = app.openSession("s2").catch(() => {})
+  const a = app.openSession("s1").catch(() => {})
+  const c = app.openSession("s3").catch(() => {})
+  await waitFor(() => held.opens.length === 3, "the opens")
+  hold.holdOpen = false
+  held.opens.shift()!()
+  await b
+  // Asked while the connection was on s2: only the reply that brings it back has it.
+  transcripts.s1 = [{ kind: "approval_needed", request_id: "1", tool: "Bash", input: { command: "ls" } } as Event]
+  held.opens.shift()!()
+  await a
+  emit("s1", user("live"))
+  held.opens.shift()!()
+  await c
+  await waitFor(() => app.cards.length === 1, "the approval asked meanwhile")
+  expect(app.session?.session_id).toBe("s1")
+  expect(app.transcript.items.filter((item) => item.kind === "user" && item.text === "live").length).toBe(1)
+  // Nothing more is kept for it.
+  emit("s1", user("after"))
+  await app.openSession("s1")
+  expect(app.transcript.items.filter((item) => item.kind === "user" && item.text === "after").length).toBe(1)
+})
+
+test("an overtaken switch back to the thread shown keeps its own notices after what came live", async () => {
+  const { app, hold, held, end, emit } = fake()
+  await app.openSession("s3")
+  await app.openSession("s2")
+  await app.openSession("s1")
+  end("s3", false)
+  hold.holdOpen = true
+  const b = app.openSession("s2")
+  const a = app.openSession("s1")
+  const c = app.openSession("s3").catch(() => {})
+  const d = app.openSession("s1")
+  await waitFor(() => held.opens.length === 4, "the opens")
+  held.opens.shift()!()
+  held.opens.shift()!()
+  await b
+  await a
+  emit("s1", user("live"))
+  app.notice("a note", "warn")
+  held.opens.shift()!()
+  await c
+  held.opens.shift()!()
+  await d
+  const items = app.transcript.items.map((item) => (item.kind === "user" ? item.text : item.kind))
+  expect(items.slice(-2)).toEqual(["live", "notice"])
+})
+
 test("the chat picker's filter typed while a thread opens stays in the picker", async () => {
   const { app, hold, held, advance } = fake()
   await app.openSession("s2")
