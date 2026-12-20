@@ -267,11 +267,15 @@ export function approvalBox(
         rows.push(...wrap([span(`    ${row}`, style)], inner))
       }
     }
+    // Up to three rows of the reason; the rest of the room for the files.
     const reason = str(input, "reason")
-    const keep = room - (reason ? 2 : 0)
-    hidden = rows.length > keep
-    body = changes.length > 0 ? cap(rows, keep) : jsonRows(input, inner).slice(0, keep)
-    if (reason) body.push([], ...wrap([span(`  ${reason}`, T3)], inner).slice(0, 1))
+    const why = reason ? wrap([span(`  ${reason}`, T3)], inner) : []
+    const shown = why.slice(0, Math.min(3, Math.max(1, room - 3)))
+    const keep = room - (reason ? shown.length + 1 : 0)
+    const all = changes.length > 0 ? rows : jsonRows(input, inner)
+    hidden = all.length > keep || shown.length < why.length
+    body = cap(all, keep)
+    if (reason) body.push([], ...shown)
   } else if (tool === "ExitPlanMode") {
     const plan = str(input, "plan").replace(/\r/g, "").replace(/\n$/, "")
     body = cap((plan || tool).split("\n").flatMap((row) => wrap([span(`  ${row}`, T1)], inner)), room)
@@ -281,7 +285,10 @@ export function approvalBox(
     // An MCP or unknown tool, input with none of the keys its view reads
     // (an ACP agent's raw input), or a target the server cut (a long URL):
     // all of the input, not a cut line.
-    const raw = some && ("input" in (input as Input) || !t.target)
+    // An ACP target that is only the agent's title says nothing of the
+    // input's other keys (`path`, `query`): draw those too.
+    const titled = t.target === str(input, "title") && some && Object.keys(input as Input).length > 1
+    const raw = some && ("input" in (input as Input) || !t.target || titled)
     const cut = [...t.target].length >= MAX_TARGET && t.target.endsWith("…")
     if (some && (t.kind === "mcp" || t.kind === "other" || raw || cut)) {
       const rows = jsonRows(input, inner)

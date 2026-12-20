@@ -70,7 +70,8 @@ pub struct SessionInfo {
     pub action: Option<String>,
     /// What it waits on, one line of at most 80 characters, while an
     /// approval or question is open (its own or a subagent's): the oldest
-    /// one's `Tool arg` (`Bash gh pr create`), or a question's first text.
+    /// one's tool view summary (`Run gh pr create`), or a question's first
+    /// text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asks: Option<String>,
     pub attached_clients: u32,

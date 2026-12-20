@@ -200,7 +200,7 @@ fn compact(input: &Value) -> String {
 
 /// The first line, with ` …` when there were more.
 fn first_line(text: &str) -> String {
-    let mut rows = text.trim().split('\n');
+    let mut rows = text.trim().lines();
     let first = rows.next().unwrap_or_default();
     match rows.next() {
         Some(_) => format!("{first} …"),
@@ -391,6 +391,9 @@ mod tests {
     fn the_summary_is_verb_and_target_on_one_line() {
         assert_eq!(view("Bash", json!({"command": "ls"})).summary, "Run ls");
         assert_eq!(view("TodoWrite", json!({})).summary, "Todos");
+        // A CRLF command keeps no `\r` in its target.
+        let crlf = view("Bash", json!({"command": "a\r\nb"}));
+        assert_eq!(crlf.target, "a …");
         let long = "x".repeat(300);
         let summary = view("Bash", json!({ "command": long })).summary;
         assert_eq!(summary.chars().count(), 120);

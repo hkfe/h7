@@ -41,6 +41,21 @@ test("a Codex patch shows each file's diff and the reason", () => {
     expect(rows.some((r) => r.includes(want))).toBe(true)
 })
 
+// A long reason was cut to one row, with no hint that more was hidden.
+test("a Codex patch shows more of a long reason, and says when it is cut", () => {
+  const reason = Array.from({ length: 60 }, (_, i) => `word${i}`).join(" ")
+  const input = { changes: [{ path: "/w/a.rs", kind: { type: "update" }, diff: "-a\n+b" }], reason }
+  const card = { kind: "approval", requestId: "r", tool: "Patch", input, view: viewOf("Patch", input, "/w") } as Approval
+  const rows = approvalBox(card, 0, 70, "/w", 30).map(plain)
+  expect(rows.some((r) => r.includes("word0"))).toBe(true)
+  expect(rows.some((r) => r.includes("word20"))).toBe(true)
+  expect(rows.at(-1)).toContain("e see all, edit")
+  // No changes: the input is drawn as JSON, and a cut one says so too.
+  const bare = { changes: [], note: Array.from({ length: 40 }, (_, i) => `n${i}`) }
+  const none = { kind: "approval", requestId: "r", tool: "Patch", input: bare, view: viewOf("Patch", bare, "/w") } as Approval
+  expect(approvalBox(none, 0, 70, "/w", 24).map(plain).at(-1)).toContain("e see all, edit")
+})
+
 // An ACP agent's raw input showed as its free-text title.
 test("an ACP approval with raw input shows the input, not the agent's title", () => {
   const input = { input: 42, title: "Read the config" }
@@ -50,6 +65,18 @@ test("an ACP approval with raw input shows the input, not the agent's title", ()
   const bash = { input: "ls", title: "list everything" }
   const run = approvalBox({ kind: "approval", requestId: "r", tool: "Bash", input: bash, view: viewOf("Bash", bash) } as Approval, 0, 70, "", 30).map(plain)
   expect(run.some((r) => r.includes('"input": "ls"'))).toBe(true)
+})
+
+// An ACP read with an object raw input showed only the agent's title.
+test("an ACP approval whose target is its title shows the other keys too", () => {
+  for (const [tool, input, want] of [
+    ["Read", { path: "/w/cfg.toml", title: "Read the config" }, '"path": "/w/cfg.toml"'],
+    ["Grep", { query: "todo", title: "Find todos" }, '"query": "todo"'],
+  ] as const) {
+    const card = { kind: "approval", requestId: "r", tool, input, view: viewOf(tool, input) } as Approval
+    expect(card.view?.target).toBe(input.title)
+    expect(approvalBox(card, 0, 70, "", 30).map(plain).join("\n")).toContain(want)
+  }
 })
 
 // The server cuts a target to 500 characters: a long URL lost its end.

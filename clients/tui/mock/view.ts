@@ -14,7 +14,7 @@ const field = (input: unknown, key: string): string => {
 
 /** The first line, with ` …` when there were more. */
 function firstLine(t: string): string {
-  const rows = t.trim().split("\n")
+  const rows = t.trim().split(/\r?\n/)
   return rows.length > 1 ? `${rows[0]} …` : (rows[0] ?? "")
 }
 
