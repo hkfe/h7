@@ -147,7 +147,14 @@ fn x_keys_under_tools_and_stores_declare_nothing() {
 
 #[test]
 fn fs_paths_refuse_device_names_with_superscript_digits() {
-    for name in ["COM\u{b9}.txt", "lpt\u{b2}", "com\u{b3}"] {
+    // Windows drops spaces before the extension: `NUL .txt` is NUL.
+    for name in [
+        "COM\u{b9}.txt",
+        "lpt\u{b2}",
+        "com\u{b3}",
+        "NUL .txt",
+        "COM1 .dat",
+    ] {
         for key in ["read", "write"] {
             let text =
                 format!("[services]\nfs = {{ version = \"^2.0\", {key} = [\"$data/{name}\"] }}\n");

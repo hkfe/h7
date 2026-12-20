@@ -407,3 +407,46 @@ fn code_in_src_loads_only_with_a_schema_3_manifest() {
         "{said:?}"
     );
 }
+
+#[test]
+fn code_in_src_with_an_unreadable_manifest_does_not_load() {
+    let dir = tempfile::tempdir().unwrap();
+    src_layout(dir.path(), "wide", "");
+    // UTF-16, with its byte-order mark: not UTF-8, so it cannot be read.
+    let text = "schema = 3\nname = \"wide\"\nversion = \"1.0.0\"\ndescription = \"x\"\n";
+    let mut bytes = vec![0xff, 0xfe];
+    bytes.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+    fs::write(dir.path().join("wide").join("plugin.toml"), bytes).unwrap();
+    plugin(dir.path(), "fine", "");
+    let (scripts, said) = load(dir.path());
+    assert_eq!(commands(&scripts), ["fine"]);
+    assert!(
+        said.iter().any(|t| t.contains("wide/src/init.luau")
+            && t.contains("cannot be read")
+            && t.contains("(not loaded)")),
+        "{said:?}"
+    );
+}
+
+#[test]
+fn a_dependency_with_an_invalid_manifest_blocks_its_dependent() {
+    let dir = tempfile::tempdir().unwrap();
+    plugin(dir.path(), "top", "[dependencies]\nbad = \"^1\"");
+    plugin(dir.path(), "bad", "[settings.x]\ntype = \"nope\"");
+    let (scripts, said) = load(dir.path());
+    assert!(
+        said.iter()
+            .any(|t| t.contains("bad/init.luau") && t.contains("(not loaded)")),
+        "{said:?}"
+    );
+    assert!(
+        said.iter()
+            .any(|t| t.contains("top") && t.contains("h7/dep_blocked")),
+        "{said:?}"
+    );
+    assert!(
+        !said.iter().any(|t| t.contains("h7/dep_missing")),
+        "{said:?}"
+    );
+    assert!(commands(&scripts).is_empty(), "{:?}", commands(&scripts));
+}

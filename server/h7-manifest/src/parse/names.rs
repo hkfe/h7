@@ -23,7 +23,12 @@ pub(super) fn shaped_name(name: &str) -> bool {
 /// has its name, and Windows cannot make that folder.
 pub(super) fn device_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    let stem = lower.split('.').next().unwrap_or_default();
+    // Windows drops spaces before the extension too: `nul .txt` is NUL.
+    let stem = lower
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches(' ');
     if matches!(stem, "con" | "prn" | "aux" | "nul") {
         return true;
     }

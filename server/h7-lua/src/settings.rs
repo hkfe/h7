@@ -55,8 +55,17 @@ pub fn manifest_for(entry: &Path, name: &str, src: bool) -> Read {
         return Read::Nothing;
     };
     let file = dir.join("plugin.toml");
-    let Ok(text) = std::fs::read_to_string(&file) else {
-        return Read::Nothing;
+    let text = match std::fs::read_to_string(&file) {
+        Ok(text) => text,
+        // Code in src/ loads only on a schema-3 manifest: one that cannot
+        // be read (not UTF-8, locked) does not count as one.
+        Err(e) if src => {
+            return Read::Invalid {
+                schema_2: true,
+                problems: vec![format!("plugin.toml cannot be read: {e}")],
+            };
+        }
+        Err(_) => return Read::Nothing,
     };
     let schema = match toml::from_str::<toml::Table>(&text) {
         // A schema that is not a number is a new manifest gone wrong.

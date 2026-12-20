@@ -1516,6 +1516,9 @@ impl Scripts {
         let core = self.setup.core.clone();
         let mut book = settings::Book::default();
         let mut refused = Vec::new();
+        // Plugins refused for a manifest that is wrong: what needs one is
+        // blocked, not missing a plugin.
+        let mut invalid: BTreeSet<String> = BTreeSet::new();
         let mut notices = Vec::new();
         // Every manifest read, for the check of the plugins together.
         let mut set: Vec<(Rc<h7_manifest::Manifest>, h7_manifest::Origin, String)> = Vec::new();
@@ -1558,6 +1561,7 @@ impl Scripts {
                     }
                     if schema_2 {
                         refused.push(name.clone());
+                        invalid.insert(name.clone());
                         let first = problems.first().map(ToString::to_string);
                         let why = first.unwrap_or_else(|| "its plugin.toml is not valid".into());
                         book.why_not.insert(name.clone(), why);
@@ -1653,7 +1657,9 @@ impl Scripts {
             // set is checked: it never loads, so its version must not
             // block a plugin that only may use it. One refused for a
             // conflict with an old plugin cannot load either.
+            // One refused for its manifest cannot load either.
             let mut no_api: BTreeSet<String> = against_old.iter().map(|(n, _)| n.clone()).collect();
+            no_api.extend(invalid.iter().cloned());
             for (m, _, file) in members.iter().filter(|(m, _, _)| v2(m)) {
                 if m.h7.api.matches(&api) {
                     continue;

@@ -149,7 +149,8 @@ def device_name(name: str) -> bool:
 
     Keep in step with device_name in server/h7-manifest/src/parse/names.rs.
     """
-    stem = name.lower().split(".")[0]
+    # Windows drops spaces before the extension too: "nul .txt" is nul.
+    stem = name.lower().split(".")[0].rstrip(" ")
     return stem in {"con", "prn", "aux", "nul"} or (
         len(stem) == 4 and stem[:3] in {"com", "lpt"} and stem[3] in "0123456789\u00b9\u00b2\u00b3"
     )
@@ -646,7 +647,9 @@ class Home:
         root = plugins_dir(self.path)
         if root.is_dir():
             for d in sorted(root.iterdir()):
-                if d.is_dir() and (d / "init.luau").is_file():
+                # Schema 3 keeps the code in src/, beside plugin.toml.
+                schema_3 = (d / "plugin.toml").is_file() and (d / "src" / "init.luau").is_file()
+                if d.is_dir() and ((d / "init.luau").is_file() or schema_3):
                     found[d.name] = self.lock["plugins"].get(d.name, {})
         return found
 
@@ -911,7 +914,10 @@ def undo(home: Path, data: dict) -> list[str]:
     names = []
     for n, step in reversed(list(enumerate(steps))):
         name = step["name"]
-        safe_name(name)
+        # The shape only: a journal from before device names were refused
+        # must still undo (on Windows such a folder never existed).
+        if not NAME.match(name):
+            raise Failure(f"not a valid plugin name: {name!r}")
         final = plugin_folder(home, name)
         kept = kept_dir / name
         gone = kept_dir / f".gone-{n}"

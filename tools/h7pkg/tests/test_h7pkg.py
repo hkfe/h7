@@ -353,6 +353,27 @@ class InstallTest(Base):
         self.assertFalse(core.journal_path(self.w.home).exists())
         self.assertNotEqual(self.w.lock()["plugins"], before["plugins"])
 
+    @unittest.skipIf(os.name == "nt", "Windows cannot make a folder named aux")
+    def test_a_journal_from_before_device_names_were_refused_still_undoes(self):
+        plugins = core.plugins_dir(self.w.home)
+        (plugins / "aux").mkdir(parents=True)
+        (plugins / "aux" / "init.luau").write_text("-- new\n")
+        files = core.read_dir(plugins / "aux", everything=True)
+        step = {
+            "name": "aux",
+            "had": False,
+            "removed": False,
+            "hash": core.hash_files(files),
+            "files": sorted(files),
+            "entry": None,
+        }
+        path = core.journal_path(self.w.home)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"id": "old", "op": "install", "steps": [step]}), encoding="utf-8")
+        self.assertIn("undone (aux)", core.recover(self.w.home)[0])
+        self.assertFalse((plugins / "aux").exists())
+        self.assertFalse(path.exists())
+
     def test_a_journal_that_cannot_be_read_stops_the_command(self):
         path = core.journal_path(self.w.home)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -712,6 +733,17 @@ class UpdateTest(Base):
         self.assertIn("a plugin folder of that name exists that h7 did not install", self.fails("install", "mine"))
         self.assertEqual((own / "init.luau").read_text(), "-- my own\n")
 
+    def test_a_schema_3_folder_h7_did_not_install_is_not_replaced_without_force(self):
+        self.w.plugin("mine")
+        self.w.build()
+        own = core.plugins_dir(self.w.home) / "mine"
+        (own / "src").mkdir(parents=True)
+        (own / "plugin.toml").write_text('schema = 3\nname = "mine"\n')
+        (own / "src" / "init.luau").write_text("-- my own\n")
+        self.assertIn("mine", core.Home.open(self.w.home).installed())
+        self.assertIn("a plugin folder of that name exists that h7 did not install", self.fails("install", "mine"))
+        self.assertEqual((own / "src" / "init.luau").read_text(), "-- my own\n")
+
 
 class RemoveTest(Base):
     def setUp(self):
@@ -951,7 +983,7 @@ class RegistryScriptTest(Base):
         return code, err.getvalue()
 
     def test_device_names_are_refused_as_runtime_refuses_them(self):
-        for name in ("con", "nul", "com1", "lpt9", "COM\u00b9", "lpt\u00b3.txt"):
+        for name in ("con", "nul", "com1", "lpt9", "COM\u00b9", "lpt\u00b3.txt", "nul .txt", "COM1 .dat"):
             self.assertTrue(core.device_name(name), name)
         for name in ("console", "com10", "com", "comx"):
             self.assertFalse(core.device_name(name), name)
