@@ -949,8 +949,11 @@ class LayoutTest(unittest.TestCase):
             self.assertIn(words, rust)
         text = (APIS / "model" / "Model.d.luau").read_text(encoding="utf-8")
         header = " ".join(line.removeprefix("--").strip() for line in text[:text.index("--- @since")].splitlines())
-        for words in ("For every backend a call runs headless, with no tools, no MCP servers, no hooks, "
+        self.assertNotIn("every backend", header)
+        for words in ("A call runs headless, with no tools, no MCP servers, no hooks, "
                       "only the user's own settings (never a folder's) and nothing saved.",
+                      "Only the claude backend gives this today; another backend serves Model once it gives the same, "
+                      "each point tested.",
                       "At most 4 calls run at once, for all plugins together; one more fails at once with h7/too_many"):
             self.assertIn(words, header)
         spec = " ".join(line.strip().removeprefix("--- ") for line in block("model/Model.d.luau", "export type CompleteSpec = {"))
@@ -1390,6 +1393,14 @@ class CheckMoreTest(unittest.TestCase):
                 write(self.root, "apis.toml", INDEX.replace('["_shared/Core.d.luau"]', f'["_shared/Core.d.luau", {bad!r}]'.replace("'", '"')))
                 self.assertProblem("`shared` entry", "relative path inside apis/")
                 self.assertEqual(len(apis_bundle.bundle_files(self.root)), 4)
+
+    def test_nested_shared_paths_are_refused(self):
+        # _shared/ holds no subfolders, so apis.toml may not list one.
+        (self.root / "_shared" / "ui").mkdir()
+        (self.root / "_shared" / "Core.d.luau").rename(self.root / "_shared" / "ui" / "Core.d.luau")
+        write(self.root, "apis.toml", INDEX.replace('["_shared/Core.d.luau"]', '["_shared/ui/Core.d.luau"]'))
+        self.assertProblem("`shared` entry '_shared/ui/Core.d.luau'", "must sit directly in a folder")
+        self.assertProblem("apis/_shared/ui", "holds only .d.luau files")
 
     def test_read_write_members_are_checked(self):
         # `read X:` and `write X:` are members too: untagged, they are refused.

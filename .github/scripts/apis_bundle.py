@@ -126,9 +126,15 @@ def relative(rel: str) -> bool:
             and not rel.startswith("/") and ".." not in parts)
 
 
+def flat(rel: str) -> bool:
+    """rel is a relative() path at most one folder deep: _shared/ and _test/
+    hold no subfolders."""
+    return relative(rel) and len(PurePosixPath(rel).parts) <= 2
+
+
 def listed_files(idx: dict, key: str) -> list[str]:
     """The valid entries of apis.toml `shared` or `test`; check() reports the rest."""
-    return [rel for rel in strings(idx.get(key)) if relative(rel)]
+    return [rel for rel in strings(idx.get(key)) if flat(rel)]
 
 
 def child(folder: Path, name: str) -> Path | None:
@@ -279,6 +285,9 @@ def _check(apis: Path) -> list[str]:
         for rel in strings(value):
             if not relative(rel):
                 problems.append(f"apis.toml: `{key}` entry {rel!r} must be a relative path inside apis/")
+            elif not flat(rel):
+                problems.append(f"apis.toml: `{key}` entry {rel!r} must sit directly in a folder, "
+                                f"like _shared/Core.d.luau; _shared/ and _test/ hold no subfolders")
     sets = idx.get("sets")
     if not isinstance(sets, dict):
         return problems + ["apis.toml: [sets] is missing"]
@@ -426,8 +435,8 @@ def _check(apis: Path) -> list[str]:
 
 def stray_entries(apis: Path, listed: list[Service], top: set[str]) -> list[str]:
     """Files at the top other than apis.toml; `_` folders other than
-    UNDERSCORE_FOLDERS; in those, anything but definition files (.luau files
-    in _fail) or a subfolder; entries in a service folder other than
+    UNDERSCORE_FOLDERS; in those, any subfolder and any file but definition
+    files (.luau files in _fail); entries in a service folder other than
     SERVICE_ENTRIES and .d.luau files; in examples/, anything but .luau
     files. Luau files and wrong-case spellings are reported elsewhere."""
     problems = []
