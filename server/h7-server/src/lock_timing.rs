@@ -164,9 +164,13 @@ mod tests {
     static READS: AtomicU64 = AtomicU64::new(0);
     static START: OnceLock<Instant> = OnceLock::new();
 
+    /// Reads the time first, then counts the read: a holder that sees
+    /// the count go up moves the clock only after this read.
     fn test_clock() -> Instant {
+        let now =
+            *START.get_or_init(Instant::now) + Duration::from_micros(NOW_US.load(Ordering::SeqCst));
         READS.fetch_add(1, Ordering::SeqCst);
-        *START.get_or_init(Instant::now) + Duration::from_micros(NOW_US.load(Ordering::SeqCst))
+        now
     }
 
     #[test]

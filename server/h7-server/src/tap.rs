@@ -211,8 +211,9 @@ fn lock_record(lock: &str, site: &str, wait: Duration, hold: Duration) -> TapRec
         "type": "lock.held",
         "lock": lock,
         "site": site,
-        "wait_us": wait.as_micros() as u64,
-        "hold_us": hold.as_micros() as u64,
+        // Nanoseconds: a hold under a microsecond still adds to the totals.
+        "wait_ns": wait.as_nanos() as u64,
+        "hold_ns": hold.as_nanos() as u64,
     });
     let mut record = record(TapKind::Lock, None, None, body);
     record.sensitive = false;
@@ -601,7 +602,7 @@ mod tests {
         assert_eq!(
             held.body,
             json!({"type": "lock.held", "lock": "hub.state",
-                   "site": "server/h7-server/src/hub.rs:429", "wait_us": 1234, "hold_us": 56})
+                   "site": "server/h7-server/src/hub.rs:429", "wait_ns": 1_234_000, "hold_ns": 56_000})
         );
     }
 
@@ -655,8 +656,8 @@ mod tests {
         assert_eq!(held[0].body["type"], "lock.held");
         let site = held[0].body["site"].as_str().unwrap();
         assert!(site.ends_with(&format!("src/tap.rs:{line}")), "{site}");
-        assert!(held[0].body["hold_us"].is_u64(), "{:?}", held[0].body);
-        assert!(held[0].body["wait_us"].is_u64(), "{:?}", held[0].body);
+        assert!(held[0].body["hold_ns"].is_u64(), "{:?}", held[0].body);
+        assert!(held[0].body["wait_ns"].is_u64(), "{:?}", held[0].body);
     }
 
     #[test]

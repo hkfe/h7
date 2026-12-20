@@ -430,11 +430,11 @@ fn lock(body: &Value) -> String {
     let name = body["lock"].as_str().unwrap_or("?");
     let site = body["site"].as_str().unwrap_or("?");
     let site = site.rsplit('/').next().unwrap_or(site);
-    let ms = |key: &str| body[key].as_u64().map_or(0.0, |us| us as f64 / 1000.0);
+    let ms = |key: &str| body[key].as_u64().map_or(0.0, |ns| ns as f64 / 1e6);
     format!(
         "{name} {site} wait {} ms hold {} ms",
-        round(ms("wait_us")),
-        round(ms("hold_us"))
+        round(ms("wait_ns")),
+        round(ms("hold_ns"))
     )
 }
 
@@ -895,7 +895,7 @@ mod tests {
         let held = record(
             TapKind::Lock,
             json!({"type": "lock.held", "lock": "hub.state",
-                   "site": "server/h7-server/src/hub.rs:429", "wait_us": 1200, "hold_us": 35}),
+                   "site": "server/h7-server/src/hub.rs:429", "wait_ns": 1_200_000, "hold_ns": 35_000}),
         );
         let shown = pretty(&held, None, None, false);
         assert!(
@@ -905,7 +905,7 @@ mod tests {
         let short = record(
             TapKind::Lock,
             json!({"type": "lock.held", "lock": "hub.state",
-                   "site": "server/h7-server/src/hub.rs:429", "wait_us": 2, "hold_us": 4}),
+                   "site": "server/h7-server/src/hub.rs:429", "wait_ns": 2_000, "hold_ns": 4_400}),
         );
         let shown = pretty(&short, None, None, false);
         assert!(

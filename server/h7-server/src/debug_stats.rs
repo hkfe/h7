@@ -129,12 +129,12 @@ impl Stats {
                 ) else {
                     return;
                 };
-                let us = |key: &str| body.get(key).and_then(Value::as_u64).unwrap_or(0);
+                let ns = |key: &str| body.get(key).and_then(Value::as_u64).unwrap_or(0);
                 let entry = (self.locks)
                     .entry((lock.to_string(), site.to_string()))
                     .or_default();
-                entry.waits.push(us("wait_us"));
-                entry.holds.push(us("hold_us"));
+                entry.waits.push(ns("wait_ns"));
+                entry.holds.push(ns("hold_ns"));
             }
             _ => {}
         }
@@ -228,14 +228,15 @@ impl Stats {
                         "lock": lock,
                         "site": site,
                         "count": holds.len(),
-                        // Whole microseconds: most holds are under 0.1 ms.
-                        "wait_p95_us": percentile(&waits, 95),
-                        "wait_max_us": waits.last(),
-                        "wait_total_us": waits.iter().sum::<u64>(),
-                        "hold_p50_us": percentile(&holds, 50),
-                        "hold_p95_us": percentile(&holds, 95),
-                        "hold_max_us": holds.last(),
-                        "hold_total_us": holds.iter().sum::<u64>(),
+                        // Nanoseconds: many holds are under a microsecond,
+                        // and the totals must still count them.
+                        "wait_p95_ns": percentile(&waits, 95),
+                        "wait_max_ns": waits.last(),
+                        "wait_total_ns": waits.iter().sum::<u64>(),
+                        "hold_p50_ns": percentile(&holds, 50),
+                        "hold_p95_ns": percentile(&holds, 95),
+                        "hold_max_ns": holds.last(),
+                        "hold_total_ns": holds.iter().sum::<u64>(),
                     }),
                 )
             })
@@ -357,16 +358,15 @@ impl Stats {
             // The longest held first: where callers waited on each other.
             let mut rows: Vec<&Value> = locks.values().collect();
             rows.sort_by(|a, b| {
-                let total = |row: &Value| row["hold_total_us"].as_u64().unwrap_or(0);
+                let total = |row: &Value| row["hold_total_ns"].as_u64().unwrap_or(0);
                 total(b).cmp(&total(a))
             });
             for row in rows {
-                // Microseconds, shown as ms to three decimals.
+                // Nanoseconds, shown as ms to three decimals.
                 let num = |key: &str| {
-                    row[key].as_u64().map_or_else(
-                        || "-".to_string(),
-                        |us| format!("{:.3}", us as f64 / 1000.0),
-                    )
+                    row[key]
+                        .as_u64()
+                        .map_or_else(|| "-".to_string(), |ns| format!("{:.3}", ns as f64 / 1e6))
                 };
                 let site = row["site"].as_str().unwrap_or("?");
                 // The file name and line: the path adds nothing here.
@@ -376,11 +376,11 @@ impl Stats {
                     row["lock"].as_str().unwrap_or("?"),
                     site,
                     row["count"].to_string(),
-                    num("wait_p95_us"),
-                    num("wait_max_us"),
-                    num("hold_p95_us"),
-                    num("hold_max_us"),
-                    num("hold_total_us"),
+                    num("wait_p95_ns"),
+                    num("wait_max_ns"),
+                    num("hold_p95_ns"),
+                    num("hold_max_ns"),
+                    num("hold_total_ns"),
                 ));
             }
         }
@@ -526,20 +526,20 @@ mod tests {
     #[test]
     fn lock_holds_are_summed_per_site_longest_held_first() {
         let mut stats = Stats::default();
-        let held = |ts, lock: &str, site: &str, wait_us: u64, hold_us: u64| {
+        let held = |ts, lock: &str, site: &str, wait_ns: u64, hold_ns: u64| {
             record(
                 ts,
                 TapKind::Lock,
                 None,
                 json!({"type": "lock.held", "lock": lock, "site": site,
-                       "wait_us": wait_us, "hold_us": hold_us}),
+                       "wait_ns": wait_ns, "hold_ns": hold_ns}),
             )
         };
         for r in [
-            held(1, "hub.state", "hub.rs:429", 0, 100),
-            held(2, "hub.state", "hub.rs:429", 2_000, 300),
-            held(3, "hub.state", "hub.rs:1966", 0, 9_000),
-            held(4, "hub.memory", "hub.rs:669", 500, 1_000),
+            held(1, "hub.state", "hub.rs:429", 0, 100_000),
+            held(2, "hub.state", "hub.rs:429", 2_000_000, 300_000),
+            held(3, "hub.state", "hub.rs:1966", 0, 9_000_000),
+            held(4, "hub.memory", "hub.rs:669", 500_000, 1_000_000),
         ] {
             stats.add(&r, true);
         }
@@ -548,13 +548,13 @@ mod tests {
         assert_eq!(site["lock"], "hub.state");
         assert_eq!(site["site"], "hub.rs:429");
         assert_eq!(site["count"], 2);
-        assert_eq!(site["wait_max_us"], 2_000);
-        assert_eq!(site["hold_p50_us"], 100);
-        assert_eq!(site["hold_max_us"], 300);
-        assert_eq!(site["hold_total_us"], 400);
+        assert_eq!(site["wait_max_ns"], 2_000_000);
+        assert_eq!(site["hold_p50_ns"], 100_000);
+        assert_eq!(site["hold_max_ns"], 300_000);
+        assert_eq!(site["hold_total_ns"], 400_000);
         assert_eq!(
-            report["locks"]["hub.memory hub.rs:669"]["wait_total_us"],
-            500
+            report["locks"]["hub.memory hub.rs:669"]["wait_total_ns"],
+            500_000
         );
         let text = stats.to_text();
         let long = text.find("hub.rs:1966").unwrap();
@@ -563,13 +563,13 @@ mod tests {
         assert!(text.contains("hold max ms"), "{text}");
     }
 
-    fn lock_held(ts: u64, site: &str, hold_us: u64) -> TapRecord {
+    fn lock_held(ts: u64, site: &str, hold_ns: u64) -> TapRecord {
         record(
             ts,
             TapKind::Lock,
             None,
             json!({"type": "lock.held", "lock": "hub.state", "site": site,
-                   "wait_us": 0, "hold_us": hold_us}),
+                   "wait_ns": 0, "hold_ns": hold_ns}),
         )
     }
 
@@ -578,21 +578,47 @@ mod tests {
         let mut stats = Stats::default();
         // 35 + 35 = 70 us against 49 us: both 0.0 ms at a tenth of a ms.
         for r in [
-            lock_held(1, "hub.rs:1", 49),
-            lock_held(2, "hub.rs:2", 35),
-            lock_held(3, "hub.rs:2", 35),
+            lock_held(1, "hub.rs:1", 49_000),
+            lock_held(2, "hub.rs:2", 35_000),
+            lock_held(3, "hub.rs:2", 35_000),
         ] {
             stats.add(&r, true);
         }
         let report = stats.to_json();
-        assert_eq!(report["locks"]["hub.state hub.rs:2"]["hold_total_us"], 70);
-        assert_eq!(report["locks"]["hub.state hub.rs:1"]["hold_max_us"], 49);
+        assert_eq!(
+            report["locks"]["hub.state hub.rs:2"]["hold_total_ns"],
+            70_000
+        );
+        assert_eq!(report["locks"]["hub.state hub.rs:1"]["hold_max_ns"], 49_000);
         let text = stats.to_text();
         let more = text.find("hub.rs:2").unwrap();
         let less = text.find("hub.rs:1 ").unwrap();
         assert!(more < less, "{text}");
         assert!(text.contains("0.070"), "{text}");
         assert!(text.contains("0.049"), "{text}");
+    }
+
+    #[test]
+    fn holds_under_a_microsecond_still_add_up() {
+        let mut stats = Stats::default();
+        // Three holds of 0.4 us outweigh one of 1 us.
+        for r in [
+            lock_held(1, "hub.rs:1", 1_000),
+            lock_held(2, "hub.rs:2", 400),
+            lock_held(3, "hub.rs:2", 400),
+            lock_held(4, "hub.rs:2", 400),
+        ] {
+            stats.add(&r, true);
+        }
+        let report = stats.to_json();
+        assert_eq!(
+            report["locks"]["hub.state hub.rs:2"]["hold_total_ns"],
+            1_200
+        );
+        let text = stats.to_text();
+        let more = text.find("hub.rs:2").unwrap();
+        let less = text.find("hub.rs:1 ").unwrap();
+        assert!(more < less, "{text}");
     }
 
     #[test]
@@ -605,7 +631,7 @@ mod tests {
             None,
             json!({"type": "plugin.event", "plugin": "motion", "ms": 0.5}),
         );
-        let lines: Vec<String> = [lock_held(1, "hub.rs:7", 80), plugin]
+        let lines: Vec<String> = [lock_held(1, "hub.rs:7", 80_000), plugin]
             .iter()
             .map(|r| serde_json::to_string(r).unwrap())
             .collect();
