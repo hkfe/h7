@@ -182,6 +182,13 @@ struct State {
     /// `claude` exits meanwhile, it goes back first in the queue, paused,
     /// and the thread finds nothing to send.
     sending_taken: bool,
+    /// The server is closing the session (see [`Session::closing`]):
+    /// nothing more is sent, as once it is closed.
+    closing: bool,
+    /// Claude works on a turn, from its first work to the turn's end;
+    /// also one it started itself. Unlike `busy`, not set for a message
+    /// a turn's end took that has not gone yet.
+    working: bool,
     /// What "don't ask again" allowed for the rest of the session.
     rules: Vec<Rule>,
     /// Approvals held while plugin hooks decide on them: clients have not
@@ -295,6 +302,8 @@ impl Session {
             queue_held: false,
             sending: None,
             sending_taken: false,
+            closing: false,
+            working: false,
             rules: Vec::new(),
             gating: HashMap::new(),
             regating: HashMap::new(),
@@ -482,7 +491,7 @@ impl Session {
     /// them, queued behind a running turn if need be, and they do not
     /// follow it on their own). New ones get ids from `next` on (the kept
     /// [`Snapshot::queue_next`]).
-    pub fn set_queue(&self, items: Vec<queue::Item>, next: u64) {
+    pub fn set_queue<I: Into<Arc<queue::Item>>>(&self, items: Vec<I>, next: u64) {
         let mut state = self.state();
         state.queued = Queue::restore(items, next);
         state.version += 1;
@@ -560,7 +569,7 @@ impl Session {
         let item = {
             let mut state = self.state();
             state.unheld()?;
-            if state.life == Life::Closed {
+            if state.closed() {
                 let closed = io::Error::new(io::ErrorKind::NotConnected, "the session is closed");
                 return Err(QueueError::Unsent(closed));
             }
@@ -670,6 +679,16 @@ impl Session {
         }
     }
 
+    /// The server is about to close the session (see [`Session::close`],
+    /// which may wait for a relaunch under way): from now on nothing is
+    /// sent, and a queued message a turn's end took for a relaunch is
+    /// not sent after all. So no queued message starts once the session
+    /// is out of the server's list, where a server that stops no longer
+    /// holds its queue.
+    pub fn closing(&self) {
+        self.state().closing = true;
+    }
+
     /// Ends the session for good: `claude` stops (this waits for it, up to
     /// a moment before it is killed), listeners hear `Ended`, and later
     /// messages are refused. Handles kept elsewhere cannot start it again.
@@ -732,7 +751,7 @@ impl Session {
         // A sleeping session reads its chat again first.
         self.wake_held()?;
         let mut state = self.state();
-        if state.life == Life::Closed {
+        if state.closed() {
             return Err(closed());
         }
         // A new setting waiting: between turns, the CLI restarts with it.
@@ -838,7 +857,7 @@ impl Session {
             drop(state);
             old.stop_within(RELAUNCH_GRACE);
             state = self.state();
-            if state.life == Life::Closed {
+            if state.closed() {
                 return Err(io::Error::new(
                     io::ErrorKind::NotConnected,
                     "the session is closed",
@@ -855,7 +874,8 @@ impl Session {
     /// for any message (see [`Session::relaunch_held`]). Run on a thread
     /// of its own: the restart waits for the old `claude` to exit. The
     /// session stays busy throughout, so another window's message queues
-    /// behind it.
+    /// behind it. If Claude started a turn of its own meanwhile, nothing
+    /// restarts or is sent yet: that turn's end sends it (see [`follow`]).
     fn send_taken(&self) {
         let _transition = self.transition();
         let mut state = self.state();
@@ -863,9 +883,12 @@ impl Session {
         let Some(item) = state.sending.clone().filter(|_| state.sending_taken) else {
             return;
         };
+        if state.working && !state.closed() && !state.queue_held {
+            return;
+        }
         state.sending_taken = false;
         let sent = self.relaunch_held(state).and_then(|mut state| {
-            if state.life == Life::Closed || state.queue_held {
+            if state.closed() || state.queue_held {
                 return Err(io::Error::new(
                     io::ErrorKind::NotConnected,
                     QueueError::Held.to_string(),
@@ -898,7 +921,7 @@ impl Session {
         // stopping server keeps it, or paused).
         state.queued.put_front(item);
         state.queued.pause();
-        match state.queue_held {
+        match state.queue_held || state.closing {
             true => state.version += 1,
             false => state.broadcast(Event::Notice {
                 text: format!(
@@ -1232,12 +1255,15 @@ fn follow(inner: &Arc<Inner>, generation: u64, mut event: Event) -> bool {
     if turn_ended {
         // A new setting waits: the next message restarts `claude` with
         // it, which waits for the old one to exit, off this thread.
-        if state.sending.is_some() {
+        let taken = if state.sending.is_some() {
             // One is on its way already: the next goes after it, and a
-            // turn's end taken still starts its turn.
+            // turn's end taken still starts its turn: this end may be
+            // that of a turn Claude started before it went, which it
+            // waited for (see [`Session::send_taken`]).
             if state.sending_taken {
                 state.status.busy = true;
             }
+            state.sending_taken
         } else if state.relaunch
             && let Some(item) = state.take_queued()
         {
@@ -1245,13 +1271,17 @@ fn follow(inner: &Arc<Inner>, generation: u64, mut event: Event) -> bool {
             state.sending_taken = true;
             state.status.busy = true;
             state.version += 1;
+            true
+        } else {
+            state.send_queued();
+            false
+        };
+        if taken {
             drop(state);
             let session = Session {
                 inner: Arc::clone(inner),
             };
             thread::spawn(move || session.send_taken());
-        } else {
-            state.send_queued();
         }
     }
     true
@@ -1521,6 +1551,11 @@ impl State {
         }
     }
 
+    /// Closed, or about to be (see [`Session::closing`]): nothing is sent.
+    fn closed(&self) -> bool {
+        self.life == Life::Closed || self.closing
+    }
+
     /// A turn runs, or one a turn's end took is about to start: a
     /// message waits in the queue.
     fn turn_runs(&self) -> bool {
@@ -1773,7 +1808,10 @@ impl State {
             | Event::ThinkingStarted
             | Event::Thinking { .. }
             | Event::Text { .. }
-            | Event::ToolCall { .. } => status.busy = true,
+            | Event::ToolCall { .. } => {
+                status.busy = true;
+                self.working = true;
+            }
             Event::TurnEnded {
                 context_tokens,
                 context_window,
@@ -1781,6 +1819,7 @@ impl State {
                 ..
             } => {
                 status.busy = false;
+                self.working = false;
                 status.context_tokens = *context_tokens;
                 // The model's, which a model change can make smaller.
                 if *context_window > 0 {
@@ -1804,6 +1843,7 @@ impl State {
             Event::Ended { .. } => {
                 status.busy = false;
                 status.running = false;
+                self.working = false;
                 self.pending.clear();
                 self.forget_gating();
                 self.claude = None;
@@ -1830,7 +1870,7 @@ impl State {
     /// The next queued message to send at a turn's end, if one goes:
     /// none while the queue is held; while paused, only one queued since.
     fn take_queued(&mut self) -> Option<Arc<queue::Item>> {
-        match self.queue_held {
+        match self.queue_held || self.closing {
             true => None,
             false => self.queued.take_next(),
         }

@@ -126,6 +126,9 @@ struct Memory {
     /// Threads are written: the last server's are all held again, and
     /// this one does not stop.
     serving: bool,
+    /// The last write failed: a thread's events do not try again (each
+    /// try can take a while, see [`kept::write`]); the news thread does.
+    failed: bool,
 }
 
 /// A thread's queue as threads.json last had it (see
@@ -652,12 +655,8 @@ impl Hub {
         };
         session.set_rules(thread.rules.clone());
         session.set_cost(thread.cost_usd);
-        session.set_queue(
-            (thread.queued.iter())
-                .map(|item| h7_core::QueuedItem::clone(item))
-                .collect(),
-            thread.queue_next,
-        );
+        // Shared with what the hub keeps: no text is copied.
+        session.set_queue(thread.queued.clone(), thread.queue_next);
         if let Some(model) = &thread.model {
             session.set_model(model)?;
         }
@@ -757,7 +756,11 @@ impl Hub {
     /// [`Hub::shutdown`] once more. False if they could not be written
     /// (logged).
     pub fn save(&self) -> bool {
-        let mut memory = self.memory();
+        self.save_in(&mut self.memory())
+    }
+
+    /// [`Hub::save`], with the memory held by the caller.
+    fn save_in(&self, memory: &mut Memory) -> bool {
         if !memory.serving {
             return true;
         }
@@ -778,12 +781,16 @@ impl Hub {
             })
             .collect();
         if threads != memory.written {
+            #[cfg(test)]
+            tests::before_write();
             if let Err(e) = kept::write(self.core.h7_home(), self.epoch, &threads) {
                 log::write(format!("cannot keep the threads: {e}"));
+                memory.failed = true;
                 return false;
             }
             memory.written = threads;
         }
+        memory.failed = false;
         let mut state = self.state();
         for (id, queue) in queues {
             if let Some(live) = state.sessions.get_mut(&id) {
@@ -932,7 +939,7 @@ impl Hub {
         let Some(now) = self.session(session_id).map(|s| s.snapshot()) else {
             return false;
         };
-        self.keep_queue(session_id, &now);
+        self.keep_queue(session_id, &now, 1);
         let mut state = self.state();
         let Some(live) = state.sessions.get_mut(session_id) else {
             return false;
@@ -949,6 +956,11 @@ impl Hub {
             }
             return false;
         }
+        // Nothing more is sent from it, before it leaves the list a
+        // server that stops holds: a relaunch under way, which `close`
+        // waits for, would otherwise send its queued message after the
+        // stop is answered.
+        live.session.closing();
         let Some(mut live) = state.sessions.remove(session_id) else {
             return false;
         };
@@ -1022,7 +1034,7 @@ impl Hub {
         }
         self.reload(&session_id);
         let now = session.snapshot();
-        self.keep_queue(&session_id, &now);
+        self.keep_queue(&session_id, &now, 1);
         let mut state = self.state();
         if !state.sessions.contains_key(&session_id) {
             return Err(not_found());
@@ -1357,7 +1369,7 @@ impl Hub {
             return;
         };
         let snapshot = session.snapshot();
-        self.keep_queue(session_id, &snapshot);
+        self.keep_queue(session_id, &snapshot, 1);
         let new_id = {
             let mut state = self.state();
             let Some(live) = state.sessions.get_mut(session_id) else {
@@ -1469,14 +1481,31 @@ impl Hub {
     /// no window hears of a queued id or rev, or of a queued message
     /// sent, that the next server might not have. Whoever changed the
     /// queue (a request, a plugin's send, a timer, a turn's end), nothing
-    /// is published first. An unchanged queue costs no write. A write
-    /// that fails is tried once more; then the change stands (logged).
-    pub fn keep_queue(&self, session_id: &str, snapshot: &Snapshot) {
+    /// is published first. An unchanged queue costs no write. Compared
+    /// with the memory held, so in turn with the writes under way: a
+    /// change back to the queue a write is keeping is written after it.
+    ///
+    /// `tries`: how often a write is tried (a request tries twice; a
+    /// thread's events once, and not at all after a write failed: the news
+    /// thread tries again). Then the change stands (logged).
+    pub fn keep_queue(&self, session_id: &str, snapshot: &Snapshot, tries: u32) {
+        let mut memory = self.memory();
         let kept =
             (self.state().sessions.get(session_id)).is_none_or(|live| live.kept_queue.is(snapshot));
-        if !kept && !self.save() {
-            self.save();
+        if kept {
+            return;
         }
+        let tries = match memory.failed && tries < 2 {
+            true => 0,
+            false => tries,
+        };
+        for _ in 0..tries {
+            if self.save_in(&mut memory) {
+                return;
+            }
+        }
+        drop(memory);
+        self.news.wake();
     }
 
     /// A thread by its id, or by its chat's id (or one the chat had).
@@ -2002,11 +2031,14 @@ impl Hub {
             // A message went to Claude: if it was a queued one not kept
             // as sent yet (a turn's end usually kept it already), kept
             // now, before any window hears of it, so a crash meanwhile
-            // does not bring it back to send again.
-            if let (Update::Event(h7_core::Event::UserMessage { .. }), Some(session)) =
-                (&update, &session)
+            // does not bring it back to send again. So is a queue a
+            // notice tells of ("Queued: ...", "It goes next ...").
+            if let (
+                Update::Event(h7_core::Event::UserMessage { .. } | h7_core::Event::Notice { .. }),
+                Some(session),
+            ) = (&update, &session)
             {
-                self.keep_queue(session_id, &session.snapshot());
+                self.keep_queue(session_id, &session.snapshot(), 1);
             }
             let mut out: Vec<Event> = match update {
                 // A hook call Claude made (H7 answered it already): only
@@ -2682,6 +2714,17 @@ fn finishes_block(event: &Event) -> bool {
 mod tests {
     use super::*;
 
+    /// Run by [`Hub::save`] before each write of threads.json: a test
+    /// that sets it holds a write midway.
+    static BEFORE_WRITE: Mutex<Option<Box<dyn FnMut() + Send>>> = Mutex::new(None);
+
+    pub(super) fn before_write() {
+        let hook = BEFORE_WRITE.lock().unwrap().take();
+        if let Some(mut hook) = hook {
+            hook();
+        }
+    }
+
     fn texts(log: &[Arc<Event>]) -> Vec<Event> {
         log.iter().map(|e| (**e).clone()).collect()
     }
@@ -2891,6 +2934,63 @@ mod tests {
             matches!(refused, h7_core::queue::QueueError::Held),
             "{refused}"
         );
+        session.close();
+    }
+
+    // Two moves, the second back to the order kept: the second found the
+    // queue unchanged from what the hub last kept while the first's write
+    // (of the other order) was still under way, and was answered with no
+    // write of its own. A crash then brought back the first's order.
+    #[test]
+    fn a_move_back_during_a_write_is_kept_after_it() {
+        let home = tempfile::tempdir().unwrap();
+        let h7 = home.path().join("h7");
+        std::fs::create_dir_all(&h7).unwrap();
+        let core = Core::new(h7.clone(), home.path().join("claude")).unwrap();
+        let held = kept::Held {
+            epoch: 0,
+            threads: Vec::new(),
+        };
+        let hub = Hub::new(core, &held, h7_lua::StoreBook::new(&h7));
+        hub.memory().serving = true;
+        let session = (hub.core)
+            .open(h7_core::Open::New(home.path().to_path_buf()))
+            .unwrap();
+        let item = |id: &str| h7_core::QueuedItem {
+            id: id.into(),
+            rev: 1,
+            text: id.into(),
+            images: Vec::new(),
+        };
+        session.set_queue(vec![item("q1"), item("q2")], 3);
+        let id = hub.add(session.clone());
+        assert!(hub.save());
+        let (reached, at_write) = std::sync::mpsc::channel();
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        *BEFORE_WRITE.lock().unwrap() = Some(Box::new(move || {
+            let _ = reached.send(());
+            let _ = wait.recv();
+        }));
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                session.move_queued("q2", 1, 0).unwrap();
+                hub.keep_queue(&id, &session.snapshot(), 2);
+            });
+            at_write.recv().unwrap();
+            let back = scope.spawn(|| {
+                session.move_queued("q2", 1, 1).unwrap();
+                hub.keep_queue(&id, &session.snapshot(), 2);
+            });
+            std::thread::sleep(Duration::from_millis(100));
+            drop(go);
+            back.join().unwrap();
+        });
+        let kept = kept::read(&h7).unwrap();
+        let ids: Vec<&str> = (kept.threads.iter())
+            .flat_map(|thread| &thread.queued)
+            .map(|item| item.id.as_str())
+            .collect();
+        assert_eq!(ids, ["q1", "q2"]);
         session.close();
     }
 }

@@ -334,6 +334,73 @@ fn queue_changes_during_a_relaunch_count_the_message_on_its_way() {
     assert_eq!(listed(&session), ["q3", "q2"]);
 }
 
+// Claude started a turn of its own (after a background task) between a
+// turn's end that took a queued message for a relaunch and the relaunch:
+// the relaunch stopped the driver in the middle of that turn.
+#[test]
+fn a_relaunch_waits_for_a_turn_claude_started_itself() {
+    let fake = FakeBackend::new("fake");
+    let session = on(&fake, None);
+    let events = session.subscribe();
+    session.send("one").unwrap();
+    session.send("two").unwrap();
+    session.set_effort("high").unwrap();
+    let first = fake.handles()[0].clone();
+    {
+        // The relaunch cannot start yet.
+        let _held = session.transition();
+        first.emit(turn_ended());
+        first.emit(Event::TextDelta {
+            text: "A task finished".into(),
+        });
+        until(&events, |e| matches!(e, Event::TextDelta { .. }));
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(!first.calls().contains(&Call::Stop), "{:?}", first.calls());
+    assert_eq!(fake.handles().len(), 1);
+    assert!(session.status().busy);
+    assert_eq!(listed(&session), ["q1"]);
+    // Its end sends the message, in a `claude` with the new effort.
+    first.emit(turn_ended());
+    until(
+        &events,
+        |e| matches!(e, Event::UserMessage { text } if text == "two"),
+    );
+    let handles = fake.handles();
+    assert_eq!(handles.len(), 2);
+    assert_eq!(handles[0].calls().last(), Some(&Call::Stop));
+    assert_eq!(handles[1].launch.effort.as_deref(), Some("high"));
+    assert!(listed(&session).is_empty());
+}
+
+// A thread closed while a relaunch for its queued message waited for the
+// old `claude` to exit: once out of the server's list (and so not held by
+// a server that stops), the relaunch still started `claude` and sent it.
+#[test]
+fn a_session_closing_sends_no_message_a_relaunch_took() {
+    let fake = FakeBackend::new("fake");
+    let session = on(&fake, None);
+    session.send("one").unwrap();
+    session.send("two").unwrap();
+    session.set_effort("high").unwrap();
+    let first = fake.handles()[0].clone();
+    let exit = fake.hold_stop();
+    first.emit(turn_ended());
+    until_stopped(&first);
+    session.closing();
+    drop(exit);
+    // The relaunch gave up: the thread is idle, nothing was sent.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while session.status().busy {
+        assert!(Instant::now() < deadline, "the relaunch never gave up");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(fake.handles().len(), 1, "no `claude` started");
+    assert!(session.send("three").is_err());
+    session.close();
+    assert!(listed(&session).is_empty());
+}
+
 // A full queue took one more message while a relaunch sent its first: a
 // failed relaunch put it back as the 65th, which a restart cut.
 #[test]

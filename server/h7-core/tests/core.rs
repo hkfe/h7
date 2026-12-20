@@ -1212,7 +1212,7 @@ fn the_next_id_is_in_the_snapshot_and_restored() {
         .core
         .open(Open::New(world.temp.path().join("queue_next")))
         .unwrap();
-    again.set_queue(Vec::new(), snapshot.queue_next);
+    again.set_queue(Vec::<h7_core::QueuedItem>::new(), snapshot.queue_next);
     let events = again.subscribe();
     again.send("start").unwrap();
     until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));

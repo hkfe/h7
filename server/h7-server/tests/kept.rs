@@ -1284,3 +1284,36 @@ async fn a_message_an_event_queued_is_kept_before_a_window_hears_of_it() {
     let again = listed(&mut b, ASKING_CHAT).await;
     assert_eq!(again["queued"][0]["text"], "then the docs", "{again}");
 }
+
+// "Queued: ..." went to the thread's windows straight from the send,
+// before the queue was kept: a crash right after a window heard it lost
+// the message.
+#[tokio::test]
+async fn a_message_a_window_heard_was_queued_survives_a_crash() {
+    let mut server = Server::start();
+    let dir = asking_folder(&server, "chat", 1);
+    stored_chat_as(&server, &dir, ASKING_CHAT);
+    let mut a = window(&server, "000000000000000a").await;
+    let (id, _) = asking(&mut a, &dir, "write it").await;
+    let mut b = window(&server, "000000000000000b").await;
+    b.request(json!({"type":"session.open","session_id":id,"cwd":dir}))
+        .await
+        .unwrap();
+    // Not waited for: the other window hears it first.
+    let send = json!({"type":"session.send","session_id":id,"text":"then the docs","id":99});
+    a.send_line(&format!("{send}\n")).await;
+    loop {
+        let seen = b.events_until("notice").await;
+        let text = seen.last().unwrap()["event"]["text"]
+            .as_str()
+            .unwrap_or_default();
+        if text.starts_with("Queued") {
+            break;
+        }
+    }
+    server.kill();
+    server.restart();
+    let mut c = window(&server, "000000000000000c").await;
+    let again = listed(&mut c, ASKING_CHAT).await;
+    assert_eq!(again["queued"][0]["text"], "then the docs", "{again}");
+}

@@ -660,6 +660,15 @@ test("the mock lists the queue as the server does: image counts, edits, and none
     expect(record!.queued).toEqual([{ id: "q1", rev: 2, text: "see these", images: 2 }])
     await client.request({ type: "session.interrupt", session_id: id })
     await waitFor(() => record !== undefined && !("queued" in record), "the queue to drain")
+    // A second turn, sent straight: busy again at a new rev, never at the
+    // rev that said idle.
+    await waitFor(() => record?.busy === false, "the drained turn to end")
+    const idle = record!.rev!
+    await client.request({ type: "session.send", session_id: id, text: "slow" })
+    await waitFor(() => record?.busy === true, "the second turn to start")
+    expect(record!.rev!).toBeGreaterThan(idle)
+    const { sessions } = await client.request({ type: "sessions.list" })
+    expect(sessions.find((x) => x.session_id === id)?.busy).toBe(true)
   } finally {
     client.close()
     await server.close()

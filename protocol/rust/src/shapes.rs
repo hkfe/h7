@@ -85,7 +85,11 @@ pub struct SessionInfo {
     #[cfg_attr(test, ts(as = "Option<bool>"))]
     pub dormant: bool,
     /// Protocol 7: the messages waiting for the running turn to end,
-    /// first to go first. The server keeps them across a restart.
+    /// first to go first. The server keeps them across a restart. A list
+    /// of records too large for one line (thousands of full queues) may
+    /// leave a queue out, so absent does not always mean empty there: the
+    /// thread's own record (`session_updated`, `session.open`) always has
+    /// it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(test, ts(as = "Option<Vec<Queued>>", optional))]
     pub queued: Vec<Queued>,

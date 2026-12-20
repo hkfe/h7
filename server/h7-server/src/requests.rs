@@ -369,7 +369,7 @@ fn kept(
 ) -> Result<serde_json::Value, Failure> {
     let (result, changed) = run();
     if changed && let Some(session) = hub.session(session_id) {
-        hub.keep_queue(session_id, &session.snapshot());
+        hub.keep_queue(session_id, &session.snapshot(), 2);
     }
     hub.settle();
     result

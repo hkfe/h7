@@ -119,9 +119,13 @@ impl Queue {
     /// no queue reaches (a file edited by hand) are not kept: such an id
     /// is given anew, such a rev starts at 1 again, and `next` past
     /// [`MOST`] counts from the ids; an id given twice is given anew the
-    /// second time, and items past [`MAX_QUEUED`] are not kept.
-    pub fn restore(mut items: Vec<Item>, next: u64) -> Queue {
-        items.truncate(MAX_QUEUED);
+    /// second time, and items past [`MAX_QUEUED`] are not kept. Items
+    /// given shared stay shared (no text is copied) unless one is mended.
+    pub fn restore<I: Into<Arc<Item>>>(items: Vec<I>, next: u64) -> Queue {
+        let items: Vec<Arc<Item>> = (items.into_iter())
+            .take(MAX_QUEUED)
+            .map(Into::into)
+            .collect();
         let reached = |id: &str| number(id).is_none_or(|n| n < MOST);
         let after = (items.iter())
             .filter_map(|item| number(&item.id))
@@ -137,13 +141,13 @@ impl Queue {
         let mut seen = HashSet::new();
         for mut item in items {
             if !reached(&item.id) || !seen.insert(item.id.clone()) {
-                item.id = format!("q{}", queue.next);
+                Arc::make_mut(&mut item).id = format!("q{}", queue.next);
                 queue.next += 1;
             }
             if item.rev >= MOST {
-                item.rev = 1;
+                Arc::make_mut(&mut item).rev = 1;
             }
-            queue.items.push_back(Arc::new(item));
+            queue.items.push_back(item);
         }
         queue
     }
@@ -444,7 +448,7 @@ mod tests {
         assert_eq!(queue.push("c", &[]).id, "q5");
         assert_eq!(queue.next(), 6);
         // Ids given to items sent or withdrawn since are not given again.
-        let mut drained = Queue::restore(Vec::new(), 9);
+        let mut drained = Queue::restore(Vec::<Item>::new(), 9);
         assert_eq!(drained.push("d", &[]).id, "q9");
         let mut later = Queue::restore(kept, 7);
         assert_eq!(later.push("e", &[]).id, "q7");
@@ -496,7 +500,7 @@ mod tests {
             text: id.into(),
             images: Vec::new(),
         };
-        assert!(!Queue::restore(Vec::new(), 3).is_paused());
+        assert!(!Queue::restore(Vec::<Item>::new(), 3).is_paused());
         let mut queue = Queue::restore(vec![item("q1"), item("q2")], 0);
         assert!(queue.is_paused());
         queue.resume();
@@ -550,6 +554,24 @@ mod tests {
         assert_eq!(ids, [("q2".into(), 1), ("q3".into(), 3), ("q1".into(), 1)]);
         assert_eq!(queue.withdraw("q3", 3).unwrap().text, "q2 at 3");
         assert_eq!(queue.push("x", &[]).id, "q4");
+    }
+
+    // A kept queue was copied whole into the session while the server
+    // kept the items it read too: a full one twice in memory.
+    #[test]
+    fn a_restored_queue_shares_its_items_and_copies_only_one_mended() {
+        let shared = vec![
+            Arc::new(kept("q1", 1)),
+            Arc::new(kept("q1", 2)),
+            Arc::new(kept("q3", 1)),
+        ];
+        let queue = Queue::restore(shared.clone(), 0);
+        let items = queue.items();
+        assert!(Arc::ptr_eq(&items[0], &shared[0]));
+        assert!(Arc::ptr_eq(&items[2], &shared[2]));
+        // Given anew: a copy, the one kept unchanged.
+        assert_eq!(items[1].id, "q4");
+        assert_eq!(shared[1].id, "q1");
     }
 
     // A file edited by hand could hold any number of items: the record

@@ -108,8 +108,11 @@ client declares (`protocol/rust/src/caps.rs`).
   is not queued, nor an edit made so large: `too_large`. A text
   over 4 KiB (or past 16 KiB for the whole queue) is listed by its
   start, with `cut`; a list of records whose queues take over 8 MiB as
-  JSON lists every queued message with no text, `cut`. A protocol-6 client gets
-  no `queued`.
+  JSON lists every queued message with no text, `cut`, and if they take
+  over 8 MiB even so, leaves the queues past that out (logged): there an
+  absent `queued` does not mean an empty queue. The thread's own record
+  (`session_updated` to its windows, `session.open`) always lists its
+  queue. A protocol-6 client gets no `queued`.
   `session.queue` (`session_id`, `item`, `rev`, `op`) edits one (`edit`
   with `text`; read a `cut` one whole first), takes it back
   (`withdraw`), moves it (`move` with `to`, 0 going next), sends it

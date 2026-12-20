@@ -628,10 +628,13 @@ export class MockServer {
 
   private async runTurn(s: Session, text: string) {
     const turn = ++s.turn
+    const wasBusy = s.info.busy
     s.info.busy = true
     this.emit(s, { kind: "user", text })
     // As the server does: before a name, the first message is the title.
+    // Busy is in a record of its own rev: one that said idle is not left standing.
     if (!s.info.title) this.update(s, { title: text.split("\n").find((l) => l.trim())?.trim() ?? "" })
+    else if (!wasBusy) this.update(s, {})
     this.status(s)
     if (!s.started) {
       s.started = true
