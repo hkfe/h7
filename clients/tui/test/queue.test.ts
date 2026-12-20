@@ -7,7 +7,7 @@ import { afterEach, expect, test } from "bun:test"
 import { Client } from "../src/connection/client"
 import { char, key } from "../src/input/key"
 import type { ClientMessage } from "../src/protocol"
-import { App } from "../src/state/app"
+import { App, GUARD_MS } from "../src/state/app"
 import { frameText, screen } from "../src/ui/screen"
 import { hasText, press, type, waitFor, type World, world } from "./helpers"
 
@@ -105,6 +105,34 @@ test("Enter edits the picked message in the composer, and Enter saves it in plac
   // Not sent as a new message, and the queue still waits.
   expect(sent(w, "session.send").length).toBe(3)
   expect(texts(w.app)).toEqual(["fix the test", "then commit"])
+})
+
+// Enter on an approval's edited input saved it over the queued message being edited.
+test("an approval edited while a queued message is edited: Enter answers the approval, then the queue edit comes back", async () => {
+  w = await world()
+  await waiting(w, ["one"])
+  press(w.app, "up")
+  press(w.app, "enter")
+  type(w.app, " more")
+  const app = w.app as unknown as { event(m: { type: "event"; session_id: string; seq: number; event: unknown }): void }
+  app.event({ type: "event", session_id: w.app.session!.session_id, seq: 1_000_000, event: { kind: "approval_needed", request_id: "a", tool: "Bash", input: { command: "ls" } } })
+  w.advance(5 * GUARD_MS)
+  press(w.app, char("e"))
+  expect(w.app.editing).toBe("a")
+  const rows = frame(w.app).join("\n")
+  expect(rows).not.toContain("editing queued 1")
+  expect(rows).not.toContain("enter saves")
+  expect(rows).toContain("the edit waits for the approval")
+  w.advance(GUARD_MS)
+  press(w.app, "enter")
+  await waitFor(() => sent(w, "session.approve").length > 0, "the answer")
+  expect(sent(w, "session.approve")[0]).toMatchObject({ request_id: "a", decision: "allow", input: { command: "ls" } })
+  expect(queueOps(w)).toEqual([])
+  // The queued message's edit is back, as it was.
+  expect(w.app.editing).toBeUndefined()
+  expect(w.app.queueEdit).toBeDefined()
+  expect(w.app.composer.text()).toBe("one more")
+  expect(frame(w.app).join("\n")).toContain("editing queued 1")
 })
 
 test("Esc leaves the queue, and Esc while editing drops the edit", async () => {

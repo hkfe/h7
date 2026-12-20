@@ -67,7 +67,8 @@ export function queueBox(app: App, columns: number): Line[] {
   const hidden = queued.length - rows.length
   const note = hidden > 0 ? [span(`+${hidden} more`, { fg: "t3" })] : []
   let hint: string
-  if (app.queueEdit) hint = "enter saves · esc drops the edit"
+  if (app.queueEdit && app.editing !== undefined) hint = "the edit waits for the approval"
+  else if (app.queueEdit) hint = "enter saves · esc drops the edit"
   else if (picked >= 0) hint = columns >= 72 ? "enter edit · s send now · del withdraw · shift+↑↓ move · esc back" : "enter edit · s send · del · esc"
   else hint = waits ? "↑ edit the queue · s sends one now" : "↑ edit the queue"
   const border: Style = picked >= 0 ? ACCENT : BORDER
@@ -153,7 +154,8 @@ export function inputBox(app: App, columns: number, rows = MAX_INPUT_ROWS, now =
     ...fill(clip(row, inner), inner),
     span("  │", border),
   ])
-  const top = app.queueEdit ? editEdge(app, columns) : editing ? [span(`┌${"─".repeat(columns - 2)}┐`, ACCENT)] : topEdge(app, columns, now)
+  // An approval's input edited over a queue edit: the approval's edge shows.
+  const top = app.editing === undefined && app.queueEdit ? editEdge(app, columns) : editing ? [span(`┌${"─".repeat(columns - 2)}┐`, ACCENT)] : topEdge(app, columns, now)
   const bottom = [span(`└${"─".repeat(columns - 2)}┘`, border)]
   return { lines: [top, ...body, bottom], cursor: [4 + input.cursor[0], 1 + input.cursor[1]] }
 }

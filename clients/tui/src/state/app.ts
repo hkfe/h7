@@ -2228,7 +2228,8 @@ export class App {
     if (this.composer.text().trim().length === 0) return
     // The draft stays until the thread is open again.
     if (this.reconnecting) return this.showToast("Reconnecting to h7-server: send once it is back")
-    if (this.queueEdit) return this.saveQueueEdit()
+    // An approval's input edited over a queue edit: Enter answers the approval first.
+    if (this.queueEdit && this.editing === undefined) return this.saveQueueEdit()
     // One too large would never reach the server: it stays in the input.
     if (this.editing === undefined) {
       const message = this.composer.message()
