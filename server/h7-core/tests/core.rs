@@ -1118,6 +1118,41 @@ fn a_queued_message_restarts_claude_with_a_new_effort() {
     session.close();
 }
 
+// Esc while a queued message waited for `claude` to restart with a new
+// effort: the stop was ignored (no `claude` ran), and the message went.
+#[test]
+fn esc_during_a_restart_for_a_new_effort_keeps_the_queued_message() {
+    let world = World::new();
+    let dir = asking_folder(&world, "queue_esc_restart", 2);
+    // The old `claude` takes a moment to exit: Esc comes meanwhile.
+    fs::write(dir.join("fake-claude.linger"), "800").unwrap();
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    let events = session.subscribe();
+    session.send("start").unwrap();
+    let asked = until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    session.send("next").unwrap();
+    session.set_effort("high").unwrap();
+    allow_and_end(&session, &events, &asked);
+    until(
+        &events,
+        |e| matches!(e, Event::Notice { text } if text.starts_with("Restarting")),
+    );
+    session.interrupt().unwrap();
+    let told = until(
+        &events,
+        |e| matches!(e, Event::Notice { text } if text.starts_with("Stopped")),
+    );
+    assert!(!told.is_empty());
+    // Well past the old `claude`'s exit: nothing went.
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(session.snapshot().queue_paused);
+    assert_eq!(queued(&session), [("q1".into(), 1, "next".into())]);
+    assert!(!session.status().busy);
+    assert_eq!(sent_texts(&dir), ["start"]);
+    assert_eq!(log_args(&dir).len(), 1);
+    session.close();
+}
+
 /// One kept queued message, with no images.
 fn kept_item(id: &str, text: &str) -> h7_core::QueuedItem {
     h7_core::QueuedItem {

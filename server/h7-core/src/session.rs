@@ -182,9 +182,10 @@ struct State {
     /// first, so a change to the queue counts it at place 0.
     sending: Option<Arc<queue::Item>>,
     /// `sending` is a turn's end's, whose thread
-    /// ([`Session::send_taken`]) has not taken the transition yet: if
-    /// `claude` exits meanwhile, it goes back first in the queue, paused,
-    /// and the thread finds nothing to send.
+    /// ([`Session::send_taken`]) has not sent it yet (it may wait for a
+    /// restart): if `claude` exits or the user stops meanwhile, it goes
+    /// back first in the queue, paused, and the thread finds nothing to
+    /// send.
     sending_taken: bool,
     /// The server is closing the session (see [`Session::closing`]):
     /// nothing more is sent, as once it is closed.
@@ -891,7 +892,7 @@ impl Session {
         if state.working && !state.closed() && !state.queue_held {
             return;
         }
-        state.sending_taken = false;
+        // Still taken during the restart: Esc meanwhile puts it back.
         let sent = self.relaunch_held(state).and_then(|mut state| {
             if state.closed() || state.queue_held {
                 return Err(io::Error::new(
@@ -899,23 +900,31 @@ impl Session {
                     QueueError::Held.to_string(),
                 ));
             }
+            // Stopped meanwhile: it went back in the queue.
+            let still = matches!(&state.sending, Some(s) if Arc::ptr_eq(s, &item));
+            if !state.sending_taken || !still {
+                return Ok(None);
+            }
+            state.sending_taken = false;
             if state.claude.is_none() {
                 self.start(&mut state)?;
             }
             state.claude_mut()?.send(&item.text, &item.images)?;
-            Ok(state)
+            Ok(Some(state))
         });
         let error = match sent {
-            Ok(mut state) => {
+            Ok(Some(mut state)) => {
                 state.sending = None;
                 state.broadcast(Event::UserMessage {
                     text: item.text.clone(),
                 });
                 return;
             }
+            Ok(None) => return,
             Err(error) => error,
         };
         let mut state = self.state();
+        state.sending_taken = false;
         state.status.busy = false;
         // Closed meanwhile: the queue went with it.
         if state.sending.take().is_none() || state.life == Life::Closed {
@@ -1089,17 +1098,33 @@ impl Session {
 
     /// Stops the running turn. Esc means stop: the queue pauses, so the
     /// turn's end sends no queued message (one sent after this still goes;
-    /// the others wait for [`Session::send_queued_now`]).
+    /// the others wait for [`Session::send_queued_now`]). A queued message
+    /// a turn's end took and has not sent yet (one that waits for a
+    /// restart, or for a turn Claude started itself) waits first in line
+    /// again.
     pub fn interrupt(&self) -> io::Result<()> {
         let mut state = self.state();
-        let Some(claude) = state.claude.as_mut() else {
+        let runs = state.turn_runs();
+        if let Some(claude) = state.claude.as_mut() {
+            claude.interrupt()?;
+        }
+        if !runs {
             return Ok(());
-        };
-        claude.interrupt()?;
+        }
+        if std::mem::take(&mut state.sending_taken)
+            && let Some(item) = state.sending.take()
+        {
+            state.queued.put_front(item);
+            // Nothing else runs: no turn's end comes to end `busy`.
+            if !state.working {
+                state.status.busy = false;
+            }
+        }
+        // A turn still runs: its end is no failure of its own.
         if state.status.busy {
             state.interrupted = true;
-            state.pause_queue("Stopped");
         }
+        state.pause_queue("Stopped");
         Ok(())
     }
 
