@@ -114,6 +114,22 @@ def refresh_timings(repo, path, run_id=None, api=gh, download=gh_bytes):
     return run_id
 
 
+def drifted(old, new):
+    """Whether new timings would split the shards differently enough to
+    commit: a binary or runner came or went, or a binary's time moved by
+    more than 2 s and a quarter."""
+    if set(old) != set(new):
+        return True
+    for os_name, times in new.items():
+        before = old.get(os_name) or {}
+        if set(before) != set(times):
+            return True
+        for binary, seconds in times.items():
+            if abs(seconds - before[binary]) > max(2.0, 0.25 * before[binary]):
+                return True
+    return False
+
+
 def pages(data, key=None):
     """Flattens `gh api --paginate --slurp` output."""
     for page in data or []:
@@ -241,8 +257,16 @@ def main(argv=None):
     args = parser.parse_args(argv)
     repo = args.repo
     if args.timings:
-        run_id = refresh_timings(repo, args.timings, args.run)
-        print(f"Timings from run {run_id} in {args.timings}")
+        path = Path(args.timings)
+        before = path.read_text(encoding="utf-8") if path.exists() else None
+        run_id = refresh_timings(repo, path, args.run)
+        after = path.read_text(encoding="utf-8")
+        if before is not None and not drifted(json.loads(before), json.loads(after)):
+            # Small moves only: keep the file as it was.
+            path.write_text(before, encoding="utf-8", newline="")
+            print(f"Timings from run {run_id}: no material change; {path} kept")
+        else:
+            print(f"Timings from run {run_id} in {path}")
         return 0
     since = datetime.now(timezone.utc) - timedelta(days=args.days)
 

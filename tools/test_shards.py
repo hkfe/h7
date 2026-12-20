@@ -48,7 +48,7 @@ class PlanTest(unittest.TestCase):
     def test_no_timings_falls_back_to_hash(self):
         plan = shards.plan(["a", "b"], {}, 3)
         self.assertEqual(plan["source"], "hash")
-        self.assertEqual(shards.args(plan, 2), ["--partition", "hash:2/3"])
+        self.assertEqual(shards.args(plan, 2), ["--partition", "hash:2/3", "--no-tests=pass"])
 
     def test_the_committed_timings_cover_every_runner(self):
         data = json.loads((ROOT / ".config" / "test-timings.json").read_text(encoding="utf-8"))
@@ -62,12 +62,16 @@ class PlanTest(unittest.TestCase):
 class ArgsTest(unittest.TestCase):
     def test_a_filterset_of_the_shards_binaries(self):
         plan = shards.plan(["h7-server::bin/h7-server", "h7-lua", "h7-server::lanes"], {"h7-lua": 1, "h7-server::lanes": 5, "h7-server::bin/h7-server": 3}, 2)
-        self.assertEqual(shards.args(plan, 1), ["-E", "binary_id(=h7-server::lanes)"])
-        self.assertEqual(shards.args(plan, 2), ["-E", "binary_id(=h7-lua) | binary_id(=h7-server::bin/h7-server)"])
+        self.assertEqual(shards.args(plan, 1), ["-E", "binary_id(=h7-server::lanes)", "--no-tests=fail"])
+        self.assertEqual(shards.args(plan, 2), ["-E", "binary_id(=h7-lua) | binary_id(=h7-server::bin/h7-server)", "--no-tests=fail"])
+
+    def test_a_shard_of_unmeasured_binaries_may_run_no_tests(self):
+        plan = shards.plan(["a", "new"], {"a": 5.0}, 2)
+        self.assertEqual(shards.args(plan, 2), ["-E", "binary_id(=new)", "--no-tests=pass"])
 
     def test_an_empty_shard_runs_nothing(self):
         plan = shards.plan(["a"], {"a": 1.0}, 3)
-        self.assertEqual(shards.args(plan, 3), ["-E", "none()"])
+        self.assertEqual(shards.args(plan, 3), ["-E", "none()", "--no-tests=pass"])
 
     def test_a_shard_out_of_range_fails(self):
         plan = shards.plan(["a"], {"a": 1.0}, 2)
@@ -114,14 +118,14 @@ class MainTest(unittest.TestCase):
             first = io.StringIO()
             with contextlib.redirect_stdout(first):
                 shards.main(["args", "--plan", str(d / "plan.json"), "--shard", "1"])
-            self.assertEqual(first.getvalue().splitlines(), ["-E", "binary_id(=h7-server::lanes)"])
+            self.assertEqual(first.getvalue().splitlines(), ["-E", "binary_id(=h7-server::lanes)", "--no-tests=fail"])
             # Another runner with no timings: hash partition.
             with contextlib.redirect_stdout(out):
                 shards.main(["plan", "--binaries", str(d / "list.json"), "--timings", str(timings), "--os", "windows-latest", "--count", "2", "--out", str(d / "plan.json")])
             second = io.StringIO()
             with contextlib.redirect_stdout(second):
                 shards.main(["args", "--plan", str(d / "plan.json"), "--shard", "2"])
-            self.assertEqual(second.getvalue().splitlines(), ["--partition", "hash:2/2"])
+            self.assertEqual(second.getvalue().splitlines(), ["--partition", "hash:2/2", "--no-tests=pass"])
 
 
 if __name__ == "__main__":

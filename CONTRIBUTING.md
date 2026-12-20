@@ -279,8 +279,7 @@ irrelevant counts as passed; a failed or cancelled one fails it.
 | `Cargo.lock`, `build.rs`, `scripts/build*`, `.cargo/`, `rust-toolchain.toml`, `clients/tui/package.json`, `clients/tui/package-lock.json`, `clients/tui/scripts/`, the build and release workflows and `release.py` | build (the 4 release targets), besides the jobs above |
 | label `build` | build |
 | label `preview` | build, and its archives are uploaded (artifacts `h7-<target>`, 14 days) for `h7 update --pr N` |
-| `ci.yml` or CI's own scripts | every test job |
-
+| `ci.yml` or CI's own scripts | every test job (macOS too for `ci.yml`, `ci-platform.yml`, `shards.py` and `.config/nextest.toml`) |
 | docs, `*.md`, `site/`, `packaging/` and the rest of `NO_JOB` in `changes.py` | none (`changes` and `ci` only); every other path must plan a job (`tools/test_changes.py` checks) |
 
 Rust tests run only for the crates a change touches and the crates that
@@ -310,15 +309,19 @@ On a pull request, **macOS** runs only when the change can behave
 differently there: packaging, `install.py`, `tools/h7up/`, the build and
 toolchain files, `Cargo.toml`s and `Cargo.lock`, the code that starts,
 signals or talks to processes, terminals, pipes, sockets and locks
-(`MACOS_PATHS` in `changes.py`), or any added or removed line that
-branches on the platform (`cfg(unix)`, `cfg(windows)`, `target_os`,
-`process.platform`, `sys.platform`, ...: `PLATFORM_LINE`). The label
-`ci:full` runs it too. Pushes, the merge queue and manual runs always run
-macOS. CI's own files are not read for platform lines: a change to the
-macOS legs of the workflows should add `ci:full`.
+and how CI builds and runs the tests (`MACOS_PATHS` in `changes.py`);
+any added or removed line that branches on the platform or starts a
+process (`cfg(unix)`, `cfg_attr(windows, ...)`, `target_os`, `std::os::`,
+`process.platform`, `sys.platform`, `Command::new`, `Bun.spawn`, ...:
+`PLATFORM_LINE`); or any change to a file that already has platform code
+(`PLATFORM_FILES_GREP`: an edit inside its `#[cfg(unix)]` block may not
+show it). The label `ci:full` runs it too. Pushes, the merge queue and
+manual runs always run macOS; what this rule misses shows on the push to
+`staging`.
 
 The shard timings: every Monday *CI stats* measures them again from
-staging's last run, and when they changed its run has the artifact
+staging's last run, and when they changed materially (a binary came or
+went, or moved by more than 2 s and a quarter) its run has the artifact
 `test-timings` and a note in its summary. Commit that file as
 `.config/test-timings.json`, or make it yourself:
 `python .github/scripts/ci_stats.py --repo hkfe/h7 --timings .config/test-timings.json`.

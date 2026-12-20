@@ -404,9 +404,51 @@ class MacosTest(unittest.TestCase):
         self.assertFalse(macos(["server/h7-core/src/rules.rs"], diff))
 
     def test_ci_files_and_docs_are_not_read(self):
-        for path in [".github/scripts/changes.py", "tools/test_changes.py", ".github/workflows/ci.yml", "docs/x.md", "README.md"]:
+        for path in [".github/scripts/changes.py", "tools/test_changes.py", "docs/x.md", "README.md"]:
             diff = patch(path, "+    \"cfg(target_os\",", "+runs-on: macos-latest # target_os")
             self.assertFalse(macos([path], diff), path)
+
+    def test_how_ci_runs_the_tests_runs_macos(self):
+        for path in [".github/workflows/ci.yml", ".github/workflows/ci-platform.yml", ".github/scripts/shards.py", ".config/nextest.toml"]:
+            self.assertTrue(macos([path], ""), path)
+
+    def test_more_platform_lines_run_macos(self):
+        for line in [
+            "+#[cfg_attr(unix, allow(dead_code))]",
+            "+use tokio::signal::unix::{signal, SignalKind};",
+            "+use std::os::fd::AsRawFd;",
+            "+    let child = Command::new(path).spawn()?;",
+            "+const p = Bun.spawn([exe]);",
+            "+import { spawn } from \"node:child_process\";",
+            "+if os.platform() == \"darwin\" {",
+        ]:
+            diff = patch("server/h7-core/src/rules.rs", line)
+            self.assertTrue(macos(["server/h7-core/src/rules.rs"], diff), line)
+
+    def test_a_file_that_branches_on_the_platform_runs_macos(self):
+        files = ["server/h7-lua/src/api.rs"]
+        diff = patch("server/h7-lua/src/api.rs", "-let a = 1;", "+let a = 2;")
+        self.assertFalse(macos(files, diff))
+        self.assertTrue(changes.plan("pull_request", files, [], "", diff, ["server/h7-lua/src/api.rs"])["macos"])
+        # Not for CI's own files or docs that mention a platform.
+        self.assertFalse(changes.plan("pull_request", ["CONTRIBUTING.md"], [], "", "", ["CONTRIBUTING.md"])["macos"])
+
+    def test_the_platform_grep_finds_platform_code(self):
+        import re as re_
+
+        pattern = re_.compile(changes.PLATFORM_FILES_GREP)
+        for text in ["#[cfg(unix)]", "#[cfg(all(unix, test))]", "#[cfg(not(windows))]", "cfg!(windows)", "#[cfg_attr(windows, x)]", "target_os = \"macos\"", "process.platform === \"win32\""]:
+            self.assertTrue(pattern.search(text), text)
+        for text in ["#[cfg(test)]", "#[cfg(feature = \"testkit\")]", "cfg(window_size)"]:
+            self.assertFalse(pattern.search(text), text)
+
+    def test_a_removed_double_dash_line_is_not_a_header(self):
+        # A removed `-- comment` (Luau) reads as `--- comment` in the diff.
+        diff = ("diff --git a/plugin-registry/x/init.luau b/plugin-registry/x/init.luau\n"
+                "--- a/plugin-registry/x/init.luau\n+++ b/plugin-registry/x/init.luau\n@@ -1,2 +1 @@\n"
+                "--- docs/old comment\n-local a = 1\n")
+        self.assertEqual(list(changes.changed_lines(diff)),
+                         [("plugin-registry/x/init.luau", "-- docs/old comment"), ("plugin-registry/x/init.luau", "local a = 1")])
 
     def test_no_diff_runs_macos(self):
         self.assertTrue(macos(["server/h7-core/src/rules.rs"], None))

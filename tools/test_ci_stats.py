@@ -107,6 +107,13 @@ def zipped(files):
 
 
 class TimingsTest(unittest.TestCase):
+    def test_small_moves_are_not_drift(self):
+        old = {"u": {"a": 10.0, "b": 1.0}}
+        self.assertFalse(stats.drifted(old, {"u": {"a": 11.5, "b": 2.9}}))
+        self.assertTrue(stats.drifted(old, {"u": {"a": 13.0, "b": 1.0}}))
+        self.assertTrue(stats.drifted(old, {"u": {"a": 10.0}}))
+        self.assertTrue(stats.drifted(old, {"u": {"a": 10.0, "b": 1.0}, "w": {}}))
+
     def test_which_artifacts_hold_timings(self):
         artifacts = [
             {"name": "junit-rust-windows-latest-1", "id": 1},

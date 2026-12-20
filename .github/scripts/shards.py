@@ -9,7 +9,9 @@ time. Standard library only.
     shards.py args --plan PLAN --shard K
         Print the `cargo nextest run` arguments of shard K (1-based), one
         per line: `-E` and a filterset naming its binaries, or, when there
-        were no timings, `--partition` and `hash:K/N`.
+        were no timings, `--partition` and `hash:K/N`; then `--no-tests=`:
+        `fail` when a binary of the shard ran tests in the timings (a
+        filterset that matches nothing must not pass), else `pass`.
     shards.py timings --os OS --into FILE XML...
         Set OS's entry in the timings FILE (written when missing) to the
         seconds each test binary took in the nextest JUnit files XML.
@@ -72,6 +74,8 @@ def plan(ids, timings, count):
     for shard in shards:
         shard["binaries"].sort()
         shard["seconds"] = round(shard["seconds"], 1)
+        # The timings list only binaries that ran tests.
+        shard["tested"] = any(b in known for b in shard["binaries"])
     return {"count": count, "source": "timings", "unmeasured": sorted(set(ids) - set(known)), "shards": shards}
 
 
@@ -81,14 +85,16 @@ def args(shard_plan, k):
     if not 1 <= k <= count:
         raise ValueError(f"shard {k} is not in 1..{count}")
     if shard_plan["source"] == "hash":
-        return ["--partition", f"hash:{k}/{count}"]
-    binaries = shard_plan["shards"][k - 1]["binaries"]
+        return ["--partition", f"hash:{k}/{count}", "--no-tests=pass"]
+    shard = shard_plan["shards"][k - 1]
+    binaries = shard["binaries"]
     for binary in binaries:
         if not SAFE_ID.match(binary):
             raise ValueError(f"binary id {binary!r} cannot go in a filterset")
     if not binaries:
-        return ["-E", "none()"]
-    return ["-E", " | ".join(f"binary_id(={b})" for b in binaries)]
+        return ["-E", "none()", "--no-tests=pass"]
+    no_tests = "--no-tests=fail" if shard.get("tested") else "--no-tests=pass"
+    return ["-E", " | ".join(f"binary_id(={b})" for b in binaries), no_tests]
 
 
 def summary(shard_plan, os_name):

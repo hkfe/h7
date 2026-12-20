@@ -101,7 +101,7 @@ jobs:
         with:
           name: bins-${{ inputs.os }}
           path: bins.tar
-          retention-days: 1
+          retention-days: 3
       - if: inputs.rust
         uses: taiki-e/install-action@v2
         with:
@@ -142,7 +142,7 @@ jobs:
           path: tests/
           # Already zstd.
           compression-level: 0
-          retention-days: 1
+          retention-days: 3
       # Last, so the tests and the rest run even when only a lint fails
       # (they wait for this job, but not for its success).
       - if: ${{ !cancelled() && inputs.rust }}
@@ -201,12 +201,12 @@ jobs:
           shard=()
           while IFS= read -r arg; do shard+=("$arg"); done \
             < <("$py" .github/scripts/shards.py args --plan "$RUNNER_TEMP/tests/shards.json" --shard "$SHARD" | tr -d '\r')
-          [ "${#shard[@]}" -eq 2 ] && [ -n "${shard[1]}" ] || { echo "::error::no arguments for shard $SHARD"; exit 1; }
+          [ "${#shard[@]}" -eq 3 ] && [ -n "${shard[1]}" ] || { echo "::error::no arguments for shard $SHARD"; exit 1; }
           echo "Shard $SHARD: ${shard[*]}"
           # Into the checkout, where the build had its target/.
           cargo-nextest nextest run --archive-file "$RUNNER_TEMP/tests/tests.tar.zst" \
             --workspace-remap . --extract-to . --extract-overwrite \
-            --profile ci --no-tests=pass "${shard[@]}"
+            --profile ci "${shard[@]}"
       - name: Flaky tests and timing
         if: ${{ !cancelled() }}
         env:
@@ -227,7 +227,7 @@ jobs:
           name: junit-rust-${{ inputs.os }}-${{ matrix.shard }}
           path: junit/
           if-no-files-found: ignore
-          retention-days: 14
+          retention-days: 34
       - name: Evidence of failed tests
         if: failure()
         run: |
@@ -290,7 +290,7 @@ jobs:
           name: junit-rust-${{ inputs.os }}-testkit
           path: junit/
           if-no-files-found: ignore
-          retention-days: 14
+          retention-days: 34
       - name: Evidence of failed tests
         if: failure()
         run: |
@@ -352,14 +352,14 @@ jobs:
           name: snap-${{ inputs.os }}
           path: ${{ runner.temp }}/snap/
           if-no-files-found: ignore
-          retention-days: 14
+          retention-days: 34
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
           name: junit-e2e-${{ inputs.os }}
           path: ${{ runner.temp }}/junit/
           if-no-files-found: ignore
-          retention-days: 14
+          retention-days: 34
       - name: Kill leftover servers
         if: always()
         run: |
@@ -426,7 +426,7 @@ jobs:
           name: qa-${{ inputs.os }}
           path: ${{ runner.temp }}/qa/
           if-no-files-found: ignore
-          retention-days: 14
+          retention-days: 34
       - name: Kill leftover servers
         if: always()
         run: |
@@ -538,14 +538,14 @@ jobs:
           name: snap-report
           path: ${{ runner.temp }}/snap-report/
           if-no-files-found: ignore
-          retention-days: 14
+          retention-days: 34
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
           name: snap-frames-${{ inputs.os }}
           path: ${{ runner.temp }}/head/
           if-no-files-found: ignore
-          retention-days: 14
+          retention-days: 34
       - name: The scenes match their baselines
         env:
           CODE: ${{ steps.check.outputs.code }}

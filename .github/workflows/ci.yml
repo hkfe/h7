@@ -91,6 +91,11 @@ jobs:
             rm -f "$RUNNER_TEMP/diff"
             echo "::warning::could not read the pull request's diff; macOS runs"
           fi
+          # The files that already branch on the platform: a change inside
+          # their platform code may not show it in the diff.
+          git grep -lE "$(python3 .github/scripts/changes.py platform-grep)" HEAD -- . \
+            | sed 's|^HEAD:||' > "$RUNNER_TEMP/platform-files" || true
+          echo "$(wc -l < "$RUNNER_TEMP/platform-files") file(s) branch on the platform"
       # The layout and dependency rules (scripts/check-deps.py): here, so
       # every pull request is checked, whatever it changes.
       - name: Dependency rules
@@ -102,9 +107,10 @@ jobs:
           REF: ${{ github.ref }}
         run: |
           set -euo pipefail
-          touch "$RUNNER_TEMP/files" "$RUNNER_TEMP/labels"
+          touch "$RUNNER_TEMP/files" "$RUNNER_TEMP/labels" "$RUNNER_TEMP/platform-files"
           python3 .github/scripts/changes.py plan --event "$EVENT" --ref "$REF" \
             --files "$RUNNER_TEMP/files" --labels "$RUNNER_TEMP/labels" --diff "$RUNNER_TEMP/diff" \
+            --platform-files "$RUNNER_TEMP/platform-files" \
             | tee -a "$GITHUB_OUTPUT"
       # The Rust packages to test: the changed crates and every crate that
       # depends on them (.github/scripts/affected.py), or all of them.
@@ -354,7 +360,7 @@ jobs:
 
   # Coverage (cargo-llvm-cov) of the Rust tests, on pushes to staging only:
   # an artifact (lcov.info and the HTML report) and a summary. Test failures
-  # are the rust job's to report; here they only lower the numbers.
+  # are the test shards' to report; here they only lower the numbers.
   coverage:
     needs: changes
     if: github.event_name == 'push' && github.ref == 'refs/heads/staging'
