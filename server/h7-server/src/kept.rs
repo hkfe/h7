@@ -317,10 +317,14 @@ fn remove_temps(home: &Path) {
     h7_core::atomic::remove_temps(home, |name| {
         [FILE, bad.as_str(), crate::crash::RUN_STATE, "chats.json"].contains(&name)
     });
-    // The server's crash records; the TUI writes its own.
-    h7_core::atomic::remove_temps(&home.join(crate::crash::DIR), |name| {
-        name.starts_with("server-") && name.ends_with(".json")
-    });
+    // The server's crash records; the TUI writes its own. Not through a
+    // link: nothing outside the home is touched.
+    let crashes = home.join(crate::crash::DIR);
+    if fs::symlink_metadata(&crashes).is_ok_and(|m| m.is_dir()) {
+        h7_core::atomic::remove_temps(&crashes, |name| {
+            name.starts_with("server-") && name.ends_with(".json")
+        });
+    }
     remove_store_temps(&home.join("plugin-data"), 3);
 }
 

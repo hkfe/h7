@@ -156,7 +156,7 @@ async fn health_status(client: &mut Client) -> String {
     loop {
         let message = client.next().await.expect("connection closed");
         let piece = &message["piece"];
-        if piece["kind"] == "status" && piece["key"] == "!h7.health" {
+        if piece["kind"] == "status" && piece["key"] == "~h7.health" {
             return piece["text"].as_str().unwrap_or_default().to_string();
         }
     }

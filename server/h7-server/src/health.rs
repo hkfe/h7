@@ -4,8 +4,9 @@
 
 use h7_protocol::{ServerMessage, Span, Style, UiPiece};
 
-/// The status line segment's key: it sorts before the plugins' own.
-pub const KEY: &str = "!h7.health";
+/// The status line segment's key: it sorts after the plugins' own, so
+/// it is the last to go when the line is short.
+pub const KEY: &str = "~h7.health";
 
 /// What the windows were last told.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]

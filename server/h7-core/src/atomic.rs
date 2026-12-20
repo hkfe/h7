@@ -104,6 +104,15 @@ pub fn on_change(hear: impl Fn() + Send + Sync + 'static) {
     }
 }
 
+/// A writer kept what it could not write for lack of room in memory, the
+/// disk already known full: what hears is woken all the same, so that
+/// the writer's owner tries again.
+pub fn nudge() {
+    if let Some(hear) = HEAR.get() {
+        hear();
+    }
+}
+
 /// The changes since the last call, in the order they came: `true` when
 /// the disk became full, `false` when it had room again. Only the last
 /// two are kept: a full disk and the room after it.

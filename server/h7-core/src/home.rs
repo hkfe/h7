@@ -799,6 +799,8 @@ fn settle(
         }
         Err(e) if keep && crate::atomic::is_disk_full(&e) => {
             unwritten().insert(path, extras.clone());
+            // Tried again soon, even if the disk was full already.
+            crate::atomic::nudge();
             Ok(())
         }
         Err(e) => Err(e),

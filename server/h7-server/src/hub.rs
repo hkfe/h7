@@ -1812,10 +1812,7 @@ impl Hub {
         // The list as it is now: a change the news thread has not kept
         // yet, or a write that failed (a file held open by another
         // program), is kept now.
-        let mut kept = self.write_chats();
-        if !kept {
-            log::write("a change to chats.json could not be kept at shutdown");
-        }
+        let mut kept = true;
         if !self.save() {
             log::write("the threads could not be kept at shutdown");
             kept = false;
@@ -1831,6 +1828,12 @@ impl Hub {
         }
         // Finish queued plugin jobs before the server drains their stores.
         self.plugins.stop();
+        // After them: a plugin's last rename or meta waits in memory if
+        // the disk is full.
+        if !self.write_chats() {
+            log::write("a change to chats.json could not be kept at shutdown");
+            kept = false;
+        }
         // What shows on Discord goes with H7.
         self.presence.stop(Duration::from_secs(2));
         kept
