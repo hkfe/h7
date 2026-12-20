@@ -10,3 +10,4 @@ UI:Segment({
 	end,
 })
 local _ = RED
+local _ = `#0000ff`

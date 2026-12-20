@@ -9,8 +9,9 @@ pub(crate) enum Tok {
     Name(String),
     /// A quoted or long string, with its escapes read.
     Str(String),
-    /// A backtick string; its value is not known statically. The tokens
-    /// of the code in its `{...}` follow it.
+    /// A backtick string with `{...}` in it; its value is not known
+    /// statically. The tokens of the code in its `{...}` follow it. A
+    /// backtick string without `{...}` is a [`Tok::Str`].
     Interp,
     /// A number, as written.
     Num(String),
@@ -94,49 +95,60 @@ impl Lexer {
             match c {
                 c if c == quote => break,
                 '\n' => break,
-                '\\' => match self.bump() {
-                    Some('a') => out.push('\u{7}'),
-                    Some('b') => out.push('\u{8}'),
-                    Some('f') => out.push('\u{c}'),
-                    Some('n') => out.push('\n'),
-                    Some('r') => out.push('\r'),
-                    Some('t') => out.push('\t'),
-                    Some('v') => out.push('\u{b}'),
-                    Some('\r') => {
-                        if self.peek(0) == Some('\n') {
-                            self.bump();
-                        }
-                        out.push('\n');
+                '\\' => {
+                    if !self.escape(&mut out) {
+                        break;
                     }
-                    Some('z') => {
-                        while self.peek(0).is_some_and(char::is_whitespace) {
-                            self.bump();
-                        }
-                    }
-                    Some('x') => {
-                        let code = self.digits(16, 2, 0);
-                        out.extend(code.and_then(char::from_u32));
-                    }
-                    Some('u') if self.peek(0) == Some('{') => {
-                        self.bump();
-                        let code = self.digits(16, 8, 0);
-                        if self.peek(0) == Some('}') {
-                            self.bump();
-                        }
-                        out.extend(code.and_then(char::from_u32));
-                    }
-                    Some(d) if d.is_ascii_digit() => {
-                        let first = d.to_digit(10).unwrap_or(0);
-                        let code = self.digits(10, 2, first).unwrap_or(first);
-                        out.extend(char::from_u32(code));
-                    }
-                    Some(other) => out.push(other),
-                    None => break,
-                },
+                }
                 c => out.push(c),
             }
         }
         out
+    }
+
+    /// Past a backslash: reads one escape onto `out`. False at the end of
+    /// input.
+    fn escape(&mut self, out: &mut String) -> bool {
+        match self.bump() {
+            Some('a') => out.push('\u{7}'),
+            Some('b') => out.push('\u{8}'),
+            Some('f') => out.push('\u{c}'),
+            Some('n') => out.push('\n'),
+            Some('r') => out.push('\r'),
+            Some('t') => out.push('\t'),
+            Some('v') => out.push('\u{b}'),
+            Some('\r') => {
+                if self.peek(0) == Some('\n') {
+                    self.bump();
+                }
+                out.push('\n');
+            }
+            Some('z') => {
+                while self.peek(0).is_some_and(char::is_whitespace) {
+                    self.bump();
+                }
+            }
+            Some('x') => {
+                let code = self.digits(16, 2, 0);
+                out.extend(code.and_then(char::from_u32));
+            }
+            Some('u') if self.peek(0) == Some('{') => {
+                self.bump();
+                let code = self.digits(16, 8, 0);
+                if self.peek(0) == Some('}') {
+                    self.bump();
+                }
+                out.extend(code.and_then(char::from_u32));
+            }
+            Some(d) if d.is_ascii_digit() => {
+                let first = d.to_digit(10).unwrap_or(0);
+                let code = self.digits(10, 2, first).unwrap_or(first);
+                out.extend(char::from_u32(code));
+            }
+            Some(other) => out.push(other),
+            None => return false,
+        }
+        true
     }
 
     /// Reads up to `max` more digits in `radix` onto `value`; `None` when
@@ -156,19 +168,39 @@ impl Lexer {
 
     /// At a backtick: reads the string. The `{...}` expressions in it are
     /// code, lexed onto `out` after the [`Tok::Interp`] the caller pushed.
-    fn interp(&mut self, out: &mut Vec<Token>, nest: usize) {
+    /// Returns the string's text when it has no `{...}`: then its value is
+    /// constant.
+    fn interp(&mut self, out: &mut Vec<Token>, nest: usize) -> Option<String> {
         self.bump();
+        let mut text = Some(String::new());
         while let Some(c) = self.bump() {
             match c {
                 '\\' => {
-                    self.bump();
+                    let mut esc = String::new();
+                    if !self.escape(&mut esc) {
+                        break;
+                    }
+                    if let Some(t) = text.as_mut() {
+                        t.push_str(&esc);
+                    }
                 }
-                '{' if nest < MAX_NEST => self.code(out, nest + 1),
-                '{' => self.skip_expr(),
+                '{' if nest < MAX_NEST => {
+                    text = None;
+                    self.code(out, nest + 1);
+                }
+                '{' => {
+                    text = None;
+                    self.skip_expr();
+                }
                 '`' => break,
-                _ => {}
+                c => {
+                    if let Some(t) = text.as_mut() {
+                        t.push(c);
+                    }
+                }
             }
         }
+        text
     }
 
     /// Past the `{` of an expression nested too deep to lex: skips to its
@@ -217,12 +249,15 @@ impl Lexer {
             } else if c == '"' || c == '\'' {
                 Tok::Str(self.quoted(c))
             } else if c == '`' {
+                let at = out.len();
                 out.push(Token {
                     tok: Tok::Interp,
                     line,
                     col,
                 });
-                self.interp(out, nest);
+                if let Some(text) = self.interp(out, nest) {
+                    out[at].tok = Tok::Str(text);
+                }
                 continue;
             } else if c == '[' && self.long_open().is_some() {
                 let level = self.long_open().unwrap_or(0);
@@ -377,6 +412,19 @@ mod tests {
         assert_eq!(
             toks("\"a\\\r\nb\" 'c'"),
             [Tok::Str("a\nb".into()), Tok::Str("c".into())]
+        );
+    }
+
+    #[test]
+    fn a_backtick_string_without_braces_is_a_string() {
+        assert_eq!(
+            toks("`#ff0000` `a\\`b\\{c` `x{y}`"),
+            [
+                Tok::Str("#ff0000".into()),
+                Tok::Str("a`b{c".into()),
+                Tok::Interp,
+                name("y"),
+            ]
         );
     }
 
