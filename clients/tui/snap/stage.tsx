@@ -122,7 +122,7 @@ export async function play(serverPath: string, scene: Scene): Promise<string> {
     client.onEvent((m) => {
       if (m.event.kind === "turn_ended") turns++
     })
-    const app = new App(client, { cwd: world.cwd, version: "0.0.0", home: world.user, now: () => clock })
+    const app = new App(client, { cwd: world.cwd, version: "0.0.0", home: world.user, now: () => clock, random: () => 0 })
     await app.open()
     const [cols, rows] = scene.size
     const setup = await testRender(() => <Window app={app} />, { width: cols, height: rows })

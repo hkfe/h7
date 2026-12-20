@@ -143,6 +143,39 @@ test("Delete withdraws the picked message, and the pick goes to the next one", a
   expect(w.app.queuePick).toBe(w.app.session!.queued![0]!.id)
 })
 
+test("only plain Delete withdraws: Backspace and ctrl or alt+Delete leave the message queued", async () => {
+  w = await world()
+  await waiting(w, ["one", "two"])
+  for (const k of [key("backspace"), key("delete", { ctrl: true }), key("delete", { alt: true })]) {
+    press(w.app, "up")
+    press(w.app, k)
+  }
+  // A plain Delete after them is the only change the server gets.
+  press(w.app, "up")
+  press(w.app, "delete")
+  await waitFor(() => texts(w.app).length === 1, "the withdraw")
+  await Bun.sleep(100)
+  expect(queueOps(w)).toEqual([{ kind: "withdraw" }])
+  expect(texts(w.app)).toEqual(["one"])
+})
+
+test("switching threads while editing a queued message drops the edit", async () => {
+  w = await world()
+  await waiting(w, ["one"])
+  const first = w.app.session!.chat_id
+  press(w.app, "up")
+  press(w.app, "enter")
+  type(w.app, " more")
+  await w.app.open()
+  expect(w.app.session!.chat_id).not.toBe(first)
+  expect(w.app.queueEdit).toBeUndefined()
+  expect(w.app.composer.isEmpty()).toBe(true)
+  // Enter now sends nothing to the new thread.
+  press(w.app, "enter")
+  expect(sent(w, "session.send").length).toBe(2)
+  expect(queueOps(w)).toEqual([])
+})
+
 test("shift+Up and shift+Down move the picked message, and it stays picked", async () => {
   w = await world()
   await waiting(w, ["one", "two", "three"])
@@ -196,7 +229,7 @@ test("an edit of a message sent meanwhile keeps the text in the composer", async
   await waitFor(() => (w.app.session?.queued ?? []).length === 0, "the queued message to go")
   expect(w.app.queueEdit).toBeUndefined()
   expect(w.app.composer.text()).toBe("Reply with exactly: pong now")
-  expect(w.app.toastText()).toContain("was sent before your edit")
+  expect(w.app.toastText()).toContain("no longer queued (sent or withdrawn)")
 })
 
 test("another window on the thread sees the queue and can change it", async () => {

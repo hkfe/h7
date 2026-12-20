@@ -116,6 +116,8 @@ export interface AppOptions {
   /** The user's home folder, shown as `~`. */
   home?: string
   now?: () => number
+  /** A number in [0, 1); snapshots give a fixed one. */
+  random?: () => number
   /** The image on the clipboard, as bytes (tests give a fake). */
   clipboard?: () => Promise<Uint8Array | undefined>
 }
@@ -325,6 +327,7 @@ export class App {
   private movingOn = false
   private listeners: (() => void)[] = []
   readonly now: () => number
+  private readonly random: () => number
 
   constructor(
     readonly server: Server,
@@ -334,6 +337,7 @@ export class App {
     this.version = options.version
     this.home = options.home ?? ""
     this.now = options.now ?? Date.now
+    this.random = options.random ?? Math.random
     this.clipboard = options.clipboard ?? clipboardImage
     this.transcript = new Transcript(this.cwd)
     server.onEvent((message) => this.event(message))
@@ -641,7 +645,7 @@ export class App {
     if (this.queueEdit && !queued.some((q) => q.id === this.queueEdit!.item)) {
       this.queueEdit = undefined
       this.queuePick = undefined
-      this.showToast("That message was sent before your edit was saved: your text stays in the composer")
+      this.showToast("That message is no longer queued (sent or withdrawn): your text stays in the composer")
       return
     }
     if (this.queuePick === undefined) return
@@ -998,8 +1002,9 @@ export class App {
     this.session = session
     this.gone.delete(session.session_id)
     if (!rejoin) {
+      // An edit of the other thread's queued message must not go here as a new one.
+      this.endQueueEdit()
       this.queuePick = undefined
-      this.queueEdit = undefined
     }
     this.keepRecord(session)
     this.followQueue()
@@ -1182,7 +1187,7 @@ export class App {
       this.turnStarted = this.sentAt ?? this.now()
       this.turnTokens = 0
       this.worked = undefined
-      this.wordAt = Math.floor(Math.random() * 1_000_000)
+      this.wordAt = Math.floor(this.random() * 1_000_000)
     }
     if (!busy && this.turnStarted !== undefined) this.worked = { ms: this.now() - this.turnStarted, tokens: this.turnTokens }
     if (!busy) this.turnStarted = undefined
@@ -2095,7 +2100,7 @@ export class App {
   /**
    * Keys while a queued message is picked: Up and Down choose (Up past the
    * first goes on to the messages sent before, Down past the last back to
-   * the composer), Enter edits, `s` sends it now, Delete withdraws, shift
+   * the composer), Enter edits, `s` sends it now, plain Delete withdraws, shift
    * with Up or Down moves it, Esc leaves. False for a key that is not the
    * queue's: the pick ends and the composer takes it.
    */
@@ -2122,7 +2127,7 @@ export class App {
       if (at < queued.length - 1) this.pickQueue(at + 1)
       else this.queuePick = undefined
     } else if (key.name === "enter" && !key.shift && plain) this.editQueued(item)
-    else if (key.name === "delete" || key.name === "backspace") this.queueOp(item, { kind: "withdraw" })
+    else if (key.name === "delete" && !key.shift && plain) this.queueOp(item, { kind: "withdraw" })
     else if (key.name === "char" && key.char === "s" && plain) {
       this.queuePick = undefined
       this.queueOp(item, { kind: "send_now" })
@@ -2205,7 +2210,7 @@ export class App {
           this.queueEdit = { item: edit.item, rev: now.rev }
           this.queuePick = edit.item
           this.showToast("Another window changed that message first: Enter again saves yours over it")
-        } else if (code === "not_found") this.showToast("That message was sent before your edit was saved: your text stays in the composer")
+        } else if (code === "not_found") this.showToast("That message is no longer queued (sent or withdrawn): your text stays in the composer")
         else await this.failed("could not save the queued message", error, session.session_id)
         this.changed()
       })
