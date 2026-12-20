@@ -1,7 +1,7 @@
 {
   "api": "1.0.0",
   "format": 2,
-  "generated_from": "54d061e75036ca2b960d82191374ce0de56ad67a",
+  "generated_from": "d5237cc5af289494a0f06e07a7b650cd5c8e455d",
   "plugins": {
     "agents": {
       "authors": [
@@ -532,7 +532,7 @@
         "presence",
         "discord"
       ],
-      "latest": "0.3.0",
+      "latest": "0.3.1",
       "license": "MIT",
       "repository": "https://github.com/hkfe/h7",
       "versions": {
@@ -601,7 +601,7 @@
         "0.3.0": {
           "builds": [
             {
-              "commit": null,
+              "commit": "9414f0431448a905f03fda4fd906ea69ee63d79f",
               "files": [
                 "CHANGELOG.md",
                 "init.luau",
@@ -624,6 +624,39 @@
           },
           "lazy": null,
           "notes": "- The plugin's settings are declared in `plugin.toml` (schema 2), so\n  `/plugin settings discord` edits them in a form. They are read from\n  `[plugins.discord]`; the old `[discord]` table still counts until 0.5.",
+          "optional": {},
+          "permissions": {
+            "presence": "shows what you do in H7 on your Discord profile"
+          },
+          "settings": 6,
+          "yanked": null
+        },
+        "0.3.1": {
+          "builds": [
+            {
+              "commit": null,
+              "files": [
+                "CHANGELOG.md",
+                "init.luau",
+                "plugin.toml"
+              ],
+              "hash": "183960bd2592f2599ac97a184259691520ab418b8b828c148a1bbc685b61ec47"
+            }
+          ],
+          "conflicts": {},
+          "dependencies": {},
+          "errors": 0,
+          "files": [
+            "CHANGELOG.md",
+            "init.luau",
+            "plugin.toml"
+          ],
+          "h7": {
+            "api": "^1.0",
+            "min": "0.3.0"
+          },
+          "lazy": null,
+          "notes": "- Reads a command's action as H7 now says it (`Run cargo test`), as\n  well as the old `Bash cargo test`.",
           "optional": {},
           "permissions": {
             "presence": "shows what you do in H7 on your Discord profile"

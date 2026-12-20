@@ -32,7 +32,7 @@ import { inputBox, MAX_INPUT_ROWS } from "./composer"
 import { homeScreen } from "./home"
 import { MENU_ROWS, mentionRows, menuRows } from "./menu"
 import { pickerBox } from "./picker"
-import { toolVerb } from "../view/tools"
+import { toolView } from "../view/tools"
 
 export interface Screen {
   columns: number
@@ -174,7 +174,7 @@ function queueOf(app: App): Queue {
     const what =
       next.kind === "questions"
         ? [span(" asks: ", { fg: "accent" }), span(next.questions.questions[0]?.question ?? "", { fg: "t2" })]
-        : [span(" asks to run ", { fg: "accent" }), span(toolVerb(next.tool, next.input, app.transcript.cwd).target || next.tool, { fg: "t2" })]
+        : [span(" asks to run ", { fg: "accent" }), span(toolView(next.tool, next.view).target || next.tool, { fg: "t2" })]
     nextLine = [span("◆", { fg: "accent", bold: true }), span(" next: ", { fg: "t3" }), ...who, ...what]
   }
   return {

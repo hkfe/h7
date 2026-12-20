@@ -25,7 +25,7 @@ import type { Agent, ApproveScope } from "../protocol"
 import type { Card } from "../state/app"
 import type { Questions } from "../state/questions"
 import { type Line, type Style, clip, fill, plain, span, width, wrap, wrapHanging } from "../view/text"
-import { absolute, diffRows, occurrences, relative, startLine, toolVerb } from "../view/tools"
+import { absolute, diffRows, occurrences, relative, startLine, toolView } from "../view/tools"
 
 type Approval = Extract<Card, { kind: "approval" }>
 type Input = Record<string, unknown>
@@ -237,8 +237,8 @@ export function approvalBox(
     const plan = str(input, "plan").replace(/\r/g, "").replace(/\n$/, "")
     body = cap((plan || tool).split("\n").flatMap((row) => wrap([span(`  ${row}`, T1)], inner)), room)
   } else {
-    const t = toolVerb(tool, input, cwd)
-    if (t.kind === "mcp" && input !== null && typeof input === "object" && Object.keys(input).length > 0) {
+    const t = toolView(tool, card.view)
+    if ((t.kind === "mcp" || t.kind === "other") && input !== null && typeof input === "object" && Object.keys(input).length > 0) {
       // An MCP or unknown tool: all of its input, not a cut first line.
       const json = JSON.stringify(input, null, 2)
       body = cap(json.split("\n").flatMap((row) => wrap([span(`  ${row}`, T0B)], inner)), room)

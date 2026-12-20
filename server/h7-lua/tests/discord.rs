@@ -270,7 +270,7 @@ fn it_says_what_runs_and_waits_and_counts_the_other_threads() {
     assert_eq!(world.card().state.as_deref(), Some("Working"));
     assert_eq!(world.card().start, Some(1_700_000_100));
 
-    mine.action = Some("Bash cargo test --workspace".into());
+    mine.action = Some("Run cargo test --workspace".into());
     world.set_sessions(vec![mine.clone()]);
     world.event(&mut scripts, "tool_call");
     assert_eq!(world.card().state.as_deref(), Some("Running Bash"));
@@ -311,7 +311,7 @@ fn show_action_names_the_command() {
     let mut scripts = world.scripts();
     let mut mine = world.info("s1", 1);
     mine.busy = true;
-    mine.action = Some("Bash cargo test".into());
+    mine.action = Some("Run cargo test".into());
     world.set_sessions(vec![mine.clone()]);
     world.event(&mut scripts, "tool_call");
     assert_eq!(world.card().state.as_deref(), Some("Running cargo"));
@@ -321,11 +321,13 @@ fn show_action_names_the_command() {
         ("Edit src/lib.rs", "Edit lib.rs"),
         (r"Read C:\Users\alice\.aws\credentials", "Read credentials"),
         (
-            "Bash GH_TOKEN=ghp_secret /usr/bin/curl -H 'x: y' https://a",
+            "Run GH_TOKEN=ghp_secret /usr/bin/curl -H 'x: y' https://a",
             "Running curl",
         ),
+        // An older H7's word for a command.
+        ("Bash cargo build", "Running cargo"),
         ("Fetch https://example.com/?token=abc", "Running Fetch"),
-        ("Search \"password\" src", "Running Search"),
+        ("Search 'password' in src", "Running Search"),
     ] {
         mine.action = Some(action.into());
         world.set_sessions(vec![mine.clone()]);

@@ -2,6 +2,7 @@
 
 import { afterEach, expect, test } from "bun:test"
 
+import { viewOf, withView } from "../mock/view"
 import { frame, frameText, screen } from "../src/ui/screen"
 import { GUARD_MS, TOAST_MS } from "../src/state/app"
 import { type World, demo, press, type, waitFor, world } from "./helpers"
@@ -65,7 +66,8 @@ test("an agent's approval answered while reconnecting is not recorded, and the c
 
 test("two asks: `1 of 2` on the box and the next one under the options", async () => {
   w = await agents()
-  w.app.cards.push({ kind: "approval", requestId: "x", tool: "Bash", input: { command: "cargo test" }, agentId: "a1" })
+  const input = { command: "cargo test" }
+  w.app.cards.push({ kind: "approval", requestId: "x", tool: "Bash", input, view: viewOf("Bash", input), agentId: "a1" })
   const rows = shown(w, 100, 30)
   expect(rows.find((r) => r.startsWith("╭"))).toMatch(/^╭─ 1 of 2 · Bash command ─+/)
   expect(rows.some((r) => r.startsWith("│ ◆ next: agent 1 · fix flaky test asks to run cargo test"))).toBe(true)
@@ -230,7 +232,7 @@ test("ctrl+o in an agent's view unfolds the agent's tools, not the main chat's",
   await waitFor(() => w!.app.transcript.items.some((i) => i.kind === "assistant"), "the turn's end")
   w.app.openAgent("a1")
   const t = w.app.agentTranscript("a1")
-  t.apply({ kind: "tool_call", id: "t-ctrl-o", name: "Read", input: { file_path: "/work/demo/x.rs" } })
+  t.apply(withView({ kind: "tool_call", id: "t-ctrl-o", name: "Read", input: { file_path: "/work/demo/x.rs" } }, t.cwd))
   t.apply({ kind: "tool_result", id: "t-ctrl-o", output: "1\n2", is_error: false })
   const index = t.items.findIndex((i) => i.kind === "tool" && i.tool.id === "t-ctrl-o")
   const mainOpen = () => w!.app.transcript.items.map((_, i) => w!.app.isExpanded(i))

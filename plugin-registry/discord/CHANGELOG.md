@@ -1,5 +1,10 @@
 # discord
 
+## 0.3.1
+
+- Reads a command's action as H7 now says it (`Run cargo test`), as
+  well as the old `Bash cargo test`.
+
 ## 0.3.0
 
 - The plugin's settings are declared in `plugin.toml` (schema 2), so

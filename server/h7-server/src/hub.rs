@@ -1381,9 +1381,8 @@ impl Hub {
         live.active = Instant::now();
         for event in &events {
             match event {
-                Event::ToolCall { id, name, input } => {
-                    let cwd = &live.snapshot.status.cwd;
-                    live.action = Some(h7_core::agents::action(name, input, cwd));
+                Event::ToolCall { id, name, view, .. } => {
+                    live.action = Some(summary(name, view.as_ref()));
                     live.action_id = Some(id.clone());
                 }
                 // Its tool finished: the turn no longer does that.
@@ -1401,11 +1400,10 @@ impl Hub {
                 Event::ApprovalNeeded {
                     request_id,
                     tool,
-                    input,
+                    view,
                     ..
                 } => {
-                    let cwd = &live.snapshot.status.cwd;
-                    let what = h7_core::one_line(&h7_core::agents::action(tool, input, cwd));
+                    let what = h7_core::one_line(&summary(tool, view.as_ref()));
                     live.asks.push((request_id.clone(), what));
                 }
                 Event::Question {
@@ -1426,11 +1424,10 @@ impl Hub {
             }
         }
         if let Some(background) = &mut live.background {
-            let cwd = live.snapshot.status.cwd.clone();
             for event in &events {
                 match event {
-                    Event::ToolCall { name, input, .. } => {
-                        background.action = Some(h7_core::agents::action(name, input, &cwd));
+                    Event::ToolCall { name, view, .. } => {
+                        background.action = Some(summary(name, view.as_ref()));
                         background.tools += 1;
                     }
                     Event::User { .. } => background.ended = false,
@@ -1847,7 +1844,7 @@ impl Hub {
                     continue;
                 }
                 Update::Event(event) => [
-                    events::convert(&event),
+                    events::convert(&event, &folder(session.as_ref())),
                     blocks.follow(&event),
                     events::after(&event),
                     status.follow(&event),
@@ -1868,7 +1865,8 @@ impl Hub {
                     index,
                     event,
                 }) => {
-                    let Some(nested) = events::nested(&agent_id, index, &event) else {
+                    let cwd = folder(session.as_ref());
+                    let Some(nested) = events::nested(&agent_id, index, &event, &cwd) else {
                         continue;
                     };
                     self.publish(session_id, vec![nested.clone()]);
@@ -2031,11 +2029,23 @@ fn leave(state: &mut State, session_id: &str, conn_id: u64) -> Option<Left> {
     })
 }
 
+/// A tool call in a few words, for the thread list: its view's summary,
+/// or its name from a view-less event.
+fn summary(name: &str, view: Option<&h7_protocol::ToolView>) -> String {
+    view.map_or_else(|| name.to_string(), |view| view.summary.clone())
+}
+
+/// A thread's folder: tool views show paths relative to it.
+fn folder(session: Option<&Session>) -> PathBuf {
+    session.map(|s| s.status().cwd).unwrap_or_default()
+}
+
 /// The log a session starts from: its stored chat, and the subagents and
 /// todos it had, as live ones are kept. Empty for a dormant session.
 fn stored_log(session: &Session) -> Vec<Event> {
+    let cwd = session.status().cwd;
     let mut log: Vec<Event> = (session.history().iter())
-        .filter_map(events::convert)
+        .filter_map(|event| events::convert(event, &cwd))
         .collect();
     log.extend(session.agents().iter().map(|agent| {
         events::fit(Event::Agent {

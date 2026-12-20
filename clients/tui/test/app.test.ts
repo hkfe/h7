@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test"
 
+import { withView } from "../mock/view"
 import { char, ctrl, key } from "../src/input/key"
 import { frameText, screen } from "../src/ui/screen"
 import { App, GUARD_MS } from "../src/state/app"
@@ -591,7 +592,8 @@ let madeUp = 1_000_000
 
 function serverSays(w: World, event: import("../src/protocol").Event) {
   const app = w.app as unknown as { event(m: { type: "event"; session_id: string; seq: number; event: unknown }): void }
-  app.event({ type: "event", session_id: w.app.session!.session_id, seq: ++madeUp, event })
+  // As h7-server sends it: a tool call or an approval with its view.
+  app.event({ type: "event", session_id: w.app.session!.session_id, seq: ++madeUp, event: withView(event, w.app.transcript.cwd) })
 }
 
 test("Ctrl+C on a card keeps the hidden draft, and a second press does not quit", async () => {

@@ -137,6 +137,10 @@ end
 -- The file tools whose file show_action names (by its name alone).
 local FILE_TOOLS = { Read = true, Write = true, Edit = true }
 
+-- A command's verb: `Run` (H7 0.4.x on) or `Bash` (older). Both show as
+-- "Running Bash".
+local COMMANDS = { Run = true, Bash = true }
+
 -- The last part of a path.
 local function base_name(path: string): string
   return string.match(path, "([^/\\]+)[/\\]?$") or path
@@ -152,6 +156,9 @@ local function doing(action: string?): string
   local verb, rest = string.match(action, "^(%S+)%s*(.*)$")
   if verb == nil then
     return "Working"
+  end
+  if COMMANDS[verb] then
+    verb = "Bash"
   end
   if setting("show_action") ~= true or rest == "" then
     return "Running " .. verb

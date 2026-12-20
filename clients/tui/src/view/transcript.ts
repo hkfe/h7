@@ -155,7 +155,7 @@ export class Transcript {
       }
       case "tool_call":
         this.settle(now)
-        this.items.push({ kind: "tool", tool: { id: event.id, name: event.name, input: event.input, ended: false, started: now } })
+        this.items.push({ kind: "tool", tool: { id: event.id, name: event.name, input: event.input, view: event.view, ended: false, started: now } })
         break
       case "tool_output": {
         const tool = this.tool(event.id)

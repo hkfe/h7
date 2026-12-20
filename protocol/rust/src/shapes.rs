@@ -64,8 +64,8 @@ pub struct SessionInfo {
     /// milliseconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since_ms: Option<u64>,
-    /// What the turn does now, from its latest tool call (`Bash cargo
-    /// test`, `Edit src/lib.rs`); none between turns.
+    /// What the turn does now, from its latest tool call's view
+    /// (`Run cargo test`, `Edit src/lib.rs`); none between turns.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<String>,
     /// What it waits on, one line of at most 80 characters, while an
@@ -97,7 +97,7 @@ pub struct Background {
     pub name: String,
     /// Unix time in milliseconds.
     pub started_at: u64,
-    /// What it does now or last did: `Bash cargo test`.
+    /// What it does now or last did: `Run cargo test`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<String>,
     /// Its tool calls so far.
@@ -152,7 +152,7 @@ pub struct Agent {
     /// The agent type, e.g. `general-purpose`; empty if not given.
     pub kind: String,
     pub state: AgentState,
-    /// What it does now (or last did), e.g. `Bash cargo test`.
+    /// What it does now (or last did), e.g. `Run cargo test`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<String>,
     /// Unix time in milliseconds.

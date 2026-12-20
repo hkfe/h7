@@ -3,12 +3,20 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
+import { withView } from "../mock/view"
 import type { Event } from "../src/protocol"
 import { codeLine, inline, markdownLines } from "../src/view/markdown"
 import { clip, cutTo, graphemes, type Line, plain, span, width, wrap, wrapHanging } from "../src/view/text"
 import { cellsOf } from "../src/ui/blend"
-import { outcome, stripAnsi, toolSummary, toolVerb } from "../src/view/tools"
-import { Transcript } from "../src/view/transcript"
+import { kindColour, outcome, stripAnsi, toolView } from "../src/view/tools"
+import { Transcript as Bare } from "../src/view/transcript"
+
+/** A transcript fed as h7-server feeds one: tool calls carry their views. */
+class Transcript extends Bare {
+  override apply(event: Event, now?: number) {
+    return super.apply(withView(event, this.cwd), now)
+  }
+}
 
 const strings = (lines: Line[]) => lines.map((l) => plain(l).trimEnd())
 /** Leaders squeezed to `…` so rows read at any width. */
@@ -351,25 +359,25 @@ describe("transcript", () => {
     expect(lines[lines.length - 1]![1]!.style?.fg).toBe("err")
   })
 
-  test("tools read with their verbs", () => {
-    const title = (name: string, input: unknown) => {
-      const t = toolVerb(name, input, "/w")
-      return `${t.verb} ${t.target}`.trim()
-    }
-    expect(title("Write", { file_path: "/w/a.txt" })).toBe("Write a.txt")
-    expect(title("Glob", { pattern: "**/*.rs" })).toBe("Search **/*.rs")
-    expect(title("WebFetch", { url: "https://x.dev" })).toBe("Fetch https://x.dev")
-    expect(title("Task", { description: "look around" })).toBe("Task look around")
-    expect(title("TodoWrite", { todos: [{ status: "completed" }, { status: "pending" }] })).toBe("Todos 1/2 done")
-    expect(title("AskUserQuestion", { questions: [{ question: "Which one?" }] })).toBe("Asked Which one?")
-    expect(title("NewTool", { n: 1 })).toBe('NewTool {"n":1}')
-    expect(title("mcp__github__get_issue", { n: 1 })).toBe('github:get_issue {"n":1}')
+  test("a tool reads as the server's view says, coloured by its kind", () => {
+    const t = new Transcript()
+    const view = { kind: "run", verb: "Run", target: "cargo test", summary: "Run cargo test" } as const
+    t.apply({ kind: "tool_call", id: "t1", name: "Bash", input: { command: "cargo test" }, view })
+    t.apply({ kind: "tool_result", id: "t1", output: "ok", is_error: false })
+    const { lines } = t.rows(60)
+    const line = lines.find((l) => plain(l).includes("cargo test"))!
+    expect(plain(line)).toStartWith(" ● Run cargo test")
+    expect(line.find((s) => s.text === "●")?.style?.fg).toBe("run")
   })
 
-  test("long or structured inputs are summarized on one line", () => {
-    expect(toolSummary("Bash", { command: "a\nb" })).toBe("a …")
-    expect(toolSummary("Custom", { x: 1 })).toBe('{"x":1}')
-    expect(toolSummary("Custom", {})).toBe("")
+  test("a tool of another kind is coloured as an MCP one", () => {
+    expect(toolView("Odd", { kind: "other", verb: "Odd", target: "", summary: "Odd" })).toEqual({ kind: "other", verb: "Odd", target: "", summary: "Odd" })
+    expect(kindColour("other")).toBe("mcp")
+    expect(kindColour("look")).toBe("look")
+  })
+
+  test("a tool without a view (an older server) reads as its name", () => {
+    expect(toolView("Bash")).toEqual({ kind: "other", verb: "Bash", target: "", summary: "Bash" })
   })
 
   test("escape sequences are stripped from output", () => {

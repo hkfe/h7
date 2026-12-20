@@ -260,7 +260,7 @@ async fn a_subagents_ask_shows_on_its_thread() {
     let (asking, _) = b
         .news_until(|s| s["session_id"] == id && s["waiting"] == true)
         .await;
-    assert_eq!(asking["asks"], "Bash cargo test auth", "{asking}");
+    assert_eq!(asking["asks"], "Run cargo test auth", "{asking}");
 }
 
 #[tokio::test]
@@ -273,7 +273,7 @@ async fn two_asks_show_the_oldest_until_it_is_answered() {
     let (first, _) = b
         .news_until(|s| s["session_id"] == id && s["asks"].is_string())
         .await;
-    assert_eq!(first["asks"], "Bash cargo test a");
+    assert_eq!(first["asks"], "Run cargo test a");
     // Both are open once the second has come.
     loop {
         let events = a.events_until("approval_needed").await;
@@ -283,7 +283,7 @@ async fn two_asks_show_the_oldest_until_it_is_answered() {
     }
     approve(&mut a, &id, "req-par-0").await;
     let (second, _) = b
-        .news_until(|s| s["session_id"] == id && s["asks"] == "Bash cargo test b")
+        .news_until(|s| s["session_id"] == id && s["asks"] == "Run cargo test b")
         .await;
     assert_eq!(second["waiting"], true);
     approve(&mut a, &id, "req-par-1").await;

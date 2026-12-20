@@ -6,7 +6,7 @@ import { Burst, type Input } from "../input/burst"
 import { clipboardImage, filesIn, fuzzy, imageOf, mention, mentionAt, messageTooBig, pastedPath, readImage } from "../input/attach"
 import { Composer, type Draft } from "../input/composer"
 import type { Key } from "../input/key"
-import type { Agent, ApproveScope, Chat, Command, Decision, Event, KeyBinding, SessionInfo, Transition, UiPiece } from "../protocol"
+import type { Agent, ApproveScope, Chat, Command, Decision, Event, KeyBinding, SessionInfo, ToolView, Transition, UiPiece } from "../protocol"
 import { Reveal } from "../ui/reveal"
 import { Scroll } from "../ui/scroll"
 import { FALLBACK, type Palette, themeColors } from "../ui/theme"
@@ -15,7 +15,7 @@ import { Blends } from "../ui/blend"
 import { type Line, type Style, pluginStyle, span } from "../view/text"
 import { type ListView, adopt, move as moveList } from "../ui/list"
 import { type FormView, adoptForm, formKey, formPaste } from "../ui/form"
-import { running, toolVerb } from "../view/tools"
+import { running, toolView } from "../view/tools"
 import { folds, type Item, Transcript } from "../view/transcript"
 import { GROUPS, filter, origin, parseCommand, query, toClaude } from "./menu"
 import { Picker, chatPicker } from "./picker"
@@ -80,7 +80,7 @@ export interface Server {
 
 /** `at` is when the card came. */
 export type Card =
-  | { kind: "approval"; requestId: string; tool: string; input: unknown; always?: string; scopes?: ApproveScope[]; agentId?: string; toolUseId?: string; cut?: boolean; at?: number }
+  | { kind: "approval"; requestId: string; tool: string; input: unknown; view?: ToolView; always?: string; scopes?: ApproveScope[]; agentId?: string; toolUseId?: string; cut?: boolean; at?: number }
   | { kind: "questions"; questions: Questions; agentId?: string; toolUseId?: string; at?: number }
 
 /** Pinned chats first, then the newest. */
@@ -1058,6 +1058,7 @@ export class App {
           requestId: event.request_id,
           tool: event.tool,
           input: event.input,
+          view: event.view,
           always: event.always,
           scopes: event.always_scopes,
           agentId: event.agent_id,
@@ -1873,7 +1874,7 @@ export class App {
     this.cardChoice = 0
     const agent = this.agentOf(card.agentId)
     if (agent && answer !== "edit") {
-      const { target } = toolVerb(card.tool, card.input, this.transcript.cwd)
+      const { target } = toolView(card.tool, card.view)
       const verb = answer === "no" ? "declined" : "approved"
       const number = options.findIndex((o) => o.answer === answer && o.scope === scope) + 1
       this.transcript.record({ n: agent.n, name: agent.name, verb, what: target || card.tool, answer: String(number), question: false })

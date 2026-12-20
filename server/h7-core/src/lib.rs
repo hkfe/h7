@@ -18,6 +18,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 pub use agents::{Agent, AgentState, Change, Todo};
+pub use h7_backend::{ToolKind, ToolView};
 pub use h7_claude::complete;
 pub use h7_claude::help_has as claude_help_has;
 pub use h7_claude::json::lenient as lenient_json;

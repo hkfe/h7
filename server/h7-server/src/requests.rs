@@ -690,13 +690,16 @@ fn agent(hub: &Hub, id: u64, session_id: &str, agent_id: &str) -> Result<Vec<Str
     let (agent, own) = session
         .agent(agent_id)
         .ok_or_else(|| (ErrorCode::NotFound, format!("no agent {agent_id}")))?;
+    let cwd = session.status().cwd;
     let events = own
         .iter()
         .enumerate()
-        .filter_map(|(i, e)| match events::nested(agent_id, i as u64, e)? {
-            h7_protocol::Event::AgentEvent { event, .. } => Some(*event),
-            _ => None,
-        })
+        .filter_map(
+            |(i, e)| match events::nested(agent_id, i as u64, e, &cwd)? {
+                h7_protocol::Event::AgentEvent { event, .. } => Some(*event),
+                _ => None,
+            },
+        )
         .collect::<Vec<_>>();
     // Live events from this index on may reach the window before or
     // after this reply: it drops those the reply has.

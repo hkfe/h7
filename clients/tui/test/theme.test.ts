@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs"
 import { join } from "node:path"
 
 import type { Script } from "../mock/server"
+import { viewOf } from "../mock/view"
 import { chunk, color, FALLBACK, hex, mix, styledText, themeColors } from "../src/ui/theme"
 import { demo, world } from "./helpers"
 
@@ -69,7 +70,8 @@ test("no colour is named outside the theme module", () => {
 
 test("tool lines are a step dimmer than the answer's text", async () => {
   const { toolRows } = await import("../src/view/tools")
-  const tool = { id: "t1", name: "Bash", input: { command: "curl -s example.com" }, result: { output: "ok", isError: false }, ended: false }
+  const input = { command: "curl -s example.com" }
+  const tool = { id: "t1", name: "Bash", input, view: viewOf("Bash", input), result: { output: "ok", isError: false }, ended: false }
   const [line] = toolRows(tool, "/tmp", 80)
   const run = line!.find((s) => s.text === "Run")
   const target = line!.find((s) => s.text.startsWith("curl"))

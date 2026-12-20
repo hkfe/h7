@@ -568,8 +568,24 @@ fn events() {
             id: "t1".into(),
             name: "Bash".into(),
             input: json!({"command": "ls"}),
+            view: None,
         },
         json!({"kind":"tool_call","id":"t1","name":"Bash","input":{"command":"ls"}}),
+    );
+    check(
+        Event::ToolCall {
+            id: "t1".into(),
+            name: "Bash".into(),
+            input: json!({"command": "ls"}),
+            view: Some(ToolView {
+                kind: ToolKind::Run,
+                verb: "Run".into(),
+                target: "ls".into(),
+                summary: "Run ls".into(),
+            }),
+        },
+        json!({"kind":"tool_call","id":"t1","name":"Bash","input":{"command":"ls"},
+               "view":{"kind":"run","verb":"Run","target":"ls","summary":"Run ls"}}),
     );
     check(
         Event::ToolResult {
@@ -605,6 +621,7 @@ fn events() {
             request_id: "r1".into(),
             tool: "Write".into(),
             input: json!({}),
+            view: None,
             always: None,
             always_scopes: None,
             agent_id: None,
@@ -618,6 +635,12 @@ fn events() {
             request_id: "r1".into(),
             tool: "Bash".into(),
             input: json!({"command": "psql -f x.sql"}),
+            view: Some(ToolView {
+                kind: ToolKind::Run,
+                verb: "Run".into(),
+                target: "psql -f x.sql".into(),
+                summary: "Run psql -f x.sql".into(),
+            }),
             always: Some("psql".into()),
             always_scopes: Some(vec![ApproveScope::Session, ApproveScope::Folder]),
             agent_id: Some("toolu_t".into()),
@@ -625,7 +648,9 @@ fn events() {
             cut: true,
         },
         json!({"kind":"approval_needed","request_id":"r1","tool":"Bash",
-               "input":{"command":"psql -f x.sql"},"always":"psql",
+               "input":{"command":"psql -f x.sql"},
+               "view":{"kind":"run","verb":"Run","target":"psql -f x.sql","summary":"Run psql -f x.sql"},
+               "always":"psql",
                "always_scopes":["session","folder"],"agent_id":"toolu_t",
                "tool_use_id":"toolu_b","cut":true}),
     );

@@ -1,9 +1,12 @@
 //! Core events as protocol events.
 
+use std::path::Path;
 use std::time::Instant;
 
 use h7_core::Event as Core;
-use h7_protocol::{Agent, AgentState, Event, GoalState, Level, Question, QuestionOption, Todo};
+use h7_protocol::{
+    Agent, AgentState, Event, GoalState, Level, Question, QuestionOption, Todo, ToolKind, ToolView,
+};
 
 /// The largest event clients get, as JSON. A larger one (a huge tool
 /// result, say) has its long texts cut: see [`fit`].
@@ -22,9 +25,31 @@ const KEEP: usize = 64 * 1024;
 
 /// The protocol event for a core event, if clients see it, cut to fit (see
 /// [`fit`]). Model and mode changes show as `status` events instead (see
-/// [`Status`]).
-pub fn convert(event: &Core) -> Option<Event> {
-    convert_whole(event).map(fit)
+/// [`Status`]). `cwd` is the thread's folder: tool views show paths
+/// relative to it.
+pub fn convert(event: &Core, cwd: &Path) -> Option<Event> {
+    convert_whole(event, cwd).map(fit)
+}
+
+/// The canonical view of tool `name` called with `input`, as clients get it.
+pub fn tool_view(name: &str, input: &serde_json::Value, cwd: &Path) -> ToolView {
+    let view = h7_core::ToolView::of(name, input, cwd);
+    ToolView {
+        kind: match view.kind {
+            h7_core::ToolKind::Run => ToolKind::Run,
+            h7_core::ToolKind::Look => ToolKind::Look,
+            h7_core::ToolKind::Edit => ToolKind::Edit,
+            h7_core::ToolKind::Create => ToolKind::Create,
+            h7_core::ToolKind::Web => ToolKind::Web,
+            h7_core::ToolKind::Agent => ToolKind::Agent,
+            h7_core::ToolKind::Plan => ToolKind::Plan,
+            h7_core::ToolKind::Mcp => ToolKind::Mcp,
+            h7_core::ToolKind::Other => ToolKind::Other,
+        },
+        verb: view.verb,
+        target: view.target,
+        summary: view.summary,
+    }
 }
 
 /// The size of `event` as JSON.
@@ -79,6 +104,7 @@ pub fn fit(event: Event) -> Event {
             request_id,
             tool,
             input,
+            view,
             always,
             always_scopes,
             agent_id,
@@ -90,6 +116,7 @@ pub fn fit(event: Event) -> Event {
             }),
             request_id,
             tool,
+            view,
             always,
             always_scopes,
             agent_id,
@@ -138,7 +165,7 @@ fn cut_texts(value: &mut serde_json::Value, keep: usize) {
     }
 }
 
-fn convert_whole(event: &Core) -> Option<Event> {
+fn convert_whole(event: &Core, cwd: &Path) -> Option<Event> {
     Some(match event.clone() {
         Core::Started {
             session_id,
@@ -163,7 +190,12 @@ fn convert_whole(event: &Core) -> Option<Event> {
         Core::ToolOutput { id, text } => Event::ToolOutput { id, text },
         // `Blocks` turns these into events: they need the session's state.
         Core::ThinkingStarted | Core::Thinking { .. } | Core::Usage { .. } => return None,
-        Core::ToolCall { id, name, input } => Event::ToolCall { id, name, input },
+        Core::ToolCall { id, name, input } => Event::ToolCall {
+            view: Some(tool_view(&name, &input, cwd)),
+            id,
+            name,
+            input,
+        },
         Core::ToolResult {
             id,
             output,
@@ -180,6 +212,7 @@ fn convert_whole(event: &Core) -> Option<Event> {
             tool_use_id,
         } => Event::ApprovalNeeded {
             always: h7_core::Rule::for_request(&tool, &input).map(|r| r.label()),
+            view: Some(tool_view(&tool, &input, cwd)),
             // Filled in by the hub, which knows the session's offer.
             always_scopes: None,
             request_id,
@@ -249,7 +282,7 @@ fn convert_whole(event: &Core) -> Option<Event> {
 /// One event of subagent `agent_id`'s own stream, as clients see it:
 /// thinking is named after the agent and its index; token counts are in
 /// the agent's `tokens` instead.
-pub fn nested(agent_id: &str, index: u64, event: &Core) -> Option<Event> {
+pub fn nested(agent_id: &str, index: u64, event: &Core, cwd: &Path) -> Option<Event> {
     let inner = match event {
         Core::Thinking { text } => Event::Thinking {
             id: format!("{agent_id}-t{index}"),
@@ -257,7 +290,7 @@ pub fn nested(agent_id: &str, index: u64, event: &Core) -> Option<Event> {
             duration_ms: None,
         },
         Core::Usage { .. } => return None,
-        other => convert(other)?,
+        other => convert(other, cwd)?,
     };
     Some(Event::AgentEvent {
         agent_id: agent_id.into(),
@@ -482,6 +515,42 @@ mod tests {
     }
 
     #[test]
+    fn tool_calls_and_asks_reach_clients_with_their_view() {
+        let cwd = Path::new("/w");
+        let input = serde_json::json!({"file_path": "/w/src/lib.rs"});
+        let call = Core::ToolCall {
+            id: "t1".into(),
+            name: "Read".into(),
+            input: input.clone(),
+        };
+        let read = ToolView {
+            kind: ToolKind::Look,
+            verb: "Read".into(),
+            target: "src/lib.rs".into(),
+            summary: "Read src/lib.rs".into(),
+        };
+        let Some(Event::ToolCall { view, .. }) = convert(&call, cwd) else {
+            panic!("no tool call");
+        };
+        assert_eq!(view.as_ref(), Some(&read));
+        let ask = Core::ApprovalNeeded {
+            request_id: "r1".into(),
+            tool: "Read".into(),
+            input,
+            tool_use_id: None,
+        };
+        let Some(Event::ApprovalNeeded { view, .. }) = convert(&ask, cwd) else {
+            panic!("no approval");
+        };
+        assert_eq!(view, Some(read.clone()));
+        // A subagent's call too.
+        let Some(Event::AgentEvent { event, .. }) = nested("a1", 0, &call, cwd) else {
+            panic!("no agent event");
+        };
+        assert!(matches!(&*event, Event::ToolCall { view: Some(v), .. } if *v == read));
+    }
+
+    #[test]
     fn a_goal_reaches_clients_with_its_state() {
         let goal = |state: &str| Core::Goal {
             condition: "tests pass".into(),
@@ -489,14 +558,14 @@ mod tests {
             reason: Some("one fails".into()),
         };
         assert_eq!(
-            convert(&goal("unmet")),
+            convert(&goal("unmet"), Path::new("")),
             Some(Event::Goal {
                 condition: "tests pass".into(),
                 state: GoalState::Unmet,
                 reason: Some("one fails".into()),
             })
         );
-        let states = ["set", "met", "cleared"].map(|s| match convert(&goal(s)) {
+        let states = ["set", "met", "cleared"].map(|s| match convert(&goal(s), Path::new("")) {
             Some(Event::Goal { state, .. }) => Some(state),
             _ => None,
         });
@@ -508,7 +577,7 @@ mod tests {
                 Some(GoalState::Cleared)
             ]
         );
-        assert_eq!(convert(&goal("someday")), None);
+        assert_eq!(convert(&goal("someday"), Path::new("")), None);
     }
 
     #[test]
@@ -535,7 +604,7 @@ mod tests {
             mode: "plan".into(),
         };
         assert!(status.follow(&mode).is_some());
-        assert_eq!(convert(&mode), None);
+        assert_eq!(convert(&mode, Path::new("")), None);
     }
 
     fn ask(input: serde_json::Value) -> Event {
@@ -543,6 +612,7 @@ mod tests {
             request_id: "r1".into(),
             tool: "MultiEdit".into(),
             input,
+            view: None,
             always: None,
             always_scopes: None,
             agent_id: None,

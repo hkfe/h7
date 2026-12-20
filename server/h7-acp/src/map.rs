@@ -10,9 +10,9 @@ use std::collections::{HashMap, HashSet};
 use h7_backend::Event;
 use serde_json::{Map, Value, json};
 
-/// The H7 tool name for an ACP tool kind: the names Claude Code uses, so
-/// rendering and rules treat them alike. Anything else keeps the agent's
-/// title.
+/// The H7 tool name for an ACP tool kind: the shared tool names (Claude
+/// Code's), so `h7_backend::ToolView` describes them and rules treat them
+/// alike. Anything else keeps the agent's title.
 pub fn canonical(kind: &str, title: &str) -> String {
     match kind {
         "execute" => "Bash",

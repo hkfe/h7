@@ -7,6 +7,12 @@ client declares (`protocol/rust/src/caps.rs`).
 
 ## 7
 
+- Events `tool_call` and `approval_needed` gain `view`: what the tool
+  does, the same for every backend (`kind`, `verb`, `target`, `summary`,
+  e.g. `run`, `Run`, `cargo test`, `Run cargo test`), its paths relative
+  to the thread's folder. Clients show it instead of reading the
+  backend's tool names. A thread's `action` and `asks`, and an agent's
+  `action`, are now that `summary`. An older client skips the field.
 - Event `goal`: the chat's goal (Claude Code's `/goal`) changed.
   `condition` is the goal, `state` is `set`, `unmet` (a check at the end
   of a turn found it not met yet; `reason` says why), `met` or

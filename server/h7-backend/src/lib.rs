@@ -13,6 +13,7 @@ mod event;
 pub mod fake;
 pub mod proc;
 pub mod rpc;
+mod tool_view;
 pub mod tree;
 mod types;
 
@@ -20,4 +21,5 @@ pub use backend::{Backend, Driver, Launch, Probe};
 pub use caps::{AskKind, Caps, Effort, Gate, Subagents, Thinking};
 pub use catalog::{Catalog, H7Mode, ModeInfo, ModelInfo};
 pub use event::{Event, Question, QuestionOption};
+pub use tool_view::{ToolKind, ToolView};
 pub use types::{Approval, Image};

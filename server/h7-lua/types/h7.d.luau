@@ -4,6 +4,27 @@
 --- @since 1.0
 export type Level = "info" | "warn" | "error"
 
+--- What a tool does, the same for every backend.
+--- @since 1.1
+export type ToolKind = "run" | "look" | "edit" | "create" | "web" | "agent" | "plan" | "mcp" | "other"
+
+--- A tool call in a few words, the same for every backend.
+--- @since 1.1
+export type ToolView = {
+  --- What it does.
+  --- @since 1.1
+  kind: ToolKind,
+  --- Run, Read, Edit, Task, git:status, ...
+  --- @since 1.1
+  verb: string,
+  --- What it works on: a command's first line, a relative path, a URL.
+  --- @since 1.1
+  target: string,
+  --- The verb and the target on one line.
+  --- @since 1.1
+  summary: string,
+}
+
 --- One entry in a TodoWrite list.
 --- @since 1.0
 export type Todo = {
@@ -400,6 +421,9 @@ export type ToolCallEvent = {
   --- Tool-specific JSON input.
   --- @since 1.0
   input: unknown,
+  --- What the call does, the same for every backend.
+  --- @since 1.1
+  view: ToolView?,
 }
 
 --- A running tool reported progress.
@@ -469,6 +493,9 @@ export type ApprovalNeededEvent = {
   --- Tool-specific JSON input.
   --- @since 1.0
   input: unknown,
+  --- What the tool would do, the same for every backend.
+  --- @since 1.1
+  view: ToolView?,
   --- Rule the user can allow for the rest of the session, if offered.
   --- @since 1.0
   always: string?,

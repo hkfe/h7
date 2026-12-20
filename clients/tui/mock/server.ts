@@ -5,6 +5,7 @@ import { createServer, type Server as NetServer, type Socket } from "node:net"
 
 import { encode, LineReader } from "../src/connection/lines"
 import { type Chat, type ClientMessage, type Command, type Event, MIN_PROTOCOL, PROTOCOL, type ServerMessage, type SessionInfo, type UiPiece } from "../src/protocol"
+import { withView } from "./view"
 
 export type Step = { delay: number } | { event: Event; denied?: Step[] }
 
@@ -173,7 +174,33 @@ export class MockServer {
   }
 
   private write(c: Connection, message: ServerMessage) {
-    if (!c.socket.destroyed) c.socket.write(encode(message))
+    if (!c.socket.destroyed) c.socket.write(encode(this.viewed(message)))
+  }
+
+  /** `message` with the views the server puts on tool calls and approvals. */
+  private viewed(message: ServerMessage): ServerMessage {
+    const cwd = (id?: string) => (id ? this.sessions.get(id)?.info.cwd : undefined) ?? ""
+    switch (message.type) {
+      case "event":
+        return { ...message, event: withView(message.event, cwd(message.session_id)) }
+      case "transcript":
+        return { ...message, events: message.events.map((e) => withView(e, cwd(message.session_id))) }
+      case "ok": {
+        const result = message.result as { session?: SessionInfo; transcript?: Event[]; events?: Event[] } | undefined
+        if (!result || typeof result !== "object" || (!Array.isArray(result.transcript) && !Array.isArray(result.events))) return message
+        const at = cwd(result.session?.session_id)
+        return {
+          ...message,
+          result: {
+            ...result,
+            ...(Array.isArray(result.transcript) ? { transcript: result.transcript.map((e) => withView(e, at)) } : {}),
+            ...(Array.isArray(result.events) ? { events: result.events.map((e) => withView(e, at)) } : {}),
+          },
+        }
+      }
+      default:
+        return message
+    }
   }
 
   private ok(c: Connection, id: number, result: unknown = {}) {
@@ -397,7 +424,7 @@ export class MockServer {
       }
     }
     lines.push(...(this.after.shift() ?? []).map((event) => this.played(s, event, c)))
-    if (!c.socket.destroyed) c.socket.write(lines.map(encode).join(""))
+    if (!c.socket.destroyed) c.socket.write(lines.map((m) => encode(this.viewed(m))).join(""))
     if (!again) this.tell([s.info])
     // After the reply, as the server does.
     if (left !== undefined) this.leave(c, left)
