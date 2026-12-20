@@ -532,6 +532,9 @@ impl Session {
                 state.broadcast(ended);
                 state.tell(changes);
             }
+            // Nothing more is told: a listener's channel closes, so its
+            // reader ends once it has read what is queued.
+            state.listeners.clear();
             claude
         };
         if let Some(claude) = claude {

@@ -228,6 +228,9 @@ struct Live {
     /// Its record changed since every client last heard.
     announce: bool,
     news: News,
+    /// The thread that passes the session's events on (see
+    /// [`Hub::forward`]): the server's stop waits for it.
+    forward: Option<thread::JoinHandle<()>>,
 }
 
 /// A session's transcript, as the hub holds it.
@@ -485,6 +488,7 @@ impl Hub {
             cut: BTreeSet::new(),
             announce: false,
             news: self.news.clone(),
+            forward: None,
         };
         state.sessions.insert(id.clone(), live);
         drop(state);
@@ -509,7 +513,10 @@ impl Hub {
         }
         let (hub, session_id) = (Arc::clone(self), id.clone());
         let facts = TurnFacts::new(snapshot_cost, snapshot_model, snapshot_chat, self.epoch);
-        thread::spawn(move || hub.forward(&session_id, events, status, facts));
+        let forward = thread::spawn(move || hub.forward(&session_id, events, status, facts));
+        if let Some(live) = self.state().sessions.get_mut(&id) {
+            live.forward = Some(forward);
+        }
         id
     }
 
@@ -1979,10 +1986,21 @@ impl Hub {
         let sessions = std::mem::take(&mut self.state().sessions);
         // Side by side: each may take a moment to exit.
         let closing: Vec<_> = (sessions.into_values())
-            .map(|live| thread::spawn(move || live.session.close()))
+            .map(|mut live| {
+                thread::spawn(move || {
+                    live.session.close();
+                    live.forward.take()
+                })
+            })
             .collect();
-        for closed in closing {
-            let _ = closed.join();
+        let forwards: Vec<_> = (closing.into_iter())
+            .filter_map(|closed| closed.join().ok().flatten())
+            .collect();
+        // Events still queued may yet change chats.json (a chat moved):
+        // passed on before its last write below.
+        if !forwards_end(forwards, FORWARDS_WAIT) {
+            log::write("a session's last events were still passed on at shutdown");
+            kept = false;
         }
         // Finish queued plugin jobs before the server drains their stores.
         // One still at work (a write held up) may be lost.
@@ -2343,6 +2361,27 @@ fn woken_or_retry(woken: &Receiver<()>, retry: bool) -> bool {
         woken.recv_timeout(RETRY),
         Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
     )
+}
+
+/// How long the server's stop waits for the sessions' events to be
+/// passed on.
+const FORWARDS_WAIT: Duration = Duration::from_secs(2);
+
+/// Waits for `forwards` to end, `wait` at most in all: false if one is
+/// still at work then.
+fn forwards_end(forwards: Vec<thread::JoinHandle<()>>, wait: Duration) -> bool {
+    let deadline = Instant::now() + wait;
+    let mut ended = true;
+    for forward in forwards {
+        while !forward.is_finished() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        match forward.is_finished() {
+            true => _ = forward.join(),
+            false => ended = false,
+        }
+    }
+    ended
 }
 
 /// How often threads that could not be kept are tried again.
@@ -2739,6 +2778,27 @@ mod tests {
             },
         );
         assert_eq!(texts(&log), [(*notice).clone()]);
+    }
+
+    #[test]
+    fn the_stop_waits_for_forwards_a_bounded_time() {
+        let quick = || thread::spawn(|| thread::sleep(Duration::from_millis(50)));
+        assert!(forwards_end(
+            vec![quick(), quick()],
+            Duration::from_secs(10)
+        ));
+        let (done, stuck) = sync_channel::<()>(0);
+        let slow = thread::spawn(move || _ = stuck.recv());
+        let started = Instant::now();
+        assert!(!forwards_end(
+            vec![quick(), slow],
+            Duration::from_millis(200)
+        ));
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the wait is bounded"
+        );
+        drop(done);
     }
 
     #[test]

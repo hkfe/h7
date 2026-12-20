@@ -144,9 +144,14 @@ const ABANDONED_MS = 60_000
  * Writes `crash` as a new file only its owner reads (never over another), then keeps the newest {@link KEEP}.
  * As the server does, the name is taken first, empty, then the record written whole to a temporary file and
  * renamed over it: a writer killed or a disk full partway never leaves a broken record that counts toward
- * KEEP. A failed write removes both. `write` is `writeSync`, or a test's stand-in.
+ * KEEP. A failed write removes both. `write` and `rename` are the real ones, or a test's stand-ins.
  */
-export function writeCrash(home: string, crash: Crash, write: typeof writeSync = writeSync): string {
+export function writeCrash(
+  home: string,
+  crash: Crash,
+  write: typeof writeSync = writeSync,
+  rename: (from: string, to: string) => void = renameHeld,
+): string {
   const dir = join(home, DIR)
   mkdirSync(dir, { recursive: true })
   const path = join(dir, `tui-${crash.id}.json`)
@@ -163,7 +168,7 @@ export function writeCrash(home: string, crash: Crash, write: typeof writeSync =
     } finally {
       closeSync(fd)
     }
-    renameSync(temp, path)
+    rename(temp, path)
     whole = true
   } finally {
     if (!whole) {
@@ -176,6 +181,31 @@ export function writeCrash(home: string, crash: Crash, write: typeof writeSync =
   }
   prune(dir)
   return path
+}
+
+/** Error codes of a rename on Windows that another program (an indexer, an antivirus) holds up for a moment. */
+const HELD = new Set(["EPERM", "EBUSY", "EACCES"])
+
+/**
+ * Renames `from` over `to`. On Windows a program that has the file open makes that fail for a moment: it is
+ * tried again a few times, as the server's `atomic::replace` does. `rename` is `renameSync`, or a test's stand-in.
+ */
+export function renameHeld(
+  from: string,
+  to: string,
+  rename: typeof renameSync = renameSync,
+  windows: boolean = process.platform === "win32",
+): void {
+  for (let tries = 0; ; tries++) {
+    try {
+      return rename(from, to)
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException)?.code
+      if (!windows || tries >= 10 || code === undefined || !HELD.has(code)) throw e
+      // A crashing window cannot wait for a timer: the wait blocks.
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20 * (tries + 1))
+    }
+  }
 }
 
 /**

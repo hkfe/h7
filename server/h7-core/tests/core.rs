@@ -281,6 +281,26 @@ fn questions_are_answered_with_answers() {
 }
 
 #[test]
+fn a_closed_session_closes_its_listeners() {
+    let world = World::new();
+    let dir = world.folder("close", "text.jsonl");
+    let session = world.core.open(Open::New(dir)).unwrap();
+    let updates = session.listen();
+    let kept = session.clone();
+    session.close();
+    // A handle kept elsewhere does not hold the channel open: its reader
+    // ends once it has read what was queued.
+    loop {
+        match updates.recv_timeout(Duration::from_secs(10)) {
+            Ok(_) => continue,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(e) => panic!("the listener was not closed: {e}"),
+        }
+    }
+    drop(kept);
+}
+
+#[test]
 fn after_claude_exits_the_next_message_restarts_it_with_resume() {
     let world = World::new();
     let dir = world.folder("crash", "text.jsonl");

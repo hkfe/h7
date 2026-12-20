@@ -1,9 +1,9 @@
 import { afterEach, expect, test } from "bun:test"
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync, writeSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, utimesSync, writeFileSync, writeSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { DIR, KEEP, crashHandler, crashId, crashOf, writeCrash } from "../src/crash"
+import { DIR, KEEP, crashHandler, crashId, crashOf, renameHeld, writeCrash } from "../src/crash"
 
 const temps: string[] = []
 const temp = () => {
@@ -119,6 +119,33 @@ test("a record is written whole to a temporary file, never in place", () => {
   expect(seen).toBe(0)
   expect(JSON.parse(readFileSync(path, "utf8")).message).toBe("Error: whole")
   expect(readdirSync(dir)).toEqual([`tui-${crash.id}.json`])
+})
+
+test("on Windows a rename held up by another program is tried again", () => {
+  const home = temp()
+  const dir = join(home, DIR)
+  const crash = crashOf(new Error("held"), new Date(Date.UTC(2022, 0, 1)))
+  let tries = 0
+  // An antivirus has the file open for the first two tries.
+  const held = ((from: string, to: string) => {
+    if (++tries <= 2) throw Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" })
+    renameSync(from, to)
+  }) as typeof renameSync
+  const path = writeCrash(home, crash, writeSync, (from, to) => renameHeld(from, to, held, true))
+  expect(tries).toBe(3)
+  expect(JSON.parse(readFileSync(path, "utf8")).message).toBe("Error: held")
+  expect(readdirSync(dir)).toEqual([`tui-${crash.id}.json`])
+  // Elsewhere, or another error, is not tried again.
+  tries = 0
+  expect(() => renameHeld("a", "b", held, false)).toThrow("EPERM")
+  expect(tries).toBe(1)
+  const gone = (() => {
+    tries++
+    throw Object.assign(new Error("ENOENT: no such file"), { code: "ENOENT" })
+  }) as typeof renameSync
+  tries = 0
+  expect(() => renameHeld("a", "b", gone, true)).toThrow("ENOENT")
+  expect(tries).toBe(1)
 })
 
 test("a temporary record a killed writer left goes once it is old", () => {
