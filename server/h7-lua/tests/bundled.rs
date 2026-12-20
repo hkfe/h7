@@ -1756,6 +1756,53 @@ fn autotitle_leaves_a_named_chat_alone_and_survives_no_answer() {
     assert!(model.calls().is_empty());
 }
 
+// A chat reopened (or the server restarted) keeps the name the plugin gave
+// it, and the plugin keeps following the topic: its own name is not taken
+// for one the user gave.
+#[test]
+fn autotitle_keeps_following_the_topic_of_a_chat_it_named_before_a_restart() {
+    let world = World::new("[autotitle]\nevery = 2\n");
+    let session = world.session("text.jsonl");
+    let chat = session.status().session_id.unwrap();
+    let model = Arc::new(FakeModel::default());
+    let mut scripts = world.scripts_with_model(&model, &session);
+    exchange(&mut scripts, &session, "go", "pong");
+    let (id, _) = model.calls()[0].clone();
+    assert!(scripts.completed(id, Ok("Checking the ping test".into())));
+    drop(scripts);
+
+    let model = Arc::new(FakeModel::default());
+    let mut fresh = world.scripts_with_model(&model, &session);
+    exchange(&mut fresh, &session, "now the docs", "pong");
+    assert!(model.calls().is_empty());
+    exchange(&mut fresh, &session, "write the README", "done");
+    assert_eq!(notices(&mut fresh), Vec::<String>::new());
+    let calls = model.calls();
+    assert_eq!(calls.len(), 1);
+    let (id, ask) = &calls[0];
+    assert!(
+        ask.prompt.contains("is titled \"Checking the ping test\""),
+        "{}",
+        ask.prompt
+    );
+    assert!(
+        ask.prompt
+            .contains("User: now the docs\n\nAssistant: pong\n\nUser: write the README"),
+        "{}",
+        ask.prompt
+    );
+    assert!(fresh.completed(*id, Ok("Writing the README docs".into())));
+    assert_eq!(
+        world
+            .core
+            .chat_extras()
+            .get(&chat)
+            .and_then(|e| e.name.clone())
+            .as_deref(),
+        Some("Writing the README docs")
+    );
+}
+
 // Text is cut by bytes; a cut never splits a character, so the prompt
 // reaches the model whole and the chat is still named.
 #[test]
