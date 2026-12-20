@@ -5,7 +5,10 @@ server serves its own protocol and the one before it (`MIN_PROTOCOL` to
 `PROTOCOL`); new behaviour within a protocol is gated by a capability a
 client declares (`protocol/rust/src/caps.rs`).
 
-## 7
+## 8 (unreleased)
+
+From H7 0.5.0. `PROTOCOL` stays 7 until M5.1 moves it to 8; until then
+these changes reach protocol-7 connections too.
 
 - Events `tool_call` and `approval_needed` gain `view`: what the tool
   does, the same for every backend (`kind`, `verb`, `target`, `summary`,
@@ -13,6 +16,9 @@ client declares (`protocol/rust/src/caps.rs`).
   to the thread's folder. Clients show it instead of reading the
   backend's tool names. A thread's `action` and `asks`, and an agent's
   `action`, are now that `summary`. An older client skips the field.
+
+## 7
+
 - Event `goal`: the chat's goal (Claude Code's `/goal`) changed.
   `condition` is the goal, `state` is `set`, `unmet` (a check at the end
   of a turn found it not met yet; `reason` says why), `met` or

@@ -28,6 +28,9 @@ import { type Line, type Style, clip, fill, plain, span, width, wrap, wrapHangin
 import { absolute, diffRows, occurrences, relative, startLine, toolView } from "../view/tools"
 
 type Approval = Extract<Card, { kind: "approval" }>
+
+/** The longest target the server sends (`h7_backend::ToolView`): a longer one ends in `…`. */
+const MAX_TARGET = 500
 type Input = Record<string, unknown>
 
 const BORDER: Style = { fg: "accent_dim" }
@@ -275,11 +278,16 @@ export function approvalBox(
   } else {
     const t = toolView(tool, card.view)
     const some = input !== null && typeof input === "object" && Object.keys(input).length > 0
-    // An MCP or unknown tool, or input with none of the keys its view
-    // reads (an ACP agent's raw input): all of it, not a cut first line.
+    // An MCP or unknown tool, input with none of the keys its view reads
+    // (an ACP agent's raw input), or a target the server cut (a long URL):
+    // all of the input, not a cut line.
     const raw = some && ("input" in (input as Input) || !t.target)
-    if (some && (t.kind === "mcp" || t.kind === "other" || raw)) body = cap(jsonRows(input, inner), room)
-    else body = cap(wrap([span(`  ${t.target || tool}`, T0B)], inner), room)
+    const cut = [...t.target].length >= MAX_TARGET && t.target.endsWith("…")
+    if (some && (t.kind === "mcp" || t.kind === "other" || raw || cut)) {
+      const rows = jsonRows(input, inner)
+      hidden = rows.length > room
+      body = cap(rows, room)
+    } else body = cap(wrap([span(`  ${t.target || tool}`, T0B)], inner), room)
   }
   const content: Line[] = [
     [],

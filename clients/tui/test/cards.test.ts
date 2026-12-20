@@ -52,6 +52,33 @@ test("an ACP approval with raw input shows the input, not the agent's title", ()
   expect(run.some((r) => r.includes('"input": "ls"'))).toBe(true)
 })
 
+// The server cuts a target to 500 characters: a long URL lost its end.
+test("a WebFetch approval shows all of a long URL, not the cut target", () => {
+  const url = `https://example.com/${"a".repeat(1980)}END`
+  const input = { url, prompt: "read it" }
+  const card = { kind: "approval", requestId: "r", tool: "WebFetch", input, view: viewOf("WebFetch", input) } as Approval
+  const tall = approvalBox(card, 0, 70, "", 80).map(plain)
+  expect(tall.join("").replace(/[│ ]/g, "")).toContain(`${"a".repeat(1980)}END`)
+  // Too long for the box: the hint says how to see all of it.
+  const short = approvalBox(card, 0, 70, "", 24).map(plain)
+  expect(short.at(-1)).toContain("e see all, edit")
+  // A short URL is drawn as the target.
+  const small = { url: "https://h7.dev" }
+  const plainCard = { kind: "approval", requestId: "r", tool: "WebFetch", input: small, view: viewOf("WebFetch", small) } as Approval
+  const rows = approvalBox(plainCard, 0, 70, "", 24).map(plain)
+  expect(rows.some((r) => r.includes("  https://h7.dev"))).toBe(true)
+  expect(rows.at(-1)).not.toContain("see all")
+})
+
+// An ACP search has no pattern: it read `Search ''`.
+test("an ACP search with no pattern shows its title, not ''", () => {
+  const input = { title: "Find todos" }
+  const card = { kind: "approval", requestId: "r", tool: "Grep", input, view: viewOf("Grep", input) } as Approval
+  expect(card.view?.target).toBe("Find todos")
+  const text = approvalBox(card, 0, 70, "", 30).map(plain).join("\n")
+  expect(text).not.toContain("''")
+})
+
 test("NotebookEdit shows the new cell source; ExitPlanMode its plan", () => {
   const notebook = box("NotebookEdit", { notebook_path: "/w/n.ipynb", new_source: "import os\nprint(os.getcwd())" }, "/w")
   expect(notebook.some((r) => r.includes("n.ipynb"))).toBe(true)

@@ -70,14 +70,15 @@ export function viewOf(name: string, input: unknown, cwd = ""): ToolView {
       return make("edit", "Edit", path("notebook_path"))
     case "Grep": {
       const where = field(input, "path")
-      return make("look", "Search", `'${field(input, "pattern")}'${where ? ` in ${path("path")}` : ""}`)
+      const pattern = field(input, "pattern")
+      return make("look", "Search", pattern ? `'${pattern}'${where ? ` in ${path("path")}` : ""}` : "")
     }
     case "Glob":
       return make("look", "Search", field(input, "pattern"))
     case "WebFetch":
       return make("web", "Fetch", field(input, "url"))
     case "WebSearch":
-      return make("web", "Search", `'${field(input, "query")}' on the web`)
+      return make("web", "Search", field(input, "query") ? `'${field(input, "query")}' on the web` : "")
     case "Task":
     case "Agent":
       return make("agent", "Task", field(input, "description"))

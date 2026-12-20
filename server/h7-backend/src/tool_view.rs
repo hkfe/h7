@@ -64,7 +64,10 @@ impl ToolView {
             "NotebookEdit" => (ToolKind::Edit, "Edit", path("notebook_path")),
             "Grep" => {
                 let pattern = field(input, "pattern");
-                let target = if field(input, "path").is_empty() {
+                // No pattern: no target, so the fallback below says more.
+                let target = if pattern.is_empty() {
+                    String::new()
+                } else if field(input, "path").is_empty() {
                     format!("'{pattern}'")
                 } else {
                     format!("'{pattern}' in {}", path("path"))
@@ -75,7 +78,12 @@ impl ToolView {
             "WebFetch" => (ToolKind::Web, "Fetch", field(input, "url")),
             "WebSearch" => {
                 let query = field(input, "query");
-                (ToolKind::Web, "Search", format!("'{query}' on the web"))
+                let target = if query.is_empty() {
+                    String::new()
+                } else {
+                    format!("'{query}' on the web")
+                };
+                (ToolKind::Web, "Search", target)
             }
             "Task" | "Agent" => (ToolKind::Agent, "Task", field(input, "description")),
             "Skill" => (ToolKind::Agent, "Skill", field(input, "skill")),
@@ -352,6 +360,22 @@ mod tests {
                 "Read",
                 json!({"title": "Read a.rs"}),
                 (Look, "Read", "Read a.rs"),
+            ),
+            // An ACP search has no pattern or query: not an empty `''`.
+            (
+                "Grep",
+                json!({"input": {"q": "todo"}, "title": "Find todos"}),
+                (Look, "Search", r#"{"q":"todo"}"#),
+            ),
+            (
+                "Grep",
+                json!({"title": "Find todos"}),
+                (Look, "Search", "Find todos"),
+            ),
+            (
+                "WebSearch",
+                json!({"title": "Search for h7"}),
+                (Web, "Search", "Search for h7"),
             ),
         ];
         for (name, input, (kind, verb, target)) in cases {
