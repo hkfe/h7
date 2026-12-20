@@ -859,7 +859,7 @@ fn folder_at(path: &Path) -> Result<PathBuf, String> {
     }
     // A link's target may be named in bytes that are not UTF-8: threads keep
     // their folder as text, and one such folder would stop them all being kept.
-    let folder = tidy(path);
+    let folder = tidy(path)?;
     if folder.to_str().is_none() {
         return Err(format!("folder {} is not named in UTF-8", folder.display()));
     }
@@ -871,16 +871,17 @@ fn folder_at(path: &Path) -> Result<PathBuf, String> {
 /// whatever that part is, and resolves a drive-relative `C:..`. A trailing
 /// separator goes too: `C:\repo\` would be another project key.
 #[cfg(windows)]
-fn tidy(path: &Path) -> PathBuf {
+fn tidy(path: &Path) -> Result<PathBuf, String> {
     let full = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
-    full.components().collect()
+    Ok(full.components().collect())
 }
 
 /// `path` without `.` and `..` parts, naming the same folder as the
 /// filesystem resolves it: `..` after a link is the link's target's parent,
-/// so the part before it is resolved first.
+/// so the part before it is resolved first. A part that cannot be looked
+/// up (the folder changed since it was checked) is an error, not a guess.
 #[cfg(not(windows))]
-fn tidy(path: &Path) -> PathBuf {
+fn tidy(path: &Path) -> Result<PathBuf, String> {
     use std::path::Component;
     let mut out = PathBuf::new();
     for part in path.components() {
@@ -888,9 +889,11 @@ fn tidy(path: &Path) -> PathBuf {
             Component::CurDir => {}
             Component::ParentDir => match out.components().next_back() {
                 Some(Component::Normal(_)) => {
-                    let link = out.symlink_metadata().is_ok_and(|m| m.is_symlink());
-                    if link && let Ok(real) = std::fs::canonicalize(&out) {
-                        out = real;
+                    let gone =
+                        |at: &Path, e: std::io::Error| format!("no folder {}: {e}", at.display());
+                    let meta = out.symlink_metadata().map_err(|e| gone(&out, e))?;
+                    if meta.is_symlink() {
+                        out = std::fs::canonicalize(&out).map_err(|e| gone(&out, e))?;
                     }
                     out.pop();
                 }
@@ -903,7 +906,7 @@ fn tidy(path: &Path) -> PathBuf {
     if out.as_os_str().is_empty() {
         out.push(".");
     }
-    out
+    Ok(out)
 }
 
 /// The folder a background session was started from: its thread's, else
@@ -2938,7 +2941,19 @@ mod tests {
         std::os::unix::fs::symlink(root.join("b/sub"), root.join("a/link")).unwrap();
         let folder = folder_at(&root.join("a/link/../repo")).unwrap();
         assert_eq!(folder, root.join("b/repo"));
-        assert_eq!(tidy(Path::new(".")), PathBuf::from("."));
+        assert_eq!(tidy(Path::new(".")).unwrap(), PathBuf::from("."));
+    }
+
+    // A part before `..` that is gone by the time it is resolved (the
+    // folder changed after the check) is an error, not its parent.
+    #[cfg(unix)]
+    #[test]
+    fn a_part_that_cannot_be_looked_up_is_no_folder() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(temp.path()).unwrap();
+        std::fs::create_dir_all(root.join("repo")).unwrap();
+        let refused = tidy(&root.join("gone/../repo")).unwrap_err();
+        assert!(refused.contains("no folder"), "{refused}");
     }
 
     // A link whose target is not named in UTF-8 gives no folder.
@@ -2966,7 +2981,7 @@ mod tests {
             return;
         };
         let drive = drive.as_os_str().to_string_lossy().into_owned();
-        let up = tidy(Path::new(&format!("{drive}..")));
+        let up = tidy(Path::new(&format!("{drive}.."))).unwrap();
         assert_eq!(up, here.parent().unwrap_or(&here));
     }
 }

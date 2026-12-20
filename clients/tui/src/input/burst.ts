@@ -15,11 +15,14 @@ export const WINDOW_MS = 80
 /** Characters in a fast run that make it a paste. */
 const RUN = 3
 
-export type Input = { key: Key } | { paste: string }
+/** A paste held back here says when its first key came (`at`). */
+export type Input = { key: Key } | { paste: string; at?: number }
 
 export class Burst {
   private held = ""
   private first: Key | undefined
+  /** When the first held key came. */
+  private firstAt: number | undefined
   private last: number | undefined
   private paste = false
   /**
@@ -43,7 +46,10 @@ export class Burst {
     else if (key.name === "tab" && bare && joins) c = "\t"
     else return [...this.flush(), { key }]
     const out = joins ? [] : this.flush()
-    if (this.held.length === 0) this.first = key
+    if (this.held.length === 0) {
+      this.first = key
+      this.firstAt = now
+    }
     this.held += c
     this.last = now
     // Before it is a paste, at most RUN characters are held, so counting them stays cheap.
@@ -71,13 +77,15 @@ export class Burst {
     const held = [...this.held]
     const first = this.first
     const paste = this.paste
+    const at = this.firstAt
     this.held = ""
     this.first = undefined
+    this.firstAt = undefined
     this.paste = false
     if (held.length === 0) return []
     if (!paste && first && held.length <= 2) {
       return held.map((c, i) => ({ key: i === 0 ? first : char(c) }))
     }
-    return [{ paste: held.join("") }]
+    return [{ paste: held.join(""), ...(at === undefined ? {} : { at }) }]
   }
 }
