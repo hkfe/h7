@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
-use h7_backend::fake::{Call, FakeBackend, Reply};
+use h7_backend::fake::{Call, FakeBackend, Handle, Reply};
 use h7_backend::{Approval, Event};
 use serde_json::json;
 
@@ -170,12 +170,7 @@ impl crate::gate::Policy for FolderOnly {
         true
     }
 
-    fn decide(
-        &self,
-        _: crate::gate::GateRequest,
-        _: Duration,
-        done: Box<dyn FnOnce(crate::gate::Verdicts) + Send>,
-    ) {
+    fn decide(&self, _: crate::gate::GateRequest, _: Duration, done: Done) {
         let only_folder = crate::gate::OfferChoice {
             suppress: false,
             scopes: Some(vec![crate::gate::RuleScope::Folder]),
@@ -276,7 +271,7 @@ fn a_request_of_a_failed_child_is_denied_unseen() {
         handle.calls().last(),
         Some(&Call::Approve {
             request_id: "r1".into(),
-            approval: Approval::Deny("its agent failed".into()),
+            approval: Approval::Deny("its agent ended".into()),
             then_mode: None,
         })
     );
@@ -329,7 +324,133 @@ fn an_open_request_of_a_failed_child_is_denied() {
         handle.calls().last(),
         Some(&Call::Approve {
             request_id: "r1".into(),
-            approval: Approval::Deny("its agent failed".into()),
+            approval: Approval::Deny("its agent ended".into()),
+            then_mode: None,
+        })
+    );
+}
+
+type Done = Box<dyn FnOnce(crate::gate::Verdicts) + Send>;
+
+/// Hooks that hold every request until the test answers it.
+#[derive(Default)]
+struct Held(std::sync::Mutex<Vec<Done>>);
+
+impl crate::gate::Policy for Held {
+    fn active(&self, _: &std::path::Path) -> bool {
+        true
+    }
+    fn decide(&self, _: crate::gate::GateRequest, _: Duration, done: Done) {
+        self.0.lock().unwrap().push(done);
+    }
+}
+
+/// Starts `outer`, its child `inner`, and the child's `ls` call `bash-1`.
+fn child_runs_ls(handle: &Handle) {
+    let nested = |parent: &str, event: Event| Event::Nested {
+        parent: parent.into(),
+        event: Box::new(event),
+    };
+    let task = |id: &str| Event::ToolCall {
+        id: id.into(),
+        name: "Task".into(),
+        input: json!({"description": id}),
+    };
+    handle.emit(task("outer"));
+    handle.emit(nested("outer", task("inner")));
+    let bash = Event::ToolCall {
+        id: "bash-1".into(),
+        name: "Bash".into(),
+        input: json!({"command": "ls"}),
+    };
+    handle.emit(nested("inner", bash));
+}
+
+fn child_asks(handle: &Handle) {
+    handle.emit(Event::ApprovalNeeded {
+        request_id: "r1".into(),
+        tool: "Bash".into(),
+        input: json!({"command": "ls"}),
+        tool_use_id: Some("bash-1".into()),
+    });
+}
+
+fn parent_interrupted(handle: &Handle) {
+    handle.emit(Event::ToolResult {
+        id: "outer".into(),
+        output: "Interrupted.".into(),
+        is_error: true,
+    });
+}
+
+fn ls_rule() -> Vec<crate::rules::Rule> {
+    vec![crate::rules::Rule::Command {
+        tool: "Bash".into(),
+        words: vec!["ls".into()],
+    }]
+}
+
+// A "don't ask again" rule does not allow a request of a failed child: it
+// is denied, as one that would be shown is.
+#[test]
+fn a_rule_never_allows_a_request_of_a_failed_child() {
+    let fake = FakeBackend::new("fake");
+    let session = on(&fake, None);
+    session.set_rules(ls_rule());
+    let events = session.subscribe();
+    session.send("go").unwrap();
+    let handle = fake.handles()[0].clone();
+    child_runs_ls(&handle);
+    parent_interrupted(&handle);
+    child_asks(&handle);
+    handle.emit(Event::Text {
+        text: "after".into(),
+    });
+    until(&events, |e| matches!(e, Event::Text { .. }));
+    assert_eq!(
+        handle.calls().last(),
+        Some(&Call::Approve {
+            request_id: "r1".into(),
+            approval: Approval::Deny("its agent ended".into()),
+            then_mode: None,
+        })
+    );
+}
+
+// The same for a request held for the hooks while its agent failed: hooks
+// that pass, with a rule that covers it, still do not allow it.
+#[test]
+fn passing_hooks_never_allow_a_request_whose_agent_failed_meanwhile() {
+    let fake = FakeBackend::new("fake");
+    let session = on(&fake, None);
+    session.set_rules(ls_rule());
+    let hooks = Arc::new(Held::default());
+    session.set_policy(hooks.clone());
+    let events = session.subscribe();
+    session.send("go").unwrap();
+    let handle = fake.handles()[0].clone();
+    child_runs_ls(&handle);
+    child_asks(&handle);
+    parent_interrupted(&handle);
+    handle.emit(Event::Text {
+        text: "after".into(),
+    });
+    until(&events, |e| matches!(e, Event::Text { .. }));
+    let done = hooks.0.lock().unwrap().pop().expect("the hooks were asked");
+    done(crate::gate::Verdicts {
+        answers: vec![(
+            "guard".into(),
+            crate::gate::Narrow::Pass,
+            Default::default(),
+        )],
+        ..Default::default()
+    });
+    assert!(!session.waiting());
+    assert_eq!(
+        handle.calls().last(),
+        Some(&Call::Approve {
+            request_id: "r1".into(),
+            approval: Approval::Deny("its agent ended".into()),
             then_mode: None,
         })
     );

@@ -154,6 +154,26 @@ impl Agents {
         self.owners.get(call).cloned()
     }
 
+    /// Whether `event` is an approval or question of a subagent that failed
+    /// already: it can no longer be answered, so it is withdrawn, never
+    /// allowed (not even by a rule).
+    pub fn asks_for_failed(&self, event: &Event) -> bool {
+        let (Event::ApprovalNeeded {
+            tool_use_id: Some(call),
+            ..
+        }
+        | Event::Question {
+            tool_use_id: Some(call),
+            ..
+        }) = event
+        else {
+            return false;
+        };
+        (self.owners.get(call))
+            .and_then(|agent_id| self.entry(agent_id))
+            .is_some_and(|e| e.agent.state == AgentState::Failed)
+    }
+
     /// Follows one event at `now_ms`; what changed.
     pub fn fold(&mut self, event: &Event, now_ms: u64) -> Vec<Change> {
         match event {
@@ -186,16 +206,16 @@ impl Agents {
                 tool_use_id: Some(call),
                 ..
             } => {
-                let Some(agent_id) = self.owners.get(call).cloned() else {
-                    return Vec::new();
-                };
                 // One that comes after its agent failed (held for the hooks
                 // while the agent failed with its parent, say) can no longer
                 // be answered. A forked skill shows as done at once, yet its
                 // calls still ask.
-                if (self.entry(&agent_id)).is_some_and(|e| e.agent.state == AgentState::Failed) {
+                if self.asks_for_failed(event) {
                     return vec![Change::Withdrawn(request_id.clone())];
                 }
+                let Some(agent_id) = self.owners.get(call).cloned() else {
+                    return Vec::new();
+                };
                 self.waiting.insert(request_id.clone(), agent_id.clone());
                 self.set_state(&agent_id, AgentState::Waiting)
             }

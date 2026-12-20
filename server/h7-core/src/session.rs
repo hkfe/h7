@@ -915,6 +915,12 @@ fn follow(inner: &Arc<Inner>, generation: u64, mut event: Event) -> bool {
     {
         return true;
     }
+    // An ask of a subagent that failed already is withdrawn: no hook or
+    // rule answers it.
+    if state.agents.asks_for_failed(&event) {
+        state.show(event);
+        return true;
+    }
     // Never ask the hooks with the lock held: the user answers other
     // requests meanwhile.
     if let Some((policy, ask, attempt)) = state.hold(&event) {
@@ -1006,6 +1012,10 @@ fn gated(inner: &Weak<Inner>, request_id: &str, attempt: u64, verdicts: Option<V
         .cloned()
         .collect();
     match gate::compose(&eligible, held.offer.clone(), verdicts.as_ref()) {
+        // Its agent failed while the hooks decided: withdrawn, not allowed.
+        Final::Allow { .. } if state.agents.asks_for_failed(&held.event) => {
+            state.show(held.event);
+        }
         Final::Allow { .. } => {
             // A `claude` that went meanwhile has nothing to answer.
             let _ = state.approve(request_id, &held.tool, &held.input, Approval::Allow);
@@ -1501,7 +1511,7 @@ impl State {
     }
 
     /// Folds one event and passes it on, with what it changed. An
-    /// approval or question whose agent failed already is never shown:
+    /// approval or question whose agent ended already is never shown:
     /// `claude` gets a deny, in case it still waits for one.
     fn show(&mut self, event: Event) {
         self.fold(&event);
@@ -1522,9 +1532,10 @@ impl State {
         self.tell(changes);
     }
 
-    /// Withdraws an approval or question whose agent failed: it is no
-    /// longer open, and `claude` gets a deny if it was, in case it still
-    /// waits for one. The cancel event, for the caller to pass on or not.
+    /// Withdraws an approval or question whose agent ended (failed, or done
+    /// with it still open, as a forked skill is): it is no longer open, and
+    /// `claude` gets a deny if it was, in case it still waits for one. The
+    /// cancel event, for the caller to pass on or not.
     fn withdraw(&mut self, request_id: &str) -> Event {
         let asked = self.pending.get(request_id).cloned();
         let cancelled = Event::ApprovalCancelled {
@@ -1532,7 +1543,7 @@ impl State {
         };
         self.fold(&cancelled);
         if let Some((tool, input)) = asked {
-            let denied = Approval::Deny("its agent failed".into());
+            let denied = Approval::Deny("its agent ended".into());
             // A `claude` that went meanwhile has nothing to answer.
             let _ = self.approve(request_id, &tool, &input, denied);
         }

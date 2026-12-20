@@ -610,8 +610,9 @@ fn drain_stderr(
 }
 
 /// Whether `program --help` names `flag` (such as `--resume-session-at`):
-/// how H7 learns what this CLI can do. False if it cannot be run, or does
-/// not answer in 10 seconds.
+/// how H7 learns what this CLI can do. False if it cannot be run, exits
+/// with a failure (even after printing help), or does not answer in 10
+/// seconds.
 pub fn help_has(program: &Path, flag: &str) -> bool {
     help_text(program).is_some_and(|text| help_lists(&text, flag))
 }
