@@ -349,9 +349,16 @@ export class App {
    * The user's latest attach (`n`), the thread shown when it was asked,
    * and whether its input was empty then, nothing held by paste detection:
    * what is typed until the reply comes is for the thread asked for.
-   * `puts`: `this.puts` then; `want`: the thread it names, if one.
+   * `puts`: `this.puts` then; `want`: the thread it names, if one. Gone once that attach settles.
    */
   private asked: { n: number; from: string | undefined; empty: boolean; puts: number; want?: string } | undefined
+  /** The latest attach while its reply is awaited, and the thread it names: asking for that thread again waits for it. */
+  private pending: { n: number; want: string; done: Promise<void> } | undefined
+  /**
+   * Failed sends of the thread shown whose input holds what was typed for
+   * the thread asked for: each goes back once that attach settles (see `unsent`).
+   */
+  private backFor: { session: SessionInfo; draft: Draft; gone: boolean; picked?: string }[] = []
   /**
    * Goes up each time the input gets what the user did not type into it
    * just now: a draft put back, a paste's rest. Neither is for a thread
@@ -972,24 +979,27 @@ export class App {
    * `show`); `shown`: called once the thread is shown, not if overtaken.
    */
   private async attach(request: Extract<Request, { type: "session.open" }>, carry?: string, shown?: (session: SessionInfo) => void) {
+    // The same thread asked for again before it opened: the server would
+    // take a second attach as one to the thread it is on already, and send
+    // none of its transcript. What was typed is still for it.
+    const pending = this.pending
+    if (carry === undefined && shown === undefined && pending?.n === this.attaches && pending.want === request.session_id) return pending.done
     // What was typed for the thread asked for before, which has not opened yet.
-    const was = this.asked
     const since = carry === undefined && this.typedSince(this.session)
     const n = ++this.attaches
     if (carry === undefined) {
-      // The same thread asked for again: what was typed is still for it.
-      const again = since && was?.want !== undefined && was.want === request.session_id
       // Another one: what was typed for the first is for neither (`asked` still names the first).
-      if (since && !again) {
+      if (since) {
         const aside = this.takeAside()
         if (aside) this.setAside(aside, "Another thread was asked for before it opened")
       }
       // A sent message recalled and not edited is not empty: one key makes it a draft of the thread shown.
-      const empty = again || (this.editing === undefined && this.composer.isEmpty() && this.burst.deadline() === undefined)
+      const empty = this.editing === undefined && this.composer.isEmpty() && this.burst.deadline() === undefined
       this.asked = { n, from: this.session?.session_id, empty, puts: this.puts, ...(request.session_id ? { want: request.session_id } : {}) }
     }
     this.opening = n
     const done = this.attachReply(request, n, carry, shown)
+    this.pending = request.session_id === undefined ? undefined : { n, want: request.session_id, done }
     this.attaching.add(done)
     try {
       await done
@@ -1008,6 +1018,15 @@ export class App {
     } finally {
       this.attaching.delete(done)
       if (this.opening === n) this.opening = undefined
+      if (this.pending?.n === n) this.pending = undefined
+      // Settled: what is typed from now on is for the thread shown.
+      if (this.asked?.n === n) {
+        this.asked = undefined
+        const back = this.backFor
+        this.backFor = []
+        for (const b of back) this.unsent(b.session, b.draft, b.gone, b.picked)
+        if (back.length > 0) this.changed()
+      }
     }
   }
 
@@ -1127,12 +1146,15 @@ export class App {
     const want = this.asked?.want
     const aside = want !== undefined && want !== session.session_id && this.typedSince(left) ? this.takeAside() : undefined
     const since = this.typedSince(left)
+    // Keys paste detection still holds that were typed for this thread:
+    // they go into its input once it is shown, before a card of its own
+    // can take them, and so does the rest of a paste still coming (see
+    // `pasteRest`). Not before: a card, popup or form of the thread left
+    // would take them, and a dropped file would be named from its folder.
+    let early: Input[] = []
     if (since && left && left.session_id !== session.session_id) {
-      // Keys paste detection still holds were typed for this thread: they
-      // go into the input now, before a card of its own can take them, and
-      // so does the rest of a paste still coming (see `pasteRest`).
       const resting = this.burst.resting(this.now())
-      this.give(this.burst.cut(this.now()))
+      early = this.burst.cut(this.now())
       if (!resting) this.pasteFor = { id: session.session_id, label: label(session), drop: false }
     }
     // A new chat in place of the thread keeps the input, but not a paste
@@ -1170,6 +1192,11 @@ export class App {
     // matched against this thread's list, once it comes.
     if (!rejoin) this.commands = []
     const switched = rejoin ? undefined : this.unpark(before, session.session_id, carrying, since)
+    for (const input of early) {
+      if ("key" in input) this.composer.insert(input.key.char ?? "")
+      else if (input.rest) this.pasteRest(input.paste)
+      else this.pasteInput(input.paste)
+    }
     // The server replays the session's status and panel pieces after the reply.
     this.segments.clear()
     this.corner.clear()
@@ -1251,8 +1278,14 @@ export class App {
       asked.empty &&
       asked.puts === this.puts &&
       this.editing === undefined &&
-      (this.composer.draft() !== undefined || this.burst.deadline() !== undefined)
+      // A paste's rest held is the thread its start went to's, not typed since.
+      (this.composer.draft() !== undefined || (this.burst.deadline() !== undefined && !this.burst.resting(this.now())))
     )
+  }
+
+  /** The user asked for another thread, which has not opened yet. */
+  private switching(): boolean {
+    return this.opening !== undefined && this.asked?.n === this.opening
   }
 
   /**
@@ -1264,11 +1297,14 @@ export class App {
     this.give(this.burst.cut(now))
     // The rest of a paste still coming goes with what is set aside, not into the input shown (see `pasteRest`).
     const id = `aside:${++this.asides}`
-    const where = this.asked?.want ?? "a new chat"
+    const want = this.asked?.want
+    const known = want === undefined ? undefined : this.threads.get(want)
+    const where = want === undefined ? "a new chat" : known ? label(known) : (this.parked.get(want)?.label ?? want)
     if (this.burst.resting(now)) this.pasteFor = { id, label: where, drop: false }
     const draft = this.composer.draft()
     if (!draft) return undefined
-    const picked = this.pickedForClaude
+    // A recalled message's pick too, kept while its arguments are typed.
+    const picked = this.pickedForClaude ?? this.composer.recalledPick()
     this.composer.clear()
     this.pickedForClaude = undefined
     return { draft, picked, id, where }
@@ -1399,6 +1435,13 @@ export class App {
     const id = this.movedTo.get(sessionId) ?? sessionId
     const name = label(session)
     if (id === this.session?.session_id) {
+      // The input holds what was typed for the thread asked for: the
+      // message waits until that thread is shown (it goes back to this
+      // one's draft then) or does not open (back into this input).
+      if (this.typedSince(this.session)) {
+        this.backFor.push({ session, draft, gone, ...(picked !== undefined ? { picked } : {}) })
+        return
+      }
       // An approval's input being edited holds the composer: not empty.
       // So do keys paste detection still holds, typed since the send.
       const now = this.now()
@@ -1916,12 +1959,18 @@ export class App {
     // A card hides the composer: a paste goes into an `Other` answer being
     // typed, as one line, and is dropped otherwise.
     const card = this.cards[0]
-    if (this.editing === undefined && card) {
+    // While the thread asked for opens, a paste is for its input, not a card of the thread shown.
+    if (this.editing === undefined && card && !this.switching()) {
       if (card.kind === "questions" && card.questions.typing !== undefined) {
         card.questions.typing += text.replace(/\r\n?|\n/g, " ").replace(/\p{Cc}/gu, "")
       }
       return
     }
+    this.pasteInput(text)
+  }
+
+  /** A paste into the input: a file becomes `@path` or an image chip. */
+  private pasteInput(text: string) {
     this.menuSelected = 0
     // A pasted or dropped file: an image becomes a chip, another file `@path`.
     const file = pastedPath(text)
@@ -2044,6 +2093,19 @@ export class App {
     }
     if (this.picker) return this.pickerKey(key)
     const card = this.cards[0]
+    // While the thread asked for opens, keys are for its input: none
+    // answers a card of the thread shown (a `y` would approve). Text goes
+    // into the input under the card; Enter, Esc and the rest do nothing.
+    if (this.editing === undefined && card && this.switching()) {
+      if (key.ctrl || key.alt) return
+      if (this.composer.isEmpty()) this.pickedForClaude = undefined
+      if (plainChar && key.char) this.composer.insert(key.char)
+      else if (key.name === "backspace") this.composer.backspace()
+      else if (key.name === "delete") this.composer.delete()
+      else return
+      this.dropStalePick()
+      return
+    }
     if (this.editing === undefined && card) {
       const typing = card.kind === "questions" && card.questions.typing !== undefined
       // A character the card does not answer to, or a backspace, is the user typing: it holds the guard.
@@ -2655,6 +2717,7 @@ export class App {
     const input = editing ? (this.editDraft && !unedited(this.editDraft) ? this.editDraft : undefined) : this.composer.draft()
     const shown = input ? draftText(input) : ""
     const others = [...this.parked.values()].flatMap((p) => (p.draft ? [{ label: p.label, text: draftText(p.draft) }] : []))
+    others.push(...this.backFor.map((b) => ({ label: label(b.session), text: draftText(b.draft) })))
     // A kept draft brought back into the input is printed once; another
     // thread's the same is another draft.
     const recalled = input === undefined ? undefined : editing ? keptOf(input) : this.composer.recalledKept()
