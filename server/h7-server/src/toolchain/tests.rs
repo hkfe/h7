@@ -1098,6 +1098,41 @@ fn the_configs_are_written_next_to_the_tools() {
     }
 }
 
+/// The repository's root, for files the toolchain must agree with.
+fn repo_file(name: &str) -> String {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    fs::read_to_string(root.join(name)).unwrap()
+}
+
+#[test]
+fn luau_analyze_checks_the_luau_the_server_runs() {
+    // luau0-src's version ends in `+luau<n>`: the Luau release it builds.
+    let lock = repo_file("Cargo.lock");
+    let at = lock.find("name = \"luau0-src\"").unwrap();
+    let version = (lock[at..].lines().nth(1).unwrap())
+        .split("+luau")
+        .nth(1)
+        .unwrap()
+        .trim_end_matches('"');
+    assert_eq!(
+        pinned().tools["luau-analyze"].version,
+        format!("0.{version}")
+    );
+}
+
+#[test]
+fn luau_files_are_checked_out_with_lf() {
+    // stylua.toml asks for LF, so StyLua's check fails a CRLF file (as
+    // Git for Windows checks text out by default).
+    let stylua = repo_file("tools/plugin-toolchain/stylua.toml");
+    assert!(stylua.contains("line_endings = \"Unix\""), "{stylua}");
+    let attributes = repo_file(".gitattributes");
+    assert!(
+        attributes.lines().any(|line| line == "*.luau text eol=lf"),
+        "{attributes}"
+    );
+}
+
 #[test]
 fn a_changed_config_is_replaced_whole() {
     let home = tempfile::tempdir().unwrap();
@@ -1260,6 +1295,46 @@ fn the_pinned_selene_refuses_what_the_sandbox_lacks() {
         let (ok, text) = lint(code);
         assert!(!ok && text.contains(named), "{code}: {text}");
     }
+}
+
+/// H7's StyLua config, run by the pinned StyLua on typed Luau: tabs,
+/// double quotes and call parentheses, and LF only. It downloads StyLua
+/// from GitHub, so it runs only with `H7_NETWORK_TESTS=1`.
+#[test]
+fn the_pinned_stylua_formats_with_h7s_config() {
+    if std::env::var_os("H7_NETWORK_TESTS").is_none_or(|v| v != "1") {
+        eprintln!("skipped: set H7_NETWORK_TESTS=1 to download and run StyLua");
+        return;
+    }
+    let chain = pinned();
+    if !chain.tools["stylua"].builds.contains_key(&platform()) {
+        return;
+    }
+    let home = tempfile::tempdir().unwrap();
+    let stylua = chain.ensure(home.path(), "stylua").unwrap();
+    write_configs(home.path()).unwrap();
+    let tools = home.path().join("tools");
+    let style = |args: &[&str], code: &str| {
+        fs::write(tools.join("check.luau"), code).unwrap();
+        let out = Command::new(&stylua)
+            .args(["--config-path", "stylua.toml"])
+            .args(args)
+            .arg("check.luau")
+            .current_dir(&tools)
+            .output()
+            .unwrap();
+        let text = fs::read_to_string(tools.join("check.luau")).unwrap();
+        (out.status.success(), text)
+    };
+
+    let raw = "--!strict\ntype Point = { x: number, y: number }\nlocal function add(a: Point, b: Point): Point\n    return { x = a.x + b.x, y = a.y + b.y }\nend\nlocal name: string = 'h7'\nprint(add({ x = 1, y = 2 }, { x = 3, y = 4 }).x, name)\nprint \"bare\"\n";
+    let formatted = "--!strict\ntype Point = { x: number, y: number }\nlocal function add(a: Point, b: Point): Point\n\treturn { x = a.x + b.x, y = a.y + b.y }\nend\nlocal name: string = \"h7\"\nprint(add({ x = 1, y = 2 }, { x = 3, y = 4 }).x, name)\nprint(\"bare\")\n";
+    assert!(!style(&["--check"], raw).0);
+    assert_eq!(style(&[], raw), (true, formatted.to_string()));
+    assert!(style(&["--check"], formatted).0);
+    // The same code with CRLF fails the check: `h7 plugin check` must give
+    // StyLua LF.
+    assert!(!style(&["--check"], &formatted.replace('\n', "\r\n")).0);
 }
 
 #[test]

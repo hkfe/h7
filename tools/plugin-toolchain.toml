@@ -28,32 +28,34 @@
 # version. A tool without `--version` names another argument (`probe`)
 # and what it prints (`probe_prints`).
 
+# The Luau the server runs (luau0-src's `+luau748` in Cargo.lock): a
+# newer analyzer would pass syntax the runtime refuses.
 [luau-analyze]
-version = "0.751"
+version = "0.748"
 probe = "--help"
 probe_prints = "Usage:"
 
 [luau-analyze.builds.windows-x86_64]
-url = "https://github.com/luau-lang/luau/releases/download/0.751/luau-windows.zip"
-sha256 = "07381c4c45006cbf4e26082729163ad89a7dea41430430c5dbb1322ab99e1752"
+url = "https://github.com/luau-lang/luau/releases/download/0.748/luau-windows.zip"
+sha256 = "072b06454fb0fa5c355a6aaae361a01c4d35d120a37d0fe4fd1a880a9ffebeab"
 needs = "the Microsoft Visual C++ Redistributable (x64)"
 
 # Windows on arm64 runs the x64 build (no arm64 build is published).
 [luau-analyze.builds.windows-aarch64]
-url = "https://github.com/luau-lang/luau/releases/download/0.751/luau-windows.zip"
-sha256 = "07381c4c45006cbf4e26082729163ad89a7dea41430430c5dbb1322ab99e1752"
+url = "https://github.com/luau-lang/luau/releases/download/0.748/luau-windows.zip"
+sha256 = "072b06454fb0fa5c355a6aaae361a01c4d35d120a37d0fe4fd1a880a9ffebeab"
 needs = "Windows 11, which runs this x64 build under emulation, and the Microsoft Visual C++ Redistributable (x64)"
 
 [luau-analyze.builds.linux-x86_64]
-url = "https://github.com/luau-lang/luau/releases/download/0.751/luau-ubuntu.zip"
-sha256 = "5078ded062b0fbc9a9250974b4bcaa6cd10886c24ca4cefa75ef6ab6bd4af1e9"
+url = "https://github.com/luau-lang/luau/releases/download/0.748/luau-ubuntu.zip"
+sha256 = "e6905c04dbccaeff54ca4986b0017f125db5aa301bcb34d0446355cbfee5bc83"
 needs = "glibc 2.34 and libstdc++ from GCC 12 (GLIBCXX_3.4.30) or later"
 
 # arm64 only (no Intel build is published). Built for macOS 26 (its
 # LC_BUILD_VERSION minos is 26.0).
 [luau-analyze.builds.macos-aarch64]
-url = "https://github.com/luau-lang/luau/releases/download/0.751/luau-macos.zip"
-sha256 = "446153455a46a700fd7edecb3b73df98e773735d4fb8fee7bc50c6af308d7091"
+url = "https://github.com/luau-lang/luau/releases/download/0.748/luau-macos.zip"
+sha256 = "1f9f958573901cf24c2149124ace9322d5ec590e041f12833176a940888c399f"
 needs = "macOS 26 or later"
 
 [stylua]
