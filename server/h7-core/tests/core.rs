@@ -223,6 +223,59 @@ fn approvals_are_answered_with_the_input_claude_asked_about() {
     assert_eq!(reply["updatedInput"]["content"], "hi");
 }
 
+// An interrupt held for an approval goes after the answer: `claude` reads
+// the answer first, so the approved tool may still run before the turn
+// stops. Clients must not expect the turn to end before the tool's result.
+#[test]
+fn a_held_interrupt_goes_after_the_answer_and_the_tool_may_run() {
+    let world = World::new();
+    let dir = world.folder("held-interrupt", "approval_allow.jsonl");
+    // Slow enough that the held interrupt goes before the tool's result.
+    fs::write(
+        dir.join("fake-claude.chaos.json"),
+        r#"{"line_delay_ms":200}"#,
+    )
+    .unwrap();
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    session.set_stop_timeout(Duration::from_secs(10));
+    let events = session.subscribe();
+    session.send("create a file").unwrap();
+    let seen = until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    let Some(Event::ApprovalNeeded { request_id, .. }) = seen.last() else {
+        unreachable!()
+    };
+    session.interrupt().unwrap();
+    session.approve(request_id, Approval::Allow).unwrap();
+    let seen = until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    assert!(
+        seen.iter().any(|e| matches!(e, Event::ToolResult { .. })),
+        "{seen:?}"
+    );
+    assert!(!seen.iter().any(|e| matches!(e, Event::Ended { .. })));
+    // `claude` reads the interrupt when it next reads stdin: after the turn.
+    let is_interrupt =
+        |l: &Value| l["type"] == "control_request" && l["request"]["subtype"] == "interrupt";
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let lines = loop {
+        let lines = log_lines(&dir);
+        if lines.iter().any(is_interrupt) {
+            break lines;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the held interrupt goes"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let answer = lines
+        .iter()
+        .position(|l| l["type"] == "control_response")
+        .expect("the answer");
+    let interrupt = lines.iter().position(is_interrupt).unwrap();
+    assert!(answer < interrupt, "{lines:?}");
+    session.close();
+}
+
 #[test]
 fn approving_the_plan_takes_the_session_out_of_plan_mode() {
     let world = World::new();

@@ -6,6 +6,9 @@ import { createServer, type Server as NetServer, type Socket } from "node:net"
 import { encode, LineReader } from "../src/connection/lines"
 import { type Chat, type ClientMessage, type Command, type Event, MIN_PROTOCOL, PROTOCOL, type ServerMessage, type SessionInfo, type UiPiece } from "../src/protocol"
 
+/** How often the server looks whether a held interrupt can go (`ASK_POLL`). */
+const ASK_POLL_MS = 50
+
 export type Step = { delay: number } | { event: Event; denied?: Step[] }
 
 export interface Turn {
@@ -323,8 +326,15 @@ export class MockServer {
         )
         this.emit(session!, { kind: "approval_resolved", request_id: m.request_id })
         waiter(m)
-        // The held interrupt goes: the turn stops before it reads the answer.
-        if (session!.held && session!.waiting.size === 0 && session!.info.busy) this.endTurn(session!, true)
+        // As the server does: the held interrupt goes at its next look
+        // (ASK_POLL), after the answer, so the approved tool may run first.
+        if (session!.held && session!.waiting.size === 0) {
+          const s = session!
+          const turn = s.turn
+          setTimeout(() => {
+            if (s.turn === turn && s.held && s.waiting.size === 0 && s.info.busy) this.endTurn(s, true)
+          }, ASK_POLL_MS)
+        }
         return
       }
       case "session.interrupt":

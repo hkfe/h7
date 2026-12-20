@@ -76,6 +76,20 @@ test("an agent's answer the server refuses is not recorded; the one it takes is,
   expect(w.app.transcript.items.filter((i) => i.kind === "record")).toHaveLength(1)
 })
 
+// The server took the answer only after the window moved to another
+// thread: the record belongs to the thread it was given in, not this one.
+test("an agent's answer taken after the window moved on is not recorded in the new thread", async () => {
+  w = await agents()
+  w.server.slow.set("session.approve", 100)
+  press(w.app, { name: "char", char: "1" })
+  const before = w.app.session!.session_id
+  await w.app.open()
+  expect(w.app.session!.session_id).not.toBe(before)
+  await waitFor(() => w!.server.received.some((m) => m.type === "session.approve"), "the answer")
+  await Bun.sleep(200)
+  expect(w.app.transcript.items.some((i) => i.kind === "record")).toBe(false)
+})
+
 test("two asks: `1 of 2` on the box and the next one under the options", async () => {
   w = await agents()
   w.app.cards.push({ kind: "approval", requestId: "x", tool: "Bash", input: { command: "cargo test" }, agentId: "a1" })

@@ -781,6 +781,43 @@ fn an_interrupt_repeated_during_a_later_ask_goes_again() {
     stopped(&handle);
 }
 
+// Held again by a card and answered, an interrupt repeated during a hook
+// check before the held one went again stays held: it still goes once the
+// check ends.
+#[test]
+fn a_repeat_during_a_hook_check_keeps_the_held_interrupt() {
+    let fake = FakeBackend::new("fake");
+    let (session, events) = stuck(&fake, Duration::from_secs(3));
+    let handle = fake.handles()[0].clone();
+    session.interrupt().unwrap();
+    assert_eq!(interrupts(&handle), 1);
+    ask(&handle, "r1", None);
+    until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    session.interrupt().unwrap();
+    until(&events, held);
+    let (asked, checks) = mpsc::channel();
+    let (go, gate) = mpsc::channel();
+    {
+        // The watchdog waits for the launch lock: the held interrupt
+        // cannot go before the repeat.
+        let _held = session.transition();
+        session.approve("r1", Approval::Allow).unwrap();
+        let hooks = SlowDenies(Duration::from_millis(10), asked, Mutex::new(Some(gate)));
+        session.set_policy(Arc::new(hooks));
+        ask(&handle, "r2", None);
+        checks.recv_timeout(Duration::from_secs(5)).unwrap();
+        session.interrupt().unwrap();
+        assert_eq!(interrupts(&handle), 1);
+    }
+    go.send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while interrupts(&handle) < 2 {
+        assert!(Instant::now() < deadline, "the held interrupt goes again");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(!handle.calls().contains(&Call::Stop));
+}
+
 // A second interrupt while one is held sends nothing, and a turn that
 // ends on its own drops the held one.
 #[test]

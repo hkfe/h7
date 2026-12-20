@@ -886,10 +886,13 @@ impl Session {
                 // if it never reached `claude`: it goes again once that
                 // closes.
                 let again = shown || (asked && !stopping.delivered);
-                stopping.sent = if again {
-                    None
-                } else {
-                    stopping.sent.or(stopping.went).or(now)
+                // One still held to go again stays held unless this one
+                // reached the driver: the watchdog sends it once the asks
+                // close.
+                stopping.sent = match (again, now) {
+                    (true, _) => None,
+                    (false, None) => stopping.sent,
+                    (false, Some(_)) => stopping.sent.or(stopping.went).or(now),
                 };
                 stopping.went = stopping.went.or(now);
                 stopping.delivered |= delivered;

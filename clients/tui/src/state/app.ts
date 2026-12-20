@@ -1879,13 +1879,15 @@ export class App {
     if (answer !== "edit" && this.reconnecting) return this.showToast("Reconnecting to h7-server: answer once it is back")
     this.cardChoice = 0
     const agent = this.agentOf(card.agentId)
-    // Recorded once the server takes the answer: a refused one is answered again.
+    const transcript = this.transcript
+    // Recorded once the server takes the answer: a refused one is answered
+    // again. Only in the thread it was given in: the window may have moved on.
     const record = () => {
-      if (!agent) return
-      const { target } = toolVerb(card.tool, card.input, this.transcript.cwd)
+      if (!agent || this.transcript !== transcript) return
+      const { target } = toolVerb(card.tool, card.input, transcript.cwd)
       const verb = answer === "no" ? "declined" : "approved"
       const number = options.findIndex((o) => o.answer === answer && o.scope === scope) + 1
-      this.transcript.record({ n: agent.n, name: agent.name, verb, what: target || card.tool, answer: String(number), question: false })
+      transcript.record({ n: agent.n, name: agent.name, verb, what: target || card.tool, answer: String(number), question: false })
       this.changed()
     }
     if (answer === "yes") this.approve(card.requestId, { decision: "allow" }, record)
@@ -1986,6 +1988,7 @@ export class App {
     const agent = this.agentOf(card?.agentId)
     this.takeCard(questions.requestId)
     const session = this.session
+    const transcript = this.transcript
     if (!session) return
     this.server
       .request({
@@ -1996,11 +1999,12 @@ export class App {
       })
       .then(() => {
         this.answering.delete(questions.requestId)
-        // Recorded once the server takes the answer: a refused one is answered again.
-        if (!agent) return
+        // Recorded once the server takes the answer, in the thread it was
+        // given in: a refused one is answered again.
+        if (!agent || this.transcript !== transcript) return
         const first = questions.questions[0]
         const answer = Object.values(questions.answers).join("; ")
-        this.transcript.record({ n: agent.n, name: agent.name, verb: "answered", what: first?.question ?? "", answer, question: true })
+        transcript.record({ n: agent.n, name: agent.name, verb: "answered", what: first?.question ?? "", answer, question: true })
         this.changed()
       })
       .catch((error) => this.unanswered("could not answer", error, session.session_id, questions.requestId))
