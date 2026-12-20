@@ -33,6 +33,8 @@ Before it switches, `h7 update` tries the new version while the old server keeps
 
 After the self-test, the new version is in place but not switched to yet. `h7 update` lists the threads that run a turn or wait for an answer (an approval or a question), and waits until none is left; every open window's status line says `update <version> ready, switches when idle` meanwhile. Then it stops the server and switches. Ctrl+C stops waiting and leaves H7 on the old version; the next `h7 update` reuses the new one without downloading or building it again. `--now` stops the server at once, cutting short any turn that runs. To switch at once while an update waits, press Ctrl+C, then run `h7 update --now`: a second `h7 update` waits for the first to finish. `h7 stop --when-idle` stops the server the same way, without an update.
 
+Run from inside an H7 thread (an agent's shell tool), `h7 update` counts that thread's own turn as running, so it waits until the tool times out and switches nothing. Use `h7 update --now` there.
+
 One update runs at a time in an H7 home. A second one says `waiting for another h7 update in <home> to finish` and waits up to 5 minutes, then gives up and changes nothing.
 
 ## After the v0.3 source move

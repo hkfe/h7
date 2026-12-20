@@ -139,9 +139,20 @@ export async function stopWhenIdle(address: string, version?: string): Promise<{
   try {
     await waitIdleAndStop(client, { version, say: (text) => console.log(text) })
   } catch (error) {
-    if (error instanceof ServerError) return { code: 1, text: `h7: h7-server did not stop: ${error.message}` }
+    return whenIdleFailed(error, client.isClosed)
   } finally {
     client.close()
   }
   return { code: 0, text: "" }
+}
+
+/**
+ * What `stopWhenIdle` says when the wait throws: a connection that ended
+ * (`closed`) is a server gone, so 0; any other error (a refused request,
+ * a bug) is a failure, so the updater does not think the server stopped.
+ */
+export function whenIdleFailed(error: unknown, closed: boolean): { code: number; text: string } {
+  if (closed && !(error instanceof ServerError)) return { code: 0, text: "" }
+  const message = error instanceof Error ? error.message : String(error)
+  return { code: 1, text: `h7: h7-server did not stop: ${message}` }
 }

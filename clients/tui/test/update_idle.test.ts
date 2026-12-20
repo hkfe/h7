@@ -4,11 +4,11 @@
 import { expect, test } from "bun:test"
 
 import { MockServer } from "../mock/server"
-import { Client } from "../src/connection/client"
+import { Client, ServerError } from "../src/connection/client"
 import type { SessionInfo } from "../src/protocol"
 import { App } from "../src/state/app"
 import { statusLine } from "../src/ui/chrome"
-import { busyLines, waitIdleAndStop, type IdleServer } from "../src/update"
+import { busyLines, waitIdleAndStop, whenIdleFailed, type IdleServer } from "../src/update"
 import { plain } from "../src/view/text"
 import { demo, freshAddress, waitFor } from "./helpers"
 
@@ -107,4 +107,13 @@ test("a window says an update is ready while h7 update waits, and stops saying i
     window.close()
     await server.close()
   }
+})
+
+test("h7 stop --when-idle: a server gone is done, any other error fails", () => {
+  expect(whenIdleFailed(new Error("the server closed the connection"), true)).toEqual({ code: 0, text: "" })
+  expect(whenIdleFailed(new TypeError("sessions is undefined"), false)).toEqual({
+    code: 1,
+    text: "h7: h7-server did not stop: sessions is undefined",
+  })
+  expect(whenIdleFailed(new ServerError("busy", "refused"), true).code).toBe(1)
 })

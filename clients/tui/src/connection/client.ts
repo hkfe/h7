@@ -138,6 +138,10 @@ export class Client {
   private updateHandlers: ((version: string | undefined) => void)[] = []
   private closeHandlers: ((error?: Error) => void)[] = []
   private closed = false
+  /** Whether the connection has ended (closed here, or by the server). */
+  get isClosed(): boolean {
+    return this.closed
+  }
   /** The version `h7 update` has ready while it waits for every thread to be idle (`update_ready`). */
   updateReady: string | undefined
   serverVersion = ""
