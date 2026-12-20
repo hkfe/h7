@@ -183,20 +183,31 @@ fn qa_home(dir: &Path, user: &Path) -> io::Result<PathBuf> {
 }
 
 /// A home the REPL may drive: its `config.toml` sets `claude` to
-/// fake-claude. A server reads its config when it starts, so one started
-/// with a real `claude` and changed since is not caught.
+/// fake-claude, and `[backends.claude].program` (which sessions run
+/// first) too, if it sets one. A server reads the top-level `claude` when
+/// it starts, so one started with a real `claude` and changed since is
+/// not caught.
 fn fakes_claude(home: &Path) -> Result<(), String> {
     let text =
         fs::read_to_string(home.join("config.toml")).map_err(|e| format!("config.toml: {e}"))?;
     let config: toml::Table = toml::from_str(&text).map_err(|e| format!("config.toml: {e}"))?;
-    let claude = config
-        .get("claude")
-        .and_then(toml::Value::as_str)
-        .unwrap_or("");
-    match Path::new(claude).file_stem().and_then(|s| s.to_str()) {
-        Some("fake-claude") => Ok(()),
-        _ => Err("its config.toml does not set claude to fake-claude; the REPL never drives a real claude".into()),
+    let is_fake = |value: Option<&toml::Value>| {
+        let program = value.and_then(toml::Value::as_str).unwrap_or("");
+        Path::new(program).file_stem().and_then(|s| s.to_str()) == Some("fake-claude")
+    };
+    if !is_fake(config.get("claude")) {
+        return Err("its config.toml does not set claude to fake-claude; the REPL never drives a real claude".into());
     }
+    let program = (config.get("backends"))
+        .and_then(|b| b.get("claude"))
+        .and_then(|c| c.get("program"));
+    if program.is_some() && !is_fake(program) {
+        return Err(
+            "its [backends.claude] program is not fake-claude; the REPL never drives a real claude"
+                .into(),
+        );
+    }
+    Ok(())
 }
 
 /// With `--home`, the server already listening there (never one started
@@ -549,6 +560,18 @@ mod tests {
         )
         .unwrap();
         assert!(fakes_claude(home).is_ok());
+        // Sessions run [backends.claude].program first.
+        let both = |program: &str| {
+            let text = format!(
+                "claude = \"/x/fake-claude.exe\"\n[backends.claude]\nprogram = \"{program}\"\n"
+            );
+            fs::write(home.join("config.toml"), text).unwrap();
+            fakes_claude(home)
+        };
+        assert!(both("claude").is_err());
+        assert!(both("/usr/bin/claude").is_err());
+        assert!(both("").is_err());
+        assert!(both("/y/fake-claude").is_ok());
     }
 
     #[test]

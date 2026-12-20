@@ -155,8 +155,7 @@ impl Core {
     /// The `claude` executable: `[backends.claude].program`, read now,
     /// else the top-level `claude`, else the one on the PATH.
     pub fn claude_program(&self) -> PathBuf {
-        let table = config::get(&self.h7_home, &["backends"]).unwrap_or_default();
-        backends::claude_program(table.as_ref())
+        backends_claude(&self.h7_home)
             .or_else(|| self.config.claude.clone())
             .unwrap_or_else(default_claude)
     }
@@ -397,6 +396,20 @@ fn named(mut chat: ChatSummary, extras: &home::AllExtras) -> (ChatSummary, ChatE
 }
 
 /// The `claude` to run when config.toml names none: `claude` on the PATH.
+/// `[backends.claude].program` in H7 home `home`, read now. While
+/// `config.toml` does not parse, the one of the last time it did: a typo
+/// must not switch sessions to another `claude`.
+fn backends_claude(home: &Path) -> Option<PathBuf> {
+    backends::claude_program(home::setting(home, "backends").as_ref())
+}
+
+/// The `claude` H7 home `home` names, as [`Core::claude_program`] picks
+/// it with the top-level `claude` read now: `[backends.claude].program`,
+/// else `claude`. `None` when it names none (the one on the PATH runs).
+pub fn configured_claude(home: &Path) -> Option<PathBuf> {
+    backends_claude(home).or_else(|| Config::load(home).ok().and_then(|c| c.claude))
+}
+
 fn default_claude() -> PathBuf {
     claude_on_path(cfg!(windows), std::env::var_os("PATH"))
 }
@@ -539,9 +552,14 @@ mod tests {
         drop(core.open(Open::New(dir.path().to_path_buf())).unwrap());
         drop(core.dormant("chat", dir.path().to_path_buf()));
         let opt = PathBuf::from("/opt/claude");
-        assert_eq!(*factory.0.lock().unwrap(), [opt.clone(), opt]);
+        assert_eq!(*factory.0.lock().unwrap(), [opt.clone(), opt.clone()]);
+        assert_eq!(configured_claude(&home), Some(opt.clone()));
+        // A config.toml that does not parse keeps the last program.
+        std::fs::write(home.join("config.toml"), "[backends.claude\n").unwrap();
+        assert_eq!(core.claude_program(), opt);
         // Without it, the top-level `claude`.
         std::fs::write(home.join("config.toml"), "claude = \"/top/claude\"\n").unwrap();
         assert_eq!(core.claude_program(), PathBuf::from("/top/claude"));
+        assert_eq!(configured_claude(&home), Some(PathBuf::from("/top/claude")));
     }
 }

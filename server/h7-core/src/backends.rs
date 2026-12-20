@@ -90,19 +90,14 @@ impl Backends {
                             continue;
                         }
                         match value.clone().try_into::<BackendConfig>() {
-                            // A built-in one only takes program and enabled:
-                            // anything else leaves the whole table out.
-                            Ok(config)
-                                if built_in(id)
-                                    && (config.kind.is_some() || !config.command.is_empty()) =>
-                            {
-                                errors.push(format!(
-                                    "[backends.{id}]: {id} is built in; set only program and enabled"
-                                ));
-                            }
-                            Ok(config) => {
-                                configs.insert(id.clone(), config);
-                            }
+                            Ok(config) => match built_in_error(id, &config) {
+                                Some(why) if built_in(id) => {
+                                    errors.push(format!("[backends.{id}]: {why}"));
+                                }
+                                _ => {
+                                    configs.insert(id.clone(), config);
+                                }
+                            },
                             Err(e) => errors.push(format!("[backends.{id}]: {e}")),
                         }
                     }
@@ -198,10 +193,24 @@ impl Backends {
 pub fn claude_program(table: Option<&toml::Value>) -> Option<PathBuf> {
     let value = table?.get(DEFAULT).filter(|v| v.is_table())?;
     let config: BackendConfig = value.clone().try_into().ok()?;
-    if config.kind.is_some() || !config.command.is_empty() {
+    if built_in_error(DEFAULT, &config).is_some() {
         return None;
     }
     config.program
+}
+
+/// Why built-in backend `id` cannot use `config`, which then is left out
+/// whole: a built-in one only takes program and enabled, and an empty
+/// program would run nothing.
+fn built_in_error(id: &str, config: &BackendConfig) -> Option<String> {
+    if config.kind.is_some() || !config.command.is_empty() {
+        return Some(format!("{id} is built in; set only program and enabled"));
+    }
+    if (config.program.as_ref()).is_some_and(|p| p.as_os_str().to_string_lossy().trim().is_empty())
+    {
+        return Some("program is empty".into());
+    }
+    None
 }
 
 fn custom(factory: &dyn BackendFactory, id: &str, config: &BackendConfig) -> Result<Entry, String> {
@@ -413,5 +422,28 @@ mod tests {
             parse("[backends.x]\nkind = \"acp\"\ncommand = [\" \"]\nenabled = true\n");
         assert_eq!(errors.len(), 1, "{errors:?}");
         assert!(registry.get("x").is_none());
+    }
+
+    #[test]
+    fn a_built_in_with_a_blank_program_is_left_out() {
+        for blank in ["", "  "] {
+            let text = format!(
+                "[backends.claude]\nprogram = \"{blank}\"\n\
+                 [backends.codex]\nenabled = true\nprogram = \"{blank}\"\n"
+            );
+            let (backends, errors) = parse(&text);
+            assert_eq!(errors.len(), 2, "{errors:?}");
+            assert!(errors.iter().all(|e| e.contains("program is empty")));
+            // Claude falls back to the `claude` it was given.
+            assert_eq!(backends.default_backend().id(), "claude:claude");
+            assert!(backends.get("codex").is_none());
+            let value: toml::Value = toml::from_str(&text).unwrap();
+            assert_eq!(claude_program(value.get("backends")), None);
+        }
+        let value: toml::Value = toml::from_str("[backends.claude]\nprogram = \"/c\"\n").unwrap();
+        assert_eq!(
+            claude_program(value.get("backends")),
+            Some(PathBuf::from("/c"))
+        );
     }
 }
