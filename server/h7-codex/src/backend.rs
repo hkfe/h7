@@ -63,6 +63,7 @@ impl CodexBackend {
             None => self.program_in(env)?,
         };
         let mut command = program_command(&program);
+        h7_backend::proc::no_folder_programs(&mut command, &program);
         h7_backend::proc::set_env(&mut command, env);
         command.arg("app-server").env("BROWSER", "none");
         hide_console(&mut command);

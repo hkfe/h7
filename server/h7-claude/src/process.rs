@@ -261,6 +261,7 @@ impl Claude {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        h7_backend::proc::no_folder_programs(&mut command, &launch.program);
         h7_backend::proc::set_env(&mut command, &launch.env);
         hide_console(&mut command);
         tree::own_group(&mut command);

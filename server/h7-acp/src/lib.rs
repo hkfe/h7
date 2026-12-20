@@ -188,7 +188,8 @@ impl AcpBackend {
             Some(program) => program.to_path_buf(),
             None => self.program_in(env)?,
         };
-        let mut command = Command::new(program);
+        let mut command = Command::new(&program);
+        h7_backend::proc::no_folder_programs(&mut command, &program);
         h7_backend::proc::set_env(&mut command, env);
         // Never a browser (a login page) and never a console window.
         command.env("BROWSER", "none");
@@ -261,6 +262,7 @@ fn help_folder(launch: &Launch) -> PathBuf {
 /// time.
 fn help(program: &std::path::Path, env: &Env, dir: &Path) -> Option<String> {
     let mut command = Command::new(program);
+    h7_backend::proc::no_folder_programs(&mut command, program);
     h7_backend::proc::set_env(&mut command, env);
     command
         .arg("--help")

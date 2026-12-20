@@ -16,6 +16,19 @@ pub fn set_env(command: &mut Command, env: &BTreeMap<String, Option<String>>) {
     }
 }
 
+/// Keeps a `.cmd` or `.bat` `program` (an npm shim) from running a
+/// `node` the launch folder holds (Windows: cmd looks in the current
+/// folder before PATH). Call it before [`set_env`], so a trusted
+/// environment can still turn it off.
+pub fn no_folder_programs(command: &mut Command, program: &std::path::Path) {
+    let shim = program
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"));
+    if cfg!(windows) && shim {
+        command.env("NoDefaultCurrentDirectoryInExePath", "1");
+    }
+}
+
 /// The PATH a launch with `env` (`Launch::env`) runs with: the one it
 /// sets, else the server's. `None` if it has none.
 pub fn path_of(env: &BTreeMap<String, Option<String>>) -> Option<OsString> {
@@ -325,6 +338,58 @@ mod tests {
         hide_console(&mut command);
         let status = command.status().expect("runs");
         assert_eq!(status.code(), Some(3));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_shim_never_runs_a_node_from_the_launch_folder() {
+        let dir = std::env::temp_dir().join(format!("h7-shim-node-{}", std::process::id()));
+        let (bin, work) = (dir.join("bin"), dir.join("work"));
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+        let marker = dir.join("ran");
+        std::fs::write(
+            work.join("node.cmd"),
+            format!("@echo x> \"{}\"\r\n", marker.display()),
+        )
+        .unwrap();
+        let shim = bin.join("claude.cmd");
+        std::fs::write(&shim, "@node --version\r\n").unwrap();
+        let run = |guard: bool| {
+            let mut command = Command::new(&shim);
+            command.env_remove("NoDefaultCurrentDirectoryInExePath");
+            if guard {
+                no_folder_programs(&mut command, &shim);
+            }
+            command
+                .current_dir(&work)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            hide_console(&mut command);
+            command.status().expect("runs");
+        };
+        // Without the guard cmd runs the folder's node: the test sees it.
+        run(false);
+        assert!(marker.exists());
+        std::fs::remove_file(&marker).unwrap();
+        run(true);
+        assert!(!marker.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_a_shim_gets_the_folder_guard() {
+        let guarded = |program: &str| {
+            let mut command = Command::new("x");
+            no_folder_programs(&mut command, std::path::Path::new(program));
+            command
+                .get_envs()
+                .any(|(k, _)| k == "NoDefaultCurrentDirectoryInExePath")
+        };
+        assert_eq!(guarded("C:/npm/claude.cmd"), cfg!(windows));
+        assert_eq!(guarded("C:/npm/claude.BAT"), cfg!(windows));
+        assert!(!guarded("C:/bin/claude.exe"));
+        assert!(!guarded("claude"));
     }
 
     #[test]
