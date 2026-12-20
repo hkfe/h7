@@ -1,9 +1,9 @@
 # Protocol 8: a client that declares `view` (and what it draws) is
 # granted it; one that does not say what it draws is not, nor is one on a
 # protocol-7 connection even with a valid `view`, and a view request there
-# is refused.
+# is refused. A debug client is read-only, so it is never granted `view`.
 name = "view-hello"
-clients = ["a", "b", "c"]
+clients = ["a", "b", "c", "d"]
 
 [client.a]
 no_hello = true
@@ -12,6 +12,9 @@ no_hello = true
 no_hello = true
 
 [client.c]
+no_hello = true
+
+[client.d]
 no_hello = true
 
 [[step]]
@@ -39,3 +42,14 @@ client = "c"
 send = { type = "hello", protocol = 8, min_protocol = 8, client = "h7-qa", version = "0.5.0", declaration = { kind = "qa", name = "h7-qa", version = "0.5.0", caps = ["view", "lanes"], instance = "0123456789abcded" } }
 expect = { type = "hello_ok", protocol = 8, caps = ["lanes"] }
 expect_absent = ["caps.1"]
+
+[[step]]
+client = "d"
+send = { type = "hello", protocol = 8, min_protocol = 8, client = "h7-debug", version = "0.5.0", declaration = { kind = "debug", name = "h7-debug", version = "0.5.0", caps = ["view", "debug"], instance = "0123456789abcdec", view = { components = ["Text"], surfaces = ["segment"] } } }
+expect = { type = "hello_ok", protocol = 8, caps = ["debug"] }
+expect_absent = ["caps.1"]
+
+[[step]]
+client = "d"
+send = { type = "view.size", window = 1, columns = 120, rows = 40 }
+expect = { type = "error", code = "forbidden" }

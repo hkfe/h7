@@ -28,7 +28,9 @@ pub const DEBUG: &str = "debug";
 
 /// Protocol 8: plugin views (`view.mount`, `view.patch`, `view.unmount`,
 /// `view.event`, `view.resync`, `view.size`); the declaration's `view`
-/// says what the client draws. Granted only on a protocol-8 connection.
+/// says what the client draws. Granted only on a protocol-8 connection,
+/// and never to a client of kind `debug` (read-only, it could not size a
+/// window nor resync a view).
 pub const VIEW: &str = "view";
 
 /// Every capability this build can grant.

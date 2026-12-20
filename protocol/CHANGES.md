@@ -24,16 +24,17 @@ client declares (`protocol/rust/src/caps.rs`).
   `activate`, `select`, `toggle`, `submit`, `change` or `key`. `value`
   `null` and no `value` are the same: no value (a `change` without one
   clears the field).
-- Stale events: an event is stale when a patch after its `rev`
-  inserted, removed, moved or replaced a node on its path (the path may
-  name another node now), when its `rev` is older than the patches the
-  server keeps, or not made yet. A `set` does not make an event stale
-  (nor does a `move` of a child to where it is), so a field's edits sent before the echo of the one before all count
-  (last writer wins). A stale event is dropped and answered `ok` with
-  `stale: true`; a fresh one is answered `ok` with no `stale`. On
-  `stale` a client does nothing more: the patches it had not seen are
-  on their way, and the user acts again on what they show. A path with
-  no node that no patch moved is `not_found`.
+- Stale events: an event is stale when a patch after its `rev` inserted,
+  removed, moved or replaced a node on its path (the path may name
+  another node now), when its `rev` is older than the patches the server
+  keeps, or not made yet. A `set` does not make an event stale (nor does
+  a `move` of a child to where it is), so a field's edits sent before
+  the echo of the one before all count (last writer wins). A stale event
+  is dropped and answered `ok` with `stale: true`; a fresh one is
+  answered `ok` with no `stale`. On `stale` a client does nothing more:
+  the patches it had not seen are on their way, and the user acts again
+  on what they show. A path with no node that no patch moved is
+  `not_found`.
 - `view.size` (`window`, `columns`, `rows`): a window's new size. A
   window is one connection: `window` is the `conn` of its `hello_ok`,
   as `view.mount`'s `window` is. A client sends `view.size` once after
@@ -45,14 +46,15 @@ client declares (`protocol/rust/src/caps.rs`).
   `screen`. An unknown surface kind, event or colour is read as `other`
   rather than refused.
 - Capability `view`, granted only on a protocol-8 connection whose
-  declaration has a `view`, saying what the client draws: `components`,
-  `surfaces`, `anim`, `color` (`none`, `16`, `256`, `truecolor`) and
-  `min_columns`. A `view` that is not an object, or out of its limits (at most 256 components and
-  32 surfaces, names of 1 to 32 characters without control characters)
-  refuses the hello. The 0.5.0 design (§6.6) had these in an object
-  `hello.caps.view`; here `caps` stays a list of names, as every other
-  capability is, and what the client draws is `declaration.view`.
-  Without the capability, `view.*` requests are
+  declaration has a `view` (and never to a client of kind `debug`, which
+  is read-only), saying what the client draws: `components`, `surfaces`,
+  `anim`, `color` (`none`, `16`, `256`, `truecolor`) and `min_columns`.
+  A `view` that is not an object, or out of its limits (at most 256
+  components and 32 surfaces, names of 1 to 32 characters without
+  control characters) refuses the hello. The 0.5.0 design (§6.6) had
+  these in an object `hello.caps.view`; here `caps` stays a list of
+  names, as every other capability is, and what the client draws is
+  `declaration.view`. Without the capability, `view.*` requests are
   `bad_request`. No plugin mounts a view yet, so a view named is
   `not_found` (the error repeats at most 64 characters of its id).
 - `view.*` messages go only to a client granted `view`. A mount larger

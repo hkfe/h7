@@ -13,7 +13,7 @@ mod ops;
 
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 pub use ops::{Op, OpError, apply};
@@ -278,7 +278,7 @@ fn yes() -> bool {
 /// What the user did to a node (`view.event`).
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[cfg_attr(test, ts(rename = "ViewEventKind"))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EventKind {
     /// Enter or a click.
@@ -294,16 +294,29 @@ pub enum EventKind {
     /// A key the surface asked for (`value`: the key).
     Key,
     /// An event this build does not know (from a newer client). Never sent.
-    #[serde(other)]
     #[cfg_attr(test, ts(skip))]
     Other,
+}
+
+impl<'de> Deserialize<'de> for EventKind {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        by_name(d, |name| match name {
+            "activate" => EventKind::Activate,
+            "select" => EventKind::Select,
+            "toggle" => EventKind::Toggle,
+            "submit" => EventKind::Submit,
+            "change" => EventKind::Change,
+            "key" => EventKind::Key,
+            _ => EventKind::Other,
+        })
+    }
 }
 
 /// How many colours a client draws. One without colour draws by role
 /// (`accent` bold, `t3` dim).
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[cfg_attr(test, ts(rename = "ViewColor"))]
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub enum Color {
     #[default]
     #[serde(rename = "none")]
@@ -316,9 +329,28 @@ pub enum Color {
     Truecolor,
     /// A value this build does not know (from a newer client): drawn as
     /// `none`. Never sent.
-    #[serde(other, rename = "other")]
+    #[serde(rename = "other")]
     #[cfg_attr(test, ts(skip))]
     Other,
+}
+
+impl<'de> Deserialize<'de> for Color {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        by_name(d, |name| match name {
+            "none" => Color::None,
+            "16" => Color::Ansi16,
+            "256" => Color::Ansi256,
+            "truecolor" => Color::Truecolor,
+            _ => Color::Other,
+        })
+    }
+}
+
+/// Reads an enum of names from a string, an unknown name as `of` says.
+/// Only a string: serde's derive would also read `{"name": null}`, which
+/// clients (and the TUI's mock server) refuse.
+fn by_name<'de, D: Deserializer<'de>, T>(d: D, of: fn(&str) -> T) -> Result<T, D::Error> {
+    Ok(of(&String::deserialize(d)?))
 }
 
 /// What views a client can draw: in its declaration's `view`, with the
@@ -486,6 +518,27 @@ mod tests {
             serde_json::to_value(EventKind::Other).unwrap(),
             json!("other")
         );
+    }
+
+    #[test]
+    fn an_event_or_color_is_only_ever_a_string() {
+        for wire in [
+            json!({"truecolor": null}),
+            json!({"x": null}),
+            json!(256),
+            json!(null),
+        ] {
+            assert!(
+                serde_json::from_value::<Color>(wire.clone()).is_err(),
+                "{wire}"
+            );
+            assert!(
+                serde_json::from_value::<EventKind>(wire.clone()).is_err(),
+                "{wire}"
+            );
+        }
+        let caps = json!({"components":["Text"],"color":{"truecolor":null}});
+        assert!(serde_json::from_value::<ViewCaps>(caps).is_err());
     }
 
     fn key(target: EventTarget<'_>) -> Option<String> {

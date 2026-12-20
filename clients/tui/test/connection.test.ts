@@ -719,6 +719,34 @@ describe("the mock's protocol 8", () => {
     expect(refused[1]).toMatchObject({ type: "error", code: "bad_request" })
   })
 
+  test("a view request h7-server cannot read is bad_request, and each gets a reply", async () => {
+    const hello = { type: "hello", protocol: 8, min_protocol: 8, client: "t", version: "0", declaration: declaration(["view"], { components: ["Text"] }) }
+    const malformed = [
+      { type: "view.size", window: 1, columns: 120, rows: -1 },
+      { type: "view.size", window: 1, columns: 1.5, rows: 40 },
+      { type: "view.size", columns: 120, rows: 40 },
+      { type: "view.resync" },
+      { type: "view.resync", view: 5 },
+      { type: "view.event", view: "v", node: "0", event: "activate", rev: 1 },
+      { type: "view.event", view: "v", node: [-1], event: "activate", rev: 1 },
+      { type: "view.event", view: "v", node: [0], event: { activate: null }, rev: 1 },
+      { type: "view.event", view: "v", node: [0], event: "activate" },
+      { type: "view.event", node: [0], event: "activate", rev: 1 },
+    ]
+    const replies = await exchange([hello, ...malformed])
+    expect(replies).toHaveLength(malformed.length + 1)
+    for (const reply of replies.slice(1)) expect(reply).toMatchObject({ type: "error", code: "bad_request" })
+    // Read before the capability is checked, as h7-server reads a line before it answers it.
+    const [, unread] = await exchange([{ ...hello, declaration: declaration([]) }, { type: "view.resync" }])
+    expect(String(unread?.message)).toStartWith("view.resync.view")
+  })
+
+  test("a debug client is not granted view: it is read-only", async () => {
+    const debug = { ...declaration(["view", "debug"], { components: ["Text"] }), kind: "debug" }
+    const [hello] = await exchange([{ type: "hello", protocol: 8, min_protocol: 8, client: "t", version: "0", declaration: debug }])
+    expect(hello?.caps ?? []).not.toContain("view")
+  })
+
   test("a hello refused for its declaration closes the connection, as h7-server does", async () => {
     const { address, server } = await mock()
     const socket = createConnection(address)

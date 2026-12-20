@@ -88,6 +88,25 @@ export function viewCapsError(view: unknown): string | undefined {
   return undefined
 }
 
+const isU32 = (n: unknown) => Number.isInteger(n) && (n as number) >= 0 && (n as number) < 2 ** 32
+const isU64 = (n: unknown) => Number.isInteger(n) && (n as number) >= 0
+
+/** As h7-server reads a `view.*` request: why it cannot, if it cannot. */
+export function viewRequestError(m: Record<string, unknown>): string | undefined {
+  if (m.type === "view.size") {
+    if (!isU64(m.window)) return "view.size.window: not a whole number"
+    if (!isU32(m.columns) || !isU32(m.rows)) return "view.size: columns and rows are whole numbers"
+    return undefined
+  }
+  if (typeof m.view !== "string") return `${m.type}.view: not a string`
+  if (m.type === "view.resync") return undefined
+  if (!Array.isArray(m.node) || !m.node.every(isU32)) return "view.event.node: not a list of child indices"
+  // Any name is read (an unknown one as `other`), but only a name.
+  if (typeof m.event !== "string") return "view.event.event: not a string"
+  if (!isU64(m.rev)) return "view.event.rev: not a whole number"
+  return undefined
+}
+
 /** As h7-server: an id an error repeats is cut to 64 characters. */
 function cutId(id: string): string {
   const chars = [...id]
@@ -261,8 +280,8 @@ export class MockServer {
       }
       c.helloDone = true
       c.protocol = spoken
-      // Views are protocol 8, for a client that says what it draws.
-      const draws = spoken >= 8 && m.declaration?.view != null
+      // Views are protocol 8, for a client that says what it draws; a debug client is read-only, so it gets none.
+      const draws = spoken >= 8 && m.declaration?.view != null && m.declaration.kind !== "debug"
       const caps = spoken >= 7 ? CAPS.filter((cap) => (m.declaration?.caps ?? []).includes(cap) && (cap !== "view" || draws)) : []
       c.caps = caps
       const limits = {
@@ -406,12 +425,16 @@ export class MockServer {
       }
       case "view.event":
       case "view.resync":
-      case "view.size":
+      case "view.size": {
+        // As the server does: a request it cannot read is refused before anything else.
+        const unread = viewRequestError(m as unknown as Record<string, unknown>)
+        if (unread) return this.error(c, m.id, "bad_request", unread)
         // As the server does: no plugin mounts a view yet.
         if (!c.caps?.includes("view")) return this.error(c, m.id, "bad_request", "needs the view capability")
         // A window is its connection: `hello_ok.conn`.
         if (m.type === "view.size") return m.window === c.id ? this.ok(c, m.id, {}) : this.error(c, m.id, "not_found", `no window ${m.window}`)
         return this.error(c, m.id, "not_found", `no view ${cutId(m.view)}`)
+      }
       case "backends.list":
         return this.ok(c, m.id, { backends: [{ id: "claude", name: "Claude Code", enabled: true, experimental: false }] })
       case "server.stop":

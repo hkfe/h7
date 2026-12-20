@@ -680,9 +680,10 @@ async fn read_requests(
             let granted = match spoken {
                 6 => CapSet::default(),
                 // Views are protocol 8, for a client that says what it
-                // draws.
+                // draws. A debug client is read-only, so it could never
+                // size a window nor resync a view: it gets none.
                 7 => CapSet::grant(&declaration.caps).without(caps::VIEW),
-                _ if declaration.view.is_none() => {
+                _ if declaration.view.is_none() || declaration.kind == ClientKind::Debug => {
                     CapSet::grant(&declaration.caps).without(caps::VIEW)
                 }
                 _ => CapSet::grant(&declaration.caps),
