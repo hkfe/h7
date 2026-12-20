@@ -578,22 +578,28 @@ export class App {
     // The lookup belongs to this visit of the thread: after a switch away
     // (and back: the same session id) its reply is old and its failure not
     // this chat's.
+    // A switch that overtakes the move itself: its failure is not the
+    // chat's switched to either. An agent opened meanwhile is the user's
+    // newer choice, and the reply leaves it.
+    const attach = this.attaches + 1
     let visit: number | undefined
+    let viewing: string | undefined
     const same = () => this.visits === visit && this.session?.session_id === sessionId
     try {
       await this.openSession(sessionId)
       if (this.session?.session_id !== sessionId) return
       if (!this.agents.has(id)) {
         visit = this.visits
+        viewing = this.viewing
         const result = await this.server.request({ type: "session.agent", session_id: sessionId, agent_id: id })
-        if (!same()) return
+        if (!same() || this.viewing !== viewing) return
         // An `agent` event that came meanwhile is newer than the reply.
         if (!this.agents.has(id)) this.agents.set(id, result.agent)
       }
       this.openAgent(id)
       this.viewBack = this.viewing === id ? back : undefined
     } catch (error) {
-      if (visit === undefined || same()) this.fail("could not open that agent", error)
+      if (visit === undefined ? this.attaches === attach : same()) this.fail("could not open that agent", error)
     }
   }
 
@@ -609,10 +615,18 @@ export class App {
         // A reply after a switch belongs to the chat left.
         if (this.session?.session_id !== session.session_id) return
         // One a later fetch or a switch away and back overtook changes nothing.
-        if (!done(result)) return
+        // A held event that cannot be shown throws after the reply is in:
+        // the agent's record goes in too, then the error shows.
+        let failed: { error: unknown } | undefined
+        try {
+          if (!done(result)) return
+        } catch (error) {
+          failed = { error }
+        }
         // An `agent` event that came during the fetch is newer than the reply.
         if (this.agents.get(id) === before) this.agents.set(id, result.agent)
         this.changed()
+        if (failed) throw failed.error
       })
       .catch((error) => {
         if (this.session?.session_id !== session.session_id) return

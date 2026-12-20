@@ -146,25 +146,6 @@ function agentNine(w: World, id: string) {
 
 const texts = (w: World, id: string) => w.app.agentTranscript(id).items.flatMap((i) => (i.kind === "assistant" ? [i.text] : []))
 
-test("live events that come while an agent's transcript is fetched are held, then shown after it, once", async () => {
-  w = await agents()
-  const id = w.app.session!.session_id
-  agentNine(w, id)
-  await waitFor(() => w!.app.agents.has("a9"), "agent 9")
-  w.server.slow.set("session.agent", 300)
-  const asked = w.server.received.length
-  w.app.openAgent("a9")
-  await waitFor(() => w!.server.received.slice(asked).some((m) => m.type === "session.agent"), "the fetch")
-  w.server.play(id, { kind: "agent_event", agent_id: "a9", index: 0, event: { kind: "text", text: "Held." } })
-  await Bun.sleep(100)
-  // Held until the reply is in.
-  expect(texts(w, "a9")).toEqual([])
-  await waitFor(() => texts(w!, "a9").includes("Held."), "the held event")
-  w.server.play(id, { kind: "agent_event", agent_id: "a9", index: 1, event: { kind: "text", text: "After." } })
-  await waitFor(() => texts(w!, "a9").includes("After."), "the next event")
-  expect(texts(w, "a9")).toEqual(["Held.", "After."])
-})
-
 /** Holds the window's next `session.agent` request; `answer` settles it with the server's reply, changed by `edit`. */
 function holdAgentFetch(w: World) {
   const server = w.app.server
@@ -185,6 +166,27 @@ function holdAgentFetch(w: World) {
   }) as typeof server.request
   return { answer: (edit: (reply: any) => any = (r) => r) => answer!(edit), asked: () => answer !== undefined }
 }
+
+test("live events that come while an agent's transcript is fetched are held, then shown after it, once", async () => {
+  w = await agents()
+  const id = w.app.session!.session_id
+  agentNine(w, id)
+  await waitFor(() => w!.app.agents.has("a9"), "agent 9")
+  const fetch = holdAgentFetch(w)
+  w.app.openAgent("a9")
+  await waitFor(fetch.asked, "the fetch")
+  w.server.play(id, { kind: "agent_event", agent_id: "a9", index: 0, event: { kind: "text", text: "Held." } })
+  // Events come in order: once this one is shown, the one above is held.
+  w.server.play(id, { kind: "agent_event", agent_id: "a2", index: 100, event: { kind: "text", text: "Marker." } })
+  await waitFor(() => texts(w!, "a2").includes("Marker."), "the held event")
+  // Held until the reply is in.
+  expect(texts(w, "a9")).toEqual([])
+  await fetch.answer()
+  await waitFor(() => texts(w!, "a9").includes("Held."), "the held event")
+  w.server.play(id, { kind: "agent_event", agent_id: "a9", index: 1, event: { kind: "text", text: "After." } })
+  await waitFor(() => texts(w!, "a9").includes("After."), "the next event")
+  expect(texts(w, "a9")).toEqual(["Held.", "After."])
+})
 
 // The fetch's reply put back the agent as it was when the reply was built,
 // over an `agent` event that came while it was on its way.
@@ -213,7 +215,8 @@ test("a fetched transcript that cannot be shown shows the error, keeps live even
   w.app.openAgent("a9")
   await waitFor(fetch.asked, "the fetch")
   w.server.play(id, { kind: "agent_event", agent_id: "a9", index: 2, event: { kind: "text", text: "Live." } })
-  await Bun.sleep(20)
+  w.server.play(id, { kind: "agent_event", agent_id: "a2", index: 100, event: { kind: "text", text: "Marker." } })
+  await waitFor(() => texts(w!, "a2").includes("Marker."), "the held event")
   await fetch.answer((reply) => ({ ...reply, events: [null], next: 2 }))
   await waitFor(() => w!.app.transcript.items.some((i) => i.kind === "notice" && i.text.includes("could not open the agent")), "the error")
   expect(texts(w, "a9")).toEqual(["Live."])
@@ -273,20 +276,51 @@ test("a held live event that cannot be shown shows the error, keeps the others, 
   await waitFor(() => w!.server.received.slice(asked).some((m) => m.type === "session.agent"), "a second fetch")
 })
 
-/** Holds the window's next `session.agent` request; `answer` settles it with `agent`. */
+// The replay of a bad held event threw before the reply's agent record
+// went in: a script's screen viewing an agent the window did not know
+// drew no transcript, and a known one kept its old state.
+test("a held live event that cannot be shown still lets the fetched agent and transcript show", async () => {
+  w = await agents()
+  const id = w.app.session!.session_id
+  agentNine(w, id)
+  await waitFor(() => w!.app.agents.has("a9"), "agent 9")
+  // The window has lost agent 9's record (a script names an agent it never saw).
+  w.app.agents.delete("a9")
+  const fetch = holdAgentFetch(w)
+  w.server.ui({ kind: "screen", key: "watch", lines: [[{ text: " watching", style: {} }]], view: { agent_id: "a9" } }, id)
+  await waitFor(fetch.asked, "the fetch")
+  w.server.play(id, { kind: "agent_event", agent_id: "a9", index: 1, event: null as never })
+  w.server.play(id, { kind: "agent_event", agent_id: "a9", index: 2, event: { kind: "text", text: "Live." } })
+  w.server.play(id, { kind: "agent_event", agent_id: "a2", index: 100, event: { kind: "text", text: "Marker." } })
+  await waitFor(() => texts(w!, "a2").includes("Marker."), "the held events")
+  await fetch.answer((reply) => ({ ...reply, agent: { ...reply.agent, state: "done" }, events: [{ kind: "text", text: "Fetched." }], next: 1 }))
+  await waitFor(() => w!.app.transcript.items.some((i) => i.kind === "notice" && i.text.includes("could not open the agent")), "the error")
+  expect(w.app.agents.get("a9")).toMatchObject({ state: "done" })
+  const rows = shown(w)
+  expect(rows[0]).toContain("watching")
+  expect(rows.some((r) => r.includes("Fetched."))).toBe(true)
+  expect(rows.some((r) => r.includes("Live."))).toBe(true)
+})
+
+/** Holds the window's next `session.agent` request; `answer` settles it with `agent` and `events`, as later fetches of that agent are. */
 function holdAgentLookup(w: World) {
   const server = w.app.server
   const request = server.request.bind(server)
-  let answer: ((agent: unknown) => void) | undefined
-  server.request = ((r: { type: string }, attached?: unknown) => {
+  let answer: ((agent: unknown, events: unknown[]) => void) | undefined
+  let refuse: (() => void) | undefined
+  let answered: { agent: { id: string }; events: unknown[]; next: number } | undefined
+  server.request = ((r: { type: string; agent_id?: string }, attached?: unknown) => {
+    if (r.type === "session.agent" && answered && r.agent_id === answered.agent.id) return Promise.resolve(answered)
     if (r.type !== "session.agent" || answer) return request(r as never, attached as never)
     return new Promise((resolve, reject) => {
-      answer = (agent) => resolve({ agent, events: [], next: 0 } as never)
+      answer = (agent, events) => {
+        answered = { agent: agent as { id: string }, events, next: events.length }
+        resolve(answered as never)
+      }
       refuse = () => reject(new Error("no such agent"))
     })
   }) as typeof server.request
-  let refuse: (() => void) | undefined
-  return { answer: (agent: unknown) => answer!(agent), refuse: () => refuse!(), asked: () => answer !== undefined }
+  return { answer: (agent: unknown, events: unknown[] = []) => answer!(agent, events), refuse: () => refuse!(), asked: () => answer !== undefined }
 }
 
 const agentSeven = { id: "a7", n: 7, name: "seventh agent", kind: "general-purpose", state: "running", started_at: 1000, tools: 0, tokens: 0, todos: [] }
@@ -322,8 +356,52 @@ test("open_agent's lookup still opens the agent after the same thread opens agai
   await w.app.openSession(a)
   expect(String(await w.app.open("nope").catch((e) => e))).toContain("no chat nope")
   expect(w.app.session!.session_id).toBe(a)
-  lookup.answer(agentSeven)
+  lookup.answer(agentSeven, [{ kind: "text", text: "Seventh at work." }])
   await waitFor(() => w!.app.viewing === "a7", "the agent")
+  await waitFor(() => shown(w!).some((r) => r.includes("Seventh at work.")), "the agent's transcript")
+  expect(w.app.transcript.items.some((i) => i.kind === "notice" && i.text.includes("could not open"))).toBe(false)
+  expect(w.app.toastText() ?? "").not.toContain("could not open")
+})
+
+// The lookup's reply opened its agent over one the user opened meanwhile.
+test("open_agent's lookup leaves an agent the user opened while it was on its way", async () => {
+  w = await agents()
+  const a = w.app.session!.session_id
+  await w.app.open()
+  const lookup = holdAgentLookup(w)
+  w.server.ui({ kind: "action", name: "open_agent", arg: "a7", session_id: a })
+  await waitFor(lookup.asked, "the lookup")
+  expect(w.app.session!.session_id).toBe(a)
+  w.app.openAgent("a1")
+  expect(w.app.viewing).toBe("a1")
+  lookup.answer(agentSeven)
+  await Bun.sleep(20)
+  expect(w.app.viewing).toBe("a1")
+})
+
+// open_agent's move to the thread failed after another switch, and its
+// error landed in the chat switched to.
+test("open_agent's move to a thread that fails after another switch says nothing in the other chat", async () => {
+  w = await agents()
+  const server = w.app.server
+  const request = server.request.bind(server)
+  let refuse: (() => void) | undefined
+  server.request = ((r: { type: string; session_id?: string }, attached?: unknown) => {
+    if (r.type !== "session.open" || r.session_id !== "s-gone") return request(r as never, attached as never)
+    return new Promise((_, reject) => {
+      refuse = () => reject(new Error("no such session"))
+    })
+  }) as typeof server.request
+  w.server.ui({ kind: "action", name: "open_agent", arg: "a7", session_id: "s-gone" })
+  await waitFor(() => refuse !== undefined, "the move")
+  await w.app.open()
+  const fresh = w.app.session!.session_id
+  w.app.toast = undefined
+  refuse!()
+  await Bun.sleep(20)
+  expect(w.app.session!.session_id).toBe(fresh)
+  expect(w.app.transcript.items.some((i) => i.kind === "notice" && i.text.includes("could not open that agent"))).toBe(false)
+  expect(w.app.toastText() ?? "").not.toContain("could not open that agent")
 })
 
 // A lookup that failed after a switch put its error in the chat switched to.

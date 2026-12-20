@@ -6,10 +6,11 @@
 // counts), and the drawing library itself (@opentui/*) counts as drawing.
 
 import { expect, test } from "bun:test"
-import { existsSync, readFileSync } from "node:fs"
-import { dirname, join } from "node:path"
+import { existsSync, readFileSync, realpathSync } from "node:fs"
+import { dirname, isAbsolute, join, relative } from "node:path"
 
 const src = join(import.meta.dir, "..", "src")
+const realSrc = realpathSync.native(src)
 // verbatimModuleSyntax: every import but a type-only one stays at runtime.
 const transpilers = { ts: new Bun.Transpiler({ loader: "ts" }), tsx: new Bun.Transpiler({ loader: "tsx" }) }
 
@@ -24,11 +25,19 @@ function importsOf(file: string, text: string): { files: string[]; packages: str
   return { files, packages }
 }
 
-/** The file under src/ an import path names (`state/app`, `state/app.js` -> `state/app.ts`). */
+/**
+ * The file under src/ an import path names (`state/app`, `state/app.js` ->
+ * `state/app.ts`), as it is on disk: a path written another way (`../src/ui`,
+ * `UI` where case does not count) is the same file. One outside src/ is not found.
+ */
 function resolve(path: string): string | undefined {
   const bare = path.replace(/\.jsx?$/, "")
-  for (const candidate of [path, `${bare}.ts`, `${bare}.tsx`, `${path}/index.ts`, `${path}/index.tsx`])
-    if (/\.tsx?$/.test(candidate) && existsSync(join(src, candidate))) return candidate
+  for (const candidate of [path, `${bare}.ts`, `${bare}.tsx`, `${path}/index.ts`, `${path}/index.tsx`]) {
+    if (!/\.tsx?$/.test(candidate) || !existsSync(join(src, candidate))) continue
+    const file = relative(realSrc, realpathSync.native(join(src, candidate)))
+    if (file.startsWith("..") || isAbsolute(file)) return undefined
+    return file.replace(/\\/g, "/")
+  }
   return undefined
 }
 
@@ -88,6 +97,16 @@ test("an import path finds its file however it is written", () => {
   expect(resolve("state/app.js")).toBe("state/app.ts")
   expect(resolve("state/app.ts")).toBe("state/app.ts")
   expect(resolve("state/nothing")).toBeUndefined()
+  // Another way to write the same file finds it as it is on disk, in its layer.
+  expect(resolve("../src/ui/box")).toBe("ui/box.ts")
+  expect(importsOf("state/x.ts", `import "../../src/ui/box"`).files.map(resolve)).toEqual(["ui/box.ts"])
+  // Outside src/ is not a file the guard follows.
+  expect(resolve("../test/helpers")).toBeUndefined()
+})
+
+// Where the file system ignores case, `../UI/box` loads ui/box: it is drawing too.
+test.skipIf(!existsSync(join(src, "UI")))("an import path in another case finds the file as it is on disk", () => {
+  expect(resolve("UI/box")).toBe("ui/box.ts")
 })
 
 test("the drawing library counts as drawing; data layers do not", () => {
