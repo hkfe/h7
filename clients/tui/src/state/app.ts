@@ -273,11 +273,14 @@ export class App {
   private chatsAsked = 0
   /**
    * When the chat switched away from the chat picker (closed under a
-   * switch, or a chat chosen in it): until `GUARD_MS` later, Esc, Ctrl+C
-   * and pastes meant for the picker do not act on the composer.
+   * switch, or a chat chosen in it): until `GUARD_MS` later, Esc, Ctrl+C,
+   * characters and pastes meant for the picker do not act on the composer.
    */
   private switchedAt = Number.NEGATIVE_INFINITY
-  /** A chat was chosen in the picker and is opening: its switch guards the composer again. */
+  /**
+   * A chat was chosen in the picker and is opening: Enter waits until it is
+   * shown (or failed), and its switch guards the composer again.
+   */
   private chatChosen = false
   /** The key being handled came while the guard held. */
   private held = false
@@ -414,9 +417,13 @@ export class App {
     this.inputFrom = this.switchedAt = this.now()
   }
 
-  /** Whether keys and pastes meant for the chat picker may still be coming after a switch. */
+  /**
+   * Whether keys and pastes meant for the chat picker may still be coming
+   * after a switch. A pick that came back from behind the picker does not
+   * take them either; a chat picker opened again does.
+   */
   private switching(now = this.now()): boolean {
-    return this.picker === undefined && now < this.switchedAt + GUARD_MS
+    return this.picker?.kind !== "chats" && now < this.switchedAt + GUARD_MS
   }
 
   /** The user typed: a change to the composer, or a character no card answers to. */
@@ -901,7 +908,10 @@ export class App {
       this.on = id
       if (n !== this.attaches) return
       // The thread it is on already (opened again): nothing it shows changes.
-      if (again && id === this.session?.session_id) return this.kept(reply.session)
+      if (again && id === this.session?.session_id) {
+        this.chatChosen = false
+        return this.kept(reply.session)
+      }
       this.show(reply.session, reply.transcript)
     })
   }
@@ -1575,7 +1585,8 @@ export class App {
     this.idleSent.clear()
     // Whether what is in front still ignores its answer keys, as drawn before this key.
     const guarded = this.guardLeft(now) > 0
-    this.held = guarded
+    // A chat chosen in the picker and still opening holds Enter too.
+    this.held = guarded || this.chatChosen
     const plainChar = key.name === "char" && !key.ctrl && !key.alt
     // A script's screen or popup takes every key; ctrl+c closes it if the script does not.
     const shown = this.pluginOnTop()
@@ -1606,15 +1617,16 @@ export class App {
     // A key a script bound, which H7 does not use.
     const name = keyName(key)
     if (!keyReserved(name) && this.bindings.some((b) => b.key === name && b.after_ms === undefined)) return this.sendKey(name)
-    // Just switched away from the chat picker: an Esc or Ctrl+C meant for
-    // it does not interrupt the chat now shown or clear its draft.
-    if ((ctrlC || key.name === "escape") && this.switching(now)) return
+    // Just switched away from the chat picker: an Esc, a Ctrl+C or typing
+    // meant for it (the rest of a paste that comes as keys) does not
+    // interrupt the chat now shown, answer its pick or change its draft.
+    const editKey = key.name === "backspace" || key.name === "delete"
+    if ((ctrlC || key.name === "escape" || plainChar || editKey) && this.switching(now)) return
     if (key.ctrl && key.name === "char" && key.char === "c") return this.cancel()
     if (this.scrollKey(key)) return
     if (this.picker?.kind === "pick") {
       // A pick-list just come into sight, or one the user is typing at, takes no Enter, Esc or characters yet:
       // a reflex Enter or the rest of a sentence must not answer it (its first option is often Allow).
-      const editKey = key.name === "backspace" || key.name === "delete"
       if (guarded && (plainChar || editKey)) this.typed()
       if (guarded && (key.name === "enter" || key.name === "escape" || key.name === "char" || editKey)) return
     }
@@ -2053,7 +2065,10 @@ export class App {
         // A second Enter waits, here and in the chat once it opens.
         this.guardSwitch()
         this.chatChosen = true
-        this.open(chat.id, chat.cwd || this.cwd).catch((error) => this.fail("could not open the chat", error))
+        this.open(chat.id, chat.cwd || this.cwd).catch((error) => {
+          this.chatChosen = false
+          this.fail("could not open the chat", error)
+        })
         return
       }
       default:
