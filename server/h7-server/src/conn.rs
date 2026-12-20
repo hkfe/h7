@@ -332,7 +332,7 @@ impl Conn {
 
     /// Queues without waiting (see [`Backlog`]).
     fn queue(&self, outgoing: Outgoing) {
-        let record = if tap::listening() {
+        let record = if tap::wire_tapped() {
             self.tap_out(&outgoing)
         } else {
             None
@@ -582,7 +582,7 @@ async fn read_requests(
             log::write(format!("client {}: the server is stopping", conn.id));
             return false;
         }
-        if tap::listening()
+        if tap::wire_tapped()
             && let Some(record) = tap::wire(TapKind::WireIn, conn.id, conn.kind(), &line)
         {
             tap::emit(|| record);

@@ -142,6 +142,10 @@ impl TapFilter {
 
     /// Whether `record` passes, for the tapper on connection `me`. A
     /// `lost` record always passes: the tapper must know it missed some.
+    /// A `lock` record is about the whole server, not a connection or a
+    /// thread, so the connection, client kind and thread filters do not
+    /// apply to it: `--kind wire,lock --conn 3` is conn 3's lines and
+    /// every lock hold.
     pub fn matches(&self, record: &TapRecord, me: Option<u64>) -> bool {
         if record.kind == TapKind::Lost {
             return true;
@@ -151,6 +155,9 @@ impl TapFilter {
         }
         if (!self.kinds.is_empty() || record.kind.opt_in()) && !self.kinds.contains(&record.kind) {
             return false;
+        }
+        if record.kind == TapKind::Lock {
+            return self.types_match(record);
         }
         if !self.conns.is_empty() && !record.conn.is_some_and(|c| self.conns.contains(&c)) {
             return false;
@@ -165,17 +172,20 @@ impl TapFilter {
         {
             return false;
         }
-        if !self.types.is_empty() {
-            let kind = record
-                .body
-                .get("type")
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            if !self.types.iter().any(|glob| glob_matches(glob, kind)) {
-                return false;
-            }
+        self.types_match(record)
+    }
+
+    /// Whether the body's `type` matches a `types` glob, if there are any.
+    fn types_match(&self, record: &TapRecord) -> bool {
+        if self.types.is_empty() {
+            return true;
         }
-        true
+        let kind = record
+            .body
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        self.types.iter().any(|glob| glob_matches(glob, kind))
     }
 }
 
@@ -320,6 +330,28 @@ mod tests {
         assert!(named.matches(&held, None));
         assert_eq!(serde_json::to_value(TapKind::Lock).unwrap(), "lock");
         assert_eq!(TapKind::Lock.as_str(), "lock");
+    }
+
+    #[test]
+    fn lock_records_ignore_the_connection_client_and_thread_filters() {
+        let held = record(TapKind::Lock, None, json!({"type":"lock.held"}));
+        let narrowed = TapFilter {
+            kinds: vec![TapKind::Lock, TapKind::WireIn],
+            conns: vec![3],
+            client_kinds: vec![ClientKind::Tui],
+            sessions: vec!["s1-1".into()],
+            ..TapFilter::default()
+        };
+        assert!(narrowed.matches(&held, None));
+        // The other kinds are still narrowed.
+        let other = record(TapKind::WireIn, Some(4), json!({"type":"x"}));
+        assert!(!narrowed.matches(&other, None));
+        // A type glob still applies.
+        let typed = TapFilter {
+            types: vec!["plugin.*".into()],
+            ..narrowed
+        };
+        assert!(!typed.matches(&held, None));
     }
 
     #[test]

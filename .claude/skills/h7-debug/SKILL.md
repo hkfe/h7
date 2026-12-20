@@ -54,7 +54,8 @@ not point `H7_SERVER` at one.
 - `--kind lock` shows each time a timed server lock (`hub.state`,
   `hub.memory`, `hub.opening`) was taken: where (file and line), how long
   the caller waited and how long it held it. Locks are timed only while
-  such a tapper runs.
+  such a tapper runs. Lock records are server-wide: `--conn`, `--session`
+  and `--client-kind` do not narrow them.
 - `--count N` stops after N records, so a background run ends by itself.
 - `--json` prints records as JSON lines, for tools.
 - `--out FILE` also records to FILE (JSON lines, flushed per record).

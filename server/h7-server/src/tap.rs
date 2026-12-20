@@ -58,6 +58,10 @@ static CLAUDE_TAPPERS: AtomicUsize = AtomicUsize::new(0);
 static PLUGIN_TAPPERS: AtomicUsize = AtomicUsize::new(0);
 /// Tappers whose filter names `lock`: only then are locks timed.
 static LOCK_TAPPERS: AtomicUsize = AtomicUsize::new(0);
+/// Tappers that may want lines on the wire (no kinds, or `wire_in` or
+/// `wire_out` named): only then are they parsed and redacted, so a tapper
+/// of locks alone does not slow the sends it times.
+static WIRE_TAPPERS: AtomicUsize = AtomicUsize::new(0);
 
 fn bus() -> &'static broadcast::Sender<Arc<TapRecord>> {
     BUS.get_or_init(|| broadcast::channel(CAPACITY).0)
@@ -66,6 +70,11 @@ fn bus() -> &'static broadcast::Sender<Arc<TapRecord>> {
 /// Whether anyone is tapping: when not, [`emit`] builds nothing.
 pub fn listening() -> bool {
     TAPPERS.load(Ordering::Relaxed) > 0
+}
+
+/// Whether anyone may want lines on the wire: when not, build none.
+pub fn wire_tapped() -> bool {
+    WIRE_TAPPERS.load(Ordering::Relaxed) > 0
 }
 
 /// How many clients are tapping.
@@ -433,6 +442,12 @@ impl Subscriber {
     fn new(filter: Option<&TapFilter>) -> Subscriber {
         TAPPERS.fetch_add(1, Ordering::Relaxed);
         let mut counted: Vec<&'static AtomicUsize> = Vec::new();
+        let wire = filter.is_none_or(|f| {
+            f.kinds.is_empty() || f.wants(TapKind::WireIn) || f.wants(TapKind::WireOut)
+        });
+        if wire {
+            counted.push(&WIRE_TAPPERS);
+        }
         if let Some(filter) = filter {
             if filter.wants_claude() {
                 counted.push(&CLAUDE_TAPPERS);
@@ -620,6 +635,32 @@ mod tests {
         drop(locks);
         drop(wire);
         assert!(!locks_tapped());
+    }
+
+    #[test]
+    fn a_tapper_of_locks_alone_builds_no_wire_records() {
+        let _mine = counts_to_myself();
+        assert!(!wire_tapped());
+        let locks = Subscriber::new(Some(&TapFilter {
+            kinds: vec![TapKind::Lock],
+            ..TapFilter::default()
+        }));
+        assert!(listening() && !wire_tapped());
+        let outs = Subscriber::new(Some(&TapFilter {
+            kinds: vec![TapKind::WireOut, TapKind::Lock],
+            ..TapFilter::default()
+        }));
+        assert!(wire_tapped());
+        drop(outs);
+        assert!(!wire_tapped());
+        let all = Subscriber::new(Some(&TapFilter::default()));
+        assert!(wire_tapped());
+        drop(all);
+        let trace = Subscriber::new(None);
+        assert!(wire_tapped());
+        drop(trace);
+        drop(locks);
+        assert!(!wire_tapped());
     }
 
     /// The `lock.held` records for `lock` waiting on `listener`.

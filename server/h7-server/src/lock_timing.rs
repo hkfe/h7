@@ -5,10 +5,19 @@
 //!
 //! When nobody taps locks it is a plain mutex: no clock is read.
 
+use std::cell::{Cell, RefCell};
 use std::ops::{Deref, DerefMut};
 use std::panic::Location;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
+
+thread_local! {
+    /// Timed guards this thread holds.
+    static HELD: Cell<usize> = const { Cell::new(0) };
+    /// Holds let go under another timed guard: told when the outermost is
+    /// let go, so telling them never counts toward an outer hold.
+    static LATER: RefCell<Vec<(Sink, Held)>> = const { RefCell::new(Vec::new()) };
+}
 
 /// One time a lock was taken and let go.
 #[derive(Debug, Clone, PartialEq)]
@@ -64,6 +73,7 @@ impl<T> TimedMutex<T> {
         let timing = match (sink, asked) {
             (Some(sink), Some(asked)) => {
                 let got = clock();
+                HELD.with(|held| held.set(held.get() + 1));
                 Some(Timing {
                     lock: self.name,
                     site,
@@ -115,18 +125,31 @@ impl<T> DerefMut for Timed<'_, T> {
 impl<T> Drop for Timed<'_, T> {
     fn drop(&mut self) {
         // The hold ends here, before letting go; then let go, so the sink
-        // never runs under the lock.
+        // never runs under the lock, nor under any other timed lock this
+        // thread holds: those wait for the outermost to be let go.
         let timing =
             (self.timing.take()).map(|t| ((t.clock)().saturating_duration_since(t.got), t));
         drop(self.guard.take());
-        if let Some((hold, t)) = timing {
-            (t.sink)(Held {
-                lock: t.lock,
-                site: t.site,
-                wait: t.wait,
-                hold,
-            });
+        let Some((hold, t)) = timing else { return };
+        let held = Held {
+            lock: t.lock,
+            site: t.site,
+            wait: t.wait,
+            hold,
+        };
+        let still = HELD.with(|n| {
+            n.set(n.get().saturating_sub(1));
+            n.get()
+        });
+        if still > 0 {
+            LATER.with(|later| later.borrow_mut().push((t.sink, held)));
+            return;
         }
+        let later = LATER.with(|later| std::mem::take(&mut *later.borrow_mut()));
+        for (sink, earlier) in later {
+            sink(earlier);
+        }
+        (t.sink)(held);
     }
 }
 
@@ -228,6 +251,27 @@ mod tests {
         assert_eq!(held.len(), 1);
         assert_eq!(held[0].site.line(), line);
         assert!(site_name(held[0].site).ends_with(&format!("lock_timing.rs:{line}")));
+    }
+
+    /// The holds of `lock` told so far.
+    fn told(lock: &str) -> usize {
+        seen(lock).len()
+    }
+
+    #[test]
+    fn an_inner_hold_is_told_only_once_the_outer_is_let_go() {
+        let _one = ONE.lock().unwrap_or_else(|p| p.into_inner());
+        let outer = TimedMutex::new("test.outer", ());
+        let inner = TimedMutex::new("test.inner", ());
+        let held = outer.lock_into(Location::caller(), Some(keep), Instant::now);
+        drop(inner.lock_into(Location::caller(), Some(keep), Instant::now));
+        // Telling it now would count toward the outer hold.
+        assert_eq!(told("test.inner"), 0);
+        drop(held);
+        assert_eq!((told("test.inner"), told("test.outer")), (1, 1));
+        // Nothing is left waiting: the next hold is told at once.
+        drop(inner.lock_into(Location::caller(), Some(keep), Instant::now));
+        assert_eq!(told("test.inner"), 2);
     }
 
     #[test]

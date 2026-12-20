@@ -427,11 +427,12 @@ fn ms(us: u64) -> f64 {
 }
 
 /// Whether a reader of a recording (`view`, `stats`, `chrome`) keeps
-/// `record`. A recording holds only the kinds it was made with, so an
-/// opt-in kind (plugin, lock, Claude's lines) is kept unless the filter
-/// names other kinds: `view FILE` alone shows all.
+/// `record`. A recording holds only the kinds it was made with, so the
+/// opt-in plugin and lock kinds are kept unless the filter names other
+/// kinds: `view FILE` alone shows them. Claude's own lines (the chat
+/// itself) still show only when named, as live.
 pub(crate) fn keeps(filter: &TapFilter, record: &TapRecord) -> bool {
-    if filter.kinds.is_empty() && record.kind.opt_in() {
+    if filter.kinds.is_empty() && record.kind.opt_in() && !record.kind.is_claude() {
         let named = TapFilter {
             kinds: vec![record.kind],
             ..filter.clone()
@@ -632,7 +633,8 @@ mod tests {
             None,
             json!({"type": "plugin.event", "plugin": "motion", "ms": 0.5}),
         );
-        let lines: Vec<String> = [lock_held(1, "hub.rs:7", 80_000), plugin]
+        let said = record(3, TapKind::ClaudeOut, None, json!({"pid": 9, "line": "hi"}));
+        let lines: Vec<String> = [lock_held(1, "hub.rs:7", 80_000), plugin, said]
             .iter()
             .map(|r| serde_json::to_string(r).unwrap())
             .collect();
@@ -645,6 +647,17 @@ mod tests {
         let report = stats.to_json();
         assert_eq!(report["locks"]["hub.state hub.rs:7"]["count"], 1);
         assert!(report["plugins"]["motion"].is_object(), "{report}");
+        // Claude's lines, the chat itself, only when named.
+        let kept: Vec<TapKind> = (read(&path).into_iter())
+            .filter(|r| keeps(&none, r))
+            .map(|r| r.kind)
+            .collect();
+        assert_eq!(kept, [TapKind::Lock, TapKind::Plugin]);
+        let claude = TapFilter {
+            kinds: vec![TapKind::ClaudeOut],
+            ..TapFilter::default()
+        };
+        assert!(read(&path).iter().any(|r| keeps(&claude, r)));
         // Naming other kinds still leaves them out.
         let wire = TapFilter {
             kinds: vec![TapKind::WireIn],

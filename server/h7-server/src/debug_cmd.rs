@@ -44,7 +44,8 @@ filters (each but --grep may repeat, or take a comma-separated list):
                      plugin (each plugin event, key, call and timer, its
                      time, errors and overruns; only when named);
                      lock (each time a server lock was taken: where,
-                     its wait and hold; only when named)
+                     its wait and hold; only when named; server-wide,
+                     so --conn, --session and --client-kind keep all)
   --type GLOB        message type: session.*, *error*
   --grep TEXT        records whose body contains TEXT (any case)
   --self             this command's own requests too
@@ -293,6 +294,7 @@ fn live_command(action: Action) -> Result<(), String> {
 }
 
 async fn tap(server: &mut Link, options: &Options) -> Result<(), String> {
+    lock_tap_served(&options.filter, &server.caps)?;
     let mut printer = Printer::new(options, Some(server.conn))?;
     server
         .request(json!({"type":"debug.tap","filter":options.filter}))
@@ -316,6 +318,15 @@ async fn tap(server: &mut Link, options: &Options) -> Result<(), String> {
             return Ok(());
         }
     }
+}
+
+/// A server that started before lock taps existed takes `--kind lock`
+/// but never sends one: say so rather than wait forever.
+fn lock_tap_served(filter: &TapFilter, caps: &[Value]) -> Result<(), String> {
+    if filter.wants(TapKind::Lock) && !caps.contains(&json!(h7_protocol::caps::DEBUG_LOCK)) {
+        return Err("this server cannot time its locks: restart it on the updated H7".into());
+    }
+    Ok(())
 }
 
 /// Prints records, writes them to `--out`, counts them.
@@ -607,6 +618,8 @@ struct Link {
     /// What came while waiting for a reply.
     queue: std::collections::VecDeque<Value>,
     conn: u64,
+    /// What the server granted.
+    caps: Vec<Value>,
     home: PathBuf,
 }
 
@@ -623,6 +636,7 @@ impl Link {
             next_id: 1,
             queue: Default::default(),
             conn: 0,
+            caps: Vec::new(),
             home: home.to_path_buf(),
         };
         // The server is up, so its key is there: reading it makes nothing.
@@ -639,7 +653,7 @@ impl Link {
                 runtime: Some("rust".into()),
                 terminal: None,
             },
-            caps: vec!["errors.v2".into(), "debug".into()],
+            caps: vec!["errors.v2".into(), "debug".into(), "debug.lock".into()],
             instance: nonce.clone(),
             pid: Some(std::process::id()),
             label: None,
@@ -663,6 +677,7 @@ impl Link {
             return Err("this server has no debug tap: update H7".into());
         }
         link.conn = reply["conn"].as_u64().unwrap_or(0);
+        link.caps = caps;
         Ok(link)
     }
 
@@ -915,6 +930,20 @@ mod tests {
     }
 
     #[test]
+    fn a_lock_tap_needs_a_server_that_serves_it() {
+        let locks = TapFilter {
+            kinds: vec![TapKind::Lock],
+            ..TapFilter::default()
+        };
+        let old = [json!("errors.v2"), json!("debug")];
+        let why = lock_tap_served(&locks, &old).unwrap_err();
+        assert!(why.contains("restart"), "{why}");
+        assert!(lock_tap_served(&TapFilter::default(), &old).is_ok());
+        let new = [json!("debug"), json!("debug.lock")];
+        assert!(lock_tap_served(&locks, &new).is_ok());
+    }
+
+    #[test]
     fn view_does_not_write_over_its_recording() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("t.jsonl");
@@ -937,7 +966,8 @@ mod tests {
                    "wait_ns": 0, "hold_ns": 10}),
         );
         let log = record(TapKind::Log, json!({"msg": "x"}));
-        let lines = [&held, &log].map(|r| serde_json::to_string(r).unwrap());
+        let said = record(TapKind::ClaudeOut, json!({"pid": 9, "line": "hi"}));
+        let lines = [&held, &log, &said].map(|r| serde_json::to_string(r).unwrap());
         std::fs::write(&path, lines.join("\n")).unwrap();
         let read_back = |kinds: Vec<TapKind>| {
             let out = dir.path().join("out.jsonl");
@@ -955,7 +985,9 @@ mod tests {
                 .map(|l| serde_json::from_str::<TapRecord>(l).unwrap().kind)
                 .collect::<Vec<_>>()
         };
+        // Claude's lines, the chat itself, still show only when named.
         assert_eq!(read_back(vec![]), [TapKind::Lock, TapKind::Log]);
+        assert_eq!(read_back(vec![TapKind::ClaudeOut]), [TapKind::ClaudeOut]);
         // Naming other kinds still leaves them out.
         assert_eq!(read_back(vec![TapKind::Log]), [TapKind::Log]);
     }

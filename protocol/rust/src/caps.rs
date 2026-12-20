@@ -26,9 +26,13 @@ pub const LANES: &str = "lanes";
 /// kind `debug` is read-only besides.
 pub const DEBUG: &str = "debug";
 
+/// The tap's `lock` kind: a server without it takes a filter naming
+/// `lock` but never sends one, so `h7 debug --kind lock` checks first.
+pub const DEBUG_LOCK: &str = "debug.lock";
+
 /// Every capability this build can grant.
 pub const ALL: &[&str] = &[
-    UI_SCREEN, UI_KEYS, UI_LIST, IMAGES, ERRORS_V2, LANES, DEBUG, UI_FORM,
+    UI_SCREEN, UI_KEYS, UI_LIST, IMAGES, ERRORS_V2, LANES, DEBUG, UI_FORM, DEBUG_LOCK,
 ];
 
 /// A set of capabilities from [`ALL`], one bit each.
