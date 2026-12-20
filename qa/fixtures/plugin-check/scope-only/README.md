@@ -1,1 +1,3 @@
 # scope-only
+
+Command: /go.

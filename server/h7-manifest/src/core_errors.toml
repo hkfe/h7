@@ -176,3 +176,8 @@ help = "Call Storage:Migrate(store, from, fn) for each older version, with liter
 level = "error"
 message = "The plugin registers a command, key or tool its plugin.toml does not declare."
 help = "Add it under [commands.<name>], [keys.<action>] or [tools.<name>]."
+
+[docs]
+level = "error"
+message = "The plugin's README does not mention a command, action or setting, or its CHANGELOG has no entry for its version."
+help = "Name each command, action and setting in README.md, and add a `## <version>` heading to CHANGELOG.md."

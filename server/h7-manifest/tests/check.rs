@@ -142,11 +142,12 @@ fn an_oversized_source_file_is_reported_not_skipped() {
     );
 }
 
-/// The non-layout problems of `dir`, as `<code> <message>`.
+/// The lint problems of `dir` (neither layout nor docs), as `<code>
+/// <message>`.
 fn lint_problems(dir: &Path) -> Vec<String> {
     check_dir(dir)
         .into_iter()
-        .filter(|p| p.code.as_str() != "h7/layout")
+        .filter(|p| !matches!(p.code.as_str(), "h7/layout" | "h7/docs"))
         .map(|p| format!("{} {}", p.code.as_str(), p.message))
         .collect()
 }

@@ -2,8 +2,9 @@
 
 Each folder is a schema-3 plugin, named as its folder, and
 `<case>.expected.json` lists every problem `h7 plugin check` must report
-for it past the manifest: the fixed layout and the H7 lints
-(`server/h7-manifest/src/check/`). An empty list means the plugin is clean.
+for it past the manifest: the fixed layout, the H7 lints and the docs
+check (`server/h7-manifest/src/check/`). An empty list means the plugin
+is clean.
 
 Each problem is one string, `<level> <code> <where>`:
 
