@@ -108,7 +108,9 @@ test("plugin tools passes h7-server its arguments whole", () => {
       'require("node:fs").writeFileSync(process.env.H7_ARGS_OUT, JSON.stringify({ argv: process.argv, home: process.env.H7_HOME }))\nprocess.exit(7)\n',
     )
     const exe = join(dir, process.platform === "win32" ? "fake server.exe" : "fake server")
-    const built = spawnSync(process.execPath, ["build", "--compile", script, "--outfile", exe], { windowsHide: true })
+    // Without the flag it would read this folder's bunfig.toml (its preload) when run here.
+    const build = ["build", "--compile", "--no-compile-autoload-bunfig", script, "--outfile", exe]
+    const built = spawnSync(process.execPath, build, { windowsHide: true })
     expect(built.status).toBe(0)
     const home = join(dir, "home")
     const offline = join(dir, "offline dir")
