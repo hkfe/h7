@@ -646,6 +646,53 @@ fn a_reset_learned_after_the_rejection_ends_it() {
 }
 
 #[test]
+fn a_late_reset_counts_when_the_rejection_named_no_window() {
+    let mut parser = Parser::new();
+    let rejected = json!({"overageStatus": "rejected", "rateLimitType": null});
+    let seen = limits(parser.line(&bare(rejected)));
+    assert!(seen[0].limited);
+    assert_eq!(seen[0].resets_at_ms, None);
+    // No status; one window, rejected, with a reset still ahead.
+    let update = json!({"type": "rate_limit_event", "rate_limit_info": {
+        "unifiedWindows": {"five_hour": {"status": "rejected", "resetsAt": LATER}}}});
+    let seen = limits(parser.line(&update.to_string()));
+    assert!(seen[0].limited);
+    assert_eq!(seen[0].resets_at_ms, Some(LATER * 1000));
+}
+
+#[test]
+fn a_passed_reset_does_not_replace_one_still_ahead() {
+    let mut parser = Parser::new();
+    let rejected = json!({"overageStatus": "rejected", "resetsAt": LATER});
+    let seen = limits(parser.line(&rate_limit_with("rejected", rejected)));
+    assert_eq!(seen[0].resets_at_ms, Some(LATER * 1000));
+    // A stale update with no status.
+    let stale = json!({"type": "rate_limit_event", "rate_limit_info": {
+        "rateLimitType": "five_hour", "resetsAt": 1}});
+    parser.line(&stale.to_string());
+    let seen = parser.line(&bare(
+        json!({"overageStatus": "rejected", "utilization": 0.99}),
+    ));
+    let seen = limits(seen);
+    assert!(seen[0].limited);
+    assert_eq!(seen[0].resets_at_ms, Some(LATER * 1000));
+}
+
+#[test]
+fn an_inferred_window_keeps_its_own_reset() {
+    let mut parser = Parser::new();
+    // The top-level reset is the five-hour window's, an hour sooner.
+    let info = json!({"resetsAt": LATER - 3600, "rateLimitType": null, "unifiedWindows": {
+        "five_hour": {"status": "allowed", "resetsAt": LATER - 3600},
+        "seven_day_opus": {"status": "rejected", "resetsAt": LATER}}});
+    parser.line(&rate_limit_with("allowed", info));
+    let opus = json!({"overageStatus": "rejected", "rateLimitType": "seven_day_opus"});
+    let seen = limits(parser.line(&bare(opus)));
+    assert!(seen[0].limited);
+    assert_eq!(seen[0].resets_at_ms, Some(LATER * 1000));
+}
+
+#[test]
 fn a_reset_is_not_kept_for_another_window() {
     let mut parser = Parser::new();
     // A five-hour reset that has not passed yet.

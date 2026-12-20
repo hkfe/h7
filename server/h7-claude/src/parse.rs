@@ -186,11 +186,13 @@ impl Parser {
     /// (overage) is in use or allowed. Any other status leaves `limited`
     /// as it was. The reset is the top-level `resetsAt`, else the limiting
     /// window's (`overageResetsAt` for the `overage` window), else the last
-    /// one known for that same window if it has not passed. Every reset
-    /// named is kept, whatever the status. While limited, info with no
-    /// known status that names a reset for the limiting window, still
-    /// ahead, sets it. Other info with no known status and no use says
-    /// nothing.
+    /// one known for that same window if it has not passed; an inferred
+    /// window prefers its own reset to the top-level one. Every reset
+    /// named is kept, whatever the status, but a passed one never replaces
+    /// one still ahead. While limited, info with no known status that names
+    /// a reset for the limiting window, still ahead, sets it; if the
+    /// rejection named no window, the window inferred from this info
+    /// counts. Other info with no known status and no use says nothing.
     fn limits(&mut self, info: &Value) -> Vec<Event> {
         if !info.is_object() {
             return Vec::new();
@@ -202,15 +204,16 @@ impl Parser {
                 .map(|u| u.clamp(0.0, 1.0))
         };
         let windows = &info["unifiedWindows"];
-        let window = match info["rateLimitType"].as_str() {
-            Some(window) => window,
+        // `inferred`: the window comes from its own `rejected` status.
+        let (window, inferred) = match info["rateLimitType"].as_str() {
+            Some(window) => (window, false),
             None => {
                 let mut rejected = (windows.as_object().into_iter().flatten())
                     .filter(|(_, w)| w["status"] == "rejected")
                     .map(|(name, _)| name.as_str());
                 match (rejected.next(), rejected.next()) {
-                    (Some(window), None) => window,
-                    _ => "",
+                    (Some(window), None) => (window, true),
+                    _ => ("", false),
                 }
             }
         };
@@ -224,8 +227,13 @@ impl Parser {
         let (session, weekly) = (used("five_hour"), used("seven_day"));
         let status = info["status"].as_str();
         let known = matches!(status, Some("allowed" | "allowed_warning" | "rejected"));
-        let reset = (info["resetsAt"].as_u64())
-            .or_else(|| windows[window]["resetsAt"].as_u64())
+        // The top-level reset belongs to `rateLimitType`, so an inferred
+        // window prefers its own.
+        let (top, own) = (
+            info["resetsAt"].as_u64(),
+            windows[window]["resetsAt"].as_u64(),
+        );
+        let reset = (if inferred { own.or(top) } else { top.or(own) })
             .or_else(|| {
                 (window == "overage")
                     .then(|| info["overageResetsAt"].as_u64())
@@ -236,10 +244,13 @@ impl Parser {
         // reset can still use it.
         self.remember_resets(info, window, reset);
         // A reset for the window that limits now, learned after the
-        // rejection.
-        let late = (!known && limits.limited && !self.limited_by.is_empty())
+        // rejection. If the rejection did not say which window, the one
+        // window this info shows rejected is taken to be it.
+        let late = (!known && limits.limited)
             .then(|| {
-                if self.limited_by == window {
+                if self.limited_by.is_empty() {
+                    reset.filter(|_| inferred)
+                } else if self.limited_by == window {
                     reset
                 } else {
                     window_reset(info, &self.limited_by)
@@ -247,6 +258,9 @@ impl Parser {
             })
             .flatten()
             .filter(|&ms| ms > now_ms());
+        if late.is_some() && self.limited_by.is_empty() {
+            self.limited_by = window.to_string();
+        }
         if !known && session.is_none() && weekly.is_none() && late.is_none() {
             return Vec::new();
         }
@@ -276,21 +290,21 @@ impl Parser {
 
     /// Keeps every reset `info` names, each under its own window: the
     /// limiting window's `reset`, each `unifiedWindows` entry's and extra
-    /// usage's `overageResetsAt`.
+    /// usage's `overageResetsAt`. A reset that has passed never replaces
+    /// one still ahead.
     fn remember_resets(&mut self, info: &Value, window: &str, reset: Option<u64>) {
-        for name in (info["unifiedWindows"].as_object())
+        let mut named: Vec<(&str, u64)> = (info["unifiedWindows"].as_object())
             .into_iter()
             .flat_map(|w| w.keys())
-        {
-            if let Some(reset) = window_reset(info, name) {
-                self.resets.insert(name.clone(), reset);
+            .filter_map(|name| Some((name.as_str(), window_reset(info, name)?)))
+            .collect();
+        named.extend(window_reset(info, "overage").map(|ms| ("overage", ms)));
+        named.extend(reset.filter(|_| !window.is_empty()).map(|ms| (window, ms)));
+        let now = now_ms();
+        for (name, ms) in named {
+            if ms > now || self.resets.get(name).is_none_or(|&kept| kept <= now) {
+                self.resets.insert(name.to_string(), ms);
             }
-        }
-        if let Some(reset) = window_reset(info, "overage") {
-            self.resets.insert("overage".to_string(), reset);
-        }
-        if let Some(reset) = reset.filter(|_| !window.is_empty()) {
-            self.resets.insert(window.to_string(), reset);
         }
     }
 
