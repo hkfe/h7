@@ -686,7 +686,7 @@ impl Rewrite<'_> {
 
     /// `--! permissions: a, b` and `--! run: x` lines, anywhere, go to the
     /// manifest (split on commas and spaces, as v1 read them); the file
-    /// starts with `--!strict`. Lines inside a long string are its text.
+    /// starts with `--!strict`, and `--!nonstrict` / `--!nocheck` go. Lines inside a long string are its text.
     fn header(&mut self) {
         let src = self.src;
         let mut at = 0;
@@ -717,6 +717,13 @@ impl Rewrite<'_> {
                     self.edit(at, at + line.len(), "");
                 }
                 Some("strict") if leading => strict = true,
+                Some(mode @ ("nonstrict" | "nocheck")) => {
+                    self.edit(at, at + line.len(), "");
+                    self.todo(
+                        at,
+                        format!("this file was --!{mode}: v2 plugins are --!strict; fix the type errors it reports"),
+                    );
+                }
                 Some(_) => {}
                 None => leading = false,
             }
@@ -2795,6 +2802,19 @@ mod tests {
         assert_eq!(out, "--!strict\n-- hi\nlocal x = 1\n");
         assert_eq!(found.permissions, ["model", "run", "agents"]);
         assert_eq!(found.programs, ["gh", "git"]);
+    }
+
+    #[test]
+    fn nonstrict_and_nocheck_give_way_to_strict() {
+        for mode in ["nonstrict", "nocheck"] {
+            let (out, _) = run(&format!("--!{mode}\n-- hi\nlocal x = 1\n"));
+            assert_eq!(
+                out,
+                format!(
+                    "--!strict\n-- {TODO} this file was --!{mode}: v2 plugins are --!strict; fix the type errors it reports\n-- hi\nlocal x = 1\n"
+                )
+            );
+        }
     }
 
     #[test]

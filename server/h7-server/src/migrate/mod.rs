@@ -767,17 +767,24 @@ fn copy_other_files(dir: &Path, target: &Path, root: bool) -> Result<(), String>
     Ok(())
 }
 
-/// The existing changelog with an entry for the new version on top, or a
-/// new one.
+/// The existing changelog with an entry for the new version above its
+/// newest release (below an Unreleased section), or a new one.
 fn changelog(existing: Option<&str>, name: &str, version: &str) -> String {
     let entry = format!("## {version}\n\n- Plugin API v2 (`h7 plugin migrate`).\n\n");
-    match existing {
-        Some(text) => match text.find("\n## ") {
-            Some(at) => format!("{}{entry}{}", &text[..at + 1], &text[at + 1..]),
-            None => format!("{}\n\n{entry}", text.trim_end()),
-        },
-        None => format!("# {name}\n\n{entry}"),
+    let Some(text) = existing else {
+        return format!("# {name}\n\n{entry}");
+    };
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        if let Some(heading) = line.strip_prefix("## ") {
+            let heading = heading.trim().trim_matches(['[', ']']);
+            if !heading.eq_ignore_ascii_case("unreleased") {
+                return format!("{}{entry}{}", &text[..at], &text[at..]);
+            }
+        }
+        at += line.len();
     }
+    format!("{}\n\n{entry}", text.trim_end())
 }
 
 fn readme(name: &str, table: &Table, found: &luau::Found) -> String {
@@ -986,6 +993,27 @@ mod tests {
         assert_eq!(
             changelog(None, "demo", "0.5.0"),
             "# demo\n\n## 0.5.0\n\n- Plugin API v2 (`h7 plugin migrate`).\n\n"
+        );
+    }
+
+    #[test]
+    fn changelog_entry_goes_above_the_newest_release() {
+        let entry = "## 1.1.0\n\n- Plugin API v2 (`h7 plugin migrate`).\n\n";
+        assert_eq!(
+            changelog(Some("## 1.0.0\n\n- A.\n\n## 0.9.0\n"), "demo", "1.1.0"),
+            format!("{entry}## 1.0.0\n\n- A.\n\n## 0.9.0\n")
+        );
+        assert_eq!(
+            changelog(
+                Some("# demo\n\n## [Unreleased]\n\n- B.\n\n## [1.0.0]\n"),
+                "demo",
+                "1.1.0"
+            ),
+            format!("# demo\n\n## [Unreleased]\n\n- B.\n\n{entry}## [1.0.0]\n")
+        );
+        assert_eq!(
+            changelog(Some("# demo\n\n## Unreleased\n"), "demo", "1.1.0"),
+            format!("# demo\n\n## Unreleased\n\n{entry}")
         );
     }
 
