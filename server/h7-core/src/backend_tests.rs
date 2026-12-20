@@ -144,6 +144,89 @@ fn a_new_effort_restarts_the_driver_with_it_on_the_next_message() {
     assert_eq!(handles[1].launch.resume.as_deref(), Some("fake-1"));
 }
 
+// "Send now" while idle took the message out of the queue before the
+// backend had it: the server could keep the queue without it meanwhile
+// (here, while the old CLI exits for a new effort), and a crash lost it.
+#[test]
+fn send_now_keeps_the_message_listed_until_the_backend_takes_it() {
+    let fake = FakeBackend::new("fake").with_reply(Reply::Echo);
+    let session = on(&fake, None);
+    let events = session.subscribe();
+    session.send("one").unwrap();
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    session.set_effort("high").unwrap();
+    let kept = crate::queue::Item {
+        id: "q1".into(),
+        rev: 1,
+        text: "kept".into(),
+        images: Vec::new(),
+    };
+    session.set_queue(vec![kept], 0);
+    let go = fake.handles()[0].clone();
+    let exit = fake.hold_stop();
+    std::thread::scope(|scope| {
+        let sending = scope.spawn(|| session.send_queued_now("q1", 1));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !go.calls().contains(&Call::Stop) {
+            assert!(Instant::now() < deadline, "the old driver never stopped");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // On its way: still in what the server keeps.
+        let listed: Vec<String> = (session.snapshot().queued.iter())
+            .map(|item| item.id.clone())
+            .collect();
+        assert_eq!(listed, ["q1"]);
+        drop(exit);
+        sending.join().unwrap().unwrap();
+    });
+    assert!(session.snapshot().queued.is_empty());
+    assert_eq!(
+        fake.handles()[1].calls(),
+        [Call::Send {
+            text: "kept".into(),
+            images: 0
+        }]
+    );
+}
+
+// A queued message sent at a turn's end went to the running CLI: a new
+// effort waiting was not applied to it.
+#[test]
+fn a_queued_message_at_a_turns_end_restarts_the_driver_for_a_new_effort() {
+    let fake = FakeBackend::new("fake");
+    let session = on(&fake, None);
+    let events = session.subscribe();
+    session.send("one").unwrap();
+    session.send("two").unwrap();
+    session.set_effort("high").unwrap();
+    let first = fake.handles()[0].clone();
+    first.emit(Event::TurnEnded {
+        usage: json!({}),
+        context_tokens: 0,
+        context_window: 0,
+        cost_usd: 0.0,
+        duration_ms: 0,
+        is_error: false,
+    });
+    until(
+        &events,
+        |e| matches!(e, Event::UserMessage { text } if text == "two"),
+    );
+    let handles = fake.handles();
+    assert_eq!(handles.len(), 2);
+    assert_eq!(handles[0].calls().last(), Some(&Call::Stop));
+    assert_eq!(handles[1].launch.effort.as_deref(), Some("high"));
+    assert_eq!(
+        handles[1].calls(),
+        [Call::Send {
+            text: "two".into(),
+            images: 0
+        }]
+    );
+    assert!(session.status().busy);
+    assert!(session.snapshot().queued.is_empty());
+}
+
 #[test]
 fn interrupt_model_and_mode_go_to_the_running_driver() {
     let fake = FakeBackend::new("fake");

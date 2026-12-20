@@ -107,19 +107,24 @@ client declares (`protocol/rust/src/caps.rs`).
   message whose text (as JSON) and images take over 16 MiB less 64 KiB
   is not queued, nor an edit made so large: `too_large`. A text
   over 4 KiB (or past 16 KiB for the whole queue) is listed by its
-  start, with `cut`. A protocol-6 client gets no `queued`.
+  start, with `cut`; a list of records whose queued texts take over
+  8 MiB lists every one with no text, `cut`. A protocol-6 client gets
+  no `queued`.
   `session.queue` (`session_id`, `item`, `rev`, `op`) edits one (`edit`
   with `text`; read a `cut` one whole first), takes it back
   (`withdraw`), moves it (`move` with `to`, 0 going next), sends it
   (`send_now`: at once while idle, else it goes next) or reads it whole
   (`get`: `rev`, `text`, `attachments`). A change against an old `rev`
-  is `bad_request`; an item already sent or withdrawn is `not_found`. A
+  is `bad_request`; an item already sent or withdrawn is `not_found`.
+  A change, or a message queued, is kept before it is answered. A
   queue kept across a restart, or left when Claude stopped or could not
   take the next message, waits: nothing goes until a `send_now`, and
   then the rest follow one per turn. A message sent during a turn while
   it waits goes ahead of the waiting ones, and is sent when the turn
-  ends. Once `server.stop` is answered no queued message starts, and a
-  change to a queue is `unavailable`.
+  ends; the order listed is the order sent (one moved ahead of a waiting
+  message goes too, one moved behind it waits). Once `server.stop` is
+  answered no queued message starts, and a change to a queue, or a
+  message that would be queued, is `unavailable`.
 
 ## 6
 

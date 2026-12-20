@@ -168,6 +168,10 @@ struct State {
     /// The queue waits: no turn's end sends its next message (the server
     /// is stopping, and keeps the queue as it is).
     queue_held: bool,
+    /// The queued message on its way: out of the queue, but kept first in
+    /// [`Snapshot::queued`] (and so in what the server keeps) until the
+    /// backend takes it, so a crash meanwhile does not lose it.
+    sending: Option<Arc<queue::Item>>,
     /// What "don't ask again" allowed for the rest of the session.
     rules: Vec<Rule>,
     /// Approvals held while plugin hooks decide on them: clients have not
@@ -279,6 +283,7 @@ impl Session {
             pending: HashMap::new(),
             queued: Queue::default(),
             queue_held: false,
+            sending: None,
             rules: Vec::new(),
             gating: HashMap::new(),
             regating: HashMap::new(),
@@ -544,7 +549,7 @@ impl Session {
             }
             let item = state.queued.withdraw(id, rev)?;
             state.queued.resume();
-            state.version += 1;
+            state.sending = Some(Arc::clone(&item));
             item
         };
         let sent = self.send_held(&item.text, &item.images, Some(Arc::clone(&item)));
@@ -553,6 +558,7 @@ impl Session {
             // waits with it. The session cannot close meanwhile: closing
             // takes the transition held here.
             let mut state = self.state();
+            state.sending = None;
             state.queued.put_front(item);
             state.queued.pause();
             state.version += 1;
@@ -624,7 +630,9 @@ impl Session {
             phase: state.phase(),
             version: state.version,
             rules: state.rules.clone(),
-            queued: state.queued.items(),
+            queued: (state.sending.iter().cloned())
+                .chain(state.queued.items())
+                .collect(),
             queue_next: state.queued.next(),
             queue_paused: state.queued.is_paused(),
         }
@@ -643,6 +651,7 @@ impl Session {
             // Events of the process that goes are not passed on.
             state.generation += 1;
             state.queued.clear();
+            state.sending = None;
             let claude = state.claude.take();
             if claude.is_some() || state.status.busy || !state.pending.is_empty() {
                 let ended = Event::Ended {
@@ -693,44 +702,9 @@ impl Session {
         if state.life == Life::Closed {
             return Err(closed());
         }
-        // A new effort (or a mode the CLI takes only at launch): between
-        // turns, the CLI restarts with it, resuming the same chat. The old one
-        // exits before the new one starts, off the session's lock: two
-        // `claude`s never have the chat open at once. Not while a subagent
-        // still works: that would kill it; the change waits, and the user
-        // is told.
-        if state.relaunch
-            && !state.status.busy
-            && state.pending.is_empty()
-            && state.gating.is_empty()
-        {
-            if state.agents.active() {
-                if !state.relaunch_told {
-                    state.relaunch_told = true;
-                    state.broadcast(Event::Notice {
-                        text: "The new setting applies to the first message after the \
-                               running agents finish."
-                            .into(),
-                    });
-                }
-            } else if let Some(old) = state.claude.take() {
-                state.relaunch = false;
-                state.relaunch_told = false;
-                state.broadcast(Event::Notice {
-                    text: "Restarting Claude for the new setting…".into(),
-                });
-                state.status.running = false;
-                // Its last events (its exit) are not passed on.
-                state.generation += 1;
-                drop(state);
-                old.stop_within(RELAUNCH_GRACE);
-                state = self.state();
-                if state.life == Life::Closed {
-                    return Err(closed());
-                }
-            } else {
-                state.relaunch = false;
-            }
+        // A new setting waiting: between turns, the CLI restarts with it.
+        if !state.status.busy {
+            state = self.relaunch_held(state)?;
         }
         // A turn runs: the message waits for it to end. Written now, the
         // CLI would queue it and answer it as a turn of its own after this
@@ -738,13 +712,17 @@ impl Session {
         if state.status.busy && state.claude.is_some() {
             let item = match queued {
                 Some(item) => {
+                    state.sending = None;
                     state.queued.put_front(Arc::clone(&item));
                     item
                 }
-                // The server is stopping: it keeps the queue as it is.
+                // The server is stopping: it keeps the queue as it is
+                // (the error is [`QueueError::Held`], as for a change).
                 None if state.queue_held => {
-                    let why = QueueError::Held.to_string();
-                    return Err(io::Error::new(io::ErrorKind::NotConnected, why));
+                    return Err(io::Error::new(
+                        io::ErrorKind::NotConnected,
+                        QueueError::Held,
+                    ));
                 }
                 None if state.queued.is_full() => {
                     let why = format!(
@@ -778,9 +756,114 @@ impl Session {
         // Shown as sent only once it is on its way: a message `claude`
         // could not take is not in the chat (the window gives it back).
         state.claude_mut()?.send(text, images)?;
+        state.sending = None;
         state.broadcast(Event::UserMessage { text: text.into() });
         state.status.busy = true;
         Ok(())
+    }
+
+    /// Between turns, with a new effort (or a mode the CLI takes only at
+    /// launch) waiting: the CLI restarts with it, resuming the same chat.
+    /// The old one exits before the new one starts, off the session's
+    /// lock: two `claude`s never have the chat open at once. Not while a
+    /// subagent still works: that would kill it; the change waits, and
+    /// the user is told. The caller holds [`Session::transition`]; no
+    /// `claude` runs after a restart (the caller starts the new one).
+    fn relaunch_held<'a>(
+        &'a self,
+        mut state: MutexGuard<'a, State>,
+    ) -> io::Result<MutexGuard<'a, State>> {
+        if !state.relaunch || !state.pending.is_empty() || !state.gating.is_empty() {
+            return Ok(state);
+        }
+        if state.agents.active() {
+            if !state.relaunch_told {
+                state.relaunch_told = true;
+                state.broadcast(Event::Notice {
+                    text: "The new setting applies to the first message after the \
+                           running agents finish."
+                        .into(),
+                });
+            }
+        } else if let Some(old) = state.claude.take() {
+            state.relaunch = false;
+            state.relaunch_told = false;
+            state.broadcast(Event::Notice {
+                text: "Restarting Claude for the new setting…".into(),
+            });
+            state.status.running = false;
+            // Its last events (its exit) are not passed on.
+            state.generation += 1;
+            drop(state);
+            old.stop_within(RELAUNCH_GRACE);
+            state = self.state();
+            if state.life == Life::Closed {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotConnected,
+                    "the session is closed",
+                ));
+            }
+        } else {
+            state.relaunch = false;
+        }
+        Ok(state)
+    }
+
+    /// Sends the queued message a turn's end took ([`State::sending`])
+    /// with a new setting waiting: `claude` restarts with it first, as
+    /// for any message (see [`Session::relaunch_held`]). Run on a thread
+    /// of its own: the restart waits for the old `claude` to exit. The
+    /// session stays busy throughout, so another window's message queues
+    /// behind it.
+    fn send_taken(&self) {
+        let _transition = self.transition();
+        let state = self.state();
+        let Some(item) = state.sending.clone() else {
+            return;
+        };
+        let sent = self.relaunch_held(state).and_then(|mut state| {
+            if state.life == Life::Closed || state.queue_held {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotConnected,
+                    QueueError::Held.to_string(),
+                ));
+            }
+            if state.claude.is_none() {
+                self.start(&mut state)?;
+            }
+            state.claude_mut()?.send(&item.text, &item.images)?;
+            Ok(state)
+        });
+        let error = match sent {
+            Ok(mut state) => {
+                state.sending = None;
+                state.broadcast(Event::UserMessage {
+                    text: item.text.clone(),
+                });
+                return;
+            }
+            Err(error) => error,
+        };
+        let mut state = self.state();
+        state.status.busy = false;
+        // Closed meanwhile: the queue went with it.
+        if state.sending.take().is_none() || state.life == Life::Closed {
+            state.version += 1;
+            return;
+        }
+        // Not lost: it waits first in line again (the queue as the
+        // stopping server keeps it, or paused).
+        state.queued.put_front(item);
+        state.queued.pause();
+        match state.queue_held {
+            true => state.version += 1,
+            false => state.broadcast(Event::Notice {
+                text: format!(
+                    "The queued message was not sent: {error}. The queue waits: send one \
+                     now to go on."
+                ),
+            }),
+        }
     }
 
     /// Answers an approval. An error if it is not open (answered already,
@@ -1104,7 +1187,22 @@ fn follow(inner: &Arc<Inner>, generation: u64, mut event: Event) -> bool {
     state.broadcast(event);
     state.tell(changes);
     if turn_ended {
-        state.send_queued();
+        // A new setting waits: the next message restarts `claude` with
+        // it, which waits for the old one to exit, off this thread.
+        if state.relaunch
+            && let Some(item) = state.take_queued()
+        {
+            state.sending = Some(item);
+            state.status.busy = true;
+            state.version += 1;
+            drop(state);
+            let session = Session {
+                inner: Arc::clone(inner),
+            };
+            thread::spawn(move || session.send_taken());
+        } else {
+            state.send_queued();
+        }
     }
     true
 }
@@ -1656,13 +1754,18 @@ impl State {
         }
     }
 
+    /// The next queued message to send at a turn's end, if one goes:
+    /// none while the queue is held; while paused, only one queued since.
+    fn take_queued(&mut self) -> Option<Arc<queue::Item>> {
+        match self.queue_held {
+            true => None,
+            false => self.queued.take_next(),
+        }
+    }
+
     /// After a turn ends, starts the next queued message's turn.
     fn send_queued(&mut self) {
-        if self.queue_held {
-            return;
-        }
-        // While paused, only a message queued since goes.
-        let Some(item) = self.queued.take_next() else {
+        let Some(item) = self.take_queued() else {
             return;
         };
         let (text, images) = (&item.text, &item.images);

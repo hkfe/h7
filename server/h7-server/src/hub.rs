@@ -70,6 +70,10 @@ pub struct Hub {
     epoch: u64,
     /// A client asked the server to stop: no other request is served.
     stopping: AtomicBool,
+    /// Every queue is held (see [`Hub::hold_queues`]): a session added
+    /// since (a plugin's, in the background) is held as it comes. Set
+    /// under `state`'s lock.
+    queues_held: AtomicBool,
     /// Whether `claude` can fork at a message, once asked.
     forks_at: OnceLock<bool>,
 }
@@ -306,6 +310,7 @@ impl Hub {
                 memory: Mutex::new(memory),
                 epoch: held.epoch,
                 stopping: AtomicBool::new(false),
+                queues_held: AtomicBool::new(false),
                 forks_at: OnceLock::new(),
             }
         })
@@ -462,8 +467,15 @@ impl Hub {
             announce: false,
             news: self.news.clone(),
         };
+        let session = live.session.clone();
         state.sessions.insert(id.clone(), live);
+        // Read under the lock `hold_queues` sets it under: either it
+        // found this session, or this sees that it ran.
+        let held = self.queues_held.load(Ordering::SeqCst);
         drop(state);
+        if held {
+            session.hold_queue();
+        }
         self.refresh(&id);
         if let Some(session) = self.session(&id) {
             self.plugins.opened(&id, session);
@@ -696,9 +708,10 @@ impl Hub {
     /// Writes the threads to keep, if they changed since last written:
     /// each as its session is now (its status read outside the hub's
     /// lock), so a change its events have not brought to the hub yet is
-    /// kept too. Only the news thread calls it, after each change (see
-    /// [`tell`]), and [`Hub::shutdown`] once more.
-    fn save(&self) {
+    /// kept too. The news thread calls it after each change (see
+    /// [`tell`]), a queue change before it is answered, and
+    /// [`Hub::shutdown`] once more.
+    pub fn save(&self) {
         let mut memory = self.memory();
         if !memory.serving {
             return;
@@ -1103,9 +1116,10 @@ impl Hub {
             Vec::new()
         };
         state.conns.insert(conn.id, conn.clone());
-        let sessions = (state.sessions.iter_mut())
+        let mut sessions: Vec<SessionInfo> = (state.sessions.iter_mut())
             .map(|(id, live)| conn.record(update(id, live, None)))
             .collect();
+        fit_queues(&mut sessions);
         // Under the lock, so news sent later comes after it.
         conn.send(ServerMessage::SessionsChanged {
             sessions,
@@ -1152,12 +1166,13 @@ impl Hub {
     fn tell(&self) {
         let mut state = self.state();
         let removed = std::mem::take(&mut state.removed);
-        let sessions: Vec<SessionInfo> = (state.sessions.values_mut())
+        let mut sessions: Vec<SessionInfo> = (state.sessions.values_mut())
             .filter_map(|live| std::mem::take(&mut live.announce).then(|| live.sent.clone()))
             .collect();
         if sessions.is_empty() && removed.is_empty() {
             return;
         }
+        fit_queues(&mut sessions);
         let message = ServerMessage::SessionsChanged {
             sessions,
             removed,
@@ -1750,10 +1765,16 @@ impl Hub {
     /// queued message, and nothing changes a queue (a request already
     /// under way, a plugin job), so it is kept as it is; a message kept
     /// and sent too would go twice. The sessions.
+    /// Sessions added later are held as they come (see
+    /// `queues_held`).
     fn hold_queues(&self) -> Vec<Session> {
-        let open: Vec<Session> = (self.state().sessions.values())
-            .map(|live| live.session.clone())
-            .collect();
+        let open: Vec<Session> = {
+            let state = self.state();
+            self.queues_held.store(true, Ordering::SeqCst);
+            (state.sessions.values())
+                .map(|live| live.session.clone())
+                .collect()
+        };
         for session in &open {
             session.hold_queue();
         }
@@ -2196,6 +2217,31 @@ const QUEUED_PREVIEW: usize = 4096;
 /// adds about 20 KiB to a line at most: 16 MiB holds some 800 such.
 const QUEUED_BUDGET: usize = 16 * 1024;
 
+/// The most queued text the records of one line carry, as JSON, in
+/// bytes: past it (some 500 threads with full queues), every queued
+/// message is listed with no text, `cut` (a window reads it with `get`),
+/// so the line stays within [`h7_protocol::framing::MAX_LINE`].
+const QUEUED_LINE_BUDGET: usize = 8 * 1024 * 1024;
+
+/// Lists every queued message of `sessions` with no text, if all their
+/// texts take more than [`QUEUED_LINE_BUDGET`]: records that go to a
+/// client in one line.
+pub fn fit_queues(sessions: &mut [SessionInfo]) {
+    let text: usize = (sessions.iter())
+        .flat_map(|info| &info.queued)
+        .map(|queued| queued.text.chars().map(json_size).sum::<usize>())
+        .sum();
+    if text <= QUEUED_LINE_BUDGET {
+        return;
+    }
+    for queued in sessions.iter_mut().flat_map(|info| &mut info.queued) {
+        if !queued.text.is_empty() {
+            queued.text.clear();
+            queued.cut = true;
+        }
+    }
+}
+
 /// A thread's queue as its record lists it (see [`QUEUED_BUDGET`]).
 fn queued_records(items: &[Arc<h7_core::QueuedItem>]) -> Vec<h7_protocol::Queued> {
     let mut left = QUEUED_BUDGET;
@@ -2604,5 +2650,59 @@ mod tests {
         let (one, size) = queued_record(&queue.items()[0], 7);
         assert_eq!((one.text.as_str(), size), ("\u{1}", 6));
         assert!(one.cut);
+    }
+
+    // The budget held per thread: some 800 threads with full queues made
+    // a list over 16 MiB, which no client got.
+    #[test]
+    fn records_of_many_full_queues_fit_in_a_line() {
+        let mut queue = h7_core::queue::Queue::default();
+        for _ in 0..h7_core::queue::MAX_QUEUED {
+            queue.push(&"x".repeat(10_000), &[]);
+        }
+        let queued = queued_records(&queue.items());
+        let mut sessions = vec![
+            SessionInfo {
+                queued,
+                ..SessionInfo::default()
+            };
+            1000
+        ];
+        fit_queues(&mut sessions);
+        let line = serde_json::to_string(&sessions).map_or(usize::MAX, |l| l.len());
+        assert!(line < h7_protocol::framing::MAX_LINE, "{line}");
+        assert!((sessions[0].queued.iter()).all(|q| q.cut && q.text.is_empty()));
+        // A few full queues are listed as they are.
+        let mut few = sessions[..1].to_vec();
+        few[0].queued = queued_records(&queue.items());
+        let before = few.clone();
+        fit_queues(&mut few);
+        assert_eq!(few, before);
+    }
+
+    // A plugin's session added while the server stopped (after every
+    // queue was held) could still send its queue after the stop.
+    #[test]
+    fn a_session_added_after_the_queues_are_held_is_held() {
+        let home = tempfile::tempdir().unwrap();
+        let h7 = home.path().join("h7");
+        std::fs::create_dir_all(&h7).unwrap();
+        let core = Core::new(h7.clone(), home.path().join("claude")).unwrap();
+        let held = kept::Held {
+            epoch: 0,
+            threads: Vec::new(),
+        };
+        let hub = Hub::new(core, &held, h7_lua::StoreBook::new(&h7));
+        hub.hold_queues();
+        let session = (hub.core)
+            .open(h7_core::Open::New(home.path().to_path_buf()))
+            .unwrap();
+        hub.add(session.clone());
+        let refused = session.withdraw_queued("q1", 1).unwrap_err();
+        assert!(
+            matches!(refused, h7_core::queue::QueueError::Held),
+            "{refused}"
+        );
+        session.close();
     }
 }

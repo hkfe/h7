@@ -70,9 +70,9 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
             attachments,
             ..
         } => match images(attachments.unwrap_or_default()) {
-            // Settled: a `sessions.list` right after lists the message
-            // if it was queued.
-            Ok(images) => settled(
+            // Kept: a `sessions.list` right after lists the message if
+            // it was queued, and a crash after the reply does not lose it.
+            Ok(images) => kept(
                 hub,
                 with_session(hub, &session_id, |s| s.send_with(&text, &images)),
             ),
@@ -156,7 +156,7 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
             rev,
             op,
             ..
-        } => settled(hub, queue_change(hub, &session_id, &item, rev, op)),
+        } => kept(hub, queue_change(hub, &session_id, &item, rev, op)),
         ClientMessage::SessionSetModel {
             session_id, model, ..
         } => settled(hub, with_session(hub, &session_id, |s| s.set_model(&model))),
@@ -178,11 +178,13 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
                 Err(failure) => reply(conn, id, Err(failure)),
             };
         }
-        ClientMessage::SessionsList { .. } => Ok(json!(SessionsListResult {
-            sessions: (hub.infos().into_iter())
+        ClientMessage::SessionsList { .. } => {
+            let mut sessions: Vec<_> = (hub.infos().into_iter())
                 .map(|info| conn.record(info))
-                .collect()
-        })),
+                .collect();
+            crate::hub::fit_queues(&mut sessions);
+            Ok(json!(SessionsListResult { sessions }))
+        }
         ClientMessage::CommandsList {
             session_id, cwd, ..
         } => command_list(hub, session_id, cwd),
@@ -338,6 +340,19 @@ fn settled(
     result
 }
 
+/// [`settled`], and what it changed is kept for the next server before
+/// the reply: a queue change a window was told of survives a crash (a
+/// message withdrawn does not come back, an id or rev told is not given
+/// again).
+fn kept(
+    hub: &Hub,
+    result: Result<serde_json::Value, Failure>,
+) -> Result<serde_json::Value, Failure> {
+    hub.settle();
+    hub.save();
+    result
+}
+
 fn with_session(
     hub: &Hub,
     session_id: &str,
@@ -348,16 +363,23 @@ fn with_session(
         .ok_or_else(|| no_session(session_id))?;
     run(&session).map(|()| json!({})).map_err(|e| {
         log::write(format!("session {session_id}: {e}"));
-        let code = match e.kind() {
-            io::ErrorKind::NotFound => ErrorCode::NotFound,
-            // The queue is full.
-            io::ErrorKind::QuotaExceeded => ErrorCode::Busy,
-            // Too large to queue (see `h7_core::queue::MAX_ITEM`).
-            io::ErrorKind::FileTooLarge => ErrorCode::TooLarge,
-            _ => ErrorCode::ClaudeFailed,
-        };
-        (code, e.to_string())
+        (code_of(&e), e.to_string())
     })
+}
+
+/// The error code a session's failure is told with.
+fn code_of(e: &io::Error) -> ErrorCode {
+    // The server is stopping and keeps the queue: as for a queue change.
+    let held = (e.get_ref()).is_some_and(|e| matches!(e.downcast_ref(), Some(QueueError::Held)));
+    match e.kind() {
+        _ if held => ErrorCode::Unavailable,
+        io::ErrorKind::NotFound => ErrorCode::NotFound,
+        // The queue is full.
+        io::ErrorKind::QuotaExceeded => ErrorCode::Busy,
+        // Too large to queue (see `h7_core::queue::MAX_ITEM`).
+        io::ErrorKind::FileTooLarge => ErrorCode::TooLarge,
+        _ => ErrorCode::ClaudeFailed,
+    }
 }
 
 // A queued message's `get` reply fits in a line: the core refuses to
@@ -847,5 +869,20 @@ mod info_tests {
         assert_eq!(name("info --registry=r pipe").as_deref(), Some("pipe"));
         assert_eq!(name("install pipe"), None);
         assert_eq!(name("info"), None);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A message sent to a held queue (the server stopping) was told
+    // `claude_failed`, though a change to that queue is `unavailable`.
+    #[test]
+    fn a_send_to_a_held_queue_is_unavailable() {
+        let held = io::Error::new(io::ErrorKind::NotConnected, QueueError::Held);
+        assert_eq!(code_of(&held), ErrorCode::Unavailable);
+        let gone = io::Error::new(io::ErrorKind::NotConnected, "the session is closed");
+        assert_eq!(code_of(&gone), ErrorCode::ClaudeFailed);
     }
 }

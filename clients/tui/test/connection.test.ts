@@ -702,6 +702,39 @@ test("the mock cuts queued texts by UTF-8 bytes, reads them whole, and keeps the
   }
 })
 
+// The mock listed a queued message's turn as busy at the rev its news
+// said was not busy.
+test("the mock's record says busy at the rev that starts a queued turn", async () => {
+  const { address, server } = await mock()
+  const client = await Client.connect(address)
+  const told = new Map<number, boolean>()
+  client.onSessions((m) => {
+    for (const s of m.sessions) if (s.rev !== undefined) told.set(s.rev, s.busy)
+  })
+  let record: SessionInfo | undefined
+  client.onEvent((m) => {
+    if (m.event.kind === "session_updated") record = m.event.session
+  })
+  try {
+    const { session } = await client.request({ type: "session.open", cwd: "/work/demo" })
+    const id = session.session_id
+    await client.request({ type: "session.send", session_id: id, text: "slow" })
+    await waitFor(() => record?.busy === true, "the turn to start")
+    await client.request({ type: "session.send", session_id: id, text: "slow again" })
+    await waitFor(() => record?.queued !== undefined, "the queued record")
+    await client.request({ type: "session.interrupt", session_id: id })
+    await waitFor(() => record?.queued === undefined, "the queued turn to start")
+    const { sessions } = await client.request({ type: "sessions.list" })
+    const listed = sessions.find((s) => s.session_id === id)!
+    expect(listed.busy).toBe(true)
+    await waitFor(() => told.has(listed.rev!), "the news of that rev")
+    expect(told.get(listed.rev!)).toBe(true)
+  } finally {
+    client.close()
+    await server.close()
+  }
+})
+
 // The mock took edits, and queued messages, too large to read back in
 // one line, which the server refuses.
 test("the mock refuses a queued message or edit too large to read back, as the server does", async () => {
@@ -717,15 +750,17 @@ test("the mock refuses a queued message or edit too large to read back, as the s
     await client.request({ type: "session.send", session_id: id, text: "slow" })
     await waitFor(() => record?.busy === true, "the turn to start")
     const most = 16 * 1024 * 1024 - 64 * 1024
-    const image = { kind: "image" as const, media_type: "image/png", data: "A".repeat(most - 100) }
-    await client.request({ type: "session.send", session_id: id, text: "see", attachments: [image] })
+    // Images the server takes (each at most 5 MiB of base64), together near the limit.
+    const fiveMiB = 5 * 1024 * 1024
+    const image = (bytes: number) => ({ kind: "image" as const, media_type: "image/png", data: "A".repeat(bytes) })
+    const images = (total: number) => [image(fiveMiB), image(fiveMiB), image(fiveMiB), image(total - 3 * fiveMiB)]
+    await client.request({ type: "session.send", session_id: id, text: "see", attachments: images(most - 100) })
     await waitFor(() => record?.queued !== undefined, "the queued record")
     const edit = await client
       .request({ type: "session.queue", session_id: id, item: "q1", rev: 1, op: { kind: "edit", text: "x".repeat(200) } })
       .catch((e) => e)
     expect((edit as ServerError).code).toBe("too_large")
-    const big = { ...image, data: "A".repeat(most) }
-    const send = await client.request({ type: "session.send", session_id: id, text: "more", attachments: [big] }).catch((e) => e)
+    const send = await client.request({ type: "session.send", session_id: id, text: "more", attachments: images(most) }).catch((e) => e)
     expect((send as ServerError).code).toBe("too_large")
     await client.request({ type: "session.queue", session_id: id, item: "q1", rev: 1, op: { kind: "edit", text: "seen" } })
     await waitFor(() => record?.queued?.[0]?.rev === 2, "the edit")

@@ -1085,6 +1085,37 @@ fn a_kept_queue_comes_back_and_send_now_sends_it_while_idle() {
     session.close();
 }
 
+// A queued message sent at a turn's end went to the running `claude`:
+// an effort chosen during the turn was not applied to it.
+#[test]
+fn a_queued_message_restarts_claude_with_a_new_effort() {
+    let world = World::new();
+    let dir = asking_folder(&world, "queue_effort", 2);
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    let events = session.subscribe();
+    session.send("start").unwrap();
+    let asked = until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    session.send("next").unwrap();
+    session.set_effort("high").unwrap();
+    allow_and_end(&session, &events, &asked);
+    let id = session.status().session_id.unwrap();
+    let asked = until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    assert!(
+        asked.contains(&Event::UserMessage {
+            text: "next".into()
+        }),
+        "{asked:?}"
+    );
+    let args = log_args(&dir);
+    assert_eq!(args.len(), 2, "{args:?}");
+    assert_eq!(flag(&args[0], "--effort"), None);
+    assert_eq!(flag(&args[1], "--effort"), Some("high"));
+    assert_eq!(flag(&args[1], "--resume"), Some(id.as_str()));
+    allow_and_end(&session, &events, &asked);
+    assert_eq!(sent_texts(&dir), ["start", "next"]);
+    session.close();
+}
+
 /// One kept queued message, with no images.
 fn kept_item(id: &str, text: &str) -> h7_core::QueuedItem {
     h7_core::QueuedItem {

@@ -676,6 +676,8 @@ export class MockServer {
     // The next queued message, as the server sends it once a turn ends.
     const next = s.queued.shift()
     if (next !== undefined) {
+      // Busy again in the record that drops it from the queue: no rev says both.
+      s.info.busy = true
       this.listQueue(s)
       void this.runTurn(s, next.text)
     }

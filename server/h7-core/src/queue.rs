@@ -208,8 +208,13 @@ impl Queue {
         Some(item)
     }
 
-    /// Puts an item taken from the queue back first in line.
+    /// Puts an item taken from the queue back first in line (while
+    /// paused with items that go, it goes with them: listed first, it is
+    /// sent first).
     pub fn put_front(&mut self, item: Arc<Item>) {
+        if self.paused && !self.going.is_empty() {
+            self.going.insert(item.id.clone());
+        }
         self.items.push_front(item);
     }
 
@@ -271,12 +276,30 @@ impl Queue {
     }
 
     /// Moves item `id` to place `to` (0 goes first; past the end goes
-    /// last).
+    /// last). While paused, the items that go stay a block at the front,
+    /// so the order listed is the order sent: one moved in among them
+    /// goes too, and one moved behind an item that waits waits too.
     pub fn move_to(&mut self, id: &str, rev: u64, to: usize) -> Result<(), QueueError> {
         let at = self.find(id, rev)?;
         let item = self.items.remove(at).unwrap_or_else(|| unreachable!());
         let to = to.min(self.items.len());
+        if self.paused {
+            // The block's end, without the item moved.
+            let block = (self.items.iter())
+                .take_while(|item| self.going.contains(&item.id))
+                .count();
+            match self.going.contains(&item.id) {
+                true if to > block => {
+                    self.going.remove(&item.id);
+                }
+                false if to < block => {
+                    self.going.insert(item.id.clone());
+                }
+                _ => {}
+            }
+        }
         self.items.insert(to, item);
+        self.settle();
         Ok(())
     }
 
@@ -546,10 +569,8 @@ mod tests {
         let b = queue.push("b", &[]);
         assert_eq!(texts(&queue), ["a", "b", "q1 at 1", "q2 at 1"]);
         assert!(queue.is_paused());
-        // Moved behind the kept items, it still goes.
-        queue.move_to(&a.id, 1, 99).unwrap();
-        assert_eq!(queue.take_next().unwrap().id, b.id);
         assert_eq!(queue.take_next().unwrap().id, a.id);
+        assert_eq!(queue.take_next().unwrap().id, b.id);
         assert!(queue.take_next().is_none());
         assert_eq!(texts(&queue), ["q1 at 1", "q2 at 1"]);
         assert!(queue.is_paused());
@@ -562,6 +583,60 @@ mod tests {
         queue.push("d", &[]);
         queue.pause();
         assert!(queue.take_next().is_none());
+    }
+
+    /// The order a paused queue sends its items in, and what waits.
+    fn sent_order(mut queue: Queue) -> (Vec<String>, Vec<String>) {
+        let sent = std::iter::from_fn(|| queue.take_next())
+            .map(|item| item.text.clone())
+            .collect();
+        (sent, texts(&queue))
+    }
+
+    // While paused, a move did not change what went: a kept item moved
+    // to 0 was listed first while another went first, and an item moved
+    // behind the kept ones was listed after them but went before them.
+    #[test]
+    fn a_move_while_paused_keeps_the_order_listed_the_order_sent() {
+        // A kept item moved to 0 goes next, ahead of the one queued since.
+        let mut queue = Queue::restore(vec![kept("q1", 1)], 0);
+        queue.push("q2", &[]);
+        queue.move_to("q1", 1, 0).unwrap();
+        assert_eq!(texts(&queue), ["q1 at 1", "q2"]);
+        assert!(!queue.is_paused(), "nothing waits");
+        assert_eq!(
+            sent_order(queue),
+            (vec!["q1 at 1".into(), "q2".into()], vec![])
+        );
+
+        // [c, k1, a, b, k2]: what is listed ahead of the first item that
+        // waits goes, in that order.
+        let mut queue = Queue::restore(vec![kept("k1", 1), kept("k2", 1)], 0);
+        for text in ["a", "b", "c"] {
+            queue.push(text, &[]);
+        }
+        assert_eq!(texts(&queue), ["a", "b", "c", "k1 at 1", "k2 at 1"]);
+        let c = queue.items()[2].id.clone();
+        queue.move_to(&c, 1, 0).unwrap();
+        queue.move_to("k1", 1, 1).unwrap();
+        assert_eq!(texts(&queue), ["c", "k1 at 1", "a", "b", "k2 at 1"]);
+        assert_eq!(
+            sent_order(queue),
+            (
+                vec!["c".into(), "k1 at 1".into(), "a".into(), "b".into()],
+                vec!["k2 at 1".into()]
+            )
+        );
+
+        // Moved behind the kept items, it waits with them.
+        let mut queue = Queue::restore(vec![kept("q1", 1)], 0);
+        let a = queue.push("a", &[]);
+        queue.push("b", &[]);
+        queue.move_to(&a.id, 1, 99).unwrap();
+        assert_eq!(
+            sent_order(queue),
+            (vec!["b".into()], vec!["q1 at 1".into(), "a".into()])
+        );
     }
 
     #[test]

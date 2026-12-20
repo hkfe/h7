@@ -791,9 +791,11 @@ async fn send_now_that_cannot_start_claude_fails_as_claude_and_keeps_the_message
     let dir = server.folder("chat", "resume.jsonl");
     stored_chat(&server, &dir);
     let missing = server.temp.path().join("no-such-claude.exe");
+    // A TOML string with escapes: a path may hold a quote (O'Neil).
+    let path = missing.display().to_string().replace('\\', "/");
     fs::write(
         server.home.join("config.toml"),
-        format!("claude = '{}'\n", missing.display()).replace('\\', "/"),
+        format!("claude = \"{}\"\n", path.replace('"', "\\\"")),
     )
     .unwrap();
     restart_with(
@@ -816,6 +818,43 @@ async fn send_now_that_cannot_start_claude_fails_as_claude_and_keeps_the_message
         after["queued"],
         json!([{"id":"q4","rev":1,"text":"kept"}]),
         "{after}"
+    );
+}
+
+// A queue change was answered before it was kept: a crash right after
+// the reply brought a withdrawn message back.
+#[tokio::test]
+async fn a_queue_change_answered_survives_a_crash_right_after() {
+    let mut server = Server::start();
+    let dir = server.folder("chat", "resume.jsonl");
+    stored_chat(&server, &dir);
+    restart_with(
+        &mut server,
+        json!([{"chat_id":CHAT,"cwd":dir,
+                "queued":[{"id":"q4","rev":1,"text":"withdrawn"},
+                          {"id":"q5","rev":1,"text":"edited"}],
+                "queue_next":6}]),
+    );
+    let mut client = window(&server, "000000000000000a").await;
+    let id = listed(&mut client, CHAT).await["session_id"].clone();
+    for (item, op) in [
+        ("q4", json!({"kind":"withdraw"})),
+        ("q5", json!({"kind":"edit","text":"edited again"})),
+    ] {
+        client
+            .request(json!({"type":"session.queue","session_id":id,
+                            "item":item,"rev":1,"op":op}))
+            .await
+            .unwrap();
+    }
+    server.kill();
+    server.restart();
+    let mut again = window(&server, "000000000000000b").await;
+    let held = listed(&mut again, CHAT).await;
+    assert_eq!(
+        held["queued"],
+        json!([{"id":"q5","rev":2,"text":"edited again"}]),
+        "{held}"
     );
 }
 
