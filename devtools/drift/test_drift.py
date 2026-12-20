@@ -152,6 +152,16 @@ class CompareTest(unittest.TestCase):
         self.assertEqual(drift.split_path("a.tier\\\\.resetsAt"), ["a", "tier\\\\", "resetsAt"])
         self.assertEqual(drift.split_path("a.tier\\.resetsAt"), ["a", "tier\\.resetsAt"])
 
+    def test_brackets_in_a_window_name_are_not_an_array(self):
+        # A recording that lost the window `tier[]` warns.
+        def event(windows):
+            return [{"type": "rate_limit_event", "rate_limit_info": {"unifiedWindows": windows}}]
+        old = drift.fingerprint(event({"tier[]": {"resetsAt": 1}, "five_hour": {"resetsAt": 1}}))
+        new = event({"five_hour": {"resetsAt": 1}})
+        changes = list(drift.recording_changes(old, new, denied=False))
+        self.assertIn(("breaking", "rate_limit_event rate_limit_info.unifiedWindows"
+                       ".tier\\[\\].resetsAt: number -> missing"), changes)
+
     def test_losing_an_overage_reset_breaks(self):
         def event(info):
             return [{"type": "rate_limit_event", "rate_limit_info": info}]

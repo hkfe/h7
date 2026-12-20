@@ -48,9 +48,14 @@ pub struct Parser {
     /// limiting then: a later rejection that names no reset uses its own
     /// window's, while it is still ahead. `overage` is extra usage's.
     resets: HashMap<String, u64>,
-    /// The window the last known status was about: while limited, the
-    /// one whose reset ends the rejection.
-    limited_by: String,
+    /// The windows that limit: the one the last known status was about,
+    /// or every window it showed rejected when it named none. While
+    /// limited, the rejection ends when all of them have reset.
+    limited_by: Vec<String>,
+    /// The reset each window's last known use belongs to; `None` when it
+    /// was reported after the window's known reset had passed, so it is
+    /// the new period's.
+    use_resets: HashMap<String, Option<u64>>,
 }
 
 impl Parser {
@@ -189,18 +194,20 @@ impl Parser {
     /// `resetsAt`, the limiting window's own (`overageResetsAt` for the
     /// `overage` window) and the last one known for that same window;
     /// else a passed one the info names. With no `rateLimitType` and
-    /// several windows shown rejected, it is the latest of their resets
-    /// still ahead. The top-level `resetsAt` and `utilization` belong to
+    /// several windows shown rejected, it is the latest of their resets,
+    /// if each has one still ahead. The top-level `resetsAt` and `utilization` belong to
     /// `rateLimitType`, so an inferred window uses neither. Every reset
     /// named is kept, whatever the status, but a passed one never
-    /// replaces one still ahead. A window's use is cleared when its known
-    /// reset has passed and the info names a new one but no use. While
-    /// limited, info with no known status sets the reset to the last one
-    /// known for the limiting window, if still ahead; if the rejection
-    /// named no window, the windows such info shows rejected, whatever
-    /// `rateLimitType` names, are taken to be it, with the latest of
-    /// their resets still ahead or none.
-    /// Other info with no known status and no use says nothing.
+    /// replaces one still ahead. A window's use is cleared when the reset
+    /// it belongs to has passed and a new one is known, but the info
+    /// names no use. While limited, info with no known status updates the
+    /// limiting windows: a window it shows allowed, or whose known reset
+    /// had passed and that it names a new reset for but does not show
+    /// rejected, no longer limits; a window it shows rejected, whatever
+    /// `rateLimitType` names, does. When none is left, the rejection is
+    /// over. The reset is then the latest of the limiting windows'
+    /// resets, if each has one still ahead. Other info with no known
+    /// status and no use says nothing.
     fn limits(&mut self, info: &Value) -> Vec<Event> {
         if !info.is_object() {
             return Vec::new();
@@ -246,40 +253,67 @@ impl Parser {
             ],
             now,
         );
-        let before = |name: &str| self.resets.get(name).copied();
-        let (session_was, weekly_was) = (before("five_hour"), before("seven_day"));
+        // The limiting windows whose known reset had passed before this
+        // info.
+        let expired: Vec<String> = (self.limited_by.iter())
+            .filter(|name| self.resets.get(*name).is_some_and(|&ms| ms <= now))
+            .cloned()
+            .collect();
         // Kept whatever the status, so a later rejection that names no
         // reset can still use it.
         self.remember_resets(info, window, reset, now);
-        // The window rolled over: its known reset has passed and a new
-        // one is named, so the use last known is stale.
-        let rolled = |name: &str, was: Option<u64>| {
-            was.is_some_and(|ms| ms <= now) && self.reset_ahead(name, now).is_some()
-        };
-        let stale_session = session.is_none() && rolled("five_hour", session_was);
-        let stale_weekly = weekly.is_none() && rolled("seven_day", weekly_was);
-        // The rejection did not say which window: the windows this info
-        // shows rejected, by their own status, are taken to be it. Their
-        // reset then replaces the one the rejection named, even with none.
-        let adopted =
-            !known && limits.limited && self.limited_by.is_empty() && !rejected.is_empty();
-        // A reset for the window that limits now, learned after the
-        // rejection.
-        let late = if adopted {
-            if let [window] = rejected[..] {
-                self.limited_by = window.to_string();
+        // The period each use reported here belongs to.
+        for (name, used) in [("five_hour", session), ("seven_day", weekly)] {
+            if used.is_some() {
+                let named = window_reset(info, name, now).is_some()
+                    || (window == name && top("resetsAt").is_some_and(Value::is_u64));
+                let kept = self.resets.get(name).copied();
+                let period = kept.filter(|&ms| ms > now || named);
+                self.use_resets.insert(name.to_string(), period);
             }
-            self.latest_ahead(&rejected, now)
-        } else if !known && limits.limited {
-            self.reset_ahead(&self.limited_by, now)
-        } else {
-            None
+        }
+        // The window rolled over since its use was reported: the use is
+        // stale.
+        let stale = |name: &str| {
+            (self.use_resets.get(name).copied().flatten()).is_some_and(|ms| ms <= now)
+                && self.reset_ahead(name, now).is_some()
         };
+        let stale_session = session.is_none() && stale("five_hour");
+        let stale_weekly = weekly.is_none() && stale("seven_day");
+        // While limited, info with no status updates the limiting windows
+        // (an empty set means the rejection did not say which), and the
+        // reset is learned again from theirs.
+        let mut changed = false;
+        let mut over = false;
+        let mut late = None;
+        if !known && limits.limited {
+            let was = self.limited_by.clone();
+            // A window shown allowed, or one that rolled over (its reset
+            // passed and a new one is known) and is not shown rejected.
+            let ended: Vec<String> = (was.iter())
+                .filter(|name| {
+                    shown_allowed(info, name)
+                        || (expired.contains(*name)
+                            && !rejected.contains(&name.as_str())
+                            && self.reset_ahead(name, now).is_some())
+                })
+                .cloned()
+                .collect();
+            self.limited_by.retain(|name| !ended.contains(name));
+            for name in &rejected {
+                if !self.limited_by.iter().any(|kept| kept == name) {
+                    self.limited_by.push(name.to_string());
+                }
+            }
+            changed = self.limited_by != was;
+            over = !was.is_empty() && self.limited_by.is_empty();
+            late = self.latest_ahead(&self.limited_by, now);
+        }
         if !known
             && session.is_none()
             && weekly.is_none()
             && late.is_none()
-            && !adopted
+            && !changed
             && !stale_session
             && !stale_weekly
         {
@@ -287,11 +321,21 @@ impl Parser {
         }
         limits.session = session.or(limits.session.filter(|_| !stale_session));
         limits.weekly = weekly.or(limits.weekly.filter(|_| !stale_weekly));
-        if late.is_some() || adopted {
+        if late.is_some() || changed {
             limits.resets_at_ms = late;
         }
+        if over {
+            limits.limited = false;
+        }
         if known {
-            self.limited_by = window.to_string();
+            self.limited_by = if several {
+                rejected.iter().map(|name| name.to_string()).collect()
+            } else {
+                (!window.is_empty())
+                    .then(|| window.to_string())
+                    .into_iter()
+                    .collect()
+            };
             let overage = info["isUsingOverage"] == true
                 || matches!(
                     info["overageStatus"].as_str(),
@@ -299,7 +343,7 @@ impl Parser {
                 );
             limits.limited = status == Some("rejected") && !overage;
             let reset = if several {
-                self.latest_ahead(&rejected, now)
+                self.latest_ahead(&self.limited_by, now)
             } else {
                 self.reset_ahead(window, now).or(reset)
             };
@@ -336,11 +380,13 @@ impl Parser {
         (self.resets.get(window).copied()).filter(|&ms| ms > now)
     }
 
-    /// The latest reset known for any of `windows` that is still ahead of
-    /// `now`.
-    fn latest_ahead(&self, windows: &[&str], now: u64) -> Option<u64> {
+    /// The latest of `windows`' known resets, if each has one still ahead
+    /// of `now`: until all have reset, the limit holds.
+    fn latest_ahead(&self, windows: &[String], now: u64) -> Option<u64> {
         (windows.iter())
-            .filter_map(|name| self.reset_ahead(name, now))
+            .map(|name| self.reset_ahead(name, now))
+            .collect::<Option<Vec<_>>>()?
+            .into_iter()
             .max()
     }
 
@@ -932,6 +978,17 @@ fn shown_rejected(info: &Value) -> Vec<&str> {
         rejected.push("overage");
     }
     rejected
+}
+
+/// Whether `info` shows window `name` allowed by its own status
+/// (`overageStatus` for extra usage).
+fn shown_allowed(info: &Value, name: &str) -> bool {
+    let status = if name == "overage" {
+        &info["overageStatus"]
+    } else {
+        &info["unifiedWindows"][name]["status"]
+    };
+    matches!(status.as_str(), Some("allowed" | "allowed_warning"))
 }
 
 /// The reset `info` names for window `name` (Unix ms): its

@@ -79,9 +79,12 @@ def paths(value, path=""):
             # Model names and tool call ids change between recordings.
             if path in ("modelUsage", "model_usage_since_last_result", "wire_tool_inputs"):
                 name = "*"
-            # A `.` inside a key is escaped, so it stays one part; a `\`
+            # A `.` inside a key is escaped, so it stays one part, and so
+            # are `[` and `]`, so a key cannot look like an array; a `\`
             # is escaped first, so the escape cannot be faked.
-            name = name.replace("\\", "\\\\").replace(".", "\\.")
+            name = name.replace("\\", "\\\\")
+            for char in ".[]":
+                name = name.replace(char, "\\" + char)
             yield from paths(child, f"{path}.{name}" if path else name)
     elif isinstance(value, list):
         for child in value:
