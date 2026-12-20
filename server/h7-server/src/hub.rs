@@ -2694,6 +2694,14 @@ impl Hub {
             {
                 live.interrupted = false;
             }
+            // Active from now, not once it is published after a write: the
+            // idle sweep never puts a thread to sleep while its turn's
+            // events wait here (its log would lose them).
+            if out.iter().any(|e| matches!(e, Event::User { .. }))
+                && let Some(live) = self.state().sessions.get_mut(session_id)
+            {
+                live.active = Instant::now();
+            }
             // A turn starts or ends, or the agent stops. A thread with
             // receipts keeps it before any window hears of it, so a crash
             // right after never finds a turn the window saw end still

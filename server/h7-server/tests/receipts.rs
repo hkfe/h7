@@ -1082,11 +1082,15 @@ async fn a_closed_threads_move_done_before_claude_wrote_the_chat_is_taken_back()
     server.kill();
     server.restart();
     let _b = server.client().await;
-    until("the name and pin go back", || {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
         let extras = chats(&server);
-        extras.get(CHAT).is_none() && extras[OLD]["name"] == "my work"
-    })
-    .await;
+        if extras.get(CHAT).is_none() && extras[OLD]["name"] == "my work" {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the name goes back: {extras}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     assert_eq!(chats(&server)[OLD]["pinned"], true);
 }
 
