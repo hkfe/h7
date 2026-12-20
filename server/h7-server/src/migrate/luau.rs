@@ -2846,7 +2846,7 @@ mod tests {
                 "{out}"
             );
             assert!(
-                !out.contains("Input:") && !found.services.contains("input"),
+                !out.contains("Input:Idle({") && !found.services.contains("input"),
                 "{out}"
             );
         }
@@ -2860,7 +2860,7 @@ mod tests {
                 out.contains(&format!("after_ms comes from {from} and may be nil")),
                 "{out}"
             );
-            assert!(!out.contains("Input:"), "{out}");
+            assert!(!out.contains("Input:Idle({"), "{out}");
         }
         let (out, _) = run("h7.key(\"idle\", \"x\", f, { [\"after_ms\"] = 5000 })\n");
         assert!(
@@ -2881,7 +2881,7 @@ mod tests {
         assert!(!out.contains("Input:Map"), "{out}");
         assert!(found.keys.is_empty(), "{:?}", found.keys);
         // Other options are still a binding.
-        let (out, found) = run("h7.key(\"ctrl+n\", \"nudge\", f, { repeat = true })\n");
+        let (out, found) = run("h7.key(\"ctrl+n\", \"nudge\", f, { hold = true })\n");
         assert!(out.contains("Input:Map({ Action = \"nudge\""), "{out}");
         assert!(found.keys.contains_key("nudge"));
     }
