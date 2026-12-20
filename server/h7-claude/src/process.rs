@@ -750,74 +750,100 @@ fn launch_env(command: &mut Command, launch: &Launch, keys: impl IntoIterator<It
 /// Where a `--help` probe for a program and flag is.
 #[derive(Debug, Clone, Copy)]
 enum Probe {
-    /// Asked for the first time, or again once old: no answer until read.
+    /// Not answered yet.
     Asking,
-    /// Read from real `--help` output at that time: asked again in the
-    /// background after [`REFRESH`], as a `claude` can update itself.
+    /// Read from real `--help` output at that time.
     Known(bool, Instant),
-    /// It could not be run or did not answer, or a refresh failed (an old
-    /// answer is not trusted past its time): asked again after [`RETRY`].
-    Failed(Instant),
+    /// The last ask could not run or did not answer: no answer, even if an
+    /// earlier one was known (a `claude` that cannot answer now may have
+    /// dropped the flag).
+    Failed,
 }
+
+/// How often a probe asks `--help` again for the life of the server, as a
+/// `claude` can update itself.
+const ASK_EVERY: Duration = Duration::from_secs(5 * 60);
 
 /// How long after a failed `--help` it is asked again.
 const RETRY: Duration = Duration::from_secs(60);
 
-/// How long a `--help` answer is trusted before it is asked again.
+/// How long a `--help` answer is trusted. It is asked again well before
+/// this, so an answer runs out only while `--help` hangs.
 const REFRESH: Duration = Duration::from_secs(10 * 60);
 
-static PROBES: Mutex<BTreeMap<(PathBuf, String), Probe>> = Mutex::new(BTreeMap::new());
+/// When a probe asks again, and how long its answers hold.
+#[derive(Debug, Clone, Copy)]
+struct Timing {
+    every: Duration,
+    retry: Duration,
+    valid: Duration,
+}
+
+const TIMING: Timing = Timing {
+    every: ASK_EVERY,
+    retry: RETRY,
+    valid: REFRESH,
+};
+
+type Key = (PathBuf, String);
+
+static PROBES: Mutex<BTreeMap<Key, Probe>> = Mutex::new(BTreeMap::new());
 
 /// [`help_has`] without waiting: `None` until a thread of its own has the
-/// answer. The first call for a program and flag starts that thread. An
-/// answer read from real `--help` output is kept for ten minutes, then
-/// asked again (a `claude` that updated itself may have dropped the
-/// flag): it is `None` until read again. One that could not be read,
-/// first or on a refresh, is `None` and asked again a minute later.
+/// answer. The first call for a program and flag starts that thread, which
+/// asks `--help` again every five minutes for the life of the server (a
+/// minute after a failure); later calls only read its answer. An answer
+/// is trusted for ten minutes; one that could not be read is `None`.
 pub fn help_has_later(program: &Path, flag: &str) -> Option<bool> {
-    probe_later(program, flag, RETRY, REFRESH, help_text)
+    keep_asking(program, flag, TIMING, help_text);
+    help_answer(program, flag)
 }
 
 /// What [`help_has_later`] knows now, without starting a probe.
 pub fn help_answer(program: &Path, flag: &str) -> Option<bool> {
+    answer(program, flag, TIMING.valid)
+}
+
+fn answer(program: &Path, flag: &str, valid: Duration) -> Option<bool> {
     let probes = PROBES.lock().unwrap_or_else(PoisonError::into_inner);
     match probes.get(&(program.to_path_buf(), flag.to_string())) {
-        Some(Probe::Known(has, at)) if at.elapsed() < REFRESH => Some(*has),
+        Some(Probe::Known(has, at)) if at.elapsed() < valid => Some(*has),
         _ => None,
     }
 }
 
-fn probe_later(
+/// Starts the thread that asks `help` about `flag` now and again, unless
+/// one already does.
+fn keep_asking(
     program: &Path,
     flag: &str,
-    retry: Duration,
-    refresh: Duration,
-    help: fn(&Path) -> Option<String>,
-) -> Option<bool> {
+    timing: Timing,
+    mut help: impl FnMut(&Path) -> Option<String> + Send + 'static,
+) {
     let key = (program.to_path_buf(), flag.to_string());
     {
         let mut probes = PROBES.lock().unwrap_or_else(PoisonError::into_inner);
-        match probes.get(&key) {
-            Some(Probe::Known(has, at)) if at.elapsed() < refresh => return Some(*has),
-            Some(Probe::Asking) => return None,
-            Some(Probe::Failed(at)) if at.elapsed() < retry => return None,
-            // New, failed long enough ago, or old: an old answer is not
-            // trusted while it is asked again.
-            _ => {}
+        if probes.contains_key(&key) {
+            return;
         }
         probes.insert(key.clone(), Probe::Asking);
     }
     thread::spawn(move || {
-        let probe = match help(&key.0) {
-            Some(text) => Probe::Known(help_lists(&text, &key.1), Instant::now()),
-            // An old answer is not renewed unread: a `claude` that cannot
-            // answer now may have dropped the flag.
-            None => Probe::Failed(Instant::now()),
-        };
-        let mut probes = PROBES.lock().unwrap_or_else(PoisonError::into_inner);
-        probes.insert(key, probe);
+        loop {
+            let (probe, wait) = match help(&key.0) {
+                Some(text) => (
+                    Probe::Known(help_lists(&text, &key.1), Instant::now()),
+                    timing.every,
+                ),
+                None => (Probe::Failed, timing.retry),
+            };
+            PROBES
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(key.clone(), probe);
+            thread::sleep(wait);
+        }
     });
-    None
 }
 
 pub(crate) use h7_backend::proc::hide_console;
@@ -939,19 +965,39 @@ mod tests {
         assert_eq!(args[at + 1], "m7");
     }
 
-    /// Waits up to 10 seconds for the probe of `program` and `flag` to
-    /// stop asking.
-    fn settled(program: &Path, flag: &str) -> Probe {
+    const LISTS: &str = "  --forward-subagent-text";
+    const DROPS: &str = "  --resume <id>";
+    const FLAG: &str = "--forward-subagent-text";
+
+    /// Starts a probe of `program` whose every `--help` waits for the next
+    /// value sent: `None` fails, `Some` is its text.
+    fn scripted(program: &Path, timing: Timing) -> mpsc::Sender<Option<&'static str>> {
+        let (send, asks) = mpsc::channel::<Option<&'static str>>();
+        keep_asking(program, FLAG, timing, move |_| match asks.recv() {
+            Ok(text) => text.map(String::from),
+            // The test is over: the probe never answers again.
+            Err(_) => loop {
+                thread::park();
+            },
+        });
+        send
+    }
+
+    fn state(program: &Path) -> Probe {
+        let probes = PROBES.lock().unwrap_or_else(PoisonError::into_inner);
+        probes[&(program.to_path_buf(), FLAG.to_string())]
+    }
+
+    /// Waits up to 10 seconds for the probe of `program` to be `want`.
+    fn wait_for(program: &Path, want: fn(Probe) -> bool) {
         let start = Instant::now();
-        loop {
-            let probes = PROBES.lock().unwrap_or_else(PoisonError::into_inner);
-            let probe = probes[&(program.to_path_buf(), flag.to_string())];
-            if !matches!(probe, Probe::Asking) {
-                return probe;
-            }
-            drop(probes);
-            assert!(start.elapsed() < Duration::from_secs(10), "still asking");
-            thread::sleep(Duration::from_millis(10));
+        while !want(state(program)) {
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "{:?}",
+                state(program)
+            );
+            thread::sleep(Duration::from_millis(5));
         }
     }
 
@@ -960,93 +1006,108 @@ mod tests {
     #[test]
     fn a_failed_help_probe_is_asked_again() {
         let program = Path::new("no-such-claude-for-the-retry-test");
-        let flag = "--forward-subagent-text";
-        let failed: fn(&Path) -> Option<String> = |_| None;
-        let lists: fn(&Path) -> Option<String> = |_| Some("  --forward-subagent-text".into());
-        assert_eq!(probe_later(program, flag, RETRY, REFRESH, failed), None);
-        assert!(matches!(settled(program, flag), Probe::Failed(_)));
-        assert_eq!(help_answer(program, flag), None);
-        // Within the retry time it is not asked again.
-        assert_eq!(probe_later(program, flag, RETRY, REFRESH, lists), None);
-        assert!(matches!(settled(program, flag), Probe::Failed(_)));
-        // After it, it is.
-        assert_eq!(
-            probe_later(program, flag, Duration::ZERO, REFRESH, lists),
-            None
-        );
-        assert!(matches!(settled(program, flag), Probe::Known(true, _)));
-        assert_eq!(
-            probe_later(program, flag, Duration::ZERO, REFRESH, failed),
-            Some(true)
-        );
-        assert!(matches!(settled(program, flag), Probe::Known(true, _)));
+        let timing = Timing {
+            every: Duration::ZERO,
+            retry: Duration::ZERO,
+            valid: REFRESH,
+        };
+        let asks = scripted(program, timing);
+        assert!(matches!(state(program), Probe::Asking));
+        asks.send(None).unwrap();
+        wait_for(program, |p| matches!(p, Probe::Failed));
+        assert_eq!(help_answer(program, FLAG), None);
+        asks.send(Some(LISTS)).unwrap();
+        wait_for(program, |p| matches!(p, Probe::Known(true, _)));
+        assert_eq!(help_answer(program, FLAG), Some(true));
         // The real probe of a program that cannot run fails the same way.
         let missing = Path::new("no-such-claude-for-the-help-test");
         assert_eq!(help_text(missing), None);
-        assert!(!help_has(missing, flag));
+        assert!(!help_has(missing, FLAG));
     }
 
-    // A known answer is asked again once it is old: it is withheld
-    // meanwhile, a new one replaces it, and a refresh that fails drops it
-    // until it is read again.
+    // Within the retry time a failed --help is not asked again.
     #[test]
-    fn a_known_help_answer_is_asked_again_when_old() {
+    fn a_failed_help_probe_waits_before_it_asks_again() {
+        let program = Path::new("no-such-claude-for-the-retry-wait-test");
+        let timing = Timing {
+            every: Duration::ZERO,
+            retry: Duration::from_secs(3600),
+            valid: REFRESH,
+        };
+        let asks = scripted(program, timing);
+        asks.send(None).unwrap();
+        wait_for(program, |p| matches!(p, Probe::Failed));
+        asks.send(Some(LISTS)).unwrap();
+        thread::sleep(Duration::from_millis(200));
+        assert!(matches!(state(program), Probe::Failed));
+    }
+
+    // A probe already running is not started again: later calls only read.
+    #[test]
+    fn a_probe_starts_once() {
+        let program = Path::new("no-such-claude-for-the-once-test");
+        let timing = Timing {
+            every: Duration::ZERO,
+            retry: Duration::ZERO,
+            valid: REFRESH,
+        };
+        let asks = scripted(program, timing);
+        keep_asking(program, FLAG, timing, |_| Some(DROPS.into()));
+        asks.send(Some(LISTS)).unwrap();
+        wait_for(program, |p| matches!(p, Probe::Known(..)));
+        thread::sleep(Duration::from_millis(100));
+        assert!(matches!(state(program), Probe::Known(true, _)));
+    }
+
+    // The probe asks again by itself: a new answer replaces the old one,
+    // and a refresh that fails drops it until it is read again.
+    #[test]
+    fn a_known_help_answer_is_asked_again() {
         let program = Path::new("no-such-claude-for-the-refresh-test");
-        let flag = "--forward-subagent-text";
-        let failed: fn(&Path) -> Option<String> = |_| None;
-        let lists: fn(&Path) -> Option<String> = |_| Some("  --forward-subagent-text".into());
-        let drops: fn(&Path) -> Option<String> = |_| Some("  --resume <id>".into());
-        assert_eq!(probe_later(program, flag, RETRY, REFRESH, lists), None);
-        assert!(matches!(settled(program, flag), Probe::Known(true, _)));
-        // While it is young, nothing is asked.
-        assert_eq!(
-            probe_later(program, flag, RETRY, REFRESH, drops),
-            Some(true)
-        );
-        assert!(matches!(settled(program, flag), Probe::Known(true, _)));
-        // Once old, it is no answer while it is asked again.
-        assert_eq!(
-            probe_later(program, flag, RETRY, Duration::ZERO, drops),
-            None
-        );
-        assert!(matches!(settled(program, flag), Probe::Known(false, _)));
-        assert_eq!(help_answer(program, flag), Some(false));
-        // A refresh that cannot read --help drops what was known.
-        assert_eq!(
-            probe_later(program, flag, RETRY, Duration::ZERO, failed),
-            None
-        );
-        assert!(matches!(settled(program, flag), Probe::Failed(_)));
-        assert_eq!(help_answer(program, flag), None);
+        let timing = Timing {
+            every: Duration::ZERO,
+            retry: Duration::ZERO,
+            valid: REFRESH,
+        };
+        let asks = scripted(program, timing);
+        asks.send(Some(LISTS)).unwrap();
+        wait_for(program, |p| matches!(p, Probe::Known(true, _)));
+        asks.send(Some(DROPS)).unwrap();
+        wait_for(program, |p| matches!(p, Probe::Known(false, _)));
+        assert_eq!(help_answer(program, FLAG), Some(false));
+        asks.send(None).unwrap();
+        wait_for(program, |p| matches!(p, Probe::Failed));
+        assert_eq!(help_answer(program, FLAG), None);
+        asks.send(Some(LISTS)).unwrap();
+        wait_for(program, |p| matches!(p, Probe::Known(true, _)));
+        assert_eq!(help_answer(program, FLAG), Some(true));
     }
 
-    // A yes that is old and cannot be read again is not trusted for
-    // another ten minutes: it is withheld, and asked again after the
-    // retry time.
+    // An answer past its time is withheld while the next --help has not
+    // answered; a launch after the refresh time has it again as soon as a
+    // background refresh succeeds, with no launch to start it.
     #[test]
-    fn an_old_yes_is_not_renewed_by_a_failed_refresh() {
-        let program = Path::new("no-such-claude-for-the-stale-yes-test");
-        let flag = "--forward-subagent-text";
-        let failed: fn(&Path) -> Option<String> = |_| None;
-        let lists: fn(&Path) -> Option<String> = |_| Some("  --forward-subagent-text".into());
-        assert_eq!(probe_later(program, flag, RETRY, REFRESH, lists), None);
-        assert!(matches!(settled(program, flag), Probe::Known(true, _)));
-        // Old now: withheld while asked again, and the refresh fails.
-        assert_eq!(
-            probe_later(program, flag, RETRY, Duration::ZERO, failed),
-            None
-        );
-        assert!(matches!(settled(program, flag), Probe::Failed(_)));
-        assert_eq!(help_answer(program, flag), None);
-        // Not asked again within the retry time, and still no answer.
-        assert_eq!(probe_later(program, flag, RETRY, REFRESH, lists), None);
-        assert!(matches!(settled(program, flag), Probe::Failed(_)));
-        // After it, a real answer comes back.
-        assert_eq!(
-            probe_later(program, flag, Duration::ZERO, REFRESH, lists),
-            None
-        );
-        assert!(matches!(settled(program, flag), Probe::Known(true, _)));
+    fn a_launch_after_the_refresh_time_gets_the_refreshed_answer() {
+        let program = Path::new("no-such-claude-for-the-withheld-test");
+        let valid = Duration::from_millis(100);
+        let timing = Timing {
+            every: Duration::ZERO,
+            retry: Duration::ZERO,
+            valid,
+        };
+        let asks = scripted(program, timing);
+        asks.send(Some(LISTS)).unwrap();
+        wait_for(program, |p| matches!(p, Probe::Known(true, _)));
+        // The next --help waits for the test: the answer only ages.
+        thread::sleep(valid * 2);
+        assert_eq!(answer(program, FLAG, valid), None);
+        asks.send(Some(LISTS)).unwrap();
+        let start = Instant::now();
+        while answer(program, FLAG, valid).is_none() {
+            assert!(start.elapsed() < Duration::from_secs(10), "no refresh");
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(answer(program, FLAG, valid), Some(true));
     }
 
     /// The names `scrub_env` removes when H7's environment has `vars`.
@@ -1157,29 +1218,6 @@ mod tests {
             removed(&command),
             ["CLAUDECODE", "Claude_Code_Effort_Level"]
         );
-    }
-
-    // An old answer is no answer while it is asked again.
-    #[test]
-    fn an_old_answer_is_withheld_while_it_is_asked_again() {
-        let program = Path::new("no-such-claude-for-the-withheld-test");
-        let flag = "--forward-subagent-text";
-        let lists: fn(&Path) -> Option<String> = |_| Some("  --forward-subagent-text".into());
-        let slow: fn(&Path) -> Option<String> = |_| {
-            thread::sleep(Duration::from_millis(500));
-            Some("  --forward-subagent-text".into())
-        };
-        assert_eq!(probe_later(program, flag, RETRY, REFRESH, lists), None);
-        assert!(matches!(settled(program, flag), Probe::Known(true, _)));
-        assert_eq!(help_answer(program, flag), Some(true));
-        assert_eq!(
-            probe_later(program, flag, RETRY, Duration::ZERO, slow),
-            None
-        );
-        assert_eq!(help_answer(program, flag), None);
-        assert_eq!(probe_later(program, flag, RETRY, REFRESH, lists), None);
-        assert!(matches!(settled(program, flag), Probe::Known(true, _)));
-        assert_eq!(help_answer(program, flag), Some(true));
     }
 
     #[test]

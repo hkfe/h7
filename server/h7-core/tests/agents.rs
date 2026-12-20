@@ -7,6 +7,7 @@ const SUBAGENTS: &str = include_str!("../../h7-claude/tests/fixtures/subagents.j
 const BACKGROUND: &str = include_str!("../../h7-claude/tests/fixtures/subagents_background.jsonl");
 const FORKED_SKILL: &str =
     include_str!("../../h7-claude/tests/fixtures/subagents_forked_skill.jsonl");
+const NESTED: &str = include_str!("../../h7-claude/tests/fixtures/subagents_nested.jsonl");
 
 fn events() -> Vec<Event> {
     parse(SUBAGENTS)
@@ -97,6 +98,42 @@ fn a_forked_skills_forwarded_text_leaves_no_agent_running() {
     assert!(own.contains(&Event::Text {
         text: "Two issues: a missing test and a stale comment.".into()
     }));
+}
+
+// A Task inside a Task, or inside a forked skill, is answered within its
+// parent's stream. Its agent stayed running until claude exited: the
+// session never slept and deferred effort changes meanwhile.
+#[test]
+fn a_nested_agent_ends_with_its_result_in_its_parents_stream() {
+    let mut agents = Agents::default();
+    let mut inner_ran = false;
+    for (i, event) in parse(NESTED).iter().enumerate() {
+        agents.fold(event, 1000 + i as u64);
+        inner_ran |=
+            (agents.list().iter()).any(|a| a.id == "toolu_inner" && a.state == AgentState::Running);
+    }
+    assert!(inner_ran);
+    assert!(!agents.active());
+    let ended: Vec<(String, AgentState, Option<String>)> = (agents.list().into_iter())
+        .map(|a| (a.id, a.state, a.result))
+        .collect();
+    let done = |id: &str, result: Option<&str>| {
+        (id.to_string(), AgentState::Done, result.map(String::from))
+    };
+    assert_eq!(
+        ended,
+        [
+            done("toolu_outer", Some("The repo is small.")),
+            done("toolu_inner", Some("The tests cover the parser.")),
+            done("forked-command-9c1d", None),
+            done("toolu_skilltask", Some("The docs are current.")),
+        ]
+    );
+    // The child's result is still one of its parent's events.
+    let (_, outer) = agents.get("toolu_outer").unwrap();
+    assert!(
+        (outer.iter()).any(|e| matches!(e, Event::ToolResult { id, .. } if id == "toolu_inner"))
+    );
 }
 
 #[test]

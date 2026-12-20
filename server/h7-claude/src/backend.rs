@@ -53,7 +53,8 @@ impl ClaudeBackend {
     }
 
     /// When on, starts the `--help` probe for the flag on a thread of its
-    /// own, so that chats started after its answer get it. The server
+    /// own, which asks again every five minutes for the life of the
+    /// server, so that chats started after its answer get it. The server
     /// calls this once at startup; off, `--help` never runs.
     pub fn start_probe(&self) {
         if self.forward_subagent_text {
@@ -87,7 +88,7 @@ impl ClaudeBackend {
     /// and this `claude --help` lists it. It never waits for `--help` (a
     /// launch can run under a session's lock): the probe runs on a thread
     /// of its own, started by [`ClaudeBackend::start_probe`] or else by the
-    /// first launch, and again in the background once its answer is old.
+    /// first launch, that keeps the answer fresh; launches only read it.
     /// A launch before it has answered goes without the flag.
     fn forwards_subagent_text(&self) -> bool {
         self.forward_subagent_text

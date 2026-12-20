@@ -3,7 +3,8 @@
 //!
 //! A subagent starts with a `Task` (or `Agent`) tool call; what it does
 //! arrives as [`Event::Nested`] events under that call's id; it ends with
-//! the call's result. One started with `run_in_background` gets its
+//! the call's result (in its parent's stream, for a Task inside a Task or
+//! inside a forked skill). One started with `run_in_background` gets its
 //! call's result at once, a launch notice: it works on, and ends with the
 //! CLI's task notification ([`Event::TaskEnded`]). While one of its
 //! approvals or questions is open it is waiting. Its todos are its latest
@@ -361,6 +362,18 @@ impl Agents {
         }
         if let Some(call) = owned {
             self.owners.insert(call, parent.into());
+        }
+        // A subagent's own Task (or a forked skill's) is answered in its
+        // parent's stream: that ends the child agent.
+        if let Event::ToolResult {
+            id,
+            output,
+            is_error,
+        } = event
+            && id != parent
+            && self.entry(id).is_some()
+        {
+            changes.extend(self.end(id, output, *is_error, now_ms));
         }
         changes
     }
