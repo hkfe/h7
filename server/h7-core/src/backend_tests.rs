@@ -553,8 +553,8 @@ fn interrupts(handle: &h7_backend::fake::Handle) -> usize {
     calls.iter().filter(|c| **c == Call::Interrupt).count()
 }
 
-/// Hooks that deny each request after a delay (under the hooks'
-/// deadline, so none is shown): their checks overlap
+/// Hooks that deny each request after a delay (well under the hooks'
+/// deadline, so none is shown even on a slow runner): their checks overlap
 /// while the turn keeps making tool calls. The first check is sent on.
 struct SlowDenies(Duration, Sender<()>);
 
@@ -589,7 +589,7 @@ fn hook_checks_after_a_held_interrupt_do_not_hold_it_for_ever() {
     let fake = FakeBackend::new("fake");
     let (session, events) = stuck(&fake, Duration::from_millis(100));
     let (asked, checks) = mpsc::channel();
-    session.set_policy(Arc::new(SlowDenies(Duration::from_millis(200), asked)));
+    session.set_policy(Arc::new(SlowDenies(Duration::from_millis(50), asked)));
     let handle = fake.handles()[0].clone();
     ask(&handle, "r0", None);
     checks.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -603,7 +603,7 @@ fn hook_checks_after_a_held_interrupt_do_not_hold_it_for_ever() {
         {
             n += 1;
             ask(&calls, &format!("r{n}"), None);
-            std::thread::sleep(Duration::from_millis(20));
+            std::thread::sleep(Duration::from_millis(10));
         }
     });
     until(&events, |e| matches!(e, Event::Ended { .. }));
