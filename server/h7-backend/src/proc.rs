@@ -61,23 +61,29 @@ pub fn on_path(name: &str, windows: bool, path: Option<OsString>) -> std::io::Re
 }
 
 /// `path` with its relative folders made absolute from `cwd`, the folder
-/// a program runs in, as Unix's own lookup takes them (an empty one is
-/// `cwd` itself). For [`find`], which skips relative folders.
+/// a program runs in, as the system's own lookup takes them (on Unix an
+/// empty one is `cwd` itself; Windows skips it). For [`find`], which
+/// skips relative folders.
 pub fn from_folder(path: &std::ffi::OsStr, cwd: &std::path::Path) -> OsString {
-    let dirs = std::env::split_paths(path).map(|d| match d.is_absolute() {
-        true => d,
-        false => cwd.join(d),
-    });
+    let dirs = (std::env::split_paths(path))
+        .filter(|d| !(cfg!(windows) && d.as_os_str().is_empty()))
+        .map(|d| match d.is_absolute() {
+            true => d,
+            false => cwd.join(d),
+        });
     std::env::join_paths(dirs).unwrap_or_else(|_| path.to_os_string())
 }
 
 /// Where `name` is on `path`, walked in order, as the system would run
 /// it: on Windows the first folder with `name.exe` or else `name.cmd`
 /// (npm installs CLIs as `.cmd` shims, which Windows does not find by a
-/// bare name); elsewhere the first with an executable `name`. Only
-/// absolute folders count.
+/// bare name), or with `name` itself when it has an extension
+/// (`claude.exe`); elsewhere the first with an executable `name`. Only
+/// absolute folders count (see [`from_folder`]).
 pub fn find(name: &str, windows: bool, path: &std::ffi::OsStr) -> Option<PathBuf> {
-    let names: Vec<String> = if windows {
+    let names: Vec<String> = if windows && std::path::Path::new(name).extension().is_some() {
+        vec![name.to_string()]
+    } else if windows {
         vec![format!("{name}.exe"), format!("{name}.cmd")]
     } else {
         vec![name.to_string()]
@@ -86,6 +92,12 @@ pub fn find(name: &str, windows: bool, path: &std::ffi::OsStr) -> Option<PathBuf
         .filter(|d| d.is_absolute())
         .flat_map(|d| names.iter().map(move |n| d.join(n)).collect::<Vec<_>>())
         .find(|file| file.is_file() && (windows || executable(file)))
+}
+
+/// Whether `file` is a program this user may run: a file, executable for
+/// them elsewhere than Windows (as [`find`] checks it).
+pub fn runnable(file: &std::path::Path) -> bool {
+    file.is_file() && executable(file)
 }
 
 /// Whether this user may run `file`: a file only its owner or group may
@@ -141,6 +153,13 @@ mod tests {
         std::fs::write(npm.join("gemini.exe"), "").unwrap();
         let path = std::env::join_paths([&npm]).unwrap();
         assert_eq!(find("gemini", true, &path), Some(npm.join("gemini.exe")));
+        // A name with its extension: that file alone, never `.exe` added.
+        let path = std::env::join_paths([&bin, &npm]).unwrap();
+        assert_eq!(
+            find("gemini.cmd", true, &path),
+            Some(npm.join("gemini.cmd"))
+        );
+        assert_eq!(find("gemini.bat", true, &path), None);
         // Not on this PATH: nothing found, never another one.
         let path = std::env::join_paths([dir.join("none")]).unwrap();
         assert_eq!(find("gemini", true, &path), None);
@@ -166,8 +185,18 @@ mod tests {
         let cwd = std::path::absolute("work").unwrap();
         let usr = std::path::absolute("/usr/bin").unwrap();
         let path = std::env::join_paths([PathBuf::from("node_modules/.bin"), usr.clone()]).unwrap();
-        let want = std::env::join_paths([cwd.join("node_modules/.bin"), usr]).unwrap();
+        let want = std::env::join_paths([cwd.join("node_modules/.bin"), usr.clone()]).unwrap();
         assert_eq!(from_folder(&path, &cwd), want);
+        // An empty folder: the launch folder on Unix; Windows skips it.
+        let path = std::env::join_paths([PathBuf::new(), usr.clone()]).unwrap();
+        let want = match cfg!(windows) {
+            true => std::env::join_paths([usr]).unwrap(),
+            false => std::env::join_paths([cwd, usr]).unwrap(),
+        };
+        assert_eq!(
+            from_folder(&path, &std::path::absolute("work").unwrap()),
+            want
+        );
     }
 
     #[cfg(unix)]

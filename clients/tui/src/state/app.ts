@@ -263,7 +263,8 @@ export class App {
   private idleSent = new Set<string>()
   /** When each screen last had its `tick`. */
   private ticked = new Map<string, number>()
-  private uiLoaded = false
+  /** The folders whose theme, keys and trust question were asked for. */
+  private uiLoaded = new Set<string>()
   quit = false
   /** What takes the keys (see `front`), and the card on top, as last seen. */
   private frontKey = ""
@@ -838,11 +839,11 @@ export class App {
 
   // Sessions.
 
-  /** The folder's theme and keys from the server's scripts. */
-  async loadUi() {
-    this.uiLoaded = true
+  /** Folder `cwd`'s theme and keys from the server's scripts, and the question whether to trust it (its scripts, Claude settings and `.h7/env.toml`). */
+  async loadUi(cwd = this.cwd) {
+    this.uiLoaded.add(cwd)
     try {
-      const { pieces } = await this.server.request({ type: "ui.load", cwd: this.cwd })
+      const { pieces } = await this.server.request({ type: "ui.load", cwd })
       for (const item of pieces) this.piece({ type: "ui", ui_id: item.ui_id, piece: item.piece })
       this.changed()
     } catch {
@@ -850,9 +851,10 @@ export class App {
     }
   }
 
-  /** Opens a chat, or a new one without `chatId`. */
+  /** Opens a chat, or a new one without `chatId`. A chat in another folder asks for that folder's too, so the user is asked to trust it. */
   async open(chatId?: string, cwd = this.cwd) {
-    if (!this.uiLoaded) await this.loadUi()
+    if (!this.uiLoaded.has(this.cwd)) await this.loadUi()
+    if (!this.uiLoaded.has(cwd)) await this.loadUi(cwd)
     await this.attach({ type: "session.open", cwd, ...(chatId ? { chat_id: chatId } : {}) })
   }
 

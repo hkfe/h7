@@ -39,6 +39,9 @@ pub struct Launch {
     /// variable, `None` removes it (the thread's environment, see
     /// `h7_core::env`).
     pub env: BTreeMap<String, Option<String>>,
+    /// The program to run, found by [`Backend::program_for`] before the
+    /// spawn; `None`: the backend finds it at the spawn.
+    pub program: Option<PathBuf>,
 }
 
 /// Whether a backend's CLI is there and usable. Finding out never opens
@@ -66,6 +69,13 @@ pub trait Backend: Send + Sync {
     /// Starts its CLI for one chat. Its events arrive on the receiver and
     /// end with [`Event::Ended`] when the process exits.
     fn spawn(&self, launch: &Launch) -> io::Result<(Box<dyn Driver>, Receiver<Event>)>;
+    /// The program `launch` runs, when finding it reads the disk (a bare
+    /// name looked up on the launch's PATH). A session asks it off its
+    /// lock, so a drive that does not answer never holds the session, and
+    /// puts the answer in [`Launch::program`]. `None`: nothing to find.
+    fn program_for(&self, _launch: &Launch) -> io::Result<Option<PathBuf>> {
+        Ok(None)
+    }
     /// Whether it can start in a folder the user has not trusted without
     /// reading that folder's own agent config. False until a backend
     /// proves it, so untrusted folders are refused.

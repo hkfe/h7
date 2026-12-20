@@ -47,6 +47,8 @@ pub const ALLOW: &[&str] = &[
     "NVM_BIN",
     "NVM_DIR",
     "NVM_INC",
+    "NVM_HOME",
+    "NVM_SYMLINK",
     "VOLTA_HOME",
     "FNM_MULTISHELL_PATH",
     // Others
@@ -107,6 +109,11 @@ pub struct ThreadEnv {
     /// pins a Node of its own (see [`launch`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub volta_node: Option<PathBuf>,
+    /// The folder of Volta's default npm, when the user pinned one
+    /// (`volta install npm@10`): put before `volta_node`, whose folder
+    /// has the npm bundled with that Node.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volta_npm: Option<PathBuf>,
 }
 
 impl ThreadEnv {
@@ -133,30 +140,52 @@ impl ThreadEnv {
             .collect();
         ThreadEnv {
             vars,
-            volta_node: None,
+            ..ThreadEnv::default()
         }
     }
 
-    /// It with its Node pinned to the version it runs now: fnm's, a
-    /// linked folder's (nvm-windows) and Volta's default. This reads the
-    /// disk: each PATH folder until one has a `node`.
-    pub fn pinned(mut self) -> ThreadEnv {
+    /// It with its Node pinned to the version it runs now: fnm's,
+    /// nvm-windows' and Volta's default. This reads the disk: each PATH
+    /// folder until one has a `node`.
+    pub fn pinned(self) -> ThreadEnv {
+        self.pinned_with(&|name| std::env::var(name).ok())
+    }
+
+    /// [`ThreadEnv::pinned`], with `server` reading the server's own
+    /// variables (Windows' `LOCALAPPDATA`, under which Volta lives when
+    /// `VOLTA_HOME` is not set).
+    fn pinned_with(mut self, server: &dyn Fn(&str) -> Option<String>) -> ThreadEnv {
         self.pin_fnm();
         self.pin_linked_node();
-        self.volta_node = self.volta_shim_first().and_then(|h| volta_default(&h));
+        let volta = self
+            .volta_shim_first(server)
+            .and_then(|h| volta_default(&h));
+        self.volta_node = volta.as_ref().map(|(node, _)| node.clone());
+        self.volta_npm = volta.and_then(|(_, npm)| npm);
         self
     }
 
     /// [`ThreadEnv::pinned`], in a thread of its own, waited for at most
     /// `limit`: a PATH folder on a drive that does not answer never holds
-    /// the caller longer. Past `limit`, the environment as it is.
+    /// the caller longer. Past `limit`, the environment as it is: fnm's
+    /// link stays on its PATH, which works while the shell that made it
+    /// lives, and `/info` says so (see [`describe`]).
     pub fn pinned_within(self, limit: std::time::Duration) -> ThreadEnv {
+        self.pinned_by(limit, ThreadEnv::pinned)
+    }
+
+    /// [`ThreadEnv::pinned_within`], pinned by `pin`.
+    fn pinned_by(
+        self,
+        limit: std::time::Duration,
+        pin: impl FnOnce(ThreadEnv) -> ThreadEnv + Send + 'static,
+    ) -> ThreadEnv {
         let (tx, rx) = std::sync::mpsc::channel();
         let copy = self.clone();
         let spawned = std::thread::Builder::new()
             .name("h7-env-pin".into())
             .spawn(move || {
-                let _ = tx.send(copy.pinned());
+                let _ = tx.send(pin(copy));
             });
         match spawned {
             Ok(_) => rx.recv_timeout(limit).unwrap_or(self),
@@ -166,10 +195,17 @@ impl ThreadEnv {
 
     /// Volta's home, when the first PATH folder with a `node` is Volta's
     /// shims: its `bin` (Unix), or a folder with `volta-shim` (Windows
-    /// puts it in `Program Files\Volta`). `None` when another Node (nvm's,
-    /// say) comes first, or Volta's is not on PATH at all.
-    fn volta_shim_first(&self) -> Option<PathBuf> {
-        let home = PathBuf::from(self.get("VOLTA_HOME")?);
+    /// puts it in `Program Files\Volta`). The home is `VOLTA_HOME`, else
+    /// on Windows Volta's own default, `%LOCALAPPDATA%\Volta` (`server`
+    /// reads it). `None` when another Node (nvm's, say) comes first, or
+    /// Volta's is not on PATH at all. A relative folder is skipped here:
+    /// a launch checks it from the thread's folder (see [`launch`]).
+    fn volta_shim_first(&self, server: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
+        let home = match self.get("VOLTA_HOME") {
+            Some(home) => PathBuf::from(home),
+            None if cfg!(windows) => PathBuf::from(server("LOCALAPPDATA")?).join("Volta"),
+            None => return None,
+        };
         let first =
             (std::env::split_paths(self.get("PATH")?)).find(|d| d.is_absolute() && has_node(d))?;
         let shim = if cfg!(windows) {
@@ -180,14 +216,19 @@ impl ThreadEnv {
         (first == home.join("bin") || first.join(shim).is_file()).then_some(home)
     }
 
-    /// A Node reached through a linked folder, pinned: nvm-windows'
-    /// `C:\Program Files\nodejs` is one link for every shell, which
-    /// `nvm use` points at another version. The first PATH folder with a
-    /// `node` gets the folder it points at now, if that folder names a
-    /// Node version (`.../v20.11.0`). A folder that is no link stays as it
-    /// is, and so does one that names no version: a Nix profile's points
-    /// at one generation, which a rebuild replaces.
+    /// nvm-windows' Node, pinned: its `NVM_SYMLINK` (`C:\Program
+    /// Files\nodejs`) is one link for every shell, which `nvm use` points
+    /// at another version under `NVM_HOME`. When the first PATH folder
+    /// with a `node` is that link, or a link into `NVM_HOME`, it gets the
+    /// version's folder the link points at now. Any other link stays as
+    /// it is: Homebrew's `opt/node@20` and Scoop's `nodejs\current` point
+    /// at a version folder that an upgrade deletes, and a Nix profile's at
+    /// a generation a rebuild replaces. A relative folder is skipped: the
+    /// folder is changed in place, so one before it still comes first.
     fn pin_linked_node(&mut self) {
+        let link = self.get("NVM_SYMLINK").map(PathBuf::from);
+        let home = (self.get("NVM_HOME").map(PathBuf::from))
+            .map(|h| std::fs::canonicalize(&h).map(plain).unwrap_or(h));
         let Some((_, path)) = (self.vars.iter_mut()).find(|(k, _)| same_name(k, "PATH")) else {
             return;
         };
@@ -199,9 +240,12 @@ impl ThreadEnv {
             return;
         };
         let real = plain(real);
+        let nvms = link.is_some_and(|l| same_folder(&l, first))
+            || home.is_some_and(|h| real.starts_with(h));
         // A folder that is no link, or a network folder, keeps the name
         // the shell gave it.
-        if real == *first
+        if !nvms
+            || real == *first
             || real.to_str().is_none_or(|r| r.starts_with(r"\\"))
             || version_in(&real).is_none()
         {
@@ -255,15 +299,31 @@ impl ThreadEnv {
     }
 }
 
-/// Whether folder `dir` has a `node` program.
+/// Whether folder `dir` has a `node` program this user may run.
 fn has_node(dir: &Path) -> bool {
-    dir.join(if cfg!(windows) { "node.exe" } else { "node" })
-        .is_file()
+    h7_backend::proc::runnable(&dir.join(if cfg!(windows) { "node.exe" } else { "node" }))
 }
 
-/// The folder of Volta's default Node, from its `tools/user/platform.json`
-/// under `home`, if that Node is installed.
-fn volta_default(home: &Path) -> Option<PathBuf> {
+/// Whether `a` and `b` name the same folder: without case on Windows,
+/// and either with a trailing separator.
+fn same_folder(a: &Path, b: &Path) -> bool {
+    let text = |p: &Path| {
+        let text = p.to_string_lossy();
+        let text = text.trim_end_matches(['/', '\\']).to_string();
+        if cfg!(windows) {
+            text.to_ascii_lowercase()
+        } else {
+            text
+        }
+    };
+    text(a) == text(b)
+}
+
+/// The folders of Volta's default Node and, if the user pinned one, of
+/// its default npm, from its `tools/user/platform.json` under `home`, if
+/// they are installed. An npm pin that is not installed gives no Node
+/// either: the Node folder's own npm would replace the one pinned.
+fn volta_default(home: &Path) -> Option<(PathBuf, Option<PathBuf>)> {
     let text = std::fs::read_to_string(home.join("tools/user/platform.json")).ok()?;
     let platform: serde_json::Value = serde_json::from_str(&text).ok()?;
     let version = platform.pointer("/node/runtime")?.as_str()?;
@@ -276,7 +336,44 @@ fn volta_default(home: &Path) -> Option<PathBuf> {
     } else {
         image.join("bin")
     };
-    has_node(&bin).then_some(bin)
+    if !has_node(&bin) {
+        return None;
+    }
+    let npm = match platform.pointer("/node/npm").and_then(|v| v.as_str()) {
+        None => None,
+        Some(npm) => Some(volta_npm(home, npm)?),
+    };
+    Some((bin, npm))
+}
+
+/// The folder of Volta's npm `version` under `home`, if it is installed.
+fn volta_npm(home: &Path, version: &str) -> Option<PathBuf> {
+    if !is_version(&format!("v{version}")) {
+        return None;
+    }
+    let bin = home.join("tools/image/npm").join(version).join("bin");
+    let npm = if cfg!(windows) { "npm.cmd" } else { "npm" };
+    h7_backend::proc::runnable(&bin.join(npm)).then_some(bin)
+}
+
+/// Whether, for a thread in `cwd`, a relative PATH folder with a `node`
+/// comes before the first absolute one: `path` walked in order, relative
+/// folders from `cwd` (as the CLI, which runs there, takes them).
+fn relative_node_first(path: &str, cwd: &Path) -> bool {
+    let cwd = std::path::absolute(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    for dir in std::env::split_paths(path) {
+        if dir.as_os_str().is_empty() && cfg!(windows) {
+            continue;
+        }
+        if dir.is_absolute() {
+            if has_node(&dir) {
+                return false;
+            }
+        } else if has_node(&cwd.join(&dir)) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Whether the project of a thread in `cwd` pins its own Node for Volta:
@@ -393,9 +490,15 @@ pub fn launch(
         for (k, v) in &kept.vars {
             set(&mut out, k, Some(v.clone()));
         }
-        // Volta's default Node as it was, unless the project pins one.
-        if let Some(node) = kept.volta_node.as_ref().filter(|_| !volta_project(cwd)) {
-            put_first(&mut out, vec![node.clone()], server);
+        // Volta's default Node (and npm) as it was, unless the project
+        // pins one, or a relative folder (`node_modules/.bin`) has a Node
+        // that comes first.
+        if let Some(node) = (kept.volta_node.as_ref())
+            .filter(|_| !volta_project(cwd))
+            .filter(|_| !(kept.get("PATH")).is_some_and(|p| relative_node_first(p, cwd)))
+        {
+            let first = kept.volta_npm.iter().chain([node]).cloned().collect();
+            put_first(&mut out, first, server);
         }
     }
     if let Folder::Loaded(env) = folder {
@@ -430,8 +533,13 @@ fn put_first(out: &mut Changes, dirs: Vec<PathBuf>, server: &dyn Fn(&str) -> Opt
 /// relative ones from `cwd`, made absolute (a CLI runs in `cwd`, and
 /// would take a relative folder from there again).
 fn folder_path(env: &FolderEnv, cwd: &Path) -> Vec<PathBuf> {
-    let cwd = std::path::absolute(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    let cwd = absolute(cwd);
     env.path.iter().map(|p| cwd.join(p)).collect()
+}
+
+/// `dir` made absolute, from the server's folder; as it is if it cannot be.
+fn absolute(dir: &Path) -> PathBuf {
+    std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf())
 }
 
 /// `name`'s change in `changes`, and the name it has there.
@@ -487,7 +595,14 @@ pub fn describe(
         _ => lines.push("PATH: the server's".to_string()),
     }
     lines.push(format!("Python: {}", python(&get)));
-    lines.push(format!("Node: {}", node(&get)));
+    lines.push(format!("Node: {}", node(&get, cwd)));
+    if kept.is_some_and(|k| k.get("FNM_MULTISHELL_PATH").is_some()) {
+        lines.push(
+            "fnm: not pinned, its PATH has the link of the shell that opened the thread, \
+             which goes with that shell"
+                .to_string(),
+        );
+    }
     if let Some(kept) = kept {
         let others: Vec<&str> = (kept.vars.keys())
             .map(String::as_str)
@@ -534,13 +649,21 @@ fn python(get: &dyn Fn(&str) -> Option<String>) -> String {
     "from PATH".to_string()
 }
 
-/// The Node a launch runs: the first PATH folder that has one, with its
-/// version when the folder tells it (`.../versions/node/v20.11.0/bin`)
-/// and the manager that put it there. `get` reads its variables.
-fn node(get: &dyn Fn(&str) -> Option<String>) -> String {
+/// The Node a launch in `cwd` runs: the first PATH folder that has one
+/// (a relative one from `cwd`), with its version when the folder tells
+/// it (`.../versions/node/v20.11.0/bin`) and the manager that put it
+/// there. `get` reads its variables.
+fn node(get: &dyn Fn(&str) -> Option<String>, cwd: &Path) -> String {
     let nvm = get("NVM_BIN").map(PathBuf::from);
-    let volta = get("VOLTA_HOME").map(PathBuf::from);
-    for dir in (get("PATH").iter()).flat_map(std::env::split_paths) {
+    let volta = get("VOLTA_HOME").map(PathBuf::from).or_else(|| {
+        (cfg!(windows))
+            .then(|| get("LOCALAPPDATA"))
+            .flatten()
+            .map(|d| PathBuf::from(d).join("Volta"))
+    });
+    let path = get("PATH")
+        .map(|p| h7_backend::proc::from_folder(std::ffi::OsStr::new(&p), &absolute(cwd)));
+    for dir in (path.iter()).flat_map(std::env::split_paths) {
         // A folder whose Node was removed: a later one runs.
         if !has_node(&dir) {
             continue;
@@ -907,6 +1030,12 @@ mod tests {
 
     /// Volta's home in `dir`, its default Node `version`, installed.
     fn volta_default_is(dir: &Path, version: &str) -> PathBuf {
+        volta_defaults_are(dir, version, None)
+    }
+
+    /// Volta's home in `dir`, its default Node `version` and npm `npm`
+    /// (`volta install npm@10`), installed.
+    fn volta_defaults_are(dir: &Path, version: &str, npm: Option<&str>) -> PathBuf {
         let image = dir.join("tools/image/node").join(version);
         let bin = if cfg!(windows) {
             image
@@ -915,7 +1044,8 @@ mod tests {
         };
         node_in(&bin);
         std::fs::create_dir_all(dir.join("tools/user")).unwrap();
-        let platform = format!(r#"{{"node":{{"runtime":"{version}","npm":null}}}}"#);
+        let npm = npm.map_or("null".to_string(), |v| format!("\"{v}\""));
+        let platform = format!(r#"{{"node":{{"runtime":"{version}","npm":{npm}}}}}"#);
         std::fs::write(dir.join("tools/user/platform.json"), platform).unwrap();
         bin
     }
@@ -994,6 +1124,107 @@ mod tests {
     }
 
     #[test]
+    fn voltas_npm_pin_comes_before_its_node() {
+        let (_dir, root) = real_temp();
+        let home = root.join("volta");
+        let shims = home.join("bin");
+        node_in(&shims);
+        let path = joined(&[shims.to_str().unwrap(), "/usr/bin"]);
+        let capture = || {
+            ThreadEnv::capture(shell(&[
+                ("PATH", path.as_str()),
+                ("VOLTA_HOME", home.to_str().unwrap()),
+            ]))
+        };
+        // `volta install npm@10.8.0`, not installed (yet): no Node pin,
+        // whose folder's bundled npm would win.
+        let v20 = volta_defaults_are(&home, "20.11.0", Some("10.8.0"));
+        let kept = capture();
+        assert_eq!(
+            (kept.volta_node.clone(), kept.volta_npm.clone()),
+            (None, None)
+        );
+        // Installed: its folder first, then the Node's.
+        let npm = home.join("tools/image/npm").join("10.8.0").join("bin");
+        std::fs::create_dir_all(&npm).unwrap();
+        let file = npm.join(if cfg!(windows) { "npm.cmd" } else { "npm" });
+        std::fs::write(&file, "").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let kept = capture();
+        assert_eq!(kept.volta_npm, Some(npm.clone()));
+        let out = launch(Some(&kept), &Folder::None, &root, &bare);
+        let want = joined(&[
+            npm.to_str().unwrap(),
+            v20.to_str().unwrap(),
+            shims.to_str().unwrap(),
+            "/usr/bin",
+        ]);
+        assert_eq!(out["PATH"].as_deref(), Some(want.as_str()));
+    }
+
+    #[test]
+    fn a_relative_folder_with_node_before_voltas_shims_wins() {
+        let (_dir, root) = real_temp();
+        let home = root.join("volta");
+        let v20 = volta_default_is(&home, "20.11.0");
+        let shims = home.join("bin");
+        node_in(&shims);
+        let rel = Path::new("node_modules").join(".bin");
+        let path = joined(&[rel.to_str().unwrap(), shims.to_str().unwrap(), "/usr/bin"]);
+        let kept = ThreadEnv::capture(shell(&[
+            ("PATH", path.as_str()),
+            ("VOLTA_HOME", home.to_str().unwrap()),
+        ]));
+        assert!(kept.volta_node.is_some());
+        // A project without a Node of its own there: Volta's default.
+        let work = root.join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let out = launch(Some(&kept), &Folder::None, &work, &bare);
+        let got = std::env::split_paths(out["PATH"].as_deref().unwrap()).next();
+        assert_eq!(got, Some(v20));
+        // One with its own Node there: it runs, from the thread's folder.
+        node_in(&work.join(&rel));
+        let out = launch(Some(&kept), &Folder::None, &work, &bare);
+        assert_eq!(out["PATH"].as_deref(), Some(path.as_str()));
+        let lines = describe(Some(&kept), &out, &Folder::None, &work, &bare);
+        let want = format!("Node: from {}", work.join(&rel).display());
+        assert!(lines.contains(&want), "{lines:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_node_this_user_cannot_run_is_skipped() {
+        use std::os::unix::fs::PermissionsExt;
+        // No execute bit at all: not even root may run it.
+        let (_dir, root) = real_temp();
+        let home = root.join("volta");
+        volta_default_is(&home, "20.11.0");
+        let shims = home.join("bin");
+        node_in(&shims);
+        let stale = root.join("stale");
+        std::fs::create_dir_all(&stale).unwrap();
+        std::fs::write(stale.join("node"), "").unwrap();
+        std::fs::set_permissions(stale.join("node"), std::fs::Permissions::from_mode(0o644))
+            .unwrap();
+        let path = joined(&[stale.to_str().unwrap(), shims.to_str().unwrap()]);
+        let kept = ThreadEnv::capture(shell(&[
+            ("PATH", path.as_str()),
+            ("VOLTA_HOME", home.to_str().unwrap()),
+        ]));
+        assert!(kept.volta_node.is_some());
+        let out = launch(Some(&kept), &Folder::None, &root, &bare);
+        let lines = describe(Some(&kept), &out, &Folder::None, &root, &bare);
+        assert!(
+            lines.contains(&"Node: v20.11.0 (volta)".into()),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
     fn info_skips_a_node_install_that_was_removed() {
         let (_dir, root) = real_temp();
         let nvm = root.join("nvm/versions/node/v20.11.0/bin");
@@ -1013,16 +1244,43 @@ mod tests {
 
     #[test]
     fn a_slow_pin_never_holds_the_caller() {
-        let env = ThreadEnv::allowed(shell(&[("PATH", "/a"), ("GITHUB_TOKEN", "x")]));
+        let env = ThreadEnv::allowed(shell(&[
+            ("PATH", "/a"),
+            ("FNM_MULTISHELL_PATH", "/fnm/1_2"),
+            ("GITHUB_TOKEN", "x"),
+        ]));
         assert_eq!(env.get("GITHUB_TOKEN"), None);
-        // Nothing to pin: the same, pinned in time.
-        let pinned = env
-            .clone()
-            .pinned_within(std::time::Duration::from_secs(10));
-        assert_eq!(pinned, env);
-        // No time at all: as it is.
-        let pinned = env.clone().pinned_within(std::time::Duration::ZERO);
-        assert_eq!(pinned, env);
+        let pinned = |env: ThreadEnv| ThreadEnv {
+            vars: BTreeMap::from([("PATH".to_string(), "/pinned".to_string())]),
+            ..env
+        };
+        // In time: the pinned one.
+        let got = (env.clone()).pinned_by(std::time::Duration::from_secs(10), pinned);
+        assert_eq!(got.get("PATH"), Some("/pinned"));
+        // A pin that takes longer than the limit: as it is, at the limit.
+        let start = std::time::Instant::now();
+        let got = (env.clone()).pinned_by(std::time::Duration::from_millis(50), move |env| {
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            pinned(env)
+        });
+        assert!(start.elapsed() < std::time::Duration::from_secs(2));
+        assert_eq!(got, env);
+        // fnm's link is not pinned then: `/info` says so.
+        let out = launch(Some(&got), &Folder::None, Path::new("/w"), &bare);
+        let lines = describe(Some(&got), &out, &Folder::None, Path::new("/w"), &bare);
+        assert!(
+            lines.iter().any(|l| l.starts_with("fnm: not pinned")),
+            "{lines:?}"
+        );
+        // Pinned, it is not kept, and nothing is said.
+        let lines = describe(
+            Some(&pinned(got)),
+            &out,
+            &Folder::None,
+            Path::new("/w"),
+            &bare,
+        );
+        assert!(!lines.iter().any(|l| l.starts_with("fnm:")), "{lines:?}");
     }
 
     #[cfg(unix)]
@@ -1039,14 +1297,37 @@ mod tests {
         let path = joined(&[profile.join("bin").to_str().unwrap(), "/usr/bin"]);
         let kept = ThreadEnv::capture(shell(&[("PATH", path.as_str())]));
         assert_eq!(kept.get("PATH"), Some(path.as_str()));
-        // One that names a version is pinned.
+        // Homebrew's `opt/node@20`: a link to a version folder that
+        // `brew upgrade` deletes. Left as it is.
+        let cellar = root.join("Cellar/node@20/20.11.0/bin");
+        node_in(&cellar);
+        std::fs::create_dir_all(root.join("opt/node@20")).unwrap();
+        std::os::unix::fs::symlink(&cellar, root.join("opt/node@20/bin")).unwrap();
+        let path = joined(&[root.join("opt/node@20/bin").to_str().unwrap(), "/usr/bin"]);
+        let kept = ThreadEnv::capture(shell(&[("PATH", path.as_str())]));
+        assert_eq!(kept.get("PATH"), Some(path.as_str()));
+        // nvm-windows' link (`NVM_SYMLINK`), or one into its `NVM_HOME`,
+        // is pinned.
         let version = root.join("nvm/v20.11.0");
         node_in(&version);
         std::os::unix::fs::symlink(&version, root.join("nodejs")).unwrap();
         let path = joined(&[root.join("nodejs").to_str().unwrap(), "/usr/bin"]);
-        let kept = ThreadEnv::capture(shell(&[("PATH", path.as_str())]));
         let want = joined(&[version.to_str().unwrap(), "/usr/bin"]);
+        let link = root.join("nodejs");
+        let kept = ThreadEnv::capture(shell(&[
+            ("PATH", path.as_str()),
+            ("NVM_SYMLINK", link.to_str().unwrap()),
+        ]));
         assert_eq!(kept.get("PATH"), Some(want.as_str()));
+        let home = root.join("nvm");
+        let kept = ThreadEnv::capture(shell(&[
+            ("PATH", path.as_str()),
+            ("NVM_HOME", home.to_str().unwrap()),
+        ]));
+        assert_eq!(kept.get("PATH"), Some(want.as_str()));
+        // Without either, the same link stays.
+        let kept = ThreadEnv::capture(shell(&[("PATH", path.as_str())]));
+        assert_eq!(kept.get("PATH"), Some(path.as_str()));
     }
 
     #[cfg(windows)]
@@ -1072,7 +1353,10 @@ mod tests {
         };
         junction(&v20);
         let path = joined(&[link.to_str().unwrap(), r"C:\Windows"]);
-        let kept = ThreadEnv::capture(shell(&[("PATH", path.as_str())]));
+        let kept = ThreadEnv::capture(shell(&[
+            ("PATH", path.as_str()),
+            ("NVM_SYMLINK", link.to_str().unwrap()),
+        ]));
         // `nvm use 22` after the thread opened.
         std::fs::remove_dir(&link).unwrap();
         junction(&v22);
@@ -1084,6 +1368,45 @@ mod tests {
         let lines = describe(Some(&kept), &out, &Folder::None, dir.path(), &bare);
         let node = lines.iter().find(|l| l.starts_with("Node: ")).unwrap();
         assert!(node.starts_with("Node: v20.11.0 ("), "{lines:?}");
+        // Scoop's `nodejs\current`: a junction to a version folder that
+        // `scoop cleanup` deletes. Left as it is.
+        let scoop = dir.path().join("scoop").join("apps").join("nodejs");
+        node_in(&scoop.join("21.6.1"));
+        let made = std::process::Command::new("cmd")
+            .args(["/d", "/c", "mklink", "/J"])
+            .arg(scoop.join("current"))
+            .arg(scoop.join("21.6.1"))
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let path = joined(&[scoop.join("current").to_str().unwrap(), r"C:\Windows"]);
+        let kept = ThreadEnv::capture(shell(&[
+            ("PATH", path.as_str()),
+            ("NVM_SYMLINK", link.to_str().unwrap()),
+        ]));
+        assert_eq!(kept.get("PATH"), Some(path.as_str()));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn voltas_default_home_on_windows_needs_no_volta_home() {
+        // Volta's installer puts its shims in `Program Files\Volta` and
+        // its home in `%LOCALAPPDATA%\Volta`, with no `VOLTA_HOME`.
+        let (_dir, root) = real_temp();
+        let home = root.join("local").join("Volta");
+        let v20 = volta_default_is(&home, "20.11.0");
+        let shims = root.join("Program Files").join("Volta");
+        node_in(&shims);
+        std::fs::write(shims.join("volta-shim.exe"), "").unwrap();
+        let path = joined(&[shims.to_str().unwrap(), r"C:\Windows"]);
+        let local = root.join("local").to_str().unwrap().to_string();
+        let server = move |name: &str| (name == "LOCALAPPDATA").then(|| local.clone());
+        let kept = ThreadEnv::allowed(shell(&[("PATH", path.as_str())])).pinned_with(&server);
+        assert_eq!(kept.volta_node, Some(v20));
+        // Not Volta's shims first: nothing kept.
+        let kept = ThreadEnv::allowed(shell(&[("PATH", r"C:\Windows")])).pinned_with(&server);
+        assert_eq!(kept.volta_node, None);
     }
 
     #[test]

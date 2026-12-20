@@ -269,3 +269,18 @@ test("a thread the server removed is not brought back by a late record", async (
   expect(w.app.threads.has(id)).toBe(false)
   expect(w.app.needYou()).toBe(0)
 })
+
+// A chat resumed from another folder: the server is asked about that
+// folder too (its theme and the question whether to trust it, which is
+// the only way its `.h7/env.toml` is turned on), once.
+test("opening a chat in another folder asks the server about that folder once", async () => {
+  const h = held()
+  const first = h.app.open("c-s1", "/other")
+  await h.reply("s1", [], 0, { cwd: "/other" })
+  await first
+  const again = h.app.open("c-s2", "/other")
+  await h.reply("s2", [], 0, { cwd: "/other" })
+  await again
+  const loads = h.requests.filter((r) => r.type === "ui.load").map((r) => r.cwd)
+  expect(loads).toEqual(["/w", "/other"])
+})

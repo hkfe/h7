@@ -22,6 +22,8 @@ export const ALLOW = [
   "NVM_BIN",
   "NVM_DIR",
   "NVM_INC",
+  "NVM_HOME",
+  "NVM_SYMLINK",
   "VOLTA_HOME",
   "FNM_MULTISHELL_PATH",
   "GOPATH",

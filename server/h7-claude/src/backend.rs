@@ -25,29 +25,33 @@ pub struct ClaudeBackend {
 }
 
 /// The program `program` names for a launch in `cwd` with `env`: a bare
-/// `claude` is the first on the launch's PATH (on Windows a `claude.exe`
-/// or an npm `claude.cmd`), never one only the server's PATH has; any
-/// other is itself. Elsewhere than Windows a relative PATH folder is from
-/// `cwd`, as the system's own lookup there takes it. An error if the
-/// launch's PATH has none.
+/// file name (`claude`, or `claude.exe` from config.toml) is the first on
+/// the launch's PATH (for a bare `claude` on Windows a `claude.exe` or an
+/// npm `claude.cmd`), never one only the server's PATH has; any other is
+/// itself. A relative PATH folder is from `cwd`, as the system's own
+/// lookup takes it (a shell's, on Windows). An error if the launch's PATH
+/// has none.
 pub fn program_on(
     program: &Path,
     env: &BTreeMap<String, Option<String>>,
     cwd: &Path,
 ) -> io::Result<PathBuf> {
-    if program != Path::new("claude") {
+    let Some(name) = (program.components().count() == 1)
+        .then(|| program.to_str())
+        .flatten()
+    else {
         return Ok(program.to_path_buf());
-    }
-    let mut path = h7_backend::proc::path_of(env).unwrap_or_default();
-    if !cfg!(windows) {
-        let cwd = std::path::absolute(cwd).unwrap_or_else(|_| cwd.to_path_buf());
-        path = h7_backend::proc::from_folder(&path, &cwd);
-    }
-    h7_backend::proc::find("claude", cfg!(windows), &path).ok_or_else(|| {
+    };
+    let path = h7_backend::proc::path_of(env).unwrap_or_default();
+    let cwd = std::path::absolute(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    let path = h7_backend::proc::from_folder(&path, &cwd);
+    h7_backend::proc::find(name, cfg!(windows), &path).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::NotFound,
-            "claude is not on this thread's PATH (/info shows it): close the thread \
-             and reopen its chat from a shell where claude runs",
+            format!(
+                "{name} is not on this thread's PATH (/info shows it): close the thread \
+                 and reopen its chat from a shell where it runs"
+            ),
         )
     })
 }
@@ -66,7 +70,10 @@ impl ClaudeBackend {
     /// The `claude` launch for an H7 launch.
     pub fn launch(&self, launch: &h7_backend::Launch) -> io::Result<Launch> {
         Ok(Launch {
-            program: program_on(&self.program, &launch.env, &launch.cwd)?,
+            program: match &launch.program {
+                Some(program) => program.clone(),
+                None => program_on(&self.program, &launch.env, &launch.cwd)?,
+            },
             cwd: launch.cwd.clone(),
             resume: launch.resume.clone(),
             model: launch.model.clone(),
@@ -147,6 +154,10 @@ impl Backend for ClaudeBackend {
     fn spawn(&self, launch: &h7_backend::Launch) -> io::Result<(Box<dyn Driver>, Receiver<Event>)> {
         let (claude, events) = Claude::spawn(&self.launch(launch)?)?;
         Ok((Box::new(claude), events))
+    }
+
+    fn program_for(&self, launch: &h7_backend::Launch) -> io::Result<Option<PathBuf>> {
+        program_on(&self.program, &launch.env, &launch.cwd).map(Some)
     }
 
     /// `--setting-sources user --strict-mcp-config` leave the folder's own
@@ -314,26 +325,52 @@ mod tests {
         // A program config.toml names is run as it is.
         let named = Path::new("/opt/claude/bin/claude");
         assert_eq!(program_on(named, &none, dir.path()).unwrap(), named);
+        // A bare file name it names is looked up on the thread's PATH too,
+        // never on the server's (Windows would search that one as well).
+        let bare = Path::new(exe);
+        assert_eq!(
+            program_on(bare, &env(&[&npm, &other]), dir.path()).unwrap(),
+            if cfg!(windows) {
+                other.join(exe)
+            } else {
+                npm.join(exe)
+            }
+        );
+        assert!(program_on(bare, &none, dir.path()).is_err());
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_relative_path_folder_is_from_the_launch_folder() {
         let dir = tempfile::tempdir().unwrap();
-        let bin = dir.path().join("node_modules/.bin");
+        let bin = dir.path().join("node_modules").join(".bin");
+        let global = dir.path().join("global");
         std::fs::create_dir_all(&bin).unwrap();
-        install(&bin.join("claude"));
-        let env = BTreeMap::from([(
-            "PATH".to_string(),
-            Some("node_modules/.bin:/nowhere".to_string()),
-        )]);
+        std::fs::create_dir_all(&global).unwrap();
+        // Windows too: a shell there takes `node_modules\.bin` from the
+        // folder it runs in, before a global install later on.
+        let (shim, exe) = if cfg!(windows) {
+            ("claude.cmd", "claude.exe")
+        } else {
+            ("claude", "claude")
+        };
+        install(&bin.join(shim));
+        install(&global.join(exe));
+        let path =
+            std::env::join_paths([PathBuf::from("node_modules").join(".bin"), global.clone()])
+                .unwrap()
+                .into_string()
+                .unwrap();
+        let env = BTreeMap::from([("PATH".to_string(), Some(path))]);
         assert_eq!(
             program_on(Path::new("claude"), &env, dir.path()).unwrap(),
-            bin.join("claude")
+            bin.join(shim)
         );
-        // From another folder, none there.
+        // From another folder, none there: the global one.
         let other = tempfile::tempdir().unwrap();
-        assert!(program_on(Path::new("claude"), &env, other.path()).is_err());
+        assert_eq!(
+            program_on(Path::new("claude"), &env, other.path()).unwrap(),
+            global.join(exe)
+        );
     }
 
     /// An empty program at `file`, executable.

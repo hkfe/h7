@@ -160,12 +160,12 @@ impl AcpBackend {
 }
 
 impl AcpBackend {
-    /// The program a launch with `env` (`Launch::env`) runs: a bare name
-    /// (`gemini`) as found on the PATH it runs with (the agent's own, else
+    /// The program a launch with `env` (`Launch::env`) runs: a bare file
+    /// name (`gemini`, `gemini.cmd`) as found on the PATH it runs with (the agent's own, else
     /// the launch's), so on Windows the npm shim of a thread's PATH, not
     /// the server's (an error if it has none); any other as it is.
     fn program_in(&self, env: &Env) -> io::Result<PathBuf> {
-        let bare = self.program.components().count() == 1 && self.program.extension().is_none();
+        let bare = self.program.components().count() == 1;
         let env = self.with_own(env);
         match self.program.to_str() {
             Some(name) if bare => {
@@ -437,6 +437,12 @@ mod tests {
             Some(dir.join("none").to_string_lossy().into_owned()),
         )]);
         assert_eq!(gemini.command(&none).is_err(), cfg!(windows));
+        // A bare file name config names: on the thread's PATH too.
+        let bare = AcpBackend::gemini(Some(PathBuf::from("gemini.cmd")));
+        assert_eq!(bare.program_in(&none).is_err(), cfg!(windows));
+        if cfg!(windows) {
+            assert_eq!(bare.program_in(&env).unwrap(), dir.join("gemini.cmd"));
+        }
         // A program config names is run as it is.
         let named = AcpBackend::gemini(Some(dir.join("gemini.cmd")));
         assert_eq!(

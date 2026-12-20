@@ -661,7 +661,7 @@ impl Session {
             return Ok(());
         }
         if state.claude.is_none() {
-            self.start(&mut state)?;
+            state = self.start(state)?;
         }
         // Shown as sent only once it is on its way: a message `claude`
         // could not take is not in the chat (the window gives it back).
@@ -900,31 +900,47 @@ impl Session {
         Ok(())
     }
 
-    fn start(&self, state: &mut State) -> io::Result<()> {
+    /// Starts the CLI, with the launch lock held (see
+    /// [`Session::transition`]): nothing else starts one meanwhile. What
+    /// reads the disk (the folder's file and trust, Volta's project, the
+    /// program on PATH) runs off the session's lock, so a slow drive never
+    /// holds its events or the snapshots other threads take of it.
+    fn start<'a>(&'a self, state: MutexGuard<'a, State>) -> io::Result<MutexGuard<'a, State>> {
         let inputs = state.env_inputs();
+        let trust = state.trust.clone();
+        drop(state);
+        let cwd = inputs.cwd.clone();
         let folder = inputs.folder();
         let env = inputs.launch(&folder);
-        let launch = Launch {
-            cwd: state.status.cwd.clone(),
-            resume: (state.fork.as_ref().map(|(chat, _)| chat.clone()))
-                .or_else(|| state.status.session_id.clone()),
-            model: state.status.model.clone(),
-            // Always once known, `default` too: without the flag Claude
-            // starts in its settings' `defaultMode`, not the chat's.
-            mode: state.mode_known.then(|| state.status.mode.clone()),
-            effort: state.status.effort.clone(),
-            context_tokens: state.status.context_tokens,
-            project_settings: state.trust.as_ref().is_none_or(|(h7_home, claude_dir)| {
-                let cwd = &state.status.cwd;
-                crate::home::trusted(h7_home, cwd)
-                    || !crate::home::brings_claude_config(claude_dir, cwd)
+        let mut launch = Launch {
+            project_settings: trust.as_ref().is_none_or(|(h7_home, claude_dir)| {
+                crate::home::trusted(h7_home, &cwd)
+                    || !crate::home::brings_claude_config(claude_dir, &cwd)
             }),
-            fork: state.fork.is_some(),
-            fork_at: state.fork.as_ref().and_then(|(_, at)| at.clone()),
-            hooks: (state.trust.as_ref())
-                .is_some_and(|(h7_home, _)| crate::home::hooks_enabled(h7_home)),
+            hooks: (trust.as_ref()).is_some_and(|(h7_home, _)| crate::home::hooks_enabled(h7_home)),
             env: env.clone(),
+            cwd,
+            ..Launch::default()
         };
+        // Not found: the spawn finds out again, and says why.
+        launch.program = self.inner.backend.program_for(&launch).ok().flatten();
+        let mut state = self.state();
+        if state.life == Life::Closed {
+            return Err(io::Error::new(
+                io::ErrorKind::NotConnected,
+                "the session is closed",
+            ));
+        }
+        launch.resume = (state.fork.as_ref().map(|(chat, _)| chat.clone()))
+            .or_else(|| state.status.session_id.clone());
+        launch.model = state.status.model.clone();
+        // Always once known, `default` too: without the flag Claude
+        // starts in its settings' `defaultMode`, not the chat's.
+        launch.mode = state.mode_known.then(|| state.status.mode.clone());
+        launch.effort = state.status.effort.clone();
+        launch.context_tokens = state.status.context_tokens;
+        launch.fork = state.fork.is_some();
+        launch.fork_at = state.fork.as_ref().and_then(|(_, at)| at.clone());
         let (claude, events) = self.inner.backend.spawn(&launch)?;
         state.claude = Some(claude);
         state.launched_env = Some((env, folder));
@@ -937,7 +953,7 @@ impl Session {
         let generation = state.generation;
         let inner = Arc::downgrade(&self.inner);
         thread::spawn(move || pump(inner, generation, events));
-        Ok(())
+        Ok(state)
     }
 
     fn state(&self) -> MutexGuard<'_, State> {

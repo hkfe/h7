@@ -442,11 +442,10 @@ impl Hub {
         let first_user = log.iter().find_map(first_user);
         let fork_of = session.forking();
         let env = session.env();
-        if env.is_some() {
-            // Its PATH may pick another `claude`: asked now, so a fork at
-            // a message need not wait.
-            self.probe_forks_later(Some(session.clone()));
-        }
+        // Its PATH (the shell's, or its folder file's) may pick another
+        // `claude`: asked now, so a fork at a message need not wait. The
+        // cache asks each environment once.
+        self.probe_forks_later(Some(session.clone()));
         let log: Vec<Arc<Event>> = log.into_iter().map(Arc::new).collect();
         let seq = log.len() as u64;
         let log = match snapshot.asleep() {

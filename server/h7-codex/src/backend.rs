@@ -33,15 +33,15 @@ impl CodexBackend {
         &self.program
     }
 
-    /// The program a launch with `env` (`Launch::env`) runs: a bare
-    /// `codex` as found on the PATH it runs with, so on Windows the npm
-    /// shim of the thread's PATH, not the server's (an error if it has
-    /// none); any other as it is.
+    /// The program a launch with `env` (`Launch::env`) runs: a bare file
+    /// name (`codex`, `codex.cmd`) as found on the PATH it runs with, so
+    /// on Windows the npm shim of the thread's PATH, not the server's (an
+    /// error if it has none); any other as it is.
     fn program_in(
         &self,
         env: &std::collections::BTreeMap<String, Option<String>>,
     ) -> io::Result<PathBuf> {
-        let bare = self.program.components().count() == 1 && self.program.extension().is_none();
+        let bare = self.program.components().count() == 1;
         match self.program.to_str() {
             Some(name) if bare => {
                 h7_backend::proc::on_path(name, cfg!(windows), h7_backend::proc::path_of(env))
@@ -255,6 +255,13 @@ mod tests {
         // only the server's folders have.
         let none = env(&dir.join("none"));
         assert_eq!(backend.command(&none).is_err(), cfg!(windows));
+        // A bare file name config names: on the thread's PATH too.
+        let bare = CodexBackend::new("codex.cmd");
+        if cfg!(windows) {
+            let got = bare.command(&env(&two)).unwrap();
+            assert_eq!(got.get_program(), two.join("codex.cmd").as_os_str());
+        }
+        assert_eq!(bare.command(&none).is_err(), cfg!(windows));
         // A program config names is run as it is.
         let named = CodexBackend::new(one.join("codex.cmd"));
         assert_eq!(

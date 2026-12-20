@@ -7,7 +7,7 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use h7_backend::fake::{Call, FakeBackend, Reply};
-use h7_backend::{Approval, Event};
+use h7_backend::{Approval, Backend as _, Event};
 use serde_json::json;
 
 use crate::session::Session;
@@ -278,4 +278,92 @@ fn a_thread_without_a_kept_environment_launches_as_before() {
     session.send("hi").unwrap();
     until(&events, |e| matches!(e, Event::TurnEnded { .. }));
     assert!(fake.handles()[0].launch.env.is_empty());
+}
+
+/// A fake whose program lookup waits for the test: a PATH folder on a
+/// drive that does not answer.
+struct SlowLookup {
+    fake: FakeBackend,
+    entered: std::sync::Mutex<std::sync::mpsc::Sender<()>>,
+    gate: std::sync::Mutex<Receiver<()>>,
+}
+
+impl h7_backend::Backend for SlowLookup {
+    fn id(&self) -> &str {
+        self.fake.id()
+    }
+    fn name(&self) -> &str {
+        self.fake.name()
+    }
+    fn caps(&self) -> h7_backend::Caps {
+        self.fake.caps()
+    }
+    fn probe(&self) -> h7_backend::Probe {
+        self.fake.probe()
+    }
+    fn catalog(&self) -> std::io::Result<h7_backend::Catalog> {
+        self.fake.catalog()
+    }
+    fn spawn(
+        &self,
+        launch: &h7_backend::Launch,
+    ) -> std::io::Result<(Box<dyn h7_backend::Driver>, Receiver<Event>)> {
+        self.fake.spawn(launch)
+    }
+    fn program_for(&self, _: &h7_backend::Launch) -> std::io::Result<Option<PathBuf>> {
+        let _ = self.entered.lock().unwrap().send(());
+        let _ = self.gate.lock().unwrap().recv();
+        Ok(Some(PathBuf::from("/slow/claude")))
+    }
+}
+
+#[test]
+fn a_slow_program_lookup_never_holds_the_session() {
+    let fake = FakeBackend::new("fake").with_reply(Reply::Echo);
+    let (entered, looking) = std::sync::mpsc::channel();
+    let (release, gate) = std::sync::mpsc::channel();
+    let backend = SlowLookup {
+        fake: fake.clone(),
+        entered: std::sync::Mutex::new(entered),
+        gate: std::sync::Mutex::new(gate),
+    };
+    assert_eq!(backend.id(), "fake");
+    let session = Session::on(
+        Arc::new(backend),
+        PathBuf::from("."),
+        None,
+        None,
+        None,
+        Vec::new(),
+        0,
+    );
+    let events = session.subscribe();
+    let sending = {
+        let session = session.clone();
+        std::thread::spawn(move || session.send("hi"))
+    };
+    looking
+        .recv_timeout(Duration::from_secs(5))
+        .expect("it looks");
+    // While the lookup waits, what other threads ask of the session is
+    // answered (`Hub::save` takes its snapshot this way).
+    let (done, answered) = std::sync::mpsc::channel();
+    {
+        let session = session.clone();
+        std::thread::spawn(move || {
+            let _ = session.snapshot();
+            let _ = session.launch_env();
+            let _ = done.send(());
+        });
+    }
+    let held = answered.recv_timeout(Duration::from_secs(5)).is_err();
+    release.send(()).unwrap();
+    assert!(!held, "the lookup held the session's lock");
+    sending.join().unwrap().unwrap();
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    let handles = fake.handles();
+    assert_eq!(
+        handles[0].launch.program.as_deref(),
+        Some(std::path::Path::new("/slow/claude"))
+    );
 }
