@@ -259,21 +259,43 @@ test("without scopes, or with only some, don't ask again offers just those", asy
 })
 
 // An interrupt waits for an open approval: a card the server still waits
-// on must stay where the user can answer it.
-test("an answer the server refuses brings the card back", async () => {
+// on must stay where the user can answer it, and the interrupt goes once
+// the answer is taken.
+test("an answer the server refuses brings the card back, and the held interrupt goes after the retry", async () => {
   w = await world()
   await approval(w)
   const card = w.app.cards[0]!
   if (card.kind === "approval") card.always = "Write"
+  press(w.app, ctrl("c"))
+  await waitFor(() => hasText(w.app, "The interrupt waits"), "the held interrupt")
+  expect(w.app.cards).toHaveLength(1)
   w.server.refuse.set("session.approve", "could not keep the rule")
   press(w.app, { name: "char", char: "2" })
   await waitFor(() => hasText(w.app, "could not keep the rule"), "the error")
   await waitFor(() => w.app.cards.length === 1, "the card back")
+  expect(w.app.session!.busy).toBe(true)
   w.server.refuse.delete("session.approve")
   w.advance(GUARD_MS)
   press(w.app, { name: "char", char: "1" })
   await waitFor(idle(w), "the turn")
   expect(sent(w, "session.approve").at(-1)).toMatchObject({ request_id: "r1", decision: "allow" })
+  expect(sent(w, "session.interrupt")).toHaveLength(1)
+  // Stopped once the answer was taken, before the tool's reply.
+  expect(hasText(w.app, "interrupted")).toBe(true)
+  expect(hasText(w.app, "Created `probe.txt`.")).toBe(false)
+})
+
+// A refusal that comes after the turn ended does not bring its dead card back.
+test("a refused answer after the turn ended brings no card back", async () => {
+  w = await world()
+  await approval(w)
+  w.server.refuse.set("session.approve", "could not keep the rule")
+  w.server.slow.set("session.approve", 50)
+  press(w.app, { name: "char", char: "1" })
+  w.server.play(w.app.session!.session_id, { kind: "turn_ended", usage: {}, cost_usd: 0.01, duration_ms: 1, context_used: 1, context_window: 2 })
+  await waitFor(() => hasText(w.app, "could not keep the rule"), "the error")
+  await Bun.sleep(20)
+  expect(w.app.cards).toEqual([])
 })
 
 test("Esc on an approval says no", async () => {

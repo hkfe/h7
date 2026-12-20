@@ -1101,6 +1101,8 @@ export class App {
       case "turn_ended":
         // A subagent may still ask after the main turn ends.
         this.cards = this.cards.filter((card) => card.agentId !== undefined)
+        // Answers still on their way: a refused one must not bring a dead card back.
+        for (const [id, card] of this.answering) if (card.agentId === undefined) this.answering.delete(id)
         // An edit of a subagent's card that still waits goes on.
         if (this.editing !== undefined && !this.cards.some((c) => cardId(c) === this.editing)) this.endEdit()
         this.context = { used: event.context_used, window: event.context_window }
@@ -1877,17 +1879,20 @@ export class App {
     if (answer !== "edit" && this.reconnecting) return this.showToast("Reconnecting to h7-server: answer once it is back")
     this.cardChoice = 0
     const agent = this.agentOf(card.agentId)
-    if (agent && answer !== "edit") {
+    // Recorded once the server takes the answer: a refused one is answered again.
+    const record = () => {
+      if (!agent) return
       const { target } = toolVerb(card.tool, card.input, this.transcript.cwd)
       const verb = answer === "no" ? "declined" : "approved"
       const number = options.findIndex((o) => o.answer === answer && o.scope === scope) + 1
       this.transcript.record({ n: agent.n, name: agent.name, verb, what: target || card.tool, answer: String(number), question: false })
+      this.changed()
     }
-    if (answer === "yes") this.approve(card.requestId, { decision: "allow" })
+    if (answer === "yes") this.approve(card.requestId, { decision: "allow" }, record)
     // The session is the default: a server without scopes takes it so.
-    else if (answer === "always") this.approve(card.requestId, { decision: "always", ...(scope && scope !== "session" ? { scope } : {}) })
+    else if (answer === "always") this.approve(card.requestId, { decision: "always", ...(scope && scope !== "session" ? { scope } : {}) }, record)
     else if (answer === "no") {
-      this.approve(card.requestId, { decision: "deny", reason: "The user said no and will say what to do instead." })
+      this.approve(card.requestId, { decision: "deny", reason: "The user said no and will say what to do instead." }, record)
       if (this.session?.busy && card.agentId === undefined) this.interrupt()
     } else {
       this.editDraft = this.composer.save()
@@ -1905,14 +1910,21 @@ export class App {
     this.editDraft = undefined
   }
 
-  private approve(requestId: string, answer: { decision: Decision; input?: unknown; reason?: string; scope?: ApproveScope }) {
+  private approve(
+    requestId: string,
+    answer: { decision: Decision; input?: unknown; reason?: string; scope?: ApproveScope },
+    taken?: () => void,
+  ) {
     if (this.reconnecting) return this.showToast("Reconnecting to h7-server: answer once it is back")
     this.takeCard(requestId)
     const session = this.session
     if (!session) return
     this.server
       .request({ type: "session.approve", session_id: session.session_id, request_id: requestId, ...answer })
-      .then(() => void this.answering.delete(requestId))
+      .then(() => {
+        this.answering.delete(requestId)
+        taken?.()
+      })
       .catch((error) => this.unanswered("could not answer", error, session.session_id, requestId))
   }
 
@@ -1972,11 +1984,6 @@ export class App {
     if (this.reconnecting) return this.showToast("Reconnecting to h7-server: answer once it is back")
     const card = this.cards.find((c) => cardId(c) === questions.requestId)
     const agent = this.agentOf(card?.agentId)
-    if (agent) {
-      const first = questions.questions[0]
-      const answer = Object.values(questions.answers).join("; ")
-      this.transcript.record({ n: agent.n, name: agent.name, verb: "answered", what: first?.question ?? "", answer, question: true })
-    }
     this.takeCard(questions.requestId)
     const session = this.session
     if (!session) return
@@ -1987,7 +1994,15 @@ export class App {
         request_id: questions.requestId,
         answers: questions.answers,
       })
-      .then(() => void this.answering.delete(questions.requestId))
+      .then(() => {
+        this.answering.delete(questions.requestId)
+        // Recorded once the server takes the answer: a refused one is answered again.
+        if (!agent) return
+        const first = questions.questions[0]
+        const answer = Object.values(questions.answers).join("; ")
+        this.transcript.record({ n: agent.n, name: agent.name, verb: "answered", what: first?.question ?? "", answer, question: true })
+        this.changed()
+      })
       .catch((error) => this.unanswered("could not answer", error, session.session_id, questions.requestId))
   }
 

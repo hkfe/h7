@@ -890,6 +890,59 @@ fn an_ask_claude_withdraws_keeps_the_stop_deadline() {
     stopped(&handle);
 }
 
+// An interrupt repeated while the card is shown, then the ask withdrawn:
+// the interrupt goes again, but the turn keeps the first deadline.
+#[test]
+fn a_repeated_interrupt_keeps_the_deadline_when_the_ask_is_withdrawn() {
+    let fake = FakeBackend::new("fake");
+    let timeout = Duration::from_millis(1000);
+    let (session, events) = stuck(&fake, timeout);
+    let handle = fake.handles()[0].clone();
+    session.interrupt().unwrap();
+    ask(&handle, "r1", None);
+    until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    session.interrupt().unwrap();
+    until(&events, held);
+    std::thread::sleep(timeout + Duration::from_millis(200));
+    assert!(!handle.calls().contains(&Call::Stop), "the user is asked");
+    let withdrawn = Instant::now();
+    handle.emit(Event::ApprovalCancelled {
+        request_id: "r1".into(),
+    });
+    until(&events, |e| matches!(e, Event::Ended { .. }));
+    assert!(
+        withdrawn.elapsed() < timeout / 2,
+        "{:?}",
+        withdrawn.elapsed()
+    );
+    assert_eq!(interrupts(&handle), 2);
+    stopped(&handle);
+}
+
+// A hook check of a turn that ended is over: it holds no interrupt of the
+// next turn, and its card is never shown.
+#[test]
+fn a_hook_check_ends_with_its_turn() {
+    let fake = FakeBackend::new("fake");
+    let (session, events) = stuck(&fake, Duration::from_secs(5));
+    let (asked, checks) = mpsc::channel();
+    session.set_policy(Arc::new(Silent(asked)));
+    let handle = fake.handles()[0].clone();
+    ask(&handle, "r1", None);
+    checks.recv_timeout(Duration::from_secs(5)).unwrap();
+    turn_ended(&handle);
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    session.send("next").unwrap();
+    session.interrupt().unwrap();
+    assert_eq!(interrupts(&handle), 1, "nothing holds the interrupt");
+    // Past the hooks' deadline: the dead check is not shown.
+    std::thread::sleep(crate::gate::GATE_DEADLINE * 2);
+    while let Ok(event) = events.try_recv() {
+        assert!(!held(&event), "{event:?}");
+        assert!(!matches!(event, Event::ApprovalNeeded { .. }), "{event:?}");
+    }
+}
+
 // A question holds the interrupt like an approval, until it is answered.
 #[test]
 fn an_open_question_holds_the_interrupt_until_it_is_answered() {

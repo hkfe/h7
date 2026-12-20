@@ -54,6 +54,9 @@ struct Stopping {
     /// When the interrupt went (or failed to go). `None` while it is held
     /// for the open approvals and questions (see [`State::held_for`]).
     sent: Option<Instant>,
+    /// When it first went (or failed to go): one held again and sent
+    /// once more keeps this deadline, unless an answer gives a new one.
+    went: Option<Instant>,
     /// Whether the interrupt reached `claude`: one that could not be sent
     /// is held again by an ask a retry meets, and goes once it closes.
     delivered: bool,
@@ -883,7 +886,12 @@ impl Session {
                 // if it never reached `claude`: it goes again once that
                 // closes.
                 let again = shown || (asked && !stopping.delivered);
-                stopping.sent = if again { None } else { stopping.sent.or(now) };
+                stopping.sent = if again {
+                    None
+                } else {
+                    stopping.sent.or(stopping.went).or(now)
+                };
+                stopping.went = stopping.went.or(now);
                 stopping.delivered |= delivered;
                 stopping.turn |= busy;
                 true
@@ -897,6 +905,7 @@ impl Session {
                 generation,
                 id,
                 sent: now,
+                went: now,
                 delivered,
                 turn: busy,
             });
@@ -1151,8 +1160,12 @@ fn watch_stop(inner: &Weak<Inner>, generation: u64, id: u64, timeout: Duration) 
                 state.stopping = None;
                 return;
             }
+            // A deadline set before it was held again still counts: only
+            // an answer (see `asks_closed`) gives the turn a new one.
+            let went = stopping.went.unwrap_or_else(Instant::now);
             state.stopping = Some(Stopping {
-                sent: Some(Instant::now()),
+                sent: Some(went),
+                went: Some(went),
                 delivered,
                 ..stopping
             });
@@ -1743,13 +1756,27 @@ impl State {
                 status.cost_usd = *cost_usd;
                 // The main agent's requests end with its turn (clients drop
                 // their cards on `turn_ended`); a subagent may still ask.
+                // Its hook checks end too: their answers no longer count,
+                // and they hold no interrupt of a later turn.
                 let agents = &self.agents;
-                let ended: Vec<String> = (self.pending.keys())
+                let mut ended: Vec<String> = (self.pending.keys())
                     .filter(|id| agents.for_request(id).is_none())
                     .cloned()
                     .collect();
+                ended.extend(
+                    (self.gating.iter())
+                        .filter(|(_, held)| match &held.event {
+                            Event::ApprovalNeeded { tool_use_id, .. } => (tool_use_id.as_deref())
+                                .and_then(|call| agents.owner_of_call(call))
+                                .is_none(),
+                            _ => true,
+                        })
+                        .map(|(id, _)| id.clone()),
+                );
                 for id in ended {
                     self.pending.remove(&id);
+                    self.gating.remove(&id);
+                    self.held_for.remove(&id);
                     self.offers.remove(&id);
                     self.regating.remove(&id);
                     self.vetoed.remove(&id);
