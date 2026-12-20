@@ -161,6 +161,59 @@ def _js_call_end(code, i):
     return i
 
 
+# An `if (` statement, and the `else` after its branch.
+JS_IF = re.compile(r"(?<![\w.$])if\s*\(")
+JS_ELSE = re.compile(r"\s*else\b")
+
+
+def _js_statement_end(code, i):
+    """After the statement at i: a `{ }` block, or code up to a `;` or a
+    line break outside brackets."""
+    n = len(code)
+    while i < n and code[i] in " \t\r\n":
+        i += 1
+    if i < n and code[i] == "{":
+        depth, i = 1, i + 1
+        while i < n and depth:
+            depth += {"{": 1, "}": -1}.get(code[i], 0)
+            i += 1
+        return i
+    depth = 0
+    while i < n:
+        c = code[i]
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            if not depth:
+                return i
+            depth -= 1
+        elif c == ";" and not depth:
+            return i + 1
+        elif c == "\n" and not depth:
+            return i
+        i += 1
+    return i
+
+
+def _js_if_dead(code):
+    """[(start, end)] of the branches of `if` statements that may not run
+    when the test file loads: the tui job runs every file without
+    H7_SERVER, the e2e job with it, so only a literal condition is known.
+    `if (true)` runs its branch, `if (false)` its else; any other runs
+    neither (it fails closed)."""
+    dead = []
+    for m in JS_IF.finditer(code):
+        close = _js_paren_end(code, m.end())
+        cond = code[m.end():close - 1].strip()
+        end = _js_statement_end(code, close)
+        if cond != "true":
+            dead.append((m.start(), end))
+        other = JS_ELSE.match(code, end)
+        if other and cond != "false":
+            dead.append((other.start(), _js_statement_end(code, other.end())))
+    return dead
+
+
 def js_scan(code, e2e=False):
     """(whether there is a `test(` or `it(` call outside the skipped calls,
     [(start, end)] of the skipped calls). A conditional call is skipped
@@ -181,6 +234,11 @@ def js_scan(code, e2e=False):
                 continue
         dead.append((m.start(), _js_call_end(code, end)))
         for k in range(*dead[-1]):
+            if out[k] != "\n":
+                out[k] = " "
+    for a, b in _js_if_dead(code):
+        dead.append((a, b))
+        for k in range(a, b):
             if out[k] != "\n":
                 out[k] = " "
     return bool(JS_CASE.search("".join(out))), dead
@@ -229,6 +287,11 @@ class Build(frozenset):
         return self
 
 
+# Not a test build, with nothing else known: a cfg false then is one
+# that only a test build turns on (cfg_needs_test).
+NOT_TEST = Build()
+
+
 def _cfg_tokens(body):
     return [(("name", t.group(1)) if t.group(1) is not None else ("str", t.group(2))
              if t.group(2) is not None else ("char", t.group(3)))
@@ -250,12 +313,15 @@ def _cfg_parse(tokens, pos, features):
         if kind != "str":
             raise ValueError(value)
         if word == "feature":
-            return value in features, pos
+            return (None if features is NOT_TEST else value in features), pos
         if platform is None:
             return None, pos
         if isinstance(values.get(word), dict):
             return values[word].get(value, None if value.isdigit() and int(value) > 64 else False), pos
-        # Any other key (one set with --cfg, say) is unset in CI.
+        # Any other key (target_feature, which .cargo/config.toml sets on
+        # Windows, or one set with --cfg) is unknown, also under not().
+        if word not in values:
+            return None, pos
         return values.get(word) == value, pos
     if pos < len(tokens) and tokens[pos] == ("char", "("):
         pos += 1
@@ -274,7 +340,7 @@ def _cfg_parse(tokens, pos, features):
             return (True if True in args else (False if all(a is False for a in args) else None)), pos
         return None, pos
     if platform is None:
-        return (True if word == "test" else None), pos
+        return ((features is not NOT_TEST) if word == "test" else None), pos
     # A name no platform sets (miri, doc, one set with --cfg) is off in CI.
     return values.get(word) is True, pos
 
@@ -325,6 +391,14 @@ def cfg_value(attr, features):
     if value is None and getattr(features, "platform", None) is not None:
         return False
     return value
+
+
+def cfg_needs_test(attr):
+    """Whether a `#[cfg(...)]` attribute holds only in a test build:
+    `cfg(test)`, `cfg(all(test, windows))`."""
+    m = CFG_BODY.fullmatch(attr.strip())
+    parts = _split_args(m.group(1)) if m else []
+    return len(parts) == 1 and _cfg_pred(parts[0], NOT_TEST) is False
 
 
 def cfg_attr_applied(attr, features):
@@ -418,15 +492,16 @@ def rust_scan(raw, code, features=frozenset(), runs=None):
 
 def _py_skipped(node):
     """Whether a class or function has an unconditional skip decorator:
-    `@skip`, `@skip("why")`, `@skipIf(True, ...)` or `@skipUnless(False,
-    ...)`, bare or as `unittest.`."""
+    `@skip`, `@skip("why")`, `@skipIf(c, ...)` with a true constant c
+    (`True`, `1`) or `@skipUnless(c, ...)` with a false one (`False`,
+    `0`, `""`), bare or as `unittest.`."""
     for deco in node.decorator_list:
         call = deco if isinstance(deco, ast.Call) else None
         func = call.func if call else deco
         name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
         first = call.args[0] if call and call.args else None
         if name == "skip" or (isinstance(first, ast.Constant) and (
-                (name == "skipIf" and first.value is True) or (name == "skipUnless" and first.value is False))):
+                (name == "skipIf" and first.value) or (name == "skipUnless" and not first.value))):
             return True
     return False
 
@@ -543,11 +618,15 @@ def python_scan(text):
     on a local base class). The code that never runs: skipped classes and
     functions, with their decorators, those `async def` tests, the `if
     __name__ == "__main__":` block and branches a constant test never
-    takes (`if False:`). `text` is the
+    takes (`if False:`). A module that always skips (a `setUpModule`
+    that does, or a `raise SkipTest` of its own) runs none. `text` is the
     file itself (not masked): one that does not parse loads no tests."""
     try:
         module = ast.parse(text)
     except (SyntaxError, ValueError):
+        return False, [(0, len(text))]
+    if _py_always_skips(module) or any(isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+                                       and n.name == "setUpModule" and _py_always_skips(n) for n in module.body):
         return False, [(0, len(text))]
     starts = _line_starts(text)
 
@@ -651,7 +730,6 @@ def widen(text, spans, comment):
 # Rust: a `mod name {` (an inline module) or `mod name;` (a module in a
 # file) item and the attributes before it (`#[cfg(test)]`, `#[path]`).
 RUST_MOD = re.compile(r"((?:#\[[^\]]*\]\s*)*)(?:pub(?:\([^)]*\))?\s+)?\bmod\s+(\w+)\s*([{;])")
-CFG_TEST = re.compile(r"#\[\s*cfg\s*\(\s*test\s*\)\s*\]")
 RUST_PATH_ATTR = re.compile(r'#\[path\s*=\s*"([^"]*)"\s*\]')
 RUST_CHAR = re.compile(r"b?'(?:[^'\\\n]|\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]{1,6}\}|.))'")
 RUST_RAW_STRING = re.compile(r'[bc]?r(#*)"')
@@ -1016,14 +1094,16 @@ def rust_mods(text, masked=None):
     """The `mod` items of a Rust file: dicts of name, attrs (their text),
     inline (whether `mod name { }`), body (start, end of the text between
     the braces), path (the names of the inline modules around it) and test
-    (whether it is under `#[cfg(test)]`, its own or an outer module's)."""
+    (whether it is under a cfg only a test build has, `#[cfg(test)]` or
+    `#[cfg(all(test, windows))]`, its own or an outer module's)."""
     masked = rust_mask(text) if masked is None else masked
     mods = []
     for match in RUST_MOD.finditer(masked):
         item = {"name": match.group(2), "attrs": text[match.start(1):match.end(1)], "code_attrs": match.group(1),
                 "inline": match.group(3) == "{", "start": match.start(2), "item_start": match.start(),
                 "body": None}
-        item["test"] = bool(CFG_TEST.search(match.group(1)))
+        item["test"] = any(cfg_needs_test(text[match.start(1) + a.start():match.start(1) + a.end()])
+                           for a in RUST_ATTR.finditer(match.group(1)))
         if item["inline"]:
             depth, end = 1, match.end()
             while end < len(masked) and depth:
@@ -1145,15 +1225,20 @@ def rust_mod_dir(rel, root=False):
     return f"{folder}/{stem}" if folder else stem
 
 
-def rust_mod_file(rel, item, files, root=False):
+def rust_mod_file(rel, item, files, root=False, features=frozenset()):
     """The file of a `mod name;` item of `rel` (a crate root when `root`),
-    or None."""
+    or None. A `#[path]` counts also when a cfg_attr true with `features`
+    on adds it; when more than one may apply (a platform cfg_attr with no
+    platform known), None (it fails closed)."""
     inline = "/".join([rust_mod_dir(rel, root)] + item["path"]).strip("/")
-    path = RUST_PATH_ATTR.search(item["attrs"])
-    if path:
+    paths = {m.group(1) for attr in rust_attrs(item["code_attrs"], item["attrs"], features)
+             if (m := RUST_PATH_ATTR.fullmatch(attr.strip()))}
+    if len(paths) > 1:
+        return None
+    if paths:
         # Relative to the file's folder, or inside inline modules to theirs.
         folder = inline if item["path"] else rel.rpartition("/")[0]
-        candidates = [join_path(folder, norm_path(path.group(1)))]
+        candidates = [join_path(folder, norm_path(paths.pop()))]
     else:
         prefix = f"{inline}/" if inline else ""
         candidates = [f"{prefix}{item['name']}.rs", f"{prefix}{item['name']}/mod.rs"]
@@ -1268,12 +1353,13 @@ def rust_modules(sources, crates=(), manifests=None, features=None, only=None):
         text = sources[rel]
         code = rust_mask(text)
         mods = rust_mods(text, code)
-        if rust_cfg_off(text, code, mods, features.get(crate_of(rel, crates), set())):
+        on = features.get(crate_of(rel, crates), set())
+        if rust_cfg_off(text, code, mods, on):
             continue
         live.add(entry)
         for item in mods:
             if not item["inline"] and not item["off"]:
-                path = rust_mod_file(rel, item, sources, root)
+                path = rust_mod_file(rel, item, sources, root, on)
                 if path is not None:
                     pending.append((path, test or item["test"], False, target,
                                     (*modpath, *item["path"], item["name"])))
@@ -1543,6 +1629,16 @@ def check_pr(ledger, tests, body, removed, renamed=(), base=None, pr=None, merge
         if lost:
             problems.append(f"{rid}: drops pull requests {', '.join(map(str, lost))} from prs, "
                             "which the base branch's ledger lists")
+        # A pull request added to a done row must tick it, as one that
+        # marks a row done must.
+        added = [n for n in head_prs if n not in (base_row.get("prs") or [])]
+        if added and not merge and rid not in ticked:
+            problems.append(f"{rid}: adds pull requests {', '.join(map(str, added))} to prs, "
+                            "but no `Parity:` line in the description ticks it")
+        others = [n for n in added if n != pr]
+        if others and not merge and pr is not None:
+            problems.append(f"{rid}: adds pull requests {', '.join(map(str, others))} to prs; "
+                            f"a pull request adds only its own number ({pr})")
 
     # An area with rows left keeps its v1 paths and rows: dropping them
     # here would let a later pull request delete its code. A finished
@@ -1676,11 +1772,33 @@ def read_name_status(path, modified=None):
 BLANK = b" \t\r\n\v\f"
 
 
-def blank_blobs(blobs, root):
-    """The blobs among `blobs` that hold only whitespace, read with `git
-    cat-file --batch` in `root`. Raises DiffError when git cannot read
-    one, so an unread file does not pass as edited."""
-    blobs = sorted(set(blobs))
+def no_code(path, body):
+    """Whether a file's bytes hold no code: only whitespace, or, in a
+    language the gate reads (Lua, Luau, Rust, Python, TOML, JavaScript),
+    only comments, strings and whitespace."""
+    body = body.removeprefix(b"\xef\xbb\xbf")
+    if not body.strip(BLANK):
+        return True
+    suffix = "." + path.rsplit(".", 1)[-1]
+    suffix = ".luau" if suffix == ".lua" else suffix
+    if suffix != ".rs" and suffix not in SCANNERS:
+        return False
+    try:
+        text = body.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    # Comments and strings blanked: a file with only those (a docstring)
+    # runs nothing either.
+    code = rust_mask(text) if suffix == ".rs" else mask_strings(text, suffix, comments=True)
+    return not code.strip()
+
+
+def blank_blobs(modified, root):
+    """The paths among `modified` ((path, blob)) whose blob holds no code
+    (no_code), read with `git cat-file --batch` in `root`. Raises
+    DiffError when git cannot read one, so an unread file does not pass
+    as edited."""
+    blobs = sorted({blob for _, blob in modified})
     if not blobs:
         return set()
     try:
@@ -1688,7 +1806,7 @@ def blank_blobs(blobs, root):
                               input="".join(f"{b}\n" for b in blobs).encode(), check=True)
     except (OSError, subprocess.CalledProcessError) as e:
         raise DiffError(f"git cat-file could not read the edited files: {e}") from e
-    out, i, blank = done.stdout, 0, set()
+    out, i, bodies = done.stdout, 0, {}
     for blob in blobs:
         end = out.find(b"\n", i)
         head = out[i:end].split(b" ")
@@ -1697,9 +1815,8 @@ def blank_blobs(blobs, root):
         size = int(head[2])
         body = out[end + 1:end + 1 + size]
         i = end + 2 + size
-        if not body.removeprefix(b"\xef\xbb\xbf").strip(BLANK):
-            blank.add(blob)
-    return blank
+        bodies[blob] = body
+    return {path for path, blob in modified if no_code(path, bodies[blob])}
 
 
 def read_base(path):
@@ -1762,17 +1879,17 @@ def main(argv=None):
         modified = []
         try:
             more = read_name_status(args.diff, modified)
-            # A v1 file emptied but for whitespace is deleted too.
+            # A v1 file emptied but for whitespace and comments is deleted too.
             prefixes = [p for paths in v1_prefixes(base, ledger).values() for p in paths]
             modified = [(path, blob) for path, blob in modified if under(path, prefixes)]
-            blank = blank_blobs([blob for _, blob in modified], args.root)
+            blank = blank_blobs(modified, args.root)
             raw = is_raw_diff(args.diff)
         except DiffError as e:
             return finish([f"--diff {args.diff}: {e}"])
         if not raw:
             print(f"::warning title=parity::--diff {args.diff} is not `git diff --raw` output, so files "
                   "emptied to nothing are not checked: write it with `git diff --raw --no-abbrev -z -M`")
-        removed = removed + more[0] + [path for path, blob in modified if blob in blank]
+        removed = removed + more[0] + [path for path, _ in modified if path in blank]
         renamed = renamed + more[1]
     problems, ticked = check_pr(ledger, tests, read_text(args.body), removed, renamed,
                                 base, args.pr, args.merge)

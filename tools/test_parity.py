@@ -348,6 +348,15 @@ class FindTestsTest(RepoCase):
             "tools/test_e.py": f"# {MARK} P-GIT-01\nclass T(unittest.TestCase):\n    @unittest.skipIf(\n        True, ''\n"
                                "    )\n    def test_x(self):\n        pass\n\n    @skipUnless(False, '')\n"
                                "    def test_y(self):\n        pass\n",
+            # Skips by a constant that is not True or False, and a module
+            # whose setUpModule (or own code) always skips.
+            "tools/test_g.py": f"# {MARK} P-GIT-01\nclass T(unittest.TestCase):\n    @unittest.skipUnless(0, '')\n"
+                               "    def test_x(self):\n        pass\n\n    @unittest.skipIf(1, '')\n"
+                               "    def test_y(self):\n        pass\n",
+            "tools/test_h.py": "import unittest\n\n\ndef setUpModule():\n    raise unittest.SkipTest('later')\n\n\n"
+                               f"# {MARK} P-GIT-01\nclass T(unittest.TestCase):\n    def test_x(self):\n        pass\n",
+            "tools/test_i.py": "import unittest\n\nraise unittest.SkipTest('later')\n\n\n"
+                               f"# {MARK} P-GIT-01\nclass T(unittest.TestCase):\n    def test_x(self):\n        pass\n",
             # Not Python: unittest cannot load it.
             "tools/test_f.py": f"# {MARK} P-GIT-01\nclass T(unittest.TestCase):\n    def test_x(self):\n        pass\n)\n",
         }
@@ -364,7 +373,14 @@ class FindTestsTest(RepoCase):
                      'describe\n  .skip("s", () => {\n  test("x", () => {});\n});\n',
                      'test // later\n  .skip("x", () => {});\n',
                      'describe /* off */ . if(false)("s", () => { it("x", () => {}); });\n',
-                     'it\n  .skipIf(true)\n  ("x", () => {});\n']:
+                     'it\n  .skipIf(true)\n  ("x", () => {});\n',
+                     # A plain `if` the file runs as it loads: only a
+                     # literal condition is known.
+                     'if (process.env.H7_SERVER) {\n  test("x", () => {});\n}\n',
+                     'if (SERVER) test("x", () => {});\n',
+                     'if (false) {\n  test("x", () => {});\n}\n',
+                     'if (SERVER) {\n} else {\n  describe("s", () => { it("x", () => {}); });\n}\n',
+                     'if (true) {\n} else test("x", () => {});\n']:
             with self.subTest(body=body):
                 files = {"clients/tui/src/a.test.ts": f"// {MARK} P-GIT-01\n{body}"}
                 self.assertEqual(self.repo(files=files, cases=False).tests(), {})
@@ -389,9 +405,14 @@ class FindTestsTest(RepoCase):
                                          f"// {MARK} P-GIT-01\n"
                                          "describe(\"t\", () => {\n  test.if(true)(\"y\", () => {});\n"
                                          "  it.skipIf( false )(\"z\", () => {});\n});\n",
+            # A literal `if`, and an `if` inside a case.
+            "clients/tui/src/c.test.ts": f"// {MARK} P-GIT-01\nif (true) {{\n  test(\"x\", () => {{}});\n}}\n"
+                                         "if (false) {} else test(\"y\", () => {});\n"
+                                         "test(\"z\", () => {\n  if (SERVER) { expect(1).toBe(1); }\n});\n",
         }
         self.assertEqual(sorted(self.repo(files=files, cases=False).tests()["P-GIT-01"]),
-                         ["clients/tui/src/a.test.ts", "clients/tui/src/b.test.ts", "server/h7-api/tests/a.rs",
+                         ["clients/tui/src/a.test.ts", "clients/tui/src/b.test.ts", "clients/tui/src/c.test.ts",
+                          "server/h7-api/tests/a.rs",
                           "tools/test_a.py"])
 
     def test_a_marker_on_a_skipped_test_does_not_count(self):
@@ -546,6 +567,10 @@ class FindTestsTest(RepoCase):
             "server/h7-api/tests/no_atomic.rs": f'// {MARK} P-GIT-01\n#[cfg(all(target_os = "macos", '
                                                 'not(target_has_atomic = "128")))]\n#[test]\nfn t() {}\n',
             "server/h7-api/tests/android.rs": f'// {MARK} P-GIT-01\n#[cfg(target_os = "android",)]\n#[test]\nfn t() {{}}\n',
+            # .cargo/config.toml turns crt-static on for Windows; a key the
+            # gate does not know stays unknown under not().
+            "server/h7-api/tests/crt.rs": f'// {MARK} P-GIT-01\n#[cfg(all(windows, not(target_feature = "crt-static")))]\n'
+                                          "#[test]\nfn t() {}\n",
             "server/h7-api/tests/inner.rs": f'#![cfg(any(target_os = "android",),)]\n// {MARK} P-GIT-01\n#[test]\nfn t() {{}}\n',
             "server/h7-api/tests/attr.rs": f'// {MARK} P-GIT-01\n#[cfg_attr(test, cfg(any()))]\n#[test]\nfn t() {{}}\n',
             "server/h7-api/tests/attr_mod.rs": f'#[cfg_attr(unix, cfg_attr(test, cfg(any())), allow(dead_code))]\n'
@@ -840,6 +865,35 @@ class FindTestsTest(RepoCase):
         self.assertEqual(repo.tests(), {
             "P-GIT-02": ["server/h7-api/src/net/api.rs"],
             "P-SAVER-01": ["server/h7-api/src/real.rs"],
+        })
+        # A path a cfg_attr sets, on each platform: never the default file.
+        repo = self.repo(files={
+            "server/h7-api/tests/t/main.rs": '#[cfg_attr(windows, path = "win_cases.rs")]\n'
+                                             '#[cfg_attr(unix, path = "unix_cases.rs")]\nmod cases;\n',
+            "server/h7-api/tests/t/cases.rs": f"// {MARK} P-GIT-01\n",
+            "server/h7-api/tests/t/win_cases.rs": f"// {MARK} P-GIT-02\n",
+            "server/h7-api/tests/t/unix_cases.rs": f"// {MARK} P-SAVER-01\n",
+        })
+        self.assertEqual(repo.tests(), {
+            "P-GIT-02": ["server/h7-api/tests/t/win_cases.rs"],
+            "P-SAVER-01": ["server/h7-api/tests/t/unix_cases.rs"],
+        })
+
+    def test_a_test_module_under_a_platform_cfg(self):
+        # `cfg(all(test, windows))` is a test module the Windows run builds.
+        repo = self.repo(files={
+            "server/h7-api/src/lib.rs": "#[cfg(all(test, windows))]\nmod tests {\n"
+                                        f"    // {MARK} P-GIT-01\n    #[test]\n    fn t() {{}}\n}}\n"
+                                        "#[cfg(all(test, target_os = \"android\"))]\nmod off {\n"
+                                        f"    // {MARK} P-GIT-02\n    #[test]\n    fn t() {{}}\n}}\n"
+                                        "#[cfg(any(test, feature = \"x\"))]\nmod both {\n"
+                                        f"    // {MARK} P-SAVER-01\n    #[test]\n    fn t() {{}}\n}}\n"
+                                        "#[cfg(all(test, unix))]\nmod cases;\n",
+            "server/h7-api/src/cases.rs": f"// {MARK} P-NOTIFY-01\n#[test]\nfn t() {{}}\n",
+        }, cases=False)
+        self.assertEqual(repo.tests(), {
+            "P-GIT-01": ["server/h7-api/src/lib.rs"],
+            "P-NOTIFY-01": ["server/h7-api/src/cases.rs"],
         })
 
     def test_a_marker_inside_a_rust_string_does_not_count(self):
@@ -1160,11 +1214,21 @@ class CheckPrTest(RepoCase):
         problems, _ = coverage.check_pr(reopened.ledger(), reopened.tests(), "", [], base=base, pr=7, merge=True)
         self.assertIn("P-GIT-01: done in the base branch, but not here (a done row stays done)", problems)
         moved = self.repo(GIT_01_DONE.replace("prs = [5]", "prs = [7]"), files=GIT_01_TEST)
-        problems, _ = coverage.check_pr(moved.ledger(), moved.tests(), "", [], base=base, pr=7)
+        problems, _ = coverage.check_pr(moved.ledger(), moved.tests(), "Parity: P-GIT-01", [], base=base, pr=7)
         self.assertEqual(problems, ["P-GIT-01: drops pull requests 5 from prs, which the base branch's ledger lists"])
-        # Adding a pull request to its prs is fine.
+        # Adding this pull request to its prs is fine when it ticks the row.
         more = self.repo(GIT_01_DONE.replace("prs = [5]", "prs = [5, 7]"), files=GIT_01_TEST)
         problems, _ = coverage.check_pr(more.ledger(), more.tests(), "Parity: P-GIT-01", [], base=base, pr=7)
+        self.assertEqual(problems, [])
+        # Not without a `Parity:` line, nor another pull request's number.
+        problems, _ = coverage.check_pr(more.ledger(), more.tests(), "", [], base=base, pr=7)
+        self.assertEqual(problems, ["P-GIT-01: adds pull requests 7 to prs, "
+                                    "but no `Parity:` line in the description ticks it"])
+        other = self.repo(GIT_01_DONE.replace("prs = [5]", "prs = [5, 7, 9]"), files=GIT_01_TEST)
+        problems, _ = coverage.check_pr(other.ledger(), other.tests(), "Parity: P-GIT-01", [], base=base, pr=7)
+        self.assertEqual(problems, ["P-GIT-01: adds pull requests 9 to prs; a pull request adds only its own number (7)"])
+        # A branch merge brings other pull requests' numbers.
+        problems, _ = coverage.check_pr(other.ledger(), other.tests(), "", [], base=base, pr=7, merge=True)
         self.assertEqual(problems, [])
 
     def test_a_rename_into_another_area_counts_as_deleting_it(self):
@@ -1583,8 +1647,10 @@ class MainTest(RepoCase):
 
     def test_emptying_or_linking_v1_code_counts_as_deleting_it(self):
         _, _, clone, run = self.origin_and_clone()
-        # Nothing left, or only whitespace (LF, CRLF, spaces, a BOM).
-        for content in [b"", b"\n", b"\r\n", b"   ", b" \t\r\n\n", b"\xef\xbb\xbf\n"]:
+        # Nothing left, only whitespace (LF, CRLF, spaces, a BOM), or only
+        # comments (a header kept over deleted code).
+        for content in [b"", b"\n", b"\r\n", b"   ", b" \t\r\n\n", b"\xef\xbb\xbf\n", b"-- git plugin\n",
+                        b"--[[ git\n  plugin ]]\r\n-- v1\n"]:
             with self.subTest(content=content):
                 (clone / "plugin-registry/git/init.lua").write_bytes(content)
                 run("commit", "-qam", "empty")
@@ -1614,6 +1680,18 @@ class MainTest(RepoCase):
         run("commit", "-qam", "edit")
         code, out = self.workflow_step(clone, "push")
         self.assertEqual(code, 0, out)
+
+    def test_a_file_of_comments_holds_no_code(self):
+        for path, body, empty in [("a/init.lua", b"-- x\n--[==[ y ]==]\n", True),
+                                  ("a/init.luau", b"--!strict\n-- x\n", True),
+                                  ("a/lib.rs", b"//! x\n/* y */\n", True),
+                                  ("a/x.py", b"# x\n", True), ("a/x.ts", b"// x\n/* y */\n", True),
+                                  ("a/init.lua", b"-- x\nreturn {}\n", False),
+                                  ("a/lib.rs", b"// x\nfn f() {}\n", False),
+                                  # Other files: only whitespace is empty.
+                                  ("a/notes.md", b"# x\n", False), ("a/x.lua", b"\xff-- x\n", False)]:
+            with self.subTest(path=path, body=body):
+                self.assertEqual(coverage.no_code(path, body), empty)
 
     def test_only_the_documented_branch_merges_skip_the_tick_rules(self):
         # The pull request marks a row done without a `Parity:` line: only
