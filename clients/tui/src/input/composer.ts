@@ -546,7 +546,9 @@ export class Composer {
     const entry = next === undefined ? undefined : this.sent[next]!
     this.recalled = entry
     this.recallPick = entry?.picked
-    this.origin = undefined
+    // A kept draft recalled: one saved from it is that draft, the same message
+    // still, so keeping that one again drops this entry (see `forget`).
+    this.origin = entry?.kept && entry.draft ? lineOf(entry.draft) : undefined
     this._text = entry?.text ?? ""
     this.pastes = entry ? [...entry.chips] : []
     this.cursor = this._text.length

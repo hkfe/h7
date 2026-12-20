@@ -9,7 +9,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import type { Attached } from "../src/connection/client"
-import type { SessionsChangedMessage } from "../src/connection/client"
+import type { SessionsChangedMessage, UiMessage } from "../src/connection/client"
 import type { Command, Event, SessionInfo, SessionResult } from "../src/protocol"
 import { App, GUARD_MS, type Server } from "../src/state/app"
 import { char, ctrl, key } from "../src/input/key"
@@ -44,6 +44,9 @@ function fake() {
   let sessions: ((message: SessionsChangedMessage) => void) | undefined
   let events: ((message: { type: "event"; session_id: string; seq: number; event: Event }) => void) | undefined
   let seq = 0
+  let uiHandler: ((message: UiMessage) => void) | undefined
+  /** A script's piece for the window. */
+  const ui = (message: UiMessage) => uiHandler?.(message)
   /** A live event of thread `id`. */
   const emit = (id: string, event: Event) => events?.({ type: "event", session_id: id, seq: ++seq, event })
   /** The full list of live threads, as after a reconnect. */
@@ -106,7 +109,9 @@ function fake() {
     onEvent: (handler) => {
       events = handler as typeof events
     },
-    onUi: () => {},
+    onUi: (handler) => {
+      uiHandler = handler
+    },
     onSessions: (handler) => {
       sessions = handler
     },
@@ -116,7 +121,7 @@ function fake() {
   /** What the clipboard read gives: settable by a test. */
   const clip = { read: async (): Promise<Uint8Array | undefined> => undefined }
   const app = new App(server, { cwd: "/w", version: "0.1.0", now: () => clock, clipboard: () => clip.read() })
-  return { app, sends, runs, approvals, transcripts, held, hold, end, emit, full, advance, commandsFor, clip, cwds, busy }
+  return { app, sends, runs, approvals, transcripts, held, hold, end, emit, full, advance, commandsFor, clip, cwds, busy, ui }
 }
 
 /** The texts of the notices shown. */
@@ -1994,4 +1999,231 @@ test("a thread shown again keeps what the replay showed of an answer when it goe
   expect(last.kind).toBe("assistant")
   const shown = app.shownText(last as Extract<typeof last, { kind: "assistant" }>)
   expect((shown ?? "x".repeat(401)).length).toBeGreaterThanOrEqual(400)
+})
+
+test("what is typed for a thread asked for goes aside when another is asked for before it opens", async () => {
+  const { app, hold, held, advance } = fake()
+  await app.openSession("s2")
+  await app.openSession("s3")
+  await app.openSession("s1")
+  hold.holdOpen = true
+  const first = app.openSession("s2")
+  type(app, "for s2")
+  app.composer.attach(png("S2"))
+  const second = app.openSession("s3")
+  held.opens.shift()!()
+  held.opens.shift()!()
+  await first
+  await second
+  expect(app.session?.session_id).toBe("s3")
+  expect(app.composer.text()).toBe("")
+  hold.holdOpen = false
+  await app.openSession("s1")
+  expect(app.composer.text()).toBe("")
+  expect(app.composer.images()).toEqual([])
+  expect(notices(app).some((n) => n.includes("before it opened") && n.includes("for s2"))).toBe(true)
+  advance(GUARD_MS)
+  press(app, "up")
+  expect(app.composer.text()).toBe("for s2[Image #1]")
+  expect(app.composer.images()).toEqual([png("S2")])
+})
+
+test("what is typed for a thread asked for twice before it opens goes to it", async () => {
+  const { app, hold, held } = fake()
+  await app.openSession("s2")
+  await app.openSession("s1")
+  hold.holdOpen = true
+  const first = app.openSession("s2")
+  type(app, "for s2")
+  const second = app.openSession("s2")
+  held.opens.shift()!()
+  held.opens.shift()!()
+  await first
+  await second
+  expect(app.composer.text()).toBe("for s2")
+  hold.holdOpen = false
+  await app.openSession("s1")
+  expect(app.composer.text()).toBe("")
+})
+
+test("a clipboard image read while a thread that does not open is asked for attaches to neither", async () => {
+  const { app, clip, hold, held, end } = fake()
+  let give: (bytes: Uint8Array) => void = () => {}
+  clip.read = () => new Promise((resolve) => (give = resolve))
+  await app.openSession("s2")
+  await app.openSession("s1")
+  end("s2", false)
+  hold.holdOpen = true
+  const opening = app.openSession("s2").catch(() => {})
+  press(app, ctrl("v"))
+  held.opens.shift()!()
+  await opening
+  give(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]))
+  await Bun.sleep(5)
+  expect(app.session?.session_id).toBe("s1")
+  expect(app.composer.images()).toEqual([])
+})
+
+test("the rest of a console paste for a thread that does not open goes aside with its start", async () => {
+  for (const redirect of [false, true]) {
+    const { app, sends, hold, held, end, advance } = fake()
+    await app.openSession("s2")
+    await app.openSession("s1")
+    end("s2", false)
+    hold.redirect = redirect
+    hold.holdOpen = true
+    const opening = app.openSession("s2").catch(() => {})
+    for (const c of "abc") {
+      app.input(char(c))
+      advance(1)
+    }
+    held.opens.shift()!()
+    await opening
+    expect(app.session?.session_id).toBe(redirect ? "new1" : "s1")
+    app.input(char("d"))
+    advance(1)
+    app.input(key("enter"))
+    advance(1)
+    for (const c of "ef") {
+      app.input(char(c))
+      advance(1)
+    }
+    advance(200)
+    app.tick()
+    await Bun.sleep(5)
+    expect(sends).toEqual([])
+    expect(app.composer.text()).toBe("")
+    advance(GUARD_MS)
+    press(app, "up")
+    expect(app.composer.text()).toBe("abcd\nef")
+  }
+})
+
+test("text a script puts in the input while another thread opens stays with the thread it was put in", async () => {
+  const { app, hold, held, ui } = fake()
+  await app.openSession("s2")
+  await app.openSession("s1")
+  hold.holdOpen = true
+  const opening = app.openSession("s2")
+  ui({ type: "ui", ui_id: "dispatch", session_id: "s1", piece: { kind: "action", name: "compose", arg: "/dispatch edit A" } })
+  expect(app.composer.text()).toBe("/dispatch edit A")
+  held.opens.shift()!()
+  await opening
+  expect(app.composer.text()).toBe("")
+  hold.holdOpen = false
+  await app.openSession("s1")
+  expect(app.composer.text()).toBe("/dispatch edit A")
+})
+
+test("a paste typed for a thread that opens on an approval goes into its input, not the card", async () => {
+  const { app, approvals, hold, held, busy, transcripts, advance } = fake()
+  await app.openSession("s2")
+  type(app, "s2 kept")
+  await app.openSession("s1")
+  busy.add("s2")
+  transcripts.s2 = [user("go"), { kind: "approval_needed", request_id: "r1", tool: "Bash", input: { command: "ls" } } as Event]
+  hold.holdOpen = true
+  const opening = app.openSession("s2")
+  for (const c of "yes") {
+    app.input(char(c))
+    advance(1)
+  }
+  held.opens.shift()!()
+  await opening
+  expect(app.cards.length).toBe(1)
+  for (const c of "no") {
+    app.input(char(c))
+    advance(1)
+  }
+  advance(200)
+  app.tick()
+  await Bun.sleep(5)
+  expect(approvals).toEqual([])
+  expect(app.composer.text()).toBe("yesno")
+  expect(app.draft()).toContain("s2 kept")
+})
+
+test("a tool's output missing from a replay of the stored log is not new below", async () => {
+  const { app, transcripts } = fake()
+  const calls: Event[] = [
+    ...Array.from({ length: 30 }, (_, i) => user(`line ${i}`)),
+    { kind: "tool_call", id: "a", name: "Bash", input: { command: "a" } } as Event,
+  ]
+  const done: Event = { kind: "tool_result", id: "a", output: "out", is_error: false } as Event
+  transcripts.s1 = [...calls, { kind: "tool_output", id: "a", text: "out\n" } as Event, done]
+  await app.openSession("s1")
+  app.scroll.window(100, 10, app.transcript.changes)
+  app.scroll.by(-30)
+  await app.openSession("s2")
+  // Gone dormant: replayed from the stored log, which keeps no output events.
+  transcripts.s1 = [...calls, done]
+  await app.openSession("s1")
+  app.scroll.window(100, 10, app.transcript.changes)
+  expect(app.scroll.newBelow).toBe(false)
+})
+
+test("a command list that comes while the @ list is open keeps the file highlighted", async () => {
+  const { app, cwds } = fake()
+  const dir = mkdtempSync(join(tmpdir(), "h7-at-"))
+  for (const name of ["a1.txt", "a2.txt", "a3.txt"]) writeFileSync(join(dir, name), "a")
+  cwds.s1 = dir
+  await app.openSession("s1")
+  await waitFor(() => app.commands.length > 0, "the commands")
+  type(app, "see @a")
+  const files = app.mentions()!
+  expect(files.length).toBe(3)
+  press(app, "down")
+  await app.refreshCommands()
+  press(app, "tab")
+  expect(app.composer.text()).toBe(`see @${files[1]} `)
+  rmSync(dir, { recursive: true, force: true })
+})
+
+test("a recalled command picked for Claude still goes to Claude after Backspace opens the menu", async () => {
+  const { app, sends, runs, end, advance } = fake()
+  await app.openSession("s1")
+  await waitFor(() => app.commands.length > 0, "the commands")
+  type(app, "/status")
+  press(app, "down")
+  press(app, "tab")
+  await app.openSession("s2")
+  end("s1")
+  await waitFor(() => notices(app).some((n) => n.includes("closed thread (/w/s1)")), "the notice")
+  advance(GUARD_MS)
+  press(app, "up")
+  expect(app.composer.text()).toBe("/status ")
+  press(app, "backspace")
+  expect(app.composer.text()).toBe("/status")
+  press(app, "enter")
+  await waitFor(() => sends.length === 1, "the send")
+  expect(sends[0]!.request).toMatchObject({ text: "/status" })
+  expect(runs).toEqual([])
+})
+
+test("a closed thread's kept draft recalled, edited back and closed again is kept once", async () => {
+  const { app, sends, end, advance } = fake()
+  await app.openSession("s2")
+  type(app, "first")
+  press(app, "enter")
+  await waitFor(() => sends.length === 1, "the send")
+  sends[0]!.settle()
+  type(app, "kept")
+  app.composer.attach(png("K"))
+  await app.openSession("s1")
+  end("s2")
+  await waitFor(() => notices(app).some((n) => n.includes("closed thread")), "the notice")
+  advance(GUARD_MS)
+  press(app, "up")
+  expect(app.composer.text()).toBe("kept[Image #1]")
+  type(app, "x")
+  press(app, "backspace")
+  expect(app.composer.text()).toBe("kept[Image #1]")
+  await app.openSession("s3")
+  end("s1")
+  await waitFor(() => notices(app).some((n) => n.includes("closed thread (/w/s1)")), "the second notice")
+  advance(GUARD_MS)
+  press(app, "up")
+  expect(app.composer.text()).toBe("kept[Image #1]")
+  press(app, "up")
+  expect(app.composer.text()).toBe("first")
 })

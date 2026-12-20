@@ -109,8 +109,10 @@ function markOf(item: Item): string {
     // One that finished adds its row.
     case "thinking":
       return `${item.kind}#${item.text.length}:${item.done ? 1 : 0}`
+    // Its output while it runs; once done, its result only: a replay from
+    // the stored log has no output events, and is no new row.
     case "tool":
-      return `tool:${item.tool.id}#${item.tool.outputs ?? 0}:${item.tool.result ? 1 : 0}`
+      return `tool:${item.tool.id}#${item.tool.result ? "done" : (item.tool.outputs ?? 0)}`
     default:
       return `${item.kind}#`
   }
