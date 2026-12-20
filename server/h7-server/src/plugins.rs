@@ -1110,14 +1110,16 @@ impl Plugins {
     }
 
     /// Let the plugin thread finish its last changes. If a plugin stalls,
-    /// still drain what made it into the book.
-    pub fn stop(&self) {
+    /// still drain what made it into the book. Whether the jobs finished:
+    /// not when one is still at work (a write the disk holds up, say).
+    pub fn stop(&self) -> bool {
         let (reply, stopped) = mpsc::channel();
-        if self.jobs.send(Job::Stop(reply)).is_ok()
-            && stopped.recv_timeout(Duration::from_secs(2)).is_err()
-        {
+        let finished = self.jobs.send(Job::Stop(reply)).is_ok()
+            && stopped.recv_timeout(Duration::from_secs(2)).is_ok();
+        if !finished {
             log::write("plugins: could not finish the last jobs before shutdown");
         }
+        finished
     }
 
     /// The approvals gate of a thread: `thread` is its id, set once known.

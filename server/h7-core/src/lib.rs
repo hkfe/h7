@@ -373,10 +373,10 @@ impl Core {
         home::write_unwritten_extras(&self.h7_home)
     }
 
-    /// Whether the change to chats.json kept in memory for lack of room
-    /// was dropped since the last call, the file having changed on disk
-    /// meanwhile (that change wins).
-    pub fn take_dropped_chats(&self) -> bool {
+    /// The change to chats.json kept in memory for lack of room (what was
+    /// shown), if it was dropped since the last call, the file having
+    /// changed on disk meanwhile (that change wins).
+    pub fn take_dropped_chats(&self) -> Option<home::AllExtras> {
         home::take_dropped_extras(&self.h7_home)
     }
 

@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test"
-import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -89,6 +89,19 @@ test("a record is a new private file, and the newest are kept", () => {
   expect(left.filter((n) => n.endsWith(".json")).length).toBe(KEEP + 1)
   expect(left.some((n) => n.startsWith("server-2021"))).toBe(false)
   expect(left).not.toContain(first.split(/[\\/]/).pop())
+})
+
+test("a write that fails partway leaves no broken record", () => {
+  const home = temp()
+  const dir = join(home, DIR)
+  let calls = 0
+  // Some bytes go, then the disk is full.
+  const full = ((fd: number, bytes: Buffer, offset: number) => {
+    if (++calls > 1) throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" })
+    return writeSync(fd, bytes, offset, 5)
+  }) as typeof writeSync
+  expect(() => writeCrash(home, crashOf(new Error("lost"), new Date(Date.UTC(2022, 0, 1))), full)).toThrow("ENOSPC")
+  expect(readdirSync(dir)).toEqual([])
 })
 
 test("empty reservations do not count toward the records kept", () => {

@@ -456,7 +456,15 @@ pub fn load_extras(home: &Path) -> AllExtras {
 
 fn read_extras_keeping(home: &Path, keep_bad: bool) -> io::Result<AllExtras> {
     let path = extras_path(home);
-    if let Some(waiting) = kept_extras(&path) {
+    if let Some((waiting, checked)) = kept_extras(&path) {
+        // The file cannot be read: whether it changed is not known, so a
+        // change is refused, as it would be with nothing kept.
+        if keep_bad && !checked {
+            return Err(io::Error::other(format!(
+                "{} cannot be read now, so it is not changed",
+                path.display()
+            )));
+        }
         return Ok(waiting);
     }
     let raw = match fs::read_to_string(&path) {
@@ -991,9 +999,10 @@ fn on_disk_steady(path: &Path) -> Option<Option<Vec<u8>>> {
     None
 }
 
-/// What chats.json at `path` holds in memory (see [`kept`]).
-fn kept_extras(path: &Path) -> Option<AllExtras> {
-    kept(path, on_disk).map(|(kept, _)| kept.extras)
+/// What chats.json at `path` holds in memory, and whether that was
+/// checked against the disk (see [`kept`]).
+fn kept_extras(path: &Path) -> Option<(AllExtras, bool)> {
+    kept(path, on_disk).map(|(kept, checked)| (kept.extras, checked))
 }
 
 /// The change to chats.json at `path` kept in memory, if one waits for
@@ -1057,7 +1066,7 @@ fn judge(path: &Path, waiting: &Unwritten, read: io::Result<Option<Vec<u8>>>) ->
         DROPPED
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(path.to_path_buf());
+            .insert(path.to_path_buf(), waiting.extras.clone());
     }
     // No longer waits for room.
     crate::atomic::note(path, &Ok(()));
@@ -1065,17 +1074,17 @@ fn judge(path: &Path, waiting: &Unwritten, read: io::Result<Option<Vec<u8>>>) ->
     Judged::Gone
 }
 
-/// Whether the change to `home`'s chats.json kept in memory was dropped
-/// since the last call, the file having changed on disk meanwhile.
-pub fn take_dropped_extras(home: &Path) -> bool {
+/// The change to `home`'s chats.json kept in memory (what was shown), if
+/// it was dropped since the last call, the file having changed on disk
+/// meanwhile.
+pub fn take_dropped_extras(home: &Path) -> Option<AllExtras> {
     DROPPED
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .remove(&extras_path(home))
 }
 
-static DROPPED: Mutex<std::collections::BTreeSet<PathBuf>> =
-    Mutex::new(std::collections::BTreeSet::new());
+static DROPPED: Mutex<BTreeMap<PathBuf, AllExtras>> = Mutex::new(BTreeMap::new());
 
 #[cfg(test)]
 mod tests {
@@ -1133,7 +1142,7 @@ mod tests {
         extras.get_mut("c1").unwrap().pinned = true;
         settle(path.clone(), &extras, full(), true).unwrap();
         assert!(read_extras(home).unwrap()["c1"].pinned);
-        assert!(!take_dropped_extras(home));
+        assert!(take_dropped_extras(home).is_none());
         // Renamed by hand meanwhile: the hand's name is read, the retry
         // writes nothing over it, and that is news once.
         fs::write(&path, r#"{"c1": {"name": "by hand"}}"#).unwrap();
@@ -1143,14 +1152,14 @@ mod tests {
         );
         write_unwritten_extras(home).unwrap();
         assert!(fs::read_to_string(&path).unwrap().contains("by hand"));
-        assert!(take_dropped_extras(home));
-        assert!(!take_dropped_extras(home));
+        assert!(take_dropped_extras(home).is_some());
+        assert!(take_dropped_extras(home).is_none());
         // Dropped at the retry too, when nothing read it first.
         settle(path.clone(), &extras, full(), true).unwrap();
         fs::write(&path, r#"{"c1": {"name": "again"}}"#).unwrap();
         write_unwritten_extras(home).unwrap();
         assert!(fs::read_to_string(&path).unwrap().contains("again"));
-        assert!(take_dropped_extras(home));
+        assert!(take_dropped_extras(home).is_some());
     }
 
     #[test]
@@ -1169,7 +1178,7 @@ mod tests {
         fs::write(&path, &a).unwrap();
         assert_eq!(load_extras(home)["c1"].name.as_deref(), Some("a"));
         assert!(!unwritten().contains_key(&path));
-        assert!(!take_dropped_extras(home));
+        assert!(take_dropped_extras(home).is_none());
         // A reader saw change A; meanwhile the retry wrote A and a newer
         // change B was kept over it. The stale reader leaves B alone.
         settle(path.clone(), &extras, full(), true).unwrap();
@@ -1179,7 +1188,7 @@ mod tests {
         let read = Ok(Some(b"{\"c1\": {\"name\": \"b\"}}".to_vec()));
         assert!(matches!(judge(&path, &stale, read), Judged::Newer));
         assert!(read_extras(home).unwrap()["c1"].pinned);
-        assert!(!take_dropped_extras(home));
+        assert!(take_dropped_extras(home).is_none());
         write_unwritten_extras(home).unwrap();
         assert!(read_extras(home).unwrap()["c1"].pinned);
     }
@@ -1204,7 +1213,7 @@ mod tests {
             read_extras(home).unwrap()["c1"].name.as_deref(),
             Some("by hand")
         );
-        assert!(take_dropped_extras(home));
+        assert!(take_dropped_extras(home).is_some());
         write_unwritten_extras(home).unwrap();
         assert!(fs::read_to_string(&path).unwrap().contains("by hand"));
         assert!(!unwritten().contains_key(&path));
@@ -1233,12 +1242,34 @@ mod tests {
             judge(&path, &waiting, shared(&path)),
             Judged::Unknown(_)
         ));
-        assert!(!take_dropped_extras(home));
+        assert!(take_dropped_extras(home).is_none());
         // Readable again and unchanged: written.
         write_kept_reading(&path, &LOCK, on_disk).unwrap();
         assert!(fs::read_to_string(&path).unwrap().contains("kept"));
         assert!(!unwritten().contains_key(&path));
-        assert!(!take_dropped_extras(home));
+        assert!(take_dropped_extras(home).is_none());
+    }
+
+    #[test]
+    fn an_edit_never_goes_ahead_while_the_file_under_a_kept_change_cannot_be_read() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let path = extras_path(home);
+        fs::write(&path, r#"{"c1": {"name": "old"}}"#).unwrap();
+        let mut extras = read_extras(home).unwrap();
+        extras.get_mut("c1").unwrap().name = Some("kept".into());
+        let full = || Err(io::Error::from(io::ErrorKind::StorageFull));
+        settle(path.clone(), &extras, full(), true).unwrap();
+        // A folder in its place: it cannot be read, nor is it missing.
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        // Shown as kept, but an edit is refused and changes nothing.
+        assert_eq!(load_extras(home)["c1"].name.as_deref(), Some("kept"));
+        assert!(update_extras(home, "c1", |c| c.pinned = true).is_err());
+        assert!(path.is_dir());
+        assert!(!unwritten()[&path].extras["c1"].pinned);
+        assert!(take_dropped_extras(home).is_none());
+        unwritten().remove(&path);
     }
 
     #[test]

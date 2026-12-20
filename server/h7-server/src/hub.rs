@@ -167,6 +167,9 @@ struct State {
     /// Warnings a window not yet on a thread has not heard (its first
     /// thread's transcript would replace them): sent once it is on one.
     unheard: BTreeMap<u64, Vec<String>>,
+    /// Windows that heard the notice of the disk filling, until it has
+    /// room again: each hears it once an outage.
+    disk_heard: BTreeSet<u64>,
     /// Each client instance's last connection (protocol 7), oldest
     /// first: a reconnect names the connection it had.
     instances: VecDeque<(String, u64)>,
@@ -747,20 +750,33 @@ impl Hub {
     fn tell_disk(&self) {
         let news = {
             // The hub's lock first, as [`Hub::greet`] takes them.
-            let state = self.state();
+            let mut state = self.state();
             let mut told = self.health();
             let news = health::news(told.disk_full, &h7_core::atomic::take_changes());
             let Some(&now) = news.last() else {
                 return;
             };
-            let windows: Vec<&Conn> = state.conns.values().filter(|c| c.is_window()).collect();
+            let State {
+                conns,
+                attached,
+                disk_heard,
+                ..
+            } = &mut *state;
+            let windows: Vec<&Conn> = conns.values().filter(|c| c.is_window()).collect();
             // Not yet on a thread, a window would lose the notice with
             // what it shows: it hears what holds then (see [`Hub::attach`]).
-            let on_thread = |conn: &&&Conn| state.attached.contains_key(&conn.id);
+            let on_thread = |conn: &&&Conn| attached.contains_key(&conn.id);
             for &full in &news {
                 for conn in windows.iter().filter(on_thread) {
                     conn.send(health::disk_notice(full));
                 }
+            }
+            // Room again: the next outage is news to every window.
+            if news.contains(&false) {
+                disk_heard.clear();
+            }
+            if now {
+                disk_heard.extend(windows.iter().filter(on_thread).map(|c| c.id));
             }
             told.disk_full = now;
             for conn in &windows {
@@ -836,12 +852,12 @@ impl Hub {
         if h7_core::config::take_dropped(home) {
             lost.push(health::dropped_text("config.toml", "a settings change"));
         }
-        if self.core.take_dropped_chats() {
+        if let Some(shown) = self.core.take_dropped_chats() {
             lost.push(health::dropped_text(
                 "chats.json",
                 "chat names, pins or plugin data",
             ));
-            self.read_naming_again();
+            self.read_naming_again(&shown);
         }
         if lost.is_empty() {
             return;
@@ -872,22 +888,30 @@ impl Hub {
         }
     }
 
-    /// chats.json is read again (a change kept in memory was dropped): the
-    /// sessions whose chat's name or pin is no longer what they hold are
-    /// told, as for a rename.
-    fn read_naming_again(&self) {
+    /// chats.json is read again (the change kept in memory, `shown`, was
+    /// dropped): the chats whose name or pin is no longer what a session
+    /// holds or what was shown are told, as for a rename, open or not.
+    fn read_naming_again(&self, shown: &h7_core::AllExtras) {
         let extras = self.core.chat_extras();
-        let stale: std::collections::BTreeSet<String> = {
-            let state = self.state();
-            (state.sessions.values())
-                .filter_map(|live| {
-                    let id = live.naming.chat_id.as_ref()?;
-                    let extra = extras.get(id).cloned().unwrap_or_default();
-                    (extra.name != live.naming.name || extra.pinned != live.naming.pinned)
-                        .then(|| id.clone())
-                })
-                .collect()
+        let differs = |id: &String, name: &Option<String>, pinned: bool| {
+            let extra = extras.get(id).cloned().unwrap_or_default();
+            extra.name != *name || extra.pinned != pinned
         };
+        let mut stale: BTreeSet<String> = (shown.iter())
+            .chain(extras.iter())
+            .filter(|(id, _)| {
+                let was = shown.get(*id).cloned().unwrap_or_default();
+                differs(id, &was.name, was.pinned)
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        {
+            let state = self.state();
+            stale.extend((state.sessions.values()).filter_map(|live| {
+                let id = live.naming.chat_id.as_ref()?;
+                differs(id, &live.naming.name, live.naming.pinned).then(|| id.clone())
+            }));
+        }
         for id in stale {
             self.chat_changed(&id);
         }
@@ -1159,7 +1183,6 @@ impl Hub {
             return Err((ErrorCode::NotFound, "the window is gone".into()));
         }
         let before = state.attached.insert(conn.id, session_id.clone());
-        let first = before.is_none();
         let again = before.as_deref() == Some(session_id.as_str());
         let left = match before {
             Some(before) if !again => leave(&mut state, &before, conn.id),
@@ -1199,12 +1222,13 @@ impl Hub {
         for ui in live.ui.values() {
             conn.send(ui_message(&session_id, ui));
         }
-        // A window's first thread, once the disk filled: it hears what the
+        // A window on a thread, once the disk filled: it hears what the
         // others heard, after the transcript that replaces what it shows
         // (a notice sent before would be lost, so none was: see
-        // [`Hub::tell_disk`]). A change they have not heard yet, it hears
-        // with them.
-        if first && conn.is_window() && self.health().disk_full {
+        // [`Hub::tell_disk`]). Once an outage: not again when it leaves
+        // a thread and comes back. A change they have not heard yet, it
+        // hears with them.
+        if conn.is_window() && self.health().disk_full && state.disk_heard.insert(conn.id) {
             conn.send(health::disk_notice(true));
         }
         // So with a dropped change it was told of before (see
@@ -1411,6 +1435,7 @@ impl Hub {
         };
         state.loaded.remove(&conn_id);
         state.unheard.remove(&conn_id);
+        state.disk_heard.remove(&conn_id);
         let session = state.attached.remove(&conn_id);
         let left = session
             .as_deref()
@@ -1954,7 +1979,10 @@ impl Hub {
             let _ = closed.join();
         }
         // Finish queued plugin jobs before the server drains their stores.
-        self.plugins.stop();
+        // One still at work (a write held up) may be lost.
+        if !self.plugins.stop() {
+            kept = false;
+        }
         // After them: a plugin's last rename or meta waits in memory if
         // the disk is full.
         if !self.write_chats() {

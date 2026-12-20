@@ -134,18 +134,29 @@ function empty(path: string): boolean {
   }
 }
 
-/** Writes `crash` as a new file only its owner reads (never over another), then keeps the newest {@link KEEP}. */
-export function writeCrash(home: string, crash: Crash): string {
+/**
+ * Writes `crash` as a new file only its owner reads (never over another), then keeps the newest {@link KEEP}.
+ * A write that fails partway (the disk full) removes the file: a broken record would count toward KEEP.
+ * `write` is `writeSync`, or a test's stand-in.
+ */
+export function writeCrash(home: string, crash: Crash, write: typeof writeSync = writeSync): string {
   const dir = join(home, DIR)
   mkdirSync(dir, { recursive: true })
   const path = join(dir, `tui-${crash.id}.json`)
   // `encode` replaces half surrogate pairs: the server's JSON reader refuses them.
   const bytes = Buffer.from(encode(crash))
   const fd = openSync(path, "wx", 0o600)
+  let whole = false
   try {
-    for (let done = 0; done < bytes.length; ) done += writeSync(fd, bytes, done)
+    for (let done = 0; done < bytes.length; ) done += write(fd, bytes, done)
+    whole = true
   } finally {
     closeSync(fd)
+    if (!whole) {
+      try {
+        unlinkSync(path)
+      } catch {}
+    }
   }
   // An empty record is a reservation (its writer may still be at work, or was killed): it
   // does not count toward KEEP, as in the server's `prune`.

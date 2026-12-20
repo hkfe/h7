@@ -121,9 +121,11 @@ pub fn news(told: bool, changes: &[bool]) -> Vec<bool> {
 }
 
 /// Whether memory is low now, given whether it `was` (see [`low`]).
-/// `None` where it cannot be known.
+/// `None` where it cannot be known. A test build (testkit, or any debug
+/// build, as the tests run) takes `H7_TEST_MEMORY` (`low` or `normal`)
+/// instead, so a busy host adds no status line to a test.
 pub fn memory_low(was: bool) -> Option<bool> {
-    if h7_core::testkit::ON
+    if (h7_core::testkit::ON || cfg!(debug_assertions))
         && let Ok(said) = std::env::var("H7_TEST_MEMORY")
     {
         return Some(said == "low");

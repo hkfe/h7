@@ -11,6 +11,7 @@ use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use h7_protocol::framing::encode;
 use serde_json::{Value, json};
 use support::chaos::{file_is_whole, home_is_sound, temps};
 use support::{Client, Server, project_key};
@@ -40,6 +41,14 @@ async fn kept_thread(server: &Server, client: &mut Client) -> Value {
 
 fn threads(home: &Path) -> String {
     fs::read_to_string(home.join("threads.json")).unwrap_or_default()
+}
+
+fn wait_for_exit(server: &mut Server, limit: Duration) {
+    let deadline = Instant::now() + limit;
+    while !server.exited() {
+        assert!(Instant::now() < deadline, "the server did not exit");
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
@@ -288,11 +297,24 @@ async fn the_status_line_says_the_disk_is_full_on_every_window() {
     );
     assert!(health_status(&mut later).await.contains("disk full"));
     let other = server.folder("other", "text.jsonl");
-    later
+    let opened = later
         .request(json!({"type":"session.open","cwd":other}))
         .await
         .unwrap();
     assert!(health_status(&mut later).await.contains("disk full"));
+    // It leaves its thread and comes back: the notice was heard this
+    // outage, so it is not said again.
+    let on = opened["session"]["session_id"].clone();
+    later
+        .request(json!({"type":"session.detach","session_id":on}))
+        .await
+        .unwrap();
+    later
+        .request(json!({"type":"session.open","session_id":id,"cwd":""}))
+        .await
+        .unwrap();
+    let again = more_disk_notices(&mut later, Duration::from_millis(500)).await;
+    assert!(again.is_empty(), "{again:?}");
     file_is_whole(&server.home);
 }
 
@@ -378,6 +400,52 @@ end)"#,
     }
 }
 
+// Case 9e': the same for a stored chat no thread has open: the windows'
+// lists hear it is no longer pinned.
+#[tokio::test]
+async fn a_dropped_pin_of_a_chat_not_open_is_news_to_the_lists() {
+    let server = Server::start_with(&[
+        ("H7_CHAOS", "chats.write=enospc:1-100000"),
+        ("H7_TEST_MEMORY", "normal"),
+    ]);
+    let dir = server.temp.path().join("chat");
+    fs::create_dir_all(&dir).unwrap();
+    stored_chat(&server, &dir);
+    let scripts = server.home.join("scripts");
+    fs::create_dir_all(&scripts).unwrap();
+    fs::write(
+        scripts.join("pin.luau"),
+        format!(r#"h7.command("pin", "", function() h7.pin_chat("{CHAT}", true) end)"#),
+    )
+    .unwrap();
+    let mut client = server.client().await;
+    let run = json!({"type":"command.run","cwd":dir,"name":"pin","args":""});
+    assert_eq!(client.request(run).await.unwrap()["handled"], true);
+    let pinned = |message: &Value, pinned: bool| {
+        message["type"] == "chats_changed"
+            && message["chat"]["id"] == CHAT
+            && message["chat"]["pinned"] == pinned
+    };
+    loop {
+        let message = client.next().await.expect("never pinned");
+        if pinned(&message, true) {
+            break;
+        }
+    }
+    // Kept in memory only; then chats.json is changed by hand.
+    fs::write(
+        server.home.join("chats.json"),
+        r#"{"other": {"name": "x"}}"#,
+    )
+    .unwrap();
+    loop {
+        let message = client.next().await.expect("never told of the drop");
+        if pinned(&message, false) {
+            break;
+        }
+    }
+}
+
 /// The text of the one plugin store in `home`, if written.
 fn store_text(home: &Path) -> Option<String> {
     let mut dirs = vec![home.join("plugin-data")];
@@ -439,6 +507,37 @@ async fn a_full_disk_for_a_plugin_store_keeps_the_old_file_and_writes_it_later()
     assert!(!text.contains("\"one\""), "{text}");
     serde_json::from_str::<Value>(&text).unwrap();
     file_is_whole(&server.home);
+}
+
+// Case 9g: a plugin's write of chats.json still at work when the server
+// stops: it may be lost, so the stop says it failed.
+#[tokio::test]
+async fn a_plugin_write_still_at_work_at_stop_fails_the_stop() {
+    let mut server = Server::start_with(&[
+        ("H7_CHAOS", "chats.write=pause:1-1"),
+        ("H7_TEST_MEMORY", "normal"),
+    ]);
+    let scripts = server.home.join("scripts");
+    fs::create_dir_all(&scripts).unwrap();
+    fs::write(
+        scripts.join("pin.luau"),
+        r#"h7.command("pin", "", function() h7.pin_chat("chat-1", true) end)"#,
+    )
+    .unwrap();
+    let here = server.temp.path().join("here");
+    fs::create_dir_all(&here).unwrap();
+    let mut client = server.client().await;
+    let run = json!({"id":900,"type":"command.run","cwd":here,"name":"pin","args":""});
+    client.send_line(&encode(&run)).await;
+    let reached = server.home.join("chaos.chats.write.reached");
+    wait_for("the write never paused", || reached.exists());
+    let mut other = server.client().await;
+    other.request(json!({"type":"server.stop"})).await.unwrap();
+    // The plugin thread gets its 2 s, the stuck request its 5 s.
+    wait_for_exit(&mut server, Duration::from_secs(30));
+    assert!(!server.wait_exit().success());
+    let log = fs::read_to_string(server.home.join("server.log")).unwrap();
+    assert!(log.contains("could not finish the last jobs"), "{log}");
 }
 
 // Case 10: a full disk for the log. Nothing else fails.
