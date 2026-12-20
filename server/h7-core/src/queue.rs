@@ -10,9 +10,11 @@
 //! A queue can be paused: no turn's end sends its next message. It is
 //! paused when it comes back after a restart, when Claude stopped, and
 //! when a queued message could not be sent; "send now" on an item goes
-//! on. An empty queue is never paused.
+//! on. A message queued while it is paused goes ahead of the items that
+//! wait, and is sent when the running turn ends: only those wait. A
+//! queue with nothing waiting is never paused.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 use std::{fmt, io};
 
@@ -38,13 +40,20 @@ pub enum QueueError {
     Changed(String),
     /// "Send now" could not send it: it waits first in line again.
     Unsent(io::Error),
+    /// The text and images take more than [`MAX_ITEM`].
+    TooLarge(String),
+    /// The server is stopping: it keeps the queue as it is.
+    Held,
 }
 
 impl fmt::Display for QueueError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            QueueError::Gone(why) | QueueError::Changed(why) => f.write_str(why),
+            QueueError::Gone(why) | QueueError::Changed(why) | QueueError::TooLarge(why) => {
+                f.write_str(why)
+            }
             QueueError::Unsent(e) => write!(f, "{e}"),
+            QueueError::Held => f.write_str("the server is stopping: the queue stays as it is"),
         }
     }
 }
@@ -59,6 +68,36 @@ const MOST: u64 = u64::MAX / 2;
 /// thread's record, which goes to every client in one line.
 pub const MAX_QUEUED: usize = 64;
 
+/// The most a queued message's text (as a JSON string) and images take,
+/// in bytes: a window reads it whole with one `get`, whose reply must fit
+/// in a protocol line (16 MiB), with room for the rest of the reply.
+pub const MAX_ITEM: usize = 16 * 1024 * 1024 - 64 * 1024;
+
+/// What `text` (as a JSON string) and `images` take (see [`MAX_ITEM`]).
+pub fn size(text: &str, images: &[Image]) -> usize {
+    let text: usize = (text.chars())
+        .map(|c| match c {
+            '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
+            c if (c as u32) < 0x20 => 6,
+            c => c.len_utf8(),
+        })
+        .sum();
+    let images: usize = images.iter().map(|image| image.data.len()).sum();
+    (text + 2).saturating_add(images)
+}
+
+/// [`QueueError::TooLarge`] if `text` and `images` take more than
+/// [`MAX_ITEM`].
+pub fn fits(text: &str, images: &[Image]) -> Result<(), QueueError> {
+    match size(text, images) > MAX_ITEM {
+        true => Err(QueueError::TooLarge(format!(
+            "the message is too long to queue (over {} MiB with its images)",
+            MAX_ITEM / (1024 * 1024)
+        ))),
+        false => Ok(()),
+    }
+}
+
 /// The queued messages, first to go first. Items are shared: a snapshot
 /// of the queue copies no text or image.
 #[derive(Debug, Clone, Default)]
@@ -68,6 +107,8 @@ pub struct Queue {
     next: u64,
     /// No turn's end sends the next item (see the module's docs).
     paused: bool,
+    /// The items queued while it was paused: they go all the same.
+    going: HashSet<String>,
 }
 
 impl Queue {
@@ -77,9 +118,11 @@ impl Queue {
     /// It comes back paused: nothing is sent until asked for. Numbers
     /// no queue reaches (a file edited by hand) are not kept: such an id
     /// is given anew, such a rev starts at 1 again, and `next` past
-    /// [`MOST`] counts from the ids.
-    pub fn restore(items: Vec<Item>, next: u64) -> Queue {
-        let fits = |id: &str| number(id).is_none_or(|n| n < MOST);
+    /// [`MOST`] counts from the ids; an id given twice is given anew the
+    /// second time, and items past [`MAX_QUEUED`] are not kept.
+    pub fn restore(mut items: Vec<Item>, next: u64) -> Queue {
+        items.truncate(MAX_QUEUED);
+        let reached = |id: &str| number(id).is_none_or(|n| n < MOST);
         let after = (items.iter())
             .filter_map(|item| number(&item.id))
             .filter(|n| *n < MOST)
@@ -89,9 +132,11 @@ impl Queue {
             paused: !items.is_empty(),
             items: VecDeque::new(),
             next: after.max(if next < MOST { next } else { 0 }),
+            going: HashSet::new(),
         };
+        let mut seen = HashSet::new();
         for mut item in items {
-            if !fits(&item.id) {
+            if !reached(&item.id) || !seen.insert(item.id.clone()) {
                 item.id = format!("q{}", queue.next);
                 queue.next += 1;
             }
@@ -113,17 +158,21 @@ impl Queue {
         self.paused
     }
 
-    /// Stops sending at each turn's end, if anything waits.
+    /// Stops sending at each turn's end, if anything waits: every item
+    /// waits, those queued while it was paused too.
     pub fn pause(&mut self) {
+        self.going.clear();
         self.paused = !self.items.is_empty();
     }
 
     /// Sends again at each turn's end.
     pub fn resume(&mut self) {
+        self.going.clear();
         self.paused = false;
     }
 
-    /// Adds a message at the end: the item made.
+    /// Adds a message at the end: the item made. While paused, it goes
+    /// ahead of the items that wait, and is sent all the same.
     pub fn push(&mut self, text: &str, images: &[Image]) -> Arc<Item> {
         let n = self.next.max(1);
         self.next = n + 1;
@@ -133,15 +182,30 @@ impl Queue {
             text: text.into(),
             images: images.to_vec(),
         });
-        self.items.push_back(Arc::clone(&item));
+        let at = match self.paused {
+            true => (self.items.iter())
+                .position(|item| !self.going.contains(&item.id))
+                .unwrap_or(self.items.len()),
+            false => self.items.len(),
+        };
+        if self.paused {
+            self.going.insert(item.id.clone());
+        }
+        self.items.insert(at, Arc::clone(&item));
         item
     }
 
-    /// Takes the first item, to send it.
-    pub fn pop_front(&mut self) -> Option<Arc<Item>> {
-        let item = self.items.pop_front();
+    /// Takes the next item to send at a turn's end: the first, or while
+    /// paused the first queued since (none if all wait).
+    pub fn take_next(&mut self) -> Option<Arc<Item>> {
+        let at = match self.paused {
+            true => (self.items.iter()).position(|item| self.going.contains(&item.id))?,
+            false => 0,
+        };
+        let item = self.items.remove(at)?;
+        self.going.remove(&item.id);
         self.settle();
-        item
+        Some(item)
     }
 
     /// Puts an item taken from the queue back first in line.
@@ -167,15 +231,22 @@ impl Queue {
         self.settle();
     }
 
+    /// Whether item `id` was queued while paused, and goes all the same.
+    pub fn is_going(&self, id: &str) -> bool {
+        self.going.contains(id)
+    }
+
     /// The number the next item's id gets: kept, so a restart does not
     /// give an id again.
     pub fn next(&self) -> u64 {
         self.next.max(1)
     }
 
-    /// Changes item `id`'s text (its images stay): its rev goes up.
+    /// Changes item `id`'s text (its images stay): its rev goes up. One
+    /// that would take more than [`MAX_ITEM`] is refused.
     pub fn edit(&mut self, id: &str, rev: u64, text: &str) -> Result<Arc<Item>, QueueError> {
         let at = self.find(id, rev)?;
+        fits(text, &self.items[at].images)?;
         let mut item = Item::clone(&self.items[at]);
         item.text = text.into();
         item.rev += 1;
@@ -188,6 +259,7 @@ impl Queue {
     pub fn withdraw(&mut self, id: &str, rev: u64) -> Result<Arc<Item>, QueueError> {
         let at = self.find(id, rev)?;
         let item = self.items.remove(at).unwrap_or_else(|| unreachable!());
+        self.going.remove(&item.id);
         self.settle();
         Ok(item)
     }
@@ -208,11 +280,11 @@ impl Queue {
         Ok(())
     }
 
-    /// An empty queue is not paused: the next message queued goes when
-    /// its turn comes.
+    /// A queue with nothing waiting is not paused: the next message
+    /// queued goes when its turn comes.
     fn settle(&mut self) {
-        if self.items.is_empty() {
-            self.paused = false;
+        if self.items.iter().all(|item| self.going.contains(&item.id)) {
+            self.resume();
         }
     }
 
@@ -254,7 +326,7 @@ mod tests {
         let b = queue.push("two", &[]);
         assert_eq!((a.id.as_str(), a.rev), ("q1", 1));
         assert_eq!((b.id.as_str(), b.rev), ("q2", 1));
-        assert_eq!(queue.pop_front().unwrap().text, "one");
+        assert_eq!(queue.take_next().unwrap().text, "one");
         assert_eq!(texts(&queue), ["two"]);
         // An id is never given twice, even once its item went.
         assert_eq!(queue.push("three", &[]).id, "q3");
@@ -299,7 +371,7 @@ mod tests {
         let b = queue.push("b", &[]);
         assert_eq!(queue.withdraw(&a.id, 1).unwrap().text, "a");
         assert!(matches!(queue.withdraw(&a.id, 1), Err(QueueError::Gone(_))));
-        queue.pop_front();
+        queue.take_next();
         assert!(matches!(
             queue.edit(&b.id, 1, "x"),
             Err(QueueError::Gone(_))
@@ -427,6 +499,86 @@ mod tests {
             Err(QueueError::Changed(_))
         ));
         assert!(matches!(queue.get("q9", 1), Err(QueueError::Gone(_))));
+    }
+
+    fn kept(id: &str, rev: u64) -> Item {
+        Item {
+            id: id.into(),
+            rev,
+            text: format!("{id} at {rev}"),
+            images: Vec::new(),
+        }
+    }
+
+    // A file edited by hand with an id twice: `find` only ever reached
+    // the first, and the second could not be edited or withdrawn.
+    #[test]
+    fn an_id_kept_twice_is_given_anew_the_second_time() {
+        let mut queue = Queue::restore(vec![kept("q2", 1), kept("q2", 3), kept("q1", 1)], 0);
+        let ids: Vec<(String, u64)> = (queue.items().iter())
+            .map(|i| (i.id.clone(), i.rev))
+            .collect();
+        assert_eq!(ids, [("q2".into(), 1), ("q3".into(), 3), ("q1".into(), 1)]);
+        assert_eq!(queue.withdraw("q3", 3).unwrap().text, "q2 at 3");
+        assert_eq!(queue.push("x", &[]).id, "q4");
+    }
+
+    // A file edited by hand could hold any number of items: the record
+    // that lists them is sized for MAX_QUEUED.
+    #[test]
+    fn a_restored_queue_keeps_at_most_max_queued_items() {
+        let many: Vec<Item> = (1..=MAX_QUEUED as u64 + 5)
+            .map(|n| kept(&format!("q{n}"), 1))
+            .collect();
+        let queue = Queue::restore(many, 0);
+        assert_eq!(queue.len(), MAX_QUEUED);
+        assert_eq!(queue.items()[0].id, "q1");
+        assert!(queue.is_full());
+    }
+
+    // A message queued while a kept queue waited went behind it, and
+    // waited with it: nothing sent it.
+    #[test]
+    fn a_message_queued_while_paused_goes_ahead_and_is_taken_alone() {
+        let mut queue = Queue::restore(vec![kept("q1", 1), kept("q2", 1)], 0);
+        assert!(queue.take_next().is_none(), "kept items wait");
+        let a = queue.push("a", &[]);
+        let b = queue.push("b", &[]);
+        assert_eq!(texts(&queue), ["a", "b", "q1 at 1", "q2 at 1"]);
+        assert!(queue.is_paused());
+        // Moved behind the kept items, it still goes.
+        queue.move_to(&a.id, 1, 99).unwrap();
+        assert_eq!(queue.take_next().unwrap().id, b.id);
+        assert_eq!(queue.take_next().unwrap().id, a.id);
+        assert!(queue.take_next().is_none());
+        assert_eq!(texts(&queue), ["q1 at 1", "q2 at 1"]);
+        assert!(queue.is_paused());
+        // Only queued items left that go: not paused any more.
+        queue.push("c", &[]);
+        queue.withdraw("q1", 1).unwrap();
+        queue.withdraw("q2", 1).unwrap();
+        assert!(!queue.is_paused());
+        // Paused again (Claude stopped): every item waits.
+        queue.push("d", &[]);
+        queue.pause();
+        assert!(queue.take_next().is_none());
+    }
+
+    #[test]
+    fn an_edit_past_max_item_is_refused() {
+        let mut queue = Queue::default();
+        let image = Image {
+            media_type: "image/png".into(),
+            data: "A".repeat(MAX_ITEM - 10),
+        };
+        let item = queue.push("short", std::slice::from_ref(&image));
+        let refused = queue.edit(&item.id, 1, &"x".repeat(20)).unwrap_err();
+        assert!(matches!(refused, QueueError::TooLarge(_)), "{refused}");
+        queue.edit(&item.id, 1, "ok").unwrap();
+        // Escapes count as JSON has them.
+        assert_eq!(size("a\"\n\u{1}", &[]), 2 + 1 + 2 + 2 + 6);
+        assert!(fits(&"x".repeat(MAX_ITEM - 2), &[]).is_ok());
+        assert!(fits(&"x".repeat(MAX_ITEM - 1), &[]).is_err());
     }
 
     #[test]

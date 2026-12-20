@@ -14,6 +14,13 @@ const QUEUED_PREVIEW = 4096
 const QUEUED_BUDGET = 16 * 1024
 /** The most messages a thread's queue holds. */
 const MAX_QUEUED = 64
+/** The most a queued message's text (as JSON) and images take, as the server's `MAX_ITEM`: its `get` reply fits in a line. */
+const MAX_ITEM = 16 * 1024 * 1024 - 64 * 1024
+
+/** What a queued message takes, as the server counts it: its text as JSON (UTF-8) and its images' data. */
+function queuedSize(text: string, attachments: Attachment[]): number {
+  return Buffer.byteLength(JSON.stringify(text)) + attachments.reduce((sum, a) => sum + a.data.length, 0)
+}
 
 /** `text` cut where its JSON (UTF-8, escapes counted) would pass `most` bytes, at a character's edge, and that size. */
 function utf8Start(text: string, most: number): [string, number] {
@@ -353,6 +360,9 @@ export class MockServer {
       case "session.send":
         if (!needSession()) return
         if (session!.info.busy && session!.queued.length >= MAX_QUEUED) return this.error(c, m.id, "busy", `${MAX_QUEUED} messages wait already: send or withdraw one first`)
+        if (session!.info.busy && queuedSize(m.text, (m.attachments ?? []).filter((a) => a.kind === "image")) > MAX_ITEM) {
+          return this.error(c, m.id, "too_large", "the message is too long to queue (over 15 MiB with its images)")
+        }
         this.ok(c, m.id)
         // As the server does: a message sent during a turn waits for it to end.
         if (session!.info.busy) {
@@ -374,6 +384,9 @@ export class MockServer {
         if (item.rev !== m.rev) return this.error(c, m.id, "bad_request", `queued message ${m.item} changed (rev ${item.rev}, not ${m.rev}): look again`)
         const op = m.op
         if (op.kind === "get") return this.ok(c, m.id, { rev: item.rev, text: item.text, ...(item.attachments.length > 0 ? { attachments: item.attachments } : {}) })
+        if (op.kind === "edit" && queuedSize(op.text, item.attachments) > MAX_ITEM) {
+          return this.error(c, m.id, "too_large", "the message is too long to queue (over 15 MiB with its images)")
+        }
         if (op.kind === "edit") s.queued[at] = { ...item, rev: item.rev + 1, text: op.text }
         else s.queued.splice(at, 1)
         if (op.kind === "move") s.queued.splice(Math.min(op.to, s.queued.length), 0, item)

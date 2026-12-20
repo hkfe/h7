@@ -21,9 +21,10 @@
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use h7_core::Rule;
+use h7_core::{QueuedItem, Rule};
 use h7_protocol::{Attachment, Background};
 use serde::{Deserialize, Serialize};
 
@@ -81,23 +82,74 @@ pub struct Kept {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since_ms: Option<u64>,
     /// Messages waiting for a turn to end: they wait again after a
-    /// restart, with the same ids.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub queued: Vec<Queued>,
+    /// restart, with the same ids. Shared with the session's queue, so
+    /// keeping them copies no text or image, and an unchanged item is
+    /// the same one (compared without reading it).
+    #[serde(default, skip_serializing_if = "Vec::is_empty", with = "queued")]
+    pub queued: Vec<Arc<QueuedItem>>,
     /// The number the next queued message's id gets: ids are not given
     /// again after a restart, even those of messages sent since.
     #[serde(default, skip_serializing_if = "is_first")]
     pub queue_next: u64,
 }
 
-/// A queued message, as kept.
+/// A queued message, as the file has it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Queued {
-    pub id: String,
-    pub rev: u64,
-    pub text: String,
+struct Queued {
+    id: String,
+    rev: u64,
+    text: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub images: Vec<Attachment>,
+    images: Vec<Attachment>,
+}
+
+/// [`Kept::queued`] in the file: each item as [`Queued`].
+mod queued {
+    use std::sync::Arc;
+
+    use h7_core::{Image, QueuedItem};
+    use h7_protocol::Attachment;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    use super::Queued;
+
+    pub fn serialize<S: Serializer>(items: &[Arc<QueuedItem>], to: S) -> Result<S::Ok, S::Error> {
+        let file: Vec<Queued> = (items.iter())
+            .map(|item| Queued {
+                id: item.id.clone(),
+                rev: item.rev,
+                text: item.text.clone(),
+                images: (item.images.iter())
+                    .map(|image| Attachment::Image {
+                        media_type: image.media_type.clone(),
+                        data: image.data.clone(),
+                    })
+                    .collect(),
+            })
+            .collect();
+        file.serialize(to)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        from: D,
+    ) -> Result<Vec<Arc<QueuedItem>>, D::Error> {
+        let file = Vec::<Queued>::deserialize(from)?;
+        Ok((file.into_iter())
+            .map(|item| {
+                Arc::new(QueuedItem {
+                    id: item.id,
+                    rev: item.rev,
+                    text: item.text,
+                    images: (item.images.into_iter())
+                        .map(|attachment| {
+                            let Attachment::Image { media_type, data } = attachment;
+                            Image { media_type, data }
+                        })
+                        .collect(),
+                })
+            })
+            .collect())
+    }
 }
 
 fn is_first(next: &u64) -> bool {
@@ -566,12 +618,12 @@ mod tests {
             aliases: vec!["old".into()],
             cost_usd: 1.5,
             since_ms: Some(2),
-            queued: vec![Queued {
+            queued: vec![Arc::new(QueuedItem {
                 id: "q1".into(),
                 rev: 1,
                 text: "next".into(),
                 images: Vec::new(),
-            }],
+            })],
             queue_next: 4,
         };
         write(temp.path(), 7, &[thread.clone(), thread]).unwrap();
@@ -644,21 +696,21 @@ mod tests {
                 cost_usd: 1.25,
                 since_ms: Some(1_700_000_000_000),
                 queued: vec![
-                    Queued {
+                    Arc::new(QueuedItem {
                         id: "q2".into(),
                         rev: 3,
                         text: "then this".into(),
-                        images: vec![Attachment::Image {
+                        images: vec![h7_core::Image {
                             media_type: "image/png".into(),
                             data: "AAAA".into(),
                         }],
-                    },
-                    Queued {
+                    }),
+                    Arc::new(QueuedItem {
                         id: "q5".into(),
                         rev: 1,
                         text: "and this".into(),
                         images: Vec::new(),
-                    },
+                    }),
                 ],
                 queue_next: 6,
             },

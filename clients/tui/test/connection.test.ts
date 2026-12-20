@@ -701,3 +701,36 @@ test("the mock cuts queued texts by UTF-8 bytes, reads them whole, and keeps the
     await server.close()
   }
 })
+
+// The mock took edits, and queued messages, too large to read back in
+// one line, which the server refuses.
+test("the mock refuses a queued message or edit too large to read back, as the server does", async () => {
+  const { address, server } = await mock()
+  const client = await Client.connect(address)
+  let record: SessionInfo | undefined
+  client.onEvent((m) => {
+    if (m.event.kind === "session_updated") record = m.event.session
+  })
+  try {
+    const { session } = await client.request({ type: "session.open", cwd: "/work/demo" })
+    const id = session.session_id
+    await client.request({ type: "session.send", session_id: id, text: "slow" })
+    await waitFor(() => record?.busy === true, "the turn to start")
+    const most = 16 * 1024 * 1024 - 64 * 1024
+    const image = { kind: "image" as const, media_type: "image/png", data: "A".repeat(most - 100) }
+    await client.request({ type: "session.send", session_id: id, text: "see", attachments: [image] })
+    await waitFor(() => record?.queued !== undefined, "the queued record")
+    const edit = await client
+      .request({ type: "session.queue", session_id: id, item: "q1", rev: 1, op: { kind: "edit", text: "x".repeat(200) } })
+      .catch((e) => e)
+    expect((edit as ServerError).code).toBe("too_large")
+    const big = { ...image, data: "A".repeat(most) }
+    const send = await client.request({ type: "session.send", session_id: id, text: "more", attachments: [big] }).catch((e) => e)
+    expect((send as ServerError).code).toBe("too_large")
+    await client.request({ type: "session.queue", session_id: id, item: "q1", rev: 1, op: { kind: "edit", text: "seen" } })
+    await waitFor(() => record?.queued?.[0]?.rev === 2, "the edit")
+  } finally {
+    client.close()
+    await server.close()
+  }
+})

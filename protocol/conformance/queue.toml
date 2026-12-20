@@ -84,13 +84,15 @@ expect = { type = "ok" }
 client = "b"
 expect = { type = "sessions_changed", sessions = [{ session_id = "$sid", queued = [{ id = "$qid", rev = 3, text = "then the tests" }] }] }
 
-# Its pushes have none either: news, and the thread it is on.
-[[step]]
-client = "old"
-expect = { type = "sessions_changed", sessions = [{ session_id = "$sid" }] }
-expect_absent = ["sessions.0.queued"]
-
+# Its pushes have none either: the thread it is on, then news. Matched
+# in that order, the news came after it opened the thread, while the
+# queue held a message (an earlier push would have no queue anyway).
 [[step]]
 client = "old"
 expect = { type = "event", session_id = "$sid", event = { kind = "session_updated", session = { session_id = "$sid" } } }
 expect_absent = ["event.session.queued"]
+
+[[step]]
+client = "old"
+expect = { type = "sessions_changed", sessions = [{ session_id = "$sid" }] }
+expect_absent = ["sessions.0.queued"]

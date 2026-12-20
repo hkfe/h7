@@ -463,8 +463,9 @@ impl Session {
     /// Its queued messages, as they were kept: for a session reopened
     /// after a restart. They wait, paused: none goes until one is sent
     /// with [`Session::send_queued_now`] (a new message goes ahead of
-    /// them, and they do not follow it on their own). New ones get ids
-    /// from `next` on (the kept [`Snapshot::queue_next`]).
+    /// them, queued behind a running turn if need be, and they do not
+    /// follow it on their own). New ones get ids from `next` on (the kept
+    /// [`Snapshot::queue_next`]).
     pub fn set_queue(&self, items: Vec<queue::Item>, next: u64) {
         let mut state = self.state();
         state.queued = Queue::restore(items, next);
@@ -472,8 +473,9 @@ impl Session {
     }
 
     /// Stops the queue for good: a turn that ends sends no queued
-    /// message, and "send now" is refused, so the queue stays as the
-    /// server keeps it when it stops. Waits for a "send now" under way:
+    /// message, and every change to it (a message queued, an edit, a
+    /// withdrawal, a move, "send now") is refused, so the queue stays as
+    /// the server keeps it when it stops. Waits for a "send now" under way:
     /// its message was sent, or waits in the queue again.
     pub fn hold_queue(&self) {
         let _transition = self.transition();
@@ -490,6 +492,7 @@ impl Session {
     /// rev (another window may have changed it).
     pub fn edit_queued(&self, id: &str, rev: u64, text: &str) -> Result<(), QueueError> {
         let mut state = self.state();
+        state.unheld()?;
         state.queued.edit(id, rev, text)?;
         state.version += 1;
         Ok(())
@@ -498,6 +501,7 @@ impl Session {
     /// Takes queued message `id` back: it is not sent.
     pub fn withdraw_queued(&self, id: &str, rev: u64) -> Result<(), QueueError> {
         let mut state = self.state();
+        state.unheld()?;
         state.queued.withdraw(id, rev)?;
         state.version += 1;
         Ok(())
@@ -506,6 +510,7 @@ impl Session {
     /// Moves queued message `id` to place `to` (0 goes next).
     pub fn move_queued(&self, id: &str, rev: u64, to: usize) -> Result<(), QueueError> {
         let mut state = self.state();
+        state.unheld()?;
         state.queued.move_to(id, rev, to)?;
         state.version += 1;
         Ok(())
@@ -522,12 +527,10 @@ impl Session {
         let _transition = self.transition();
         let item = {
             let mut state = self.state();
-            if state.queue_held || state.life == Life::Closed {
-                let stopping = io::Error::new(
-                    io::ErrorKind::NotConnected,
-                    "the server is stopping: it waits in the queue",
-                );
-                return Err(QueueError::Unsent(stopping));
+            state.unheld()?;
+            if state.life == Life::Closed {
+                let closed = io::Error::new(io::ErrorKind::NotConnected, "the session is closed");
+                return Err(QueueError::Unsent(closed));
             }
             if state.status.busy && state.claude.is_some() {
                 state.queued.move_to(id, rev, 0)?;
@@ -733,8 +736,16 @@ impl Session {
         // CLI would queue it and answer it as a turn of its own after this
         // one's result, which ends `busy` while Claude still works.
         if state.status.busy && state.claude.is_some() {
-            match queued {
-                Some(item) => state.queued.put_front(item),
+            let item = match queued {
+                Some(item) => {
+                    state.queued.put_front(Arc::clone(&item));
+                    item
+                }
+                // The server is stopping: it keeps the queue as it is.
+                None if state.queue_held => {
+                    let why = QueueError::Held.to_string();
+                    return Err(io::Error::new(io::ErrorKind::NotConnected, why));
+                }
                 None if state.queued.is_full() => {
                     let why = format!(
                         "{} messages wait already: send or withdraw one first",
@@ -742,11 +753,19 @@ impl Session {
                     );
                     return Err(io::Error::new(io::ErrorKind::QuotaExceeded, why));
                 }
-                None => {
-                    state.queued.push(text, images);
-                }
-            }
+                // A window reads a queued message whole in one line.
+                None => match queue::fits(text, images) {
+                    Ok(()) => state.queued.push(text, images),
+                    Err(e) => {
+                        return Err(io::Error::new(io::ErrorKind::FileTooLarge, e.to_string()));
+                    }
+                },
+            };
             let text = match state.queued.is_paused() {
+                true if state.queued.is_going(&item.id) => {
+                    "Queued, ahead of the messages that wait: it is sent when the current \
+                     turn ends."
+                }
                 true => "Queued, behind messages that wait: send one now to go on.",
                 false => "Queued: this message is sent when the current turn ends.",
             };
@@ -1333,6 +1352,16 @@ impl Transition<'_> {
 }
 
 impl State {
+    /// [`QueueError::Held`] once the server holds the queue (see
+    /// [`Session::hold_queue`]): checked under this lock, so no change
+    /// comes after the server keeps the queue.
+    fn unheld(&self) -> Result<(), QueueError> {
+        match self.queue_held {
+            true => Err(QueueError::Held),
+            false => Ok(()),
+        }
+    }
+
     fn phase(&self) -> Phase {
         match self.life {
             Life::Closed => Phase::Closed,
@@ -1629,10 +1658,11 @@ impl State {
 
     /// After a turn ends, starts the next queued message's turn.
     fn send_queued(&mut self) {
-        if self.queue_held || self.queued.is_paused() {
+        if self.queue_held {
             return;
         }
-        let Some(item) = self.queued.pop_front() else {
+        // While paused, only a message queued since goes.
+        let Some(item) = self.queued.take_next() else {
             return;
         };
         let (text, images) = (&item.text, &item.images);

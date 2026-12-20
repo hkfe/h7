@@ -855,6 +855,52 @@ async fn a_queue_behind_a_first_turn_is_kept_when_the_chat_id_comes_late() {
     );
 }
 
+// The chat id came, but Claude had not written the chat when the server
+// stopped: the next server dropped the thread with its queue, as if
+// Claude no longer had the chat.
+#[tokio::test]
+async fn a_queue_is_kept_when_its_chat_was_never_written() {
+    let mut server = Server::start();
+    let dir = server.folder("chat", "approval_allow.jsonl");
+    let mut a = window(&server, "000000000000000a").await;
+    let (id, _) = asking(&mut a, &dir, "write it").await;
+    a.request(json!({"type":"session.send","session_id":id,"text":"then the docs"}))
+        .await
+        .unwrap();
+    // Its first turn said its chat's id; Claude wrote no chat yet.
+    listed(&mut a, ASKING_CHAT).await;
+
+    stop_and_start(&mut server, &mut a).await;
+    let mut b = window(&server, "000000000000000b").await;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let again = loop {
+        let listed = sessions(&mut b).await;
+        if let Some(found) = listed.into_iter().find(|s| !s["queued"].is_null()) {
+            break found;
+        }
+        assert!(Instant::now() < deadline, "the queue was not kept");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_eq!(
+        again["queued"],
+        json!([{"id":"q1","rev":1,"text":"then the docs"}]),
+        "{again}"
+    );
+    // It goes in a new chat: there is none to resume.
+    assert_eq!(again["chat_id"], Value::Null, "{again}");
+    assert_eq!(again["session_id"], id, "{again}");
+    // Kept again by this server too.
+    stop_and_start(&mut server, &mut b).await;
+    let mut c = window(&server, "000000000000000c").await;
+    let listed = sessions(&mut c).await;
+    let found = listed.iter().find(|s| s["session_id"] == id);
+    assert_eq!(
+        found.map(|s| s["queued"].clone()),
+        Some(json!([{"id":"q1","rev":1,"text":"then the docs"}])),
+        "{listed:?}"
+    );
+}
+
 // The whole text of every queued message went in each record: past the
 // line limit, updates were dropped and sessions.list failed. A protocol-6
 // client got the new field too.

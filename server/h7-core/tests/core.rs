@@ -1258,9 +1258,91 @@ fn send_now_is_refused_once_the_queue_is_held() {
         holding.join().unwrap();
     });
     let refused = session.send_queued_now("q1", 1).unwrap_err();
-    assert!(matches!(refused, QueueError::Unsent(_)), "{refused}");
+    assert!(matches!(refused, QueueError::Held), "{refused}");
     assert_eq!(queued(&session), [("q1".into(), 1, "kept".into())]);
     assert!(!dir.join("fake-claude.log").exists());
+    session.close();
+}
+
+// Only "send now" and a turn's end looked at the hold: an edit, a
+// withdrawal, a move or a new message queued after the server kept the
+// queue was lost on restart.
+#[test]
+fn a_held_queue_takes_no_change() {
+    let world = World::new();
+    let dir = asking_folder(&world, "queue_held_changes", 1);
+    let session = world.core.open(Open::New(dir)).unwrap();
+    let events = session.subscribe();
+    session.send("start").unwrap();
+    until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    session.send("a").unwrap();
+    session.send("b").unwrap();
+    session.hold_queue();
+    let held = |e: QueueError| assert!(matches!(e, QueueError::Held), "{e}");
+    held(session.edit_queued("q1", 1, "edited").unwrap_err());
+    held(session.withdraw_queued("q1", 1).unwrap_err());
+    held(session.move_queued("q2", 1, 0).unwrap_err());
+    let refused = session.send("c").unwrap_err();
+    assert!(refused.to_string().contains("stopping"), "{refused}");
+    assert_eq!(
+        queued(&session),
+        [("q1".into(), 1, "a".into()), ("q2".into(), 1, "b".into())]
+    );
+    session.close();
+}
+
+// A message sent during a turn, with a kept queue waiting, went behind
+// the kept messages and waited with them: no window could send it.
+#[test]
+fn a_message_queued_behind_a_turn_goes_ahead_of_a_kept_queue() {
+    let world = World::new();
+    let dir = asking_folder(&world, "queue_kept_busy", 2);
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    session.set_queue(vec![kept_item("q1", "kept")], 2);
+    let events = session.subscribe();
+    session.send("new").unwrap();
+    let asked = until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    session.send("also new").unwrap();
+    assert_eq!(
+        queued(&session),
+        [
+            ("q2".into(), 1, "also new".into()),
+            ("q1".into(), 1, "kept".into())
+        ]
+    );
+    allow_and_end(&session, &events, &asked);
+    // Its turn starts when the first ends; the kept one still waits.
+    let asked = until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    allow_and_end(&session, &events, &asked);
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(sent_texts(&dir), ["new", "also new"]);
+    assert_eq!(queued(&session), [("q1".into(), 1, "kept".into())]);
+    assert!(session.snapshot().queue_paused);
+    assert_eq!(session.phase(), Phase::Idle);
+    session.close();
+}
+
+// A message too large for a window to read back whole was queued all
+// the same.
+#[test]
+fn a_message_too_large_to_read_back_is_not_queued() {
+    let world = World::new();
+    let dir = asking_folder(&world, "queue_large", 1);
+    let session = world.core.open(Open::New(dir)).unwrap();
+    let events = session.subscribe();
+    session.send("start").unwrap();
+    until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    let image = h7_core::Image {
+        media_type: "image/png".into(),
+        data: "A".repeat(h7_core::queue::MAX_ITEM),
+    };
+    let refused = session.send_with("look", &[image]).unwrap_err();
+    assert_eq!(
+        refused.kind(),
+        std::io::ErrorKind::FileTooLarge,
+        "{refused}"
+    );
+    assert!(queued(&session).is_empty());
     session.close();
 }
 

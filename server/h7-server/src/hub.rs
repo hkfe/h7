@@ -529,7 +529,7 @@ impl Hub {
         if let Err(e) = self.core.kept_rules() {
             self.state().unopened.push(e.to_string());
         }
-        for thread in threads {
+        for mut thread in threads {
             if kept::folder_gone(&thread.cwd) {
                 log::write(format!(
                     "chat {}: its folder {} is gone, not held again",
@@ -544,11 +544,23 @@ impl Hub {
                     .as_ref()
                     .is_some_and(|ids| !ids.contains(&thread.chat_id))
             {
+                if thread.queued.is_empty() {
+                    log::write(format!(
+                        "chat {}: Claude no longer has it, not held again",
+                        thread.chat_id
+                    ));
+                    continue;
+                }
+                // Its messages are not lost with it (its first turn said
+                // its id, but the server stopped before Claude wrote the
+                // chat): they wait, and go in a new chat.
                 log::write(format!(
-                    "chat {}: Claude no longer has it, not held again",
+                    "chat {}: Claude does not have it; held again for its queue, \
+                     in a new chat",
                     thread.chat_id
                 ));
-                continue;
+                thread.chat_id.clear();
+                thread.aliases.clear();
             }
             let extra = extras.get(&thread.chat_id).cloned().unwrap_or_default();
             let naming = Naming {
@@ -585,7 +597,9 @@ impl Hub {
         session.set_rules(thread.rules.clone());
         session.set_cost(thread.cost_usd);
         session.set_queue(
-            thread.queued.iter().map(queued_of_kept).collect(),
+            (thread.queued.iter())
+                .map(|item| h7_core::QueuedItem::clone(item))
+                .collect(),
             thread.queue_next,
         );
         if let Some(model) = &thread.model {
@@ -855,10 +869,16 @@ impl Hub {
         let Some(live) = state.sessions.get_mut(session_id) else {
             return false;
         };
+        let newer = now.version > live.snapshot.version;
         if now.version >= live.snapshot.version {
             live.snapshot = now;
         }
         if if_empty && !(live.clients.is_empty() && empty(live)) {
+            // What it took is sent too: [`Hub::settle`] sees no newer
+            // version now (a queue edit has no event to send it).
+            if newer {
+                update(session_id, live, None);
+            }
             return false;
         }
         let Some(mut live) = state.sessions.remove(session_id) else {
@@ -1157,9 +1177,12 @@ impl Hub {
     }
 
     /// The server stops because a client asked: every client hears it,
-    /// and no other request is served (see [`Hub::is_stopping`]).
+    /// and no other request is served (see [`Hub::is_stopping`]). Every
+    /// queue is held first (see [`Hub::hold_queues`]): nothing queued
+    /// starts once the stop is answered.
     pub fn stopping(&self) {
         self.stopping.store(true, Ordering::SeqCst);
+        self.hold_queues();
         let state = self.state();
         for conn in state.conns.values() {
             conn.send(ServerMessage::ServerStopping {});
@@ -1702,15 +1725,7 @@ impl Hub {
     /// Ends every session (their `claude` processes stop). They stay kept:
     /// the next server holds them again.
     pub fn shutdown(&self) {
-        let open: Vec<Session> = (self.state().sessions.values())
-            .map(|live| live.session.clone())
-            .collect();
-        // A turn that ends from now on sends no queued message: the queue
-        // is kept as it is, and a message kept and sent too would go
-        // twice.
-        for session in &open {
-            session.hold_queue();
-        }
+        let open = self.hold_queues();
         first_chats(&open);
         // The list as it is now: a change the news thread has not kept
         // yet, or a write that failed (a file held open by another
@@ -1729,6 +1744,20 @@ impl Hub {
         self.plugins.stop();
         // What shows on Discord goes with H7.
         self.presence.stop(Duration::from_secs(2));
+    }
+
+    /// Holds every session's queue: a turn that ends from now on sends no
+    /// queued message, and nothing changes a queue (a request already
+    /// under way, a plugin job), so it is kept as it is; a message kept
+    /// and sent too would go twice. The sessions.
+    fn hold_queues(&self) -> Vec<Session> {
+        let open: Vec<Session> = (self.state().sessions.values())
+            .map(|live| live.session.clone())
+            .collect();
+        for session in &open {
+            session.hold_queue();
+        }
+        open
     }
 
     /// Puts the sessions idle for `timeout` to sleep: their `claude`
@@ -2129,11 +2158,8 @@ fn kept_of(id: &str, live: &Live, snapshot: &Snapshot) -> Option<Kept> {
         aliases: live.aliases.clone(),
         cost_usd: status.cost_usd,
         since_ms: live.sent.since_ms,
-        queued: snapshot
-            .queued
-            .iter()
-            .map(|item| kept_queued(item))
-            .collect(),
+        // Shared: no text or image is copied (under the hub's lock).
+        queued: snapshot.queued.clone(),
         queue_next: snapshot.queue_next,
     })
 }
@@ -2243,39 +2269,6 @@ fn legacy_line(message: &ServerMessage) -> Option<Arc<str>> {
         _ => return None,
     };
     Some(conn::line(&old))
-}
-
-/// A queued message as threads.json keeps it.
-fn kept_queued(item: &h7_core::QueuedItem) -> kept::Queued {
-    kept::Queued {
-        id: item.id.clone(),
-        rev: item.rev,
-        text: item.text.clone(),
-        images: (item.images.iter())
-            .map(|image| h7_protocol::Attachment::Image {
-                media_type: image.media_type.clone(),
-                data: image.data.clone(),
-            })
-            .collect(),
-    }
-}
-
-/// A kept queued message, to queue again.
-fn queued_of_kept(kept: &kept::Queued) -> h7_core::QueuedItem {
-    h7_core::QueuedItem {
-        id: kept.id.clone(),
-        rev: kept.rev,
-        text: kept.text.clone(),
-        images: (kept.images.iter())
-            .map(|attachment| {
-                let h7_protocol::Attachment::Image { media_type, data } = attachment;
-                h7_core::Image {
-                    media_type: media_type.clone(),
-                    data: data.clone(),
-                }
-            })
-            .collect(),
-    }
 }
 
 /// Drops idle sessions now and then, until the hub is gone.

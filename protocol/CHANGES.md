@@ -103,7 +103,9 @@ client declares (`protocol/rust/src/caps.rs`).
   waiting for the running turn to end (`id`, `rev`, `text`, `images`
   count), first to go first, and the server keeps them across a
   restart. Ids are never given twice in a thread, restarts included. A
-  thread holds at most 64; a `session.send` past that is `busy`. A text
+  thread holds at most 64; a `session.send` past that is `busy`. A
+  message whose text (as JSON) and images take over 16 MiB less 64 KiB
+  is not queued, nor an edit made so large: `too_large`. A text
   over 4 KiB (or past 16 KiB for the whole queue) is listed by its
   start, with `cut`. A protocol-6 client gets no `queued`.
   `session.queue` (`session_id`, `item`, `rev`, `op`) edits one (`edit`
@@ -114,7 +116,10 @@ client declares (`protocol/rust/src/caps.rs`).
   is `bad_request`; an item already sent or withdrawn is `not_found`. A
   queue kept across a restart, or left when Claude stopped or could not
   take the next message, waits: nothing goes until a `send_now`, and
-  then the rest follow one per turn.
+  then the rest follow one per turn. A message sent during a turn while
+  it waits goes ahead of the waiting ones, and is sent when the turn
+  ends. Once `server.stop` is answered no queued message starts, and a
+  change to a queue is `unavailable`.
 
 ## 6
 

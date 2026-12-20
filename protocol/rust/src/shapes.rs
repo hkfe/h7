@@ -106,8 +106,8 @@ pub struct Queued {
     #[serde(default, skip_serializing_if = "is_zero")]
     #[cfg_attr(test, ts(as = "Option<u32>", optional))]
     pub images: u32,
-    /// The text is too long for the record: `text` is its start, and an
-    /// `edit` of it is refused (`withdraw` and `send_now` still work).
+    /// The text is too long for the record: `text` is only its start. A
+    /// window reads the item whole with `get` before it edits it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(test, ts(as = "Option<bool>", optional))]
     pub cut: bool,
