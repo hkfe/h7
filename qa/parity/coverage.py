@@ -16,15 +16,16 @@ library only.
         area's v1 paths counts as deleting `old` from that area. FILE
         (--diff) gives both as `git diff --raw --no-abbrev -z -M` (or
         --name-status) output; a file turned into a link or emptied to
-        nothing counts as deleted. In PowerShell write it with `git diff
+        nothing counts as deleted, and so does a v1 file emptied but for
+        whitespace (read with git in --root). In PowerShell write it with `git diff
         --output FILE`, not `>` (which writes UTF-16). Deleting
         v1 code of an area fails while that area has rows that are not
         done. FILE (--base-ledger) is the ledger of the base branch (an
         empty file means the base has none): its areas, v1 paths and rows
         are kept too, and while an area has rows that are not done the pull
         request may not drop the area, one of its v1 paths or one of its
-        rows. --merge is for a branch merge (v2 into staging, a release
-        into master): its rows were ticked by the pull requests that did
+        rows. --merge is for a branch merge (v2 into staging, staging into
+        v2, a release into master): its rows were ticked by the pull requests that did
         them, so it skips the tick rules and keeps the others.
     coverage.py report [--root DIR]
         Done rows per area, as a Markdown table.
@@ -49,8 +50,9 @@ that the two agree):
   src/bin/, tests/, or a manifest's target paths), since Cargo compiles
   no others.
 The file (or Rust test module) must also hold a test case: `#[test]`
-without `#[ignore]`, `def test...` in a TestCase class, `test(` or `it(`
-but not `test.skip(` or `test.todo(`, or `it(` in Luau.
+without `#[ignore]`, `def test...` in a TestCase class with neither under
+a `@skip`, `test(` or `it(` outside a `test.skip(`, `test.todo(`,
+`describe.skip(` or `describe.if(false)(` call, or `it(` in Luau.
 A marker inside a string (a Python triple-quoted string, a TypeScript
 template or regular expression, a Luau `[[ ]]` string, a TOML multiline
 string) does not count, nor does a marker whose ids run into other text.
@@ -59,10 +61,12 @@ A Markdown summary goes to $GITHUB_STEP_SUMMARY when that is set.
 """
 
 import argparse
+import ast
 import fnmatch
 import os
 import posixpath
 import re
+import subprocess
 import sys
 import tomllib
 from pathlib import Path
@@ -103,9 +107,36 @@ LUAU_CASE = re.compile(r"(?<![\w.])(?:\w+\.)?it\s*\(")
 RUST_FN = re.compile(r"((?:#\[[^\]]*\]\s*)+)(?:pub(?:\([^)]*\))?\s+)?(?:(?:async|const|unsafe)\s+)*fn\b")
 RUST_TEST_ATTR = re.compile(r"#\[\s*(?:\w+::)*test\s*[\](]")
 RUST_IGNORE_ATTR = re.compile(r"#\[\s*ignore\b")
-PY_CLASS = re.compile(r"^([ \t]*)class[ \t]+\w+[ \t]*\(([^)]*)\)", re.MULTILINE)
-PY_TEST = re.compile(r"^([ \t]+)(?:async[ \t]+)?def[ \t]+test", re.MULTILINE)
-PY_SKIP = re.compile(r"^[ \t]*@(?:unittest\.)?skip\b")
+# A JavaScript call that never runs its body: `describe.skip(`,
+# `test.todo(`, `describe.if(false)(`, `it.skipIf(true)(` and the like.
+JS_SKIPPED = re.compile(r"(?<![\w.$])(?:describe|test|it)(?:\.\w+)*?"
+                        r"(?:\.(?:skip|todo)\b|\.if\s*\(\s*false\s*\)|\.skipIf\s*\(\s*true\s*\))")
+JS_CHAIN = re.compile(r"\s*(?:\.\s*\w+|\()")
+
+
+def _js_call_end(code, i):
+    """After the calls and member names that follow i (`.each([1])("x",
+    fn)`), with their parentheses balanced."""
+    n = len(code)
+    while (m := JS_CHAIN.match(code, i)):
+        if not m.group().endswith("("):
+            i = m.end()
+            continue
+        depth, i = 1, m.end()
+        while i < n and depth:
+            depth += {"(": 1, ")": -1}.get(code[i], 0)
+            i += 1
+    return i
+
+
+def js_has_case(code):
+    """A `test(` or `it(` call outside the bodies of skipped calls."""
+    out = list(code)
+    for m in JS_SKIPPED.finditer(code):
+        for k in range(m.start(), _js_call_end(code, m.end())):
+            if out[k] != "\n":
+                out[k] = " "
+    return bool(JS_CASE.search("".join(out)))
 
 
 def rust_has_case(code):
@@ -114,35 +145,46 @@ def rust_has_case(code):
                for m in RUST_FN.finditer(code))
 
 
-def _indent(line):
-    return len(line[:len(line) - len(line.lstrip(" \t"))].expandtabs())
-
-
-def _skipped(lines, k):
-    """Whether the decorators above line k hold an unconditional skip."""
-    k -= 1
-    while k >= 0 and lines[k].lstrip().startswith("@"):
-        if PY_SKIP.match(lines[k]):
+def _py_skipped(node):
+    """Whether a class or function has an unconditional skip decorator:
+    `@skip`, `@skip("why")`, `@skipIf(True, ...)` or `@skipUnless(False,
+    ...)`, bare or as `unittest.`."""
+    for deco in node.decorator_list:
+        call = deco if isinstance(deco, ast.Call) else None
+        func = call.func if call else deco
+        name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
+        first = call.args[0] if call and call.args else None
+        if name == "skip" or (isinstance(first, ast.Constant) and (
+                (name == "skipIf" and first.value is True) or (name == "skipUnless" and first.value is False))):
             return True
-        k -= 1
     return False
 
 
-def python_has_case(code):
+def _py_classes(body):
+    """The classes a module defines at its top level, also under `if`,
+    `try` and `with` (unittest loads only the module's own names)."""
+    for node in body:
+        if isinstance(node, ast.ClassDef):
+            yield node
+        elif not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for field in ("body", "orelse", "finalbody", "handlers"):
+                yield from _py_classes(getattr(node, field, None) or [])
+
+
+def python_has_case(text):
     """A `def test...` method in the body of a TestCase class, neither one
-    under an unconditional `@skip`."""
-    lines = code.split("\n")
-    for cls in PY_CLASS.finditer(code):
-        first = code.count("\n", 0, cls.start())
-        if "TestCase" not in cls.group(2) or _skipped(lines, first):
+    under an unconditional skip. `text` is the file itself (not masked):
+    one that does not parse loads no tests."""
+    try:
+        module = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return False
+    for cls in _py_classes(module.body):
+        if "TestCase" not in " ".join(ast.unparse(b) for b in cls.bases) or _py_skipped(cls):
             continue
-        indent = _indent(lines[first])
-        for k in range(code.count("\n", 0, cls.end()) + 1, len(lines)):
-            if not lines[k].strip():
-                continue
-            if _indent(lines[k]) <= indent:
-                break
-            if PY_TEST.match(lines[k]) and not _skipped(lines, k):
+        for node in cls.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test") \
+                    and not _py_skipped(node):
                 return True
     return False
 
@@ -151,7 +193,7 @@ CASES = {
     ".rs": rust_has_case,
     ".py": python_has_case,
     ".luau": LUAU_CASE.search,
-    ".ts": JS_CASE.search, ".tsx": JS_CASE.search, ".js": JS_CASE.search, ".mjs": JS_CASE.search,
+    ".ts": js_has_case, ".tsx": js_has_case, ".js": js_has_case, ".mjs": js_has_case,
 }
 # Rust: a `mod name {` (an inline module) or `mod name;` (a module in a
 # file) item and the attributes before it (`#[cfg(test)]`, `#[path]`).
@@ -637,11 +679,13 @@ def test_parts(rel, text, rust=(set(), set()), packages=()):
     return [(mask_strings(text, suffix), mask_strings(text, suffix, comments=True))]
 
 
-def has_cases(rel, code):
+def has_cases(rel, code, text):
     """Whether a test file's code (strings and comments blanked) holds a
-    test case. A scenario is one."""
-    case = CASES.get("." + rel.rsplit(".", 1)[-1])
-    return case is None or bool(case(code))
+    test case. A scenario is one. Python is parsed from `text`, the file
+    itself."""
+    suffix = "." + rel.rsplit(".", 1)[-1]
+    case = CASES.get(suffix)
+    return case is None or bool(case(text if suffix == ".py" else code))
 
 
 def find_tests(root=ROOT):
@@ -681,7 +725,7 @@ def find_tests(root=ROOT):
         if "parity:" not in text:
             continue
         for counted, code in test_parts(rel, text, rust, packages):
-            if not has_cases(rel, code):
+            if not has_cases(rel, code, text):
                 continue
             for match in MARKER.finditer(counted):
                 for rid in re.split(r"\s*,\s*", match.group(1)):
@@ -714,6 +758,11 @@ def check_ledger(ledger, tests):
             problems.append(f"{rid}: missing field {field}")
         for field in sorted(set(row) - FIELDS - OPTIONAL):
             problems.append(f"{rid}: unknown field {field}")
+        for field in ("given", "when", "then", "note"):
+            if field in row and not isinstance(row[field], str):
+                problems.append(f"{rid}: {field} must be a string")
+        if "new" in row and not isinstance(row["new"], bool):
+            problems.append(f"{rid}: new must be true or false")
         area = row.get("area")
         match = ID.fullmatch(rid)
         if area not in areas:
@@ -906,13 +955,15 @@ class DiffError(ValueError):
     """A --diff file that is not `git diff -z` output."""
 
 
-def read_name_status(path):
+def read_name_status(path, modified=None):
     """(removed, [(old, new)]) from `git diff --raw --no-abbrev -z -M` or
     `git diff --name-status -z -M` output, with each path exactly as git
     gives it. Removed counts a deleted file, one whose type changed away
     from a regular file (to a link, say) and, with --raw, one emptied to
-    nothing. Raises DiffError on anything else (a UTF-16 file from a
-    PowerShell redirect: use `git diff --output FILE` there)."""
+    nothing. With --raw, the other edited files go to the list `modified`
+    as (path, new blob), for blank_blobs. Raises DiffError on anything
+    else (a UTF-16 file from a PowerShell redirect: use `git diff --output
+    FILE` there)."""
     # Bytes: no newline translation, and a name that is not UTF-8 still
     # reads (its odd bytes kept as surrogates).
     with open(path, "rb") as f:
@@ -940,10 +991,42 @@ def read_name_status(path):
             removed.append(paths[0])
         elif status == "M" and new_blob in EMPTY_BLOBS:
             removed.append(paths[0])
+        elif status == "M" and raw and modified is not None:
+            modified.append((paths[0], new_blob))
         i += 1 + count
     if any(words[i:]):
         raise DiffError("not git diff -z output: an empty entry before the end")
     return removed, renamed
+
+
+# What a file emptied but for whitespace (and a byte order mark) holds.
+BLANK = b" \t\r\n\v\f"
+
+
+def blank_blobs(blobs, root):
+    """The blobs among `blobs` that hold only whitespace, read with `git
+    cat-file --batch` in `root`. Raises DiffError when git cannot read
+    one, so an unread file does not pass as edited."""
+    blobs = sorted(set(blobs))
+    if not blobs:
+        return set()
+    try:
+        done = subprocess.run(["git", "cat-file", "--batch"], cwd=root, capture_output=True,
+                              input="".join(f"{b}\n" for b in blobs).encode(), check=True)
+    except (OSError, subprocess.CalledProcessError) as e:
+        raise DiffError(f"git cat-file could not read the edited files: {e}") from e
+    out, i, blank = done.stdout, 0, set()
+    for blob in blobs:
+        end = out.find(b"\n", i)
+        head = out[i:end].split(b" ")
+        if end < 0 or len(head) != 3 or head[1] != b"blob":
+            raise DiffError(f"git cat-file could not read blob {blob}")
+        size = int(head[2])
+        body = out[end + 1:end + 1 + size]
+        i = end + 2 + size
+        if not body.removeprefix(b"\xef\xbb\xbf").strip(BLANK):
+            blank.add(blob)
+    return blank
 
 
 def read_base(path):
@@ -1001,14 +1084,21 @@ def main(argv=None):
         parser.error("pr needs --removed or --diff")
     removed = read_lines(args.removed) if args.removed else []
     renamed = read_renames(args.renamed)
+    base = read_base(args.base_ledger)
     if args.diff:
+        modified = []
         try:
-            more = read_name_status(args.diff)
+            more = read_name_status(args.diff, modified)
+            # A v1 file emptied but for whitespace is deleted too.
+            prefixes = [p for paths in v1_prefixes(base, ledger).values() for p in paths]
+            modified = [(path, blob) for path, blob in modified if under(path, prefixes)]
+            blank = blank_blobs([blob for _, blob in modified], args.root)
         except DiffError as e:
             return finish([f"--diff {args.diff}: {e}"])
-        removed, renamed = removed + more[0], renamed + more[1]
+        removed = removed + more[0] + [path for path, blob in modified if blob in blank]
+        renamed = renamed + more[1]
     problems, ticked = check_pr(ledger, tests, read_text(args.body), removed, renamed,
-                                read_base(args.base_ledger), args.pr, args.merge)
+                                base, args.pr, args.merge)
     if ticked:
         print(f"parity: this pull request ticks {', '.join(ticked)}")
     else:

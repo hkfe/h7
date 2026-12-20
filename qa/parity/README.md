@@ -39,7 +39,9 @@ Rows marked `new = true` are v2 behaviour that v1 does not have.
    The file (or Rust test module) must also hold a test case: `#[test]`
    (Rust), a `def test...` method of a TestCase class (Python),
    `test(` or `it(`
-   (TypeScript) or `it(` (Luau). A comment alone is not a test.
+   (TypeScript) or `it(` (Luau). A comment alone is not a test, nor is a
+   skipped one (`#[ignore]`, `@unittest.skip`, `test.skip(`,
+   `describe.skip(`).
 2. In `ledger.toml`, set the row's `status = "done"` and add the pull
    request's number to `prs`.
 3. Add a line to the pull request's description:
@@ -56,13 +58,14 @@ The `parity` check (`.github/workflows/parity.yml`, required next to
   pull request's number in `prs`, and every row it marks `done` must be
   ticked.
 - A pull request that deletes a file under an area's `v1` paths, empties
-  it, turns it into a link, or renames it out of that area's `v1` paths,
+  it (whitespace left counts as empty), turns it into a link, or renames it out of that area's `v1` paths,
   fails while that area has rows that are not `done`. Editing it in place
   (a port) is fine. A move between `v1` paths of the same area
   (once both are listed) is not a deletion; a move into another area's
   is.
-- A branch merge (`v2` into `staging`, `release/*` into `master`,
-  `back-merge/*` into `staging`, from this repository) brings
+- A branch merge (`v2` into `staging`, the weekly `staging` into `v2`
+  sync, `release/*` into `master`, `back-merge/*` into `staging`, from
+  this repository) brings
   rows that other pull requests ticked, so the two rules above about
   ticking do not apply to it (`coverage.py pr --merge`). The other rules
   do.

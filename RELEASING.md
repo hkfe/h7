@@ -307,7 +307,11 @@ These live in GitHub, not in files, so the workflows cannot set them.
      passes when every job the change needed passed; jobs skipped as
      irrelevant count as passed. Both run on every PR (and in a merge
      queue, `merge_group`, should one become available), and the release
-     workflows start both on the branches they push. Do not require the per-job checks (`rust (...)`, `tui (...)`,
+     workflows start both on the branches they push. Require `parity` on
+     `master` only once `master` holds `parity.yml` (after the first
+     release that brings it): a hotfix branch cut from a `master` without
+     it cannot produce the check, and its PR would wait for it forever.
+     Do not require the per-job checks (`rust (...)`, `tui (...)`,
      ...): they skip when a change does not need them. Do not
      require `hygiene`, `dispatch-link` or `dispatch-ci`: they skip forks
      and non-dispatch PRs.

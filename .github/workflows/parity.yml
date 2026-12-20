@@ -52,9 +52,10 @@ jobs:
       # merge commit does, so rows the base gained after the branch was
       # cut are not read as dropped. A push to staging or master and a
       # merge queue group diff HEAD^1..HEAD and, with no description, run
-      # as a branch merge (--merge). A branch merge (v2 into staging, a
-      # release into master, a back-merge into staging) brings rows other
-      # pull requests ticked, so it skips the tick rules; the rest holds.
+      # as a branch merge (--merge). A branch merge (v2 into staging, the
+      # weekly staging into v2 sync, a release into master, a back-merge
+      # into staging) brings rows other pull requests ticked, so it skips
+      # the tick rules; the rest holds.
       - name: Parity lines and deleted v1 code
         env:
           GH_TOKEN: ${{ github.token }}
@@ -71,8 +72,9 @@ jobs:
           dir="$RUNNER_TEMP"
           base=HEAD^1
           : > "$dir/body"
-          pr=()
-          merge=()
+          # One array that is never empty: Bash before 4.4 (macOS's) calls
+          # "${a[@]}" of an empty array unbound under set -u.
+          args=(pr --body "$dir/body" --diff "$dir/diff" --base-ledger "$dir/base-ledger.toml")
           if [ "$EVENT" = workflow_dispatch ]; then
             # This repository's branch, not a fork's of the same name.
             open=$(gh pr list --repo "$REPO" --head "$HEAD_REF" --state open \
@@ -103,15 +105,15 @@ jobs:
           if [ -n "$PR" ]; then
             # Read now, not from the event: a re-run sees the latest edit.
             gh api "repos/$REPO/pulls/$PR" --jq '.body // ""' > "$dir/body"
-            pr=(--pr "$PR")
+            args+=(--pr "$PR")
             # Only the documented branch merges, from this repository.
             if [ "$SAME_REPO" = true ]; then
               case "$HEAD_REF:$BASE_REF" in
-                release/*:master | back-merge/*:staging | v2:staging) merge=(--merge) ;;
+                release/*:master | back-merge/*:staging | v2:staging | staging:v2) args+=(--merge) ;;
               esac
             fi
           else
-            merge=(--merge)
+            args+=(--merge)
           fi
           # Deletions, renames, type changes (a file turned into a link) and
           # files emptied to nothing, from git, not the files API (which
@@ -124,5 +126,4 @@ jobs:
           else
             : > "$dir/base-ledger.toml"
           fi
-          python3 qa/parity/coverage.py pr --body "$dir/body" --diff "$dir/diff" \
-            --base-ledger "$dir/base-ledger.toml" "${pr[@]}" "${merge[@]}"
+          python3 qa/parity/coverage.py "${args[@]}"

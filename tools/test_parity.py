@@ -5,6 +5,7 @@ import contextlib
 import importlib.util
 import io
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -314,17 +315,39 @@ class FindTestsTest(RepoCase):
                                "    def test_x(self):\n        pass\n",
             "tools/test_c.py": f"# {MARK} P-GIT-01\n@unittest.skip(\"later\")\nclass T(unittest.TestCase):\n"
                                "    def test_x(self):\n        pass\n",
+            # Decorators over several lines, and skips by a constant.
+            "tools/test_d.py": f"# {MARK} P-GIT-01\n@unittest.skip(\n    'later'\n)\nclass T(unittest.TestCase):\n"
+                               "    def test_x(self):\n        pass\n",
+            "tools/test_e.py": f"# {MARK} P-GIT-01\nclass T(unittest.TestCase):\n    @unittest.skipIf(\n        True, ''\n"
+                               "    )\n    def test_x(self):\n        pass\n\n    @skipUnless(False, '')\n"
+                               "    def test_y(self):\n        pass\n",
+            # Not Python: unittest cannot load it.
+            "tools/test_f.py": f"# {MARK} P-GIT-01\nclass T(unittest.TestCase):\n    def test_x(self):\n        pass\n)\n",
         }
         self.assertEqual(self.repo(files=files, cases=False).tests(), {})
+        # JavaScript suites and cases skipped as a whole.
+        for body in ['describe.skip("s", () => {\n  test("x", () => {});\n});\n',
+                     'describe.todo("s", () => { it("x", () => {}); });\n',
+                     'test.if(false)("x", () => {});\n',
+                     'describe.if( false )("s", () => { test("x", () => {}); });\n',
+                     'it.skipIf(true)("x", () => {});\n',
+                     'describe.skip.each([1])("s %d", () => { test("x", () => {}); });\n']:
+            with self.subTest(body=body):
+                files = {"clients/tui/src/a.test.ts": f"// {MARK} P-GIT-01\n{body}"}
+                self.assertEqual(self.repo(files=files, cases=False).tests(), {})
         # The forms that run.
         files = {
             "clients/tui/src/a.test.ts": f"// {MARK} P-GIT-01\ntest.each([1])(\"x %d\", () => {{}});\n",
             "server/h7-api/tests/a.rs": f"// {MARK} P-GIT-01\n#[tokio::test]\n#[should_panic]\nasync fn t() {{}}\n",
             "tools/test_a.py": f"# {MARK} P-GIT-01\nclass T(\n    unittest.TestCase,\n):\n    @unittest.skipIf(False, \"\")\n"
                                "    def test_x(self):\n        pass\n",
+            # A skipped suite beside one that runs.
+            "clients/tui/src/b.test.ts": f"// {MARK} P-GIT-01\ndescribe.skip(\"s\", () => {{ test(\"x\", () => {{}}); }});\n"
+                                         "describe(\"t\", () => {\n  test.if(true)(\"y\", () => {});\n});\n",
         }
         self.assertEqual(sorted(self.repo(files=files, cases=False).tests()["P-GIT-01"]),
-                         ["clients/tui/src/a.test.ts", "server/h7-api/tests/a.rs", "tools/test_a.py"])
+                         ["clients/tui/src/a.test.ts", "clients/tui/src/b.test.ts", "server/h7-api/tests/a.rs",
+                          "tools/test_a.py"])
 
     def test_a_hidden_spec_is_not_run(self):
         # ci.yml's compgen -G "tests/*.spec.luau" skips dotfiles.
@@ -530,6 +553,16 @@ prs = []
         repo = self.repo(LEDGER.replace('then = "the Game of Life screen"\n', 'colour = "red"\n'))
         problems = coverage.check_ledger(repo.ledger(), repo.tests())
         self.assertEqual(problems, ["P-SAVER-01: missing field then", "P-SAVER-01: unknown field colour"])
+
+    def test_text_fields_are_strings_and_new_is_a_boolean(self):
+        repo = self.repo(LEDGER.replace('given = "a repo on main"', "given = 42")
+                         .replace('then = "the segment says main"', "then = false")
+                         .replace("new = true", 'new = "no"\nnote = 3\nwhen = []', 1)
+                         .replace('when = "open"\n', ""))
+        problems = coverage.check_ledger(repo.ledger(), repo.tests())
+        self.assertEqual(problems, ["P-GIT-01: given must be a string", "P-GIT-01: then must be a string",
+                                    "P-GIT-02: when must be a string", "P-GIT-02: note must be a string",
+                                    "P-GIT-02: new must be true or false"])
 
     def test_bad_status_and_prs_fail(self):
         repo = self.repo(LEDGER.replace('status = "open"\nprs = []\n\n[[rows]]\nid = "P-GIT-02"',
@@ -1146,12 +1179,24 @@ class MainTest(RepoCase):
 
     def test_emptying_or_linking_v1_code_counts_as_deleting_it(self):
         _, _, clone, run = self.origin_and_clone()
-        (clone / "plugin-registry/git/init.lua").write_bytes(b"")
-        run("commit", "-qam", "empty")
+        # Nothing left, or only whitespace (LF, CRLF, spaces, a BOM).
+        for content in [b"", b"\n", b"\r\n", b"   ", b" \t\r\n\n", b"\xef\xbb\xbf\n"]:
+            with self.subTest(content=content):
+                (clone / "plugin-registry/git/init.lua").write_bytes(content)
+                run("commit", "-qam", "empty")
+                code, out = self.workflow_step(clone, "push")
+                self.assertEqual(code, 1, out)
+                self.assertIn("plugin-registry/git/init.lua: deletes v1 code of area git", out)
+                run("reset", "-q", "--hard", "HEAD^1")
+        # Whitespace left in a file outside the v1 paths is fine.
+        (clone / "notes.txt").write_text("x\n", encoding="utf-8")
+        run("add", "-A")
+        run("commit", "-qm", "notes")
+        (clone / "notes.txt").write_bytes(b"\n")
+        run("commit", "-qam", "blank notes")
         code, out = self.workflow_step(clone, "push")
-        self.assertEqual(code, 1, out)
-        self.assertIn("plugin-registry/git/init.lua: deletes v1 code of area git", out)
-        run("reset", "-q", "--hard", "HEAD^1")
+        self.assertEqual(code, 0, out)
+        run("reset", "-q", "--hard", "HEAD~2")
         # A link, staged without the file system (Windows may not allow one).
         blob = run("hash-object", "-w", "--stdin", input=b"../x").stdout.decode().strip()
         run("update-index", "--cacheinfo", f"120000,{blob},plugin-registry/git/init.lua")
@@ -1179,13 +1224,24 @@ class MainTest(RepoCase):
         run("add", "-A")
         run("commit", "-qm", "done")
         for head, base, code in [("release/v1", "master", 0), ("back-merge/v1", "staging", 0), ("v2", "staging", 0),
-                                 ("release/v1", "staging", 1), ("back-merge/v1", "v2", 1), ("v2", "master", 1),
-                                 ("work", "staging", 1)]:
+                                 ("staging", "v2", 0), ("release/v1", "staging", 1), ("back-merge/v1", "v2", 1),
+                                 ("v2", "master", 1), ("staging", "master", 1), ("work", "staging", 1),
+                                 ("work", "v2", 1)]:
             with self.subTest(head=head, base=base):
                 got, out = self.workflow_step(clone, "pull_request", pr="7", ref=head, base_ref=base)
                 self.assertEqual(got, code, out)
                 if code:
                     self.assertIn("marked done, but no `Parity:` line", out)
+
+    def test_the_step_expands_no_array_that_may_be_empty(self):
+        # Bash before 4.4 (macOS's /bin/bash) calls "${a[@]}" of an empty
+        # array unbound under set -u: the step builds one array that
+        # starts with the subcommand.
+        workflow = (ROOT / ".github" / "workflows" / "parity.yml").read_text(encoding="utf-8")
+        self.assertIn("set -euo pipefail", workflow)
+        code = "\n".join(line for line in workflow.splitlines() if not line.lstrip().startswith("#"))
+        self.assertEqual(re.findall(r"\$\{(\w+)\[@\]\}", code), ["args"])
+        self.assertRegex(workflow, r"\n +args=\(pr --body ")
 
     def test_report(self):
         repo = self.repo()
