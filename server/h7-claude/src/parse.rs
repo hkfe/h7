@@ -44,6 +44,9 @@ pub struct Parser {
     goal_capped: bool,
     /// The plan's usage limits as last reported (see [`Parser::limits`]).
     limits: Option<Limits>,
+    /// The window the last rate limit event named: its reset is kept only
+    /// for a later event about the same window.
+    limit_window: String,
 }
 
 impl Parser {
@@ -170,14 +173,16 @@ impl Parser {
     /// known so far: a window it leaves out keeps its last value. Reported
     /// only when it changes them. A window's use is
     /// `unifiedWindows.<window>.utilization`, or the top-level
-    /// `utilization` when `rateLimitType` names that window. `status` is
+    /// `utilization` when `rateLimitType` names that window. With no
+    /// `rateLimitType`, the window is the one window whose own `status` is
+    /// `rejected`, if there is exactly one. `status` is
     /// `allowed`, `allowed_warning` or `rejected` (refused until
     /// `resetsAt`, Unix seconds); only `allowed` has been recorded so far.
     /// A rejected plan window still serves turns while extra usage
     /// (overage) is in use or allowed. Any other status leaves `limited`
     /// as it was. The reset is the top-level `resetsAt`, else the limiting
-    /// window's, else the last one known. Info with no known status and no
-    /// use says nothing.
+    /// window's, else the last one known for that same window. Info with
+    /// no known status and no use says nothing.
     fn limits(&mut self, info: &Value) -> Vec<Event> {
         if !info.is_object() {
             return Vec::new();
@@ -188,9 +193,22 @@ impl Parser {
                 .filter(|u| u.is_finite())
                 .map(|u| u.clamp(0.0, 1.0))
         };
-        let used = |window: &str| {
-            fraction(&info["unifiedWindows"][window]["utilization"]).or_else(|| {
-                (info["rateLimitType"] == window)
+        let windows = &info["unifiedWindows"];
+        let window = match info["rateLimitType"].as_str() {
+            Some(window) => window,
+            None => {
+                let mut rejected = (windows.as_object().into_iter().flatten())
+                    .filter(|(_, w)| w["status"] == "rejected")
+                    .map(|(name, _)| name.as_str());
+                match (rejected.next(), rejected.next()) {
+                    (Some(window), None) => window,
+                    _ => "",
+                }
+            }
+        };
+        let used = |name: &str| {
+            fraction(&windows[name]["utilization"]).or_else(|| {
+                (window == name)
                     .then(|| fraction(&info["utilization"]))
                     .flatten()
             })
@@ -209,11 +227,12 @@ impl Parser {
                     info["overageStatus"].as_str(),
                     Some("allowed" | "allowed_warning")
                 );
-            let window = info["rateLimitType"].as_str().unwrap_or_default();
+            let same = !window.is_empty() && window == self.limit_window;
             let reset = (info["resetsAt"].as_u64())
-                .or_else(|| info["unifiedWindows"][window]["resetsAt"].as_u64())
+                .or_else(|| windows[window]["resetsAt"].as_u64())
                 .map(|s| s.saturating_mul(1000))
-                .or(limits.resets_at_ms);
+                .or(limits.resets_at_ms.filter(|_| same));
+            self.limit_window = window.to_string();
             limits.limited = status == Some("rejected") && !overage;
             limits.resets_at_ms = reset.filter(|_| limits.limited);
         }

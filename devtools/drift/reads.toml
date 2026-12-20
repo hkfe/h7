@@ -55,7 +55,9 @@
     "rate_limit_info.utilization", "rate_limit_info.rateLimitType",
     "rate_limit_info.unifiedWindows",
     "rate_limit_info.unifiedWindows.five_hour", "rate_limit_info.unifiedWindows.five_hour.utilization",
-    "rate_limit_info.unifiedWindows.seven_day", "rate_limit_info.unifiedWindows.seven_day.utilization"
+    "rate_limit_info.unifiedWindows.five_hour.resetsAt", "rate_limit_info.unifiedWindows.five_hour.status",
+    "rate_limit_info.unifiedWindows.seven_day", "rate_limit_info.unifiedWindows.seven_day.utilization",
+    "rate_limit_info.unifiedWindows.seven_day.resetsAt", "rate_limit_info.unifiedWindows.seven_day.status"
 ]
 
 "tool_progress" = [

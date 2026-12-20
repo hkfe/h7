@@ -106,6 +106,19 @@ class CompareTest(unittest.TestCase):
         self.assertEqual(self.compare_files(old, [])[0], 1)
         self.assertEqual(self.compare_files([{"type": "unknown"}], [])[0], 0)
 
+    def test_losing_a_window_reset_breaks(self):
+        def event(windows):
+            return [{"type": "rate_limit_event", "rate_limit_info": {"unifiedWindows": windows}}]
+        old = event({"five_hour": {"resetsAt": 1, "status": "rejected"},
+                     "seven_day": {"resetsAt": 2, "status": "allowed"}})
+        new = event({"five_hour": {"status": "rejected"},
+                     "seven_day": {"resetsAt": "2", "status": "allowed"}})
+        status, report = self.compare_files(old, new)
+        self.assertEqual(status, 1)
+        key = "breaking: rate_limit_event rate_limit_info.unifiedWindows"
+        self.assertIn(f"{key}.five_hour.resetsAt: number -> missing", report)
+        self.assertIn(f"{key}.seven_day.resetsAt: number -> string", report)
+
     def test_mixed_assistant_blocks_use_both_sets_of_reads(self):
         key = "assistant|block=text|block=tool_use"
         old = {key: ["message.content[].text:string", "message.content[].name:string",
