@@ -287,7 +287,8 @@ end)"#,
     presence.allowed.lock().unwrap().push("discord".into());
     let mut scripts = load(dir.path(), &presence);
     let long = "9".repeat(21);
-    for bad in ["12a", "-1", "1 2", "١٢", long.as_str()] {
+    // Four: a fifth error within a minute turns the plugin off.
+    for bad in ["12a", "1 2", "١٢", long.as_str()] {
         assert!(scripts.run_command("show", bad, None));
         let shown = pieces(&mut scripts);
         let [UiPiece::Notice { text, level }] = shown.as_slice() else {

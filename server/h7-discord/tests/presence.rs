@@ -611,7 +611,11 @@ fn a_clear_after_a_refusal_stops_the_retries() {
 fn a_malformed_app_id_is_dropped() {
     let at = endpoint();
     let discord = FakeDiscord::start(&at, Answer::Ready);
-    let presence = Presence::start(options(vec![at], "1234"));
+    let presence = Presence::start(Options {
+        // No check of the idle connection during the test.
+        retry: Duration::from_secs(30),
+        ..options(vec![at], "1234")
+    });
     presence.set_as(Some("111"), working("one"));
     wait_until("the card", || discord.activities().len() == 1);
     let long = "9".repeat(21);
