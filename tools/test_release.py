@@ -224,6 +224,12 @@ class ChangelogFromLabelsTest(unittest.TestCase):
         self.assertEqual(release.changelog_lines(wrapped), ["Recover wrapped Co-authored-by: lines when importing a message."])
         wrapped = "## Changelog\n- Recover wrapped\nCo-authored-by: lines when importing a message.\n"
         self.assertEqual(release.changelog_lines(wrapped), ["Recover wrapped Co-authored-by: lines when importing a message."])
+        # An escaped tag ("\\<pre>") is text: the next heading ends the section.
+        escaped = "## Changelog\n- Render \\<pre> correctly.\n## Tests\nran\n\n" + trailer
+        self.assertEqual(release.changelog_lines(escaped), ["Render \\<pre> correctly."])
+        # A trailer on a lazy line of a quote is quoted: it ends nothing.
+        lazy = "Summary.\n\n> Example footer:\n" + trailer + "\n\n## Changelog\n- Real change"
+        self.assertEqual(release.changelog_lines(lazy), ["Real change"])
 
     def test_the_trailer_matches_the_co_author_check(self):
         text = (ROOT / ".github" / "scripts" / "coauthor_check.py").read_text(encoding="utf-8")

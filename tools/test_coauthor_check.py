@@ -116,6 +116,10 @@ class TrailerTest(unittest.TestCase):
         scissors = "# ------------------------ >8 ------------------------\r\n"
         self.assertFalse(check.commit_has_trailer("Fix it\r\n\r\n" + scissors + TRAILER + "\r\n"))
         self.assertTrue(check.commit_has_trailer("Fix it\r\n\r\n" + TRAILER + "\r\n" + scissors + "more\r\n"))
+        # Only one carriage return: with two, Git for Windows keeps the line.
+        scissors = "# ------------------------ >8 ------------------------\r\r\n"
+        self.assertFalse(check.commit_has_trailer("Fix it\n\n" + TRAILER + "\n" + scissors + "more prose\n"))
+        self.assertTrue(check.commit_has_trailer("Fix it\n\n" + TRAILER + "\n" + scissors.replace("\r\r", "\r") + "more prose\n"))
 
     def test_a_dash_line_does_not_end_a_commit_message(self):
         # Git applies no `---` divider to commit messages.
@@ -189,6 +193,35 @@ class TrailerTest(unittest.TestCase):
         self.assertTrue(check.body_has_trailer("<!-- note -->\n" + TRAILER))
         # A review bot may append text after it.
         self.assertTrue(check.body_has_trailer("Body\n\n" + TRAILER + "\n\n<!-- bot -->\nSummary by a bot"))
+
+    def test_an_escaped_tag_quotes_nothing(self):
+        # "\\<pre>" is text: what follows it is shown.
+        self.assertTrue(check.body_has_trailer("- Render \\<pre> correctly.\n\n" + TRAILER))
+        self.assertTrue(check.body_has_trailer("\\<pre>\n\n" + TRAILER))
+        found = check.warnings(pr("- Render \\<pre> correctly.\n\n" + TRAILER), [commit("One\n\n" + TRAILER)])
+        self.assertEqual(found, [])
+        # An escaped backslash before it leaves the tag a tag.
+        self.assertFalse(check.body_has_trailer("Example: \\\\<pre>\n" + TRAILER + "\n</pre>"))
+
+    def test_a_lazy_quote_line_is_quoted(self):
+        # A line right after a quoted paragraph goes on with it.
+        body = "Summary.\n\n> Example footer:\n" + TRAILER
+        self.assertFalse(check.body_has_trailer(body))
+        found = check.warnings(pr(body), [commit("One\n\n" + TRAILER)])
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("description has no h7-agent trailer", found[0])
+        self.assertTrue(check.body_has_trailer(body + "\n\n" + TRAILER))
+        # A blank line, a heading or a list item ends the quote.
+        for gap in ("\n\n", "\n## Notes\n", "\n- Item\n"):
+            self.assertTrue(check.body_has_trailer("> Example footer:" + gap + TRAILER), repr(gap))
+
+    def test_prose_on_co_author_words_is_no_co_author(self):
+        # Only `Name <email>` credits someone.
+        prose = "- Recover wrapped\nCo-authored-by: lines when importing a message.\n\n" + TRAILER
+        self.assertEqual(check.warnings(pr(prose), [commit("One\n\n" + TRAILER)]), [])
+        message = "Recover wrapped\nCo-authored-by: lines when importing a message.\n\n" + TRAILER
+        self.assertEqual(check.warnings(pr("Body\n\n" + TRAILER), [commit("Fix\n\n" + message)]), [])
+        self.assertEqual(check.other_co_authors("Co-authored-by: Bob <bob@ex.org>"), ["Co-authored-by: Bob <bob@ex.org>"])
 
     def test_a_no_break_space_line_does_not_join_the_next(self):
         self.assertEqual(check.malformed("Fix\n\n\u00a0\n\n" + TRAILER), [])

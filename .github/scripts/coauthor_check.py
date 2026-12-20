@@ -74,6 +74,9 @@ H7_LINE = re.compile(
 )
 # Any co-author line.
 CO_AUTHOR = re.compile(r"^[ \t]*co-authored-by[ \t]*:.*$", re.IGNORECASE | re.MULTILINE)
+# A co-author line that credits someone: `Name <email>`, as git and GitHub
+# read it. Prose that wraps onto the words ("Co-authored-by: lines") is none.
+ATTRIBUTION = re.compile(r"^[ \t]*co-authored-by[ \t]*:[^<\n]*<[^<>\s]+@[^<>\s]+>[ \t\r]*$", re.IGNORECASE)
 # Inline code, where `<!--` starts no HTML comment. A backslash escape
 # is matched first, on its own: an escaped backtick opens no code.
 CODE_SPAN = re.compile(r"\\.|(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)")
@@ -173,9 +176,9 @@ def final_trailers(message: str) -> list[str]:
     [] when there is none."""
     # Git keeps a carriage return: such a line is blank to it, not empty.
     lines = (message or "").split("\n")
-    # Git for Windows finds the scissors line with or without a carriage
-    # return (git on Linux needs it without).
-    cut = next((i for i, line in enumerate(lines) if line.rstrip("\r") == SCISSORS), None)
+    # Git for Windows finds the scissors line with or without one carriage
+    # return (git on Linux needs it without); two keep it.
+    cut = next((i for i, line in enumerate(lines) if (line[:-1] if line.endswith("\r") else line) == SCISSORS), None)
     if cut is not None:
         lines = lines[:cut]
     lines = lines[: log_end(lines)]
@@ -283,7 +286,9 @@ def visible(text: str) -> str:
     description may quote the line. Inline code is masked, over several
     lines of a paragraph too. In a list item, indents count from the item's
     content. In a blockquote, fences and `<pre>` blocks count, and a
-    comment, fence or `<pre>` block opened there ends with it. Each line of
+    comment, fence or `<pre>` block opened there ends with it; a lazy line
+    of a quoted paragraph is shown quoted. An escaped tag ("\\<pre>") opens
+    nothing. Each line of
     `text` stays a line (blank when hidden)."""
     kept: list[str] = []
     fence = ""
@@ -297,8 +302,14 @@ def visible(text: str) -> str:
     comment = False
     # The blockquote depth each open block started at.
     comment_depth = raw_depth = fence_depth = 0
+    # The blockquote depth of the quoted paragraph the last line went on
+    # (0: none): a line that only goes on with it is quoted too (lazy).
+    quoted = 0
     lines = (text or "").replace("\r\n", "\n").split("\n")
     for index, line in enumerate(lines):
+        if quoted and lazy(line, quoted) and not (comment or raw_count or fence):
+            line = "> " * quoted + line
+        quoted = 0
         indent = len(line) - len(line.lstrip(" "))
         markers = QUOTE.match(line).group(0)
         depth, inner = markers.count(">"), line[len(markers) :]
@@ -360,7 +371,7 @@ def visible(text: str) -> str:
                 opens_code = False
                 kept.append("")
                 continue
-            opened = RAW_HTML.match(rest)
+            opened = RAW_HTML.match(escapes_masked(rest))
             if opened:
                 raw_tag, raw_count = raw_state(rest[opened.start(1) - 1 :], "", 0)
                 raw_depth = depth
@@ -373,7 +384,7 @@ def visible(text: str) -> str:
         line = CODE_SPAN.sub(mask_code, line)
         # A quoting tag inside a line ("Example: <pre>") hides the line and
         # what follows up to its end tag; a comment opened in it is its text.
-        opened = next((m for m in RAW_TAG.finditer(line) if not m.group(1)), None)
+        opened = next((m for m in RAW_TAG.finditer(escapes_masked(line)) if not m.group(1)), None)
         if opened:
             raw_tag, raw_count = raw_state(line[opened.start() :], "", 0)
             raw_depth = depth
@@ -383,16 +394,37 @@ def visible(text: str) -> str:
             continue
         kept.append(line)
         opens_code = not line.strip() or bool(HEADING.match(line))
+        if depth and inner.strip() and not HEADING.match(inner):
+            quoted = depth
     return "\n".join(masked_paragraphs(kept))
+
+
+def escapes_masked(text: str) -> str:
+    """`text` with each backslash escape as two x's: an escaped "<"
+    ("\\<pre>") opens no tag."""
+    return re.sub(r"\\[\s\S]", "xx", text)
+
+
+def lazy(line: str, depth: int) -> bool:
+    """Whether `line`, after a quoted paragraph line `depth` deep, only goes
+    on with that paragraph (a lazy continuation line): it is not blank,
+    is not quoted as deep, and starts no block of its own."""
+    if not line.strip() or QUOTE.match(line).group(0).count(">") >= depth:
+        return False
+    rest = unquote(line, QUOTE.match(line).group(0).count(">"))
+    starts = (HEADING, FENCE, THEMATIC, LIST_ITEM, RAW_HTML)
+    return not any(p.match(rest) for p in starts) and not re.match(r"^ {0,3}<!--", rest)
 
 
 def raw_state(text: str, tag: str, count: int) -> tuple[str, int]:
     """The open quoting tag and its nesting after `text`, from `tag` open
-    `count` deep (0: none open)."""
+    `count` deep (0: none open). An escaped tag opens nothing; any closes
+    (an HTML block ends at its end tag as written)."""
+    masked = escapes_masked(text)
     for m in RAW_TAG.finditer(text):
         name = m.group(2).lower()
         if not count:
-            if not m.group(1):
+            if not m.group(1) and masked[m.start()] == "<":
                 tag, count = name, 1
         elif name == tag:
             count += -1 if m.group(1) else 1
@@ -494,10 +526,11 @@ def has_other_attribution(text: str) -> bool:
 
 
 def other_co_authors(text: str) -> list[str]:
-    """The co-author lines in `text` that credit neither h7-agent nor another assistant."""
+    """The co-author lines in `text` that credit someone (`Name <email>`)
+    other than h7-agent or another assistant."""
     return [
         m.group(0).strip() for m in CO_AUTHOR.finditer(text or "")
-        if not H7_LINE.match(m.group(0)) and not has_other_attribution(m.group(0))
+        if ATTRIBUTION.match(m.group(0)) and not H7_LINE.match(m.group(0)) and not has_other_attribution(m.group(0))
     ]
 
 
