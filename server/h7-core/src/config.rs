@@ -173,6 +173,7 @@ pub const RESERVED: &[&str] = &[
     "effort",
     "theme",
     "backends",
+    "default_backend",
     "hooks",
     "approvals",
     "registry_ref",

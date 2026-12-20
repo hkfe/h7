@@ -351,6 +351,11 @@ impl Session {
         self.state().life = Life::Asleep;
     }
 
+    /// The immutable driver id, available without taking the session lock.
+    pub fn backend_id(&self) -> &str {
+        self.inner.backend.id()
+    }
+
     /// Where the session is now.
     pub fn phase(&self) -> Phase {
         self.state().phase()
@@ -850,6 +855,20 @@ impl Session {
     }
 
     fn start(&self, state: &mut State) -> io::Result<()> {
+        let mut backend = Arc::clone(&self.inner.backend);
+        if self.backend_id() == "codex"
+            && let Some((home, _)) = &state.trust
+        {
+            let (settings, _) = crate::config::get_all(home)?;
+            let (registry, _) = crate::backends::Backends::from_table(
+                Path::new("claude"),
+                settings.get("backends"),
+            );
+            backend = registry.get("codex").ok_or_else(|| {
+                io::Error::new(io::ErrorKind::PermissionDenied,
+                    "Codex is disabled or misconfigured. Check [backends.codex] and set enabled = true in config.toml")
+            })?;
+        }
         let launch = Launch {
             cwd: state.status.cwd.clone(),
             resume: (state.fork.as_ref().map(|(chat, _)| chat.clone()))
@@ -870,7 +889,7 @@ impl Session {
             hooks: (state.trust.as_ref())
                 .is_some_and(|(h7_home, _)| crate::home::hooks_enabled(h7_home)),
         };
-        let (claude, events) = self.inner.backend.spawn(&launch)?;
+        let (claude, events) = backend.spawn(&launch)?;
         state.claude = Some(claude);
         state.launched_mode = launch.mode;
         // Requests of an earlier process are not answered any more.

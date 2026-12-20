@@ -538,9 +538,10 @@ impl Hub {
                 ));
                 continue;
             }
-            if stored
-                .as_ref()
-                .is_some_and(|ids| !ids.contains(&thread.chat_id))
+            if thread.backend == "claude"
+                && stored
+                    .as_ref()
+                    .is_some_and(|ids| !ids.contains(&thread.chat_id))
             {
                 log::write(format!(
                     "chat {}: Claude no longer has it, not held again",
@@ -574,7 +575,9 @@ impl Hub {
     /// Reopens one kept thread as it was.
     fn reopen_one(self: &Arc<Self>, thread: &Kept, naming: Naming) -> std::io::Result<String> {
         // Dormant: its chat is read, and its `claude` started, once used.
-        let session = self.core.dormant(&thread.chat_id, thread.cwd.clone());
+        let session =
+            self.core
+                .restore_thread(&thread.backend, &thread.chat_id, thread.cwd.clone())?;
         session.set_rules(thread.rules.clone());
         session.set_cost(thread.cost_usd);
         if let Some(model) = &thread.model {
@@ -599,6 +602,7 @@ impl Hub {
             let at = chat.modified.duration_since(std::time::UNIX_EPOCH).ok()?;
             Some(at.as_millis() as u64)
         });
+        let restored_status = session.status();
         let id = self.add_with(
             session,
             thread.background.clone(),
@@ -609,6 +613,43 @@ impl Hub {
         if let Some(live) = self.state().sessions.get_mut(&id) {
             live.plugin_bypass = bypass;
             live.aliases = thread.aliases.clone();
+            if thread.backend != "claude" {
+                // Requests belong to the old process and cannot be answered.
+                let mut transcript: Vec<Arc<Event>> = thread
+                    .transcript
+                    .iter()
+                    .filter(|event| {
+                        !matches!(
+                            event,
+                            Event::ApprovalNeeded { .. }
+                                | Event::Question { .. }
+                                | Event::Status { .. }
+                                | Event::SessionUpdated { .. }
+                        )
+                    })
+                    .cloned()
+                    .map(Arc::new)
+                    .collect();
+                // Partial streaming output belongs to the old process. Keep
+                // it as text before the next process starts another block.
+                settle_deltas(
+                    &mut transcript,
+                    &Event::Ended {
+                        reason: "server restarted".into(),
+                    },
+                );
+                // Replaying history must not restore an old busy flag or a
+                // permission mode that was reset during restart.
+                transcript.push(Arc::new(Event::Status {
+                    model: restored_status.model,
+                    mode: restored_status.mode,
+                    effort: restored_status.effort,
+                    busy: false,
+                }));
+                live.first_user = transcript.iter().find_map(|e| first_user(e));
+                live.seq = transcript.len() as u64;
+                live.log = Log::Read(transcript);
+            }
         }
         if thread.interrupted {
             // Its transcript, read once it is opened, ends with a turn that
@@ -725,6 +766,11 @@ impl Hub {
                 .or_else(|| live.first_user.clone());
             (live.session.clone(), title)
         };
+        if parent.backend_id() != "claude" {
+            return Err(ForkError::Failed(
+                "Codex threads cannot be forked yet".into(),
+            ));
+        }
         let status = parent.status();
         let chat = status.session_id.clone().ok_or(ForkError::NoChat)?;
         if spec.at_entry.is_some() {
@@ -890,8 +936,14 @@ impl Hub {
             let why = format!("{} is not a folder", target.cwd.display());
             return Err((ErrorCode::BadRequest, why));
         }
-        let session = (self.core.open(h7_core::Open::New(target.cwd)))
-            .map_err(|e| (ErrorCode::Internal, e.to_string()))?;
+        let session = (self.core.new_thread(target.cwd)).map_err(|e| {
+            let code = if e.kind() == std::io::ErrorKind::InvalidInput {
+                ErrorCode::BadRequest
+            } else {
+                ErrorCode::Internal
+            };
+            (code, e.to_string())
+        })?;
         Ok(self.add(session))
     }
 
@@ -1756,7 +1808,9 @@ impl Hub {
         if !still || !transition.sleep() {
             return false;
         }
-        if let Some(live) = self.state().sessions.get_mut(session_id) {
+        if session.backend_id() == "claude"
+            && let Some(live) = self.state().sessions.get_mut(session_id)
+        {
             live.log = Log::Unread { since: Vec::new() };
             live.deltas = false;
         }
@@ -2070,6 +2124,19 @@ fn kept_of(id: &str, live: &Live, snapshot: &Snapshot) -> Option<Kept> {
     // Approvals come back off only for a thread a plugin started so.
     let mode = Some(status.mode.clone()).filter(|m| m != BYPASS || live.plugin_bypass);
     Some(Kept {
+        backend: live.session.backend_id().into(),
+        // TODO: Persist Codex transcripts incrementally in a separate follow-up;
+        // each save currently clones the full history under the hub lock and
+        // rewrites it in threads.json as streaming output arrives.
+        transcript: if live.session.backend_id() == "claude" {
+            Vec::new()
+        } else {
+            live.log
+                .events()
+                .iter()
+                .map(|event| event.as_ref().clone())
+                .collect()
+        },
         id: Some(id.into()),
         chat_id: status.session_id.clone()?,
         cwd: status.cwd.clone(),

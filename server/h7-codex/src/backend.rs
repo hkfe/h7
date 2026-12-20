@@ -147,7 +147,12 @@ impl Backend for CodexBackend {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .spawn()?;
+            .spawn().map_err(|error| {
+                io::Error::new(error.kind(), format!(
+                    "Could not start Codex ({}): {error}. Check the Codex CLI installation and backends.codex.program in config.toml.",
+                    self.program.display(),
+                ))
+            })?;
         let tree = Tree::of(&child);
         let (Some(stdout), Some(stdin)) = (child.stdout.take(), child.stdin.take()) else {
             tree.kill();

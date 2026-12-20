@@ -1,0 +1,90 @@
+//! Minimal Codex app-server stand-in for session integration tests.
+//! Selected only by the `app-server` argument. Never contacts a service.
+
+use std::fs::OpenOptions;
+use std::io::{self, BufRead, Write};
+
+use serde_json::{Value, json};
+
+fn emit(message: Value) -> io::Result<()> {
+    let mut output = io::stdout().lock();
+    writeln!(output, "{message}")?;
+    output.flush()
+}
+
+fn completed(turn: &str, text: &str) -> io::Result<()> {
+    emit(json!({"method":"item/agentMessage/delta", "params":{
+        "threadId":"fake-codex-thread", "turnId":turn, "itemId":"message", "delta":text
+    }}))?;
+    emit(json!({"method":"item/completed", "params":{
+        "threadId":"fake-codex-thread", "turnId":turn,
+        "item":{"id":"message", "type":"agentMessage", "text":text}
+    }}))?;
+    emit(json!({"method":"turn/completed", "params":{
+        "threadId":"fake-codex-thread", "turn":{"id":turn, "status":"completed", "items":[]}
+    }}))
+}
+
+pub fn run() -> io::Result<()> {
+    let mut log = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open("fake-codex.log")?;
+    let mut turns = 0;
+    let mut pending = None;
+    for line in io::stdin().lock().lines() {
+        let line = line?;
+        writeln!(log, "{line}")?;
+        log.flush()?;
+        let message: Value = serde_json::from_str(&line)?;
+        let id = &message["id"];
+        let params = &message["params"];
+        match message["method"].as_str() {
+            Some("initialize") => emit(json!({"id":id, "result":{}}))?,
+            Some("thread/start" | "thread/resume") => {
+                emit(json!({"id":id, "result":{
+                    "thread":{"id":"fake-codex-thread"}, "model":"fake-codex-model",
+                    "cwd":params["cwd"], "approvalPolicy":params["approvalPolicy"],
+                    "approvalsReviewer":"user"
+                }}))?;
+            }
+            Some("turn/start") => {
+                turns += 1;
+                let turn = format!("turn-{turns}");
+                emit(json!({"id":id, "result":{"turn":{"id":turn, "status":"inProgress"}}}))?;
+                emit(json!({"method":"turn/started", "params":{
+                    "threadId":"fake-codex-thread", "turn":{"id":turn, "status":"inProgress"}
+                }}))?;
+                let text = params["input"][0]["text"].as_str().unwrap_or_default();
+                if text == "approve" {
+                    emit(json!({"method":"item/agentMessage/delta", "params":{
+                        "threadId":"fake-codex-thread", "turnId":turn,
+                        "itemId":"message", "delta":"Waiting for approval"
+                    }}))?;
+                    emit(
+                        json!({"id":900, "method":"item/commandExecution/requestApproval", "params":{
+                            "threadId":"fake-codex-thread", "turnId":turn,
+                            "itemId":"command", "command":"echo test", "cwd":"."
+                        }}),
+                    )?;
+                    pending = Some(turn);
+                } else {
+                    completed(&turn, &format!("Codex echo: {text}"))?;
+                }
+            }
+            None if id == 900 => {
+                if let Some(turn) = pending.take() {
+                    completed(&turn, "Approval answered")?;
+                }
+            }
+            Some("turn/interrupt") => {
+                emit(json!({"id":id, "result":{}}))?;
+                if let Some(turn) = pending.take() {
+                    completed(&turn, "Interrupted")?;
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}

@@ -309,8 +309,17 @@ fn emit_bytes(bytes: &[u8]) {
     let _ = out.flush();
 }
 
+mod codex;
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == "app-server") {
+        if let Err(error) = codex::run() {
+            eprintln!("fake Codex: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     // Asked what it can do: it answers, and writes nothing.
     if args == ["--help"] {
         let at = std::env::var_os("FAKE_CLAUDE_FORK_AT").is_some_and(|v| v == "1");

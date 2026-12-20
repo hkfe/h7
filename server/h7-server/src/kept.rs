@@ -9,7 +9,11 @@
 //! A kept thread keeps its id, so a window that comes back after a restart
 //! finds its own thread by id, never another's.
 //!
-//! Only what Claude does not keep is written: each thread's id, its chat's id and folder,
+//! Claude threads keep only their metadata here; their transcripts stay
+//! in Claude's files. Codex threads also keep their displayed transcript
+//! and backend identity here so H7 can restore them without reading CLI files.
+//!
+//! The metadata includes each thread's id, its chat's id and folder,
 //! its title (so it is listed without reading the chat), model, mode
 //! (`bypassPermissions` only for a thread a plugin started in it), effort,
 //! "don't ask again" rules, and whether a plugin started it in the
@@ -38,7 +42,13 @@ pub struct Kept {
     /// The thread's id; none in a file from before ids were kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
-    /// Claude's id for the chat.
+    /// Driver identity. Older files contain Claude threads only.
+    #[serde(default = "claude_backend", skip_serializing_if = "is_claude")]
+    pub backend: String,
+    /// Display transcript for drivers whose history H7 cannot read.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub transcript: Vec<h7_protocol::Event>,
+    /// The driver's conversation id.
     pub chat_id: String,
     pub cwd: PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -78,6 +88,14 @@ pub struct Kept {
     /// next server lists it as idle since then, not since it started.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since_ms: Option<u64>,
+}
+
+fn claude_backend() -> String {
+    "claude".into()
+}
+
+fn is_claude(backend: &str) -> bool {
+    backend == "claude"
 }
 
 fn is_zero(cost: &f64) -> bool {
@@ -516,6 +534,8 @@ mod tests {
     fn a_v0_2_0_server_reads_every_thread_this_one_writes() {
         let temp = tempfile::tempdir().unwrap();
         let thread = Kept {
+            backend: "claude".into(),
+            transcript: Vec::new(),
             id: Some("t1".into()),
             chat_id: "chat".into(),
             cwd: temp.path().to_path_buf(),
@@ -589,6 +609,8 @@ mod tests {
         assert_eq!(read(home.path()).unwrap(), Held::default());
         let threads = vec![
             Kept {
+                backend: "claude".into(),
+                transcript: Vec::new(),
                 id: Some("s3-1".into()),
                 chat_id: "c1".into(),
                 cwd: PathBuf::from("/work"),
@@ -614,6 +636,8 @@ mod tests {
                 since_ms: Some(1_700_000_000_000),
             },
             Kept {
+                backend: "claude".into(),
+                transcript: Vec::new(),
                 id: None,
                 chat_id: "c2".into(),
                 cwd: PathBuf::from("/other"),
@@ -697,6 +721,8 @@ mod tests {
     fn every_cut_of_a_file_starts_past_its_epoch() {
         let home = tempfile::tempdir().unwrap();
         let kept = |id: &str| Kept {
+            backend: "claude".into(),
+            transcript: Vec::new(),
             id: Some(id.into()),
             chat_id: "c".into(),
             cwd: PathBuf::from("/a"),
@@ -949,6 +975,8 @@ mod tests {
     fn writes_leave_no_temporary_file_and_two_writers_never_share_one() {
         let home = tempfile::tempdir().unwrap();
         let thread = |n: usize| Kept {
+            backend: "claude".into(),
+            transcript: Vec::new(),
             id: None,
             chat_id: format!("c{n}"),
             cwd: PathBuf::from("/w"),

@@ -184,6 +184,12 @@ impl Backends {
             .map(|e| Arc::clone(&e.backend))
     }
 
+    /// A configured driver, even when disabled. Restored sessions keep
+    /// their identity and transcript; starting them still checks enabled.
+    pub(crate) fn configured(&self, id: &str) -> Option<Arc<dyn Backend>> {
+        self.by_id.get(id).map(|entry| Arc::clone(&entry.backend))
+    }
+
     /// Claude Code.
     pub fn default_backend(&self) -> Arc<dyn Backend> {
         match self.by_id.get(DEFAULT) {

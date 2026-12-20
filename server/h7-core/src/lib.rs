@@ -190,6 +190,86 @@ impl Core {
         (self.config.permission_mode.clone()).unwrap_or_else(|| "default".into())
     }
 
+    /// A new interactive session on the configured backend. Plugin-created
+    /// sessions and stored Claude chats keep using `open`.
+    pub fn new_thread(&self, cwd: PathBuf) -> io::Result<Session> {
+        let (settings, _) = config::get_all(&self.h7_home)?;
+        let selected = match settings.get("default_backend") {
+            None => "claude",
+            Some(value) => value.as_str().ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "default_backend must be a string",
+                )
+            })?,
+        };
+        match selected {
+            "claude" => self.open(Open::New(cwd)),
+            "codex" => {
+                let (registry, _) = backends::Backends::from_table(
+                    &self.claude_program(),
+                    settings.get("backends"),
+                );
+                let backend = registry.get("codex").ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidInput,
+                        "Codex is disabled or misconfigured. Check [backends.codex] and set enabled = true in config.toml")
+                })?;
+                // Top-level model and effort settings contain Claude aliases.
+                Ok(Session::on(
+                    backend,
+                    cwd,
+                    None,
+                    None,
+                    self.config.permission_mode.clone(),
+                    Vec::new(),
+                    0,
+                )
+                .with_trust(self.h7_home.clone(), self.claude_dir.clone()))
+            }
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "default_backend must be 'claude' or 'codex' in config.toml",
+            )),
+        }
+    }
+
+    /// Restore the backend saved with a thread, regardless of the default
+    /// for new threads. Disabled Codex sessions remain readable.
+    pub fn restore_thread(
+        &self,
+        backend: &str,
+        chat_id: &str,
+        cwd: PathBuf,
+    ) -> io::Result<Session> {
+        if backend == "claude" {
+            return Ok(self.dormant(chat_id, cwd));
+        }
+        if backend != "codex" {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("unsupported saved backend: {backend}"),
+            ));
+        }
+        let (settings, _) = config::get_all(&self.h7_home)?;
+        let (registry, _) =
+            backends::Backends::from_table(&self.claude_program(), settings.get("backends"));
+        let backend = registry.configured("codex").ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "Codex backend is unavailable")
+        })?;
+        let session = Session::on(
+            backend,
+            cwd,
+            Some(chat_id.into()),
+            None,
+            self.config.permission_mode.clone(),
+            Vec::new(),
+            0,
+        )
+        .with_trust(self.h7_home.clone(), self.claude_dir.clone());
+        session.doze();
+        Ok(session)
+    }
+
     /// Opens a session. Nothing runs until its first message.
     pub fn open(&self, open: Open) -> io::Result<Session> {
         let program = self.config.claude.clone().unwrap_or_else(default_claude);

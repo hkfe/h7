@@ -12,6 +12,91 @@ use serde_json::json;
 
 use crate::session::Session;
 
+#[test]
+fn interactive_defaults_and_plugin_sessions_remain_claude() {
+    let temp = tempfile::tempdir().unwrap();
+    let core = crate::Core::new(temp.path().into(), temp.path().join("claude")).unwrap();
+    assert_eq!(
+        core.new_thread(temp.path().into()).unwrap().backend_id(),
+        "claude"
+    );
+    std::fs::write(
+        temp.path().join("config.toml"),
+        "default_backend = 'codex'\n[backends.codex]\nenabled = true\n",
+    )
+    .unwrap();
+    assert_eq!(
+        core.new_thread(temp.path().into()).unwrap().backend_id(),
+        "codex"
+    );
+    assert_eq!(
+        core.open(crate::Open::New(temp.path().into()))
+            .unwrap()
+            .backend_id(),
+        "claude"
+    );
+    assert_eq!(
+        core.restore_thread("claude", "chat", temp.path().into())
+            .unwrap()
+            .backend_id(),
+        "claude"
+    );
+}
+
+#[test]
+fn codex_does_not_inherit_claude_model_aliases() {
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::write(temp.path().join("config.toml"),
+        "default_backend = 'codex'\nmodel = 'sonnet'\neffort = 'high'\n[backends.codex]\nenabled = true\n").unwrap();
+    let core = crate::Core::new(temp.path().into(), temp.path().join("claude")).unwrap();
+    let session = core.new_thread(temp.path().into()).unwrap();
+    assert_eq!(session.status().model, None);
+    assert_eq!(session.status().effort, None);
+}
+
+#[test]
+fn missing_codex_reports_the_program_and_configuration_key() {
+    let temp = tempfile::tempdir().unwrap();
+    let missing = temp.path().join("missing-codex");
+    let mut settings = toml::Table::new();
+    settings.insert("default_backend".into(), "codex".into());
+    let mut codex = toml::Table::new();
+    codex.insert("enabled".into(), true.into());
+    codex.insert(
+        "program".into(),
+        missing.to_string_lossy().to_string().into(),
+    );
+    let mut backends = toml::Table::new();
+    backends.insert("codex".into(), codex.into());
+    settings.insert("backends".into(), backends.into());
+    std::fs::write(
+        temp.path().join("config.toml"),
+        toml::to_string(&settings).unwrap(),
+    )
+    .unwrap();
+    let core = crate::Core::new(temp.path().into(), temp.path().join("claude")).unwrap();
+    let session = core.new_thread(temp.path().into()).unwrap();
+    let error = session.send("hello").unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+    assert!(error.to_string().contains("missing-codex"));
+    assert!(error.to_string().contains("backends.codex.program"));
+    assert!(!session.status().busy);
+}
+
+#[test]
+fn disabled_codex_can_be_restored_but_cannot_start() {
+    let temp = tempfile::tempdir().unwrap();
+    let core = crate::Core::new(temp.path().into(), temp.path().join("claude")).unwrap();
+    let session = core
+        .restore_thread("codex", "saved-thread", temp.path().into())
+        .unwrap();
+    assert_eq!(session.backend_id(), "codex");
+    assert_eq!(session.status().session_id.as_deref(), Some("saved-thread"));
+    let error = session.send("hello").unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+    assert!(error.to_string().contains("enabled = true"));
+}
+
 fn on(fake: &FakeBackend, mode: Option<&str>) -> Session {
     Session::on(
         Arc::new(fake.clone()),
