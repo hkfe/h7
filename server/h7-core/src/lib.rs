@@ -179,6 +179,12 @@ impl Core {
         h7_history::find_chat(&self.claude_dir, id).map(|c| c.title)
     }
 
+    /// Whether Claude has stored chat `id`, in any folder. Nothing is
+    /// read or listed: one look in each project folder.
+    pub fn has_chat(&self, id: &str) -> bool {
+        h7_history::has_chat(&self.claude_dir, id)
+    }
+
     /// The ids of every chat Claude has stored, in any folder. Nothing is
     /// read but the folders' listings. An error if they cannot be listed.
     pub fn chat_ids(&self) -> io::Result<std::collections::HashSet<String>> {

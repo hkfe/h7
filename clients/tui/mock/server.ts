@@ -90,6 +90,8 @@ export class MockServer {
   private connected = 0
   /** The next this many `session.send` requests fail, as a send cut off. */
   refuseSends = 0
+  /** The next this many `session.send` requests with a `send_id` are not written to Claude yet when the server replies (`sending`): no turn starts. */
+  holdSends = 0
   /** Every request received, in order. */
   readonly received: ClientMessage[] = []
   private server: NetServer | undefined
@@ -320,6 +322,11 @@ export class MockServer {
           if (bytes === 0 || bytes > 128) return this.error(c, m.id, "bad_request", "a send_id is 1 to 128 bytes")
           const had = session!.sends.get(sendId)
           if (had) return this.ok(c, m.id, { send_id: sendId, state: had, duplicate: true })
+        }
+        if (sendId !== undefined && this.holdSends > 0) {
+          this.holdSends--
+          session!.sends.set(sendId, "sending")
+          return this.ok(c, m.id, { send_id: sendId, state: "sending" })
         }
         const state: SendState = session!.info.busy ? "queued" : "accepted"
         if (sendId !== undefined) {

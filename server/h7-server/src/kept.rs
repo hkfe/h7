@@ -39,7 +39,7 @@ use crate::log;
 pub const FILE: &str = "threads.json";
 
 /// One thread to hold again.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Kept {
     /// The thread's id; none in a file from before ids were kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -199,6 +199,17 @@ pub fn unsettle_unwritten(thread: &mut Kept, has: impl Fn(&str) -> bool) -> Vec<
     back
 }
 
+/// What `chats.json` must still do for a chat whose thread was closed
+/// before it was done (see [`Settle`]): the next server does it, and then
+/// forgets it. Kept apart from the threads, so a server from before this
+/// was kept never holds such a thread again.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Closed {
+    /// The chat's id as its thread last had it: the last step goes to it.
+    pub chat_id: String,
+    pub settle: Vec<Settle>,
+}
+
 /// What became of one message sent with a `send_id`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Receipt {
@@ -322,6 +333,8 @@ fn is_zero(cost: &f64) -> bool {
 struct File<'a> {
     epoch: u64,
     threads: &'a [Kept],
+    #[serde(skip_serializing_if = "<[Closed]>::is_empty")]
+    closed: &'a [Closed],
 }
 
 /// The file as read: each thread on its own, so one that does not parse
@@ -332,6 +345,8 @@ struct Stored {
     epoch: u64,
     #[serde(default)]
     threads: Vec<serde_json::Value>,
+    #[serde(default)]
+    closed: Vec<serde_json::Value>,
 }
 
 /// What the file holds.
@@ -340,6 +355,8 @@ pub struct Held {
     /// The last server's epoch (0 for none).
     pub epoch: u64,
     pub threads: Vec<Kept>,
+    /// What `chats.json` must still do for chats of threads closed.
+    pub closed: Vec<Closed>,
 }
 
 /// Tells temporary files of one server apart.
@@ -378,7 +395,7 @@ pub fn read(home: &Path) -> io::Result<Held> {
             ));
             return Ok(Held {
                 epoch: unsure_epoch(&remains),
-                threads: Vec::new(),
+                ..Held::default()
             });
         }
         Err(e) => return Err(e),
@@ -393,7 +410,7 @@ pub fn read(home: &Path) -> io::Result<Held> {
             ));
             return Ok(Held {
                 epoch: unsure_epoch(&text),
-                threads: Vec::new(),
+                ..Held::default()
             });
         }
     };
@@ -423,9 +440,19 @@ pub fn read(home: &Path) -> io::Result<Held> {
             }
         })
         .collect();
+    let closed = (stored.closed.into_iter())
+        .filter_map(|closed| match serde_json::from_value::<Closed>(closed) {
+            Ok(closed) => Some(closed),
+            Err(e) => {
+                log::write(format!("{FILE}: a closed chat's step is skipped: {e}"));
+                None
+            }
+        })
+        .collect();
     Ok(Held {
         epoch: stored.epoch.max(ids),
         threads,
+        closed,
     })
 }
 
@@ -519,15 +546,27 @@ pub fn start(home: &Path) -> io::Result<Held> {
     let held = read(home)?;
     let epoch = (held.epoch.checked_add(1))
         .ok_or_else(|| io::Error::other("the epoch is at its largest"))?;
-    write(home, epoch, &held.threads)?;
+    write_all(home, epoch, &held.threads, &held.closed)?;
     Ok(Held { epoch, ..held })
 }
 
 /// Writes `threads` as the ones to hold again: whole, to a temporary file
 /// of this server's own, flushed to disk, then renamed over the last list,
 /// so a crash or a power loss midway leaves one list or the other.
+#[cfg(test)]
 pub fn write(home: &Path, epoch: u64, threads: &[Kept]) -> io::Result<()> {
-    let text = serde_json::to_string_pretty(&File { epoch, threads }).map_err(io::Error::other)?;
+    write_all(home, epoch, threads, &[])
+}
+
+/// [`write`], with what `chats.json` must still do for chats of threads
+/// closed (see [`Closed`]).
+pub fn write_all(home: &Path, epoch: u64, threads: &[Kept], closed: &[Closed]) -> io::Result<()> {
+    let file = File {
+        epoch,
+        threads,
+        closed,
+    };
+    let text = serde_json::to_string_pretty(&file).map_err(io::Error::other)?;
     h7_core::testkit::fault("kept.write")?;
     write_synced(home, FILE, text.as_bytes())?;
     // The rename itself, on disk.
@@ -1175,15 +1214,51 @@ mod tests {
         let back = read(home.path()).unwrap();
         assert!(back.threads[0].rules[2].allows("WebFetch", &fetch));
         assert!(back.threads[0].rules[3].allows("Edit", &edit));
-        assert_eq!(back, Held { epoch: 3, threads });
+        assert_eq!(
+            back,
+            Held {
+                epoch: 3,
+                threads,
+                closed: Vec::new()
+            }
+        );
         write(home.path(), 4, &[]).unwrap();
         assert_eq!(
             read(home.path()).unwrap(),
             Held {
                 epoch: 4,
-                threads: Vec::new()
+                threads: Vec::new(),
+                closed: Vec::new()
             }
         );
+    }
+
+    // R5 round 5: what chats.json had to do for a closed thread was only
+    // in memory: a restart lost it.
+    #[test]
+    fn a_closed_chats_steps_are_kept_and_survive_a_start() {
+        let home = tempfile::tempdir().unwrap();
+        let closed = vec![Closed {
+            chat_id: "new".into(),
+            settle: vec![Settle {
+                from: "old".into(),
+                fork: false,
+                name: None,
+                at: None,
+                done: false,
+            }],
+        }];
+        write_all(home.path(), 3, &[], &closed).unwrap();
+        let text = fs::read_to_string(home.path().join(FILE)).unwrap();
+        assert!(text.contains("\"closed\""), "{text}");
+        let started = start(home.path()).unwrap();
+        assert_eq!(started.epoch, 4);
+        assert_eq!(started.closed, closed);
+        assert_eq!(read(home.path()).unwrap().closed, closed);
+        // None left: the key is not written.
+        write(home.path(), 4, &[]).unwrap();
+        let text = fs::read_to_string(home.path().join(FILE)).unwrap();
+        assert!(!text.contains("closed"), "{text}");
     }
 
     #[test]

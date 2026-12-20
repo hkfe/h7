@@ -60,7 +60,13 @@ const SETTLE_RETRY: Duration = Duration::from_secs(5);
 /// input before it replies `sending` rather than `accepted`.
 const WRITE_WAIT: Duration = Duration::from_secs(2);
 
+/// How long a turn's message is waited for, off the events' way, to be
+/// written to the agent's input (see [`Hub::when_written`]).
+const TURN_WRITE_WAIT: Duration = Duration::from_secs(60);
+
 pub struct Hub {
+    /// The hub itself, for work it hands to threads of their own.
+    me: Weak<Hub>,
     pub core: Arc<Core>,
     pub plugins: Plugins,
     /// The Discord activity plugins with the `presence` permission show.
@@ -87,12 +93,17 @@ pub struct Hub {
     /// inheritance never run side by side.
     settling: Mutex<()>,
     /// The steps of `chats.json` threads closed before they were done
-    /// (see [`Hub::end`]).
+    /// (see [`Hub::end`]), kept in `threads.json` too.
     closed_steps: Mutex<Vec<ClosedSteps>>,
+    /// Held while what became of tagged messages is taken from a session
+    /// and applied to its receipts, so two batches are applied in the
+    /// order they were taken (see [`Hub::fates`]).
+    fates: Mutex<()>,
 }
 
 /// What `chats.json` must still do for a thread that was closed (see
-/// [`Hub::end`]): done by [`Hub::settle_pending`], until this server stops.
+/// [`Hub::end`]): done by [`Hub::settle_pending`], or by the next server
+/// (it is kept in `threads.json`, see [`kept::Closed`]).
 struct ClosedSteps {
     session_id: String,
     chat: String,
@@ -146,11 +157,16 @@ impl std::fmt::Display for ForkError {
 struct Memory {
     /// What the file holds.
     written: Vec<Kept>,
+    /// And what it holds of threads closed (see [`kept::Closed`]).
+    closed: Vec<kept::Closed>,
     /// Threads are written: the last server's are all held again, and
     /// this one does not stop.
     serving: bool,
     /// The server stops: the threads were written for the last time.
     stopped: bool,
+    /// The last write failed: the news thread tries again a while later,
+    /// though nothing else changes (see [`tell`]).
+    failed: bool,
 }
 
 impl Memory {
@@ -344,8 +360,10 @@ impl Hub {
         let (wake, woken) = sync_channel(1);
         let memory = Memory {
             written: held.threads.clone(),
+            closed: held.closed.clone(),
             serving: false,
             stopped: false,
+            failed: false,
         };
         Arc::new_cyclic(|hub| {
             let sweeper = hub.clone();
@@ -354,6 +372,7 @@ impl Hub {
             thread::spawn(move || tell(teller, woken));
             let presence = crate::presence::start(&core);
             Hub {
+                me: hub.clone(),
                 plugins: Plugins::start(
                     hub.clone(),
                     Arc::clone(&core),
@@ -371,6 +390,7 @@ impl Hub {
                 forks_at: OnceLock::new(),
                 settling: Mutex::default(),
                 closed_steps: Mutex::default(),
+                fates: Mutex::default(),
             }
         })
     }
@@ -567,8 +587,10 @@ impl Hub {
     /// that reopens its chat, or its thread by id, finds it with its
     /// settings. Nothing of a chat is read here, so it takes a moment
     /// however many there are; a thread whose chat or folder is surely
-    /// gone is not held again (one that cannot be reached now is).
-    pub fn reopen(self: &Arc<Self>, mut threads: Vec<Kept>) {
+    /// gone is not held again (one that cannot be reached now is). What
+    /// `chats.json` must still do for chats of threads closed (`closed`)
+    /// is done too, as for a thread held.
+    pub fn reopen(self: &Arc<Self>, mut threads: Vec<Kept>, closed: Vec<kept::Closed>) {
         // Asked now, off every other thread: a plugin's fork at a message
         // then never waits for `claude --help`.
         let prober = Arc::downgrade(self);
@@ -589,8 +611,17 @@ impl Hub {
                 None
             }
         };
+        // The closed threads' chats are settled with the threads held,
+        // after them (`held`), and are not held again.
+        let held = threads.len();
+        threads.extend(closed.into_iter().map(|c| Kept {
+            chat_id: c.chat_id,
+            settle: c.settle,
+            ..Kept::default()
+        }));
         // A new chat id kept before Claude saved its chat is taken back
         // first: what would follow it in chats.json is not done.
+        let mut undo = Vec::new();
         if let Some(ids) = &stored {
             for thread in &mut threads {
                 let chat = thread.chat_id.clone();
@@ -602,15 +633,31 @@ impl Hub {
                     "chat {chat}: Claude never wrote it, back to {}",
                     thread.chat()
                 ));
-                // A move done already goes back too: the name and pin are
-                // where the chat is. (A fork's name is kept with it.)
-                for (step, to) in back.iter().filter(|(s, _)| s.done && !s.fork) {
+                // A move goes back too, done or not (a crash may have come
+                // after chats.json did it, before threads.json said so):
+                // the name and pin are where the chat is. Moving what is
+                // not there does nothing. (A fork's name is kept with it.)
+                for (step, to) in back.iter().filter(|(s, _)| !s.fork) {
                     if let Err(e) = self.core.move_chat(to, &step.from) {
                         log::write(format!("chat {to}: cannot move back to {}: {e}", step.from));
+                        // Kept as a step of its own, tried again below,
+                        // later, and by the next server.
+                        undo.push(Kept {
+                            chat_id: step.from.clone(),
+                            settle: vec![Settle {
+                                from: to.clone(),
+                                fork: false,
+                                name: None,
+                                at: None,
+                                done: false,
+                            }],
+                            ..Kept::default()
+                        });
                     }
                 }
             }
         }
+        threads.extend(undo);
         // Changes across files a crash cut short are finished next, so
         // each thread is listed as its chat is named now. No session holds
         // a chat yet: the chat forked is found by the ids kept threads had.
@@ -622,6 +669,11 @@ impl Hub {
                 .find(|(aliases, _)| aliases.iter().any(|a| a == chat))
                 .map_or_else(|| chat.to_string(), |(_, id)| id.clone())
         };
+        // Claude's chats could not be listed: no step is dropped, as one
+        // may have to be taken back by the next server. Each done is
+        // marked so, and dropped once Claude has written its chat (see
+        // `settle_pending`).
+        let listed = stored.is_some();
         let finish = |thread: &mut Kept| {
             let id = thread.id.as_deref().unwrap_or("kept");
             let mut done = 0;
@@ -642,7 +694,11 @@ impl Hub {
                 }
                 done += 1;
             }
-            thread.settle.drain(..done);
+            if listed {
+                thread.settle.drain(..done);
+            } else {
+                (thread.settle.iter_mut().take(done)).for_each(|s| s.done = true);
+            }
         };
         // A chat's moves first: a fork of it then inherits from its new id.
         let next = |t: &Kept| t.settle.iter().find(|s| !s.done).cloned();
@@ -671,6 +727,17 @@ impl Hub {
         if let Err(e) = self.core.kept_rules() {
             self.state().unopened.push(e.to_string());
         }
+        // Closed threads' chats with a step left: done later, and kept.
+        let closed: Vec<ClosedSteps> = (threads.split_off(held).into_iter())
+            .filter(|t| t.settle.iter().any(|s| !s.done))
+            .map(|t| ClosedSteps {
+                session_id: "closed".into(),
+                chat: t.chat_id,
+                settle: t.settle.into_iter().filter(|s| !s.done).collect(),
+                failed: Some(Instant::now()),
+            })
+            .collect();
+        self.closed_steps().extend(closed);
         for mut thread in threads {
             // Its first chat id was kept before Claude wrote the chat, and
             // the server stopped first: held again as a new thread, which
@@ -917,16 +984,26 @@ impl Hub {
                 kept_of(id, live, snapshot, configured)
             })
             .collect();
-        if threads == memory.written {
+        let closed: Vec<kept::Closed> = (self.closed_steps().iter())
+            .map(|c| kept::Closed {
+                chat_id: c.chat.clone(),
+                settle: c.settle.clone(),
+            })
+            .collect();
+        if threads == memory.written && closed == memory.closed {
+            memory.failed = false;
             return Ok(());
         }
-        match kept::write(self.core.h7_home(), self.epoch, &threads) {
+        match kept::write_all(self.core.h7_home(), self.epoch, &threads, &closed) {
             Ok(()) => {
                 memory.written = threads;
+                memory.closed = closed;
+                memory.failed = false;
                 Ok(())
             }
             Err(e) => {
                 log::write(format!("cannot keep the threads: {e}"));
+                memory.failed = true;
                 Err(e)
             }
         }
@@ -1083,6 +1160,19 @@ impl Hub {
         };
         state.removed.push(session_id.into());
         state.attached.retain(|_, on| on != session_id);
+        // Its chat stays in Claude's files and the chat list: what
+        // chats.json must still do for it is done all the same, and kept
+        // in threads.json in its place (taken with the thread, so no write
+        // has neither).
+        let left: Vec<Settle> = (live.settle.iter()).filter(|s| !s.done).cloned().collect();
+        if let (Some(chat), false) = (live.naming.chat_id.clone(), left.is_empty()) {
+            self.closed_steps().push(ClosedSteps {
+                session_id: session_id.into(),
+                chat,
+                settle: left,
+                failed: None,
+            });
+        }
         drop(state);
         self.news.wake();
         live.seq += 1;
@@ -1098,18 +1188,6 @@ impl Hub {
         match if_empty {
             true => log::write(format!("session {session_id}: empty, closed")),
             false => log::write(format!("session {session_id}: closed")),
-        }
-        // Its chat stays in Claude's files and the chat list: what
-        // chats.json must still do for it is done all the same.
-        let left: Vec<Settle> = (live.settle.iter()).filter(|s| !s.done).cloned().collect();
-        if let (Some(chat), false) = (live.naming.chat_id.clone(), left.is_empty()) {
-            self.closed_steps().push(ClosedSteps {
-                session_id: session_id.into(),
-                chat,
-                settle: left,
-                failed: None,
-            });
-            self.news.wake();
         }
         let session = live.session.clone();
         drop(live);
@@ -1201,7 +1279,8 @@ impl Hub {
         live.clients.insert(conn.id, conn.clone());
         // A restart's warning is in the transcript the window gets: seen,
         // it is not shown again by the next server.
-        if live.warning.take().is_some() {
+        // A qa or debug client watching is nobody looking.
+        if conn.is_window() && live.warning.take().is_some() {
             self.news.wake();
         }
         // Queued under the lock, so live events come after it; the
@@ -1484,10 +1563,12 @@ impl Hub {
         let Some(session) = self.session(session_id) else {
             return;
         };
+        let order = self.fates();
         let snapshot = session.snapshot();
         let fates = session.take_fates();
         let new_id = {
             let mut state = self.state();
+            drop(order);
             let Some(live) = state.sessions.get_mut(session_id) else {
                 return;
             };
@@ -1496,8 +1577,9 @@ impl Hub {
             if snapshot.version >= live.snapshot.version {
                 live.snapshot = snapshot;
             }
-            // A turn runs: the one a crash cut short is behind it.
-            if live.snapshot.status.busy {
+            // A turn runs, its message written: the one a crash cut short
+            // is behind it. (Until then a crash cuts that turn short too.)
+            if live.snapshot.status.busy && live.snapshot.written {
                 live.interrupted = false;
             }
             let new = live.snapshot.status.session_id.clone();
@@ -1635,10 +1717,12 @@ impl Hub {
         };
         // The running turn's message, read outside the hub's lock: its
         // receipt is not evicted.
+        let order = self.fates();
         let turn = session.snapshot();
         let fates = session.take_fates();
         let now = {
             let mut state = self.state();
+            drop(order);
             let live = state.sessions.get_mut(session_id)?;
             kept::told(&mut live.sends, fates);
             let receipt = (live.sends.iter_mut()).find(|r| r.id == send_id);
@@ -1686,18 +1770,46 @@ impl Hub {
         let Some(session) = self.session(session_id) else {
             return;
         };
+        let order = self.fates();
         let snapshot = session.snapshot();
         let fates = session.take_fates();
-        if let Some(live) = self.state().sessions.get_mut(session_id) {
+        let mut state = self.state();
+        drop(order);
+        if let Some(live) = state.sessions.get_mut(session_id) {
             kept::told(&mut live.sends, fates);
             kept::written(&mut live.sends, snapshot.send.as_deref(), snapshot.written);
         }
+        drop(state);
         if let Err(e) = self.save() {
             log::write(format!(
                 "session {session_id}: its turn is told before it is kept ({e})"
             ));
             self.news.wake();
         }
+    }
+
+    /// Whether thread `session_id` has receipts of messages sent with a
+    /// `send_id` (see [`Hub::send`]).
+    fn has_receipts(&self, session_id: &str) -> bool {
+        (self.state().sessions.get(session_id)).is_some_and(|live| !live.sends.is_empty())
+    }
+
+    /// Once the message whose turn runs in `session` is written to the
+    /// agent's input (at most [`TURN_WRITE_WAIT`] from now), its record
+    /// and receipts are read again and kept: the turn is then cut short by
+    /// a crash. Waited for on a thread of its own.
+    fn when_written(&self, session_id: &str, session: &Session) {
+        if session.snapshot().written {
+            return;
+        }
+        let (hub, session_id, session) = (self.me.clone(), session_id.to_string(), session.clone());
+        thread::spawn(move || {
+            if session.wait_turn_written(TURN_WRITE_WAIT)
+                && let Some(hub) = hub.upgrade()
+            {
+                hub.refresh(&session_id);
+            }
+        });
     }
 
     /// Makes `chats.json` follow the new chat ids `threads.json` already
@@ -1738,8 +1850,6 @@ impl Hub {
         let next_fork = |settle: &[Settle]| settle.iter().find(|s| !s.done).is_some_and(|s| s.fork);
         pending.sort_by_key(|(_, _, settle, _)| next_fork(settle));
         let mut changed = false;
-        // The chats Claude has written, listed once, if needed.
-        let mut stored = None;
         for (id, chat, settle, closed) in pending {
             let mut done = Vec::new();
             let mut failed = false;
@@ -1784,10 +1894,8 @@ impl Hub {
                 continue;
             }
             // Claude wrote the chat they went to: no crash takes them back.
-            let sure = all
-                && (stored.get_or_insert_with(|| self.core.chat_ids().ok()))
-                    .as_ref()
-                    .is_some_and(|ids| ids.contains(&chat));
+            // Only that one file is looked for, nothing listed.
+            let sure = all && self.core.has_chat(&chat);
             if let Some(live) = self.state().sessions.get_mut(&id) {
                 for step in (live.settle.iter_mut()).filter(|s| done.contains(s)) {
                     step.done = true;
@@ -1806,16 +1914,28 @@ impl Hub {
         }
     }
 
+    /// Held from taking a session's fates (see [`h7_core::Fate`]) until
+    /// the hub's lock is taken to apply them: batches are applied in the
+    /// order they were taken. Never taken while holding the hub's lock.
+    fn fates(&self) -> MutexGuard<'_, ()> {
+        self.fates.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
     fn closed_steps(&self) -> MutexGuard<'_, Vec<ClosedSteps>> {
         self.closed_steps.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     /// Whether a thread has a step of `chats.json` left (see
     /// [`Hub::settle_pending`]), or Claude has not written the chat a step
-    /// went to yet.
+    /// went to yet: then only that one file is looked for, now and then.
     fn settle_waits(&self) -> bool {
         (self.state().sessions.values()).any(|live| !live.settle.is_empty())
             || !self.closed_steps().is_empty()
+    }
+
+    /// Whether the last write of the threads failed (see [`Memory::failed`]).
+    fn unsaved(&self) -> bool {
+        self.memory().failed
     }
 
     /// The id chat `chat_id` has now (a thread that resumed it under a new
@@ -1975,10 +2095,10 @@ impl Hub {
                 Event::User { .. } | Event::TurnEnded { .. } | Event::Ended { .. } => {
                     live.action = None;
                     live.action_id = None;
-                    // A turn started: the one a crash cut short is behind it,
-                    // and a restart's warning was answered.
+                    // A turn started: a restart's warning was answered. The
+                    // turn a crash cut short is behind it once its message
+                    // is written (see `Hub::read_status`).
                     if matches!(event, Event::User { .. }) {
-                        live.interrupted = false;
                         live.warning = None;
                     }
                 }
@@ -2548,15 +2668,20 @@ impl Hub {
                 )
             };
             if out.iter().any(turn) {
-                // A turn that starts is kept once its message is written
-                // (it is then cut short by a crash), which takes a moment
-                // only for an agent that does not read its input.
+                // Written now only for a thread with receipts, so the
+                // events of others never wait for a write; theirs is kept
+                // by the news thread a moment later.
+                match self.has_receipts(session_id) {
+                    true => self.keep_turn(session_id),
+                    false => self.news.wake(),
+                }
+                // A turn that starts is kept again once its message is
+                // written (a crash then cuts it short), off this thread.
                 if let Some(session) = &session
                     && out.iter().any(|e| matches!(e, Event::User { .. }))
                 {
-                    session.wait_turn_written(WRITE_WAIT);
+                    self.when_written(session_id, session);
                 }
-                self.keep_turn(session_id);
             }
             self.publish(session_id, out.clone());
             // Text as it streams changes nothing in the session's record.
@@ -2634,9 +2759,11 @@ fn tell(hub: Weak<Hub>, woken: Receiver<()>) {
             return;
         };
         if !woke {
-            // A step of chats.json that failed (a file another program
-            // held, say) is tried again though nothing else happens.
-            if hub.settle_waits() && hub.save().is_ok() {
+            // A write of the threads or a step of chats.json that failed
+            // (a file another program held, say) is tried again though
+            // nothing else happens.
+            let waits = hub.settle_waits();
+            if (waits || hub.unsaved()) && hub.save().is_ok() && waits {
                 hub.settle_pending(true);
             }
             continue;

@@ -284,6 +284,13 @@ export class App {
   private waiting: Unsent[] = []
   /** The message that did not go, back in the input, until the next send: sent then as it was given back, in its thread, it keeps its `send_id`, so the server never sends it twice. */
   private restored: Restored | undefined
+  /**
+   * Messages the server took but had not given to Claude when it replied
+   * (`sending`, `queued`), each with its `send_id`: if Claude stops before
+   * it has one (`ended`), it comes back to the input, and sent again the
+   * server says whether it went. Only the shown thread's are followed.
+   */
+  private unconfirmed: (Unsent & { sendId: string; text: string; state: "sending" | "queued" })[] = []
   /** The interrupted thread a message went to: a second Enter before its turn shows sends no "continue". */
   private continuing: string | undefined
   /** The session's subagents, by id. */
@@ -591,6 +598,7 @@ export class App {
     this.movingOn = true
     try {
       await this.open(undefined, session.cwd || this.cwd)
+      if (this.session) this.replaced(sessionId, this.session.session_id)
       this.notice("The thread this window showed was closed. This is a new chat in its folder; ctrl+r opens another.", "warn")
     } catch (error) {
       this.fail("could not start a new chat", error)
@@ -929,6 +937,8 @@ export class App {
         await this.attach({ type: "session.open", cwd })
         this.notice(`could not open the chat again (${(error as Error).message}): this is a new chat`, "warn")
       }
+      // Another thread than the one lost: what waited for that one follows.
+      if (drop === this.drops && before && this.session) this.replaced(before.session_id, this.session.session_id)
       // The scripts' views did not come back with it.
       if (drop === this.drops && this.session) this.dropViews(this.session.session_id)
     } catch (error) {
@@ -981,13 +991,17 @@ export class App {
     // empty; one of another thread, left as it came back, waits for it
     // (unless a reconnect lost that thread: it goes with the window).
     if (!rejoin) {
+      // Messages on their way in a thread left: their events no longer come.
+      this.unconfirmed = []
+      // The input the edit hid first: a draft of the thread left, given
+      // back there, waits for it.
+      this.endEdit()
       if (!this.reconnecting) this.setAside(session.session_id)
       this.bringBack(session.session_id)
     }
     this.gone.delete(session.session_id)
     this.keepRecord(session)
     this.cards = []
-    if (!rejoin) this.endEdit()
     // The server replays the session's status and panel pieces after the reply.
     this.segments.clear()
     this.corner.clear()
@@ -1116,6 +1130,8 @@ export class App {
         break
       }
       case "turn_ended":
+        // The turn of a message sent while none ran ended: Claude had it.
+        if (live) this.unconfirmed = this.unconfirmed.filter((u) => u.state !== "sending")
         // A subagent may still ask after the main turn ends.
         this.cards = this.cards.filter((card) => card.agentId !== undefined)
         // An edit of a subagent's card that still waits goes on.
@@ -1123,10 +1139,23 @@ export class App {
         this.context = { used: event.context_used, window: event.context_window }
         this.cost = event.cost_usd
         break
+      case "user":
+        // A queued message's turn starts: Claude has it.
+        if (live) {
+          const at = this.unconfirmed.findIndex((u) => u.state === "queued" && u.text === event.text)
+          if (at >= 0) this.unconfirmed.splice(at, 1)
+        }
+        break
       case "ended":
         this.cards = []
         this.endEdit()
         this.setBusy(false)
+        // Messages Claude never had: back in the input, each with its id.
+        if (live && session) {
+          const lost = this.unconfirmed
+          this.unconfirmed = []
+          for (const u of lost) this.giveBack({ session: u.session, draft: u.draft, sendId: u.sendId })
+        }
         break
       case "status":
         if (session) {
@@ -2050,8 +2079,11 @@ export class App {
     // A card hides the composer: its draft is not cleared, and Ctrl+C does
     // not quit with the card unanswered.
     else if (this.cards.length > 0) this.showToast("Answer the card first, or Esc to dismiss it")
-    else if (!this.composer.isEmpty()) this.composer.clear()
-    else if (this.quitArmed !== undefined && now <= this.quitArmed) this.quit = true
+    else if (!this.composer.isEmpty()) {
+      // A message given back and cleared: typed again, it is a new one.
+      this.composer.clear()
+      this.restored = undefined
+    } else if (this.quitArmed !== undefined && now <= this.quitArmed) this.quit = true
     else {
       this.quitArmed = now + QUIT_MS
       this.showToast("Press Ctrl+C again to quit", QUIT_MS)
@@ -2085,9 +2117,6 @@ export class App {
     }
     const draft = this.composer.save()
     const taken = this.composer.takeMessage()
-    // A message given back, sent again as it was: it keeps its id.
-    const restored = this.restored
-    this.restored = undefined
     this.sends++
     const text = taken.text.trimEnd()
     const images = taken.images
@@ -2106,6 +2135,10 @@ export class App {
       }
       return
     }
+    // A message given back, sent again as it was: it keeps its id. (An
+    // approval's input edited over it left it as it was: it comes back.)
+    const restored = this.restored
+    this.restored = undefined
     if (!session) return
     const parsed = parseCommand(text)
     // Picked in the menu over a plugin's command of the same name: straight to Claude.
@@ -2145,6 +2178,8 @@ export class App {
             return
           }
           if (!session.busy) this.sentAt ??= this.now()
+          // Not a command H7 runs: it goes to Claude as a message.
+          if (this.session?.session_id === session.session_id) this.bringBack(session.session_id)
           this.changed()
         }
         const attachments = images.map((image) => ({ kind: "image" as const, ...image }))
@@ -2174,6 +2209,9 @@ export class App {
             const now = this.giveBack({ ...unsent, sendId }, true)
             this.showToast(`Still being sent: send it again to see whether it went${later(now)}`)
           } else this.showToast(`Sent already: it is ${result.state}`)
+        } else if ("state" in result && (result.state === "sending" || result.state === "queued")) {
+          // Not with Claude yet: it comes back if Claude stops first.
+          if (this.session?.session_id === session.session_id) this.unconfirmed.push({ ...unsent, sendId, text, state: result.state })
         }
       } catch (error) {
         this.stopContinuing(session.session_id)
@@ -2188,6 +2226,19 @@ export class App {
         this.giveBack({ session: owner, draft, ...(keep ? { sendId } : {}) })
       }
     })()
+  }
+
+  /**
+   * Thread `gone` is replaced by `now` in this window (it was closed, or a
+   * reconnect could not open it again): its messages that wait go to the
+   * new thread, each with a new `send_id` (the old one was the old
+   * thread's), and the oldest comes back if the input is empty.
+   */
+  private replaced(gone: string, now: string) {
+    if (gone === now) return
+    this.waiting = this.waiting.map((w) => (w.session === gone ? { session: now, draft: w.draft } : w))
+    this.bringBack(now)
+    this.changed()
   }
 
   /** A message to thread `session` started no turn: Enter on an empty input may go on with a cut turn again. */

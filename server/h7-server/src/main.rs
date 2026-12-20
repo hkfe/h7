@@ -212,7 +212,7 @@ async fn serve(home: &Path, core: Core, key: Arc<str>) -> ExitCode {
     // that reopens its chat, or its thread by id, finds it as it was.
     // Clients that connect meanwhile wait.
     let reopening = Arc::clone(&hub);
-    let _ = tokio::task::spawn_blocking(move || reopening.reopen(held.threads)).await;
+    let _ = tokio::task::spawn_blocking(move || reopening.reopen(held.threads, held.closed)).await;
     let stop = Arc::new(Notify::new());
     let mut failing = Failing::default();
     loop {

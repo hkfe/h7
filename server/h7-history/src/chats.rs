@@ -70,6 +70,13 @@ pub fn find_chat(claude_dir: &Path, id: &str) -> Option<ChatSummary> {
         .and_then(|path| summarize(&path, false, true))
 }
 
+/// Whether Claude has stored chat `id`, in any folder: one look in each
+/// project, no listing, nothing read.
+pub fn has_chat(claude_dir: &Path, id: &str) -> bool {
+    let name = format!("{id}.jsonl");
+    subdirs(&claude_dir.join("projects")).any(|project| project.join(&name).is_file())
+}
+
 /// The ids of every chat stored in Claude's folder, in any folder: one
 /// listing per project, nothing read. An error, not an empty set, when
 /// the projects folder is missing or a listing fails: a caller that drops

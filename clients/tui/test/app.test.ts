@@ -402,6 +402,149 @@ test("a message waiting for its thread does not cross to the thread /clear opens
   await waitFor(() => w.app.composer.text() === "two", "the second message back in its thread")
 })
 
+// R5 round 5: an approval's input edited over a message given back took
+// that message's send_id, so sent again it went with a new one.
+test("a message given back keeps its send_id across editing an approval", async () => {
+  w = await world()
+  w.server.refuseSends = 1
+  type(w.app, "Reply with exactly: pong")
+  press(w.app, "enter")
+  await waitFor(() => w.app.composer.text() === "Reply with exactly: pong", "the message back in the input")
+  serverSays(w, { kind: "approval_needed", request_id: "e1", tool: "Bash", input: { command: "ls" } })
+  w.advance(GUARD_MS)
+  press(w.app, { name: "char", char: "e" })
+  expect(w.app.editing).toBe("e1")
+  w.advance(GUARD_MS)
+  press(w.app, "enter")
+  expect(w.app.composer.text()).toBe("Reply with exactly: pong")
+  serverSays(w, { kind: "approval_resolved", request_id: "e1" })
+  w.advance(GUARD_MS)
+  press(w.app, "enter")
+  await waitFor(() => sent(w, "session.send").length === 2, "the second send")
+  const ids = sent(w, "session.send").map((m) => (m as Send).send_id)
+  expect(ids[1]).toBe(ids[0])
+})
+
+// R5 round 5: a window that moved to another thread while editing an
+// approval put the thread it left's message, given back, in the new one.
+test("a message given back stays with its thread when the window leaves mid-edit", async () => {
+  w = await world()
+  const first = w.app.session!.session_id
+  type(w.app, "Reply with exactly: pong")
+  press(w.app, "enter")
+  await waitFor(() => idle(w)(), "the first turn")
+  w.server.refuseSends = 1
+  type(w.app, "one")
+  press(w.app, "enter")
+  await waitFor(() => w.app.composer.text() === "one", "the message back in the input")
+  serverSays(w, { kind: "approval_needed", request_id: "e2", tool: "Bash", input: { command: "ls" } })
+  w.advance(GUARD_MS)
+  press(w.app, { name: "char", char: "e" })
+  expect(w.app.editing).toBe("e2")
+  await w.app.open()
+  expect(w.app.session!.session_id).not.toBe(first)
+  expect(w.app.composer.isEmpty()).toBe(true)
+  await w.app.openSession(first)
+  await waitFor(() => w.app.composer.text() === "one", "the message back in its thread")
+  w.advance(GUARD_MS)
+  press(w.app, "enter")
+  await waitFor(() => sent(w, "session.send").length === 3, "the send")
+  const ids = sent(w, "session.send").map((m) => (m as Send).send_id)
+  expect(ids[2]).toBe(ids[1])
+})
+
+// R5 round 5: a first reply that the message was not with Claude yet was
+// dropped: if Claude then stopped, the message was lost.
+test("a message not with Claude yet comes back with its send_id if Claude stops", async () => {
+  w = await world()
+  const id = w.app.session!.session_id
+  w.server.holdSends = 1
+  type(w.app, "hello there")
+  press(w.app, "enter")
+  await waitFor(() => sent(w, "session.send").length === 1, "the send")
+  await Bun.sleep(30)
+  expect(w.app.composer.isEmpty()).toBe(true)
+  w.server.play(id, { kind: "ended", reason: "claude stopped" })
+  await waitFor(() => w.app.composer.text() === "hello there", "the message back in the input")
+  const first = sent(w, "session.send")[0] as Send
+  // The write never began: the server forgot the id.
+  w.server.receipt(id, first.send_id!, undefined)
+  press(w.app, "enter")
+  await waitFor(() => sent(w, "session.send").length === 2, "the second send")
+  expect((sent(w, "session.send")[1] as Send).send_id).toBe(first.send_id)
+})
+
+test("a message not with Claude yet does not come back once its turn ended", async () => {
+  w = await world()
+  const id = w.app.session!.session_id
+  w.server.holdSends = 1
+  type(w.app, "hello there")
+  press(w.app, "enter")
+  await waitFor(() => sent(w, "session.send").length === 1, "the send")
+  await Bun.sleep(30)
+  w.server.play(id, { kind: "turn_ended", cost_usd: 0, duration_ms: 1, context_used: 0, context_window: 0 } as import("../src/protocol").Event)
+  w.server.play(id, { kind: "ended", reason: "claude stopped" })
+  await Bun.sleep(50)
+  expect(w.app.composer.isEmpty()).toBe(true)
+})
+
+// R5 round 5: messages waiting for a thread that was closed (here, by
+// another window) stayed keyed to it, and never came back.
+test("messages waiting for a thread that was replaced come back in the new one", async () => {
+  w = await world()
+  const first = w.app.session!.session_id
+  w.server.refuseSends = 2
+  type(w.app, "one")
+  press(w.app, "enter")
+  type(w.app, "two")
+  press(w.app, "enter")
+  await waitFor(() => w.app.composer.text() === "one", "the first message back in the input")
+  await waitFor(() => w.app.toastText()?.includes("comes back") === true, "the second one waits")
+  w.server.forget(first)
+  press(w.app, "enter")
+  await waitFor(() => w.app.session?.session_id !== first, "the new thread")
+  await waitFor(() => !w.app.composer.isEmpty(), "a message back in the input")
+  const back = w.app.composer.text()
+  expect(["one", "two"]).toContain(back)
+  press(w.app, "enter")
+  await waitFor(() => w.app.composer.text() === (back === "one" ? "two" : "one"), "the other message back")
+})
+
+// R5 round 5: Ctrl+C cleared a message given back but kept its send_id:
+// typed again, it went as the old one.
+test("a message given back and cleared with Ctrl+C goes with a new send_id", async () => {
+  w = await world()
+  w.server.refuseSends = 1
+  type(w.app, "Reply with exactly: pong")
+  press(w.app, "enter")
+  await waitFor(() => w.app.composer.text() === "Reply with exactly: pong", "the message back in the input")
+  press(w.app, ctrl("c"))
+  type(w.app, "Reply with exactly: pong")
+  press(w.app, "enter")
+  await waitFor(() => sent(w, "session.send").length === 2, "the second send")
+  const ids = sent(w, "session.send").map((m) => (m as Send).send_id)
+  expect(ids[1]).not.toBe(ids[0])
+})
+
+// R5 round 5: a slash command H7 does not run went to Claude, but the
+// message waiting for the input did not come back.
+test("a slash command that goes to Claude brings back a message that waits", async () => {
+  w = await world()
+  await waitFor(() => w.app.commands.length > 0, "the commands")
+  w.server.refuseSends = 2
+  type(w.app, "one")
+  press(w.app, "enter")
+  type(w.app, "two")
+  press(w.app, "enter")
+  await waitFor(() => w.app.composer.text() === "one", "the first message back in the input")
+  await waitFor(() => w.app.toastText()?.includes("comes back") === true, "the second one waits")
+  press(w.app, ctrl("c"))
+  type(w.app, "/compact")
+  press(w.app, "enter")
+  await waitFor(() => sent(w, "command.run").length === 1, "the command")
+  await waitFor(() => w.app.composer.text() === "two", "the message back")
+})
+
 test("an empty message is not sent", async () => {
   w = await world()
   type(w.app, "   ")
