@@ -11,7 +11,7 @@
 //! - A set that breaks a rule is refused whole, and the plugin keeps its
 //!   earlier set.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 
 use serde_json::Value;
@@ -49,8 +49,9 @@ pub enum DeclareError {
     },
     SchemaTooBig(String),
     SchemaNotObject(String),
-    /// `properties` is not an object of schemas, or `required` not a list
-    /// of distinct strings.
+    /// A keyword at some depth has the wrong shape: a `type` that is not
+    /// a JSON type, `properties` that are not schemas, `required` that is
+    /// not a list of distinct strings, and so on.
     SchemaMalformed(String),
 }
 
@@ -78,7 +79,7 @@ impl fmt::Display for DeclareError {
             ),
             Self::SchemaMalformed(name) => write!(
                 f,
-                "tool {name:?}: in its input schema, \"properties\" must map names to schemas and \"required\" must list distinct strings"
+                "tool {name:?}: its input schema is malformed: check type, properties, items, required and enum at every level"
             ),
         }
     }
@@ -188,29 +189,109 @@ fn valid_name(exposed: &str) -> bool {
 }
 
 fn check_schema(tool: &ToolDecl) -> Result<(), DeclareError> {
+    // Size first, so the checks below never walk a huge schema.
+    let mut size = SizeLimit(0);
+    if serde_json::to_writer(&mut size, &tool.input_schema).is_err() {
+        return Err(DeclareError::SchemaTooBig(tool.name.clone()));
+    }
     let object = tool.input_schema.as_object();
     if object.and_then(|o| o.get("type")).and_then(Value::as_str) != Some("object") {
         return Err(DeclareError::SchemaNotObject(tool.name.clone()));
     }
     // One bad schema in `tools/list` could break every H7 tool: they all
     // share the one `h7` server.
-    let properties_ok = object.and_then(|o| o.get("properties")).is_none_or(|p| {
-        p.as_object()
-            .is_some_and(|p| p.values().all(|v| v.is_object() || v.is_boolean()))
-    });
-    let required_ok = object.and_then(|o| o.get("required")).is_none_or(|r| {
-        r.as_array().is_some_and(|r| {
-            r.iter().all(Value::is_string)
-                && r.iter().enumerate().all(|(i, name)| !r[..i].contains(name))
-        })
-    });
-    if !properties_ok || !required_ok {
+    if !schema_ok(&tool.input_schema, 0) {
         return Err(DeclareError::SchemaMalformed(tool.name.clone()));
     }
-    if tool.input_schema.to_string().len() > MAX_SCHEMA {
-        return Err(DeclareError::SchemaTooBig(tool.name.clone()));
-    }
     Ok(())
+}
+
+/// Nesting allowed in a schema.
+const MAX_DEPTH: usize = 32;
+
+/// Counts bytes written and fails past [`MAX_SCHEMA`].
+struct SizeLimit(usize);
+
+impl std::io::Write for SizeLimit {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 += buf.len();
+        if self.0 > MAX_SCHEMA {
+            return Err(std::io::ErrorKind::Other.into());
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Whether `schema` uses the keywords Claude reads correctly, at every
+/// depth. Keywords not listed here are left alone.
+fn schema_ok(schema: &Value, depth: usize) -> bool {
+    if schema.is_boolean() {
+        return true;
+    }
+    let Some(object) = schema.as_object() else {
+        return false;
+    };
+    if depth > MAX_DEPTH {
+        return false;
+    }
+    let sub = |v: &Value| schema_ok(v, depth + 1);
+    let map_of_schemas = |v: &Value| v.as_object().is_some_and(|m| m.values().all(sub));
+    let list_of_schemas = |v: &Value| {
+        v.as_array()
+            .is_some_and(|a| !a.is_empty() && a.iter().all(sub))
+    };
+    object.iter().all(|(key, value)| match key.as_str() {
+        "type" => type_ok(value),
+        "properties" | "patternProperties" | "$defs" | "definitions" => map_of_schemas(value),
+        "additionalProperties" | "not" | "contains" | "propertyNames" | "additionalItems" => {
+            sub(value)
+        }
+        // A list of schemas is the older tuple form.
+        "items" => sub(value) || list_of_schemas(value),
+        "prefixItems" | "anyOf" | "oneOf" | "allOf" => list_of_schemas(value),
+        "required" => distinct_strings(value),
+        "enum" => value.is_array(),
+        "title" | "description" | "pattern" | "format" | "$ref" => value.is_string(),
+        "minimum" | "maximum" | "exclusiveMinimum" | "exclusiveMaximum" | "multipleOf" => {
+            value.is_number()
+        }
+        "minLength" | "maxLength" | "minItems" | "maxItems" | "minProperties" | "maxProperties" => {
+            value.is_u64()
+        }
+        "uniqueItems" => value.is_boolean(),
+        _ => true,
+    })
+}
+
+fn type_ok(value: &Value) -> bool {
+    const TYPES: [&str; 7] = [
+        "object", "array", "string", "number", "integer", "boolean", "null",
+    ];
+    match value {
+        Value::String(name) => TYPES.contains(&name.as_str()),
+        Value::Array(names) => {
+            !names.is_empty()
+                && distinct_strings(value)
+                && names
+                    .iter()
+                    .all(|n| n.as_str().is_some_and(|n| TYPES.contains(&n)))
+        }
+        _ => false,
+    }
+}
+
+fn distinct_strings(value: &Value) -> bool {
+    let Some(items) = value.as_array() else {
+        return false;
+    };
+    let mut seen = HashSet::with_capacity(items.len());
+    items
+        .iter()
+        .all(|item| item.as_str().is_some_and(|s| seen.insert(s)))
 }
 
 #[cfg(test)]
@@ -288,6 +369,19 @@ mod tests {
             json!({"type": "object", "properties": {"path": "string"}}),
             json!({"type": "object", "properties": {"path": null}}),
             json!({"type": "object", "required": ["a", "a"]}),
+            json!({"type": "object", "properties": {"path": {"type": 42}}}),
+            json!({"type": "object", "properties": {"path": {"type": "text"}}}),
+            json!({"type": "object", "properties": {"path": {"type": []}}}),
+            json!({"type": "object", "properties": {"o": {"type": "object", "properties": {"x": {"type": "nope"}}}}}),
+            json!({"type": "object", "properties": {"o": {"type": "object", "required": ["x", "x"]}}}),
+            json!({"type": "object", "properties": {"l": {"type": "array", "items": 7}}}),
+            json!({"type": "object", "properties": {"l": {"type": "array", "items": {"type": 1}}}}),
+            json!({"type": "object", "properties": {"e": {"enum": "a"}}}),
+            json!({"type": "object", "properties": {"u": {"anyOf": []}}}),
+            json!({"type": "object", "properties": {"u": {"anyOf": [{"type": false}]}}}),
+            json!({"type": "object", "additionalProperties": {"type": "nope"}}),
+            json!({"type": "object", "properties": {"s": {"type": "string", "maxLength": -1}}}),
+            json!({"type": "object", "properties": {"d": {"description": 3}}}),
         ] {
             let mut bad = tool("bad");
             bad.input_schema = schema.clone();
@@ -300,8 +394,18 @@ mod tests {
         let mut good = tool("good");
         good.input_schema = json!({
             "type": "object",
-            "properties": {"path": {"type": "string"}, "any": true, "none": false},
+            "properties": {
+                "path": {"type": "string", "description": "where", "maxLength": 200},
+                "any": true,
+                "none": false,
+                "mode": {"enum": ["a", "b"]},
+                "n": {"type": ["integer", "null"], "minimum": 0},
+                "tags": {"type": "array", "items": {"type": "string"}},
+                "opt": {"type": "object", "properties": {"x": {"type": "boolean"}}, "required": ["x"]},
+                "either": {"anyOf": [{"type": "string"}, {"type": "number"}]},
+            },
             "required": ["path", "any"],
+            "additionalProperties": false,
         });
         Registry::new().declare("p", vec![good]).unwrap();
         assert_eq!(
@@ -328,6 +432,8 @@ mod tests {
         for schema in [
             json!({"type": "object", "properties": {"path": 42}}),
             json!({"type": "object", "required": ["path", "path"]}),
+            json!({"type": "object", "properties": {"path": {"type": 42}}}),
+            json!({"type": "object", "properties": {"l": {"type": "array", "items": {"type": "x"}}}}),
         ] {
             let mut bad = tool("read");
             bad.input_schema = schema.clone();
@@ -339,6 +445,32 @@ mod tests {
             let found = registry.find("fs_read").unwrap();
             assert_eq!(found.tool, &valid, "{schema}");
         }
+    }
+
+    #[test]
+    fn size_is_checked_before_shape() {
+        let mut registry = Registry::new();
+        let mut huge = tool("huge");
+        let required: Vec<Value> = (0..MAX_SCHEMA).map(|_| json!("a")).collect();
+        huge.input_schema = json!({"type": "object", "required": required});
+        assert_eq!(
+            registry.declare("p", vec![huge]),
+            Err(DeclareError::SchemaTooBig("huge".into()))
+        );
+    }
+
+    #[test]
+    fn schemas_nested_too_deep_are_refused() {
+        let mut nested = json!({"type": "string"});
+        for _ in 0..=MAX_DEPTH {
+            nested = json!({"type": "array", "items": nested});
+        }
+        let mut deep = tool("deep");
+        deep.input_schema = json!({"type": "object", "properties": {"x": nested}});
+        assert_eq!(
+            Registry::new().declare("p", vec![deep]),
+            Err(DeclareError::SchemaMalformed("deep".into()))
+        );
     }
 
     #[test]
