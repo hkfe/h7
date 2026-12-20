@@ -374,6 +374,12 @@ class FindTestsTest(RepoCase):
                      'test // later\n  .skip("x", () => {});\n',
                      'describe /* off */ . if(false)("s", () => { it("x", () => {}); });\n',
                      'it\n  .skipIf(true)\n  ("x", () => {});\n',
+                     # bun's xdescribe, xtest and xit (also with .each).
+                     'xdescribe("s", () => {\n  test("x", () => {});\n});\n',
+                     'xdescribe.each([1])("s %d", () => { it("x", () => {}); });\n',
+                     'xdescribe\n  ("s", () => { test("x", () => {}); });\n',
+                     'xtest("x", () => {});\n',
+                     'xit("x", () => {});\n',
                      # A plain `if` the file runs as it loads: only a
                      # literal condition is known.
                      'if (process.env.H7_SERVER) {\n  test("x", () => {});\n}\n',
@@ -448,6 +454,8 @@ class FindTestsTest(RepoCase):
                                "        def test_x(self):\n            pass\n",
             "clients/tui/src/b.test.ts": "test(\"runs\", () => {});\n\n"
                                          f"describe\n  .skip(\"s\", () => {{\n  // {MARK} P-GIT-01\n  test(\"x\", () => {{}});\n}});\n",
+            "clients/tui/src/c.test.ts": "test(\"runs\", () => {});\n\n"
+                                         f"xdescribe(\"s\", () => {{\n  // {MARK} P-GIT-01\n  test(\"x\", () => {{}});\n}});\n",
             "server/h7-api/Cargo.toml": CRATE,
         }
         self.assertEqual(self.repo(files=files, cases=False).tests(), {})

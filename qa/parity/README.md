@@ -85,8 +85,9 @@ The `parity` check (`.github/workflows/parity.yml`, required next to
   pull request's number in `prs`, and every row it marks `done` must be
   ticked.
 - A pull request that deletes a file under an area's `v1` paths, empties
-  it (whitespace left counts as empty), turns it into a link, or renames it out of that area's `v1` paths,
-  fails while that area has rows that are not `done`. Editing it in place
+  it (a file left with only whitespace, or only comments and strings,
+  counts as empty), turns it into a link, or renames it out of that
+  area's `v1` paths, fails while that area has rows that are not `done`. Editing it in place
   (a port) is fine. A move between `v1` paths of the same area
   (once both are listed) is not a deletion; a move into another area's
   is.
@@ -108,8 +109,9 @@ The `parity` check (`.github/workflows/parity.yml`, required next to
   release workflows start Parity on `release/*`, `back-merge/*` and
   `packages/*`) against the merge of its branch into its open pull
   request's base tip, as a pull request's merge commit; a push to
-  `staging` or `master` against the commit before the push (all the
-  commits of a rebase merge), as a branch merge.
+  `staging`, `master` or `v2` against the commit before the push (all
+  the commits of a rebase merge), and a merge queue group against its
+  base, as a branch merge.
 
 The job reads the description when it starts. Parity runs on `edited`
 events too, so editing the description starts a new Parity run (not a

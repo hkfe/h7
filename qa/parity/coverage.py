@@ -16,8 +16,9 @@ library only.
         area's v1 paths counts as deleting `old` from that area. FILE
         (--diff) gives both as `git diff --raw --no-abbrev -z -M` output
         (as CI writes it); a file turned into a link or emptied to
-        nothing counts as deleted, and so does a v1 file emptied but for
-        whitespace (read with git in --root). --name-status output reads
+        nothing counts as deleted, and so does a v1 file left with only
+        whitespace, or only comments and strings in a language the gate
+        reads (read with git in --root). --name-status output reads
         too, but it has no blob ids, so emptied files go unseen: it gives
         a warning. In PowerShell write it with `git diff --raw --no-abbrev
         -z -M --output FILE BASE`, not `>` (which writes UTF-16). Deleting
@@ -117,7 +118,7 @@ PY_SUITES = (("tools", "test*.py"), ("devtools/drift", "test_*.py"),
 # The h7-qa scenario folders CI runs (ci.yml, the qa job), searched in full.
 SCENARIOS = ("protocol/conformance/", "qa/scenarios/smoke/")
 # A test case, in code with its strings and comments blanked. A case
-# that is always skipped (`test.skip(`, `test.todo(`, a Rust `#[ignore]`,
+# that is always skipped (`test.skip(`, `test.todo(`, `xit(`, a Rust `#[ignore]`,
 # a Python `@unittest.skip(...)`) is not one.
 JS_CASE = re.compile(r"(?<![\w.$])(?:test|it)(?:\s*\.\s*(?!(?:skip|todo)\b)\w+)*\s*\(")
 LUAU_CASE = re.compile(r"(?<![\w.])(?:\w+\.)?it\s*\(")
@@ -128,9 +129,10 @@ RUST_IGNORE_ATTR = re.compile(r"#\[\s*ignore\b")
 # A JavaScript call that may not run its body: `describe.skip(`,
 # `test.todo(`, and bun's conditional `test.if(c)(`, `it.skipIf(c)(`,
 # `describe.todoIf(c)(` (group 1, before the condition), also with
-# whitespace (a line break, a blanked comment) around the dots.
-JS_SKIPPED = re.compile(r"(?<![\w.$])(?:describe|test|it)(?:\s*\.\s*\w+)*?"
-                        r"(?:\s*\.\s*(?:skip|todo)\b(?!\s*If)|\s*\.\s*(if|skipIf|todoIf)\s*\()")
+# whitespace (a line break, a blanked comment) around the dots; and
+# bun's `xdescribe(`, `xtest(`, `xit(` (also `xdescribe.each(...)(`).
+JS_SKIPPED = re.compile(r"(?<![\w.$])(?:x(?:describe|test|it)\b(?=\s*[.(])|(?:describe|test|it)(?:\s*\.\s*\w+)*?"
+                        r"(?:\s*\.\s*(?:skip|todo)\b(?!\s*If)|\s*\.\s*(if|skipIf|todoIf)\s*\())")
 JS_CHAIN = re.compile(r"\s*(?:\.\s*\w+|\()")
 # The files the e2e job runs (`bun test e2e.test`, with H7_SERVER set and
 # NO_SKIPS=1, so a skipped test fails it): a conditional case there runs.
