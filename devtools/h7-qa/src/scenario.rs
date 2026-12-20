@@ -259,6 +259,12 @@ impl Scenario {
             if spec.kind == Some(ClientKind::Other) {
                 return Err(format!("client.{name}: kind is not one this build knows"));
             }
+            // An older protocol's hello has no declaration: no kind.
+            if spec.kind.is_some() && (spec.protocol.is_some() || spec.no_hello) {
+                return Err(format!(
+                    "client.{name}: kind goes with this build's hello, not protocol or no_hello"
+                ));
+            }
         }
         if self.clients.is_empty() {
             return Err("a scenario needs a client".into());
@@ -577,6 +583,10 @@ await = "slow"
                 "only in case",
             ),
             ("[client.a]\nkind = \"toaster\"\n", "kind"),
+            (
+                "[client.a]\nkind = \"tui\"\nprotocol = 6\n",
+                "kind goes with",
+            ),
         ];
         for (part, why) in refused {
             let text = format!("name = \"x\"\nclients = [\"a\"]\n{part}");

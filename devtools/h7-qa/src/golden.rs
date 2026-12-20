@@ -301,16 +301,16 @@ pub fn arrange(lines: Vec<Value>, ui: &mut usize) -> Vec<Value> {
 
 /// Where a piece that lasts stands, as the server keeps it (`remember` in
 /// `hub.rs`): a status segment by its slot (`top` or the status line) and
-/// key, a panel by its key, a label by its target; any other piece with a
-/// `key` by its kind and key. `None` for a piece that does not last.
+/// key, a panel by its key, a label by its target. `None` for any other
+/// piece (a screen and its close with one key stay in order).
 fn lasting(piece: &Value) -> Option<(String, String)> {
     let text = |field: &str| piece[field].as_str().map(str::to_string);
-    let kind = piece["kind"].as_str().unwrap_or_default();
-    match kind {
+    match piece["kind"].as_str()? {
         "status" if piece["slot"] == "top" => Some(("top".into(), text("key")?)),
         "status" => Some(("status".into(), text("key")?)),
+        "panel" => Some(("panel".into(), text("key")?)),
         "label" => Some(("label".into(), text("target")?)),
-        _ => Some((kind.to_string(), text("key")?)),
+        _ => None,
     }
 }
 
@@ -473,6 +473,11 @@ pub async fn run(args: &[String]) -> ExitCode {
     };
     let scenarios = args.dir.join("scenarios");
     let v1 = args.dir.join("v1");
+    let absolute = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+    if (args.out.as_deref()).is_some_and(|out| absolute(out) == absolute(&v1)) {
+        eprintln!("h7-qa golden: --out is v1 itself; the check would write what it compares");
+        return ExitCode::from(2);
+    }
     let setup = scenario::files(std::slice::from_ref(&scenarios))
         .and_then(|files| Ok((files, Bins::find(args.server.clone())?)));
     let (files, bins) = match setup {
@@ -820,6 +825,24 @@ mod tests {
                 "\"status\"=\"1 file\"",
                 "\"status\"=\"fix/login\"",
             ]
+        );
+    }
+
+    #[test]
+    fn a_screen_and_its_close_stay_in_order() {
+        let piece = |id: &str, kind: &str| json!({"type":"ui","ui_id":id,"piece":{"kind":kind,"key":"saver"}});
+        let kinds = |lines: Vec<Value>| -> Vec<Value> {
+            (arrange(lines, &mut 0).iter())
+                .map(|l| l["piece"]["kind"].clone())
+                .collect()
+        };
+        assert_eq!(
+            kinds(vec![piece("u1", "screen"), piece("u2", "close")]),
+            [json!("screen"), json!("close")]
+        );
+        assert_eq!(
+            kinds(vec![piece("u1", "close"), piece("u2", "screen")]),
+            [json!("close"), json!("screen")]
         );
     }
 

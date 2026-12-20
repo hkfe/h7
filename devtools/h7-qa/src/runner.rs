@@ -798,9 +798,11 @@ mod tests {
         let (a, mut to_a) = window("a");
         let mut windows = vec![a];
         let chatty = tokio::spawn(async move {
-            for n in 0..40 {
+            // Far more often than the quiet window, for longer than the
+            // most it waits.
+            for n in 0..400 {
                 say(&mut to_a, n).await;
-                tokio::time::sleep(Duration::from_millis(20)).await;
+                tokio::time::sleep(Duration::from_millis(5)).await;
             }
         });
         let why = quiet(

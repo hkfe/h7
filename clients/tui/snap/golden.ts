@@ -17,7 +17,7 @@
 // Exit 0: same (or written); 1: a difference or a failed scene; 2: setup error.
 
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs"
-import { dirname, join, relative } from "node:path"
+import { dirname, join, relative, resolve } from "node:path"
 
 import { canonicalHome } from "../src/connection/address"
 import type { Scene } from "./scene"
@@ -248,6 +248,7 @@ if (import.meta.main) {
     } else usage(`unknown argument ${a}`)
   }
   if (o.out && o.update) usage("--out goes with a check, not --update")
+  if (o.out && resolve(o.out) === resolve(GOLDEN, "v1")) usage("--out is qa/golden/v1 itself; the check would write what it compares")
   const server = process.env.H7_SERVER
   if (!server) usage("set H7_SERVER to a built h7-server, with fake-claude next to it")
   const all = await loadGolden().catch((e) => usage(String(e)))
