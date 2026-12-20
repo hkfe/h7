@@ -14,7 +14,9 @@ send = { type = "ui.load", cwd = "$WORK" }
 
 [[step]]
 send = { type = "session.open", cwd = "$WORK" }
+save = { sid = "result.session.session_id" }
 
+# As the TUI sends a key: with the open chat's id.
 [[step]]
-send = { type = "ui.key", cwd = "$WORK", key = "idle", columns = 60, rows = 20 }
+send = { type = "ui.key", cwd = "$WORK", session_id = "$sid", key = "idle", columns = 60, rows = 20 }
 expect = { type = "ok", result = { handled = true } }

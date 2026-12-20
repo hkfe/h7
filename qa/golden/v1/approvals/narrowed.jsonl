@@ -5,6 +5,7 @@
 {"client":"a","piece":{"every_ms":4000,"kind":"words","style":{"anim":{"ease":"enter","kind":"fade","ms":240}},"words":["Pondering","Mulling","Noodling","Brewing","Tinkering","Puzzling","Scheming","Musing","Percolating","Cogitating","Ruminating","Simmering","Conjuring","Untangling","Forging","Hammering","Kindling","Smelting","Whittling","Sketching","Divining","Hatching","Stewing","Marinating"]},"type":"ui","ui_id":"<ui 4>"}
 {"client":"a","step":2,"type":"step"}
 {"client":"a","events":[],"last":true,"session_id":"s1-1","type":"transcript"}
+{"client":"a","sessions":[{"attached_clients":1,"busy":false,"cwd":"$WORK","mode":"default","pinned":false,"session_id":"s1-1","since_ms":0,"title":"","waiting":false}],"type":"threads"}
 {"client":"a","step":3,"type":"step"}
 {"client":"a","event":{"kind":"user","text":"write it"},"seq":1,"session_id":"s1-1","type":"event"}
 {"client":"a","event":{"busy":true,"kind":"status","mode":"default"},"seq":2,"session_id":"s1-1","type":"event"}
@@ -19,4 +20,5 @@
 {"client":"a","event":{"busy":false,"kind":"status","mode":"default","model":"claude-haiku-5-5"},"seq":11,"session_id":"s1-1","type":"event"}
 {"client":"a","event":{"kind":"session_updated","session":{"attached_clients":1,"chat_id":"<id 1>","cwd":"$WORK","mode":"default","model":"claude-haiku-5-5","name":"Fake answer","pinned":false,"session_id":"s1-1","since_ms":0,"title":"Fake answer","waiting":false}},"seq":11,"session_id":"s1-1","type":"event"}
 {"client":"a","piece":{"key":"status/init.luau","kind":"status","spans":[{"style":{"fg":"t2"},"text":"haiku 5.5"},{"style":{"fg":"t4"},"text":" · "},{"style":{"fg":"meter_on"},"text":"─"},{"style":{"fg":"meter_off"},"text":"─────"},{"style":{"fg":"t2"},"text":" 4%"},{"style":{"fg":"t4"},"text":" · "},{"style":{"fg":"t2"},"text":"$0.00"}],"text":"haiku 5.5 · ────── 4% · $0.00"},"session_id":"s1-1","type":"ui","ui_id":"<ui 5>"}
+{"client":"a","sessions":[{"attached_clients":1,"busy":false,"chat_id":"<id 1>","cwd":"$WORK","mode":"default","model":"claude-haiku-5-5","name":"Fake answer","pinned":false,"session_id":"s1-1","since_ms":0,"title":"Fake answer","waiting":false}],"type":"threads"}
 {"answer":{"behavior":"deny","message":"denied by approvals: matches Write"},"at":".","client":"claude","type":"answer"}

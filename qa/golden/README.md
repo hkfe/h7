@@ -14,7 +14,8 @@ H7_SERVER=../../target/debug/h7-server bun snap/golden.ts --update            # 
 H7_SERVER=../../target/debug/h7-server bun snap/golden.ts --repeat 2          # compare it (--out DIR keeps the frames)
 ```
 
-- `scenarios/<area>/<name>.toml` are `h7-qa` scenarios (see
+- `scenarios/<area>/<name>.toml` (one folder deep, where the TUI's
+  scenes look) are `h7-qa` scenarios (see
   `devtools/h7-qa/README.md`); fixtures they name sit next to them.
   A capture must be the same on every OS: a fixture's paths are
   relative (`write-allow.jsonl` is `approval_allow.jsonl` with
@@ -37,15 +38,21 @@ H7_SERVER=../../target/debug/h7-server bun snap/golden.ts --repeat 2          # 
   and step by step: before each step that sends, the capture waits for
   every client to be quiet for one 300 ms window they share (a capture
   that is not quiet in 10 s fails), and what came before that step is
-  the steps' before it. Within a step: its events, transcripts (a paged
-  transcript put together) and the UI pieces that do not last (notices,
-  actions, screens; a `ui.load` reply's too) in the order they came,
-  each thread's `session_updated` only where its last one came; then the
-  last state of each piece that lasts, by thread and where the server
-  keeps it (a status segment by slot and key, a panel by key, a label by
-  target). Last, the `claude` lines: what H7 answered fake-claude's
-  permission requests (`allow` or `deny`, from its `fake-claude.log`),
-  which no event carries.
+  the steps' before it. A step with `together = true` is sent right
+  after the one before, with no wait (as the TUI's No sends its deny and
+  an interrupt at once), and belongs to it. Within a step: its events,
+  transcripts (a paged transcript put together) and the UI pieces that
+  do not last (notices, actions, screens; a `ui.load` reply's too) in
+  the order they came, each thread's `session_updated` only where its
+  last one came; then the last state of each piece that lasts, by thread
+  and where the server keeps it (a status segment by slot and key, a
+  panel by key, a label by target), in the order the TUI shows them (the
+  order each first came; one cleared and shown again goes last); then,
+  when it changed, the thread list the client was told of
+  (`sessions_changed` folded, as a `threads` line by session id). Last,
+  the `claude` lines: what H7 answered fake-claude's permission requests
+  (`allow` or `deny`, from its `fake-claude.log`), which no event
+  carries.
 - `v1/<area>/<name>.txt` renders the same lines as text, one per event.
 - `v1/<area>/<name>.snap` is the TUI's render: the scene
   `clients/tui/snap/golden/<area>/<name>.scene.ts` plays the same
@@ -58,9 +65,11 @@ H7_SERVER=../../target/debug/h7-server bun snap/golden.ts --repeat 2          # 
 Paths become `$WORK`, `$HOME7` and `$TEMP`, UUIDs `<id N>`, UI ids
 `<ui N>`, and clock readings (`since_ms`, `started_at`, `ended_at`,
 `updated_at`, a thinking block's measured `duration_ms`) 0. What only
-timing decides is left out: `sessions_changed` and `chats_changed`, a
-snapshot's `busy` and `rev`, and the states a plugin shows on its way to
-its last one within a step.
+timing decides is left out: `chats_changed`, the `sessions_changed` on
+the way to a step's last thread list, a snapshot's `busy` and `rev` (a
+thread list's `rev` too), and the states a plugin shows on its way to
+its last one within a step. Capturing again with `--repeat N` writes
+nothing when two runs differ.
 
 The CI `qa` job runs `--check --repeat 2` on every OS, and the `snap`
 job compares the TUI's renders. When a capture changes on purpose,

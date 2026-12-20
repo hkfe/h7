@@ -5,6 +5,7 @@
 {"client":"a","piece":{"every_ms":4000,"kind":"words","style":{"anim":{"ease":"enter","kind":"fade","ms":240}},"words":["Pondering","Mulling","Noodling","Brewing","Tinkering","Puzzling","Scheming","Musing","Percolating","Cogitating","Ruminating","Simmering","Conjuring","Untangling","Forging","Hammering","Kindling","Smelting","Whittling","Sketching","Divining","Hatching","Stewing","Marinating"]},"type":"ui","ui_id":"<ui 4>"}
 {"client":"a","step":2,"type":"step"}
 {"client":"a","events":[],"last":true,"session_id":"s1-1","type":"transcript"}
+{"client":"a","sessions":[{"attached_clients":1,"busy":false,"cwd":"$WORK","mode":"default","pinned":false,"session_id":"s1-1","since_ms":0,"title":"","waiting":false}],"type":"threads"}
 {"client":"a","step":3,"type":"step"}
 {"client":"a","event":{"kind":"user","text":"use every tool"},"seq":1,"session_id":"s1-1","type":"event"}
 {"client":"a","event":{"busy":true,"kind":"status","mode":"default"},"seq":2,"session_id":"s1-1","type":"event"}
@@ -42,3 +43,4 @@
 {"client":"a","event":{"busy":false,"kind":"status","mode":"default","model":"claude-fable-5-2"},"seq":34,"session_id":"s1-1","type":"event"}
 {"client":"a","event":{"kind":"session_updated","session":{"attached_clients":1,"chat_id":"<id 1>","cwd":"$WORK","mode":"default","model":"claude-fable-5-2","name":"Fake answer","pinned":false,"session_id":"s1-1","since_ms":0,"title":"Fake answer","waiting":false}},"seq":34,"session_id":"s1-1","type":"event"}
 {"client":"a","piece":{"key":"status/init.luau","kind":"status","spans":[{"style":{"fg":"t2"},"text":"fable 5.2"},{"style":{"fg":"t4"},"text":" · "},{"style":{"fg":"meter_on"},"text":"─"},{"style":{"fg":"meter_off"},"text":"─────"},{"style":{"fg":"t2"},"text":" 5%"},{"style":{"fg":"t4"},"text":" · "},{"style":{"fg":"t2"},"text":"$0.40"},{"style":{"fg":"t4"},"text":" · "},{"style":{"fg":"t1"},"text":"0/2"},{"style":{"fg":"t2"},"text":" tasks"},{"style":{"fg":"t1"},"text":"  "},{"style":{"fg":"t3"},"text":"ctrl+t"}],"text":"fable 5.2 · ────── 5% · $0.40 · 0/2 tasks  ctrl+t"},"session_id":"s1-1","type":"ui","ui_id":"<ui 5>"}
+{"client":"a","sessions":[{"attached_clients":1,"busy":false,"chat_id":"<id 1>","cwd":"$WORK","mode":"default","model":"claude-fable-5-2","name":"Fake answer","pinned":false,"session_id":"s1-1","since_ms":0,"title":"Fake answer","waiting":false}],"type":"threads"}

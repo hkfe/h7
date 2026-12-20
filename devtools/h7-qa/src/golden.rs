@@ -17,7 +17,8 @@
 //! `--check` writes nothing: it captures again and exits 1 when a file
 //! differs from the one on disk, or (with no `--filter`) when a capture
 //! in `v1/` has no scenario. `--repeat N` captures each scenario N times
-//! and fails when two differ. With `--check`, `--out DIR` keeps what the
+//! and fails when two differ (capturing again, it then writes nothing).
+//! With `--check`, `--out DIR` keeps what the
 //! check captured there, as `v1/` would have it (a capture that differed
 //! from the first as `<name>.run<N>.jsonl`), to see or commit.
 
@@ -245,23 +246,87 @@ fn is_uuid(s: &str) -> bool {
         })
 }
 
+/// The thread list a client was told of (`sessions_changed`), folded as
+/// the TUI folds it: a `full` message replaces it, `removed` ids go, and
+/// each thread keeps the record with the highest `rev`.
+#[derive(Default)]
+struct Threads {
+    records: BTreeMap<String, Value>,
+}
+
+impl Threads {
+    fn fold(&mut self, message: &Value) {
+        if message["full"] == true {
+            self.records.clear();
+        }
+        for id in message["removed"].as_array().into_iter().flatten() {
+            self.records.remove(id.as_str().unwrap_or_default());
+        }
+        for record in message["sessions"].as_array().into_iter().flatten() {
+            let id = record["session_id"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            let rev = |r: &Value| r["rev"].as_u64().unwrap_or_default();
+            if (self.records.get(&id)).is_none_or(|old| rev(old) <= rev(record)) {
+                self.records.insert(id, record.clone());
+            }
+        }
+    }
+
+    /// The list as a `threads` line, by session id; a record's `rev`
+    /// (how many changes came before it) is left out.
+    fn line(&self) -> Value {
+        let sessions: Vec<Value> = (self.records.values())
+            .map(|record| {
+                let mut record = record.clone();
+                if let Some(object) = record.as_object_mut() {
+                    object.remove("rev");
+                }
+                record
+            })
+            .collect();
+        json!({"type": "threads", "sessions": sessions})
+    }
+}
+
 /// One client's lines, step by step. What it got before a step that sent
 /// (the runner waits for quiet clients there) belongs to the steps before,
 /// so each step's lines follow a `step` line, in order (see [`arrange`]).
+/// A step ends with the thread list the client was told of, when it
+/// changed in that step (a `threads` line).
 pub fn client_lines(got: &Got, paths: &[(&str, String)], names: &mut Names) -> Vec<Value> {
     let lines = kept(&got.messages);
     let mut starts = vec![(0, 0)];
     starts.extend(got.marks.iter().copied());
     let mut out = Vec::new();
     let mut ui = 0;
+    let mut shown = Shown::new();
+    let mut threads = Threads::default();
+    let mut told = Value::Null;
     for (k, &(step, start)) in starts.iter().enumerate() {
         let end = starts.get(k + 1).map_or(usize::MAX, |&(_, end)| end);
         let mine = (lines.iter())
             .filter(|(i, _)| (start..end).contains(i))
             .map(|(_, line)| line.clone())
             .collect();
+        for message in (got.messages.iter().enumerate())
+            .filter(|(i, _)| (start..end).contains(i))
+            .map(|(_, m)| m)
+            .filter(|m| m["type"] == "sessions_changed")
+        {
+            threads.fold(message);
+        }
         // Arranged first: an id only in a state left out takes no name.
-        let arranged = arrange(mine, &mut ui);
+        let mut arranged = arrange(mine, &mut ui, &mut shown);
+        // Compared with its clock readings zeroed: only a reading changed
+        // is no change.
+        let list = threads.line();
+        let seen = stable(&list, &[], &mut Names::default());
+        if seen != told && !(told.is_null() && threads.records.is_empty()) {
+            told = seen;
+            arranged.push(list);
+        }
         if arranged.is_empty() {
             continue;
         }
@@ -278,14 +343,23 @@ pub fn client_lines(got: &Got, paths: &[(&str, String)], names: &mut Names) -> V
     out
 }
 
+/// Where each piece that lasts stands among the others, in the order the
+/// TUI shows them: a map in the order each key came, where one cleared
+/// and then shown again goes last. It runs on from step to step.
+pub type Shown = Vec<(Lasting, bool)>;
+
+/// A piece that lasts: its thread, its place and its key (see [`lasting`]).
+pub type Lasting = (String, String, String);
+
 /// One step's lines in a stable order: its events, transcripts and the
 /// pieces that do not last (notices, actions, screens) where they came,
 /// each thread's snapshot (`session_updated`) only where its last one
 /// came; then, for each thread and piece that lasts (see [`lasting`]), the
-/// last state it showed. Which states a plugin shows on the way to its
-/// last, and when, depend on timing; where it settles by the next step
-/// does not. UI ids are numbered on from `ui`.
-pub fn arrange(lines: Vec<Value>, ui: &mut usize) -> Vec<Value> {
+/// last state it showed, in the order the TUI shows them (see [`Shown`]).
+/// Which states a plugin shows on the way to its last, and when, depend on
+/// timing; where it settles by the next step does not. UI ids are numbered
+/// on from `ui`, and `shown` is what the steps before showed.
+pub fn arrange(lines: Vec<Value>, ui: &mut usize, shown: &mut Shown) -> Vec<Value> {
     let snapshot_of = |line: &Value| {
         (line["type"] == "event" && line["event"]["kind"] == "session_updated")
             .then(|| line["session_id"].as_str().unwrap_or_default().to_string())
@@ -301,10 +375,19 @@ pub fn arrange(lines: Vec<Value>, ui: &mut usize) -> Vec<Value> {
             last_snapshot.insert(session, i);
         }
     }
-    let mut keyed: BTreeMap<(String, String, String), Value> = BTreeMap::new();
+    let mut keyed: BTreeMap<Lasting, Value> = BTreeMap::new();
     let mut out = Vec::new();
     for (i, mut line) in lines.into_iter().enumerate() {
         if let Some(key) = lasting_of(&line) {
+            let gone = cleared(&line["piece"]);
+            match shown.iter().position(|(k, _)| *k == key) {
+                Some(at) if shown[at].1 => {
+                    shown.remove(at);
+                    shown.push((key.clone(), gone));
+                }
+                Some(at) => shown[at].1 = gone,
+                None => shown.push((key.clone(), gone)),
+            }
             keyed.insert(key, line);
             continue;
         }
@@ -317,10 +400,12 @@ pub fn arrange(lines: Vec<Value>, ui: &mut usize) -> Vec<Value> {
         }
         out.push(line);
     }
-    for mut piece in keyed.into_values() {
-        *ui += 1;
-        piece["ui_id"] = Value::from(format!("<ui {ui}>"));
-        out.push(piece);
+    for (key, _) in shown.iter() {
+        if let Some(mut piece) = keyed.remove(key) {
+            *ui += 1;
+            piece["ui_id"] = Value::from(format!("<ui {ui}>"));
+            out.push(piece);
+        }
     }
     out
 }
@@ -337,6 +422,22 @@ fn lasting(piece: &Value) -> Option<(String, String)> {
         "panel" => Some(("panel".into(), text("key")?)),
         "label" => Some(("label".into(), text("target")?)),
         _ => None,
+    }
+}
+
+/// Whether a piece that lasts takes its place away (the TUI deletes its
+/// key): a status segment with no text, a panel with no lines.
+fn cleared(piece: &Value) -> bool {
+    let empty = |field: &str| match &piece[field] {
+        Value::Null => true,
+        Value::String(text) => text.is_empty(),
+        Value::Array(items) => items.is_empty(),
+        _ => false,
+    };
+    match piece["kind"].as_str() {
+        Some("status") => empty("spans") && empty("text"),
+        Some("panel") => empty("lines"),
+        _ => false,
     }
 }
 
@@ -395,6 +496,19 @@ pub fn render(lines: &[Value]) -> String {
                 let at = format!("answer {}", line["at"].as_str().unwrap_or("?"));
                 out.push_str(&row(client, &at, &answer));
             }
+            Some("threads") => {
+                let sessions = line["sessions"].as_array().cloned().unwrap_or_default();
+                if sessions.is_empty() {
+                    out.push_str(&format!("{client}  threads  (none)\n"));
+                }
+                for mut record in sessions {
+                    let id = record["session_id"].as_str().unwrap_or("?").to_string();
+                    if let Some(object) = record.as_object_mut() {
+                        object.remove("session_id");
+                    }
+                    out.push_str(&format!("{client}  threads  {id}  {record}\n"));
+                }
+            }
             Some("transcript") => {
                 let at = format!("{session} transcript");
                 for event in line["events"].as_array().into_iter().flatten() {
@@ -443,6 +557,12 @@ fn scenario_name(scenarios: &Path, file: &Path) -> String {
     let relative = file.strip_prefix(scenarios).unwrap_or(file);
     let shown = relative.to_string_lossy().replace('\\', "/");
     shown.strip_suffix(".toml").unwrap_or(&shown).to_string()
+}
+
+/// Whether a scenario's name is `<area>/<name>`, one folder deep: the
+/// TUI's golden scenes (`clients/tui/snap/golden.ts`) look nowhere else.
+fn in_an_area(name: &str) -> bool {
+    name.split('/').count() == 2
 }
 
 /// The capture of scenario `name` in `v1`, as a `.jsonl` or `.txt` file.
@@ -556,6 +676,13 @@ pub async fn run(args: &[String]) -> ExitCode {
     for file in files {
         let name = scenario_name(&scenarios, &file);
         names.insert(name.clone());
+        if !in_an_area(&name) {
+            bad += 1;
+            println!(
+                "FAIL  {name}: a golden scenario is scenarios/<area>/<name>.toml (where the TUI's scenes look)"
+            );
+            continue;
+        }
         if (args.filter.as_ref()).is_some_and(|f| !name.contains(f.as_str())) {
             continue;
         }
@@ -585,14 +712,38 @@ pub async fn run(args: &[String]) -> ExitCode {
     }
 }
 
-/// Whether `a` and `b` are one folder on disk, however they are spelled
-/// (`qa/golden/V1` is `qa/golden/v1` on Windows and macOS). A folder that
-/// is not there is no other.
+/// Whether `a` and `b` are one folder, however they are spelled
+/// (`qa/golden/V1` is `qa/golden/v1` on Windows and macOS), there or not
+/// yet: each is resolved from the deepest folder above it that is there,
+/// and the two are compared in any case (one that differs from the other
+/// only in case is refused on every system).
 fn same_dir(a: &Path, b: &Path) -> bool {
-    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
-        (Ok(a), Ok(b)) => a == b,
-        _ => false,
+    let fold = |p: PathBuf| p.to_string_lossy().replace('\\', "/").to_lowercase();
+    fold(resolved(a)) == fold(resolved(b))
+}
+
+/// `path` made absolute, through the deepest folder above it that is
+/// there (its real path), with the rest of it put on by name.
+fn resolved(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let parts: Vec<Component> = path.components().collect();
+    for there in (0..=parts.len()).rev() {
+        let Ok(mut out) = std::fs::canonicalize(parts[..there].iter().collect::<PathBuf>()) else {
+            continue;
+        };
+        for part in &parts[there..] {
+            match part {
+                Component::ParentDir => {
+                    out.pop();
+                }
+                Component::Normal(name) => out.push(name),
+                _ => {}
+            }
+        }
+        return out;
     }
+    path
 }
 
 /// Runs one scenario (`--repeat` times) and writes, or checks, its
@@ -614,9 +765,26 @@ async fn capture_one(
         }
     }
     if !args.check {
-        return write_capture(v1, name, &runs[0]);
+        return record(v1, name, &runs);
     }
     check(v1, args.out.as_deref(), name, &runs)
+}
+
+/// Writes the first of `runs` as the capture in `v1`, unless a later run
+/// differed from it: a baseline that does not repeat is not kept.
+fn record(v1: &Path, name: &str, runs: &[(String, String)]) -> Result<(), String> {
+    let Some(first) = runs.first() else {
+        return Err("no capture".into());
+    };
+    let other = (runs.iter().enumerate().skip(1)).find(|(_, run)| run.0 != first.0);
+    if let Some((i, run)) = other {
+        let why = first_difference(&first.0, &run.0).unwrap_or_default();
+        return Err(format!(
+            "capture {} differs from capture 1 at {why}; nothing written",
+            i + 1
+        ));
+    }
+    write_capture(v1, name, first)
 }
 
 /// Compares the first of `runs` with its capture in `v1`, and only then
@@ -708,6 +876,11 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    /// One step, with none before it.
+    fn arrange(lines: Vec<Value>, ui: &mut usize) -> Vec<Value> {
+        super::arrange(lines, ui, &mut Shown::new())
+    }
 
     fn only(lines: Vec<(usize, Value)>) -> Vec<Value> {
         lines.into_iter().map(|(_, line)| line).collect()
@@ -885,8 +1058,8 @@ mod tests {
                 notice("<ui 1>", "one"),
                 event(2),
                 notice("<ui 2>", "two"),
-                piece("<ui 3>", "agents/init.luau", "a"),
-                piece("<ui 4>", "status/init.luau", "y"),
+                piece("<ui 3>", "status/init.luau", "y"),
+                piece("<ui 4>", "agents/init.luau", "a"),
             ]
         );
         assert_eq!(ui, 4);
@@ -925,12 +1098,97 @@ mod tests {
         assert_eq!(
             texts,
             [
+                "\"status\"=\"fix/login\"",
+                "\"status\"=\"1 file\"",
                 "\"label\"=\"z\"",
                 "\"label\"=\"y\"",
                 "\"panel\"=null",
-                "\"status\"=\"1 file\"",
-                "\"status\"=\"fix/login\"",
             ]
+        );
+    }
+
+    #[test]
+    fn pieces_that_last_keep_the_order_the_tui_shows_them_in() {
+        let panel = |key: &str, text: &str| {
+            let lines = if text.is_empty() {
+                json!([])
+            } else {
+                json!([[{"text": text}]])
+            };
+            json!({"type":"ui","ui_id":"u","session_id":"s1-1",
+                "piece":{"kind":"panel","key":key,"lines":lines}})
+        };
+        let keys = |lines: &[Value]| -> Vec<String> {
+            (lines.iter())
+                .map(|l| l["piece"]["key"].as_str().unwrap().to_string())
+                .collect()
+        };
+        // Two panels that came the other way round are another capture.
+        let one = arrange(vec![panel("b", "x"), panel("a", "y")], &mut 0);
+        let other = arrange(vec![panel("a", "y"), panel("b", "x")], &mut 0);
+        assert_eq!(
+            (keys(&one), keys(&other)),
+            (vec!["b".into(), "a".into()], vec!["a".into(), "b".into()])
+        );
+        // A new state keeps its place; one cleared and shown again goes
+        // last, in a later step too.
+        let mut shown = Shown::new();
+        let step =
+            |lines: Vec<Value>, shown: &mut Shown| keys(&super::arrange(lines, &mut 0, shown));
+        assert_eq!(
+            step(vec![panel("a", "1"), panel("b", "1")], &mut shown),
+            ["a", "b"]
+        );
+        assert_eq!(
+            step(vec![panel("b", "2"), panel("a", "2")], &mut shown),
+            ["a", "b"]
+        );
+        assert_eq!(step(vec![panel("a", "")], &mut shown), ["a"]);
+        assert_eq!(
+            step(vec![panel("a", "3"), panel("b", "3")], &mut shown),
+            ["b", "a"]
+        );
+    }
+
+    #[test]
+    fn each_step_ends_with_the_thread_list_when_it_changed() {
+        let changed = |sessions: Value, full: bool, removed: Value| json!({"type":"sessions_changed","sessions":sessions,"full":full,"removed":removed});
+        let record = |id: &str, rev: u64, title: &str| json!({"session_id":id,"rev":rev,"title":title,"since_ms":rev});
+        let event = json!({"type":"event","session_id":"s1-1","seq":1,"event":{"kind":"text"}});
+        let got = Got {
+            name: "a".into(),
+            messages: vec![
+                changed(json!([record("s1-2", 1, "other")]), true, json!([])),
+                event.clone(),
+                // Step 2: an older record comes late, and one thread more.
+                changed(
+                    json!([record("s1-2", 3, "renamed"), record("s1-1", 1, "mine")]),
+                    false,
+                    json!([]),
+                ),
+                changed(json!([record("s1-2", 2, "stale")]), false, json!([])),
+                // Step 3: only a clock reading changes.
+                changed(
+                    json!([{"session_id":"s1-1","rev":1,"title":"mine","since_ms":99}]),
+                    false,
+                    json!([]),
+                ),
+                // Step 4: a thread goes.
+                changed(json!([]), false, json!(["s1-2"])),
+            ],
+            marks: vec![(2, 2), (3, 4), (4, 5)],
+        };
+        let lines = client_lines(&got, &[], &mut Names::default());
+        let text = render(&lines);
+        assert_eq!(
+            text,
+            "a  s1-1 #1  text\n\
+             a  threads  s1-2  {\"since_ms\":0,\"title\":\"other\"}\n\
+             a  step 2\n\
+             a  threads  s1-1  {\"since_ms\":0,\"title\":\"mine\"}\n\
+             a  threads  s1-2  {\"since_ms\":0,\"title\":\"renamed\"}\n\
+             a  step 4\n\
+             a  threads  s1-1  {\"since_ms\":0,\"title\":\"mine\"}\n"
         );
     }
 
@@ -1138,14 +1396,43 @@ mod tests {
     fn out_is_v1_however_it_is_spelled() {
         let dir = std::env::temp_dir().join(format!("h7-qa-golden-same-{}", std::process::id()));
         let v1 = dir.join("v1");
-        std::fs::create_dir_all(&v1).unwrap();
-        let spelled = dir.join("v1").join("..").join("v1");
-        assert!(same_dir(&spelled, &v1));
-        if cfg!(windows) {
+        // Before v1 is there, and once it is.
+        std::fs::create_dir_all(&dir).unwrap();
+        for _ in 0..2 {
+            let spelled = dir.join("v1").join("..").join("v1");
+            assert!(same_dir(&spelled, &v1));
             assert!(same_dir(&dir.join("V1"), &v1));
+            assert!(same_dir(&dir.join(".").join("v1"), &v1));
+            assert!(!same_dir(&dir.join("kept"), &v1));
+            assert!(!same_dir(&dir.join("v1").join("kept"), &v1));
+            std::fs::create_dir_all(&v1).unwrap();
         }
-        assert!(!same_dir(&dir.join("kept"), &v1));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn capturing_again_keeps_no_run_that_did_not_repeat() {
+        let v1 = std::env::temp_dir().join(format!("h7-qa-golden-record-{}", std::process::id()));
+        let baseline = ("{\"was\":1}\n".to_string(), "was\n".to_string());
+        write_capture(&v1, "a/b", &baseline).unwrap();
+        let one = ("{\"one\":1}\n".to_string(), "one\n".to_string());
+        let two = ("{\"two\":1}\n".to_string(), "two\n".to_string());
+        let why = record(&v1, "a/b", &[one.clone(), two]).unwrap_err();
+        let kept = std::fs::read_to_string(v1.join("a/b.jsonl")).unwrap();
+        let written = record(&v1, "a/b", &[one.clone(), one.clone()]);
+        let now = std::fs::read_to_string(v1.join("a/b.jsonl")).unwrap();
+        let _ = std::fs::remove_dir_all(&v1);
+        assert!(why.contains("capture 2 differs"), "{why}");
+        assert_eq!(kept, baseline.0);
+        assert!(written.is_ok(), "{written:?}");
+        assert_eq!(now, one.0);
+    }
+
+    #[test]
+    fn a_golden_scenario_is_in_an_area() {
+        assert!(in_an_area("approvals/denied"));
+        assert!(!in_an_area("denied"));
+        assert!(!in_an_area("approvals/old/denied"));
     }
 
     #[test]
@@ -1205,6 +1492,7 @@ mod tests {
             .collect();
         assert_eq!(orphans(&dir.join("v1"), &names), Vec::<String>::new());
         for name in &names {
+            assert!(in_an_area(name), "{name} is not <area>/<name>");
             for extension in ["jsonl", "txt"] {
                 let path = output(&dir.join("v1"), name, extension);
                 assert!(path.is_file(), "{} has no capture", path.display());

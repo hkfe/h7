@@ -110,6 +110,11 @@ pub struct Step {
     /// later `await` step takes its reply. Other steps run meanwhile.
     #[serde(default, rename = "as")]
     pub send_as: Option<String>,
+    /// With `send`: sent right after the step before, as a window sends
+    /// two requests at once. A golden capture does not wait for quiet
+    /// clients between them, and what comes after belongs to that step.
+    #[serde(default)]
+    pub together: bool,
     /// The reply to the request an earlier step named with `as` (sent by
     /// the same client), as it came, even before steps in between: a
     /// reply-shaped `expect` is matched against it, and an error fails
@@ -214,6 +219,22 @@ impl Scenario {
                 }
             }
         }
+        // A plugin folder too: `Widget/init.luau` and `widget/plugin.toml`
+        // are two folders on Linux, one elsewhere.
+        let mut folders: BTreeMap<String, &str> = BTreeMap::new();
+        for name in self.scripts.keys() {
+            let Some((folder, _)) = name.split_once('/') else {
+                continue;
+            };
+            match folders.insert(folder.to_ascii_lowercase(), folder) {
+                Some(other) if other != folder => {
+                    return Err(format!(
+                        "scripts: folder {folder:?} differs from {other:?} only in case"
+                    ));
+                }
+                _ => {}
+            }
+        }
         for name in self.scripts.keys() {
             // A file, or a file in a plugin folder: `hi.luau`, `hi/plugin.toml`.
             let parts: Vec<&str> = name.split('/').collect();
@@ -290,6 +311,11 @@ impl Scenario {
                 if named.insert(name, client).is_some() {
                     return Err(format!("step {n}: as {name:?} is taken"));
                 }
+            }
+            if step.together && (step.send.is_none() || n == 1) {
+                return Err(format!(
+                    "step {n}: together goes with a send after another step"
+                ));
             }
             if let Some(name) = &step.await_reply {
                 match named.get(name.as_str()) {
@@ -524,6 +550,11 @@ await = "slow"
                 &*format!("{send}\nas = \"x\"\n[[step]]\nawait = \"x\"\nsleep_ms = 5"),
                 "one of",
             ),
+            (&*format!("{send}\ntogether = true"), "together goes with"),
+            (
+                &*format!("{send}\n[[step]]\nsleep_ms = 1\ntogether = true"),
+                "together goes with",
+            ),
         ] {
             let text = format!("name = \"x\"\nclients = [\"a\", \"b\"]\n[[step]]\n{steps}\n");
             let err = Scenario::parse(&text).unwrap_err();
@@ -582,6 +613,10 @@ await = "slow"
                 "[scripts]\n\"hi.luau\" = \"\"\n\"HI.luau\" = \"\"\n",
                 "only in case",
             ),
+            (
+                "[scripts]\n\"Widget/init.luau\" = \"\"\n\"widget/plugin.toml\" = \"\"\n",
+                "only in case",
+            ),
             ("[client.a]\nkind = \"toaster\"\n", "kind"),
             (
                 "[client.a]\nkind = \"tui\"\nprotocol = 6\n",
@@ -595,6 +630,9 @@ await = "slow"
         }
         let fine = "name = \"x\"\nclients = [\"a\"]\n[scripts]\n\"hi.luau\" = \"\"\n";
         Scenario::parse(fine).unwrap();
+        let one_folder =
+            "name = \"x\"\n[scripts]\n\"w/init.luau\" = \"\"\n\"w/plugin.toml\" = \"\"\n";
+        Scenario::parse(one_folder).unwrap();
         let window = "name = \"x\"\nclients = [\"a\"]\n[client.a]\nkind = \"tui\"\n";
         let window = Scenario::parse(window).unwrap();
         assert_eq!(window.client["a"].kind, Some(ClientKind::Tui));

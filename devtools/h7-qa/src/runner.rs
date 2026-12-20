@@ -377,7 +377,8 @@ impl<'a> Run<'a> {
         for (i, step) in scenario.steps.iter().enumerate() {
             let n = i + 1;
             let at = self.index(scenario.client_of(step));
-            if self.checkpoints && (step.send.is_some() || step.send_raw.is_some()) {
+            let sends = step.send.is_some() || step.send_raw.is_some();
+            if self.checkpoints && sends && !step.together {
                 if let Err(why) = self.quiet().await {
                     return Err(self.fail(n, why, None, at));
                 }

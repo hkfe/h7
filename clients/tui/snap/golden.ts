@@ -20,7 +20,7 @@
 // Exit 0: same (or written); 1: a difference or a failed scene; 2: setup error.
 
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs"
-import { dirname, join, relative } from "node:path"
+import { basename, dirname, join, relative, resolve } from "node:path"
 
 import { canonicalHome } from "../src/connection/address"
 import type { Scene } from "./scene"
@@ -75,6 +75,16 @@ export function checkScenario(scenario: Scenario, cwd = ""): void {
       if (folded.has(name.toLowerCase())) throw new Error(`${what}: ${JSON.stringify(name)} differs from another only in case`)
       folded.add(name.toLowerCase())
     }
+  }
+  // A plugin folder too: `Widget/init.luau` and `widget/plugin.toml` are two folders on Linux, one elsewhere.
+  const folders = new Map<string, string>()
+  for (const name of Object.keys(scenario.scripts ?? {})) {
+    const slash = name.indexOf("/")
+    if (slash < 0) continue
+    const folder = name.slice(0, slash)
+    const other = folders.get(folder.toLowerCase())
+    if (other !== undefined && other !== folder) throw new Error(`scripts: folder ${JSON.stringify(folder)} differs from ${JSON.stringify(other)} only in case`)
+    folders.set(folder.toLowerCase(), folder)
   }
   for (const name of Object.keys(scenario.scripts ?? {})) {
     const parts = name.split("/")
@@ -138,6 +148,9 @@ export function toml(table: Record<string, unknown>, path: string[] = []): strin
   return out
 }
 
+/** A repository's `.git/config`, as h7-qa's `make_repo` (devtools/h7-qa/src/spawn.rs) writes it. */
+export const GIT_CONFIG = "[core]\n\trepositoryformatversion = 0\n\tbare = false\n"
+
 /** Claude's project folder name for `cwd`. */
 const projectKey = (cwd: string) => cwd.replace(/[^A-Za-z0-9]/g, "-")
 
@@ -160,6 +173,8 @@ export function goldenWorld(scenario: Scenario, scenarioDir: string, cwd = "") {
       mkdirSync(join(dir, ".git", "objects"), { recursive: true })
       mkdirSync(join(dir, ".git", "refs", "heads"), { recursive: true })
       writeFileSync(join(dir, ".git", "HEAD"), `ref: refs/heads/${repo.branch}\n`)
+      // As h7-qa's `make_repo` writes it.
+      writeFileSync(join(dir, ".git", "config"), GIT_CONFIG)
       copyFileSync(fixture(repo.fake_claude ?? scenario.fake_claude ?? "text.jsonl", scenarioDir), join(dir, "fake-claude.jsonl"))
     }
     if (Object.keys(scenario.chats ?? {}).length) {
@@ -221,12 +236,32 @@ async function loadGolden(): Promise<[string, Scene][]> {
 /** A `.snap` file of `id`: `suffix` is a frame's (see `Frame`). */
 const snapPath = (id: string, suffix: string) => join(GOLDEN, "v1", `${id}${suffix}.snap`)
 
-/** Whether `a` and `b` are one folder on disk, however they are spelled (`qa/golden/V1` on Windows and macOS). One that is not there is no other. */
+/**
+ * Whether `a` and `b` are one folder, however they are spelled
+ * (`qa/golden/V1` on Windows and macOS), there or not yet: each is resolved
+ * from the deepest folder above it that is there, and the two are compared
+ * in any case (one that differs from the other only in case is refused on
+ * every system), as h7-qa's `same_dir`.
+ */
 export function sameDir(a: string, b: string): boolean {
-  try {
-    return realpathSync.native(a) === realpathSync.native(b)
-  } catch {
-    return false
+  const fold = (p: string) => resolved(p).replaceAll("\\", "/").toLowerCase()
+  return fold(a) === fold(b)
+}
+
+/** `path` made absolute, through the deepest folder above it that is there (its real path), with the rest of it put on by name. */
+function resolved(path: string): string {
+  const absolute = resolve(path)
+  const rest: string[] = []
+  let at = absolute
+  for (;;) {
+    try {
+      return join(realpathSync.native(at), ...rest)
+    } catch {
+      const up = dirname(at)
+      if (up === at) return absolute
+      rest.unshift(basename(at))
+      at = up
+    }
   }
 }
 

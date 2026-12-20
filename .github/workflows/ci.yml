@@ -361,8 +361,10 @@ jobs:
         with:
           shared-key: rust
           save-if: false
-      # testkit: a golden scenario runs on a fixed clock (H7_TEST_CLOCK);
-      # with none of its variables set, the server is any other build.
+      # testkit: a golden scenario runs on a fixed clock (H7_TEST_CLOCK).
+      # The scenarios run on this build too. With none of its variables
+      # set it fakes nothing, but it is not quite any other build: every
+      # write to a client first asks its chaos hooks (h7_core::testkit).
       - run: cargo build --locked -p h7-server -p fake-claude -p h7-qa -j 2 --features h7-server/testkit
       - name: Scenarios
         env:
@@ -454,7 +456,9 @@ jobs:
           shared-key: rust
           save-if: false
       # testkit: a golden scenario's [env] sets H7_TEST_CLOCK (as in the qa
-      # job); with none of its variables set, the server is any other build.
+      # job). Every scene runs on this build: with none of its variables
+      # set it fakes nothing, but every write to a client first asks its
+      # chaos hooks (h7_core::testkit).
       - run: cargo build --locked -p h7-server -p fake-claude -p h7-snap --features h7-server/testkit
       - uses: actions/setup-node@v4
         with:

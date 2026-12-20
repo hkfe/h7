@@ -103,7 +103,11 @@ message for one 300 ms window they all share; a capture still busy after
 10 s, or whose connection fails, fails. `--check` writes nothing to
 `v1/` and exits 1 when a capture differs from the file, or a capture has
 no scenario; `--out DIR` keeps what the check captured there.
-`--repeat N` captures each N times and fails when they differ. See
+`--repeat N` captures each N times and fails when they differ; without
+`--check` it then writes nothing. A step with `together = true` is sent
+right after the step before, with no wait between them (a window that
+sends two requests at once), and what comes after belongs to that step.
+A scenario is `scenarios/<area>/<name>.toml`, one folder deep. See
 `qa/golden/README.md`.
 
 ## Isolation

@@ -4,6 +4,7 @@ a  ui <ui 2>  motion  {"easings":{"enter":[0.0,0.0,0.2,1.0],"exit":[0.4,0.0,1.0,
 a  ui <ui 3>  keys  {"bindings":[{"description":"threads","key":"ctrl+b"},{"description":"plan","key":"ctrl+t"},{"after_ms":300000,"description":"screensaver","key":"idle"}]}
 a  ui <ui 4>  words  {"every_ms":4000,"style":{"anim":{"ease":"enter","kind":"fade","ms":240}},"words":["Pondering","Mulling","Noodling","Brewing","Tinkering","Puzzling","Scheming","Musing","Percolating","Cogitating","Ruminating","Simmering","Conjuring","Untangling","Forging","Hammering","Kindling","Smelting","Whittling","Sketching","Divining","Hatching","Stewing","Marinating"]}
 a  step 2
+a  threads  s1-1  {"attached_clients":1,"busy":false,"cwd":"$WORK","mode":"default","pinned":false,"since_ms":0,"title":"","waiting":false}
 a  step 3
 a  s1-1 #1  user  "write it"
 a  s1-1 #2  status  {"busy":true,"mode":"default"}
@@ -13,6 +14,7 @@ a  s1-1 #5  tool_call  {"id":"toolu_011mNBy9tWuWGH5PZGajhN3h","input":{"content"
 a  s1-1 #6  approval_needed  {"always":"Write in this folder","always_scopes":["session","folder"],"input":{"content":"hi","file_path":"probe.txt"},"request_id":"<id 2>","tool":"Write","tool_use_id":"toolu_011mNBy9tWuWGH5PZGajhN3h"}
 a  s1-1 #6  session_updated  {"session":{"action":"Write probe.txt","asks":"Write probe.txt","attached_clients":1,"chat_id":"<id 1>","cwd":"$WORK","mode":"default","model":"claude-haiku-5-5","pinned":false,"session_id":"s1-1","since_ms":0,"title":"write it","waiting":true}}
 a  ui <ui 5>  status  {"key":"status/init.luau","spans":[{"style":{"fg":"t2"},"text":"haiku 5.5"}],"text":"haiku 5.5"}
+a  threads  s1-1  {"action":"Write probe.txt","asks":"Write probe.txt","attached_clients":1,"busy":true,"chat_id":"<id 1>","cwd":"$WORK","mode":"default","model":"claude-haiku-5-5","pinned":false,"since_ms":0,"title":"write it","waiting":true}
 a  step 5
 a  s1-1 #7  approval_resolved  {"request_id":"<id 2>"}
 a  s1-1 #8  tool_result  {"id":"toolu_011mNBy9tWuWGH5PZGajhN3h","is_error":false,"output":"File created successfully at: probe.txt (file state is current in your context — no need to Read it back)"}
@@ -21,4 +23,5 @@ a  s1-1 #10  turn_ended  {"context_used":38354,"context_window":1000000,"cost_us
 a  s1-1 #11  status  {"busy":false,"mode":"default","model":"claude-haiku-5-5"}
 a  s1-1 #11  session_updated  {"session":{"attached_clients":1,"chat_id":"<id 1>","cwd":"$WORK","mode":"default","model":"claude-haiku-5-5","name":"Fake answer","pinned":false,"session_id":"s1-1","since_ms":0,"title":"Fake answer","waiting":false}}
 a  ui <ui 6>  status  {"key":"status/init.luau","spans":[{"style":{"fg":"t2"},"text":"haiku 5.5"},{"style":{"fg":"t4"},"text":" · "},{"style":{"fg":"meter_on"},"text":"─"},{"style":{"fg":"meter_off"},"text":"─────"},{"style":{"fg":"t2"},"text":" 4%"},{"style":{"fg":"t4"},"text":" · "},{"style":{"fg":"t2"},"text":"$0.01"}],"text":"haiku 5.5 · ────── 4% · $0.01"}
+a  threads  s1-1  {"attached_clients":1,"busy":false,"chat_id":"<id 1>","cwd":"$WORK","mode":"default","model":"claude-haiku-5-5","name":"Fake answer","pinned":false,"since_ms":0,"title":"Fake answer","waiting":false}
 claude  answer .  allow  {"updatedInput":{"content":"hi","file_path":"probe.txt"}}

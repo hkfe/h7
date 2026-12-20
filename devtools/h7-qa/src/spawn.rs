@@ -68,14 +68,22 @@ impl Bins {
     }
 }
 
-/// Variables a scenario may not set: they are what keeps it apart.
+/// Variables a scenario may not set: they are what keeps it apart. The
+/// same list as the TUI's golden stage (`STAGE_ENV` in
+/// `clients/tui/snap/stage.tsx`), which sets them all; a golden scenario
+/// plays on both.
 const OWN_ENV: &[&str] = &[
+    "HOME",
+    "USERPROFILE",
     "H7_HOME",
     "CLAUDE_CONFIG_DIR",
     "H7_LOCK_DIR",
     "H7_DISCORD_IPC",
     "H7_NOTIFY_SINK",
+    "H7_NOTIFY",
     "H7_TRACE_DIR",
+    "TZ",
+    "LANG",
 ];
 
 /// Variables only a testkit build of the server reads (`h7_core::testkit`):
@@ -150,6 +158,8 @@ pub fn setup(
         ),
         // Never a real notification: notes go to a file.
         ("H7_NOTIFY_SINK".to_string(), path(root.join("notes.jsonl"))),
+        // No trace of the machine's own: empty is off.
+        ("H7_TRACE_DIR".to_string(), String::new()),
     ]);
     Ok(Setup {
         home,

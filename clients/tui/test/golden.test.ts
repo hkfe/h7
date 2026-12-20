@@ -4,8 +4,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { GOLDEN, checkScenario, checkSize, coverage, goldenWorld, needsTestkit, sameDir, scenarioIds, sceneIds, toml } from "../snap/golden"
+import { GIT_CONFIG, GOLDEN, checkScenario, checkSize, coverage, goldenWorld, needsTestkit, sameDir, scenarioIds, sceneIds, toml } from "../snap/golden"
 import { answers } from "../snap/golden/approve"
+import { STAGE_ENV } from "../snap/stage"
 
 describe("golden world", () => {
   test("a scenario's config is TOML, tables after values", () => {
@@ -33,14 +34,26 @@ describe("golden world", () => {
     expect(needsTestkit({ H7_PLUGIN_BUDGET_MS: "1" })).toBeUndefined()
   })
 
-  test("--out is v1 however it is spelled", () => {
+  test("the stage keeps the same variables to itself as h7-qa", () => {
+    const spawn = readFileSync(join(GOLDEN, "..", "..", "devtools", "h7-qa", "src", "spawn.rs"), "utf8")
+    const list = spawn.match(/const OWN_ENV: &\[&str\] = &\[([^\]]*)\]/)?.[1] ?? ""
+    const own = [...list.matchAll(/"([A-Z0-9_]+)"/g)].map((m) => m[1]!)
+    expect(own.length).toBeGreaterThan(0)
+    expect([...STAGE_ENV].sort()).toEqual(own.sort())
+    for (const key of ["H7_TRACE_DIR", "H7_LOCK_DIR", "H7_DISCORD_IPC"]) expect(() => checkScenario({ env: { [key]: "x" } })).toThrow("the stage sets it")
+  })
+
+  test("--out is v1 however it is spelled, before v1 is there too", () => {
     const temp = mkdtempSync(join(tmpdir(), "h7-golden-test-"))
     try {
       const v1 = join(temp, "v1")
-      mkdirSync(v1)
-      expect(sameDir(join(temp, "v1", "..", "v1"), v1)).toBe(true)
-      if (process.platform === "win32") expect(sameDir(join(temp, "V1"), v1)).toBe(true)
-      expect(sameDir(join(temp, "kept"), v1)).toBe(false)
+      for (let i = 0; i < 2; i++) {
+        expect(sameDir(join(temp, "v1", "..", "v1"), v1)).toBe(true)
+        expect(sameDir(join(temp, "V1"), v1)).toBe(true)
+        expect(sameDir(join(temp, "kept"), v1)).toBe(false)
+        expect(sameDir(join(temp, "v1", "kept"), v1)).toBe(false)
+        mkdirSync(v1, { recursive: true })
+      }
     } finally {
       rmSync(temp, { recursive: true, force: true })
     }
@@ -79,6 +92,9 @@ describe("golden world", () => {
       const work = join(temp, "w", "home", "work")
       expect(readFileSync(join(work, "fake-claude.jsonl"), "utf8")).toBe("{}\n")
       expect(readFileSync(join(work, "beta", ".git", "HEAD"), "utf8")).toBe("ref: refs/heads/fix/login\n")
+      expect(readFileSync(join(work, "beta", ".git", "config"), "utf8")).toBe(GIT_CONFIG)
+      // The same text as h7-qa's make_repo writes.
+      expect(readFileSync(join(GOLDEN, "..", "..", "devtools", "h7-qa", "src", "spawn.rs"), "utf8")).toContain(JSON.stringify(GIT_CONFIG))
       expect(existsSync(join(work, "beta", "fake-claude.jsonl"))).toBe(true)
       expect(readFileSync(join(world.home, "scripts", "seed.luau"), "utf8")).toContain("randomseed")
       const config = readFileSync(join(world.home, "config.toml"), "utf8")
@@ -106,6 +122,7 @@ describe("golden world", () => {
       [{ scripts: { "a/b/c.luau": "" } }, "plain file name"],
       [{ scripts: { "a\\b.luau": "" } }, "plain file name"],
       [{ scripts: { "hi.luau": "", "HI.luau": "" } }, "only in case"],
+      [{ scripts: { "Widget/init.luau": "", "widget/plugin.toml": "" } }, "only in case"],
       [{ repos: { "../x": { branch: "main" } } }, "plain name"],
       [{ repos: { "C:": { branch: "main" } } }, "plain name"],
       [{ repos: { alpha: { branch: "main" }, Alpha: { branch: "main" } } }, "only in case"],
@@ -119,6 +136,7 @@ describe("golden world", () => {
     expect(() => goldenWorld({}, "/nowhere", "..")).toThrow("plain name")
     expect(() => goldenWorld({}, "/nowhere", "C:\\x")).toThrow("plain name")
     expect(() => checkScenario({ scripts: { "hi/plugin.toml": "" }, repos: { beta: { branch: "fix/login" } } }, "beta")).not.toThrow()
+    expect(() => checkScenario({ scripts: { "w/init.luau": "", "w/plugin.toml": "" } })).not.toThrow()
   })
 
   test("a ui.key's window size is the scene's", () => {

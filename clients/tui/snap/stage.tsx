@@ -91,8 +91,20 @@ export interface Frame {
   text: string
 }
 
-/** What a scene's world may not set in the server's environment: the stage sets it. */
-export const STAGE_ENV = ["HOME", "USERPROFILE", "H7_HOME", "CLAUDE_CONFIG_DIR", "H7_NOTIFY_SINK", "H7_NOTIFY", "TZ", "LANG"]
+/** What a scene's world may not set in the server's environment: the stage sets it. The same list as h7-qa's `OWN_ENV` (devtools/h7-qa/src/spawn.rs). */
+export const STAGE_ENV = [
+  "HOME",
+  "USERPROFILE",
+  "H7_HOME",
+  "CLAUDE_CONFIG_DIR",
+  "H7_LOCK_DIR",
+  "H7_DISCORD_IPC",
+  "H7_NOTIFY_SINK",
+  "H7_NOTIFY",
+  "H7_TRACE_DIR",
+  "TZ",
+  "LANG",
+]
 
 /**
  * Plays `scene` in the world `make` makes and returns the frames of each
@@ -125,6 +137,11 @@ export async function playWindows(serverPath: string, scene: Scene, make: (temp:
               USERPROFILE: world.user,
               H7_HOME: world.home,
               CLAUDE_CONFIG_DIR: world.claudeDir,
+              H7_LOCK_DIR: join(temp, "locks"),
+              // Never a real Discord: a pipe nobody listens on.
+              H7_DISCORD_IPC: join(world.claudeDir, "no-discord-ipc"),
+              // No trace of the machine's own: empty is off.
+              H7_TRACE_DIR: "",
               // Never a real notification, nor a note in the parent's sink:
               // an empty sink shows nothing.
               H7_NOTIFY_SINK: "",
