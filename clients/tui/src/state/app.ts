@@ -201,6 +201,8 @@ export class App {
   queuePick: string | undefined
   /** Where the pick was, for the one after it when it goes. */
   private queuePickAt = 0
+  /** The message this window withdrew (its id): only its going moves the pick on. */
+  private queueWithdrew: string | undefined
   /** The composer holds a queued message being edited: its id, and the rev it was read at. */
   queueEdit: { item: string; rev: number } | undefined
   picker: PickerState | undefined
@@ -636,9 +638,11 @@ export class App {
   }
 
   /**
-   * After the queue changed: a pick that went (sent, or withdrawn in any
-   * window) moves to the message in its place; an edit of a message that
-   * went keeps its text in the composer, as a draft.
+   * After the queue changed: a pick this window withdrew moves to the
+   * message in its place; a pick that went otherwise (sent, or withdrawn in
+   * another window) ends, so no key acts on a message the user did not
+   * pick. An edit of a message that went keeps its text in the composer,
+   * as a draft.
    */
   private followQueue() {
     const queued = this.queued()
@@ -650,8 +654,13 @@ export class App {
     }
     if (this.queuePick === undefined) return
     const at = queued.findIndex((q) => q.id === this.queuePick)
-    if (at >= 0) this.queuePickAt = at
-    else this.queuePick = queued[Math.min(this.queuePickAt, queued.length - 1)]?.id
+    if (at >= 0) {
+      this.queuePickAt = at
+      return
+    }
+    const withdrew = this.queueWithdrew === this.queuePick
+    this.queueWithdrew = undefined
+    this.queuePick = withdrew ? queued[Math.min(this.queuePickAt, queued.length - 1)]?.id : undefined
   }
 
   /**
@@ -2130,7 +2139,10 @@ export class App {
       if (at < queued.length - 1) this.pickQueue(at + 1)
       else this.queuePick = undefined
     } else if (key.name === "enter" && !key.shift && plain) this.editQueued(item)
-    else if (key.name === "delete" && !key.shift && plain) this.queueOp(item, { kind: "withdraw" })
+    else if (key.name === "delete" && !key.shift && plain) {
+      this.queueWithdrew = item.id
+      this.queueOp(item, { kind: "withdraw" })
+    }
     else if (key.name === "char" && key.char === "s" && plain) {
       this.queuePick = undefined
       this.queueOp(item, { kind: "send_now" })

@@ -322,3 +322,36 @@ test("another window on the thread sees the queue and can change it", async () =
   expect(frame(w.app).join("\n")).not.toContain("1  one")
   expect(frame(w.app).join("\n")).toContain("1  two")
 })
+
+test("a picked message another window withdraws ends the pick: Delete then withdraws nothing", async () => {
+  w = await world()
+  await waiting(w, ["one", "two"])
+  press(w.app, "up")
+  press(w.app, "up")
+  expect(w.app.queuePick).toBe(w.app.session!.queued![0]!.id)
+  const client = await Client.connect(w.address)
+  others.push(client)
+  const other = new App(client, { cwd: "/work/demo", version: "0.1.0", now: () => 1_000_000, clipboard: async () => undefined })
+  await other.open(w.app.session!.chat_id)
+  press(other, "up")
+  press(other, "up")
+  press(other, "delete")
+  await waitFor(() => texts(w.app).length === 1, "this window to hear of it")
+  expect(w.app.queuePick).toBeUndefined()
+  press(w.app, "delete")
+  await Bun.sleep(100)
+  // Only the other window's withdraw reached the server.
+  expect(queueOps(w)).toEqual([{ kind: "withdraw" }])
+  expect(texts(w.app)).toEqual(["two"])
+})
+
+test("a picked message the turn's end sends ends the pick", async () => {
+  w = await world()
+  await queue(w, ["Reply with exactly: pong", "later"])
+  press(w.app, "up")
+  press(w.app, "up")
+  const picked = w.app.session!.queued![0]!.id
+  expect(w.app.queuePick).toBe(picked)
+  await waitFor(() => !texts(w.app).includes("Reply with exactly: pong"), "the picked message to go")
+  expect(w.app.queuePick).toBeUndefined()
+})
