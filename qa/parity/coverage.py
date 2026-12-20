@@ -14,7 +14,10 @@ library only.
         FILE (--removed) lists the paths it deletes, one per line; FILE
         (--renamed) lists `old<TAB>new` renames, and a rename out of an
         area's v1 paths counts as deleting `old` from that area. FILE
-        (--diff) gives both as `git diff --name-status -z -M`. Deleting
+        (--diff) gives both as `git diff --raw --no-abbrev -z -M` (or
+        --name-status) output; a file turned into a link or emptied to
+        nothing counts as deleted. In PowerShell write it with `git diff
+        --output FILE`, not `>` (which writes UTF-16). Deleting
         v1 code of an area fails while that area has rows that are not
         done. FILE (--base-ledger) is the ledger of the base branch (an
         empty file means the base has none): its areas, v1 paths and rows
@@ -30,9 +33,9 @@ A test names a row in a comment line: `-- parity: P-GIT-01` (Luau),
 `// parity: ...` (Rust, TypeScript) or `# parity: ...` (Python, TOML).
 Only files that a CI job runs count (ci.yml; tools/test_parity.py checks
 that the two agree):
-- Luau: `plugin-registry/<plugin>/tests/*.spec.luau` (the luau job runs
-  each plugin's tests/ folder, not its subfolders, with `h7-server
-  plugin-test`);
+- Luau: `plugin-registry/<plugin>/tests/*.spec.luau`, not dotfiles (the
+  luau job runs each plugin's tests/ folder, not its subfolders, with
+  `h7-server plugin-test`);
 - TypeScript and JavaScript: `*.test.*`, `*_test.*`, `*.spec.*` and
   `*_spec.*` under clients/tui/ (bun test);
 - Python: the files `python -m unittest discover` finds in the folders
@@ -45,8 +48,9 @@ that the two agree):
   `mod` items reach from a crate root (src/lib.rs, src/main.rs,
   src/bin/, tests/, or a manifest's target paths), since Cargo compiles
   no others.
-The file (or Rust test module) must also hold a test case: `#[test]`,
-`def test...` in a TestCase class, `test(` or `it(`, or `it(` in Luau.
+The file (or Rust test module) must also hold a test case: `#[test]`
+without `#[ignore]`, `def test...` in a TestCase class, `test(` or `it(`
+but not `test.skip(` or `test.todo(`, or `it(` in Luau.
 A marker inside a string (a Python triple-quoted string, a TypeScript
 template or regular expression, a Luau `[[ ]]` string, a TOML multiline
 string) does not count, nor does a marker whose ids run into other text.
@@ -90,15 +94,64 @@ PY_SUITES = (("tools", "test*.py"), ("devtools/drift", "test_*.py"),
              ("devtools/docs", "test*.py"), ("devtools/h7-snap", "test_*.py"))
 # The h7-qa scenario folders CI runs (ci.yml, the qa job), searched in full.
 SCENARIOS = ("protocol/conformance/", "qa/scenarios/smoke/")
-# A test case, in code with its strings and comments blanked.
-# Python needs both: a TestCase class and a test method.
-JS_CASE = (re.compile(r"(?<![\w.$])(?:test|it)(?:\.\w+)*\s*\("),)
+# A test case, in code with its strings and comments blanked. A case
+# that is always skipped (`test.skip(`, `test.todo(`, a Rust `#[ignore]`,
+# a Python `@unittest.skip(...)`) is not one.
+JS_CASE = re.compile(r"(?<![\w.$])(?:test|it)(?:\.(?!(?:skip|todo)\b)\w+)*\s*\(")
+LUAU_CASE = re.compile(r"(?<![\w.])(?:\w+\.)?it\s*\(")
+# A Rust fn and the attributes before it.
+RUST_FN = re.compile(r"((?:#\[[^\]]*\]\s*)+)(?:pub(?:\([^)]*\))?\s+)?(?:(?:async|const|unsafe)\s+)*fn\b")
+RUST_TEST_ATTR = re.compile(r"#\[\s*(?:\w+::)*test\s*[\](]")
+RUST_IGNORE_ATTR = re.compile(r"#\[\s*ignore\b")
+PY_CLASS = re.compile(r"^([ \t]*)class[ \t]+\w+[ \t]*\(([^)]*)\)", re.MULTILINE)
+PY_TEST = re.compile(r"^([ \t]+)(?:async[ \t]+)?def[ \t]+test", re.MULTILINE)
+PY_SKIP = re.compile(r"^[ \t]*@(?:unittest\.)?skip\b")
+
+
+def rust_has_case(code):
+    """A `#[test]` fn (or `#[tokio::test]` and the like) with no `#[ignore]`."""
+    return any(RUST_TEST_ATTR.search(m.group(1)) and not RUST_IGNORE_ATTR.search(m.group(1))
+               for m in RUST_FN.finditer(code))
+
+
+def _indent(line):
+    return len(line[:len(line) - len(line.lstrip(" \t"))].expandtabs())
+
+
+def _skipped(lines, k):
+    """Whether the decorators above line k hold an unconditional skip."""
+    k -= 1
+    while k >= 0 and lines[k].lstrip().startswith("@"):
+        if PY_SKIP.match(lines[k]):
+            return True
+        k -= 1
+    return False
+
+
+def python_has_case(code):
+    """A `def test...` method in the body of a TestCase class, neither one
+    under an unconditional `@skip`."""
+    lines = code.split("\n")
+    for cls in PY_CLASS.finditer(code):
+        first = code.count("\n", 0, cls.start())
+        if "TestCase" not in cls.group(2) or _skipped(lines, first):
+            continue
+        indent = _indent(lines[first])
+        for k in range(code.count("\n", 0, cls.end()) + 1, len(lines)):
+            if not lines[k].strip():
+                continue
+            if _indent(lines[k]) <= indent:
+                break
+            if PY_TEST.match(lines[k]) and not _skipped(lines, k):
+                return True
+    return False
+
+
 CASES = {
-    ".rs": (re.compile(r"#\[\s*(?:\w+::)*test\b"),),
-    ".py": (re.compile(r"^[ \t]*class[ \t]+\w+[ \t]*\([^)]*TestCase[^)]*\)", re.MULTILINE),
-            re.compile(r"^[ \t]+(?:async[ \t]+)?def[ \t]+test", re.MULTILINE)),
-    ".luau": (re.compile(r"(?<![\w.])(?:\w+\.)?it\s*\("),),
-    ".ts": JS_CASE, ".tsx": JS_CASE, ".js": JS_CASE, ".mjs": JS_CASE,
+    ".rs": rust_has_case,
+    ".py": python_has_case,
+    ".luau": LUAU_CASE.search,
+    ".ts": JS_CASE.search, ".tsx": JS_CASE.search, ".js": JS_CASE.search, ".mjs": JS_CASE.search,
 }
 # Rust: a `mod name {` (an inline module) or `mod name;` (a module in a
 # file) item and the attributes before it (`#[cfg(test)]`, `#[path]`).
@@ -189,8 +242,9 @@ def is_test_file(rel, crates=(), packages=()):
     name = rel.rsplit("/", 1)[-1]
     parts = rel.split("/")
     if name.endswith(".luau"):
-        return (name.endswith(".spec.luau") and len(parts) == 4 and parts[0] in PLUGIN_DIRS
-                and parts[2] == "tests")
+        # ci.yml's `compgen -G "tests/*.spec.luau"` skips dotfiles.
+        return (name.endswith(".spec.luau") and not name.startswith(".") and len(parts) == 4
+                and parts[0] in PLUGIN_DIRS and parts[2] == "tests")
     if name.endswith((".ts", ".tsx", ".js", ".mjs")):
         return rel.startswith(BUN_DIRS) and bool(BUN_TEST.search(name))
     if name.endswith(".py"):
@@ -482,18 +536,22 @@ def rust_test_blocks(text, masked=None):
     return [m["body"] for m in rust_mods(text, masked) if m["inline"] and m["test"] and not m["outer_test"]]
 
 
-def rust_mod_dir(rel):
-    """The folder of the files of a Rust file's `mod name;` modules."""
+def rust_mod_dir(rel, root=False):
+    """The folder of the files of a Rust file's `mod name;` modules: its
+    own folder for a crate root (`root`) or a mod.rs, else the folder named
+    after it (src/a.rs: src/a/; tests/common.rs reached as a module:
+    tests/common/)."""
     folder, _, name = rel.rpartition("/")
     stem = name[:-3]
-    if stem in ("lib", "main", "mod") or folder.endswith("/tests") or folder == "tests":
+    if root or stem == "mod":
         return folder
     return f"{folder}/{stem}" if folder else stem
 
 
-def rust_mod_file(rel, item, files):
-    """The file of a `mod name;` item of `rel`, or None."""
-    inline = "/".join([rust_mod_dir(rel)] + item["path"]).strip("/")
+def rust_mod_file(rel, item, files, root=False):
+    """The file of a `mod name;` item of `rel` (a crate root when `root`),
+    or None."""
+    inline = "/".join([rust_mod_dir(rel, root)] + item["path"]).strip("/")
     path = RUST_PATH_ATTR.search(item["attrs"])
     if path:
         # Relative to the file's folder, or inside inline modules to theirs.
@@ -541,19 +599,21 @@ def rust_modules(sources, crates=(), manifests=None):
     are test code: test targets, the files of `#[cfg(test)] mod name;`
     and every module below either. A file no crate root reaches is not
     compiled, so nothing in it counts. `sources` maps paths to text."""
-    pending = list(crate_targets(crates, sources, manifests).items())
+    # (path, test, whether it is reached as a crate root)
+    pending = [(rel, test, True) for rel, test in crate_targets(crates, sources, manifests).items()]
     seen = set()
     while pending:
-        rel, test = pending.pop()
-        if (rel, test) in seen:
+        entry = pending.pop()
+        if entry in seen:
             continue
-        seen.add((rel, test))
+        seen.add(entry)
+        rel, test, root = entry
         for item in rust_mods(sources[rel]):
             if not item["inline"]:
-                path = rust_mod_file(rel, item, sources)
+                path = rust_mod_file(rel, item, sources, root)
                 if path is not None:
-                    pending.append((path, test or item["test"]))
-    return {rel for rel, _ in seen}, {rel for rel, test in seen if test}
+                    pending.append((path, test or item["test"], False))
+    return {rel for rel, _, _ in seen}, {rel for rel, test, _ in seen if test}
 
 
 def test_parts(rel, text, rust=(set(), set()), packages=()):
@@ -580,7 +640,8 @@ def test_parts(rel, text, rust=(set(), set()), packages=()):
 def has_cases(rel, code):
     """Whether a test file's code (strings and comments blanked) holds a
     test case. A scenario is one."""
-    return all(case.search(code) for case in CASES.get("." + rel.rsplit(".", 1)[-1], ()))
+    case = CASES.get("." + rel.rsplit(".", 1)[-1])
+    return case is None or bool(case(code))
 
 
 def find_tests(root=ROOT):
@@ -833,9 +894,25 @@ def read_renames(path):
     return out
 
 
+# A git diff status: a letter, and a score after R and C.
+GIT_STATUS = re.compile(r"[ACDMTUXB]|[RC]\d{0,3}")
+# The empty blob, in SHA-1 and SHA-256 repositories.
+EMPTY_BLOBS = {"e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+               "473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813"}
+REGULAR_MODES = {"100644", "100755"}
+
+
+class DiffError(ValueError):
+    """A --diff file that is not `git diff -z` output."""
+
+
 def read_name_status(path):
-    """(removed, [(old, new)]) from `git diff --name-status -z -M` output,
-    with each path exactly as git gives it."""
+    """(removed, [(old, new)]) from `git diff --raw --no-abbrev -z -M` or
+    `git diff --name-status -z -M` output, with each path exactly as git
+    gives it. Removed counts a deleted file, one whose type changed away
+    from a regular file (to a link, say) and, with --raw, one emptied to
+    nothing. Raises DiffError on anything else (a UTF-16 file from a
+    PowerShell redirect: use `git diff --output FILE` there)."""
     # Bytes: no newline translation, and a name that is not UTF-8 still
     # reads (its odd bytes kept as surrogates).
     with open(path, "rb") as f:
@@ -843,15 +920,29 @@ def read_name_status(path):
     removed, renamed = [], []
     i = 0
     while i < len(words) and words[i]:
-        status = words[i]
-        if status[:1] in "RC":
-            if status[0] == "R":
-                renamed.append((words[i + 1], words[i + 2]))
-            i += 3
-        else:
-            if status == "D":
-                removed.append(words[i + 1])
-            i += 2
+        meta = words[i].split(" ")
+        raw = meta[0].startswith(":")
+        if raw and len(meta) != 5:
+            raise DiffError(f"not git diff -z output: {words[i]!r}")
+        status = meta[-1] if raw else words[i]
+        if not GIT_STATUS.fullmatch(status):
+            raise DiffError(f"not a git diff status: {status!r}")
+        count = 2 if status[0] in "RC" else 1
+        paths = words[i + 1:i + 1 + count]
+        if len(paths) != count or not all(paths):
+            raise DiffError(f"a {status} entry without its paths")
+        new_mode, new_blob = (meta[1], meta[3]) if raw else ("", "")
+        if status[0] == "R":
+            renamed.append((paths[0], paths[1]))
+        elif status == "D":
+            removed.append(paths[0])
+        elif status == "T" and new_mode not in REGULAR_MODES:
+            removed.append(paths[0])
+        elif status == "M" and new_blob in EMPTY_BLOBS:
+            removed.append(paths[0])
+        i += 1 + count
+    if any(words[i:]):
+        raise DiffError("not git diff -z output: an empty entry before the end")
     return removed, renamed
 
 
@@ -911,7 +1002,10 @@ def main(argv=None):
     removed = read_lines(args.removed) if args.removed else []
     renamed = read_renames(args.renamed)
     if args.diff:
-        more = read_name_status(args.diff)
+        try:
+            more = read_name_status(args.diff)
+        except DiffError as e:
+            return finish([f"--diff {args.diff}: {e}"])
         removed, renamed = removed + more[0], renamed + more[1]
     problems, ticked = check_pr(ledger, tests, read_text(args.body), removed, renamed,
                                 read_base(args.base_ledger), args.pr, args.merge)

@@ -47,10 +47,13 @@ jobs:
       # Every event checks the deletion rules, not just the ledger. A pull
       # request and a dispatch with an open pull request (the release
       # workflows start release/*, back-merge/* and packages/* runs this
-      # way) read its description and diff against its base. A push to
-      # staging or master and a merge queue group diff HEAD^1..HEAD and,
-      # with no description, run as a branch merge (--merge). A branch
-      # merge (v2 into staging, a release or back-merge) brings rows other
+      # way) read its description and diff against its base. A dispatch
+      # first merges its branch into the base tip, as a pull request's
+      # merge commit does, so rows the base gained after the branch was
+      # cut are not read as dropped. A push to staging or master and a
+      # merge queue group diff HEAD^1..HEAD and, with no description, run
+      # as a branch merge (--merge). A branch merge (v2 into staging, a
+      # release into master, a back-merge into staging) brings rows other
       # pull requests ticked, so it skips the tick rules; the rest holds.
       - name: Parity lines and deleted v1 code
         env:
@@ -60,6 +63,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           PR: ${{ github.event.pull_request.number }}
           HEAD_REF: ${{ github.event_name == 'pull_request' && github.head_ref || github.ref_name }}
+          BASE_REF: ${{ github.event_name == 'pull_request' && github.base_ref || '' }}
           # A fork's branch may be called anything.
           SAME_REPO: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
         run: |
@@ -80,32 +84,43 @@ jobs:
               python3 qa/parity/coverage.py check
               exit 0
             fi
-            read -r PR base_ref <<< "$open"
-            git fetch --no-tags origin "+refs/heads/$base_ref:refs/remotes/origin/$base_ref"
-            # The base tip's ledger, but only this branch's own changes.
-            base_ledger_rev="origin/$base_ref"
-            base=$(git merge-base "origin/$base_ref" HEAD)
+            read -r PR BASE_REF <<< "$open"
+            git fetch --no-tags origin "+refs/heads/$BASE_REF:refs/remotes/origin/$BASE_REF"
+            # The merge the pull request would make: HEAD^1 is the base tip.
+            tip=$(git rev-parse HEAD)
+            git checkout -q --detach "origin/$BASE_REF"
+            if git merge-base --is-ancestor "$tip" HEAD; then
+              echo "$HEAD_REF is already in $BASE_REF: checking the ledger only."
+              python3 qa/parity/coverage.py check
+              exit 0
+            fi
+            if ! git -c user.name=parity -c user.email=parity@localhost \
+                merge -q --no-ff --no-edit -m "parity: merge $HEAD_REF" "$tip"; then
+              echo "::error title=parity::$HEAD_REF does not merge cleanly into $BASE_REF: resolve the conflicts."
+              exit 1
+            fi
           fi
           if [ -n "$PR" ]; then
             # Read now, not from the event: a re-run sees the latest edit.
             gh api "repos/$REPO/pulls/$PR" --jq '.body // ""' > "$dir/body"
             pr=(--pr "$PR")
+            # Only the documented branch merges, from this repository.
             if [ "$SAME_REPO" = true ]; then
-              case "$HEAD_REF" in
-                v2 | staging | master | release/* | back-merge/*) merge=(--merge) ;;
+              case "$HEAD_REF:$BASE_REF" in
+                release/*:master | back-merge/*:staging | v2:staging) merge=(--merge) ;;
               esac
             fi
           else
             merge=(--merge)
           fi
-          # Deletions and renames from git, not the files API (which stops
-          # at 3,000 files); -z keeps odd paths unquoted. Past git's rename
-          # limit a rename shows as a deletion, which fails closed.
-          git diff --name-status -z -M --diff-filter=DR "$base" HEAD > "$dir/diff"
+          # Deletions, renames, type changes (a file turned into a link) and
+          # files emptied to nothing, from git, not the files API (which
+          # stops at 3,000 files); -z keeps odd paths unquoted. Past git's
+          # rename limit a rename shows as a deletion, which fails closed.
+          git diff --raw --no-abbrev -z -M --diff-filter=DRTM "$base" HEAD > "$dir/diff"
           # The base branch's ledger; empty while the base has none.
-          rev="${base_ledger_rev:-$base}"
-          if git cat-file -e "$rev:qa/parity/ledger.toml" 2>/dev/null; then
-            git show "$rev:qa/parity/ledger.toml" > "$dir/base-ledger.toml"
+          if git cat-file -e "$base:qa/parity/ledger.toml" 2>/dev/null; then
+            git show "$base:qa/parity/ledger.toml" > "$dir/base-ledger.toml"
           else
             : > "$dir/base-ledger.toml"
           fi

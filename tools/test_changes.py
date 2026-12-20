@@ -67,6 +67,8 @@ class PlanTest(unittest.TestCase):
         # tools/test_parity.py checks the ledger and its script.
         self.assertEqual(runs(["qa/parity/ledger.toml"]), {"python"})
         self.assertEqual(runs(["qa/parity/coverage.py"]), {"python"})
+        # It also runs parity.yml's step.
+        self.assertEqual(runs([".github/workflows/parity.yml"]), {"python", "actionlint"})
 
     def test_drift_and_its_fixtures(self):
         self.assertEqual(runs(["devtools/drift/drift.py"]), {"python"})

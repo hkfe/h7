@@ -55,12 +55,14 @@ The `parity` check (`.github/workflows/parity.yml`, required next to
 - Every row a pull request ticks must be `done` in its ledger, with the
   pull request's number in `prs`, and every row it marks `done` must be
   ticked.
-- A pull request that deletes a file under an area's `v1` paths, or
-  renames it out of that area's `v1` paths, fails while that area has
-  rows that are not `done`. A move between `v1` paths of the same area
+- A pull request that deletes a file under an area's `v1` paths, empties
+  it, turns it into a link, or renames it out of that area's `v1` paths,
+  fails while that area has rows that are not `done`. Editing it in place
+  (a port) is fine. A move between `v1` paths of the same area
   (once both are listed) is not a deletion; a move into another area's
   is.
-- A branch merge (`v2` into `staging`, a release or back-merge) brings
+- A branch merge (`v2` into `staging`, `release/*` into `master`,
+  `back-merge/*` into `staging`, from this repository) brings
   rows that other pull requests ticked, so the two rules above about
   ticking do not apply to it (`coverage.py pr --merge`). The other rules
   do.
@@ -71,7 +73,8 @@ The `parity` check (`.github/workflows/parity.yml`, required next to
 - Deletions and renames come from `git diff` against the base branch.
   Every event runs these rules: a pull request; a dispatch (how the
   release workflows start Parity on `release/*`, `back-merge/*` and
-  `packages/*`) against its open pull request's base; a push to
+  `packages/*`) against the merge of its branch into its open pull
+  request's base tip, as a pull request's merge commit; a push to
   `staging` or `master` against `HEAD^1`, as a branch merge.
 
 The job reads the description when it starts. Parity runs on `edited`

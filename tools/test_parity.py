@@ -301,6 +301,37 @@ class FindTestsTest(RepoCase):
         repo = self.repo(files={"qa/scenarios/smoke/a.toml": f"# {MARK} P-GIT-01\n"}, cases=False)
         self.assertEqual(repo.tests(), {"P-GIT-01": ["qa/scenarios/smoke/a.toml"]})
 
+    def test_a_skipped_test_is_not_a_test(self):
+        # A case that never runs does not cover a row.
+        files = {
+            "clients/tui/src/a.test.ts": f"// {MARK} P-GIT-01\ntest.skip(\"x\", () => {{}});\nit.todo(\"y\");\n",
+            "server/h7-api/tests/a.rs": f"// {MARK} P-GIT-01\n#[test]\n#[ignore]\nfn t() {{}}\n",
+            "server/h7-api/tests/b.rs": f"// {MARK} P-GIT-01\n#[ignore = \"slow\"]\n#[tokio::test]\nasync fn t() {{}}\n",
+            # A test function outside the TestCase class, skipped methods
+            # and a skipped class.
+            "tools/test_a.py": f"# {MARK} P-GIT-01\nclass T(unittest.TestCase):\n    pass\n\n\ndef test_top():\n    pass\n",
+            "tools/test_b.py": f"# {MARK} P-GIT-01\nclass T(unittest.TestCase):\n    @unittest.skip(\"later\")\n"
+                               "    def test_x(self):\n        pass\n",
+            "tools/test_c.py": f"# {MARK} P-GIT-01\n@unittest.skip(\"later\")\nclass T(unittest.TestCase):\n"
+                               "    def test_x(self):\n        pass\n",
+        }
+        self.assertEqual(self.repo(files=files, cases=False).tests(), {})
+        # The forms that run.
+        files = {
+            "clients/tui/src/a.test.ts": f"// {MARK} P-GIT-01\ntest.each([1])(\"x %d\", () => {{}});\n",
+            "server/h7-api/tests/a.rs": f"// {MARK} P-GIT-01\n#[tokio::test]\n#[should_panic]\nasync fn t() {{}}\n",
+            "tools/test_a.py": f"# {MARK} P-GIT-01\nclass T(\n    unittest.TestCase,\n):\n    @unittest.skipIf(False, \"\")\n"
+                               "    def test_x(self):\n        pass\n",
+        }
+        self.assertEqual(sorted(self.repo(files=files, cases=False).tests()["P-GIT-01"]),
+                         ["clients/tui/src/a.test.ts", "server/h7-api/tests/a.rs", "tools/test_a.py"])
+
+    def test_a_hidden_spec_is_not_run(self):
+        # ci.yml's compgen -G "tests/*.spec.luau" skips dotfiles.
+        repo = self.repo(files={"plugin-registry/git/tests/.branch.spec.luau": f"-- {MARK} P-GIT-01\n"})
+        self.assertEqual(repo.tests(), {})
+        self.assertFalse(coverage.is_test_file("plugin-registry/git/tests/.branch.spec.luau"))
+
     def test_a_marker_must_end_at_its_ids(self):
         repo = self.repo(files={"tools/test_a.py": f"# {MARK} P-GIT-01-typo\n# {MARK} P-GIT-02x\n"
                                                    f"# {MARK} P-SAVER-01, P-GIT-03_b\n# {MARK} P-NOTIFY-01.\n"
@@ -397,6 +428,24 @@ class FindTestsTest(RepoCase):
         self.assertEqual(repo.tests(), {
             "P-GIT-01": ["server/h7-api/lib/api.rs"],
             "P-GIT-02": ["server/h7-api/e2e/run.rs"],
+        })
+
+    def test_a_module_file_holds_its_modules_in_its_own_folder(self):
+        # Only a crate root and mod.rs keep their modules beside them; a
+        # file under a tests/ folder is no root unless it is a target.
+        repo = self.repo(files={
+            "server/h7-api/src/lib.rs": "#[cfg(test)]\nmod tests;\n",
+            "server/h7-api/src/tests.rs": "mod branch;\n",
+            "server/h7-api/src/tests/branch.rs": "mod nested;\n",
+            "server/h7-api/src/tests/branch/nested.rs": f"// {MARK} P-GIT-01\n",
+            "server/h7-api/src/tests/nested.rs": f"// {MARK} P-GIT-02\n",
+            "server/h7-core/tests/a.rs": "mod common;\n",
+            "server/h7-core/tests/common.rs": "mod helpers;\n",
+            "server/h7-core/tests/common/helpers.rs": f"// {MARK} P-SAVER-01\n",
+        })
+        self.assertEqual(repo.tests(), {
+            "P-GIT-01": ["server/h7-api/src/tests/branch/nested.rs"],
+            "P-SAVER-01": ["server/h7-core/tests/common/helpers.rs"],
         })
 
     def test_braces_in_strings_comments_and_chars_do_not_end_a_test_module(self):
@@ -891,7 +940,8 @@ class MainTest(RepoCase):
         env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
         env.update(GIT_CONFIG_GLOBAL=str(gitconfig), GIT_CONFIG_NOSYSTEM="1")
         git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.autocrlf=false"]
-        return lambda *a: subprocess.run(git + list(a), cwd=root, env=env, check=True, capture_output=True)
+        return lambda *a, input=None: subprocess.run(git + list(a), cwd=root, env=env, check=True,
+                                                     capture_output=True, input=input)
 
     def test_the_git_fixture_leaves_the_callers_repository_alone(self):
         repo = self.repo()
@@ -939,7 +989,40 @@ class MainTest(RepoCase):
         self.assertEqual(coverage.read_name_status(repo.root / "diff"),
                          (["plugin-registry/git/a\tb.luau"], [("x/y.luau", "z.luau")]))
 
-    def workflow_step(self, root, event, pr_list="", pr="", ref="staging"):
+    def test_pr_reads_git_raw_diff_output(self):
+        # Emptied files and files turned into links count as deleted; a
+        # link turned into a file does not.
+        empty = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+        other = "1" * 40
+        repo = self.repo()
+        repo.write("diff", f":100644 100644 {other} {empty} M\0plugin-registry/git/a.luau\0"
+                           f":100644 100644 {other} {other} M\0plugin-registry/git/b.luau\0"
+                           f":100644 120000 {other} {other} T\0plugin-registry/git/c.luau\0"
+                           f":120000 100644 {other} {other} T\0plugin-registry/git/d.luau\0"
+                           f":100644 000000 {other} {'0' * 40} D\0plugin-registry/git/e.luau\0"
+                           f":100644 100644 {other} {other} R090\0plugin-registry/git/f.luau\0g.luau\0")
+        self.assertEqual(coverage.read_name_status(repo.root / "diff"),
+                         (["plugin-registry/git/a.luau", "plugin-registry/git/c.luau", "plugin-registry/git/e.luau"],
+                          [("plugin-registry/git/f.luau", "g.luau")]))
+
+    def test_pr_rejects_a_diff_that_is_not_git_output(self):
+        # PowerShell 5.1's `>` writes UTF-16LE: it must not read as "no
+        # deletions".
+        repo = self.repo()
+        repo.write("body", "")
+        (repo.root / "diff").write_bytes("D\0plugin-registry/git/a.luau\0".encode("utf-16"))
+        with self.assertRaises(coverage.DiffError):
+            coverage.read_name_status(repo.root / "diff")
+        code, out = self.run_main("pr", "--root", str(repo.root), "--body", str(repo.root / "body"),
+                                  "--diff", str(repo.root / "diff"))
+        self.assertEqual(code, 1)
+        self.assertIn("not a git diff status", out)
+        for bad in ["Q\0x\0", "D\0", "R100\0only-one\0", "D\0x\0\0D\0y\0"]:
+            repo.write("diff", bad)
+            with self.subTest(diff=bad), self.assertRaises(coverage.DiffError):
+                coverage.read_name_status(repo.root / "diff")
+
+    def workflow_step(self, root, event, pr_list="", pr="", ref="staging", base_ref=""):
         """Runs parity.yml's step in `root` (a git repository with an
         `origin`) as GitHub would for `event`, with a stand-in gh that
         lists `pr_list` as the branch's open pull request: (exit code,
@@ -968,31 +1051,37 @@ class MainTest(RepoCase):
             (tools / name).chmod(0o755)
         env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("GIT_", "GITHUB_"))}
         env.update(RUNNER_TEMP=str(tools), GH_TOKEN="x", REPO="o/r", OWNER="o", EVENT=event, PR=pr,
-                   HEAD_REF=ref, SAME_REPO="true", PR_LIST=pr_list, GIT_CONFIG_NOSYSTEM="1",
+                   HEAD_REF=ref, BASE_REF=base_ref, SAME_REPO="true", PR_LIST=pr_list, GIT_CONFIG_NOSYSTEM="1",
                    GIT_CONFIG_GLOBAL=str(tools / "gitconfig"))
         (tools / "gitconfig").write_text("", encoding="utf-8")
         tools_posix = subprocess.run([bash, "-c", 'cd "$1" && pwd', "_", str(tools)], capture_output=True,
-                                     text=True, env=env).stdout.strip()
+                                     text=True, encoding="utf-8", env=env, check=True).stdout.strip()
         done = subprocess.run([bash, "-c", f'PATH="{tools_posix}:$PATH" exec bash "$1"', "_", str(tools / "step.sh")],
                               cwd=root, env=env, capture_output=True, text=True, encoding="utf-8")
         return done.returncode, done.stdout + done.stderr
+
+    def origin_and_clone(self, files=None):
+        """A repository with this coverage.py and a clone of it: (origin,
+        git in origin, clone, git in clone)."""
+        origin = self.repo(files=files)
+        shutil.copytree(ROOT / "qa" / "parity", origin.root / "qa" / "parity", dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns("ledger.toml", "__pycache__"))
+        origin.write("plugin-registry/git/init.lua", "return {}\n")
+        at_origin = self.git(origin.root)
+        at_origin("init", "-q", "-b", "master")
+        at_origin("add", "-A")
+        at_origin("commit", "-qm", "base")
+        at_origin("branch", "staging")
+        clone = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, clone, True)
+        at_origin("clone", "-q", str(origin.root), str(clone))
+        return origin, at_origin, clone, self.git(clone)
 
     def test_the_workflow_checks_deletions_on_every_event(self):
         # A push (a merge into staging) and a dispatch (how the release
         # workflows start Parity on release/* and back-merge/*) run the
         # deletion rule, not just the ledger check.
-        origin = self.repo()
-        shutil.copytree(ROOT / "qa" / "parity", origin.root / "qa" / "parity", dirs_exist_ok=True,
-                        ignore=shutil.ignore_patterns("ledger.toml", "__pycache__"))
-        origin.write("plugin-registry/git/init.lua", "return {}\n")
-        run = self.git(origin.root)
-        run("init", "-q", "-b", "master")
-        run("add", "-A")
-        run("commit", "-qm", "base")
-        clone = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, clone, True)
-        run("clone", "-q", str(origin.root), str(clone))
-        run = self.git(clone)
+        _, _, clone, run = self.origin_and_clone()
         run("switch", "-qc", "release/v1")
         (clone / "plugin-registry/git/init.lua").unlink()
         run("commit", "-qam", "delete")
@@ -1002,6 +1091,8 @@ class MainTest(RepoCase):
         code, out = self.workflow_step(clone, "workflow_dispatch", pr_list="7 master", ref="release/v1")
         self.assertEqual(code, 1, out)
         self.assertIn("plugin-registry/git/init.lua: deletes v1 code of area git", out)
+        # The dispatch checked out the merge; back to the branch.
+        run("switch", "-q", "release/v1")
         # No open pull request: the ledger alone.
         code, out = self.workflow_step(clone, "workflow_dispatch", ref="release/v1")
         self.assertEqual(code, 0, out)
@@ -1017,6 +1108,84 @@ class MainTest(RepoCase):
         run("commit", "-qm", "other")
         code, out = self.workflow_step(clone, "push")
         self.assertEqual(code, 0, out)
+
+    def test_a_dispatch_checks_the_merge_with_the_base_tip(self):
+        # The base gains a row after the release branch is cut. The
+        # branch's own tree lacks it, but the merge keeps it: no false
+        # "removed from area".
+        origin, at_origin, clone, run = self.origin_and_clone()
+        run("switch", "-qc", "release/v1")
+        (clone / "notes.txt").write_text("x\n", encoding="utf-8")
+        run("add", "-A")
+        run("commit", "-qm", "notes")
+        origin.write("qa/parity/ledger.toml", textwrap.dedent(LEDGER) + textwrap.dedent("""
+            [[rows]]
+            id = "P-GIT-03"
+            area = "git"
+            given = "a"
+            when = "b"
+            then = "c"
+            status = "open"
+            prs = []
+            """))
+        at_origin("commit", "-qam", "a row after the cut")
+        code, out = self.workflow_step(clone, "workflow_dispatch", pr_list="7 master", ref="release/v1")
+        self.assertEqual(code, 0, out)
+        # A deletion on the branch still fails against the merge.
+        run("switch", "-q", "release/v1")
+        (clone / "plugin-registry/git/init.lua").unlink()
+        run("commit", "-qam", "delete")
+        code, out = self.workflow_step(clone, "workflow_dispatch", pr_list="7 master", ref="release/v1")
+        self.assertEqual(code, 1, out)
+        self.assertIn("plugin-registry/git/init.lua: deletes v1 code of area git", out)
+        # A branch already in its base has nothing to check.
+        run("switch", "-qC", "release/v2", "origin/master")
+        code, out = self.workflow_step(clone, "workflow_dispatch", pr_list="8 master", ref="release/v2")
+        self.assertEqual(code, 0, out)
+        self.assertIn("already in master", out)
+
+    def test_emptying_or_linking_v1_code_counts_as_deleting_it(self):
+        _, _, clone, run = self.origin_and_clone()
+        (clone / "plugin-registry/git/init.lua").write_bytes(b"")
+        run("commit", "-qam", "empty")
+        code, out = self.workflow_step(clone, "push")
+        self.assertEqual(code, 1, out)
+        self.assertIn("plugin-registry/git/init.lua: deletes v1 code of area git", out)
+        run("reset", "-q", "--hard", "HEAD^1")
+        # A link, staged without the file system (Windows may not allow one).
+        blob = run("hash-object", "-w", "--stdin", input=b"../x").stdout.decode().strip()
+        run("update-index", "--cacheinfo", f"120000,{blob},plugin-registry/git/init.lua")
+        run("commit", "-qm", "link")
+        code, out = self.workflow_step(clone, "push")
+        self.assertEqual(code, 1, out)
+        self.assertIn("plugin-registry/git/init.lua: deletes v1 code of area git", out)
+        # An ordinary edit is a port in place, not a deletion.
+        run("reset", "-q", "--hard", "HEAD^1")
+        (clone / "plugin-registry/git/init.lua").write_text("return { v2 = true }\n", encoding="utf-8")
+        run("commit", "-qam", "edit")
+        code, out = self.workflow_step(clone, "push")
+        self.assertEqual(code, 0, out)
+
+    def test_only_the_documented_branch_merges_skip_the_tick_rules(self):
+        # The pull request marks a row done without a `Parity:` line: only
+        # a branch merge into its own target may.
+        _, _, clone, run = self.origin_and_clone()
+        run("switch", "-qc", "work")
+        (clone / "qa/parity/ledger.toml").write_text(
+            textwrap.dedent(LEDGER).replace('status = "open"\nprs = []', 'status = "done"\nprs = [7]', 1),
+            encoding="utf-8")
+        (clone / "tools").mkdir()
+        (clone / "tools/test_g.py").write_text(f"# {MARK} P-GIT-01\n" + CASE[".py"], encoding="utf-8")
+        run("add", "-A")
+        run("commit", "-qm", "done")
+        for head, base, code in [("release/v1", "master", 0), ("back-merge/v1", "staging", 0), ("v2", "staging", 0),
+                                 ("release/v1", "staging", 1), ("back-merge/v1", "v2", 1), ("v2", "master", 1),
+                                 ("work", "staging", 1)]:
+            with self.subTest(head=head, base=base):
+                got, out = self.workflow_step(clone, "pull_request", pr="7", ref=head, base_ref=base)
+                self.assertEqual(got, code, out)
+                if code:
+                    self.assertIn("marked done, but no `Parity:` line", out)
 
     def test_report(self):
         repo = self.repo()
