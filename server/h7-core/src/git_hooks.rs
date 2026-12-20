@@ -373,6 +373,16 @@ mod tests {
     }
 
     #[test]
+    fn a_message_starting_with_a_hash_still_gets_the_trailer() {
+        let world = World::new();
+        let env = world.thread(COAUTHOR_TRAILER);
+        world.commit(Some(&env), &["--allow-empty", "-m", "#1 x"]);
+        let message = world.message();
+        assert_eq!(count(&message, COAUTHOR_TRAILER), 1, "{message}");
+        assert!(message.starts_with("#1 x\n"), "{message}");
+    }
+
+    #[test]
     fn a_dashes_line_in_the_body_still_gets_a_real_trailer() {
         let world = World::new();
         let env = world.thread(COAUTHOR_TRAILER);

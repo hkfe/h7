@@ -47,9 +47,14 @@ case "$first" in
 esac
 # A message with no text yet (an editor opens next) stays empty: an
 # unedited one must still abort the commit. With -v the diff below the
-# scissors line is not text.
+# scissors line is not text. A -m, -F, -c or -C message keeps its "#"
+# lines (git cleans it up as whitespace), so they count as text there.
+strip=
+case "${2:-}" in
+"" | template) strip=--strip-comments ;;
+esac
 [ -n "$(sed '/^. -\{24\} >8 -\{24\}$/,$d' "$1" |
-	git stripspace --strip-comments)" ] || exit 0
+	git stripspace $strip)" ] || exit 0
 # --no-divider: a "---" line in the body is text, not the end of the
 # message, so the trailer still goes at the end.
 git interpret-trailers --in-place --no-divider --if-exists addIfDifferent \
