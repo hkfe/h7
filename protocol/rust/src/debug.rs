@@ -104,9 +104,11 @@ impl TapKind {
     }
 }
 
-/// Which records a tapper gets. An empty list allows everything (but
-/// Claude's own lines, which come only when `kinds` names them); each
-/// list that is not empty must match.
+/// Which records a tapper gets. An empty list allows everything, but the
+/// opt-in kinds (Claude's own lines, `plugin` and `lock`) come only when
+/// `kinds` names them. Each list that is not empty must match, except
+/// that `conns`, `client_kinds` and `sessions` do not apply to `lock`
+/// records (see [`TapFilter::matches`]).
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct TapFilter {

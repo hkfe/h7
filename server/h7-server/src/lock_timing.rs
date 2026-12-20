@@ -38,8 +38,21 @@ pub struct Held {
 /// Where a [`Held`] goes: the tap, or a test's list.
 type Sink = fn(Held);
 
-/// What tells the time: [`Instant::now`], or a test's clock.
-type Clock = fn() -> Instant;
+/// What tells the time: the real clocks ([`Clock::REAL`]), or a test's.
+#[derive(Clone, Copy)]
+pub(crate) struct Clock {
+    /// For waits and holds.
+    pub now: fn() -> Instant,
+    /// When a hold is let go, in Unix microseconds.
+    pub unix_us: fn() -> u64,
+}
+
+impl Clock {
+    pub const REAL: Clock = Clock {
+        now: Instant::now,
+        unix_us: crate::tap::now_us,
+    };
+}
 
 /// A mutex whose waits and holds the tap can see.
 pub struct TimedMutex<T> {
@@ -61,21 +74,21 @@ impl<T> TimedMutex<T> {
     #[track_caller]
     pub fn lock(&self) -> Timed<'_, T> {
         let sink = crate::tap::locks_tapped().then_some(crate::tap::lock_held as Sink);
-        self.lock_into(Location::caller(), sink, Instant::now)
+        self.lock_into(Location::caller(), sink, Clock::REAL)
     }
 
     /// Takes the lock, timing it by `clock` into `sink` if there is one.
-    fn lock_into(
+    pub(crate) fn lock_into(
         &self,
         site: &'static Location<'static>,
         sink: Option<Sink>,
         clock: Clock,
     ) -> Timed<'_, T> {
-        let asked = sink.map(|_| clock());
+        let asked = sink.map(|_| (clock.now)());
         let guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         let timing = match (sink, asked) {
             (Some(sink), Some(asked)) => {
-                let got = clock();
+                let got = (clock.now)();
                 HELD.with(|held| held.set(held.get() + 1));
                 Some(Timing {
                     lock: self.name,
@@ -131,8 +144,8 @@ impl<T> Drop for Timed<'_, T> {
         // never runs under the lock, nor under any other timed lock this
         // thread holds: those wait for the outermost to be let go.
         let timing = (self.timing.take()).map(|t| {
-            let hold = (t.clock)().saturating_duration_since(t.got);
-            (hold, crate::tap::now_us(), t)
+            let hold = (t.clock.now)().saturating_duration_since(t.got);
+            (hold, (t.clock.unix_us)(), t)
         });
         drop(self.guard.take());
         let Some((hold, at_us, t)) = timing else {
@@ -197,12 +210,31 @@ mod tests {
 
     /// Reads the time first, then counts the read: a holder that sees
     /// the count go up moves the clock only after this read.
-    fn test_clock() -> Instant {
+    fn test_now() -> Instant {
         let now =
             *START.get_or_init(Instant::now) + Duration::from_micros(NOW_US.load(Ordering::SeqCst));
         READS.fetch_add(1, Ordering::SeqCst);
         now
     }
+
+    /// Unix time that only goes forward, a microsecond a read, whatever
+    /// the wall clock does.
+    fn test_unix_us() -> u64 {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        NEXT.fetch_add(1, Ordering::SeqCst)
+    }
+
+    /// The test clocks.
+    const TEST: Clock = Clock {
+        now: test_now,
+        unix_us: test_unix_us,
+    };
+
+    /// The real clock for waits and holds, the test one for Unix time.
+    const STEADY: Clock = Clock {
+        now: Instant::now,
+        unix_us: test_unix_us,
+    };
 
     #[test]
     fn the_wrapper_records_wait_and_hold() {
@@ -215,7 +247,7 @@ mod tests {
         let holder = {
             let mutex = Arc::clone(&mutex);
             thread::spawn(move || {
-                let mut guard = mutex.lock_into(Location::caller(), Some(keep), test_clock);
+                let mut guard = mutex.lock_into(Location::caller(), Some(keep), TEST);
                 *guard += 1;
                 taken.send(()).unwrap();
                 // The clock's third read is the other caller asking: from
@@ -227,7 +259,7 @@ mod tests {
             })
         };
         wait_for_it.recv().unwrap();
-        let guard = mutex.lock_into(Location::caller(), Some(keep), test_clock);
+        let guard = mutex.lock_into(Location::caller(), Some(keep), TEST);
         assert_eq!(*guard, 1);
         NOW_US.fetch_add(5_000, Ordering::SeqCst);
         drop(guard);
@@ -246,7 +278,7 @@ mod tests {
 
     #[track_caller]
     fn through_a_helper(mutex: &TimedMutex<u32>) -> Timed<'_, u32> {
-        mutex.lock_into(Location::caller(), Some(keep), Instant::now)
+        mutex.lock_into(Location::caller(), Some(keep), STEADY)
     }
 
     #[test]
@@ -271,18 +303,17 @@ mod tests {
         let _one = ONE.lock().unwrap_or_else(|p| p.into_inner());
         let outer = TimedMutex::new("test.outer", ());
         let inner = TimedMutex::new("test.inner", ());
-        let held = outer.lock_into(Location::caller(), Some(keep), Instant::now);
-        drop(inner.lock_into(Location::caller(), Some(keep), Instant::now));
+        let held = outer.lock_into(Location::caller(), Some(keep), STEADY);
+        drop(inner.lock_into(Location::caller(), Some(keep), STEADY));
         // Telling it now would count toward the outer hold.
         assert_eq!(told("test.inner"), 0);
-        thread::sleep(Duration::from_millis(2));
         drop(held);
         assert_eq!((told("test.inner"), told("test.outer")), (1, 1));
         // Told late, the inner hold still keeps the time it was let go.
         let (inner_at, outer_at) = (seen("test.inner")[0].at_us, seen("test.outer")[0].at_us);
         assert!(inner_at < outer_at, "{inner_at} {outer_at}");
         // Nothing is left waiting: the next hold is told at once.
-        drop(inner.lock_into(Location::caller(), Some(keep), Instant::now));
+        drop(inner.lock_into(Location::caller(), Some(keep), STEADY));
         assert_eq!(told("test.inner"), 2);
     }
 
@@ -291,8 +322,8 @@ mod tests {
         let _one = ONE.lock().unwrap_or_else(|p| p.into_inner());
         READS.store(0, Ordering::SeqCst);
         let mutex = TimedMutex::new("test.off", 0u32);
-        *mutex.lock_into(Location::caller(), None, test_clock) += 1;
-        assert_eq!(*mutex.lock_into(Location::caller(), None, test_clock), 1);
+        *mutex.lock_into(Location::caller(), None, TEST) += 1;
+        assert_eq!(*mutex.lock_into(Location::caller(), None, TEST), 1);
         assert!(seen("test.off").is_empty());
         // Untimed, a lock does not even read the clock.
         assert_eq!(READS.load(Ordering::SeqCst), 0);

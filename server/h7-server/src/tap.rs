@@ -438,11 +438,14 @@ pub fn trace_to_dir() -> Option<JoinHandle<()>> {
 struct Subscriber {
     receiver: broadcast::Receiver<Arc<TapRecord>>,
     counted: Vec<&'static AtomicUsize>,
+    /// When it started, in Unix microseconds.
+    since_us: u64,
 }
 
 impl Subscriber {
     /// A tapper wanting `filter`'s kinds; `None`: no opt-in kinds.
     fn new(filter: Option<&TapFilter>) -> Subscriber {
+        let since_us = now_us();
         TAPPERS.fetch_add(1, Ordering::Relaxed);
         let mut counted: Vec<&'static AtomicUsize> = Vec::new();
         let wire = filter.is_none_or(|f| {
@@ -468,7 +471,15 @@ impl Subscriber {
         Subscriber {
             receiver: bus().subscribe(),
             counted,
+            since_us,
         }
+    }
+
+    /// Whether `record` is a lock hold let go before this tapper started.
+    /// A hold let go under another is told only once the outer one is,
+    /// which may be after a new tapper started: that tapper skips it.
+    fn before_me(&self, record: &TapRecord) -> bool {
+        record.kind == TapKind::Lock && record.ts_us < self.since_us
     }
 }
 
@@ -524,7 +535,7 @@ impl Tapping {
                     }
                 };
                 if let Some(record) = &record
-                    && !filter.matches(record, Some(conn.id))
+                    && (listener.before_me(record) || !filter.matches(record, Some(conn.id)))
                 {
                     continue;
                 }
@@ -666,11 +677,15 @@ mod tests {
         assert!(!wire_tapped());
     }
 
-    /// The `lock.held` records for `lock` waiting on `listener`.
+    /// The `lock.held` records for `lock` waiting on `listener`, as its
+    /// forwarder would send them.
     fn holds_of(listener: &mut Subscriber, lock: &str) -> Vec<TapRecord> {
         let mut found = Vec::new();
         while let Ok(record) = listener.receiver.try_recv() {
-            if record.kind == TapKind::Lock && record.body["lock"] == lock {
+            if record.kind == TapKind::Lock
+                && record.body["lock"] == lock
+                && !listener.before_me(&record)
+            {
                 found.push((*record).clone());
             }
         }
@@ -702,6 +717,55 @@ mod tests {
         assert!(site.ends_with(&format!("src/tap.rs:{line}")), "{site}");
         assert!(held[0].body["hold_ns"].is_u64(), "{:?}", held[0].body);
         assert!(held[0].body["wait_ns"].is_u64(), "{:?}", held[0].body);
+    }
+
+    /// Unix time for the holds of the next test, set by it.
+    static AT_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    #[test]
+    fn a_tapper_never_gets_a_hold_let_go_before_it_started() {
+        use crate::lock_timing::{Clock, TimedMutex};
+        use std::panic::Location;
+        let _mine = counts_to_myself();
+        let clock = Clock {
+            now: std::time::Instant::now,
+            unix_us: || AT_US.load(Ordering::SeqCst),
+        };
+        let wants = TapFilter {
+            kinds: vec![TapKind::Lock],
+            ..TapFilter::default()
+        };
+        let outer = TimedMutex::new("test.boundary.outer", ());
+        let inner = TimedMutex::new("test.boundary.inner", ());
+        let mut first = Subscriber::new(Some(&wants));
+        first.since_us = 100;
+
+        let held = outer.lock_into(Location::caller(), Some(lock_held), clock);
+        // Let go under the outer hold: told only once that is let go.
+        AT_US.store(150, Ordering::SeqCst);
+        drop(inner.lock_into(Location::caller(), Some(lock_held), clock));
+        let mut second = Subscriber::new(Some(&wants));
+        second.since_us = 200;
+        AT_US.store(250, Ordering::SeqCst);
+        drop(held);
+
+        // Both are told when the outer is let go, at 250: the first tapper
+        // gets both, the second only the outer, let go after it started.
+        let names = |s: &mut Subscriber| {
+            let mut got = Vec::new();
+            while let Ok(record) = s.receiver.try_recv() {
+                if record.kind == TapKind::Lock && !s.before_me(&record) {
+                    got.push(record.body["lock"].as_str().unwrap_or("").to_string());
+                }
+            }
+            got.retain(|lock| lock.starts_with("test.boundary."));
+            got
+        };
+        assert_eq!(
+            names(&mut first),
+            ["test.boundary.inner", "test.boundary.outer"]
+        );
+        assert_eq!(names(&mut second), ["test.boundary.outer"]);
     }
 
     #[test]
