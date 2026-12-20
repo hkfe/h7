@@ -65,6 +65,11 @@ class PlanTest(unittest.TestCase):
         self.assertIn("python", runs(["server/h7-lua/src/store.rs"]))
         # and net/tests.rs (the v1 redirect and Secret host tests Net cites).
         self.assertIn("python", runs(["server/h7-server/src/net/tests.rs"]))
+        # and complete.rs (the v1 h7.complete isolation Model keeps).
+        self.assertIn("python", runs(["server/h7-claude/src/complete.rs"]))
+        # and the v1 Notify limits (notify.rs, h7-notify).
+        self.assertIn("python", runs(["server/h7-server/src/notify.rs"]))
+        self.assertIn("python", runs(["server/h7-notify/src/lib.rs"]))
         self.assertIn("python", runs(["plugin-registry/discord/plugin.toml"]))
 
     def test_every_file_the_apis_test_reads_plans_python(self):

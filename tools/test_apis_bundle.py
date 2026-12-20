@@ -939,6 +939,24 @@ class LayoutTest(unittest.TestCase):
             self.assertIn(words, spec)
         self.assertIn("h7/model_invalid", " ".join(tags("model/Model.d.luau", "declare extern type Model with")["Complete"]))
 
+    def test_model_keeps_v1_complete_isolation(self):
+        # v1 h7.complete: headless, no tools, no MCP servers, no hooks, only
+        # the user's settings, nothing saved, a time limit, 4 calls at once.
+        rust = (ROOT / "server" / "h7-claude" / "src" / "complete.rs").read_text(encoding="utf-8")
+        for words in ('"-p",', '"--tools",\n        "",', '"--strict-mcp-config",', '"--setting-sources",\n        "user",',
+                      '"--no-session-persistence",', '{"disableAllHooks":true}', "Duration::from_secs(60)",
+                      "MAX_IN_FLIGHT: usize = 4;"):
+            self.assertIn(words, rust)
+        text = (APIS / "model" / "Model.d.luau").read_text(encoding="utf-8")
+        header = " ".join(line.removeprefix("--").strip() for line in text[:text.index("--- @since")].splitlines())
+        for words in ("For every backend a call runs headless, with no tools, no MCP servers, no hooks, "
+                      "only the user's own settings (never a folder's) and nothing saved.",
+                      "At most 4 calls run at once, for all plugins together; one more fails at once with h7/too_many"):
+            self.assertIn(words, header)
+        spec = " ".join(line.strip().removeprefix("--- ") for line in block("model/Model.d.luau", "export type CompleteSpec = {"))
+        self.assertIn("Default 60000; at most 600000, else h7/model_invalid.", spec)
+        self.assertIn("h7/too_many", " ".join(tags("model/Model.d.luau", "declare extern type Model with")["Complete"]))
+
     def test_surface_keys_never_take_reserved_keys(self):
         # Input:Map and Plugins:Rebind refuse them; surfaces do too, and a
         # saver's any-key still lets quit and interrupt run.
@@ -1159,6 +1177,42 @@ class CheckMoreTest(unittest.TestCase):
     def test_stray_file_at_the_top(self):
         write(self.root, "stray.toml", "x = 1\n")
         self.assertProblem("apis/stray.toml", "only apis.toml")
+
+    def test_stray_entries_in_underscore_folders_and_examples(self):
+        write(self.root, "_docs/README.md", "# docs\n")
+        write(self.root, "_shared/old/notes.md", "notes\n")
+        write(self.root, "_test/README.md", "# test\n")
+        write(self.root, "_fail/README.md", "# fail\n")
+        write(self.root, "log/examples/notes.txt", "notes\n")
+        self.assertProblem("apis/_docs", "the only `_` folders are _fail, _shared, _test")
+        self.assertProblem("apis/_shared/old", "holds only .d.luau files")
+        self.assertProblem("apis/_test/README.md", "holds only .d.luau files")
+        self.assertProblem("apis/_fail/README.md", "holds only .luau fail fixtures")
+        self.assertProblem("apis/log/examples/notes.txt", "examples/ holds only .luau files")
+
+    def test_changelog_entry_must_be_a_level_2_heading(self):
+        write(self.root, "log/CHANGELOG.md", "# Log\n\n### [2.0.0]\n")
+        self.assertProblem("log/CHANGELOG.md", "no `## [2.0.0]` entry")
+
+    def test_since_major_must_be_the_epoch(self):
+        write(self.root, "log/Log.d.luau", LOG.replace("\t--- @scope write\n\t--- @since 2.0\n", "\t--- @scope write\n\t--- @since 9.7\n"))
+        self.assertProblem("Log.d.luau:4", "@since 9.7: the major must be the epoch, 2")
+        write(self.root, "log/Log.d.luau", LOG.replace("\t--- @scope write\n\t--- @since 2.0\n", "\t--- @scope write\n\t--- @since 1.0\n"))
+        self.assertProblem("Log.d.luau:4", "@since 1.0: the major must be the epoch, 2")
+
+    def test_since_must_not_be_later_than_the_service_version(self):
+        write(self.root, "log/Log.d.luau", LOG.replace("\t--- @scope write\n\t--- @since 2.0\n", "\t--- @scope write\n\t--- @since 2.1\n"))
+        self.assertProblem("Log.d.luau:4", "@since 2.1 is later than apis/log/service.toml version 2.0.0")
+        write(self.root, "log/service.toml", LOG_TOML.replace('version = "2.0.0"', 'version = "2.1.0"'))
+        write(self.root, "log/CHANGELOG.md", "# Log\n\n## [2.1.0]\n")
+        self.assertEqual(self.problems(), [])
+
+    def test_a_file_that_is_not_utf8_is_a_problem_line(self):
+        (self.root / "log" / "CHANGELOG.md").write_bytes(b"# Log\n\n## [2.0.0]\n\n- caf\xe9\n")
+        self.assertEqual(self.problems(), ["apis/log/CHANGELOG.md: not UTF-8"])
+        write(self.root, "log/CHANGELOG.md", "# Log\n\n## [2.0.0]\n")
+        (self.root / "log" / "Log.d.luau").write_bytes(LOG.encode("utf-8").replace(b"text", b"t\xe9xt"))
+        self.assertEqual(self.problems(), ["apis/log/Log.d.luau: not UTF-8"])
 
     def test_malformed_index(self):
         write(self.root, "apis.toml", "epoch = = 2\n")
@@ -1702,6 +1756,24 @@ class BundleTest(unittest.TestCase):
             self.assertIn(words, header)
         errors = " ".join(line.strip().removeprefix("--- ") for line in block("net/Net.d.luau", "declare extern type Net with"))
         self.assertIn("h7/perm_denied for a Secret sent to a host outside its setting's hosts", errors)
+
+    def test_notify_states_v1_limits(self):
+        # v1: 6 notes per plugin a minute; title and body cut to 120 and 400
+        # characters with an ellipsis; control characters but newline and
+        # tab dropped.
+        server = (ROOT / "server" / "h7-server" / "src" / "notify.rs").read_text(encoding="utf-8")
+        for words in ("const BURST: usize = 6;", "const WINDOW: Duration = Duration::from_secs(60);"):
+            self.assertIn(words, server)
+        lib = (ROOT / "server" / "h7-notify" / "src" / "lib.rs").read_text(encoding="utf-8")
+        for words in ("pub const MAX_TITLE: usize = 120;", "pub const MAX_BODY: usize = 400;",
+                      "!c.is_control() || *c == '\\n' || *c == '\\t'", "cut.push('\u2026');"):
+            self.assertIn(words, lib)
+        text = (APIS / "notify" / "Notify.d.luau").read_text(encoding="utf-8")
+        header = " ".join(line.removeprefix("--").strip() for line in text[:text.index("--- @since")].splitlines())
+        for words in ("Each plugin may send at most 6 notes a minute (60 s); one more fails with h7/too_many.",
+                      "H7 drops control characters but newline and tab, and cuts a title longer than 120 "
+                      "characters or a body longer than 400 to that length, the last one an ellipsis."):
+            self.assertIn(words, header)
 
     def test_mocks_can_stub_failures(self):
         # A plugin must handle a missing gh or a dead host; tests must be

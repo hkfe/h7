@@ -1,6 +1,9 @@
 --!strict
--- Notify: OS notifications. H7 rate-limits per plugin; quiet hours and when
--- to notify are the plugin's policy.
+-- Notify: OS notifications. Each plugin may send at most 6 notes a minute
+-- (60 s); one more fails with h7/too_many. H7 drops control characters but
+-- newline and tab, and cuts a title longer than 120 characters or a body
+-- longer than 400 to that length, the last one an ellipsis. Quiet hours and
+-- when to notify are the plugin's policy.
 
 --- @since 2.0
 export type Note = {

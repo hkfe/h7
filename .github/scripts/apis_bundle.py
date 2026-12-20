@@ -35,12 +35,15 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 STRICT = "--!strict"
 # The names a service folder may hold besides its .d.luau files.
 SERVICE_ENTRIES = {"examples", "service.toml", "CHANGELOG.md"}
+# The `_` folders at the top of apis/: shared definitions, the test harness
+# and the fixtures that must not type-check.
+UNDERSCORE_FOLDERS = {"_shared", "_test", "_fail"}
 SUFFIX = ".d.luau"
 APIS = Path(__file__).resolve().parent.parent.parent / "apis"
 # `--- @scope <name>` or `--- @scope <key>.<name>`, then optionally ` if <when>`.
 SCOPE_TAG = re.compile(r"^\s*--- @scope ([a-z_]+)(?:\.([a-z_]+))?(?: if \S.*)?$")
 SIGNAL_TAG = re.compile(r"^\s*--- @signal$")
-SINCE_TAG = re.compile(r"^\s*--- @since \d+\.\d+$")
+SINCE_TAG = re.compile(r"^\s*--- @since (\d+)\.(\d+)$")
 # A member of a `declare extern type ... with` block, at any indentation,
 # with or without a `read` or `write` modifier.
 MEMBER = re.compile(r"^\s*(?:(?:read|write)\s+)?(function\s+)?([A-Za-z_]\w*)\s*[:(]")
@@ -86,9 +89,20 @@ class Service:
     set: str
 
 
+def read_text(path: Path) -> str:
+    """The file as UTF-8 text; ApisError naming it if it is not."""
+    try:
+        return path.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        # Named from the apis/ folder: the nearest one holding apis.toml.
+        root = next((parent for parent in path.parents if (parent / "apis.toml").is_file()), None)
+        rel = f"apis/{path.relative_to(root).as_posix()}" if root else path.name
+        raise ApisError(f"{rel}: not UTF-8") from None
+
+
 def load_toml(path: Path) -> dict:
     try:
-        return tomllib.loads(path.read_text(encoding="utf-8"))
+        return tomllib.loads(read_text(path))
     except FileNotFoundError:
         raise ApisError(f"{path.name}: missing") from None
     except tomllib.TOMLDecodeError as err:
@@ -335,7 +349,7 @@ def _check(apis: Path) -> list[str]:
         changelog = apis / svc.key / "CHANGELOG.md"
         if not exact_case(apis, changelog):
             problems.append(f"{where}/CHANGELOG.md: missing")
-        elif f"## [{version}]" not in changelog.read_text(encoding="utf-8"):
+        elif not re.search(rf"^## \[{re.escape(version)}\]", read_text(changelog), re.M):
             problems.append(f"{where}/CHANGELOG.md: no `## [{version}]` entry for the version in service.toml")
     for folder in sorted((p for p in apis.iterdir() if p.is_dir()), key=lambda p: p.name):
         if not folder.name.startswith("_") and folder.name not in keys:
@@ -389,7 +403,7 @@ def _check(apis: Path) -> list[str]:
         if not exact_case(apis, path):
             problems.append(f"apis/{rel}: missing")
             continue
-        text = path.read_text(encoding="utf-8")
+        text = read_text(path)
         if text.splitlines()[:1] != [STRICT]:
             problems.append(f"apis/{rel}: the first line must be {STRICT}")
         for number, line in enumerate(code_lines(text), 1):
@@ -402,23 +416,36 @@ def _check(apis: Path) -> list[str]:
         if exact_case(apis, apis / rel):
             problems.extend(check_file(apis, apis / rel, "", scopes, set()))
     for path in example_files(apis) + fail_files(apis):
-        if path.read_text(encoding="utf-8").splitlines()[:1] != [STRICT]:
+        if read_text(path).splitlines()[:1] != [STRICT]:
             problems.append(f"apis/{path.relative_to(apis).as_posix()}: the first line must be {STRICT}")
     for path in fail_files(apis):
-        if not EXPECT.search(path.read_text(encoding="utf-8")):
+        if not EXPECT.search(read_text(path)):
             problems.append(f"apis/{path.relative_to(apis).as_posix()}: needs an `-- expect: <error text>` line")
     return problems
 
 
 def stray_entries(apis: Path, listed: list[Service], top: set[str]) -> list[str]:
-    """Files at the top other than apis.toml, and entries in a service folder
-    other than SERVICE_ENTRIES and .d.luau files. Luau files and wrong-case
-    spellings are reported elsewhere."""
+    """Files at the top other than apis.toml; `_` folders other than
+    UNDERSCORE_FOLDERS; in those, anything but definition files (.luau files
+    in _fail) or a subfolder; entries in a service folder other than
+    SERVICE_ENTRIES and .d.luau files; in examples/, anything but .luau
+    files. Luau files and wrong-case spellings are reported elsewhere."""
     problems = []
     folded_top = {name.lower() for name in top}
     for path in sorted(apis.iterdir(), key=lambda p: p.name):
         if path.is_file() and path.name.lower() not in folded_top and not path.name.casefold().endswith(".luau"):
             problems.append(f"apis/{path.name}: only apis.toml and folders sit at the top of apis/")
+        if not path.is_dir() or not path.name.startswith("_"):
+            continue
+        if path.name.lower() not in {name.lower() for name in UNDERSCORE_FOLDERS}:
+            problems.append(f"apis/{path.name}: the only `_` folders are {', '.join(sorted(UNDERSCORE_FOLDERS))}")
+            continue
+        fail = path.name.lower() == "_fail"
+        for entry in sorted(path.iterdir(), key=lambda p: p.name):
+            if entry.is_file() and entry.name.casefold().endswith(".luau" if fail else SUFFIX):
+                continue
+            problems.append(f"apis/{path.name}/{entry.name}: apis/{path.name}/ holds only "
+                            f"{'.luau fail fixtures' if fail else SUFFIX + ' files'}, no other files or folders")
     folded = {name.lower() for name in SERVICE_ENTRIES}
     for svc in listed:
         folder = apis / svc.key
@@ -430,6 +457,12 @@ def stray_entries(apis: Path, listed: list[Service], top: set[str]) -> list[str]
                 continue
             problems.append(f"apis/{svc.key}/{name}: a service folder holds only its .d.luau files, "
                             f"{', '.join(sorted(SERVICE_ENTRIES))}")
+        for examples in (p for p in folder.iterdir() if p.is_dir() and p.name.lower() == "examples"):
+            for path in sorted(examples.iterdir(), key=lambda p: p.name):
+                if path.is_file() and path.name.casefold().endswith(".luau"):
+                    continue
+                problems.append(f"apis/{svc.key}/{examples.name}/{path.name}: examples/ holds only .luau files, "
+                                f"no other files or folders")
     return problems
 
 
@@ -609,19 +642,23 @@ def check_tags(apis: Path, svc: Service, scopes: dict[str, set[str]]) -> list[st
     used: set[str] = set()
     for path in service_files(apis, svc):
         if path.is_file():
-            problems.extend(check_file(apis, path, svc.key, scopes, used))
+            problems.extend(check_file(apis, path, svc.key, scopes, used, svc.version))
     for name in sorted(scopes.get(svc.key, set()) - used):
         problems.append(f"apis/{svc.key}: scope or parameter {name!r} has no `--- @scope {name}` on any member")
     return problems
 
 
-def check_file(apis: Path, path: Path, key: str, scopes: dict[str, set[str]], used: set[str]) -> list[str]:
+def check_file(apis: Path, path: Path, key: str, scopes: dict[str, set[str]], used: set[str],
+               version: str = "") -> list[str]:
     """The doc tags of one file. Every member of a `declare extern type` has
-    `--- @since <version>` (an overload may share the one above it), a
+    `--- @since <version>` (an overload may share the one above it) whose
+    major is the epoch and, in a service, no later than its version; a
     member has @signal exactly when it is a Signal, and every tag sits in a
     member's doc comment. Adds the scopes of `key` it names to used."""
     problems = []
     rel = path.relative_to(apis).as_posix()
+    epoch = index(apis).get("epoch")
+    current = tuple(int(n) for n in version.split(".")[:2]) if re.fullmatch(r"\d+\.\d+\.\d+", version) else None
     in_type = False
     tagged_signal = 0
     since = False
@@ -634,7 +671,7 @@ def check_file(apis: Path, path: Path, key: str, scopes: dict[str, set[str]], us
         if tagged_signal:
             problems.append(f"apis/{rel}:{tagged_signal}: @signal is not in the doc comment of a member")
 
-    lines = code_lines(path.read_text(encoding="utf-8"))
+    lines = code_lines(read_text(path))
     depth = 0  # brackets a member left open: its later lines are not members
     for number, line in enumerate(lines, 1):
         if depth > 0:
@@ -659,8 +696,14 @@ def check_file(apis: Path, path: Path, key: str, scopes: dict[str, set[str]], us
         elif SIGNAL_TAG.match(line):
             tagged_signal = number
         elif "@since" in line:
-            if not SINCE_TAG.match(line):
+            tag = SINCE_TAG.match(line)
+            if not tag:
                 problems.append(f"apis/{rel}:{number}: write `--- @since <major>.<minor>`")
+            elif int(tag.group(1)) != epoch:
+                problems.append(f"apis/{rel}:{number}: @since {tag.group(1)}.{tag.group(2)}: the major must be the epoch, {epoch}")
+            elif current and (int(tag.group(1)), int(tag.group(2))) > current:
+                problems.append(f"apis/{rel}:{number}: @since {tag.group(1)}.{tag.group(2)} is later than "
+                                f"apis/{key}/service.toml version {version}")
             since = True
         elif member:
             # A member split after its colon (its type is on the next line),
@@ -703,7 +746,7 @@ def bracket_depth(line: str) -> int:
 def bundle(apis: Path, test: bool = False) -> str:
     parts = [STRICT, "-- Made from apis/ by .github/scripts/apis_bundle.py. Do not edit."]
     for path in bundle_files(apis, test):
-        lines = path.read_text(encoding="utf-8").splitlines()
+        lines = read_text(path).splitlines()
         if lines[:1] == [STRICT]:
             lines = lines[1:]
         parts.append("")
@@ -765,7 +808,7 @@ def test_only_probes(apis: Path) -> list[tuple[str, str]]:
         path = apis / rel
         if not path.is_file():
             continue
-        for line in code_lines(path.read_text(encoding="utf-8")):
+        for line in code_lines(read_text(path)):
             value, kind = TEST_GLOBAL.match(line), TEST_TYPE.match(line)
             if value:
                 name = value.group(1) or value.group(2)
@@ -826,7 +869,7 @@ def analyze(lsp: str, apis: Path, out: Path) -> list[str]:
             if code == 0 or not any(path.name in line and f"'{name}'" in line for line in lines):
                 failures.append(f"{name} is known with h7.d.luau: the author bundle has a test-only name\n{output}")
     for path in fail_files(apis):
-        expect = EXPECT.search(path.read_text(encoding="utf-8"))
+        expect = EXPECT.search(read_text(path))
         code, output = run_lsp(lsp, test, [path])
         if code == 0 or not expect or expect.group(1).strip() not in output:
             failures.append(f"apis/_fail/{path.name} should fail with {expect.group(1).strip() if expect else '?'!r}:\n{output}")

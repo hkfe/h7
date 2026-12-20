@@ -1,6 +1,10 @@
 --!strict
 -- Model: one-off completions outside any thread, run with the user's own
--- backend CLI, no tools. Any model; no cap. Every call's tokens and cost are
+-- backend CLI (v1 h7.complete). For every backend a call runs headless,
+-- with no tools, no MCP servers, no hooks, only the user's own settings
+-- (never a folder's) and nothing saved. At most 4 calls run at once, for
+-- all plugins together; one more fails at once with h7/too_many, before any
+-- CLI starts. Any model; no spending cap. Every call's tokens and cost are
 -- recorded under the plugin and shown in /usage.
 
 --- @since 2.0
@@ -17,7 +21,8 @@ export type CompleteSpec = {
 	--- uses, else "claude".
 	Backend: string?,
 	MaxTokens: number?,
-	--- Default 60000.
+	--- Default 60000; at most 600000, else h7/model_invalid. Writing the
+	--- prompt counts.
 	TimeoutMs: number?,
 }
 
@@ -35,7 +40,7 @@ export type ModelInfo = { Id: string, Alias: string?, Label: string, Backend: st
 
 declare extern type Model with
 	--- Errors: h7/model_invalid, h7/model_failed, h7/model_timeout,
-	--- h7/limited (plan limit hit).
+	--- h7/too_many (4 calls already running), h7/limited (plan limit hit).
 	--- @since 2.0
 	function Complete(self, spec: CompleteSpec): Future<Answer>
 	--- Models the backends offer.
