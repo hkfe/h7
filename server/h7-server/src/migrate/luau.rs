@@ -2132,6 +2132,7 @@ mod tests {
             edits: Vec::new(),
             todos: BTreeSet::new(),
             scopes: Vec::new(),
+            palettes: Vec::new(),
             found: Found::default(),
         };
         r.edit(10, 14, "g(z)");
