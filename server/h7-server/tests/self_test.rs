@@ -180,7 +180,9 @@ fn a_server_that_cannot_listen_fails_and_leaves_nothing() {
 
 /// The updater's own self-test (`tools/h7up`, as `h7 update` runs it) on
 /// this h7-server, copied into a version folder of an H7 home: it passes,
-/// and the H7 home it runs with (`H7_HOME`) is left as it was.
+/// and the H7 home it runs with (`H7_HOME`) and its Claude folder are left
+/// as they were. As in [`run_self_test`], a fake `claude` comes first on
+/// `PATH`, never the real one.
 #[test]
 fn h7_update_self_tests_this_server() {
     // On Windows `python3` can be the Store's stand-in, which opens a window.
@@ -201,10 +203,16 @@ fn h7_update_self_tests_this_server() {
     let temp = short_tempdir();
     let install = temp.path().join("install");
     let live = temp.path().join("live");
+    let claude = temp.path().join("claude");
     let suffix = std::env::consts::EXE_SUFFIX;
     let version = install.join("versions").join("new");
     fs::create_dir_all(&version).unwrap();
     fs::create_dir(&live).unwrap();
+    fs::create_dir(&claude).unwrap();
+    let bin = support::fake_tools(temp.path(), &["claude"]);
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let path =
+        std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&path))).unwrap();
     fs::copy(
         env!("CARGO_BIN_EXE_h7-server"),
         version.join(format!("h7-server{suffix}")),
@@ -223,6 +231,8 @@ fn h7_update_self_tests_this_server() {
         .arg(&tools)
         .arg(&install)
         .env("H7_HOME", &live)
+        .env("CLAUDE_CONFIG_DIR", &claude)
+        .env("PATH", path)
         .output()
         .unwrap();
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -231,5 +241,6 @@ fn h7_update_self_tests_this_server() {
     assert!(stdout.contains("self-test passed"), "{stdout}");
     assert!(stdout.contains("self-test ok"), "{stdout}");
     assert!(is_empty(&live));
+    assert!(is_empty(&claude));
     assert!(version.join(format!("h7-server{suffix}")).is_file());
 }

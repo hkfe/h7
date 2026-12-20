@@ -6,6 +6,7 @@ user's PATH and ~/.h7 are never touched."""
 from __future__ import annotations
 
 import contextlib
+import errno
 import io
 import json
 import os
@@ -847,6 +848,49 @@ class UpdateTest(Case):
         self.assertEqual(w.run("update"), 0, w.text())
         self.assertNotIn("build two", w.log_lines())
 
+    def test_another_update_never_moves_the_clone_during_a_build(self):
+        # It fast-forwarded the clone while this one built: the build took
+        # the new files under the old commit's name.
+        w = self.w
+        two = w.push("two")
+        building, other_waits = threading.Event(), threading.Event()
+        real, calls = w.system.stream, []
+
+        def stream(*args, **kwargs):
+            calls.append(1)
+            if len(calls) == 1:
+                building.set()
+                other_waits.wait(10)
+            return real(*args, **kwargs)
+
+        w.system.stream = stream
+        outs: dict = {"a": [], "b": []}
+        codes = {}
+
+        def update(key, say):
+            codes[key] = cli.run(["update"], w.system, say, lambda q: False)
+
+        def say_b(line):
+            outs["b"].append(line)
+            if "waiting for another h7 update" in line:
+                other_waits.set()
+
+        a = threading.Thread(target=update, args=("a", outs["a"].append))
+        a.start()
+        self.assertTrue(building.wait(30))
+        three = w.push("three")
+        b = threading.Thread(target=update, args=("b", say_b))
+        b.start()
+        other_waits.wait(10)
+        other_waits.set()
+        a.join(60)
+        b.join(60)
+        self.assertEqual(codes, {"a": 0, "b": 0}, outs)
+        built_two = w.home / "versions" / f"0.2.0-{two[:7]}" / f"h7-server{EXE}"
+        self.assertEqual(built_two.read_text().strip(), "two")
+        self.assertEqual(w.in_use(), f"0.2.0-{three[:7]}")
+        self.assertEqual(w.state()["previous"], [f"0.2.0-{two[:7]}"])
+
 
 class _QuietSystem(core.System):
     """Every version passes its self-test; no server runs."""
@@ -1020,8 +1064,11 @@ class PiecesTest(unittest.TestCase):
             home.save(core.State(current="A"))
             first, second = home.load(), home.load()
             system = _QuietSystem()
-            core.switch(home, first, "B", system, lambda _: None)
-            core.switch(home, second, "B", system, lambda _: None)
+            with unittest.mock.patch.object(core, "stop_server", wraps=core.stop_server) as stop:
+                core.switch(home, first, "B", system, lambda _: None)
+                core.switch(home, second, "B", system, lambda _: None)
+            # The second finds B in use: its server keeps running.
+            self.assertEqual(stop.call_count, 1)
             self.assertEqual(home.load().previous, ["A"])
             self.assertTrue(home.complete("A"))
 
@@ -1072,6 +1119,99 @@ class PiecesTest(unittest.TestCase):
             self.assertEqual(home.in_use(), "A")
             self.assertEqual(home.load().previous, [built])
             self.assertTrue(home.complete(built))
+
+    def test_two_updates_to_one_build_stop_the_server_once(self):
+        # Both read install.json before either switched: the second must
+        # find the build in use, not stop the server it just started.
+        with tempfile.TemporaryDirectory() as tmp:
+            home = core.Home(Path(tmp) / "home")
+            home.folder("A").mkdir(parents=True)
+            for exe in ("h7", "h7-server"):
+                (home.folder("A") / (exe + EXE)).write_text("")
+            home.link("A")
+            home.save(core.State(current="A"))
+            building, other_waits = threading.Event(), threading.Event()
+            built = core.Build("0.3.0", "c" * 40)
+
+            class Slow:
+                def describe(self):
+                    return built
+
+                def stage(self, folder, say):
+                    building.set()
+                    other_waits.wait(10)
+                    for exe in ("h7", "h7-server"):
+                        (folder / (exe + EXE)).write_text("")
+                    return built
+
+            first, second = home.load(), home.load()
+            said, errors = [], []
+
+            def update(state, say):
+                try:
+                    cli.deploy(home, state, Slow(), _QuietSystem(), say, 1.0)
+                except Exception as e:  # noqa: BLE001
+                    errors.append(repr(e))
+
+            def say_second(line):
+                said.append(line)
+                if "waiting for another h7 update" in line:
+                    other_waits.set()
+
+            with unittest.mock.patch.object(core, "stop_server", wraps=core.stop_server) as stop:
+                a = threading.Thread(target=update, args=(first, lambda _: None))
+                a.start()
+                self.assertTrue(building.wait(10))
+                b = threading.Thread(target=update, args=(second, say_second))
+                b.start()
+                b.join(30)
+                a.join(30)
+            self.assertEqual(errors, [])
+            self.assertEqual(stop.call_count, 1)
+            self.assertIn(f"{built.name} is installed already; h7-server keeps running", said)
+            state = home.load()
+            self.assertEqual((home.in_use(), state.current, state.previous), (built.name, built.name, ["A"]))
+
+    def test_a_home_that_cannot_be_locked_fails_at_once(self):
+        # Not another update: no lock works there (a file system without
+        # locks). It used to wait five minutes, then blame another update.
+        target = "msvcrt.locking" if WINDOWS else "fcntl.flock"
+        with tempfile.TemporaryDirectory() as tmp:
+            home = core.Home(Path(tmp) / "home")
+            said = []
+            started = time.monotonic()
+            with unittest.mock.patch(target, side_effect=OSError(errno.ENOLCK, "No locks available")):
+                with self.assertRaises(core.Failure) as caught:
+                    with home.update_lock(said.append, timeout=30):
+                        pass
+            self.assertIn("cannot lock", str(caught.exception))
+            self.assertLess(time.monotonic() - started, 5)
+            self.assertEqual(said, [])
+
+    def test_no_room_for_the_self_tests_output_keeps_the_build(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = core.Home(Path(tmp) / "home")
+            for v in ("A", "B"):
+                home.folder(v).mkdir(parents=True)
+                for exe in ("h7", "h7-server"):
+                    (home.folder(v) / (exe + EXE)).write_text("")
+            home.link("A")
+
+            class Full(core.System):
+                def run(self, argv, *args, **kwargs):
+                    return subprocess.CompletedProcess(argv, 0, "h7-server x\n", "")
+
+                def scratch(self, home):
+                    tmp = super().scratch(home)
+                    # out.txt cannot be made (as on a full disk).
+                    (tmp / "out.txt").mkdir()
+                    return tmp
+
+            with self.assertRaises(core.Failure) as caught:
+                core.self_test(home, core.State(current="A"), "B", Full({}), lambda _: None)
+            self.assertIn("cannot self-test B", str(caught.exception))
+            self.assertIn("H7 stays on A", str(caught.exception))
+            self.assertTrue(home.complete("B"))
 
     def test_a_new_build_is_renamed_in_once_nothing_holds_it(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -439,6 +439,25 @@ class ReleaseUpdateTest(ReleaseCase):
         self.assertIn("up to date", self.text())
         self.assertEqual(self.state()["channel"], "pre")
 
+    def test_switching_channel_never_undoes_a_rollback_that_just_finished(self):
+        self.github.publish("0.2.1")
+        self.assertEqual(self.run_update(), 0, self.text())
+        self.system.env["H7_UPDATE_EXE"] = str(self.home / "versions" / "0.2.1" / f"h7{EXE}")
+        real = release.Releases.latest
+
+        def latest(releases, channel):
+            # Another h7 update --rollback finishes while this one asks GitHub.
+            done = cli.run(["update", "--rollback"], self.system, lambda _: None, lambda q: False)
+            self.assertEqual(done, 0)
+            return real(releases, channel)
+
+        with unittest.mock.patch.object(release.Releases, "latest", latest):
+            self.assertEqual(self.run_update("--channel", "pre"), 0, self.text())
+        self.assertIn("up to date", self.text())
+        state = self.state()
+        self.assertEqual((state["current"], state["previous"], state["channel"]), ("0.2.0", ["0.2.1"], "pre"))
+        self.assertEqual(self.in_use(), "0.2.0")
+
     def test_a_pull_request_preview_and_back(self):
         self.github.publish("0.2.1")
         self.assertEqual(self.run_update(), 0, self.text())
@@ -615,6 +634,40 @@ class InstallArchiveTest(ReleaseCase):
         self.assertIn("0.3.0 \u2192 0.3.1", self.text())
         self.assertEqual(self.run_update(), 0, self.text())
         self.assertEqual((self.state()["current"], self.state()["previous"]), ("0.3.1", ["0.3.0"]))
+
+    def test_seeds_under_the_update_lock(self):
+        # An older update must not seed its plugins after a newer one.
+        held = []
+        real = core.seed
+
+        def seed(home, name, system, say):
+            held.append(os.path.normcase(os.path.abspath(home.path)) in core._held_locks())
+            real(home, name, system, say)
+
+        archive, sums = self.write_archive("0.3.0")
+        self.github.publish("0.3.1")
+        with unittest.mock.patch.object(core, "seed", seed):
+            self.assertEqual(self.install(str(archive), "--sums", str(sums), "--no-path"), 0, self.text())
+            self.assertEqual(self.run_update(), 0, self.text())
+        self.assertEqual(held, [True, True])
+
+    def test_the_version_in_use_is_never_replaced_untested(self):
+        archive, sums = self.write_archive("0.3.0")
+        self.assertEqual(self.install(str(archive), "--sums", str(sums), "--no-path"), 0, self.text())
+        folder = self.home / "versions" / "0.3.0"
+        # Not a whole build, and the server may run from it: left alone.
+        (folder / "build.json").unlink()
+        self.server.write_text("listening")
+        self.assertEqual(self.install(str(archive), "--no-path"), 1, self.text())
+        self.assertIn("0.3.0 is the version in use", self.text())
+        self.assertTrue((folder / f"h7-server{EXE}").is_file())
+        self.assertEqual(self.server.read_text(), "listening")
+        # Gone altogether: put back, self-tested, and the server restarted.
+        shutil.rmtree(folder)
+        self.assertEqual(self.install(str(archive), "--no-path"), 0, self.text())
+        self.assertIn("self-testing 0.3.0", self.text())
+        self.assertIn("h7 stop 0.3.0", self.log_lines())
+        self.assertEqual(self.in_use(), "0.3.0")
 
     def test_a_bad_checksum_installs_nothing(self):
         archive, sums = self.write_archive("0.3.0", corrupt=True)

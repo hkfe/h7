@@ -158,6 +158,8 @@ def deploy(home: Home, state: State, source: Source, system: System, say: Say, t
 
 
 def _deploy(home: Home, state: State, source: Source, system: System, say: Say, timeout: float) -> str:
+    # Another update may have switched while this one waited for the lock.
+    core.refresh(home, state)
     build = source.describe()
     name = build.name
     if not build.dirty and home.complete(name) and name == home.in_use() == state.current:
@@ -370,6 +372,17 @@ def update(argv: list[str], system: System, say: Say) -> int:
             "this one builds from a clone (to try a pull request, check out its branch there)"
         )
         return 2
+    if args.check:
+        return _update_source(home, state, args, system, say)
+    # One update at a time from here: another must not move the clone (its
+    # fast-forward) while this one builds it.
+    with home.update_lock(say):
+        return _update_source(home, home.load() or state, args, system, say)
+
+
+def _update_source(home: Home, state: State, args, system: System, say: Say) -> int:
+    """Source mode: fetch, fast-forward, build, switch. All but ``--check``
+    runs under the update lock."""
     if not state.clone:
         raise Failure(f"{home.state_file} names no clone; run python install.py from your h7 clone again")
     source = Source(Path(state.clone), system)
@@ -461,18 +474,30 @@ def install_archive(argv: list[str], system: System, say: Say, ask: Ask) -> int:
     state.mode, state.channel, state.clone, state.branch = "release", args.channel, None, None
     build = core.Build(version, "")
     with home.update_lock(say):
+        folder = home.folder(build.name)
+        in_use = home.in_use() or (home.load() or state).current
+        # Replacing the folder of the version in use: its server may run
+        # from it, and a switch to the version in use tests nothing.
+        replaces_in_use = in_use is not None and core._same_folder(folder, home.folder(in_use))
+        fresh = False
         if home.complete(build.name) and home.build_of(build.name) is not None:
             say(f"{build.name} is installed already")
             name = build.name
+        elif replaces_in_use and folder.exists():
+            raise Failure(
+                f"{build.name} is the version in use, and {folder} is not a whole build. "
+                f"Nothing was changed. Run `h7 stop`, delete {folder}, then run this again."
+            )
         else:
             staged = home.staging()
             try:
-                folder = unpack_build(archive, staged / "unpacked")
-                name = home.adopt(folder, build)
+                unpacked = unpack_build(archive, staged / "unpacked")
+                name = home.adopt(unpacked, build)
             finally:
                 shutil.rmtree(staged, ignore_errors=True)
-        core.switch(home, state, name, system, say, args.timeout)
-    core.seed(home, name, system, say)
+            fresh = replaces_in_use
+        core.switch(home, state, name, system, say, args.timeout, fresh=fresh)
+        core.seed(home, name, system, say)
     say(f"installed h7 {version} ({target}) in {home.folder(name)}")
     put_on_path(home, system, say, ask, args.path, args.no_path)
     return 0
@@ -532,8 +557,12 @@ def update_release(
         say(f"H7 is up to date: {current}{latest}")
         if switching and not args.check and not adopting:
             assert state is not None
-            state.channel = channel
-            home.save(state)
+            with home.update_lock(say):
+                # Read again under the lock: a rollback may have just
+                # written it.
+                fresh = home.load() or state
+                fresh.channel = channel
+                home.save(fresh)
             say(f"h7 update follows the {channel_name(channel)} from now on")
         elif switching and not args.check:
             say(
@@ -564,7 +593,7 @@ def update_release(
             stopper = unpacked
         # Adopting, the version in use is the unpacked one, kept or not.
         core.switch(home, state, name, system, say, args.timeout, stopper, replacing=current if adopting else None)
-    core.seed(home, name, system, say)
+        core.seed(home, name, system, say)
     say(f"updated H7 to {release.version}, from {current}: {home.folder(name)}")
     number = preview_number(channel)
     if number is not None:

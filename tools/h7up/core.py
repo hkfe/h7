@@ -31,6 +31,7 @@ replace. On Windows nothing is started with a console window of its own.
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
 import json
 import os
@@ -71,6 +72,11 @@ Say = Callable[[str], None]
 
 class Failure(Exception):
     """A clear reason to stop; the message is shown as is."""
+
+
+class ScratchError(Exception):
+    """The self-test's temporary folder could not be used: no fault of the
+    build, which is kept."""
 
 
 def h7_home(env: dict[str, str]) -> Path:
@@ -259,9 +265,14 @@ class System:
         stopped. It neither runs ``claude`` nor lists the user's chats (see
         ``scratch``). The caller deletes ``tmp``, with whatever a server
         that was killed left in it. Returns whether it passed, and what it
-        said or what went wrong."""
+        said or what went wrong. Raises ``ScratchError`` when ``tmp`` takes
+        no file for its output (a full disk)."""
         home = tmp / "home"
-        with open(tmp / "out.txt", "w+b") as out:
+        try:
+            out = open(tmp / "out.txt", "w+b")
+        except OSError as e:
+            raise ScratchError(f"cannot write {tmp / 'out.txt'}: {e}") from e
+        with out:
             proc = subprocess.Popen(
                 [find_program(server[0], self.env), *server[1:], "--self-test", str(tmp)],
                 env=self.scratch_env(tmp),
@@ -696,7 +707,7 @@ class Home:
         try:
             deadline = time.monotonic() + timeout
             waiting = False
-            while not _try_lock(fd):
+            while not self._try_lock(fd):
                 if time.monotonic() >= deadline:
                     raise Failure(
                         f"another h7 update in {self.path} did not finish within {timeout:g} seconds. "
@@ -714,6 +725,12 @@ class Home:
                 _unlock(fd)
         finally:
             os.close(fd)
+
+    def _try_lock(self, fd: int) -> bool:
+        try:
+            return _try_lock(fd)
+        except OSError as e:
+            raise Failure(f"cannot lock {self.path / 'update.lock'}: {e}. Nothing was switched.") from e
 
     def discard(self, name: str) -> None:
         """Deletes ``versions/<name>``. It is first moved out of the way
@@ -758,23 +775,32 @@ def _held_locks() -> set[str]:
 def _try_lock(fd: int) -> bool:
     """Takes the lock on ``fd`` if it is free (``LockFileEx`` on its first
     byte on Windows, ``flock`` elsewhere: both held per open file, so also
-    against another thread of this process)."""
-    if WINDOWS:
-        import msvcrt
-
-        os.lseek(fd, 0, os.SEEK_SET)
-        try:
-            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
-        except OSError:
-            return False
-        return True
-    import fcntl
-
+    against another thread of this process). Raises ``OSError`` when the
+    file cannot be locked at all."""
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        return False
+        if WINDOWS:
+            import msvcrt
+
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as e:
+        if e.errno in _LOCK_BUSY:
+            return False
+        raise
     return True
+
+
+#: What a lock another update holds fails with (``msvcrt.locking`` says
+#: EACCES or EDEADLOCK, ``flock`` EWOULDBLOCK).
+_LOCK_BUSY = {
+    getattr(errno, name)
+    for name in ("EACCES", "EAGAIN", "EWOULDBLOCK", "EDEADLK", "EDEADLOCK")
+    if hasattr(errno, name)
+}
 
 
 def _unlock(fd: int) -> None:
@@ -869,6 +895,8 @@ def self_test(
             detail = f"`h7-server --version` failed: {said}"
         else:
             passed, detail = system.self_test(server, SELF_TEST_TIMEOUT, tmp)
+    except ScratchError as e:
+        raise Failure(f"cannot self-test {name}: {e}. Nothing was switched: H7 stays on {old}.") from e
     except subprocess.TimeoutExpired:
         detail = f"`h7-server --version` did not answer within {SELF_TEST_TIMEOUT:g} seconds"
     except OSError as e:
@@ -884,6 +912,18 @@ def self_test(
     if not any(_same_folder(home.folder(name), folder) for folder in kept):
         home.discard(name)
     raise Failure(f"{name} failed its self-test ({detail}). Nothing was switched: H7 stays on {old}.")
+
+
+def refresh(home: Home, state: State) -> None:
+    """Sets what a switch writes into ``state`` (the version in use, the
+    previous one, and what was built) from ``install.json`` as it is now,
+    keeping the rest (how H7 is installed: what the caller set). Called
+    under the update lock: another update may have switched since
+    ``state`` was read."""
+    saved = home.load()
+    if saved is not None:
+        state.current, state.previous = saved.current, saved.previous
+        state.version, state.commit, state.dirty = saved.version, saved.commit, saved.dirty
 
 
 def _same_folder(a: Path, b: Path) -> bool:
@@ -904,14 +944,17 @@ def switch(
     timeout: float = STOP_TIMEOUT,
     stopper: Optional[Path] = None,
     replacing: Optional[str] = None,
+    fresh: bool = False,
 ) -> None:
     """Self-tests ``name`` when it replaces another version, then stops the
     server, points ``bin/`` at ``name``, keeps the version it replaces as the
     previous one and deletes the others. ``replacing`` is the version in use
-    when the home records none (an unpacked archive H7 runs from). It
+    when the home records none (an unpacked archive H7 runs from).
+    ``fresh``: the folder of ``name`` was just put in place, so it is tested
+    and the server stopped even when ``name`` is the version in use. It
     holds the home's update lock throughout."""
     with home.update_lock(say):
-        _switch(home, state, name, system, say, timeout, stopper, replacing)
+        _switch(home, state, name, system, say, timeout, stopper, replacing, fresh)
 
 
 def _switch(
@@ -923,16 +966,18 @@ def _switch(
     timeout: float,
     stopper: Optional[Path],
     replacing: Optional[str],
+    fresh: bool,
 ) -> None:
     # Read again under the lock: another update may have switched since
     # ``state`` was read, and its previous version must not be lost.
-    saved = home.load()
-    if saved is not None:
-        state.current, state.previous = saved.current, saved.previous
+    refresh(home, state)
     old = home.in_use() or state.current or replacing
-    if old and old != name:
+    if old and (old != name or fresh):
         self_test(home, state, name, system, say, replacing)
-    stop_server(home, system, say, timeout, stopper)
+    # The version in use already (another update switched to it while
+    # this one waited): its server keeps running.
+    if old != name or fresh:
+        stop_server(home, system, say, timeout, stopper)
     home.link(name)
     build = home.build_of(name)
     # The branch stays the one install.py recorded: h7 update follows it.
