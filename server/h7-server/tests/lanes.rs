@@ -226,15 +226,18 @@ async fn a_claude_name_does_not_wait_for_a_folder_runtime_to_load() {
         .expect("asked to trust the folder");
     let trust = json!({"type":"ui.reply","ui_id":pick["ui_id"],"value":0});
     client.request(trust).await.unwrap();
+    // A window each: a thread keeps its folder's list, and a window's
+    // empty thread closes when it opens another.
     let dir = server.folder("chat", "text.jsonl");
+    let mut chat = connect(&server, &["lanes", "commands.claude"]).await;
     let mut sessions = Vec::new();
-    for cwd in [&other, &dir] {
-        let opened = client
+    for (window, cwd) in [(&mut client, &other), (&mut chat, &dir)] {
+        let opened = window
             .request(json!({"type":"session.open","cwd":cwd}))
             .await
             .unwrap();
         let session = opened["session"]["session_id"].clone();
-        client
+        window
             .request(json!({"type":"commands.list","cwd":cwd,"session_id":session}))
             .await
             .unwrap();
@@ -278,8 +281,7 @@ async fn a_claude_name_does_not_wait_for_a_folder_runtime_to_load() {
     }
 
     // Answered while the runtime still loads: it ends only once released.
-    client
-        .request(json!({"type":"session.send","session_id":sessions[1],
+    chat.request(json!({"type":"session.send","session_id":sessions[1],
                         "text":"/claude:compact now"}))
         .await
         .unwrap();
