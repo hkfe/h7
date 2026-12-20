@@ -60,6 +60,38 @@ pub fn on_path(name: &str, windows: bool, path: Option<OsString>) -> std::io::Re
     })
 }
 
+/// The program `program` names for a launch in `cwd` with `env`: a bare
+/// file name (`claude`, or `claude.exe` from config.toml) is the first on
+/// the launch's PATH (see [`find`]: for a bare `claude` on Windows a
+/// `claude.exe` or an npm `claude.cmd`), never one only the server's PATH
+/// has; any other is itself. A relative PATH folder is from `cwd`, as
+/// the system's own lookup takes it (a shell's, on Windows). An error if
+/// the launch's PATH has none.
+pub fn program_on(
+    program: &std::path::Path,
+    env: &BTreeMap<String, Option<String>>,
+    cwd: &std::path::Path,
+) -> std::io::Result<PathBuf> {
+    let Some(name) = (program.components().count() == 1)
+        .then(|| program.to_str())
+        .flatten()
+    else {
+        return Ok(program.to_path_buf());
+    };
+    let path = path_of(env).unwrap_or_default();
+    let cwd = std::path::absolute(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    let path = from_folder(&path, &cwd);
+    find(name, cfg!(windows), &path).ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!(
+                "{name} is not on this thread's PATH (/info shows it): close the thread \
+                 and reopen its chat from a shell where it runs"
+            ),
+        )
+    })
+}
+
 /// `path` with its relative folders made absolute from `cwd`, the folder
 /// a program runs in, as the system's own lookup takes them (on Unix an
 /// empty one is `cwd` itself; Windows skips it). For [`find`], which
@@ -67,9 +99,11 @@ pub fn on_path(name: &str, windows: bool, path: Option<OsString>) -> std::io::Re
 pub fn from_folder(path: &std::ffi::OsStr, cwd: &std::path::Path) -> OsString {
     let dirs = (std::env::split_paths(path))
         .filter(|d| !(cfg!(windows) && d.as_os_str().is_empty()))
-        .map(|d| match d.is_absolute() {
-            true => d,
-            false => cwd.join(d),
+        .map(|d| match (d.as_os_str().is_empty(), d.is_absolute()) {
+            // `cwd.join("")` would add a trailing separator.
+            (true, _) => cwd.to_path_buf(),
+            (false, true) => d,
+            (false, false) => cwd.join(d),
         });
     std::env::join_paths(dirs).unwrap_or_else(|_| path.to_os_string())
 }

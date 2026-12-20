@@ -51,12 +51,18 @@ impl CodexBackend {
     }
 
     /// `codex app-server`, in a thread's environment `env` (see
-    /// `Launch::env`): the no-browser guard comes after it.
+    /// `Launch::env`), running `program` when the launch found it
+    /// (`Launch::program`): the no-browser guard comes after it.
     fn command(
         &self,
         env: &std::collections::BTreeMap<String, Option<String>>,
+        program: Option<&Path>,
     ) -> io::Result<Command> {
-        let mut command = program_command(&self.program_in(env)?);
+        let program = match program {
+            Some(program) => program.to_path_buf(),
+            None => self.program_in(env)?,
+        };
+        let mut command = program_command(&program);
         h7_backend::proc::set_env(&mut command, env);
         command.arg("app-server").env("BROWSER", "none");
         hide_console(&mut command);
@@ -65,7 +71,7 @@ impl CodexBackend {
     }
 
     fn answers_help(&self) -> bool {
-        let Ok(mut command) = self.command(&Default::default()) else {
+        let Ok(mut command) = self.command(&Default::default(), None) else {
             return false;
         };
         let Ok(mut child) = command
@@ -135,6 +141,12 @@ impl Backend for CodexBackend {
         }
     }
 
+    /// Off the session's lock: a bare name is looked up on the launch's
+    /// PATH, its relative folders from the launch's folder.
+    fn program_for(&self, launch: &Launch) -> io::Result<Option<PathBuf>> {
+        h7_backend::proc::program_on(&self.program, &launch.env, &launch.cwd).map(Some)
+    }
+
     fn probe(&self) -> Probe {
         let available = self.answers_help();
         Probe {
@@ -167,7 +179,7 @@ impl Backend for CodexBackend {
             ));
         }
         let mut child = self
-            .command(&launch.env)?
+            .command(&launch.env, launch.program.as_deref())?
             .current_dir(&launch.cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -218,7 +230,7 @@ mod tests {
             Some("firefox".to_string()),
         )]);
         // A codex the config names: the server may have none on PATH.
-        let command = CodexBackend::new("/opt/codex").command(&env).unwrap();
+        let command = CodexBackend::new("/opt/codex").command(&env, None).unwrap();
         let browser = (command.get_envs())
             .find(|(k, _)| *k == "BROWSER")
             .and_then(|(_, v)| v);
@@ -241,8 +253,8 @@ mod tests {
         };
         let backend = CodexBackend::new("codex");
         let (a, b) = (
-            backend.command(&env(&one)).unwrap(),
-            backend.command(&env(&two)).unwrap(),
+            backend.command(&env(&one), None).unwrap(),
+            backend.command(&env(&two), None).unwrap(),
         );
         if cfg!(windows) {
             assert_eq!(a.get_program(), one.join("codex.cmd").as_os_str());
@@ -254,20 +266,50 @@ mod tests {
         // Not on the thread's PATH: on Windows an error, never a codex
         // only the server's folders have.
         let none = env(&dir.join("none"));
-        assert_eq!(backend.command(&none).is_err(), cfg!(windows));
+        assert_eq!(backend.command(&none, None).is_err(), cfg!(windows));
         // A bare file name config names: on the thread's PATH too.
         let bare = CodexBackend::new("codex.cmd");
         if cfg!(windows) {
-            let got = bare.command(&env(&two)).unwrap();
+            let got = bare.command(&env(&two), None).unwrap();
             assert_eq!(got.get_program(), two.join("codex.cmd").as_os_str());
         }
-        assert_eq!(bare.command(&none).is_err(), cfg!(windows));
+        assert_eq!(bare.command(&none, None).is_err(), cfg!(windows));
         // A program config names is run as it is.
         let named = CodexBackend::new(one.join("codex.cmd"));
         assert_eq!(
-            named.command(&env(&two)).unwrap().get_program(),
+            named.command(&env(&two), None).unwrap().get_program(),
             one.join("codex.cmd").as_os_str()
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_launch_finds_codex_in_a_relative_path_folder_and_runs_it() {
+        let dir = std::env::temp_dir().join(format!("h7-codex-rel-{}", std::process::id()));
+        let bin = dir.join("node_modules").join(".bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let file = bin.join(if cfg!(windows) { "codex.cmd" } else { "codex" });
+        std::fs::write(&file, "").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let rel = std::path::Path::new("node_modules").join(".bin");
+        let launch = Launch {
+            cwd: dir.clone(),
+            env: std::collections::BTreeMap::from([(
+                "PATH".to_string(),
+                Some(rel.to_string_lossy().into_owned()),
+            )]),
+            ..Launch::default()
+        };
+        let backend = CodexBackend::new("codex");
+        let found = backend.program_for(&launch).unwrap();
+        assert_eq!(found.as_deref(), Some(file.as_path()));
+        // The spawn runs what the launch found, without a lookup of its own.
+        let command = backend.command(&launch.env, found.as_deref()).unwrap();
+        assert_eq!(command.get_program(), file.as_os_str());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -263,8 +263,7 @@ export class App {
   private idleSent = new Set<string>()
   /** When each screen last had its `tick`. */
   private ticked = new Map<string, number>()
-  /** The folders whose theme, keys and trust question were asked for. */
-  private uiLoaded = new Set<string>()
+  private uiLoaded = false
   quit = false
   /** What takes the keys (see `front`), and the card on top, as last seen. */
   private frontKey = ""
@@ -839,11 +838,11 @@ export class App {
 
   // Sessions.
 
-  /** Folder `cwd`'s theme and keys from the server's scripts, and the question whether to trust it (its scripts, Claude settings and `.h7/env.toml`). */
-  async loadUi(cwd = this.cwd) {
-    this.uiLoaded.add(cwd)
+  /** The folder's theme and keys from the server's scripts, and the question whether to trust it (its scripts, Claude settings and `.h7/env.toml`). */
+  async loadUi() {
+    this.uiLoaded = true
     try {
-      const { pieces } = await this.server.request({ type: "ui.load", cwd })
+      const { pieces } = await this.server.request({ type: "ui.load", cwd: this.cwd })
       for (const item of pieces) this.piece({ type: "ui", ui_id: item.ui_id, piece: item.piece })
       this.changed()
     } catch {
@@ -851,10 +850,17 @@ export class App {
     }
   }
 
-  /** Opens a chat, or a new one without `chatId`. A chat in another folder asks for that folder's too, so the user is asked to trust it. */
+  /**
+   * Opens a chat, or a new one without `chatId`. A chat in another folder
+   * gets that folder's theme, keys and trust question from the server once
+   * the window is on it: a switch that fails leaves the window's as they
+   * were. A switch asked for while the window's own load is on its way
+   * overtakes this one, which then sends nothing.
+   */
   async open(chatId?: string, cwd = this.cwd) {
-    if (!this.uiLoaded.has(this.cwd)) await this.loadUi()
-    if (!this.uiLoaded.has(cwd)) await this.loadUi(cwd)
+    const n = ++this.attaches
+    if (!this.uiLoaded) await this.loadUi()
+    if (n !== this.attaches) return
     await this.attach({ type: "session.open", cwd, ...(chatId ? { chat_id: chatId } : {}) })
   }
 

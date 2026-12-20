@@ -271,16 +271,18 @@ impl ThreadEnv {
         else {
             return;
         };
-        self.vars.remove(&name);
+        // Not found: the link stays, and `/info` says so (see
+        // `describe`).
         let Ok(target) = std::fs::canonicalize(&link) else {
             return;
         };
+        self.vars.remove(&name);
         let target = plain(target);
         let Some((_, path)) = (self.vars.iter_mut()).find(|(k, _)| same_name(k, "PATH")) else {
             return;
         };
         let dirs = std::env::split_paths(path.as_str()).map(|d| {
-            let pinned = d.strip_prefix(&link).ok().map(|rest| target.join(rest));
+            let pinned = under(&d, &link).map(|rest| target.join(rest));
             pinned.unwrap_or(d)
         });
         if let Some(joined) = std::env::join_paths(dirs)
@@ -297,6 +299,21 @@ impl ThreadEnv {
             .find(|(k, _)| same_name(k, name))
             .map(|(_, v)| v.as_str())
     }
+}
+
+/// What of `dir` is under folder `base`, without case on Windows; `None`
+/// if it is not under it.
+fn under(dir: &Path, base: &Path) -> Option<PathBuf> {
+    if !cfg!(windows) {
+        return dir.strip_prefix(base).ok().map(Path::to_path_buf);
+    }
+    let dir: Vec<_> = dir.components().collect();
+    let base: Vec<_> = base.components().collect();
+    let same = |a: &std::path::Component, b: &std::path::Component| {
+        (a.as_os_str().to_string_lossy()).eq_ignore_ascii_case(&b.as_os_str().to_string_lossy())
+    };
+    (dir.len() >= base.len() && dir.iter().zip(&base).all(|(a, b)| same(a, b)))
+        .then(|| dir[base.len()..].iter().collect())
 }
 
 /// Whether folder `dir` has a `node` program this user may run.
@@ -497,8 +514,8 @@ pub fn launch(
             .filter(|_| !volta_project(cwd))
             .filter(|_| !(kept.get("PATH")).is_some_and(|p| relative_node_first(p, cwd)))
         {
-            let first = kept.volta_npm.iter().chain([node]).cloned().collect();
-            put_first(&mut out, first, server);
+            let pinned = kept.volta_npm.iter().chain([node]).cloned().collect();
+            put_before_node(&mut out, pinned, server);
         }
     }
     if let Folder::Loaded(env) = folder {
@@ -516,12 +533,34 @@ pub fn launch(
 /// with the PATH separator in it cannot go on PATH: none do then, and
 /// `/info` says why (see `describe`).
 fn put_first(out: &mut Changes, dirs: Vec<PathBuf>, server: &dyn Fn(&str) -> Option<String>) {
+    put_at(out, dirs, server, |_| 0);
+}
+
+/// [`put_first`], but just before the first PATH folder with a `node`
+/// (Volta's shims, when the thread was opened; first if none has one):
+/// the folders before it keep what they have (an `npm` of their own).
+fn put_before_node(out: &mut Changes, dirs: Vec<PathBuf>, server: &dyn Fn(&str) -> Option<String>) {
+    put_at(out, dirs, server, |path| {
+        (path.iter().position(|d| d.is_absolute() && has_node(d))).unwrap_or(0)
+    });
+}
+
+/// Puts `dirs` on the PATH of `out` (else the server's) at the place
+/// `at` picks in it (see [`put_first`]).
+fn put_at(
+    out: &mut Changes,
+    dirs: Vec<PathBuf>,
+    server: &dyn Fn(&str) -> Option<String>,
+    at: impl Fn(&[PathBuf]) -> usize,
+) {
     let (key, base) = match lookup(out, "PATH") {
         Some((k, v)) => (k.to_string(), v.clone()),
         None => ("PATH".to_string(), server("PATH")),
     };
-    let rest = base.iter().flat_map(std::env::split_paths);
-    let joined = std::env::join_paths(dirs.into_iter().chain(rest))
+    let mut path: Vec<PathBuf> = base.iter().flat_map(std::env::split_paths).collect();
+    let rest = path.split_off(at(&path));
+    path.extend(dirs.into_iter().chain(rest));
+    let joined = std::env::join_paths(path)
         .ok()
         .and_then(|p| p.into_string().ok());
     if let Some(joined) = joined {
@@ -1167,6 +1206,67 @@ mod tests {
     }
 
     #[test]
+    fn voltas_pins_go_just_before_its_shims() {
+        let (_dir, root) = real_temp();
+        let home = root.join("volta");
+        let v20 = volta_default_is(&home, "20.11.0");
+        let shims = home.join("bin");
+        node_in(&shims);
+        // A folder before the shims with an npm of its own and no node.
+        let tools = root.join("tools");
+        std::fs::create_dir_all(&tools).unwrap();
+        std::fs::write(tools.join("npm"), "").unwrap();
+        let path = joined(&[tools.to_str().unwrap(), shims.to_str().unwrap(), "/usr/bin"]);
+        let kept = ThreadEnv::capture(shell(&[
+            ("PATH", path.as_str()),
+            ("VOLTA_HOME", home.to_str().unwrap()),
+        ]));
+        let out = launch(Some(&kept), &Folder::None, &root, &bare);
+        let want = joined(&[
+            tools.to_str().unwrap(),
+            v20.to_str().unwrap(),
+            shims.to_str().unwrap(),
+            "/usr/bin",
+        ]);
+        assert_eq!(out["PATH"].as_deref(), Some(want.as_str()));
+    }
+
+    #[test]
+    fn an_fnm_link_that_cannot_be_read_stays_and_info_says_so() {
+        let (_dir, root) = real_temp();
+        let link = root.join("fnm_multishells/123_456");
+        let bin = link.join("bin");
+        let path = joined(&[bin.to_str().unwrap(), "/usr/bin"]);
+        let kept = ThreadEnv::capture(shell(&[
+            ("PATH", path.as_str()),
+            ("FNM_MULTISHELL_PATH", link.to_str().unwrap()),
+        ]));
+        assert_eq!(kept.get("PATH"), Some(path.as_str()));
+        assert_eq!(kept.get("FNM_MULTISHELL_PATH"), link.to_str());
+        let out = launch(Some(&kept), &Folder::None, &root, &bare);
+        let lines = describe(Some(&kept), &out, &Folder::None, &root, &bare);
+        assert!(
+            lines.iter().any(|l| l.starts_with("fnm: not pinned")),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn a_folder_under_another_is_told_without_case_on_windows() {
+        let base = Path::new(if cfg!(windows) {
+            r"C:\Fnm\1_2"
+        } else {
+            "/fnm/1_2"
+        });
+        let dir = base.join("bin");
+        assert_eq!(under(&dir, base), Some(PathBuf::from("bin")));
+        let lower = PathBuf::from(base.to_string_lossy().to_lowercase()).join("bin");
+        let want = cfg!(windows).then(|| PathBuf::from("bin"));
+        assert_eq!(under(&lower, base), want);
+        assert_eq!(under(Path::new("/other/bin"), base), None);
+    }
+
+    #[test]
     fn a_relative_folder_with_node_before_voltas_shims_wins() {
         let (_dir, root) = real_temp();
         let home = root.join("volta");
@@ -1180,12 +1280,18 @@ mod tests {
             ("VOLTA_HOME", home.to_str().unwrap()),
         ]));
         assert!(kept.volta_node.is_some());
-        // A project without a Node of its own there: Volta's default.
+        // A project without a Node of its own there: Volta's default,
+        // just before the shims.
         let work = root.join("work");
         std::fs::create_dir_all(&work).unwrap();
         let out = launch(Some(&kept), &Folder::None, &work, &bare);
-        let got = std::env::split_paths(out["PATH"].as_deref().unwrap()).next();
-        assert_eq!(got, Some(v20));
+        let want = joined(&[
+            rel.to_str().unwrap(),
+            v20.to_str().unwrap(),
+            shims.to_str().unwrap(),
+            "/usr/bin",
+        ]);
+        assert_eq!(out["PATH"].as_deref(), Some(want.as_str()));
         // One with its own Node there: it runs, from the thread's folder.
         node_in(&work.join(&rel));
         let out = launch(Some(&kept), &Folder::None, &work, &bare);

@@ -922,8 +922,9 @@ impl Session {
             cwd,
             ..Launch::default()
         };
-        // Not found: the spawn finds out again, and says why.
-        launch.program = self.inner.backend.program_for(&launch).ok().flatten();
+        // Not found: the error says why, and the spawn is not tried (it
+        // would look again, with the session's lock held).
+        launch.program = self.inner.backend.program_for(&launch)?;
         let mut state = self.state();
         if state.life == Life::Closed {
             return Err(io::Error::new(

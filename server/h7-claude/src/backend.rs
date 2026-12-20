@@ -24,36 +24,14 @@ pub struct ClaudeBackend {
     program: PathBuf,
 }
 
-/// The program `program` names for a launch in `cwd` with `env`: a bare
-/// file name (`claude`, or `claude.exe` from config.toml) is the first on
-/// the launch's PATH (for a bare `claude` on Windows a `claude.exe` or an
-/// npm `claude.cmd`), never one only the server's PATH has; any other is
-/// itself. A relative PATH folder is from `cwd`, as the system's own
-/// lookup takes it (a shell's, on Windows). An error if the launch's PATH
-/// has none.
+/// The program `program` names for a launch in `cwd` with `env` (see
+/// [`h7_backend::proc::program_on`]).
 pub fn program_on(
     program: &Path,
     env: &BTreeMap<String, Option<String>>,
     cwd: &Path,
 ) -> io::Result<PathBuf> {
-    let Some(name) = (program.components().count() == 1)
-        .then(|| program.to_str())
-        .flatten()
-    else {
-        return Ok(program.to_path_buf());
-    };
-    let path = h7_backend::proc::path_of(env).unwrap_or_default();
-    let cwd = std::path::absolute(cwd).unwrap_or_else(|_| cwd.to_path_buf());
-    let path = h7_backend::proc::from_folder(&path, &cwd);
-    h7_backend::proc::find(name, cfg!(windows), &path).ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::NotFound,
-            format!(
-                "{name} is not on this thread's PATH (/info shows it): close the thread \
-                 and reopen its chat from a shell where it runs"
-            ),
-        )
-    })
+    h7_backend::proc::program_on(program, env, cwd)
 }
 
 impl ClaudeBackend {

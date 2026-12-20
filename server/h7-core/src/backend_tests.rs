@@ -367,3 +367,55 @@ fn a_slow_program_lookup_never_holds_the_session() {
         Some(std::path::Path::new("/slow/claude"))
     );
 }
+
+/// A fake whose program is not on the launch's PATH.
+struct NoProgram(FakeBackend);
+
+impl h7_backend::Backend for NoProgram {
+    fn id(&self) -> &str {
+        self.0.id()
+    }
+    fn name(&self) -> &str {
+        self.0.name()
+    }
+    fn caps(&self) -> h7_backend::Caps {
+        self.0.caps()
+    }
+    fn probe(&self) -> h7_backend::Probe {
+        self.0.probe()
+    }
+    fn catalog(&self) -> std::io::Result<h7_backend::Catalog> {
+        self.0.catalog()
+    }
+    fn spawn(
+        &self,
+        launch: &h7_backend::Launch,
+    ) -> std::io::Result<(Box<dyn h7_backend::Driver>, Receiver<Event>)> {
+        self.0.spawn(launch)
+    }
+    fn program_for(&self, _: &h7_backend::Launch) -> std::io::Result<Option<PathBuf>> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "fake is not on this thread's PATH",
+        ))
+    }
+}
+
+#[test]
+fn a_program_not_found_is_the_error_and_nothing_spawns() {
+    let fake = FakeBackend::new("fake").with_reply(Reply::Echo);
+    let session = Session::on(
+        Arc::new(NoProgram(fake.clone())),
+        PathBuf::from("."),
+        None,
+        None,
+        None,
+        Vec::new(),
+        0,
+    );
+    let error = session.send("hi").unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+    assert!(error.to_string().contains("not on this thread's PATH"));
+    // The spawn would look again, with the session's lock held.
+    assert!(fake.handles().is_empty());
+}

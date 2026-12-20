@@ -70,16 +70,25 @@ pub struct Hub {
     epoch: u64,
     /// A client asked the server to stop: no other request is served.
     stopping: AtomicBool,
-    /// Whether `claude` can fork at a message, by the file a thread runs
-    /// (a thread's own PATH may pick another `claude`) and the thread's
-    /// environment: `None` while it is being asked.
+    /// Whether `claude` can fork at a message (see [`ForkProbes`]).
     forks_at: Mutex<ForkProbes>,
 }
 
-/// Whether a `claude` can fork at a message, by its file (links resolved)
-/// and the environment it runs in: a shim (asdf, mise, Volta) is one file
-/// that picks a `claude` by its variables. `None` while it is being asked.
-type ForkProbes = BTreeMap<(PathBuf, h7_core::env::Changes), Option<bool>>;
+/// Whether a `claude` can fork at a message.
+#[derive(Default)]
+struct ForkProbes {
+    /// By its file (links resolved), the environment and the folder it
+    /// runs in: a shim (asdf, mise, Volta) is one file that picks a
+    /// `claude` by its variables and its folder.
+    by_file: BTreeMap<(PathBuf, h7_core::env::Changes, PathBuf), bool>,
+    /// The last answer for what a thread keeps of its shell and its
+    /// folder: what a fork reads, with no disk access on the plugin's
+    /// thread. An error: the thread's launch finds no `claude`.
+    by_thread: Vec<(ThreadKey, Result<bool, String>)>,
+}
+
+/// What a thread keeps of its shell, and its folder.
+type ThreadKey = (Option<h7_core::ThreadEnv>, PathBuf);
 
 /// What a fork is (see [`Hub::fork`]).
 #[derive(Debug, Default, Clone)]
@@ -767,13 +776,21 @@ impl Hub {
         let status = parent.status();
         let chat = status.session_id.clone().ok_or(ForkError::NoChat)?;
         if spec.at_entry.is_some() {
-            // Asked when the server started (for a thread in another
-            // environment, now); never waited for here.
-            match self.probe_forks_at(parent.launch_env(), &status.cwd) {
-                Err(why) => return Err(ForkError::Failed(why.to_string())),
-                Ok(Some(true)) => {}
-                Ok(Some(false)) => return Err(ForkError::AtUnsupported),
-                Ok(None) => {
+            // Asked when the thread was taken in; never waited for here,
+            // and nothing read from the disk on this thread. Asked again
+            // after, off it: the folder's file or the claude may change.
+            let key = (parent.env(), status.cwd.clone());
+            let known = (self.forks_at.lock().unwrap_or_else(|p| p.into_inner()))
+                .by_thread
+                .iter()
+                .find(|(k, _)| *k == key)
+                .map(|(_, answer)| answer.clone());
+            self.probe_forks_later(Some(parent.clone()));
+            match known {
+                Some(Err(why)) => return Err(ForkError::Failed(why)),
+                Some(Ok(true)) => {}
+                Some(Ok(false)) => return Err(ForkError::AtUnsupported),
+                None => {
                     return Err(ForkError::Failed(
                         "still finding out what this claude can do: try again in a moment".into(),
                     ));
@@ -812,53 +829,73 @@ impl Hub {
         Ok(self.add_with(fork, None, Some(naming), None, None))
     }
 
-    /// Whether the `claude` a launch in `cwd` with `env` runs can fork at
-    /// a message (`--resume-session-at`): `None` until known, an error if
-    /// the launch finds no `claude`. Asked once for each `claude` file and
-    /// environment, off the caller's thread, one at a time.
+    /// Finds out whether the `claude` a launch in `cwd` with `env` runs
+    /// can fork at a message, for a thread that keeps `kept` (see
+    /// [`ForkProbes`]). Asked once for each `claude` file, environment and
+    /// folder, one at a time. It reads the disk and may wait for `claude
+    /// --help`: never on a thread that serves anyone. `hub` is held only
+    /// while it is read or written.
     fn probe_forks_at(
-        self: &Arc<Self>,
+        hub: &Weak<Hub>,
+        kept: Option<h7_core::ThreadEnv>,
         env: h7_core::env::Changes,
-        cwd: &Path,
-    ) -> std::io::Result<Option<bool>> {
-        let program = self.core.claude_program_in(&env, cwd)?;
-        let file = std::fs::canonicalize(&program).unwrap_or_else(|_| program.clone());
-        let key = (file, env.clone());
-        let mut known = self.forks_at.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(answer) = known.get(&key) {
-            return Ok(*answer);
-        }
-        known.insert(key.clone(), None);
-        drop(known);
-        let prober = Arc::downgrade(self);
-        thread::spawn(move || {
+        cwd: PathBuf,
+    ) {
+        let Some(core) = hub.upgrade().map(|hub| Arc::clone(&hub.core)) else {
+            return;
+        };
+        let program = core.claude_program_in(&env, &cwd);
+        drop(core);
+        let answer = program.map_err(|e| e.to_string()).map(|program| {
+            let file = std::fs::canonicalize(&program).unwrap_or_else(|_| program.clone());
+            let key = (file, env.clone(), cwd.clone());
+            let known = |key: &(PathBuf, h7_core::env::Changes, PathBuf)| {
+                let hub = hub.upgrade()?;
+                let probes = hub.forks_at.lock().unwrap_or_else(|p| p.into_inner());
+                probes.by_file.get(key).copied()
+            };
+            if let Some(has) = known(&key) {
+                return has;
+            }
             // Threads from many shells, held again at once, never start
             // as many `claude`s.
             static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
             let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|p| p.into_inner());
-            let has = h7_core::claude_help_has_in(&program, "--resume-session-at", &env);
-            if let Some(hub) = prober.upgrade() {
-                (hub.forks_at.lock().unwrap_or_else(|p| p.into_inner())).insert(key, Some(has));
+            if let Some(has) = known(&key) {
+                return has;
             }
+            let has = h7_core::claude_help_has_in(&program, "--resume-session-at", &env, &cwd);
+            if let Some(hub) = hub.upgrade() {
+                (hub.forks_at.lock().unwrap_or_else(|p| p.into_inner()))
+                    .by_file
+                    .insert(key, has);
+            }
+            has
         });
-        Ok(None)
+        let Some(hub) = hub.upgrade() else {
+            return;
+        };
+        let mut probes = hub.forks_at.lock().unwrap_or_else(|p| p.into_inner());
+        let key = (kept, cwd);
+        match probes.by_thread.iter_mut().find(|(k, _)| *k == key) {
+            Some((_, known)) => *known = answer,
+            None => probes.by_thread.push((key, answer)),
+        }
     }
 
     /// [`Hub::probe_forks_at`] for `session`'s next launch (the server's
-    /// own environment if none), all of it off the caller's thread:
+    /// own environment and folder if none), off the caller's thread:
     /// finding `claude` stats each PATH folder, and the server serves no
     /// window until its kept threads are held again.
     fn probe_forks_later(self: &Arc<Self>, session: Option<Session>) {
         let hub = Arc::downgrade(self);
         thread::spawn(move || {
             let here = std::env::current_dir().unwrap_or_default();
-            let (env, cwd) = match session {
-                Some(s) => (s.launch_env(), s.status().cwd),
-                None => (Default::default(), here),
+            let (kept, env, cwd) = match session {
+                Some(s) => (s.env(), s.launch_env(), s.status().cwd),
+                None => (None, Default::default(), here),
             };
-            if let Some(hub) = hub.upgrade() {
-                let _ = hub.probe_forks_at(env, &cwd);
-            }
+            Hub::probe_forks_at(&hub, kept, env, cwd);
         });
     }
 

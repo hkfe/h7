@@ -239,6 +239,39 @@ async fn a_thread_from_a_shell_with_another_path_forks_at_a_message() {
 }
 
 #[tokio::test]
+async fn whether_claude_forks_at_a_message_is_asked_in_each_folder() {
+    // One claude file that picks a version by its folder (as asdf's or
+    // mise's shim does): only the "new" folder's can fork at a message.
+    let server = Server::start();
+    let scripts = server.home.join("scripts");
+    fs::create_dir_all(&scripts).unwrap();
+    fs::write(scripts.join("forker.luau"), FORKER).unwrap();
+    let old = server.folder("old", "resume.jsonl");
+    let new = server.folder("new", "resume.jsonl");
+    fs::write(new.join("fake-claude.fork-at"), "").unwrap();
+    let other = "11111111-1111-1111-1111-111111111111";
+    stored_chat(&server, &old, CHAT);
+    stored_chat(&server, &new, other);
+    let mut a = server.client().await;
+    until_loaded(&mut a, &old).await;
+    let opened = a
+        .request(json!({"type":"session.open","chat_id":CHAT,"cwd":old}))
+        .await
+        .unwrap();
+    let first = opened["session"]["session_id"].clone();
+    let refused = fork_at(&mut a, &first, &old).await;
+    assert!(refused.contains("cannot fork at a message"), "{refused}");
+    // The same file and environment in another folder: asked again.
+    let opened = a
+        .request(json!({"type":"session.open","chat_id":other,"cwd":new}))
+        .await
+        .unwrap();
+    let second = opened["session"]["session_id"].clone();
+    let forked = fork_at(&mut a, &second, &new).await;
+    assert!(forked.starts_with('s'), "{forked}");
+}
+
+#[tokio::test]
 async fn a_fork_is_a_new_chat_and_leaves_the_thread_it_forks() {
     // This claude cannot fork at a message.
     let mut server = Server::start_with(&[("FAKE_CLAUDE_FORK_AT", "0")]);

@@ -605,17 +605,23 @@ fn drain_stderr(
 /// how H7 learns what this CLI can do. False if it cannot be run, or does
 /// not answer in 10 seconds.
 pub fn help_has(program: &Path, flag: &str) -> bool {
-    help_has_in(program, flag, &BTreeMap::new())
+    help_has_in(program, flag, &BTreeMap::new(), &std::env::temp_dir())
 }
 
 /// [`help_has`], with the changes `env` makes to the server's environment
-/// (a thread's: its PATH may pick another `claude`).
-pub fn help_has_in(program: &Path, flag: &str, env: &BTreeMap<String, Option<String>>) -> bool {
+/// (a thread's: its PATH may pick another `claude`), run in folder `cwd`
+/// (a shim, asdf's or mise's, picks a `claude` by the folder).
+pub fn help_has_in(
+    program: &Path,
+    flag: &str,
+    env: &BTreeMap<String, Option<String>>,
+    cwd: &Path,
+) -> bool {
     let mut command = Command::new(program);
     h7_backend::proc::set_env(&mut command, env);
     command
         .arg("--help")
-        .current_dir(std::env::temp_dir())
+        .current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());

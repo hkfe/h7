@@ -51,7 +51,8 @@
 //!
 //! With `--fork-session` its `init` line reports the `--resume` id plus
 //! `-fork` as the chat's id. `--resume-session-at` is refused as an unknown
-//! option unless `FAKE_CLAUDE_FORK_AT=1`.
+//! option unless `FAKE_CLAUDE_FORK_AT=1` or `fake-claude.fork-at` is in the
+//! folder it runs in (a version manager that picks a `claude` by folder).
 //!
 //! With `--output-format json` (a one-off headless call, as `h7.complete`
 //! makes) it reads the prompt from stdin, logs it as
@@ -313,11 +314,17 @@ fn emit_bytes(bytes: &[u8]) {
     let _ = out.flush();
 }
 
+/// Whether this "version" takes `--resume-session-at`.
+fn forks_at() -> bool {
+    std::env::var_os("FAKE_CLAUDE_FORK_AT").is_some_and(|v| v == "1")
+        || std::path::Path::new("fake-claude.fork-at").exists()
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     // Asked what it can do: it answers, and writes nothing.
     if args == ["--help"] {
-        let at = std::env::var_os("FAKE_CLAUDE_FORK_AT").is_some_and(|v| v == "1");
+        let at = forks_at();
         println!("Usage: claude [options]\n  --resume <id>\n  --fork-session");
         if at {
             println!("  --resume-session-at <message id>");
@@ -362,9 +369,7 @@ fn main() {
         return headless(&mut fake, &args);
     }
     // Only a CLI that knows it takes `--resume-session-at`.
-    if args.iter().any(|a| a == "--resume-session-at")
-        && std::env::var_os("FAKE_CLAUDE_FORK_AT").is_none_or(|v| v != "1")
-    {
+    if args.iter().any(|a| a == "--resume-session-at") && !forks_at() {
         eprintln!("error: unknown option '--resume-session-at'");
         std::process::exit(1);
     }
