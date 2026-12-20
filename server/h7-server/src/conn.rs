@@ -202,6 +202,10 @@ pub enum ViewRefused {
     // No plugin patches a view until M5.2.
     #[cfg_attr(not(test), allow(dead_code))]
     Op(view::OpError),
+    /// A mount for another window than this client's, or a surface this
+    /// build does not know ([`view::Surface::Other`]), which no client
+    /// reads: a producer bug.
+    Invalid(String),
 }
 
 impl ViewRefused {
@@ -215,6 +219,7 @@ impl std::fmt::Display for ViewRefused {
         match self {
             ViewRefused::TooLarge(why) => write!(f, "{}: {why}", ViewRefused::TOO_LARGE),
             ViewRefused::Op(why) => write!(f, "a patch op does not fit: {why}"),
+            ViewRefused::Invalid(why) => write!(f, "not a view for this client: {why}"),
         }
     }
 }
@@ -265,8 +270,11 @@ impl Conn {
     /// plugin view (an older one gets a notice instead), so the view
     /// still moves on for the clients that do. One too big or deep for a
     /// client to read ([`view_fits`]) is refused and not sent, whatever
-    /// the client. A patch comes only from [`Conn::patch_view`].
+    /// the client. So is a mount for another window, or one with a surface
+    /// no client reads ([`ViewRefused::Invalid`]). A patch comes only from
+    /// [`Conn::patch_view`].
     fn send_view(&self, message: ServerMessage) -> Result<(), ViewRefused> {
+        self.view_valid(&message).map_err(ViewRefused::Invalid)?;
         // Not `line`: it would make a line too long an empty one, which fits.
         let line = encode(&message);
         view_fits(&message, &line).map_err(ViewRefused::TooLarge)?;
@@ -276,10 +284,35 @@ impl Conn {
         Ok(())
     }
 
+    /// Why view message `message` is not for this client: a mount for
+    /// another window (a client's window is its connection id), or a
+    /// mount or patch with surface [`view::Surface::Other`], which
+    /// serializes as `{"kind":"other"}` and no client reads.
+    fn view_valid(&self, message: &ServerMessage) -> Result<(), String> {
+        let surface = match message {
+            ServerMessage::ViewMount {
+                window, surface, ..
+            } => {
+                if *window != self.id {
+                    return Err(format!("window {window} is not window {}", self.id));
+                }
+                Some(surface)
+            }
+            ServerMessage::ViewPatch { surface, .. } => surface.as_ref(),
+            _ => None,
+        };
+        if matches!(surface, Some(view::Surface::Other)) {
+            return Err("surface \"other\"".into());
+        }
+        Ok(())
+    }
+
     /// Mounts `view` on this client. Refused with
     /// [`ViewRefused::TooLarge`], and nothing sent, when its mount is too
     /// big or deep for a client to read ([`view_fits`]): the plugin gets
-    /// problem [`ViewRefused::TOO_LARGE`].
+    /// problem [`ViewRefused::TOO_LARGE`]; with [`ViewRefused::Invalid`]
+    /// when it is for another window or its surface is
+    /// [`view::Surface::Other`].
     // No plugin mounts a view until M5.2.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn mount_view(&self, view: &view::Mounted) -> Result<(), ViewRefused> {
@@ -290,7 +323,8 @@ impl Conn {
     /// ([`view::Mounted::patch`]): the view at its next `rev`, to keep in
     /// its place. Refused, with nothing sent, when an op does not fit, or
     /// when the view it leaves could not be mounted again on
-    /// `view.resync` ([`view_fits`]), so `rev` only moves to what a
+    /// `view.resync` ([`view_fits`]), or when the new surface is
+    /// [`view::Surface::Other`], so `rev` only moves to what a
     /// client can read. A client without `view` gets nothing, as from
     /// `send_view`, and the view still moves to its next `rev`.
     // No plugin patches a view until M5.2.
@@ -2471,5 +2505,37 @@ mod view_tests {
             "{refused:?}"
         );
         assert_eq!(sent(&mut queue).len(), 1);
+    }
+
+    #[test]
+    fn a_mount_for_another_window_or_an_unknown_surface_is_refused() {
+        let (conn, mut queue) = viewer(&["view"]);
+        let mut view = mounted_by(mount_of(1000));
+        view.window = 2;
+        let refused = conn.mount_view(&view).unwrap_err();
+        assert!(matches!(refused, ViewRefused::Invalid(_)), "{refused}");
+        let mut view = mounted_by(mount_of(1000));
+        view.surface = Surface::Other;
+        let refused = conn.mount_view(&view).unwrap_err();
+        assert!(matches!(refused, ViewRefused::Invalid(_)), "{refused}");
+        // Through `send`, only logged.
+        conn.send(view.mount());
+        assert!(sent(&mut queue).is_empty());
+    }
+
+    #[test]
+    fn a_patch_to_an_unknown_surface_is_refused() {
+        let (conn, mut queue) = viewer(&["view"]);
+        let view = view::Mounted {
+            surface: Surface::Other,
+            ..mounted_by(mount_of(1000))
+        };
+        // Other to Other passes `Mounted::patch`, but no client reads it:
+        // refused, and the view's rev does not move.
+        let refused = conn
+            .patch_view(&view, vec![], Some(Surface::Other))
+            .unwrap_err();
+        assert!(matches!(refused, ViewRefused::Invalid(_)), "{refused}");
+        assert!(sent(&mut queue).is_empty());
     }
 }
