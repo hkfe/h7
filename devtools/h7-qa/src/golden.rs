@@ -237,8 +237,9 @@ pub fn client_lines(got: &Got, paths: &[(&str, String)], names: &mut Names) -> V
         let end = starts.get(k + 1).map_or(usize::MAX, |&(_, end)| end);
         let mine = (lines.iter())
             .filter(|(i, _)| (start..end).contains(i))
-            .map(|(_, line)| normalize(line, paths, names))
+            .map(|(_, line)| line.clone())
             .collect();
+        // Arranged first: an id only in a state left out takes no name.
         let arranged = arrange(mine, &mut ui);
         if arranged.is_empty() {
             continue;
@@ -246,7 +247,7 @@ pub fn client_lines(got: &Got, paths: &[(&str, String)], names: &mut Names) -> V
         if step > 0 {
             out.push(json!({"type": "step", "step": step}));
         }
-        out.extend(arranged);
+        out.extend(arranged.iter().map(|line| normalize(line, paths, names)));
     }
     for line in &mut out {
         if let Some(object) = line.as_object_mut() {
@@ -794,6 +795,27 @@ mod tests {
             render(&lines[..2]),
             "a  step 2\na  ui <ui 1>  action  {\"arg\":\"s1-2\",\"name\":\"open_session\"}\n"
         );
+    }
+
+    #[test]
+    fn an_id_only_in_a_state_left_out_takes_no_name() {
+        let status = |text: &str| {
+            json!({"type":"ui","ui_id":"st","session_id":"s1-1",
+            "piece":{"kind":"status","key":"status/init.luau","text":text}})
+        };
+        let got = |messages: Vec<Value>| Got {
+            name: "a".into(),
+            messages,
+            marks: vec![],
+        };
+        let event = json!({"type":"event","session_id":"s1-1","seq":1,
+            "event":{"kind":"text","text":"96eca617-4572-4af3-8deb-2a2fec6e5c6b"}});
+        let passing = status("agent 14ff1a9f-3ad8-4db9-ba46-b7bc9b5e7bdd");
+        let with = got(vec![passing, status("done"), event.clone()]);
+        let without = got(vec![status("done"), event]);
+        let lines = |g: &Got| client_lines(g, &[], &mut Names::default());
+        assert_eq!(lines(&with), lines(&without));
+        assert_eq!(lines(&with)[0]["event"]["text"], "<id 1>");
     }
 
     #[test]

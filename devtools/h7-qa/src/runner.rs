@@ -563,6 +563,9 @@ impl<'a> Run<'a> {
                 };
                 loop {
                     let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+                    if left.is_zero() {
+                        break;
+                    }
                     match client.next_value_within(QUIET.min(left)).await {
                         Ok(message) => {
                             window.seen.push(message);
