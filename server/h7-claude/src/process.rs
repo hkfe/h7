@@ -53,6 +53,8 @@ pub struct Launch {
     /// Register every hook in the first stdin line (`initialize`): the
     /// CLI then calls H7 back on each, and H7 answers at once.
     pub hooks: bool,
+    /// H7's own MCP server, through its `--mcp-config` file.
+    pub mcp: Option<h7_backend::McpServer>,
 }
 
 impl Launch {
@@ -69,6 +71,7 @@ impl Launch {
             fork_session: false,
             resume_at: None,
             hooks: false,
+            mcp: None,
         }
     }
 
@@ -107,6 +110,7 @@ impl Launch {
         if !self.project_settings {
             args.extend(["--setting-sources", "user", "--strict-mcp-config"].map(String::from));
         }
+        args.extend(crate::launch::mcp_args(self.mcp.as_ref()));
         // Claude refuses bypassPermissions unless it was launched allowing it.
         if self.permission_mode.as_deref() == Some("bypassPermissions") {
             args.push("--dangerously-skip-permissions".into());
@@ -253,6 +257,7 @@ impl Claude {
         let mut command = Command::new(&launch.program);
         command
             .args(launch.args())
+            .envs(crate::launch::mcp_env(launch.mcp.as_ref()))
             .current_dir(&launch.cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

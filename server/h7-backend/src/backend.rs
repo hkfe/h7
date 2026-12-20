@@ -35,6 +35,33 @@ pub struct Launch {
     /// Register the CLI's hooks, for a backend that has them
     /// (`[hooks] enabled` in config.toml). Off by default.
     pub hooks: bool,
+    /// H7's own MCP server for this chat (its tools, spec §10), when the
+    /// thread has any. `None` by default.
+    pub mcp: Option<McpServer>,
+}
+
+/// H7's MCP server, as a CLI starts it: `h7-server mcp --thread <id>`
+/// with the launch's token and the server's address in its environment.
+/// Its `Debug` shows the names in `env`, never their values.
+#[derive(Clone, PartialEq, Default)]
+pub struct McpServer {
+    pub command: PathBuf,
+    pub args: Vec<String>,
+    pub env: BTreeMap<String, String>,
+    /// The same server as a Claude `--mcp-config` file, written for this
+    /// launch only. Backends that take servers another way ignore it.
+    pub config_file: Option<PathBuf>,
+}
+
+impl std::fmt::Debug for McpServer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("McpServer")
+            .field("command", &self.command)
+            .field("args", &self.args)
+            .field("env", &self.env.keys().collect::<Vec<_>>())
+            .field("config_file", &self.config_file)
+            .finish()
+    }
 }
 
 /// Whether a backend's CLI is there and usable. Finding out never opens

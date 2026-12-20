@@ -18,9 +18,11 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 pub use agents::{Agent, AgentState, Change, Todo};
+pub use h7_backend::McpServer;
 pub use h7_claude::complete;
 pub use h7_claude::help_has as claude_help_has;
 pub use h7_claude::json::lenient as lenient_json;
+pub use h7_claude::launch::mcp_config as claude_mcp_config;
 pub use h7_claude::set_line_tap as set_claude_tap;
 pub use h7_claude::set_log as set_claude_log;
 pub use h7_claude::{Approval, Completion, Event, Image, Question, QuestionOption};

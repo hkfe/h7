@@ -4,6 +4,10 @@
 //! started by the backend from a generated `--mcp-config`. The shim
 //! ([`shim`]) speaks the protocol. Until the hub serves tools over the
 //! local socket, it serves none.
+//!
+//! On the hub's side: [`config`] writes each launch's config file and
+//! token, [`auth`] binds a connection to the thread of its token, and
+//! [`registry`] holds every plugin's declared tools.
 
 use std::io;
 use std::process::ExitCode;
@@ -12,6 +16,13 @@ use serde_json::Value;
 
 use self::shim::{CallError, CallOutput, Tool, ToolHost};
 
+// The hub's side is used once the Tools service serves tools (M7.4).
+#[allow(dead_code)]
+pub mod auth;
+#[allow(dead_code)]
+pub mod config;
+#[allow(dead_code)]
+pub mod registry;
 // Parts of the shim are used only once the hub's host exists.
 #[allow(dead_code)]
 pub mod shim;

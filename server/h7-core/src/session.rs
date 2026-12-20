@@ -869,6 +869,8 @@ impl Session {
             fork_at: state.fork.as_ref().and_then(|(_, at)| at.clone()),
             hooks: (state.trust.as_ref())
                 .is_some_and(|(h7_home, _)| crate::home::hooks_enabled(h7_home)),
+            // H7's tools reach a thread once the Tools service serves them.
+            mcp: None,
         };
         let (claude, events) = self.inner.backend.spawn(&launch)?;
         state.claude = Some(claude);

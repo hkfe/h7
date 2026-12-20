@@ -16,7 +16,7 @@ pub mod rpc;
 pub mod tree;
 mod types;
 
-pub use backend::{Backend, Driver, Launch, Probe};
+pub use backend::{Backend, Driver, Launch, McpServer, Probe};
 pub use caps::{AskKind, Caps, Effort, Gate, Subagents, Thinking};
 pub use catalog::{Catalog, H7Mode, ModeInfo, ModelInfo};
 pub use event::{Event, Question, QuestionOption};
