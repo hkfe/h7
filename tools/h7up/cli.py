@@ -742,7 +742,12 @@ def run(
         if command == "install":
             return install(rest, system, say, ask or ask_terminal)
         if command == "update":
-            return update(rest, system, say)
+            try:
+                return update(rest, system, say)
+            except KeyboardInterrupt:
+                # Ctrl+C, most often while it waits for idle threads.
+                say("stopped: nothing was switched, H7 stays on the old version")
+                return 130
         if command == "install-archive":
             return install_archive(rest, system, say, ask or ask_terminal)
     except SystemExit as e:  # argparse on a bad option

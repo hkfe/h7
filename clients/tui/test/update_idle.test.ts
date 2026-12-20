@@ -60,7 +60,7 @@ test("an update during a turn stops the server only after the turn ends", async 
   expect(sent).toEqual(["server.update_ready", "sessions.list", "sessions.list", "sessions.list", "sessions.list", "server.stop"])
   // The list is said once, not at every look.
   expect(said).toEqual([
-    "H7 0.5.1 is ready. It switches once these are done (to switch at once: Ctrl+C, then h7 update --now):",
+    "H7 0.5.1 is ready. It switches once these are done (to switch at once: Ctrl+C, then run the same command with --now):",
     "  fix the tests: a turn is running",
     "every thread is idle: switching",
   ])

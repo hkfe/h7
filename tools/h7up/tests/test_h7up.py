@@ -76,7 +76,7 @@ FAKE_H7 = textwrap.dedent(
         # is listed, and the server stops once the file is gone.
         busy = server.with_name("busy.txt")
         if busy.exists():
-            print(f"H7 {args[3]} is ready. It switches once these are done (to switch at once: Ctrl+C, then h7 update --now):")
+            print(f"H7 {args[3]} is ready. It switches once these are done (to switch at once: Ctrl+C, then run the same command with --now):")
             print("  " + busy.read_text().strip(), flush=True)
             deadline = time.time() + float(os.environ.get("FAKE_IDLE_WAIT", "20"))
             while busy.exists() and time.time() < deadline:
@@ -917,7 +917,7 @@ class UpdateTest(Case):
             deadline = time.time() + 20
             while "  fix the tests: a turn is running (Bash cargo test)" not in w.out and time.time() < deadline:
                 time.sleep(0.05)
-            self.assertIn(f"H7 {name} is ready. It switches once these are done (to switch at once: Ctrl+C, then h7 update --now):", w.out)
+            self.assertIn(f"H7 {name} is ready. It switches once these are done (to switch at once: Ctrl+C, then run the same command with --now):", w.out)
             self.assertTrue((w.home / "versions" / name).is_dir())
             self.assertEqual(w.server.read_text(), "listening")
             self.assertEqual(w.in_use(), self.first)
@@ -931,6 +931,16 @@ class UpdateTest(Case):
         # The new h7 waited and stopped the server; the old one was not needed.
         self.assertIn(f"h7 stop --when-idle --update {name} {name}", w.log_lines())
         self.assertNotIn(f"h7 stop {self.first}", w.log_lines())
+
+    def test_ctrl_c_while_an_update_waits_switches_nothing(self):
+        w = self.w
+        w.server.write_text("listening")
+        w.push("two")
+        with unittest.mock.patch.object(w.system, "follow", side_effect=KeyboardInterrupt):
+            self.assertEqual(w.run("update"), 130, w.text())
+        self.assertEqual(w.out[-1], "stopped: nothing was switched, H7 stays on the old version")
+        self.assertEqual(w.in_use(), self.first)
+        self.assertEqual(w.server.read_text(), "listening")
 
     def test_now_stops_the_server_without_waiting(self):
         w = self.w
