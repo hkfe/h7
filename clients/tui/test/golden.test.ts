@@ -225,20 +225,32 @@ describe("golden coverage", () => {
   })
 
   test("a scene's inputs are read window by window", () => {
-    const source = 'const beta = await s.window(x)\nawait s.send("ping")\nawait beta.send("read it")\ns.type("/fork a")\nawait answer(s, "write it", "enter")'
-    expect(sceneInputs(source)).toEqual(["window 1", "window 2", "1: ping", "2: read it", "1: /fork a", "1: write it"])
+    const source =
+      'cwd: "alpha",\nchat: "c1",\nconst beta = await s.window(join(dirname(s.world.cwd), "beta"))\nawait s.send("ping")\nawait beta.send("read it")\ns.type("/fork a")\nawait answer(s, "write it", "escape")'
+    const want = ['window 1 in "alpha" chat c1', 'window 2 in "beta" chat new', "1: ping", "2: read it", "1: /fork a", "1: write it", "1: approve deny"]
+    expect(sceneInputs(source)).toEqual(want)
     const scenario = {
       clients: ["a", "b"],
       step: [
-        { client: "a", send: { type: "session.open" } },
-        { client: "b", send: { type: "session.open" } },
+        { client: "a", send: { type: "session.open", cwd: "$WORK/alpha", chat_id: "c1" } },
+        { client: "b", send: { type: "session.open", cwd: "${WORK}/beta" } },
         { client: "a", send: { type: "session.send", text: "ping" } },
         { client: "b", send: { type: "session.send", text: "read it" } },
         { client: "a", send: { type: "command.run", name: "fork", args: "a" } },
         { client: "a", send: { type: "session.open" } },
+        { client: "a", send: { type: "session.send", text: "write it" } },
+        { client: "a", send: { type: "session.approve", decision: "deny" } },
       ],
     }
-    expect(scenarioInputs(scenario)).toEqual(["window 1", "window 2", "1: ping", "2: read it", "1: /fork a"])
+    expect(scenarioInputs(scenario)).toEqual(want)
+  })
+
+  test("a scene that answers otherwise, or opens elsewhere, than its scenario differs from it", () => {
+    const scenario = { step: [{ send: { type: "session.open", cwd: "$WORK" } }, { send: { type: "session.send", text: "write it" } }, { send: { type: "session.approve", decision: "deny" } }] }
+    expect(sceneInputs('await answer(s, "write it", "escape")')).toEqual(scenarioInputs(scenario))
+    expect(sceneInputs('await answer(s, "write it", "enter")')).not.toEqual(scenarioInputs(scenario))
+    expect(sceneInputs('cwd: "alpha",\nawait answer(s, "write it", "escape")')).not.toEqual(scenarioInputs(scenario))
+    expect(sceneInputs('chat: "c1",\nawait answer(s, "write it", "escape")')).not.toEqual(scenarioInputs(scenario))
   })
 
   test("every golden scenario's world can be made", () => {

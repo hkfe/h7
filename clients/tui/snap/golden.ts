@@ -125,10 +125,15 @@ export function checkSize(scenario: Scenario, size: [number, number]): void {
   }
 }
 
+/** A window as both sides say it: its folder under the work folder, and the stored chat it opens (`new`: none). */
+const windowLine = (n: number, cwd: string, chat: string | undefined) => `window ${n} in ${JSON.stringify(cwd)} chat ${chat ?? "new"}`
+
 /**
- * What the user does in a scenario, as its scene does it: `window N` where
- * a client first opens a thread (its window, in that order), and `N: text`
- * for each `session.send` and `command.run` (as `/name args`) of window N.
+ * What the user does in a scenario, as its scene does it: `window N in
+ * "<folder>" chat <id>` where a client first opens a thread (its window, in
+ * that order; the folder under $WORK), `N: text` for each `session.send`
+ * and `command.run` (as `/name args`) of window N, and `N: approve
+ * <decision>` for each `session.approve`.
  */
 export function scenarioInputs(scenario: Scenario): string[] {
   const windows: string[] = []
@@ -139,29 +144,39 @@ export function scenarioInputs(scenario: Scenario): string[] {
     const client = step.client ?? scenario.clients?.[0] ?? ""
     if (send.type === "session.open" && !windows.includes(client)) {
       windows.push(client)
-      out.push(`window ${windows.length}`)
+      const cwd = String(send.cwd ?? "").replace(/^(\$WORK|\$\{WORK\})\/?/, "")
+      out.push(windowLine(windows.length, cwd, send.chat_id as string | undefined))
     }
     const n = windows.indexOf(client) + 1
     if (send.type === "session.send") out.push(`${n}: ${send.text}`)
     if (send.type === "command.run") out.push(`${n}: /${send.name}${send.args ? ` ${send.args}` : ""}`)
+    if (send.type === "session.approve") out.push(`${n}: approve ${send.decision}`)
   }
   return out
 }
 
 /**
- * The same of a scene, read from its source: its first window, each
- * `const x = await s.window(...)`, and the text each window types
- * (`send`, `type`, `answer`), in the order they come.
+ * The same of a scene, read from its source: its first window (the
+ * scene's `cwd` and `chat`), each `const x = await s.window(...)` (the
+ * last string in the call is its folder), the text each window types
+ * (`send`, `type`, `answer`), and what `answer` presses (Enter allows,
+ * Esc denies), in the order they come.
  */
 export function sceneInputs(source: string): string[] {
   const windows = ["s"]
-  const out = ["window 1"]
-  const said = /\bconst (\w+) = await s\.window\(|\b(\w+)\.(?:send|type)\("([^"]*)"|\banswer\((\w+), "([^"]*)"/g
+  const field = (name: string) => source.match(new RegExp(`^\\s*${name}: "([^"]*)"`, "m"))?.[1]
+  const out = [windowLine(1, field("cwd") ?? "", field("chat"))]
+  const said = /\bconst (\w+) = await s\.window\(([^\n]*)\)|\b(\w+)\.(?:send|type)\("([^"]*)"|\banswer\((\w+), "([^"]*)", "(enter|escape)"/g
   for (const m of source.matchAll(said)) {
     if (m[1]) {
       windows.push(m[1])
-      out.push(`window ${windows.length}`)
-    } else out.push(`${windows.indexOf((m[2] ?? m[4])!) + 1}: ${m[3] ?? m[5]}`)
+      const folder = [...m[2]!.matchAll(/"([^"]*)"/g)].pop()?.[1] ?? ""
+      out.push(windowLine(windows.length, folder, undefined))
+    } else if (m[3]) out.push(`${windows.indexOf(m[3]) + 1}: ${m[4]}`)
+    else {
+      const n = windows.indexOf(m[5]!) + 1
+      out.push(`${n}: ${m[6]}`, `${n}: approve ${m[7] === "enter" ? "allow" : "deny"}`)
+    }
   }
   return out
 }

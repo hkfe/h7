@@ -382,9 +382,10 @@ pub fn client_lines(got: &Got, paths: &[(&str, String)], names: &mut Names) -> V
 }
 
 /// Where each piece that lasts stands among the others, in the order the
-/// TUI shows them: a map in the order each key came, where one cleared
-/// and then shown again goes last, except status segments, which the TUI
-/// sorts by key (see [`sort_segments`]). It runs on from step to step.
+/// TUI shows them (see [`order_shown`]): by thread and place, then within
+/// a place in the order each key came, where one cleared and then shown
+/// again goes last, except status segments, which the TUI sorts by key.
+/// It runs on from step to step.
 pub type Shown = Vec<(Lasting, bool)>;
 
 /// A piece that lasts: its thread, its place and its key (see [`lasting`]).
@@ -396,9 +397,10 @@ pub type Lasting = (String, String, String);
 /// came; then, for each thread and piece that lasts (see [`lasting`]), the
 /// last state it showed, in the order the TUI shows them (see [`Shown`]).
 /// Which states a plugin shows on the way to its last, and when, depend on
-/// timing; where it settles by the next step does not. When pieces shown
-/// before and after the step now stand in another order (one cleared and
-/// shown again in it goes last), an `order` line says the new one. UI ids
+/// timing; where it settles by the next step does not. When pieces of one
+/// thread and place shown before and after the step now stand in another
+/// order (one cleared and shown again in it goes last), an `order` line
+/// says that place's new one. UI ids
 /// take their names from `ui` (an `answered` piece's reference too), and
 /// `shown` is what the steps before showed.
 pub fn arrange(lines: Vec<Value>, ui: &mut UiNames, shown: &mut Shown) -> Vec<Value> {
@@ -451,7 +453,7 @@ pub fn arrange(lines: Vec<Value>, ui: &mut UiNames, shown: &mut Shown) -> Vec<Va
         }
         out.push(line);
     }
-    sort_segments(shown);
+    order_shown(shown);
     let after = visible(shown);
     let both = |list: &[Lasting], other: &[Lasting]| -> Vec<Lasting> {
         (list.iter())
@@ -459,11 +461,27 @@ pub fn arrange(lines: Vec<Value>, ui: &mut UiNames, shown: &mut Shown) -> Vec<Va
             .cloned()
             .collect()
     };
-    if both(&before, &after) != both(&after, &before) {
-        let order: Vec<Value> = (after.iter())
-            .map(|(session, place, key)| json!([session, place, key]))
-            .collect();
-        out.push(json!({"type": "order", "shown": order}));
+    // Each place is drawn on its own: an order line says one place's.
+    let mut places: Vec<(&str, &str)> = Vec::new();
+    for (session, place, _) in &after {
+        if !places.contains(&(session.as_str(), place.as_str())) {
+            places.push((session.as_str(), place.as_str()));
+        }
+    }
+    for (session, place) in places {
+        let of = |list: &[Lasting]| -> Vec<Lasting> {
+            (list.iter())
+                .filter(|(s, p, _)| s == session && p == place)
+                .cloned()
+                .collect()
+        };
+        let (was, now) = (of(&before), of(&after));
+        if both(&was, &now) != both(&now, &was) {
+            let order: Vec<Value> = (now.iter())
+                .map(|(session, place, key)| json!([session, place, key]))
+                .collect();
+            out.push(json!({"type": "order", "shown": order}));
+        }
     }
     for (key, _) in shown.iter() {
         if let Some(mut piece) = keyed.remove(key) {
@@ -474,26 +492,29 @@ pub fn arrange(lines: Vec<Value>, ui: &mut UiNames, shown: &mut Shown) -> Vec<Va
     out
 }
 
-/// Status segments in the order the TUI draws them: each thread's top
-/// segments and its status line's by key (`topLine` and `statusLine` in
-/// `clients/tui/src/ui/chrome.ts`), not in the order they came. Each
-/// slot's segments keep the places they hold among the other pieces,
-/// sorted among themselves.
-fn sort_segments(shown: &mut Shown) {
-    let slots: BTreeSet<(String, String)> = (shown.iter())
-        .filter(|((_, place, _), _)| place == "top" || place == "status")
-        .map(|((session, place, _), _)| (session.clone(), place.clone()))
-        .collect();
-    for (session, place) in slots {
-        let at: Vec<usize> = (0..shown.len())
-            .filter(|&i| shown[i].0.0 == session && shown[i].0.1 == place)
-            .collect();
-        let mut segments: Vec<(Lasting, bool)> = at.iter().map(|&i| shown[i].clone()).collect();
-        segments.sort_by(|a, b| a.0.2.cmp(&b.0.2));
-        for (i, piece) in at.into_iter().zip(segments) {
-            shown[i] = piece;
+/// Pieces that last in the order the TUI draws them: each thread's (in
+/// the order each first came) top segments, status segments, panels and
+/// labels, each place a region of its own, so which place's piece came
+/// first changes nothing. Top and status segments go by key (`topLine`
+/// and `statusLine` in `clients/tui/src/ui/chrome.ts`); panels and labels
+/// keep the order they came in.
+fn order_shown(shown: &mut Shown) {
+    let mut threads: Vec<String> = Vec::new();
+    for ((session, _, _), _) in shown.iter() {
+        if !threads.contains(session) {
+            threads.push(session.clone());
         }
     }
+    let places = ["top", "status", "panel", "label"];
+    // A stable sort: panels and labels keep their order.
+    shown.sort_by_key(|((session, place, key), _)| {
+        let by_key = (place == "top" || place == "status").then(|| key.clone());
+        (
+            threads.iter().position(|t| t == session),
+            places.iter().position(|p| p == place),
+            by_key,
+        )
+    });
 }
 
 /// Where a piece that lasts stands, as the server keeps it (`remember` in
@@ -1820,6 +1841,46 @@ mod tests {
         let again = super::arrange(vec![status("a", ""), status("a", "2")], &mut ui, &mut shown);
         assert_eq!(keys(&again), ["a"]);
         assert!(again.iter().all(|l| l["type"] != "order"), "{again:?}");
+    }
+
+    #[test]
+    fn places_go_in_the_tuis_order_whichever_came_first() {
+        let piece = |kind: &str, slot: &str, key: &str, text: &str| match kind {
+            "status" => json!({"type":"ui","ui_id":"u","session_id":"s1-1",
+                "piece":{"kind":"status","slot":slot,"key":key,"text":text}}),
+            _ => json!({"type":"ui","ui_id":"u","session_id":"s1-1",
+                "piece":{"kind":"panel","key":key,"lines":[[{"text": text}]]}}),
+        };
+        let top = |text: &str| piece("status", "top", "t", text);
+        let status = |text: &str| piece("status", "", "s", text);
+        let panel = |text: &str| piece("panel", "", "p", text);
+        let one = arrange(
+            vec![top("1"), status("1"), panel("1")],
+            &mut UiNames::default(),
+        );
+        let other = arrange(
+            vec![panel("1"), status("1"), top("1")],
+            &mut UiNames::default(),
+        );
+        assert_eq!(one, other);
+        // The top segment cleared and shown again: still first, and no
+        // other place moved.
+        let mut shown = Shown::new();
+        let mut ui = UiNames::default();
+        super::arrange(vec![status("1"), panel("1"), top("1")], &mut ui, &mut shown);
+        let again = super::arrange(vec![top(""), top("2")], &mut ui, &mut shown);
+        assert!(again.iter().all(|l| l["type"] != "order"), "{again:?}");
+        let places: Vec<(Value, Value)> = (shown.iter())
+            .map(|((_, place, key), _)| (json!(place), json!(key)))
+            .collect();
+        assert_eq!(
+            places,
+            [
+                (json!("top"), json!("t")),
+                (json!("status"), json!("s")),
+                (json!("panel"), json!("p"))
+            ]
+        );
     }
 
     #[test]
