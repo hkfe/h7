@@ -708,7 +708,11 @@ pub(crate) fn scrub_env(command: &mut Command, keys: impl IntoIterator<Item = Os
 #[derive(Debug, Clone, Copy)]
 enum Probe {
     Asking,
-    Known(bool),
+    /// Read from real `--help` output at that time: asked again in the
+    /// background after [`REFRESH`], as a `claude` can update itself.
+    Known(bool, Instant),
+    /// Known, and being asked again: the old answer holds until then.
+    Refreshing(bool),
     /// It could not be run or did not answer: asked again after [`RETRY`].
     Failed(Instant),
 }
@@ -716,21 +720,26 @@ enum Probe {
 /// How long after a failed `--help` it is asked again.
 const RETRY: Duration = Duration::from_secs(60);
 
+/// How long a `--help` answer is trusted before it is asked again.
+const REFRESH: Duration = Duration::from_secs(10 * 60);
+
 static PROBES: Mutex<BTreeMap<(PathBuf, String), Probe>> = Mutex::new(BTreeMap::new());
 
 /// [`help_has`] without waiting: `None` until a thread of its own has the
-/// answer. The first call for a program and flag starts that thread; an
-/// answer read from real `--help` output is kept for the life of the
-/// process. One that could not be read is asked again a minute later.
+/// answer. The first call for a program and flag starts that thread. An
+/// answer read from real `--help` output is kept, and asked again in the
+/// background every ten minutes (a `claude` that updated itself may have
+/// dropped the flag); one that could not be read is asked again a minute
+/// later.
 pub fn help_has_later(program: &Path, flag: &str) -> Option<bool> {
-    probe_later(program, flag, RETRY, help_text)
+    probe_later(program, flag, RETRY, REFRESH, help_text)
 }
 
 /// What [`help_has_later`] knows now, without starting a probe.
 pub fn help_answer(program: &Path, flag: &str) -> Option<bool> {
     let probes = PROBES.lock().unwrap_or_else(PoisonError::into_inner);
     match probes.get(&(program.to_path_buf(), flag.to_string())) {
-        Some(Probe::Known(has)) => Some(*has),
+        Some(Probe::Known(has, _) | Probe::Refreshing(has)) => Some(*has),
         _ => None,
     }
 }
@@ -739,28 +748,35 @@ fn probe_later(
     program: &Path,
     flag: &str,
     retry: Duration,
+    refresh: Duration,
     help: fn(&Path) -> Option<String>,
 ) -> Option<bool> {
     let key = (program.to_path_buf(), flag.to_string());
-    {
+    let known = {
         let mut probes = PROBES.lock().unwrap_or_else(PoisonError::into_inner);
-        match probes.get(&key) {
-            Some(Probe::Known(has)) => return Some(*has),
+        let known = match probes.get(&key) {
+            Some(Probe::Known(has, at)) if at.elapsed() < refresh => return Some(*has),
+            Some(Probe::Known(has, _)) => Some(*has),
+            Some(Probe::Refreshing(has)) => return Some(*has),
             Some(Probe::Asking) => return None,
             Some(Probe::Failed(at)) if at.elapsed() < retry => return None,
-            _ => {}
-        }
-        probes.insert(key.clone(), Probe::Asking);
-    }
+            _ => None,
+        };
+        let next = known.map_or(Probe::Asking, Probe::Refreshing);
+        probes.insert(key.clone(), next);
+        known
+    };
     thread::spawn(move || {
-        let probe = match help(&key.0) {
-            Some(text) => Probe::Known(help_lists(&text, &key.1)),
-            None => Probe::Failed(Instant::now()),
+        let probe = match (help(&key.0), known) {
+            (Some(text), _) => Probe::Known(help_lists(&text, &key.1), Instant::now()),
+            // A refresh that could not be read keeps the old answer.
+            (None, Some(has)) => Probe::Known(has, Instant::now()),
+            (None, None) => Probe::Failed(Instant::now()),
         };
         let mut probes = PROBES.lock().unwrap_or_else(PoisonError::into_inner);
         probes.insert(key, probe);
     });
-    None
+    known
 }
 
 pub(crate) use h7_backend::proc::hide_console;
@@ -889,7 +905,7 @@ mod tests {
         loop {
             let probes = PROBES.lock().unwrap_or_else(PoisonError::into_inner);
             let probe = probes[&(program.to_path_buf(), flag.to_string())];
-            if !matches!(probe, Probe::Asking) {
+            if !matches!(probe, Probe::Asking | Probe::Refreshing(_)) {
                 return probe;
             }
             drop(probes);
@@ -906,23 +922,58 @@ mod tests {
         let flag = "--forward-subagent-text";
         let failed: fn(&Path) -> Option<String> = |_| None;
         let lists: fn(&Path) -> Option<String> = |_| Some("  --forward-subagent-text".into());
-        assert_eq!(probe_later(program, flag, RETRY, failed), None);
+        assert_eq!(probe_later(program, flag, RETRY, REFRESH, failed), None);
         assert!(matches!(settled(program, flag), Probe::Failed(_)));
         assert_eq!(help_answer(program, flag), None);
         // Within the retry time it is not asked again.
-        assert_eq!(probe_later(program, flag, RETRY, lists), None);
+        assert_eq!(probe_later(program, flag, RETRY, REFRESH, lists), None);
         assert!(matches!(settled(program, flag), Probe::Failed(_)));
         // After it, it is.
-        assert_eq!(probe_later(program, flag, Duration::ZERO, lists), None);
-        assert!(matches!(settled(program, flag), Probe::Known(true)));
         assert_eq!(
-            probe_later(program, flag, Duration::ZERO, failed),
+            probe_later(program, flag, Duration::ZERO, REFRESH, lists),
+            None
+        );
+        assert!(matches!(settled(program, flag), Probe::Known(true, _)));
+        assert_eq!(
+            probe_later(program, flag, Duration::ZERO, REFRESH, failed),
             Some(true)
         );
         // The real probe of a program that cannot run fails the same way.
         let missing = Path::new("no-such-claude-for-the-help-test");
         assert_eq!(help_text(missing), None);
         assert!(!help_has(missing, flag));
+    }
+
+    // A known answer is asked again once it is old: the old answer holds
+    // meanwhile, a new one replaces it, and a refresh that fails keeps it.
+    #[test]
+    fn a_known_help_answer_is_asked_again_when_old() {
+        let program = Path::new("no-such-claude-for-the-refresh-test");
+        let flag = "--forward-subagent-text";
+        let failed: fn(&Path) -> Option<String> = |_| None;
+        let lists: fn(&Path) -> Option<String> = |_| Some("  --forward-subagent-text".into());
+        let drops: fn(&Path) -> Option<String> = |_| Some("  --resume <id>".into());
+        assert_eq!(probe_later(program, flag, RETRY, REFRESH, lists), None);
+        assert!(matches!(settled(program, flag), Probe::Known(true, _)));
+        // While it is young, nothing is asked.
+        assert_eq!(
+            probe_later(program, flag, RETRY, REFRESH, drops),
+            Some(true)
+        );
+        assert!(matches!(settled(program, flag), Probe::Known(true, _)));
+        // Once old, the old answer holds while it is asked again.
+        assert_eq!(
+            probe_later(program, flag, RETRY, Duration::ZERO, drops),
+            Some(true)
+        );
+        assert!(matches!(settled(program, flag), Probe::Known(false, _)));
+        assert_eq!(help_answer(program, flag), Some(false));
+        // A refresh that cannot read --help keeps what was known.
+        assert_eq!(
+            probe_later(program, flag, RETRY, Duration::ZERO, failed),
+            Some(false)
+        );
+        assert!(matches!(settled(program, flag), Probe::Known(false, _)));
     }
 
     /// The names `scrub_env` removes when H7's environment has `vars`.

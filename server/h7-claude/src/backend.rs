@@ -33,8 +33,13 @@ impl ClaudeBackend {
     /// it stays opt-in until a recording of the real CLI shows what the
     /// flag adds.
     pub fn new(program: impl Into<PathBuf>) -> ClaudeBackend {
-        let on = std::env::var_os("H7_CLAUDE_FORWARD_SUBAGENT_TEXT").is_some_and(|v| v == "1");
-        ClaudeBackend::forwarding_subagent_text(program, on)
+        ClaudeBackend::forwarding_subagent_text(program, ClaudeBackend::subagent_text_on())
+    }
+
+    /// Whether `H7_CLAUDE_FORWARD_SUBAGENT_TEXT=1` switches subagents'
+    /// text on. It reads only the environment.
+    pub fn subagent_text_on() -> bool {
+        std::env::var_os("H7_CLAUDE_FORWARD_SUBAGENT_TEXT").is_some_and(|v| v == "1")
     }
 
     /// A backend that asks for subagents' text (when `on` and this
@@ -80,10 +85,10 @@ impl ClaudeBackend {
 
     /// Whether a launch now passes `--forward-subagent-text`: only when on
     /// and this `claude --help` lists it. It never waits for `--help` (a
-    /// launch can run under a session's lock): the probe runs once per
-    /// program in the process, on a thread of its own, started by
-    /// [`ClaudeBackend::start_probe`] or else by the first launch. A launch
-    /// before it has answered goes without the flag.
+    /// launch can run under a session's lock): the probe runs on a thread
+    /// of its own, started by [`ClaudeBackend::start_probe`] or else by the
+    /// first launch, and again in the background once its answer is old.
+    /// A launch before it has answered goes without the flag.
     fn forwards_subagent_text(&self) -> bool {
         self.forward_subagent_text
             && crate::process::help_has_later(&self.program, FORWARD_SUBAGENT_TEXT) == Some(true)

@@ -500,11 +500,12 @@ impl Hub {
     pub fn reopen(self: &Arc<Self>, threads: Vec<Kept>) {
         // Asked now, off every other thread: a plugin's fork at a message
         // then never waits for `claude --help`, and chats get the flags
-        // this `claude` lists.
-        self.core.start_claude_probe();
+        // this `claude` lists. Finding `claude` (a PATH search on Windows)
+        // is on that thread too: clients are not served until this returns.
         let prober = Arc::downgrade(self);
         thread::spawn(move || {
             if let Some(hub) = prober.upgrade() {
+                hub.core.start_claude_probe();
                 hub.probe_forks_at();
             }
         });

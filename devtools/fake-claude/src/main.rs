@@ -51,7 +51,8 @@
 //! those names, one per line, to `fake-claude.env`. With
 //! `FAKE_CLAUDE_HELP_DELAY_MS=<n>` its `--help` waits that long before it
 //! answers, and with `FAKE_CLAUDE_HELP_FAILS=1` it prints its help and
-//! then exits with status 1.
+//! then exits with status 1. With `FAKE_CLAUDE_HELP_LOG=<file>` each
+//! `--help` adds a line to that file once it has answered.
 //!
 //! With `--fork-session` its `init` line reports the `--resume` id plus
 //! `-fork` as the chat's id. `--resume-session-at` is refused as an unknown
@@ -346,8 +347,15 @@ fn main() {
         for name in claude_vars() {
             println!("env {name}");
         }
+        let _ = std::io::stdout().flush();
+        if let Some(file) = std::env::var_os("FAKE_CLAUDE_HELP_LOG") {
+            let _ = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(file)
+                .and_then(|mut file| file.write_all(b"--help\n"));
+        }
         if std::env::var_os("FAKE_CLAUDE_HELP_FAILS").is_some_and(|v| v == "1") {
-            let _ = std::io::stdout().flush();
             std::process::exit(1);
         }
         return;
