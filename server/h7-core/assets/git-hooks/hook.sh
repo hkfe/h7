@@ -45,6 +45,8 @@ esac
 # A message with no text yet (an editor opens next) stays empty: an
 # unedited one must still abort the commit.
 [ -n "$(git stripspace --strip-comments <"$1")" ] || exit 0
-git interpret-trailers --in-place --if-exists addIfDifferent \
+# --no-divider: a "---" line in the body is text, not the end of the
+# message, so the trailer still goes at the end.
+git interpret-trailers --in-place --no-divider --if-exists addIfDifferent \
 	--trailer "$H7_COAUTHOR_TRAILER" "$1" || true
 exit 0

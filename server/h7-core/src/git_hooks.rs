@@ -332,6 +332,21 @@ mod tests {
     }
 
     #[test]
+    fn a_dashes_line_in_the_body_still_gets_a_real_trailer() {
+        let world = World::new();
+        let env = world.thread(COAUTHOR_TRAILER);
+        world.commit(
+            Some(&env),
+            &["--allow-empty", "-m", "Summary.\n\n---\n\nTest plan: x"],
+        );
+        let message = world.message();
+        assert_eq!(count(&message, COAUTHOR_TRAILER), 1, "{message}");
+        let out = world.git(None, &["log", "-1", "--format=%(trailers)"]);
+        let trailers = String::from_utf8(out.stdout).unwrap();
+        assert!(trailers.contains(COAUTHOR_TRAILER), "{message:?}");
+    }
+
+    #[test]
     fn the_repositorys_own_hooks_still_run() {
         let world = World::new();
         // Husky's way: core.hooksPath in the repository's config.
