@@ -164,6 +164,9 @@ struct State {
     /// Kept threads that could not be held again: the first window to
     /// say hello is told.
     unopened: Vec<String>,
+    /// Warnings a window not yet on a thread has not heard (its first
+    /// thread's transcript would replace them): sent once it is on one.
+    unheard: BTreeMap<u64, Vec<String>>,
     /// Each client instance's last connection (protocol 7), oldest
     /// first: a reconnect names the connection it had.
     instances: VecDeque<(String, u64)>,
@@ -774,10 +777,11 @@ impl Hub {
     /// Notes whether memory is low now; every window's status line says
     /// so while it is.
     fn check_memory(&self) {
-        let Some(low) = health::memory_low() else {
+        let was = self.health().memory_low;
+        let Some(low) = health::memory_low(was) else {
             return;
         };
-        if self.health().memory_low == low {
+        if was == low {
             return;
         }
         {
@@ -843,17 +847,22 @@ impl Hub {
             return;
         }
         {
-            let state = self.state();
-            for conn in state.conns.values().filter(|c| c.is_window()) {
+            let mut state = self.state();
+            let State {
+                conns,
+                attached,
+                unheard,
+                ..
+            } = &mut *state;
+            for conn in conns.values().filter(|c| c.is_window()) {
+                // Not yet on a thread, a window would lose the warning
+                // with what it shows: it hears it on its first thread.
+                if !attached.contains_key(&conn.id) {
+                    unheard.entry(conn.id).or_default().extend(lost.clone());
+                    continue;
+                }
                 for text in &lost {
-                    conn.send(ServerMessage::Ui {
-                        ui_id: h7_lua::next_ui_id(),
-                        session_id: None,
-                        piece: UiPiece::Notice {
-                            text: text.clone(),
-                            level: h7_protocol::Level::Warn,
-                        },
-                    });
+                    conn.send(warning(text));
                 }
             }
         }
@@ -1198,6 +1207,11 @@ impl Hub {
         if first && conn.is_window() && self.health().disk_full {
             conn.send(health::disk_notice(true));
         }
+        // So with a dropped change it was told of before (see
+        // [`Hub::tell_dropped`]).
+        for text in state.unheard.remove(&conn.id).unwrap_or_default() {
+            conn.send(warning(&text));
+        }
         // The window cleared its status line for the thread.
         self.send_health(conn);
         drop(state);
@@ -1396,6 +1410,7 @@ impl Hub {
             return;
         };
         state.loaded.remove(&conn_id);
+        state.unheard.remove(&conn_id);
         let session = state.attached.remove(&conn_id);
         let left = session
             .as_deref()
@@ -1950,6 +1965,9 @@ impl Hub {
             log::write("a settings change could not be kept at shutdown");
             kept = false;
         }
+        // A change dropped by that last try (its file changed on disk) is
+        // logged, as while serving.
+        self.tell_dropped();
         // What shows on Discord goes with H7.
         self.presence.stop(Duration::from_secs(2));
         kept
@@ -2224,6 +2242,18 @@ impl Hub {
 
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|p| p.into_inner())
+    }
+}
+
+/// A warning notice saying `text`, for a window.
+fn warning(text: &str) -> ServerMessage {
+    ServerMessage::Ui {
+        ui_id: h7_lua::next_ui_id(),
+        session_id: None,
+        piece: UiPiece::Notice {
+            text: text.to_string(),
+            level: h7_protocol::Level::Warn,
+        },
     }
 }
 

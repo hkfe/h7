@@ -536,8 +536,10 @@ fn held_within(lock: &Mutex<()>, wait: Duration) -> Option<std::sync::MutexGuard
 }
 
 /// How long writing chats.json kept in memory waits for another writer.
+/// Tests write chats.json side by side under the one lock, each write
+/// synced: on a slow disk one can take more than a tenth of a second.
 const EXTRAS_WAIT: Duration = if cfg!(test) {
-    Duration::from_millis(100)
+    Duration::from_millis(1000)
 } else {
     Duration::from_secs(2)
 };
@@ -888,6 +890,15 @@ fn write_unwritten_held(home: &Path, lock: &Mutex<()>) -> io::Result<()> {
 }
 
 fn write_kept(path: &Path, lock: &Mutex<()>) -> io::Result<()> {
+    write_kept_reading(path, lock, on_disk)
+}
+
+/// [`write_kept`], reading the file on disk with `read`.
+fn write_kept_reading(
+    path: &Path,
+    lock: &Mutex<()>,
+    read: fn(&Path) -> io::Result<Option<Vec<u8>>>,
+) -> io::Result<()> {
     // Bounded: a plugin stuck inside a write of chats.json holds it, and
     // the server's stop must not wait for it for ever.
     let Some(_held) = held_within(lock, EXTRAS_WAIT) else {
@@ -897,9 +908,16 @@ fn write_kept(path: &Path, lock: &Mutex<()>) -> io::Result<()> {
         ));
     };
     // Changed on disk meanwhile (by hand): that change wins.
-    let Some(kept) = kept(path) else {
+    let Some((kept, checked)) = kept(path, read) else {
         return Ok(());
     };
+    // The file cannot be read now: whether it changed is not known, so
+    // it is not written over. The change waits for the next try.
+    if !checked {
+        return Err(io::Error::other(
+            "chats.json cannot be read, so the change kept for it waits",
+        ));
+    }
     let text = serde_json::to_string_pretty(&kept.extras).map_err(io::Error::other)?;
     write_extras(path, text.as_bytes())?;
     remove_if_same(path, kept.generation);
@@ -933,8 +951,8 @@ static KEEP_UNWRITTEN: AtomicBool = AtomicBool::new(false);
 #[derive(Clone)]
 struct Unwritten {
     /// The bytes on disk it replaces (`Some(None)`: no file), or `None`
-    /// when they could not be read: then the next good read is taken
-    /// for them.
+    /// when they could not be read: then whatever is read later may be
+    /// a change made meanwhile, so it holds (see [`judge`]).
     on: Option<Option<Vec<u8>>>,
     extras: AllExtras,
     /// Numbers each change kept, so a reader that saw an older one never
@@ -975,31 +993,38 @@ fn on_disk_steady(path: &Path) -> Option<Option<Vec<u8>>> {
 
 /// What chats.json at `path` holds in memory (see [`kept`]).
 fn kept_extras(path: &Path) -> Option<AllExtras> {
-    kept(path).map(|kept| kept.extras)
+    kept(path, on_disk).map(|(kept, _)| kept.extras)
 }
 
 /// The change to chats.json at `path` kept in memory, if one waits for
-/// room and the file on disk is still the one it replaces. One the file
-/// changed under (by hand) is dropped: that change wins, and the server
-/// tells the windows (see [`take_dropped_extras`]). Called without
-/// [`EXTRAS`] held too (a list), so a retry or a newer change may come
-/// while the disk is read.
-fn kept(path: &Path) -> Option<Unwritten> {
+/// room and the file on disk (read with `read`) is still the one it
+/// replaces, and whether that was checked: not while the file cannot be
+/// read. One the file changed under (by hand) is dropped: that change
+/// wins, and the server tells the windows (see [`take_dropped_extras`]).
+/// Called without [`EXTRAS`] held too (a list), so a retry or a newer
+/// change may come while the disk is read.
+fn kept(path: &Path, read: fn(&Path) -> io::Result<Option<Vec<u8>>>) -> Option<(Unwritten, bool)> {
     for _ in 0..3 {
         let waiting = unwritten().get(path)?.clone();
-        match judge(path, &waiting, on_disk(path)) {
-            Judged::Kept(kept) => return Some(kept),
+        match judge(path, &waiting, read(path)) {
+            Judged::Kept(kept) => return Some((kept, true)),
+            Judged::Unknown(kept) => return Some((kept, false)),
             Judged::Gone => return None,
             Judged::Newer => continue,
         }
     }
-    // Changed again and again while read: the newest is what holds.
-    unwritten().get(path).cloned()
+    // Changed again and again while read: the newest is what holds, not
+    // checked against the disk.
+    unwritten().get(path).cloned().map(|kept| (kept, false))
 }
 
 /// What [`kept`] makes of `waiting`, with `path` read as `read`.
 enum Judged {
+    /// It waits, and the file on disk is still the one it replaces.
     Kept(Unwritten),
+    /// It waits, but the file cannot be read: whether it changed is not
+    /// known. Shown, but not written over the file.
+    Unknown(Unwritten),
     /// Written or dropped: the file on disk holds.
     Gone,
     /// A newer change came while the disk was read: judge that one.
@@ -1007,23 +1032,20 @@ enum Judged {
 }
 
 fn judge(path: &Path, waiting: &Unwritten, read: io::Result<Option<Vec<u8>>>) -> Judged {
-    // Unreadable for a moment: not known to have changed.
-    let Ok(now) = read else {
-        return Judged::Kept(waiting.clone());
-    };
     let mut all = unwritten();
-    match all.get_mut(path) {
+    let entry = match all.get(path) {
         None => return Judged::Gone,
         Some(entry) if entry.generation != waiting.generation => return Judged::Newer,
-        Some(entry) => match &entry.on {
-            // What it replaces could not be read: this is it.
-            None => {
-                entry.on = Some(now);
-                return Judged::Kept(entry.clone());
-            }
-            Some(on) if *on == now => return Judged::Kept(entry.clone()),
-            Some(_) => {}
-        },
+        Some(entry) => entry,
+    };
+    let Ok(now) = read else {
+        return Judged::Unknown(entry.clone());
+    };
+    // What it replaces is known and still there. When it could not be
+    // read as the change was kept, what is read now may be a change made
+    // meanwhile: it is not taken for it, and holds.
+    if entry.on.as_ref() == Some(&now) {
+        return Judged::Kept(entry.clone());
     }
     // The file changed. To this very change (the retry wrote it): it no
     // longer waits, and nothing was lost.
@@ -1163,7 +1185,7 @@ mod tests {
     }
 
     #[test]
-    fn a_file_unreadable_when_the_change_was_kept_is_no_drop() {
+    fn a_file_unreadable_when_the_change_was_kept_gives_way_to_what_is_read_later() {
         let home = tempfile::tempdir().unwrap();
         let home = home.path();
         let path = extras_path(home);
@@ -1174,16 +1196,48 @@ mod tests {
         let full = || Err(io::Error::from(io::ErrorKind::StorageFull));
         settle(path.clone(), &extras, full(), true).unwrap();
         assert!(unwritten()[&path].on.is_none());
-        // Readable again: what it holds is what the change replaces.
+        // Readable again: what it holds may be a change made meanwhile,
+        // so it holds, and the kept change is dropped, which is news.
         fs::remove_dir(&path).unwrap();
-        fs::write(&path, r#"{"c1": {"name": "old"}}"#).unwrap();
+        fs::write(&path, r#"{"c1": {"name": "by hand"}}"#).unwrap();
         assert_eq!(
             read_extras(home).unwrap()["c1"].name.as_deref(),
-            Some("kept")
+            Some("by hand")
         );
-        assert!(!take_dropped_extras(home));
+        assert!(take_dropped_extras(home));
         write_unwritten_extras(home).unwrap();
+        assert!(fs::read_to_string(&path).unwrap().contains("by hand"));
+        assert!(!unwritten().contains_key(&path));
+    }
+
+    #[test]
+    fn a_retry_never_writes_over_a_file_it_cannot_read() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let path = extras_path(home);
+        // EXTRAS's stand-in: the other tests' writers are not held up.
+        static LOCK: Mutex<()> = Mutex::new(());
+        fs::write(&path, r#"{"c1": {"name": "old"}}"#).unwrap();
+        let mut extras = read_extras(home).unwrap();
+        extras.get_mut("c1").unwrap().name = Some("kept".into());
+        let full = || Err(io::Error::from(io::ErrorKind::StorageFull));
+        settle(path.clone(), &extras, full(), true).unwrap();
+        // Shared for a while (another program has it open): not written
+        // over, still kept, still shown.
+        let shared = |_: &Path| Err(io::Error::from(io::ErrorKind::PermissionDenied));
+        assert!(write_kept_reading(&path, &LOCK, shared).is_err());
+        assert!(fs::read_to_string(&path).unwrap().contains("old"));
+        assert!(unwritten().contains_key(&path));
+        let waiting = unwritten()[&path].clone();
+        assert!(matches!(
+            judge(&path, &waiting, shared(&path)),
+            Judged::Unknown(_)
+        ));
+        assert!(!take_dropped_extras(home));
+        // Readable again and unchanged: written.
+        write_kept_reading(&path, &LOCK, on_disk).unwrap();
         assert!(fs::read_to_string(&path).unwrap().contains("kept"));
+        assert!(!unwritten().contains_key(&path));
         assert!(!take_dropped_extras(home));
     }
 

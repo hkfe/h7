@@ -302,6 +302,7 @@ pub fn write(home: &Path, epoch: u64, threads: &[Kept]) -> io::Result<()> {
 /// syncs the directory after the rename on Unix.
 pub(crate) fn write_synced(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     h7_core::atomic::write_checked(&dir.join(name), bytes, || {
+        h7_core::testkit::fault("store.write")?;
         h7_core::testkit::fault("kept.rename")
     })
 }

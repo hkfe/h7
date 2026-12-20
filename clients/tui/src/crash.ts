@@ -4,7 +4,7 @@
 // error is written (no messages, no transcript); it stays on this
 // machine, and `h7 bug` scrubs it before anyone sees it.
 
-import { closeSync, mkdirSync, openSync, readdirSync, unlinkSync, writeSync } from "node:fs"
+import { closeSync, mkdirSync, openSync, readdirSync, statSync, unlinkSync, writeSync } from "node:fs"
 import { join } from "node:path"
 
 import { CLIENT_VERSION } from "./connection/client"
@@ -125,6 +125,15 @@ function records(dir: string): string[] {
     .map((r) => r.name)
 }
 
+/** Whether `path` is an empty file (gone or unreadable: not known to be). */
+function empty(path: string): boolean {
+  try {
+    return statSync(path).size === 0
+  } catch {
+    return false
+  }
+}
+
 /** Writes `crash` as a new file only its owner reads (never over another), then keeps the newest {@link KEEP}. */
 export function writeCrash(home: string, crash: Crash): string {
   const dir = join(home, DIR)
@@ -138,7 +147,9 @@ export function writeCrash(home: string, crash: Crash): string {
   } finally {
     closeSync(fd)
   }
-  const all = records(dir)
+  // An empty record is a reservation (its writer may still be at work, or was killed): it
+  // does not count toward KEEP, as in the server's `prune`.
+  const all = records(dir).filter((name) => !empty(join(dir, name)))
   for (const name of all.slice(0, Math.max(0, all.length - KEEP))) {
     try {
       unlinkSync(join(dir, name))

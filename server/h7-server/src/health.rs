@@ -120,21 +120,38 @@ pub fn news(told: bool, changes: &[bool]) -> Vec<bool> {
     news
 }
 
-/// Whether memory is low now: less than a tenth free. `None` where it
-/// cannot be known.
-pub fn memory_low() -> Option<bool> {
+/// Whether memory is low now, given whether it `was` (see [`low`]).
+/// `None` where it cannot be known.
+pub fn memory_low(was: bool) -> Option<bool> {
     if h7_core::testkit::ON
         && let Ok(said) = std::env::var("H7_TEST_MEMORY")
     {
         return Some(said == "low");
     }
     let (available, total) = memory()?;
-    Some(low(available, total))
+    Some(low(available, total, was))
 }
 
-fn low(available: u64, total: u64) -> bool {
-    total > 0 && available < total / 10
+/// Memory becomes low under a tenth free, and is low no longer only
+/// over [`CLEAR_PERCENT`] free: near the line, it does not flip back and
+/// forth at each look.
+fn low(available: u64, total: u64, was: bool) -> bool {
+    let free = u128::from(available) * 100;
+    let total = u128::from(total);
+    if total == 0 {
+        return false;
+    }
+    if was {
+        free <= total * CLEAR_PERCENT
+    } else {
+        free < total * LOW_PERCENT
+    }
 }
+
+/// Under this much free, in percent, memory is low.
+const LOW_PERCENT: u128 = 10;
+/// Low memory is low no longer once over this much is free, in percent.
+const CLEAR_PERCENT: u128 = 15;
 
 /// Memory free and in all, in bytes.
 #[cfg(target_os = "linux")]
@@ -249,20 +266,43 @@ mod tests {
 
     #[test]
     fn memory_is_low_under_a_tenth_free() {
-        assert!(low(9, 100));
-        assert!(!low(10, 100));
-        assert!(!low(0, 0));
+        assert!(low(9, 100, false));
+        assert!(!low(10, 100, false));
+        assert!(!low(0, 0, false));
+        assert!(!low(0, 0, true));
         let text = "MemTotal:       16000000 kB\nMemFree:  100 kB\nMemAvailable:    1000000 kB\n";
         let (available, total) = meminfo(text).unwrap();
         assert_eq!((available, total), (1_024_000_000, 16_384_000_000));
-        assert!(low(available, total));
+        assert!(low(available, total, false));
         assert!(meminfo("MemTotal: 1 kB\n").is_none());
         // macOS: a percentage.
-        assert!(low(percent_free(true, 9).unwrap().0, 100));
-        assert!(!low(percent_free(true, 40).unwrap().0, 100));
+        assert!(low(percent_free(true, 9).unwrap().0, 100, false));
+        assert!(!low(percent_free(true, 40).unwrap().0, 100, false));
         assert!(percent_free(false, 9).is_none());
         assert!(percent_free(true, -1).is_none());
         assert!(percent_free(true, 101).is_none());
+    }
+
+    #[test]
+    fn low_memory_clears_only_well_over_the_line() {
+        // Low: it stays so up to 15% free, and clears over it.
+        for free in [9, 10, 12, 15] {
+            assert!(low(free, 100, true), "{free}% free");
+        }
+        assert!(!low(16, 100, true));
+        // Not low: it becomes so only under 10%.
+        for free in [10, 12, 15, 16] {
+            assert!(!low(free, 100, false), "{free}% free");
+        }
+        // Wobbling around 10% flips nothing once low.
+        let mut now = low(9, 100, false);
+        for free in [11, 9, 12, 10, 14] {
+            now = low(free, 100, now);
+            assert!(now, "{free}% free");
+        }
+        // Big numbers do not overflow.
+        assert!(!low(u64::MAX, u64::MAX, true));
+        assert!(low(u64::MAX / 20, u64::MAX, false));
     }
 
     /// Whatever this OS is, it says how much memory is free.

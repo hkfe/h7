@@ -14,8 +14,8 @@
 //! - `H7_TEST_CLOCK`: the time, in milliseconds since the Unix epoch.
 //! - `H7_TEST_SEED`: a number; [`seed_for`] mixes it with a name.
 //!
-//! Points: `kept.write`, `kept.rename`, `home.write`, `chats.write`, `log.write`,
-//! `request.panic`, `conn.write`.
+//! Points: `kept.write`, `kept.rename`, `home.write`, `chats.write`, `store.write`,
+//! `log.write`, `request.panic`, `conn.write`.
 
 use std::collections::HashMap;
 use std::io;

@@ -298,7 +298,9 @@ async fn the_status_line_says_the_disk_is_full_on_every_window() {
 
 // Case 9e: a pin kept in memory for lack of room is dropped, chats.json
 // having changed by hand meanwhile. The window is told, and the session
-// no longer says the chat is pinned.
+// no longer says the chat is pinned. A window not yet on a thread hears
+// it on its first thread, after the transcript that replaces what it
+// shows.
 #[tokio::test]
 async fn a_dropped_pin_leaves_the_session_too() {
     let server = Server::start_with(&[
@@ -315,6 +317,7 @@ end)"#,
     )
     .unwrap();
     let mut client = server.client().await;
+    let mut idle = server.client().await;
     let id = kept_thread(&server, &mut client).await;
     let dir = server.temp.path().join("chat");
     let pinned = |list: &Value| {
@@ -356,6 +359,86 @@ end)"#,
         .await
         .unwrap();
     assert!(!pinned(&list), "{list}");
+    // Sent to both at once: after a round trip, anything sent to the
+    // idle window then is queued.
+    idle.request(json!({"type":"sessions.list"})).await.unwrap();
+    let dropped = |message: &Value| {
+        (message["piece"]["text"].as_str()).is_some_and(|t| t.starts_with("chats.json changed"))
+    };
+    let heard = idle.queued();
+    assert!(!heard.iter().any(dropped), "heard off a thread: {heard:?}");
+    idle.request(json!({"type":"session.open","session_id":id,"cwd":""}))
+        .await
+        .unwrap();
+    loop {
+        let message = idle.next().await.expect("never told of the drop");
+        if dropped(&message) {
+            break;
+        }
+    }
+}
+
+/// The text of the one plugin store in `home`, if written.
+fn store_text(home: &Path) -> Option<String> {
+    let mut dirs = vec![home.join("plugin-data")];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.file_name().is_some_and(|n| n == "store.json") {
+                return fs::read_to_string(path).ok();
+            }
+        }
+    }
+    None
+}
+
+// Case 9f: a plugin store the disk has no room for, through the real
+// store writer. The store file on disk stays whole as it was, the status
+// line says the disk is full, and with no change or flush to prompt it
+// the store is written again on its own, with the bytes of the last
+// change; then the status line clears.
+#[tokio::test]
+async fn a_full_disk_for_a_plugin_store_keeps_the_old_file_and_writes_it_later() {
+    let server = Server::start_with(&[
+        ("H7_CHAOS", "store.write=enospc:2-2"),
+        ("H7_TEST_MEMORY", "normal"),
+    ]);
+    let scripts = server.home.join("scripts");
+    fs::create_dir_all(&scripts).unwrap();
+    fs::write(
+        scripts.join("p.luau"),
+        r#"h7.command("put", "", function(arg) assert(h7.store.set("k", arg)) end)"#,
+    )
+    .unwrap();
+    let here = server.temp.path().join("here");
+    fs::create_dir_all(&here).unwrap();
+    let mut client = server.client().await;
+    let put = |value: &str| json!({"type":"command.run","cwd":here,"name":"put","args":value});
+    assert_eq!(client.request(put("one")).await.unwrap()["handled"], true);
+    wait_for("the first store write never came", || {
+        store_text(&server.home).is_some_and(|t| t.contains("\"one\""))
+    });
+    // The second write finds the disk full: the old file stays.
+    assert_eq!(client.request(put("two")).await.unwrap()["handled"], true);
+    // (A status line that says all is well may come first.)
+    while !health_status(&mut client).await.contains("disk full") {}
+    let text = store_text(&server.home).unwrap();
+    assert!(
+        text.contains("\"one\"") && !text.contains("\"two\""),
+        "{text}"
+    );
+    serde_json::from_str::<Value>(&text).unwrap();
+    // Tried again on its own: the last change's bytes, and room again.
+    wait_for("the store was not written again", || {
+        store_text(&server.home).is_some_and(|t| t.contains("\"two\""))
+    });
+    while !health_status(&mut client).await.is_empty() {}
+    let text = store_text(&server.home).unwrap();
+    assert!(!text.contains("\"one\""), "{text}");
+    serde_json::from_str::<Value>(&text).unwrap();
+    file_is_whole(&server.home);
 }
 
 // Case 10: a full disk for the log. Nothing else fails.

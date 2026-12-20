@@ -91,6 +91,29 @@ test("a record is a new private file, and the newest are kept", () => {
   expect(left).not.toContain(first.split(/[\\/]/).pop())
 })
 
+test("empty reservations do not count toward the records kept", () => {
+  const home = temp()
+  const dir = join(home, DIR)
+  const at = (i: number) => new Date(Date.UTC(2022, 0, 1, 0, 0, i))
+  for (let i = 0; i < KEEP; i++) writeCrash(home, crashOf(new Error(`e${i}`), at(i)))
+  // Writers killed or still at work: reserved, nothing written yet.
+  const reserved = [
+    "server-20230101T000000Z-000000000-0000000001-000000.json",
+    "tui-20230101T000000Z-000000000-0000000002-000000.json",
+  ]
+  for (const name of reserved) writeFileSync(join(dir, name), "")
+  writeCrash(home, crashOf(new Error("newest"), at(KEEP)))
+  const left = readdirSync(dir)
+  // Only the oldest real record goes; the reservations stay.
+  expect(left.length).toBe(KEEP + reserved.length)
+  for (const name of reserved) expect(left).toContain(name)
+  const messages = left
+    .filter((n) => !reserved.includes(n))
+    .map((n) => JSON.parse(readFileSync(join(dir, n), "utf8")).message)
+  expect(messages).not.toContain("Error: e0")
+  expect(messages).toContain("Error: e1")
+})
+
 test("an uncaught error is recorded, the terminal put back, and the window exits 1, once", async () => {
   const home = temp()
   const said: string[] = []
