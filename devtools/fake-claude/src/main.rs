@@ -35,6 +35,10 @@
 //! (milliseconds) it waits that long first, like a CLI that takes a moment
 //! to finish writing its chat.
 //!
+//! `--help` prints the flags it takes; with a `<its name>.help-exit` file
+//! next to its executable (such as `later-claude.help-exit`) it then exits
+//! with the code in that file, like a `claude` whose `--help` fails.
+//!
 //! With `fake-claude.stall` present it never reads stdin (like a hung
 //! `claude`), and exits after 30 seconds.
 //!
@@ -345,6 +349,14 @@ fn main() {
         );
         if at {
             println!("  --resume-session-at <message id>");
+        }
+        let code = std::env::current_exe()
+            .ok()
+            .and_then(|exe| std::fs::read_to_string(exe.with_extension("help-exit")).ok())
+            .and_then(|code| code.trim().parse().ok());
+        if let Some(code) = code {
+            let _ = io::stdout().flush();
+            std::process::exit(code);
         }
         return;
     }

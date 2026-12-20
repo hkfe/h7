@@ -308,8 +308,13 @@ mod tests {
     #[test]
     fn a_long_home_still_gets_its_file() {
         let home = tempfile::tempdir().unwrap();
-        // Over Windows' 260-character MAX_PATH with the file's name.
-        let long = home.path().join("h".repeat(100)).join("o".repeat(100));
+        // Over Windows' 260-character MAX_PATH on every OS, even with a
+        // short temp folder.
+        let long = home
+            .path()
+            .join("h".repeat(100))
+            .join("o".repeat(100))
+            .join("m".repeat(100));
         let dir = long.join("run").join("mcp");
         let launch = McpLaunch::prepare(&at(&dir), &Tokens::new(), "t1").unwrap();
         let file = launch.server().config_file.clone().unwrap();

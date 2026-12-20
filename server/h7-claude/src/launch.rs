@@ -32,7 +32,8 @@ pub fn mcp_config(server: &McpServer) -> Value {
 /// Whether the `claude` at `program` takes `--mcp-config`, from its
 /// `--help`. The flag is not watched by the drift job yet: M7.1 records a
 /// real MCP fixture. Only an answer is kept for the server's life; a
-/// `claude` that could not be run or did not answer is asked again.
+/// `claude` that could not be run, did not answer, or failed is asked
+/// again.
 pub fn takes_mcp_config(program: &Path) -> bool {
     static ASKED: Mutex<BTreeMap<PathBuf, bool>> = Mutex::new(BTreeMap::new());
     static TOLD: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());

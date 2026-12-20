@@ -303,16 +303,34 @@ fn h7s_server_goes_only_to_a_claude_that_takes_mcp_config() {
     assert!(!none.args().contains(&"--mcp-config".to_owned()));
 }
 
+/// `takes_mcp_config`, asked a few times: a copy of fake-claude run right
+/// after it was written can fail to start (`ETXTBSY` on Linux, while other
+/// tests fork), and that gives no answer, so it is asked again.
+fn takes_mcp_config_soon(program: &Path) -> bool {
+    for _ in 0..20 {
+        if h7_claude::launch::takes_mcp_config(program) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    false
+}
+
 #[test]
-fn a_claude_that_could_not_run_is_asked_again() {
+fn a_claude_that_could_not_run_or_failed_is_asked_again() {
     let dir = tempfile::tempdir().unwrap();
     let later = dir
         .path()
         .join(format!("later-claude{}", std::env::consts::EXE_SUFFIX));
     // Not there yet: no answer, so nothing is kept.
     assert!(!h7_claude::launch::takes_mcp_config(&later));
+    // Its `--help` lists the flag but exits 1: not an answer either.
     std::fs::copy(fake_claude(), &later).unwrap();
-    assert!(h7_claude::launch::takes_mcp_config(&later));
+    let fails = later.with_extension("help-exit");
+    std::fs::write(&fails, "1").unwrap();
+    assert!(!h7_claude::launch::takes_mcp_config(&later));
+    std::fs::remove_file(&fails).unwrap();
+    assert!(takes_mcp_config_soon(&later));
 }
 
 #[test]

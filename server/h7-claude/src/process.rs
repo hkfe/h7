@@ -602,14 +602,14 @@ fn drain_stderr(
 }
 
 /// Whether `program --help` names `flag` (such as `--resume-session-at`):
-/// how H7 learns what this CLI can do. False if it cannot be run, or does
-/// not answer in 10 seconds.
+/// how H7 learns what this CLI can do. False if it cannot be run, does
+/// not answer in 10 seconds, fails, or prints nothing.
 pub fn help_has(program: &Path, flag: &str) -> bool {
     help_answer(program, flag).unwrap_or(false)
 }
 
 /// Like [`help_has`], but `None` when `--help` gave no answer: it could
-/// not be run, or did not answer in 10 seconds.
+/// not be run, did not answer in 10 seconds, failed, or printed nothing.
 pub(crate) fn help_answer(program: &Path, flag: &str) -> Option<bool> {
     let mut command = Command::new(program);
     command
@@ -631,17 +631,36 @@ pub(crate) fn help_answer(program: &Path, flag: &str) -> Option<bool> {
         let _ = child.wait();
         return None;
     };
+    let deadline = Instant::now() + Duration::from_secs(10);
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
         let mut text = String::new();
-        let _ = stdout.read_to_string(&mut text);
-        let _ = tx.send(text);
+        let read = stdout.read_to_string(&mut text);
+        let _ = tx.send(read.ok().map(|_| text));
     });
-    let text = rx.recv_timeout(Duration::from_secs(10)).ok();
+    let text = rx
+        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .ok()
+        .flatten();
+    // Its output is all in: wait for its exit code, still within the
+    // 10 seconds.
+    let mut succeeded = false;
+    if text.is_some() {
+        while Instant::now() < deadline {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    succeeded = status.success();
+                    break;
+                }
+                Ok(None) => thread::sleep(Duration::from_millis(10)),
+                Err(_) => break,
+            }
+        }
+    }
     tree.kill();
     let _ = child.kill();
     let _ = child.wait();
-    let text = text?;
+    let text = text.filter(|text| succeeded && !text.trim().is_empty())?;
     Some(
         text.split(|c: char| c.is_whitespace() || c == ',')
             .any(|word| word == flag),

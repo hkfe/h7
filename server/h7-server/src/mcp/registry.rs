@@ -230,7 +230,7 @@ fn check_schema(tool: &ToolDecl) -> Result<(), DeclareError> {
     }
     // One bad schema in `tools/list` could break every H7 tool: they all
     // share the one `h7` server.
-    if !envelope_ok(&tool.input_schema) || !schema_ok(&tool.input_schema, 0) {
+    if !envelope_ok(&tool.input_schema) || !schema_ok(&tool.input_schema, &tool.input_schema, 0) {
         return Err(DeclareError::SchemaMalformed(tool.name.clone()));
     }
     Ok(())
@@ -274,8 +274,9 @@ impl std::io::Write for SizeLimit {
 }
 
 /// Whether `schema` uses the 2020-12 keywords correctly, at every depth.
-/// Keywords not in 2020-12 or older drafts are left alone.
-fn schema_ok(schema: &Value, depth: usize) -> bool {
+/// Keywords not in 2020-12 or older drafts are left alone. A `$ref` or
+/// `$dynamicRef` must point inside `root`: see [`ref_ok`].
+fn schema_ok(schema: &Value, root: &Value, depth: usize) -> bool {
     if depth > MAX_DEPTH {
         return false;
     }
@@ -285,7 +286,7 @@ fn schema_ok(schema: &Value, depth: usize) -> bool {
     let Some(object) = schema.as_object() else {
         return false;
     };
-    let sub = |v: &Value| schema_ok(v, depth + 1);
+    let sub = |v: &Value| schema_ok(v, root, depth + 1);
     let map_of_schemas = |v: &Value| v.as_object().is_some_and(|m| m.values().all(sub));
     let list_of_schemas = |v: &Value| {
         v.as_array()
@@ -319,9 +320,11 @@ fn schema_ok(schema: &Value, depth: usize) -> bool {
             .as_object()
             .is_some_and(|m| m.values().all(|v| distinct_strings(v) || sub(v))),
         "enum" => value.is_array(),
-        "title" | "description" | "pattern" | "format" | "$ref" | "$schema" | "$id" | "$anchor"
-        | "$dynamicRef" | "$dynamicAnchor" | "$comment" | "contentEncoding"
-        | "contentMediaType" => value.is_string(),
+        "$ref" | "$dynamicRef" => value.as_str().is_some_and(|r| ref_ok(root, r)),
+        "title" | "description" | "pattern" | "format" | "$schema" | "$id" | "$anchor"
+        | "$dynamicAnchor" | "$comment" | "contentEncoding" | "contentMediaType" => {
+            value.is_string()
+        }
         "readOnly" | "writeOnly" | "deprecated" => value.is_boolean(),
         "examples" => value.is_array(),
         "$vocabulary" => value
@@ -334,6 +337,61 @@ fn schema_ok(schema: &Value, depth: usize) -> bool {
         "uniqueItems" => value.is_boolean(),
         _ => true,
     })
+}
+
+/// Whether `reference` points at a schema inside `root`: `#`, a JSON
+/// pointer such as `#/$defs/path`, or `#name` for an `$anchor` or
+/// `$dynamicAnchor` in it. Nothing outside the schema can be fetched, and
+/// a ref that points nowhere breaks the schema for every H7 tool.
+fn ref_ok(root: &Value, reference: &str) -> bool {
+    let Some(fragment) = reference.strip_prefix('#') else {
+        return false;
+    };
+    if fragment.is_empty() {
+        return true;
+    }
+    if fragment.starts_with('/') {
+        return percent_decoded(fragment)
+            .and_then(|pointer| root.pointer(&pointer))
+            .is_some_and(|target| target.is_object() || target.is_boolean());
+    }
+    // Without recursion: the schema's depth is checked only where it is a
+    // schema.
+    let mut stack = vec![root];
+    while let Some(value) = stack.pop() {
+        match value {
+            Value::Object(map) => {
+                if ["$anchor", "$dynamicAnchor"]
+                    .iter()
+                    .any(|key| map.get(*key).and_then(Value::as_str) == Some(fragment))
+                {
+                    return true;
+                }
+                stack.extend(map.values());
+            }
+            Value::Array(items) => stack.extend(items),
+            _ => {}
+        }
+    }
+    false
+}
+
+/// A URI fragment with its `%XX` escapes decoded; `None` if one is bad.
+fn percent_decoded(fragment: &str) -> Option<String> {
+    let bytes = fragment.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = std::str::from_utf8(bytes.get(i + 1..i + 3)?).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
 }
 
 /// A non-negative integer; JSON Schema counts `3.0` as one.
@@ -546,6 +604,12 @@ mod tests {
             json!({"type": "object", "properties": {"path": {"readOnly": "yes"}}}),
             json!({"type": "object", "properties": {"path": {"deprecated": 1}}}),
             json!({"type": "object", "properties": {"path": {"examples": "a"}}}),
+            json!({"type": "object", "properties": {"path": {"$ref": "#/$defs/nowhere"}}}),
+            json!({"type": "object", "properties": {"path": {"$ref": "#/required/0"}}, "required": ["path"]}),
+            json!({"type": "object", "properties": {"path": {"$ref": "#nowhere"}}}),
+            json!({"type": "object", "properties": {"path": {"$ref": "other.json#/$defs/p"}}}),
+            json!({"type": "object", "properties": {"path": {"$ref": "#/%zz"}}}),
+            json!({"type": "object", "properties": {"path": {"$dynamicRef": "#/$defs/nowhere"}}}),
         ] {
             let mut bad = tool("read");
             bad.input_schema = schema.clone();
@@ -557,6 +621,27 @@ mod tests {
             let found = registry.find("fs_read").unwrap();
             assert_eq!(found.tool, &valid, "{schema}");
         }
+    }
+
+    #[test]
+    fn refs_inside_the_schema_are_taken() {
+        let mut t = tool("t");
+        t.input_schema = json!({
+            "type": "object",
+            "$defs": {
+                "path": {"type": "string"},
+                "a b": {"type": "string"},
+                "named": {"$anchor": "name", "type": "string"},
+            },
+            "properties": {
+                "p": {"$ref": "#/$defs/path"},
+                "q": {"$ref": "#/$defs/a%20b"},
+                "r": {"$ref": "#name"},
+                "self": {"$ref": "#"},
+                "any": {"$ref": "#/properties/p"},
+            },
+        });
+        Registry::new().declare("p", vec![t]).unwrap();
     }
 
     #[test]
