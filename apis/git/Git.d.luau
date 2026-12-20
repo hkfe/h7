@@ -46,13 +46,15 @@ export type Worktree = {
 declare extern type Git with
 	--- Live status of the repository containing folder (nil outside one).
 	--- Updates on git changes and after each turn in a thread there.
+	--- A Session stands for its thread's folder, so a plugin with git.read
+	--- but not sessions.read can follow a window's thread (Window.Session).
 	--- @scope read
 	--- @since 2.0
-	function Watch(self, folder: string): ReadValue<GitStatus?>
-	--- A fresh read now.
+	function Watch(self, folder: string | Session): ReadValue<GitStatus?>
+	--- A fresh read now. A Session stands for its thread's folder.
 	--- @scope read
 	--- @since 2.0
-	function Status(self, folder: string): Future<GitStatus?>
+	function Status(self, folder: string | Session): Future<GitStatus?>
 	--- @scope read
 	--- @since 2.0
 	function Worktrees(self, folder: string): Future<{ Worktree }>

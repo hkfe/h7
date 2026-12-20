@@ -97,9 +97,18 @@ export type SettingField = {
 	--- nil when the setting has no default.
 	Default: Json?,
 	--- The value config.toml sets, or nil for the default. Always nil for a
-	--- secret: IsSet says whether it has one.
+	--- secret: IsSet says whether it has one. "" for an optional string,
+	--- path or model setting that was unset over its default.
 	Value: Json?,
 	IsSet: boolean,
+	--- Declared optional = true: it may have no value (read with a Maybe
+	--- getter). Unset and reset then differ when it has a default: unset
+	--- (h7.null in SaveSettings values) saves "" for a string, path or model
+	--- setting, which MaybeString reads as nil; reset removes the key, back
+	--- to the default. Another kind with a default cannot be unset, and with
+	--- no default unset and reset are the same. A form offers unset only
+	--- when Optional is true.
+	Optional: boolean,
 	--- May a folder's .h7/config.toml set it.
 	Folder: boolean,
 }
@@ -271,8 +280,11 @@ declare extern type Plugins with
 	--- Save a settings form: writes config.toml [plugins.<name>] by today's
 	--- rules. Only the keys in values and reset change. A value equal to
 	--- the default removes the key. A key in reset is removed: back to its
-	--- default, or unset when it has none (a Luau table cannot hold nil, so
-	--- values cannot say it). Fails with h7/stale_form when config.toml
+	--- default, or unset when it has none. h7.null as a value unsets an
+	--- Optional key (see SettingField.Optional): for a string, path or model
+	--- setting with a default it saves "", else it removes the key as reset
+	--- does; for a required key, or another kind with a default, it fails
+	--- with h7/setting_invalid. Fails with h7/stale_form when config.toml
 	--- changed since rev, h7/setting_invalid when a value does not match
 	--- its type or a key is in both, and h7/setting_secret for a secret: a
 	--- plugin never handles a secret's value, so the client's own secret
@@ -282,10 +294,11 @@ declare extern type Plugins with
 	--- @since 2.0
 	function SaveSettings(self, name: string, values: { [string]: Json }, rev: string, reset: { string }?): Future<boolean>
 	--- Another plugin's key bindings after overrides, with their conflicts
-	--- (the detail page's Keys pane).
+	--- (the detail page's Keys pane). With win, the unbinds of the .h7 of
+	--- that window's folder are applied too, as Input:BindingsIn.
 	--- @scope manage
 	--- @since 2.0
-	function KeysOf(self, name: string): ReadValue<{ Binding }>
+	function KeysOf(self, name: string, win: Window?): ReadValue<{ Binding }>
 	--- Rebind an action ("<plugin>.<name>"): writes config.toml [keys].
 	--- nil keys removes the override, back to the plugin's defaults; {}
 	--- unbinds it. Fails with h7/key_reserved for a key H7 reserves.

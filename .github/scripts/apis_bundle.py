@@ -60,7 +60,12 @@ STABILITY = {"stable", "preview"}
 TIERS = ["official", "verified", "community", "unverified"]
 PLACEHOLDER = re.compile(r"\{([^{}]*)\}")
 # Names Windows cannot hold as a file or folder, with any extension.
-RESERVED = {"con", "prn", "aux", "nul", *(f"com{n}" for n in range(1, 10)), *(f"lpt{n}" for n in range(1, 10))}
+# COM0-9 and LPT0-9 with the superscript digits too, and the console's
+# CONIN$ and CONOUT$.
+RESERVED = {"con", "prn", "aux", "nul", "conin$", "conout$",
+            *(f"{port}{n}" for port in ("com", "lpt") for n in [*"0123456789", "\u00b9", "\u00b2", "\u00b3"])}
+# Characters no Windows name may hold (and every control character).
+WINDOWS_BAD = set('<>:"/\\|?*')
 BLOCK_OPEN = re.compile(r"\[(=*)\[")
 
 
@@ -197,24 +202,41 @@ def code_lines(text: str) -> list[str]:
     """text's lines with block comments (--[[ ]], --[==[ ]==]) blanked, one
     entry per line so numbers stay right: a declaration or tag inside one
     is not seen by luau-lsp, so it does not count here either. Line
-    comments stay, since the doc tags live in them."""
-    lines, close = [], None
+    comments stay, since the doc tags live in them. Strings ("", '', ``
+    and [[ ]]) are skipped, so a "--[[" inside one opens nothing."""
+    lines: list[str] = []
+    close, comment = None, False  # an open long bracket, and whether it is a comment
     for line in text.splitlines():
         kept, i = "", 0
-        while i <= len(line):
+        while i < len(line):
             if close is not None:
                 end = line.find(close, i)
+                stop = len(line) if end < 0 else end + len(close)
+                if not comment:
+                    kept += line[i:stop]
                 if end < 0:
                     break
-                i, close = end + len(close), None
+                i, close = stop, None
                 continue
-            start = line.find("--", i)
-            opened = BLOCK_OPEN.match(line, start + 2) if start >= 0 else None
-            if not opened:
-                kept += line[i:]
-                break
-            kept += line[i:start]
-            i, close = opened.end(), f"]{opened.group(1)}]"
+            c = line[i]
+            if c in "\"'`":
+                j = i + 1
+                while j < len(line) and line[j] != c:
+                    j += 2 if line[j] == "\\" else 1
+                kept += line[i:j + 1]
+                i = j + 1
+            elif line.startswith("--", i):
+                opened = BLOCK_OPEN.match(line, i + 2)
+                if not opened:
+                    kept += line[i:]
+                    break
+                i, close, comment = opened.end(), f"]{opened.group(1)}]", True
+            elif opened := BLOCK_OPEN.match(line, i):
+                kept += opened.group(0)
+                i, close, comment = opened.end(), f"]{opened.group(1)}]", False
+            else:
+                kept += c
+                i += 1
         lines.append(kept if kept.strip() else "")
     return lines
 
@@ -315,10 +337,15 @@ def _check(apis: Path) -> list[str]:
     listed_defs = set(listed_files(idx, "shared")) | set(listed_files(idx, "test"))
     for folder in sorted((p for p in apis.iterdir() if p.is_dir() and p.name.startswith("_") and p.name != "_fail"),
                          key=lambda p: p.name):
-        for path in sorted(folder.rglob(f"*{SUFFIX}"), key=lambda p: p.as_posix()):
+        # rglob's pattern ignores case on Windows only, so fold it here.
+        for path in sorted((p for p in folder.rglob("*") if definition_name(p.name)), key=lambda p: p.as_posix()):
             rel = path.relative_to(apis).as_posix()
             if rel not in listed_defs:
                 problems.append(f"apis/{rel}: not in apis.toml `shared` or `test`, so no bundle has it")
+    for folder in sorted((p for p in apis.iterdir() if p.is_dir()), key=lambda p: p.name):
+        for path in sorted(folder.iterdir(), key=lambda p: p.name):
+            if definition_name(path.name) and not path.name.endswith(SUFFIX):
+                problems.append(f"apis/{folder.name}/{path.name}: spell the suffix {SUFFIX}")
     top = {"apis.toml", "_fail"} | keys | {PurePosixPath(rel).parts[0] for key in ("shared", "test") for rel in listed_files(idx, key)}
     problems.extend(case_problems(apis, top, "apis"))
     for svc in listed:
@@ -376,11 +403,26 @@ def clashes(names: list[str], where: str) -> list[str]:
     return problems
 
 
+def definition_name(name: str) -> bool:
+    """Whether name ends in .d.luau in any case, the same on every OS."""
+    return name.casefold().endswith(SUFFIX)
+
+
 def reserved(names: list[str], where: str) -> list[str]:
-    """Names Windows cannot hold (aux.luau, CON, com1.d.luau): Linux makes
-    them, Windows cannot check them out."""
-    return [f"{where}/{name}: Windows cannot hold a file or folder named {name.split('.')[0]}"
-            for name in sorted(names) if name.split(".")[0].strip().casefold() in RESERVED]
+    """Names Windows cannot hold (aux.luau, CON, com1.d.luau, CONIN$,
+    COM¹, bad?.luau, a trailing dot or space): Linux makes them, Windows
+    cannot check them out."""
+    problems = []
+    for name in sorted(names):
+        base = name.split(".")[0].rstrip(" ").casefold()
+        bad = sorted({c for c in name if c in WINDOWS_BAD or ord(c) < 32})
+        if base in RESERVED:
+            problems.append(f"{where}/{name}: Windows cannot hold a file or folder named {name.split('.')[0]}")
+        elif bad:
+            problems.append(f"{where}/{name}: Windows cannot hold {' '.join(map(repr, bad))} in a name")
+        elif name.endswith((".", " ")):
+            problems.append(f"{where}/{name}: Windows cannot hold a name ending in a dot or a space")
+    return problems
 
 
 def folder_clashes(folder: Path, where: str) -> list[str]:

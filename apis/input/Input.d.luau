@@ -71,7 +71,10 @@ declare extern type Input with
 	--- The leader key ("ctrl+space" unless the user set [keys] leader).
 	--- @since 2.0
 	Leader: ReadValue<string>
-	--- This plugin's bindings after user overrides.
+	--- This plugin's bindings after user overrides, before any folder's
+	--- unbinds (Source is never "folder" here). One instance serves every
+	--- window, and a repo's .h7 may unbind a key in its folder only: for
+	--- what one window sees, use BindingsIn.
 	--- @since 2.0
 	Bindings: ReadValue<{ Binding }>
 
@@ -91,7 +94,14 @@ declare extern type Input with
 	--- Run when no key or click came for AfterMs in a window. Lasting.
 	--- @since 2.0
 	function Idle(self, spec: IdleSpec): Handle
-	--- The keys bound to an action id, for hints ("ctrl+b").
+	--- This plugin's bindings as a window sees them: user overrides, then
+	--- the unbinds of the .h7 of its thread's folder. Follows the window
+	--- when it switches to a thread in another folder.
 	--- @since 2.0
-	function KeysFor(self, action: string): ReadValue<{ string }>
+	function BindingsIn(self, win: Window): ReadValue<{ Binding }>
+	--- The keys bound to an action id, for hints ("ctrl+b"). With win, as
+	--- that window sees them (its folder's unbinds applied), so two windows
+	--- on different folders can differ; without, as in Bindings.
+	--- @since 2.0
+	function KeysFor(self, action: string, win: Window?): ReadValue<{ string }>
 end

@@ -58,7 +58,9 @@ export type ToolCall = {
 	Target: string,
 	--- What approval patterns match, in full: for a command, the whole
 	--- command, then each part split at ;, &, | and line breaks, trimmed;
-	--- for a file tool, its path with \ read as /; for a web fetch, the
+	--- for a file tool, its path with \ read as /, and on Windows also
+	--- lowercased (match a path pattern there after the same two steps, so
+	--- C:/Repo/.ENV and c:\repo\.env are one path); for a web fetch, the
 	--- URL's host, lowercased. {} for any other tool. The approvals
 	--- plugin's v1 matcher sees the same texts, so policy is unchanged.
 	Subjects: { string },

@@ -195,6 +195,26 @@ class LayoutTest(unittest.TestCase):
         fails = {p.name for p in apis_bundle.fail_files(APIS)}
         self.assertLessEqual({"json-no-nil-tool-output.luau", "json-no-nil-in-array.luau", "json-null-is-not-any.luau"}, fails)
 
+    def test_json_doc_matches_what_type_checks(self):
+        # luau-lsp 1.71.0 refuses a typed record and accepts an unannotated
+        # table holding a function; the doc says both, and each shape has a
+        # fixture (positive in examples, negative in _fail).
+        core = (APIS / "_shared" / "Core.d.luau").read_text(encoding="utf-8")
+        doc = core[core.index("--- JSON data as plugins store"):core.index("export type Json =")]
+        self.assertNotIn("{ dirty: boolean } is accepted", doc)
+        for words in ("a value typed Json, JsonObject or JsonArray", "--- local r: { dirty: boolean }, is refused: type it JsonObject",
+                      "inline or in such a local, type-checks", "apis/tools/examples/json-shapes.luau"):
+            self.assertIn(words, doc)
+        example = (APIS / "tools" / "examples" / "json-shapes.luau").read_text(encoding="utf-8")
+        for words in ("local inferred = {", "local status: JsonObject =", "{ Json = status }", 'Net:Post("https://example.com/status", status)'):
+            self.assertIn(words, example)
+        fails = {p.name for p in apis_bundle.fail_files(APIS)}
+        self.assertLessEqual({"json-typed-record.luau", "json-typed-record-tool-output.luau", "json-typed-record-net-body.luau"}, fails)
+        # The function fixtures use maps, so they fail on the function, not
+        # on the record rule.
+        for name in ("json-no-function-in-object.luau", "json-no-function-in-nested-object.luau", "net-body-no-function.luau"):
+            self.assertIn("[string]: () -> ()", (APIS / "_fail" / name).read_text(encoding="utf-8"), name)
+
     def test_clipboard_prompt_covers_commands(self):
         meta = tomllib.loads((APIS / "clipboard" / "service.toml").read_text(encoding="utf-8"))
         self.assertIn("command", meta["scopes"]["read"]["plain"])
@@ -441,6 +461,95 @@ class LayoutTest(unittest.TestCase):
         self.assertIn("--- overlap: a partially staged file counts in both. Do not add them up", fields)
         self.assertIn("status.Changed", (APIS / "git" / "examples" / "changed.luau").read_text(encoding="utf-8"))
 
+    def test_git_sample_needs_no_sessions_read(self):
+        # samples/git grants ui, settings and git:read. Session.Cwd needs
+        # sessions.read, so Git and Settings take the Session itself.
+        session = tags("sessions/Sessions.d.luau", "declare extern type Session with")
+        self.assertIn("--- @scope read", session["Cwd"])
+        git = (APIS / "git" / "Git.d.luau").read_text(encoding="utf-8").splitlines()
+        self.assertIn("\tfunction Watch(self, folder: string | Session): ReadValue<GitStatus?>", git)
+        self.assertIn("\tfunction Status(self, folder: string | Session): Future<GitStatus?>", git)
+        settings = (APIS / "settings" / "Settings.d.luau").read_text(encoding="utf-8").splitlines()
+        self.assertIn("\tfunction For(self, folder: string | Session): SettingsView", settings)
+        example = (APIS / "git" / "examples" / "changed.luau").read_text(encoding="utf-8")
+        self.assertIn("Git:Watch(session)", example)
+        self.assertIn("Settings:For(session)", example)
+        self.assertNotIn(".Cwd", example.replace("session.Cwd (which needs read)", ""))
+        self.assertNotIn('Git:Watch("/', example)
+
+    def test_exec_picks_a_thread_not_a_folder(self):
+        # R6: two threads in one folder can have different environments, so
+        # Cwd cannot choose between them; Session does.
+        fields = [line.strip() for line in block("exec/Exec.d.luau", "export type RunSpec = {")]
+        self.assertIn("Session: Session?,", fields)
+        doc = " ".join(f.removeprefix("--- ") for f in fields if f.startswith("---"))
+        for words in ("The thread whose environment the program runs in", "no sessions.read needed",
+                      "never one guessed from Cwd", "Default: Session's folder, else the H7 home."):
+            self.assertIn(words, doc)
+        example = (APIS / "exec" / "examples" / "two-threads.luau").read_text(encoding="utf-8")
+        self.assertIn("for _, session in folder.Sessions do", example)
+        self.assertIn("Session = session", example)
+
+    def test_exec_env_names_ignore_case_on_windows(self):
+        doc = " ".join(line.strip().removeprefix("--- ") for line in block("exec/Exec.d.luau", "export type RunSpec = {"))
+        for words in ("PATH, PATHEXT and loader variables", "Names are compared ignoring case on Windows",
+                      "so Path and pathext are refused there too"):
+            self.assertIn(words, doc)
+
+    def test_bindings_can_be_read_per_window(self):
+        # 6.7: a repo's .h7 may unbind in its folder, and one plugin
+        # instance serves every window (7.2), so two windows can differ.
+        members = tags("input/Input.d.luau", "declare extern type Input with")
+        self.assertIn("BindingsIn", members)
+        lines = (APIS / "input" / "Input.d.luau").read_text(encoding="utf-8").splitlines()
+        self.assertIn("\tfunction BindingsIn(self, win: Window): ReadValue<{ Binding }>", lines)
+        self.assertIn("\tfunction KeysFor(self, action: string, win: Window?): ReadValue<{ string }>", lines)
+        self.assertIn('Source is never "folder" here', " ".join(members["Bindings"]))
+        plugins = (APIS / "plugins" / "Plugins.d.luau").read_text(encoding="utf-8").splitlines()
+        self.assertIn("\tfunction KeysOf(self, name: string, win: Window?): ReadValue<{ Binding }>", plugins)
+        example = (APIS / "input" / "examples" / "hints-per-window.luau").read_text(encoding="utf-8")
+        self.assertIn("for _, win in Windows.All:Get() do", example)
+        self.assertIn('Input:KeysFor("git.status", win)', example)
+
+    def test_setting_fields_say_if_they_can_be_unset(self):
+        # settings_form.rs change_for: unsetting an optional text setting
+        # with a default saves "", resetting removes the key.
+        fields = [line.strip() for line in block("plugins/Plugins.d.luau", "export type SettingField = {")]
+        self.assertIn("Optional: boolean,", fields)
+        doc = " ".join(f.removeprefix("--- ") for f in fields if f.startswith("---"))
+        for words in ('(h7.null in SaveSettings values) saves "" for a string, path or model', "MaybeString reads as nil",
+                      "reset removes the key, back to the default", "Another kind with a default cannot be unset"):
+            self.assertIn(words, doc)
+        save = " ".join(tags("plugins/Plugins.d.luau", "declare extern type Plugins with")["SaveSettings"])
+        self.assertIn("h7.null as a value unsets an --- Optional key", save)
+        maybe = " ".join(tags("settings/Settings.d.luau", "declare extern type Settings with")["MaybeString"])
+        self.assertIn('nil when a string, path or model setting is set to ""', maybe)
+        example = (APIS / "plugins" / "examples" / "settings-unset.luau").read_text(encoding="utf-8")
+        self.assertIn("{ [key] = h7.null }", example)
+        self.assertIn("field.Optional", example)
+        self.assertIn("{ key })", example)
+
+    def test_examples_never_await_at_module_load(self):
+        # task.rs prepare throws NotAsync for a yield outside a task.
+        for path in apis_bundle.example_files(APIS):
+            for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+                if line and not line[0].isspace() and not line.startswith("--"):
+                    self.assertNotIn(":Await(", line, f"{path.relative_to(APIS).as_posix()}:{number}")
+
+    def test_node_is_opaque(self):
+        view = (APIS / "ui" / "View.d.luau").read_text(encoding="utf-8")
+        self.assertIn("declare extern type Node with", view)
+        self.assertNotIn("_node", view)
+        self.assertIn("node-is-opaque.luau", {p.name for p in apis_bundle.fail_files(APIS)})
+
+    def test_net_header_maps_are_read_only(self):
+        # A typed { [string]: string } is then accepted (typed-headers.luau).
+        text = (APIS / "net" / "Net.d.luau").read_text(encoding="utf-8")
+        self.assertEqual(text.count("{ read [string]: string | Secret }?"), 3)
+        self.assertNotIn("{ [string]: string | Secret }", text)
+        example = (APIS / "net" / "examples" / "typed-headers.luau").read_text(encoding="utf-8")
+        self.assertIn("local headers: { [string]: string } =", example)
+
     def test_fs_prompt_has_a_clause_per_path_list(self):
         meta = tomllib.loads((APIS / "fs" / "service.toml").read_text(encoding="utf-8"))
         self.assertNotIn("{", meta["plain"])
@@ -452,7 +561,10 @@ class LayoutTest(unittest.TestCase):
         # project settings) and H7's [approvals] before the gate sees a call.
         header = (APIS / "fs" / "Fs.d.luau").read_text(encoding="utf-8")
         for words in ("H7's home", "except the plugin's own $data", "a .claude/ folder, in any folder or in the user's home",
-                      "a folder's .h7/", ".git/config and .git/hooks/", "h7/fs_denied"):
+                      "a folder's .h7/", "~/.claude.json (its mcpServers start programs)",
+                      "CLAUDE_CONFIG_DIR is set, anything under that folder",
+                      "any path with a .git part, file or folder, at any depth", "a linked\n--     worktree's .git file",
+                      ".git/modules/<n>/config", "~/.gitconfig", "git/config under\n--     XDG_CONFIG_HOME", "h7/fs_denied"):
             self.assertIn(words, header)
         self.assertIn("--- h7/fs_denied outside write, and on the paths the header lists.",
                       tags("fs/Fs.d.luau", "declare extern type Fs with")["Write"])
@@ -485,6 +597,18 @@ class LayoutTest(unittest.TestCase):
         self.assertIn("Never match a policy on it; use Subjects.", doc)
         plugin = (ROOT / "plugin-registry" / "approvals" / "init.luau").read_text(encoding="utf-8")
         self.assertIn('string.gmatch(input.command, "[^;&|\\n]+")', plugin)
+        self.assertIn("and on Windows also lowercased (match a path pattern there after the same two steps", doc)
+        self.assertIn('return { if windows then string.lower(file) else file }, true', plugin)
+        self.assertIn("pat = string.lower(pat)", plugin)
+
+        def path_subject(path: str, windows: bool) -> str:
+            path = path.replace("\\", "/")
+            return path.lower() if windows else path
+
+        # A mixed-case Windows path matches a pattern written in other case.
+        pattern = path_subject("C:/Repo/*.ENV", True)
+        self.assertTrue(fnmatch.fnmatchcase(path_subject("c:\\REPO\\.env", True), pattern))
+        self.assertFalse(fnmatch.fnmatchcase(path_subject("/repo/.env", False), "/Repo/*.ENV"))
 
         def subjects(command: str) -> list[str]:
             # The rule Subjects documents.
@@ -917,6 +1041,22 @@ class CheckMoreTest(unittest.TestCase):
         lines = apis_bundle.code_lines("a --[[ x\ny ]] b\n--- @since 2.0\nc -- d\n--[=[ ]] ]=] e")
         self.assertEqual(lines, ["a ", " b", "--- @since 2.0", "c -- d", " e"])
 
+    def test_code_lines_skip_strings(self):
+        # A "--[[" inside a string opens no comment, nor does one inside a
+        # long string; the lines after it stay code.
+        text = 'Marker: "--[["\nfunction Put(self): ()\nx = \'--[[\' y = `--[[`\nz = [[ --[[ ]] w\nv = "a\\"--[[" u'
+        self.assertEqual(apis_bundle.code_lines(text), text.splitlines())
+        # A long string spans lines and is kept.
+        self.assertEqual(apis_bundle.code_lines("s = [==[\n--[[\n]==] t"), ["s = [==[", "--[[", "]==] t"])
+
+    def test_untagged_member_after_a_string_marker_is_found(self):
+        # The marker comes first, so a Put with no @since is on the lines
+        # after it and must still be seen.
+        marker = 'with\n\t--- @since 2.0\n\tMarker: "--[["\n'
+        live = LOG.replace("\t--- @since 2.0\n\tfunction Put", "\tfunction Put").replace("with\n", marker, 1)
+        write(self.root, "log/Log.d.luau", live)
+        self.assertProblem("Put needs `--- @since <version>`")
+
     def test_every_param_reaches_a_prompt(self):
         # A parameter named in no plain drops out of the consent prompt.
         hosts = '[params.hosts]\ntype = "hosts"\nrequired = true\n'
@@ -930,16 +1070,21 @@ class CheckMoreTest(unittest.TestCase):
 
     def test_windows_reserved_names(self):
         # Linux makes aux.luau; Windows cannot check it out.
-        self.assertEqual(apis_bundle.reserved(["aux.luau", "a.luau", "CON", "com1.d.luau", "lpt9", "com0.luau", "auxx.luau"],
+        self.assertEqual(apis_bundle.reserved(["aux.luau", "a.luau", "CON", "com1.d.luau", "lpt9", "auxx.luau", "com10.luau"],
                                               "apis/ui/examples"),
                          ["apis/ui/examples/CON: Windows cannot hold a file or folder named CON",
                           "apis/ui/examples/aux.luau: Windows cannot hold a file or folder named aux",
                           "apis/ui/examples/com1.d.luau: Windows cannot hold a file or folder named com1",
                           "apis/ui/examples/lpt9: Windows cannot hold a file or folder named lpt9"])
-        try:
-            write(self.root, "ui/examples/aux.luau", "--!strict\n")
-        except OSError:
-            return  # Windows: it cannot be made, which is the point
+        # The console names, port 0, superscript ports, bad characters and a
+        # trailing dot or space.
+        for name in ("CONIN$.luau", "conout$.luau", "com0.luau", "COM\u00b9.luau", "lpt\u00b3.luau", "bad?.luau",
+                     "a:b.luau", "a<b.luau", "x\x01.luau", "x.luau.", "x.luau "):
+            self.assertEqual(len(apis_bundle.reserved([name], "w")), 1, name)
+        self.assertEqual(apis_bundle.reserved(["conin.luau", "com.luau", "ok-1_2.luau"], "w"), [])
+        if sys.platform == "win32":
+            return  # Windows cannot make aux.luau, which is the point
+        write(self.root, "ui/examples/aux.luau", "--!strict\n")
         self.assertProblem("apis/ui/examples/aux.luau", "Windows cannot hold")
 
     def test_unlisted_shared_and_test_definitions(self):
@@ -950,6 +1095,14 @@ class CheckMoreTest(unittest.TestCase):
         self.assertProblem("apis/_test/Extra.d.luau", "not in apis.toml")
         write(self.root, "_other/X.d.luau", "--!strict\n")
         self.assertProblem("apis/_other/X.d.luau", "not in apis.toml")
+
+    def test_definition_suffix_ignores_case_on_every_os(self):
+        # rglob("*.d.luau") ignores case on Windows only.
+        self.assertTrue(apis_bundle.definition_name("Extra.D.LUAU"))
+        self.assertFalse(apis_bundle.definition_name("extra.luau"))
+        write(self.root, "_shared/Extra.D.LUAU", "not luau\n")
+        self.assertProblem("apis/_shared/Extra.D.LUAU", "not in apis.toml `shared` or `test`")
+        self.assertProblem("apis/_shared/Extra.D.LUAU", "spell the suffix .d.luau")
 
 
 class BundleTest(unittest.TestCase):

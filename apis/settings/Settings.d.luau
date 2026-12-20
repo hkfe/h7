@@ -38,8 +38,9 @@ declare extern type Settings with
 	--- string, enum, path and model settings.
 	--- @since 2.0
 	function String(self, key: string): ReadValue<string>
-	--- An optional string, enum, path or model setting with no default:
-	--- nil while unset.
+	--- An optional string, enum, path or model setting: nil while unset, and
+	--- nil when a string, path or model setting is set to "" (how /plugins
+	--- unsets one over its default; String reads "" there).
 	--- @since 2.0
 	function MaybeString(self, key: string): ReadValue<string?>
 	--- list settings (of strings; other items come as their text).
@@ -51,8 +52,9 @@ declare extern type Settings with
 	function MaybeList(self, key: string): ReadValue<{ string }?>
 	--- The settings as a folder sees them: a repo's .h7/config.toml may set a
 	--- declared setting that has `folder = true`, never a secret, never hosts.
+	--- A Session stands for its thread's folder (no sessions.read needed).
 	--- @since 2.0
-	function For(self, folder: string): SettingsView
+	function For(self, folder: string | Session): SettingsView
 	--- A key changed (in config.toml, /plugins, or a folder's file).
 	--- @signal
 	--- @since 2.0

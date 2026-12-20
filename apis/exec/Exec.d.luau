@@ -1,12 +1,20 @@
 --!strict
--- Exec: run a program plugin.toml lists, without a shell, with the thread's
--- environment (PATH, venv) when Cwd is a thread's folder.
+-- Exec: run a program plugin.toml lists, without a shell, in a thread's
+-- environment (PATH, venv: spec R6, taken from the shell that opened the
+-- thread, so two threads in one folder can differ). RunSpec.Session picks
+-- the thread; see it for the default.
 
 --- @since 2.0
 export type RunSpec = {
 	Program: string,
 	Args: { string }?,
-	--- Default: the invoking thread's folder, else the H7 home.
+	--- The thread whose environment the program runs in, and whose folder
+	--- is the default Cwd. A handle is enough (Window.Session,
+	--- Folder.Sessions, Invocation.Session): no sessions.read needed.
+	--- Default: the invoking thread; with none (a timer, a background
+	--- callback), H7's own environment, never one guessed from Cwd.
+	Session: Session?,
+	--- Default: Session's folder, else the H7 home.
 	Cwd: string?,
 	--- Written to stdin.
 	Input: string?,
@@ -14,8 +22,10 @@ export type RunSpec = {
 	TimeoutMs: number?,
 	--- Extra variables for the child. Program is resolved against the
 	--- thread's environment before Env is applied, so Env cannot change
-	--- which program runs. PATH and loader variables (LD_*, DYLD_*) are
-	--- refused with h7/exec_denied. Secrets cannot be passed.
+	--- which program runs. PATH, PATHEXT and loader variables (LD_*,
+	--- DYLD_*) are refused with h7/exec_denied. Names are compared ignoring
+	--- case on Windows, where variables are case-insensitive, so Path and
+	--- pathext are refused there too. Secrets cannot be passed.
 	Env: { [string]: string }?,
 }
 

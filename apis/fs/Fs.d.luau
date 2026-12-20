@@ -8,8 +8,14 @@
 --     except the plugin's own $data;
 --   - a .claude/ folder, in any folder or in the user's home (claude reads
 --     its allow rules there before H7's gate sees a call);
+--   - the user's ~/.claude.json (its mcpServers start programs) and, when
+--     CLAUDE_CONFIG_DIR is set, anything under that folder;
 --   - a folder's .h7/;
---   - .git/config and .git/hooks/ of any repository.
+--   - any path with a .git part, file or folder, at any depth (a linked
+--     worktree's .git file, a submodule's .git, .git/modules/<n>/config):
+--     a redirected gitdir's config runs code on the next git status;
+--   - the global git config: ~/.gitconfig, and git/config under
+--     XDG_CONFIG_HOME (default ~/.config).
 -- Those writes fail with h7/fs_denied.
 
 --- @since 2.0

@@ -179,14 +179,21 @@ end
 --- JSON data as plugins store, send and receive it. h7.null and h7:Array()
 --- round-trip null and []. nil is not JSON: write h7.null (a JsonNull) for
 --- null, and Json? where a value may be absent, so { Json = nil } is not a
---- tool output and { 1, nil, 2 } is not an array. The tables are read-only
---- in the type, so a { number } or a { dirty: boolean } is accepted where
---- Json is expected.
---- A function is refused at the top, in an array and in any typed value
---- (apis/_fail/json-*.luau). Known gap: Luau (luau-lsp 1.71.0) does not
---- check a table literal's named fields against an index signature, so
---- { callback = fn } written inline type-checks; H7 refuses it at run time
---- with an error naming its path (callback), as every non-JSON value.
+--- tool output and { 1, nil, 2 } is not an array.
+--- What type-checks as Json (luau-lsp 1.71.0; the same for ToolOutput.Json
+--- and Net bodies, apis/tools/examples/json-shapes.luau):
+---   - a table literal, inline or in a local with no annotation;
+---   - an array { T } or a map { [string]: T } whose T is JSON;
+---   - a value typed Json, JsonObject or JsonArray.
+--- A value typed as a record with named fields, such as
+--- local r: { dirty: boolean }, is refused: type it JsonObject instead
+--- (apis/_fail/json-typed-record*.luau).
+--- A function is refused at the top, in an array and in any typed array or
+--- map (apis/_fail/json-no-function*.luau). Known gap: Luau does not check
+--- the named fields of a table with no annotation against Json, so
+--- { callback = fn }, inline or in such a local, type-checks; H7 refuses it
+--- at run time with an error naming its path (callback), as every non-JSON
+--- value.
 --- @since 2.0
 export type Json = boolean | number | string | JsonNull | JsonArray | JsonObject
 

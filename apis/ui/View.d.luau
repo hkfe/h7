@@ -10,9 +10,11 @@
 -- with `:: ListItem`. ui/examples/collections.luau shows both;
 -- apis/_fail/inline-list-items.luau tracks the gap.
 
---- An element of a view tree. Opaque: build it with UI's components.
+--- An element of a view tree. Opaque: only UI's components make one, so a
+--- table literal is not a Node (apis/_fail/node-is-opaque.luau).
 --- @since 2.0
-export type Node = { _node: string }
+declare extern type Node with
+end
 
 --- What a container accepts as children: nodes, or a live list of them
 --- (from Scope:ForValues).
