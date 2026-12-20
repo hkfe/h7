@@ -21,20 +21,35 @@ client declares (`protocol/rust/src/caps.rs`).
 - `view.event` (`view`, `node`, `event`, `value`, `rev`): what the user
   did to a node. `node` is a path of child indices, as an op's `path`
   is (keys are free text, so a key path would be ambiguous). `event` is
-  `activate`, `select`, `toggle`, `submit`, `change` or `key`.
-- `view.size` (`window`, `columns`, `rows`): a window's new size.
+  `activate`, `select`, `toggle`, `submit`, `change` or `key`. `value`
+  `null` and no `value` are the same: no value (a `change` without one
+  clears the field).
+- Stale events: `node` is read against the tree at the event's `rev`
+  only. An event whose `rev` is not the view's latest (a patch it had
+  not seen may have moved the nodes) is dropped, answered `ok` with
+  `stale: true`.
+- `view.size` (`window`, `columns`, `rows`): a window's new size. A
+  window is one connection: `window` is the `conn` of its `hello_ok`,
+  as `view.mount`'s `window` is. A client sends `view.size` once after
+  `hello_ok`, before any mount, and again on each resize; another
+  window is `not_found`.
 - Surfaces: `segment`, `decoration`, `row`, `split` (`side`, `size` in
   cells or below 1 a fraction, `min_columns`, `title`), `float`
   (`anchor`, `width`, `height`, `title`, `right`, `footer`, `focus`) and
   `screen`. An unknown surface kind, event or colour is read as `other`
   rather than refused.
-- Capability `view`, granted only on a protocol-8 connection. The
-  declaration's `view` says what the client draws: `components`,
+- Capability `view`, granted only on a protocol-8 connection whose
+  declaration has a `view`, saying what the client draws: `components`,
   `surfaces`, `anim`, `color` (`none`, `16`, `256`, `truecolor`) and
-  `min_columns`. Without the capability, `view.*` requests are
+  `min_columns`. A `view` out of its limits (at most 256 components and
+  32 surfaces, names of 1 to 32 characters without control characters)
+  refuses the hello. Without the capability, `view.*` requests are
   `bad_request`. No plugin mounts a view yet, so a view named is
   `not_found` (the error repeats at most 64 characters of its id).
-- A mount larger than 256 KiB is not sent.
+- `view.*` messages go only to a client granted `view`. A mount larger
+  than 256 KiB of JSON is not sent, nor is a view message nesting more
+  than 100 levels of JSON (clients read up to 128; a tree level is two,
+  so about 48 tree levels fit).
 
 ## 7
 

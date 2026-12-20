@@ -9,9 +9,11 @@ use h7_protocol::framing::MAX_LINE;
 use serde_json::{Value, json};
 use support::{Client, Server};
 
+/// A declaration asking `caps`, and saying it draws `Text` in a segment.
 fn declaration(caps: &[&str]) -> Value {
     json!({"kind":"qa","name":"h7-qa","version":"0.5.0","caps":caps,
-           "instance":"0123456789abcdef"})
+           "instance":"0123456789abcdef",
+           "view":{"components":["Text"],"surfaces":["segment"]}})
 }
 
 /// `request` with id `id` and its `view` padded so the line is exactly
@@ -57,15 +59,56 @@ async fn a_view_id_at_the_line_limit_still_gets_its_error() {
 }
 
 #[tokio::test]
-async fn view_size_needs_the_capability() {
+async fn view_size_names_the_window_by_its_conn_and_needs_the_capability() {
     let server = Server::start();
     let mut viewer = Client::connect(&server.endpoint).await;
-    viewer.hello_v7(declaration(&["view"])).await.unwrap();
-    let size = json!({"type":"view.size","window":1,"columns":120,"rows":40});
-    assert_eq!(viewer.request(size.clone()).await.unwrap(), json!({}));
+    let hello = viewer.hello_v7(declaration(&["view"])).await.unwrap();
+    // Its window is its connection: sized once after hello_ok, before
+    // any mount.
+    let window = hello["conn"].as_u64().expect("hello_ok.conn");
+    let size = |window: u64| json!({"type":"view.size","window":window,"columns":120,"rows":40});
+    assert_eq!(viewer.request(size(window)).await.unwrap(), json!({}));
+    let error = viewer.request(size(window + 1000)).await.unwrap_err();
+    assert_eq!(error["code"], "not_found", "{error}");
 
     let mut other = Client::connect(&server.endpoint).await;
-    other.hello_v7(declaration(&[])).await.unwrap();
-    let error = other.request(size).await.unwrap_err();
+    let hello = other.hello_v7(declaration(&[])).await.unwrap();
+    let error = other
+        .request(size(hello["conn"].as_u64().unwrap()))
+        .await
+        .unwrap_err();
     assert_eq!(error["code"], "bad_request", "{error}");
+}
+
+#[tokio::test]
+async fn view_is_granted_only_to_a_client_that_says_what_it_draws() {
+    let server = Server::start();
+    let mut silent = Client::connect(&server.endpoint).await;
+    let mut asked = declaration(&["view", "lanes"]);
+    asked.as_object_mut().unwrap().remove("view");
+    let hello = silent.hello_v7(asked).await.unwrap();
+    assert_eq!(hello["caps"], json!(["lanes"]), "{hello}");
+    let error = silent
+        .request(json!({"type":"view.resync","view":"v"}))
+        .await
+        .unwrap_err();
+    assert_eq!(error["code"], "bad_request", "{error}");
+}
+
+#[tokio::test]
+async fn a_view_out_of_its_limits_is_refused_at_hello() {
+    let server = Server::start();
+    let bad = [
+        json!({"surfaces":["seg\u{7}ment"]}),
+        json!({"components":["x".repeat(33)]}),
+        json!({"surfaces":vec!["segment"; 33]}),
+        json!({"components":"Text"}),
+    ];
+    for view in bad {
+        let mut client = Client::connect(&server.endpoint).await;
+        let mut asked = declaration(&["view"]);
+        asked["view"] = view.clone();
+        let error = client.hello_v7(asked).await.unwrap_err();
+        assert_eq!(error["code"], "bad_request", "{view}: {error}");
+    }
 }

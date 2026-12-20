@@ -1335,6 +1335,27 @@ fn view_messages() {
         },
         json!({"type":"view.event","id":5,"view":"v","node":[],"event":"activate","rev":1}),
     );
+    // `value: null` and no `value` are the same: no value (a `change`
+    // without one clears the field), written without one.
+    let cleared = |value: Option<Value>| {
+        let mut event = json!({"type":"view.event","id":9,"view":"v","node":[0],
+                               "event":"change","rev":2});
+        if let Some(value) = value {
+            event["value"] = value;
+        }
+        serde_json::from_value::<ClientMessage>(event).unwrap()
+    };
+    assert_eq!(cleared(Some(Value::Null)), cleared(None));
+    let ClientMessage::ViewEvent { value, .. } = cleared(Some(Value::Null)) else {
+        unreachable!()
+    };
+    assert_eq!(value, None);
+    assert!(
+        serde_json::to_value(cleared(Some(Value::Null)))
+            .unwrap()
+            .get("value")
+            .is_none()
+    );
     for (kind, name) in [
         (EventKind::Activate, "activate"),
         (EventKind::Select, "select"),
@@ -1398,6 +1419,7 @@ fn view_caps() {
         (Color::Ansi16, "16"),
         (Color::Ansi256, "256"),
         (Color::Truecolor, "truecolor"),
+        (Color::Other, "other"),
     ] {
         check(color, json!(name));
     }

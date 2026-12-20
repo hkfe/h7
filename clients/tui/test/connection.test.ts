@@ -477,7 +477,7 @@ describe("protocol 7", () => {
 
   test("a server that speaks only newer protocols is another version: h7 stop", async () => {
     const address = freshAddress()
-    const { server, hellos } = await speaking(address, 9, (theirs) => `the server speaks protocol 8 to 9, not ${theirs}`)
+    const { server, hellos } = await speaking(address, 9, (theirs) => `the server speaks protocol 9 to 10, not ${theirs}`)
     try {
       const error = await Client.connect(address).catch((e) => e)
       expect(String(error)).toContain("h7 stop")
@@ -637,8 +637,9 @@ describe("starting the server", () => {
 })
 
 describe("the mock's protocol 8", () => {
-  /** Sends `messages` on a fresh connection to the mock; the replies with an id, in order. */
-  async function exchange(messages: Record<string, unknown>[]): Promise<Record<string, unknown>[]> {
+  type Reply = Record<string, unknown>
+  /** Sends `messages` (each made from the replies so far, if a function) on a fresh connection to the mock; the replies with an id, in order. */
+  async function exchange(messages: (Reply | ((replies: Reply[]) => Reply))[]): Promise<Reply[]> {
     const { address, server } = await mock()
     const replies: Record<string, unknown>[] = []
     const socket = createConnection(address)
@@ -650,7 +651,8 @@ describe("the mock's protocol 8", () => {
       }
     })
     try {
-      for (const [i, message] of messages.entries()) {
+      for (const [i, next] of messages.entries()) {
+        const message = typeof next === "function" ? next(replies) : next
         socket.write(encode({ ...message, id: i + 1 }))
         await waitFor(() => replies.length > i, `the reply to ${message.type}`)
       }
@@ -661,8 +663,8 @@ describe("the mock's protocol 8", () => {
     }
   }
 
-  const declaration = (caps: string[], view?: Record<string, unknown>) => ({
-    kind: "qa", name: "h7-qa", version: "0.5.0", caps, instance: "0123456789abcdef", ...(view ? { view } : {}),
+  const declaration = (caps: string[], view?: unknown) => ({
+    kind: "qa", name: "h7-qa", version: "0.5.0", caps, instance: "0123456789abcdef", ...(view !== undefined ? { view } : {}),
   })
 
   test("a hello without a declaration names the protocol spoken, as h7-server does", async () => {
@@ -671,22 +673,39 @@ describe("the mock's protocol 8", () => {
   })
 
   test("a declaration's view is checked as h7-server checks it", async () => {
-    for (const view of [{ components: Array(257).fill("Text") }, { surfaces: [""] }, { components: ["x".repeat(33)] }, { surfaces: ["a\u0007"] }]) {
+    for (const view of [
+      { components: Array(257).fill("Text") }, { surfaces: [""] }, { components: ["x".repeat(33)] }, { surfaces: ["a\u0007"] },
+      // Of the wrong shape: h7-server cannot read these either.
+      { components: "Text" }, { components: [5] }, { surfaces: [null] }, { anim: "yes" }, { color: 256 }, { min_columns: -1 }, "Text",
+    ]) {
       const [refused] = await exchange([{ type: "hello", protocol: 8, min_protocol: 8, client: "t", version: "0", declaration: declaration(["view"], view) }])
       expect(refused).toMatchObject({ type: "error", code: "bad_request" })
-      expect(String(refused?.message)).toStartWith("declaration.view.")
+      expect(String(refused?.message)).toStartWith("declaration.view")
     }
   })
 
-  test("view requests need the capability; view.size is taken and a long id is cut", async () => {
+  test("a window sizes itself by its hello_ok.conn", async () => {
+    const replies = await exchange([
+      { type: "hello", protocol: 8, min_protocol: 8, client: "t", version: "0", declaration: declaration(["view"], { components: ["Text"] }) },
+      (replies) => ({ type: "view.size", window: replies[0]?.conn, columns: 120, rows: 40 }),
+    ])
+    expect(replies[1]).toMatchObject({ type: "ok" })
+  })
+
+  test("view is granted only to a client that says what it draws", async () => {
+    const [hello] = await exchange([{ type: "hello", protocol: 8, min_protocol: 8, client: "t", version: "0", declaration: declaration(["view", "lanes"]) }])
+    expect(hello).toMatchObject({ type: "hello_ok", caps: ["lanes"] })
+  })
+
+  test("view requests need the capability; view.size names its window by hello_ok.conn and a long id is cut", async () => {
     const view = "v".repeat(1000)
     const granted = await exchange([
       { type: "hello", protocol: 8, min_protocol: 8, client: "t", version: "0", declaration: declaration(["view"], { components: ["Text"], surfaces: ["segment"] }) },
-      { type: "view.size", window: 1, columns: 120, rows: 40 },
+      { type: "view.size", window: 1_000_000, columns: 120, rows: 40 },
       { type: "view.event", view, node: [0], event: "activate", rev: 1 },
     ])
     expect(granted[0]).toMatchObject({ type: "hello_ok", caps: ["view"] })
-    expect(granted[1]).toMatchObject({ type: "ok" })
+    expect(granted[1]).toMatchObject({ type: "error", code: "not_found", message: "no window 1000000" })
     expect(granted[2]).toMatchObject({ type: "error", code: "not_found" })
     expect(String(granted[2]?.message).length).toBeLessThan(100)
     const refused = await exchange([

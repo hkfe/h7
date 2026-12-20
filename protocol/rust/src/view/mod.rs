@@ -21,6 +21,55 @@ pub use ops::{Op, OpError, apply};
 /// The largest `view.mount`, in bytes of JSON: a bigger tree is not sent.
 pub const MAX_MOUNT_BYTES: usize = 256 * 1024;
 
+/// The deepest a view message's JSON nests (objects and arrays): a deeper
+/// one is not sent. Clients read with serde_json's limit of 128; each tree
+/// level is two (a node and its `c`), so about 48 levels fit, with room
+/// for props.
+pub const MAX_NESTING: usize = 100;
+
+/// How deep `json` nests: its deepest object or array, counting from 1.
+pub fn nesting(json: &str) -> usize {
+    let (mut depth, mut deepest) = (0usize, 0usize);
+    let (mut in_string, mut escaped) = (false, false);
+    for b in json.bytes() {
+        if in_string {
+            match b {
+                _ if escaped => escaped = false,
+                b'\\' => escaped = true,
+                b'"' => in_string = false,
+                _ => {}
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_string = true,
+            b'{' | b'[' => {
+                depth += 1;
+                deepest = deepest.max(depth);
+            }
+            b'}' | b']' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    deepest
+}
+
+/// The node a `view.event` names, by the rule for stale events: `node` is
+/// read against the tree at `event_rev` only. An event sent before a patch
+/// the server has since made (`event_rev` is not `rev`, the tree's) is
+/// dropped, as its path may now name another node.
+pub fn event_target<'a>(
+    tree: &'a Node,
+    rev: u64,
+    node: &[u32],
+    event_rev: u64,
+) -> Option<&'a Node> {
+    if event_rev != rev {
+        return None;
+    }
+    tree.get(node)
+}
+
 /// One node of a view: a component (`t`), its key among its siblings
 /// (`k`), its props (`p`) and its children (`c`).
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -189,7 +238,7 @@ pub enum Color {
     Truecolor,
     /// A value this build does not know (from a newer client): drawn as
     /// `none`. Never sent.
-    #[serde(other)]
+    #[serde(other, rename = "other")]
     #[cfg_attr(test, ts(skip))]
     Other,
 }
@@ -284,6 +333,11 @@ mod tests {
             ..ViewCaps::default()
         };
         assert!(long.check().is_err());
+        let control = ViewCaps {
+            surfaces: vec!["seg\u{7}ment".into()],
+            ..ViewCaps::default()
+        };
+        assert!(control.check().unwrap_err().contains("surfaces"));
     }
 
     #[test]
@@ -348,5 +402,77 @@ mod tests {
         let caps: ViewCaps =
             serde_json::from_value(json!({"components":["Text"],"color":"hdr"})).unwrap();
         assert_eq!(caps.color, Color::Other);
+        // Written back (as the debug tap writes a hello), it is `other`.
+        assert_eq!(serde_json::to_value(Color::Other).unwrap(), json!("other"));
+        assert_eq!(
+            serde_json::to_value(EventKind::Other).unwrap(),
+            json!("other")
+        );
+    }
+
+    #[test]
+    fn an_event_sent_before_a_reorder_is_dropped() {
+        // At rev 1 the user activates `a`, the first child.
+        let mut tree = Node::new("List")
+            .child(Node::new("Text").key("a"))
+            .child(Node::new("Text").key("b"));
+        let key = |n: Option<&Node>| n.and_then(|n| n.k.clone());
+        assert_eq!(key(event_target(&tree, 1, &[0], 1)).as_deref(), Some("a"));
+        // Before the event arrives, the server moves `b` first (rev 2).
+        apply(
+            &mut tree,
+            &Op::Move {
+                path: vec![],
+                from: 1,
+                to: 0,
+            },
+        )
+        .unwrap();
+        // The event still says [0] at rev 1: that is `b` now, so it is
+        // dropped rather than sent to the wrong node.
+        assert_eq!(event_target(&tree, 2, &[0], 1), None);
+        // One sent at rev 2 names the node the user saw.
+        assert_eq!(key(event_target(&tree, 2, &[1], 2)).as_deref(), Some("a"));
+        // An event from a rev not yet made is dropped too.
+        assert_eq!(event_target(&tree, 2, &[1], 3), None);
+    }
+
+    /// A `view.mount` line of a tree `levels` deep, as the server writes it.
+    fn mount_line(levels: usize) -> String {
+        let tree = (1..levels).fold(Node::new("Text"), |inner, _| {
+            Node::new("Column").child(inner)
+        });
+        crate::framing::encode(&crate::ServerMessage::ViewMount {
+            view: "v".into(),
+            window: 1,
+            surface: Surface::Screen { title: None },
+            rev: 1,
+            tree,
+        })
+    }
+
+    #[test]
+    fn a_mount_within_the_nesting_limit_reads_and_a_deeper_one_may_not() {
+        // A tree level is two levels of JSON: 49 levels nest 99 deep.
+        let line = mount_line(49);
+        assert_eq!(nesting(&line), 99);
+        assert!(nesting(&line) <= MAX_NESTING);
+        // As the Rust client reads a line, then as a message.
+        let value: Value = serde_json::from_str(&line).unwrap();
+        assert!(serde_json::from_value::<crate::ServerMessage>(value).is_ok());
+        assert!(serde_json::from_str::<crate::ServerMessage>(&line).is_ok());
+        // Past serde_json's limit of 128 the line cannot be read at all:
+        // why the server sends nothing past MAX_NESTING.
+        let line = mount_line(64);
+        assert!(nesting(&line) > 128);
+        let error = serde_json::from_str::<Value>(&line).unwrap_err();
+        assert!(error.to_string().contains("recursion limit"), "{error}");
+    }
+
+    #[test]
+    fn nesting_counts_brackets_outside_strings() {
+        assert_eq!(nesting("1"), 0);
+        assert_eq!(nesting(r#"{"a":[{"b":[]}]}"#), 4);
+        assert_eq!(nesting(r#"{"a":"[[[{{{\"]]"}"#), 1);
     }
 }

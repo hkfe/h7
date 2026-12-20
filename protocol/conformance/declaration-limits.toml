@@ -1,7 +1,7 @@
 # A protocol-7 hello needs a declaration within its limits; one without,
 # or out of them, is refused and the connection closes.
 name = "declaration-limits"
-clients = ["none", "long", "caps", "instance", "shape"]
+clients = ["none", "long", "caps", "instance", "shape", "view", "view_control", "view_shape"]
 
 [client.none]
 no_hello = true
@@ -12,6 +12,12 @@ no_hello = true
 [client.instance]
 no_hello = true
 [client.shape]
+no_hello = true
+[client.view]
+no_hello = true
+[client.view_control]
+no_hello = true
+[client.view_shape]
 no_hello = true
 
 [[step]]
@@ -42,5 +48,24 @@ expect_closed = true
 [[step]]
 client = "shape"
 send = { type = "hello", protocol = 7, min_protocol = 6, client = "h7-qa", version = "0.3.0", declaration = { caps = "ui.screen" } }
+expect = { type = "error", code = "bad_request" }
+expect_closed = true
+
+# Protocol 8: the declaration's `view` has limits too.
+[[step]]
+client = "view"
+send = { type = "hello", protocol = 8, min_protocol = 8, client = "h7-qa", version = "0.5.0", declaration = { kind = "qa", name = "h7-qa", version = "0.5.0", caps = ["view"], instance = "0123456789abcdef", view = { components = ["a-component-name-far-too-long-to-be-one"] } } }
+expect = { type = "error", code = "bad_request", message = "~declaration.view.components" }
+expect_closed = true
+
+[[step]]
+client = "view_control"
+send = { type = "hello", protocol = 8, min_protocol = 8, client = "h7-qa", version = "0.5.0", declaration = { kind = "qa", name = "h7-qa", version = "0.5.0", caps = ["view"], instance = "0123456789abcdef", view = { surfaces = ["seg\u0007ment"] } } }
+expect = { type = "error", code = "bad_request", message = "~declaration.view.surfaces" }
+expect_closed = true
+
+[[step]]
+client = "view_shape"
+send = { type = "hello", protocol = 8, min_protocol = 8, client = "h7-qa", version = "0.5.0", declaration = { kind = "qa", name = "h7-qa", version = "0.5.0", caps = ["view"], instance = "0123456789abcdef", view = { components = "Text" } } }
 expect = { type = "error", code = "bad_request" }
 expect_closed = true

@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 use h7_protocol::caps::{self, CapSet};
 use h7_protocol::debug::{TapKind, TapRecord};
 use h7_protocol::framing::{MAX_LINE, encode};
+use h7_protocol::view;
 use h7_protocol::{
     Agent, ClientDeclaration, ClientKind, ClientMessage, ErrorCode, Event, Limits, MIN_PROTOCOL,
     PROTOCOL, ServerMessage, SessionInfo, UiPiece, transport,
@@ -201,12 +202,25 @@ pub struct Conn {
 
 impl Conn {
     /// Sends `message`; a UI piece the client did not ask for (see
-    /// [`Conn::wants`]) is left out.
+    /// [`Conn::wants`]) is left out, and so is a view message to a client
+    /// without `view`, or one too big or deep to read ([`view_fits`]).
     pub fn send(&self, message: ServerMessage) {
-        if let ServerMessage::Ui { piece, .. } = &message
-            && !self.wants(piece)
-        {
-            return;
+        match &message {
+            ServerMessage::Ui { piece, .. } if !self.wants(piece) => return,
+            ServerMessage::ViewMount { .. }
+            | ServerMessage::ViewPatch { .. }
+            | ServerMessage::ViewUnmount { .. } => {
+                if !self.has(caps::VIEW) {
+                    return;
+                }
+                let line = line(&message);
+                if let Err(why) = view_fits(&message, &line) {
+                    log::write(format!("client {}: {why}: not sent", self.id));
+                    return;
+                }
+                return self.send_line(line);
+            }
+            _ => {}
         }
         self.send_line(line(&self.for_client(message)));
     }
@@ -665,8 +679,12 @@ async fn read_requests(
             };
             let granted = match spoken {
                 6 => CapSet::default(),
-                // Views are protocol 8.
+                // Views are protocol 8, for a client that says what it
+                // draws.
                 7 => CapSet::grant(&declaration.caps).without(caps::VIEW),
+                _ if declaration.view.is_none() => {
+                    CapSet::grant(&declaration.caps).without(caps::VIEW)
+                }
                 _ => CapSet::grant(&declaration.caps),
             };
             let info = ClientInfo {
@@ -1383,6 +1401,24 @@ fn stall_from(ms: Option<String>) -> Duration {
 
 /// `message` as a line, to send with [`Conn::send_line`]: encoded once
 /// for every client it goes to.
+/// Whether view message `message`, encoded as `line`, may go out: a
+/// mount of at most [`view::MAX_MOUNT_BYTES`] of JSON, and any view
+/// message nesting at most [`view::MAX_NESTING`] deep (a client's JSON
+/// reader refuses deeper). Why not, if not.
+fn view_fits(message: &ServerMessage, line: &str) -> Result<(), String> {
+    let json = line.trim_end_matches('\n');
+    if let ServerMessage::ViewMount { view: id, .. } = message
+        && json.len() > view::MAX_MOUNT_BYTES
+    {
+        return Err(format!("view {id}'s mount is {} bytes", json.len()));
+    }
+    let deep = view::nesting(json);
+    if deep > view::MAX_NESTING {
+        return Err(format!("a view message nests {deep} deep"));
+    }
+    Ok(())
+}
+
 pub fn line(message: &ServerMessage) -> Arc<str> {
     fitting(message).into()
 }
@@ -1990,5 +2026,122 @@ mod props {
                 vec![Seen::TooLong(Some(id)), Seen::Text(next)]
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod view_tests {
+    use h7_protocol::view::{MAX_MOUNT_BYTES, MAX_NESTING, Node, Surface};
+    use h7_protocol::{ClientDeclaration, ServerMessage};
+
+    use super::*;
+
+    /// A protocol-8 connection granted `caps`, and what is queued for it.
+    fn viewer(caps: &[&str]) -> (Conn, mpsc::UnboundedReceiver<Outgoing>) {
+        let (outbox, queue) = mpsc::unbounded_channel();
+        let conn = Conn {
+            id: 1,
+            outbox,
+            backlog: Arc::new(Backlog {
+                waiting: AtomicUsize::new(0),
+                over_since: AtomicU64::new(0),
+                start: Instant::now(),
+                stalled: Notify::new(),
+                stall: STALL,
+            }),
+            info: Arc::default(),
+        };
+        let declaration: ClientDeclaration = serde_json::from_value(json!({
+            "kind":"qa","name":"h7-qa","version":"0.5.0","caps":caps,
+            "instance":"0123456789abcdef","view":{"components":["Text"]}}))
+        .unwrap();
+        let info = ClientInfo {
+            conn: 1,
+            declaration,
+            protocol: 8,
+            caps: CapSet::grant(caps),
+            connected_ms: 0,
+        };
+        assert!(conn.info.set(info).is_ok());
+        (conn, queue)
+    }
+
+    fn sent(queue: &mut mpsc::UnboundedReceiver<Outgoing>) -> Vec<String> {
+        let mut lines = Vec::new();
+        while let Ok(outgoing) = queue.try_recv() {
+            if let Outgoing::Line(line) = outgoing {
+                lines.push(line.to_string());
+            }
+        }
+        lines
+    }
+
+    fn mount(tree: Node) -> ServerMessage {
+        ServerMessage::ViewMount {
+            view: "v".into(),
+            window: 1,
+            surface: Surface::Screen { title: None },
+            rev: 1,
+            tree,
+        }
+    }
+
+    /// A mount whose JSON is `bytes` long.
+    fn mount_of(bytes: usize) -> ServerMessage {
+        let text = |n: usize| mount(Node::new("Text").prop("text", json!("x".repeat(n))));
+        let empty = encode(&text(0)).len() - 1;
+        text(bytes - empty)
+    }
+
+    /// A mount of a tree `levels` deep.
+    fn deep(levels: usize) -> ServerMessage {
+        let tree = (1..levels).fold(Node::new("Text"), |inner, _| {
+            Node::new("Column").child(inner)
+        });
+        mount(tree)
+    }
+
+    #[test]
+    fn view_messages_go_only_to_a_client_with_view() {
+        let unmount = || ServerMessage::ViewUnmount { view: "v".into() };
+        let (conn, mut queue) = viewer(&["lanes"]);
+        conn.send(mount_of(1000));
+        conn.send(unmount());
+        assert!(sent(&mut queue).is_empty());
+        let (conn, mut queue) = viewer(&["view"]);
+        conn.send(mount_of(1000));
+        conn.send(unmount());
+        assert_eq!(sent(&mut queue).len(), 2);
+    }
+
+    #[test]
+    fn a_mount_over_256_kib_is_not_sent() {
+        let (conn, mut queue) = viewer(&["view"]);
+        conn.send(mount_of(MAX_MOUNT_BYTES));
+        let lines = sent(&mut queue);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(
+            lines[0].len(),
+            MAX_MOUNT_BYTES + 1,
+            "the JSON and its newline"
+        );
+        conn.send(mount_of(MAX_MOUNT_BYTES + 1));
+        assert!(sent(&mut queue).is_empty());
+    }
+
+    #[test]
+    fn a_mount_too_deep_to_read_is_not_sent() {
+        // Two levels of JSON a node, one for the message.
+        let deepest = (MAX_NESTING - 1) / 2;
+        let (conn, mut queue) = viewer(&["view"]);
+        conn.send(deep(deepest));
+        let lines = sent(&mut queue);
+        assert_eq!(lines.len(), 1);
+        assert!(view::nesting(&lines[0]) <= MAX_NESTING);
+        // What is sent, a client reads.
+        let read: Value = serde_json::from_str(&lines[0]).unwrap();
+        assert!(serde_json::from_value::<ServerMessage>(read).is_ok());
+        conn.send(deep(deepest + 1));
+        assert!(sent(&mut queue).is_empty());
     }
 }

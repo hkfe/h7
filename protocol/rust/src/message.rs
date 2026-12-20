@@ -206,9 +206,13 @@ pub enum ClientMessage {
     DebugState { id: u64 },
     /// Protocol 8, `view`: the user acted on node `node` of view `view`,
     /// as of `rev`. `node` is a path of child indices from the root, as an
-    /// op's `path` is: with `rev` it names one node. Two-way fields are
-    /// last writer wins: the server answers with the value it keeps in a
-    /// patch.
+    /// op's `path` is: with `rev` it names one node. An event whose `rev`
+    /// is not the view's latest is stale (a patch may have moved the
+    /// nodes, so the path may name another): the server drops it and
+    /// answers `ok` with `stale: true` (see [`crate::view::event_target`]).
+    /// `value` absent and `null` are the same: no value (a `change`
+    /// without one clears the field). Two-way fields are last writer wins:
+    /// the server answers with the value it keeps in a patch.
     #[serde(rename = "view.event")]
     ViewEvent {
         id: u64,
@@ -225,8 +229,11 @@ pub enum ClientMessage {
     /// the `ok`.
     #[serde(rename = "view.resync")]
     ViewResync { id: u64, view: String },
-    /// Protocol 8, `view`: window `window` (as `view.mount` names it) is
-    /// now `columns` by `rows` cells; its views are laid out again.
+    /// Protocol 8, `view`: window `window` is now `columns` by `rows`
+    /// cells; its views are laid out again. A window is one connection:
+    /// `window` is the `conn` of its `hello_ok` (as `view.mount` names
+    /// it), so a client sends its size once after `hello_ok`, before any
+    /// mount, and again on each resize. Another window is `not_found`.
     #[serde(rename = "view.size")]
     ViewSize {
         id: u64,
@@ -373,7 +380,10 @@ pub enum ServerMessage {
     /// Protocol 7, after `debug.tap`: one thing the server did.
     Tap { record: TapRecord },
     /// Protocol 8, `view`: view `view` (unique on the connection) is
-    /// drawn in window `window`, on `surface`, as `tree`, at `rev`. A mount
+    /// drawn in window `window` (the connection's `hello_ok.conn`), on
+    /// `surface`, as `tree`, at `rev`. One over
+    /// [`crate::view::MAX_MOUNT_BYTES`], or nesting past
+    /// [`crate::view::MAX_NESTING`], is not sent. A mount
     /// of a view already there replaces it (after `view.resync`).
     #[serde(rename = "view.mount")]
     ViewMount {

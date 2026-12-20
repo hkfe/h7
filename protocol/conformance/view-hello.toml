@@ -1,13 +1,16 @@
 # Protocol 8: a client that declares `view` (and what it draws) is
-# granted it; on a protocol-7 connection it is not, and a view request
-# there is refused.
+# granted it; one that does not say what it draws is not, nor is one on a
+# protocol-7 connection, and a view request there is refused.
 name = "view-hello"
-clients = ["a", "b"]
+clients = ["a", "b", "c"]
 
 [client.a]
 no_hello = true
 
 [client.b]
+no_hello = true
+
+[client.c]
 no_hello = true
 
 [[step]]
@@ -29,3 +32,9 @@ expect = { type = "sessions_changed", full = true, sessions = [] }
 client = "b"
 send = { type = "view.resync", view = "git/branch#w1" }
 expect = { type = "error", code = "bad_request" }
+
+[[step]]
+client = "c"
+send = { type = "hello", protocol = 8, min_protocol = 8, client = "h7-qa", version = "0.5.0", declaration = { kind = "qa", name = "h7-qa", version = "0.5.0", caps = ["view", "lanes"], instance = "0123456789abcded" } }
+expect = { type = "hello_ok", protocol = 8, caps = ["lanes"] }
+expect_absent = ["caps.1"]

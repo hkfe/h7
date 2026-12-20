@@ -1,5 +1,6 @@
 # Protocol 8: `view.event` and `view.resync` name a view; one that is not
-# mounted is not_found. `view.size` is taken. Without the `view`
+# mounted is not_found. `view.size` names the window by its
+# `hello_ok.conn`; another window is not_found. Without the `view`
 # capability each is refused.
 name = "view-requests"
 clients = ["a", "b"]
@@ -31,8 +32,8 @@ expect = { type = "error", code = "not_found" }
 
 [[step]]
 client = "a"
-send = { type = "view.size", window = 1, columns = 120, rows = 40 }
-expect = { type = "ok" }
+send = { type = "view.size", window = 9223372036854775807, columns = 120, rows = 40 }
+expect = { type = "error", code = "not_found", message = "~no window" }
 
 [[step]]
 client = "b"

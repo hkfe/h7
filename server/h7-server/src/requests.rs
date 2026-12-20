@@ -246,6 +246,10 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
         ClientMessage::ViewEvent { view, .. } | ClientMessage::ViewResync { view, .. } => {
             Err((ErrorCode::NotFound, format!("no view {}", cut_id(&view))))
         }
+        // A window is its connection: its id is `hello_ok.conn`.
+        ClientMessage::ViewSize { window, .. } if window != conn.id => {
+            Err((ErrorCode::NotFound, format!("no window {window}")))
+        }
         // Nothing is laid out yet, so a new size changes nothing.
         ClientMessage::ViewSize { .. } => Ok(json!({})),
         // The connection answers these itself (it holds the tap).

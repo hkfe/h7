@@ -61,13 +61,22 @@ interface Session {
   pieces: Map<string, UiPiece>
 }
 
-/** As h7-protocol's `ViewCaps::check`: why a declaration's `view` is refused, if it is. */
-export function viewCapsError(view: ViewCaps): string | undefined {
-  const lists: [string, string[], number][] = [
-    ["components", view.components ?? [], 256],
-    ["surfaces", view.surfaces ?? [], 32],
+/** As h7-protocol's `ViewCaps` reading and `check`: why a declaration's `view` is refused, if it is. */
+export function viewCapsError(view: unknown): string | undefined {
+  if (typeof view !== "object" || view === null || Array.isArray(view)) return "declaration.view: not an object"
+  const caps = view as Partial<Record<keyof ViewCaps, unknown>>
+  if (caps.anim !== undefined && typeof caps.anim !== "boolean") return "declaration.view.anim: not a boolean"
+  if (caps.color !== undefined && typeof caps.color !== "string") return "declaration.view.color: not a string"
+  const columns = caps.min_columns
+  if (columns !== undefined && columns !== null && !(Number.isInteger(columns) && (columns as number) >= 0 && (columns as number) < 2 ** 32))
+    return "declaration.view.min_columns: not a whole number"
+  const lists: [string, unknown, number][] = [
+    ["components", caps.components ?? [], 256],
+    ["surfaces", caps.surfaces ?? [], 32],
   ]
   for (const [field, names, most] of lists) {
+    if (!Array.isArray(names) || !names.every((name) => typeof name === "string"))
+      return `declaration.view.${field}: not a list of names`
     if (names.length > most) return `declaration.view.${field}: at most ${most}`
     for (const name of names) {
       const n = [...name].length
@@ -241,12 +250,13 @@ export class MockServer {
         return this.error(c, m.id, "protocol_mismatch", `the server speaks protocol ${MIN_PROTOCOL} to ${PROTOCOL}, not ${m.protocol}`)
       if (c.helloDone) return this.error(c, m.id, "bad_request", "already said hello")
       if (spoken >= 7 && !m.declaration) return this.error(c, m.id, "bad_request", `a protocol-${spoken} hello needs a declaration`)
-      const why = m.declaration?.view ? viewCapsError(m.declaration.view) : undefined
+      const why = m.declaration?.view !== undefined && m.declaration?.view !== null ? viewCapsError(m.declaration.view) : undefined
       if (why) return this.error(c, m.id, "bad_request", why)
       c.helloDone = true
       c.protocol = spoken
-      // Views are protocol 8.
-      const caps = spoken >= 7 ? CAPS.filter((cap) => (m.declaration?.caps ?? []).includes(cap) && (cap !== "view" || spoken >= 8)) : []
+      // Views are protocol 8, for a client that says what it draws.
+      const draws = spoken >= 8 && m.declaration?.view != null
+      const caps = spoken >= 7 ? CAPS.filter((cap) => (m.declaration?.caps ?? []).includes(cap) && (cap !== "view" || draws)) : []
       c.caps = caps
       const limits = {
         max_line: 16 << 20, backlog: 4 << 20, max_backlog: 64 << 20,
@@ -392,7 +402,8 @@ export class MockServer {
       case "view.size":
         // As the server does: no plugin mounts a view yet.
         if (!c.caps?.includes("view")) return this.error(c, m.id, "bad_request", "needs the view capability")
-        if (m.type === "view.size") return this.ok(c, m.id, {})
+        // A window is its connection: `hello_ok.conn`.
+        if (m.type === "view.size") return m.window === c.id ? this.ok(c, m.id, {}) : this.error(c, m.id, "not_found", `no window ${m.window}`)
         return this.error(c, m.id, "not_found", `no view ${cutId(m.view)}`)
       case "backends.list":
         return this.ok(c, m.id, { backends: [{ id: "claude", name: "Claude Code", enabled: true, experimental: false }] })
