@@ -25,7 +25,7 @@ export type ToolContext = {
 --- What a handler returns: text, or JSON (sent as text), or an error the
 --- agent sees (isError).
 --- @since 2.0
-export type ToolOutput = { Text: string } | { Json: Json } | { Error: string }
+export type ToolOutput = { read Text: string } | { read Json: Json } | { read Error: string }
 
 --- @since 2.0
 export type ToolSpec = {

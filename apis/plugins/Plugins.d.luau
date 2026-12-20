@@ -44,6 +44,12 @@ export type PluginCost = {
 	--- What loaded it: "start (eager)", "command:/usage", "key:saver.idle"...
 	--- nil while lazy and not loaded yet.
 	Trigger: string?,
+	--- Calls of all its entries.
+	Calls: number,
+	--- The 95th percentile of all its calls, plugin-wide (the Profile tab's
+	--- p95 column and sort); nil before the first call. Percentiles do not
+	--- add up, so this is not derived from Entries.
+	P95Ms: number?,
 	--- Time spent in all its entries, for sorting by total.
 	TotalMs: number,
 	--- Reactive recomputes per second, averaged over the last few seconds.
@@ -54,6 +60,54 @@ export type PluginCost = {
 	Entries: { EntryCost },
 	Errors: number,
 	Overruns: number,
+}
+
+--- One plugin log line.
+--- @since 2.0
+export type LogEntry = {
+	--- When it was written, Unix ms.
+	AtMs: number,
+	--- Server-wide and increasing: orders lines written in the same ms.
+	Seq: number,
+	Level: Level,
+	Plugin: string,
+	Text: string,
+	Fields: { [string]: Json }?,
+}
+
+--- Which log lines to read. Every field narrows; none means all plugins.
+--- @since 2.0
+export type LogQuery = {
+	Plugin: string?,
+	--- Only lines at this level.
+	Level: Level?,
+	--- At most this many (default 200, at most 500).
+	Limit: number?,
+}
+
+--- One declared setting of a plugin, for its settings form.
+--- @since 2.0
+export type SettingField = {
+	Key: string,
+	Type: "bool" | "int" | "float" | "string" | "enum" | "path" | "model" | "list" | "secret",
+	Title: string,
+	Help: string?,
+	--- For enum settings.
+	Choices: { string }?,
+	Default: Json,
+	--- The value config.toml sets, or nil for the default. Always nil for a
+	--- secret: IsSet says whether it has one.
+	Value: Json,
+	IsSet: boolean,
+	--- May a folder's .h7/config.toml set it.
+	Folder: boolean,
+}
+
+--- A plugin's settings form, live. Rev changes whenever config.toml does.
+--- @since 2.0
+export type SettingsForm = {
+	Rev: number,
+	Fields: { SettingField },
 }
 
 --- @since 2.0
@@ -95,10 +149,11 @@ declare extern type Plugins with
 	--- @scope manage
 	--- @since 2.0
 	function Costs(self): ReadValue<{ [string]: PluginCost }>
-	--- The plugin's last n log lines (at most 500), oldest first.
+	--- Log lines of every plugin, interleaved newest first (by AtMs, then
+	--- Seq), narrowed by the query: the Logs tab, and a detail page's log.
 	--- @scope manage
 	--- @since 2.0
-	function Log(self, name: string, n: number?): ReadValue<{ string }>
+	function Log(self, query: LogQuery?): ReadValue<{ LogEntry }>
 	--- @scope manage
 	--- @since 2.0
 	function Health(self, name: string): Future<{ HealthCheck }>
@@ -122,6 +177,31 @@ declare extern type Plugins with
 	--- @scope manage
 	--- @since 2.0
 	function Enable(self, name: string, on: boolean): ()
+	--- Another plugin's settings form (the detail page's `s`).
+	--- @scope manage
+	--- @since 2.0
+	function SettingsOf(self, name: string): ReadValue<SettingsForm>
+	--- Save a settings form: writes config.toml [plugins.<name>] by today's
+	--- rules. A value equal to the default removes the key; nil removes it.
+	--- Only the keys in values change. Fails with h7/stale_form when
+	--- config.toml changed since rev, h7/setting_invalid when a value does
+	--- not match its type, and h7/setting_secret for a secret: a plugin
+	--- never handles a secret's value, so the client's own secret prompt
+	--- sets it.
+	--- @scope manage
+	--- @since 2.0
+	function SaveSettings(self, name: string, values: { [string]: Json }, rev: number): Future<boolean>
+	--- Another plugin's key bindings after overrides, with their conflicts
+	--- (the detail page's Keys pane).
+	--- @scope manage
+	--- @since 2.0
+	function KeysOf(self, name: string): ReadValue<{ Binding }>
+	--- Rebind an action ("<plugin>.<name>"): writes config.toml [keys].
+	--- nil keys removes the override, back to the plugin's defaults; {}
+	--- unbinds it. Fails with h7/key_reserved for a key H7 reserves.
+	--- @scope manage
+	--- @since 2.0
+	function Rebind(self, action: string, keys: { string }?): Future<boolean>
 	--- Reload one plugin's VM (others keep running).
 	--- @scope manage
 	--- @since 2.0

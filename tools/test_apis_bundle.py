@@ -22,6 +22,31 @@ spec.loader.exec_module(apis_bundle)
 APIS = ROOT / "apis"
 
 
+def block(rel: str, header: str) -> list[str]:
+    """The lines of a type in apis/rel, from its header line to its `end` or
+    closing `}`."""
+    lines = (APIS / rel).read_text(encoding="utf-8").splitlines()
+    start = lines.index(header)
+    close = "end" if header.startswith("declare") else "}"
+    return lines[start + 1:lines.index(close, start)]
+
+
+def tags(rel: str, header: str) -> dict[str, list[str]]:
+    """Each member of a type, by name, with the doc lines above it."""
+    found: dict[str, list[str]] = {}
+    doc: list[str] = []
+    for line in block(rel, header):
+        text = line.strip()
+        if text.startswith("---"):
+            doc.append(text)
+            continue
+        if text and ":" in text:
+            name = text.removeprefix("function ").split(":")[0].split("(")[0].strip()
+            found[name] = doc
+        doc = []
+    return found
+
+
 def write(root: Path, rel: str, text: str) -> None:
     path = root / rel
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -119,9 +144,55 @@ class LayoutTest(unittest.TestCase):
 
 
     def test_profiler_has_what_the_profile_tab_sorts_by(self):
-        text = (APIS / "plugins" / "Plugins.d.luau").read_text(encoding="utf-8")
-        for field in ("Trigger: string?", "TotalMs: number", "RecomputesPerSec: number", "MemoryBytes: number"):
-            self.assertIn(field, text)
+        # Plugin-wide, on PluginCost itself: EntryCost's fields do not count,
+        # and a p95 cannot be added up from the entries.
+        fields = [line.strip() for line in block("plugins/Plugins.d.luau", "export type PluginCost = {")]
+        for field in ("LoadMs: number?,", "Trigger: string?,", "Calls: number,", "P95Ms: number?,", "TotalMs: number,",
+                      "RecomputesPerSec: number,", "MemoryBytes: number,"):
+            self.assertIn(field, fields)
+
+    def test_chat_row_content_needs_sessions_read(self):
+        # A row reaches any plugin with UI (decorations) or Input (keys), so
+        # its content carries the scope itself, like Session's fields.
+        members = tags("ui/UI.d.luau", "declare extern type ChatRow with")
+        for name in ("Tool", "Result", "Thinking"):
+            self.assertIn("--- @scope sessions.read", members[name], name)
+        for name in ("Id", "Kind", "Session", "Live"):
+            self.assertNotIn("--- @scope sessions.read", members[name], name)
+
+    def test_turn_result_has_the_turns_usage(self):
+        fields = [line.strip() for line in block("sessions/Sessions.d.luau", "export type TurnResult = {")]
+        for field in ("Id: string,", "AtMs: number,", "Model: string?,", "InputTokens: number?,", "OutputTokens: number?,",
+                      "CacheReadTokens: number?,", "CacheCreationTokens: number?,"):
+            self.assertIn(field, fields)
+
+    def test_manager_can_edit_any_plugin(self):
+        # §15.3: the settings form and rebinding [keys], both manage-only.
+        members = tags("plugins/Plugins.d.luau", "declare extern type Plugins with")
+        for name in ("SettingsOf", "SaveSettings", "KeysOf", "Rebind", "Log"):
+            self.assertIn("--- @scope manage", members[name], name)
+        self.assertIn("Conflicts: { string },", [line.strip() for line in block("input/Input.d.luau", "export type Binding = {")])
+
+    def test_logs_are_structured(self):
+        # §15.7: every plugin interleaved newest first, filtered by level.
+        fields = [line.strip() for line in block("plugins/Plugins.d.luau", "export type LogEntry = {")]
+        for field in ("AtMs: number,", "Seq: number,", "Level: Level,", "Plugin: string,", "Text: string,"):
+            self.assertIn(field, fields)
+        self.assertIn("\tfunction Log(self, query: LogQuery?): ReadValue<{ LogEntry }>", block("plugins/Plugins.d.luau", "declare extern type Plugins with"))
+
+    def test_agents_start_with_bypass_needs_sessions_bypass(self):
+        members = tags("agents/Agents.d.luau", "declare extern type Agents with")
+        self.assertIn('--- @scope sessions.bypass if spec.Mode is "bypassPermissions"', members["Start"])
+        self.assertIn("--- @scope start", members["Start"])
+
+    def test_plugins_manage_is_official_only(self):
+        meta = tomllib.loads((APIS / "plugins" / "service.toml").read_text(encoding="utf-8"))
+        self.assertEqual(meta["scopes"]["manage"].get("tiers"), ["official"])
+
+    def test_examples_and_fail_snippets_are_found(self):
+        examples = {p.relative_to(APIS).as_posix() for p in apis_bundle.example_files(APIS)}
+        self.assertLessEqual({"tools/examples/json-output.luau", "net/examples/json-body.luau", "ui/examples/render-live.luau"}, examples)
+        self.assertIn("json-no-functions.luau", {p.name for p in apis_bundle.fail_files(APIS)})
 
 
 class CheckTest(unittest.TestCase):
@@ -326,6 +397,50 @@ class CheckMoreTest(unittest.TestCase):
     def test_fail_snippet_needs_an_expectation(self):
         write(self.root, "_fail/x.luau", "--!strict\nlocal _x: number = 1\n")
         self.assertProblem("_fail/x.luau", "expect")
+
+    def test_member_needs_since(self):
+        write(self.root, "log/Log.d.luau", LOG.replace("\t--- @signal\n\t--- @since 2.0\n", "\t--- @signal\n"))
+        self.assertProblem("Log.d.luau:7", "Written needs `--- @since")
+        write(self.root, "log/Log.d.luau", LOG.replace("@since 2.0", "@since soon", 1))
+        self.assertProblem("Log.d.luau:4", "write `--- @since <major>.<minor>`")
+
+    def test_overload_shares_the_since_above(self):
+        write(self.root, "log/Log.d.luau", LOG.replace("\tfunction Put(self, text: string): ()\n",
+              "\tfunction Put(self, text: string): ()\n\tfunction Put(self): ()\n"))
+        self.assertEqual(self.problems(), [])
+        write(self.root, "log/Log.d.luau", LOG.replace("\tfunction Put(self, text: string): ()\n",
+              "\tfunction Put(self, text: string): ()\n\tfunction Take(self): ()\n"))
+        self.assertProblem("Take needs `--- @since")
+
+    def test_shared_members_need_since(self):
+        write(self.root, "_shared/Core.d.luau", "--!strict\ndeclare extern type Connection with\n\tConnected: boolean\nend\n")
+        self.assertProblem("_shared/Core.d.luau:3", "Connected needs `--- @since")
+
+    def test_space_indented_signal_needs_its_tag(self):
+        write(self.root, "log/Log.d.luau", LOG.replace("\t--- @signal\n", "").replace("\tWritten:", "    Written:"))
+        self.assertProblem("Log.d.luau:7", "needs `--- @signal`")
+
+    def test_detached_signal_tag_at_the_end(self):
+        write(self.root, "log/Log.d.luau", LOG + "--- @signal\n")
+        self.assertProblem("Log.d.luau:10", "@signal is not in the doc comment of a member")
+
+    def test_case_only_renames(self):
+        # Each is found on Windows and skipped (or missing) on Linux.
+        write(self.root, "ui/examples/a.luau", "--!strict\n")
+        write(self.root, "_fail/x.luau", "--!strict\n-- expect: x\n")
+        self.assertEqual(self.problems(), [])
+        (self.root / "ui" / "examples").rename(self.root / "ui" / "Examples")
+        self.assertProblem("apis/ui/Examples", "spell it examples")
+        self.assertEqual(apis_bundle.example_files(self.root), [])
+        (self.root / "_fail").rename(self.root / "_Fail")
+        self.assertProblem("apis/_Fail", "spell it _fail")
+        self.assertEqual(apis_bundle.fail_files(self.root), [])
+        (self.root / "log" / "service.toml").rename(self.root / "log" / "Service.toml")
+        self.assertProblem("apis/log/service.toml", "missing")
+        self.assertProblem("apis/log/Service.toml", "spell it service.toml")
+        (self.root / "ui" / "CHANGELOG.md").rename(self.root / "ui" / "changelog.md")
+        self.assertProblem("apis/ui/CHANGELOG.md", "missing")
+        self.assertProblem("apis/ui/changelog.md", "spell it CHANGELOG.md")
 
     def test_definition_files_by_exact_name(self):
         # Windows globs case-insensitively; only lowercase .d.luau counts.

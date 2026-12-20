@@ -8,8 +8,8 @@ export type Request = {
 	Method: ("GET" | "POST" | "PUT" | "PATCH" | "DELETE")?,
 	--- A Secret is accepted as a header value, for the hosts its setting allows.
 	Headers: { [string]: string | Secret }?,
-	--- A table is sent as JSON.
-	Body: (string | { [string]: any })?,
+	--- A string is sent as is; a table (an object or an array) as JSON.
+	Body: (string | JsonObject | JsonArray)?,
 	TimeoutMs: number?,
 }
 
@@ -32,5 +32,5 @@ declare extern type Net with
 	function Get(self, url: string, headers: { [string]: string | Secret }?): Future<Response>
 	--- @scope hosts
 	--- @since 2.0
-	function Post(self, url: string, body: string | { [string]: any }, headers: { [string]: string | Secret }?): Future<Response>
+	function Post(self, url: string, body: string | JsonObject | JsonArray, headers: { [string]: string | Secret }?): Future<Response>
 end

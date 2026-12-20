@@ -19,16 +19,23 @@ export type ClientInfo = {
 --- @since 2.0
 declare extern type Window with
 	--- Stable for the window's life; never reused while the server runs.
+	--- @since 2.0
 	Id: number
+	--- @since 2.0
 	Client: ClientInfo
+	--- @since 2.0
 	Size: ReadValue<Size>
 	--- The thread it shows, or nil on the home screen.
+	--- @since 2.0
 	Session: ReadValue<Session?>
 	--- False when the terminal reported it lost focus.
+	--- @since 2.0
 	Focused: ReadValue<boolean>
 	--- Milliseconds since the last key or click, updated about once a second.
+	--- @since 2.0
 	IdleMs: ReadValue<number>
 	--- False once the window closed: handles to it then do nothing.
+	--- @since 2.0
 	Open: ReadValue<boolean>
 
 	--- Show another thread.

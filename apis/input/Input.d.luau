@@ -61,6 +61,9 @@ export type Binding = {
 	Desc: string,
 	--- "default", "user" (config.toml) or "folder" (a repo's .h7, narrowing only).
 	Source: "default" | "user" | "folder",
+	--- Actions of other plugins (or H7's own) that want one of these keys in
+	--- the same mode; the first by tier then name keeps it.
+	Conflicts: { string },
 }
 
 declare extern type Input with

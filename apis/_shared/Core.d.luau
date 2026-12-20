@@ -7,8 +7,10 @@
 --- @since 2.0
 declare extern type Connection with
 	--- False once disconnected, or once the plugin unloads.
+	--- @since 2.0
 	Connected: boolean
 	--- Stop receiving the signal.
+	--- @since 2.0
 	function Disconnect(self): ()
 end
 
@@ -38,8 +40,10 @@ export type AnySignal = {
 	read Wait: (self: any) -> ...any,
 }
 
---- Live state owned by H7 or another plugin. Read with :Get() or with use()
---- inside a Computed or a render function, which then re-runs on change.
+--- Live state owned by H7 or another plugin. Read with :Get() once, or with
+--- use() inside a Computed or a ForValues/ForPairs callback, which then
+--- re-runs on change. A render function runs once and gets no use(): for
+--- a live part, return (or pass as a prop) scope:Computed(function(use) ...).
 --- @since 2.0
 export type ReadValue<T> = {
 	--- The current value. Never yields.
@@ -69,8 +73,9 @@ export type Value<T> = {
 --- @since 2.0
 export type CanBeState<T> = T | ReadValue<T>
 
---- Reads a value and records it as a dependency of the running Computed,
---- ForValues/ForPairs callback or render function.
+--- Reads a value and records it as a dependency of the running Computed or
+--- ForValues/ForPairs callback. Render functions get none: they build the
+--- tree once, and a scope:Computed inside them re-runs on change.
 --- @since 2.0
 export type Use = <T>(value: ReadValue<T>) -> T
 
@@ -154,10 +159,19 @@ export type Secret = {
 	Format: (self: Secret, pattern: string) -> Secret,
 }
 
---- JSON data as plugins store, send and receive it. h7.null and h7.array
---- round-trip null and [].
+--- JSON data as plugins store, send and receive it. h7.null and h7:Array()
+--- round-trip null and []. The tables are read-only in the type, so a
+--- { number } or a { dirty: boolean } is accepted where Json is expected.
 --- @since 2.0
-export type Json = nil | boolean | number | string | { Json } | { [string]: Json }
+export type Json = nil | boolean | number | string | JsonArray | JsonObject
+
+--- A JSON array: { 1, 2 }, or h7:Array() for an empty one.
+--- @since 2.0
+export type JsonArray = { read Json }
+
+--- A JSON object: { dirty = true }.
+--- @since 2.0
+export type JsonObject = { read [string]: Json }
 
 --- A level for notices and log lines.
 --- @since 2.0

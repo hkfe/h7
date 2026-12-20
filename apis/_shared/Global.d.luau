@@ -55,7 +55,7 @@ declare extern type H7 with
 
 	--- Mark t (or a new table) as a JSON array, so {} encodes as [].
 	--- @since 2.0
-	function Array(self, t: { any }?): { any }
+	function Array(self, t: { Json }?): { Json }
 
 	--- A plugin error value "<plugin>/<code>", filled from vars.
 	--- @since 2.0

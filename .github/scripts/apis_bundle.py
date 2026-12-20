@@ -33,14 +33,17 @@ from dataclasses import dataclass
 from pathlib import Path
 
 STRICT = "--!strict"
+# The names a service folder may hold besides its .d.luau files.
+SERVICE_ENTRIES = {"examples", "service.toml", "CHANGELOG.md"}
 SUFFIX = ".d.luau"
 APIS = Path(__file__).resolve().parent.parent.parent / "apis"
 # `--- @scope <name>` or `--- @scope <key>.<name>`, then optionally ` if <when>`.
 SCOPE_TAG = re.compile(r"^\s*--- @scope ([a-z_]+)(?:\.([a-z_]+))?(?: if \S.*)?$")
 SIGNAL_TAG = re.compile(r"^\s*--- @signal$")
-# A member of a `declare extern type ... with` block: one tab in.
-MEMBER = re.compile(r"^\t(?:function\s+)?[A-Za-z_]\w*\s*[:(]")
-SIGNAL_MEMBER = re.compile(r"^\t[A-Za-z_]\w*\s*:\s*Signal\s*<")
+SINCE_TAG = re.compile(r"^\s*--- @since \d+\.\d+$")
+# A member of a `declare extern type ... with` block: indented by tabs or spaces.
+MEMBER = re.compile(r"^\s+(function\s+)?([A-Za-z_]\w*)\s*[:(]")
+SIGNAL_MEMBER = re.compile(r"^\s+[A-Za-z_]\w*\s*:\s*Signal\s*<")
 EXPECT = re.compile(r"^-- expect: (\S.*)$", re.M)
 
 
@@ -69,6 +72,14 @@ def index(apis: Path) -> dict:
     return load_toml(apis / "apis.toml")
 
 
+def child(folder: Path, name: str) -> Path | None:
+    """folder/name when an entry is spelled exactly so: Windows also finds
+    Examples/ or Service.toml for it, Linux not."""
+    if folder.is_dir() and name in {p.name for p in folder.iterdir()}:
+        return folder / name
+    return None
+
+
 def services(apis: Path) -> list[Service]:
     """The services apis.toml lists, in index order. A name's folder is its
     lowercase name; check() verifies the folder's service.toml agrees."""
@@ -79,8 +90,8 @@ def services(apis: Path) -> list[Service]:
             if isinstance(name, str):
                 found.append(Service(name=name, key=name.lower(), version="", set=set_name))
     for svc in found:
-        path = apis / svc.key / "service.toml"
-        if path.is_file():
+        path = child(apis / svc.key, "service.toml")
+        if path and path.is_file():
             try:
                 version = load_toml(path).get("version", "")
             except ApisError:
@@ -132,16 +143,16 @@ def example_files(apis: Path) -> list[Path]:
     """apis/<key>/examples/*.luau: snippets that must type-check."""
     found = []
     for svc in services(apis):
-        folder = apis / svc.key / "examples"
-        if folder.is_dir():
+        folder = child(apis / svc.key, "examples")
+        if folder and folder.is_dir():
             found.extend(sorted((p for p in folder.iterdir() if p.name.endswith(".luau")), key=lambda p: p.name))
     return found
 
 
 def fail_files(apis: Path) -> list[Path]:
     """apis/_fail/*.luau: snippets that must not type-check."""
-    folder = apis / "_fail"
-    if not folder.is_dir():
+    folder = child(apis, "_fail")
+    if not folder or not folder.is_dir():
         return []
     return sorted((p for p in folder.iterdir() if p.name.endswith(".luau")), key=lambda p: p.name)
 
@@ -189,7 +200,7 @@ def _check(apis: Path) -> list[str]:
     for svc in listed:
         where = f"apis/{svc.key}"
         toml_path = apis / svc.key / "service.toml"
-        if not toml_path.is_file():
+        if not exact_case(apis, toml_path):
             problems.append(f"{where}/service.toml: missing (apis.toml lists {svc.name})")
             continue
         try:
@@ -225,13 +236,17 @@ def _check(apis: Path) -> list[str]:
         if version.split(".")[0] != str(idx.get("epoch")):
             problems.append(f"{where}/service.toml: version {version!r} is not in epoch {idx.get('epoch')}")
         changelog = apis / svc.key / "CHANGELOG.md"
-        if not changelog.is_file():
+        if not exact_case(apis, changelog):
             problems.append(f"{where}/CHANGELOG.md: missing")
         elif f"## [{version}]" not in changelog.read_text(encoding="utf-8"):
             problems.append(f"{where}/CHANGELOG.md: no `## [{version}]` entry for the version in service.toml")
     for folder in sorted((p for p in apis.iterdir() if p.is_dir()), key=lambda p: p.name):
         if not folder.name.startswith("_") and folder.name not in keys:
             problems.append(f"apis/{folder.name}: not listed in apis.toml [sets]")
+    top = {"_fail"} | keys | {Path(rel).parts[0] for key in ("shared", "test") for rel in strings(idx.get(key))}
+    problems.extend(case_problems(apis, top, "apis"))
+    for svc in listed:
+        problems.extend(case_problems(apis / svc.key, SERVICE_ENTRIES, f"apis/{svc.key}"))
     for path in bundle_files(apis, test=True):
         rel = path.relative_to(apis).as_posix()
         if not exact_case(apis, path):
@@ -246,6 +261,9 @@ def _check(apis: Path) -> list[str]:
     for svc in listed:
         if svc.key in scopes:
             problems.extend(check_tags(apis, svc, scopes))
+    for rel in strings(idx.get("shared")):
+        if exact_case(apis, apis / rel):
+            problems.extend(check_file(apis, apis / rel, "", scopes, set()))
     for path in example_files(apis) + fail_files(apis):
         if path.read_text(encoding="utf-8").splitlines()[:1] != [STRICT]:
             problems.append(f"apis/{path.relative_to(apis).as_posix()}: the first line must be {STRICT}")
@@ -253,6 +271,16 @@ def _check(apis: Path) -> list[str]:
         if not EXPECT.search(path.read_text(encoding="utf-8")):
             problems.append(f"apis/{path.relative_to(apis).as_posix()}: needs an `-- expect: <error text>` line")
     return problems
+
+
+def case_problems(folder: Path, names: set[str], where: str) -> list[str]:
+    """Entries spelled like one of names but in another case: Windows finds
+    them under the right name, Linux skips them."""
+    folded = {name.lower(): name for name in names}
+    if not folder.is_dir():
+        return []
+    return [f"{where}/{p.name}: spell it {folded[p.name.lower()]}"
+            for p in sorted(folder.iterdir(), key=lambda p: p.name) if p.name not in names and p.name.lower() in folded]
 
 
 def check_implies(where: str, named: dict) -> list[str]:
@@ -290,53 +318,75 @@ def check_implies(where: str, named: dict) -> list[str]:
 
 def check_tags(apis: Path, svc: Service, scopes: dict[str, set[str]]) -> list[str]:
     """@scope names a scope or parameter of the service (or <key>.<scope> of
-    another); every scope and parameter is named by at least one @scope; a
-    member has @signal exactly when it is a Signal."""
+    another); every scope and parameter is named by at least one @scope."""
     problems = []
     used: set[str] = set()
     for path in service_files(apis, svc):
-        if not path.is_file():
-            continue
-        rel = path.relative_to(apis).as_posix()
-        in_type = False
-        tagged_signal = 0
-        pending: list[tuple[int, str, str]] = []  # @scope tags waiting for their member
-        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-            if line.startswith("declare extern type"):
-                in_type = True
-            elif line == "end":
-                in_type = False
-            if "@scope" in line:
-                match = SCOPE_TAG.match(line)
-                if not match:
-                    problems.append(f"apis/{rel}:{number}: write `--- @scope <name>` or `--- @scope <key>.<name> if <when>`")
-                    continue
-                key, name = (match.group(1), match.group(2)) if match.group(2) else (svc.key, match.group(1))
-                if name not in scopes.get(key, set()):
-                    problems.append(f"apis/{rel}:{number}: @scope {match.group(0).split('@scope ')[1]}: "
-                                    f"apis/{key}/service.toml has no scope or parameter {name!r}")
-                else:
-                    pending.append((number, key, name))
-            elif SIGNAL_TAG.match(line):
-                tagged_signal = number
-            elif in_type and MEMBER.match(line):
-                signal = bool(SIGNAL_MEMBER.match(line))
-                if signal and not tagged_signal:
-                    problems.append(f"apis/{rel}:{number}: a Signal member needs `--- @signal` in its doc comment")
-                if tagged_signal and not signal:
-                    problems.append(f"apis/{rel}:{tagged_signal}: @signal on a member that is not a Signal")
-                used.update(name for _, key, name in pending if key == svc.key)
-                tagged_signal, pending = 0, []
-            elif not line.lstrip().startswith("---"):
-                for tag_line, _, _ in pending:
-                    problems.append(f"apis/{rel}:{tag_line}: @scope is not in the doc comment of a member")
-                if tagged_signal:
-                    problems.append(f"apis/{rel}:{tagged_signal}: @signal is not in the doc comment of a member")
-                tagged_signal, pending = 0, []
-        for tag_line, _, _ in pending:
-            problems.append(f"apis/{rel}:{tag_line}: @scope is not in the doc comment of a member")
+        if path.is_file():
+            problems.extend(check_file(apis, path, svc.key, scopes, used))
     for name in sorted(scopes.get(svc.key, set()) - used):
         problems.append(f"apis/{svc.key}: scope or parameter {name!r} has no `--- @scope {name}` on any member")
+    return problems
+
+
+def check_file(apis: Path, path: Path, key: str, scopes: dict[str, set[str]], used: set[str]) -> list[str]:
+    """The doc tags of one file. Every member of a `declare extern type` has
+    `--- @since <version>` (an overload may share the one above it), a
+    member has @signal exactly when it is a Signal, and every tag sits in a
+    member's doc comment. Adds the scopes of `key` it names to used."""
+    problems = []
+    rel = path.relative_to(apis).as_posix()
+    in_type = False
+    tagged_signal = 0
+    since = False
+    previous = ""  # the member above, for overloads
+    pending: list[tuple[int, str, str]] = []  # @scope tags waiting for their member
+
+    def detached() -> None:
+        for tag_line, _, _ in pending:
+            problems.append(f"apis/{rel}:{tag_line}: @scope is not in the doc comment of a member")
+        if tagged_signal:
+            problems.append(f"apis/{rel}:{tagged_signal}: @signal is not in the doc comment of a member")
+
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if line.startswith("declare extern type"):
+            in_type, previous = True, ""
+        elif line == "end":
+            in_type = False
+        member = MEMBER.match(line) if in_type else None
+        if "@scope" in line:
+            match = SCOPE_TAG.match(line)
+            if not match:
+                problems.append(f"apis/{rel}:{number}: write `--- @scope <name>` or `--- @scope <key>.<name> if <when>`")
+                continue
+            owner, name = (match.group(1), match.group(2)) if match.group(2) else (key, match.group(1))
+            if name not in scopes.get(owner, set()):
+                problems.append(f"apis/{rel}:{number}: @scope {match.group(0).split('@scope ')[1]}: "
+                                f"apis/{owner}/service.toml has no scope or parameter {name!r}")
+            else:
+                pending.append((number, owner, name))
+        elif SIGNAL_TAG.match(line):
+            tagged_signal = number
+        elif "@since" in line:
+            if not SINCE_TAG.match(line):
+                problems.append(f"apis/{rel}:{number}: write `--- @since <major>.<minor>`")
+            since = True
+        elif member:
+            signal = bool(SIGNAL_MEMBER.match(line))
+            if signal and not tagged_signal:
+                problems.append(f"apis/{rel}:{number}: a Signal member needs `--- @signal` in its doc comment")
+            if tagged_signal and not signal:
+                problems.append(f"apis/{rel}:{tagged_signal}: @signal on a member that is not a Signal")
+            overload = bool(member.group(1)) and member.group(2) == previous
+            if not since and not overload:
+                problems.append(f"apis/{rel}:{number}: {member.group(2)} needs `--- @since <version>` in its doc comment")
+            used.update(name for _, owner, name in pending if owner == key)
+            previous = member.group(2) if member.group(1) else ""
+            tagged_signal, since, pending = 0, False, []
+        elif not line.lstrip().startswith("---"):
+            detached()
+            tagged_signal, since, pending = 0, False, []
+    detached()
     return problems
 
 

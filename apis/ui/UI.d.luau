@@ -27,26 +27,42 @@ export type RowKind = "user" | "assistant" | "thinking" | "tool" | "notice" | "c
 --- @since 2.0
 export type Placement = "replace" | "below" | "label" | "gutter"
 
---- A transcript row as a decoration sees it.
+--- A transcript row as a decoration (or a transcript-mode key) sees it.
+--- The UI service alone sees a row's kind and id; its content (the tool
+--- call, its result, the thinking text) needs sessions.read, like the
+--- Session fields.
 --- @since 2.0
-export type ChatRow = {
+declare extern type ChatRow with
 	--- The entry id (a tool call id, a thinking block id, a message id).
-	Id: string,
-	Kind: RowKind,
-	Session: Session,
+	--- @since 2.0
+	Id: string
+	--- @since 2.0
+	Kind: RowKind
+	--- @since 2.0
+	Session: Session
 	--- For tool rows.
-	Tool: ToolCall?,
+	--- @scope sessions.read
+	--- @since 2.0
+	Tool: ToolCall?
 	--- For tool rows: nil until the result comes.
-	Result: ReadValue<ToolResult?>,
+	--- @scope sessions.read
+	--- @since 2.0
+	Result: ReadValue<ToolResult?>
 	--- For thinking rows.
-	Thinking: ThinkingBlock?,
+	--- @scope sessions.read
+	--- @since 2.0
+	Thinking: ThinkingBlock?
 	--- For a tool row that started a subagent (Task/Agent): its id.
-	AgentId: string?,
+	--- @since 2.0
+	AgentId: string?
 	--- True while the row's item is still running or streaming.
-	Live: ReadValue<boolean>,
-}
+	--- @since 2.0
+	Live: ReadValue<boolean>
+end
 
---- What a render function may return: a node, nothing, or live either.
+--- What a render function may return: a node, nothing, or live either. A
+--- render function runs once per surface and has no use(); for a part that
+--- follows live values, return scope:Computed(function(use, scope) ... end).
 --- @since 2.0
 export type Rendered = CanBeState<Node?>
 
@@ -175,30 +191,53 @@ declare extern type UI with
 	function SetWorkingWords(self, words: { string }, opts: WorkingWordsOptions?): ()
 
 	--- Components. Call them with a dot: UI.Text{ Text = "hi" }.
+	--- @since 2.0
 	Text: (props: TextProps) -> Node
 	--- Children left to right.
+	--- @since 2.0
 	Row: (props: StackProps) -> Node
 	--- Children top to bottom.
+	--- @since 2.0
 	Column: (props: StackProps) -> Node
 	--- Children over each other, the last on top.
+	--- @since 2.0
 	Stack: (props: StackProps) -> Node
+	--- @since 2.0
 	Box: (props: BoxProps) -> Node
+	--- @since 2.0
 	Spacer: (props: Common?) -> Node
+	--- @since 2.0
 	List: (props: ListProps) -> Node
+	--- @since 2.0
 	Table: (props: TableProps) -> Node
+	--- @since 2.0
 	Tree: (props: TreeProps) -> Node
+	--- @since 2.0
 	Tabs: (props: TabsProps) -> Node
+	--- @since 2.0
 	Progress: (props: ProgressProps) -> Node
+	--- @since 2.0
 	Spinner: (props: SpinnerProps) -> Node
+	--- @since 2.0
 	Badge: (props: BadgeProps) -> Node
+	--- @since 2.0
 	KeyHint: (props: KeyHintProps) -> Node
+	--- @since 2.0
 	Time: (props: TimeProps) -> Node
+	--- @since 2.0
 	Markdown: (props: MarkdownProps) -> Node
+	--- @since 2.0
 	Code: (props: CodeProps) -> Node
+	--- @since 2.0
 	Diff: (props: DiffProps) -> Node
+	--- @since 2.0
 	Form: (props: FormProps) -> Node
+	--- @since 2.0
 	TextField: (props: TextFieldProps) -> Node
+	--- @since 2.0
 	NumberField: (props: NumberFieldProps) -> Node
+	--- @since 2.0
 	Toggle: (props: ToggleProps) -> Node
+	--- @since 2.0
 	Select: (props: SelectProps) -> Node
 end

@@ -70,12 +70,23 @@ export type ToolResult = {
 
 --- @since 2.0
 export type TurnResult = {
+	--- The turn's id, stable across a replay: count a turn once by it.
+	Id: string,
+	--- When it ended, Unix ms.
+	AtMs: number,
 	IsError: boolean,
 	--- Interrupted by the user (Esc) or by a stop.
 	Interrupted: boolean,
 	DurationMs: number?,
+	--- The model that answered, as the backend names it.
+	Model: string?,
 	CostUsd: number?,
+	--- The turn's token counts, as the backend reported them; nil when it
+	--- reported none.
+	InputTokens: number?,
 	OutputTokens: number?,
+	CacheReadTokens: number?,
+	CacheCreationTokens: number?,
 	--- The turn's last assistant text, first 4 KiB.
 	LastText: string?,
 }
@@ -114,55 +125,75 @@ export type BackgroundInfo = { By: string, Name: string, StartedAtMs: number }
 --- @since 2.0
 declare extern type Session with
 	--- H7's thread id.
+	--- @since 2.0
 	Id: string
 	--- The folder the thread runs in (fixed for its life).
 	--- @scope read
+	--- @since 2.0
 	Cwd: string
 	--- The backend id: "claude", "codex"...
 	--- @scope read
+	--- @since 2.0
 	Backend: string
 	--- @scope read
+	--- @since 2.0
 	Background: BackgroundInfo?
 	--- The backend's chat id once known.
 	--- @scope read
+	--- @since 2.0
 	ChatId: ReadValue<string?>
 	--- The display title: the H7 name, else the first message.
 	--- @scope read
+	--- @since 2.0
 	Title: ReadValue<string>
 	--- The name given in H7 (by you or a plugin), if any.
 	--- @scope read
+	--- @since 2.0
 	Name: ReadValue<string?>
 	--- @scope read
+	--- @since 2.0
 	Model: ReadValue<string?>
 	--- The permission mode id, as the backend names it ("default", "plan"...).
 	--- @scope read
+	--- @since 2.0
 	Mode: ReadValue<string>
 	--- @scope read
+	--- @since 2.0
 	Effort: ReadValue<string?>
 	--- @scope read
+	--- @since 2.0
 	State: ReadValue<SessionState>
 	--- The current tool action ("Run cargo test"), while busy.
 	--- @scope read
+	--- @since 2.0
 	Action: ReadValue<string?>
 	--- Summary of the oldest pending approval or question, while waiting.
 	--- @scope read
+	--- @since 2.0
 	Asks: ReadValue<string?>
 	--- When it became busy, waiting or idle (Unix ms).
 	--- @scope read
+	--- @since 2.0
 	SinceMs: ReadValue<number>
 	--- @scope read
+	--- @since 2.0
 	Context: ReadValue<ContextUse>
 	--- @scope read
+	--- @since 2.0
 	CostUsd: ReadValue<number>
 	--- @scope read
+	--- @since 2.0
 	Todos: ReadValue<{ Todo }>
 	--- How many windows show it.
 	--- @scope read
+	--- @since 2.0
 	Windows: ReadValue<number>
 	--- @scope read
+	--- @since 2.0
 	Limits: ReadValue<UsageLimits?>
 	--- Messages waiting to be sent after the turn (the persistent queue).
 	--- @scope read
+	--- @since 2.0
 	Queued: ReadValue<{ string }>
 
 	--- Send a message: now if idle, else queued.
