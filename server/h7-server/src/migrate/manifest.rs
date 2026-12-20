@@ -32,6 +32,35 @@ const HANDLED: &[&str] = &[
     "load",
     "commands",
     "keys",
+    "events",
+    "exports",
+];
+
+/// The top-level keys schema 3 knows (h7-manifest's parse/v3.rs).
+const SCHEMA_3: &[&str] = &[
+    "schema",
+    "name",
+    "version",
+    "description",
+    "authors",
+    "license",
+    "repository",
+    "keywords",
+    "categories",
+    "changelog",
+    "default",
+    "h7",
+    "dependencies",
+    "conflicts",
+    "services",
+    "load",
+    "commands",
+    "keys",
+    "tools",
+    "settings",
+    "errors",
+    "exports",
+    "storage",
 ];
 
 /// The schema 3 manifest from the v1 one, `table`. The error says why
@@ -70,11 +99,24 @@ pub fn rewrite(table: &Table, found: &Found) -> Result<String, String> {
     if let Some(v) = table.get("default") {
         let _ = writeln!(out, "default = {v}");
     }
+    if let Some(Value::Table(events)) = table.get("events") {
+        let names: Vec<&str> = events.keys().map(String::as_str).collect();
+        todos.push(format!(
+            "schema 3 has no [events] (v1 published {}): share values and functions through [exports] and Plugins:Export",
+            names.join(", ")
+        ));
+    }
     // The other keys: plain values here, tables at the end.
     let mut kept = Table::new();
     for (k, v) in table {
         if HANDLED.contains(&k.as_str()) {
             continue;
+        }
+        if !SCHEMA_3.contains(&k.as_str()) && !k.starts_with("x-") {
+            todos.push(format!(
+                "schema 3 has no key {}: move it or drop it",
+                key(k)
+            ));
         }
         if is_table(v) {
             kept.insert(k.clone(), v.clone());
@@ -86,8 +128,19 @@ pub fn rewrite(table: &Table, found: &Found) -> Result<String, String> {
         let _ = writeln!(out, "# {TODO} {todo}");
     }
 
+    // Schema 2's [storage] files and log_quota are gone: Fs writes $data
+    // under [services], and Log keeps its own limit.
+    let mut writes_data = false;
+    if let Some(Value::Table(storage)) = kept.get_mut("storage") {
+        writes_data = storage.remove("files").as_ref().and_then(Value::as_bool) == Some(true);
+        storage.remove("log_quota");
+        if storage.is_empty() {
+            kept.remove("storage");
+        }
+    }
+
     out.push_str("\n[h7]\nmin = \"0.5.0\"\n");
-    services(&mut out, table, found);
+    services(&mut out, table, found, writes_data);
 
     let mut dependencies: BTreeMap<String, Value> = BTreeMap::new();
     if let Some(Value::Array(requires)) = table.get("requires") {
@@ -112,6 +165,7 @@ pub fn rewrite(table: &Table, found: &Found) -> Result<String, String> {
         }
     }
 
+    exports(&mut out, table);
     load(&mut out, table, found);
 
     let mut commands: BTreeMap<String, String> = found.commands.clone();
@@ -140,7 +194,9 @@ pub fn rewrite(table: &Table, found: &Found) -> Result<String, String> {
         );
     }
     if found.store {
-        let schema_todo = format!("# {TODO} add a schema: the v1 store held any value\n");
+        let schema_todo = format!(
+            "# {TODO} add a schema: the v1 store held any value; its v1 data (<home>/store/<name>.json) comes in through Storage:Migrate(store, 0, fn) at first load\n"
+        );
         match kept.get_mut("storage") {
             Some(Value::Table(storage)) => {
                 let stores = storage
@@ -151,6 +207,7 @@ pub fn rewrite(table: &Table, found: &Found) -> Result<String, String> {
                 {
                     let mut default = Table::new();
                     default.insert("scope".into(), Value::from("global"));
+                    default.insert("version".into(), Value::from(1));
                     default.insert("schema".into(), Value::from("any"));
                     stores.insert("default".into(), Value::Table(default));
                     out.push('\n');
@@ -160,7 +217,7 @@ pub fn rewrite(table: &Table, found: &Found) -> Result<String, String> {
             _ => {
                 let _ = write!(
                     out,
-                    "\n[storage.stores.default]\nscope = \"global\"\n{schema_todo}schema = \"any\"\n"
+                    "\n[storage.stores.default]\nscope = \"global\"\nversion = 1\n{schema_todo}schema = \"any\"\n"
                 );
             }
         }
@@ -220,7 +277,11 @@ fn load(out: &mut String, table: &Table, found: &Found) {
             )),
         }
     }
-    on.extend(strings("files").iter().map(|f| format!("file:{f}")));
+    for file in strings("files") {
+        let (trigger, todo) = file_trigger(&file);
+        on.extend(trigger.map(|t| format!("file:{t}")));
+        todos.extend(todo);
+    }
     let mut seen = BTreeSet::new();
     on.retain(|t| seen.insert(t.clone()));
     out.push_str("\n[load]\n");
@@ -229,6 +290,90 @@ fn load(out: &mut String, table: &Table, found: &Found) {
     }
     let list = Value::Array(on.into_iter().map(Value::from).collect());
     let _ = write!(out, "on = {list}\neager = false\n");
+}
+
+/// Whether `name` is a schema 3 `file:` trigger: a name or pattern at the
+/// folder's root (no `/`, `\` or `**`).
+fn root_file(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && !name.contains(['/', '\\', ':'])
+        && !name.contains("**")
+}
+
+/// A v1 lazy `files` entry as a `file:` trigger, and a TODO when its
+/// meaning changes or it has none.
+fn file_trigger(file: &str) -> (Option<String>, Option<String>) {
+    if root_file(file) {
+        return (Some(file.to_string()), None);
+    }
+    let mut rest = file.replace('\\', "/");
+    while let Some(r) = rest.strip_prefix("./").or_else(|| rest.strip_prefix("**/")) {
+        rest = r.to_string();
+    }
+    if root_file(&rest) {
+        let todo = format!(
+            "the v1 lazy file \"{file}\" is \"file:{rest}\" now, which matches at the folder's root only"
+        );
+        (Some(rest), Some(todo))
+    } else {
+        let todo = format!(
+            "the v1 lazy file \"{file}\" is not a name at the folder's root: pick a trigger (file:<name> or folder:<glob>)"
+        );
+        (None, Some(todo))
+    }
+}
+
+/// `[exports]`: schema 2's provided interfaces become one version; what
+/// it used becomes a TODO for `[dependencies]`.
+fn exports(out: &mut String, table: &Table) {
+    let Some(Value::Table(exports)) = table.get("exports") else {
+        return;
+    };
+    let listed = |key: &str| -> Vec<(String, String)> {
+        match exports.get(key) {
+            Some(Value::Table(t)) => (t.iter())
+                .map(|(k, v)| (k.clone(), v.as_str().unwrap_or("").to_string()))
+                .collect(),
+            _ => Vec::new(),
+        }
+    };
+    let (provides, uses) = (listed("provides"), listed("uses"));
+    let names = |l: &[(String, String)]| -> String {
+        (l.iter())
+            .map(|(k, v)| format!("{k} {v}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    if !provides.is_empty() {
+        let triple = |v: &str| -> (u64, u64, u64) {
+            let mut p = v.split('.').map(|n| n.parse::<u64>().unwrap_or(0));
+            (
+                p.next().unwrap_or(0),
+                p.next().unwrap_or(0),
+                p.next().unwrap_or(0),
+            )
+        };
+        let version = (provides.iter())
+            .map(|(_, v)| v.as_str())
+            .max_by_key(|v| triple(v))
+            .filter(|v| !v.is_empty())
+            .unwrap_or("1.0.0");
+        let _ = write!(
+            out,
+            "\n[exports]\n# {TODO} v1 provided {}: declare `export type Exports` in src/exports.luau and call Plugins:Export at load\nversion = {}\n",
+            names(&provides),
+            Value::from(version)
+        );
+    }
+    if !uses.is_empty() {
+        let _ = writeln!(
+            out,
+            "\n# {TODO} v1 used the interfaces {}: add the plugins that provide them under [dependencies] and read them with Plugins:Get",
+            names(&uses)
+        );
+    }
 }
 
 /// A table, or an array of tables: written after the plain keys.
@@ -292,7 +437,7 @@ fn permissions(table: &Table, found: &Found) -> BTreeMap<String, Permission> {
 
 /// `[services]`: from the declared permissions and the services the code
 /// calls.
-fn services(out: &mut String, table: &Table, found: &Found) {
+fn services(out: &mut String, table: &Table, found: &Found, writes_data: bool) {
     let permissions = permissions(table, found);
 
     // service -> (scopes, why, extra parameters, TODO).
@@ -312,8 +457,32 @@ fn services(out: &mut String, table: &Table, found: &Found) {
     }
     let mut unknown = Vec::new();
     let schema = table.get("schema").and_then(Value::as_integer).unwrap_or(1);
-    if schema < 2 && (table.contains_key("permissions") || table.contains_key("run")) {
-        unknown.push("v1 read a schema 1 plugin's permissions from its --! lines only: the plugin.toml permissions and run lists were not carried over".to_string());
+    if schema < 2 {
+        // Only what the --! lines do not list too is lost.
+        let missing = |key: &str, have: &[String]| -> Vec<String> {
+            (table
+                .get(key)
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten())
+            .filter_map(Value::as_str)
+            .filter(|p| !have.iter().any(|h| h == p))
+            .map(|p| format!("\"{p}\""))
+            .collect()
+        };
+        let mut parts = Vec::new();
+        for (key, have) in [
+            ("permissions", &found.permissions),
+            ("run", &found.programs),
+        ] {
+            let lost = missing(key, have.as_slice());
+            if !lost.is_empty() {
+                parts.push(format!("{key} {}", lost.join(", ")));
+            }
+        }
+        if !parts.is_empty() {
+            unknown.push(format!("v1 read a schema 1 plugin's permissions from its --! lines only, so these plugin.toml entries were not carried over: {}", parts.join("; ")));
+        }
     }
     let mut programs = Vec::new();
     let mut hosts = Vec::new();
@@ -378,10 +547,20 @@ fn services(out: &mut String, table: &Table, found: &Found) {
     if let Some(e) = entries.get_mut("presence") {
         e.params.push(("providers", list(&["discord".to_string()])));
     }
+    if writes_data {
+        entries.entry("fs").or_default();
+    }
     if let Some(e) = entries.get_mut("fs") {
-        e.params
-            .push(("read", Value::Array(vec![Value::from("$workspace")])));
-        e.todo = Some("check the paths it reads ($workspace, $data, ...)".into());
+        if found.services.contains("fs") {
+            e.params
+                .push(("read", Value::Array(vec![Value::from("$workspace")])));
+            e.todo = Some("check the paths it reads ($workspace, $data, ...)".into());
+        }
+        if writes_data {
+            // v1 [storage] files = true: its own data folder.
+            e.params
+                .push(("write", Value::Array(vec![Value::from("$data")])));
+        }
     }
 
     out.push_str("\n[services]\n");
@@ -470,7 +649,7 @@ mod tests {
              \n[h7]\nmin = \"0.5.0\"\n\
              \n[services]\ninput = \"^2.0\"\nsessions = { version = \"^2.0\", scopes = [\"read\"] }\n\
              exec = { version = \"^2.0\", programs = [\"gh\"] }\n\
-             # TODO(migrate): v1 read a schema 1 plugin's permissions from its --! lines only: the plugin.toml permissions and run lists were not carried over\n\
+             # TODO(migrate): v1 read a schema 1 plugin's permissions from its --! lines only, so these plugin.toml entries were not carried over: permissions \"bypass\"\n\
              \n[dependencies]\nmotion = \"*\"\n\
              \n[load]\n# TODO(migrate): the v1 plugin loaded at start: if it can wait, pick lazy triggers (on = [\"command:x\", \"event:Sessions.TurnEnded\"]) and drop eager\neager = true\n\
              \n[commands.hi]\ndescription = \"Say hi\"\n"
@@ -620,5 +799,88 @@ mod tests {
         assert_eq!(stores["cache"]["scope"].as_str(), Some("global"));
         assert_eq!(stores["default"]["schema"].as_str(), Some("any"));
         assert!(out.contains("TODO(migrate): add a schema"));
+    }
+
+    #[test]
+    fn stores_have_a_version_and_the_v1_import() {
+        let found = Found {
+            store: true,
+            ..Found::default()
+        };
+        let out = rewrite(&"name = \"d\"\n".parse().unwrap(), &found).unwrap();
+        let parsed: Table = out.parse().unwrap();
+        assert_eq!(
+            parsed["storage"]["stores"]["default"]["version"].as_integer(),
+            Some(1)
+        );
+        assert!(out.contains("Storage:Migrate(store, 0, fn)"), "{out}");
+        let src = "schema = 2\nname = \"d\"\n[storage]\nquota = \"1MB\"\n";
+        let out = rewrite(&src.parse().unwrap(), &found).unwrap();
+        let parsed: Table = out.parse().unwrap();
+        assert_eq!(
+            parsed["storage"]["stores"]["default"]["version"].as_integer(),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn schema_2_only_declarations_are_replaced() {
+        let src = "schema = 2\nname = \"d\"\nodd = 1\n\
+                   [events.ready]\ndoc = \"x\"\n\
+                   [exports]\nprovides = { \"d.status\" = \"1.3.0\", \"d.more\" = \"1.10.0\" }\nuses = { \"git.status\" = \"^1\" }\n\
+                   [storage]\nquota = \"1MB\"\nfiles = true\nlog_quota = \"2MB\"\n";
+        let out = rewrite(&src.parse().unwrap(), &Found::default()).unwrap();
+        let parsed: Table = out.parse().unwrap();
+        assert!(parsed.get("events").is_none(), "{out}");
+        assert!(out.contains("schema 3 has no [events] (v1 published ready)"));
+        assert_eq!(parsed["exports"]["version"].as_str(), Some("1.10.0"));
+        assert!(parsed["exports"].get("provides").is_none());
+        assert!(out.contains("v1 used the interfaces git.status ^1"));
+        let storage = parsed["storage"].as_table().unwrap();
+        assert_eq!(storage.keys().collect::<Vec<_>>(), ["quota"]);
+        assert!(
+            out.contains("fs = { version = \"^2.0\", write = [\"$data\"] }"),
+            "{out}"
+        );
+        assert!(out.contains("schema 3 has no key odd"));
+    }
+
+    #[test]
+    fn lazy_files_become_root_triggers() {
+        let src = "schema = 2\nname = \"d\"\n[load]\nlazy = true\n\
+                   files = [\"*.csproj\", \"**/Cargo.toml\", \".\\\\go.mod\", \"src/**/x\"]\n";
+        let out = rewrite(&src.parse().unwrap(), &Found::default()).unwrap();
+        let parsed: Table = out.parse().unwrap();
+        let on: Vec<&str> = (parsed["load"]["on"].as_array().unwrap().iter())
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(
+            on,
+            ["file:*.csproj", "file:Cargo.toml", "file:go.mod"],
+            "{out}"
+        );
+        assert!(out.contains("\"**/Cargo.toml\" is \"file:Cargo.toml\" now"));
+        assert!(out.contains("the v1 lazy file \"src/**/x\" is not a name at the folder's root"));
+    }
+
+    #[test]
+    fn header_permissions_are_not_reported_lost() {
+        let src = "name = \"d\"\npermissions = [\"run\", \"agents\"]\nrun = [\"git\"]\n";
+        let found = Found {
+            permissions: vec!["run".into(), "agents".into()],
+            programs: vec!["git".into()],
+            ..Found::default()
+        };
+        let out = rewrite(&src.parse().unwrap(), &found).unwrap();
+        assert!(!out.contains("not carried over"), "{out}");
+        let found = Found {
+            permissions: vec!["run".into()],
+            ..Found::default()
+        };
+        let out = rewrite(&src.parse().unwrap(), &found).unwrap();
+        assert!(
+            out.contains("not carried over: permissions \"agents\"; run \"git\""),
+            "{out}"
+        );
     }
 }

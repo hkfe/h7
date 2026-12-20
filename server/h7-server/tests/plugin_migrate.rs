@@ -79,6 +79,83 @@ fn files(dir: &Path) -> BTreeMap<String, Vec<u8>> {
     out
 }
 
+/// What schema 3 (h7-manifest's parse/v3.rs) refuses in a migrated
+/// manifest, for the parts the codemod writes or carries over.
+fn schema_3_problems(m: &toml::Table) -> Vec<String> {
+    const TOP: &[&str] = &[
+        "schema",
+        "name",
+        "version",
+        "description",
+        "authors",
+        "license",
+        "repository",
+        "keywords",
+        "categories",
+        "changelog",
+        "default",
+        "h7",
+        "dependencies",
+        "conflicts",
+        "services",
+        "load",
+        "commands",
+        "keys",
+        "tools",
+        "settings",
+        "errors",
+        "exports",
+        "storage",
+    ];
+    let mut out = Vec::new();
+    for k in m.keys() {
+        if !TOP.contains(&k.as_str()) && !k.starts_with("x-") {
+            out.push(format!("unknown key {k}"));
+        }
+    }
+    let table = |k: &str| m.get(k).and_then(toml::Value::as_table);
+    if table("h7").is_some_and(|t| t.contains_key("api")) {
+        out.push("[h7] api".into());
+    }
+    if let Some(load) = table("load") {
+        for k in ["lazy", "events", "files"] {
+            if load.contains_key(k) {
+                out.push(format!("[load] {k}"));
+            }
+        }
+        let on = load.get("on").and_then(toml::Value::as_array);
+        for t in on.into_iter().flatten().filter_map(toml::Value::as_str) {
+            if let Some(f) = t.strip_prefix("file:")
+                && (f.contains(['/', '\\']) || f.contains("**"))
+            {
+                out.push(format!("trigger {t}"));
+            }
+        }
+    }
+    if let Some(storage) = table("storage") {
+        for k in storage
+            .keys()
+            .filter(|k| !matches!(k.as_str(), "quota" | "stores"))
+        {
+            out.push(format!("[storage] {k}"));
+        }
+        let stores = storage.get("stores").and_then(toml::Value::as_table);
+        for (name, s) in stores.into_iter().flatten() {
+            for k in ["scope", "version", "schema"] {
+                if s.get(k).is_none() {
+                    out.push(format!("store {name} has no {k}"));
+                }
+            }
+        }
+    }
+    if let Some(exports) = table("exports")
+        && exports.keys().any(|k| k != "version")
+    {
+        out.push("[exports] keys other than version".into());
+    }
+    out
+}
+
 /// Parses Luau on a big stack, as the codemod does.
 fn parses(src: String) -> Result<(), String> {
     std::thread::Builder::new()
@@ -142,6 +219,8 @@ fn every_v1_plugin_migrates_to_code_that_parses_with_stable_todo_counts() {
             .unwrap();
         assert_eq!(manifest["schema"].as_integer(), Some(3), "{name}");
         assert_eq!(manifest["name"].as_str(), Some(name));
+        let problems = schema_3_problems(&manifest);
+        assert!(problems.is_empty(), "{name}: {problems:?}");
         let mut todos = 0;
         for (file, bytes) in &out {
             let text = String::from_utf8(bytes.clone()).unwrap();
@@ -382,4 +461,30 @@ fn registry_plugins_keep_their_meaning() {
     let models = migrated(tmp.path(), "models");
     assert!(models["src/init.luau"].contains(":set_model is gone: v2 has :SetModel(model)"));
     assert!(models["src/init.luau"].contains(":status is gone: v2 has live fields"));
+
+    // The idle key keeps its delay.
+    let saver = migrated(tmp.path(), "saver");
+    assert!(
+        saver["src/init.luau"].contains("Input:Idle({ AfterMs = 300000, Run = function(inv)"),
+        "saver"
+    );
+    assert!(!saver["src/init.luau"].contains("Input:Map"), "saver");
+
+    // Palettes and motion need Theme's define scope.
+    for name in ["themes", "motion"] {
+        let out = migrated(tmp.path(), name);
+        assert!(
+            out["plugin.toml"].contains("theme = { version = \"^2.0\", scopes = [\"define\"] }"),
+            "{name}: {}",
+            out["plugin.toml"]
+        );
+    }
+
+    // Calls into another plugin return Futures in v2.
+    let agents = migrated(tmp.path(), "agents");
+    assert!(agents["src/init.luau"].contains("motion's exported functions run in its VM"));
+
+    // Header permissions are carried over: no false TODO.
+    let worktrees = migrated(tmp.path(), "worktrees");
+    assert!(!worktrees["plugin.toml"].contains("not carried over"));
 }

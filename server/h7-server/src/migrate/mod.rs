@@ -48,8 +48,8 @@ pub fn command(args: impl Iterator<Item = OsString>) -> ExitCode {
         }
     }
     let dir = dir.unwrap_or_else(|| ".".into());
-    let dir = lexical(&dir);
-    let out = out.as_deref().map(lexical);
+    let dir = resolve(&dir);
+    let out = out.as_deref().map(resolve);
     let done = std::thread::Builder::new()
         .stack_size(STACK)
         .spawn(move || migrate(&dir, out.as_deref()))
@@ -310,7 +310,8 @@ fn claim(target: &Path) -> Result<(), String> {
     }
 }
 
-/// Whether `tests` holds a `.spec.luau` file, at any depth.
+/// Whether `tests` holds a `.spec.luau` file directly (§13.1: a spec in
+/// a subfolder does not count).
 fn has_spec(tests: &Path) -> bool {
     fs::read_dir(tests)
         .into_iter()
@@ -318,13 +319,11 @@ fn has_spec(tests: &Path) -> bool {
         .flatten()
         .any(|e| {
             let path = e.path();
-            if path.is_dir() {
-                has_spec(&path)
-            } else {
-                path.file_name()
+            path.is_file()
+                && path
+                    .file_name()
                     .and_then(|n| n.to_str())
                     .is_some_and(|n| n.to_ascii_lowercase().ends_with(".spec.luau"))
-            }
         })
 }
 
@@ -347,12 +346,32 @@ fn nested_luau(root: &Path, dir: &Path) -> Vec<String> {
     out
 }
 
-/// `path` made absolute, with `.` and `..` resolved on the text, as
-/// Windows does.
-fn lexical(path: &Path) -> PathBuf {
-    use std::path::Component;
+/// `path` made absolute, with `..` resolved as the OS does: on the text
+/// on Windows; on Unix through the symlinks of the part that exists
+/// (`link/..` is the parent of the link's target), and on the text after
+/// it.
+fn resolve(path: &Path) -> PathBuf {
     let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
-    let mut out = PathBuf::new();
+    if cfg!(windows) {
+        return lexical(PathBuf::new(), &path);
+    }
+    // The longest head that exists, through the OS; the rest on the text.
+    let parts: Vec<std::path::Component> = path.components().collect();
+    for n in (1..=parts.len()).rev() {
+        let head: PathBuf = parts[..n].iter().collect();
+        if let Ok(found) = head.canonicalize() {
+            let tail: PathBuf = parts[n..].iter().collect();
+            return lexical(found, &tail);
+        }
+    }
+    lexical(PathBuf::new(), &path)
+}
+
+/// `path`'s components pushed on `base`, with `.` and `..` resolved on
+/// the text.
+fn lexical(base: PathBuf, path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = base;
     for c in path.components() {
         match c {
             Component::ParentDir => {
@@ -469,8 +488,15 @@ fn settings(table: &Table) -> BTreeMap<String, luau::Setting> {
         .iter()
         .map(|(k, v)| {
             let kind = v.get("type").and_then(Value::as_str).unwrap_or("string");
+            // `item = "int"` or `item = { type = "enum", ... }`.
+            let item = match v.get("item") {
+                Some(Value::String(t)) => t.as_str(),
+                Some(t) => t.get("type").and_then(Value::as_str).unwrap_or("string"),
+                None => "string",
+            };
             let setting = luau::Setting {
                 kind: kind.to_string(),
+                item: item.to_string(),
                 secret: flag(v, "secret"),
                 optional: flag(v, "optional"),
             };
@@ -611,8 +637,8 @@ mod tests {
     fn out_with_dots_is_resolved_and_a_v1_src_is_refused() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = v1(tmp.path(), "demo", true);
-        let out = lexical(&tmp.path().join("x").join("..").join("out"));
-        assert_eq!(out, lexical(&tmp.path().join("out")));
+        let out = resolve(&tmp.path().join("x").join("..").join("out"));
+        assert_eq!(out, resolve(&tmp.path().join("out")));
         migrate(&dir, Some(&out)).unwrap();
         assert!(out.join("src/init.luau").is_file());
 
@@ -622,6 +648,47 @@ mod tests {
         let e = migrate(&dir, Some(&again)).unwrap_err();
         assert!(e.contains("already has a src folder"), "{e}");
         assert!(!again.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dots_after_a_symlink_go_where_the_os_goes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real = tmp.path().join("real");
+        fs::create_dir_all(real.join("inner")).unwrap();
+        let target = v1(&real, "demo", true);
+        let links = tmp.path().join("links");
+        let decoy = v1(&links, "demo", true);
+        std::os::unix::fs::symlink(real.join("inner"), links.join("current")).unwrap();
+
+        let dir = resolve(&links.join("current").join("..").join("demo"));
+        assert_eq!(dir, target.canonicalize().unwrap());
+        migrate(&dir, None).unwrap();
+        assert!(target.join("src/init.luau").is_file());
+        assert!(
+            decoy.join("init.luau").is_file(),
+            "the folder next to the link is left alone"
+        );
+        // A missing tail is resolved on the text, after the link.
+        let out = resolve(
+            &links
+                .join("current")
+                .join("..")
+                .join("x")
+                .join("..")
+                .join("out"),
+        );
+        assert_eq!(out, real.canonicalize().unwrap().join("out"));
+    }
+
+    #[test]
+    fn a_spec_in_a_subfolder_does_not_count() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = v1(tmp.path(), "demo", true);
+        fs::create_dir_all(dir.join("tests/suite")).unwrap();
+        fs::write(dir.join("tests/suite/a.spec.luau"), "-- spec\n").unwrap();
+        migrate(&dir, None).unwrap();
+        assert!(dir.join("tests/basic.spec.luau").is_file());
     }
 
     #[test]

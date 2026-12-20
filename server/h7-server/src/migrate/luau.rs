@@ -17,6 +17,8 @@ use super::scan::{Arg, ArgKind, Binder, CallArgs, Chain, Next, Scan, TableField,
 pub struct Setting {
     /// `bool`, `int`, `string`, ...
     pub kind: String,
+    /// A list's item type (`string`, `bool`, `int`, ...).
+    pub item: String,
     /// `secret = true`: kept in secrets.toml, read through Secrets.
     pub secret: bool,
     /// `optional = true`: nil while unset.
@@ -195,6 +197,14 @@ const ACTIVITY_FIELDS: &[(&str, &str)] = &[
     ("large_text", "LargeText"),
     ("small_image", "SmallImage"),
     ("small_text", "SmallText"),
+];
+
+/// `h7.motion{...}` fields -> Theme's MotionSpec.
+const MOTION_FIELDS: &[(&str, &str)] = &[
+    ("tokens", "Tokens"),
+    ("easings", "Easings"),
+    ("presets", "Presets"),
+    ("fps", "Fps"),
 ];
 
 /// What a v1 Net response read becomes.
@@ -395,6 +405,8 @@ struct Rewrite<'a> {
     /// (line start, text).
     todos: BTreeSet<(usize, String)>,
     scopes: Vec<Scope>,
+    /// The arguments of `h7.theme` calls: raw colours belong there.
+    palettes: Vec<(usize, usize)>,
     found: Found,
 }
 
@@ -418,6 +430,7 @@ pub fn rewrite(src: &str, plugin: &Plugin) -> Result<(String, Found), String> {
         edits: Vec::new(),
         todos: BTreeSet::new(),
         scopes: Vec::new(),
+        palettes: Vec::new(),
         found: Found::default(),
     };
     r.run(&scan);
@@ -514,11 +527,29 @@ impl Rewrite<'_> {
         self.fresh(base, Some(whole), &outer)
     }
 
+    /// Whether the file binds `name` (a parameter, `local` or `for`) where
+    /// `at` is.
+    fn bound(&self, name: &str, at: usize) -> bool {
+        self.binders
+            .iter()
+            .any(|b| b.name == name && b.from <= at && at < b.to)
+    }
+
+    /// Whether `ctx` at `at` is a v1 ctx: a parameter (handlers pass it
+    /// on to helpers) or not bound at all, not a `local` or `for` name.
+    fn v1_ctx(&self, at: usize) -> bool {
+        (self.binders.iter())
+            .filter(|b| b.name == "ctx" && b.from <= at && at < b.to)
+            .max_by_key(|b| b.from)
+            .is_none_or(|b| b.param)
+    }
+
     fn run(&mut self, scan: &Scan) {
         self.header();
-        // Handlers first: they open the scopes the `ctx` rules need.
+        // Handlers first: they open the scopes the `ctx` rules need. An
+        // `h7` the file binds itself is not the API.
         for chain in &scan.chains {
-            if chain.head == "h7" {
+            if chain.head == "h7" && !self.bound("h7", chain.start) {
                 self.h7(chain);
             }
         }
@@ -531,6 +562,9 @@ impl Rewrite<'_> {
             self.bare(name.start, name.end, &name.name);
         }
         for (at, text) in &scan.strings {
+            if self.palettes.iter().any(|(s, e)| s <= at && at < e) {
+                continue;
+            }
             if let Some(token) = nearest_token(text) {
                 self.todo(
                     *at,
@@ -611,6 +645,14 @@ impl Rewrite<'_> {
             ("config", Some(call)) => self.config(chain, call),
             ("require", Some(call)) => self.require(chain, call),
             ("about", Some(_)) => self.about(chain, callee_end),
+            ("theme", Some(call)) => self.theme(chain, call, callee_end),
+            ("motion", Some(call)) => {
+                self.use_service("Theme");
+                self.need_scope("theme", "define");
+                let local = self.local("Theme");
+                self.edit(chain.start, callee_end, format!("{local}:SetMotion"));
+                self.spec_table(chain, call.args.first(), MOTION_FIELDS, String::new(), &[]);
+            }
             (p, Some(call)) if renamed(p).is_some() => {
                 let (service, method) = renamed(p).unwrap_or_default();
                 self.use_service(service);
@@ -619,8 +661,12 @@ impl Rewrite<'_> {
                 if matches!(p, "after" | "every") {
                     self.timer(chain, call, method);
                 }
+                self.after_method(chain, p);
             }
-            (p, Some(call)) if reshaped(p).is_some() => self.reshaped(chain, call, p, callee_end),
+            (p, Some(call)) if reshaped(p).is_some() => {
+                self.reshaped(chain, call, p, callee_end);
+                self.after_method(chain, p);
+            }
             // Passed as a value, as in `pcall(h7.complete, spec, fn)`.
             (p, None) if renamed(p).is_some() || reshaped(p).is_some() => {
                 let (service, method) = renamed(p).or_else(|| reshaped(p)).unwrap_or_default();
@@ -658,6 +704,52 @@ impl Rewrite<'_> {
                 chain.start,
                 format!("h7.{p} has no mechanical v2 equivalent: see the v2 API reference"),
             ),
+        }
+    }
+
+    /// `h7.theme(name, colours)` -> `Theme:Register(name, colours)`.
+    fn theme(&mut self, chain: &Chain, call: &CallArgs, callee_end: usize) {
+        self.use_service("Theme");
+        self.need_scope("theme", "define");
+        let local = self.local("Theme");
+        self.edit(chain.start, callee_end, format!("{local}:Register"));
+        if let Some(palette) = call.args.get(1) {
+            self.palettes.push((palette.start, palette.end));
+        }
+        self.todo(
+            chain.start,
+            format!("{local}:Register only defines the palette (v1 h7.theme also made it the active one): call {local}:Use(name) if it should be, and give every v2 Token"),
+        );
+    }
+
+    /// A v1 Timer or Future method called right on the call's result, as
+    /// in `h7.spawn(f):await()`.
+    fn after_method(&mut self, chain: &Chain, path: &str) {
+        let Some((method, start, end)) = &chain.after_method else {
+            return;
+        };
+        let timer = matches!(path, "after" | "every");
+        let v2 = match (method.as_str(), timer) {
+            ("cancel", true) => "Remove",
+            ("cancel", false) => "Cancel",
+            ("await", false) => "Await",
+            ("on_done", false) => "Then",
+            _ => {
+                if let Some((what, hint)) = v1_method(method) {
+                    self.todo(
+                        chain.start,
+                        format!("if this is a v1 {what}, :{method} is gone: {hint}"),
+                    );
+                }
+                return;
+            }
+        };
+        self.edit(*start, *end, v2);
+        if v2 == "Await" || v2 == "Then" {
+            self.todo(
+                chain.start,
+                format!("a v2 Future's :{v2} gives (value, err): check how the result is used"),
+            );
         }
     }
 
@@ -910,12 +1002,33 @@ impl Rewrite<'_> {
     /// `h7.on("turn_ended", function(event, ctx) ... end)` ->
     /// `Sessions.TurnEnded:Connect(function(session, event) ... end)`.
     fn on(&mut self, chain: &Chain, call: &CallArgs) {
-        let kind = match call.args.first().map(|a| &a.kind) {
-            Some(ArgKind::Str(kind)) if call.args.len() == 2 => kind.clone(),
-            _ => {
+        let (kind, opts) = match call.args.as_slice() {
+            [first, _] | [first, _, _] if !matches!(first.kind, ArgKind::Str(_)) => {
                 self.todo(
                     chain.start,
                     "h7.on with a computed event: connect each v2 signal by hand",
+                );
+                return;
+            }
+            [
+                Arg {
+                    kind: ArgKind::Str(kind),
+                    ..
+                },
+                _,
+            ] => (kind.clone(), None),
+            [
+                Arg {
+                    kind: ArgKind::Str(kind),
+                    ..
+                },
+                _,
+                opts,
+            ] => (kind.clone(), Some(opts)),
+            _ => {
+                self.todo(
+                    chain.start,
+                    "h7.on takes (event, fn, opts): connect each v2 signal by hand",
                 );
                 return;
             }
@@ -942,6 +1055,13 @@ impl Rewrite<'_> {
             handler.start,
             format!("{local}.{name}:Connect("),
         );
+        if let Some(opts) = opts {
+            self.edit(handler.end, opts.end, "");
+            self.todo(
+                chain.start,
+                format!("h7.on options dropped ({}): a v2 signal passes every session (v1 from_folders), so check the ones the handler should skip", self.short(opts.start, opts.end)),
+            );
+        }
         match &handler.kind {
             ArgKind::Func(f) => {
                 let whole = (f.params_open, f.body.1);
@@ -990,7 +1110,13 @@ impl Rewrite<'_> {
         if let ArgKind::Str(command) = &name.kind {
             let description = match &desc.kind {
                 ArgKind::Str(d) => d.clone(),
-                _ => String::new(),
+                _ => {
+                    self.todo(
+                        chain.start,
+                        format!("a computed description: write it as description under [commands.{command}] in plugin.toml"),
+                    );
+                    String::new()
+                }
             };
             self.found.commands.insert(command.clone(), description);
         } else {
@@ -1011,13 +1137,21 @@ impl Rewrite<'_> {
     /// `h7.key("ctrl+b", "threads", fn)` ->
     /// `Input:Map({ Action = "threads", Keys = "ctrl+b", Desc = "threads", Run = fn })`.
     fn key(&mut self, chain: &Chain, call: &CallArgs) {
-        let [keys, desc, run] = call.args.as_slice() else {
-            self.todo(
-                chain.start,
-                "h7.key: rewrite as Input:Map{Action, Keys, Desc, Run}",
-            );
-            return;
+        let (keys, desc, run, opts) = match call.args.as_slice() {
+            [keys, desc, run] => (keys, desc, run, None),
+            [keys, desc, run, opts] => (keys, desc, run, Some(opts)),
+            _ => {
+                self.todo(
+                    chain.start,
+                    "h7.key: rewrite as Input:Map{Action, Keys, Desc, Run}",
+                );
+                return;
+            }
         };
+        if matches!(&keys.kind, ArgKind::Str(k) if k == "idle") {
+            self.idle(chain, call, run, opts);
+            return;
+        }
         let (ArgKind::Str(k), ArgKind::Str(d)) = (&keys.kind, &desc.kind) else {
             self.todo(
                 chain.start,
@@ -1025,12 +1159,12 @@ impl Rewrite<'_> {
             );
             return;
         };
-        if k == "idle" {
+        if let Some(opts) = opts {
+            self.edit(run.end, opts.end, "");
             self.todo(
                 chain.start,
-                "the v1 \"idle\" key is Input:Idle{AfterMs, Run} in v2",
+                format!("h7.key options dropped ({}): a key that fires after quiet time is Input:Idle{{AfterMs, Run}} in v2", self.short(opts.start, opts.end)),
             );
-            return;
         }
         self.use_service("Input");
         let base = slug(d).unwrap_or_else(|| slug(k).unwrap_or_else(|| "action".into()));
@@ -1052,11 +1186,39 @@ impl Rewrite<'_> {
         self.handler(chain, call, run, head, 0);
     }
 
+    /// `h7.key("idle", desc, fn, { after_ms = n })` ->
+    /// `Input:Idle({ AfterMs = n, Run = fn })`.
+    fn idle(&mut self, chain: &Chain, call: &CallArgs, run: &Arg, opts: Option<&Arg>) {
+        self.use_service("Input");
+        let after = match opts {
+            Some(Arg {
+                kind: ArgKind::Table(fields),
+                ..
+            }) => (fields.iter())
+                .find(|f| f.key.as_ref().is_some_and(|k| k.0 == "after_ms"))
+                .map(|f| self.text(f.value.start, f.value.end).to_string()),
+            Some(opts) => Some(format!("({}).after_ms", self.text(opts.start, opts.end))),
+            None => None,
+        };
+        let after = after.unwrap_or_else(|| {
+            self.todo(
+                chain.start,
+                "the v1 idle key had no after_ms, so it never fired: set AfterMs",
+            );
+            "0".to_string()
+        });
+        if let Some(opts) = opts {
+            self.edit(run.end, opts.end, "");
+        }
+        let head = format!("{}:Idle({{ AfterMs = {after}, Run = ", self.local("Input"));
+        self.handler(chain, call, run, head, 0);
+    }
+
     /// A command's or key's handler gets an Invocation: `inv`. `ctx` was
     /// the v1 parameter at `ctx_at`; a command's `args` was the first.
     fn handler(&mut self, chain: &Chain, call: &CallArgs, run: &Arg, head: String, ctx_at: usize) {
         self.edit(chain.start, run.start, head);
-        self.edit(call.close, call.close + 1, " })");
+        self.edit(call.close.0, call.close.1, " })");
         match &run.kind {
             ArgKind::Func(f) => {
                 let whole = (f.params_open, f.body.1);
@@ -1143,6 +1305,14 @@ impl Rewrite<'_> {
         self.use_service("Settings");
         let local = self.local("Settings");
         self.edit(start, end, format!("{local}:{getter}(\"{key}\"):Get()"));
+        if getter == "List" && matches!(setting.item.as_str(), "bool" | "int" | "float" | "number")
+        {
+            let item = &setting.item;
+            self.todo(
+                start,
+                format!("\"{key}\" is a list of {item}: Settings:List gives strings in v2 (\"false\" is truthy): convert each item"),
+            );
+        }
         if setting.optional && getter != "MaybeString" {
             self.todo(
                 start,
@@ -1191,6 +1361,10 @@ impl Rewrite<'_> {
             self.found.dependencies.insert(name.clone());
             let local = self.local("Plugins");
             self.edit(chain.start, chain.end, format!("{local}:Get(\"{name}\")"));
+            self.todo(
+                chain.start,
+                format!("{name}'s exported functions run in its VM and return a Future in v2: :Await() or :Then the calls (v1 called them directly); its exported values are read-only mirrors"),
+            );
         }
     }
 
@@ -1215,14 +1389,6 @@ impl Rewrite<'_> {
         self.edit(chain.start, callee_end, format!("{store}:{method}"));
     }
 
-    /// The innermost rewritten handler around `at`.
-    fn scope(&self, at: usize) -> Option<&Scope> {
-        self.scopes
-            .iter()
-            .filter(|s| s.body.0 <= at && at < s.body.1)
-            .min_by_key(|s| s.body.1 - s.body.0)
-    }
-
     /// Whether `name` at `at` is bound again inside the handler `body`
     /// (an inner function's parameter, a `local`, a `for`), so it is not
     /// the handler's own.
@@ -1236,9 +1402,17 @@ impl Rewrite<'_> {
         })
     }
 
-    /// The handler around `at`, unless an inner scope binds `name` again.
+    /// The rewritten handler around `at` whose v1 `ctx` or `args` is
+    /// `name`, innermost first (an inner handler can use an outer one's),
+    /// unless a scope inside it binds `name` again.
     fn handler_at(&self, at: usize, name: &str) -> Option<Scope> {
-        let s = self.scope(at)?;
+        let mut around: Vec<&Scope> = (self.scopes.iter())
+            .filter(|s| s.body.0 <= at && at < s.body.1)
+            .collect();
+        around.sort_by_key(|s| s.body.1 - s.body.0);
+        let s = around
+            .into_iter()
+            .find(|s| s.ctx.as_deref() == Some(name) || s.args.as_deref() == Some(name))?;
         if self.rebound(name, at, s.body) {
             return None;
         }
@@ -1253,7 +1427,8 @@ impl Rewrite<'_> {
             .as_ref()
             .is_some_and(|s| s.ctx.as_deref() == Some(chain.head.as_str()));
         let field = chain.fields.first().cloned();
-        let ctx_session = (in_handler || chain.head == "ctx")
+        let v1_ctx = chain.head == "ctx" && self.v1_ctx(chain.start);
+        let ctx_session = (in_handler || v1_ctx)
             && chain.fields.len() == 1
             && field.as_ref().is_some_and(|f| f.0 == "session");
         if let Next::Method(method, _) = &chain.next
@@ -1274,8 +1449,22 @@ impl Rewrite<'_> {
         let Some((field, field_end)) = field else {
             return;
         };
+        let shorthand = match &chain.next {
+            Next::Call(call) | Next::Method(_, Some(call)) => !call.paren,
+            _ => false,
+        };
+        if (in_handler || v1_ctx) && shorthand {
+            self.todo(
+                chain.start,
+                format!(
+                    "ctx.{field} called without parentheses: rewrite it by hand ({})",
+                    ctx_hint(&field)
+                ),
+            );
+            return;
+        }
         // The UI calls are rewritten the same in a handler or out of one.
-        if (in_handler || chain.head == "ctx")
+        if (in_handler || v1_ctx)
             && chain.fields.len() == 1
             && let Next::Call(call) = &chain.next
             && matches!(field.as_str(), "status" | "list" | "popup" | "screen")
@@ -1284,7 +1473,7 @@ impl Rewrite<'_> {
             return;
         }
         let Some(scope) = scope.filter(|_| in_handler) else {
-            if chain.head == "ctx" {
+            if v1_ctx {
                 self.todo(
                     chain.start,
                     format!("ctx.{field}: there is no ctx in v2; {}", ctx_hint(&field)),
@@ -1335,7 +1524,7 @@ impl Rewrite<'_> {
                 let sep = if call.args.is_empty() { "" } else { ", " };
                 self.edit(
                     chain.start,
-                    call.open + 1,
+                    call.open.1,
                     format!("{ui}:{method}({target}{sep}"),
                 );
             }
@@ -1357,7 +1546,7 @@ impl Rewrite<'_> {
                             id.start,
                             format!("{var}.Window:OpenSession({sessions}:Get("),
                         );
-                        self.edit(id.end, call.close + 1, "))");
+                        self.edit(id.end, call.close.1, "))");
                     }
                     _ => self.todo(
                         chain.start,
@@ -1377,10 +1566,10 @@ impl Rewrite<'_> {
         let sep = if call.args.is_empty() { "" } else { ", " };
         self.edit(
             chain.start,
-            call.open + 1,
+            call.open.1,
             format!("{chat}:Fork({target}{sep}"),
         );
-        self.edit(call.close + 1, call.close + 1, ":Await()");
+        self.edit(call.close.1, call.close.1, ":Await()");
         let mut left = Vec::new();
         if let Some(Arg {
             kind: ArgKind::Table(table),
@@ -1486,12 +1675,16 @@ impl Rewrite<'_> {
             n => format!("{}-{n}", self.plugin.name),
         };
         let ui = self.local("UI");
+        // The spans move into Render: its parameters must not capture them.
+        let used = Some((spans.start, spans.end));
+        let scope = self.fresh("scope", used, &[]);
+        let win = self.fresh("win", used, &[]);
         self.edit(
             chain.start,
             spans.start,
-            format!("{ui}:Segment({{ Id = \"{id}\", Bar = \"{bar}\", Render = function(scope, win) return "),
+            format!("{ui}:Segment({{ Id = \"{id}\", Bar = \"{bar}\", Render = function({scope}, {win}) return "),
         );
-        self.edit(spans.end, call.close + 1, " end })");
+        self.edit(spans.end, call.close.1, " end })");
         let mut todo = "UI:Segment is made once and renders itself: move it out of the code that ran ctx.status, and bind the values it shows".to_string();
         if call
             .args
@@ -1743,6 +1936,7 @@ mod tests {
     fn plugin() -> Plugin {
         let setting = |kind: &str, secret: bool, optional: bool| Setting {
             kind: kind.into(),
+            item: "string".into(),
             secret,
             optional,
         };
@@ -1754,6 +1948,13 @@ mod tests {
                 ("token".to_string(), setting("string", true, false)),
                 ("client_id".to_string(), setting("string", false, true)),
                 ("words".to_string(), setting("list", false, true)),
+                (
+                    "flags".to_string(),
+                    Setting {
+                        item: "bool".into(),
+                        ..setting("list", false, false)
+                    },
+                ),
             ]
             .into(),
             taken: BTreeSet::new(),
@@ -2170,6 +2371,151 @@ mod tests {
             out.starts_with("--!strict\n-- a\nlocal Tasks = h7:GetService(\"Tasks\")\n\n--[==["),
             "{out}"
         );
+    }
+
+    #[test]
+    fn an_idle_key_becomes_input_idle_with_its_delay() {
+        let (out, found) = run(
+            "h7.key(\"idle\", \"screensaver\", function(ctx)\n  draw(ctx)\nend, { after_ms = 300000 })\n",
+        );
+        assert!(
+            out.contains("Input:Idle({ AfterMs = 300000, Run = function(inv)\n  draw(inv)\nend })"),
+            "{out}"
+        );
+        assert!(found.keys.is_empty() && found.services.contains("input"));
+        assert!(!out.contains("Input:Map") && !out.contains(TODO), "{out}");
+
+        let (out, _) = run("h7.key(\"idle\", \"x\", function() end)\n");
+        assert!(
+            out.contains("Input:Idle({ AfterMs = 0, Run = function() end })"),
+            "{out}"
+        );
+        assert!(out.contains("had no after_ms, so it never fired"));
+        let (out, _) = run("h7.key(\"idle\", \"x\", f, opts)\n");
+        assert!(
+            out.contains("Input:Idle({ AfterMs = (opts).after_ms, Run = f })"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn on_options_are_dropped_with_a_todo() {
+        let (out, _) = run(
+            "h7.on(\"turn_ended\", function(e) end, { from_folders = true })\nh7.on(kind, f, o)\n",
+        );
+        assert!(
+            out.contains("Sessions.TurnEnded:Connect(function(session, e) end)\n"),
+            "{out}"
+        );
+        assert!(out.contains("h7.on options dropped ({ from_folders = true })"));
+        assert!(out.contains("h7.on with a computed event"));
+    }
+
+    #[test]
+    fn a_name_the_file_binds_is_not_the_api() {
+        let src = "local function now(h7) return h7.now_ms() end\n\
+                   local ctx = { status = function(x) end }\nctx.status(\"x\")\n\
+                   for _, ctx in ipairs(all) do ctx.notify(\"x\") end\n";
+        let (out, found) = run(src);
+        assert_eq!(out, format!("--!strict\n{src}"));
+        assert!(found.services.is_empty());
+        // A helper's ctx parameter is still the v1 ctx.
+        let (out, _) = run("local function draw(ctx)\n  ctx.status(\"x\")\nend\n");
+        assert!(out.contains("UI:Segment("), "{out}");
+    }
+
+    #[test]
+    fn an_inner_handler_keeps_the_outer_parameters() {
+        let (out, _) = run("h7.command(\"a\", \"A\", function(args, ctx)\n  \
+             h7.on(\"turn_ended\", function(_, c)\n    print(args, ctx.session)\n  end)\nend)\n");
+        assert!(
+            out.contains("Connect(function(session)\n    print(inv.Args, inv.Session)\n  end)"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_future_method_on_the_call_is_renamed() {
+        let (out, _) =
+            run("local v = h7.spawn(f):await()\nh7.after(1, g):cancel()\nh7.spawn(f):on_done(h)\n");
+        assert!(out.contains("local v = Tasks:Spawn(f):Await()"), "{out}");
+        assert!(out.contains("Tasks:Delay(1, g):Remove()"), "{out}");
+        assert!(out.contains("Tasks:Spawn(f):Then(h)"), "{out}");
+        assert!(out.contains("a v2 Future's :Await gives (value, err)"));
+    }
+
+    #[test]
+    fn calls_without_parentheses_are_rewritten() {
+        let (out, found) = run(
+            "h7.os.notify{ title = \"t\", body = \"b\" }\nh7.presence.set{ details = \"d\" }\n\
+             local m = h7.require \"motion\"\nlocal w = h7.config \"plugins.demo.every\"\n\
+             h7.command(\"a\", \"A\", function(args, ctx)\n  ctx.notify \"hi\"\nend)\n",
+        );
+        assert!(
+            out.contains("Notify:Send{ Title = \"t\", Body = \"b\" }"),
+            "{out}"
+        );
+        assert!(
+            out.contains("discordPresence:Set{ Details = \"d\" }"),
+            "{out}"
+        );
+        assert!(out.contains("local m = Plugins:Get(\"motion\")"), "{out}");
+        assert!(
+            out.contains("local w = Settings:Number(\"every\"):Get()"),
+            "{out}"
+        );
+        assert!(
+            out.contains("ctx.notify called without parentheses"),
+            "{out}"
+        );
+        assert!(found.dependencies.contains("motion"));
+        assert!(found.services.contains("notify") && found.services.contains("presence"));
+        assert!(!out.contains("passed as a value"), "{out}");
+    }
+
+    #[test]
+    fn theme_and_motion_use_the_theme_service() {
+        let (out, found) =
+            run("h7.theme(\"ember\", { fg = \"#cccccc\" })\nh7.motion({ tokens = t, fps = 60 })\n");
+        assert!(
+            out.contains("Theme:Register(\"ember\", { fg = \"#cccccc\" })"),
+            "{out}"
+        );
+        assert!(
+            out.contains("Theme:SetMotion({ Tokens = t, Fps = 60 })"),
+            "{out}"
+        );
+        assert!(!out.contains("raw colour"), "{out}");
+        assert!(out.contains("local Theme = h7:GetService(\"Theme\")"));
+        assert!(found.scopes["theme"].contains("define"));
+    }
+
+    #[test]
+    fn typed_lists_and_other_plugins_get_a_todo() {
+        let (out, _) = run("local f = h7.settings.flags\nlocal m = h7.require(\"motion\")\n");
+        assert!(
+            out.contains("local f = Settings:List(\"flags\"):Get()"),
+            "{out}"
+        );
+        assert!(out.contains("\"flags\" is a list of bool: Settings:List gives strings"));
+        assert!(out.contains("motion's exported functions run in its VM and return a Future"));
+    }
+
+    #[test]
+    fn segment_parameters_do_not_capture_the_spans() {
+        let (out, _) = run("local win = 1\nh7.on(\"turn_ended\", function(e, ctx)\n  \
+             ctx.status({ tostring(win) })\nend)\n");
+        assert!(
+            out.contains("Render = function(scope, win2) return"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_computed_description_gets_a_todo() {
+        let (out, found) = run("h7.command(\"a\", USAGE, function() end)\n");
+        assert!(out.contains("a computed description: write it as description under [commands.a]"));
+        assert_eq!(found.commands.get("a").map(String::as_str), Some(""));
     }
 
     #[test]

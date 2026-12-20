@@ -5,8 +5,8 @@
 
 use full_moon::ast::{
     Ast, Block, Call, Expression, Field, FunctionArgs, FunctionBody, FunctionCall, GenericFor,
-    Index, LocalAssignment, LocalFunction, NumericFor, Parameter, Prefix, Suffix, Var,
-    VarExpression,
+    Index, LocalAssignment, LocalFunction, NumericFor, Parameter, Prefix, Suffix, TableConstructor,
+    Var, VarExpression,
 };
 use full_moon::node::Node;
 use full_moon::tokenizer::{Token, TokenReference, TokenType};
@@ -26,9 +26,12 @@ pub struct Chain {
     /// What follows the fields: a call with parentheses, another kind of
     /// call or index, or nothing.
     pub next: Next,
-    /// After a call with parentheses, the `.name` read from its result:
-    /// the name, where it starts and where it ends.
+    /// After a call, the `.name` read from its result: the name, where it
+    /// starts and where it ends.
     pub after: Option<(String, usize, usize)>,
+    /// After a call, the `:name(...)` called on its result (as in
+    /// `h7.spawn(f):await()`): the name, where it starts and ends.
+    pub after_method: Option<(String, usize, usize)>,
 }
 
 #[derive(Debug)]
@@ -38,16 +41,21 @@ pub enum Next {
     /// A method call, `x.y:name(...)`: the name, and the arguments when
     /// they are in parentheses.
     Method(String, Option<CallArgs>),
-    /// A `["key"]` index, or a call without parentheses (`f "x"`, `f {}`).
+    /// A `["key"]` index, or another suffix.
     Other,
 }
 
+/// A call's arguments. A call without parentheses (`f "x"`, `f {}`) has
+/// one argument, and its `(` and `)` are empty ranges around it: an edit
+/// that replaces them writes the parentheses.
 #[derive(Debug)]
 pub struct CallArgs {
-    /// The `(`.
-    pub open: usize,
-    /// The `)`.
-    pub close: usize,
+    /// The `(`: where it starts and ends.
+    pub open: (usize, usize),
+    /// The `)`: where it starts and ends.
+    pub close: (usize, usize),
+    /// False for `f "x"` and `f {}`.
+    pub paren: bool,
     pub args: Vec<Arg>,
 }
 
@@ -97,6 +105,8 @@ pub struct Binder {
     pub name: String,
     pub from: usize,
     pub to: usize,
+    /// A function parameter (not a `local` or a `for` name).
+    pub param: bool,
 }
 
 /// A name used as a value on its own: `x` in `f(x)` or `x = 1`.
@@ -155,6 +165,12 @@ fn string(token: &TokenReference) -> Option<String> {
 }
 
 fn call_args(args: &FunctionArgs) -> Option<CallArgs> {
+    let one = |arg: Arg| CallArgs {
+        open: (arg.start, arg.start),
+        close: (arg.end, arg.end),
+        paren: false,
+        args: vec![arg],
+    };
     match args {
         FunctionArgs::Parentheses {
             parentheses,
@@ -162,41 +178,56 @@ fn call_args(args: &FunctionArgs) -> Option<CallArgs> {
         } => {
             let (open, close) = parentheses.tokens();
             Some(CallArgs {
-                open: start(open),
-                close: start(close),
+                open: (start(open), end(open)),
+                close: (start(close), end(close)),
+                paren: true,
                 args: arguments.iter().map(arg).collect(),
             })
         }
+        FunctionArgs::String(token) => Some(one(Arg {
+            start: start(token),
+            end: end(token),
+            kind: string(token).map_or(ArgKind::Other, ArgKind::Str),
+        })),
+        FunctionArgs::TableConstructor(table) => Some(one(Arg {
+            start: start(table),
+            end: end(table),
+            kind: table_kind(table),
+        })),
         _ => None,
     }
 }
 
+fn table_kind(table: &TableConstructor) -> ArgKind {
+    ArgKind::Table(
+        table
+            .fields()
+            .iter()
+            .filter_map(|field| match field {
+                Field::NameKey { key, value, .. } => Some(TableField {
+                    key: identifier(key).map(|k| (k, start(key), end(key))),
+                    computed: false,
+                    value: arg(value),
+                }),
+                Field::ExpressionKey { value, .. } => Some(TableField {
+                    key: None,
+                    computed: true,
+                    value: arg(value),
+                }),
+                Field::NoKey(value) => Some(TableField {
+                    key: None,
+                    computed: false,
+                    value: arg(value),
+                }),
+                _ => None,
+            })
+            .collect(),
+    )
+}
+
 fn arg(expression: &Expression) -> Arg {
     let kind = match expression {
-        Expression::TableConstructor(table) => ArgKind::Table(
-            table
-                .fields()
-                .iter()
-                .filter_map(|field| match field {
-                    Field::NameKey { key, value, .. } => Some(TableField {
-                        key: identifier(key).map(|k| (k, start(key), end(key))),
-                        computed: false,
-                        value: arg(value),
-                    }),
-                    Field::ExpressionKey { value, .. } => Some(TableField {
-                        key: None,
-                        computed: true,
-                        value: arg(value),
-                    }),
-                    Field::NoKey(value) => Some(TableField {
-                        key: None,
-                        computed: false,
-                        value: arg(value),
-                    }),
-                    _ => None,
-                })
-                .collect(),
-        ),
+        Expression::TableConstructor(table) => table_kind(table),
         Expression::String(token) => string(token).map_or(ArgKind::Other, ArgKind::Str),
         Expression::Function(function) => {
             let body = function.body();
@@ -268,14 +299,22 @@ impl Scan {
                 }
             }
         }
-        if let Next::Call(_) = next
-            && let Some(Suffix::Index(Index::Dot { name, .. })) = suffixes.next()
-        {
-            after = identifier(name).map(|n| (n, start(name), end(name)));
+        let mut after_method = None;
+        if let Next::Call(_) = next {
+            match suffixes.next() {
+                Some(Suffix::Index(Index::Dot { name, .. })) => {
+                    after = identifier(name).map(|n| (n, start(name), end(name)));
+                }
+                Some(Suffix::Call(Call::MethodCall(method))) => {
+                    let name = method.name();
+                    after_method = identifier(name).map(|n| (n, start(name), end(name)));
+                }
+                _ => {}
+            }
         }
         // A chain ends where its call ends; otherwise at its last field.
         let end_at = match &next {
-            Next::Call(call) => call.close + 1,
+            Next::Call(call) => call.close.1,
             Next::Nothing => fields.last().map_or(end(head_token), |f| f.1),
             Next::Method(..) | Next::Other => end_at,
         };
@@ -287,12 +326,18 @@ impl Scan {
             fields,
             next,
             after,
+            after_method,
         });
     }
 
-    fn bind(&mut self, name: &TokenReference, from: usize, to: usize) {
+    fn bind(&mut self, name: &TokenReference, from: usize, to: usize, param: bool) {
         if let Some(name) = identifier(name) {
-            self.binders.push(Binder { name, from, to });
+            self.binders.push(Binder {
+                name,
+                from,
+                to,
+                param,
+            });
         }
     }
 
@@ -344,7 +389,7 @@ impl Visitor for Scan {
         let body = (end(close), start(node.end_token()));
         for p in node.parameters() {
             if let Parameter::Name(token) = p {
-                self.bind(token, body.0, body.1);
+                self.bind(token, body.0, body.1, true);
             }
         }
     }
@@ -352,23 +397,28 @@ impl Visitor for Scan {
     fn visit_local_assignment(&mut self, node: &LocalAssignment) {
         let (from, to) = (end(node), self.block_end());
         for name in node.names() {
-            self.bind(name, from, to);
+            self.bind(name, from, to, false);
         }
     }
 
     fn visit_local_function(&mut self, node: &LocalFunction) {
         let to = self.block_end();
-        self.bind(node.name(), start(node), to);
+        self.bind(node.name(), start(node), to, false);
     }
 
     fn visit_generic_for(&mut self, node: &GenericFor) {
         for name in node.names() {
-            self.bind(name, end(node.do_token()), end(node));
+            self.bind(name, end(node.do_token()), end(node), false);
         }
     }
 
     fn visit_numeric_for(&mut self, node: &NumericFor) {
-        self.bind(node.index_variable(), end(node.do_token()), end(node));
+        self.bind(
+            node.index_variable(),
+            end(node.do_token()),
+            end(node),
+            false,
+        );
     }
 
     fn visit_string_literal(&mut self, token: &Token) {
