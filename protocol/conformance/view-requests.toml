@@ -1,7 +1,7 @@
 # Protocol 8: `view.event` and `view.resync` name a view; one that is not
 # mounted is not_found. `view.size` names the window by its
-# `hello_ok.conn`; another window is not_found. Without the `view`
-# capability each is refused.
+# `hello_ok.conn`: its own is sized, another window (connected or not)
+# is not_found. Without the `view` capability each is refused.
 name = "view-requests"
 clients = ["a", "b"]
 
@@ -15,6 +15,7 @@ no_hello = true
 client = "a"
 send = { type = "hello", protocol = 8, min_protocol = 8, client = "h7-qa", version = "0.5.0", declaration = { kind = "qa", name = "h7-qa", version = "0.5.0", caps = ["view"], instance = "0123456789abcdef", view = { components = ["Text"], surfaces = ["segment"] } } }
 expect = { type = "hello_ok", protocol = 8, caps = ["view"] }
+save = { A = "conn" }
 
 [[step]]
 client = "a"
@@ -32,6 +33,11 @@ expect = { type = "error", code = "not_found" }
 
 [[step]]
 client = "a"
+send = { type = "view.size", window = "$A", columns = 120, rows = 40 }
+expect = { type = "ok" }
+
+[[step]]
+client = "a"
 send = { type = "view.size", window = 9223372036854775807, columns = 120, rows = 40 }
 expect = { type = "error", code = "not_found", message = "~no window" }
 
@@ -39,10 +45,17 @@ expect = { type = "error", code = "not_found", message = "~no window" }
 client = "b"
 send = { type = "hello", protocol = 8, min_protocol = 8, client = "h7-qa", version = "0.5.0", declaration = { kind = "qa", name = "h7-qa", version = "0.5.0", instance = "0123456789abcdee" } }
 expect = { type = "hello_ok", protocol = 8 }
+save = { B = "conn" }
 
 [[step]]
 client = "b"
 expect = { type = "sessions_changed", full = true, sessions = [] }
+
+# b's window is connected, but it is not a's.
+[[step]]
+client = "a"
+send = { type = "view.size", window = "$B", columns = 120, rows = 40 }
+expect = { type = "error", code = "not_found", message = "~no window" }
 
 [[step]]
 client = "b"

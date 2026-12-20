@@ -1207,17 +1207,30 @@ fn hello_line(info: &ClientInfo, before: Option<u64>) -> String {
 /// A request, or the `id` (if any) and what is wrong with it. A lone
 /// UTF-16 surrogate escape (which JavaScript writes) is read as U+FFFD; a
 /// line that is still not JSON is answered under the `id` at its start or
-/// end, so the client's request does not wait for ever.
+/// end, so the client's request does not wait for ever. What is wrong is
+/// cut to [`WHY`] characters: serde repeats a mistyped string whole, and
+/// an error longer than the line could not be sent.
 fn parse(line: &str) -> Result<ClientMessage, (Option<u64>, String)> {
     let line = h7_core::lenient_json(line);
     let value: Value = serde_json::from_str(&line).map_err(|e| {
         (
             line_id(line.as_bytes(), line.as_bytes()),
-            format!("not JSON: {e}"),
+            cut(format!("not JSON: {e}")),
         )
     })?;
     let id = value.get("id").and_then(Value::as_u64);
-    serde_json::from_value(value).map_err(|e| (id, format!("not a request: {e}")))
+    serde_json::from_value(value).map_err(|e| (id, cut(format!("not a request: {e}"))))
+}
+
+/// The most characters of a parse error sent back.
+const WHY: usize = 200;
+
+/// `why`, at most [`WHY`] characters, then `...`.
+fn cut(why: String) -> String {
+    match why.char_indices().nth(WHY) {
+        Some((end, _)) => format!("{}...", &why[..end]),
+        None => why,
+    }
 }
 
 /// A request line, or one over [`MAX_LINE`] that was read past.
@@ -1813,6 +1826,22 @@ mod tests {
         };
         assert_eq!(id, Some(6));
         assert!(why.starts_with("not JSON"), "{why}");
+    }
+
+    // serde repeats a mistyped string whole: the error is cut, so one
+    // for a line near the limit can still be sent, under its id.
+    #[test]
+    fn a_mistyped_long_string_gives_a_short_error() {
+        let node = "\u{e9}".repeat(MAX_LINE / 4);
+        let line = serde_json::json!({"id":9,"type":"view.event","view":"v",
+            "node":node,"event":"activate","rev":1})
+        .to_string();
+        let Err((id, why)) = parse(&line) else {
+            panic!("parsed");
+        };
+        assert_eq!(id, Some(9));
+        assert!(why.starts_with("not a request"), "{why}");
+        assert!(why.chars().count() <= WHY + 3, "{why}");
     }
 
     #[test]

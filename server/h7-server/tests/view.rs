@@ -18,11 +18,17 @@ fn declaration(caps: &[&str]) -> Value {
 
 /// `request` with id `id` and its `view` padded so the line is exactly
 /// [`MAX_LINE`] bytes: the longest the server reads.
-fn longest(mut request: Value, id: u64) -> String {
+fn longest(request: Value, id: u64) -> String {
+    padded(request, id, "view")
+}
+
+/// `request` with id `id` and its `field` a string padded so the line is
+/// exactly [`MAX_LINE`] bytes.
+fn padded(mut request: Value, id: u64, field: &str) -> String {
     request["id"] = json!(id);
-    request["view"] = json!("");
+    request[field] = json!("");
     let room = MAX_LINE - request.to_string().len();
-    request["view"] = json!("v".repeat(room));
+    request[field] = json!("v".repeat(room));
     let mut line = request.to_string();
     assert_eq!(line.len(), MAX_LINE);
     line.push('\n');
@@ -52,6 +58,29 @@ async fn a_view_id_at_the_line_limit_still_gets_its_error() {
         assert!(error["message"].as_str().unwrap().len() < 200, "{error}");
     }
     // The connection goes on.
+    client
+        .request(json!({"type":"sessions.list"}))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_mistyped_field_at_the_line_limit_still_gets_its_error() {
+    let server = Server::start();
+    let mut client = Client::connect(&server.endpoint).await;
+    client.hello_v8(declaration(&["view"])).await.unwrap();
+    // `node` is a string, not a path: serde's error repeats it whole, so
+    // it is cut, or the error would not fit a line and never be sent.
+    let request = json!({"type":"view.event","view":"v","event":"activate","rev":1});
+    client.send_line(&padded(request, 200, "node")).await;
+    let error = loop {
+        let message = client.next().await.expect("an answer");
+        if message["id"] == json!(200) {
+            break message;
+        }
+    };
+    assert_eq!(error["code"], "bad_request", "{error}");
+    assert!(error["message"].as_str().unwrap().len() < 300, "{error}");
     client
         .request(json!({"type":"sessions.list"}))
         .await
