@@ -219,8 +219,8 @@ fn h7_update_self_tests_this_server() {
     )
     .unwrap();
     // The rest of a build, which the self-test also checks: an `h7` (a
-    // stand-in that says its version: h7 is another crate's binary) and
-    // the updater.
+    // stand-in that says this server's version: h7 is another crate's
+    // binary) and the updater.
     fs::create_dir(version.join("h7up")).unwrap();
     fs::write(version.join("h7up").join("__main__.py"), "").unwrap();
     let tools = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools");
@@ -233,7 +233,7 @@ from h7up import core
 class System(core.System):
     def tool(self, folder, name):
         if name == "h7":
-            return [sys.executable, "-c", "print('h7 0.0.0')"]
+            return [sys.executable, "-c", f"print('h7 {sys.argv[3]}')"]
         return super().tool(folder, name)
 
 home = core.Home(Path(sys.argv[2]))
@@ -244,6 +244,7 @@ core.self_test(home, core.State(current="old"), "new", System(), print)
         .arg(script)
         .arg(&tools)
         .arg(&install)
+        .arg(env!("CARGO_PKG_VERSION"))
         .env("H7_HOME", &live)
         .env("CLAUDE_CONFIG_DIR", &claude)
         .env("PATH", path)
