@@ -56,6 +56,17 @@ export function plain(line: Line): string {
   return line.map((s) => s.text).join("")
 }
 
+/**
+ * Characters that draw as nothing, or as something they are not: tabs and
+ * other controls, bidi controls, zero-width and other format characters,
+ * variation selectors, Hangul fillers and all else Unicode says may be
+ * ignored, line and paragraph separators.
+ */
+export const UNSEEN = /[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u2028\u2029]/gu
+
+/** True when `text` has a character that draws as nothing, or as something else. */
+export const hasUnseen = (text: string): boolean => new RegExp(UNSEEN.source, "u").test(text)
+
 /** Columns `text` takes in a terminal. */
 export function width(text: string): number {
   return Bun.stringWidth(text)

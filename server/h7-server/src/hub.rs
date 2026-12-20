@@ -1459,17 +1459,19 @@ impl Hub {
                     log.retain(|e| !asks(e, request_id));
                     live.cut.remove(request_id);
                 }
+                // An ask sent again with its id replaces the one before:
+                // it is cut, or not, as it is now.
                 Event::ApprovalNeeded {
-                    request_id,
-                    cut: true,
-                    ..
+                    request_id, cut, ..
                 }
                 | Event::Question {
-                    request_id,
-                    cut: true,
-                    ..
+                    request_id, cut, ..
                 } => {
-                    live.cut.insert(request_id.clone());
+                    if *cut {
+                        live.cut.insert(request_id.clone());
+                    } else {
+                        live.cut.remove(request_id);
+                    }
                     log.push(Arc::new(event.clone()));
                 }
                 Event::Agent { agent } => {

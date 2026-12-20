@@ -1121,14 +1121,15 @@ export class App {
    * replaces it, as the server replaced the request: in its place, but a
    * new card, with nothing of the old one's answer, edit or page.
    */
-  private addCard(card: Card, event: Event) {
+  private addCard(card: Card, event: Event, live: boolean) {
     const { kind: _, ...request } = event as Record<string, unknown>
     asked.set(card, JSON.stringify(request))
     const id = cardId(card)
     const at = this.cards.findIndex((c) => cardId(c) === id)
     if (at < 0) return void this.cards.push(card)
     this.cards[at] = card
-    if (this.editing === id) this.endEdit()
+    // On a replay the edit waits for the last request: `show` then ends it if that asks another thing.
+    if (live && this.editing === id) this.endEdit()
   }
 
   private follow(event: Event, live = true) {
@@ -1150,6 +1151,7 @@ export class App {
             cut: event.cut,
           },
           event,
+          live,
         )
         break
       case "question":
@@ -1163,13 +1165,14 @@ export class App {
             toolUseId: event.tool_use_id,
           },
           event,
+          live,
         )
         break
       // Withdrawn by Claude, or answered (here or in another window).
       case "approval_cancelled":
       case "approval_resolved":
         this.cards = this.cards.filter((c) => cardId(c) !== event.request_id)
-        if (this.editing === event.request_id) this.endEdit()
+        if (live && this.editing === event.request_id) this.endEdit()
         break
       case "usage":
         this.turnTokens = event.output_tokens
@@ -2154,6 +2157,11 @@ export class App {
    * the subagent whose chat it is in, the one in view when none is given.
    */
   openTool(index?: number, agent = this.viewing) {
+    this.openToolIn(index, agent)
+  }
+
+  /** `openTool` in the chat of `agent`, the main one when it is undefined: not the one in view. */
+  private openToolIn(index: number | undefined, agent: string | undefined) {
     const transcript = agent !== undefined ? this.agentTranscript(agent) : this.transcript
     const at = index ?? transcript.items.findLastIndex((item) => item.kind === "tool")
     const item = transcript.items[at]
@@ -2206,7 +2214,7 @@ export class App {
     const from = this.pagerToolAt(items)
     if (from < 0) return this.showToast("That tool is no longer in the chat")
     for (let i = from + step; i >= 0 && i < items.length; i += step) {
-      if (items[i]!.kind === "tool") return this.openTool(i, this.pagerTool?.agent)
+      if (items[i]!.kind === "tool") return this.openToolIn(i, this.pagerTool?.agent)
     }
     this.showToast(step < 0 ? "This is the first tool" : "This is the newest tool")
   }
@@ -2232,6 +2240,14 @@ export class App {
   click(index: number, seeAll = false) {
     if (seeAll && this.shownTranscript().items[index]?.kind === "tool") return this.openTool(index)
     this.toggle(index)
+  }
+
+  /**
+   * A drag over the chat's rows: while text is selected the chat stays put.
+   * A drag in the pager selects the pager's text: the chat goes on following.
+   */
+  dragged() {
+    if (!this.pager) this.scroll.hold()
   }
 
   /** Copies the mouse selection and clears it. False if nothing is selected. */

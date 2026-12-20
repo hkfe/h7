@@ -92,6 +92,10 @@ const T1: Style = { fg: "t1" }
 const T2: Style = { fg: "t2" }
 const T3: Style = { fg: "t3" }
 const T4: Style = { fg: "t4" }
+const isRecord = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value)
+
+/** The longest a running tool's line grows: past it, more output starts a new line. */
+const LINE_MAX = 64 * 1024
 
 /** A script's few words for a thought, and their look. */
 export interface Label {
@@ -166,7 +170,14 @@ export class Transcript {
           const open = parts[parts.length - 1] !== ""
           if (!open) parts.pop()
           const live = [...(tool.live ?? [])]
-          if (tool.liveOpen && live.length > 0 && parts.length > 0) live[live.length - 1] += parts.shift()!
+          if (tool.liveOpen && live.length > 0 && parts.length > 0) {
+            const first = parts.shift()!
+            // A line that never ends is ended at 64K, as each line kept is
+            // bounded: what comes after goes on a new line, and the newline
+            // that ends it, sent apart, adds none.
+            if (live[live.length - 1]!.length < LINE_MAX) live[live.length - 1] += first
+            else if (first !== "") live.push(first)
+          }
           append(live, parts)
           // The server cut this delta: its last line is the server's note, a line of its own.
           const cut = serverCut(event.text)
@@ -175,12 +186,23 @@ export class Transcript {
             while (notes.length < live.length) notes.push(false)
             if (cut) notes[live.length - 1] = true
           }
-          // A line that never ends is ended at 64K, as each line kept is bounded.
-          if (text) tool.liveOpen = !cut && open && (live[live.length - 1]?.length ?? 0) < 64 * 1024
+          if (text) tool.liveOpen = !cut && open
           // Only the last 20 lines are kept while it runs: the pager says how many went.
           if (live.length > 20) tool.liveCut = (tool.liveCut ?? 0) + live.length - 20
           tool.live = live.slice(-20)
           tool.liveNotes = notes?.slice(-20)
+        }
+        break
+      }
+      case "approval_needed": {
+        // Codex revises a patch before it asks, with no event of its own:
+        // the tool shows what was asked, not its first draft. Only its own
+        // keys, and not from an input cut to send.
+        const tool = event.tool_use_id && !event.cut && !event.agent_id ? this.tool(event.tool_use_id) : undefined
+        const asked = event.input
+        if (tool && !tool.result && tool.name === event.tool && isRecord(tool.input) && isRecord(asked)) {
+          const input = tool.input
+          tool.input = Object.fromEntries(Object.entries(input).map(([k, v]) => [k, k in asked ? asked[k] : v]))
         }
         break
       }

@@ -27,7 +27,7 @@
 import type { Agent, ApproveScope } from "../protocol"
 import type { Card } from "../state/app"
 import type { Questions } from "../state/questions"
-import { type Line, type Style, append, clip, fill, plain, span, width, wrap, wrapHanging } from "../view/text"
+import { type Line, type Style, append, clip, fill, hasUnseen, plain, span, width, wrap, wrapHanging } from "../view/text"
 import { absolute, diffRows, occurrences, relative, startLine, toolVerb } from "../view/tools"
 
 type Approval = Extract<Card, { kind: "approval" }>
@@ -331,16 +331,23 @@ export function approvalBox(
     // What it works on, when the input has it: `''` made up for a Grep with no pattern is not.
     const keys = TARGET_KEYS[tool]
     const found = keys !== undefined && isGiven((input as Input | null)?.[keys[0]!])
-    if ((t.kind === "mcp" || !found) && given.length > 0) {
+    // An input that is not an object (a string, a list) is drawn whole too.
+    const bare = input !== null && input !== undefined && (typeof input !== "object" || Array.isArray(input))
+    if ((t.kind === "mcp" || !found) && (given.length > 0 || bare)) {
       // An MCP or unknown tool, or one without what it works on: all of its input, not a cut first line.
       const json = JSON.stringify(input, null, 2)
       body = fit(json.split("\n").flatMap((row) => wrap([span(`  ${row}`, T0B)], inner)), room)
     } else {
       body = fit(wrap([span(`  ${(found && t.target) || tool}`, T0B)], inner), room)
-      // Only what it works on is drawn: any other key is left out.
-      extra = given.some((k) => !keys?.includes(k))
+      // Only what it works on is drawn, as one line: any other key, a list
+      // (TodoWrite's todos) or a string of several lines shows only in part.
+      const value = (k: string) => (input as Input)[k]
+      extra = given.some((k) => !keys?.includes(k) || typeof value(k) !== "string" || /[\r\n]/.test(value(k) as string))
     }
   }
+  // A character that draws as nothing, or as something else: its page draws it as an escape.
+  // A line break the box draws as one, and a tab as spaces, are not.
+  const unseen = strings(input).some((s) => hasUnseen(s.replace(/[\n\t]/g, "")))
   // H7 cut the input to send it: what shows is not all of it.
   const cutNote: Line[] = card.cut
     ? wrap([span("[h7 cut] ", ACCB), span("this input was too large to show whole: allowing it asks you to type allow", T2)], inner)
@@ -360,12 +367,41 @@ export function approvalBox(
     ? [span("enter", T2), span(" allow · ", T3), span("esc", T2), span(" back", T3)]
     : [span(`1-${options.length}`, T2), span(" or ", T3), span("↑↓", T2), span(" enter", T3)]
   // Rows the box itself cuts (a long path, the top rows it has no room for): ctrl+o shows them too.
-  const seeAll = !confirm && (hidden || capped || extra || card.cut || clipped(content, 1, body, columns, rows, queue ?? {}))
+  const seeAll = !confirm && (hidden || capped || extra || unseen || card.cut || clipped(content, 1, body, columns, rows, queue ?? {}))
   if (seeAll) hint.push(span(" · ", T3), span("ctrl+o", T2), span(" see all", T3))
   if (!confirm && hidden && !card.cut) hint.push(span(" · ", T3), span("e", T2), span(" edit", T3))
-  // Too narrow for all the keys: the one that shows what the box cannot comes first.
-  const short = seeAll ? [span("ctrl+o", T2), span(" see all", T3)] : []
-  return emberBox([span(title, ACCB)], right, hint, content, columns, rows, queue, short)
+  // Too narrow for all the keys: the one that shows what the box cannot comes first; typing allow, the key that answers.
+  const short = seeAll ? [span("ctrl+o", T2), span(" see all", T3)] : confirm ? [span("enter", T2), span(" allow", T3)] : []
+  // Too short for the options and the cut note even with no input shown: those come first.
+  const keep = Math.max(1, rows - 2)
+  const shown = content.length - keep > 1 + body.length ? compact(cutNote, asked, choice, keep, inner, confirm !== undefined) : content
+  return emberBox([span(title, ACCB)], right, hint, shown, columns, rows, queue, short)
+}
+
+/** Every string in `value`, however deep. */
+function strings(value: unknown, out: string[] = []): string[] {
+  if (typeof value === "string") out.push(value)
+  else if (Array.isArray(value)) value.forEach((v) => strings(v, out))
+  else if (value !== null && typeof value === "object") Object.values(value).forEach((v) => strings(v, out))
+  return out
+}
+
+/**
+ * The approval box's rows in `keep`, when even with no input shown they
+ * do not fit: no blank rows, the cut note and the options first, the
+ * question if there is room. Typing `allow`, its own rows say the input
+ * is not whole: the cut note goes.
+ */
+function compact(cutNote: Line[], asked: Line[], choice: number, keep: number, inner: number, confirm: boolean): Line[] {
+  if (confirm) return asked
+  const [question, ...options] = asked
+  if (cutNote.length + options.length + 1 <= keep) return [...cutNote, question!, ...options]
+  if (cutNote.length + options.length <= keep) return [...cutNote, ...options]
+  const note = cutNote.length > 0 ? [clip([span("[h7 cut] ", ACCB), span("not all of the input is shown", T2)], inner)] : []
+  // The options around the chosen one.
+  const room = Math.max(1, keep - note.length)
+  const start = Math.max(0, Math.min(choice - Math.floor((room - 1) / 2), options.length - room))
+  return [...note, ...options.slice(start, start + room)]
 }
 
 /**

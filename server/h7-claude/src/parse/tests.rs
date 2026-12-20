@@ -486,7 +486,16 @@ fn tool_progress_with_output_becomes_tool_output() {
         parser.line(line),
         vec![Event::ToolOutput {
             id: "t1".into(),
-            text: "running 3 tests".into()
+            text: "running 3 tests\n".into()
+        }]
+    );
+    // Each is a line of its own: the next is not joined to it.
+    let next = r#"{"type":"tool_progress","tool_use_id":"t1","parent_tool_use_id":null,"output":"running 4 tests\n"}"#;
+    assert_eq!(
+        parser.line(next),
+        vec![Event::ToolOutput {
+            id: "t1".into(),
+            text: "running 4 tests\n".into()
         }]
     );
     let timer = r#"{"type":"tool_progress","tool_use_id":"t1","parent_tool_use_id":null,"elapsed_time_seconds":3}"#;

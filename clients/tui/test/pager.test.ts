@@ -15,6 +15,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { SEE_ALL, type Tool, outcome, seesAll, toolRows } from "../src/view/tools"
+import { Transcript } from "../src/view/transcript"
 import { press, type, type World, world } from "./helpers"
 
 let w: World | undefined
@@ -701,7 +702,8 @@ test("an edit of 750k lines draws in the box, its page and the chat, no stack ov
   expect(approvalPage(card, "").view(80, 24)).toHaveLength(24)
   const tool: Tool = { id: "t", name: "Edit", input, result: { output: "ok", isError: false }, ended: true }
   expect(toolRows(tool, "", 80, true).length).toBeGreaterThan(0)
-})
+  // About 4 s on a quiet machine: more under the whole suite.
+}, 30000)
 
 test("in a short window the typed allow shows over the next ask's line", async () => {
   w = await world()
@@ -791,4 +793,131 @@ test("back in the same thread, a subagent's tool page closes: the main chat's to
   const app = w.app as unknown as { show(session: unknown, transcript: unknown[]): void }
   app.show({ ...w.app.session!, busy: true }, [{ kind: "tool_call", id: "t1", name: "Bash", input: { command: "echo main" } }])
   expect(w.app.pager).toBeUndefined()
+})
+
+// Round 5.
+
+test("an approval's page draws variation selectors and Hangul fillers as escapes, and counts them", () => {
+  const card = { kind: "approval" as const, requestId: "r", tool: "Bash", input: { command: "echo a\uFE0F\u{E0101} done\u3164x" } }
+  const rows = view(approvalPage(card, ""), 80, 12).join("\n")
+  expect(rows).toContain("echo a<U+FE0F><U+E0101> done<U+3164>x")
+  expect(rows).toContain("3 characters that do not show")
+})
+
+test("an approval's command says its line endings, and a mixed Write which lines end in CRLF", () => {
+  const card = { kind: "approval" as const, requestId: "r", tool: "Bash", input: { command: "a\r\nb" } }
+  expect(view(approvalPage(card, ""), 80, 12).join("\n")).toContain("the command: line endings: CRLF")
+  // An LF command, as most are, has no note: nor one for its missing final newline.
+  const lf = view(approvalPage({ ...card, input: { command: "a\nb" } }, ""), 80, 12).join("\n")
+  expect(lf).not.toContain("line endings")
+  expect(lf).not.toContain("newline")
+  const write = approvalPage({ ...card, tool: "Write", input: { file_path: "x", content: "a\r\nb\nc\r\nd\n" } }, "")
+  expect(view(write, 120, 12).join("\n")).toContain("line endings: mixed CRLF and LF; CRLF ends its lines 1, 3")
+})
+
+test("the approval box offers ctrl+o for an input it does not draw", () => {
+  const box = (tool: string, input: unknown) => approvalBox({ kind: "approval", requestId: "r", tool, input }, 0, 80).map(plain).join("\n")
+  // A bare string to an unknown tool: drawn, not only the tool's name.
+  expect(box("Frob", "rm -rf /")).toContain("rm -rf /")
+  // A list, or a pattern of several lines, shows only in part.
+  expect(box("TodoWrite", { todos: [{ content: "a", status: "pending" }] })).toContain("ctrl+o see all")
+  expect(box("Grep", { pattern: "a\nb" })).toContain("ctrl+o see all")
+  expect(box("Grep", { pattern: "ab" })).not.toContain("ctrl+o")
+  // A character it does not draw.
+  expect(box("Bash", { command: "ls\u200B -la" })).toContain("ctrl+o see all")
+  expect(box("Bash", { command: "ls -la" })).not.toContain("ctrl+o")
+})
+
+test("in a short window a cut approval keeps its cut note, its options, and the keys that answer", async () => {
+  w = await world()
+  const scopes: ("session" | "folder" | "global")[] = ["session", "folder", "global"]
+  serverSays(w, { kind: "approval_needed", request_id: "p1", tool: "Bash", input: { command: "x\n".repeat(30) }, cut: true, always: "x", always_scopes: scopes })
+  w.advance(GUARD_MS)
+  const shown = frameText(screen(w.app, 80, 10)).join("\n")
+  expect(shown).toContain("[h7 cut] not all of the input is shown")
+  expect(shown).toContain("❯ 1. Yes")
+  const taller = frameText(screen(w.app, 80, 15)).join("\n")
+  expect(taller).toContain("[h7 cut] this input was too large")
+  expect(taller).toContain("1. Yes")
+  expect(taller).toContain("5. No")
+  // Typing allow in a narrow window: the key that answers stays on the edge.
+  press(w.app, char("1"))
+  const narrow = frameText(screen(w.app, 25, 10)).join("\n")
+  expect(narrow).toContain("enter allow")
+  expect(narrow).toContain("❯")
+})
+
+test("a reconnect keeps an approval's edit while the replay replaces its request and ends with the same one", async () => {
+  w = await world()
+  serverSays(w, { kind: "approval_needed", request_id: "r1", tool: "Write", input: { file_path: "x", content: "abc" } })
+  w.advance(5 * GUARD_MS)
+  press(w.app, char("e"))
+  expect(w.app.editing).toBe("r1")
+  const app = w.app as unknown as { show(session: unknown, transcript: unknown[]): void }
+  app.show({ ...w.app.session!, busy: true, waiting: true }, [
+    { kind: "approval_needed", request_id: "r1", tool: "Write", input: { file_path: "x", content: "other" } },
+    { kind: "approval_needed", request_id: "r1", tool: "Write", input: { file_path: "x", content: "abc" } },
+  ])
+  expect(w.app.editing).toBe("r1")
+})
+
+test("a tool's page shows the patch Codex asked about, not its first draft", () => {
+  const t = new Transcript()
+  t.apply({ kind: "tool_call", id: "p", name: "Patch", input: { changes: [{ path: "notes", diff: "first\n" }] } })
+  t.apply({ kind: "approval_needed", request_id: "codex-n2", tool: "Patch", tool_use_id: "p", input: { changes: [{ path: "notes", diff: "revised\n" }], reason: "Add notes" } })
+  const tool = (t.items[0] as Extract<(typeof t.items)[number], { kind: "tool" }>).tool
+  expect(tool.input).toEqual({ changes: [{ path: "notes", diff: "revised\n" }] })
+  // A cut input is not what the tool was given.
+  t.apply({ kind: "approval_needed", request_id: "codex-n3", tool: "Patch", tool_use_id: "p", input: { changes: "[cut]" }, cut: true })
+  expect(tool.input).toEqual({ changes: [{ path: "notes", diff: "revised\n" }] })
+})
+
+test("a failed edit says its line is not known", () => {
+  const tool: Tool = { id: "t", name: "Edit", input: { file_path: "a.txt", old_string: "x", new_string: "y" }, result: { output: "String not found", isError: true }, ended: true }
+  const text = toolPage(tool, "").text()
+  expect(text).toContain("@@ line not known")
+  expect(text).not.toContain("@@ line 1")
+})
+
+test("a search hit stays on screen when a running tool's full output replaces its tail", () => {
+  const live: Tool = { id: "t1", name: "Bash", input: { command: "make" }, live: ["a", "needle", "b"], liveCut: 200, ended: false }
+  const before = toolPage(live, "")
+  view(before, 60, 12)
+  for (const k of [char("/"), ...[..."needle"].map((c) => char(c)), key("enter")]) before.key(k, 10)
+  expect(view(before, 60, 12).join("\n")).toContain("needle")
+  const done = toolPage({ ...live, result: { output: `${numbered(200)}\na\nneedle\nb`, isError: false } }, "")
+  done.follow(before)
+  const rows = view(done, 60, 12).join("\n")
+  expect(rows).toContain("needle")
+  expect(rows).toContain("1/1")
+})
+
+test("stepping from a main-chat tool stays in the main chat while a subagent's is in view", async () => {
+  w = await world()
+  serverSays(w, { kind: "tool_call", id: "m1", name: "Bash", input: { command: "echo main one" } })
+  serverSays(w, { kind: "tool_call", id: "m2", name: "Bash", input: { command: "echo main two" } })
+  serverSays(w, { kind: "agent", agent: { id: "a1", n: 1, name: "helper", kind: "task", state: "running", started_at: 0, tools: 0, tokens: 0, todos: [] } })
+  serverSays(w, { kind: "agent_event", agent_id: "a1", index: 0, event: { kind: "tool_call", id: "s1", name: "Bash", input: { command: "echo agent" } } })
+  press(w.app, char("o", { alt: true }))
+  expect(w.app.pager?.text()).toContain("echo main two")
+  ;(w.app as unknown as { viewing: string }).viewing = "a1"
+  press(w.app, key("left"))
+  expect(w.app.pager?.text()).toContain("echo main one")
+})
+
+test("a drag in the pager leaves the chat following", async () => {
+  w = await world()
+  serverSays(w, { kind: "tool_call", id: "t1", name: "Bash", input: { command: "echo" } })
+  press(w.app, char("o", { alt: true }))
+  const hold = w.app.scroll.hold.bind(w.app.scroll)
+  let held = false
+  w.app.scroll.hold = () => {
+    held = true
+    hold()
+  }
+  w.app.dragged()
+  expect(held).toBe(false)
+  press(w.app, key("escape"))
+  w.app.dragged()
+  expect(held).toBe(true)
 })

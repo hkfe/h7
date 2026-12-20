@@ -19,7 +19,7 @@
 
 import type { Key } from "../input/key"
 import type { Card } from "../state/app"
-import { type Line, type Style, append, cutTo, fill, graphemes, span, width, wrapKeep } from "../view/text"
+import { type Line, type Style, UNSEEN, append, cutTo, fill, graphemes, span, width, wrapKeep } from "../view/text"
 import { CUT_NOTE, type Mark, type Tool, absolute, markOf, running, serverCut, startLine, stripAnsi, toolVerb } from "../view/tools"
 
 export { type Mark, markOf, serverCut }
@@ -56,13 +56,6 @@ const lines = (value: unknown): string[] =>
 /** An approval's lines: a CR that ends a line is its CRLF (a note says so); any other stays, to be shown. */
 const linesKeepCr = (value: unknown): string[] =>
   typeof value === "string" && value.length > 0 ? value.replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n") : []
-
-/**
- * Characters that draw as nothing, or as something they are not: tabs and
- * other controls, bidi controls, zero-width and other format characters,
- * line and paragraph separators. An approval's page draws each as an escape.
- */
-const UNSEEN = /[\p{Cc}\p{Cf}\u2028\u2029]/gu
 
 /** How an approval's page draws an unseen character: `\t`, `\r`, `<U+202E>`. */
 const escapeOf = (c: string) =>
@@ -233,10 +226,30 @@ export class Pager {
     this.top = old.top
     this.query = old.query
     this.typing = old.typing
-    // The hit shown, if the new rows still have it.
-    this.hit = old.hit < this.hits().length ? old.hit : -1
     this.atEnd = old.atEnd
     this.size = old.size
+    // The hit shown, where the new rows have it: the full output that
+    // replaces a running tool's tail moves its rows down.
+    this.hit = this.same(old)
+    if (this.hit >= 0 && old.hitOnScreen()) this.showHit(this.lay())
+  }
+
+  /**
+   * The hit of these rows that is `old`'s hit shown: in a row of the same
+   * text, at the same place, as far from the end; -1 when none.
+   */
+  private same(old: Pager): number {
+    const was = old.hit >= 0 ? old.hits()[old.hit] : undefined
+    if (!was) return -1
+    const text = old.rows[was.row]!.text
+    const fromEnd = old.rows.length - was.row
+    let best = -1
+    this.hits().forEach((h, i) => {
+      if (h.at !== was.at || this.rows[h.row]!.text !== text) return
+      const off = Math.abs(this.rows.length - h.row - fromEnd)
+      if (best < 0 || off < Math.abs(this.rows.length - this.hits()[best]!.row - fromEnd)) best = i
+    })
+    return best
   }
 
   /**
@@ -531,15 +544,29 @@ function endings(whole: string, wholeFresh: string): PageRow[] {
   return out
 }
 
-/** What a whole text's lines do not show: CRLF or mixed line endings, no newline at the end. */
-function textNotes(whole: string, what = ""): PageRow[] {
+/** The lines of `text` that end in CRLF, counted from 1: at most `max`, then how many more. */
+function crlfLines(text: string, max = 8): string {
+  const at: number[] = []
+  text.split("\n").forEach((line, i, all) => {
+    if (i < all.length - 1 && line.endsWith("\r")) at.push(i + 1)
+  })
+  const more = at.length > max ? `, and ${at.length - max} more` : ""
+  return `${at.length === 1 ? "line" : "lines"} ${at.slice(0, max).join(", ")}${more}`
+}
+
+/**
+ * What a whole text's lines do not show: CRLF or mixed line endings
+ * (which lines end in CRLF), and with `final` no newline at the end.
+ */
+function textNotes(whole: string, what = "", final = true): PageRow[] {
   const out: PageRow[] = []
   const text = uncut(whole)
   const kind = endingOf(text)
   const of = what ? `${what}: ` : ""
-  if (kind && kind !== "LF") out.push(note(`${of}line endings: ${kind}`))
+  if (kind === "mixed CRLF and LF") out.push(note(`${of}line endings: ${kind}; CRLF ends its ${crlfLines(text)}`))
+  else if (kind && kind !== "LF") out.push(note(`${of}line endings: ${kind}`))
   // Where the server cut it, its end is not known.
-  if (text && text === whole && !text.endsWith("\n")) out.push(note(`${of}no newline at the end`))
+  if (final && text && text === whole && !text.endsWith("\n")) out.push(note(`${of}no newline at the end`))
   return out
 }
 
@@ -597,7 +624,9 @@ function inputRows(tool: string, input: unknown, cwd: string, starts: number[] |
     case "PowerShell": {
       const description = str(given, "description")
       kinds = { command: "string", description: "string" }
-      rows = [...text("command", T1), ...(description ? [{ text: "" }, ...text("description", T3)] : [])]
+      // A command has no final newline to note: only its line endings.
+      const notes = textNotes(str(given, "command"), "the command", false)
+      rows = [...notes, ...text("command", T1), ...(description ? [{ text: "" }, ...text("description", T3)] : [])]
       break
     }
     case "Edit": {
@@ -651,7 +680,10 @@ export function approvalPage(card: Approval, cwd: string): Pager {
   // What draws as nothing, or as something else, is drawn as an escape: a row first says how many.
   let unseen = 0
   for (const row of input) unseen += row.text.match(UNSEEN)?.length ?? 0
-  const what = unseen === 1 ? "1 character that does not show (a tab, control, bidi or zero-width character) is" : `${unseen} characters that do not show (tabs, controls, bidi or zero-width characters) are`
+  const what =
+    unseen === 1
+      ? "1 character that does not show (a tab, control, bidi, zero-width or other invisible character) is"
+      : `${unseen} characters that do not show (tabs, controls, bidi, zero-width or other invisible characters) are`
   const told: PageRow[] = unseen > 0 ? [note(`${what} drawn as escapes like \\t, \\r, <U+202E>`), { text: "" }] : []
   const pager = new Pager(titleOf(card.tool, card.input, cwd), [...head, ...told, ...input])
   pager.reveal = true
@@ -673,7 +705,8 @@ export function toolPage(tool: Tool, cwd: string, steps = false): Pager {
   // not the file it saw.
   const input = tool.input as Input | null
   const edits = tool.name === "Edit" ? [input] : tool.name === "MultiEdit" ? input?.edits : undefined
-  const starts = tool.result && Array.isArray(edits) ? (tool.starts ?? edits.map((e) => startLine("", str(e, "new_string"), output))) : []
+  // A failed edit changed nothing: where it would have started is not known.
+  const starts = tool.result && !tool.result.isError && Array.isArray(edits) ? (tool.starts ?? edits.map((e) => startLine("", str(e, "new_string"), output))) : []
   const dropped: PageRow[] = !tool.result && tool.liveCut
     ? [{ text: `${tool.liveCut} earlier lines are not kept while it runs${running(tool) ? ": all of it shows here when it ends" : ", and it ended without its output"}`, mark: "h7" }]
     : []

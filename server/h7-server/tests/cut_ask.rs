@@ -82,6 +82,55 @@ async fn a_cut_approval_cannot_be_edited_and_allowing_sends_the_whole_input() {
     assert_eq!(sent.as_str().map(str::len), Some(content.len()));
 }
 
+// The CLI asks again with the same id, now with an input small enough to
+// send whole: it can be edited like any other.
+#[tokio::test]
+async fn a_cut_approval_asked_again_uncut_can_be_edited() {
+    let server = Server::start();
+    let dir = server.folder("cut", "approval_allow.jsonl");
+    asking_to_write(&dir, &"w".repeat(9 * 1024 * 1024));
+    // The request again, right after it: its id, a small input.
+    let script = fs::read_to_string(dir.join("fake-claude.jsonl")).unwrap();
+    let lines: Vec<String> = (script.lines())
+        .flat_map(|line| {
+            let mut value: Value = serde_json::from_str(line).unwrap();
+            if value["type"] != "control_request" {
+                return vec![line.to_string()];
+            }
+            let first = value.to_string();
+            value["request"]["input"]["content"] = json!("hi");
+            vec![first, value.to_string()]
+        })
+        .collect();
+    fs::write(dir.join("fake-claude.jsonl"), lines.join("\n")).unwrap();
+    let mut client = server.client().await;
+    let opened = client
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].clone();
+    client
+        .request(json!({"type":"session.send","session_id":id,"text":"write it"}))
+        .await
+        .unwrap();
+    let first = client.events_until("approval_needed").await;
+    assert_eq!(first.last().unwrap()["event"]["cut"], true);
+    let again = client.events_until("approval_needed").await;
+    let approval = again.last().unwrap()["event"].clone();
+    assert_eq!(approval["cut"], Value::Null, "{approval}");
+
+    let mut input = approval["input"].clone();
+    input["content"] = json!("edited");
+    client
+        .request(json!({"type":"session.approve","session_id":id,
+                        "request_id":approval["request_id"],"decision":"allow",
+                        "input":input}))
+        .await
+        .unwrap();
+    let answer = answered(&dir).await;
+    assert_eq!(answer["updatedInput"]["content"], "edited", "{answer}");
+}
+
 /// The question fixture, its first question `question`.
 fn asking(dir: &std::path::Path, question: &str) {
     let script = fs::read_to_string(dir.join("fake-claude.jsonl")).unwrap();

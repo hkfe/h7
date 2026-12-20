@@ -144,6 +144,23 @@ describe("transcript", () => {
     expect(tool.liveCut).toBeUndefined()
   })
 
+  test("a line ended at 64K: the newline that ends it, sent apart, adds no line, and more output starts a new one", () => {
+    const t = new Transcript()
+    t.apply(bash("1", "cat big"), 1000)
+    const long = "x".repeat(64 * 1024)
+    t.apply({ kind: "tool_output", id: "1", text: long }, 1200)
+    t.apply({ kind: "tool_output", id: "1", text: "\n" }, 1200)
+    t.apply({ kind: "tool_output", id: "1", text: "next\n" }, 1200)
+    const tool = (t.items.find((i) => i.kind === "tool") as Extract<(typeof t.items)[number], { kind: "tool" }>).tool
+    expect(tool.live).toEqual([long, "next"])
+    const more = new Transcript()
+    more.apply(bash("1", "cat big"), 1000)
+    more.apply({ kind: "tool_output", id: "1", text: long }, 1200)
+    more.apply({ kind: "tool_output", id: "1", text: "tail\n" }, 1200)
+    const other = (more.items.find((i) => i.kind === "tool") as Extract<(typeof more.items)[number], { kind: "tool" }>).tool
+    expect(other.live).toEqual([long, "tail"])
+  })
+
   test("a running tool: a spinner in its kind's colour, how long it has run, and the last three lines it printed", () => {
     const t = new Transcript()
     t.apply(bash("1", "cargo test"), 1000)
