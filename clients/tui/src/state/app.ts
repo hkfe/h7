@@ -1036,7 +1036,7 @@ export class App {
     this.recent = []
     this.recentSelected = undefined
     for (const event of transcript) this.follow(event, false)
-    if (rejoin) this.reconcile(transcript)
+    if (rejoin) this.reconcile(transcript, session.busy)
     if (!session.busy) {
       // A subagent may still ask after the main turn ends, as on
       // `turn_ended`: its cards stay, and all of them while the server
@@ -2303,13 +2303,16 @@ export class App {
    * one whose turn Claude then stopped comes back, with its id. One the
    * transcript does not show (a server that restarted keeps no `send_id`
    * in it) comes back now, with its id: sent again, the server says what
-   * became of it. One with no reply yet: the reply says (see `send`).
+   * became of it. One with no reply yet: the reply says (see `send`). One
+   * queued on a thread still busy on the same server stays followed: its
+   * `user` event comes when its turn starts.
    */
-  private reconcile(transcript: Event[]) {
+  private reconcile(transcript: Event[], busy: boolean) {
     for (const u of [...this.unconfirmed]) {
       const at = transcript.findIndex((e) => e.kind === "user" && e.send_id === u.sendId)
       if (at < 0) {
-        if (u.state !== "pending") {
+        const waits = u.state === "queued" && busy && !this.serverStopped
+        if (u.state !== "pending" && !waits) {
           this.unfollow(u.sendId)
           this.giveBack({ session: u.session, draft: u.draft, sendId: u.sendId })
         }

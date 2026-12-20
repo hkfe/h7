@@ -434,3 +434,33 @@ test("a rejoin whose transcript does not show a message on its way gives it back
     await w.close()
   }
 })
+
+// R5 round 4 (minor): a queued message's `user` event comes only when its
+// turn starts; a rejoin on the busy thread gave it back while the server
+// still had it queued, so it ran and waited in the input too.
+test("a message queued on a thread still busy after a drop stays sent", async () => {
+  const w = await linked()
+  try {
+    await w.app.open()
+    const id = w.app.session!.session_id
+    type(w.app, "slow")
+    press(w.app, "enter")
+    await waitFor(() => w.app.session?.busy === true, "the turn to start")
+    type(w.app, "hello there")
+    press(w.app, "enter")
+    await waitFor(() => hasText(w.app, "Queued: this message is sent when the current turn ends."), "the queued notice")
+    w.server().drop()
+    await waitFor(() => w.lost() === 1, "the drop")
+    await waitFor(() => !w.app.reconnecting, "the reconnect")
+    expect(w.app.session!.session_id).toBe(id)
+    expect(w.app.session!.busy).toBe(true)
+    await Bun.sleep(50)
+    expect(w.app.composer.isEmpty()).toBe(true)
+    // Its turn follows the running one, and it still does not come back.
+    press(w.app, "escape")
+    await waitFor(() => count(w.app, "user") === 2 && !w.app.session!.busy, "the queued turn")
+    expect(w.app.composer.isEmpty()).toBe(true)
+  } finally {
+    await w.close()
+  }
+})
