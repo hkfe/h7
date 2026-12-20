@@ -85,6 +85,8 @@ CODE_SPAN = re.compile(r"\\.|(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)")
 PARAGRAPH_CODE = re.compile(
     r"\\[\s\S]|(?<!`)(`+)(?!`)[^`]*?(?<!`)\1(?!`)|(<code\b[^>]*>.*?</code\s*>)", re.IGNORECASE | re.DOTALL
 )
+# Its backtick code only: `<!--` in HTML `<code>` still opens a comment.
+TICK_CODE = re.compile(r"\\[\s\S]|(?<!`)(`+)(?!`)[^`]*?(?<!`)\1(?!`)")
 # An HTML block that shows its text as is (CommonMark type 1) or quotes
 # it (<blockquote>), maybe in a list item or after other tags on its line
 # ("<details><summary>Example</summary><pre>").
@@ -292,12 +294,14 @@ def visible(text: str) -> str:
     description may quote the line. Inline code is masked, over several
     lines of a paragraph too. In a list item, indents count from the item's
     content, and a quoting block opened in a list item ends with the item
-    (an HTML `<blockquote>` block at a blank line). In a blockquote, fences and `<pre>` blocks count, and a
+    (an HTML `<blockquote>` block at a blank line, unless its end tag
+    comes later on a line of its own). In a blockquote, fences and `<pre>` blocks count, and a
     comment, fence or `<pre>` block opened there ends with it; a lazy line
     of a quoted paragraph (in a list item too) is shown quoted. An escaped
     tag ("\\<pre>") and a tag in inline code open nothing, nor does one
-    inside a line whose end tag does not come in its paragraph (one that
-    does ends there at the latest). Each line of
+    inside a line whose end tag comes neither in its paragraph nor later
+    on a line of its own (one that comes only in its paragraph ends it
+    there at the latest). Each line of
     `text` stays a line (blank when hidden)."""
     kept: list[str] = []
     fence = ""
@@ -326,12 +330,15 @@ def visible(text: str) -> str:
     # The lines with their inline code (over lines of a paragraph too) as
     # x's: tags are read there, so a tag in code opens nothing.
     masked_lines = masked_paragraphs(lines)
+    # The same with only backtick code masked, where `<!--` opens no comment.
+    tick_lines = masked_paragraphs(lines, TICK_CODE)
     for index, line in enumerate(lines):
-        mline = masked_lines[index]
+        mline, tline = masked_lines[index], tick_lines[index]
         if quoted and lazy(line, quoted) and not (comment or raw_count or fence):
             at = min(quoted_at, len(line) - len(line.lstrip(" ")))
             line = line[:at] + "> " * quoted + line[at:]
             mline = mline[:at] + "> " * quoted + mline[at:]
+            tline = tline[:at] + "> " * quoted + tline[at:]
         quoted = 0
         after_paragraph, paragraph = paragraph, False
         indent = len(line) - len(line.lstrip(" "))
@@ -359,7 +366,7 @@ def visible(text: str) -> str:
                 kept.append("")
                 continue
             comment = False
-            line = line[end + 3 :]
+            line, tline = line[end + 3 :], tline[end + 3 :]
         elif raw_count:
             raw_tag, raw_count = raw_state(line, raw_tag, raw_count)
             kept.append("")
@@ -406,11 +413,13 @@ def visible(text: str) -> str:
             if opened:
                 raw_tag, raw_count = raw_state(mrest[opened.start(1) - 1 :], "", 0)
                 raw_depth = depth
-                raw_list, raw_blank, raw_inline = (0 if depth else list_indent), raw_tag == "blockquote", False
+                raw_list = 0 if depth else list_indent
+                raw_blank = raw_tag == "blockquote" and not ends_alone(raw_tag, masked_lines[index + 1 :], depth, raw_list)
+                raw_inline = False
                 opens_code = True
                 kept.append("")
                 continue
-        line, comment = uncommented(line, paragraph_after(lines, index))
+        line, comment = uncommented(line, paragraph_after(lines, index), tline)
         comment_depth = depth
         # Inline code quotes text: it attributes nothing.
         line = CODE_SPAN.sub(mask_code, line)
@@ -419,14 +428,21 @@ def visible(text: str) -> str:
         # text. With no end tag in the rest of its paragraph, it is text
         # ("Escape <script> tags").
         tags = CODE_SPAN.sub(mask_code, uncommented(mline, paragraph_after(masked_lines, index))[0])
+        block_list = 0 if depth else list_indent
         opened = next((
             m for m in RAW_TAG.finditer(escapes_masked(tags))
-            if not m.group(1) and raw_closes(tags[m.start() :], paragraph_lines(lines, index), depth)
+            if not m.group(1) and (
+                raw_closes(tags[m.start() :], paragraph_lines(lines, index), depth)
+                or ends_alone(m.group(2).lower(), masked_lines[index + 1 :], depth, block_list)
+            )
         ), None)
         if opened:
             raw_tag, raw_count = raw_state(tags[opened.start() :], "", 0)
             raw_depth = depth
-            raw_list, raw_blank, raw_inline = (0 if depth else list_indent), True, True
+            raw_list = block_list
+            # An end tag on a line of its own ends it, past blank lines too.
+            raw_blank = not ends_alone(raw_tag, masked_lines[index + 1 :], depth, raw_list)
+            raw_inline = raw_blank
             comment = False
             opens_code = True
             kept.append("")
@@ -495,6 +511,25 @@ def raw_closes(text: str, following: list[str], depth: int) -> bool:
     return not count
 
 
+def ends_alone(tag: str, following: list[str], depth: int, list_indent: int) -> bool:
+    """Whether the quoting `tag` has its end tag on a line of its own in the
+    lines `following` it, before its blockquote (`depth` deep) or its list
+    item (content at `list_indent`; 0: none) ends: what lies between, blank
+    lines too, is in it ("<blockquote>", a blank line, the text, a blank
+    line, "</blockquote>")."""
+    end = re.compile(rf"[ \t]*</{tag}[ \t]*>[ \t]*", re.IGNORECASE)
+    for line in following:
+        markers = QUOTE.match(line).group(0)
+        if markers.count(">") < depth:
+            return False
+        inner = unquote(line, depth)
+        if list_indent and inner.strip() and len(inner) - len(inner.lstrip(" ")) < list_indent:
+            return False
+        if end.fullmatch(inner):
+            return True
+    return False
+
+
 def paragraph_after(lines: list[str], index: int) -> list[str]:
     """The lines after `lines[index]` up to the end of its paragraph."""
     after: list[str] = []
@@ -532,16 +567,16 @@ def unquote(line: str, depth: int) -> str:
     return line
 
 
-def masked_paragraphs(lines: list[str]) -> list[str]:
-    """`lines` with the inline code that spans lines of a paragraph (a run
-    of non-blank lines; a heading is one of its own) masked, line breaks
-    kept."""
+def masked_paragraphs(lines: list[str], pattern: re.Pattern = PARAGRAPH_CODE) -> list[str]:
+    """`lines` with the inline code (`pattern`) that spans lines of a
+    paragraph (a run of non-blank lines; a heading is one of its own)
+    masked, line breaks kept."""
     out: list[str] = []
     paragraph: list[str] = []
 
     def flush() -> None:
         if paragraph:
-            out.extend(PARAGRAPH_CODE.sub(mask_code, "\n".join(paragraph)).split("\n"))
+            out.extend(pattern.sub(mask_code, "\n".join(paragraph)).split("\n"))
             paragraph.clear()
 
     for line in lines:
@@ -550,21 +585,24 @@ def masked_paragraphs(lines: list[str]) -> list[str]:
             out.append(line)
         elif HEADING.match(line):
             flush()
-            out.append(PARAGRAPH_CODE.sub(mask_code, line))
+            out.append(pattern.sub(mask_code, line))
         else:
             paragraph.append(line)
     flush()
     return out
 
 
-def uncommented(line: str, after: list[str] = ()) -> tuple[str, bool]:
+def uncommented(line: str, after: list[str] = (), shown: str | None = None) -> tuple[str, bool]:
     """`line` without its HTML comments, outside inline code, and whether
     the last one is still open at its end. `after`: the rest of its
-    paragraph, where inline code opened in `line` may close."""
+    paragraph, where inline code opened in `line` may close. `shown`:
+    `line` with the inline code it is in masked, when that code opened on
+    a line before it (default: `line`)."""
     out = ""
+    shown = line if shown is None else shown
     while True:
         # An escaped "<" ("\\<!--") opens no comment either.
-        masked = CODE_SPAN.sub(lambda m: re.sub(r"[^\n]", "x", m.group(0)), line)
+        masked = CODE_SPAN.sub(lambda m: re.sub(r"[^\n]", "x", m.group(0)), shown)
         start = masked.find("<!--")
         if start < 0 or code_goes_on(masked[:start], [masked[start:], *after]):
             return out + line, False
@@ -572,7 +610,7 @@ def uncommented(line: str, after: list[str] = ()) -> tuple[str, bool]:
         end = line.find("-->", start + 4)
         if end < 0:
             return out, True
-        line = line[end + 3 :]
+        line, shown = line[end + 3 :], shown[end + 3 :]
 
 
 def code_goes_on(before: str, rest: list[str]) -> bool:

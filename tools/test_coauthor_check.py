@@ -461,8 +461,7 @@ class TrailerTest(unittest.TestCase):
             for body in (prose + gap + TRAILER + "\n\n" + tail, prose + gap + TRAILER + "\n" + tail):
                 self.assertTrue(check.body_has_trailer(body), body)
                 self.assertEqual(check.warnings(pr(body), [commit("One\n\n" + TRAILER)]), [], body)
-        self.assertTrue(check.body_has_trailer("Example: <blockquote>\n\n" + TRAILER + "\n\n</blockquote>\n"))
-        self.assertIn("> shown", check.visible("> Example: <pre>\n>\n> shown\n> </pre>\n"))
+        self.assertTrue(check.body_has_trailer("Example: <blockquote>\n\n" + TRAILER + "\n\nnot </blockquote> here\n"))
         # Its end tag in the paragraph still hides what comes before it.
         self.assertFalse(check.body_has_trailer("Example: <pre>\nx\n" + TRAILER + "\n</pre>\n"))
 
@@ -481,6 +480,32 @@ class TrailerTest(unittest.TestCase):
         self.assertEqual(check.warnings(pr(body), [commit("One\n\n" + TRAILER)]), [])
         # A <pre> block does not.
         self.assertFalse(check.body_has_trailer("Intro\n\n<pre>\nx\n\n" + TRAILER))
+
+    def test_an_end_tag_on_its_own_line_hides_past_blank_lines(self):
+        for body in (
+            "<blockquote>\n\n" + TRAILER + "\n\n</blockquote>\n",
+            "Example: <pre>\n\n" + TRAILER + "\n\n</pre>\n",
+            "Example: <blockquote>\n\n" + TRAILER + "\n\n</blockquote>\n",
+            "- Example: <pre>\n\n  " + TRAILER + "\n\n  </pre>\n",
+        ):
+            self.assertFalse(check.body_has_trailer(body), body)
+            found = check.warnings(pr(body), [commit("One\n\n" + TRAILER)])
+            self.assertEqual(len(found), 1, found)
+            self.assertIn("description has no h7-agent trailer", found[0])
+        self.assertNotIn("hidden", check.visible("> Example: <pre>\n>\n> hidden\n> </pre>\n"))
+        # What follows the end tag is shown; so is all after a blockquote
+        # or list item that ends first.
+        self.assertTrue(check.body_has_trailer("<blockquote>\n\nquoted\n\n</blockquote>\n\n" + TRAILER))
+        self.assertTrue(check.body_has_trailer("> Example: <pre>\n\n" + TRAILER + "\n\n</pre>\n"))
+        self.assertTrue(check.body_has_trailer("- Example: <pre>\n\n" + TRAILER + "\n\n</pre>\n"))
+
+    def test_inline_code_from_a_line_before_opens_no_comment(self):
+        for body in ("Use `foo\n<!-- bar` here.\n\n" + TRAILER, "> Use `foo\n<!-- bar` here.\n\n" + TRAILER):
+            self.assertTrue(check.body_has_trailer(body), body)
+            self.assertEqual(check.warnings(pr(body), [commit("One\n\n" + TRAILER)]), [], body)
+        # A real comment on such a line still hides its text.
+        self.assertNotIn("secret", check.visible("Use `foo\nbar` <!-- secret -->\n"))
+        self.assertNotIn("secret", check.visible("Use <code>foo\n<!-- secret --></code>\n"))
 
     def test_a_tag_in_inline_code_hides_nothing(self):
         for body in ("- <kbd>Enter</kbd> inserts `<pre>`.\n\n## Tests\n\nran\n\n" + TRAILER,
