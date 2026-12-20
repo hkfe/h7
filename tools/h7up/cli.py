@@ -167,17 +167,20 @@ def _deploy(home: Home, state: State, source: Source, system: System, say: Say, 
         home.link(name)
         home.save(state)
         return name
+    fresh = False
     if not build.dirty and home.complete(name):
         say(f"{name} is built already")
     else:
         staged = home.staging()
         try:
             build = source.stage(staged, say)
-            name = home.adopt(staged, build)
+            # Over the version in use (its folder was not whole): tested
+            # before it takes that place, and the server stopped.
+            name, fresh = core.adopt_tested(home, state, staged, build, system, say)
         finally:
             if staged.exists():
                 shutil.rmtree(staged, ignore_errors=True)
-    core.switch(home, state, name, system, say, timeout)
+    core.switch(home, state, name, system, say, timeout, fresh=fresh)
     core.seed(home, name, system, say)
     return name
 
@@ -475,15 +478,13 @@ def install_archive(argv: list[str], system: System, say: Say, ask: Ask) -> int:
     build = core.Build(version, "")
     with home.update_lock(say):
         folder = home.folder(build.name)
-        in_use = home.in_use() or (home.load() or state).current
-        # Replacing the folder of the version in use: its server may run
-        # from it, and a switch to the version in use tests nothing.
-        replaces_in_use = in_use is not None and core._same_folder(folder, home.folder(in_use))
+        saved = home.load() or state
         fresh = False
         if home.complete(build.name) and home.build_of(build.name) is not None:
             say(f"{build.name} is installed already")
             name = build.name
-        elif replaces_in_use and folder.exists():
+        elif core.replaces_in_use(home, saved, build.name) and folder.exists():
+            # Its server may run from it.
             raise Failure(
                 f"{build.name} is the version in use, and {folder} is not a whole build. "
                 f"Nothing was changed. Run `h7 stop`, delete {folder}, then run this again."
@@ -492,10 +493,11 @@ def install_archive(argv: list[str], system: System, say: Say, ask: Ask) -> int:
             staged = home.staging()
             try:
                 unpacked = unpack_build(archive, staged / "unpacked")
-                name = home.adopt(unpacked, build)
+                # Over the version in use: a switch to it tests nothing, so
+                # it is tested here, before it takes that place.
+                name, fresh = core.adopt_tested(home, saved, unpacked, build, system, say)
             finally:
                 shutil.rmtree(staged, ignore_errors=True)
-            fresh = replaces_in_use
         core.switch(home, state, name, system, say, args.timeout, fresh=fresh)
         core.seed(home, name, system, say)
     say(f"installed h7 {version} ({target}) in {home.folder(name)}")
@@ -523,6 +525,8 @@ def update_release(
     The new version goes into ``<home>/versions/``; ``unpacked`` is only
     read (on Windows its running h7.exe is locked anyway)."""
     adopting = state is None
+    # What this update decides from: checked again under the lock.
+    seen = _seen(state)
     following = (state.channel if state else None) or "stable"
     if not known_channel(following):
         following = "stable"
@@ -583,6 +587,16 @@ def update_release(
     assert state is not None
     state.mode, state.channel, state.clone, state.branch = "release", channel, None, None
     with home.update_lock(say):
+        saved = home.load()
+        if _seen(saved) != seen:
+            # Another update or a rollback switched while this one waited:
+            # the release it picked may now be older than the one in use,
+            # or on another channel.
+            now = f"{saved.current} on the {channel_name(saved.channel or 'stable')}" if saved else "another version"
+            raise Failure(
+                f"another h7 update changed H7 while this one waited (it now runs {now}). "
+                "Nothing was changed: run h7 update again."
+            )
         name = deploy_release(home, release, target, system, say)
         stopper = None
         if adopting:
@@ -613,6 +627,11 @@ def update_release(
         put_on_path(home, system, say, lambda q: True, True, False)
     say("Run h7 to start it. To go back: h7 update --rollback")
     return 0
+
+
+def _seen(state: Optional[State]) -> Optional[tuple]:
+    """What of ``install.json`` an update picks its release from."""
+    return None if state is None else (state.current, state.version, state.channel)
 
 
 def keep_unpacked(home: Home, unpacked: Path, version: str, say: Say) -> Optional[str]:

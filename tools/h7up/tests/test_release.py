@@ -458,6 +458,31 @@ class ReleaseUpdateTest(ReleaseCase):
         self.assertEqual((state["current"], state["previous"], state["channel"]), ("0.2.0", ["0.2.1"], "pre"))
         self.assertEqual(self.in_use(), "0.2.0")
 
+    def test_an_update_that_waited_never_undoes_a_switch_to_another_channel(self):
+        self.github.publish("0.2.1")
+        self.assertEqual(self.run_update(), 0, self.text())
+        self.system.env["H7_UPDATE_EXE"] = str(self.home / "versions" / "0.2.1" / f"h7{EXE}")
+        self.github.publish("0.2.2")
+        self.github.publish("0.3.0-nightly.202612190317", tag="nightly")
+        real = release.Releases.latest
+        others = []
+
+        def latest(releases, channel):
+            # Another h7 update switches to the nightly channel while this
+            # one, which picked a stable release, waits.
+            if channel == "stable" and not others:
+                others.append(None)
+                others[0] = cli.run(["update", "--channel", "nightly"], self.system, lambda _: None, lambda q: False)
+            return real(releases, channel)
+
+        with unittest.mock.patch.object(release.Releases, "latest", latest):
+            self.assertEqual(self.run_update(), 1, self.text())
+        self.assertEqual(others, [0])
+        self.assertIn("another h7 update changed H7 while this one waited", self.text())
+        self.assertEqual(self.in_use(), "0.3.0-nightly.202612190317")
+        self.assertEqual(self.state()["channel"], "nightly")
+        self.assertNotIn("0.2.2", self.versions())
+
     def test_a_pull_request_preview_and_back(self):
         self.github.publish("0.2.1")
         self.assertEqual(self.run_update(), 0, self.text())
@@ -605,8 +630,8 @@ class ReleasePiecesTest(unittest.TestCase):
 class InstallArchiveTest(ReleaseCase):
     """``h7up install-archive``, which install.sh and install.ps1 run."""
 
-    def write_archive(self, version: str, corrupt: bool = False) -> tuple[Path, Path]:
-        name, data = archive_bytes(version, TARGET)
+    def write_archive(self, version: str, corrupt: bool = False, server: str = "") -> tuple[Path, Path]:
+        name, data = archive_bytes(version, TARGET, server)
         folder = self.root / "download"
         folder.mkdir(exist_ok=True)
         (folder / "SHA256SUMS").write_text(f"{hashlib.sha256(data).hexdigest()}  {name}\n")
@@ -668,6 +693,35 @@ class InstallArchiveTest(ReleaseCase):
         self.assertIn("self-testing 0.3.0", self.text())
         self.assertIn("h7 stop 0.3.0", self.log_lines())
         self.assertEqual(self.in_use(), "0.3.0")
+
+    def test_a_failed_repair_of_the_version_in_use_puts_nothing_in_its_place(self):
+        archive, sums = self.write_archive("0.3.0")
+        self.assertEqual(self.install(str(archive), "--sums", str(sums), "--no-path"), 0, self.text())
+        folder = self.home / "versions" / "0.3.0"
+        shutil.rmtree(folder)
+        self.server.write_text("listening")
+        self.log.write_text("")
+        broken, _ = self.write_archive("0.3.0", server="0.3.0 deaf")
+        # Tried twice: a retry must not take a rejected build as installed.
+        for _ in range(2):
+            self.assertEqual(self.install(str(broken), "--no-path"), 1, self.text())
+            self.assertIn("failed its self-test", self.text())
+            self.assertNotIn("installed already", self.text())
+            self.assertFalse(folder.exists())
+            self.assertEqual(self.server.read_text(), "listening")
+            self.assertNotIn("h7 stop 0.3.0", self.log_lines())
+        archive, _ = self.write_archive("0.3.0")
+        self.assertEqual(self.install(str(archive), "--no-path"), 0, self.text())
+        self.assertEqual((folder / f"h7-server{EXE}").read_text(), "0.3.0")
+
+    def test_installing_the_version_in_use_again_says_no_window_restarted_it(self):
+        archive, sums = self.write_archive("0.3.0")
+        self.assertEqual(self.install(str(archive), "--sums", str(sums), "--no-path"), 0, self.text())
+        self.server.write_text("listening")
+        self.assertEqual(self.install(str(archive), "--no-path"), 0, self.text())
+        self.assertIn("0.3.0 is installed already", self.text())
+        self.assertNotIn("running again", self.text())
+        self.assertEqual(self.server.read_text(), "listening")
 
     def test_a_bad_checksum_installs_nothing(self):
         archive, sums = self.write_archive("0.3.0", corrupt=True)

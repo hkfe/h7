@@ -38,10 +38,11 @@ FAKE_BUILD = textwrap.dedent(
     dist = Path(os.environ.get("H7_DIST") or "dist")
     dist.mkdir(parents=True, exist_ok=True)
     exe = ".exe" if os.name == "nt" else ""
-    marker = Path("marker.txt").read_text().strip()
+    marker = os.environ.get("FAKE_BUILD_MARKER") or Path("marker.txt").read_text().strip()
     for name in ("h7", "h7-server"):
         (dist / (name + exe)).write_text(marker)
-    for tool in ("h7pkg", "h7up"):
+    # "lackup" in the marker: a build without h7up.
+    for tool in ("h7pkg",) if "lackup" in marker else ("h7pkg", "h7up"):
         (dist / tool).mkdir(exist_ok=True)
         (dist / tool / "__main__.py").write_text("")
     with open(os.environ["FAKE_LOG"], "a") as log:
@@ -56,10 +57,15 @@ FAKE_H7 = textwrap.dedent(
     import os, sys
     from pathlib import Path
     folder, args = Path(sys.argv[1]), sys.argv[2:]
+    if args == ["--version"]:
+        # Not logged. "noh7" in the marker the build wrote fails it.
+        marker = (folder / ("h7" + (".exe" if os.name == "nt" else ""))).read_text().strip()
+        if "noh7" in marker:
+            sys.exit("h7: broken")
+        print("h7 " + marker)
+        sys.exit(0)
     with open(os.environ["FAKE_LOG"], "a") as log:
         log.write(f"h7 {' '.join(args)} {folder.name}\\n")
-    if args == ["--version"]:
-        print("h7 " + (folder / ("h7" + (".exe" if os.name == "nt" else ""))).read_text().strip())
     server = Path(os.environ["FAKE_SERVER"])
     if args == ["stop"] and server.read_text() != "stuck":
         server.write_text("gone")
@@ -112,6 +118,14 @@ FAKE_SERVER = textwrap.dedent(
     print("installed motion")
     """
 )
+
+
+def make_build(folder: Path) -> None:
+    """Placeholder files that make ``folder`` a whole build."""
+    for exe in ("h7", "h7-server"):
+        (folder / (exe + EXE)).write_text("")
+    (folder / "h7up").mkdir(exist_ok=True)
+    (folder / "h7up" / "__main__.py").write_text("")
 
 
 def git(*args: str, cwd: Path, env: dict) -> str:
@@ -365,6 +379,29 @@ class InstallTest(Case):
         self.assertEqual(w.versions(), [])
         self.assertFalse((w.home / "install.json").exists())
 
+    def test_rebuilding_the_version_in_use_is_self_tested_and_restarts_the_server(self):
+        w = self.w
+        self.assertEqual(w.install("--no-path"), 0, w.text())
+        name = w.in_use()
+        folder = w.home / "versions" / name
+        # Not whole any more: install.py builds the same commit again.
+        (folder / f"h7-server{EXE}").unlink()
+        w.server.write_text("listening")
+        w.log.write_text("")
+        w.env["FAKE_BUILD_MARKER"] = "deaf"
+        self.assertEqual(w.install("--no-path"), 1, w.text())
+        self.assertIn(f"{name} failed its self-test", w.text())
+        # The broken build never took the place of the one in use.
+        self.assertEqual((folder / f"h7{EXE}").read_text(), "one")
+        self.assertEqual(w.server.read_text(), "listening")
+        self.assertNotIn(f"h7 stop {name}", w.log_lines())
+        del w.env["FAKE_BUILD_MARKER"]
+        self.assertEqual(w.install("--no-path"), 0, w.text())
+        self.assertIn(f"self-testing {name}", w.text())
+        self.assertIn(f"h7 stop {name}", w.log_lines())
+        self.assertTrue(w.h7home.complete(name))
+        self.assertEqual(w.in_use(), name)
+
     def test_a_dirty_clone_is_built_under_a_name_of_its_own_and_never_reused(self):
         w = self.w
         (w.clone / "marker.txt").write_text("mine\n")
@@ -443,7 +480,13 @@ class UpdateTest(Case):
         self.assertLess(tested, w.out.index("stopping h7-server"))
 
     def test_a_build_that_fails_its_self_test_is_refused_and_the_old_one_kept(self):
-        for marker, why in [("deaf", "cannot listen"), ("noversion", "--version")]:
+        for marker, why in [
+            ("deaf", "cannot listen"),
+            ("noversion", "`h7-server --version` failed"),
+            # h7 update --rollback needs the new h7 and the h7up next to it.
+            ("noh7", "`h7 --version` failed: h7: broken"),
+            ("lackup", "h7up"),
+        ]:
             with self.subTest(marker=marker):
                 w = self.w
                 w.server.write_text("listening")
@@ -899,7 +942,7 @@ class _QuietSystem(core.System):
         super().__init__({})
 
     def run(self, argv, *args, **kwargs):
-        return subprocess.CompletedProcess(argv, 0, "h7-server x\n", "")
+        return subprocess.CompletedProcess(argv, 0, f"{Path(argv[0]).stem} x\n", "")
 
     def self_test(self, server, timeout, tmp):
         return True, "self-test ok"
@@ -912,6 +955,30 @@ class _QuietSystem(core.System):
 
 
 class PiecesTest(unittest.TestCase):
+    def test_pruning_keeps_a_kept_version_spelled_another_way(self):
+        # Where case is ignored, previous 0.5.0-RC and a switch to
+        # 0.5.0-rc are one folder: it must survive the cleanup.
+        with tempfile.TemporaryDirectory() as tmp:
+            home = core.Home(Path(tmp))
+            for v in ("0.5.0-RC", "0.4.0", "0.3.0"):
+                home.folder(v).mkdir(parents=True)
+            if not home.folder("0.5.0-rc").exists():
+                self.skipTest("this file system tells case apart")
+            self.assertEqual(home.prune({"0.5.0-rc", "0.4.0"}), [])
+            self.assertEqual(sorted(p.name for p in home.versions.iterdir()), ["0.4.0", "0.5.0-RC"])
+
+    def test_a_timed_run_ends_even_when_a_program_it_started_keeps_its_output(self):
+        # On Windows subprocess.run then waited, with no limit, for the
+        # pipe the left-over program holds.
+        child = "import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(8)']); time.sleep(8)"
+        system = core.System(dict(os.environ))
+        started = time.monotonic()
+        with self.assertRaises(subprocess.TimeoutExpired):
+            system.run([sys.executable, "-c", child], timeout=1)
+        self.assertLess(time.monotonic() - started, 6)
+        done = system.run([sys.executable, "-c", "print('out'); import sys; sys.exit('err')"], timeout=10)
+        self.assertEqual((done.returncode, done.stdout.strip(), done.stderr.strip()), (1, "out", "err"))
+
     def test_a_bare_program_is_never_taken_from_the_current_folder(self):
         # CreateProcess tries the current folder first: a git.exe or
         # cmd.exe left where `h7 update` runs from ran instead.
@@ -964,8 +1031,7 @@ class PiecesTest(unittest.TestCase):
             home = core.Home(Path(tmp) / "home")
             for v in ("Y", "X"):
                 home.folder(v).mkdir(parents=True)
-                for exe in ("h7", "h7-server"):
-                    (home.folder(v) / (exe + EXE)).write_text("")
+                make_build(home.folder(v))
             home.link("Y")
             probing, b_waits = threading.Event(), threading.Event()
 
@@ -975,7 +1041,7 @@ class PiecesTest(unittest.TestCase):
                     self.passes = passes
 
                 def run(self, argv, *args, **kwargs):
-                    return subprocess.CompletedProcess(argv, 0, "h7-server x\n", "")
+                    return subprocess.CompletedProcess(argv, 0, f"{Path(argv[0]).stem} x\n", "")
 
                 def self_test(self, server, timeout, tmp):
                     if not self.passes:
@@ -1058,8 +1124,7 @@ class PiecesTest(unittest.TestCase):
             home = core.Home(Path(tmp) / "home")
             for v in ("A", "B"):
                 home.folder(v).mkdir(parents=True)
-                for exe in ("h7", "h7-server"):
-                    (home.folder(v) / (exe + EXE)).write_text("")
+                make_build(home.folder(v))
             home.link("A")
             home.save(core.State(current="A"))
             first, second = home.load(), home.load()
@@ -1077,8 +1142,7 @@ class PiecesTest(unittest.TestCase):
             home = core.Home(Path(tmp) / "home")
             for v in ("A",):
                 home.folder(v).mkdir(parents=True)
-                for exe in ("h7", "h7-server"):
-                    (home.folder(v) / (exe + EXE)).write_text("")
+                make_build(home.folder(v))
             home.link("A")
             home.save(core.State(current="A"))
             building, other_waits = threading.Event(), threading.Event()
@@ -1090,8 +1154,7 @@ class PiecesTest(unittest.TestCase):
                 def stage(self, folder, say):
                     building.set()
                     other_waits.wait(10)
-                    for exe in ("h7", "h7-server"):
-                        (folder / (exe + EXE)).write_text("")
+                    make_build(folder)
                     return core.Build("0.3.0", "c" * 40)
 
             errors = []
@@ -1126,8 +1189,7 @@ class PiecesTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             home = core.Home(Path(tmp) / "home")
             home.folder("A").mkdir(parents=True)
-            for exe in ("h7", "h7-server"):
-                (home.folder("A") / (exe + EXE)).write_text("")
+            make_build(home.folder("A"))
             home.link("A")
             home.save(core.State(current="A"))
             building, other_waits = threading.Event(), threading.Event()
@@ -1140,8 +1202,7 @@ class PiecesTest(unittest.TestCase):
                 def stage(self, folder, say):
                     building.set()
                     other_waits.wait(10)
-                    for exe in ("h7", "h7-server"):
-                        (folder / (exe + EXE)).write_text("")
+                    make_build(folder)
                     return built
 
             first, second = home.load(), home.load()
@@ -1193,13 +1254,12 @@ class PiecesTest(unittest.TestCase):
             home = core.Home(Path(tmp) / "home")
             for v in ("A", "B"):
                 home.folder(v).mkdir(parents=True)
-                for exe in ("h7", "h7-server"):
-                    (home.folder(v) / (exe + EXE)).write_text("")
+                make_build(home.folder(v))
             home.link("A")
 
             class Full(core.System):
                 def run(self, argv, *args, **kwargs):
-                    return subprocess.CompletedProcess(argv, 0, "h7-server x\n", "")
+                    return subprocess.CompletedProcess(argv, 0, f"{Path(argv[0]).stem} x\n", "")
 
                 def scratch(self, home):
                     tmp = super().scratch(home)
@@ -1451,8 +1511,7 @@ class PiecesTest(unittest.TestCase):
             home = core.Home(Path(tmp) / "h")
             folder = home.folder("0.2.0-bbbbbbb")
             folder.mkdir(parents=True)
-            for exe in ("h7", "h7-server"):
-                (folder / (exe + EXE)).write_text("")
+            make_build(folder)
             with unittest.mock.patch.object(core, "default_home", lambda: home.path):
                 home.link("0.2.0-bbbbbbb")
             if WINDOWS:
@@ -1535,6 +1594,40 @@ class InstallScriptTest(unittest.TestCase):
                     with self.assertRaises(SystemExit) as dirty:
                         script.clone_standalone(w.home, "main", True)
                 self.assertIn("uncommitted changes", str(dirty.exception))
+                self.assertEqual(git("rev-parse", "HEAD", cwd=src, env=w.env), new)
+
+    def test_standalone_install_py_never_moves_its_clone_during_an_update(self):
+        # An h7 update holds the lock while it builds <home>/src.
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("h7_install_script_lock", REPO / "install.py")
+        script = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(script)
+        with tempfile.TemporaryDirectory() as tmp:
+            w = World(Path(tmp))
+            src = w.home / "src"
+            git("clone", "-q", str(w.remote), str(src), cwd=w.root, env=w.env)
+            first = git("rev-parse", "HEAD", cwd=src, env=w.env)
+            with unittest.mock.patch.dict(os.environ, w.env, clear=True):
+                new = w.push("two")
+                out, done = io.StringIO(), threading.Event()
+
+                def refresh():
+                    script.clone_standalone(w.home, "main")
+                    done.set()
+
+                with contextlib.redirect_stdout(out):
+                    with core.Home(w.home).update_lock(lambda _: None):
+                        t = threading.Thread(target=refresh)
+                        t.start()
+                        deadline = time.monotonic() + 10
+                        while "waiting for an h7 update" not in out.getvalue() and time.monotonic() < deadline:
+                            time.sleep(0.05)
+                        self.assertIn("waiting for an h7 update", out.getvalue())
+                        self.assertFalse(done.is_set())
+                        self.assertEqual(git("rev-parse", "HEAD", cwd=src, env=w.env), first)
+                    t.join(30)
+                self.assertTrue(done.is_set())
                 self.assertEqual(git("rev-parse", "HEAD", cwd=src, env=w.env), new)
 
     def test_standalone_install_py_leaves_a_retired_branch(self):

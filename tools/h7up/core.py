@@ -154,20 +154,47 @@ class System:
         env: Optional[dict[str, str]] = None,
     ) -> subprocess.CompletedProcess:
         """Runs a program and returns its output (text, both streams).
-        ``env`` replaces ``self.env`` for the program (not to find it)."""
-        return subprocess.run(
-            [find_program(argv[0], self.env), *argv[1:]],
-            cwd=cwd,
-            env=self.env if env is None else env,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            creationflags=_no_window(),
-            timeout=timeout,
-        )
+        ``env`` replaces ``self.env`` for the program (not to find it).
+        With a ``timeout`` it raises ``subprocess.TimeoutExpired`` once that
+        is over, the program killed: its output then goes to files, not
+        pipes, as a program it started that keeps a pipe open would hold
+        ``subprocess.run`` until it exits (on Windows, with no limit)."""
+        program = [find_program(argv[0], self.env), *argv[1:]]
+        env = self.env if env is None else env
+        if timeout is None:
+            return subprocess.run(
+                program,
+                cwd=cwd,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                creationflags=_no_window(),
+            )
+        with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+            proc = subprocess.Popen(
+                program,
+                cwd=cwd,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=out,
+                stderr=err,
+                creationflags=_no_window(),
+            )
+            try:
+                proc.wait(timeout)
+            except subprocess.TimeoutExpired:
+                _kill(proc)
+                _reap(proc)
+                raise
+            text = []
+            for f in (out, err):
+                f.seek(0)
+                text.append(f.read().decode("utf-8", "replace"))
+            return subprocess.CompletedProcess(argv, proc.returncode, text[0], text[1])
 
     def stream(self, argv: list[str], cwd: Path, env: dict[str, str], say: Say) -> int:
         """Runs a program, passing each line of its output to ``say``."""
@@ -241,8 +268,10 @@ class System:
                 missing = json.dumps(str(tmp / "no-claude" / ("claude" + EXE)), ensure_ascii=False)
                 (tmp / "home" / "config.toml").write_text(f"claude = {missing}\n", encoding="utf-8")
                 return tmp
-            except OSError as e:
-                error = e
+            except (OSError, UnicodeError) as e:
+                # A path UTF-8 cannot write (a Linux home in another
+                # encoding) is no fault of the build either.
+                error = e if isinstance(e, OSError) else OSError(errno.EINVAL, f"{tmp}: {e}")
                 if tmp is not None:
                     shutil.rmtree(tmp, ignore_errors=True)
         assert error is not None
@@ -292,10 +321,10 @@ class System:
             finally:
                 if proc.poll() is None:
                     _kill(proc)
-                    proc.wait()
                     # It may have exited by itself after poll(): then its
-                    # own exit code is kept.
-                    killed = proc.returncode == (KILLED if WINDOWS else -signal.SIGKILL)
+                    # own exit code is kept. One that does not go is no
+                    # pass.
+                    killed = _reap(proc) and proc.returncode == (KILLED if WINDOWS else -signal.SIGKILL)
             out.seek(0)
             said = out.read().decode("utf-8", "replace").strip()
         # It listened, and was still serving when it was stopped: one that
@@ -304,6 +333,8 @@ class System:
             return True, "an h7-server without --self-test listened in a temporary home"
         if proc.returncode == 0 and "self-test ok" in said:
             return True, said.splitlines()[-1]
+        if proc.returncode is None:
+            return False, f"it could not be stopped (process {proc.pid})"
         if timed_out:
             return False, f"it did not listen within {timeout:g} seconds"
         return False, said or f"it exited with code {proc.returncode}"
@@ -349,7 +380,28 @@ def _kill(proc: subprocess.Popen) -> None:
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
     kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
     kernel32.TerminateProcess.restype = wintypes.BOOL
-    kernel32.TerminateProcess(int(proc._handle), KILLED)  # type: ignore[attr-defined]
+    if kernel32.TerminateProcess(int(proc._handle), KILLED):  # type: ignore[attr-defined]
+        return
+    # Failed: Popen.kill tries again (and says nothing if it has exited).
+    try:
+        proc.kill()
+    except OSError:
+        pass
+
+
+#: Seconds a killed program has to exit.
+REAP_TIMEOUT = 10.0
+
+
+def _reap(proc: subprocess.Popen) -> bool:
+    """Waits up to ``REAP_TIMEOUT`` seconds for a killed ``proc`` to exit;
+    returns whether it did. Never waits longer: an update must not hang,
+    and hold the update lock, on a program that will not go."""
+    try:
+        proc.wait(REAP_TIMEOUT)
+        return True
+    except subprocess.TimeoutExpired:
+        return False
 
 
 def _check_hard_links(folder: Path) -> None:
@@ -632,11 +684,17 @@ class Home:
         folder.mkdir()
         return folder
 
-    def adopt(self, staged: Path, build: Build) -> str:
-        """Moves a finished build into ``versions/<name>``."""
+    @staticmethod
+    def check_whole(staged: Path) -> None:
+        """Raises ``Failure`` unless a finished build holds h7 and h7-server."""
         missing = [n + EXE for n in ("h7", "h7-server") if not (staged / (n + EXE)).is_file()]
         if missing:
             raise Failure(f"the build did not make {', '.join(missing)} in {staged}")
+
+    def adopt(self, staged: Path, build: Build) -> str:
+        """Moves a finished build into ``versions/<name>``. When that is
+        the version in use, use ``adopt_tested``."""
+        self.check_whole(staged)
         (staged / "build.json").write_text(
             json.dumps(
                 {"version": build.version, "commit": build.commit, "branch": build.branch, "dirty": build.dirty},
@@ -752,8 +810,11 @@ class Home:
         left = []
         if not self.versions.is_dir():
             return left
+        # By folder, not by name: where case is ignored (Windows, macOS),
+        # 0.5.0-RC and 0.5.0-rc are one folder.
+        kept = [self.folder(name) for name in keep]
         for folder in sorted(self.versions.iterdir()):
-            if folder.name in keep or not folder.is_dir():
+            if folder.name in keep or not folder.is_dir() or any(_same_folder(folder, k) for k in kept):
                 continue
             try:
                 shutil.rmtree(folder)
@@ -867,14 +928,24 @@ def seed(home: Home, name: str, system: System, say: Say) -> None:
 
 
 def self_test(
-    home: Home, state: State, name: str, system: System, say: Say, replacing: Optional[str] = None
+    home: Home,
+    state: State,
+    name: str,
+    system: System,
+    say: Say,
+    replacing: Optional[str] = None,
+    folder: Optional[Path] = None,
 ) -> None:
     """Tries the build ``name`` before H7 switches to it: its ``h7-server
-    --version``, then ``h7-server --self-test`` (see ``System.self_test``).
+    --version`` and ``h7 --version`` (``h7 update --rollback`` needs that h7
+    and the h7up next to it), then ``h7-server --self-test`` (see
+    ``System.self_test``).
     A build that fails is deleted (unless it is the one in use or the
     previous one) and the switch refused: the server and ``bin/`` are left
-    as they are."""
-    server = system.tool(home.folder(name), "h7-server")
+    as they are. ``folder``: the build is tried there (a staging folder),
+    not in ``versions/<name>``, and left to the caller when it fails."""
+    where = folder or home.folder(name)
+    server = system.tool(where, "h7-server")
     old = home.in_use() or state.current or replacing
     say(f"self-testing {name}")
     # Not the build's fault: it is kept, and tried again next time.
@@ -886,21 +957,15 @@ def self_test(
         ) from e
     passed = False
     try:
-        # In the temporary home too: a build that does not know --version
-        # starts a server, which must not start in the user's home.
-        done = system.run(server + ["--version"], timeout=SELF_TEST_TIMEOUT, env=system.scratch_env(tmp))
-        printed = (done.stdout or "").strip()
-        if done.returncode != 0 or not printed.startswith("h7-server "):
-            said = (done.stderr or "").strip() or printed or f"exit code {done.returncode}"
-            detail = f"`h7-server --version` failed: {said}"
-        else:
+        detail = _version_fails(system, server, "h7-server", tmp)
+        if detail is None:
+            detail = _version_fails(system, system.tool(where, "h7"), "h7", tmp)
+        if detail is None and not (where / "h7up" / "__main__.py").is_file():
+            detail = f"it has no {Path('h7up', '__main__.py')}, which `h7 update` runs"
+        if detail is None:
             passed, detail = system.self_test(server, SELF_TEST_TIMEOUT, tmp)
     except ScratchError as e:
         raise Failure(f"cannot self-test {name}: {e}. Nothing was switched: H7 stays on {old}.") from e
-    except subprocess.TimeoutExpired:
-        detail = f"`h7-server --version` did not answer within {SELF_TEST_TIMEOUT:g} seconds"
-    except OSError as e:
-        detail = f"cannot run h7-server: {e}"
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     if passed:
@@ -909,9 +974,27 @@ def self_test(
     # By folder, not by name: where case is ignored (Windows, macOS),
     # 0.5.0-RC and 0.5.0-rc are one folder.
     kept = [home.folder(v) for v in (old, home.in_use(), *state.previous) if v]
-    if not any(_same_folder(home.folder(name), folder) for folder in kept):
+    if folder is None and not any(_same_folder(home.folder(name), k) for k in kept):
         home.discard(name)
     raise Failure(f"{name} failed its self-test ({detail}). Nothing was switched: H7 stays on {old}.")
+
+
+def _version_fails(system: System, program: list[str], what: str, tmp: Path) -> Optional[str]:
+    """Runs ``<what> --version`` of a build being self-tested, in the
+    temporary home (one that does not know --version may start a server,
+    which must not start in the user's home). Returns what went wrong, or
+    None when it said ``<what> <version>``."""
+    try:
+        done = system.run(program + ["--version"], timeout=SELF_TEST_TIMEOUT, env=system.scratch_env(tmp))
+    except subprocess.TimeoutExpired:
+        return f"`{what} --version` did not answer within {SELF_TEST_TIMEOUT:g} seconds"
+    except OSError as e:
+        return f"cannot run {what}: {e}"
+    printed = (done.stdout or "").strip()
+    if done.returncode == 0 and printed.startswith(what + " "):
+        return None
+    said = (done.stderr or "").strip() or printed or f"exit code {done.returncode}"
+    return f"`{what} --version` failed: {said}"
 
 
 def refresh(home: Home, state: State) -> None:
@@ -924,6 +1007,26 @@ def refresh(home: Home, state: State) -> None:
     if saved is not None:
         state.current, state.previous = saved.current, saved.previous
         state.version, state.commit, state.dirty = saved.version, saved.commit, saved.dirty
+
+
+def replaces_in_use(home: Home, state: State, name: str) -> bool:
+    """Whether ``versions/<name>`` is the folder of the version in use."""
+    in_use = home.in_use() or state.current
+    return in_use is not None and _same_folder(home.folder(name), home.folder(in_use))
+
+
+def adopt_tested(home: Home, state: State, staged: Path, build: Build, system: System, say: Say) -> tuple[str, bool]:
+    """Moves a finished build in ``staged`` into ``versions/<name>``
+    (``Home.adopt``). When that is the folder of the version in use, which
+    a switch to it would not test, it is self-tested in ``staged`` first:
+    one that fails never takes the place of the version in use. Returns
+    its name, and whether it took that place (then pass it to ``switch``
+    as ``fresh``, which stops the server). Under the update lock."""
+    if not replaces_in_use(home, state, build.name):
+        return home.adopt(staged, build), False
+    home.check_whole(staged)
+    self_test(home, state, build.name, system, say, folder=staged)
+    return home.adopt(staged, build), True
 
 
 def _same_folder(a: Path, b: Path) -> bool:
@@ -950,9 +1053,9 @@ def switch(
     server, points ``bin/`` at ``name``, keeps the version it replaces as the
     previous one and deletes the others. ``replacing`` is the version in use
     when the home records none (an unpacked archive H7 runs from).
-    ``fresh``: the folder of ``name`` was just put in place, so it is tested
-    and the server stopped even when ``name`` is the version in use. It
-    holds the home's update lock throughout."""
+    ``fresh``: the folder of ``name`` was just put in place, self-tested
+    already (``adopt_tested``), so the server is stopped even when ``name``
+    is the version in use. It holds the home's update lock throughout."""
     with home.update_lock(say):
         _switch(home, state, name, system, say, timeout, stopper, replacing, fresh)
 
@@ -972,11 +1075,12 @@ def _switch(
     # ``state`` was read, and its previous version must not be lost.
     refresh(home, state)
     old = home.in_use() or state.current or replacing
-    if old and (old != name or fresh):
+    if old and old != name and not fresh:
         self_test(home, state, name, system, say, replacing)
     # The version in use already (another update switched to it while
     # this one waited): its server keeps running.
-    if old != name or fresh:
+    stopped = old != name or fresh
+    if stopped:
         stop_server(home, system, say, timeout, stopper)
     home.link(name)
     build = home.build_of(name)
@@ -991,6 +1095,9 @@ def _switch(
     home.save(state)
     for line in home.prune({name, *state.previous}):
         say(f"warning: {line}")
+    if not stopped:
+        # Still the server of this version: no window restarted it.
+        return
     system.sleep(1.0)
     if system.server_state(home.path) == "listening":
         say(
