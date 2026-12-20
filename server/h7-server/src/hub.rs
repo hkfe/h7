@@ -1974,6 +1974,11 @@ impl Hub {
     /// False if the threads, or a change to chats.json, could not be
     /// kept.
     pub fn shutdown(&self) -> bool {
+        // A change a session has made but its events have not passed on
+        // yet (a chat moved to a new id) is read now, while the session
+        // is still listed: once taken out below, its queued events
+        // change nothing.
+        self.settle();
         // The list as it is now: a change the news thread has not kept
         // yet, or a write that failed (a file held open by another
         // program), is kept now.
@@ -1996,8 +2001,8 @@ impl Hub {
         let forwards: Vec<_> = (closing.into_iter())
             .filter_map(|closed| closed.join().ok().flatten())
             .collect();
-        // Events still queued may yet change chats.json (a chat moved):
-        // passed on before its last write below.
+        // An event already being passed on may yet change chats.json (a
+        // chat moved): it ends before the last write below.
         if !forwards_end(forwards, FORWARDS_WAIT) {
             log::write("a session's last events were still passed on at shutdown");
             kept = false;
