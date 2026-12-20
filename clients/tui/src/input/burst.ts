@@ -37,6 +37,12 @@ export class Burst {
   private restAt: number | undefined
   /** The held characters are a paste's rest. */
   private rest = false
+  /**
+   * When the last key of a run that began at a cut came, each key within
+   * `WINDOW_MS` of the one before: an Enter or Tab in it may be the rest of
+   * the paste cut short, come one key at a time (see `cut`).
+   */
+  private chainAt: number | undefined
   /** Keys in a row held so far, each within `GAP_MS` of the one before. */
   private streak = 0
   /** `RUN` of the held keys came in a row at paste speed. */
@@ -55,9 +61,15 @@ export class Burst {
     const pasting = this.paste && (!this.rest || this.fast)
     const joins = this.held.length > 0 && (close || (pasting && since !== undefined && since <= WINDOW_MS))
     const goesOn = this.held.length === 0 && this.pastedAt !== undefined && now - this.pastedAt <= WINDOW_MS
-    const rest = this.held.length === 0 && this.restAt !== undefined && now - this.restAt <= WINDOW_MS
+    const chained = this.chainAt !== undefined && now - this.chainAt <= WINDOW_MS
+    this.chainAt = chained ? now : undefined
+    const restKey = this.held.length === 0 && this.restAt !== undefined && now - this.restAt <= WINDOW_MS
     const plain = !key.ctrl && !key.alt
     const bare = plain && !key.shift
+    // Characters typed one by one after a switch are typing, but an Enter
+    // or Tab at the end of an unbroken run is not sent: it may end the
+    // paste, and would send the next thread's input.
+    const rest = restKey || (chained && this.held.length === 0 && bare && (key.name === "enter" || key.name === "tab"))
     let c: string
     if (key.name === "char" && plain && key.char) c = key.char
     else if (key.name === "enter" && bare && (joins || goesOn || rest)) c = "\r"
@@ -66,6 +78,7 @@ export class Burst {
       // Another key (an arrow, Ctrl+something) is the user: no paste goes on past it.
       this.restAt = undefined
       this.pastedAt = undefined
+      this.chainAt = undefined
       return [...late, ...this.flush(), { key }]
     }
     const out = [...late, ...(joins ? [] : this.flush())]
@@ -126,6 +139,7 @@ export class Burst {
     this.paste = this.held.length > 0
     const out = this.flush()
     this.restAt = going ? now : undefined
+    this.chainAt = this.restAt
     return out
   }
 

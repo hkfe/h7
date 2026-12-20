@@ -308,6 +308,12 @@ export class App {
    */
   private pasteFor: { id: string; label: string; drop: boolean } | undefined
   /**
+   * What of that paste went in before the switch cut it, with its rest so
+   * far, for the input `id` names: a file dropped as keys is cut in two,
+   * and only whole is it a file's path again (see `restOfPath`).
+   */
+  private cutHead: { id: string; text: string } | undefined
+  /**
    * A clipboard image is being read; how many times the input's message
    * was taken (sent) or replaced by a draft put back, or a thread asked
    * for did not open: an image read meanwhile is not for the message there now.
@@ -352,7 +358,7 @@ export class App {
    * `puts`: `this.puts` then; `want`: the thread it names, if one. Gone once that attach settles.
    */
   private asked: { n: number; from: string | undefined; empty: boolean; puts: number; want?: string } | undefined
-  /** The latest attach while its reply is awaited, and the thread it names: asking for that thread again waits for it. */
+  /** The latest attach while its reply is awaited, and the thread or stored chat it names: asking for that again waits for it. */
   private pending: { n: number; want: string; done: Promise<void> } | undefined
   /**
    * Failed sends of the thread shown whose input holds what was typed for
@@ -372,10 +378,11 @@ export class App {
   /**
    * The thread the connection is on while another is shown (a later
    * attach overtook the reply that put it there): its transcript, and its
-   * events since. Asked for again, the server sends none of the
-   * transcript, as the connection is on it already: this is shown instead.
+   * events and scripts' pieces since, in order. Asked for again, the
+   * server sends none of these, as the connection is on it already: this
+   * is shown instead.
    */
-  private behind: { id: string; transcript: Event[]; events: Event[] } | undefined
+  private behind: { id: string; transcript: Event[]; later: ({ event: Event } | { ui: UiMessage })[] } | undefined
   /** The connection dropped and is not back, or the thread is not open again yet. */
   reconnecting = false
   /** It dropped because the server was stopped on purpose (`h7 stop`): the window waits for one to appear. */
@@ -446,7 +453,12 @@ export class App {
     if (this.picker) return this.picker.kind === "pick" ? `pick:${this.picker.uiId}` : "picker"
     if (this.editing !== undefined) return "edit"
     const card = this.cards[0]
-    return card ? `card:${cardId(card)}` : "input"
+    return card ? `card:${this.cardKey(card)}` : "input"
+  }
+
+  /** A card's thread and request: request ids repeat across threads (each agent process counts its own). */
+  private cardKey(card: Card): string {
+    return `${this.session?.session_id ?? ""}/${cardId(card)}`
   }
 
   /**
@@ -458,7 +470,7 @@ export class App {
    */
   private noteFront() {
     const top = this.cards[0]
-    const id = top ? cardId(top) : undefined
+    const id = top ? this.cardKey(top) : undefined
     if (id !== this.topCard) {
       this.topCard = id
       this.cardChoice = 0
@@ -990,7 +1002,8 @@ export class App {
     // take a second attach as one to the thread it is on already, and send
     // none of its transcript. What was typed is still for it.
     const pending = this.pending
-    if (carry === undefined && shown === undefined && pending?.n === this.attaches && pending.want === request.session_id) return pending.done
+    const want = request.session_id ?? (request.chat_id === undefined ? undefined : `chat:${request.chat_id}`)
+    if (carry === undefined && shown === undefined && pending?.n === this.attaches && pending.want === want) return pending.done
     // What was typed for the thread asked for before, which has not opened yet.
     const since = carry === undefined && this.typedSince(this.session)
     const n = ++this.attaches
@@ -1006,7 +1019,7 @@ export class App {
     }
     this.opening = n
     const done = this.attachReply(request, n, carry, shown)
-    this.pending = request.session_id === undefined ? undefined : { n, want: request.session_id, done }
+    this.pending = want === undefined ? undefined : { n, want, done }
     this.attaching.add(done)
     try {
       await done
@@ -1019,6 +1032,7 @@ export class App {
           const aside = this.takeAside()
           if (aside) this.setAside(aside, "The thread did not open")
         }
+        if (carry === undefined) void this.backToShown(n, done)
         this.changed()
       }
       throw error
@@ -1041,6 +1055,24 @@ export class App {
     }
   }
 
+  /**
+   * Attach `n` failed: an earlier one it overtook may have moved the
+   * connection to another thread, whose events would come in place of
+   * the shown one's. Once those settle, the connection goes back to the
+   * thread shown, unless another attach was asked for meanwhile.
+   */
+  private async backToShown(n: number, done: Promise<void>) {
+    const others = [...this.attaching].filter((p) => p !== done)
+    if (others.length > 0) await Promise.allSettled(others)
+    const shown = this.session
+    if (n !== this.attaches || this.reconnecting || !shown || this.on === undefined || this.on === shown.session_id) return
+    try {
+      await this.attach({ type: "session.open", session_id: shown.session_id, cwd: shown.cwd || this.cwd }, shown.session_id)
+    } catch (error) {
+      if (n + 1 === this.attaches && !this.reconnecting) this.fail(`could not follow ${label(shown)} again`, error)
+    }
+  }
+
   private async attachReply(request: Extract<Request, { type: "session.open" }>, n: number, carry?: string, shown?: (session: SessionInfo) => void) {
     await this.server.request(request, (reply) => {
       const id = reply.session.session_id
@@ -1049,7 +1081,7 @@ export class App {
       const behind = this.behind?.id === id ? this.behind : undefined
       if (n !== this.attaches) {
         // Not shown: kept, should this thread be asked for again (see `behind`).
-        if (!again) this.behind = { id, transcript: reply.transcript, events: [] }
+        if (!again) this.behind = { id, transcript: reply.transcript, later: [] }
         else if (!behind) this.behind = undefined
         return
       }
@@ -1062,7 +1094,11 @@ export class App {
         this.kept(reply.session)
       } else if (again && behind) {
         this.show(reply.session, behind.transcript, carry)
-        for (const event of behind.events) this.follow(event)
+        for (const later of behind.later) {
+          if ("event" in later) this.follow(later.event)
+          else this.piece(later.ui)
+        }
+        this.changed()
       } else this.show(reply.session, reply.transcript, carry)
       shown?.(reply.session)
     })
@@ -1177,7 +1213,7 @@ export class App {
     // `pasteRest`). Not before: a card, popup or form of the thread left
     // would take them, and a dropped file would be named from its folder.
     let early: Input[] = []
-    if (since && left && left.session_id !== session.session_id) {
+    if (since && left && left.session_id !== session.session_id && this.keysToInput()) {
       const resting = this.burst.resting(this.now())
       early = this.burst.cut(this.now())
       if (!resting) this.pasteFor = { id: session.session_id, label: label(session), drop: false }
@@ -1188,7 +1224,10 @@ export class App {
     if (left && left.session_id !== session.session_id && !keeps && !since) {
       // A paste's rest already coming stays with the thread it began in.
       const resting = this.burst.resting(this.now())
-      this.give(this.burst.cut(this.now()))
+      const cut = this.burst.cut(this.now())
+      this.give(cut)
+      const head = cut.find((input) => "paste" in input && !input.rest)
+      if (head && "paste" in head) this.cutHead = { id: left.session_id, text: head.paste }
       if (!resting) this.pasteFor = { id: left.session_id, label: label(left), drop: this.front() !== "input" }
     }
     // Popups belong to the chat they were opened on: a box left open would
@@ -1217,10 +1256,17 @@ export class App {
     // matched against this thread's list, once it comes.
     if (!rejoin) this.commands = []
     const switched = rejoin ? undefined : this.unpark(before, session.session_id, carrying, since)
+    // The same thread again while it stayed on screen (an attach overtaken
+    // moved the connection away meanwhile): it keeps where it was scrolled
+    // and what was unfolded, as if parked. Not after a drop.
+    const stayed = rejoin && !this.reconnecting ? { scroll: this.scroll.save(this.transcript.changes), expanded: new Set(this.expanded), marks: this.transcript.marks() } : undefined
     for (const input of early) {
       if ("key" in input) this.composer.insert(input.key.char ?? "")
       else if (input.rest) this.pasteRest(input.paste)
-      else this.pasteInput(input.paste)
+      else {
+        this.pasteInput(input.paste)
+        this.cutHead = { id: session.session_id, text: input.paste }
+      }
     }
     // The server replays the session's status and panel pieces after the reply.
     this.segments.clear()
@@ -1243,23 +1289,24 @@ export class App {
     for (const event of transcript) this.follow(event, false)
     const parked = switched?.parked
     this.transcript.putOwn(own ?? parked?.own ?? [])
-    if (parked) {
+    const view = parked ?? stayed
+    if (view) {
       const marks = this.transcript.marks()
-      const was = parked.marks
+      const was = view.marks
       // The first item seen that the replay lacks: the server keeps no
       // thought cut off short. Every one after it moved up a place.
       const lost = was.findIndex((mark, i) => marks[i] === undefined || markKind(marks[i]!) !== markKind(mark))
       if (lost === -1) {
-        this.expanded = parked.expanded
+        this.expanded = view.expanded
         // More items, or one grew (a reply, any tool's output).
         const came = marks.length > was.length || was.some((mark, i) => marks[i] !== mark)
-        this.scroll.restore(parked.scroll, came, this.transcript.changes)
+        this.scroll.restore(view.scroll, came, this.transcript.changes)
       } else {
         // Only the items before it are where they were: they stay unfolded,
         // and the view follows the bottom rather than show another row.
         const at = this.transcript.serverAt(lost)
         // A folded batch's key is `batchKey` of its first item.
-        this.expanded = new Set([...parked.expanded].filter((key) => (key >= 0 ? key : -key - 1) < at))
+        this.expanded = new Set([...view.expanded].filter((key) => (key >= 0 ? key : -key - 1) < at))
       }
     }
     if (!session.busy) {
@@ -1303,9 +1350,19 @@ export class App {
       asked.empty &&
       asked.puts === this.puts &&
       this.editing === undefined &&
-      // A paste's rest held is the thread its start went to's, not typed since.
-      (this.composer.draft() !== undefined || (this.burst.deadline() !== undefined && !this.burst.resting(this.now())))
+      // A sent message recalled with Up since is for that thread too; a
+      // paste's rest held is the thread its start went to's, not typed since.
+      (!this.composer.isEmpty() || (this.keysToInput() && this.burst.deadline() !== undefined && !this.burst.resting(this.now())))
     )
+  }
+
+  /**
+   * Keys go to the input: it is in front, or under a card while a thread
+   * opens. Not the picker, a list or a view: what is typed there stays there.
+   */
+  private keysToInput(): boolean {
+    const front = this.front()
+    return front === "input" || front.startsWith("card:")
   }
 
   /** The user asked for another thread, which has not opened yet. */
@@ -1327,15 +1384,33 @@ export class App {
    */
   private takeAside(): Aside | undefined {
     const now = this.now()
-    this.give(this.burst.cut(now))
-    // The rest of a paste still coming goes with what is set aside, not into the input shown (see `pasteRest`).
     const id = `aside:${++this.asides}`
+    // Keys paste detection holds were typed for that thread too: they go
+    // with the rest, not to a card of the thread shown.
+    const cut = this.burst.cut(now)
+    if (!this.keysToInput()) this.give(cut)
+    else for (const input of cut) {
+      if ("key" in input) this.composer.insert(input.key.char ?? "")
+      else if (input.rest) this.pasteRest(input.paste)
+      else {
+        this.pasteInput(input.paste)
+        this.cutHead = { id, text: input.paste }
+      }
+    }
+    // The rest of a paste still coming goes with what is set aside, not into the input shown (see `pasteRest`).
     const want = this.asked?.want
     const known = want === undefined ? undefined : this.threads.get(want)
     const where = want === undefined ? "a new chat" : known ? label(known) : (this.parked.get(want)?.label ?? want)
     if (this.burst.resting(now)) this.pasteFor = { id, label: where, drop: false }
     const draft = this.composer.draft()
-    if (!draft) return undefined
+    if (!draft) {
+      // A sent message recalled and not edited: still in history, and not for the thread shown.
+      if (this.composer.recalling()) {
+        this.composer.clear()
+        this.pickedForClaude = undefined
+      }
+      return undefined
+    }
     // A recalled message's pick too, kept while its arguments are typed.
     const picked = this.pickedForClaude ?? this.composer.recalledPick()
     // A kept draft recalled into the input is set aside now, not also kept as it was.
@@ -1548,7 +1623,7 @@ export class App {
     // by a later one opened.
     if (message.session_id !== this.session?.session_id) {
       // The thread the connection is on, not shown yet: kept for when it is (see `behind`).
-      if (message.session_id === this.behind?.id) this.behind.events.push(message.event)
+      if (message.session_id === this.behind?.id) this.behind.later.push({ event: message.event })
       return
     }
     this.follow(message.event)
@@ -1672,8 +1747,12 @@ export class App {
       this.piece(message)
       return this.changed()
     }
-    // Pieces of a thread this window is not on.
-    if (id && id !== this.session?.session_id) return
+    // Pieces of a thread this window is not on. The thread the connection
+    // is on, not shown yet: kept for when it is (see `behind`).
+    if (id && id !== this.session?.session_id) {
+      if (id === this.behind?.id) this.behind.later.push({ ui: message })
+      return
+    }
     this.piece(message)
     this.changed()
   }
@@ -1936,6 +2015,8 @@ export class App {
   /** Hands on inputs; also tells the screen when keys are held, so it ticks them in when due. */
   private give(inputs: Input[]) {
     for (const input of inputs) {
+      // The user's own input: a paste cut short before is over.
+      if (!("paste" in input && input.rest)) this.cutHead = undefined
       if ("key" in input) this.key(input.key)
       else if (input.rest) this.pasteRest(input.paste)
       else this.paste(input.paste)
@@ -1962,7 +2043,9 @@ export class App {
     // It went to an approval's input, a card or a list: so does its rest,
     // which is dropped, also once the window is back on its thread.
     if (to.drop) return
+    const head = this.cutHead?.id === to.id ? this.cutHead : undefined
     if (to.id === this.session?.session_id) {
+      if (this.editing === undefined && this.restOfPath(this.composer, head, text, true)) return this.changed()
       // A card or a list came up in front of its input since: the rest
       // still goes into the input under it, not to what is in front.
       if (this.front() === "input" || this.editing !== undefined) return here()
@@ -1975,7 +2058,7 @@ export class App {
     const composer = new Composer()
     const was = parked?.draft ?? stray?.draft
     if (was) composer.restore(was)
-    composer.paste(text)
+    if (!this.restOfPath(composer, head, text, false)) composer.paste(text)
     const draft = composer.draft()
     if (!draft) return
     if (parked) parked.draft = draft
@@ -1985,6 +2068,31 @@ export class App {
     } else if (to.id.startsWith("aside:")) {
       this.putBack(draft, to.label, false, undefined, undefined, `The rest of a paste for ${to.label}, which is not shown, was not sent.`, to.id)
     } else this.putBack(draft, to.label, true, undefined, to.id)
+  }
+
+  /**
+   * The rest of a paste cut short goes into `composer` after `head`, what
+   * went in before the cut: if together they are an image's path (or with
+   * `files`, another file's), that start is taken back out and the whole
+   * is pasted as a file. False if not, and `head` grows by the rest.
+   */
+  private restOfPath(composer: Composer, head: { text: string } | undefined, text: string, files: boolean): boolean {
+    if (!head) return false
+    const whole = head.text + text
+    const file = pastedPath(whole)
+    if (!file || (!files && file.kind !== "image") || !composer.unpaste(head.text)) {
+      head.text = whole
+      return false
+    }
+    this.cutHead = undefined
+    if (files) {
+      this.pasteInput(whole)
+      return true
+    }
+    const image = readImage(file.path)
+    if (typeof image === "string") this.showToast(image)
+    else composer.attach(image)
+    return true
   }
 
   paste(text: string) {
@@ -2686,7 +2794,8 @@ export class App {
     // The draft stays until the thread is open again.
     if (this.reconnecting) return this.showToast("Reconnecting to h7-server: send once it is back")
     // A thread on its way is where what is typed now goes: not the one still shown.
-    if (this.editing === undefined && this.attaching.size > 0) return this.showToast("Opening the thread: send once it is shown")
+    // Nor is an approval of the thread shown answered meanwhile.
+    if (this.attaching.size > 0) return this.showToast(this.editing === undefined ? "Opening the thread: send once it is shown" : "Opening the thread: answer once it is shown")
     // One too large would never reach the server: it stays in the input.
     if (this.editing === undefined) {
       const message = this.composer.message()

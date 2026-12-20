@@ -378,6 +378,26 @@ describe("paste detection", () => {
     expect(out.map((input) => ("paste" in input ? input.paste : "")).join("")).toBe("def\r")
   })
 
+  // The rest can come one key at a time, 65 ms apart: no chunk of it is
+  // fast. Its Enter must still not send the input of the thread switched to.
+  test("an Enter ending a run of keys right after a switch does not send", () => {
+    for (const keys of [["d"], ["x", "d"]]) {
+      const burst = new Burst()
+      for (const [at, c] of [[0, "a"], [1, "b"], [2, "c"]] as const) burst.key(char(c), at)
+      expect(burst.cut(3)).toEqual([{ paste: "abc" }])
+      const out: Input[] = []
+      let at = 3
+      for (const c of keys) {
+        at += 65
+        out.push(...burst.tick(at), ...burst.key(char(c), at))
+      }
+      at += 65
+      out.push(...burst.tick(at), ...burst.key(key("enter"), at), ...burst.tick(at + 1000))
+      expect(out.some((input) => "key" in input && input.key.name === "enter")).toBe(false)
+      expect(out.at(-1)).toEqual({ paste: "\r", rest: true })
+    }
+  })
+
   // The timer that hands on held keys ran late, or not at all, before the
   // next key came: each key must come out as if it had run on time.
   test("a paste's rest goes on when the timer ran late", () => {

@@ -186,14 +186,16 @@ export class Composer {
   /**
    * Replaces the text. The same text again (a `/` menu pick of the command
    * it holds) is still the draft it was: a failed send put back and sent
-   * so again is one message in recall.
+   * so again is one message in recall, and a kept draft recalled and sent
+   * so is sent (see `recalledKept`).
    */
   set(text: string) {
     const same = text.length > 0 && text === this._text
+    const entry = this.recall === undefined ? this.recalled : this.sent[this.recall]
     this._text = text
     this.cursor = text.length
     this.recall = undefined
-    this.recalled = undefined
+    this.recalled = same ? entry : undefined
     this.recallPick = undefined
     this.pastes = []
     if (!same) this.origin = undefined
@@ -451,6 +453,16 @@ export class Composer {
     // The chip first: the edit sees the message with its pasted text.
     this.pastes.push({ label, text })
     this.insert(label)
+  }
+
+  /** Takes `raw` back out if it is the text right before the cursor (a paste whose rest came later). */
+  unpaste(raw: string): boolean {
+    const text = normalize(raw)
+    if (!text || !this._text.slice(0, this.cursor).endsWith(text)) return false
+    this._text = this._text.slice(0, this.cursor - text.length) + this._text.slice(this.cursor)
+    this.cursor -= text.length
+    this.edited()
+    return true
   }
 
   insert(raw: string) {

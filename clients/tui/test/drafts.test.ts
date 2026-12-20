@@ -29,6 +29,8 @@ const user = (text: string): Event => ({ kind: "user", text })
  */
 function fake() {
   const runs: Record<string, unknown>[] = []
+  /** The thread each `session.open` named, `new` for a new chat. */
+  const opens: string[] = []
   const approvals: Record<string, unknown>[] = []
   const sends: { request: Record<string, unknown>; settle: (error?: Error) => void }[] = []
   const transcripts: Record<string, Event[]> = {}
@@ -69,6 +71,7 @@ function fake() {
         // A stored chat named by its id (`c-<thread>`) opens that thread.
         const chat = typeof r.chat_id === "string" && r.chat_id.startsWith("c-") ? r.chat_id.slice(2) : undefined
         const asked = (r.session_id as string | undefined) ?? chat
+        opens.push(asked ?? "new")
         const redirected = asked !== undefined && ended.has(asked) && hold.redirect
         if (asked && ended.has(asked) && !redirected) {
           const error = Object.assign(new Error("no such session"), { code: "not_found" })
@@ -124,7 +127,7 @@ function fake() {
   /** What the clipboard read gives: settable by a test. */
   const clip = { read: async (): Promise<Uint8Array | undefined> => undefined }
   const app = new App(server, { cwd: "/w", version: "0.1.0", now: () => clock, clipboard: () => clip.read() })
-  return { app, sends, runs, approvals, transcripts, held, hold, end, emit, full, advance, commandsFor, clip, cwds, busy, ui }
+  return { app, sends, runs, approvals, transcripts, held, hold, end, emit, full, advance, commandsFor, clip, cwds, busy, ui, opens }
 }
 
 /** The texts of the notices shown. */
@@ -2530,8 +2533,8 @@ test("a send that fails while another thread opens does not take in what is type
   }
 })
 
-test("a stored chat asked for twice before it opens shows its transcript and where it was scrolled", async () => {
-  const { app, transcripts, hold, held, emit } = fake()
+test("a thread asked for by chat id, then by its id, before it opens shows its transcript, pieces and where it was scrolled", async () => {
+  const { app, transcripts, hold, held, emit, ui } = fake()
   transcripts.s2 = Array.from({ length: 50 }, (_, i) => user(`line ${i}`))
   await app.loadUi()
   await app.openSession("s2")
@@ -2540,17 +2543,41 @@ test("a stored chat asked for twice before it opens shows its transcript and whe
   await app.openSession("s1")
   hold.holdOpen = true
   const first = app.open("c-s2")
-  const second = app.open("c-s2")
+  const second = app.openSession("s2")
   await waitFor(() => held.opens.length === 2, "both opens")
   held.opens.shift()!()
   await first
-  // What comes for it before the second reply is shown too.
+  // What comes for it before the second reply is shown too: events and the scripts' pieces.
   emit("s2", user("line 50"))
+  ui({ type: "ui", ui_id: "u1", session_id: "s2", piece: { kind: "status", key: "k", text: "on" } })
+  ui({ type: "ui", ui_id: "u2", session_id: "s2", piece: { kind: "panel", key: "p", title: "P", lines: [[{ text: "x" }]] } })
   held.opens.shift()!()
   await second
   expect(app.session?.session_id).toBe("s2")
   expect(app.transcript.items.filter((item) => item.kind === "user").length).toBe(51)
   expect(app.scroll.window(100, 10)).toBe(60)
+  expect(app.segments.has("k")).toBe(true)
+  expect(app.panels.has("p")).toBe(true)
+})
+
+test("a stored chat asked for twice before it opens keeps what was typed for it", async () => {
+  const { app, hold, held } = fake()
+  await app.loadUi()
+  await app.openSession("s2")
+  await app.openSession("s1")
+  hold.holdOpen = true
+  const first = app.open("c-s2")
+  await waitFor(() => held.opens.length === 1, "the open")
+  type(app, "for s2")
+  const second = app.open("c-s2")
+  await Bun.sleep(5)
+  expect(held.opens.length).toBe(1)
+  held.opens.shift()!()
+  await first
+  await second
+  expect(app.session?.session_id).toBe("s2")
+  expect(app.composer.text()).toBe("for s2")
+  expect(notices(app)).toEqual([])
 })
 
 test("a script's text in the input while a thread opens keeps what was typed for that thread", async () => {
@@ -2667,4 +2694,191 @@ test("a notice of the window's own after a streaming answer does not stop it sho
   expect(app.transcript.items.map((item) => item.kind)).toEqual(["assistant", "notice"])
   emit("s1", { kind: "text_delta", text: " there" } as Event)
   expect(app.activity()).toBe("Writing")
+})
+
+test("a sent message recalled while a thread opens that does not open is not left to send to the thread shown", async () => {
+  const { app, sends, hold, held, end, advance } = fake()
+  await app.openSession("s2")
+  type(app, "for s2")
+  app.composer.attach(png("S2"))
+  press(app, "enter")
+  await waitFor(() => sends.length === 1, "the send")
+  sends[0]!.settle()
+  await app.openSession("s1")
+  end("s2", false)
+  hold.holdOpen = true
+  const opening = app.openSession("s2").catch(() => {})
+  press(app, "up")
+  expect(app.composer.text()).toBe("for s2[Image #1]")
+  held.opens.shift()!()
+  await opening
+  expect(app.session?.session_id).toBe("s1")
+  expect(app.composer.text()).toBe("")
+  advance(GUARD_MS)
+  press(app, "enter")
+  await Bun.sleep(5)
+  expect(sends.length).toBe(1)
+  // Still in history.
+  press(app, "up")
+  expect(app.composer.text()).toBe("for s2[Image #1]")
+})
+
+test("a card of another thread with the same request id waits out its guard", async () => {
+  const { app, transcripts, busy, advance } = fake()
+  const ask = (command: string): Event => ({ kind: "approval_needed", request_id: "1", tool: "Bash", input: { command } })
+  transcripts.s1 = [ask("ls")]
+  transcripts.s2 = [ask("rm -rf build")]
+  busy.add("s1")
+  busy.add("s2")
+  await app.openSession("s1")
+  advance(GUARD_MS)
+  expect(app.guardLeft()).toBe(0)
+  await app.openSession("s2")
+  expect(app.cards.length).toBe(1)
+  expect(app.guardLeft()).toBeGreaterThan(0)
+})
+
+test("an approval's input being edited is not answered while a thread opens", async () => {
+  const { app, approvals, hold, held, advance } = fake()
+  await app.openSession("s2")
+  await app.openSession("s1")
+  app.cards.push(approval())
+  app.changed()
+  advance(GUARD_MS)
+  press(app, char("e"))
+  expect(app.editing).toBe("r1")
+  hold.holdOpen = true
+  const opening = app.openSession("s2")
+  advance(GUARD_MS)
+  press(app, "enter")
+  await Bun.sleep(5)
+  expect(approvals).toEqual([])
+  held.opens.shift()!()
+  await opening
+})
+
+test("a thread that does not open after one it overtook leaves the connection on the thread shown", async () => {
+  const { app, hold, held, end, opens, emit } = fake()
+  await app.openSession("s3")
+  await app.openSession("s2")
+  await app.openSession("s1")
+  end("s3", false)
+  hold.holdOpen = true
+  const b = app.openSession("s2").catch(() => {})
+  const c = app.openSession("s3").catch(() => {})
+  await waitFor(() => held.opens.length === 2, "both opens")
+  hold.holdOpen = false
+  held.opens.shift()!()
+  held.opens.shift()!()
+  await b
+  await c
+  await waitFor(() => opens.at(-1) === "s1", "the shown thread asked for again")
+  await Bun.sleep(5)
+  expect(app.session?.session_id).toBe("s1")
+  emit("s1", user("live"))
+  expect(app.transcript.items.some((item) => item.kind === "user" && item.text === "live")).toBe(true)
+})
+
+test("the chat picker's filter typed while a thread opens stays in the picker", async () => {
+  const { app, hold, held, advance } = fake()
+  await app.openSession("s2")
+  await app.openSession("s1")
+  hold.holdOpen = true
+  const opening = app.openSession("s2")
+  await app.openChatPicker()
+  app.input(char("x"))
+  app.input(char("y"))
+  held.opens.shift()!()
+  await opening
+  advance(1000)
+  app.tick()
+  expect(app.session?.session_id).toBe("s2")
+  expect(app.composer.text()).toBe("")
+  expect(app.picker?.picker.filter).toBe("xy")
+})
+
+test("keys still held when a thread asked for opens as another are set aside with what was typed", async () => {
+  const { app, hold, held, end, advance } = fake()
+  await app.openSession("s2")
+  await app.openSession("s1")
+  app.cards.push(approval())
+  app.changed()
+  advance(GUARD_MS)
+  end("s2", false)
+  hold.redirect = true
+  hold.holdOpen = true
+  const opening = app.openSession("s2")
+  type(app, "ab")
+  app.input(char("c"))
+  held.opens.shift()!()
+  await opening
+  expect(app.session?.session_id).not.toBe("s2")
+  advance(1000)
+  app.tick()
+  expect(app.draft()).toContain("abc")
+})
+
+test("an overtaken switch back to the thread shown keeps where it was scrolled and what was unfolded", async () => {
+  const { app, transcripts, hold, held } = fake()
+  transcripts.s1 = Array.from({ length: 50 }, (_, i) => user(`line ${i}`))
+  await app.openSession("s2")
+  await app.openSession("s1")
+  app.scroll.window(100, 10)
+  app.scroll.by(-30)
+  app.expanded.add(3)
+  hold.holdOpen = true
+  const b = app.openSession("s2")
+  const a = app.openSession("s1")
+  await waitFor(() => held.opens.length === 2, "both opens")
+  held.opens.shift()!()
+  held.opens.shift()!()
+  await b
+  await a
+  expect(app.session?.session_id).toBe("s1")
+  expect(app.scroll.window(100, 10)).toBe(60)
+  expect(app.expanded.has(3)).toBe(true)
+})
+
+test("a kept draft brought back with Up and sent through the / menu is no longer kept", async () => {
+  const { app, end, runs } = fake()
+  await app.openSession("s2")
+  await waitFor(() => app.commands.length === 2, "the commands")
+  type(app, "/status")
+  await app.openSession("s1")
+  end("s2")
+  expect(app.draft()).toContain("/status")
+  await waitFor(() => app.commands.length === 2, "the commands")
+  press(app, "up")
+  expect(app.composer.text()).toBe("/status")
+  type(app, " ")
+  press(app, "backspace")
+  expect(app.menu()).toBeDefined()
+  press(app, "enter")
+  await waitFor(() => runs.length === 1, "the command")
+  expect(app.draft()).toBe("")
+})
+
+test("an image dropped as keys while a thread opens is attached, though the switch cut it in two", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "h7-drop-"))
+  try {
+    const path = join(dir, "shot.png")
+    writeFileSync(path, new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]))
+    const { app, hold, held, advance } = fake()
+    await app.openSession("s2")
+    await app.openSession("s1")
+    hold.holdOpen = true
+    const opening = app.openSession("s2")
+    const half = Math.floor(path.length / 2)
+    for (const c of path.slice(0, half)) app.input(char(c))
+    held.opens.shift()!()
+    await opening
+    for (const c of path.slice(half)) app.input(char(c))
+    advance(1000)
+    app.tick()
+    expect(app.session?.session_id).toBe("s2")
+    expect(app.composer.images().length).toBe(1)
+    expect(app.composer.text()).toBe("[Image #1]")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
