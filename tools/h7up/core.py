@@ -35,6 +35,7 @@ import errno
 import hashlib
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -55,6 +56,11 @@ STATE_VERSION = 1
 STOP_TIMEOUT = 30.0
 #: Seconds a new build's ``h7-server`` has for each step of its self-test.
 SELF_TEST_TIMEOUT = 30.0
+#: What ``h7-server --self-test`` prints last when it passed.
+SELF_TEST_OK = re.compile(r"h7-server (\S+): self-test ok")
+#: A version as ``h7 --version`` and ``h7-server --version`` print it
+#: (0.5.0, 0.5.0-rc.1, 0.5.0+testkit).
+VERSION = re.compile(r"(\d+\.\d+\.\d+)([-+]\S*)?")
 #: Seconds an update waits for another one in the same home to finish.
 UPDATE_LOCK_TIMEOUT = 300.0
 #: The exit code a self-tested ``h7-server`` that was stopped gets on Windows
@@ -343,8 +349,9 @@ class System:
         # exited by itself (a crash) fails.
         if listened and killed:
             return True, "an h7-server without --self-test listened in a temporary home"
-        if proc.returncode == 0 and "self-test ok" in said:
-            return True, said.splitlines()[-1]
+        last = said.splitlines()[-1].strip() if said else ""
+        if proc.returncode == 0 and SELF_TEST_OK.fullmatch(last):
+            return True, last
         if proc.returncode is None:
             return False, f"it could not be stopped (process {proc.pid})"
         if timed_out:
@@ -704,8 +711,11 @@ class Home:
             raise Failure(f"the build did not make {', '.join(missing)} in {staged}")
 
     def adopt(self, staged: Path, build: Build) -> str:
-        """Moves a finished build into ``versions/<name>``. When that is
-        the version in use, use ``adopt_tested``."""
+        """Moves a finished build into ``versions/<name>``. A folder there
+        already is first moved aside, and put back when the new one cannot
+        take its place (a file Windows holds): it is never left half
+        deleted. When that is a version kept (in use, previous), use
+        ``adopt_tested``."""
         self.check_whole(staged)
         (staged / "build.json").write_text(
             json.dumps(
@@ -716,9 +726,30 @@ class Home:
             encoding="utf-8",
         )
         target = self.folder(build.name)
+        aside = None
         if target.exists():
-            shutil.rmtree(target)
-        _replace_folder(staged, target)
+            aside = self.versions / f".discarded-{uuid.uuid4().hex[:8]}"
+            try:
+                _replace_folder(target, aside)
+            except OSError as e:
+                raise Failure(f"cannot move {target} aside to replace it: {e}. It was left as it was.") from e
+        try:
+            _replace_folder(staged, target)
+        except OSError as e:
+            if aside is None:
+                raise
+            try:
+                _replace_folder(aside, target)
+            except OSError as again:
+                raise Failure(
+                    f"cannot put the new {build.name} in {target} ({e}), nor the old one back "
+                    f"({again}): the old one is in {aside}"
+                ) from e
+            raise Failure(f"cannot put the new {build.name} in {target}: {e}. The old one was put back.") from e
+        if aside is not None:
+            # What is left (a file Windows will not delete yet) goes with
+            # the next prune.
+            shutil.rmtree(aside, ignore_errors=True)
         return build.name
 
     def in_use(self) -> Optional[str]:
@@ -960,7 +991,7 @@ def self_test(
     not in ``versions/<name>``, and left to the caller when it fails."""
     where = folder or home.folder(name)
     server = system.tool(where, "h7-server")
-    old = home.in_use() or state.current or replacing
+    old = state.current or home.in_use() or replacing
     say(f"self-testing {name}")
     # Not the build's fault: it is kept, and tried again next time.
     try:
@@ -971,13 +1002,21 @@ def self_test(
         ) from e
     passed = False
     try:
-        detail = _version_fails(system, server, "h7-server", tmp)
+        server_version, detail = _version_of(system, server, "h7-server", tmp)
         if detail is None:
-            detail = _version_fails(system, system.tool(where, "h7"), "h7", tmp)
+            h7_version, detail = _version_of(system, system.tool(where, "h7"), "h7", tmp)
+            # Built together, from one Cargo.toml version (a nightly's or
+            # preview's name adds to it, which neither prints).
+            if detail is None and _release_of(h7_version) != _release_of(server_version):
+                detail = f"its h7 is {h7_version} and its h7-server {server_version}"
         if detail is None and not (where / "h7up" / "__main__.py").is_file():
             detail = f"it has no {Path('h7up', '__main__.py')}, which `h7 update` runs"
         if detail is None:
             passed, detail = system.self_test(server, SELF_TEST_TIMEOUT, tmp)
+            said = SELF_TEST_OK.fullmatch(detail)
+            if passed and said and _release_of(said.group(1)) != _release_of(server_version):
+                passed = False
+                detail = f"`h7-server --version` said {server_version}, and its self-test {said.group(1)}"
     except ScratchError as e:
         raise Failure(f"cannot self-test {name}: {e}. Nothing was switched: H7 stays on {old}.") from e
     finally:
@@ -993,25 +1032,35 @@ def self_test(
     raise Failure(f"{name} failed its self-test ({detail}). Nothing was switched: H7 stays on {old}.")
 
 
-def _version_fails(system: System, program: list[str], what: str, tmp: Path) -> Optional[str]:
+def _version_of(system: System, program: list[str], what: str, tmp: Path) -> tuple[str, Optional[str]]:
     """Runs ``<what> --version`` of a build being self-tested, in the
     temporary home (one that does not know --version may start a server,
     which must not start in the user's home), its output written in
-    ``tmp``. Returns what went wrong, or None when it said ``<what>
-    <version>``. Raises ``ScratchError`` when ``tmp`` takes no output."""
+    ``tmp``. Returns the version it said (only ``<what> <version>``
+    counts), and what went wrong instead (None when nothing did). Raises
+    ``ScratchError`` when ``tmp`` takes no output."""
     try:
         done = system.run(
             program + ["--version"], timeout=SELF_TEST_TIMEOUT, env=system.scratch_env(tmp), scratch=tmp
         )
     except subprocess.TimeoutExpired:
-        return f"`{what} --version` did not answer within {SELF_TEST_TIMEOUT:g} seconds"
+        return "", f"`{what} --version` did not answer within {SELF_TEST_TIMEOUT:g} seconds"
     except OSError as e:
-        return f"cannot run {what}: {e}"
+        return "", f"cannot run {what}: {e}"
     printed = (done.stdout or "").strip()
-    if done.returncode == 0 and printed.startswith(what + " "):
-        return None
+    words = printed.split(" ")
+    if done.returncode == 0 and len(words) == 2 and words[0] == what and VERSION.fullmatch(words[1]):
+        return words[1], None
+    if done.returncode == 0:
+        return "", f"`{what} --version` did not say its version: {printed or '(nothing)'}"
     said = (done.stderr or "").strip() or printed or f"exit code {done.returncode}"
-    return f"`{what} --version` failed: {said}"
+    return "", f"`{what} --version` failed: {said}"
+
+
+def _release_of(version: str) -> str:
+    """The X.Y.Z of a version ``VERSION`` matches."""
+    found = VERSION.fullmatch(version)
+    return found.group(1) if found else version
 
 
 def refresh(home: Home, state: State) -> None:
@@ -1033,9 +1082,11 @@ def refresh(home: Home, state: State) -> None:
 
 
 def replaces_in_use(home: Home, state: State, name: str) -> bool:
-    """Whether ``versions/<name>`` is the folder of the version in use."""
-    in_use = home.in_use() or state.current
-    return in_use is not None and _same_folder(home.folder(name), home.folder(in_use))
+    """Whether ``versions/<name>`` is the folder of the version in use:
+    the one ``current`` names, or ``install.json`` (they differ after a
+    switch that stopped half way, and the server may run from either)."""
+    in_use = {v for v in (home.in_use(), state.current) if v}
+    return any(_same_folder(home.folder(name), home.folder(v)) for v in in_use)
 
 
 def adopt_tested(
@@ -1049,19 +1100,22 @@ def adopt_tested(
     stopper: Optional[Path] = None,
 ) -> tuple[str, bool]:
     """Moves a finished build in ``staged`` into ``versions/<name>``
-    (``Home.adopt``). When that is the folder of the version in use, which
-    a switch to it would not test, it is self-tested in ``staged`` first:
-    one that fails never takes the place of the version in use. Then the
-    server, which may run from that folder, is stopped (see
-    ``stop_server``; the h7 in ``staged`` stops it when that folder has
-    none) before the folder is replaced: one that does not stop leaves it
-    as it was. Returns its name, and whether it took that place (then pass
-    it to ``switch`` as ``fresh``). Under the update lock."""
-    if not replaces_in_use(home, state, build.name):
+    (``Home.adopt``). When it replaces a folder there (the version in use,
+    which a switch to it would not test, or one kept to roll back to), it
+    is self-tested in ``staged`` first: one that fails never takes the
+    place of a version kept. Over the version in use, the server, which
+    may run from that folder, is then stopped (see ``stop_server``; the h7
+    in ``staged`` stops it when that folder has none) before the folder is
+    replaced: one that does not stop leaves it as it was. Returns its
+    name, and whether it was self-tested and put in place (then pass it to
+    ``switch`` as ``fresh``). Under the update lock."""
+    in_use = replaces_in_use(home, state, build.name)
+    if not in_use and not home.folder(build.name).exists():
         return home.adopt(staged, build), False
     home.check_whole(staged)
     self_test(home, state, build.name, system, say, folder=staged)
-    stop_server(home, system, say, timeout, stopper or staged)
+    if in_use:
+        stop_server(home, system, say, timeout, stopper or staged)
     return home.adopt(staged, build), True
 
 
@@ -1087,8 +1141,11 @@ def switch(
 ) -> None:
     """Self-tests ``name`` when it replaces another version, then stops the
     server, points ``bin/`` at ``name``, keeps the version it replaces as the
-    previous one and deletes the others. ``replacing`` is the version in use
-    when the home records none (an unpacked archive H7 runs from).
+    previous one and deletes the others. The version it replaces is the one
+    ``install.json`` records (written last: a ``current`` that names
+    another is a switch that stopped half way, and is done again), else
+    the one ``current`` names, else ``replacing``: the version in use when
+    the home records none (an unpacked archive H7 runs from).
     ``fresh``: the folder of ``name`` was just put in place, self-tested
     already (``adopt_tested``), so the server is stopped even when ``name``
     is the version in use. It holds the home's update lock throughout."""
@@ -1110,12 +1167,21 @@ def _switch(
     # Read again under the lock: another update may have switched since
     # ``state`` was read, and its previous version must not be lost.
     refresh(home, state)
-    old = home.in_use() or state.current or replacing
+    pointer = home.in_use()
+    old = state.current or pointer or replacing
     if old and old != name and not fresh:
-        self_test(home, state, name, system, say, replacing)
+        try:
+            self_test(home, state, name, system, say, replacing)
+        except Failure:
+            # After a switch that stopped half way, ``bin/`` goes back to
+            # the version it says H7 stays on.
+            if pointer is not None and pointer != old and home.complete(old):
+                home.link(old)
+            raise
     # The version in use already (another update switched to it while
-    # this one waited): its server keeps running.
-    stopped = old != name or fresh
+    # this one waited): its server keeps running. Unless a switch away
+    # from it stopped half way: then its server may be another's.
+    stopped = old != name or fresh or (pointer is not None and pointer != name)
     if stopped:
         stop_server(home, system, say, timeout, stopper)
     home.link(name)

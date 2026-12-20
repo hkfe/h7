@@ -24,6 +24,8 @@ A plugin error shows in the chat and never stops H7. To turn a plugin off, list 
 
 `h7 update` refuses a clone with uncommitted changes or unpushed commits, and changes nothing: commit or move them, then update again. `h7 update --rollback` goes back to the previous version.
 
+`<version> failed its self-test (...). Nothing was switched` means the new version did not start: H7 stays on the version it had, which keeps working. The reason is in the parentheses. Run `h7 update` again later (a fixed build may follow), or report it with that message. `another h7 update in <home> did not finish` means another update held the H7 home for 5 minutes: let it finish, then try again.
+
 ## Reporting a problem
 
 `/version` shows H7's version, the system and the chat's state: include it. `h7 plugin install dispatch`, then `/dispatch <what went wrong>`, writes an issue from your report and scrubbed debug details, asks once, and files it on `hkfe/h7` with your own `gh`. Or open an issue on [GitHub](https://github.com/hkfe/h7/issues).

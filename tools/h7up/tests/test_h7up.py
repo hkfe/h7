@@ -54,15 +54,16 @@ FAKE_BUILD = textwrap.dedent(
 # Stand-ins for h7 and h7-server: argv is <version folder> <command...>.
 FAKE_H7 = textwrap.dedent(
     """\
-    import os, sys
+    import os, re, sys
     from pathlib import Path
     folder, args = Path(sys.argv[1]), sys.argv[2:]
     if args == ["--version"]:
-        # Not logged. "noh7" in the marker the build wrote fails it.
+        # Not logged. "noh7" in the marker the build wrote fails it. A
+        # marker that is no version is said as 0.2.0-<marker>.
         marker = (folder / ("h7" + (".exe" if os.name == "nt" else ""))).read_text().strip()
         if "noh7" in marker:
             sys.exit("h7: broken")
-        print("h7 " + marker)
+        print("h7 " + (marker if re.fullmatch(r"\\d+\\.\\d+\\.\\d+\\S*", marker) else "0.2.0-" + marker))
         sys.exit(0)
     with open(os.environ["FAKE_LOG"], "a") as log:
         log.write(f"h7 {' '.join(args)} {folder.name}\\n")
@@ -72,7 +73,8 @@ FAKE_H7 = textwrap.dedent(
     """
 )
 # The self-test (--version, --self-test) goes by the marker the build wrote
-# into h7-server: "noversion" fails --version, "deaf" fails --self-test,
+# into h7-server (it says the version its h7 says, with "-<marker>" when
+# they differ): "noversion" fails --version, "deaf" fails --self-test,
 # "hang" never ends, "noflag" ignores --version and starts serving its
 # H7_HOME (written to "version-saw.txt"), "olddies" is an older server that
 # listens and then exits by itself, and "old" is an older h7-server that does not know
@@ -82,17 +84,22 @@ FAKE_H7 = textwrap.dedent(
 # FAKE_SERVER, and a home is made in it (left there when it is killed).
 FAKE_SERVER = textwrap.dedent(
     """\
-    import json, os, sys, time
+    import json, os, re, sys, time
     from pathlib import Path
     folder, args = Path(sys.argv[1]), sys.argv[2:]
-    marker = (folder / ("h7-server" + (".exe" if os.name == "nt" else ""))).read_text().strip()
+    exe = ".exe" if os.name == "nt" else ""
+    marker = (folder / ("h7-server" + exe)).read_text().strip()
+    h7 = (folder / ("h7" + exe)).read_text().strip() if (folder / ("h7" + exe)).is_file() else marker
+    version = h7 if re.fullmatch(r"\\d+\\.\\d+\\.\\d+\\S*", h7) else "0.2.0-" + h7
+    if marker != h7:
+        version += "-" + marker
     if args == ["--version"]:
         if "noversion" in marker:
             sys.exit("h7-server: broken")
         if "noflag" in marker:
             Path(os.environ["FAKE_SERVER"]).with_name("version-saw.txt").write_text(os.environ["H7_HOME"])
             time.sleep(60)
-        print("h7-server " + marker)
+        print("h7-server " + version)
         sys.exit(0)
     if args[:1] == ["--self-test"]:
         scratch = Path(args[1])
@@ -111,7 +118,7 @@ FAKE_SERVER = textwrap.dedent(
         if "old" in marker or "hang" in marker:
             time.sleep(60)
         (scratch / "h7st-home").rmdir()
-        print("h7-server " + marker + ": self-test ok")
+        print("h7-server " + version + ": self-test ok")
         sys.exit(0)
     with open(os.environ["FAKE_LOG"], "a") as log:
         log.write(f"h7-server {' '.join(args)} {folder.name}\\n")
@@ -519,7 +526,7 @@ class UpdateTest(Case):
         w.push("two")
         self.assertEqual(w.run("update"), 0, w.text())
         tested = next(i for i, line in enumerate(w.out) if "self-test passed" in line)
-        self.assertIn("h7-server two: self-test ok", w.out[tested])
+        self.assertIn("h7-server 0.2.0-two: self-test ok", w.out[tested])
         self.assertLess(tested, w.out.index("stopping h7-server"))
 
     def test_a_build_that_fails_its_self_test_is_refused_and_the_old_one_kept(self):
@@ -985,10 +992,10 @@ class _QuietSystem(core.System):
         super().__init__({})
 
     def run(self, argv, *args, **kwargs):
-        return subprocess.CompletedProcess(argv, 0, f"{Path(argv[0]).stem} x\n", "")
+        return subprocess.CompletedProcess(argv, 0, f"{Path(argv[0]).stem} 0.1.0\n", "")
 
     def self_test(self, server, timeout, tmp):
-        return True, "self-test ok"
+        return True, "h7-server 0.1.0: self-test ok"
 
     def server_state(self, home):
         return "gone"
@@ -1124,14 +1131,14 @@ class PiecesTest(unittest.TestCase):
                     self.passes = passes
 
                 def run(self, argv, *args, **kwargs):
-                    return subprocess.CompletedProcess(argv, 0, f"{Path(argv[0]).stem} x\n", "")
+                    return subprocess.CompletedProcess(argv, 0, f"{Path(argv[0]).stem} 0.1.0\n", "")
 
                 def self_test(self, server, timeout, tmp):
                     if not self.passes:
                         probing.set()
                         b_waits.wait(10)
                         return False, "broken"
-                    return True, "self-test ok"
+                    return True, "h7-server 0.1.0: self-test ok"
 
                 def server_state(self, home):
                     return "gone"
@@ -1219,6 +1226,160 @@ class PiecesTest(unittest.TestCase):
             self.assertEqual(stop.call_count, 1)
             self.assertEqual(home.load().previous, ["A"])
             self.assertTrue(home.complete("A"))
+
+    def _home_with(self, tmp: str, *versions: str) -> core.Home:
+        home = core.Home(Path(tmp) / "home")
+        for v in versions:
+            home.folder(v).mkdir(parents=True)
+            make_build(home.folder(v))
+            (home.folder(v) / f"h7{EXE}").write_text(v)
+        return home
+
+    def test_a_switch_that_stopped_half_way_is_done_again_in_full(self):
+        # `current` was written (B), install.json was not (still A): the
+        # retry must self-test B, stop the server and keep A to go back to.
+        for passes in (True, False):
+            with self.subTest(passes=passes), tempfile.TemporaryDirectory() as tmp:
+                home = self._home_with(tmp, "A", "B")
+                home.link("A")
+                home.save(core.State(current="A"))
+                home.link("B")
+                tested = []
+
+                class Fake(_QuietSystem):
+                    def self_test(self, server, timeout, tmp):
+                        tested.append(server)
+                        return (True, "h7-server 0.1.0: self-test ok") if passes else (False, "broken")
+
+                with unittest.mock.patch.object(core, "stop_server") as stop:
+                    if passes:
+                        core.switch(home, home.load(), "B", Fake(), lambda _: None)
+                    else:
+                        with self.assertRaises(core.Failure) as caught:
+                            core.switch(home, home.load(), "B", Fake(), lambda _: None)
+                        self.assertIn("H7 stays on A", str(caught.exception))
+                self.assertEqual(len(tested), 1)
+                self.assertTrue(home.complete("A"))
+                if passes:
+                    self.assertEqual(stop.call_count, 1)
+                    self.assertEqual((home.in_use(), home.load().current, home.load().previous), ("B", "B", ["A"]))
+                else:
+                    self.assertEqual(stop.call_count, 0)
+                    # bin/ is back on the version it says H7 stays on.
+                    self.assertEqual((home.in_use(), home.load().current), ("A", "A"))
+
+    def test_a_version_kept_to_go_back_to_is_replaced_only_by_one_that_passes(self):
+        # A, the previous version, has no build.json: an install of A puts
+        # a new A in its place. One that fails its self-test must not.
+        for passes in (True, False):
+            with self.subTest(passes=passes), tempfile.TemporaryDirectory() as tmp:
+                home = self._home_with(tmp, "A", "B")
+                home.link("B")
+                state = core.State(current="B", previous=["A"])
+                home.save(state)
+                staged = home.staging()
+                make_build(staged)
+                (staged / f"h7{EXE}").write_text("new A")
+
+                class Fake(_QuietSystem):
+                    def self_test(self, server, timeout, tmp):
+                        return (True, "h7-server 0.1.0: self-test ok") if passes else (False, "broken")
+
+                if passes:
+                    self.assertEqual(core.adopt_tested(home, state, staged, core.Build("A", ""), Fake(), lambda _: None), ("A", True))
+                    self.assertEqual((home.folder("A") / f"h7{EXE}").read_text(), "new A")
+                else:
+                    with self.assertRaises(core.Failure):
+                        core.adopt_tested(home, state, staged, core.Build("A", ""), Fake(), lambda _: None)
+                    self.assertEqual((home.folder("A") / f"h7{EXE}").read_text(), "A")
+                    self.assertTrue(staged.is_dir())
+
+    def test_a_replacement_that_cannot_be_put_in_place_leaves_the_old_folder_whole(self):
+        real = core._replace_folder
+        for failing in ("aside", "into place", "both"):
+            with self.subTest(failing=failing), tempfile.TemporaryDirectory() as tmp:
+                home = self._home_with(tmp, "A")
+                staged = home.staging()
+                make_build(staged)
+                (staged / f"h7{EXE}").write_text("new A")
+                calls = []
+
+                def replace_folder(src, dst, sleep=time.sleep):
+                    calls.append((src, dst))
+                    step = {1: "aside", 2: "into place"}.get(len(calls), "back")
+                    if step == failing or (failing == "both" and step != "aside"):
+                        raise PermissionError(errno.EACCES, "in use", str(src))
+                    real(src, dst, sleep)
+
+                with unittest.mock.patch.object(core, "_replace_folder", replace_folder):
+                    with self.assertRaises(core.Failure) as caught:
+                        home.adopt(staged, core.Build("A", ""))
+                if failing == "both":
+                    # Not put back: where it is is said.
+                    aside = calls[0][1]
+                    self.assertIn(str(aside), str(caught.exception))
+                    self.assertEqual((aside / f"h7{EXE}").read_text(), "A")
+                else:
+                    self.assertEqual((home.folder("A") / f"h7{EXE}").read_text(), "A")
+                    self.assertTrue(home.complete("A"))
+                    self.assertEqual([p for p in home.versions.iterdir() if p.name.startswith(".discarded")], [])
+
+    def test_a_replaced_folder_windows_will_not_delete_yet_goes_with_the_next_prune(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = self._home_with(tmp, "A")
+            staged = home.staging()
+            make_build(staged)
+            (staged / f"h7{EXE}").write_text("new A")
+            with unittest.mock.patch.object(core.shutil, "rmtree"):
+                self.assertEqual(home.adopt(staged, core.Build("A", "")), "A")
+            self.assertEqual((home.folder("A") / f"h7{EXE}").read_text(), "new A")
+            self.assertEqual(home.prune({"A"}), [])
+            self.assertEqual([p.name for p in home.versions.iterdir()], ["A"])
+
+    def test_a_self_test_takes_only_what_a_working_build_says(self):
+        cases = [
+            ("h7-server usage: h7-server [serve]", "h7 0.5.0", "h7-server 0.5.0: self-test ok", "did not say its version"),
+            ("h7-server 0.5.0", "h7 usage", "h7-server 0.5.0: self-test ok", "did not say its version"),
+            ("h7-server 0.5.0", "h7 0.4.0", "h7-server 0.5.0: self-test ok", "its h7 is 0.4.0 and its h7-server 0.5.0"),
+            ("h7-server 0.5.0", "h7 0.5.0", "h7-server 0.4.0: self-test ok", "its self-test 0.4.0"),
+            # A nightly's or a preview's h7 may say more; a testkit build's
+            # h7-server says so.
+            ("h7-server 0.5.0+testkit", "h7 0.5.0-nightly.20261219", "h7-server 0.5.0: self-test ok", None),
+        ]
+        for server_says, h7_says, test_says, why in cases:
+            with self.subTest(server=server_says, h7=h7_says), tempfile.TemporaryDirectory() as tmp:
+                home = self._home_with(tmp, "A", "B")
+                home.link("A")
+
+                class Fake(_QuietSystem):
+                    def run(self, argv, *args, **kwargs):
+                        said = server_says if Path(argv[0]).stem == "h7-server" else h7_says
+                        return subprocess.CompletedProcess(argv, 0, said + "\n", "")
+
+                    def self_test(self, server, timeout, tmp):
+                        return True, test_says
+
+                state = core.State(current="A")
+                if why is None:
+                    core.self_test(home, state, "B", Fake(), lambda _: None)
+                    continue
+                with self.assertRaises(core.Failure) as caught:
+                    core.self_test(home, state, "B", Fake(), lambda _: None)
+                self.assertIn(why, str(caught.exception))
+
+    def test_a_self_test_that_only_mentions_self_test_ok_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            system = core.System(dict(os.environ))
+            for says, passes in [
+                ("h7-server: self-test ok is not what I do", False),
+                ("starting\\nh7-server 0.5.0: self-test ok", True),
+            ]:
+                scratch = system.scratch(Path(tmp))
+                try:
+                    passed, _ = system.self_test([sys.executable, "-c", f"print('{says}')"], 30, scratch)
+                finally:
+                    shutil.rmtree(scratch, ignore_errors=True)
+                self.assertEqual(passed, passes, says)
 
     def test_an_update_never_deletes_what_another_is_building(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1342,7 +1503,7 @@ class PiecesTest(unittest.TestCase):
 
             class Full(core.System):
                 def run(self, argv, *args, **kwargs):
-                    return subprocess.CompletedProcess(argv, 0, f"{Path(argv[0]).stem} x\n", "")
+                    return subprocess.CompletedProcess(argv, 0, f"{Path(argv[0]).stem} 0.1.0\n", "")
 
                 def scratch(self, home):
                     tmp = super().scratch(home)

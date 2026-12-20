@@ -49,9 +49,11 @@ An H7 installed with install.py is rebuilt from its clone: fetch,
 fast-forward, build. One unpacked from a release archive (zip or tar.gz)
 downloads the latest GitHub release, checks its SHA-256 and unpacks it
 into <home>/versions/ (the first time, leaving the unpacked folder as is).
-Then both self-test the new version (h7-server --version, then a server
-in a temporary home that must listen; a version that fails is refused and
-H7 stays as it is), stop the server and switch <home>/bin to it.
+Then both self-test the new version: h7-server --version and h7 --version
+must say one version, h7up/__main__.py must be there, and a server started
+in a temporary home must listen. A version that fails is refused and H7
+stays as it is. Then they stop the server and switch <home>/bin to it.
+One update runs at a time in a home: another waits for it, up to 5 minutes.
 
   (no option)     Update, as above
   --check         Only say whether there is an update
@@ -698,7 +700,7 @@ def _rollback(home: Home, state: State, system: System, say: Say, timeout: float
     previous = next((p for p in state.previous if home.complete(p)), None)
     if previous is None:
         raise Failure("there is no previous version to go back to")
-    current = home.in_use() or state.current
+    current = state.current or home.in_use()
     if state.mode == "release":
         # The channel goes back with the version: rolling back from a
         # preview to the release before it follows the releases again.
