@@ -339,6 +339,13 @@ fn client_messages() {
         C::ServerStop { id: 16 },
         json!({"type":"server.stop","id":16}),
     );
+    check(
+        C::ServerUpdateReady {
+            id: 17,
+            version: "0.5.1".into(),
+        },
+        json!({"type":"server.update_ready","id":17,"version":"0.5.1"}),
+    );
 }
 
 #[test]
@@ -401,6 +408,17 @@ fn server_messages() {
         json!({"max_line":16,"backlog":4,"max_backlog":64,"in_flight":64,"in_flight_bytes":32}),
     );
     check(S::ServerStopping {}, json!({"type":"server_stopping"}));
+    check(
+        S::UpdateReady {
+            version: Some("0.5.1".into()),
+        },
+        json!({"type":"update_ready","version":"0.5.1"}),
+    );
+    // No version: the update no longer waits.
+    check(
+        S::UpdateReady { version: None },
+        json!({"type":"update_ready"}),
+    );
     check(
         S::Ok {
             id: 7,

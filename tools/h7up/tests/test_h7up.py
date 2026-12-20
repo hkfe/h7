@@ -54,7 +54,7 @@ FAKE_BUILD = textwrap.dedent(
 # Stand-ins for h7 and h7-server: argv is <version folder> <command...>.
 FAKE_H7 = textwrap.dedent(
     """\
-    import os, re, sys
+    import os, re, sys, time
     from pathlib import Path
     folder, args = Path(sys.argv[1]), sys.argv[2:]
     if args == ["--version"]:
@@ -65,10 +65,28 @@ FAKE_H7 = textwrap.dedent(
             sys.exit("h7: broken")
         print("h7 " + (marker if re.fullmatch(r"\\d+\\.\\d+\\.\\d+\\S*", marker) else "0.2.0-" + marker))
         sys.exit(0)
+    server = Path(os.environ["FAKE_SERVER"])
+    if args[:2] == ["stop", "--when-idle"]:
+        # An h7 from before --when-idle ("nowait" in its marker, or
+        # FAKE_NOWAIT for every h7) does not know it.
+        marker = (folder / ("h7" + (".exe" if os.name == "nt" else ""))).read_text().strip()
+        if "nowait" in marker or os.environ.get("FAKE_NOWAIT"):
+            sys.exit("h7: unknown argument: stop")
+        # While busy.txt (next to FAKE_SERVER) is there, a turn runs: it
+        # is listed, and the server stops once the file is gone.
+        busy = server.with_name("busy.txt")
+        if busy.exists():
+            print(f"H7 {args[3]} is ready. It switches once these are done (h7 update --now switches at once):")
+            print("  " + busy.read_text().strip(), flush=True)
+            deadline = time.time() + 20
+            while busy.exists() and time.time() < deadline:
+                time.sleep(0.05)
+            if busy.exists():
+                sys.exit("h7: still busy")
+            print("every thread is idle: switching")
     with open(os.environ["FAKE_LOG"], "a") as log:
         log.write(f"h7 {' '.join(args)} {folder.name}\\n")
-    server = Path(os.environ["FAKE_SERVER"])
-    if args == ["stop"] and server.read_text() != "stuck":
+    if args[:1] == ["stop"] and server.read_text() != "stuck":
         server.write_text("gone")
     """
 )
@@ -514,7 +532,10 @@ class UpdateTest(Case):
         self.assertEqual(w.head(), new)
         self.assertEqual(w.in_use(), name)
         self.assertEqual(w.versions(), sorted([self.first, name]))
-        self.assertEqual(w.log_lines(), ["build two", f"h7 stop {self.first}", f"h7-server seed {name}"])
+        # The new h7 stops the server once every thread is idle.
+        self.assertEqual(
+            w.log_lines(), ["build two", f"h7 stop --when-idle --update {name} {name}", f"h7-server seed {name}"]
+        )
         self.assertEqual(w.server.read_text(), "gone")
         state = w.state()
         self.assertEqual((state["current"], state["previous"], state["commit"]), (name, [self.first], new))
@@ -527,7 +548,7 @@ class UpdateTest(Case):
         self.assertEqual(w.run("update"), 0, w.text())
         tested = next(i for i, line in enumerate(w.out) if "self-test passed" in line)
         self.assertIn("h7-server 0.2.0-two: self-test ok", w.out[tested])
-        self.assertLess(tested, w.out.index("stopping h7-server"))
+        self.assertLess(tested, next(i for i, line in enumerate(w.out) if line.startswith("stopping h7-server")))
 
     def test_a_build_that_fails_its_self_test_is_refused_and_the_old_one_kept(self):
         for marker, why in [
@@ -881,6 +902,64 @@ class UpdateTest(Case):
         self.assertEqual(git("rev-parse", "--abbrev-ref", "HEAD", cwd=w.clone, env=w.env), "frozen")
         self.assertEqual(w.state()["branch"], "frozen")
 
+    def test_an_update_during_a_turn_switches_after_the_turn_ends(self):
+        w = self.w
+        w.server.write_text("listening")
+        busy = w.server.with_name("busy.txt")
+        busy.write_text("fix the tests: a turn is running (Bash cargo test)")
+        new = w.push("two")
+        name = f"0.2.0-{new[:7]}"
+        done: list[int] = []
+        updating = threading.Thread(target=lambda: done.append(w.run("update")))
+        updating.start()
+        try:
+            # Staged and self-tested, the update waits: nothing stopped or switched.
+            deadline = time.time() + 20
+            while "  fix the tests: a turn is running (Bash cargo test)" not in w.out and time.time() < deadline:
+                time.sleep(0.05)
+            self.assertIn(f"H7 {name} is ready. It switches once these are done (h7 update --now switches at once):", w.out)
+            self.assertTrue((w.home / "versions" / name).is_dir())
+            self.assertEqual(w.server.read_text(), "listening")
+            self.assertEqual(w.in_use(), self.first)
+        finally:
+            # The turn ends.
+            busy.unlink()
+            updating.join(30)
+        self.assertEqual(done, [0], w.text())
+        self.assertEqual(w.in_use(), name)
+        self.assertEqual(w.server.read_text(), "gone")
+        # The new h7 waited and stopped the server; the old one was not needed.
+        self.assertIn(f"h7 stop --when-idle --update {name} {name}", w.log_lines())
+        self.assertNotIn(f"h7 stop {self.first}", w.log_lines())
+
+    def test_now_stops_the_server_without_waiting(self):
+        w = self.w
+        w.server.write_text("listening")
+        w.server.with_name("busy.txt").write_text("fix the tests: a turn is running")
+        new = w.push("two")
+        self.assertEqual(w.run("update", "--now"), 0, w.text())
+        self.assertEqual(w.in_use(), f"0.2.0-{new[:7]}")
+        self.assertIn(f"h7 stop {self.first}", w.log_lines())
+        self.assertNotIn("is ready", w.text())
+
+    def test_an_h7_that_cannot_wait_for_idle_threads(self):
+        w = self.w
+        w.server.write_text("listening")
+        # The new h7 is too old to wait: the one in use waits instead.
+        new = w.push("nowait")
+        name = f"0.2.0-{new[:7]}"
+        self.assertEqual(w.run("update"), 0, w.text())
+        self.assertIn(f"h7 stop --when-idle --update {name} {self.first}", w.log_lines())
+        self.assertNotIn("unknown argument", w.text())
+        # Neither can: the server stops at once, as before.
+        w.server.write_text("listening")
+        w.log.write_text("")
+        w.env["FAKE_NOWAIT"] = "1"
+        w.push("three")
+        self.assertEqual(w.run("update"), 0, w.text())
+        self.assertIn(f"h7 stop {name}", w.log_lines())
+        self.assertIn("cannot wait for idle threads", w.text())
+
     def test_a_server_that_will_not_stop(self):
         w = self.w
         w.server.write_text("stuck")
@@ -905,7 +984,8 @@ class UpdateTest(Case):
         w.log.write_text("")
         self.assertEqual(w.run("update", "--rollback"), 0, w.text())
         self.assertEqual(w.in_use(), self.first)
-        self.assertEqual(w.log_lines(), [f"h7 stop {second}"])
+        # It waits for idle threads too, with the h7 it goes back to.
+        self.assertEqual(w.log_lines(), [f"h7 stop --when-idle --update {self.first} {self.first}"])
         self.assertEqual((w.state()["current"], w.state()["previous"]), (self.first, [second]))
         self.assertEqual(w.versions(), sorted([self.first, second]))
         self.assertEqual(w.run("update", "--rollback"), 0)

@@ -1,0 +1,63 @@
+# `server.update_ready` (protocol 7): while `h7 update` waits for every
+# thread to be idle, the windows that declare `update` hear which version
+# is ready (one that says hello later too), until the updater's
+# connection closes. A version must fit one short line.
+name = "update-ready"
+clients = ["win", "up", "late"]
+
+[client.win]
+no_hello = true
+[client.late]
+no_hello = true
+
+[[step]]
+client = "win"
+send = { type = "hello", protocol = 7, min_protocol = 7, client = "h7-tui", version = "0.4.0", declaration = { kind = "tui", name = "h7-tui", version = "0.4.0", caps = ["update"], instance = "0123456789abcdef" } }
+expect = { type = "hello_ok", protocol = 7, caps = ["update"] }
+
+[[step]]
+client = "win"
+expect = { type = "sessions_changed", full = true }
+
+[[step]]
+client = "up"
+send = { type = "server.update_ready", version = "" }
+expect = { type = "error", code = "bad_request" }
+
+[[step]]
+client = "up"
+send = { type = "server.update_ready", version = "9.9.9" }
+expect = { type = "ok" }
+
+[[step]]
+client = "win"
+expect = { type = "update_ready", version = "9.9.9" }
+
+# A window that comes while the update waits hears it after the threads.
+[[step]]
+client = "late"
+send = { type = "hello", protocol = 7, min_protocol = 7, client = "h7-tui", version = "0.4.0", declaration = { kind = "tui", name = "h7-tui", version = "0.4.0", caps = ["update"], instance = "fedcba9876543210" } }
+expect = { type = "hello_ok", protocol = 7, caps = ["update"] }
+
+[[step]]
+client = "late"
+expect = { type = "sessions_changed", full = true }
+
+[[step]]
+client = "late"
+expect = { type = "update_ready", version = "9.9.9" }
+
+# The updater went (cancelled): no update waits any more.
+[[step]]
+client = "up"
+disconnect = true
+
+[[step]]
+client = "win"
+expect = { type = "update_ready" }
+expect_absent = ["version"]
+
+[[step]]
+client = "late"
+expect = { type = "update_ready" }
+expect_absent = ["version"]

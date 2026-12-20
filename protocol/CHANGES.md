@@ -99,6 +99,12 @@ client declares (`protocol/rust/src/caps.rs`).
   client without it, protocol 6 included, never gets a form.
 - Start-up warnings go only to a window (`tui`, `web`, `desktop`,
   `mobile`, or a protocol-6 client), not to `qa`, `debug` or `cli`.
+- `server.update_ready {version}`: `h7 update` has `version` ready and
+  waits for every thread to be idle before it stops the server. A
+  version is 1 to 64 characters on one line, else `bad_request`.
+  Capability `update`: such a client gets `update_ready {version}` then,
+  and after its `hello` while the update waits, and `update_ready` with
+  no `version` once the updater's connection closes.
 
 ## 6
 

@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 
 use h7_core::{Change, Core, Phase, Session, Snapshot, Update};
 use h7_lua::{ClientView, StoreBook, Ui, UiPiece};
-use h7_protocol::{Background, Chat, ErrorCode, Event, ServerMessage, SessionInfo, Slot};
+use h7_protocol::{Background, Chat, ErrorCode, Event, ServerMessage, SessionInfo, Slot, caps};
 
 use crate::conn::{self, Attach, ClientInfo, Conn};
 use crate::events::{self, Blocks, Status};
@@ -155,6 +155,21 @@ struct State {
     /// Each client instance's last connection (protocol 7), oldest
     /// first: a reconnect names the connection it had.
     instances: VecDeque<(String, u64)>,
+    /// The version `h7 update` has ready, and its connection: it waits
+    /// for every thread to be idle (`server.update_ready`).
+    update: Option<(u64, String)>,
+}
+
+/// Tells every client that reads `update_ready` which version waits to
+/// be switched to (none: no update waits any more).
+fn update_ready(state: &State, version: Option<&str>) {
+    let message = ServerMessage::UpdateReady {
+        version: version.map(str::to_string),
+    };
+    let line = conn::line(&message);
+    for conn in state.conns.values().filter(|c| c.has(caps::UPDATE)) {
+        conn.send_line(Arc::clone(&line));
+    }
 }
 
 /// The most client instances [`Hub::note_instance`] remembers.
@@ -1076,6 +1091,13 @@ impl Hub {
             removed: Vec::new(),
             full: true,
         });
+        if let Some((_, version)) = &state.update
+            && conn.has(caps::UPDATE)
+        {
+            conn.send(ServerMessage::UpdateReady {
+                version: Some(version.clone()),
+            });
+        }
         for text in warnings {
             conn.send(ServerMessage::Ui {
                 ui_id: h7_lua::next_ui_id(),
@@ -1144,6 +1166,15 @@ impl Hub {
         }
     }
 
+    /// `h7 update` on connection `conn_id` has `version` ready and waits
+    /// for every thread to be idle: every window that reads `update_ready`
+    /// hears it, now and when it says hello, until that connection closes.
+    pub fn update_ready(&self, conn_id: u64, version: String) {
+        let mut state = self.state();
+        update_ready(&state, Some(&version));
+        state.update = Some((conn_id, version));
+    }
+
     /// The server is stopping: a request now would meet threads being
     /// closed and look as if its thread was gone, so its connection ends
     /// instead (the window waits for a server, as after `h7 stop`).
@@ -1158,6 +1189,11 @@ impl Hub {
             // It never said hello.
             return;
         };
+        // The update that waited went away (stopped, or it was cancelled).
+        if state.update.as_ref().is_some_and(|(by, _)| *by == conn_id) {
+            state.update = None;
+            update_ready(&state, None);
+        }
         state.loaded.remove(&conn_id);
         let session = state.attached.remove(&conn_id);
         let left = session

@@ -16,7 +16,7 @@ import { installCrashHandlers, isCrashing } from "./crash"
 import { runDev } from "./dev"
 import { rememberChat, rememberedChat } from "./dev_window"
 import { runPlugin } from "./plugin"
-import { runUpdate } from "./update"
+import { runUpdate, stopWhenIdle } from "./update"
 import { SYSTEM_CLIPBOARD } from "./input/clipboard"
 import { fromTerminal } from "./input/terminal"
 import { App } from "./state/app"
@@ -114,8 +114,9 @@ async function run(args: Extract<Args, { kind: "run" }>) {
   await render(() => <Window app={app} clipboard={SYSTEM_CLIPBOARD} />, renderer)
 }
 
-async function stop() {
-  const { code, text } = await stopServer(serverAddress(h7Home()))
+async function stop(args: Extract<Args, { kind: "stop" }>) {
+  const address = serverAddress(h7Home())
+  const { code, text } = args.whenIdle ? await stopWhenIdle(address, args.update) : await stopServer(address)
   if (code === 0) {
     if (text) console.log(text)
     return
@@ -132,7 +133,7 @@ async function main() {
     case "version":
       return console.log(`h7 ${CLIENT_VERSION}`)
     case "stop":
-      return stop()
+      return stop(args)
     case "plugin":
       return process.exit(runPlugin(args.argv))
     case "update":

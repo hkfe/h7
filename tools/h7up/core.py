@@ -233,6 +233,32 @@ class System:
                 say(line.rstrip("\r\n"))
             return proc.wait()
 
+    def follow(self, argv: list[str], cwd: Path, say: Say) -> int:
+        """Runs a program for as long as it takes, passing each line of its
+        output to ``say``. Interrupted (Ctrl+C reaches no windowless
+        child), the program is stopped too: it must not act later."""
+        with subprocess.Popen(
+            [find_program(argv[0], self.env), *argv[1:]],
+            cwd=cwd,
+            env=self.env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            creationflags=_no_window(),
+        ) as proc:
+            assert proc.stdout is not None
+            try:
+                for line in proc.stdout:
+                    say(line.rstrip("\r\n"))
+                return proc.wait()
+            except BaseException:
+                _kill(proc)
+                _reap(proc)
+                raise
+
     def tool(self, folder: Path, name: str) -> list[str]:
         """How to run ``h7`` or ``h7-server`` from a version folder."""
         return [str(folder / (name + EXE))]
@@ -923,17 +949,27 @@ def _unlock(fd: int) -> None:
 
 
 def stop_server(
-    home: Home, system: System, say: Say, timeout: float = STOP_TIMEOUT, stopper: Optional[Path] = None
+    home: Home,
+    system: System,
+    say: Say,
+    timeout: float = STOP_TIMEOUT,
+    stopper: Optional[Path] = None,
+    ready: Optional[str] = None,
 ) -> None:
     """Stops the H7 server with the installed ``h7 stop`` (or, when the home
     has none yet or its folder has no h7, the one in ``stopper``) and waits
-    until it has exited."""
+    until it has exited. ``ready``: the version an update switches to;
+    the server is stopped only once every thread is idle (see
+    ``stop_when_idle``)."""
     name = home.in_use()
     folders = [f for f in (home.folder(name) if name else None, stopper) if f is not None]
     folder = next((f for f in folders if (f / ("h7" + EXE)).is_file()), None)
     state = system.server_state(home.path)
     if state == "gone":
         return
+    if state == "listening" and ready is not None:
+        if stop_when_idle(home, system, say, ready, folders):
+            state = "stopped"
     if state == "listening":
         if folder is None:
             raise Failure(
@@ -955,6 +991,39 @@ def stop_server(
         f"h7-server did not stop within {timeout:g} seconds. Close every H7 window "
         "(an open window starts the server again), run `h7 stop`, then try again."
     )
+
+
+def stop_when_idle(home: Home, system: System, say: Say, ready: str, folders: list[Path]) -> bool:
+    """Runs ``h7 stop --when-idle --update <ready>``, of the build ``ready``
+    first (it knows the option), else of ``folders``: it lists the threads
+    that run a turn or wait for an answer, tells the windows ``ready`` is
+    there, waits until none is left and stops the server. It waits as
+    long as that takes (Ctrl+C stops it, the server left running). Returns
+    False when no h7 there knows --when-idle (older ones): the caller
+    stops the server at once."""
+    say("stopping h7-server once no thread runs a turn or waits for an answer")
+    tried: list[Path] = []
+    for folder in [home.folder(ready), *folders]:
+        if not (folder / ("h7" + EXE)).is_file() or any(_same_folder(folder, t) for t in tried):
+            continue
+        tried.append(folder)
+        said: list[str] = []
+
+        def tell(line: str) -> None:
+            said.append(line)
+            # An older h7's refusal is not news: another one is tried.
+            if "unknown argument" not in line:
+                say(line)
+
+        code = system.follow(system.tool(folder, "h7") + ["stop", "--when-idle", "--update", ready], home.path, tell)
+        if code == 0:
+            return True
+        if any("unknown argument" in line for line in said):
+            continue
+        why = next((line for line in reversed(said) if line.strip()), f"exit code {code}")
+        raise Failure(f"waiting for every thread to be idle failed: {why}. Nothing was switched.")
+    say("this h7 cannot wait for idle threads: the server stops now")
+    return False
 
 
 def seed(home: Home, name: str, system: System, say: Say) -> None:
@@ -1098,6 +1167,7 @@ def adopt_tested(
     say: Say,
     timeout: float = STOP_TIMEOUT,
     stopper: Optional[Path] = None,
+    idle: bool = False,
 ) -> tuple[str, bool]:
     """Moves a finished build in ``staged`` into ``versions/<name>``
     (``Home.adopt``). When it replaces a folder there (the version in use,
@@ -1108,14 +1178,15 @@ def adopt_tested(
     in ``staged`` stops it when that folder has none) before the folder is
     replaced: one that does not stop leaves it as it was. Returns its
     name, and whether it was self-tested and put in place (then pass it to
-    ``switch`` as ``fresh``). Under the update lock."""
+    ``switch`` as ``fresh``). ``idle``: the server is stopped once every
+    thread is idle (see ``stop_when_idle``). Under the update lock."""
     in_use = replaces_in_use(home, state, build.name)
     if not in_use and not home.folder(build.name).exists():
         return home.adopt(staged, build), False
     home.check_whole(staged)
     self_test(home, state, build.name, system, say, folder=staged)
     if in_use:
-        stop_server(home, system, say, timeout, stopper or staged)
+        stop_server(home, system, say, timeout, stopper or staged, build.name if idle else None)
     return home.adopt(staged, build), True
 
 
@@ -1138,6 +1209,7 @@ def switch(
     stopper: Optional[Path] = None,
     replacing: Optional[str] = None,
     fresh: bool = False,
+    idle: bool = False,
 ) -> None:
     """Self-tests ``name`` when it replaces another version, then stops the
     server, points ``bin/`` at ``name``, keeps the version it replaces as the
@@ -1148,9 +1220,11 @@ def switch(
     the home records none (an unpacked archive H7 runs from).
     ``fresh``: the folder of ``name`` was just put in place, self-tested
     already (``adopt_tested``), so the server is stopped even when ``name``
-    is the version in use. It holds the home's update lock throughout."""
+    is the version in use. ``idle``: the server is stopped only once every
+    thread is idle (see ``stop_when_idle``). It holds the home's update
+    lock throughout."""
     with home.update_lock(say):
-        _switch(home, state, name, system, say, timeout, stopper, replacing, fresh)
+        _switch(home, state, name, system, say, timeout, stopper, replacing, fresh, idle)
 
 
 def _switch(
@@ -1163,6 +1237,7 @@ def _switch(
     stopper: Optional[Path],
     replacing: Optional[str],
     fresh: bool,
+    idle: bool = False,
 ) -> None:
     # Read again under the lock: another update may have switched since
     # ``state`` was read, and its previous version must not be lost.
@@ -1183,7 +1258,7 @@ def _switch(
     # from it stopped half way: then its server may be another's.
     stopped = old != name or fresh or (pointer is not None and pointer != name)
     if stopped:
-        stop_server(home, system, say, timeout, stopper)
+        stop_server(home, system, say, timeout, stopper, name if idle else None)
     home.link(name)
     build = home.build_of(name)
     # The branch stays the one install.py recorded: h7 update follows it.

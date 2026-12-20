@@ -184,6 +184,11 @@ pub enum ClientMessage {
     },
     #[serde(rename = "server.stop")]
     ServerStop { id: u64 },
+    /// Protocol 7: `h7 update` has `version` ready and waits for every
+    /// thread to be idle before it stops the server and switches. Windows
+    /// with `update` hear it (`update_ready`) until this connection closes.
+    #[serde(rename = "server.update_ready")]
+    ServerUpdateReady { id: u64, version: String },
     /// Protocol 7: the agent CLIs a thread can run on, from the server's
     /// `config.toml` (`[backends.<id>]`). Claude Code is always first.
     #[serde(rename = "backends.list")]
@@ -229,6 +234,7 @@ impl ClientMessage {
             | ClientMessage::UiLoad { id, .. }
             | ClientMessage::UiKey { id, .. }
             | ClientMessage::ServerStop { id }
+            | ClientMessage::ServerUpdateReady { id, .. }
             | ClientMessage::BackendsList { id }
             | ClientMessage::DebugTap { id, .. }
             | ClientMessage::DebugUntap { id }
@@ -328,6 +334,14 @@ pub enum ServerMessage {
     /// goes. A window then does not start a new server; it waits for one
     /// to appear (an upgrade), or leaves.
     ServerStopping {},
+    /// Protocol 7, `update`: `h7 update` has `version` ready and switches
+    /// to it once no thread runs a turn or waits for an answer. Sent when
+    /// it starts waiting, and after `hello` while it waits; without a
+    /// `version`, it no longer waits (it was cancelled).
+    UpdateReady {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        version: Option<String>,
+    },
     /// Part of the transcript of a `session.open`, `session.attach` or
     /// `session.agent` reply with `more` (see [`SessionResult`] and
     /// [`AgentResult`]); `id` is the request's.

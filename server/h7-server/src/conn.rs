@@ -912,7 +912,8 @@ fn lane(message: &ClientMessage) -> Lane {
         | SessionInterrupt { .. }
         | SessionSetModel { .. }
         | SessionSetMode { .. }
-        | ServerStop { .. } => Lane::Control,
+        | ServerStop { .. }
+        | ServerUpdateReady { .. } => Lane::Control,
         CommandRun { .. } | UiLoad { .. } | UiKey { .. } | UiReply { .. } | UiFormReply { .. } => {
             Lane::Ui
         }

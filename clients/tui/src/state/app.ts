@@ -76,6 +76,8 @@ export interface Server {
   onChats?(handler: (message: ChatsChangedMessage) => void): void
   /** Every session the server holds, as they come, change and go. */
   onSessions?(handler: (message: SessionsChangedMessage) => void): void
+  /** The version `h7 update` waits to switch to (none: no longer); older or fake servers may not have it. */
+  onUpdate?(handler: (version: string | undefined) => void): void
 }
 
 /** `at` is when the card came. */
@@ -311,6 +313,8 @@ export class App {
   reconnecting = false
   /** It dropped because the server was stopped on purpose (`h7 stop`): the window waits for one to appear. */
   serverStopped = false
+  /** The version `h7 update` has ready: it switches once no thread works or waits for an answer. */
+  updateReady: string | undefined
   /** Sessions the server said are gone: a late record of one does not bring it back. */
   private gone = new Set<string>()
   /** How many times the connection dropped. */
@@ -334,6 +338,10 @@ export class App {
     server.onUi((message) => this.ui(message))
     server.onChats?.((message) => this.chatChanged(message.chat))
     server.onSessions?.((message) => this.sessionsChanged(message))
+    server.onUpdate?.((version) => {
+      this.updateReady = version
+      this.changed()
+    })
   }
 
   /** Called after every change. */
@@ -883,6 +891,8 @@ export class App {
     this.drops++
     this.reconnecting = true
     this.serverStopped = stopped
+    // The server that waited for the update is gone; the next one says its own.
+    this.updateReady = undefined
     this.on = undefined
     this.changed()
   }

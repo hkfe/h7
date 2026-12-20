@@ -26,9 +26,13 @@ pub const LANES: &str = "lanes";
 /// kind `debug` is read-only besides.
 pub const DEBUG: &str = "debug";
 
+/// Protocol 7: `update_ready`, while `h7 update` waits for every thread
+/// to be idle before it switches.
+pub const UPDATE: &str = "update";
+
 /// Every capability this build can grant.
 pub const ALL: &[&str] = &[
-    UI_SCREEN, UI_KEYS, UI_LIST, IMAGES, ERRORS_V2, LANES, DEBUG, UI_FORM,
+    UI_SCREEN, UI_KEYS, UI_LIST, IMAGES, ERRORS_V2, LANES, DEBUG, UI_FORM, UPDATE,
 ];
 
 /// A set of capabilities from [`ALL`], one bit each.

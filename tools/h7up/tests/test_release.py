@@ -252,8 +252,8 @@ class ReleaseUpdateTest(ReleaseCase):
         state = self.state()
         self.assertEqual((state["mode"], state["channel"], state["version"]), ("release", "stable", "0.2.1"))
         self.assertEqual((state["current"], state["previous"]), ("0.2.1", ["0.2.0"]))
-        # The server was stopped with the h7 that runs, and the new one seeded.
-        self.assertIn(f"h7 stop {self.unpacked.name}", self.log_lines())
+        # The new h7 stopped the server once every thread was idle, and the new one seeded.
+        self.assertIn("h7 stop --when-idle --update 0.2.1 0.2.1", self.log_lines())
         self.assertIn("h7-server seed 0.2.1", self.log_lines())
         self.assertEqual(self.server.read_text(), "gone")
         # The unpacked folder is left exactly as it was.
@@ -364,7 +364,7 @@ class ReleaseUpdateTest(ReleaseCase):
         self.assertEqual(self.run_update(), 0, self.text())
         self.assertEqual(self.versions(), ["0.2.1", "0.2.2"])
         self.assertEqual((self.state()["current"], self.state()["previous"]), ("0.2.2", ["0.2.1"]))
-        self.assertIn("h7 stop 0.2.1", self.log_lines())
+        self.assertIn("h7 stop --when-idle --update 0.2.2 0.2.2", self.log_lines())
         self.assertNotIn(str(self.unpacked), self.text())
 
     def test_no_build_for_this_platform(self):

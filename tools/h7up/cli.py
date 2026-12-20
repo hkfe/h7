@@ -43,7 +43,7 @@ Builds H7 from an h7 clone and installs it into <home>/versions/, with
 
 UPDATE_USAGE = """\
 h7 update [--check | --rollback] [--channel NAME | --pre | --pr N] [--path]
-          [--timeout SEC]
+          [--now] [--timeout SEC]
 
 An H7 installed with install.py is rebuilt from its clone: fetch,
 fast-forward, build. One unpacked from a release archive (zip or tar.gz)
@@ -52,7 +52,9 @@ into <home>/versions/ (the first time, leaving the unpacked folder as is).
 Then both self-test the new version: h7-server --version and h7 --version
 must say one version, h7up/__main__.py must be there, and a server started
 in a temporary home must listen. A version that fails is refused and H7
-stays as it is. Then they stop the server and switch <home>/bin to it.
+stays as it is. Then, once no thread runs a turn or waits for an answer
+(it lists those it waits for, and your windows say the update is ready),
+they stop the server and switch <home>/bin to it.
 One update runs at a time in a home: another waits for it, up to 5 minutes.
 
   (no option)     Update, as above
@@ -66,6 +68,7 @@ One update runs at a time in a home: another waits for it, up to 5 minutes.
                   the `preview` label); h7 update then follows its new
                   builds. Back to the releases: h7 update --channel stable
   --path          Releases: put <home>/bin on your PATH, as install.py does
+  --now           Stop the server at once, even during a turn
   --timeout SEC   How long to wait for the server to stop (30)
 """
 
@@ -148,18 +151,21 @@ def _parser(prog: str, usage: str) -> argparse.ArgumentParser:
     return p
 
 
-def deploy(home: Home, state: State, source: Source, system: System, say: Say, timeout: float) -> str:
+def deploy(
+    home: Home, state: State, source: Source, system: System, say: Say, timeout: float, idle: bool = False
+) -> str:
     """Builds the clone's HEAD (unless that version is built already),
     switches to it and seeds the default plugins. Returns its name. When
     that version is the one in use already, the server is left running:
     only ``install.json`` and ``bin/`` are written again. A clone with
     changes in no commit is always built, under a name of its own. It
-    holds the home's update lock throughout (see ``Home.update_lock``)."""
+    holds the home's update lock throughout (see ``Home.update_lock``).
+    ``idle``: the server is stopped once every thread is idle."""
     with home.update_lock(say):
-        return _deploy(home, state, source, system, say, timeout)
+        return _deploy(home, state, source, system, say, timeout, idle)
 
 
-def _deploy(home: Home, state: State, source: Source, system: System, say: Say, timeout: float) -> str:
+def _deploy(home: Home, state: State, source: Source, system: System, say: Say, timeout: float, idle: bool) -> str:
     # Another update may have switched while this one waited for the lock
     # (or another install put H7 there from a release: refused).
     core.refresh(home, state)
@@ -179,11 +185,11 @@ def _deploy(home: Home, state: State, source: Source, system: System, say: Say, 
             build = source.stage(staged, say)
             # Over the version in use (its folder was not whole): tested
             # before it takes that place, and the server stopped.
-            name, fresh = core.adopt_tested(home, state, staged, build, system, say, timeout)
+            name, fresh = core.adopt_tested(home, state, staged, build, system, say, timeout, idle=idle)
         finally:
             if staged.exists():
                 shutil.rmtree(staged, ignore_errors=True)
-    core.switch(home, state, name, system, say, timeout, fresh=fresh)
+    core.switch(home, state, name, system, say, timeout, fresh=fresh, idle=idle)
     core.seed(home, name, system, say)
     return name
 
@@ -313,6 +319,7 @@ def update(argv: list[str], system: System, say: Say) -> int:
     p.add_argument("--channel")
     p.add_argument("--pr")
     p.add_argument("--path", action="store_true")
+    p.add_argument("--now", action="store_true")
     args = p.parse_args(argv)
     if args.help:
         say(UPDATE_USAGE.rstrip())
@@ -367,7 +374,7 @@ def update(argv: list[str], system: System, say: Say) -> int:
             "From your h7 clone, run: python install.py"
         )
     if args.rollback:
-        return rollback(home, state, system, say, args.timeout)
+        return rollback(home, state, system, say, args.timeout, idle=not args.now)
     if state.mode == "release":
         return update_release(home, state, None, args, system, say)
     if state.mode != "source":
@@ -425,7 +432,7 @@ def _update_source(home: Home, state: State, args, system: System, say: Say) -> 
         return 0
     source.take(check)
     old = state.current
-    name = deploy(home, state, source, system, say, args.timeout)
+    name = deploy(home, state, source, system, say, args.timeout, idle=not args.now)
     say(f"updated H7 to {state.version} ({short(state.commit)}): {name}, from {old}")
     say("Run h7 to start it. To go back: h7 update --rollback")
     return 0
@@ -596,7 +603,9 @@ def update_release(
     with home.update_lock(say):
         _check_seen(home.load(), seen)
         stopper = unpacked if adopting else None
-        name, fresh = deploy_release(home, state, release, target, system, say, args.timeout, stopper)
+        name, fresh = deploy_release(
+            home, state, release, target, system, say, args.timeout, stopper, idle=not args.now
+        )
         if adopting:
             assert unpacked is not None
             kept = keep_unpacked(home, unpacked, current, say)
@@ -604,7 +613,16 @@ def update_release(
                 state.current = kept
         # Adopting, the version in use is the unpacked one, kept or not.
         core.switch(
-            home, state, name, system, say, args.timeout, stopper, replacing=current if adopting else None, fresh=fresh
+            home,
+            state,
+            name,
+            system,
+            say,
+            args.timeout,
+            stopper,
+            replacing=current if adopting else None,
+            fresh=fresh,
+            idle=not args.now,
         )
         core.seed(home, name, system, say)
     say(f"updated H7 to {release.version}, from {current}: {home.folder(name)}")
@@ -673,6 +691,7 @@ def deploy_release(
     say: Say,
     timeout: float,
     stopper: Optional[Path] = None,
+    idle: bool = False,
 ) -> tuple[str, bool]:
     """Puts ``release``'s build for ``target`` into ``versions/<version>``,
     unless it is there already. Returns its name, and whether it took the
@@ -685,18 +704,18 @@ def deploy_release(
     staged = home.staging()
     try:
         folder = Releases(system.env).stage(release, target, staged, say)
-        return core.adopt_tested(home, state, folder, build, system, say, timeout, stopper)
+        return core.adopt_tested(home, state, folder, build, system, say, timeout, stopper, idle)
     finally:
         shutil.rmtree(staged, ignore_errors=True)
 
 
-def rollback(home: Home, state: State, system: System, say: Say, timeout: float) -> int:
+def rollback(home: Home, state: State, system: System, say: Say, timeout: float, idle: bool = False) -> int:
     with home.update_lock(say):
         # Read again under the lock: another update may have switched.
-        return _rollback(home, home.load() or state, system, say, timeout)
+        return _rollback(home, home.load() or state, system, say, timeout, idle)
 
 
-def _rollback(home: Home, state: State, system: System, say: Say, timeout: float) -> int:
+def _rollback(home: Home, state: State, system: System, say: Say, timeout: float, idle: bool) -> int:
     previous = next((p for p in state.previous if home.complete(p)), None)
     if previous is None:
         raise Failure("there is no previous version to go back to")
@@ -705,7 +724,7 @@ def _rollback(home: Home, state: State, system: System, say: Say, timeout: float
         # The channel goes back with the version: rolling back from a
         # preview to the release before it follows the releases again.
         state.channel = channel_of(previous, state.channel)
-    core.switch(home, state, previous, system, say, timeout)
+    core.switch(home, state, previous, system, say, timeout, idle=idle)
     say(f"rolled back to {previous}; {current} is kept (h7 update --rollback goes back to it)")
     return 0
 

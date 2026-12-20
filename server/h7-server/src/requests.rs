@@ -240,6 +240,7 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
             ErrorCode::BadRequest,
             "not here: the connection answers it".into(),
         )),
+        ClientMessage::ServerUpdateReady { version, .. } => update_ready(hub, conn, version),
         ClientMessage::ServerStop { .. } => {
             // Every window hears it is on purpose: none starts a new server.
             hub.stopping();
@@ -248,6 +249,24 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
         }
     };
     reply(conn, id, result)
+}
+
+/// The longest version `server.update_ready` takes.
+const MAX_VERSION: usize = 64;
+
+/// `server.update_ready`: `h7 update` waits for every thread to be idle.
+fn update_ready(hub: &Hub, conn: &Conn, version: String) -> Result<serde_json::Value, Failure> {
+    let fits = !version.is_empty()
+        && version.len() <= MAX_VERSION
+        && !version.chars().any(char::is_control);
+    if !fits {
+        return Err((
+            ErrorCode::BadRequest,
+            format!("a version is 1 to {MAX_VERSION} characters on one line"),
+        ));
+    }
+    hub.update_ready(conn.id, version);
+    Ok(json!({}))
 }
 
 fn reply(conn: &Conn, id: u64, result: Result<serde_json::Value, Failure>) -> Flow {

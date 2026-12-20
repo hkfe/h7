@@ -5,7 +5,8 @@ description: h7 update for release and source installs, and rolling back.
 ---
 
 ```
-h7 update            update, stop the server and restart into the new version
+h7 update            update, then switch once every thread is idle
+h7 update --now      update and switch at once, even during a turn
 h7 update --check    only say whether there is an update
 h7 update --rollback go back to the previous version
 h7 update --pre      (release installs) take pre-releases (-rc) too
@@ -27,6 +28,10 @@ The current and the previous version are kept; older ones are deleted.
 ## The self-test
 
 Before it switches, `h7 update` tries the new version while the old server keeps running: `h7-server --version` and `h7 --version` must say the same version, the version must have `h7up/__main__.py` (which `h7 update` runs), and a server started in a temporary home (never yours) must listen. A version that fails is refused with `<version> failed its self-test (...). Nothing was switched: H7 stays on <old>.` The server, `~/.h7/bin` and `install.json` are left as they were. `h7 update --rollback` and a channel change self-test the version they switch to too.
+
+## Waiting for idle threads
+
+After the self-test, the new version is in place but not switched to yet. `h7 update` lists the threads that run a turn or wait for an answer (an approval or a question), and waits until none is left; every open window's status line says `update <version> ready, switches when idle` meanwhile. Then it stops the server and switches. Ctrl+C stops waiting and leaves H7 on the old version; the next `h7 update` reuses the new one without downloading or building it again. `--now` stops the server at once, cutting short any turn that runs. `h7 stop --when-idle` stops the server the same way, without an update.
 
 One update runs at a time in an H7 home. A second one says `waiting for another h7 update in <home> to finish` and waits up to 5 minutes, then gives up and changes nothing.
 

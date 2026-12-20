@@ -66,6 +66,7 @@ export interface Results {
   "ui.load": UiLoadResult
   "ui.key": UiKeyResult
   "server.stop": Record<string, never>
+  "server.update_ready": Record<string, never>
   "backends.list": BackendsListResult
   "debug.tap": Record<string, never>
   "debug.untap": { tapping: boolean }
@@ -134,8 +135,11 @@ export class Client {
   private sessionsHandlers: ((message: SessionsChangedMessage) => void)[] = []
   /** What was said of the sessions before anyone listened: the list comes right after hello. */
   private sessionsHeld: SessionsChangedMessage[] = []
+  private updateHandlers: ((version: string | undefined) => void)[] = []
   private closeHandlers: ((error?: Error) => void)[] = []
   private closed = false
+  /** The version `h7 update` has ready while it waits for every thread to be idle (`update_ready`). */
+  updateReady: string | undefined
   serverVersion = ""
   /** The server process: a new one (a restart) has another. Empty from an older server. */
   /** The server's epoch, as `hello_ok` says: each new server has a higher one. */
@@ -312,6 +316,12 @@ export class Client {
     held.forEach((message) => handler(message))
   }
 
+  /** `h7 update` waits to switch to a version (none: no longer); told at once of one that waits already. */
+  onUpdate(handler: (version: string | undefined) => void) {
+    this.updateHandlers.push(handler)
+    if (this.updateReady !== undefined) handler(this.updateReady)
+  }
+
   onClose(handler: (error?: Error) => void) {
     this.closeHandlers.push(handler)
   }
@@ -362,6 +372,9 @@ export class Client {
       case "server_stopping":
         this.stopping = true
         return
+      case "update_ready":
+        this.updateReady = message.version
+        return this.updateHandlers.forEach((handler) => handler(message.version))
       case "hello_ok":
         return this.settle(message.id, (p) => p.resolve(message))
       case "ok": {

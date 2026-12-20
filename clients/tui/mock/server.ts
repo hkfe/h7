@@ -62,7 +62,7 @@ interface Session {
 }
 
 /** The capabilities the mock grants, as h7-server's `caps::ALL`. */
-const CAPS = ["ui.screen", "ui.keys", "ui.list", "images", "lanes"]
+const CAPS = ["ui.screen", "ui.keys", "ui.list", "images", "lanes", "update"]
 
 interface Connection {
   socket: Socket
@@ -94,6 +94,8 @@ export class MockServer {
   private nextId = 1
   private connections = new Set<Connection>()
   private segments = new Set<string>()
+  /** The version `h7 update` waits to switch to, and its connection (`server.update_ready`). */
+  private updateWaits: { by: Connection; version: string } | undefined
   /** Requests answered this many ms late, by type: for races. */
   readonly slow = new Map<ClientMessage["type"], number>()
   /**
@@ -167,9 +169,21 @@ export class MockServer {
     socket.on("error", () => {})
     socket.on("close", () => {
       this.connections.delete(connection)
+      // As the server does: the update that waited went away.
+      if (this.updateWaits?.by === connection) {
+        this.updateWaits = undefined
+        this.updateReady(undefined)
+      }
       // As the server does: it leaves its thread, which ends if it was empty.
       this.leave(connection)
     })
+  }
+
+  /** Tells every window that reads `update_ready`. */
+  private updateReady(version: string | undefined) {
+    for (const c of this.connections) {
+      if (c.helloDone && c.caps?.includes("update")) this.write(c, { type: "update_ready", ...(version ? { version } : {}) })
+    }
   }
 
   private write(c: Connection, message: ServerMessage) {
@@ -228,7 +242,9 @@ export class MockServer {
       }
       const v7 = spoken >= 7 ? { conn: c.id, ...(caps.length > 0 ? { caps } : {}), limits } : {}
       this.write(c, { type: "hello_ok", id: m.id, protocol: spoken, server_version: "0.1.0-mock", epoch: this.epoch, ...v7 })
-      return this.write(c, { type: "sessions_changed", sessions: [...this.sessions.values()].map((x) => x.info), full: true })
+      this.write(c, { type: "sessions_changed", sessions: [...this.sessions.values()].map((x) => x.info), full: true })
+      if (this.updateWaits && caps.includes("update")) this.write(c, { type: "update_ready", version: this.updateWaits.version })
+      return
     }
     if (!c.helloDone) return this.error(c, m.id, "bad_request", "say hello first")
     const session = "session_id" in m && m.session_id ? this.sessions.get(m.session_id) : undefined
@@ -363,6 +379,10 @@ export class MockServer {
       }
       case "backends.list":
         return this.ok(c, m.id, { backends: [{ id: "claude", name: "Claude Code", enabled: true, experimental: false }] })
+      case "server.update_ready":
+        this.updateWaits = { by: c, version: m.version }
+        this.updateReady(m.version)
+        return this.ok(c, m.id)
       case "server.stop":
         // As the server does: every window hears it stops on purpose.
         for (const x of this.connections) this.write(x, { type: "server_stopping" })
