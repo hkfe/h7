@@ -35,7 +35,9 @@ declare extern type Workspace with
 	function Describe(self, path: string): Folder?
 	--- The nearest ancestor of dir (or dir itself) containing name. dir must
 	--- be in $workspace, else nil; the walk may go above it, to find a
-	--- repository root.
+	--- repository root. name is one plain name, such as ".git": empty, ".",
+	--- "..", or a name with /, \ or : (a path, an absolute or drive path, a
+	--- network share) gives nil before any file call (v1 find_up parity).
 	--- @since 2.0
 	function FindUp(self, dir: string, name: string): string?
 	--- True if a lies inside b (or is b), by Key.

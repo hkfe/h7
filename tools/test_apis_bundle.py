@@ -854,6 +854,73 @@ class LayoutTest(unittest.TestCase):
         self.assertIn("$data is <home>/plugin-data/<name>/files: Storage keeps store.json and its purge markers one level up",
                       header)
 
+    def test_a_plugin_cannot_widen_its_own_workspace(self):
+        # A new thread's folder joins $workspace: Agents:Start refuses one
+        # outside it, and Window:NewChat (basic, drive) asks the user first.
+        cwd = " ".join(line.strip().removeprefix("--- ")
+                       for line in block("agents/Agents.d.luau", "export type StartSpec = {")
+                       if line.strip().startswith("---"))
+        for words in ("Must be in $workspace", "compared as Fs compares paths", "h7/agents_denied",
+                      "~/.ssh or the Startup folder"):
+            self.assertIn(words, cwd)
+        start = " ".join(line.removeprefix("--- ") for line in tags("agents/Agents.d.luau", "declare extern type Agents with")["Start"])
+        self.assertIn("Fails with h7/agents_denied when spec.Cwd is outside $workspace.", start)
+        new_chat = " ".join(line.removeprefix("--- ") for line in tags("windows/Windows.d.luau", "declare extern type Window with")["NewChat"])
+        for words in ("A cwd outside $workspace", "is never used as given", "H7 asks the user in that window to confirm the folder",
+                      "does nothing if they say no"):
+            self.assertIn(words, new_chat)
+
+    def test_find_up_takes_one_plain_name(self):
+        # v1 find_up allows one Component::Normal, never a path or a share.
+        self.assertIn("let plain = matches!(parts.next(), Some(Component::Normal(_))) && parts.next().is_none();",
+                      (ROOT / "server" / "h7-lua" / "src" / "api.rs").read_text(encoding="utf-8"))
+        doc = " ".join(line.removeprefix("--- ") for line in tags("workspace/Workspace.d.luau", "declare extern type Workspace with")["FindUp"])
+        for words in ('name is one plain name, such as ".git"', 'empty, ".", "..", or a name with /, \\ or :',
+                      "gives nil before any file call"):
+            self.assertIn(words, doc)
+
+    def test_exec_programs_are_bare_and_exe_only(self):
+        # v1 run.rs: a bare name, only <name>.exe on Windows (a .cmd or .bat
+        # runs through cmd.exe), WindowsApps skipped.
+        run = (ROOT / "server" / "h7-core" / "src" / "run.rs").read_text(encoding="utf-8")
+        for words in ("&& cmd.len() <= 64", '.all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))',
+                      "&& !cmd.starts_with('.')", 'format!("{cmd}.exe")', 'eq_ignore_ascii_case("WindowsApps")',
+                      ".filter(|dir| dir.is_absolute())"):
+            self.assertIn(words, run)
+        fields = block("exec/Exec.d.luau", "export type RunSpec = {")
+        doc = " ".join(line.strip().removeprefix("--- ") for line in fields[:fields.index("\tProgram: string,")])
+        for words in ("A bare name, matched exactly against plugin.toml's list", "1-64 characters from A-Z a-z 0-9 - _ .",
+                      "not starting with '.'", "h7/exec_denied", "absolute folders only",
+                      "On Windows only <name>.exe is found (no PATHEXT", "WindowsApps folders (Store stubs) are skipped",
+                      "h7/exec_not_found"):
+            self.assertIn(words, doc)
+
+    def test_git_arguments_are_never_options(self):
+        # git fetch --upload-pack=<cmd> runs a program: Git write must not
+        # give Exec.
+        text = (APIS / "git" / "Git.d.luau").read_text(encoding="utf-8")
+        header = " ".join(line.removeprefix("--").strip() for line in text[:text.index("--- @since")].splitlines())
+        for words in ("String arguments are never read as git options",
+                      "A branch must pass `git check-ref-format --branch` and not start with '-'",
+                      "from goes after --end-of-options", "remote must be the name of a remote configured in that repository",
+                      "Anything else fails with h7/git_denied before git runs."):
+            self.assertIn(words, header)
+        members = tags("git/Git.d.luau", "declare extern type Git with")
+        for name in ("AddWorktree", "DeleteBranch", "Fetch"):
+            self.assertIn("h7/git_denied", " ".join(members[name]), name)
+        self.assertIn("--end-of-options", " ".join(members["AddWorktree"]))
+
+    def test_model_names_follow_v1(self):
+        # The model goes into the backend CLI's arguments (v1 model_name).
+        api = (ROOT / "server" / "h7-lua" / "src" / "api.rs").read_text(encoding="utf-8")
+        for words in ("(1..=64).contains(&model.len())", "&& !model.starts_with('-')", '"._-[]".contains(c)'):
+            self.assertIn(words, api)
+        spec = " ".join(line.strip().removeprefix("--- ") for line in block("model/Model.d.luau", "export type CompleteSpec = {"))
+        for words in ("1-64 characters from A-Z a-z 0-9 . _ - [ ], not starting with '-'", "h7/model_invalid",
+                      "An enabled backend's id"):
+            self.assertIn(words, spec)
+        self.assertIn("h7/model_invalid", " ".join(tags("model/Model.d.luau", "declare extern type Model with")["Complete"]))
+
     def test_surface_keys_never_take_reserved_keys(self):
         # Input:Map and Plugins:Rebind refuse them; surfaces do too, and a
         # saver's any-key still lets quit and interrupt run.

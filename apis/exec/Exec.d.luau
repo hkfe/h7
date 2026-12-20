@@ -6,6 +6,13 @@
 
 --- @since 2.0
 export type RunSpec = {
+	--- A bare name, matched exactly against plugin.toml's list: 1-64
+	--- characters from A-Z a-z 0-9 - _ ., not starting with '.', no path
+	--- and no shell syntax; anything else fails with h7/exec_denied. It is
+	--- found on the thread's PATH, absolute folders only. On Windows only
+	--- <name>.exe is found (no PATHEXT: a .cmd or .bat would run through
+	--- cmd.exe), and WindowsApps folders (Store stubs) are skipped. Not
+	--- found gives h7/exec_not_found. This is v1 run::bare and run::find.
 	Program: string,
 	Args: { string }?,
 	--- The thread whose environment the program runs in, and whose folder

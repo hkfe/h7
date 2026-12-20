@@ -51,7 +51,11 @@ declare extern type Window with
 	--- @scope drive
 	--- @since 2.0
 	function Compose(self, text: string): ()
-	--- Start a new chat in the thread's folder (or the given one).
+	--- Start a new chat in the thread's folder (or the given one). A cwd
+	--- outside $workspace (compared as Fs compares paths, see Fs.d.luau)
+	--- is never used as given: H7 asks the user in that window to confirm
+	--- the folder, and does nothing if they say no, so a plugin cannot
+	--- widen its own $workspace without the user picking the folder.
 	--- @scope drive
 	--- @since 2.0
 	function NewChat(self, cwd: string?): ()

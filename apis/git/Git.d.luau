@@ -11,6 +11,13 @@
 -- network share, device or drive-relative path on Windows is refused from
 -- its text, before any file or git call, unless it is under a $workspace
 -- folder that is itself such a path.
+--
+-- String arguments are never read as git options: `git fetch
+-- --upload-pack=<cmd>` would run a program, so Git write would give Exec.
+-- A branch must pass `git check-ref-format --branch` and not start with
+-- '-'; from goes after --end-of-options; remote must be the name of a
+-- remote configured in that repository. Anything else fails with
+-- h7/git_denied before git runs.
 
 --- @since 2.0
 export type GitStatus = {
@@ -90,7 +97,8 @@ declare extern type Git with
 	--- setting names, which the user sets in config.toml (a plugin cannot
 	--- save its own settings), on any drive, but never the user's home or a
 	--- folder holding it. path is never a path Fs:Write refuses (the list
-	--- in Fs.d.luau).
+	--- in Fs.d.luau). branch and from follow the rule in the header (from
+	--- goes after --end-of-options), else h7/git_denied.
 	--- @scope write
 	--- @since 2.0
 	function AddWorktree(self, folder: string, branch: string, path: string, from: string?): Future<Worktree>
@@ -106,10 +114,13 @@ declare extern type Git with
 	--- @scope write
 	--- @since 2.0
 	function PruneWorktrees(self, folder: string | Session): Future<boolean>
-	--- force = false keeps an unmerged branch (h7/git_unmerged).
+	--- force = false keeps an unmerged branch (h7/git_unmerged). branch
+	--- follows the rule in the header, else h7/git_denied.
 	--- @scope write
 	--- @since 2.0
 	function DeleteBranch(self, folder: string, branch: string, force: boolean?): Future<boolean>
+	--- remote, when given, must be the name of a remote configured in the
+	--- repository, else h7/git_denied.
 	--- @scope write
 	--- @since 2.0
 	function Fetch(self, folder: string, remote: string?): Future<boolean>

@@ -29,6 +29,12 @@ export type Subagent = {
 
 --- @since 2.0
 export type StartSpec = {
+	--- Must be in $workspace (a folder one of your threads already runs in,
+	--- or below it), compared as Fs compares paths, with the same home and
+	--- network-path rules (see Fs.d.luau). Anything else fails with
+	--- h7/agents_denied: a new thread's folder joins $workspace, so a plugin
+	--- must not pick one, such as ~/.ssh or the Startup folder, to widen
+	--- its own Fs and Git reach.
 	Cwd: string,
 	Prompt: string,
 	--- On the threads list.
@@ -67,7 +73,8 @@ declare extern type Agents with
 	--- @scope read
 	--- @since 2.0
 	function Watch(self, session: Session, id: string): ReadValue<Subagent?>
-	--- Resolves once the thread exists (not when it ends).
+	--- Resolves once the thread exists (not when it ends). Fails with
+	--- h7/agents_denied when spec.Cwd is outside $workspace.
 	--- @scope start
 	--- @scope sessions.bypass if spec.Mode is "bypassPermissions"
 	--- @since 2.0

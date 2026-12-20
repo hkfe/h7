@@ -77,6 +77,13 @@ class PlanTest(unittest.TestCase):
         for path in sorted(paths):
             self.assertIn("python", runs([path]), path)
 
+    def test_contributing_names_every_server_file_that_plans_python(self):
+        # The CI table must list each server source file in the python group.
+        table = (ROOT / "CONTRIBUTING.md").read_text(encoding="utf-8")
+        for path in changes.GROUPS["python"]:
+            if path.startswith("server/") and path.endswith(".rs"):
+                self.assertIn(f"`{path}`", table, path)
+
     def test_python_tools(self):
         self.assertEqual(runs(["tools/h7up/core.py"]), {"python"})
         self.assertEqual(runs(["install.py"]), {"python"})
