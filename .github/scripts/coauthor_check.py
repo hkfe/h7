@@ -433,7 +433,7 @@ def visible(text: str) -> str:
             m for m in RAW_TAG.finditer(escapes_masked(tags))
             if not m.group(1) and (
                 raw_closes(tags[m.start() :], paragraph_lines(lines, index), depth)
-                or ends_alone(m.group(2).lower(), masked_lines[index + 1 :], depth, block_list)
+                or ends_alone(m.group(2).lower(), masked_lines[index + 1 :], depth, block_list, True)
             )
         ), None)
         if opened:
@@ -441,7 +441,7 @@ def visible(text: str) -> str:
             raw_depth = depth
             raw_list = block_list
             # An end tag on a line of its own ends it, past blank lines too.
-            raw_blank = not ends_alone(raw_tag, masked_lines[index + 1 :], depth, raw_list)
+            raw_blank = not ends_alone(raw_tag, masked_lines[index + 1 :], depth, raw_list, True)
             raw_inline = raw_blank
             comment = False
             opens_code = True
@@ -511,12 +511,14 @@ def raw_closes(text: str, following: list[str], depth: int) -> bool:
     return not count
 
 
-def ends_alone(tag: str, following: list[str], depth: int, list_indent: int) -> bool:
+def ends_alone(tag: str, following: list[str], depth: int, list_indent: int, inline: bool = False) -> bool:
     """Whether the quoting `tag` has its end tag on a line of its own in the
     lines `following` it, before its blockquote (`depth` deep) or its list
     item (content at `list_indent`; 0: none) ends: what lies between, blank
     lines too, is in it ("<blockquote>", a blank line, the text, a blank
-    line, "</blockquote>")."""
+    line, "</blockquote>"). A tag `inline` in a line ("Escape <pre> tags")
+    ends its search at a heading or a line that opens another block, so an
+    end tag further down hides nothing up to it."""
     end = re.compile(rf"[ \t]*</{tag}[ \t]*>[ \t]*", re.IGNORECASE)
     for line in following:
         markers = QUOTE.match(line).group(0)
@@ -527,6 +529,9 @@ def ends_alone(tag: str, following: list[str], depth: int, list_indent: int) -> 
             return False
         if end.fullmatch(inner):
             return True
+        rest = inner[list_indent:]
+        if inline and any(p.match(rest) for p in (HEADING, FENCE, THEMATIC, RAW_HTML)):
+            return False
     return False
 
 

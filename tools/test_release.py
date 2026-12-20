@@ -183,6 +183,13 @@ class ChangelogFromLabelsTest(unittest.TestCase):
         self.assertEqual(release.changelog_lines(body), ["This."])
         self.assertEqual(release.changelog_lines("## Changelog\n- A\n  ## Tests\n- B\n"), ["A"])
         self.assertEqual(release.changelog_lines("## Changelog\n- A\n<!-- unclosed\n- B\n"), ["A"])
+        # A tag in prose does not hide the section up to a later <pre> block.
+        for tag in ("pre", "blockquote"):
+            body = (
+                "The pager now escapes <" + tag + "> in output.\n\n## Changelog\n\n- Fixed: escaping.\n\n"
+                "## Tests\n\n<pre>\nlog\n</pre>\n"
+            )
+            self.assertEqual(release.changelog_lines(body), ["Fixed: escaping."], body)
         self.assertIsNone(release.changelog_lines(None))
         self.assertIsNone(release.changelog_lines("## Summary\n- x\n"))
         # A co-author trailer at the end of the body is no bullet.

@@ -499,6 +499,21 @@ class TrailerTest(unittest.TestCase):
         self.assertTrue(check.body_has_trailer("> Example: <pre>\n\n" + TRAILER + "\n\n</pre>\n"))
         self.assertTrue(check.body_has_trailer("- Example: <pre>\n\n" + TRAILER + "\n\n</pre>\n"))
 
+    def test_a_tag_in_prose_ends_before_a_later_block(self):
+        # A later heading or block ends its search: a <pre> block further
+        # down does not hide all between.
+        for tag in ("pre", "blockquote"):
+            for block in ("<pre>\nlog\n</pre>\n", "<" + tag + ">\nlog\n</" + tag + ">\n"):
+                body = (
+                    "The pager now escapes <" + tag + "> in output.\n\n## Changelog\n\n- Fixed: escaping.\n\n"
+                    + TRAILER + "\n\n## Tests\n\n" + block
+                )
+                self.assertTrue(check.body_has_trailer(body), body)
+                self.assertIn("Fixed: escaping.", check.visible(body))
+            self.assertTrue(check.body_has_trailer(
+                "Escape <" + tag + ">.\n\n" + TRAILER + "\n\n```\nx\n</" + tag + ">\n```\n"
+            ))
+
     def test_inline_code_from_a_line_before_opens_no_comment(self):
         for body in ("Use `foo\n<!-- bar` here.\n\n" + TRAILER, "> Use `foo\n<!-- bar` here.\n\n" + TRAILER):
             self.assertTrue(check.body_has_trailer(body), body)
