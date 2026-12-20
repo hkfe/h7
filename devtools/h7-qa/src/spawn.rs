@@ -333,6 +333,24 @@ fn no_window(command: &mut Command) {
 #[cfg(not(windows))]
 fn no_window(_: &mut Command) {}
 
+/// A git repository at `dir` on `branch`, with no commits, and the
+/// fixture fake-claude replays there.
+pub fn make_repo(dir: &Path, branch: &str, fixture: &Path) -> Result<(), String> {
+    let git = dir.join(".git");
+    for sub in ["objects", "refs/heads"] {
+        fs::create_dir_all(git.join(sub)).map_err(|e| e.to_string())?;
+    }
+    fs::write(git.join("HEAD"), format!("ref: refs/heads/{branch}\n"))
+        .map_err(|e| e.to_string())?;
+    fs::write(
+        git.join("config"),
+        "[core]\n\trepositoryformatversion = 0\n\tbare = false\n",
+    )
+    .map_err(|e| e.to_string())?;
+    fs::copy(fixture, dir.join("fake-claude.jsonl")).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 /// A fixture by name: next to the scenario, else in `qa/fixtures` or
 /// h7-claude's test fixtures of a folder above it.
 pub fn fixture(name: &str, scenario: &Path) -> Result<PathBuf, String> {
@@ -357,6 +375,20 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    #[test]
+    fn a_repo_has_its_branch_and_the_fixture() {
+        let dir = std::env::temp_dir().join(format!("h7-qa-repo-{}", std::process::id()));
+        let fixture = dir.with_extension("jsonl");
+        fs::write(&fixture, "{}\n").unwrap();
+        make_repo(&dir.join("alpha"), "fix/login", &fixture).unwrap();
+        let head = fs::read_to_string(dir.join("alpha/.git/HEAD")).unwrap();
+        assert_eq!(head, "ref: refs/heads/fix/login\n");
+        assert!(dir.join("alpha/.git/refs/heads").is_dir());
+        assert!(dir.join("alpha/fake-claude.jsonl").is_file());
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_file(&fixture);
+    }
 
     #[test]
     fn the_home_is_temp_and_claude_is_fake() {

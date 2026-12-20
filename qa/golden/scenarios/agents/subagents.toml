@@ -7,6 +7,10 @@ fake_claude = "subagents.jsonl"
 [config.plugins.status]
 done_seconds = 3600
 
+# The theme and keys the TUI loads before it opens a chat.
+[[step]]
+send = { type = "ui.load", cwd = "$WORK" }
+
 [[step]]
 send = { type = "session.open", cwd = "$WORK" }
 save = { sid = "result.session.session_id" }
@@ -23,3 +27,8 @@ send = { type = "session.approve", session_id = "$sid", request_id = "$rid", dec
 
 [[step]]
 expect = { type = "event", session_id = "$sid", event = { kind = "turn_ended" } }
+
+# The title comes from a call of its own, after the turn.
+[[step]]
+expect = { type = "event", session_id = "$sid", event = { kind = "session_updated", session = { title = "Fake answer" } } }
+within_ms = 20000

@@ -38,6 +38,10 @@ pub struct Scenario {
     /// chat's JSONL (`$WORK` in it becomes the folder).
     #[serde(default)]
     pub chats: BTreeMap<String, String>,
+    /// Git repositories made in `$WORK` (`${WORK}/<name>`), by name (see
+    /// [`Repo`]).
+    #[serde(default)]
+    pub repos: BTreeMap<String, Repo>,
     /// The clients, by name; each connects and says hello before the
     /// first step (see [`ClientSpec`]).
     #[serde(default = "one_client")]
@@ -62,6 +66,16 @@ pub struct Scenario {
 
 fn one_client() -> Vec<String> {
     vec!["a".into()]
+}
+
+/// A git repository with no commits, on `branch`. fake-claude replays
+/// `fake_claude` there (default: the scenario's fixture).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Repo {
+    pub branch: String,
+    #[serde(default)]
+    pub fake_claude: Option<String>,
 }
 
 /// How one client connects.
@@ -186,6 +200,22 @@ impl Scenario {
                 return Err(format!(
                     "scripts: {name:?} is not a plain file name (a-z 0-9 . _ -), or one in a plugin folder"
                 ));
+            }
+        }
+        for (name, repo) in &self.repos {
+            if !plain_name(name) {
+                return Err(format!(
+                    "repos: {name:?} is not a plain name (a-z 0-9 . _ -)"
+                ));
+            }
+            let branch = &repo.branch;
+            if !relative(branch) || branch.contains('\\') {
+                return Err(format!("repos.{name}: {branch:?} is not a branch name"));
+            }
+            if let Some(fixture) = &repo.fake_claude
+                && !relative(fixture)
+            {
+                return Err(format!("repos.{name}: {fixture:?} is not a relative path"));
             }
         }
         for (id, fixture) in &self.chats {
@@ -497,6 +527,12 @@ await = "slow"
             ("[scripts]\n\"a/b/c.luau\" = \"\"\n", "plain file name"),
             ("[scripts]\n\"/etc/x.luau\" = \"\"\n", "plain file name"),
             ("[chats]\n\"../x\" = \"stored-chat.jsonl\"\n", "plain id"),
+            ("[repos]\n\"../x\" = { branch = \"main\" }\n", "plain name"),
+            ("[repos]\nx = { branch = \"../main\" }\n", "branch name"),
+            (
+                "[repos]\nx = { branch = \"main\", fake_claude = \"../../y.jsonl\" }\n",
+                "relative path",
+            ),
             ("[chats]\nc1 = \"../../secret.jsonl\"\n", "relative path"),
             (
                 "fake_claude = \"/home/me/.claude/x.jsonl\"\n",

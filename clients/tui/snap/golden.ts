@@ -1,0 +1,205 @@
+// The TUI's render of the golden captures (qa/golden, spec §22.2): each
+// scene in snap/golden/<area>/<name>.scene.ts plays the scenario
+// qa/golden/scenarios/<area>/<name>.toml through the real TUI, in a world
+// made from that scenario (its fixture, config, stored chats, scripts and
+// repositories), and its frame is qa/golden/v1/<area>/<name>.snap. A
+// scene's other windows are <name>.2.snap and on.
+//
+//   bun snap/golden.ts [--scene <glob>] [--update] [--repeat N]
+//
+// H7_SERVER names a built h7-server with fake-claude next to it. Without
+// --update it compares each frame with the one in qa/golden/v1 and fails
+// on a difference, or (with no --scene) on a `.snap` there with no scene.
+// --repeat N plays each scene N times and fails if the frames differ.
+// Exit 0: same (or written); 1: a difference or a failed scene; 2: setup error.
+
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs"
+import { dirname, join, relative } from "node:path"
+
+import { canonicalHome } from "../src/connection/address"
+import type { Scene } from "./scene"
+import { NAME, playWindows } from "./stage"
+import type { World } from "./world"
+
+const ROOT = join(import.meta.dir, "..", "..", "..")
+export const GOLDEN = join(ROOT, "qa", "golden")
+const SCENES = join(import.meta.dir, "golden")
+
+/** What of an h7-qa scenario makes a golden scene's world. */
+export interface Scenario {
+  fake_claude?: string
+  chats?: Record<string, string>
+  config?: Record<string, unknown>
+  scripts?: Record<string, string>
+  repos?: Record<string, { branch: string; fake_claude?: string }>
+}
+
+/** A fixture by name, found as h7-qa finds it: next to the scenario, else in qa/fixtures or h7-claude's. */
+function fixture(name: string, scenarioDir: string): string {
+  for (const dir of [scenarioDir, join(ROOT, "qa", "fixtures"), join(ROOT, "server", "h7-claude", "tests", "fixtures")]) {
+    const path = join(dir, name)
+    if (existsSync(path)) return path
+  }
+  throw new Error(`no fixture ${name} for ${scenarioDir}`)
+}
+
+/** A TOML value: strings, numbers, booleans and arrays of them. */
+function tomlValue(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(tomlValue).join(", ")}]`
+  if (typeof value === "string") return JSON.stringify(value)
+  if (typeof value === "number" || typeof value === "boolean") return String(value)
+  throw new Error(`config: ${JSON.stringify(value)} is not a plain value`)
+}
+
+/** `table` as TOML under `[path]`, its tables after its values. */
+export function toml(table: Record<string, unknown>, path: string[] = []): string {
+  const plain = (v: unknown) => typeof v !== "object" || v === null || Array.isArray(v)
+  const entries = Object.entries(table)
+  let out = path.length && entries.some(([, v]) => plain(v)) ? `\n[${path.join(".")}]\n` : ""
+  for (const [k, v] of entries) if (plain(v)) out += `${k} = ${tomlValue(v)}\n`
+  for (const [k, v] of entries) if (!plain(v)) out += toml(v as Record<string, unknown>, [...path, k])
+  return out
+}
+
+/** Claude's project folder name for `cwd`. */
+const projectKey = (cwd: string) => cwd.replace(/[^A-Za-z0-9]/g, "-")
+
+/** The world of `scenario` (in `scenarioDir`); the first window opens in `cwd` under the work folder. */
+export function goldenWorld(scenario: Scenario, scenarioDir: string, cwd = "") {
+  return (temp: string, fakeClaude: string): World => {
+    const user = join(temp, "home")
+    const home = canonicalHome(join(user, ".h7"))
+    const claudeDir = join(user, ".claude")
+    const work = join(user, "work")
+    mkdirSync(home, { recursive: true })
+    mkdirSync(work, { recursive: true })
+    const config = { ...(scenario.config ?? {}) }
+    const motion = { reduced: true, ...((config.motion as Record<string, unknown> | undefined) ?? {}) }
+    writeFileSync(join(home, "config.toml"), `claude = ${JSON.stringify(fakeClaude)}\n${toml({ ...config, motion })}`)
+    copyFileSync(fixture(scenario.fake_claude ?? "text.jsonl", scenarioDir), join(work, "fake-claude.jsonl"))
+    for (const [name, repo] of Object.entries(scenario.repos ?? {})) {
+      const dir = join(work, name)
+      mkdirSync(join(dir, ".git", "objects"), { recursive: true })
+      mkdirSync(join(dir, ".git", "refs", "heads"), { recursive: true })
+      writeFileSync(join(dir, ".git", "HEAD"), `ref: refs/heads/${repo.branch}\n`)
+      copyFileSync(fixture(repo.fake_claude ?? scenario.fake_claude ?? "text.jsonl", scenarioDir), join(dir, "fake-claude.jsonl"))
+    }
+    if (Object.keys(scenario.chats ?? {}).length) {
+      const dir = join(claudeDir, "projects", projectKey(work))
+      mkdirSync(dir, { recursive: true })
+      const escaped = JSON.stringify(work).slice(1, -1)
+      for (const [id, name] of Object.entries(scenario.chats ?? {})) {
+        const text = readFileSync(fixture(name, scenarioDir), "utf8").replaceAll("$WORK", escaped)
+        writeFileSync(join(dir, `${id}.jsonl`), text)
+      }
+    }
+    for (const [name, code] of Object.entries(scenario.scripts ?? {})) {
+      const path = join(home, "scripts", name)
+      mkdirSync(dirname(path), { recursive: true })
+      writeFileSync(path, code)
+    }
+    return { user, home, claudeDir, cwd: join(work, cwd) }
+  }
+}
+
+/** Every golden scene, as `<area>/<name>` and the scene. */
+async function loadGolden(): Promise<[string, Scene][]> {
+  const out: [string, Scene][] = []
+  const areas = readdirSync(SCENES, { withFileTypes: true }).filter((e) => e.isDirectory())
+  for (const area of areas.map((e) => e.name).sort()) {
+    for (const f of readdirSync(join(SCENES, area)).filter((f) => f.endsWith(".scene.ts")).sort()) {
+      const id = `${area}/${f.slice(0, -".scene.ts".length)}`
+      const scene = (await import(join(SCENES, area, f))).default as Scene
+      if (scene.name !== `golden-${id.replace("/", "-")}` || !NAME.test(scene.name)) throw new Error(`${id}: a golden scene's name must be golden-<area>-<name>`)
+      if (scene.world !== "golden") throw new Error(`${id}: a golden scene's world is "golden"`)
+      out.push([id, scene])
+    }
+  }
+  return out
+}
+
+/** The `.snap` files of `id`: the first window's, then the others'. */
+const snapPath = (id: string, n: number) => join(GOLDEN, "v1", `${id}${n === 0 ? "" : `.${n + 1}`}.snap`)
+
+/** Every `.snap` under `dir`, by path under qa/golden/v1. */
+function snaps(dir: string): string[] {
+  if (!existsSync(dir)) return []
+  return readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
+    const path = join(dir, e.name)
+    if (e.isDirectory()) return snaps(path)
+    return e.name.endsWith(".snap") ? [relative(join(GOLDEN, "v1"), path).replaceAll("\\", "/")] : []
+  })
+}
+
+/** The first line where `now` differs from `was`. */
+function difference(was: string, now: string): string | undefined {
+  const [a, b] = [was.split("\n"), now.split("\n")]
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    if (a[i] !== b[i]) return `line ${i + 1}: was ${a[i] ?? "(no line)"}\n      now ${b[i] ?? "(no line)"}`
+  }
+  return undefined
+}
+
+function usage(text: string): never {
+  console.error(`golden: ${text}\nusage: bun snap/golden.ts [--scene <glob>] [--update] [--repeat N]`)
+  process.exit(2)
+}
+
+if (import.meta.main) {
+  const o = { scene: undefined as string | undefined, update: false, repeat: 1 }
+  const argv = process.argv.slice(2)
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i]
+    if (a === "--scene") o.scene = argv[++i] ?? usage("--scene needs a glob")
+    else if (a === "--update") o.update = true
+    else if (a === "--repeat") {
+      o.repeat = Number(argv[++i])
+      if (!Number.isInteger(o.repeat) || o.repeat < 1 || o.repeat > 10) usage("--repeat takes 1 to 10")
+    } else usage(`unknown argument ${a}`)
+  }
+  const server = process.env.H7_SERVER
+  if (!server) usage("set H7_SERVER to a built h7-server, with fake-claude next to it")
+  const all = await loadGolden().catch((e) => usage(String(e)))
+  const chosen = o.scene ? all.filter(([id]) => new Bun.Glob(o.scene!).match(id)) : all
+  if (!chosen.length) usage(`no golden scene matches ${o.scene}`)
+  let bad = 0
+  const written = new Set<string>()
+  for (const [id, scene] of chosen) {
+    try {
+      const dir = join(GOLDEN, "scenarios", dirname(id))
+      const file = join(GOLDEN, "scenarios", `${id}.toml`)
+      if (!existsSync(file)) throw new Error(`no scenario ${relative(ROOT, file)}`)
+      const scenario = Bun.TOML.parse(readFileSync(file, "utf8")) as Scenario
+      const make = goldenWorld(scenario, dir, scene.cwd)
+      const plays: string[][] = []
+      for (let i = 0; i < o.repeat; i++) plays.push(await playWindows(server, scene, make))
+      const first = plays[0]!
+      const other = plays.findIndex((p) => p.join("\n") !== first.join("\n"))
+      if (other > 0) throw new Error(`play ${other + 1} of ${o.repeat} drew another frame`)
+      for (const [n, frame] of first.entries()) {
+        const path = snapPath(id, n)
+        written.add(relative(join(GOLDEN, "v1"), path).replaceAll("\\", "/"))
+        if (o.update) {
+          mkdirSync(dirname(path), { recursive: true })
+          writeFileSync(path, frame)
+          continue
+        }
+        const was = existsSync(path) ? readFileSync(path, "utf8").replaceAll("\r\n", "\n") : ""
+        const why = difference(was, frame)
+        if (why) throw new Error(`${relative(ROOT, path)} differs at ${why}`)
+      }
+      console.log(`${o.update ? "wrote" : "same "} ${id}`)
+    } catch (e) {
+      bad++
+      console.log(`FAIL  ${id}: ${e instanceof Error ? e.message : e}`)
+    }
+  }
+  if (!o.scene && !o.update) {
+    for (const orphan of snaps(join(GOLDEN, "v1")).filter((s) => !written.has(s))) {
+      bad++
+      console.log(`FAIL  v1/${orphan}: no golden scene draws it`)
+    }
+  }
+  console.log(`${chosen.length} golden scene(s), ${bad} failed`)
+  process.exit(bad ? 1 : 0)
+}

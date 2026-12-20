@@ -4,12 +4,16 @@
 import type { App } from "../src/state/app"
 import type { Key } from "../src/input/key"
 import type { Mask } from "./grid"
+import type { World } from "./world"
 
 export interface Scene {
-  /** Also the file name: ^[a-z0-9-]{1,40}$ */
+  /** Also the file name: ^[a-z0-9-]{1,40}$ (a golden scene's is `golden-<area>-<name>`). */
   name: string
   size: [cols: number, rows: number]
-  world: "acme"
+  /** `golden`: the world of a golden capture's scenario (snap/golden.ts). */
+  world: "acme" | "golden"
+  /** A golden scene's first window opens in this folder of the work folder. */
+  cwd?: string
   /** Cells left out of comparisons (an escape hatch, printed by h7-snap check). */
   mask?: Mask[]
   play(s: Stage): Promise<void>
@@ -26,4 +30,7 @@ export interface Stage {
   until(done: () => boolean, what: string, ms?: number): Promise<void>
   /** Moves the window's clock on. */
   advance(ms: number): void
+  world: World
+  /** Another window on the same server, in `cwd`; its frame is taken too, after this one's. */
+  window(cwd: string): Promise<Stage>
 }

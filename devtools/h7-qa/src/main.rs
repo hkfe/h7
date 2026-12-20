@@ -121,6 +121,7 @@ async fn main() -> ExitCode {
     let options = runner::Options {
         keep: args.keep,
         settle: std::time::Duration::from_millis(200),
+        checkpoints: false,
     };
     let mut failed = 0;
     let mut ran = 0;

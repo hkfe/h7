@@ -2,47 +2,92 @@
 //! be checked against it (spec §22.2).
 //!
 //! ```text
-//! h7-qa golden [DIR] [--check] [--server BIN] [--filter TEXT]
+//! h7-qa golden [DIR] [--check] [--repeat N] [--server BIN] [--filter TEXT]
 //! ```
 //!
 //! DIR (default `qa/golden`) holds `scenarios/<area>/<name>.toml`. Each
-//! scenario runs as `h7-qa run` runs it, and what every client got is
-//! written to `v1/<area>/<name>.jsonl`, client by client: the events
-//! and transcripts in the order they came, then the UI pieces by plugin
-//! (see [`arrange`]), with paths, ids and times made stable. `v1/<area>/<name>.txt` is a text render of the same lines.
+//! scenario runs as `h7-qa run` runs it, but waits for the clients to be
+//! quiet before each step that sends and after the last. What every client
+//! got is written to `v1/<area>/<name>.jsonl`, client by client and step
+//! by step (see [`client_lines`]), with paths, ids and clock readings made
+//! stable; `v1/<area>/<name>.txt` is a text render of the same lines. The
+//! TUI's render of a scenario is `v1/<area>/<name>.snap`, written by
+//! `clients/tui/snap/golden.ts`.
+//!
 //! `--check` writes nothing: it captures again and exits 1 when a file
-//! differs from the one on disk.
+//! differs from the one on disk, or (with no `--filter`) when a capture
+//! in `v1/` has no scenario. `--repeat N` captures each scenario N times
+//! and fails when two differ.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 
-use crate::runner::{self, Options};
+use crate::runner::{self, Got, Options};
 use crate::scenario;
 use crate::spawn::Bins;
 
-const USAGE: &str = "usage: h7-qa golden [DIR] [--check] [--server BIN] [--filter TEXT]";
+const USAGE: &str =
+    "usage: h7-qa golden [DIR] [--check] [--repeat N] [--server BIN] [--filter TEXT]";
 
-/// What a capture keeps of a server message: events, UI pieces and
-/// transcripts, and the transcript a `session.open` reply carries.
-pub fn captured(message: &Value) -> Option<Value> {
-    match message["type"].as_str() {
-        Some("event" | "ui" | "transcript") => Some(message.clone()),
-        Some("ok") => {
-            let result = &message["result"];
-            let events = result["transcript"].as_array()?;
-            Some(json!({
-                "type": "transcript",
-                "session_id": result["session"]["session_id"],
-                "events": events,
-                "last": true,
-            }))
+/// What a capture keeps of what a client got, each with the index of the
+/// message it stands at: events, UI pieces (a `ui.load` reply's too, as
+/// the TUI shows them), and transcripts (a `session.open` reply's, its
+/// pages put together as the TUI does: after a reply with `more`, the
+/// `transcript` messages with its id carry the earlier events).
+pub fn kept(messages: &[Value]) -> Vec<(usize, Value)> {
+    let mut out: Vec<(usize, Value)> = Vec::new();
+    // A reply with `more`, by request id: its line in `out`, and the
+    // earlier events so far.
+    let mut paged: BTreeMap<String, (usize, Vec<Value>)> = BTreeMap::new();
+    for (i, message) in messages.iter().enumerate() {
+        match message["type"].as_str() {
+            Some("event" | "ui") => out.push((i, message.clone())),
+            Some("transcript") => {
+                let id = message["id"].to_string();
+                let Some((line, earlier)) = paged.get_mut(&id) else {
+                    out.push((i, message.clone()));
+                    continue;
+                };
+                earlier.extend(message["events"].as_array().cloned().unwrap_or_default());
+                if message["last"] == true {
+                    let line = *line;
+                    let mut events = std::mem::take(earlier);
+                    paged.remove(&id);
+                    let reply = &mut out[line].1;
+                    events.extend(reply["events"].as_array().cloned().unwrap_or_default());
+                    reply["events"] = Value::Array(events);
+                    reply["last"] = Value::Bool(true);
+                }
+            }
+            Some("ok") => {
+                let result = &message["result"];
+                for item in result["pieces"].as_array().into_iter().flatten() {
+                    let piece =
+                        json!({"type": "ui", "ui_id": item["ui_id"], "piece": item["piece"]});
+                    out.push((i, piece));
+                }
+                if let Some(events) = result["transcript"].as_array() {
+                    let more = result["more"] == true;
+                    if more {
+                        paged.insert(message["id"].to_string(), (out.len(), Vec::new()));
+                    }
+                    let line = json!({
+                        "type": "transcript",
+                        "session_id": result["session"]["session_id"],
+                        "events": events,
+                        "last": !more,
+                    });
+                    out.push((i, line));
+                }
+            }
+            _ => {}
         }
-        _ => None,
     }
+    out
 }
 
 /// Stable names for strings that change from run to run.
@@ -60,10 +105,10 @@ impl Names {
     }
 }
 
-/// `message` with the sandbox's paths, ids and times made stable.
+/// `message` with the sandbox's paths, ids and clock readings made stable.
 /// `paths` are a placeholder and the path it stands for.
 pub fn normalize(message: &Value, paths: &[(&str, String)], names: &mut Names) -> Value {
-    let mut out = stable(message, None, paths, names);
+    let mut out = stable(message, paths, names);
     // A snapshot of the thread: whether it is busy at that moment, and
     // how many changes came before it, race with the turn and the
     // plugins (the `status` events say busy in order).
@@ -82,22 +127,22 @@ pub fn normalize(message: &Value, paths: &[(&str, String)], names: &mut Names) -
     out
 }
 
-fn stable(value: &Value, key: Option<&str>, paths: &[(&str, String)], names: &mut Names) -> Value {
+fn stable(value: &Value, paths: &[(&str, String)], names: &mut Names) -> Value {
     match value {
         Value::String(text) => Value::String(ids(&with_placeholders(text, paths), names)),
-        Value::Number(_) if key.is_some_and(is_time) => Value::from(0),
-        Value::Array(items) => Value::Array(
-            items
-                .iter()
-                .map(|v| stable(v, None, paths, names))
-                .collect(),
-        ),
+        Value::Array(items) => {
+            Value::Array(items.iter().map(|v| stable(v, paths, names)).collect())
+        }
         Value::Object(object) => {
+            let kind = object.get("kind").and_then(Value::as_str);
             let mut out = Map::new();
             for (k, v) in object {
-                let k = ids(&with_placeholders(k, paths), names);
-                let v = stable(v, Some(&k), paths, names);
-                out.insert(k, v);
+                let v = if v.is_number() && is_clock(k, kind) {
+                    Value::from(0)
+                } else {
+                    stable(v, paths, names)
+                };
+                out.insert(ids(&with_placeholders(k, paths), names), v);
             }
             Value::Object(out)
         }
@@ -105,18 +150,19 @@ fn stable(value: &Value, key: Option<&str>, paths: &[(&str, String)], names: &mu
     }
 }
 
-/// A key whose number is a clock reading or a measured time.
-fn is_time(key: &str) -> bool {
-    matches!(key, "at" | "ts" | "time" | "elapsed" | "since" | "started")
-        || key.ends_with("_ms")
-        || key.ends_with("_at")
-        || key.ends_with("_secs")
+/// A key whose number, in an object of `kind`, is a clock reading or a
+/// time the server measured. Other times (a turn's `duration_ms`, from
+/// the fixture; an animation's `delay_ms`) stay: a change there is real.
+fn is_clock(key: &str, kind: Option<&str>) -> bool {
+    matches!(key, "since_ms" | "started_at" | "ended_at" | "updated_at")
+        || (key == "duration_ms" && kind == Some("thinking"))
 }
 
 /// `text` with each sandbox path, in any case and with either slash, as
-/// its placeholder, and `/` between the names after it.
+/// its placeholder, and `/` between the names after it (to [`path_end`]).
+/// Windows' long-path prefixes (`\\?\`, `\\?\UNC\`) go first.
 fn with_placeholders(text: &str, paths: &[(&str, String)]) -> String {
-    let mut text = text.replace("\\\\?\\", "");
+    let mut text = text.replace(r"\\?\UNC\", r"\\").replace(r"\\?\", "");
     let mut paths: Vec<&(&str, String)> = paths.iter().filter(|(_, p)| !p.is_empty()).collect();
     paths.sort_by_key(|(_, p)| std::cmp::Reverse(p.len()));
     for (placeholder, path) in paths {
@@ -127,13 +173,29 @@ fn with_placeholders(text: &str, paths: &[(&str, String)]) -> String {
                 break;
             };
             let after = at + want.len();
-            let tail_end =
-                (text[after..].find(char::is_whitespace)).map_or(text.len(), |n| after + n);
+            let tail_end = path_end(&text, after);
             let tail = text[after..tail_end].replace('\\', "/");
             text = format!("{}{placeholder}{tail}{}", &text[..at], &text[tail_end..]);
         }
     }
     text
+}
+
+/// Where a path that goes on at `from` ends: at a quote, a bracket or
+/// other white space, or at a space unless the word after it has a `\`
+/// (a folder with a space in its name: `My Folder\a.txt`).
+fn path_end(text: &str, from: usize) -> usize {
+    let stop = |c: char| c.is_whitespace() || "\"'`<>|()[]{}".contains(c);
+    let word = |at: usize| text[at..].find(stop).map_or(text.len(), |n| at + n);
+    let mut end = word(from);
+    while text[end..].starts_with(' ') {
+        let next = word(end + 1);
+        if !text[end + 1..next].contains('\\') {
+            break;
+        }
+        end = next;
+    }
+    end
 }
 
 /// `text` with each UUID in it as its stable name.
@@ -162,13 +224,46 @@ fn is_uuid(s: &str) -> bool {
         })
 }
 
-/// One client's lines in a stable order: its events and transcripts as
-/// they came; then each thread's last snapshot (`session_updated`); then
-/// the pieces with no `key` (notices, actions), in order;
-/// then, for each thread and plugin file `key`, the last piece it showed.
-/// Whether a piece or an event comes first, and which states a plugin
-/// shows on the way, depend on timing; where it settles does not.
-pub fn arrange(lines: Vec<Value>) -> Vec<Value> {
+/// One client's lines, step by step. What it got before a step that sent
+/// (the runner waits for quiet clients there) belongs to the steps before,
+/// so each step's lines follow a `step` line, in order (see [`arrange`]).
+pub fn client_lines(got: &Got, paths: &[(&str, String)], names: &mut Names) -> Vec<Value> {
+    let lines = kept(&got.messages);
+    let mut starts = vec![(0, 0)];
+    starts.extend(got.marks.iter().copied());
+    let mut out = Vec::new();
+    let mut ui = 0;
+    for (k, &(step, start)) in starts.iter().enumerate() {
+        let end = starts.get(k + 1).map_or(usize::MAX, |&(_, end)| end);
+        let mine = (lines.iter())
+            .filter(|(i, _)| (start..end).contains(i))
+            .map(|(_, line)| normalize(line, paths, names))
+            .collect();
+        let arranged = arrange(mine, &mut ui);
+        if arranged.is_empty() {
+            continue;
+        }
+        if step > 0 {
+            out.push(json!({"type": "step", "step": step}));
+        }
+        out.extend(arranged);
+    }
+    for line in &mut out {
+        if let Some(object) = line.as_object_mut() {
+            object.insert("client".into(), Value::from(got.name.as_str()));
+        }
+    }
+    out
+}
+
+/// One step's lines in a stable order: its events and transcripts as they
+/// came; then each thread's last snapshot (`session_updated`); then the
+/// pieces with no `key` (notices, actions), in order; then, for each
+/// thread and plugin file `key`, the last piece it showed. Whether a piece
+/// or an event comes first, and which states a plugin shows on the way,
+/// depend on timing; where it settles by the next step does not. UI ids
+/// are numbered on from `ui`.
+pub fn arrange(lines: Vec<Value>, ui: &mut usize) -> Vec<Value> {
     let (pieces, events): (Vec<Value>, Vec<Value>) =
         lines.into_iter().partition(|l| l["type"] == "ui");
     let mut snapshots: BTreeMap<String, Value> = BTreeMap::new();
@@ -193,8 +288,9 @@ pub fn arrange(lines: Vec<Value>) -> Vec<Value> {
             None => loose.push(piece),
         }
     }
-    for (n, mut piece) in loose.into_iter().chain(keyed.into_values()).enumerate() {
-        piece["ui_id"] = Value::from(format!("<ui {}>", n + 1));
+    for mut piece in loose.into_iter().chain(keyed.into_values()) {
+        *ui += 1;
+        piece["ui_id"] = Value::from(format!("<ui {ui}>"));
         out.push(piece);
     }
     out
@@ -208,6 +304,7 @@ pub fn render(lines: &[Value]) -> String {
         let client = line["client"].as_str().unwrap_or("?");
         let session = line["session_id"].as_str().unwrap_or("-");
         match line["type"].as_str() {
+            Some("step") => out.push_str(&format!("{client}  step {}\n", line["step"])),
             Some("event") => {
                 let at = format!("{session} #{}", line["seq"]);
                 out.push_str(&row(client, &at, &line["event"]));
@@ -258,9 +355,51 @@ pub fn first_difference(want: &str, got: &str) -> Option<String> {
     })
 }
 
+/// A scenario's name under `scenarios/`: `<area>/<name>`, with `/` and
+/// without `.toml` (a dot in the name stays: `foo.allow`).
+fn scenario_name(scenarios: &Path, file: &Path) -> String {
+    let relative = file.strip_prefix(scenarios).unwrap_or(file);
+    let shown = relative.to_string_lossy().replace('\\', "/");
+    shown.strip_suffix(".toml").unwrap_or(&shown).to_string()
+}
+
+/// The capture of scenario `name` in `v1`, as a `.jsonl` or `.txt` file.
+fn output(v1: &Path, name: &str, extension: &str) -> PathBuf {
+    v1.join(format!("{name}.{extension}"))
+}
+
+/// The captures (`.jsonl`, `.txt`) under `v1` that no scenario in `names`
+/// writes, by path under `v1`.
+fn orphans(v1: &Path, names: &BTreeSet<String>) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut dirs = vec![v1.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                dirs.push(path);
+                continue;
+            }
+            let shown = (path.strip_prefix(v1).unwrap_or(&path))
+                .to_string_lossy()
+                .replace('\\', "/");
+            let name = (shown.strip_suffix(".jsonl")).or_else(|| shown.strip_suffix(".txt"));
+            if name.is_some_and(|name| !names.contains(name)) {
+                found.push(shown);
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
 struct Args {
     dir: PathBuf,
     check: bool,
+    repeat: usize,
     server: Option<PathBuf>,
     filter: Option<String>,
 }
@@ -269,6 +408,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
     let mut parsed = Args {
         dir: PathBuf::from("qa/golden"),
         check: false,
+        repeat: 1,
         server: None,
         filter: None,
     };
@@ -278,6 +418,11 @@ fn parse(args: &[String]) -> Result<Args, String> {
         let mut value = |name: &str| (rest.next().cloned()).ok_or(format!("{name} needs a value"));
         match arg.as_str() {
             "--check" => parsed.check = true,
+            "--repeat" => {
+                parsed.repeat = (value("--repeat")?.parse().ok())
+                    .filter(|n| (1..=10).contains(n))
+                    .ok_or("--repeat takes 1 to 10")?;
+            }
             "--server" => parsed.server = Some(PathBuf::from(value("--server")?)),
             "--filter" => parsed.filter = Some(value("--filter")?),
             flag if flag.starts_with("--") => return Err(format!("unknown flag {flag}\n{USAGE}")),
@@ -302,6 +447,7 @@ pub async fn run(args: &[String]) -> ExitCode {
         }
     };
     let scenarios = args.dir.join("scenarios");
+    let v1 = args.dir.join("v1");
     let setup = scenario::files(std::slice::from_ref(&scenarios))
         .and_then(|files| Ok((files, Bins::find(args.server.clone())?)));
     let (files, bins) = match setup {
@@ -313,24 +459,29 @@ pub async fn run(args: &[String]) -> ExitCode {
     };
     let mut bad = 0;
     let mut ran = 0;
+    let mut names = BTreeSet::new();
     for file in files {
-        let relative = file
-            .strip_prefix(&scenarios)
-            .unwrap_or(&file)
-            .with_extension("");
-        let shown = relative.to_string_lossy().replace('\\', "/");
-        if (args.filter.as_ref()).is_some_and(|f| !shown.contains(f.as_str())) {
+        let name = scenario_name(&scenarios, &file);
+        names.insert(name.clone());
+        if (args.filter.as_ref()).is_some_and(|f| !name.contains(f.as_str())) {
             continue;
         }
         ran += 1;
-        let out = args.dir.join("v1").join(&relative);
-        match capture_one(&file, &out, &bins, args.check).await {
-            Ok(()) if args.check => println!("same  {shown}"),
-            Ok(()) => println!("wrote {shown}"),
+        match capture_one(&file, &v1, &name, &bins, &args).await {
+            Ok(()) if args.check => println!("same  {name}"),
+            Ok(()) => println!("wrote {name}"),
             Err(why) => {
                 bad += 1;
-                println!("FAIL  {shown}: {why}");
+                println!("FAIL  {name}: {why}");
             }
+        }
+    }
+    if args.check && args.filter.is_none() {
+        for orphan in orphans(&v1, &names) {
+            bad += 1;
+            println!(
+                "FAIL  v1/{orphan}: no scenario writes it (remove it, or its scenario is gone)"
+            );
         }
     }
     println!("{ran} capture(s), {bad} failed");
@@ -341,40 +492,31 @@ pub async fn run(args: &[String]) -> ExitCode {
     }
 }
 
-/// Runs one scenario and writes (or checks) `out.jsonl` and `out.txt`.
-async fn capture_one(file: &Path, out: &Path, bins: &Bins, check: bool) -> Result<(), String> {
-    // Late pieces and events (a title, a plugin's last state) come in.
-    let options = Options {
-        keep: false,
-        settle: Duration::from_millis(1500),
-    };
-    let capture = runner::capture(file, bins, &options).await;
-    if let Some(failure) = &capture.outcome.failure {
-        let log = failure.log_last.join("\n      ");
-        return Err(format!(
-            "the scenario failed at step {}: {}\n      {log}",
-            failure.step, failure.why
-        ));
-    }
-    let paths: Vec<(&str, String)> = capture.paths.clone();
-    let mut names = Names::default();
-    let mut lines = Vec::new();
-    for (client, seen) in &capture.clients {
-        let mine = (seen.iter().filter_map(captured))
-            .map(|m| normalize(&m, &paths, &mut names))
-            .collect();
-        for mut line in arrange(mine) {
-            if let Some(object) = line.as_object_mut() {
-                object.insert("client".into(), Value::from(client.as_str()));
-            }
-            lines.push(line);
+/// Runs one scenario (`--repeat` times) and writes, or checks, its
+/// `.jsonl` and `.txt` in `v1`.
+async fn capture_one(
+    file: &Path,
+    v1: &Path,
+    name: &str,
+    bins: &Bins,
+    args: &Args,
+) -> Result<(), String> {
+    let mut first: Option<(String, String)> = None;
+    for n in 1..=args.repeat {
+        let now = capture(file, bins).await?;
+        if let Some((jsonl, _)) = &first
+            && let Some(why) = first_difference(jsonl, &now.0)
+        {
+            return Err(format!("capture {n} differs from capture 1 at {why}"));
         }
+        first.get_or_insert(now);
     }
-    let jsonl: String = lines.iter().map(|l| format!("{l}\n")).collect();
-    let text = render(&lines);
+    let Some((jsonl, text)) = first else {
+        return Err("no capture".into());
+    };
     for (extension, now) in [("jsonl", &jsonl), ("txt", &text)] {
-        let path = out.with_extension(extension);
-        if check {
+        let path = output(v1, name, extension);
+        if args.check {
             let was = std::fs::read_to_string(&path)
                 .map_err(|e| format!("{}: {e}", path.display()))?
                 .replace("\r\n", "\n");
@@ -391,6 +533,31 @@ async fn capture_one(file: &Path, out: &Path, bins: &Bins, check: bool) -> Resul
     Ok(())
 }
 
+/// One run of the scenario in `file`: its `.jsonl` and `.txt` text.
+async fn capture(file: &Path, bins: &Bins) -> Result<(String, String), String> {
+    let options = Options {
+        keep: false,
+        settle: Duration::ZERO,
+        checkpoints: true,
+    };
+    let capture = runner::capture(file, bins, &options).await;
+    if let Some(failure) = &capture.outcome.failure {
+        let log = failure.log_last.join("\n      ");
+        return Err(format!(
+            "the scenario failed at step {}: {}\n      {log}",
+            failure.step, failure.why
+        ));
+    }
+    let paths: Vec<(&str, String)> = capture.paths.clone();
+    let mut names = Names::default();
+    let lines: Vec<Value> = (capture.clients.iter())
+        .flat_map(|got| client_lines(got, &paths, &mut names))
+        .collect();
+    let jsonl: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    let text = render(&lines);
+    Ok((jsonl, text))
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -399,50 +566,101 @@ mod tests {
 
     use super::*;
 
+    fn only(lines: Vec<(usize, Value)>) -> Vec<Value> {
+        lines.into_iter().map(|(_, line)| line).collect()
+    }
+
     #[test]
     fn events_pieces_and_transcripts_are_kept() {
-        for message in [
+        let kept_as_is = [
             json!({"type":"event","session_id":"s","seq":1,"event":{"kind":"text"}}),
             json!({"type":"ui","ui_id":"u","piece":{"kind":"notice"}}),
             json!({"type":"transcript","id":1,"session_id":"s","events":[],"last":true}),
-        ] {
-            assert_eq!(captured(&message), Some(message.clone()));
-        }
+        ];
+        assert_eq!(only(kept(&kept_as_is)), kept_as_is.to_vec());
         // A thread opened with its transcript in the reply.
         let opened = json!({"type":"ok","id":1001,"result":{"session":{"session_id":"s1-1"},
             "transcript":[{"kind":"user","text":"earlier question"}]}});
         assert_eq!(
-            captured(&opened),
-            Some(json!({"type":"transcript","session_id":"s1-1",
-                "events":[{"kind":"user","text":"earlier question"}],"last":true}))
+            only(kept(&[opened])),
+            vec![json!({"type":"transcript","session_id":"s1-1",
+                "events":[{"kind":"user","text":"earlier question"}],"last":true})]
         );
-        for other in [
+        let others = [
             "hello_ok",
             "ok",
             "error",
             "sessions_changed",
             "chats_changed",
             "tap",
-        ] {
-            assert_eq!(captured(&json!({ "type": other })), None, "{other}");
-        }
+        ]
+        .map(|other| json!({ "type": other }));
+        assert_eq!(kept(&others), vec![]);
     }
 
     #[test]
-    fn paths_ids_and_times_are_made_stable() {
+    fn a_ui_load_reply_is_its_pieces() {
+        let loaded = json!({"type":"ok","id":1001,"result":{"pieces":[
+            {"ui_id":"theme","piece":{"kind":"theme","name":"ember"}},
+            {"ui_id":"keys","piece":{"kind":"keys","keys":[]}}]}});
+        assert_eq!(
+            kept(&[json!({"type":"hello_ok"}), loaded]),
+            vec![
+                (
+                    1,
+                    json!({"type":"ui","ui_id":"theme","piece":{"kind":"theme","name":"ember"}})
+                ),
+                (
+                    1,
+                    json!({"type":"ui","ui_id":"keys","piece":{"kind":"keys","keys":[]}})
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_paged_transcript_is_put_together_where_its_reply_came() {
+        let event = |text: &str| json!({"kind":"text","text":text});
+        let messages = [
+            json!({"type":"ok","id":1002,"result":{"session":{"session_id":"s1-1"},
+                "transcript":[event("4")],"more":true}}),
+            json!({"type":"event","session_id":"s1-1","seq":1,"event":event("live")}),
+            json!({"type":"transcript","id":1002,"session_id":"s1-1","events":[event("1"),event("2")],"last":false}),
+            json!({"type":"transcript","id":1002,"session_id":"s1-1","events":[event("3")],"last":true}),
+        ];
+        assert_eq!(
+            kept(&messages),
+            vec![
+                (
+                    0,
+                    json!({"type":"transcript","session_id":"s1-1",
+                        "events":[event("1"),event("2"),event("3"),event("4")],"last":true})
+                ),
+                (1, messages[1].clone()),
+            ]
+        );
+        // One whose pages never all came says so.
+        let cut = kept(&messages[..3]);
+        assert_eq!(cut[0].1["last"], json!(false));
+        assert_eq!(cut[0].1["events"], json!([event("4")]));
+    }
+
+    #[test]
+    fn paths_ids_and_clock_readings_are_made_stable() {
         let paths = [("$WORK", "C:\\tmp\\h7-qa-1\\work".to_string())];
         let mut names = Names::default();
         let first = normalize(
             &json!({"type":"event","session_id":"96eca617-4572-4af3-8deb-2a2fec6e5c6b","seq":3,
                 "event":{"kind":"tool_call","input":{"file_path":"C:/tmp/h7-qa-1/work/a.txt"},
-                "at_ms":1766100000000_u64,"elapsed_ms":12}}),
+                "session":{"since_ms":1766100000000_u64,"started_at":17661_u64}}}),
             &paths,
             &mut names,
         );
         assert_eq!(
             first,
             json!({"type":"event","session_id":"<id 1>","seq":3,
-                "event":{"kind":"tool_call","input":{"file_path":"$WORK/a.txt"},"at_ms":0,"elapsed_ms":0}})
+                "event":{"kind":"tool_call","input":{"file_path":"$WORK/a.txt"},
+                "session":{"since_ms":0,"started_at":0}}})
         );
         let second = normalize(
             &json!({"type":"transcript","id":1001,"session_id":"96eca617-4572-4af3-8deb-2a2fec6e5c6b-fork",
@@ -454,6 +672,42 @@ mod tests {
             second,
             json!({"type":"transcript","session_id":"<id 1>-fork",
                 "events":[{"kind":"text","text":"in $WORK/b"}],"last":true})
+        );
+    }
+
+    #[test]
+    fn only_clock_readings_and_measured_times_are_zeroed() {
+        let line = normalize(
+            &json!({"event":{"kind":"turn_ended","duration_ms":4625},
+                "piece":{"anim":{"delay_ms":120},"after_ms":300000},
+                "thinking":{"kind":"thinking","duration_ms":659},
+                "agent":{"updated_at":5,"ended_at":6}}),
+            &[],
+            &mut Names::default(),
+        );
+        assert_eq!(
+            line,
+            json!({"event":{"kind":"turn_ended","duration_ms":4625},
+                "piece":{"anim":{"delay_ms":120},"after_ms":300000},
+                "thinking":{"kind":"thinking","duration_ms":0},
+                "agent":{"updated_at":0,"ended_at":0}})
+        );
+    }
+
+    #[test]
+    fn a_path_with_spaces_and_a_long_path_prefix_are_made_stable() {
+        let paths = [("$WORK", "C:\\tmp\\work".to_string())];
+        let stable = |text: &str| with_placeholders(text, &paths);
+        assert_eq!(
+            stable("wrote C:\\tmp\\work\\My Folder\\a.txt and more"),
+            "wrote $WORK/My Folder/a.txt and more"
+        );
+        assert_eq!(stable("C:\\tmp\\work\\b and C:\\x"), "$WORK/b and C:\\x");
+        assert_eq!(stable("\"\\\\?\\C:\\tmp\\work\\c.txt\""), "\"$WORK/c.txt\"");
+        let unc = [("$WORK", "\\\\srv\\share\\work".to_string())];
+        assert_eq!(
+            with_placeholders("at \\\\?\\UNC\\srv\\share\\work\\d", &unc),
+            "at $WORK/d"
         );
     }
 
@@ -471,8 +725,9 @@ mod tests {
             piece("u4", "status/init.luau", "y"),
             notice("u5", "two"),
         ];
+        let mut ui = 0;
         assert_eq!(
-            arrange(lines),
+            arrange(lines, &mut ui),
             vec![
                 event(1),
                 event(2),
@@ -482,6 +737,7 @@ mod tests {
                 piece("<ui 4>", "status/init.luau", "y"),
             ]
         );
+        assert_eq!(ui, 4);
     }
 
     #[test]
@@ -495,8 +751,48 @@ mod tests {
             event(4),
         ];
         assert_eq!(
-            arrange(lines),
+            arrange(lines, &mut 0),
             vec![event(2), event(4), snapshot(3, "Fake answer")]
+        );
+    }
+
+    #[test]
+    fn each_step_keeps_its_own_lines_in_order() {
+        // `/fork`: the action that opens the new thread, then (a later
+        // step) the new thread's transcript.
+        let action = json!({"type":"ui","ui_id":"u9","piece":{"kind":"action","name":"open_session","arg":"s1-2"}});
+        let opened = json!({"type":"ok","id":1003,"result":{"session":{"session_id":"s1-2"},
+            "transcript":[{"kind":"user","text":"earlier question"}]}});
+        let status = |text: &str| json!({"type":"ui","ui_id":"st","session_id":"s1-2","piece":{"kind":"status","key":"status/init.luau","text":text}});
+        let got = Got {
+            name: "a".into(),
+            messages: vec![
+                json!({"type":"hello_ok"}),
+                action,
+                json!({"type":"ok","id":1002,"result":{"handled":true}}),
+                opened,
+                status("x"),
+            ],
+            // Step 2 sent after the hello, step 4 after the action.
+            marks: vec![(2, 1), (4, 3)],
+        };
+        let lines = client_lines(&got, &[], &mut Names::default());
+        assert_eq!(
+            lines,
+            vec![
+                json!({"client":"a","type":"step","step":2}),
+                json!({"client":"a","type":"ui","ui_id":"<ui 1>",
+                    "piece":{"kind":"action","name":"open_session","arg":"s1-2"}}),
+                json!({"client":"a","type":"step","step":4}),
+                json!({"client":"a","type":"transcript","session_id":"s1-2",
+                    "events":[{"kind":"user","text":"earlier question"}],"last":true}),
+                json!({"client":"a","type":"ui","ui_id":"<ui 2>","session_id":"s1-2",
+                    "piece":{"kind":"status","key":"status/init.luau","text":"x"}}),
+            ]
+        );
+        assert_eq!(
+            render(&lines[..2]),
+            "a  step 2\na  ui <ui 1>  action  {\"arg\":\"s1-2\",\"name\":\"open_session\"}\n"
         );
     }
 
@@ -540,5 +836,58 @@ mod tests {
                 .unwrap()
                 .contains("line 2")
         );
+    }
+
+    #[test]
+    fn a_dotted_scenario_name_keeps_its_dots() {
+        let scenarios = Path::new("qa/golden/scenarios");
+        let allow = scenario_name(scenarios, &scenarios.join("approvals/foo.allow.toml"));
+        let deny = scenario_name(scenarios, &scenarios.join("approvals/foo.deny.toml"));
+        assert_eq!(
+            (allow.as_str(), deny.as_str()),
+            ("approvals/foo.allow", "approvals/foo.deny")
+        );
+        let v1 = Path::new("v1");
+        assert_ne!(output(v1, &allow, "jsonl"), output(v1, &deny, "jsonl"));
+        assert_eq!(
+            output(v1, &allow, "txt"),
+            v1.join("approvals/foo.allow.txt")
+        );
+    }
+
+    #[test]
+    fn a_capture_with_no_scenario_is_found() {
+        let v1 = std::env::temp_dir().join(format!("h7-qa-golden-{}", std::process::id()));
+        for file in [
+            "chats/fork.jsonl",
+            "chats/fork.txt",
+            "chats/fork.snap",
+            "old/gone.txt",
+        ] {
+            let path = v1.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "").unwrap();
+        }
+        let names = BTreeSet::from(["chats/fork".to_string()]);
+        let found = orphans(&v1, &names);
+        let _ = std::fs::remove_dir_all(&v1);
+        assert_eq!(found, vec!["old/gone.txt".to_string()]);
+    }
+
+    #[test]
+    fn every_golden_capture_has_its_scenario() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../qa/golden");
+        let scenarios = dir.join("scenarios");
+        let files = scenario::files(std::slice::from_ref(&scenarios)).unwrap();
+        let names: BTreeSet<String> = (files.iter())
+            .map(|f| scenario_name(&scenarios, f))
+            .collect();
+        assert_eq!(orphans(&dir.join("v1"), &names), Vec::<String>::new());
+        for name in &names {
+            for extension in ["jsonl", "txt"] {
+                let path = output(&dir.join("v1"), name, extension);
+                assert!(path.is_file(), "{} has no capture", path.display());
+            }
+        }
     }
 }

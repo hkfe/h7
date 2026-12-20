@@ -93,11 +93,15 @@ tap keeps only their size) and nulls (TOML has none).
 
 ## Golden
 
-`h7-qa golden [DIR] [--check] [--server BIN] [--filter TEXT]` runs the
-scenarios in `DIR/scenarios` (default `qa/golden`) and writes what every
-client got to `DIR/v1/<area>/<name>.jsonl`, with paths, ids and times
-made stable, and a text render to `.txt`. `--check` writes nothing and
-exits 1 when a capture differs from the file. See `qa/golden/README.md`.
+`h7-qa golden [DIR] [--check] [--repeat N] [--server BIN] [--filter TEXT]`
+runs the scenarios in `DIR/scenarios` (default `qa/golden`) and writes
+what every client got to `DIR/v1/<area>/<name>.jsonl`, step by step, with
+paths, ids and clock readings made stable, and a text render to `.txt`.
+Before each step that sends, and after the last, it reads until the
+clients have been quiet for 300 ms (at most 5 s). `--check` writes
+nothing and exits 1 when a capture differs from the file, or a capture
+has no scenario; `--repeat N` captures each N times and fails when they
+differ. See `qa/golden/README.md`.
 
 ## Isolation
 
@@ -128,6 +132,10 @@ protocol = 6                 # the only protocol its hello speaks (default: this
 
 [chats]                      # stored chats Claude has for $WORK
 "00000000-0000-0000-0000-000000000000" = "stored-chat.jsonl"
+
+[repos.alpha]                # a git repository at ${WORK}/alpha, with no commits
+branch = "main"
+fake_claude = "tool.jsonl"   # replayed there (default: the scenario's)
 
 [scripts]                    # plugin files for <home>/scripts (name.luau, or name/file in a plugin folder)
 "hi.luau" = 'h7.command("hi", "Say hi", function(args, ctx) ctx.notify("hi") end)'

@@ -18,7 +18,7 @@ import { App } from "../src/state/app"
 import { Window } from "../src/ui/window"
 import { type SnapFrame, captureGrid, writeSnap } from "./grid"
 import type { Scene, Stage } from "./scene"
-import { BASE, acme } from "./world"
+import { BASE, type World, acme } from "./world"
 
 /** What a scene may be called (its file is `<name>.scene.ts`). */
 export const NAME = /^[a-z0-9-]{1,40}$/
@@ -81,6 +81,15 @@ async function within<T>(promise: Promise<T>, ms: number): Promise<T> {
 
 /** Plays `scene` with `server` (fake-claude next to it) and returns its `.snap` text. */
 export async function play(serverPath: string, scene: Scene): Promise<string> {
+  const [frame] = await playWindows(serverPath, scene, acme)
+  return frame!
+}
+
+/**
+ * Plays `scene` in the world `make` makes and returns the `.snap` text of
+ * each window: the first, then those the scene opened, in order.
+ */
+export async function playWindows(serverPath: string, scene: Scene, make: (temp: string, fakeClaude: string) => World): Promise<string[]> {
   const exe = process.platform === "win32" ? ".exe" : ""
   // Absolute: the server works in its home, not here.
   const server = resolve(serverPath)
@@ -88,53 +97,60 @@ export async function play(serverPath: string, scene: Scene): Promise<string> {
   if (!existsSync(fake)) throw new Error(`fake-claude is not built next to h7-server: ${fake}`)
   const temp = mkdtempSync(join(tmpdir(), "h7-snap-"))
   let child: ReturnType<typeof Bun.spawn> | undefined
-  let client: Client | undefined
+  const clients: Client[] = []
   try {
-    const world = acme(temp, fake)
-    client = await connectOrStart({
-      address: serverAddress(world.home),
-      server,
-      timeoutMs: 15_000,
-      start: (path) => {
-        child = Bun.spawn([path], {
-          // Nothing of the machine's own: its home, Claude folder, zone.
-          env: {
-            ...process.env,
-            HOME: world.user,
-            USERPROFILE: world.user,
-            H7_HOME: world.home,
-            CLAUDE_CONFIG_DIR: world.claudeDir,
-            // Never a real notification, nor a note in the parent's sink:
-            // an empty sink shows nothing.
-            H7_NOTIFY_SINK: "",
-            H7_NOTIFY: "off",
-            TZ: "UTC",
-            LANG: "C.UTF-8",
-          },
-          stdio: ["ignore", "ignore", "ignore"],
-          windowsHide: true,
-        })
-      },
-    })
+    const world = make(temp, fake)
+    const connect = async () => {
+      const client = await connectOrStart({
+        address: serverAddress(world.home),
+        server,
+        timeoutMs: 15_000,
+        start: (path) => {
+          child = Bun.spawn([path], {
+            // Nothing of the machine's own: its home, Claude folder, zone.
+            env: {
+              ...process.env,
+              HOME: world.user,
+              USERPROFILE: world.user,
+              H7_HOME: world.home,
+              CLAUDE_CONFIG_DIR: world.claudeDir,
+              // Never a real notification, nor a note in the parent's sink:
+              // an empty sink shows nothing.
+              H7_NOTIFY_SINK: "",
+              H7_NOTIFY: "off",
+              TZ: "UTC",
+              LANG: "C.UTF-8",
+            },
+            stdio: ["ignore", "ignore", "ignore"],
+            windowsHide: true,
+          })
+        },
+      })
+      clients.push(client)
+      return client
+    }
     let clock = BASE
-    let turns = 0
-    client.onEvent((m) => {
-      if (m.event.kind === "turn_ended") turns++
-    })
-    const app = new App(client, { cwd: world.cwd, version: "0.0.0", home: world.user, now: () => clock })
-    await app.open()
-    const [cols, rows] = scene.size
-    const setup = await testRender(() => <Window app={app} />, { width: cols, height: rows })
-    try {
-      const until = async (done: () => boolean, what: string, ms = 15_000) => {
-        const deadline = Date.now() + ms
-        while (!done()) {
-          if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`)
-          await Bun.sleep(10)
-        }
+    const until = async (done: () => boolean, what: string, ms = 15_000) => {
+      const deadline = Date.now() + ms
+      while (!done()) {
+        if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`)
+        await Bun.sleep(10)
       }
+    }
+    const apps: App[] = []
+    /** A window in `cwd`: its app, opened, and a stage for it. */
+    const open = async (cwd: string): Promise<Stage> => {
+      const client = await connect()
+      let turns = 0
+      client.onEvent((m) => {
+        if (m.event.kind === "turn_ended") turns++
+      })
+      const app = new App(client, { cwd, version: "0.0.0", home: world.user, now: () => clock })
+      await app.open()
+      apps.push(app)
       const stage: Stage = {
         app,
+        world,
         type: (text) => {
           for (const c of text) app.key(char(c))
           app.changed()
@@ -152,21 +168,38 @@ export async function play(serverPath: string, scene: Scene): Promise<string> {
         until,
         advance: (ms) => {
           clock += ms
-          app.changed()
+          for (const a of apps) a.changed()
         },
+        window: open,
       }
-      await scene.play(stage)
-      return writeSnap(scene.name, posixSeparators(await settle(setup, app)), scene.mask ?? [])
+      return stage
+    }
+    const first = await open(world.cwd)
+    const [cols, rows] = scene.size
+    const frames: string[] = []
+    const setup = await testRender(() => <Window app={first.app} />, { width: cols, height: rows })
+    try {
+      await scene.play(first)
+      frames.push(writeSnap(scene.name, posixSeparators(await settle(setup, first.app)), scene.mask ?? []))
     } finally {
       setup.renderer.destroy()
     }
+    // The other windows, one at a time.
+    for (const app of apps.slice(1)) {
+      const other = await testRender(() => <Window app={app} />, { width: cols, height: rows })
+      try {
+        frames.push(writeSnap(scene.name, posixSeparators(await settle(other, app)), scene.mask ?? []))
+      } finally {
+        other.renderer.destroy()
+      }
+    }
+    return frames
   } finally {
     // Each step bounded, and the folder goes whatever happened before.
     try {
-      if (client) {
-        await within(client.request({ type: "server.stop" }), 3_000).catch(() => {})
-        client.close()
-      }
+      const [stopper] = clients
+      if (stopper) await within(stopper.request({ type: "server.stop" }), 3_000).catch(() => {})
+      for (const client of clients) client.close()
       if (child) {
         await within(child.exited, 5_000).catch(() => {})
         if (child.exitCode === null) {

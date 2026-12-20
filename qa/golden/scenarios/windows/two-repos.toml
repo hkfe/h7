@@ -1,0 +1,60 @@
+# Two windows, each on a repository of its own: each opens a thread there
+# and sends a turn, and sees only its own thread.
+name = "golden-two-repos"
+clients = ["a", "b"]
+
+[repos.alpha]
+branch = "main"
+fake_claude = "text.jsonl"
+
+[repos.beta]
+branch = "fix/login"
+fake_claude = "tool.jsonl"
+
+# Each window loads its folder's theme and keys, and opens a thread.
+[[step]]
+client = "a"
+send = { type = "ui.load", cwd = "${WORK}/alpha" }
+
+[[step]]
+client = "a"
+send = { type = "session.open", cwd = "${WORK}/alpha" }
+save = { sa = "result.session.session_id" }
+
+[[step]]
+client = "b"
+send = { type = "ui.load", cwd = "${WORK}/beta" }
+
+[[step]]
+client = "b"
+send = { type = "session.open", cwd = "${WORK}/beta" }
+save = { sb = "result.session.session_id" }
+
+[[step]]
+client = "a"
+send = { type = "session.send", session_id = "$sa", text = "ping" }
+
+[[step]]
+client = "a"
+expect = { type = "event", session_id = "$sa", event = { kind = "turn_ended" } }
+
+[[step]]
+client = "a"
+expect = { type = "event", session_id = "$sa", event = { kind = "session_updated", session = { title = "Fake answer" } } }
+within_ms = 20000
+
+[[step]]
+client = "b"
+send = { type = "session.send", session_id = "$sb", text = "read it" }
+
+[[step]]
+client = "b"
+expect = { type = "event", session_id = "$sb", event = { kind = "turn_ended" } }
+
+[[step]]
+client = "b"
+expect = { type = "event", session_id = "$sb", event = { kind = "session_updated", session = { title = "Fake answer" } } }
+within_ms = 20000
+
+[assert]
+never = [{ type = "event", event = { kind = "approval_needed" } }]

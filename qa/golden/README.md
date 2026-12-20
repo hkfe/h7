@@ -6,30 +6,46 @@ against it. See spec §22.2 of the 0.5.0 design.
 
 ```
 cargo build --locked -p h7-server -p fake-claude -p h7-qa -j 2
-target/debug/h7-qa golden qa/golden            # capture again, write v1/
-target/debug/h7-qa golden qa/golden --check    # compare, write nothing
+target/debug/h7-qa golden qa/golden                       # capture again, write v1/
+target/debug/h7-qa golden qa/golden --check --repeat 2    # compare, write nothing
+cd clients/tui
+H7_SERVER=../../target/debug/h7-server bun snap/golden.ts --update            # the TUI's render
+H7_SERVER=../../target/debug/h7-server bun snap/golden.ts --repeat 2          # compare it
 ```
 
 - `scenarios/<area>/<name>.toml` are `h7-qa` scenarios (see
   `devtools/h7-qa/README.md`); fixtures they name sit next to them.
   A capture must be the same on every OS: a fixture's paths are
   relative (`write-allow.jsonl` is `approval_allow.jsonl` with
-  `probe.txt` for its Windows path).
-- `v1/<area>/<name>.jsonl` is what each client got, client by client:
-  its events and transcripts in order, each thread's last
-  `session_updated`, then the UI pieces (notices and actions in order,
+  `probe.txt` for its Windows path; `write-refused.jsonl` is
+  `write-deny.jsonl` with the approvals plugin's refusal as the result).
+- Each scenario waits for what it captures (a turn's end, the title that
+  comes after it) with `expect` steps, not with time.
+- `v1/<area>/<name>.jsonl` is what each client got, client by client
+  and step by step: before each step that sends, the capture waits for
+  the clients to be quiet, and what came before that step is the steps'
+  before it. Within a step: its events and transcripts in order (a paged
+  transcript put together), each thread's last `session_updated`, then
+  the UI pieces (a `ui.load` reply's too; notices and actions in order,
   and the last piece of each plugin file and thread).
 - `v1/<area>/<name>.txt` renders the same lines as text, one per event.
+- `v1/<area>/<name>.snap` is the TUI's render: the scene
+  `clients/tui/snap/golden/<area>/<name>.scene.ts` plays the same
+  scenario (its fixture, config, chats, scripts and repositories) in the
+  real TUI with `h7-snap`'s stage; a second window is `<name>.2.snap`.
 
 Paths become `$WORK`, `$HOME7` and `$TEMP`, UUIDs `<id N>`, UI ids
-`<ui N>`, and clock and duration numbers (`*_ms`, `*_at`) 0. What only
+`<ui N>`, and clock readings (`since_ms`, `started_at`, `ended_at`,
+`updated_at`, a thinking block's measured `duration_ms`) 0. What only
 timing decides is left out: `sessions_changed` and `chats_changed`, a
 snapshot's `busy` and `rev`, and the states a plugin shows on its way to
-its last one.
+its last one within a step.
 
-The CI `qa` job runs `--check` on every OS. When a capture changes on
-purpose, capture again, commit `v1/`, and say why in the PR; once `v2`
-replays these, intended differences go in `DIFFERENCES.md`.
+The CI `qa` job runs `--check --repeat 2` on every OS, and the `snap`
+job compares the TUI's renders. When a capture changes on purpose,
+capture again, commit `v1/`, and say why in the PR (a failed check
+uploads what it captured: `qa-<os>/golden-v1`, `golden-snap-<os>`);
+once `v2` replays these, intended differences go in `DIFFERENCES.md`.
 
 | Area | Scenario | Shows |
 |---|---|---|
@@ -37,10 +53,8 @@ replays these, intended differences go in `DIFFERENCES.md`.
 | transcript | `tool-kinds` | one call of each tool kind (hand-built fixture) |
 | agents | `subagents` | todos and a subagent batch with an approval |
 | approvals | `allowed`, `denied` | an approval answered allow or deny |
-| approvals | `narrowed` | the approvals plugin's deny list refuses a call |
+| approvals | `narrowed` | the approvals plugin's deny list refuses a call; no one is asked |
 | chats | `reopened` | a stored chat's transcript, then a turn |
 | chats | `fork` | `/fork` on a stored chat, the new thread opened |
-
-Not captured yet: two windows on two repositories (a scenario cannot
-make git repositories in `$WORK`) and idle into the saver (five idle
-minutes, drawn by the TUI).
+| windows | `two-repos` | two windows, each on a repository of its own, each with a turn |
+| saver | `idle` | the `idle` key after five quiet minutes, and the saver's screen (seeded) |

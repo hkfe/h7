@@ -374,14 +374,21 @@ jobs:
           export TMPDIR="$RUNNER_TEMP/qa/kept" TEMP="$RUNNER_TEMP/qa/kept" TMP="$RUNNER_TEMP/qa/kept"
           target/debug/h7-qa run protocol/conformance qa/scenarios/smoke --json --keep \
             | tee "$RUNNER_TEMP/qa/results.jsonl"
-      # The golden captures (qa/golden): each scenario captured again
+      # The golden captures (qa/golden): each scenario, captured twice,
       # must be what is committed. A difference is a change in what v1
-      # shows; record it with `h7-qa golden` and explain it in the PR.
+      # shows; record it with `h7-qa golden` and explain it in the PR. On
+      # a difference, what it captures now is uploaded (qa/golden-v1).
       - name: Golden captures
         if: ${{ !cancelled() }}
         env:
           H7_HOME: ${{ runner.temp }}/h7-home
-        run: target/debug/h7-qa golden qa/golden --check
+        run: |
+          if ! target/debug/h7-qa golden qa/golden --check --repeat 2; then
+            target/debug/h7-qa golden qa/golden || true
+            mkdir -p "$RUNNER_TEMP/qa/golden-v1"
+            cp -r qa/golden/v1/. "$RUNNER_TEMP/qa/golden-v1/"
+            exit 1
+          fi
       - name: Failed scenarios
         if: failure()
         run: |
@@ -537,6 +544,29 @@ jobs:
         env:
           CODE: ${{ steps.check.outputs.code }}
         run: test "$CODE" = 0
+      # The TUI's render of the golden captures (qa/golden/v1/**/*.snap),
+      # each played twice. On a difference, the frames drawn now are
+      # uploaded (golden-snap-<os>).
+      - name: Golden captures (the TUI's render)
+        if: ${{ !cancelled() }}
+        working-directory: clients/tui
+        env:
+          H7_SERVER: ${{ github.workspace }}/target/debug/h7-server${{ runner.os == 'Windows' && '.exe' || '' }}
+          H7_HOME: ${{ runner.temp }}/h7-home
+        run: |
+          if ! node_modules/.bin/bun snap/golden.ts --repeat 2; then
+            node_modules/.bin/bun snap/golden.ts --update || true
+            mkdir -p "$RUNNER_TEMP/golden-snap"
+            (cd ../../qa/golden/v1 && find . -name '*.snap' | tar -cf - -T - | tar -xf - -C "$RUNNER_TEMP/golden-snap")
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: golden-snap-${{ matrix.os }}
+          path: ${{ runner.temp }}/golden-snap/
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Kill leftover servers
         if: always()
         run: |
