@@ -492,7 +492,11 @@ export class App {
       }
     }
     const session = this.session
-    if (session?.session_id !== sessionId || this.reconnecting || this.movingOn) return
+    if (!session || this.reconnecting || this.movingOn) return
+    // The move it waited for showed a thread that was closed too (its notice,
+    // read meanwhile, found this one waiting): the window moves on from that one.
+    const shown = session.session_id
+    if (shown !== sessionId && !(shown === this.on && this.gone.has(shown))) return
     this.movingOn = true
     try {
       await this.open(undefined, session.cwd || this.cwd)
@@ -617,7 +621,9 @@ export class App {
     // moves, if it is not on the thread yet, and an agent not known yet is
     // fetched whole. An agent opened or closed meanwhile (by the user, or a
     // later open_agent) is the newer choice, and so is a move asked for
-    // meanwhile: this one stops, and a failure says nothing. The lookup
+    // meanwhile: this one stops, and a failure says nothing; a move asked
+    // for once this one went decides first, and the agent opens only if
+    // the window is still on its thread after it. The lookup
     // belongs to this visit of the thread; its failure shows while its
     // agent does.
     const nav = ++this.navs
@@ -626,6 +632,16 @@ export class App {
     let ask: number | undefined
     let visit: number | undefined
     const same = () => this.visits === visit && this.session?.session_id === sessionId
+    // True if the window is still on the thread after any move asked for since (one may still wait its turn).
+    let seen: number | undefined
+    const stays = async () => {
+      seen ??= ask ?? asked
+      while (this.asks !== seen) {
+        seen = this.asks
+        await this.settle()
+      }
+      return this.session?.session_id === sessionId && this.navs === nav
+    }
     // A thread shown on the way here takes no keys until this move is done.
     const waits = this.heading !== undefined || this.queued > 0
     if (waits) this.intransit()
@@ -650,11 +666,11 @@ export class App {
       } finally {
         if (waits) this.untransit()
       }
-      if (this.session?.session_id !== sessionId || this.navs !== nav) return
+      if (this.session?.session_id !== sessionId || this.navs !== nav || !(await stays())) return
       if (!this.agents.has(id)) {
         visit = this.visits
         const whole = await this.fetchWhole(id, sessionId)
-        if (!whole || !same() || this.navs !== nav) return
+        if (!whole || !(await stays()) || !same()) return
       }
       this.openAgent(id)
       this.viewBack = this.viewing === id ? back : undefined
@@ -681,12 +697,14 @@ export class App {
   /**
    * A move that waited is done: the shown thread takes keys again once
    * none is left. Characters typed meanwhile that paste detection still
-   * holds are dropped too, like the keys handled in it.
+   * holds are dropped too, like the keys handled in it; not those for a
+   * script's screen or a subagent's view, which take keys on the way.
    */
   private untransit() {
     this.transit--
-    if (this.transit === 0 && (this.burst.heldAt() ?? -1) >= this.transitFrom) {
-      this.burst.flush()
+    const chat = this.pluginOnTop() === undefined && this.viewing === undefined
+    if (this.transit === 0 && chat && (this.burst.heldAt() ?? -1) >= this.transitFrom) {
+      this.burst.drop(this.now())
       this.typed()
     }
     this.changed()
@@ -771,12 +789,14 @@ export class App {
       const back = this.viewBack
       this.viewBack = undefined
       // Back where it was opened from: the script draws its list again.
-      if (back !== undefined && key.name === "escape") this.sendKey(back)
+      // Not on a thread shown on the way: the key would go to that thread.
+      if (back !== undefined && key.name === "escape" && this.transit === 0) this.sendKey(back)
       return
     }
-    // A key a script bound, which the view does not use (ctrl+b, ctrl+t).
+    // A key a script bound, which the view does not use (ctrl+b, ctrl+t); none on the way (see `key`).
     const name = keyName(key)
-    if ((key.ctrl || key.alt) && !keyReserved(name) && this.bindings.some((b) => b.key === name && b.after_ms === undefined)) {
+    const bound = this.bindings.some((b) => b.key === name && b.after_ms === undefined)
+    if (this.transit === 0 && (key.ctrl || key.alt) && !keyReserved(name) && bound) {
       this.navs++
       this.viewing = undefined
       this.viewBack = undefined
@@ -1303,7 +1323,7 @@ export class App {
         const shown = this.session?.session_id
         const target = sessionId ?? shown
         // A move waiting its turn may go elsewhere: this one goes after it, and it gives way.
-        const move = sessionId !== undefined ? this.heading !== undefined || this.queued > 0 || sessionId !== shown : this.contested()
+        const move = sessionId !== undefined ? this.heading !== undefined || this.queued > 0 || sessionId !== shown : this.contested() || this.queued > 0
         if (target !== undefined && (move || (!this.heading && !this.agents.has(arg)))) {
           void this.openAgentIn(target, arg, back)
           return

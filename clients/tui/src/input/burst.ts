@@ -71,6 +71,16 @@ export class Burst {
     return out
   }
 
+  /**
+   * Throws held characters away at `now` (they would land nowhere). They
+   * may be a console paste's first chunk: an Enter that starts the next
+   * one still goes on with it, rather than sending.
+   */
+  drop(now: number) {
+    if (this.held.length > 0) this.pastedAt = now
+    this.flush()
+  }
+
   /** Hands on held characters now: one or two typed keys stay keys; a paste is a paste. */
   flush(): Input[] {
     const held = [...this.held]

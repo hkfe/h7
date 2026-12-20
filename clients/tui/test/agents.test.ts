@@ -3,6 +3,7 @@
 import { afterEach, expect, test } from "bun:test"
 
 import { frame, frameText, screen } from "../src/ui/screen"
+import type { UiPiece } from "../src/protocol"
 import { GUARD_MS, TOAST_MS } from "../src/state/app"
 import { type World, demo, press, type, waitFor, world } from "./helpers"
 
@@ -455,6 +456,11 @@ async function keptThread(w: World): Promise<string> {
   return b
 }
 
+/** `open_agent` moves waiting for the attaches before them. */
+const agentsQueued = (w: World) => (w.app as unknown as { agentsQueued: number }).agentsQueued
+/** Attaches waiting for the one on its way. */
+const queued = (w: World) => (w.app as unknown as { queued: number }).queued
+
 const failedToOpen = (w: World) => w.app.transcript.items.some((i) => i.kind === "notice" && i.text.includes("could not open"))
 
 // Both lookups saw no agent open: the first reply opened its agent, and the
@@ -576,7 +582,7 @@ test("an open_agent waiting for a move gives way to a switch made meanwhile", as
   w.server.ui({ kind: "action", name: "open_agent", arg: "a7", session_id: b })
   await waitFor(() => moves.waiting() === 1, "the move to the other thread")
   w.server.ui({ kind: "action", name: "open_agent", arg: known, session_id: a })
-  await Bun.sleep(20)
+  await waitFor(() => agentsQueued(w!) === 1, "the open_agent waiting")
   const opening = w.app.open()
   await waitFor(() => moves.waiting() === 2, "the new chat")
   moves.release()
@@ -1069,7 +1075,7 @@ test("a thread closed in the reply of a move, with an open_agent waiting, ends o
   const opening = w.app.openSession(b)
   await waitFor(() => held.length === 1, "the move to b")
   w.server.ui({ kind: "action", name: "open_agent", arg: known, session_id: a })
-  await Bun.sleep(20)
+  await waitFor(() => agentsQueued(w!) === 1, "the open_agent waiting")
   held.shift()!()
   await opening
   await waitFor(() => w!.app.viewing === known, "the agent")
@@ -1081,43 +1087,46 @@ test("a thread closed in the reply of a move, with an open_agent waiting, ends o
 
 // open_agent for the thread a chat opened by id just showed came while a
 // switch waited behind that chat: it opened the agent at once, and the
-// older switch then went and took the window away.
-test("an open_agent read with the reply of a move overtakes an older switch waiting", async () => {
-  w = await agents()
-  const a = w.app.session!.session_id
-  const chat = w.app.session!.chat_id!
-  const known = w.app.agentList()[0]!.id
-  const c = await keptThread(w)
-  await w.app.openSession(c)
-  const server = w.app.server
-  const request = server.request.bind(server)
-  const held: (() => void)[] = []
-  let sent = 0
-  server.request = ((r: { type: string; chat_id?: string }, attached?: (reply: unknown) => void) => {
-    if (r.type !== "session.open") return request(r as never, attached as never)
-    sent++
-    if (r.chat_id !== chat) return request(r as never, attached as never)
-    return new Promise((resolve, reject) =>
-      held.push(() =>
-        request(r as never, ((reply: unknown) => {
-          attached?.(reply)
-          ;(w!.app as unknown as { action(n: string, arg: string, s: string): void }).action("open_agent", known, a)
-        }) as never).then(resolve, reject),
-      ),
-    )
-  }) as typeof server.request
-  const opening = w.app.open(chat)
-  await waitFor(() => held.length === 1, "the chat")
-  const switching = w.app.openSession(c)
-  await Bun.sleep(10)
-  held.shift()!()
-  await opening
-  await switching
-  await waitFor(() => w!.app.viewing === known, "the agent")
-  await Bun.sleep(40)
-  expect(w.app.session!.session_id).toBe(a)
-  expect(w.app.viewing).toBe(known)
-  expect(sent).toBe(1)
+// older switch then went and took the window away. Without a session_id
+// (an agent of the shown thread) it did too.
+test("an open_agent read with the reply of a move overtakes an older switch waiting, with or without its session", async () => {
+  for (const named of [true, false]) {
+    w = await agents()
+    const a = w.app.session!.session_id
+    const chat = w.app.session!.chat_id!
+    const known = w.app.agentList()[0]!.id
+    const c = await keptThread(w)
+    await w.app.openSession(c)
+    const server = w.app.server
+    const request = server.request.bind(server)
+    const held: (() => void)[] = []
+    let sent = 0
+    server.request = ((r: { type: string; chat_id?: string }, attached?: (reply: unknown) => void) => {
+      if (r.type !== "session.open") return request(r as never, attached as never)
+      sent++
+      if (r.chat_id !== chat) return request(r as never, attached as never)
+      return new Promise((resolve, reject) =>
+        held.push(() =>
+          request(r as never, ((reply: unknown) => {
+            attached?.(reply)
+            ;(w!.app as unknown as { action(n: string, arg: string, s?: string): void }).action("open_agent", known, named ? a : undefined)
+          }) as never).then(resolve, reject),
+        ),
+      )
+    }) as typeof server.request
+    const opening = w.app.open(chat)
+    await waitFor(() => held.length === 1, "the chat")
+    const switching = w.app.openSession(c)
+    await waitFor(() => queued(w!) === 1, "the switch waiting")
+    held.shift()!()
+    await opening
+    await switching
+    await waitFor(() => w!.app.viewing === known, "the agent")
+    await Bun.sleep(40)
+    expect({ named, session: w.app.session!.session_id, viewing: w.app.viewing, sent }).toEqual({ named, session: a, viewing: known, sent: 1 })
+    await w.close()
+    w = undefined
+  }
 })
 
 // A switch waiting behind a new chat, to a thread closed meanwhile, still
@@ -1167,6 +1176,11 @@ test("open_session and open_agent for the same thread keep its history, in eithe
     expect({ first, waiting: moves.waiting() }).toEqual({ first, waiting: 1 })
     moves.release()
     await waitFor(() => w!.app.session?.session_id === b, "the thread")
+    // open_agent first: its agent opens once the open_session asked for after it is done.
+    if (first === "open_agent") {
+      await waitFor(() => moves.waiting() === 1, "the open_session")
+      moves.release()
+    }
     await waitFor(() => lookups.asked("a7"), "the lookup")
     lookups.answer(agentSeven)
     await Bun.sleep(20)
@@ -1351,4 +1365,151 @@ test("a key a script bound, pressed in an agent's view, closes the view and goes
   press(w.app, { name: "char", char: "b", ctrl: true })
   expect(w.app.viewing).toBeUndefined()
   await waitFor(() => w!.server.keys.some((k) => k.type === "ui.key" && k.key === "ctrl+b"), "ctrl+b to the script")
+})
+
+/** The server says `removed` are gone, as a notice read at once. */
+const closed = (w: World, removed: string[]) =>
+  (w.app as unknown as { sessionsChanged(m: unknown): void }).sessionsChanged({ type: "sessions.changed", sessions: [], removed })
+
+// The shown thread was closed while a move was on its way, then the thread
+// the move showed was closed too, read with its reply: the second move on
+// found the first waiting and gave up, the first found the window elsewhere,
+// and the window stayed on a closed thread.
+test("closing the shown thread, then the thread the move on its way shows, still moves on to a new chat", async () => {
+  w = await agents()
+  const a = w.app.session!.session_id
+  const b = await keptThread(w)
+  const server = w.app.server
+  const request = server.request.bind(server)
+  let release: (() => void) | undefined
+  server.request = ((r: { type: string; session_id?: string }, attached?: (reply: unknown) => void) => {
+    if (r.type !== "session.open" || r.session_id !== b) return request(r as never, attached as never)
+    return new Promise((resolve, reject) => {
+      release = () =>
+        request(r as never, ((reply: unknown) => {
+          attached?.(reply)
+          closed(w!, [b])
+        }) as never).then(resolve, reject)
+    })
+  }) as typeof server.request
+  const opening = w.app.openSession(b)
+  await waitFor(() => release !== undefined, "the move to b")
+  closed(w, [a])
+  release!()
+  await opening
+  await waitFor(() => ![a, b].includes(w!.app.session!.session_id), "the new chat")
+  expect(w.app.transcript.items.some((i) => i.kind === "notice" && i.text.includes("was closed"))).toBe(true)
+})
+
+// The agent opened once its own move landed, though a newer move waited
+// behind it; its view then sent Esc's back key to the thread on the way.
+test("open_agent gives way to a move asked for while its own was on its way; a view on the way sends the script no keys", async () => {
+  w = await agents()
+  const a = w.app.session!.session_id
+  const known = w.app.agentList()[0]!.id
+  const b = await keptThread(w)
+  await w.app.openSession(b)
+  const moves = holdMoves(w)
+  w.server.ui({ kind: "action", name: "open_agent", arg: known, session_id: a, back: "ctrl+b" })
+  await waitFor(() => moves.waiting() === 1, "the move to a")
+  // A move to a again waits for it, and so does the move back to b after that one.
+  const again = w.app.openSession(a)
+  const opening = w.app.openSession(b)
+  await waitFor(() => queued(w!) === 2, "the moves waiting")
+  moves.release()
+  await again
+  await waitFor(() => moves.waiting() === 1, "the move back to b")
+  expect(w.app.session!.session_id).toBe(a)
+  expect(w.app.viewing).toBeUndefined()
+  // A view opened on the way: Esc closes it and sends the script nothing.
+  w.app.openAgent(known)
+  ;(w.app as unknown as { viewBack: string }).viewBack = "ctrl+b"
+  press(w.app, "escape")
+  expect(w.app.viewing).toBeUndefined()
+  moves.release()
+  await opening
+  await Bun.sleep(20)
+  expect(w.app.session!.session_id).toBe(b)
+  expect(w.app.viewing).toBeUndefined()
+  expect(w.server.keys.some((k) => k.type === "ui.key" && k.key === "ctrl+b")).toBe(false)
+  expect(failedToOpen(w)).toBe(false)
+})
+
+/** Puts the window on its way: to chat `via` (a new one if none), then back to its thread, both held. */
+async function onTheWay(w: World, via?: string) {
+  const a = w.app.session!.session_id
+  const moves = holdMoves(w)
+  const opening = w.app.open(via)
+  await waitFor(() => moves.waiting() === 1, "the chat")
+  const again = w.app.openSession(a)
+  await waitFor(() => queued(w) === 1, "the move back waiting")
+  moves.release()
+  await opening
+  await waitFor(() => moves.waiting() === 1, "the move back")
+  return async () => {
+    moves.release()
+    await again
+  }
+}
+
+// Paste detection held the first chunk of a console paste when the move
+// ended, and dropped it without a mark: the next chunk's leading Enter
+// sent the draft to the thread just shown.
+test("an Enter right after a paste dropped at the end of a move goes on with the paste, and sends nothing", async () => {
+  w = await world()
+  // Written in, so leaving it keeps it.
+  w.server.play(w.app.session!.session_id, { kind: "user", text: "keep me" })
+  await waitFor(() => w!.app.transcript.items.some((i) => i.kind === "user"), "the message")
+  w.app.composer.set("draft")
+  const done = await onTheWay(w)
+  for (const c of "abc") {
+    w.app.input({ name: "char", char: c })
+    w.advance(1)
+  }
+  await done()
+  w.advance(5)
+  w.app.input({ name: "enter" })
+  w.advance(200)
+  w.app.tick()
+  await Bun.sleep(20)
+  expect(w.server.received.some((m) => m.type === "session.send")).toBe(false)
+  expect(w.app.composer.text()).toStartWith("draft")
+})
+
+const settings: UiPiece = {
+  kind: "form",
+  key: "settings:demo",
+  title: "demo settings",
+  rev: "r1",
+  fields: [{ id: "every", label: "Every", kind: { type: "number", integer: true }, value: 4, default: 4 }],
+}
+
+// Keys a subagent's view or a script's form takes on the way, still held
+// by paste detection when the move ended, were dropped with the chat's.
+test("keys held on the way for an agent's view or a script's form reach it after the move", async () => {
+  for (const top of ["view", "form"] as const) {
+    w = await agents()
+    const [first, second] = w.app.agentList()
+    // On the way through its own chat, which shows its agents.
+    const done = await onTheWay(w, w.app.session!.chat_id!)
+    if (top === "view") {
+      w.app.openAgent(first!.id)
+      w.app.input({ name: "char", char: "]" })
+    } else {
+      w.server.ui(settings)
+      await waitFor(() => w!.app.screens.get("settings:demo")?.form !== undefined, "the form")
+      press(w.app, "enter")
+      for (const c of "56") {
+        w.app.input({ name: "char", char: c })
+        w.advance(1)
+      }
+    }
+    await done()
+    w.advance(200)
+    w.app.tick()
+    const got = top === "view" ? w.app.viewing : w.app.screens.get("settings:demo")?.form?.editing?.text
+    expect({ top, got }).toEqual({ top, got: top === "view" ? second!.id : "456" })
+    await w.close()
+    w = undefined
+  }
 })
