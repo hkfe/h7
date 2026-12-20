@@ -454,12 +454,13 @@ fn run(options: &Options, shared: &(Mutex<Shared>, Condvar)) {
             }
             (s.used, s.changes, s.app_id.clone(), s.wanted.is_some())
         };
-        // Asked outside the lock: the callback may take locks of its own.
-        let id = (asked.clone()).unwrap_or_else(|| (options.client_id)());
         let now = Instant::now();
         // How long to sleep, unless something changes.
         let mut sleep = options.retry;
         if used {
+            // Asked outside the lock (the callback may take locks of its
+            // own), and only once an activity was set.
+            let id = (asked.clone()).unwrap_or_else(|| (options.client_id)());
             if !valid_app_id(&id) {
                 if let Some((c, ..)) = conn.take() {
                     c.close();
@@ -583,20 +584,25 @@ fn run(options: &Options, shared: &(Mutex<Shared>, Condvar)) {
                                     s.dirty = false;
                                     drop(s);
                                     let mut cleared = false;
+                                    // Each update counts once it goes
+                                    // out, answered or not: one whose
+                                    // reply never comes still reached
+                                    // Discord, and the next connection
+                                    // must wait for it too.
+                                    last_sent = Instant::now();
+                                    limiter.sent(last_sent);
                                     let sent = c
                                         .set_activity(options.pid, wanted.as_ref())
                                         .and_then(|error| {
-                                            last_sent = Instant::now();
-                                            limiter.sent(last_sent);
                                             if error.is_none() || wanted.is_none() {
                                                 return Ok(error);
                                             }
                                             // Discord refused it and keeps
                                             // the last card it took, which
                                             // is stale now: clear it.
-                                            c.set_activity(options.pid, None)?;
                                             last_sent = Instant::now();
                                             limiter.sent(last_sent);
+                                            c.set_activity(options.pid, None)?;
                                             cleared = true;
                                             Ok(error)
                                         });

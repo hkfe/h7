@@ -166,9 +166,13 @@ async fn plugins_hear_windows_come_and_go_and_the_card_follows() {
     let server = Server::start_with(&[("H7_DISCORD_IPC", &at.to_string_lossy())]);
     let config = server.home.join("config.toml");
     let text = fs::read_to_string(&config).unwrap();
+    // Neither the old `[discord]` id (in QUIET) nor the discord plugin's
+    // setting is read for a plugin that passes no app id.
     fs::write(
         &config,
-        format!("{text}{QUIET}\n[plugins.allowed]\nwatcher = [\"presence\"]\n"),
+        format!(
+            "{text}{QUIET}\n[plugins.allowed]\nwatcher = [\"presence\"]\n\n[plugins.discord]\nclient_id = \"222\"\n"
+        ),
     )
     .unwrap();
     let scripts = server.home.join("scripts");
@@ -202,6 +206,12 @@ async fn plugins_hear_windows_come_and_go_and_the_card_follows() {
     let id = opened["session"]["session_id"].clone();
     assert!(opened["session"]["since_ms"].is_u64(), "{opened}");
     until("the card", || activities(&log).len() == 1).await;
+    // H7's own app: h7_discord::DEFAULT_CLIENT_ID.
+    let first = log.lock().unwrap()[0].clone();
+    assert_eq!(
+        first,
+        (0, json!({"v": 1, "client_id": "1582945260609474593"}))
+    );
     assert_eq!(
         activities(&log)[0],
         json!({"details": "attached", "state": "timed"})

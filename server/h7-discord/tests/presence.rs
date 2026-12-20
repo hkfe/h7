@@ -28,9 +28,9 @@ enum Answer {
     Gated(Arc<tokio::sync::Notify>),
     /// Refuses this app id; ready for any other.
     RefuseId(&'static str),
-    /// Ready, but the first connection's first update waits for the gate
-    /// and then the connection closes unanswered.
-    DropFirstSet(Arc<tokio::sync::Notify>),
+    /// Ready, but the first connection's update number `n` (from 1)
+    /// waits for the gate and then the connection closes unanswered.
+    DropSet(usize, Arc<tokio::sync::Notify>),
 }
 
 struct FakeDiscord {
@@ -68,8 +68,12 @@ async fn write_frame<S: AsyncWrite + Unpin>(s: &mut S, op: u32, body: Value) -> 
 }
 
 async fn serve<S: AsyncRead + AsyncWrite + Unpin>(mut s: S, conn: usize, log: Log, answer: Answer) {
+    let mut updates = 0;
     while let Some((op, body)) = read_frame(&mut s).await {
         log.lock().unwrap().push((conn, op, body.clone()));
+        if op == FRAME {
+            updates += 1;
+        }
         match (op, &answer) {
             (HANDSHAKE, Answer::Gated(gate)) => {
                 if conn == 1 {
@@ -88,7 +92,7 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(mut s: S, conn: usize, log: Lo
                 Answer::Ready
                 | Answer::RefuseDetails(_)
                 | Answer::RefuseId(_)
-                | Answer::DropFirstSet(_),
+                | Answer::DropSet(..),
             ) => {
                 let ready = json!({"cmd": "DISPATCH", "evt": "READY", "data": {"v": 1}});
                 write_frame(&mut s, FRAME, ready).await;
@@ -97,7 +101,7 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(mut s: S, conn: usize, log: Lo
                 write_frame(&mut s, CLOSE, json!({"code": 4000, "message": why})).await;
                 return;
             }
-            (FRAME, Answer::DropFirstSet(gate)) if conn == 1 => {
+            (FRAME, Answer::DropSet(n, gate)) if conn == 1 && updates == *n => {
                 gate.notified().await;
                 return;
             }
@@ -257,10 +261,24 @@ fn it_shakes_hands_then_sets_the_activity_with_the_pid_and_a_nonce() {
 fn nothing_connects_until_an_activity_is_set() {
     let at = endpoint();
     let discord = FakeDiscord::start(&at, Answer::Ready);
-    let presence = Presence::start(options(vec![at], "1234"));
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&asked);
+    let presence = Presence::start(Options {
+        client_id: Arc::new(move || {
+            count.fetch_add(1, Ordering::Relaxed);
+            "1234".into()
+        }),
+        ..options(vec![at], "")
+    });
+    // Several `retry`s (100 ms).
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(presence.status(), Status::Unused);
     assert!(discord.frames().is_empty());
+    // Nor is the fallback app id asked for.
+    assert_eq!(asked.load(Ordering::Relaxed), 0);
+    presence.set(working("one"));
+    wait_until("the card", || discord.activities().len() == 1);
+    assert!(asked.load(Ordering::Relaxed) > 0);
 }
 
 #[test]
@@ -627,7 +645,7 @@ fn a_clear_after_a_refusal_stops_the_retries() {
 fn a_lost_connection_does_not_rush_a_pending_app_id() {
     let at = endpoint();
     let gate = Arc::new(tokio::sync::Notify::new());
-    let discord = FakeDiscord::start(&at, Answer::DropFirstSet(Arc::clone(&gate)));
+    let discord = FakeDiscord::start(&at, Answer::DropSet(1, Arc::clone(&gate)));
     let presence = Presence::start(Options {
         min_interval: Duration::from_secs(3),
         retry: Duration::from_secs(30),
@@ -648,6 +666,41 @@ fn a_lost_connection_does_not_rush_a_pending_app_id() {
         sent_per_app(&discord).contains(&("222".into(), json!("two")))
     });
     assert_eq!(handshakes(&discord), 2);
+}
+
+// An update whose reply never comes still counts: the next app id's
+// first update waits `min_interval` after it, not after the last
+// answered one.
+#[test]
+fn an_unanswered_update_still_counts_across_a_switch() {
+    let at = endpoint();
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let discord = FakeDiscord::start(&at, Answer::DropSet(2, Arc::clone(&gate)));
+    let interval = Duration::from_secs(2);
+    let presence = Presence::start(Options {
+        min_interval: interval,
+        retry: Duration::from_secs(30),
+        ..options(vec![at], "1234")
+    });
+    presence.set_as(Some("111"), working("one"));
+    wait_until("the first update", || discord.activities().len() == 1);
+    presence.set_as(Some("111"), working("two"));
+    wait_until("the second update", || discord.activities().len() == 2);
+    let second = Instant::now();
+    presence.set_as(Some("222"), working("three"));
+    // The second update gets no reply: the connection is gone.
+    gate.notify_one();
+    while second.elapsed() < interval - Duration::from_millis(200) {
+        assert!(
+            !sent_per_app(&discord).contains(&("222".into(), json!("three"))),
+            "{:?}",
+            second.elapsed()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    wait_until("the card under 222", || {
+        sent_per_app(&discord).contains(&("222".into(), json!("three")))
+    });
 }
 
 // Asking for another app id after a refusal, then going back before it

@@ -77,8 +77,8 @@ pub fn start(core: &Arc<Core>) -> Arc<dyn PresenceProvider> {
     let endpoints = std::env::var_os(discord::IPC_ENV)
         .filter(|v| !v.is_empty())
         .map(|paths| std::env::split_paths(&paths).collect());
-    if old_discord(core.h7_home()) {
-        crate::log::write(format!("presence: {OLD_DISCORD}"));
+    if let Some(advice) = old_discord(core.h7_home()) {
+        crate::log::write(format!("presence: {advice}"));
     }
     Arc::new(discord::Discord::start(endpoints))
 }
@@ -89,22 +89,35 @@ pub const OLD_DISCORD: &str = "the discord plugin is older than 0.3.1 and does n
      pass its client_id: if you set one, H7's own app shows instead; update the plugin \
      (h7 plugin update discord)";
 
-/// Whether the discord plugin that loads from `<home>/scripts` is older
-/// than 0.3.1. A loose `discord.luau` replaces a `discord/` folder, as the
-/// loader does, and has no plugin.toml: it is older too.
-pub fn old_discord(home: &Path) -> bool {
+/// Said when a loose `scripts/discord.luau` loads: it replaces the
+/// updated plugin folder, so updating the plugin does not help.
+pub const LOOSE_DISCORD: &str = "a loose scripts/discord.luau loads instead of the \
+     discord plugin and does not pass its client_id: if you set one, H7's own app shows \
+     instead; remove that file so the discord plugin loads";
+
+/// What to tell the user when the discord plugin that loads from
+/// `<home>/scripts` is older than 0.3.1: [`OLD_DISCORD`], or
+/// [`LOOSE_DISCORD`] for a loose `discord.luau`, which replaces a
+/// `discord/` folder as the loader does. Names match exactly, as the
+/// loader's do, even where the file system ignores case.
+pub fn old_discord(home: &Path) -> Option<&'static str> {
     let scripts = home.join("scripts");
-    if scripts.join("discord.luau").is_file() {
-        return true;
+    let names: Vec<std::ffi::OsString> = (std::fs::read_dir(&scripts).into_iter().flatten())
+        .filter_map(|e| e.ok().map(|e| e.file_name()))
+        .collect();
+    let has = |name: &str| names.iter().any(|n| n == name);
+    if has("discord.luau") && scripts.join("discord.luau").is_file() {
+        return Some(LOOSE_DISCORD);
     }
-    if !scripts.join("discord/init.luau").is_file() {
-        return false;
+    if !has("discord") || !scripts.join("discord/init.luau").is_file() {
+        return None;
     }
-    match h7_manifest::parse_dir(&scripts.join("discord")) {
+    let old = match h7_manifest::parse_dir(&scripts.join("discord")) {
         Ok(m) if m.schema >= 2 => (m.version.major, m.version.minor, m.version.patch) < (0, 3, 1),
         // A plugin without plugin.toml is older still.
         _ => true,
-    }
+    };
+    old.then_some(OLD_DISCORD)
 }
 
 /// What plugins get: H7's default plugins may show an activity; others
@@ -228,13 +241,14 @@ mod discord {
 /// declares `presence`: how the Discord connection is, or how to set the
 /// app id; for an old discord plugin, [`OLD_DISCORD`] too.
 pub fn info_line(home: &Path, name: &str, describe: impl FnOnce() -> String) -> Option<String> {
-    let old = cfg!(feature = "discord") && name == "discord" && old_discord(home);
+    let old = (cfg!(feature = "discord") && name == "discord")
+        .then(|| old_discord(home))
+        .flatten();
     let describe = || {
         let line = describe();
-        if old {
-            format!("{line}; {OLD_DISCORD}")
-        } else {
-            line
+        match old {
+            Some(advice) => format!("{line}; {advice}"),
+            None => line,
         }
     };
     let scripts = home.join("scripts");
@@ -437,18 +451,29 @@ end)"#,
             std::fs::write(plugin.join("plugin.toml"), toml).unwrap();
             std::fs::write(plugin.join("init.luau"), "return nil\n").unwrap();
         };
-        assert!(!old_discord(&home), "none installed");
+        assert_eq!(old_discord(&home), None, "none installed");
         version("0.3.0");
-        assert!(old_discord(&home));
+        assert_eq!(old_discord(&home), Some(OLD_DISCORD));
         version("0.3.1");
-        assert!(!old_discord(&home));
-        // A loose discord.luau replaces the folder when scripts load.
+        assert_eq!(old_discord(&home), None);
+        // A loose discord.luau replaces the folder when scripts load, and
+        // updating the plugin does not help: it says to remove the file.
         std::fs::write(&loose, "--! permissions: presence\nreturn nil\n").unwrap();
-        assert!(old_discord(&home), "the loose script loads, not 0.3.1");
+        assert_eq!(
+            old_discord(&home),
+            Some(LOOSE_DISCORD),
+            "the loose script loads"
+        );
         std::fs::remove_file(&loose).unwrap();
+        // The loader takes only `.luau` exactly: discord.LUAU never loads,
+        // even where the file system ignores case.
+        let upper = home.join("scripts/discord.LUAU");
+        std::fs::write(&upper, "--! permissions: presence\nreturn nil\n").unwrap();
+        assert_eq!(old_discord(&home), None, "discord.LUAU does not load");
+        std::fs::remove_file(&upper).unwrap();
         // A folder without plugin.toml is from before 0.3.0.
         std::fs::remove_file(plugin.join("plugin.toml")).unwrap();
-        assert!(old_discord(&home));
+        assert_eq!(old_discord(&home), Some(OLD_DISCORD));
 
         version("0.3.0");
         let line = info_line(&home, "discord", || "connected to Discord".into()).unwrap();
