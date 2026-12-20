@@ -243,9 +243,6 @@ def is_release_plumbing(title: str) -> bool:
 
 
 #: Keep a Changelog's sections, in its order.
-# The agent co-author line (.github/scripts/coauthor_check.py): a line of
-# its own at the end of a PR body, not a change.
-TRAILER = coauthor_check.TRAILER
 SECTIONS = ["Added", "Changed", "Deprecated", "Removed", "Fixed", "Security"]
 SECTION_OF_LABEL = {
     "type:feature": "Added",

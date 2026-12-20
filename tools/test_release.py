@@ -266,10 +266,6 @@ class ChangelogFromLabelsTest(unittest.TestCase):
         for quote in ("Example\n=======\n    " + trailer, "- > quoted\n  " + trailer):
             self.assertEqual(release.changelog_lines(quote + "\n\n## Changelog\n\nNone.\n"), [], quote)
 
-    def test_the_trailer_matches_the_co_author_check(self):
-        text = (ROOT / ".github" / "scripts" / "coauthor_check.py").read_text(encoding="utf-8")
-        self.assertIn(f'TRAILER = "{release.TRAILER}"', text)
-
     def test_merging_into_the_hand_written_notes(self):
         body = "### Added\n\n- By hand.\n\n### Fixed\n\n- A hand fix.\n"
         merged = release.merge_sections(body, {"Added": ["- PR (#1)"], "Changed": ["- C (#2)"], "Security": ["- S (#3)"]})
