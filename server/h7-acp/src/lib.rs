@@ -45,9 +45,10 @@ pub struct AcpBackend {
 enum Args {
     Fixed(Vec<String>),
     /// The Gemini CLI: `--acp`, or `--experimental-acp` on versions that
-    /// know only that; read once from each install's `--help` (threads
-    /// from different shells may run different ones).
-    Gemini(Mutex<BTreeMap<PathBuf, Vec<String>>>),
+    /// know only that; read once from each install's `--help` in each
+    /// environment (threads from different shells may run different ones,
+    /// and a shim may pick a version by its environment).
+    Gemini(Mutex<BTreeMap<(PathBuf, Env), Vec<String>>>),
 }
 
 impl AcpBackend {
@@ -106,12 +107,16 @@ impl AcpBackend {
             Args::Fixed(args) => return args.clone(),
             Args::Gemini(cached) => cached,
         };
-        let program = self.program_in(env);
-        let key = self.file_in(env);
+        let Ok(program) = self.program_in(env) else {
+            // Not found: the launch fails before it needs any.
+            return vec![gemini_flag("").to_string()];
+        };
+        let own = self.with_own(env);
+        let key = (self.file_in(env), own.clone());
         if let Some(args) = cached.lock().ok().and_then(|c| c.get(&key).cloned()) {
             return args;
         }
-        let help = help(&program, &self.with_own(env)).unwrap_or_default();
+        let help = help(&program, &own).unwrap_or_default();
         let args = vec![gemini_flag(&help).to_string()];
         if let Ok(mut cached) = cached.lock() {
             cached.insert(key, args.clone());
@@ -123,7 +128,9 @@ impl AcpBackend {
     /// installs apart (elsewhere than Windows a bare name stays bare in
     /// [`AcpBackend::program_in`], for the system to look up).
     fn file_in(&self, env: &Env) -> PathBuf {
-        let program = self.program_in(env);
+        let program = self
+            .program_in(env)
+            .unwrap_or_else(|_| self.program.clone());
         let found = (program.components().count() == 1)
             .then(|| program.to_str())
             .flatten()
@@ -138,8 +145,8 @@ impl AcpBackend {
     /// The agent's command, in a thread's environment `env` (see
     /// `Launch::env`): the agent's configured variables and the no-browser
     /// guard come after it, so it never undoes them.
-    fn command(&self, env: &Env) -> Command {
-        let mut command = Command::new(self.program_in(env));
+    fn command(&self, env: &Env) -> io::Result<Command> {
+        let mut command = Command::new(self.program_in(env)?);
         h7_backend::proc::set_env(&mut command, env);
         // Never a browser (a login page) and never a console window.
         command.env("BROWSER", "none");
@@ -148,7 +155,7 @@ impl AcpBackend {
         }
         h7_backend::proc::hide_console(&mut command);
         tree::own_group(&mut command);
-        command
+        Ok(command)
     }
 }
 
@@ -156,15 +163,15 @@ impl AcpBackend {
     /// The program a launch with `env` (`Launch::env`) runs: a bare name
     /// (`gemini`) as found on the PATH it runs with (the agent's own, else
     /// the launch's), so on Windows the npm shim of a thread's PATH, not
-    /// the server's; any other as it is.
-    fn program_in(&self, env: &Env) -> PathBuf {
+    /// the server's (an error if it has none); any other as it is.
+    fn program_in(&self, env: &Env) -> io::Result<PathBuf> {
         let bare = self.program.components().count() == 1 && self.program.extension().is_none();
         let env = self.with_own(env);
         match self.program.to_str() {
             Some(name) if bare => {
                 h7_backend::proc::on_path(name, cfg!(windows), h7_backend::proc::path_of(&env))
             }
-            _ => self.program.clone(),
+            _ => Ok(self.program.clone()),
         }
     }
 }
@@ -260,7 +267,8 @@ impl Backend for AcpBackend {
     }
 
     fn probe(&self) -> Probe {
-        match help(&self.program_in(&Env::new()), &Env::new()) {
+        let program = self.program_in(&Env::new());
+        match program.ok().and_then(|p| help(&p, &Env::new())) {
             Some(_) => Probe {
                 available: true,
                 version: None,
@@ -305,14 +313,7 @@ impl Backend for AcpBackend {
                 ),
             ));
         }
-        let mut command = self.command(&launch.env);
-        command
-            .args(self.args_in(&launch.env))
-            .current_dir(&launch.cwd)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let mut child = command.spawn().map_err(|e| {
+        let could_not_start = |e: io::Error| {
             io::Error::new(
                 e.kind(),
                 format!(
@@ -321,7 +322,15 @@ impl Backend for AcpBackend {
                     self.program.display()
                 ),
             )
-        })?;
+        };
+        let mut command = self.command(&launch.env).map_err(could_not_start)?;
+        command
+            .args(self.args_in(&launch.env))
+            .current_dir(&launch.cwd)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = command.spawn().map_err(could_not_start)?;
         let tree = Tree::of(&child);
         let (Some(stdin), Some(stdout), Some(stderr)) =
             (child.stdin.take(), child.stdout.take(), child.stderr.take())
@@ -379,7 +388,8 @@ mod tests {
         let custom = AcpBackend::custom(
             "mine",
             "My agent",
-            &["my-agent".into()],
+            // A path: the server may have no `my-agent` on PATH.
+            &["/opt/my-agent".into()],
             &[("JAVA_HOME".into(), "/agent/java".into())],
         );
         let env = std::collections::BTreeMap::from([
@@ -387,7 +397,7 @@ mod tests {
             ("JAVA_HOME".to_string(), None),
             ("VIRTUAL_ENV".to_string(), Some("/v".to_string())),
         ]);
-        let command = custom.command(&env);
+        let command = custom.command(&env).unwrap();
         let got: std::collections::BTreeMap<_, _> = command
             .get_envs()
             .map(|(k, v)| {
@@ -415,11 +425,24 @@ mod tests {
         } else {
             PathBuf::from("gemini")
         };
-        assert_eq!(gemini.program_in(&env), want);
-        assert_eq!(gemini.command(&env).get_program(), want.as_os_str());
+        assert_eq!(gemini.program_in(&env).unwrap(), want);
+        assert_eq!(
+            gemini.command(&env).unwrap().get_program(),
+            want.as_os_str()
+        );
+        // Not on the thread's PATH: on Windows an error, never a gemini
+        // only the server's folders have.
+        let none = Env::from([(
+            "PATH".to_string(),
+            Some(dir.join("none").to_string_lossy().into_owned()),
+        )]);
+        assert_eq!(gemini.command(&none).is_err(), cfg!(windows));
         // A program config names is run as it is.
         let named = AcpBackend::gemini(Some(dir.join("gemini.cmd")));
-        assert_eq!(named.program_in(&Env::new()), dir.join("gemini.cmd"));
+        assert_eq!(
+            named.program_in(&Env::new()).unwrap(),
+            dir.join("gemini.cmd")
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -450,6 +473,37 @@ mod tests {
         assert_eq!(gemini.args_in(&env(&new)), ["--acp"]);
         // Each answer is kept for its own install.
         assert_eq!(gemini.args_in(&env(&old)), ["--experimental-acp"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn one_gemini_install_is_asked_again_in_another_environment() {
+        // A shim that picks a version by its environment.
+        let dir = std::env::temp_dir().join(format!("h7-acp-shim-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        if cfg!(windows) {
+            std::fs::write(dir.join("gemini.cmd"), "@echo %H7_TEST_FLAG%\r\n").unwrap();
+        } else {
+            let file = dir.join("gemini");
+            std::fs::write(&file, "#!/bin/sh\necho $H7_TEST_FLAG\n").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+        let env = |flag: &str| {
+            Env::from([
+                ("PATH".to_string(), Some(dir.to_string_lossy().into_owned())),
+                ("H7_TEST_FLAG".to_string(), Some(flag.to_string())),
+            ])
+        };
+        let gemini = AcpBackend::gemini(None);
+        assert_eq!(
+            gemini.args_in(&env("--experimental-acp")),
+            ["--experimental-acp"]
+        );
+        assert_eq!(gemini.args_in(&env("--acp")), ["--acp"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -151,11 +151,12 @@ impl Core {
         self.config.claude.clone().unwrap_or_else(default_claude)
     }
 
-    /// The `claude` a launch with `env` runs (a thread's environment, see
-    /// [`env::launch`]): config.toml's, else the first on its PATH. An
-    /// error if its PATH has none, as the launch itself would fail.
-    pub fn claude_program_in(&self, env: &env::Changes) -> io::Result<PathBuf> {
-        h7_claude::program_on(&self.session_program(), env)
+    /// The `claude` a launch in `cwd` with `env` runs (a thread's
+    /// environment, see [`env::launch`]): config.toml's, else the first on
+    /// its PATH. An error if its PATH has none, as the launch itself would
+    /// fail.
+    pub fn claude_program_in(&self, env: &env::Changes, cwd: &Path) -> io::Result<PathBuf> {
+        h7_claude::program_on(&self.session_program(), env, cwd)
     }
 
     /// What a session runs: config.toml's `claude`, else a bare `claude`
@@ -411,7 +412,9 @@ fn default_claude() -> PathBuf {
 /// `claude` as the server runs it: on Windows the first `claude.exe` or
 /// npm `claude.cmd` on `path` (see [`h7_backend::proc::on_path`]).
 fn claude_on_path(windows: bool, path: Option<std::ffi::OsString>) -> PathBuf {
-    h7_backend::proc::on_path("claude", windows, path)
+    // None there: a bare `claude`, which each launch looks up on its own
+    // PATH (see `Core::claude_program_in`).
+    h7_backend::proc::on_path("claude", windows, path).unwrap_or_else(|_| PathBuf::from("claude"))
 }
 
 /// `$var` if set and not empty, otherwise `~/<default>`.

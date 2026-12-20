@@ -35,31 +35,40 @@ impl CodexBackend {
 
     /// The program a launch with `env` (`Launch::env`) runs: a bare
     /// `codex` as found on the PATH it runs with, so on Windows the npm
-    /// shim of the thread's PATH, not the server's; any other as it is.
-    fn program_in(&self, env: &std::collections::BTreeMap<String, Option<String>>) -> PathBuf {
+    /// shim of the thread's PATH, not the server's (an error if it has
+    /// none); any other as it is.
+    fn program_in(
+        &self,
+        env: &std::collections::BTreeMap<String, Option<String>>,
+    ) -> io::Result<PathBuf> {
         let bare = self.program.components().count() == 1 && self.program.extension().is_none();
         match self.program.to_str() {
             Some(name) if bare => {
                 h7_backend::proc::on_path(name, cfg!(windows), h7_backend::proc::path_of(env))
             }
-            _ => self.program.clone(),
+            _ => Ok(self.program.clone()),
         }
     }
 
     /// `codex app-server`, in a thread's environment `env` (see
     /// `Launch::env`): the no-browser guard comes after it.
-    fn command(&self, env: &std::collections::BTreeMap<String, Option<String>>) -> Command {
-        let mut command = program_command(&self.program_in(env));
+    fn command(
+        &self,
+        env: &std::collections::BTreeMap<String, Option<String>>,
+    ) -> io::Result<Command> {
+        let mut command = program_command(&self.program_in(env)?);
         h7_backend::proc::set_env(&mut command, env);
         command.arg("app-server").env("BROWSER", "none");
         hide_console(&mut command);
         tree::own_group(&mut command);
-        command
+        Ok(command)
     }
 
     fn answers_help(&self) -> bool {
-        let Ok(mut child) = self
-            .command(&Default::default())
+        let Ok(mut command) = self.command(&Default::default()) else {
+            return false;
+        };
+        let Ok(mut child) = command
             .arg("--help")
             .current_dir(std::env::temp_dir())
             .stdin(Stdio::null())
@@ -158,7 +167,7 @@ impl Backend for CodexBackend {
             ));
         }
         let mut child = self
-            .command(&launch.env)
+            .command(&launch.env)?
             .current_dir(&launch.cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -208,7 +217,8 @@ mod tests {
             "BROWSER".to_string(),
             Some("firefox".to_string()),
         )]);
-        let command = CodexBackend::new("codex").command(&env);
+        // A codex the config names: the server may have none on PATH.
+        let command = CodexBackend::new("/opt/codex").command(&env).unwrap();
         let browser = (command.get_envs())
             .find(|(k, _)| *k == "BROWSER")
             .and_then(|(_, v)| v);
@@ -230,7 +240,10 @@ mod tests {
             )])
         };
         let backend = CodexBackend::new("codex");
-        let (a, b) = (backend.command(&env(&one)), backend.command(&env(&two)));
+        let (a, b) = (
+            backend.command(&env(&one)).unwrap(),
+            backend.command(&env(&two)).unwrap(),
+        );
         if cfg!(windows) {
             assert_eq!(a.get_program(), one.join("codex.cmd").as_os_str());
             assert_eq!(b.get_program(), two.join("codex.cmd").as_os_str());
@@ -238,10 +251,14 @@ mod tests {
             // The system looks `codex` up on the PATH each one runs with.
             assert_eq!(a.get_program(), "codex");
         }
+        // Not on the thread's PATH: on Windows an error, never a codex
+        // only the server's folders have.
+        let none = env(&dir.join("none"));
+        assert_eq!(backend.command(&none).is_err(), cfg!(windows));
         // A program config names is run as it is.
         let named = CodexBackend::new(one.join("codex.cmd"));
         assert_eq!(
-            named.command(&env(&two)).get_program(),
+            named.command(&env(&two)).unwrap().get_program(),
             one.join("codex.cmd").as_os_str()
         );
         let _ = std::fs::remove_dir_all(&dir);

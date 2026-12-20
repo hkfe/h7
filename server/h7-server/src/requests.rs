@@ -51,8 +51,9 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
                 chat_id,
                 cwd: PathBuf::from(cwd),
                 // Only the variables the server allows: never what else
-                // the window sent.
-                env: env.map(h7_core::ThreadEnv::capture),
+                // the window sent. Pinned only for a new thread (see
+                // `Hub::resolve`).
+                env: env.map(h7_core::ThreadEnv::allowed),
             };
             if let Err((code, message)) = hub.attach(conn, target, id) {
                 conn.error(Some(id), code, message);

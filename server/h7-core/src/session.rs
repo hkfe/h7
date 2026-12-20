@@ -364,26 +364,30 @@ impl Session {
     /// The changes to the server's environment its next launch makes
     /// (see [`crate::env::launch`]).
     pub fn launch_env(&self) -> crate::env::Changes {
-        let state = self.state();
-        state.launch_env(&state.folder_env())
+        // The disk is read after the lock: a slow drive never holds the
+        // session's events.
+        let inputs = self.state().env_inputs();
+        inputs.launch(&inputs.folder())
     }
 
     /// Its environment as `/info` shows it: the running CLI's, else the
     /// one its next launch gets.
     pub fn env_lines(&self) -> Vec<String> {
-        let state = self.state();
-        let (changes, folder) = match &state.launched_env {
-            Some(launched) if state.status.running => launched.clone(),
-            _ => {
-                let folder = state.folder_env();
-                (state.launch_env(&folder), folder)
-            }
+        let (inputs, launched) = {
+            let state = self.state();
+            let launched = (state.launched_env.clone()).filter(|_| state.status.running);
+            (state.env_inputs(), launched)
         };
+        // As in `launch_env`, the disk is read after the lock.
+        let (changes, folder) = launched.unwrap_or_else(|| {
+            let folder = inputs.folder();
+            (inputs.launch(&folder), folder)
+        });
         crate::env::describe(
-            state.env.as_ref(),
+            inputs.env.as_ref(),
             &changes,
             &folder,
-            &state.status.cwd,
+            &inputs.cwd,
             &server_var,
         )
     }
@@ -897,8 +901,9 @@ impl Session {
     }
 
     fn start(&self, state: &mut State) -> io::Result<()> {
-        let folder = state.folder_env();
-        let env = state.launch_env(&folder);
+        let inputs = state.env_inputs();
+        let folder = inputs.folder();
+        let env = inputs.launch(&folder);
         let launch = Launch {
             cwd: state.status.cwd.clone(),
             resume: (state.fork.as_ref().map(|(chat, _)| chat.clone()))
@@ -1239,18 +1244,36 @@ impl Transition<'_> {
     }
 }
 
-impl State {
+/// What a session's launch environment is made of, copied out of its
+/// state so the disk is read without its lock.
+struct EnvInputs {
+    env: Option<ThreadEnv>,
+    cwd: PathBuf,
+    /// Where the user's trust in folders is kept, if the session knows.
+    h7_home: Option<PathBuf>,
+}
+
+impl EnvInputs {
     /// Its folder's `.h7/env.toml`: read only if the user trusted the
     /// folder (never for a session that does not know where trust is kept).
-    fn folder_env(&self) -> crate::env::Folder {
-        let trusted = (self.trust.as_ref())
-            .is_some_and(|(h7_home, _)| crate::home::trusted(h7_home, &self.status.cwd));
-        crate::env::folder(&self.status.cwd, trusted)
+    fn folder(&self) -> crate::env::Folder {
+        let trusted = (self.h7_home.as_ref()).is_some_and(|h| crate::home::trusted(h, &self.cwd));
+        crate::env::folder(&self.cwd, trusted)
     }
 
     /// The changes a launch with its folder file `folder` makes.
-    fn launch_env(&self, folder: &crate::env::Folder) -> crate::env::Changes {
-        crate::env::launch(self.env.as_ref(), folder, &self.status.cwd, &server_var)
+    fn launch(&self, folder: &crate::env::Folder) -> crate::env::Changes {
+        crate::env::launch(self.env.as_ref(), folder, &self.cwd, &server_var)
+    }
+}
+
+impl State {
+    fn env_inputs(&self) -> EnvInputs {
+        EnvInputs {
+            env: self.env.clone(),
+            cwd: self.status.cwd.clone(),
+            h7_home: self.trust.as_ref().map(|(h7_home, _)| h7_home.clone()),
+        }
     }
 
     fn phase(&self) -> Phase {

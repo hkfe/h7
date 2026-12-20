@@ -258,12 +258,24 @@ pub struct Target {
     /// A new thread in a folder.
     pub cwd: PathBuf,
     /// What a thread it makes keeps of the opening shell (see
-    /// `h7_core::env`). A thread held already keeps its own.
+    /// `h7_core::env`), not pinned yet. A thread held already keeps its
+    /// own.
     pub env: Option<h7_core::ThreadEnv>,
 }
 
 /// A request that failed: its error code and message.
 pub type Failure = (ErrorCode, String);
+
+/// How long opening a thread waits for its environment's Node to be
+/// pinned (see `ThreadEnv::pinned`), which reads each PATH folder.
+const PIN_WAIT: Duration = Duration::from_secs(2);
+
+/// `env`, for a new thread, pinned: waited for at most [`PIN_WAIT`], so a
+/// PATH folder on a drive that does not answer never holds the window
+/// opening it. Past that, as it is.
+fn pinned(env: h7_core::ThreadEnv) -> h7_core::ThreadEnv {
+    env.pinned_within(PIN_WAIT)
+}
 
 /// Where a plugin started a background session: the runtime whose
 /// scripts started it, the folder they ran for, and the session, if any.
@@ -714,15 +726,22 @@ impl Hub {
     }
 
     /// Opens the stored chat `chat_id`, or finds the session that has it.
+    /// A new one keeps `env`, pinned (see [`pinned`]).
     pub fn open_chat(
         self: &Arc<Self>,
         chat_id: &str,
         env: Option<h7_core::ThreadEnv>,
     ) -> std::io::Result<String> {
+        // Pinned before the lock, which it would hold while it reads the
+        // disk; not for a chat a thread holds, which keeps its own.
+        let held = self.chat_thread(chat_id).is_some();
+        let env = if held { env } else { env.map(pinned) };
         let _opening = self.opening.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(id) = self.find_chat(chat_id) {
             return Ok(id);
         }
+        // Its thread ended in between.
+        let env = if held { env.map(pinned) } else { env };
         let session = self.core.open(h7_core::Open::Chat(chat_id.into()))?;
         session.set_env(env);
         Ok(self.add(session))
@@ -751,7 +770,7 @@ impl Hub {
         if spec.at_entry.is_some() {
             // Asked when the server started (for a thread in another
             // environment, now); never waited for here.
-            match self.probe_forks_at(parent.launch_env()) {
+            match self.probe_forks_at(parent.launch_env(), &status.cwd) {
                 Err(why) => return Err(ForkError::Failed(why.to_string())),
                 Ok(Some(true)) => {}
                 Ok(Some(false)) => return Err(ForkError::AtUnsupported),
@@ -794,15 +813,16 @@ impl Hub {
         Ok(self.add_with(fork, None, Some(naming), None, None))
     }
 
-    /// Whether the `claude` a launch with `env` runs can fork at a message
-    /// (`--resume-session-at`): `None` until known, an error if the launch
-    /// finds no `claude`. Asked once for each `claude` file and
+    /// Whether the `claude` a launch in `cwd` with `env` runs can fork at
+    /// a message (`--resume-session-at`): `None` until known, an error if
+    /// the launch finds no `claude`. Asked once for each `claude` file and
     /// environment, off the caller's thread, one at a time.
     fn probe_forks_at(
         self: &Arc<Self>,
         env: h7_core::env::Changes,
+        cwd: &Path,
     ) -> std::io::Result<Option<bool>> {
-        let program = self.core.claude_program_in(&env)?;
+        let program = self.core.claude_program_in(&env, cwd)?;
         let file = std::fs::canonicalize(&program).unwrap_or_else(|_| program.clone());
         let key = (file, env.clone());
         let mut known = self.forks_at.lock().unwrap_or_else(|p| p.into_inner());
@@ -832,9 +852,13 @@ impl Hub {
     fn probe_forks_later(self: &Arc<Self>, session: Option<Session>) {
         let hub = Arc::downgrade(self);
         thread::spawn(move || {
-            let env = session.map(|s| s.launch_env()).unwrap_or_default();
+            let here = std::env::current_dir().unwrap_or_default();
+            let (env, cwd) = match session {
+                Some(s) => (s.launch_env(), s.status().cwd),
+                None => (Default::default(), here),
+            };
             if let Some(hub) = hub.upgrade() {
-                let _ = hub.probe_forks_at(env);
+                let _ = hub.probe_forks_at(env, &cwd);
             }
         });
     }
@@ -956,7 +980,7 @@ impl Hub {
         }
         let session = (self.core.open(h7_core::Open::New(target.cwd)))
             .map_err(|e| (ErrorCode::Internal, e.to_string()))?;
-        session.set_env(target.env);
+        session.set_env(target.env.map(pinned));
         Ok(self.add(session))
     }
 

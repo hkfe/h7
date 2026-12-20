@@ -45,12 +45,30 @@ pub fn hide_console(command: &mut Command) {
 pub fn hide_console(_command: &mut Command) {}
 
 /// The program to run for `name`: on Windows the first one [`find`]
-/// finds on `path`, else `name` itself. Elsewhere `name` itself: the
-/// system looks it up on the PATH the program gets.
-pub fn on_path(name: &str, windows: bool, path: Option<OsString>) -> PathBuf {
-    (path.filter(|_| windows))
-        .and_then(|path| find(name, windows, &path))
-        .unwrap_or_else(|| PathBuf::from(name))
+/// finds on `path`, and an error if it has none (Windows would go on to
+/// look in the server's own folders and PATH). Elsewhere `name` itself:
+/// the system looks it up on the PATH the program gets.
+pub fn on_path(name: &str, windows: bool, path: Option<OsString>) -> std::io::Result<PathBuf> {
+    if !windows {
+        return Ok(PathBuf::from(name));
+    }
+    (path.and_then(|path| find(name, windows, &path))).ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("{name} is not on this thread's PATH (/info shows it)"),
+        )
+    })
+}
+
+/// `path` with its relative folders made absolute from `cwd`, the folder
+/// a program runs in, as Unix's own lookup takes them (an empty one is
+/// `cwd` itself). For [`find`], which skips relative folders.
+pub fn from_folder(path: &std::ffi::OsStr, cwd: &std::path::Path) -> OsString {
+    let dirs = std::env::split_paths(path).map(|d| match d.is_absolute() {
+        true => d,
+        false => cwd.join(d),
+    });
+    std::env::join_paths(dirs).unwrap_or_else(|_| path.to_os_string())
 }
 
 /// Where `name` is on `path`, walked in order, as the system would run
@@ -101,18 +119,24 @@ mod tests {
         std::fs::write(npm.join("gemini.cmd"), "").unwrap();
         let path = std::env::join_paths([&bin, &npm]).unwrap();
         assert_eq!(
-            on_path("gemini", false, Some(path.clone())),
+            on_path("gemini", false, Some(path.clone())).unwrap(),
             PathBuf::from("gemini")
         );
         assert_eq!(
-            on_path("gemini", true, Some(path.clone())),
+            on_path("gemini", true, Some(path.clone())).unwrap(),
             npm.join("gemini.cmd")
         );
         // An install later on the PATH never wins over an earlier one.
         std::fs::write(bin.join("gemini.exe"), "").unwrap();
-        assert_eq!(on_path("gemini", true, Some(path)), bin.join("gemini.exe"));
+        assert_eq!(
+            on_path("gemini", true, Some(path)).unwrap(),
+            bin.join("gemini.exe")
+        );
         let path = std::env::join_paths([&npm, &bin]).unwrap();
-        assert_eq!(on_path("gemini", true, Some(path)), npm.join("gemini.cmd"));
+        assert_eq!(
+            on_path("gemini", true, Some(path)).unwrap(),
+            npm.join("gemini.cmd")
+        );
         // In one folder, the .exe.
         std::fs::write(npm.join("gemini.exe"), "").unwrap();
         let path = std::env::join_paths([&npm]).unwrap();
@@ -120,8 +144,30 @@ mod tests {
         // Not on this PATH: nothing found, never another one.
         let path = std::env::join_paths([dir.join("none")]).unwrap();
         assert_eq!(find("gemini", true, &path), None);
-        assert_eq!(on_path("gemini", true, None), PathBuf::from("gemini"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_program_only_the_server_has_is_never_run_for_a_thread() {
+        // `cmd` is in the server's own folders (System32), which Windows
+        // would search for a bare name: never for a thread's launch.
+        let dir = std::env::temp_dir().join(format!("h7-server-only-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let empty = std::env::join_paths([&dir]).unwrap();
+        let err = on_path("cmd", true, Some(empty)).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+        assert!(err.to_string().contains("/info"), "{err}");
+        assert!(on_path("cmd", true, None).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn relative_path_folders_are_from_the_launch_folder() {
+        let cwd = std::path::absolute("work").unwrap();
+        let usr = std::path::absolute("/usr/bin").unwrap();
+        let path = std::env::join_paths([PathBuf::from("node_modules/.bin"), usr.clone()]).unwrap();
+        let want = std::env::join_paths([cwd.join("node_modules/.bin"), usr]).unwrap();
+        assert_eq!(from_folder(&path, &cwd), want);
     }
 
     #[cfg(unix)]

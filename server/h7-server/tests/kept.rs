@@ -679,12 +679,11 @@ async fn a_thread_keeps_the_environment_of_the_shell_that_opened_it_across_a_res
         "PATH\nVIRTUAL_ENV\nH7_TEST_UNSHARED\n",
     )
     .unwrap();
-    // Each shell its own PATH, the server's after it so fake-claude still
-    // starts.
+    // Each shell its own PATH, of the test's folders only: none is a link
+    // the thread would pin, or has a Node (config.toml names
+    // fake-claude, so it needs no PATH).
     let shell_path = |name: &str| {
-        let server_path = std::env::var_os("PATH").unwrap_or_default();
-        let first = server.temp.path().join(name);
-        let dirs = std::iter::once(first).chain(std::env::split_paths(&server_path));
+        let dirs = [name, "tools"].map(|d| server.temp.path().join(d));
         std::env::join_paths(dirs).unwrap().into_string().unwrap()
     };
     let (path_a, path_b) = (shell_path("shell-a"), shell_path("shell-b"));
