@@ -1012,6 +1012,15 @@ class LayoutTest(unittest.TestCase):
         for member in ("Queued", "UserSent", "TextFinished", "ThinkingFinished"):
             self.assertIn(f"\t{member}:", text)
 
+    def test_chat_read_prompt_names_tool_commands_and_output(self):
+        # Transcript gives tool entries: the whole ToolCall and the output.
+        meta = tomllib.loads((APIS / "chat" / "service.toml").read_text(encoding="utf-8"))
+        self.assertEqual(meta["scopes"]["read"]["plain"],
+                         "Reads your chats' names and their messages, including the commands the agent ran "
+                         "and their output, such as file contents")
+        text = (APIS / "chat" / "Chat.d.luau").read_text(encoding="utf-8")
+        self.assertIn('Type: "tool", Id: string, Call: ToolCall, Result: ToolResult?', text)
+
     def test_secret_is_opaque_and_per_plugin(self):
         core = (APIS / "_shared" / "Core.d.luau").read_text(encoding="utf-8")
         self.assertIn("declare extern type Secret with", core)
@@ -1134,6 +1143,22 @@ class CheckMoreTest(unittest.TestCase):
     def test_version_must_be_a_string(self):
         write(self.root, "log/service.toml", LOG_TOML.replace('version = "2.0.0"', "version = 2"))
         self.assertProblem("log/service.toml", "version must be a string")
+
+    def test_version_must_be_full_semver_in_the_epoch(self):
+        for bad in ("2.x", "2", "2.0", "2.0.0-rc1", "20.0.0"):
+            write(self.root, "log/service.toml", LOG_TOML.replace('version = "2.0.0"', f'version = "{bad}"'))
+            write(self.root, "log/CHANGELOG.md", f"# Log\n\n## [{bad}]\n")
+            self.assertProblem("log/service.toml", f"version {bad!r}")
+
+    def test_stray_files_in_a_service_folder(self):
+        write(self.root, "ui/README.md", "# UI\n")
+        write(self.root, "ui/docs/a.md", "a\n")
+        self.assertProblem("apis/ui/README.md", "service folder holds only")
+        self.assertProblem("apis/ui/docs", "service folder holds only")
+
+    def test_stray_file_at_the_top(self):
+        write(self.root, "stray.toml", "x = 1\n")
+        self.assertProblem("apis/stray.toml", "only apis.toml")
 
     def test_malformed_index(self):
         write(self.root, "apis.toml", "epoch = = 2\n")

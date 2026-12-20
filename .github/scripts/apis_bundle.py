@@ -329,8 +329,9 @@ def _check(apis: Path) -> list[str]:
         if not isinstance(version, str):
             problems.append(f"{where}/service.toml: version must be a string like \"2.0.0\", not {version!r}")
             continue
-        if version.split(".")[0] != str(idx.get("epoch")):
-            problems.append(f"{where}/service.toml: version {version!r} is not in epoch {idx.get('epoch')}")
+        if not re.fullmatch(rf"{re.escape(str(idx.get('epoch')))}\.\d+\.\d+", version):
+            problems.append(f"{where}/service.toml: version {version!r} is not <major>.<minor>.<patch> "
+                            f"in epoch {idx.get('epoch')}")
         changelog = apis / svc.key / "CHANGELOG.md"
         if not exact_case(apis, changelog):
             problems.append(f"{where}/CHANGELOG.md: missing")
@@ -377,6 +378,7 @@ def _check(apis: Path) -> list[str]:
     problems.extend(case_problems(apis, top, "apis"))
     for svc in listed:
         problems.extend(case_problems(apis / svc.key, SERVICE_ENTRIES, f"apis/{svc.key}"))
+    problems.extend(stray_entries(apis, listed, top))
     # Definitions, examples and fail fixtures, listed or not.
     # Every folder, at any depth.
     problems.extend(folder_clashes(apis, "apis"))
@@ -405,6 +407,29 @@ def _check(apis: Path) -> list[str]:
     for path in fail_files(apis):
         if not EXPECT.search(path.read_text(encoding="utf-8")):
             problems.append(f"apis/{path.relative_to(apis).as_posix()}: needs an `-- expect: <error text>` line")
+    return problems
+
+
+def stray_entries(apis: Path, listed: list[Service], top: set[str]) -> list[str]:
+    """Files at the top other than apis.toml, and entries in a service folder
+    other than SERVICE_ENTRIES and .d.luau files. Luau files and wrong-case
+    spellings are reported elsewhere."""
+    problems = []
+    folded_top = {name.lower() for name in top}
+    for path in sorted(apis.iterdir(), key=lambda p: p.name):
+        if path.is_file() and path.name.lower() not in folded_top and not path.name.casefold().endswith(".luau"):
+            problems.append(f"apis/{path.name}: only apis.toml and folders sit at the top of apis/")
+    folded = {name.lower() for name in SERVICE_ENTRIES}
+    for svc in listed:
+        folder = apis / svc.key
+        if not folder.is_dir():
+            continue
+        for path in sorted(folder.iterdir(), key=lambda p: p.name):
+            name = path.name
+            if name.lower() in folded or name.casefold().endswith(".luau"):
+                continue
+            problems.append(f"apis/{svc.key}/{name}: a service folder holds only its .d.luau files, "
+                            f"{', '.join(sorted(SERVICE_ENTRIES))}")
     return problems
 
 
