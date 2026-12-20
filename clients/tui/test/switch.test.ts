@@ -779,3 +779,28 @@ test("a screen closed while the shown thread's reply is held stays closed when a
   expect(h.app.session!.session_id).toBe("s2")
   expect(h.app.screens.has("watch")).toBe(false)
 })
+
+// Round 8: the held shown thread was closed while a switch waited; the
+// switch failed and the window showed the closed thread from what it held.
+test("a held shown thread that is closed is not shown when the switch fails", async () => {
+  const h = held()
+  const first = h.app.openSession("s1")
+  await h.reply("s1", [user("one")], 1)
+  await first
+  h.answers["session.agent"] = { agent: undefined, events: [], next: 0 }
+  h.screen("s1", "watch", "a1")
+  expect(h.app.screens.has("watch")).toBe(true)
+  const moves = [h.app.openSession("s2"), h.app.openSession("s1"), h.app.openSession("s2")]
+  await h.reply("s2", [user("two")], 1)
+  await h.reply("s1", [user("one"), user("more")], 2)
+  h.close("s1", "watch")
+  h.removed("s1")
+  await h.refuse("no chat nope")
+  // The window opens a new chat in the closed thread's folder.
+  await h.reply("s3", [], 0)
+  await Promise.allSettled(moves)
+  await waitFor(() => h.app.session?.session_id === "s3", "the new chat")
+  expect(h.app.screens.has("watch")).toBe(false)
+  expect(texts(h.app)).toEqual([])
+  expect(h.requests.filter((r) => r.type === "session.open")).toHaveLength(5)
+})
