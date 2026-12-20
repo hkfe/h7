@@ -63,6 +63,8 @@ class PlanTest(unittest.TestCase):
         # test_apis_bundle.py reads api.rs (v1 path rule) and store.rs (Storage's files).
         self.assertIn("python", runs(["server/h7-lua/src/api.rs"]))
         self.assertIn("python", runs(["server/h7-lua/src/store.rs"]))
+        # and net/tests.rs (the v1 redirect and Secret host tests Net cites).
+        self.assertIn("python", runs(["server/h7-server/src/net/tests.rs"]))
         self.assertIn("python", runs(["plugin-registry/discord/plugin.toml"]))
 
     def test_every_file_the_apis_test_reads_plans_python(self):
