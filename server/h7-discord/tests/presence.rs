@@ -502,7 +502,7 @@ fn an_app_id_that_changes_during_the_handshake_is_never_shown_under_the_old_app(
     wait_until("the activity under 222", || {
         sent_per_app(&discord).contains(&("222".into(), json!("two")))
     });
-    assert_eq(sent_per_app(&discord), [("222".into(), json!("two"))]);
+    assert_eq!(sent_per_app(&discord), [("222".into(), json!("two"))]);
 }
 
 // After a refusal, a corrected app id is tried at once, not after `retry`.
