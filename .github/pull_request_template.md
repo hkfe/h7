@@ -23,6 +23,6 @@
 
 <!-- Anything left for a later PR. -->
 
-<!-- Made by a coding agent? Its commits and this description end with this line, outside this comment (AGENTS.md):
+<!-- Made by a coding agent? Its commits and this description end with this line, after a blank line and outside this comment (AGENTS.md):
 Co-authored-by: h7-agent[bot] <371237253+h7-agent[bot]@users.noreply.github.com>
 -->

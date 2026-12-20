@@ -191,6 +191,12 @@ class ChangelogFromLabelsTest(unittest.TestCase):
         self.assertEqual(release.changelog_lines("## Changelog\n\n- A.\n" + trailer), ["A."])
         self.assertEqual(release.changelog_lines("## Changelog\n\nNone.\n  " + trailer + "\n"), [])
         self.assertEqual(release.changelog_lines("## Changelog\n\n- A.\n  " + trailer.upper()), ["A."])
+        # Bot text appended after the trailer is not the author's.
+        self.assertEqual(release.changelog_lines("## Changelog\nNone.\n\n" + trailer + "\n\nSummary by a bot"), [])
+        self.assertEqual(release.changelog_lines("## Changelog\n- A.\n\n" + trailer + "\n\n- Bot note"), ["A."])
+        # A heading ends the section even after an escaped backtick.
+        notes = "## Changelog\n- Fix pasting \\` here\n## Tests\n- Tried \\` there"
+        self.assertEqual(release.changelog_lines(notes), ["Fix pasting \\` here"])
         # A quoted one in a fenced example stays.
         quoted = release.changelog_lines("## Changelog\n- Example\n  ~~~\n  " + trailer + "\n  ~~~\n")
         self.assertEqual(quoted, ["Example ~~~ " + trailer + " ~~~"])

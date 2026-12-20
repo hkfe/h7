@@ -19,8 +19,9 @@ Rules for coding agents working in this repository.
   and `master` rulesets refuse rebase and squash merges.
 - Never force-push `staging` or `master`, and never rewrite published
   history.
-- **Co-author: h7-agent.** Every commit and pull request an agent makes
-  here ends with this line, exactly, and no other attribution:
+- **Co-author: h7-agent.** Every commit message and pull request
+  description an agent makes here ends with this line, after a blank
+  line, exactly, and no other attribution:
 
       Co-authored-by: h7-agent[bot] <371237253+h7-agent[bot]@users.noreply.github.com>
 

@@ -289,8 +289,10 @@ def changelog_lines(body: str | None) -> list[str] | None:
     for line, seen in section:
         line = line.rstrip()
         if coauthor_check.is_trailer(seen):
-            # The trailer, indented or not, outside code, as the co-author check reads it.
-            continue
+            # The trailer, indented or not, outside code, as the co-author
+            # check reads it, ends the author's text: what follows is a
+            # bot's (a review summary).
+            break
         m = re.match(r"^\s*[-*+]\s+(.*)$", line)
         if m:
             bullets.append(m.group(1).strip())

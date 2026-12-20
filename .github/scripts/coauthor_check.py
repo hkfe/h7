@@ -16,8 +16,8 @@ is one) counts as an agent's too, and so does one with a commit whose
 GitHub author is such a bot account. Dispatch pull requests are left
 alone. Commits already on staging, master or v2 (checked on their own
 pull requests) and commits by those non-agent bots (the release commit)
-are not checked. Release (release/* into master), back-merge
-(back-merge/* into staging) and sync pull requests (from staging, master
+are not checked. Release (release/vX.Y.Z into master), back-merge
+(back-merge/vX.Y.Z into staging) and sync pull requests (from staging, master
 or v2) are checked on their other commits only, not their description.
 
 Known limits: a maintainer's agent commits as the maintainer, so a
@@ -54,15 +54,17 @@ OTHER = re.compile(
     r"|[^<\n]*<(no-?reply@(anthropic|openai|cursor)\.com|codex@openai\.com|cursoragent@cursor\.com)>"
     r"|[^<\n]*<([0-9]+\+)?(claude|codex|copilot|cursor|gemini)(-swe-agent|-agent|-code-assist)?(\[bot\])?@users\.noreply\.github\.com>"
     r")"
-    # A Markdown quote ("> Generated with ...") quotes one: it is none.
-    r"|^(?![ \t]*>)[^\w\n]*generated with \[?(claude|codex|cursor|(github )?copilot|gemini)\b",
+    # Only blanks and an emoji may come before it: a Markdown quote
+    # ("> Generated with ...") or one quoted in prose ('- "Generated
+    # with') is none.
+    r"|^[ \t]*(?:[^\x00-\x7f]+[ \t]*)?generated with \[?(claude|codex|cursor|(github )?copilot|gemini)\b",
     re.IGNORECASE | re.MULTILINE,
 )
 # Any h7-agent co-author line, right or wrong: by its name or its address,
-# or by the bot's name or address whatever follows "co-authored-by" (a
-# missing colon too).
+# or by the bot's name or address whatever follows the token (a missing
+# colon too). A misspelt token ("Co-authored by", "Coauthored-by") is one.
 H7_LINE = re.compile(
-    r"^[ \t]*co-authored-by("
+    r"^[ \t]*co[ -]?authored[ -]?by("
     r"[ \t]*:([ \t]*h7-agent\b|.*\bh7-agent\[bot\]@|.*\b371237253\+)"
     r"|(?![ \t]*:).*(\bh7-agent\[bot\]|\b371237253\+)"
     r").*$",
@@ -70,18 +72,26 @@ H7_LINE = re.compile(
 )
 # Any co-author line.
 CO_AUTHOR = re.compile(r"^[ \t]*co-authored-by[ \t]*:.*$", re.IGNORECASE | re.MULTILINE)
-# Inline code, where `<!--` starts no HTML comment.
-CODE_SPAN = re.compile(r"(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)")
+# Inline code, where `<!--` starts no HTML comment. A backslash escape
+# is matched first, on its own: an escaped backtick opens no code.
+CODE_SPAN = re.compile(r"\\.|(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)")
 # Inline code over several lines of a paragraph, as backticks or HTML.
-PARAGRAPH_CODE = re.compile(r"(?<!`)(`+)(?!`)[^`]*?(?<!`)\1(?!`)|<code\b[^>]*>.*?</code\s*>", re.IGNORECASE | re.DOTALL)
-# An HTML block that shows its text as is (CommonMark type 1), and its end.
-RAW_HTML = re.compile(r"^ {0,3}<(pre|script|style|textarea)(?=[ \t>]|$)", re.IGNORECASE)
+PARAGRAPH_CODE = re.compile(
+    r"\\[\s\S]|(?<!`)(`+)(?!`)[^`]*?(?<!`)\1(?!`)|(<code\b[^>]*>.*?</code\s*>)", re.IGNORECASE | re.DOTALL
+)
+# An HTML block that shows its text as is (CommonMark type 1), maybe in a
+# list item, and its end.
+RAW_HTML = re.compile(
+    r"^ {0,3}(?:(?:[-*+]|[0-9]{1,9}[.)])[ \t]+)*<(pre|script|style|textarea)(?=[ \t>]|$)", re.IGNORECASE
+)
 RAW_HTML_END = re.compile(r"</(pre|script|style|textarea)>", re.IGNORECASE)
 # Markdown code: a fence (maybe in a list item) opens a fenced block; 4
 # spaces or a tab indent a line after a blank line or a heading.
 FENCE = re.compile(r"^ {0,3}((?:(?:[-*+]|[0-9]{1,9}[.)])[ \t]+)*)(`{3,}|~{3,})")
 # A list item's first line: its content starts after the marker's spaces.
 LIST_ITEM = re.compile(r"^ {0,3}(?:[-*+]|[0-9]{1,9}[.)]) {1,4}(?=\S)")
+# Blockquote markers ("> ", "> > ").
+QUOTE = re.compile(r"(?: {0,3}>[ \t]?)*")
 # A thematic break, which is no list item ("- - -").
 THEMATIC = re.compile(r"^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$")
 INDENTED = re.compile(r"^( {4}|\t)")
@@ -92,10 +102,11 @@ CLOSING = re.compile(r"^( *)(`{3,}|~{3,})[ \t]*$")
 SCISSORS = "# ------------------------ >8 ------------------------"
 # Lines git counts as trailers whatever the rest of the block holds (trailer.c).
 GIT_GENERATED = ("Signed-off-by: ", "(cherry picked from commit ")
-# A release pull request: release/vX.Y.Z into master (.github/scripts/release.py).
-RELEASE = re.compile(r"\Arelease/")
+# A release pull request: release/vX.Y.Z into master (prepare-release.yml).
+_VERSION = r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?\Z"
+RELEASE = re.compile(r"\Arelease/" + _VERSION)
 # Its back-merge into staging (.github/workflows/tag-release.yml).
-BACK_MERGE = re.compile(r"\Aback-merge/")
+BACK_MERGE = re.compile(r"\Aback-merge/" + _VERSION)
 # Bot accounts that open pull requests but are not coding agents.
 NOT_AGENTS = {"h7-dispatch[bot]", "github-actions[bot]", "dependabot[bot]", "renovate[bot]"}
 # Coding agents whose GitHub login has no [bot] suffix (any case).
@@ -266,7 +277,9 @@ def visible(text: str) -> str:
     indented after a blank line or a heading) and `<pre>` blocks, where a
     description may quote the line. Inline code is masked, over several
     lines of a paragraph too. In a list item, indents count from the item's
-    content. Each line of `text` stays a line (blank when hidden)."""
+    content. In a blockquote, fences and `<pre>` blocks count, and a
+    comment, fence or `<pre>` block opened there ends with it. Each line of
+    `text` stays a line (blank when hidden)."""
     kept: list[str] = []
     fence = ""
     raw_html = False
@@ -276,8 +289,23 @@ def visible(text: str) -> str:
     code = False
     opens_code = True
     comment = False
+    # The blockquote depth each open block started at.
+    comment_depth = raw_depth = fence_depth = 0
     for line in (text or "").replace("\r\n", "\n").split("\n"):
         indent = len(line) - len(line.lstrip(" "))
+        markers = QUOTE.match(line).group(0)
+        depth, inner = markers.count(">"), line[len(markers) :]
+        if depth < comment_depth:
+            comment = False
+        if depth < raw_depth:
+            raw_html = False
+        if depth < fence_depth:
+            fence = ""
+        if fence and fence_depth:
+            body = unquote(line, fence_depth)
+            indent = len(body) - len(body.lstrip(" "))
+        else:
+            body = line
         if comment:
             end = line.find("-->")
             if end < 0:
@@ -289,8 +317,8 @@ def visible(text: str) -> str:
             raw_html = not RAW_HTML_END.search(line)
             kept.append("")
             continue
-        elif fence and not (fence_indent and line.strip() and indent < fence_indent):
-            closing = CLOSING.match(line)
+        elif fence and not (fence_indent and body.strip() and indent < fence_indent):
+            closing = CLOSING.match(body)
             if (
                 closing and len(closing.group(1)) <= fence_indent + 3
                 and closing.group(2)[0] == fence[0] and len(closing.group(2)) >= len(fence)
@@ -303,49 +331,79 @@ def visible(text: str) -> str:
             fence = ""
             if line.strip() and indent < list_indent:
                 list_indent = 0
-            base = list_indent if line.strip() else 0
-            rest = line[base:]
-            item = LIST_ITEM.match(rest)
-            if item and not THEMATIC.match(rest):
-                list_indent = base + item.end()
+            if depth:
+                # A blockquote's own lists and indented code are not followed.
+                base, rest = 0, inner
+            else:
+                base = list_indent if line.strip() else 0
+                rest = line[base:]
+                item = LIST_ITEM.match(rest)
+                if item and not THEMATIC.match(rest):
+                    list_indent = base + item.end()
             opened = FENCE.match(rest)
             # A backtick fence's info string holds no backtick: "```x```" is inline code.
             if opened and not (opened.group(2)[0] == "`" and "`" in rest[opened.end(2) :]):
                 fence = opened.group(2)
                 fence_indent = base + (opened.start(2) if opened.group(1) else 0)
+                fence_depth = depth
                 kept.append("")
                 continue
-            code = bool(line.strip()) and bool(INDENTED.match(rest)) and (opens_code or code)
+            code = not depth and bool(line.strip()) and bool(INDENTED.match(rest)) and (opens_code or code)
             if code:
                 opens_code = False
                 kept.append("")
                 continue
             if RAW_HTML.match(rest):
                 raw_html = not RAW_HTML_END.search(rest)
+                raw_depth = depth
                 opens_code = True
                 kept.append("")
                 continue
         line, comment = uncommented(line)
+        comment_depth = depth
         # Inline code quotes text: it attributes nothing.
-        kept.append(CODE_SPAN.sub(lambda m: "x" * len(m.group(0)), line))
+        kept.append(CODE_SPAN.sub(mask_code, line))
         opens_code = not line.strip() or bool(HEADING.match(line))
     return "\n".join(masked_paragraphs(kept))
 
 
+def mask_code(m: re.Match) -> str:
+    """A CODE_SPAN or PARAGRAPH_CODE match as x's (line breaks kept), or
+    as it is when it is a backslash escape."""
+    if m.group(0).startswith("\\"):
+        return m.group(0)
+    return re.sub(r"[^\n]", "x", m.group(0))
+
+
+def unquote(line: str, depth: int) -> str:
+    """`line` without its first `depth` blockquote markers."""
+    for _ in range(depth):
+        line = re.sub(r"\A {0,3}>[ \t]?", "", line)
+    return line
+
+
 def masked_paragraphs(lines: list[str]) -> list[str]:
     """`lines` with the inline code that spans lines of a paragraph (a run
-    of non-blank lines) masked, line breaks kept."""
+    of non-blank lines; a heading is one of its own) masked, line breaks
+    kept."""
     out: list[str] = []
-    start = 0
-    for i in range(len(lines) + 1):
-        if i < len(lines) and lines[i].strip():
-            continue
-        paragraph = "\n".join(lines[start:i])
-        masked = PARAGRAPH_CODE.sub(lambda m: re.sub(r"[^\n]", "x", m.group(0)), paragraph)
-        out.extend(masked.split("\n") if i > start else [])
-        if i < len(lines):
-            out.append(lines[i])
-        start = i + 1
+    paragraph: list[str] = []
+
+    def flush() -> None:
+        if paragraph:
+            out.extend(PARAGRAPH_CODE.sub(mask_code, "\n".join(paragraph)).split("\n"))
+            paragraph.clear()
+
+    for line in lines:
+        if not line.strip():
+            flush()
+            out.append(line)
+        elif HEADING.match(line):
+            flush()
+            out.append(PARAGRAPH_CODE.sub(mask_code, line))
+        else:
+            paragraph.append(line)
+    flush()
     return out
 
 
@@ -354,7 +412,7 @@ def uncommented(line: str) -> tuple[str, bool]:
     the last one is still open at its end."""
     out = ""
     while True:
-        masked = CODE_SPAN.sub(lambda m: "x" * len(m.group(0)), line)
+        masked = CODE_SPAN.sub(mask_code, line)
         start = masked.find("<!--")
         if start < 0:
             return out + line, False
@@ -464,7 +522,7 @@ def warnings(
             if any(is_trailer(line) for line in message.splitlines()):
                 found.append(f"{name} has the h7-agent line outside its final trailer block. Put it last, after a blank line: {TRAILER}")
             else:
-                found.append(f"{name} has no h7-agent trailer. End it with: {TRAILER}")
+                found.append(f"{name} has no h7-agent trailer. End it, after a blank line, with: {TRAILER}")
         for line in dict.fromkeys(malformed(text) + malformed(fold)):
             found.append(f"{name} has a malformed h7-agent line: {line}. Use exactly: {TRAILER}")
         if has_other_attribution(text) or has_other_attribution(fold):
@@ -572,7 +630,11 @@ def main(argv: list[str]) -> int:
             print(line)
         return 0
     commits, total, at_head = pr_commits(repo, pr, [c for page in pages for c in page])
-    found = warnings(pr, commits, inherited_shas(repo, pr, commits, at_head), total)
+    found = warnings(pr, commits, total=total)
+    if found:
+        # Exempting commits already on a long-lived branch only drops
+        # warnings: compare with those branches only when there are some.
+        found = warnings(pr, commits, inherited_shas(repo, pr, commits, at_head), total)
     for line in annotate(found):
         print(line)
     if not found:

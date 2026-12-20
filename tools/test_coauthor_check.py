@@ -233,6 +233,18 @@ class TrailerTest(unittest.TestCase):
             self.assertTrue(check.is_agent_text("x\n\n" + line))
         self.assertFalse(check.is_agent_text("x\n\nCo-authored-by Bob <bob@ex.org>"))
 
+    def test_a_misspelt_co_author_token_is_malformed(self):
+        address = " h7-agent[bot] <371237253+h7-agent[bot]@users.noreply.github.com>"
+        for token in ("Co-authored by:", "Coauthored-by:", "Co authored by:", "Co-Authored By", "coauthoredby:"):
+            line = token + address
+            self.assertEqual(check.malformed("x\n\n" + line), [line])
+            self.assertTrue(check.is_agent_text("x\n\n" + line))
+        self.assertFalse(check.is_agent_text("x\n\nCo-authored by Bob <bob@ex.org>"))
+        found = check.warnings(pr("Plain."), [commit("Fix it\n\nCo-authored by:" + address)])
+        joined = "\n".join(found)
+        self.assertIn("malformed h7-agent line", joined)
+        self.assertIn("no h7-agent trailer", joined)
+
     def test_the_bot_address_marks_an_h7_agent_line(self):
         renamed = "Co-authored-by: H7 Agent <371237253+h7-agent[bot]@users.noreply.github.com>"
         self.assertEqual(check.malformed("x\n\n" + renamed), [renamed])
@@ -308,8 +320,30 @@ class TrailerTest(unittest.TestCase):
             self.assertIn("after", shown, body)
             # Each line stays a line.
             self.assertEqual(len(shown.split("\n")), len(body.split("\n")), body)
-        # A span does not cross a blank line.
+        # A span does not cross a blank line or a heading, and an escaped backtick opens none.
+        self.assertTrue(check.has_other_attribution(check.visible("A `tick\n## Next\n" + claude + "\n` one")))
+        escaped = check.visible("## Changelog\n- Fix pasting \\` here\n## Tests\n- Tried \\` there")
+        self.assertEqual(escaped.split("\n"), ["## Changelog", "- Fix pasting \\` here", "## Tests", "- Tried \\` there"])
+        self.assertEqual(check.visible("Use \\`" + claude + "\\`"), "Use \\`" + claude + "\\`")
+        # An escaped backslash before a backtick still opens code.
+        self.assertFalse(check.is_agent_text(check.visible("Use \\\\`" + claude + "`")))
         self.assertTrue(check.has_other_attribution(check.visible("A `tick\n\n" + claude + "\n\nand ` one")))
+
+    def test_a_pre_block_in_a_list_item_is_not_visible(self):
+        for body in ("- <pre>\n  " + TRAILER + "\n", "1. - <pre>\n     " + TRAILER + "\n  </pre>\n"):
+            self.assertFalse(check.body_has_trailer(body), body)
+
+    def test_a_blockquote_ends_its_fences_and_comments(self):
+        for body in (
+            "> ```\n> <!--\n> ```\n\n" + TRAILER,
+            "> ```\n> <!--\n\n" + TRAILER,
+            "> <!-- note\n\n" + TRAILER,
+            "> <pre>\n> x\n\n" + TRAILER,
+        ):
+            self.assertTrue(check.body_has_trailer(body), body)
+        # A quoted fence hides what it quotes.
+        self.assertFalse(check.body_has_trailer("> ```\n> " + TRAILER + "\n> ```\n"))
+        self.assertFalse(check.body_has_trailer("> > ~~~\n> > " + TRAILER + "\n"))
 
     def test_inline_code_is_not_attribution(self):
         self.assertFalse(check.is_agent_text(check.visible("`Generated with Claude Code` is the default footer.")))
@@ -460,6 +494,14 @@ class WarningsTest(unittest.TestCase):
         self.assertEqual(check.warnings(pr("Back-merge", branch="back-merge/v0.4.0", author="github-actions[bot]"), commits, inherited), [])
         # The same branch name into master is checked as any branch.
         self.assertNotEqual(check.warnings(pr("Back-merge", branch="back-merge/v0.4.0", base="master"), commits), [])
+        # Only back-merge/vX.Y.Z and release/vX.Y.Z branches are integration ones.
+        self.assertEqual(check.warnings(pr("Back-merge", branch="back-merge/v0.5.0-rc.1"), commits, inherited), [])
+        # Here only the description marks the pull request as an agent's.
+        new = [commit("More notes", "2" * 40)]
+        for branch, base in (("back-merge/notes", "staging"), ("release/notes", "master"), ("release/v0.4", "master")):
+            found = check.warnings(pr("Notes\n\n" + TRAILER, branch=branch, base=base), new)
+            self.assertEqual(len(found), 1, (branch, found))
+            self.assertIn("2222222", found[0])
 
     def test_sync_prs_between_long_lived_branches_skip_inherited_commits(self):
         commits = [
@@ -548,6 +590,10 @@ class WarningsTest(unittest.TestCase):
             "Their line:\n<pre><code>Co-Authored-By: Claude &lt;noreply@anthropic.com&gt;\nCo-Authored-By: Claude <noreply@anthropic.com>\n</code></pre>\n",
         ):
             self.assertEqual(check.warnings(pr(body), [commit("Fix a typo")]), [], body)
+        # Quoted in a human commit's prose, it does not mark either.
+        prose = commit('Catch footers\n\n- "Generated with Claude Code" footers are now caught.')
+        self.assertEqual(check.warnings(pr("Plain."), [prose]), [])
+        self.assertFalse(check.has_other_attribution("- Generated with Claude Code"))
         # Not quoted, it still marks.
         self.assertTrue(check.has_other_attribution("\U0001f916 Generated with [Claude Code](https://claude.com/claude-code)"))
 
@@ -613,6 +659,13 @@ class MainTest(unittest.TestCase):
         self.assertEqual(calls[0][1]["encoding"], "utf-8")
         self.assertEqual(out.count("::warning"), 1)
         self.assertIn("2222222", out)
+
+    def test_a_clean_agent_pr_reads_no_compares(self):
+        data = dict(pr("Body\n\n" + TRAILER), commits=1)
+        data["head"]["sha"] = "1" * 40
+        code, out, calls = self.run_main([(0, json.dumps(data)), (0, json.dumps([[commit("One\n\n" + TRAILER, "1" * 40)]]))])
+        self.assertEqual((code, out.strip()), (0, "No missing h7-agent trailers."))
+        self.assertEqual(len(calls), 2)
 
     def test_a_clean_pr_says_so(self):
         body = json.dumps(dict(pr("Plain."), commits=1))
@@ -712,7 +765,12 @@ class MainTest(unittest.TestCase):
 class DocsTest(unittest.TestCase):
     def test_the_agent_docs_and_template_carry_the_trailer(self):
         for path in ("AGENTS.md", "CLAUDE.md", ".github/pull_request_template.md"):
-            self.assertIn(TRAILER, (ROOT / path).read_text(encoding="utf-8"), path)
+            text = (ROOT / path).read_text(encoding="utf-8")
+            self.assertIn(TRAILER, text, path)
+            # Git finds no trailer right under the subject line.
+            self.assertIn("after a blank line", " ".join(text.split()), path)
+        found = check.warnings(pr("Body\n\n" + TRAILER), [commit("Fix it")])
+        self.assertIn("after a blank line", found[0])
 
     def test_the_docs_keep_dispatch_runs_without_the_line(self):
         # plugin-registry/dispatch/prompt.luau asks for no Co-Authored-By line.
