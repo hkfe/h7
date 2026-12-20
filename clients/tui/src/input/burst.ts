@@ -44,6 +44,10 @@ export class Burst {
 
   /** Takes a key pressed at `now` (ms); returns what to hand on now. */
   key(key: Key, now: number): Input[] {
+    // Held keys already due: handed on as the timer would have, had it run
+    // on time before this key, so a paste or its rest goes on just the same.
+    const due = this.deadline()
+    const late = due !== undefined && now > due ? this.tick(due) : []
     const since = this.last === undefined ? undefined : now - this.last
     const close = since !== undefined && since <= GAP_MS
     // A paste's rest goes on past a pause only once it came at paste speed:
@@ -62,9 +66,9 @@ export class Burst {
       // Another key (an arrow, Ctrl+something) is the user: no paste goes on past it.
       this.restAt = undefined
       this.pastedAt = undefined
-      return [...this.flush(), { key }]
+      return [...late, ...this.flush(), { key }]
     }
-    const out = joins ? [] : this.flush()
+    const out = [...late, ...(joins ? [] : this.flush())]
     if (this.held.length === 0) {
       this.first = key
       // The rest of a paste cut short is a paste, however few its keys.

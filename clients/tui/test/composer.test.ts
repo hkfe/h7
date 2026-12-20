@@ -351,6 +351,30 @@ describe("paste detection", () => {
     expect(burst.key(key("enter"), 1000)).toEqual([{ key: key("enter") }])
   })
 
+  // The timer that hands on held keys ran late, or not at all, before the
+  // next key came: each key must come out as if it had run on time.
+  test("a paste's rest goes on when the timer ran late", () => {
+    const burst = new Burst()
+    for (const [at, c] of [[0, "a"], [1, "b"], [2, "c"]] as const) burst.key(char(c), at)
+    expect(burst.cut(3)).toEqual([{ paste: "abc" }])
+    const out: Input[] = []
+    out.push(...burst.key(char("d"), 30))
+    out.push(...burst.key(char("e"), 50))
+    out.push(...burst.tick(62))
+    out.push(...burst.key(key("enter"), 70))
+    out.push(...burst.tick(1000))
+    expect(out.every((input) => "paste" in input && input.rest)).toBe(true)
+    expect(out.map((input) => ("paste" in input ? input.paste : "")).join("")).toBe("de\r")
+  })
+
+  test("an Enter right after a paste goes on with it when the timer ran late", () => {
+    const burst = new Burst()
+    for (const [at, c] of [[0, "a"], [1, "b"], [2, "c"]] as const) burst.key(char(c), at)
+    // On time, the timer hands "abc" on at 82: an Enter 30 ms later is the paste going on.
+    expect(burst.key(key("enter"), 112)).toEqual([{ paste: "abc" }])
+    expect(burst.tick(1000)).toEqual([{ paste: "\r" }])
+  })
+
   test("keys typed one by one after a thread switch do not keep a paste's rest going", () => {
     const burst = new Burst()
     burst.key(char("x"), 0)

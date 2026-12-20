@@ -594,3 +594,11 @@ test("a tool's mark changes with each output, past the 20 lines it shows", () =>
   t.apply({ kind: "tool_output", id: "1", text: "tick\n" })
   expect(t.marks()).not.toEqual(before)
 })
+
+test("a thought's mark changes when it finishes, its text the same", () => {
+  const t = new Transcript()
+  t.apply({ kind: "thinking_delta", text: "an idea" }, 1000)
+  const before = t.marks()
+  t.apply({ kind: "thinking", id: "th1", text: "an idea", duration_ms: 1000 }, 2000)
+  expect(t.marks()).not.toEqual(before)
+})

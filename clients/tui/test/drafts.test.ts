@@ -1707,3 +1707,114 @@ test("a bare / command put back and sent again from the menu is in recall once",
   await waitFor(() => sends.length === 2, "the second send")
   expect(app.composer.recallSize().messages).toBe(1)
 })
+
+test("a failed send put back while a picked thread opens stays with its own thread", async () => {
+  for (const failFirst of [true, false]) {
+    const { app, sends, hold, held, advance } = fake()
+    await app.openSession("s2")
+    await app.openSession("s1")
+    type(app, "for s1 only")
+    app.composer.attach({ media_type: "image/png", data: "AAAA" })
+    press(app, "enter")
+    await waitFor(() => sends.length === 1, "the send")
+    hold.holdOpen = true
+    const opening = app.openSession("s2")
+    if (failFirst) {
+      sends[0]!.settle(new Error("connection lost"))
+      await waitFor(() => app.composer.text().includes("for s1 only"), "the draft back")
+      held.opens.shift()!()
+      await opening
+    } else {
+      held.opens.shift()!()
+      await opening
+      sends[0]!.settle(new Error("connection lost"))
+      await Bun.sleep(5)
+    }
+    expect(app.session?.session_id).toBe("s2")
+    expect(app.composer.text()).toBe("")
+    advance(GUARD_MS)
+    press(app, "enter")
+    await Bun.sleep(5)
+    expect(sends.length).toBe(1)
+    hold.holdOpen = false
+    await app.openSession("s1")
+    expect(app.composer.text()).toContain("for s1 only")
+    expect(app.composer.images()).toEqual([{ media_type: "image/png", data: "AAAA" }])
+  }
+})
+
+test("Enter while a picked thread opens sends nothing until it is shown", async () => {
+  const { app, sends, hold, held, advance } = fake()
+  await app.openSession("s2")
+  await app.openSession("s1")
+  hold.holdOpen = true
+  const opening = app.openSession("s2")
+  type(app, "for s2")
+  press(app, "enter")
+  await Bun.sleep(5)
+  expect(sends).toEqual([])
+  held.opens.shift()!()
+  await opening
+  expect(app.composer.text()).toBe("for s2")
+  advance(GUARD_MS)
+  press(app, "enter")
+  await waitFor(() => sends.length === 1, "the send")
+  expect(sends[0]!.request).toMatchObject({ session_id: "s2", text: "for s2" })
+})
+
+test("a paste into an approval's input stays out of the chat draft when a new chat replaces the thread", async () => {
+  const { app, advance, end } = fake()
+  await app.openSession("s1")
+  type(app, "chat draft")
+  app.cards.push(approval())
+  app.changed()
+  advance(GUARD_MS)
+  press(app, char("e"))
+  for (const c of "abc") app.input(char(c))
+  end("s1")
+  await waitFor(() => app.session?.session_id === "new1", "the new chat")
+  advance(10)
+  for (const c of "def") app.input(char(c))
+  advance(200)
+  app.tick()
+  expect(app.composer.text()).toBe("chat draft")
+})
+
+test("a failed command picked for Claude still goes to Claude after typing a space and deleting it", async () => {
+  const { app, sends, runs, advance } = fake()
+  await app.openSession("s1")
+  await waitFor(() => app.commands.length === 2, "the commands")
+  type(app, "/status")
+  press(app, "down")
+  press(app, "enter")
+  await waitFor(() => sends.length === 1, "the send")
+  sends[0]!.settle(new Error("connection lost"))
+  await waitFor(() => app.composer.text() === "/status", "the draft back")
+  advance(GUARD_MS)
+  type(app, " ")
+  press(app, "backspace")
+  press(app, "enter")
+  await waitFor(() => sends.length === 2, "the second send")
+  expect(runs).toEqual([])
+})
+
+test("the / menu's highlight moved off a command picked for Claude stays where it was moved when the list comes", async () => {
+  const { app, sends, runs, advance, hold, held } = fake()
+  await app.openSession("s1")
+  await waitFor(() => app.commands.length === 2, "the commands")
+  type(app, "/status")
+  press(app, "down")
+  press(app, "enter")
+  await waitFor(() => sends.length === 1, "the send")
+  sends[0]!.settle(new Error("connection lost"))
+  await waitFor(() => app.composer.text() === "/status", "the draft back")
+  hold.holdCommands = true
+  const refresh = app.refreshCommands()
+  advance(GUARD_MS)
+  press(app, "up")
+  held.commands.splice(0).forEach((reply) => reply())
+  await refresh
+  press(app, "enter")
+  await waitFor(() => runs.length === 1, "the plugin's command")
+  expect(sends.length).toBe(1)
+})

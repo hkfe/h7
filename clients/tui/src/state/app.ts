@@ -342,8 +342,15 @@ export class App {
    * The user's latest attach (`n`), the thread shown when it was asked,
    * and whether its input was empty then, nothing held by paste detection:
    * what is typed until the reply comes is for the thread asked for.
+   * `puts`: `this.puts` then.
    */
-  private asked: { n: number; from: string | undefined; empty: boolean } | undefined
+  private asked: { n: number; from: string | undefined; empty: boolean; puts: number } | undefined
+  /**
+   * Goes up each time the input gets what the user did not type into it
+   * just now: a draft put back, a paste's rest. Neither is for a thread
+   * the user asked for meanwhile.
+   */
+  private puts = 0
   /** The thread the server has this connection on, from its last attach reply. */
   private on: string | undefined
   /** The connection dropped and is not back, or the thread is not open again yet. */
@@ -953,7 +960,7 @@ export class App {
     const n = ++this.attaches
     if (carry === undefined) {
       const empty = this.editing === undefined && this.composer.draft() === undefined && this.burst.deadline() === undefined
-      this.asked = { n, from: this.session?.session_id, empty }
+      this.asked = { n, from: this.session?.session_id, empty, puts: this.puts }
     }
     const done = this.attachReply(request, n, carry, shown)
     this.attaching.add(done)
@@ -1074,15 +1081,21 @@ export class App {
     const left = this.session
     // The input was empty when the user asked for this thread: what was
     // typed since, and keys still held, are for it, not the thread left.
+    // Not a draft put back or a paste's rest come since: those are the
+    // thread left's.
     const asked = this.asked
     const since =
       left !== undefined &&
       asked?.n === this.attaches &&
       asked.from === left.session_id &&
       asked.empty &&
+      asked.puts === this.puts &&
       this.editing === undefined &&
       (this.composer.draft() !== undefined || this.burst.deadline() !== undefined)
-    if (left && left.session_id !== session.session_id && carry !== left.session_id && !since) {
+    // A new chat in place of the thread keeps the input, but not a paste
+    // into an approval's input, a card or a list: its rest is dropped.
+    const keeps = carry === left?.session_id && this.front() === "input"
+    if (left && left.session_id !== session.session_id && !keeps && !since) {
       // A paste's rest already coming stays with the thread it began in.
       const resting = this.burst.resting(this.now())
       this.give(this.burst.cut(this.now()))
@@ -1234,6 +1247,7 @@ export class App {
   private restoreInput(draft: Draft, picked?: string) {
     this.composer.restore(draft)
     this.sends++
+    this.puts++
     this.pickedForClaude = picked
     this.placeMenu()
     this.highlightPick()
@@ -1746,6 +1760,7 @@ export class App {
    */
   private pasteRest(text: string) {
     const to = this.pasteFor
+    if (to === undefined || to.id === this.session?.session_id) this.puts++
     if (to === undefined) return this.paste(text)
     // It went to an approval's input, a card or a list: so does its rest,
     // which is dropped, also once the window is back on its thread.
@@ -1805,6 +1820,7 @@ export class App {
     if (file) this.composer.insert(`${mention(file.path, this.session?.cwd || this.cwd)} `)
     else this.composer.paste(text)
     this.dropStalePick()
+    this.highlightPick()
   }
 
   /** Ctrl+V or Alt+V: the clipboard's image, as a chip. */
@@ -1930,6 +1946,8 @@ export class App {
     if ((key.ctrl || key.alt) && key.name === "char" && key.char === "v") return this.pasteImage()
     this.inputKey(key)
     this.dropStalePick()
+    // Typing put the highlight where typing puts it: a pick still standing keeps it.
+    this.highlightPick()
   }
 
   /**
@@ -2198,6 +2216,8 @@ export class App {
   private menuKey(key: Key, entries: Command[]): boolean {
     const selected = Math.min(this.menuSelected, entries.length - 1)
     const entry = entries[selected]!
+    // Moving the highlight undoes a pick: Enter or Tab picks again.
+    if (key.name === "up" || key.name === "down") this.pickedForClaude = undefined
     if (key.name === "up") this.menuSelected = Math.max(0, selected - 1)
     else if (key.name === "down") this.menuSelected = Math.min(entries.length - 1, selected + 1)
     else if (key.name === "tab") {
@@ -2422,6 +2442,8 @@ export class App {
     if (this.composer.text().trim().length === 0) return
     // The draft stays until the thread is open again.
     if (this.reconnecting) return this.showToast("Reconnecting to h7-server: send once it is back")
+    // A thread on its way is where what is typed now goes: not the one still shown.
+    if (this.editing === undefined && this.attaching.size > 0) return this.showToast("Opening the thread: send once it is shown")
     // One too large would never reach the server: it stays in the input.
     if (this.editing === undefined) {
       const message = this.composer.message()

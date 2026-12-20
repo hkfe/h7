@@ -104,9 +104,11 @@ function markOf(item: Item): string {
   switch (item.kind) {
     case "user":
     case "assistant":
-    case "thinking":
     case "notice":
       return `${item.kind}#${item.text.length}`
+    // One that finished adds its row.
+    case "thinking":
+      return `${item.kind}#${item.text.length}:${item.done ? 1 : 0}`
     case "tool":
       return `tool:${item.tool.id}#${item.tool.outputs ?? 0}:${item.tool.result ? 1 : 0}`
     default:
