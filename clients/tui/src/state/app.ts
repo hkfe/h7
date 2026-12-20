@@ -494,7 +494,7 @@ export class App {
   /** Ctrl+O: unfolds every tool and thought, or folds them all if all are open. */
   toggleAll() {
     // In a subagent's view: its transcript, not the main chat hidden under it.
-    const agent = this.viewing
+    const agent = this.agentShown()
     const transcript = agent !== undefined ? this.agentTranscript(agent) : this.transcript
     const expanded = agent !== undefined ? this.agentExpanded : this.expanded
     const foldable = [...transcript.foldedBatches(), ...transcript.items.flatMap((item, i) => (folds(item) ? [i] : []))]
@@ -514,7 +514,7 @@ export class App {
       this.pager.scroll(direction === "up" ? -3 : 3)
       return this.changed()
     }
-    ;(this.viewing !== undefined ? this.agentScroll : this.scroll).ease(direction === "up" ? -3 : 3)
+    ;(this.agentShown() !== undefined ? this.agentScroll : this.scroll).ease(direction === "up" ? -3 : 3)
     this.changed()
   }
 
@@ -1532,15 +1532,16 @@ export class App {
     const top = this.pluginOnTop()
     const form = top === undefined ? undefined : this.screens.get(top)?.form
     if (form && formPaste(form, text)) return this.changed()
-    if (top !== undefined || this.viewing !== undefined) return
+    if (top !== undefined || this.agentShown() !== undefined) return
     // Fast typing comes as a paste: a pick-list in its guard takes none of it.
     if (this.picker?.kind === "pick" && this.guardLeft() > 0) return this.typed()
     if (this.picker) {
       for (const c of text) if (!/\p{Cc}/u.test(c)) this.picker.picker.typeChar(c)
       return
     }
-    // A card hides the composer: a paste goes into an `Other` answer being
-    // typed, as one line, and is dropped otherwise.
+    // A card hides the composer: a paste goes into an `Other` answer or
+    // `allow` being typed, as one line, and is dropped otherwise. Fast
+    // typing comes as one: the `allow` field keeps what a key would.
     const card = this.cards[0]
     // A paste is typing, and holds a card's guard; but not into a field the
     // card has open, as characters typed into it do not.
@@ -1550,6 +1551,8 @@ export class App {
     if (this.editing === undefined && card) {
       if (card.kind === "questions" && card.questions.typing !== undefined) {
         card.questions.typing += text.replace(/\r\n?|\n/g, " ").replace(/\p{Cc}/gu, "")
+      } else if (card.kind === "approval" && card.confirm) {
+        card.confirm.typed = (card.confirm.typed + text.replace(/\r\n?|\n/g, " ").replace(/\p{Cc}/gu, "")).slice(0, 20)
       }
       return
     }
@@ -1651,7 +1654,8 @@ export class App {
     // Ctrl+C with chat text selected copies it, and does nothing else.
     if (ctrlC && this.copySelection()) return
     // In a subagent's view: its scroll and fold keys once, the rest are the view's.
-    if (this.viewing !== undefined) {
+    // A window too small for the view draws the main chat: the keys are the main chat's.
+    if (this.agentShown() !== undefined) {
       if (!this.scrollKey(key)) this.viewKey(key)
       return
     }
@@ -1855,7 +1859,7 @@ export class App {
   /** Keys that scroll the chat or unfold tools, whatever has the focus. False if not one. */
   private scrollKey(key: Key): boolean {
     const pickerOpen = this.picker !== undefined
-    const scroll = this.viewing !== undefined ? this.agentScroll : this.scroll
+    const scroll = this.agentShown() !== undefined ? this.agentScroll : this.scroll
     if (key.name === "pageup" && !pickerOpen) scroll.page(-1)
     else if (key.name === "pagedown" && !pickerOpen) scroll.page(1)
     else if (key.ctrl && key.name === "up") scroll.by(-3)
@@ -2154,9 +2158,9 @@ export class App {
   /**
    * Tool `index` (the newest when none is given) in the pager, whole;
    * left and right then step to the tools before and after it. `agent`:
-   * the subagent whose chat it is in, the one in view when none is given.
+   * the subagent whose chat it is in, the one the screen draws when none is given.
    */
-  openTool(index?: number, agent = this.viewing) {
+  openTool(index?: number, agent = this.agentShown()) {
     this.openToolIn(index, agent)
   }
 

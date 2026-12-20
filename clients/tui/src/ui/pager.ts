@@ -273,7 +273,8 @@ export class Pager {
 
   /**
    * The hit of these rows that is `old`'s hit shown: in a row of the same
-   * text, at the same place, as far from the end; -1 when none.
+   * text (or one it grew into: a running tool's last line goes on), at the
+   * same place, as far from the end; -1 when none.
    */
   private same(old: Pager): number {
     const was = old.hit >= 0 ? old.hits()[old.hit] : undefined
@@ -282,7 +283,7 @@ export class Pager {
     const fromEnd = old.rows.length - was.row
     let best = -1
     this.hits().forEach((h, i) => {
-      if (h.at !== was.at || this.rows[h.row]!.text !== text) return
+      if (h.at !== was.at || !this.rows[h.row]!.text.startsWith(text)) return
       const off = Math.abs(this.rows.length - h.row - fromEnd)
       if (best < 0 || off < Math.abs(this.rows.length - this.hits()[best]!.row - fromEnd)) best = i
     })
@@ -421,32 +422,36 @@ export class Pager {
   private highlight(row: PageRow, lit: Style[], found: [number, number][]): Line {
     const style = row.mark ? (row.mark === "h7" ? ACC : T2) : (row.style ?? T2)
     const out: Line = []
+    // The escapes are found in the whole row: a joiner or selector next to a hit is still an emoji's.
+    const unseen = this.reveal ? [...row.text.matchAll(UNSEEN)] : []
     let from = 0
     for (const [at, to] of found) {
-      if (at > from) this.piece(out, row.text.slice(from, at), style)
+      if (at > from) this.piece(out, row.text, from, at, unseen, style)
       const hit = { ...HIT }
       lit.push(hit)
-      this.piece(out, row.text.slice(at, to), hit, hit)
+      this.piece(out, row.text, at, to, unseen, hit, hit)
       from = to
     }
-    if (from < row.text.length) this.piece(out, row.text.slice(from), style)
+    if (from < row.text.length) this.piece(out, row.text, from, row.text.length, unseen, style)
     return out
   }
 
   /**
-   * `text` drawn in `style` onto `out`. On an approval's page what draws as
-   * nothing, or as something else, is drawn as an escape (in `escape`); on
-   * any other a tab is four spaces.
+   * `text` from `from` to `to` drawn in `style` onto `out`. On an approval's
+   * page what draws as nothing, or as something else (`unseen`, found in
+   * all of `text`), is drawn as an escape (in `escape`); on any other a tab
+   * is four spaces.
    */
-  private piece(out: Line, text: string, style: Style, escape: Style = ESCAPE) {
-    if (!this.reveal) return void out.push(span(text.replace(/\t/g, "    "), style))
-    let from = 0
-    for (const m of text.matchAll(UNSEEN)) {
-      if (m.index > from) out.push(span(text.slice(from, m.index), style))
+  private piece(out: Line, text: string, from: number, to: number, unseen: RegExpExecArray[], style: Style, escape: Style = ESCAPE) {
+    if (!this.reveal) return void out.push(span(text.slice(from, to).replace(/\t/g, "    "), style))
+    let at = from
+    for (const m of unseen) {
+      if (m.index < from || m.index >= to) continue
+      if (m.index > at) out.push(span(text.slice(at, m.index), style))
       out.push(span(escapeOf(m[0]), escape))
-      from = m.index + m[0].length
+      at = m.index + m[0].length
     }
-    if (from < text.length) out.push(span(text.slice(from), style))
+    if (at < to) out.push(span(text.slice(at, to), style))
   }
 
   /** The highest `top` that still fills the screen: the last screen row at the bottom. */
@@ -580,10 +585,13 @@ function endings(whole: string, wholeFresh: string): PageRow[] {
   if (from && to && from !== to) out.push(note(`line endings change from ${from} to ${to}${both}`))
   else if (from === MIXED && to === from && breaks(old) !== breaks(fresh)) out.push(note(`which lines end in CRLF changes${both}`))
   else if (!from !== !to && (from ?? to) !== "LF") out.push(note(`${from ? "the old text's" : "the new text's"} line endings: ${from ?? to}${both}`))
+  // Endings both share: the rows drawn would be those of text with none.
+  else if (from && from === to) out.push(note(`line endings: ${from}, unchanged${both}`))
   const [a, b] = [finalOf(old), finalOf(fresh)]
   if (old !== whole || fresh !== wholeFresh) return out
   if (!a !== !b) out.push(note(a ? "the final newline is removed" : "a final newline is added"))
   else if (a && b && a !== b && from === to) out.push(note(`the final newline changes from ${a} to ${b}`))
+  else if (a && a === b) out.push(note("both end in a final newline"))
   return out
 }
 

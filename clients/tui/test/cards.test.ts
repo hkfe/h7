@@ -211,3 +211,32 @@ test("a known tool without what it works on shows its input, not a made-up targe
   // Another key is left out: ctrl+o sees all.
   expect(box("Grep", { pattern: "todo", glob: "*.ts" }).at(-1)).toContain("ctrl+o see all")
 })
+
+test("the approval box keeps a command's spaces where its rows wrap", () => {
+  const box = (command: string) => approvalBox({ kind: "approval", requestId: "a", tool: "Bash", input: { command } } as Approval, 0, 80, "", 24).map(plain)
+  const spaced = box(`echo ${"A".repeat(77)} b`)
+  const joined = box(`echo ${"A".repeat(77)}b`)
+  expect(spaced).not.toEqual(joined)
+  // The space before `b` starts its row: the box draws it.
+  expect(spaced).toContain(`│  b${" ".repeat(75)}│`)
+  expect(joined).toContain(`│ b${" ".repeat(76)}│`)
+})
+
+test("typing allow, the hint still offers ctrl+o", () => {
+  const card = { kind: "approval", requestId: "a", tool: "Bash", input: { command: "x" }, cut: true, confirm: { typed: "", answer: "yes" } } as Approval
+  const hint = approvalBox(card, 0, 80, "", 24).map(plain).at(-1)!
+  expect(hint).toContain("enter allow")
+  expect(hint).toContain("ctrl+o see all")
+  // Too narrow for both: the key that answers.
+  const narrow = approvalBox(card, 0, 22, "", 24).map(plain).at(-1)!
+  expect(narrow).toContain("enter allow")
+})
+
+test("an edit whose old and new rows draw the same offers ctrl+o", () => {
+  const box = (old_string: string, new_string: string) =>
+    approvalBox({ kind: "approval", requestId: "a", tool: "Edit", input: { file_path: "a.txt", old_string, new_string } } as Approval, 0, 80, "", 24).map(plain).at(-1)!
+  expect(box("a\tb", "a    b")).toContain("ctrl+o see all")
+  expect(box("ab", "ab\n")).toContain("ctrl+o see all")
+  expect(box("a ", "a")).toContain("ctrl+o see all")
+  expect(box("a", "b")).not.toContain("ctrl+o")
+})

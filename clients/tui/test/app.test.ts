@@ -1131,3 +1131,24 @@ test("when the scripts reload, the commands are listed again", async () => {
   w.server.ui({ kind: "keys", bindings: [] }, w.app.session!.session_id)
   await waitFor(() => w.app.commands.some((c) => c.name === "celebrate"), "the new command")
 })
+
+test("typing allow fast enough to come as a paste still fills the field", async () => {
+  w = await world()
+  let now = 0
+  Object.assign(w.app, { now: () => now })
+  const app = w.app as unknown as { event(m: { type: "event"; session_id: string; seq: number; event: unknown }): void }
+  app.event({ type: "event", session_id: w.app.session!.session_id, seq: 1, event: { kind: "approval_needed", request_id: "p1", tool: "Bash", input: { command: "x" }, cut: true, always: "x", always_scopes: ["session"] } })
+  now += 5 * GUARD_MS
+  w.app.input({ name: "char", char: "1" })
+  now += 200
+  w.app.tick()
+  const card = w.app.cards[0] as { confirm?: { typed: string } }
+  expect(card.confirm?.typed).toBe("")
+  for (const c of "allow") {
+    w.app.input({ name: "char", char: c })
+    now += 1
+  }
+  now += 200
+  w.app.tick()
+  expect(card.confirm?.typed).toBe("allow")
+})

@@ -1406,9 +1406,7 @@ impl Hub {
                 } => {
                     let cwd = &live.snapshot.status.cwd;
                     let what = h7_core::one_line(&h7_core::agents::action(tool, input, cwd));
-                    // Sent again with its id: it replaces the one before.
-                    live.asks.retain(|(id, _)| id != request_id);
-                    live.asks.push((request_id.clone(), what));
+                    put_ask(&mut live.asks, request_id, what);
                 }
                 Event::Question {
                     request_id,
@@ -1417,8 +1415,7 @@ impl Hub {
                 } => {
                     let first = questions.first().map(|q| q.question.as_str());
                     let what = h7_core::one_line(first.unwrap_or("a question"));
-                    live.asks.retain(|(id, _)| id != request_id);
-                    live.asks.push((request_id.clone(), what));
+                    put_ask(&mut live.asks, request_id, what);
                 }
                 Event::ApprovalResolved { request_id }
                 | Event::ApprovalCancelled { request_id } => {
@@ -2286,6 +2283,16 @@ fn streams(event: &Event) -> bool {
     )
 }
 
+/// Adds an ask to the session's list. Sent again with its id, it replaces
+/// the one before where that one was: the first still describes the card
+/// a window shows on top.
+fn put_ask(asks: &mut Vec<(String, String)>, request_id: &str, what: String) {
+    match asks.iter_mut().find(|(id, _)| id == request_id) {
+        Some(ask) => ask.1 = what,
+        None => asks.push((request_id.to_owned(), what)),
+    }
+}
+
 /// Codex revises a patch before it asks, with no event of its own: the
 /// logged tool call takes what was asked, as a window shows it live, so a
 /// window that attaches later, after the ask is gone, shows the same. Only
@@ -2303,19 +2310,20 @@ fn revise_tool_call(log: &mut [Arc<Event>], ask: &Event) {
     else {
         return;
     };
-    if log
+    // The latest call with that id: a result of an earlier call that used it does not count.
+    let Some(at) = log
+        .iter()
+        .rposition(|e| matches!(&**e, Event::ToolCall { id, .. } if id == use_id))
+    else {
+        return;
+    };
+    if log[at + 1..]
         .iter()
         .any(|e| matches!(&**e, Event::ToolResult { id, .. } if id == use_id))
     {
         return;
     }
-    let Some(call) = log
-        .iter_mut()
-        .rev()
-        .find(|e| matches!(&***e, Event::ToolCall { id, .. } if id == use_id))
-    else {
-        return;
-    };
+    let call = &mut log[at];
     let Event::ToolCall {
         id,
         name,
@@ -2454,6 +2462,35 @@ mod tests {
             &ask(serde_json::json!({"changes": "[cut]"}), true),
         );
         assert_eq!(texts(&log), [call("revised\n")]);
+        // An id used before, by a call that has its result: the latest call is still revised.
+        let result = Event::ToolResult {
+            id: "p".into(),
+            output: "done".into(),
+            is_error: false,
+        };
+        let mut log = vec![
+            Arc::new(call("old\n")),
+            Arc::new(result.clone()),
+            Arc::new(call("first\n")),
+        ];
+        let revised = serde_json::json!({"changes": [{"path": "notes", "diff": "revised\n"}]});
+        revise_tool_call(&mut log, &ask(revised, false));
+        assert_eq!(texts(&log), [call("old\n"), result, call("revised\n")]);
+    }
+
+    #[test]
+    fn an_ask_sent_again_keeps_its_place() {
+        let mut asks = Vec::new();
+        put_ask(&mut asks, "a", "run ls".into());
+        put_ask(&mut asks, "b", "run pwd".into());
+        put_ask(&mut asks, "a", "run ls -la".into());
+        assert_eq!(
+            asks,
+            [
+                ("a".to_owned(), "run ls -la".to_owned()),
+                ("b".to_owned(), "run pwd".to_owned())
+            ]
+        );
     }
 
     #[test]

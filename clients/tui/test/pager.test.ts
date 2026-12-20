@@ -249,6 +249,11 @@ test("an edit's page says when only the line endings or the final newline change
   const plain = approvalPage({ kind: "approval", requestId: "r", tool: "Edit", input: { file_path: "a.txt", old_string: "a", new_string: "b" } }, "")
   expect(plain.text()).not.toContain("line endings")
   expect(plain.text()).not.toContain("newline")
+  // Endings both texts share still show: these three edits draw three pages.
+  const edit = (old_string: string, new_string: string) => approvalPage({ kind: "approval", requestId: "r", tool: "Edit", input: { file_path: "a.txt", old_string, new_string } }, "").text()
+  expect(new Set([edit("a", "b"), edit("a\n", "b\n"), edit("a\r\n", "b\r\n")]).size).toBe(3)
+  expect(edit("a\r\n", "b\r\n")).toContain("line endings: CRLF, unchanged")
+  expect(edit("a\n", "b\n")).toContain("both end in a final newline")
 })
 
 test("alt+o opens the newest tool, a short diff too; left and right step through the tools", async () => {
@@ -876,6 +881,12 @@ test("in a short window a cut approval keeps its cut note, its options, and the 
   const narrow = frameText(screen(w.app, 25, 10)).join("\n")
   expect(narrow).toContain("enter allow")
   expect(narrow).toContain("❯")
+  // What to type stays too, above the prompt.
+  expect(narrow).toContain("Type allow")
+  const short = frameText(screen(w.app, 80, 10)).join("\n")
+  expect(short).toContain("Type allow to answer: Yes, this once")
+  expect(short).toContain("❯")
+  expect(frameText(screen(w.app, 80, 11)).join("\n")).toContain("Type allow and press enter")
 })
 
 test("a reconnect keeps an approval's edit while the replay replaces its request and ends with the same one", async () => {
@@ -963,6 +974,22 @@ test("a search hit stays on screen when a running tool's full output replaces it
   const rows = view(done, 60, 12).join("\n")
   expect(rows).toContain("needle")
   expect(rows).toContain("1/1")
+  // The line it was on went on: the hit is still the one shown.
+  const growing = toolPage({ ...live, live: ["a", "needle"] }, "")
+  view(growing, 60, 12)
+  for (const k of [char("/"), ...[..."needle"].map((c) => char(c)), key("enter")]) growing.key(k, 10)
+  const grown = toolPage({ ...live, result: { output: `${numbered(200)}\na\nneedle complete`, isError: false } }, "")
+  grown.follow(growing)
+  expect(view(grown, 60, 12).join("\n")).toContain("needle complete")
+})
+
+test("a search hit next to an emoji's joiner draws the emoji, not an escape", () => {
+  const p = approvalPage({ kind: "approval", requestId: "r", tool: "Bash", input: { command: "echo \u{1F468}\u200D\u{1F4BB} \u2764\uFE0F" } }, "")
+  for (const q of ["\u{1F468}", "\u2764"]) {
+    for (const k of [char("/"), ...[...q].map((c) => char(c)), key("enter")]) p.key(k, 10)
+    expect(p.hits().length).toBeGreaterThan(0)
+    expect(view(p, 80, 12).join("\n")).not.toContain("<U+")
+  }
 })
 
 test("stepping from a main-chat tool stays in the main chat while a subagent's is in view", async () => {
@@ -993,6 +1020,23 @@ test("in a window too narrow for a subagent's view, a click on a cut row opens t
   screen(w.app, 80, 24)
   w.app.click(0, true)
   expect(w.app.pager?.text()).toContain("echo agent")
+})
+
+test("in a window too small for a subagent's view, keys go to the main chat it draws", async () => {
+  w = await world()
+  serverSays(w, { kind: "tool_call", id: "m1", name: "Bash", input: { command: "echo main" } })
+  serverSays(w, { kind: "agent", agent: { id: "a1", n: 1, name: "helper", kind: "task", state: "running", started_at: 0, tools: 0, tokens: 0, todos: [] } })
+  serverSays(w, { kind: "agent_event", agent_id: "a1", index: 0, event: { kind: "tool_call", id: "s1", name: "Bash", input: { command: "echo agent" } } })
+  ;(w.app as unknown as { viewing: string }).viewing = "a1"
+  screen(w.app, 15, 6)
+  // Alt+O: the main chat's newest tool, not the hidden subagent's.
+  press(w.app, char("o", { alt: true }))
+  expect(w.app.pager?.text()).toContain("echo main")
+  press(w.app, char("q"))
+  // Ctrl+O on the main chat's approval: its page.
+  serverSays(w, { kind: "approval_needed", request_id: "p1", tool: "Bash", input: { command: "echo asked" } })
+  press(w.app, ctrl("o"))
+  expect(w.app.pager?.text()).toContain("echo asked")
 })
 
 test("a drag in the pager leaves the chat following", async () => {
