@@ -1,0 +1,15 @@
+# A small apis/ for devtools/apigen's tests: two services, one shared file
+# and a test harness.
+epoch = 2
+bundle = "server/h7-api/types/h7.d.luau"
+shared = ["_shared/Core.d.luau"]
+test = ["_test/Harness.d.luau"]
+
+[sets]
+core = ["Alpha"]
+extra = ["Beta"]
+
+[sensitivity]
+basic = "listed together"
+sensitive = "one line each"
+powerful = "one line each, marked"

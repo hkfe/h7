@@ -1,0 +1,19 @@
+name = "Beta"
+key = "beta"
+version = "2.1.0"
+stability = "preview"
+set = "extra"
+sensitivity = "sensitive"
+plain = "Reaches {hosts}"
+primitive = "nothing yet"
+
+[scopes.read]
+plain = "Reads beta"
+
+[scopes.write]
+plain = "Writes beta"
+implies = ["read"]
+
+[params.hosts]
+type = "hosts"
+required = true

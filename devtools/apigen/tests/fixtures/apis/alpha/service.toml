@@ -1,0 +1,8 @@
+name = "Alpha"
+key = "alpha"
+version = "2.0.0"
+stability = "stable"
+set = "core"
+sensitivity = "basic"
+plain = "Does alpha things"
+primitive = "nothing yet"

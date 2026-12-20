@@ -72,6 +72,11 @@ class PlanTest(unittest.TestCase):
         self.assertIn("python", runs(["server/h7-notify/src/lib.rs"]))
         self.assertIn("python", runs(["plugin-registry/discord/plugin.toml"]))
 
+    def test_apigen(self):
+        # devtools/apigen's tests run in the python job.
+        self.assertEqual(runs(["devtools/apigen/gen.py"]), {"python"})
+        self.assertEqual(runs(["devtools/apigen/tests/fixtures/apis/apis.toml"]), {"python"})
+
     def test_every_file_the_apis_test_reads_plans_python(self):
         # A file test_apis_bundle.py reads outside apis/ must plan the job
         # that runs it, or a change there goes untested.
