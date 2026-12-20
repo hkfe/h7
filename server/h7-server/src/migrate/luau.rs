@@ -2388,7 +2388,7 @@ mod tests {
 
         let (out, _) = run("h7.key(\"idle\", \"x\", function() end)\n");
         assert!(
-            out.contains("Input:Idle({ AfterMs = 0, Run = function() end })"),
+            out.contains("Input:Idle({ AfterMs = 0, Run = function(inv) end })"),
             "{out}"
         );
         assert!(out.contains("had no after_ms, so it never fired"));
