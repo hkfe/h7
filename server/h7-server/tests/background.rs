@@ -8,6 +8,7 @@
 mod support;
 
 use std::fs;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -425,6 +426,19 @@ async fn a_background_thread_keeps_its_flag_when_dormant_and_after_a_restart() {
 // under a project key with a trailing `-`, and its history was missing.
 #[tokio::test]
 async fn a_thread_kept_with_a_trailing_separator_finds_its_folders_chats() {
+    kept_thread_finds_its_folders_chats(|work| work.join("")).await;
+}
+
+// Kept as `work/../work`, its folder was looked up under a project key
+// with the `..` in it.
+#[tokio::test]
+async fn a_thread_kept_with_dot_dot_finds_its_folders_chats() {
+    kept_thread_finds_its_folders_chats(|work| work.join("..").join("work")).await;
+}
+
+/// A thread kept before folders were tidied, its folder spelled by `spell`:
+/// after a restart the window finds that folder's stored chats.
+async fn kept_thread_finds_its_folders_chats(spell: fn(&Path) -> PathBuf) {
     let mut server = Server::start();
     let work = server.folder("work", "resume.jsonl");
     let project = server
@@ -435,7 +449,7 @@ async fn a_thread_kept_with_a_trailing_separator_finds_its_folders_chats() {
     let user = json!({"type":"user","message":{"role":"user","content":"fix it"},"cwd":work,"sessionId":"c-old"});
     fs::write(project.join("c-old.jsonl"), format!("{user}\n")).unwrap();
     server.kill();
-    let kept = work.join("");
+    let kept = spell(&work);
     fs::write(
         server.home.join("threads.json"),
         json!({"threads":[{"id":"s1-1","chat_id":"c-old","cwd":kept}]}).to_string(),

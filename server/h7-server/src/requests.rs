@@ -280,9 +280,11 @@ fn backends(hub: &Hub) -> BackendsListResult {
 }
 
 fn chats(hub: &Hub, cwd: String, scope: Scope) -> ChatsListResult {
-    // Without a trailing separator: a thread kept as `C:\repo\` before
-    // folders were tidied would look under another project key.
-    let cwd: PathBuf = Path::new(&cwd).components().collect();
+    // Without a trailing separator or `..`: a thread kept as `C:\repo\`
+    // or `x/../repo` before folders were tidied would look under another
+    // project key. A folder that cannot be resolved is looked up as given.
+    let given = Path::new(&cwd);
+    let cwd = plugins::tidy(given).unwrap_or_else(|_| given.components().collect());
     let scope = match scope {
         Scope::Here => CoreScope::Here(cwd),
         Scope::All => CoreScope::All(cwd),

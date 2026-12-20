@@ -229,9 +229,10 @@ describe("paste detection", () => {
   test("typing passes keys on one by one", () => {
     const burst = new Burst()
     expect(burst.key(char("h"), 0)).toEqual([])
-    expect(burst.key(char("i"), 80)).toEqual([{ key: char("h") }])
+    // A held key says when it came.
+    expect(burst.key(char("i"), 80)).toEqual([{ key: char("h"), at: 0 }])
     // Enter after a pause sends.
-    expect(burst.key(key("enter"), 160)).toEqual([{ key: char("i") }, { key: key("enter") }])
+    expect(burst.key(key("enter"), 160)).toEqual([{ key: char("i"), at: 80 }, { key: key("enter") }])
     expect(burst.deadline()).toBeUndefined()
   })
 
@@ -239,7 +240,10 @@ describe("paste detection", () => {
     const burst = new Burst()
     burst.key(char("o"), 0)
     burst.key(char("k"), 5)
-    expect(burst.tick(30)).toEqual([{ key: char("o") }, { key: char("k") }])
+    expect(burst.tick(30)).toEqual([
+      { key: char("o"), at: 0 },
+      { key: char("k"), at: 5 },
+    ])
     expect(burst.key(key("enter"), 60)).toEqual([{ key: key("enter") }])
   })
 
@@ -284,6 +288,27 @@ describe("paste detection", () => {
     expect(burst.tick(flushed + 500)).toEqual([{ paste: "d", at: 0 }])
   })
 
+  // Each typed key re-armed the paste: letters 120 ms apart all took the
+  // first paste's time, and a switch guard dropped every one.
+  test("keys typed one at a time after a paste go on it once at most", () => {
+    const burst = new Burst()
+    for (const [at, c] of [[0, "a"], [1, "b"], [2, "c"]] as const) burst.key(char(c), at)
+    const flushed = 2 + WINDOW_MS + 30
+    expect(burst.tick(flushed)).toEqual([{ paste: "abc", at: 0 }])
+    const got: unknown[] = []
+    let t = flushed + 5
+    for (const c of "xyz") {
+      got.push(...burst.key(char(c), t))
+      got.push(...burst.tick(t + WINDOW_MS + 1))
+      t += 120
+    }
+    expect(got).toEqual([
+      { paste: "x", at: 0 },
+      { key: char("y"), at: flushed + 125 },
+      { key: char("z"), at: flushed + 245 },
+    ])
+  })
+
   test("a long paste typed in as keys takes linear time", () => {
     const burst = new Burst()
     const n = 200_000
@@ -297,7 +322,7 @@ describe("paste detection", () => {
     const burst = new Burst()
     burst.key(char("y"), 0)
     expect(burst.deadline()).toBe(GAP_MS)
-    expect(burst.key(key("escape"), 0)).toEqual([{ key: char("y") }, { key: key("escape") }])
+    expect(burst.key(key("escape"), 0)).toEqual([{ key: char("y"), at: 0 }, { key: key("escape") }])
     expect(burst.key(ctrl("c"), 0)).toEqual([{ key: ctrl("c") }])
   })
 })

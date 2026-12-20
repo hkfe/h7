@@ -502,10 +502,122 @@ test("Enter is not held once the chosen chat's open is overtaken by one that fai
   await waitFor(() => asked.includes("no-such-chat"), "the second open")
   give(true)
   await waitFor(() => JSON.stringify(w!.app.transcript.items).includes("could not open the chat"), "the error")
-  expect(w.app.session?.chat_id).not.toBe("chat-1")
+  // The overtaken open moved the connection to chat-1 (the thread shown
+  // before is gone with it): the window shows where it is.
+  expect(w.app.session?.chat_id).toBe("chat-1")
+  expect((w.app as unknown as { on?: string }).on).toBe(w.app.session!.session_id)
   w.advance(GUARD_MS)
   press(w.app, "enter")
   await waitFor(() => sends().length === 1, "the send")
+  expect(sends()[0]).toMatchObject({ session_id: w.app.session!.session_id, text: "draft" })
+  await waitFor(() => w!.app.transcript.items.some((item) => item.kind === "assistant"), "the reply")
+  expect(JSON.stringify(w.app.transcript.items)).not.toContain("could not send")
+})
+
+// Choosing closed the picker, and the guard of a switch before it dropped
+// what was typed for the chat chosen.
+test("typing for a chat chosen after a switch under the picker is not dropped", async () => {
+  w = await world()
+  const other = await elsewhere(w)
+  try {
+    w.app.composer.set("draft")
+    await w.app.openChatPicker()
+    await switchTo(w, other.id)
+    press(w.app, ctrl("r"))
+    await waitFor(() => w!.app.picker?.kind === "chats", "the picker")
+    press(w.app, "enter")
+    type(w.app, " do")
+    await waitFor(() => w!.app.session?.session_id !== other.id, "the chat")
+    type(w.app, " not deploy")
+    expect(w.app.composer.text()).toBe("draft do not deploy")
+  } finally {
+    other.close()
+  }
+})
+
+// The later open hid the ask: once the chosen chat showed, its typing was
+// dropped as meant for a picker, or the list opened the picker again.
+test("Ctrl+R while a chosen chat opens asks for no list", async () => {
+  w = await world()
+  const lists = () => w!.server.received.filter((m) => m.type === "chats.list" && m.scope === "all")
+  const give = holdOpens(w)
+  w.app.composer.set("draft")
+  press(w.app, ctrl("r"))
+  await waitFor(() => w!.app.picker !== undefined, "the picker")
+  press(w.app, "enter")
+  press(w.app, ctrl("r"))
+  give(true)
+  await waitFor(() => w!.app.session?.chat_id === "chat-1", "the chat")
+  await Bun.sleep(20)
+  expect(lists()).toHaveLength(1)
+  expect(w.app.picker).toBeUndefined()
+  type(w.app, " do not")
+  expect(w.app.composer.text()).toBe("draft do not")
+})
+
+// Asks were told apart by the thread only: a list asked for before a
+// switch away and back replaced the picker opened since.
+test("a chat list asked for before switching away and back does not replace the picker", async () => {
+  w = await world()
+  const b = await elsewhere(w)
+  const c = await elsewhere(w)
+  try {
+    await switchTo(w, b.id)
+    const request = w.client.request.bind(w.client)
+    let release!: () => void
+    const released = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let held = false
+    w.client.request = (async (...args: Parameters<typeof request>) => {
+      const message = args[0]
+      if (message.type === "chats.list" && message.scope === "all" && !held) {
+        held = true
+        await released
+      }
+      return request(...args)
+    }) as typeof w.client.request
+    const first = w.app.openChatPicker()
+    await switchTo(w, c.id)
+    await switchTo(w, b.id)
+    await w.app.openChatPicker()
+    const picker = w.app.picker
+    expect(picker?.kind).toBe("chats")
+    press(w.app, char("q"))
+    release()
+    await first
+    expect(w.app.picker).toBe(picker)
+    expect(w.app.picker?.picker.filter).toBe("q")
+  } finally {
+    b.close()
+    c.close()
+  }
+})
+
+test("Ctrl+V and Alt+V meant for the chat picker attach nothing to the chat switched to", async () => {
+  let asked = 0
+  w = await world(undefined, undefined, {
+    clipboard: async () => {
+      asked++
+      return new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3])
+    },
+  })
+  const other = await elsewhere(w)
+  try {
+    w.app.composer.set("draft")
+    await w.app.openChatPicker()
+    await switchTo(w, other.id)
+    press(w.app, ctrl("v"))
+    press(w.app, char("v", { alt: true }))
+    await Bun.sleep(20)
+    expect(asked).toBe(0)
+    expect(w.app.composer.text()).toBe("draft")
+    w.advance(GUARD_MS)
+    press(w.app, ctrl("v"))
+    await waitFor(() => w!.app.composer.text() === "draft[Image #1]", "the chip")
+  } finally {
+    other.close()
+  }
 })
 
 test("a pick back from behind the chat picker takes no Enter while the chosen chat opens", async () => {

@@ -276,6 +276,8 @@ export class App {
    */
   private chatsAsked = new Set<number>()
   private chatAsks = 0
+  /** Goes up each time the window shows another thread. */
+  private switches = 0
   /**
    * When the chat switched under the chat picker (open, or its list still
    * on its way): until `GUARD_MS` later, Esc, Ctrl+C, characters and
@@ -914,15 +916,27 @@ export class App {
    */
   private async attach(request: Extract<Request, { type: "session.open" }>) {
     const n = ++this.attaches
-    await this.server.request(request, (reply) => {
-      const id = reply.session.session_id
-      const again = id === this.on
-      this.on = id
-      if (n !== this.attaches) return
-      // The thread it is on already (opened again): nothing it shows changes.
-      if (again && id === this.session?.session_id) return this.kept(reply.session)
-      this.show(reply.session, reply.transcript)
-    })
+    try {
+      await this.server.request(request, (reply) => {
+        const id = reply.session.session_id
+        const again = id === this.on
+        this.on = id
+        if (n !== this.attaches) return
+        // The thread it is on already (opened again): nothing it shows changes.
+        if (again && id === this.session?.session_id) return this.kept(reply.session)
+        this.show(reply.session, reply.transcript)
+      })
+    } catch (error) {
+      // The latest open failed, but one it overtook moved the connection:
+      // the thread shown may be gone, and sends to it would fail. The
+      // window shows the thread the connection is on, before the failure is told.
+      const on = this.on
+      if (n === this.attaches && on !== undefined && on !== this.session?.session_id) {
+        const cwd = this.threads.get(on)?.cwd || this.session?.cwd || this.cwd
+        await this.attach({ type: "session.open", session_id: on, cwd }).catch(() => undefined)
+      }
+      throw error
+    }
   }
 
   /** The connection dropped: the window says so and waits for it to come back; `stopped`: on purpose. */
@@ -1022,6 +1036,11 @@ export class App {
       }
       this.guardSwitch()
     }
+    // Lists asked for on the chat left are its own, even if the window comes back to it.
+    if (!rejoin) {
+      this.chatsAsked.clear()
+      this.switches++
+    }
     // A chat chosen in the picker: what the user types next is meant for
     // it, so only a second Enter waits.
     const chosen = !rejoin && this.chatChosen
@@ -1077,11 +1096,11 @@ export class App {
 
   /** This folder's latest chats, for the home screen. */
   async loadRecent() {
-    const sessionId = this.session?.session_id
+    const switches = this.switches
     try {
       const { chats } = await this.server.request({ type: "chats.list", cwd: this.here(), scope: "here" })
-      // A reply after a switch lists the folder left.
-      if (this.session?.session_id !== sessionId) return
+      // A reply after a switch lists the folder left, also after a switch back.
+      if (this.switches !== switches) return
       const current = this.session?.chat_id
       this.recent = byPin(chats.filter((chat) => chat.id !== current)).slice(0, RECENT)
       this.recentSelected = undefined
@@ -1413,11 +1432,13 @@ export class App {
   }
 
   async openChatPicker() {
-    const sessionId = this.session?.session_id
+    // A chat chosen in the picker is opening: the list would be for the
+    // chat left, and dropped once the chosen one shows.
+    if (this.chatChosen) return
     const ask = ++this.chatAsks
     this.chatsAsked.add(ask)
-    // Dropped: a chat was chosen meanwhile, or the chat switched.
-    const stale = () => !this.chatsAsked.has(ask) || this.session?.session_id !== sessionId
+    // Dropped: a chat was chosen meanwhile, or the chat switched (each switch drops every ask).
+    const stale = () => !this.chatsAsked.has(ask)
     try {
       const { chats } = await this.server.request({ type: "chats.list", cwd: this.here(), scope: "all" })
       // A reply after a switch is ranked for the folder left.
@@ -1498,7 +1519,7 @@ export class App {
   /** Hands on inputs; also tells the screen when keys are held, so it ticks them in when due. */
   private give(inputs: Input[]) {
     for (const input of inputs) {
-      if ("key" in input) this.key(input.key)
+      if ("key" in input) this.key(input.key, input.at)
       else this.paste(input.paste, input.at)
     }
     if (inputs.length > 0 || this.burst.deadline() !== undefined) this.changed()
@@ -1601,9 +1622,10 @@ export class App {
     return true
   }
 
-  key(key: Key) {
-    const now = this.now()
-    this.lastInput = now
+  /** `at`: when the key came, for one held back by paste detection; the guards judge it by that. */
+  key(key: Key, at?: number) {
+    const now = at ?? this.now()
+    this.lastInput = this.now()
     this.idleSent.clear()
     // Whether what is in front still ignores its answer keys, as drawn before this key.
     const guarded = this.guardLeft(now) > 0
@@ -1643,7 +1665,9 @@ export class App {
     // meant for it (the rest of a paste that comes as keys) does not
     // interrupt the chat now shown, answer its pick or change its draft.
     const editKey = key.name === "backspace" || key.name === "delete"
-    if ((ctrlC || key.name === "escape" || plainChar || editKey) && this.switching(now)) {
+    // Ctrl+V or Alt+V: an image pasted for the picker is not attached to the new chat's draft.
+    const imageKey = (key.ctrl || key.alt) && key.name === "char" && key.char === "v"
+    if ((ctrlC || key.name === "escape" || plainChar || editKey || imageKey) && this.switching(now)) {
       // It is typing all the same: a card or pick shown meanwhile waits on.
       if (plainChar || editKey) this.typed()
       return
@@ -2094,6 +2118,9 @@ export class App {
         const chosen = ++this.chooses
         this.chosen = chosen
         this.chatsAsked.clear()
+        // What is typed from now on is meant for the chat chosen: an earlier
+        // switch's guard drops none of it. Enter still waits.
+        this.switchedAt = Number.NEGATIVE_INFINITY
         this.inputFrom = this.now()
         this.open(chat.id, chat.cwd || this.cwd)
           .catch((error) => this.fail("could not open the chat", error))

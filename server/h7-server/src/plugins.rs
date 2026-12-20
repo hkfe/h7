@@ -871,7 +871,7 @@ fn folder_at(path: &Path) -> Result<PathBuf, String> {
 /// whatever that part is, and resolves a drive-relative `C:..`. A trailing
 /// separator goes too: `C:\repo\` would be another project key.
 #[cfg(windows)]
-fn tidy(path: &Path) -> Result<PathBuf, String> {
+pub(crate) fn tidy(path: &Path) -> Result<PathBuf, String> {
     let full = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
     Ok(full.components().collect())
 }
@@ -881,7 +881,7 @@ fn tidy(path: &Path) -> Result<PathBuf, String> {
 /// so the part before it is resolved first. A part that cannot be looked
 /// up (the folder changed since it was checked) is an error, not a guess.
 #[cfg(not(windows))]
-fn tidy(path: &Path) -> Result<PathBuf, String> {
+pub(crate) fn tidy(path: &Path) -> Result<PathBuf, String> {
     use std::path::Component;
     let mut out = PathBuf::new();
     for part in path.components() {

@@ -3,6 +3,7 @@ import { afterEach, describe, expect, test } from "bun:test"
 import { char, ctrl, key } from "../src/input/key"
 import { frameText, screen } from "../src/ui/screen"
 import { App, GUARD_MS } from "../src/state/app"
+import { GAP_MS } from "../src/input/burst"
 import { approvalOptions } from "../src/ui/cards"
 import type { ClientMessage } from "../src/protocol"
 import { demo, hasReply, hasText, press, type, waitFor, type World, world } from "./helpers"
@@ -715,6 +716,21 @@ describe("the approval guard", () => {
     press(w.app, "enter")
     await waitFor(() => sent(w, "session.approve").length > 0, "the answer")
     expect(sent(w, "session.approve")[0]).toMatchObject({ decision: "deny" })
+  })
+
+  // A key held back by paste detection was judged when it was handed on,
+  // up to GAP_MS later: a y pressed just before the guard ended allowed.
+  test("a key held by paste detection is judged by when it was pressed", async () => {
+    const clock = await guarded()
+    clock.t += GUARD_MS - 5
+    w.app.input(char("y"))
+    clock.t += GAP_MS + 1
+    w.app.tick()
+    expect(w.app.cards).toHaveLength(1)
+    w.app.input(char("y"))
+    clock.t += GAP_MS + 1
+    w.app.tick()
+    expect(w.app.cards).toEqual([])
   })
 
   test("the options dim while the guard holds", async () => {
