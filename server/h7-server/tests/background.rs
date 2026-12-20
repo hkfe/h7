@@ -276,6 +276,7 @@ async fn a_background_thread_that_could_not_start_leaves_no_row() {
     assert_eq!(list["sessions"], json!([]), "{list}");
 }
 
+#[cfg(feature = "testkit")]
 const PINGER: &str = r#"--! permissions: agents
 h7.command("bg", "Start", function(args, ctx)
   h7.agents.start({ cwd = args, prompt = "fix it", name = "dispatch #10" },
