@@ -1515,20 +1515,28 @@ impl State {
         let withdrawn = asked
             .filter(|id| (changes.iter()).any(|c| matches!(c, Change::Withdrawn(w) if w == *id)));
         if let Some(request_id) = withdrawn.cloned() {
-            let asked = self.pending.get(&request_id).cloned();
-            let cancelled = Event::ApprovalCancelled {
-                request_id: request_id.clone(),
-            };
-            self.fold(&cancelled);
-            if let Some((tool, input)) = asked {
-                let denied = Approval::Deny("its agent failed".into());
-                // A `claude` that went meanwhile has nothing to answer.
-                let _ = self.approve(&request_id, &tool, &input, denied);
-            }
+            self.withdraw(&request_id);
             return;
         }
         self.broadcast(event);
         self.tell(changes);
+    }
+
+    /// Withdraws an approval or question whose agent failed: it is no
+    /// longer open, and `claude` gets a deny if it was, in case it still
+    /// waits for one. The cancel event, for the caller to pass on or not.
+    fn withdraw(&mut self, request_id: &str) -> Event {
+        let asked = self.pending.get(request_id).cloned();
+        let cancelled = Event::ApprovalCancelled {
+            request_id: request_id.to_string(),
+        };
+        self.fold(&cancelled);
+        if let Some((tool, input)) = asked {
+            let denied = Approval::Deny("its agent failed".into());
+            // A `claude` that went meanwhile has nothing to answer.
+            let _ = self.approve(request_id, &tool, &input, denied);
+        }
+        cancelled
     }
 
     fn broadcast(&mut self, event: Event) {
@@ -1543,8 +1551,7 @@ impl State {
             // Clients drop the card, and a window that attaches later
             // never shows it.
             if let Change::Withdrawn(request_id) = change {
-                let cancelled = Event::ApprovalCancelled { request_id };
-                self.fold(&cancelled);
+                let cancelled = self.withdraw(&request_id);
                 self.broadcast(cancelled);
                 continue;
             }
