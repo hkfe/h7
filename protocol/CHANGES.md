@@ -18,15 +18,22 @@ client declares (`protocol/rust/src/caps.rs`).
   and `replace`. A `path` is child indices from the root (`[]`).
 - A client that misses a `rev`, or whose tree an op does not fit, sends
   `view.resync`; a fresh `view.mount` follows the `ok`.
-- `view.event` (`view`, `node` as a key path, `event`, `value`, `rev`):
-  what the user did to a node. `event` is `activate`, `select`,
-  `toggle`, `submit`, `change` or `key`.
+- `view.event` (`view`, `node`, `event`, `value`, `rev`): what the user
+  did to a node. `node` is a path of child indices, as an op's `path`
+  is (keys are free text, so a key path would be ambiguous). `event` is
+  `activate`, `select`, `toggle`, `submit`, `change` or `key`.
+- `view.size` (`window`, `columns`, `rows`): a window's new size.
+- Surfaces: `segment`, `decoration`, `row`, `split` (`side`, `size` in
+  cells or below 1 a fraction, `min_columns`, `title`), `float`
+  (`anchor`, `width`, `height`, `title`, `right`, `footer`, `focus`) and
+  `screen`. An unknown surface kind, event or colour is read as `other`
+  rather than refused.
 - Capability `view`, granted only on a protocol-8 connection. The
   declaration's `view` says what the client draws: `components`,
   `surfaces`, `anim`, `color` (`none`, `16`, `256`, `truecolor`) and
   `min_columns`. Without the capability, `view.*` requests are
   `bad_request`. No plugin mounts a view yet, so a view named is
-  `not_found`.
+  `not_found` (the error repeats at most 64 characters of its id).
 - A mount larger than 256 KiB is not sent.
 
 ## 7

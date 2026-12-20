@@ -72,6 +72,7 @@ export interface Results {
   "debug.state": Record<string, unknown>
   "view.event": Record<string, never>
   "view.resync": Record<string, never>
+  "view.size": Record<string, never>
 }
 
 /** An `error` reply. */

@@ -920,7 +920,8 @@ fn lane(message: &ClientMessage) -> Lane {
         | UiReply { .. }
         | UiFormReply { .. }
         | ViewEvent { .. }
-        | ViewResync { .. } => Lane::Ui,
+        | ViewResync { .. }
+        | ViewSize { .. } => Lane::Ui,
         ChatsList { .. }
         | SessionsList { .. }
         | CommandsList { .. }

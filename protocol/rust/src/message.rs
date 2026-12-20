@@ -204,15 +204,16 @@ pub enum ClientMessage {
     /// Protocol 7, `debug`: the server and every client, as `ok`.
     #[serde(rename = "debug.state")]
     DebugState { id: u64 },
-    /// Protocol 8, `view`: the user acted on node `node` (its key path:
-    /// the keys from the root joined by `/`, a child without a key by its
-    /// index) of view `view`, as of `rev`. Two-way fields are last writer
-    /// wins: the server answers with the value it keeps in a patch.
+    /// Protocol 8, `view`: the user acted on node `node` of view `view`,
+    /// as of `rev`. `node` is a path of child indices from the root, as an
+    /// op's `path` is: with `rev` it names one node. Two-way fields are
+    /// last writer wins: the server answers with the value it keeps in a
+    /// patch.
     #[serde(rename = "view.event")]
     ViewEvent {
         id: u64,
         view: String,
-        node: String,
+        node: Vec<u32>,
         event: crate::view::EventKind,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(test, ts(type = "unknown"))]
@@ -224,6 +225,15 @@ pub enum ClientMessage {
     /// the `ok`.
     #[serde(rename = "view.resync")]
     ViewResync { id: u64, view: String },
+    /// Protocol 8, `view`: window `window` (as `view.mount` names it) is
+    /// now `columns` by `rows` cells; its views are laid out again.
+    #[serde(rename = "view.size")]
+    ViewSize {
+        id: u64,
+        window: u64,
+        columns: u32,
+        rows: u32,
+    },
 }
 
 impl ClientMessage {
@@ -254,7 +264,8 @@ impl ClientMessage {
             | ClientMessage::DebugUntap { id }
             | ClientMessage::DebugState { id }
             | ClientMessage::ViewEvent { id, .. }
-            | ClientMessage::ViewResync { id, .. } => *id,
+            | ClientMessage::ViewResync { id, .. }
+            | ClientMessage::ViewSize { id, .. } => *id,
         }
     }
 }

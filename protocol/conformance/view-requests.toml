@@ -1,5 +1,6 @@
 # Protocol 8: `view.event` and `view.resync` name a view; one that is not
-# mounted is not_found. Without the `view` capability both are refused.
+# mounted is not_found. `view.size` is taken. Without the `view`
+# capability each is refused.
 name = "view-requests"
 clients = ["a", "b"]
 
@@ -20,13 +21,18 @@ expect = { type = "sessions_changed", full = true, sessions = [] }
 
 [[step]]
 client = "a"
-send = { type = "view.event", view = "git/branch#w1", node = "0", event = "activate", rev = 1 }
+send = { type = "view.event", view = "git/branch#w1", node = [0], event = "activate", rev = 1 }
 expect = { type = "error", code = "not_found" }
 
 [[step]]
 client = "a"
 send = { type = "view.resync", view = "git/branch#w1" }
 expect = { type = "error", code = "not_found" }
+
+[[step]]
+client = "a"
+send = { type = "view.size", window = 1, columns = 120, rows = 40 }
+expect = { type = "ok" }
 
 [[step]]
 client = "b"
@@ -40,4 +46,14 @@ expect = { type = "sessions_changed", full = true, sessions = [] }
 [[step]]
 client = "b"
 send = { type = "view.resync", view = "git/branch#w1" }
+expect = { type = "error", code = "bad_request" }
+
+[[step]]
+client = "b"
+send = { type = "view.event", view = "git/branch#w1", node = [0], event = "activate", rev = 1 }
+expect = { type = "error", code = "bad_request" }
+
+[[step]]
+client = "b"
+send = { type = "view.size", window = 1, columns = 120, rows = 40 }
 expect = { type = "error", code = "bad_request" }

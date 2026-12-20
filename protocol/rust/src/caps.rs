@@ -27,8 +27,8 @@ pub const LANES: &str = "lanes";
 pub const DEBUG: &str = "debug";
 
 /// Protocol 8: plugin views (`view.mount`, `view.patch`, `view.unmount`,
-/// `view.event`, `view.resync`); the declaration's `view` says what the
-/// client draws. Granted only on a protocol-8 connection.
+/// `view.event`, `view.resync`, `view.size`); the declaration's `view`
+/// says what the client draws. Granted only on a protocol-8 connection.
 pub const VIEW: &str = "view";
 
 /// Every capability this build can grant.

@@ -1263,17 +1263,46 @@ fn view_messages() {
         (
             Surface::Split {
                 side: "right".into(),
-                size: Some(40),
+                size: Some(40.0),
+                min_columns: None,
                 title: None,
             },
-            json!({"kind":"split","side":"right","size":40}),
+            json!({"kind":"split","side":"right","size":40.0}),
+        ),
+        // A fraction of the window, and a float below 100 columns.
+        (
+            Surface::Split {
+                side: "bottom".into(),
+                size: Some(0.3),
+                min_columns: Some(100),
+                title: Some("Log".into()),
+            },
+            json!({"kind":"split","side":"bottom","size":0.3,"min_columns":100,"title":"Log"}),
         ),
         (
             Surface::Float {
+                anchor: None,
+                width: None,
+                height: None,
                 title: Some("Agents".into()),
+                right: None,
+                footer: None,
                 focus: true,
             },
             json!({"kind":"float","title":"Agents","focus":true}),
+        ),
+        (
+            Surface::Float {
+                anchor: Some("bottom-right".into()),
+                width: Some(60),
+                height: Some(12),
+                title: Some("Agents".into()),
+                right: Some("3 running".into()),
+                footer: Some("esc closes".into()),
+                focus: false,
+            },
+            json!({"kind":"float","anchor":"bottom-right","width":60,"height":12,
+                   "title":"Agents","right":"3 running","footer":"esc closes","focus":false}),
         ),
         (Surface::Screen { title: None }, json!({"kind":"screen"})),
     ] {
@@ -1287,24 +1316,24 @@ fn view_messages() {
         ClientMessage::ViewEvent {
             id: 4,
             view: "git/branch#w3".into(),
-            node: "list/row-2".into(),
+            node: vec![1, 2],
             event: EventKind::Select,
             value: Some(json!(2)),
             rev: 7,
         },
-        json!({"type":"view.event","id":4,"view":"git/branch#w3","node":"list/row-2",
+        json!({"type":"view.event","id":4,"view":"git/branch#w3","node":[1,2],
                "event":"select","value":2,"rev":7}),
     );
     check(
         ClientMessage::ViewEvent {
             id: 5,
             view: "v".into(),
-            node: "ok".into(),
+            node: vec![],
             event: EventKind::Activate,
             value: None,
             rev: 1,
         },
-        json!({"type":"view.event","id":5,"view":"v","node":"ok","event":"activate","rev":1}),
+        json!({"type":"view.event","id":5,"view":"v","node":[],"event":"activate","rev":1}),
     );
     for (kind, name) in [
         (EventKind::Activate, "activate"),
@@ -1328,6 +1357,24 @@ fn view_messages() {
             .unwrap()
             .id(),
         6
+    );
+    // A key path is not a node: keys are free text, so `a/b` or `2` would
+    // read as another node.
+    assert!(
+        serde_json::from_value::<ClientMessage>(json!({"type":"view.event","id":7,"view":"v",
+            "node":"a/b","event":"activate","rev":1}))
+        .is_err()
+    );
+    let size = ClientMessage::ViewSize {
+        id: 8,
+        window: 3,
+        columns: 120,
+        rows: 40,
+    };
+    assert_eq!(size.id(), 8);
+    check(
+        size,
+        json!({"type":"view.size","id":8,"window":3,"columns":120,"rows":40}),
     );
 }
 

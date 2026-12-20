@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
-import { createServer } from "node:net"
+import { createConnection, createServer } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -8,7 +8,7 @@ import { MockServer } from "../mock/server"
 import { KEY_FILE, serverKey, serverProof } from "../src/connection/address"
 import { Client, type EventMessage, ServerError } from "../src/connection/client"
 import { CAPS, clip, terminal } from "../src/connection/declare"
-import { encode } from "../src/connection/lines"
+import { encode, LineReader } from "../src/connection/lines"
 import { MIN_PROTOCOL, PROTOCOL } from "../src/protocol"
 import { connectError, connectOrStart, START_TIMEOUT_MS, startDetached } from "../src/connection/start"
 import { stopServer } from "../src/connection/stop"
@@ -633,5 +633,66 @@ describe("starting the server", () => {
     expect(connectError(denied, "\\\\.\\pipe\\h7-x").message).toContain("started as administrator")
     const other = Object.assign(new Error("boom"), { code: "EPIPE" })
     expect(connectError(other, "x")).toBe(other)
+  })
+})
+
+describe("the mock's protocol 8", () => {
+  /** Sends `messages` on a fresh connection to the mock; the replies with an id, in order. */
+  async function exchange(messages: Record<string, unknown>[]): Promise<Record<string, unknown>[]> {
+    const { address, server } = await mock()
+    const replies: Record<string, unknown>[] = []
+    const socket = createConnection(address)
+    const reader = new LineReader()
+    socket.on("data", (chunk) => {
+      for (const line of reader.push(chunk as Buffer)) {
+        const message = JSON.parse(line)
+        if (message.id !== undefined) replies.push(message)
+      }
+    })
+    try {
+      for (const [i, message] of messages.entries()) {
+        socket.write(encode({ ...message, id: i + 1 }))
+        await waitFor(() => replies.length > i, `the reply to ${message.type}`)
+      }
+      return replies
+    } finally {
+      socket.destroy()
+      await server.close()
+    }
+  }
+
+  const declaration = (caps: string[], view?: Record<string, unknown>) => ({
+    kind: "qa", name: "h7-qa", version: "0.5.0", caps, instance: "0123456789abcdef", ...(view ? { view } : {}),
+  })
+
+  test("a hello without a declaration names the protocol spoken, as h7-server does", async () => {
+    const [refused] = await exchange([{ type: "hello", protocol: 8, min_protocol: 8, client: "t", version: "0" }])
+    expect(refused).toMatchObject({ type: "error", code: "bad_request", message: "a protocol-8 hello needs a declaration" })
+  })
+
+  test("a declaration's view is checked as h7-server checks it", async () => {
+    for (const view of [{ components: Array(257).fill("Text") }, { surfaces: [""] }, { components: ["x".repeat(33)] }, { surfaces: ["a\u0007"] }]) {
+      const [refused] = await exchange([{ type: "hello", protocol: 8, min_protocol: 8, client: "t", version: "0", declaration: declaration(["view"], view) }])
+      expect(refused).toMatchObject({ type: "error", code: "bad_request" })
+      expect(String(refused?.message)).toStartWith("declaration.view.")
+    }
+  })
+
+  test("view requests need the capability; view.size is taken and a long id is cut", async () => {
+    const view = "v".repeat(1000)
+    const granted = await exchange([
+      { type: "hello", protocol: 8, min_protocol: 8, client: "t", version: "0", declaration: declaration(["view"], { components: ["Text"], surfaces: ["segment"] }) },
+      { type: "view.size", window: 1, columns: 120, rows: 40 },
+      { type: "view.event", view, node: [0], event: "activate", rev: 1 },
+    ])
+    expect(granted[0]).toMatchObject({ type: "hello_ok", caps: ["view"] })
+    expect(granted[1]).toMatchObject({ type: "ok" })
+    expect(granted[2]).toMatchObject({ type: "error", code: "not_found" })
+    expect(String(granted[2]?.message).length).toBeLessThan(100)
+    const refused = await exchange([
+      { type: "hello", protocol: 8, min_protocol: 8, client: "t", version: "0", declaration: declaration([]) },
+      { type: "view.size", window: 1, columns: 120, rows: 40 },
+    ])
+    expect(refused[1]).toMatchObject({ type: "error", code: "bad_request" })
   })
 })

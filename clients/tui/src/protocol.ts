@@ -31,8 +31,9 @@ export type ClientMessage =
   | { "type": "debug.tap", id: number, filter?: TapFilter }
   | { "type": "debug.untap", id: number }
   | { "type": "debug.state", id: number }
-  | { "type": "view.event", id: number, view: string, node: string, event: ViewEventKind, value?: unknown, rev: number }
+  | { "type": "view.event", id: number, view: string, node: Array<number>, event: ViewEventKind, value?: unknown, rev: number }
   | { "type": "view.resync", id: number, view: string }
+  | { "type": "view.size", id: number, window: number, columns: number, rows: number }
 
 export type ServerMessage =
   | { "type": "hello_ok", id: number, protocol: number, server_version: string, epoch: number, proof?: string, conn?: number, caps?: Array<string>, limits?: Limits }
@@ -457,8 +458,8 @@ export type ViewSurface =
   | { "kind": "segment", bar: string, order: number }
   | { "kind": "decoration", session_id: string, row: string, place: string }
   | { "kind": "row", session_id: string, after?: string }
-  | { "kind": "split", side: string, size?: number, title?: string }
-  | { "kind": "float", title?: string, focus: boolean }
+  | { "kind": "split", side: string, size?: number, min_columns?: number, title?: string }
+  | { "kind": "float", anchor?: string, width?: number, height?: number, title?: string, right?: string, footer?: string, focus: boolean }
   | { "kind": "screen", title?: string }
 
 export type ViewEventKind = "activate" | "select" | "toggle" | "submit" | "change" | "key";

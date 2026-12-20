@@ -65,13 +65,20 @@ impl Node {
         self.c.push(node);
         self
     }
+
+    /// The node at `path` (child indices from this node, as in an op or a
+    /// `view.event`), if there is one.
+    pub fn get(&self, path: &[u32]) -> Option<&Node> {
+        path.iter()
+            .try_fold(self, |node, &i| node.c.get(i as usize))
+    }
 }
 
 /// Where a view is drawn in its window.
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[cfg_attr(test, ts(rename = "ViewSurface"))]
 #[cfg_attr(test, ts(optional_fields))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Surface {
     /// A segment of a bar: `top`, `status`, `composer.left`,
@@ -92,19 +99,35 @@ pub enum Surface {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         after: Option<String>,
     },
-    /// Beside the chat: `side` is `left`, `right` or `bottom`; `size` in
-    /// cells.
+    /// Beside the chat: `side` is `left`, `right` or `bottom`. `size` is
+    /// in columns (rows for `bottom`); one below 1 is a fraction of the
+    /// window. Below `min_columns` the split shows as a float instead.
     Split {
         side: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        size: Option<u32>,
+        size: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        min_columns: Option<u32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         title: Option<String>,
     },
     /// Over the chat, newest on top; never over an approval card.
+    /// `anchor` is `center`, `top`, `bottom`, `bottom-right` or `cursor`;
+    /// `width` and `height` in cells. `right` is drawn at the right of the
+    /// title bar, `footer` below the body.
     Float {
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        anchor: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        width: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        height: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         title: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        right: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        footer: Option<String>,
         /// Whether it takes the keys (`false` for a passive float).
         #[serde(default = "yes")]
         #[cfg_attr(test, ts(optional = false))]
@@ -143,6 +166,10 @@ pub enum EventKind {
     Change,
     /// A key the surface asked for (`value`: the key).
     Key,
+    /// An event this build does not know (from a newer client). Never sent.
+    #[serde(other)]
+    #[cfg_attr(test, ts(skip))]
+    Other,
 }
 
 /// How many colours a client draws. One without colour draws by role
@@ -160,6 +187,11 @@ pub enum Color {
     Ansi256,
     #[serde(rename = "truecolor")]
     Truecolor,
+    /// A value this build does not know (from a newer client): drawn as
+    /// `none`. Never sent.
+    #[serde(other)]
+    #[cfg_attr(test, ts(skip))]
+    Other,
 }
 
 /// What views a client can draw: in its declaration's `view`, with the
@@ -221,6 +253,8 @@ impl ViewCaps {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     #[test]
@@ -258,9 +292,61 @@ mod tests {
         assert_eq!(
             float,
             Surface::Float {
+                anchor: None,
+                width: None,
+                height: None,
                 title: None,
+                right: None,
+                footer: None,
                 focus: true
             }
         );
+    }
+
+    /// A tree whose keys would read as other paths if `node` were a key
+    /// path: `a/b` as two steps, and `2` as the child at index 2.
+    fn tricky() -> Node {
+        Node::new("Column")
+            .child(Node::new("Text").key("2").prop("text", json!("keyed 2")))
+            .child(Node::new("Text").key("a/b").prop("text", json!("slash")))
+            .child(Node::new("Text").prop("text", json!("third")))
+            .child(
+                Node::new("Row")
+                    .key("a")
+                    .child(Node::new("Text").key("b").prop("text", json!("a then b"))),
+            )
+    }
+
+    fn text_at(tree: &Node, path: &[u32]) -> Option<String> {
+        tree.get(path)
+            .and_then(|n| n.p.get("text"))
+            .and_then(|v| v.as_str())
+            .map(String::from)
+    }
+
+    #[test]
+    fn an_index_path_names_one_node_whatever_the_keys() {
+        let tree = tricky();
+        // The child keyed `2` and the child at index 2 are different nodes.
+        assert_eq!(text_at(&tree, &[0]).as_deref(), Some("keyed 2"));
+        assert_eq!(text_at(&tree, &[2]).as_deref(), Some("third"));
+        // The child keyed `a/b` and `b` under `a` are different nodes.
+        assert_eq!(text_at(&tree, &[1]).as_deref(), Some("slash"));
+        assert_eq!(text_at(&tree, &[3, 0]).as_deref(), Some("a then b"));
+        assert_eq!(tree.get(&[]), Some(&tree));
+        assert_eq!(tree.get(&[4]), None);
+        assert_eq!(tree.get(&[2, 0]), None);
+    }
+
+    #[test]
+    fn an_unknown_event_or_color_is_read_not_refused() {
+        let event: EventKind = serde_json::from_value(json!("hover")).unwrap();
+        assert_eq!(event, EventKind::Other);
+        let color: Color = serde_json::from_value(json!("hdr")).unwrap();
+        assert_eq!(color, Color::Other);
+        // A declaration with a newer colour still parses.
+        let caps: ViewCaps =
+            serde_json::from_value(json!({"components":["Text"],"color":"hdr"})).unwrap();
+        assert_eq!(caps.color, Color::Other);
     }
 }

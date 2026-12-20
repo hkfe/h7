@@ -4,7 +4,7 @@
 import { createServer, type Server as NetServer, type Socket } from "node:net"
 
 import { encode, LineReader } from "../src/connection/lines"
-import { type Chat, type ClientMessage, type Command, type Event, MIN_PROTOCOL, PROTOCOL, type ServerMessage, type SessionInfo, type UiPiece } from "../src/protocol"
+import { type Chat, type ClientMessage, type Command, type Event, MIN_PROTOCOL, PROTOCOL, type ServerMessage, type SessionInfo, type UiPiece, type ViewCaps } from "../src/protocol"
 
 export type Step = { delay: number } | { event: Event; denied?: Step[] }
 
@@ -59,6 +59,29 @@ interface Session {
   queued: string[]
   /** The latest status and panel pieces, by kind and key, replayed on attach. */
   pieces: Map<string, UiPiece>
+}
+
+/** As h7-protocol's `ViewCaps::check`: why a declaration's `view` is refused, if it is. */
+export function viewCapsError(view: ViewCaps): string | undefined {
+  const lists: [string, string[], number][] = [
+    ["components", view.components ?? [], 256],
+    ["surfaces", view.surfaces ?? [], 32],
+  ]
+  for (const [field, names, most] of lists) {
+    if (names.length > most) return `declaration.view.${field}: at most ${most}`
+    for (const name of names) {
+      const n = [...name].length
+      if (n === 0 || n > 32 || /[\u0000-\u001f\u007f-\u009f]/.test(name))
+        return `declaration.view.${field}: names of 1 to 32 characters`
+    }
+  }
+  return undefined
+}
+
+/** As h7-server: an id an error repeats is cut to 64 characters. */
+function cutId(id: string): string {
+  const chars = [...id]
+  return chars.length > 64 ? `${chars.slice(0, 64).join("")}...` : id
 }
 
 /** The capabilities the mock grants, as h7-server's `caps::ALL`. */
@@ -217,7 +240,9 @@ export class MockServer {
       if (spoken < MIN_PROTOCOL || spoken < (m.min_protocol ?? m.protocol))
         return this.error(c, m.id, "protocol_mismatch", `the server speaks protocol ${MIN_PROTOCOL} to ${PROTOCOL}, not ${m.protocol}`)
       if (c.helloDone) return this.error(c, m.id, "bad_request", "already said hello")
-      if (spoken >= 7 && !m.declaration) return this.error(c, m.id, "bad_request", "a protocol-7 hello needs a declaration")
+      if (spoken >= 7 && !m.declaration) return this.error(c, m.id, "bad_request", `a protocol-${spoken} hello needs a declaration`)
+      const why = m.declaration?.view ? viewCapsError(m.declaration.view) : undefined
+      if (why) return this.error(c, m.id, "bad_request", why)
       c.helloDone = true
       c.protocol = spoken
       // Views are protocol 8.
@@ -364,9 +389,11 @@ export class MockServer {
       }
       case "view.event":
       case "view.resync":
+      case "view.size":
         // As the server does: no plugin mounts a view yet.
         if (!c.caps?.includes("view")) return this.error(c, m.id, "bad_request", "needs the view capability")
-        return this.error(c, m.id, "not_found", `no view ${m.view}`)
+        if (m.type === "view.size") return this.ok(c, m.id, {})
+        return this.error(c, m.id, "not_found", `no view ${cutId(m.view)}`)
       case "backends.list":
         return this.ok(c, m.id, { backends: [{ id: "claude", name: "Claude Code", enabled: true, experimental: false }] })
       case "server.stop":
