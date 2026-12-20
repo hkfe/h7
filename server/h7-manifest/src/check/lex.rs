@@ -1,5 +1,6 @@
 //! A small Luau tokenizer: enough for the H7 lints, which look at names,
-//! string literals and brackets. Comments are dropped; a malformed file
+//! string literals and brackets. Comments are not tokens ([`comments`]
+//! lists them); a malformed file
 //! still gives tokens up to where it breaks (luau-analyze reports the
 //! syntax error).
 
@@ -38,6 +39,8 @@ struct Lexer {
     i: usize,
     line: u32,
     col: u32,
+    /// Each comment's first line and its body, without `--` or brackets.
+    comments: Vec<(u32, String)>,
 }
 
 impl Lexer {
@@ -237,12 +240,16 @@ impl Lexer {
                     .flatten()
                 {
                     Some(level) => {
-                        self.long_body(level);
+                        let body = self.long_body(level);
+                        self.comments.push((line, body));
                     }
                     None => {
-                        while self.peek(0).is_some_and(|c| c != '\n') {
+                        let mut body = String::new();
+                        while let Some(c) = self.peek(0).filter(|c| *c != '\n') {
+                            body.push(c);
                             self.bump();
                         }
+                        self.comments.push((line, body));
                     }
                 }
                 continue;
@@ -317,15 +324,26 @@ const MAX_NEST: usize = 16;
 /// The tokens of `src`, comments dropped. The code inside a backtick
 /// string's `{...}` follows its [`Tok::Interp`].
 pub(crate) fn lex(src: &str) -> Vec<Token> {
+    run(src).0
+}
+
+/// The comments of `src`: each one's first line and its body, without
+/// `--` or the long brackets of a block comment.
+pub(crate) fn comments(src: &str) -> Vec<(u32, String)> {
+    run(src).1
+}
+
+fn run(src: &str) -> (Vec<Token>, Vec<(u32, String)>) {
     let mut lx = Lexer {
         chars: src.chars().collect(),
         i: 0,
         line: 1,
         col: 1,
+        comments: Vec::new(),
     };
     let mut out = Vec::new();
     lx.code(&mut out, 0);
-    out
+    (out, lx.comments)
 }
 
 #[cfg(test)]

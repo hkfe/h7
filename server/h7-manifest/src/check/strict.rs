@@ -11,7 +11,7 @@ use std::sync::OnceLock;
 
 use regex_lite::Regex;
 
-use super::layout;
+use super::{layout, lex};
 use crate::Manifest;
 use crate::problem::Problem;
 
@@ -65,30 +65,35 @@ fn file(plugin: &str, rel: &str, text: &str) -> Vec<Problem> {
                 format!("{mode} turns strict mode off; every plugin file is strict"),
             ));
         }
-        if let Some((code, tool)) = suppression(line) {
-            out.push(at(
-                plugin,
-                code,
-                rel,
-                i + 1,
-                format!("a `{tool}:` comment turns {tool} off; a plugin cannot silence h7/{code}"),
-            ));
+    }
+    for (first, body) in lex::comments(text) {
+        // Each line of a block comment can hold a directive.
+        for (n, part) in (first as usize..).zip(body.lines()) {
+            if let Some((code, tool)) = suppression(part) {
+                out.push(at(
+                    plugin,
+                    code,
+                    rel,
+                    n,
+                    format!(
+                        "a `{tool}:` comment turns {tool} off; a plugin cannot silence h7/{code}"
+                    ),
+                ));
+            }
         }
     }
     out
 }
 
-/// The check and tool a comment on `line` turns off: `-- selene: allow(...)`
-/// or `--# selene: ...` (lint), `-- stylua: ignore` and its `start`/`end`
-/// forms (style). A block comment counts too.
-fn suppression(line: &str) -> Option<(&'static str, &'static str)> {
+/// The check and tool a comment line `body` (without `--`) turns off:
+/// `selene: allow(...)` or `# selene: ...` (lint), `stylua: ignore` and its
+/// `start`/`end` forms (style).
+fn suppression(body: &str) -> Option<(&'static str, &'static str)> {
     static RE: OnceLock<Option<Regex>> = OnceLock::new();
     let re = RE
-        .get_or_init(|| {
-            Regex::new(r"--(?:\[=*\[)?\s*#?\s*(?:(selene)\s*:|(stylua)\s*:\s*ignore)").ok()
-        })
+        .get_or_init(|| Regex::new(r"^\s*#?\s*(?:(selene)\s*:|(stylua)\s*:\s*ignore)").ok())
         .as_ref()?;
-    let c = re.captures(line)?;
+    let c = re.captures(body)?;
     if c.get(1).is_some() {
         Some(("lint", "selene"))
     } else {
@@ -183,6 +188,7 @@ mod tests {
             "-- selene: allow(unused_variable)",
             "--# selene: allow(shadowing)",
             "local x = 1 --selene:allow(global_usage)",
+            "--[[\n# selene: allow(x)\n]]",
         ] {
             assert_eq!(code(text), ["h7/lint"], "{text:?}");
         }
@@ -190,10 +196,21 @@ mod tests {
             "-- stylua: ignore",
             "-- stylua: ignore start",
             "--[[ stylua: ignore ]]",
+            "--[==[\nstylua: ignore\n]==]",
         ] {
             assert_eq!(code(text), ["h7/style"], "{text:?}");
         }
+        let multi = file(
+            "p",
+            "src/a.luau",
+            "--!strict\n--[[\n  selene: allow(shadowing)\n]]\n",
+        );
+        assert_eq!(multi.len(), 1);
+        assert_eq!(multi[0].code.to_string(), "h7/lint");
+        assert_eq!(multi[0].at.as_ref().map(|a| a.1), Some(3));
         for text in [
+            "local s = \"-- selene: allow(x)\"",
+            "--[[ see the selene: docs ]]",
             "-- selene is a linter",
             "-- stylua formats this",
             "local s = 1",

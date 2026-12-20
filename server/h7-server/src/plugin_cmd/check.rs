@@ -373,8 +373,7 @@ impl<'a> Luau<'a> {
     }
 }
 
-/// The version in a tool folder's name, `<tool>-<version>-...`, as numbers
-/// (`0.20.0` is newer than `0.9.0`); `None` for another tool's folder.
+/// `bytes` with every CRLF line ending turned into LF.
 fn crlf_to_lf(bytes: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(bytes.len());
     for (i, &b) in bytes.iter().enumerate() {
@@ -385,6 +384,8 @@ fn crlf_to_lf(bytes: &[u8]) -> Vec<u8> {
     out
 }
 
+/// The version in a tool folder's name, `<tool>-<version>-...`, as numbers
+/// (`0.20.0` is newer than `0.9.0`); `None` for another tool's folder.
 pub(crate) fn folder_version(tool: &str, folder: &str) -> Option<Vec<u64>> {
     let rest = folder.strip_prefix(tool)?.strip_prefix('-')?;
     let version = rest.split('-').next()?;
