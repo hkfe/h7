@@ -255,6 +255,27 @@ class CheckTest(Gate):
                          ['Alpha: removed Alpha.Pick (self, name: "b"): string needs a major bump; '
                           'unreleased 2.1.0 is a minor one'])
 
+    def test_added_record_field_says_since(self):
+        self.edit("beta/Item.d.luau", "{ Name: string, Size: number? }",
+                  "{\n\tName: string,\n\tSize: number?,\n\t--- @since 2.0\n\tColor: string?,\n}")
+        self.bump("beta", "2.1.0", "2.2.0")
+        self.assertEqual(self.problems(), ["Beta: added Item.Color says @since 2.0; it is new in 2.2"])
+        self.edit("beta/Item.d.luau", "@since 2.0\n\tColor", "@since 2.2\n\tColor")
+        self.assertEqual(self.problems(), [])
+
+    def test_released_entry_cannot_go_back_to_unreleased(self):
+        # Else an unreleased 2.1 could then drop what 2.1 released.
+        self.edit("beta/CHANGELOG.md", "## [2.1.0] - 2026-12-10", "## [2.1.0] - unreleased")
+        self.assertEqual(self.problems(), ["Beta: beta/CHANGELOG.md marks released 2.1.0 unreleased again"])
+
+    def test_changelog_entries_stay(self):
+        self.edit("beta/CHANGELOG.md", "## [2.1.0] - 2026-12-10", "## [2.1.x] - 2026-12-10")
+        self.assertEqual(self.problems(), ["Beta: beta/CHANGELOG.md dropped its ## [2.1.0] entry",
+                                           "Beta: beta/CHANGELOG.md has no ## [2.1.0] entry"])
+        self.edit("beta/CHANGELOG.md", "## [2.1.x] - 2026-12-10", "## [2.1.0] - 2026-12-10")
+        self.edit("beta/CHANGELOG.md", "## [2.0.0] - 2026-12-01", "## [1.9.0] - 2026-12-01")
+        self.assertEqual(self.problems(), ["Beta: beta/CHANGELOG.md dropped its ## [2.0.0] entry"])
+
     def test_new_service_starts_at_the_epoch(self):
         base = gen.load(self.apis)
         self.edit("apis.toml", 'extra = ["Beta"]', 'extra = ["Beta", "Gamma"]')

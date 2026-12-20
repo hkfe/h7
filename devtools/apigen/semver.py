@@ -20,7 +20,9 @@ A bigger bump than needed is fine; the new version must be the next one
 what is added must say `@since` the new major.minor.
 
 A version whose CHANGELOG entry on the base reads "unreleased" is still
-being written: changes go into it without another bump. What that version
+being written: changes go into it without another bump. The head keeps
+every base CHANGELOG entry, and a released one cannot go back to
+"unreleased". What that version
 added (its @since is the version's major.minor) can change freely. Anything
 else is released already, so a change to it can be no bigger than the
 unreleased bump itself: a minor version cannot remove a released member.
@@ -130,7 +132,7 @@ def _types(old: Service, new: Service) -> list[Change]:
                     out.append(Change("major", f"removed {name}.{fname}", old=_released(a.doc, o.doc)))
                 elif a is None:
                     if b.optional:
-                        out.append(Change("minor", f"added {name}.{fname}"))
+                        out.append(Change("minor", f"added {name}.{fname}", _released(b.doc, n.doc)))
                     else:
                         out.append(Change("major", f"added required {name}.{fname}", old=o.doc))
                 elif (a.type, a.access) != (b.type, b.access):
@@ -248,6 +250,18 @@ def _changelog(svc: Service) -> list[str]:
     return [f"{svc.name}: {svc.key}/CHANGELOG.md has no ## [{svc.version_text}] entry"]
 
 
+def _history(old: Service, new: Service) -> list[str]:
+    """Base CHANGELOG entries the head dropped or turned back to unreleased."""
+    before, after = old.changelog or {}, new.changelog or {}
+    out = []
+    for version, label in before.items():
+        if version not in after:
+            out.append(f"{new.name}: {new.key}/CHANGELOG.md dropped its ## [{version}] entry")
+        elif label.lower() != "unreleased" and after[version].lower() == "unreleased":
+            out.append(f"{new.name}: {new.key}/CHANGELOG.md marks released {version} unreleased again")
+    return out
+
+
 def check(base: Api | None, head: Api) -> list[str]:
     """The problems with head's versions against base (None: no apis/ there)."""
     problems: list[str] = []
@@ -259,12 +273,14 @@ def check(base: Api | None, head: Api) -> list[str]:
             problems += _changelog(new)
             continue
         changes = diff(old, new)
+        problems += _history(old, new)
         if new.version < old.version:
             problems.append(f"{new.name}: version went down, {old.version_text} -> {new.version_text}")
             continue
         whats = "; ".join(c.what for c in changes)
         need = max((c.level for c in changes), key=RANK.__getitem__, default=None)
         if new.version == old.version:
+            problems += _changelog(new)
             if (old.changelog or {}).get(old.version_text, "").lower() == "unreleased":
                 problems += _unreleased(new, changes)
                 problems += _since(new, changes)
