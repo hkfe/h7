@@ -795,18 +795,41 @@ describe("the mock's protocol 8", () => {
   }
 
   test("a line whose type is not a string is bad_request, and an id that is not a whole number is not repeated", async () => {
-    const before = await raw([{ type: 5, id: 1 }, { id: 2 }, { type: "view.resync", id: "x", view: "v" }], 3)
-    expect(before.map((m) => [m.type, m.code, m.id])).toEqual([
-      ["error", "bad_request", 1],
-      ["error", "bad_request", 2],
-      ["error", "bad_request", undefined],
-    ])
+    // Before hello, as h7-server: the first line it cannot read is refused, and the connection closes.
+    for (const [line, id] of [[{ type: 5, id: 1 }, 1], [{ id: 2 }, 2], [{ type: "view.resync", id: "x", view: "v" }, undefined]] as const) {
+      const replies = await rawUntilClosed([line, { type: "sessions.list", id: 9 }])
+      expect(replies.map((m) => [m.type, m.code, m.id])).toEqual([["error", "bad_request", id]])
+    }
+    // After hello, each is refused and the connection stays.
     const hello = { type: "hello", id: 1, protocol: 8, min_protocol: 8, client: "t", version: "0", declaration: declaration(["view"], { components: ["Text"] }) }
-    const after = await raw([hello, { type: "view.size", id: "x", window: 1, columns: 80, rows: 24 }], 3)
-    const refused = after.find((m) => m.type === "error")
-    expect(refused).toMatchObject({ code: "bad_request", message: "view.size.id: not a whole number" })
-    expect("id" in (refused ?? {})).toBe(false)
+    const after = await raw([hello, { type: 5, id: 2 }, { id: 3 }, { type: "view.size", id: "x", window: 1, columns: 80, rows: 24 }], 5)
+    const refused = after.filter((m) => m.type === "error")
+    expect(refused.map((m) => [m.code, m.id])).toEqual([["bad_request", 2], ["bad_request", 3], ["bad_request", undefined]])
+    expect(refused[2]).toMatchObject({ message: "view.size.id: not a whole number" })
   })
+
+  /** Writes `lines` as they are on a fresh connection to the mock, all at once; every message back until it closes the connection. */
+  async function rawUntilClosed(lines: unknown[]): Promise<Reply[]> {
+    const { address, server } = await mock()
+    const got: Reply[] = []
+    let closed = false
+    const socket = createConnection(address)
+    const reader = new LineReader()
+    socket.on("data", (chunk) => {
+      for (const line of reader.push(chunk as Buffer)) got.push(JSON.parse(line))
+    })
+    socket.on("close", () => {
+      closed = true
+    })
+    try {
+      socket.write(lines.map((line) => encode(line as never)).join(""))
+      await waitFor(() => closed, "the connection to close")
+      return got
+    } finally {
+      socket.destroy()
+      await server.close()
+    }
+  }
 
   test("declaration.caps is checked as h7-server checks it", async () => {
     for (const [caps, message] of [
@@ -822,8 +845,8 @@ describe("the mock's protocol 8", () => {
     expect(granted).toMatchObject({ type: "hello_ok", caps: ["view"] })
   })
 
-  test("a protocol-6 hello's declaration is ignored, as h7-server serves the legacy profile", async () => {
-    const debug = { ...declaration(["view", "BadCap"], { components: null }), kind: "debug" }
+  test("a protocol-6 hello's declaration limits are ignored, as h7-server serves the legacy profile", async () => {
+    const debug = { ...declaration(["view", "BadCap"], { components: ["x".repeat(33)] }), kind: "debug" }
     const replies = await exchange([
       { type: "hello", protocol: 6, client: "t", version: "0", declaration: debug },
       { type: "ui.load", cwd: "/x" },
@@ -831,6 +854,14 @@ describe("the mock's protocol 8", () => {
     expect(replies[0]).toMatchObject({ type: "hello_ok", protocol: 6 })
     expect(replies[0]?.caps).toBeUndefined()
     expect(replies[1]).toMatchObject({ type: "ok" })
+  })
+
+  test("a protocol-6 hello whose declaration cannot be read is refused, as h7-server reads the hello whole first", async () => {
+    // `null` is not a list: h7-server cannot read the hello at all, whatever its protocol.
+    const hello = { type: "hello", id: 1, protocol: 6, client: "t", version: "0", declaration: declaration(["view"], { components: null }) }
+    const replies = await rawUntilClosed([hello, { type: "sessions.list", id: 2 }])
+    expect(replies).toHaveLength(1)
+    expect(replies[0]).toMatchObject({ type: "error", code: "bad_request", id: 1 })
   })
 
   test("a hello refused for its declaration closes the connection, as h7-server does", async () => {
@@ -847,7 +878,8 @@ describe("the mock's protocol 8", () => {
     })
     try {
       const view = { components: null }
-      socket.write(encode({ type: "hello", id: 1, protocol: 8, min_protocol: 8, client: "t", version: "0", declaration: declaration(["view"], view) }))
+      // The request after it is never read, as h7-server stops reading.
+      socket.write(encode({ type: "hello", id: 1, protocol: 8, min_protocol: 8, client: "t", version: "0", declaration: declaration(["view"], view) }) + encode({ type: "sessions.list", id: 2 }))
       await waitFor(() => closed, "the connection to close")
       expect(replies).toHaveLength(1)
       expect(replies[0]).toMatchObject({ type: "error", code: "bad_request" })

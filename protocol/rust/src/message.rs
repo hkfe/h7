@@ -402,7 +402,9 @@ pub enum ServerMessage {
     /// Protocol 8, `view`: `ops` change view `view`, in order, to `rev`,
     /// and `surface`, when there is one, takes the place of the view's
     /// (a float's new title, say). A new surface is not an op: it moves
-    /// no node, so it leaves events fresh, as a remount would not. A
+    /// no node, so it leaves events fresh, as a remount would not. It is
+    /// of the view's kind (a kind change needs a new mount). A patch of
+    /// the surface alone has `ops` empty, never left out. A
     /// client that did not see `rev - 1`, or whose tree an op does not
     /// fit, sends `view.resync`.
     #[serde(rename = "view.patch")]

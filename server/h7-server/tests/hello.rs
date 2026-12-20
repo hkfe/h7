@@ -52,6 +52,33 @@ async fn a_v6_hello_is_served_as_today() {
 }
 
 #[tokio::test]
+async fn a_v6_hello_whose_declaration_does_not_parse_is_refused() {
+    // Protocol 6 ignores a declaration's limits, but the hello is read
+    // whole first: a `view.components` of `null` is no list, so the hello
+    // cannot be read, and the connection closes.
+    let server = Server::start();
+    let mut client = connect(&server).await;
+    let mut decl = declaration("qa", "0123456789abcdef", &["view", "BadCap"]);
+    decl["view"] = json!({"components": null});
+    let hello =
+        json!({"type":"hello","id":1,"protocol":6,"client":"t","version":"0","declaration":decl});
+    client.send_line(&format!("{hello}\n")).await;
+    let refused = client.next().await.expect("an error");
+    assert_eq!(refused["type"], "error", "{refused}");
+    assert_eq!(refused["code"], "bad_request", "{refused}");
+    assert!(client.next().await.is_none(), "the connection is closed");
+
+    // Its limits alone are not checked at protocol 6: `BadCap` is served.
+    let mut fine = connect(&server).await;
+    let decl = declaration("qa", "0123456789abcdef", &["view", "BadCap"]);
+    let hello = fine
+        .request(json!({"type":"hello","protocol":6,"client":"t","version":"0","declaration":decl}))
+        .await
+        .unwrap();
+    assert_eq!(hello["protocol"], 6);
+}
+
+#[tokio::test]
 async fn a_v7_hello_gets_conn_caps_and_limits() {
     let server = Server::start();
     let mut client = connect(&server).await;

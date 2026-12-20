@@ -54,6 +54,9 @@ pub enum OpError {
     },
     /// The root cannot be removed (the view is unmounted instead).
     Root,
+    /// A patch's `surface` is of another kind than the view's (a segment
+    /// made a float): a new kind needs a new mount.
+    SurfaceKind,
 }
 
 impl fmt::Display for OpError {
@@ -64,6 +67,9 @@ impl fmt::Display for OpError {
                 write!(f, "index {index} past the {len} children at {path:?}")
             }
             OpError::Root => f.write_str("the root cannot be removed"),
+            OpError::SurfaceKind => {
+                f.write_str("a patch cannot change the surface's kind: mount the view again")
+            }
         }
     }
 }

@@ -191,8 +191,7 @@ impl ClientInfo {
     }
 }
 
-/// A handle to send to one client. Clones share the connection.
-/// Why a view message was not sent ([`Conn::send_view`],
+/// Why a view message was not sent (by [`Conn::send`] or
 /// [`Conn::patch_view`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ViewRefused {
@@ -220,6 +219,7 @@ impl std::fmt::Display for ViewRefused {
     }
 }
 
+/// A handle to send to one client. Clones share the connection.
 #[derive(Clone)]
 pub struct Conn {
     pub id: u64,
@@ -230,14 +230,21 @@ pub struct Conn {
 
 impl Conn {
     /// Sends `message`; a UI piece the client did not ask for (see
-    /// [`Conn::wants`]) is left out. A view message goes as
-    /// [`Conn::send_view`] sends it, a refusal only logged.
+    /// [`Conn::wants`]) is left out. A view mount or unmount goes as
+    /// `send_view` sends it, a refusal only logged. A patch goes
+    /// only through [`Conn::patch_view`], which checks the view it leaves:
+    /// one given here is logged and not sent.
     pub fn send(&self, message: ServerMessage) {
+        if let ServerMessage::ViewPatch { view, .. } = &message {
+            log::write(format!(
+                "client {}: a patch of view {view} not made by patch_view: not sent",
+                self.id
+            ));
+            return;
+        }
         if matches!(
             message,
-            ServerMessage::ViewMount { .. }
-                | ServerMessage::ViewPatch { .. }
-                | ServerMessage::ViewUnmount { .. }
+            ServerMessage::ViewMount { .. } | ServerMessage::ViewUnmount { .. }
         ) {
             if let Err(why) = self.send_view(message) {
                 log::write(format!("client {}: {why}: not sent", self.id));
@@ -254,14 +261,16 @@ impl Conn {
 
     /// Sends view message `message`, to a client granted `view` (another
     /// gets nothing, and that is no error). One too big or deep for a
-    /// client to read ([`view_fits`]) is refused and not sent.
-    pub fn send_view(&self, message: ServerMessage) -> Result<(), ViewRefused> {
+    /// client to read ([`view_fits`]) is refused and not sent. A patch
+    /// comes only from [`Conn::patch_view`].
+    fn send_view(&self, message: ServerMessage) -> Result<(), ViewRefused> {
         if !self.has(caps::VIEW) {
             return Ok(());
         }
-        let line = line(&message);
+        // Not `line`: it would make a line too long an empty one, which fits.
+        let line = encode(&message);
         view_fits(&message, &line).map_err(ViewRefused::TooLarge)?;
-        self.send_line(line);
+        self.send_line(line.into());
         Ok(())
     }
 
@@ -281,7 +290,7 @@ impl Conn {
     ) -> Result<view::Mounted, ViewRefused> {
         let (next, patch) = view.patch(ops, surface).map_err(ViewRefused::Op)?;
         let mount = next.mount();
-        view_fits(&mount, &line(&mount)).map_err(ViewRefused::TooLarge)?;
+        view_fits(&mount, &encode(&mount)).map_err(ViewRefused::TooLarge)?;
         self.send_view(patch)?;
         Ok(next)
     }
@@ -1478,8 +1487,12 @@ fn stall_from(ms: Option<String>) -> Duration {
 /// mount of at most [`view::MAX_MOUNT_BYTES`] of JSON whose tree nests at
 /// most [`view::MAX_TREE_NESTING`] deep (so any patch carrying it fits
 /// too), and any view message nesting at most [`view::MAX_NESTING`] deep
-/// (a client's JSON reader refuses deeper). Why not, if not.
+/// (a client's JSON reader refuses deeper), within [`MAX_LINE`]. Why not,
+/// if not.
 fn view_fits(message: &ServerMessage, line: &str) -> Result<(), String> {
+    if line.len() > MAX_LINE {
+        return Err(format!("a view message is {} bytes", line.len()));
+    }
     let json = line.trim_end_matches('\n');
     if let ServerMessage::ViewMount { view: id, tree, .. } = message {
         if json.len() > view::MAX_MOUNT_BYTES {
@@ -2213,9 +2226,49 @@ mod view_tests {
         assert!(sent(&mut queue).is_empty());
         let (conn, mut queue) = viewer(&["view"]);
         conn.send(mount_of(1000));
-        conn.send(patch());
         conn.send(unmount());
-        assert_eq!(sent(&mut queue).len(), 3);
+        assert_eq!(sent(&mut queue).len(), 2);
+    }
+
+    #[test]
+    fn a_patch_goes_only_through_patch_view() {
+        // A raw patch skips the check of the view it leaves: not sent.
+        let (conn, mut queue) = viewer(&["view"]);
+        conn.send(ServerMessage::ViewPatch {
+            view: "v".into(),
+            rev: 2,
+            ops: vec![],
+            surface: None,
+        });
+        assert!(sent(&mut queue).is_empty());
+    }
+
+    #[test]
+    fn a_view_message_over_max_line_is_refused() {
+        let (conn, mut queue) = viewer(&["view"]);
+        let huge = || json!("x".repeat(MAX_LINE + 1));
+        // A mount too long for a line.
+        let tree = Node::new("Text").prop("text", huge());
+        let refused = conn.send_view(mount(tree)).unwrap_err();
+        assert!(matches!(refused, ViewRefused::TooLarge(_)), "{refused}");
+        // A patch too long for a line, though the view it leaves is small:
+        // refused, and the view's rev does not move.
+        let view = view::Mounted {
+            view: "v".into(),
+            window: 1,
+            surface: Surface::Screen { title: None },
+            rev: 1,
+            tree: Node::new("Text"),
+        };
+        let set = |text: Value| view::Op::Set {
+            path: vec![],
+            props: [("text".to_string(), text)].into(),
+        };
+        let refused = conn
+            .patch_view(&view, vec![set(huge()), set(json!("x"))], None)
+            .unwrap_err();
+        assert!(matches!(refused, ViewRefused::TooLarge(_)), "{refused}");
+        assert!(sent(&mut queue).is_empty());
     }
 
     #[test]

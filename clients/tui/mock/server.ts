@@ -61,8 +61,8 @@ interface Session {
   pieces: Map<string, UiPiece>
 }
 
-/** As h7-protocol's `ViewCaps` reading and `check`: why a declaration's `view` is refused, if it is. */
-export function viewCapsError(view: unknown): string | undefined {
+/** As h7-protocol reads a declaration's `view` (`ViewCaps`): why it cannot, if it cannot. Any protocol: the hello is read whole first. */
+function viewReadError(view: unknown): string | undefined {
   if (typeof view !== "object" || view === null || Array.isArray(view)) return "declaration.view: not an object"
   const caps = view as Partial<Record<keyof ViewCaps, unknown>>
   if (caps.anim !== undefined && typeof caps.anim !== "boolean") return "declaration.view.anim: not a boolean"
@@ -70,14 +70,25 @@ export function viewCapsError(view: unknown): string | undefined {
   const columns = caps.min_columns
   if (columns !== undefined && columns !== null && !(Number.isInteger(columns) && (columns as number) >= 0 && (columns as number) < 2 ** 32))
     return "declaration.view.min_columns: not a whole number"
-  const lists: [string, unknown, number][] = [
-    // Absent is an empty list; `null` is not a list (serde's `default` reads only absent).
-    ["components", caps.components === undefined ? [] : caps.components, 256],
-    ["surfaces", caps.surfaces === undefined ? [] : caps.surfaces, 32],
+  // Absent is an empty list; `null` is not a list (serde's `default` reads only absent).
+  for (const field of ["components", "surfaces"] as const) {
+    const names = caps[field]
+    if (names !== undefined && !(Array.isArray(names) && names.every((name) => typeof name === "string")))
+      return `declaration.view.${field}: not a list of names`
+  }
+  return undefined
+}
+
+/** As h7-protocol's `ViewCaps` reading and `check`: why a declaration's `view` is refused, if it is. */
+export function viewCapsError(view: unknown): string | undefined {
+  const unread = viewReadError(view)
+  if (unread) return unread
+  const caps = view as Partial<Record<keyof ViewCaps, unknown>>
+  const lists: [string, string[], number][] = [
+    ["components", (caps.components ?? []) as string[], 256],
+    ["surfaces", (caps.surfaces ?? []) as string[], 32],
   ]
   for (const [field, names, most] of lists) {
-    if (!Array.isArray(names) || !names.every((name) => typeof name === "string"))
-      return `declaration.view.${field}: not a list of names`
     if (names.length > most) return `declaration.view.${field}: at most ${most}`
     for (const name of names) {
       const n = [...name].length
@@ -103,6 +114,15 @@ export function capsError(caps: unknown): string | undefined {
 
 /** A declaration's `view`, as h7-server reads it: `null` is absent. */
 const viewError = (view: unknown) => (view === undefined || view === null ? undefined : viewCapsError(view))
+
+/** As h7-server reads a hello's declaration, at any protocol (6 too, which then ignores it): why it cannot, if it cannot. */
+function declarationReadError(declared: unknown): string | undefined {
+  if (declared === undefined || declared === null) return undefined
+  if (typeof declared !== "object" || Array.isArray(declared)) return "declaration: not an object"
+  const { caps, view } = declared as { caps?: unknown; view?: unknown }
+  if (caps !== undefined && !(Array.isArray(caps) && caps.every((cap) => typeof cap === "string"))) return "declaration.caps: not a list of names"
+  return view === undefined || view === null ? undefined : viewReadError(view)
+}
 
 /** As h7-server reads a `view.*` request: why it cannot, if it cannot. */
 export function viewRequestError(m: Record<string, unknown>): string | undefined {
@@ -136,6 +156,8 @@ const READ_ONLY = new Set(["sessions.list", "chats.list", "backends.list"])
 interface Connection {
   socket: Socket
   helloDone: boolean
+  /** It was cut off (as h7-server does after a hello it refused): lines after are not read. */
+  closed?: boolean
   /** Its number, as `hello_ok` says (protocol 7). */
   id: number
   /** The protocol it speaks, and the capabilities it was granted. */
@@ -233,7 +255,7 @@ export class MockServer {
     this.connections.add(connection)
     const reader = new LineReader()
     socket.on("data", (chunk: Buffer) => {
-      for (const line of reader.push(chunk)) void this.handle(connection, JSON.parse(line) as ClientMessage)
+      for (const line of reader.push(chunk)) if (!connection.closed) void this.handle(connection, JSON.parse(line) as ClientMessage)
     })
     socket.on("error", () => {})
     socket.on("close", () => {
@@ -254,6 +276,13 @@ export class MockServer {
   /** As h7-server: an id that is not a whole number is not repeated (it reads an id only as a u64). */
   private error(c: Connection, id: unknown, code: Extract<ServerMessage, { type: "error" }>["code"], message: string) {
     this.write(c, { type: "error", ...(isU64(id) ? { id: id as number } : {}), code, message })
+  }
+
+  /** As h7-server, for a hello it refuses or a line before hello it cannot read: the error, then the connection closes, unread lines and all. */
+  private refuse(c: Connection, id: unknown, message: string) {
+    this.error(c, id, "bad_request", message)
+    c.closed = true
+    c.socket.end()
   }
 
   /** Changes the session's record and sends it whole, with a higher rev: to its clients, and to every client as news. */
@@ -282,27 +311,31 @@ export class MockServer {
   private async handle(c: Connection, m: ClientMessage) {
     this.received.push(m)
     // As h7-server: a line without a `type` it knows is not a request.
-    if (typeof m !== "object" || m === null || typeof (m as { type?: unknown }).type !== "string")
-      return this.error(c, (m as { id?: unknown } | null)?.id, "bad_request", "not a request: no type")
+    // Before hello, a line it cannot read is most likely a hello: refused, and the connection closes.
+    const unread = (why: string) => (c.helloDone ? this.error(c, (m as { id?: unknown } | null)?.id, "bad_request", why) : this.refuse(c, (m as { id?: unknown } | null)?.id, why))
+    if (typeof m !== "object" || m === null || typeof (m as { type?: unknown }).type !== "string") return unread("not a request: no type")
+    if (m.type.startsWith("view.")) {
+      const why = viewRequestError(m as unknown as Record<string, unknown>)
+      if (why) return unread(why)
+    }
     const late = this.slow.get(m.type)
     if (late) await sleep(late)
     if (m.type === "hello") {
+      // As h7-server: the hello is read whole first, its declaration too, at any protocol.
+      const unreadable = declarationReadError(m.declaration)
+      if (unreadable) return unread(unreadable)
       // As h7-server negotiates: the highest both speak, from 6 to 8.
       const spoken = Math.min(m.protocol, PROTOCOL)
       if (spoken < MIN_PROTOCOL || spoken < (m.min_protocol ?? m.protocol))
         return this.error(c, m.id, "protocol_mismatch", `the server speaks protocol ${MIN_PROTOCOL} to ${PROTOCOL}, not ${m.protocol}`)
       if (c.helloDone) return this.error(c, m.id, "bad_request", "already said hello")
-      // As h7-server: protocol 6 ignores the declaration (the legacy profile).
+      // As h7-server: protocol 6 ignores the declaration's limits (the legacy profile).
       const declared = spoken >= 7 ? m.declaration : undefined
       // As h7-server: a hello refused for its declaration closes the connection.
       const why = spoken >= 7 && !declared
         ? `a protocol-${spoken} hello needs a declaration`
         : (declared?.caps !== undefined ? capsError(declared.caps) : undefined) ?? viewError(declared?.view)
-      if (why) {
-        this.error(c, m.id, "bad_request", why)
-        c.socket.end()
-        return
-      }
+      if (why) return this.refuse(c, m.id, why)
       c.helloDone = true
       c.protocol = spoken
       // Views are protocol 8, for a client that says what it draws; a debug client is read-only, so it gets none.
@@ -457,9 +490,7 @@ export class MockServer {
       case "view.event":
       case "view.resync":
       case "view.size": {
-        // As the server does: a request it cannot read is refused before anything else.
-        const unread = viewRequestError(m as unknown as Record<string, unknown>)
-        if (unread) return this.error(c, m.id, "bad_request", unread)
+        // A request it cannot read was refused above, before anything else.
         // As the server does: a debug client is read-only (`bad_request` without `errors.v2`).
         if (c.debug) return this.error(c, m.id, refused, "a debug client is read-only")
         // As the server does: no plugin mounts a view yet.

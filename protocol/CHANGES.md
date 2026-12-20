@@ -14,13 +14,15 @@ behaviour within a protocol is gated by a capability a client declares
   `git/branch#w3`. A view's `rev` only grows on a connection: a new
   mount of an id that was unmounted takes the next `rev`, so an event
   from the old mount is stale.
-- A patch's `surface`, when there is one, replaces the view's (a
-  float's new `title`, `right` or `footer`). It is not an op and moves
-  no node, so it leaves events fresh; a patch may have only a
-  `surface` and no `ops`.
   A node is `{t, k?, p, c?}`: its component, key, props and children.
   The wire has this one node type, so a new component or prop is not a
   protocol change.
+- A patch's `surface`, when there is one, replaces the view's (a
+  float's new `title`, `right` or `footer`). It is not an op and moves
+  no node, so it leaves events fresh. A patch that only changes the
+  surface still has `ops`, empty (`"ops": []`); the field is never
+  left out. The new surface is of the view's kind: a segment cannot
+  become a float by a patch, only by a new mount.
 - Patch ops apply in order, each to the tree the one before left:
   `set` (props merge; `null` removes one), `insert`, `remove`, `move`
   and `replace`. A `path` is child indices from the root (`[]`).
@@ -48,8 +50,10 @@ behaviour within a protocol is gated by a capability a client declares
   as `view.mount`'s `window` is. A client sends `view.size` once after
   `hello_ok`, before any mount, and again on each resize; another
   window is `not_found`.
-- Segments in a bar are drawn by `order`, low first, and equal ones by
-  view id, so by plugin name. A plugin's `Order` is a number: the server
+- Segments in a bar are drawn by `order`, low first; equal ones by
+  plugin name (the view id up to its first `/`), then by the rest of
+  the id. Not by the whole id: a plugin name may hold `-` or `.`, which
+  sort before `/`. A plugin's `Order` is a number: the server
   rounds it to the nearest whole number (a half away from zero) and
   clamps it to the `i32` of `order`.
 - Surfaces: `segment`, `decoration`, `row`, `split` (`side`, `size` in

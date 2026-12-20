@@ -156,12 +156,18 @@ impl Mounted {
     /// This view after `ops` and, if there is one, a new `surface`, at
     /// the next `rev`; and the `view.patch` that makes it. A view whose
     /// surface alone changes (a float's title) is patched with no ops,
-    /// so events sent before it stay fresh ([`event_target`]).
+    /// so events sent before it stay fresh ([`event_target`]). A new
+    /// surface must be of the view's kind ([`OpError::SurfaceKind`]).
     pub fn patch(
         &self,
         ops: Vec<Op>,
         surface: Option<Surface>,
     ) -> Result<(Mounted, crate::ServerMessage), OpError> {
+        if let Some(new) = &surface
+            && std::mem::discriminant(new) != std::mem::discriminant(&self.surface)
+        {
+            return Err(OpError::SurfaceKind);
+        }
         let mut tree = self.tree.clone();
         for op in &ops {
             apply(&mut tree, op)?;
@@ -263,9 +269,9 @@ impl Node {
 pub enum Surface {
     /// A segment of a bar: `top`, `status`, `composer.left`,
     /// `composer.right` or `winbar`. Segments are drawn by `order`, low
-    /// first; equal ones by view id, which starts with the plugin's name
-    /// (`<plugin>/<name>#w<window>`, as `git/branch#w3`), so ties sort by
-    /// plugin name. A narrow bar drops the highest `order` first. A
+    /// first; equal ones by plugin name, then by the rest of the view id
+    /// (`<plugin>/<name>#w<window>`, as `git/branch#w3`): see
+    /// [`segment_key`]. A narrow bar drops the highest `order` first. A
     /// plugin's `Order` is a number: the server rounds it to the nearest
     /// whole number (a half away from zero) and clamps it to `i32`.
     Segment { bar: String, order: i32 },
@@ -326,6 +332,15 @@ pub enum Surface {
     #[serde(other)]
     #[cfg_attr(test, ts(skip))]
     Other,
+}
+
+/// What segments in a bar are drawn by, lowest first: `order`, then the
+/// plugin name (view id `view` up to its first `/`), then the rest of the
+/// id. Not the whole id: a name may hold `-` or `.`, which sort before
+/// `/`, so `git-lens/x` would come before `git/branch`.
+pub fn segment_key(order: i32, view: &str) -> (i32, &str, &str) {
+    let (plugin, rest) = view.split_once('/').unwrap_or((view, ""));
+    (order, plugin, rest)
 }
 
 fn yes() -> bool {
@@ -692,6 +707,50 @@ mod tests {
         let (same, _) = next.patch(vec![], None).unwrap();
         assert_eq!(same.surface, next.surface);
         assert!(next.patch(vec![Op::Remove { path: vec![] }], None).is_err());
+    }
+
+    #[test]
+    fn a_patch_cannot_change_the_surface_kind() {
+        let view = Mounted {
+            view: "git/branch#w1".into(),
+            window: 1,
+            surface: Surface::Segment {
+                bar: "status".into(),
+                order: 1,
+            },
+            rev: 1,
+            tree: list(),
+        };
+        let float = Surface::Float {
+            anchor: None,
+            width: None,
+            height: None,
+            title: None,
+            right: None,
+            footer: None,
+            focus: true,
+        };
+        assert_eq!(
+            view.patch(vec![], Some(float)).unwrap_err(),
+            OpError::SurfaceKind
+        );
+        let moved = Surface::Segment {
+            bar: "top".into(),
+            order: 2,
+        };
+        let (next, _) = view.patch(vec![], Some(moved.clone())).unwrap();
+        assert_eq!(next.surface, moved);
+    }
+
+    #[test]
+    fn segments_tie_by_plugin_name() {
+        let mut ids = ["git-lens/x#w1", "git/branch#w1", "a/z#w1", "git/a#w1"];
+        ids.sort_by(|a, b| segment_key(0, a).cmp(&segment_key(0, b)));
+        assert_eq!(
+            ids,
+            ["a/z#w1", "git/a#w1", "git/branch#w1", "git-lens/x#w1"]
+        );
+        assert!(segment_key(-1, "z/z#w1") < segment_key(0, "a/a#w1"));
     }
 
     #[test]
