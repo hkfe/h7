@@ -12,6 +12,7 @@
 // on. Colours are theme tokens (palette names); a `#rrggbb` is ignored.
 
 import type { Anim, AnimKind, ClientMessage, ViewColor, ViewEventKind, ViewNode } from "../protocol"
+import { ago } from "../ui/list"
 import { COMPONENT_NAMES } from "./components"
 import { type Align, type Claim, type Grid, align, blit, distribute, fromLines, grid, toLines, under } from "./layout"
 import { type Line, type Style, clip, cutTo, oneRow, plain, span, width, wrap } from "./text"
@@ -359,10 +360,8 @@ function timeText(p: Props, now: number): { text: string; next?: number } {
     return { text: h > 0 ? `${h}:${two(m)}:${two(s % 60)}` : `${m}:${two(s % 60)}`, next: after(1000) }
   }
   // `ago`: 41s, 9m, 2h, 1d, as the list's `ago` cells.
-  if (s < 60) return { text: `${s}s`, next: after(1000) }
-  if (s < 3600) return { text: `${Math.floor(s / 60)}m`, next: after(60_000) }
-  if (s < 86_400) return { text: `${Math.floor(s / 3600)}h`, next: after(3_600_000) }
-  return { text: `${Math.floor(s / 86_400)}d`, next: after(86_400_000) }
+  const unit = s < 60 ? 1000 : s < 3600 ? 60_000 : s < 86_400 ? 3_600_000 : 86_400_000
+  return { text: ago(at, now), next: after(unit) }
 }
 
 /** A Spinner's preset: its own, if a name, else `spinner`. */

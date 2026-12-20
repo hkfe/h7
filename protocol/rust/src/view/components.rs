@@ -68,17 +68,11 @@ pub struct Schema {
     pub components: BTreeMap<String, Component>,
 }
 
-/// The schemas, read once. `components.json` is checked in and tested to
-/// read; were it not to, no component would pass the check.
+/// The schemas, read once. `components.json` is built in and tested to
+/// read, so a bad one is a bug: it panics rather than pass every tree.
 pub fn schema() -> &'static Schema {
     static SCHEMA: OnceLock<Schema> = OnceLock::new();
-    SCHEMA.get_or_init(|| {
-        serde_json::from_str(COMPONENTS_JSON).unwrap_or_else(|_| Schema {
-            version: 0,
-            common: BTreeMap::new(),
-            components: BTreeMap::new(),
-        })
-    })
+    SCHEMA.get_or_init(|| serde_json::from_str(COMPONENTS_JSON).expect("components.json reads"))
 }
 
 /// What is wrong with one node of a tree: its path of child indices from
