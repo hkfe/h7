@@ -884,8 +884,8 @@ impl Session {
     /// restarts or is sent yet: that turn's end sends it (see [`follow`]).
     fn send_taken(&self) {
         let _transition = self.transition();
-        let mut state = self.state();
-        // `claude` exited meanwhile: it went back in the queue.
+        let state = self.state();
+        // `claude` exited or the user stopped meanwhile: it went back in the queue.
         let Some(item) = state.sending.clone().filter(|_| state.sending_taken) else {
             return;
         };
