@@ -779,10 +779,6 @@ fn history_access(grants: &Grants, core: &Arc<Core>, hub: &Weak<Hub>, at: &At) -
     }
 }
 
-/// How long `h7.agents.start` waits for its session's launch before it
-/// answers: a launch past it goes on off the plugins' thread.
-const LAUNCH_WAIT: Duration = Duration::from_secs(2);
-
 /// How plugins of a runtime start background sessions
 /// (`h7.agents.start`): once the user let the plugin (`agents` under
 /// `[plugins.allowed]`; H7's defaults may). The session opens in its
@@ -843,35 +839,35 @@ fn agents_access(grants: &Grants, hub: &Weak<Hub>, at: &At) -> AgentsAccess {
                 "session {id}: started in the background by {plugin}"
             ));
             // Its launch looks for `claude` on its PATH (a folder on a drive
-            // that does not answer can take long) off the plugins' thread,
-            // which waits for it at most `LAUNCH_WAIT`. It never started:
-            // no row is left behind for it.
-            let (tx, rx) = std::sync::mpsc::channel();
+            // that does not answer can take long): never on the plugins'
+            // thread, which a script's time budget counts. One that fails
+            // tells the plugin (`background_ended`, reason `ended`) and
+            // leaves no row behind.
             let (prompt, launching) = (start.prompt.clone(), id.clone());
             let weak = Arc::downgrade(&hub);
             let spawned = thread::Builder::new()
                 .name("h7-agent-start".into())
                 .spawn(move || {
-                    let sent = session.send(&prompt).map_err(|e| e.to_string());
-                    if let Err(e) = &sent {
-                        log::write(format!(
-                            "session {launching}: could not start ({e}), closed"
-                        ));
-                        if let Some(hub) = weak.upgrade() {
-                            hub.close(&launching);
-                        }
+                    let Err(e) = session.send(&prompt) else {
+                        return;
+                    };
+                    log::write(format!(
+                        "session {launching}: could not start ({e}), closed"
+                    ));
+                    if let Some(hub) = weak.upgrade() {
+                        let end = serde_json::json!({
+                            "reason": "ended",
+                            "text": format!("could not start: {e}"),
+                        });
+                        hub.background_ended(&launching, vec![end]);
+                        hub.close(&launching);
                     }
-                    let _ = tx.send(sent);
                 });
             if let Err(e) = spawned {
+                hub.close(&id);
                 return Err(format!("cannot start a session: {e}"));
             }
-            match rx.recv_timeout(LAUNCH_WAIT) {
-                Ok(Err(e)) => Err(e),
-                // Started, or still starting: a launch that fails later
-                // closes it, and the plugin hears `background_ended`.
-                Ok(Ok(())) | Err(_) => Ok(id),
-            }
+            Ok(id)
         }
     };
     AgentsAccess {

@@ -408,7 +408,7 @@ impl Hub {
     /// `turn_ended` with `cost_usd`, `duration_ms` and `usage`, or `ended`
     /// with `text`), as about the session they started it from if it is
     /// still held.
-    fn background_ended(&self, session_id: &str, ends: Vec<serde_json::Value>) {
+    pub(crate) fn background_ended(&self, session_id: &str, ends: Vec<serde_json::Value>) {
         let found = {
             let state = self.state();
             (state.sessions.get(session_id))

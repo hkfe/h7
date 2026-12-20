@@ -267,13 +267,22 @@ async fn a_background_thread_that_could_not_start_leaves_no_row() {
     fs::create_dir_all(&work).unwrap();
     let run = json!({"type":"command.run","cwd":here,"name":"bg","args":work});
     client.request(run).await.unwrap();
+    // Its launch runs off the plugins' thread: the plugin gets its id,
+    // and the row goes once the launch fails.
     let text = notice(&mut client).await;
-    assert!(text.starts_with("no: "), "{text}");
-    let list = client
-        .request(json!({"type":"sessions.list"}))
-        .await
-        .unwrap();
-    assert_eq!(list["sessions"], json!([]), "{list}");
+    assert!(text.starts_with('s'), "{text}");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let list = client
+            .request(json!({"type":"sessions.list"}))
+            .await
+            .unwrap();
+        if list["sessions"] == json!([]) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{list}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }
 
 /// Runs only in a build with the chaos hooks (`ci-testkit` picks tests
