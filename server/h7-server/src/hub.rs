@@ -345,6 +345,7 @@ impl Hub {
         let memory = Memory {
             written: held.threads.clone(),
             serving: false,
+            stopped: false,
         };
         Arc::new_cyclic(|hub| {
             let sweeper = hub.clone();
