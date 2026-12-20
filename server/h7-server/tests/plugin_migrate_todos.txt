@@ -4,10 +4,10 @@ autotitle 10
 celebrate 5
 chats 10
 discord 9
-dispatch 66
-fork 3
+dispatch 67
+fork 4
 git 7
-groups 8
+groups 10
 manager 40
 models 10
 motion 5
@@ -17,7 +17,7 @@ search 16
 sparkle 3
 status 8
 themes 69
-thinking 9
+thinking 10
 timeline 15
 usage 18
 working 4

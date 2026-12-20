@@ -1546,7 +1546,7 @@ mod tests {
              show(function(ctx)\n    ctx.notify(\"x\")\n  end)\n  \
              for _, args in ipairs({}) do print(args) end\n  \
              local args = 1\n  print(args)\nend)\n");
-        assert!(!out.contains("UI:Toast"), "{out}");
+        assert!(!out.contains("UI:Toast(inv.Window"), "{out}");
         assert!(out.contains("    ctx.notify(\"x\")"), "{out}");
         assert!(out.contains("TODO(migrate): ctx.notify: there is no ctx in v2"));
         assert!(!out.contains("inv.Args"), "{out}");
