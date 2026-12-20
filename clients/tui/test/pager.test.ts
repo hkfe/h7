@@ -240,6 +240,18 @@ test("an edit's page starts where its old text is before it runs, and where the 
   expect(toolPage(done, dir).text()).toContain("@@ line 5")
 })
 
+test("an approval page does not say line 1 when the file does not hold the old text", () => {
+  const dir = mkdtempSync(join(tmpdir(), "h7-pager-"))
+  const file = join(dir, "a.py")
+  writeFileSync(file, "one\ntwo\n")
+  const page = (file_path: string, cwd: string) => approvalPage({ kind: "approval", requestId: "r", tool: "Edit", input: { file_path, old_string: "gone", new_string: "new" } }, cwd).text()
+  // A file without the old text, a file that is not there, and no path at all.
+  for (const text of [page(file, dir), page(join(dir, "missing.py"), dir), page("", "")]) {
+    expect(text).toContain("@@ line not known")
+    expect(text).not.toContain("@@ line 1")
+  }
+})
+
 test("an edit's page says when only the line endings or the final newline change", () => {
   const p = approvalPage({ kind: "approval", requestId: "r", tool: "Edit", input: { file_path: "a.txt", old_string: "a\r\nb\r\n", new_string: "a\nb" } }, "")
   expect(p.text()).toContain("line endings change from CRLF to LF")

@@ -20,7 +20,7 @@
 import type { Key } from "../input/key"
 import type { Card } from "../state/app"
 import { type Line, type Style, UNSEEN, append, cutTo, fill, graphemes, span, width, wrapKeep } from "../view/text"
-import { CUT_NOTE, type Mark, type Tool, absolute, knownStart, markOf, running, serverCut, startLine, stripAnsi, toolVerb } from "../view/tools"
+import { CUT_NOTE, type Mark, type Tool, absolute, knownStart, markOf, running, serverCut, stripAnsi, toolVerb } from "../view/tools"
 
 export { type Mark, markOf, serverCut }
 
@@ -656,7 +656,8 @@ function textNotes(whole: string, what = "", final: "absent" | "present" | false
  * An edit's rows: each removed line, then each added one, signed, and
  * with `each` (a MultiEdit) the rest of the edit's keys. `starts` are
  * where a finished edit's parts start; "file" before it runs, when it
- * starts where its old text is in the file.
+ * starts where its old text is in the file, and is not known where the
+ * file does not hold it.
  */
 function diff(edits: unknown[], path: string, starts: (number | undefined)[] | "file", each: boolean, marks: Marks): PageRow[] {
   const out: PageRow[] = []
@@ -670,7 +671,7 @@ function diff(edits: unknown[], path: string, starts: (number | undefined)[] | "
     const old = str(edit, "old_string")
     const fresh = str(edit, "new_string")
     // A deletion's new text is nowhere to find: where it was is not known.
-    const start = starts === "file" ? (path ? startLine(path, old) : 1) : fresh === "" ? undefined : starts[i]
+    const start = starts === "file" ? knownStart(path, old) : fresh === "" ? undefined : starts[i]
     const all = each && edit.replace_all === true ? "   (replace all)" : ""
     out.push({ text: `@@ ${start === undefined ? "line not known" : `line ${start}`}${all}`, style: HEAD })
     append(out, endings(old, fresh))

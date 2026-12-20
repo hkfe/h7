@@ -326,7 +326,7 @@ export class Transcript {
     return true
   }
 
-  /** The keys of the folded batches, for Ctrl+O. */
+  /** The keys of the folded batches, for Alt+O. */
   foldedBatches(): number[] {
     return this.blocks().flatMap((b) => (b.kind === "batch" && this.folded(b) ? [batchKey(b.first)] : []))
   }

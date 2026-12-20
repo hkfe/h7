@@ -4,7 +4,7 @@
 // the right says for how long, and the command's last three lines of
 // output scroll under it. A failure is one red line. A small edit shows
 // its diff under it; anything else it showed opens with a click or
-// Ctrl+O (`▸` says it opens, `−` that it is open).
+// Alt+O (`▸` says it opens, `−` that it is open).
 //
 //  ● Read hello.py ……………………………………………………………………………………………… 6 lines  ▸
 //  ● Edit hello.py ……………………………………………………………………………………………… +2 −1
