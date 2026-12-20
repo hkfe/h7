@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import { spawnSync } from "node:child_process"
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -94,3 +95,30 @@ test.skipIf(process.platform === "win32")("plugin tools finds a bare H7_SERVER o
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+// A real executable (bun compiles one) gets the arguments as h7 passes them:
+// on Windows too, where no shell runs, a path with a space stays one
+// argument, and h7-server gets h7's H7_HOME.
+test("plugin tools passes h7-server its arguments whole", () => {
+  const dir = mkdtempSync(join(tmpdir(), "h7 plugin args "))
+  try {
+    const script = join(dir, "fake.js")
+    writeFileSync(
+      script,
+      'require("node:fs").writeFileSync(process.env.H7_ARGS_OUT, JSON.stringify({ argv: process.argv, home: process.env.H7_HOME }))\nprocess.exit(7)\n',
+    )
+    const exe = join(dir, process.platform === "win32" ? "fake server.exe" : "fake server")
+    const built = spawnSync(process.execPath, ["build", "--compile", script, "--outfile", exe], { windowsHide: true })
+    expect(built.status).toBe(0)
+    const home = join(dir, "home")
+    const offline = join(dir, "offline dir")
+    const out = join(dir, "args.json")
+    const env = { H7_SERVER: exe, H7_HOME: home, H7_ARGS_OUT: out, PATH: process.env.PATH }
+    expect(runPlugin(["tools", "--offline", offline], env)).toBe(7)
+    const seen = JSON.parse(readFileSync(out, "utf8")) as { argv: string[]; home: string }
+    expect(seen.argv.slice(-4)).toEqual(["plugin", "tools", "--offline", offline])
+    expect(seen.home).toBe(home)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}, 120_000)

@@ -231,9 +231,10 @@ fn the_pinned_toolchain_pins_every_tool() {
 
 #[test]
 fn builds_say_what_they_need_beyond_what_h7_needs() {
-    // Checked in the archives: these need glibc 2.34 (H7: 2.28) or the
-    // Visual C++ Redistributable (H7: none). StyLua's Linux builds are
-    // the static musl ones.
+    // Checked in the archives: these need glibc 2.34 (H7: 2.28), the
+    // Visual C++ Redistributable (H7: none), or macOS 26 (luau-analyze's
+    // LC_BUILD_VERSION minos; H7: 11). StyLua's Linux builds are the
+    // static musl ones.
     let pinned = pinned();
     let needs = |tool: &str, platform: &str| pinned.tools[tool].builds[platform].needs.clone();
     for (tool, platform, what) in [
@@ -243,6 +244,7 @@ fn builds_say_what_they_need_beyond_what_h7_needs() {
         ("luau-lsp", "linux-aarch64", "glibc 2.34"),
         ("luau-analyze", "windows-x86_64", "Visual C++"),
         ("selene", "windows-x86_64", "Visual C++"),
+        ("luau-analyze", "macos-aarch64", "macOS 26"),
     ] {
         let found = needs(tool, platform).unwrap_or_default();
         assert!(found.contains(what), "{tool} on {platform}: {found:?}");
@@ -256,6 +258,26 @@ fn builds_say_what_they_need_beyond_what_h7_needs() {
                     .ends_with("-musl.zip")
             );
         }
+    }
+    // The other macOS builds are for macOS 11 or older (checked too).
+    for tool in ["selene", "luau-lsp"] {
+        assert_eq!(needs(tool, "macos-aarch64"), None, "{tool}");
+    }
+    let header = PINNED.split("\n[").next().unwrap_or_default();
+    assert!(header.contains("macOS 26"), "{header}");
+}
+
+#[test]
+fn each_tool_is_probed_with_what_it_answers() {
+    // luau-analyze has no `--version` (it says "Unrecognized option" and
+    // exits 1); `--help` prints its usage and exits 0.
+    let pinned = pinned();
+    let analyze = &pinned.tools["luau-analyze"];
+    assert_eq!(analyze.probe.as_deref(), Some("--help"));
+    assert_eq!(analyze.probe_prints.as_deref(), Some("Usage:"));
+    for tool in ["stylua", "selene", "luau-lsp"] {
+        assert_eq!(pinned.tools[tool].probe, None, "{tool}");
+        assert_eq!(pinned.tools[tool].probe_prints, None, "{tool}");
     }
 }
 
@@ -319,6 +341,47 @@ fn first_use_downloads_checks_and_installs_the_binary() {
     // The second use finds it installed and does not download again.
     assert_eq!(chain.ensure(home.path(), "fake-tool").unwrap(), expected);
     assert_eq!(count.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_damaged_binary_is_installed_again() {
+    let archive = fake_archive();
+    let (url, count) = serve(archive.clone());
+    let chain = toolchain(&url, &sha256(&archive));
+    let home = tempfile::tempdir().unwrap();
+    let path = chain.ensure(home.path(), "fake-tool").unwrap();
+
+    // Changed after its install: downloaded and installed again.
+    fs::write(&path, b"damaged").unwrap();
+    assert_eq!(chain.ensure(home.path(), "fake-tool").unwrap(), path);
+    assert_eq!(fs::read(&path).unwrap(), BINARY);
+    assert_eq!(count.load(Ordering::SeqCst), 2);
+
+    // Its SHA-256 is gone: the same.
+    fs::remove_file(digest_path(&path)).unwrap();
+    chain.ensure(home.path(), "fake-tool").unwrap();
+    assert_eq!(count.load(Ordering::SeqCst), 3);
+    assert_eq!(fs::read(&path).unwrap(), BINARY);
+}
+
+#[test]
+fn offline_repairs_a_damaged_binary_from_a_good_archive() {
+    let chain = offline_chain(&["selene"]);
+    let home = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("selene.zip"), archive_of("selene")).unwrap();
+    let path = installed_at(home.path(), &chain, "selene");
+    chain.install_offline(home.path(), dir.path()).unwrap();
+    fs::write(&path, b"damaged").unwrap();
+
+    chain.install_offline(home.path(), dir.path()).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), BINARY);
+
+    // Damaged, and no archive to repair it from: named as missing.
+    fs::write(&path, b"damaged").unwrap();
+    fs::remove_file(dir.path().join("selene.zip")).unwrap();
+    let error = chain.install_offline(home.path(), dir.path()).unwrap_err();
+    assert!(error.ends_with("lacks selene.zip"), "{error}");
 }
 
 #[test]
@@ -462,6 +525,30 @@ fn a_tampered_luau_lsp_archive_offline_is_a_line_and_the_configs_are_written() {
 }
 
 #[test]
+fn a_refused_luau_lsp_archive_stays_in_a_failed_install() {
+    let chain = offline_chain(&["luau-analyze", "luau-lsp", "selene", "stylua"]);
+    let home = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    for tool in ["luau-analyze", "stylua"] {
+        fs::write(dir.path().join(format!("{tool}.zip")), archive_of(tool)).unwrap();
+    }
+    fs::write(dir.path().join("luau-lsp.zip"), b"tampered").unwrap();
+
+    // selene's archive is missing and luau-lsp's is refused: both are said.
+    let error = run(&chain, home.path(), Some(dir.path()), |_, _| Ok(())).unwrap_err();
+    let lines: Vec<&str> = error.lines().collect();
+    assert_eq!(
+        lines[0],
+        format!("{} lacks selene.zip", dir.path().display())
+    );
+    assert!(
+        lines[1].starts_with("luau-lsp: refused luau-lsp: ") && lines[1].contains("SHA-256"),
+        "{error}"
+    );
+    assert_eq!(lines.len(), 2, "{error}");
+}
+
+#[test]
 fn offline_installs_what_it_has_and_names_every_missing_archive() {
     let chain = offline_chain(&["luau-analyze", "luau-lsp", "selene", "stylua"]);
     let home = tempfile::tempdir().unwrap();
@@ -546,8 +633,12 @@ fn a_check_tool_that_cannot_start_fails_the_command() {
         "selene" | "luau-lsp" => Err(format!("{tool} cannot run here")),
         _ => Ok(()),
     };
+    // Both are said: selene fails the command, luau-lsp is not lost.
     let error = run(&chain, home.path(), Some(dir.path()), probe).unwrap_err();
-    assert_eq!(error, "selene cannot run here");
+    assert_eq!(
+        error,
+        "selene cannot run here\nluau-lsp: luau-lsp cannot run here"
+    );
 
     // luau-lsp is for editors: it is reported, and check still works.
     let probe = |tool: &str, _: &Path| match tool {
@@ -583,6 +674,19 @@ fn a_failed_luau_lsp_download_does_not_stop_the_check_tools() {
     let error = run(&chain, home.path(), None, |_, _| Ok(())).unwrap_err();
     assert!(error.starts_with("cannot download selene: "), "{error}");
     assert!(installed_at(home.path(), &chain, "stylua").is_file());
+
+    // With luau-lsp failing too, its line is kept.
+    let base = serve_archives(&["luau-analyze", "stylua"]);
+    let chain = chain_at(&base, &["luau-analyze", "luau-lsp", "selene", "stylua"]);
+    let home = tempfile::tempdir().unwrap();
+    let error = run(&chain, home.path(), None, |_, _| Ok(())).unwrap_err();
+    let lines: Vec<&str> = error.lines().collect();
+    assert!(lines[0].starts_with("cannot download selene: "), "{error}");
+    assert!(
+        lines[1].starts_with("luau-lsp: cannot download luau-lsp: "),
+        "{error}"
+    );
+    assert_eq!(lines.len(), 2, "{error}");
 }
 
 #[test]
@@ -621,12 +725,28 @@ fn a_probe_that_does_not_finish_fails_and_is_killed() {
 
 #[test]
 fn a_loader_refusal_is_told_from_a_tool_that_ran() {
-    // Windows: STATUS_DLL_NOT_FOUND, as an i32 exit code.
+    // Windows: STATUS_DLL_NOT_FOUND and STATUS_ORDINAL_NOT_FOUND, as i32
+    // exit codes.
     let missing_dll = 0xC000_0135_u32.cast_signed();
     assert_eq!(
         start_failure(Some(missing_dll), "").as_deref(),
         Some("a DLL it needs is missing")
     );
+    assert_eq!(
+        start_failure(Some(0xC000_0138_u32.cast_signed()), "").as_deref(),
+        Some("a DLL it needs lacks an ordinal it uses")
+    );
+    // glibc: a symbol missing from an older library.
+    let symbol = "./luau-analyze: symbol lookup error: ./luau-analyze: undefined symbol: _ZSt28__throw_bad_array_new_lengthv";
+    assert_eq!(start_failure(Some(127), symbol).as_deref(), Some(symbol));
+    // macOS: dyld refuses a binary for a newer macOS (it aborts, a
+    // signal) or one whose library is missing.
+    let dyld = "dyld[4021]: Symbol not found: _$s7SwiftUI4ViewMn\n  Referenced from: luau-analyze";
+    assert_eq!(
+        start_failure(None, dyld).as_deref(),
+        Some("dyld[4021]: Symbol not found: _$s7SwiftUI4ViewMn")
+    );
+    assert!(start_failure(Some(1), "dyld: Library not loaded: @rpath/x.dylib").is_some());
     let glibc = "./selene: /lib/x86_64-linux-gnu/libc.so.6: version `GLIBC_2.34' not found (required by ./selene)\n";
     assert_eq!(start_failure(Some(1), glibc).as_deref(), Some(glibc.trim()));
     assert!(
@@ -652,6 +772,40 @@ fn a_loader_refusal_is_told_from_a_tool_that_ran() {
             "{code:#x}"
         );
     }
+}
+
+#[test]
+fn a_probe_passes_only_on_exit_0_with_what_it_should_print() {
+    let ran = |code: Option<i32>, stdout: &str, stderr: &str| Ran {
+        code,
+        stdout: stdout.to_string(),
+        stderr: stderr.to_string(),
+    };
+    assert_eq!(
+        ran(Some(0), "selene 0.33.0\n", "").verdict("--version", "0.33.0"),
+        Ok(())
+    );
+    // An exit code no loader is known for still fails: Windows' loader
+    // has more codes than H7 names, and so on.
+    assert_eq!(
+        ran(Some(0xC000_0142_u32.cast_signed() + 1), "", "").verdict("--version", "1"),
+        Err(format!(
+            "`--version` exited with code {}",
+            0xC000_0143_u32.cast_signed()
+        ))
+    );
+    assert_eq!(
+        ran(Some(1), "", "\nerror: unknown option --version\n").verdict("--version", "1"),
+        Err("`--version` exited with code 1: error: unknown option --version".to_string())
+    );
+    assert_eq!(
+        ran(Some(0), "something else\n", "").verdict("--help", "Usage:"),
+        Err("`--help` did not print \"Usage:\"".to_string())
+    );
+    assert_eq!(
+        ran(None, "", "").verdict("--version", "1"),
+        Err("it crashed: a signal killed it".to_string())
+    );
 }
 
 #[test]
@@ -686,9 +840,49 @@ fn a_tool_that_cannot_start_is_named_with_what_it_needs() {
         assert!(error.contains("GLIBC_2.34"), "{error}");
         assert!(error.contains("this build needs glibc 2.34"), "{error}");
         let fine = dir.path().join("fine");
-        script(&fine, "echo unknown option >&2; exit 2");
+        script(&fine, "echo \"t $1\"; exit 0");
+        let error = chain.runs("t", &fine).unwrap_err();
+        assert!(error.contains("did not print \"1\""), "{error}");
+        script(&fine, "[ \"$1\" = --version ] && echo t 1");
         chain.runs("t", &fine).unwrap();
+        let failing = dir.path().join("failing");
+        script(
+            &failing,
+            "echo t 1; echo 'symbol lookup error: x' >&2; exit 127",
+        );
+        let error = chain.runs("t", &failing).unwrap_err();
+        assert!(error.contains("(symbol lookup error: x)"), "{error}");
+        script(&failing, "echo t 1; exit 3");
+        let error = chain.runs("t", &failing).unwrap_err();
+        assert!(error.contains("exited with code 3"), "{error}");
     }
+}
+
+/// An antivirus that holds the new binary for a moment: the rename waits
+/// for it instead of failing the install.
+#[cfg(windows)]
+#[test]
+fn a_rename_waits_out_a_sharing_violation() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let from = dir.path().join("tool.part");
+    let to = dir.path().join("tool.exe");
+    fs::write(&from, BINARY).unwrap();
+    // Open with no sharing, as a scanner does.
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&from)
+        .unwrap();
+    let error = fs::rename(&from, &to).unwrap_err();
+    assert_eq!(error.raw_os_error(), Some(32), "{error:?}");
+    let release = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(150));
+        drop(held);
+    });
+    rename_retrying(&from, &to).unwrap();
+    release.join().unwrap();
+    assert_eq!(fs::read(&to).unwrap(), BINARY);
 }
 
 #[test]
@@ -762,6 +956,14 @@ fn the_configs_are_written_next_to_the_tools() {
     assert!(selene.contains("std = \"h7\""));
     assert!(selene.contains("unscoped_variables = \"deny\""));
     assert!(selene.contains("ignore_pattern = \"^$\""));
+    // Tests get the test harness's globals on top (spec §13.5).
+    let tests = fs::read_to_string(tools.join("selene-tests.toml")).unwrap();
+    assert!(tests.contains("std = \"h7+h7test\""));
+    assert!(tests.contains("unscoped_variables = \"deny\""));
+    let harness = fs::read_to_string(tools.join("h7test.yml")).unwrap();
+    for global in ["describe", "it", "beforeEach", "expect", "H7Test"] {
+        assert!(harness.contains(&format!("\n  {global}:\n")), "{global}");
+    }
     let std = fs::read_to_string(tools.join("h7.yml")).unwrap();
     assert!(std.contains("base: luau"));
     for gone in ["getfenv", "setfenv", "loadstring", "debug"] {
@@ -785,7 +987,36 @@ fn a_changed_config_is_replaced_whole() {
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     names.sort();
-    assert_eq!(names, ["h7.yml", "selene.toml", "stylua.toml"]);
+    assert_eq!(
+        names,
+        [
+            "h7.yml",
+            "h7test.yml",
+            "selene-tests.toml",
+            "selene.toml",
+            "stylua.toml"
+        ]
+    );
+}
+
+/// Every pinned archive, for every platform, downloads from its real URL
+/// and matches its hash: a hash does not depend on the host. It downloads
+/// from GitHub, so it runs only with `H7_NETWORK_TESTS=1`.
+#[test]
+fn every_pinned_archive_matches_its_hash() {
+    if std::env::var_os("H7_NETWORK_TESTS").is_none_or(|v| v != "1") {
+        eprintln!("skipped: set H7_NETWORK_TESTS=1 to download every pinned archive");
+        return;
+    }
+    let mut checked = BTreeMap::new();
+    for (tool, spec) in &pinned().tools {
+        for (platform, build) in &spec.builds {
+            let got = (checked.entry(build.url.clone()))
+                .or_insert_with(|| sha256(&download(&build.url).unwrap()));
+            assert_eq!(*got, build.sha256, "{tool} on {platform}: {}", build.url);
+        }
+    }
+    assert!(checked.len() >= 14, "{checked:?}");
 }
 
 /// Every pinned tool built for this platform downloads from its real URL,
@@ -839,9 +1070,10 @@ fn the_pinned_selene_refuses_what_the_sandbox_lacks() {
     let selene = chain.ensure(home.path(), "selene").unwrap();
     write_configs(home.path()).unwrap();
     let tools = home.path().join("tools");
-    let lint = |code: &str| {
+    let lint_with = |config: &str, code: &str| {
         fs::write(tools.join("check.luau"), code).unwrap();
         let out = Command::new(&selene)
+            .args(["--config", config])
             .args(["--display-style", "quiet", "--no-summary", "check.luau"])
             .current_dir(&tools)
             .output()
@@ -851,6 +1083,20 @@ fn the_pinned_selene_refuses_what_the_sandbox_lacks() {
             String::from_utf8_lossy(&out.stdout).into_owned(),
         )
     };
+    let lint = |code: &str| lint_with("selene.toml", code);
+
+    // A spec (as samples/git/tests/segment.spec.luau): the test harness's
+    // globals pass with selene-tests.toml, and only there.
+    let spec = "--!strict\nbeforeEach(function() end)\ndescribe(\"parts\", function()\n\tit(\"works\", function()\n\t\tlocal h = H7Test.new()\n\t\texpect(h):toBeTruthy()\n\tend)\nend)\n";
+    let (ok, text) = lint_with("selene-tests.toml", spec);
+    assert!(ok, "{text}");
+    let (ok, text) = lint(spec);
+    assert!(
+        !ok && text.contains("`describe`") && text.contains("`H7Test`"),
+        "{text}"
+    );
+    let (ok, text) = lint_with("selene-tests.toml", "print(io.open(\"x\"))\n");
+    assert!(!ok && text.contains("`io`"), "{text}");
 
     let (ok, text) = lint(
         "--!strict\nlocal version = h7.version\nprint(string.format(\"%s\", tostring(version)), os.time(), math.floor(1.5))\n",

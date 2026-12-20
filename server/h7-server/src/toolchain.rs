@@ -9,13 +9,17 @@
 //! later use finds it there; another platform or archive gets its own
 //! folder. [`Toolchain::install_offline`] (`h7-server plugin tools --offline
 //! <dir>`) does the same from archives already on disk, for machines
-//! without network. [`Toolchain::runs`] starts a tool once to tell a
+//! without network. Next to each binary is its own SHA-256
+//! (`.<tool>[.exe].sha256`): a binary changed since its install is
+//! installed again. [`Toolchain::runs`] starts a tool once to tell a
 //! system that lacks what the build `needs` (a newer glibc, the Visual
-//! C++ Redistributable) from a tool that works.
+//! C++ Redistributable, a newer macOS) from a tool that works.
 //!
-//! [`write_configs`] writes H7's StyLua and selene configs (and selene's
-//! `h7` standard library, `h7.yml`) into `<home>/tools/`; selene finds
-//! `h7.yml` in its working folder.
+//! [`write_configs`] writes H7's StyLua and selene configs into
+//! `<home>/tools/`: selene's `h7` standard library (`h7.yml`) and its
+//! config for plugin code, and for tests (`selene-tests.toml`) the test
+//! harness's globals on top (`h7test.yml`). selene finds the `.yml` files
+//! in its working folder.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -47,6 +51,14 @@ const CONFIGS: &[(&str, &str)] = &[
     (
         "h7.yml",
         include_str!("../../../tools/plugin-toolchain/h7.yml"),
+    ),
+    (
+        "selene-tests.toml",
+        include_str!("../../../tools/plugin-toolchain/selene-tests.toml"),
+    ),
+    (
+        "h7test.yml",
+        include_str!("../../../tools/plugin-toolchain/h7test.yml"),
     ),
 ];
 
@@ -83,6 +95,13 @@ pub struct Toolchain {
 pub struct Tool {
     pub version: String,
     pub builds: BTreeMap<String, Build>,
+    /// The argument [`Toolchain::runs`] starts the tool with: `--version`
+    /// when unset.
+    #[serde(default)]
+    pub probe: Option<String>,
+    /// What the tool prints to stdout for `probe`: its version when unset.
+    #[serde(default)]
+    pub probe_prints: Option<String>,
 }
 
 /// A release archive: a zip with the tool's binary at its root.
@@ -164,7 +183,7 @@ impl Toolchain {
     pub fn ensure(&self, home: &Path, tool: &str) -> Result<PathBuf, String> {
         let (spec, build) = self.build(tool)?;
         let path = binary_path(home, tool, spec, build);
-        if path.is_file() {
+        if intact(&path) {
             return Ok(path);
         }
         let archive = download(&build.url).map_err(|e| format!("cannot download {tool}: {e}"))?;
@@ -173,10 +192,11 @@ impl Toolchain {
     }
 
     /// Installs every tool built for this platform whose archive is in
-    /// `dir` (named as its URL ends). Tools already installed are kept.
-    /// Fails, naming every archive missing, when a tool in [`CHECK_TOOLS`]
-    /// is still not installed, or when its archive is there but refused; a
-    /// refused archive of another tool is only in [`Installs::failed`].
+    /// `dir` (named as its URL ends). Tools already installed, and
+    /// unchanged since, are kept. Fails, naming every archive missing,
+    /// when a tool in [`CHECK_TOOLS`] is still not installed, or when its
+    /// archive is there but refused; a refused archive of another tool is
+    /// in [`Installs::failed`], and in the error when there is one.
     pub fn install_offline(&self, home: &Path, dir: &Path) -> Result<Installs, String> {
         let mut done = Installs::default();
         let mut missing: Vec<(&str, &str)> = Vec::new();
@@ -186,7 +206,7 @@ impl Toolchain {
                 continue;
             };
             let path = binary_path(home, tool, spec, build);
-            if !path.is_file() {
+            if !intact(&path) {
                 let file = archive_name(&build.url).unwrap_or_default();
                 let result = match read_archive(&dir.join(file)) {
                     Ok(archive) => install(&path, tool, build, &archive),
@@ -215,20 +235,29 @@ impl Toolchain {
             errors.insert(0, format!("{} lacks {}", dir.display(), files.join(", ")));
         }
         if errors.is_empty() {
-            Ok(done)
-        } else {
-            Err(errors.join("\n"))
+            return Ok(done);
         }
+        errors.extend(failed_lines(&done.failed));
+        Err(errors.join("\n"))
     }
 
-    /// Starts `tool`'s binary at `path` once (`--version`): an error when
-    /// the system lacks what the build needs, so the tool cannot start, or
-    /// when it crashes or does not finish within [`PROBE_TIMEOUT`]. A tool
-    /// that starts and exits passes, whatever code it exits with.
+    /// Starts `tool`'s binary at `path` once with its probe (`--version`
+    /// unless the manifest names another): it passes when it exits 0 and
+    /// prints what the probe expects (its version unless the manifest
+    /// says). Otherwise an error says why: the system lacks what the build
+    /// needs, so the loader refused it; it crashed, failed, printed
+    /// something else, or did not finish within [`PROBE_TIMEOUT`].
     pub fn runs(&self, tool: &str, path: &Path) -> Result<(), String> {
-        let needs = (self.tools.get(tool))
+        let spec = self.tools.get(tool);
+        let needs = spec
             .and_then(|spec| spec.builds.get(&platform()))
             .and_then(|build| build.needs.as_deref());
+        let arg = spec
+            .and_then(|spec| spec.probe.as_deref())
+            .unwrap_or("--version");
+        let prints = spec
+            .map(|spec| spec.probe_prints.as_deref().unwrap_or(&spec.version))
+            .unwrap_or_default();
         let cannot = |why: &str| match needs {
             Some(needs) => format!(
                 "{tool} cannot run here ({why}); this build needs {needs}. It is at {}",
@@ -240,8 +269,10 @@ impl Toolchain {
             ),
         };
         let mut command = Command::new(path);
-        command.arg("--version");
-        start_once(command, PROBE_TIMEOUT).map_err(|why| cannot(&why))
+        command.arg(arg);
+        (start_once(command, PROBE_TIMEOUT))
+            .and_then(|ran| ran.verdict(arg, prints))
+            .map_err(|why| cannot(&why))
     }
 
     /// Whether `h7 plugin check` can run on `platform`: an error naming
@@ -282,24 +313,64 @@ fn binary_path(home: &Path, tool: &str, spec: &Tool, build: &Build) -> PathBuf {
         .join(file)
 }
 
-/// Starts `command` and waits up to `timeout` for it: why it never really
-/// started, crashed, or did not finish in time (it is then killed).
-fn start_once(mut command: Command, timeout: Duration) -> Result<(), String> {
+/// How a tool [`start_once`] started exited, and what it printed.
+#[derive(Debug)]
+struct Ran {
+    /// None: a signal killed it.
+    code: Option<i32>,
+    stdout: String,
+    stderr: String,
+}
+
+impl Ran {
+    /// Ok when the tool exited 0 and printed `prints` for `arg`; otherwise
+    /// why not.
+    fn verdict(&self, arg: &str, prints: &str) -> Result<(), String> {
+        if let Some(why) = start_failure(self.code, &self.stderr) {
+            return Err(why);
+        }
+        let said = (self.stderr.lines())
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .map(|line| format!(": {line}"))
+            .unwrap_or_default();
+        match self.code {
+            Some(0) => {}
+            Some(code) => return Err(format!("`{arg}` exited with code {code}{said}")),
+            None => return Err("it crashed: a signal killed it".to_string()),
+        }
+        if !self.stdout.contains(prints) {
+            return Err(format!("`{arg}` did not print {prints:?}{said}"));
+        }
+        Ok(())
+    }
+}
+
+/// The first 64 KiB `reader` gives, sent when it ends.
+fn drain(reader: Option<impl Read + Send + 'static>) -> mpsc::Receiver<String> {
+    let (send, receive) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut text = Vec::new();
+        if let Some(reader) = reader {
+            let _ = reader.take(64 << 10).read_to_end(&mut text);
+        }
+        let _ = send.send(String::from_utf8_lossy(&text).into_owned());
+    });
+    receive
+}
+
+/// Starts `command` and waits up to `timeout` for it: how it exited and
+/// what it printed, or why it never started or did not finish in time (it
+/// is then killed).
+fn start_once(mut command: Command, timeout: Duration) -> Result<Ran, String> {
     (command.stdin(Stdio::null()))
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     no_window(&mut command);
     no_error_dialogs();
     let mut child = command.spawn().map_err(|e| e.to_string())?;
-    let stderr = child.stderr.take();
-    let (send, receive) = mpsc::channel();
-    std::thread::spawn(move || {
-        let mut text = Vec::new();
-        if let Some(stderr) = stderr {
-            let _ = stderr.take(64 << 10).read_to_end(&mut text);
-        }
-        let _ = send.send(String::from_utf8_lossy(&text).into_owned());
-    });
+    let stdout = drain(child.stdout.take());
+    let stderr = drain(child.stderr.take());
     let start = Instant::now();
     let status = loop {
         match child.try_wait() {
@@ -322,27 +393,48 @@ fn start_once(mut command: Command, timeout: Duration) -> Result<(), String> {
             }
         }
     };
-    // A child of the tool could keep stderr open: do not wait for it long.
-    let stderr = receive
-        .recv_timeout(Duration::from_secs(1))
-        .unwrap_or_default();
-    match start_failure(status.code(), &stderr) {
-        Some(why) => Err(why),
-        None => Ok(()),
-    }
+    // A child of the tool could keep a pipe open: do not wait for it long.
+    let wait = |receive: mpsc::Receiver<String>| {
+        receive
+            .recv_timeout(Duration::from_secs(1))
+            .unwrap_or_default()
+    };
+    Ok(Ran {
+        code: status.code(),
+        stdout: wait(stdout),
+        stderr: wait(stderr),
+    })
 }
 
 /// Why a tool that exited with `code` (None: a signal killed it) and
 /// printed `stderr` did not really run: the system's loader refused it, or
-/// it crashed. None when it ran, whatever code it exited with.
+/// it crashed. None when neither is known: [`Ran::verdict`] still checks
+/// its exit code and output.
 fn start_failure(code: Option<i32>, stderr: &str) -> Option<String> {
+    // The loaders' own words. glibc's: "version `GLIBC_2.34' not found
+    // (required by ...)", "error while loading shared libraries: ...",
+    // "symbol lookup error: ...". macOS's dyld: "dyld[123]: Library not
+    // loaded: ...", "dyld: Symbol not found: ...", or a binary built for a
+    // newer macOS.
+    let loader = (stderr.lines())
+        .map(str::trim)
+        .find(|line| {
+            line.contains("not found (required by")
+                || line.contains("error while loading shared libraries")
+                || line.contains("symbol lookup error")
+                || line.starts_with("dyld[")
+                || line.starts_with("dyld:")
+        })
+        .map(str::to_string);
     let Some(code) = code else {
-        return Some("it crashed: a signal killed it".to_string());
+        return Some(loader.unwrap_or_else(|| "it crashed: a signal killed it".to_string()));
     };
     // Windows' NTSTATUS codes for a DLL that is missing, lacks an entry
-    // point, is for another machine, or failed to start, and for a crash.
-    const WINDOWS: [(u32, &str); 11] = [
+    // point or ordinal, is for another machine, or failed to start, and
+    // for a crash.
+    const WINDOWS: [(u32, &str); 12] = [
         (0xC000_0135, "a DLL it needs is missing"),
+        (0xC000_0138, "a DLL it needs lacks an ordinal it uses"),
         (0xC000_0139, "a DLL it needs is too old"),
         (0xC000_007B, "a DLL it loads is not for this machine"),
         (0xC000_0142, "a DLL it needs failed to start"),
@@ -358,14 +450,7 @@ fn start_failure(code: Option<i32>, stderr: &str) -> Option<String> {
     if let Some((_, why)) = windows {
         return Some((*why).to_string());
     }
-    // glibc's loader: "version `GLIBC_2.34' not found (required by ...)",
-    // "error while loading shared libraries: ...".
-    (stderr.lines())
-        .find(|line| {
-            line.contains("not found (required by")
-                || line.contains("error while loading shared libraries")
-        })
-        .map(|line| line.trim().to_string())
+    loader
 }
 
 #[cfg(windows)]
@@ -419,8 +504,28 @@ fn archive_name(url: &str) -> Option<&str> {
     plain.then_some(name)
 }
 
+/// Where the SHA-256 of the binary at `path` is kept: `.<file>.sha256`
+/// next to it.
+fn digest_path(path: &Path) -> PathBuf {
+    let file = path.file_name().unwrap_or_default().to_string_lossy();
+    path.with_file_name(format!(".{file}.sha256"))
+}
+
+/// Whether the binary at `path` is there and is still what [`install`]
+/// wrote: a binary damaged since, or without its SHA-256, is installed
+/// again.
+fn intact(path: &Path) -> bool {
+    let Ok(expected) = fs::read_to_string(digest_path(path)) else {
+        return false;
+    };
+    let Ok(binary) = fs::read(path) else {
+        return false;
+    };
+    format!("{:x}", Sha256::digest(&binary)) == expected.trim()
+}
+
 /// Checks `archive` against `build`'s hash, then writes the tool's binary
-/// from it to `path`, whole or not at all.
+/// from it to `path`, whole or not at all, and its SHA-256 next to it.
 fn install(path: &Path, tool: &str, build: &Build, archive: &[u8]) -> Result<(), String> {
     let got = format!("{:x}", Sha256::digest(archive));
     if got != build.sha256 {
@@ -440,31 +545,46 @@ fn install(path: &Path, tool: &str, build: &Build, archive: &[u8]) -> Result<(),
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
-    let written = fs::write(&part, &binary).and_then(|()| executable(&part));
+    let written = (fs::write(&part, &binary))
+        .and_then(|()| executable(&part))
+        .and_then(|()| {
+            let digest = format!("{:x}\n", Sha256::digest(&binary));
+            h7_core::write_replacing(&digest_path(path), digest.as_bytes())
+        });
     if let Err(e) = written {
         let _ = fs::remove_file(&part);
         return Err(fail(e));
     }
-    // On Windows an antivirus that has the new binary open for a moment
-    // makes the rename fail: it is tried again a few times.
+    if let Err(e) = rename_retrying(&part, path) {
+        let _ = fs::remove_file(&part);
+        // Another install of the same version won the race.
+        if intact(path) {
+            return Ok(());
+        }
+        return Err(fail(e));
+    }
+    Ok(())
+}
+
+/// [`fs::rename`], tried again a few times on Windows while the file is
+/// busy: an antivirus that has the new binary open for a moment makes the
+/// rename fail with access denied or a sharing violation.
+fn rename_retrying(from: &Path, to: &Path) -> io::Result<()> {
+    // ERROR_SHARING_VIOLATION, which std has no ErrorKind for.
+    const SHARING_VIOLATION: i32 = 32;
     let mut tries = 0;
     loop {
-        match fs::rename(&part, path) {
-            Ok(()) => return Ok(()),
+        match fs::rename(from, to) {
             Err(e)
-                if cfg!(windows) && tries < 10 && e.kind() == io::ErrorKind::PermissionDenied =>
+                if cfg!(windows)
+                    && tries < 10
+                    && (e.kind() == io::ErrorKind::PermissionDenied
+                        || e.raw_os_error() == Some(SHARING_VIOLATION)) =>
             {
                 tries += 1;
                 std::thread::sleep(Duration::from_millis(20 * tries));
             }
-            Err(e) => {
-                let _ = fs::remove_file(&part);
-                // Another install of the same version won the race.
-                if path.is_file() {
-                    return Ok(());
-                }
-                return Err(fail(e));
-            }
+            result => return result,
         }
     }
 }
@@ -693,6 +813,7 @@ fn install_and_probe(
                 }
             }
             if !errors.is_empty() {
+                errors.extend(failed_lines(&done.failed));
                 return Err(errors.join("\n"));
             }
             done
@@ -701,32 +822,45 @@ fn install_and_probe(
     write_configs(home).map_err(|e| format!("cannot write the configs: {e}"))?;
     let mut lines = Vec::new();
     let mut broken = Vec::new();
+    // Lines of optional tools that failed: kept when the command fails.
+    let mut optional = Vec::new();
     for (tool, spec) in &chain.tools {
         let Some(build) = spec.builds.get(&platform) else {
             lines.push(format!("{tool}: no build for {platform}"));
             continue;
         };
         let Some((_, path)) = installed.iter().find(|(name, _)| name == tool) else {
-            match failed.iter().find(|(name, _)| name == tool) {
-                Some((_, e)) => lines.push(format!("{tool}: {e}")),
+            let line = match failed.iter().find(|(name, _)| name == tool) {
+                Some((_, e)) => format!("{tool}: {e}"),
                 None => {
                     let file = archive_name(&build.url).unwrap_or_default();
-                    lines.push(format!("{tool}: not installed, no {file}"));
+                    format!("{tool}: not installed, no {file}")
                 }
-            }
+            };
+            optional.push(line.clone());
+            lines.push(line);
             continue;
         };
         match probe(tool, path) {
             Ok(()) => lines.push(format!("{tool}: {}", path.display())),
             Err(e) if CHECK_TOOLS.contains(&tool.as_str()) => broken.push(e),
-            Err(e) => lines.push(format!("{tool}: {e}")),
+            Err(e) => {
+                optional.push(format!("{tool}: {e}"));
+                lines.push(format!("{tool}: {e}"));
+            }
         }
     }
     if broken.is_empty() {
         Ok(lines)
     } else {
+        broken.extend(optional);
         Err(broken.join("\n"))
     }
+}
+
+/// A `<tool>: <why>` line per tool in [`Installs::failed`].
+fn failed_lines(failed: &[(String, String)]) -> impl Iterator<Item = String> + '_ {
+    (failed.iter()).map(|(tool, e)| format!("{tool}: {e}"))
 }
 
 #[cfg(test)]
