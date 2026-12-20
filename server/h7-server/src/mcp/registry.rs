@@ -49,7 +49,8 @@ pub enum DeclareError {
     },
     SchemaTooBig(String),
     SchemaNotObject(String),
-    /// `properties` is not an object, or `required` not a list of strings.
+    /// `properties` is not an object of schemas, or `required` not a list
+    /// of distinct strings.
     SchemaMalformed(String),
 }
 
@@ -77,7 +78,7 @@ impl fmt::Display for DeclareError {
             ),
             Self::SchemaMalformed(name) => write!(
                 f,
-                "tool {name:?}: in its input schema, \"properties\" must be an object and \"required\" a list of strings"
+                "tool {name:?}: in its input schema, \"properties\" must map names to schemas and \"required\" must list distinct strings"
             ),
         }
     }
@@ -193,12 +194,16 @@ fn check_schema(tool: &ToolDecl) -> Result<(), DeclareError> {
     }
     // One bad schema in `tools/list` could break every H7 tool: they all
     // share the one `h7` server.
-    let properties_ok = object
-        .and_then(|o| o.get("properties"))
-        .is_none_or(Value::is_object);
-    let required_ok = object
-        .and_then(|o| o.get("required"))
-        .is_none_or(|r| r.as_array().is_some_and(|r| r.iter().all(Value::is_string)));
+    let properties_ok = object.and_then(|o| o.get("properties")).is_none_or(|p| {
+        p.as_object()
+            .is_some_and(|p| p.values().all(|v| v.is_object() || v.is_boolean()))
+    });
+    let required_ok = object.and_then(|o| o.get("required")).is_none_or(|r| {
+        r.as_array().is_some_and(|r| {
+            r.iter().all(Value::is_string)
+                && r.iter().enumerate().all(|(i, name)| !r[..i].contains(name))
+        })
+    });
     if !properties_ok || !required_ok {
         return Err(DeclareError::SchemaMalformed(tool.name.clone()));
     }
@@ -279,6 +284,10 @@ mod tests {
             json!({"type": "object", "properties": "x"}),
             json!({"type": "object", "required": "path"}),
             json!({"type": "object", "required": ["path", 1]}),
+            json!({"type": "object", "properties": {"path": 42}}),
+            json!({"type": "object", "properties": {"path": "string"}}),
+            json!({"type": "object", "properties": {"path": null}}),
+            json!({"type": "object", "required": ["a", "a"]}),
         ] {
             let mut bad = tool("bad");
             bad.input_schema = schema.clone();
@@ -291,8 +300,8 @@ mod tests {
         let mut good = tool("good");
         good.input_schema = json!({
             "type": "object",
-            "properties": {"path": {"type": "string"}},
-            "required": ["path"],
+            "properties": {"path": {"type": "string"}, "any": true, "none": false},
+            "required": ["path", "any"],
         });
         Registry::new().declare("p", vec![good]).unwrap();
         assert_eq!(
@@ -304,6 +313,32 @@ mod tests {
         // Exactly at the limits is fine.
         let most: Vec<ToolDecl> = (0..MAX_TOOLS).map(|i| tool(&format!("t{i}"))).collect();
         registry.declare("p", most).unwrap();
+    }
+
+    #[test]
+    fn a_refused_schema_keeps_the_previous_set() {
+        let mut registry = Registry::new();
+        let mut valid = tool("read");
+        valid.input_schema = json!({
+            "type": "object",
+            "properties": {"path": {"type": "string"}},
+            "required": ["path"],
+        });
+        registry.declare("fs", vec![valid.clone()]).unwrap();
+        for schema in [
+            json!({"type": "object", "properties": {"path": 42}}),
+            json!({"type": "object", "required": ["path", "path"]}),
+        ] {
+            let mut bad = tool("read");
+            bad.input_schema = schema.clone();
+            assert_eq!(
+                registry.declare("fs", vec![bad]),
+                Err(DeclareError::SchemaMalformed("read".into())),
+                "{schema}"
+            );
+            let found = registry.find("fs_read").unwrap();
+            assert_eq!(found.tool, &valid, "{schema}");
+        }
     }
 
     #[test]
