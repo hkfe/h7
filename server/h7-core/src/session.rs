@@ -2170,7 +2170,6 @@ mod tests {
         assert_eq!(trailer(&session), on);
         // An installer moved one aside.
         let pre_push = hooks.join("pre-push");
-        crate::git_hooks::writable(&hooks).unwrap();
         crate::git_hooks::writable(&pre_push).unwrap();
         std::fs::rename(&pre_push, hooks.join("pre-push.old")).unwrap();
         assert_eq!(trailer(&session), None);
@@ -2178,7 +2177,5 @@ mod tests {
         assert_eq!(trailer(&session), on);
         std::fs::write(home.path().join("config.toml"), "[git]\ncoauthor = false\n").unwrap();
         assert_eq!(trailer(&session), None);
-        // So the temp dir can be removed.
-        crate::git_hooks::writable(&hooks).unwrap();
     }
 }

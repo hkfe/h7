@@ -10,10 +10,11 @@
 //! In a thread, `git rev-parse --git-path hooks` names this folder, so a
 //! hook installer run there (`git lfs install`, lefthook, simple-git-hooks)
 //! would write into it, for every thread in every repository. The wrappers
-//! are read-only (and on Unix the folder too), so such an installer fails
-//! instead, and new threads use the folder only while every wrapper is as
-//! shipped ([`intact`]). On Windows a read-only file can still be renamed
-//! aside, and a thread already running keeps the folder until it ends.
+//! are read-only, so such an installer fails instead, and new threads use
+//! the folder only while every wrapper is as shipped ([`intact`]). The
+//! folder stays writable, so `rm -rf` of an H7 home still works: an
+//! installer may still rename a wrapper aside, and a thread already
+//! running keeps the folder until it ends.
 
 use std::fs;
 use std::io;
@@ -81,8 +82,6 @@ fn text() -> String {
 pub fn install(home: &Path) -> io::Result<()> {
     let dir = home.join(GIT_HOOKS);
     fs::create_dir_all(&dir)?;
-    #[cfg(unix)]
-    writable(&dir)?;
     for name in ABSENT {
         let path = dir.join(name);
         if fs::symlink_metadata(&path).is_ok() {
@@ -102,9 +101,6 @@ pub fn install(home: &Path) -> io::Result<()> {
         }
         read_only(&path)?;
     }
-    // Nothing can be added, removed or renamed in it either.
-    #[cfg(unix)]
-    read_only(&dir)?;
     Ok(())
 }
 
@@ -122,7 +118,7 @@ pub fn intact(hooks: &Path) -> bool {
             .all(|name| fs::symlink_metadata(hooks.join(name)).is_err())
 }
 
-/// Executable (or for the folder, listable) by all, writable by none.
+/// Executable by all, writable by none.
 #[cfg(unix)]
 fn read_only(path: &Path) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
@@ -144,7 +140,6 @@ fn read_only(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Writable again: for [`install`] and tests.
 #[cfg(unix)]
 pub(crate) fn writable(path: &Path) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
@@ -272,13 +267,6 @@ mod tests {
         }
     }
 
-    impl Drop for World {
-        // A read-only folder would stop the temp dir's removal.
-        fn drop(&mut self) {
-            let _ = writable(&self.home.join(GIT_HOOKS));
-        }
-    }
-
     fn count(text: &str, part: &str) -> usize {
         text.matches(part).count()
     }
@@ -305,17 +293,7 @@ mod tests {
                 fs::write(hooks.join(name), "#!/bin/sh\n").is_err(),
                 "{name}"
             );
-            // Windows lets a read-only file be renamed; only Unix's
-            // read-only folder stops it.
-            #[cfg(unix)]
-            assert!(
-                fs::rename(hooks.join(name), hooks.join("moved")).is_err(),
-                "{name}"
-            );
         }
-        // Nor can one be added.
-        #[cfg(unix)]
-        assert!(fs::write(hooks.join("post-index-change"), "#!/bin/sh\n").is_err());
         assert!(intact(&ours));
     }
 
@@ -326,7 +304,6 @@ mod tests {
         assert!(intact(&hooks));
         // An installer that moves H7's hook aside and writes its own.
         let path = hooks.join("pre-commit");
-        writable(&hooks).unwrap();
         writable(&path).unwrap();
         fs::rename(&path, hooks.join("pre-commit.old")).unwrap();
         assert!(!intact(&hooks));
@@ -336,7 +313,6 @@ mod tests {
         assert!(intact(&hooks));
         assert!(fs::write(&path, "#!/bin/sh\n").is_err());
         // One under a name H7 leaves out also stops it, until removed.
-        writable(&hooks).unwrap();
         fs::write(hooks.join("reference-transaction"), "#!/bin/sh\n").unwrap();
         assert!(!intact(&hooks));
         install(&world.home).unwrap();

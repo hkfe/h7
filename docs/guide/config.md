@@ -82,7 +82,7 @@ would make everyday git much slower.
 Inside a thread, `git rev-parse --git-path hooks` names H7's hook folder,
 not your repository's. Install hooks (`git lfs install`, `lefthook
 install`, an `npm install` that runs one) from your own terminal: in a
-thread they usually fail, since H7's hooks are read-only (on Unix the folder
-too). On Windows a tool can still move one of them aside. If one changes,
+thread they usually fail, since H7's hooks are read-only, though a tool can
+still move one of them aside. If one changes,
 threads started afterwards do not use the folder until the server's next start
 writes it again; threads already running keep it, so restart them.
