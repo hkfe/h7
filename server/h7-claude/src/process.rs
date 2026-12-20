@@ -265,7 +265,11 @@ impl Claude {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        scrub_env(&mut command, std::env::vars_os().map(|(key, _)| key));
+        launch_env(
+            &mut command,
+            launch,
+            std::env::vars_os().map(|(key, _)| key),
+        );
         hide_console(&mut command);
         tree::own_group(&mut command);
         let mut child = command
@@ -668,6 +672,9 @@ fn help_lists(text: &str, flag: &str) -> bool {
         if line.len() - options.len() > 6 || !options.starts_with('-') {
             return false;
         }
+        // Two or more spaces, or a tab, start the description.
+        let options = options.split('\t').next().unwrap_or_default();
+        let options = options.split("  ").next().unwrap_or_default();
         options
             .split(|c: char| c.is_whitespace() || c == ',')
             .filter(|word| !word.is_empty())
@@ -679,11 +686,10 @@ fn help_lists(text: &str, flag: &str) -> bool {
 /// Variables a `claude` sets for the programs it runs. An H7 server
 /// started from a Claude Code shell has them, and a `claude` that sees
 /// them acts as if it were nested in that session (or reaches its
-/// messaging socket with its token). The effort variables go too: H7
-/// sets each chat's effort with `--effort`, and an inherited level would
-/// quietly change it. Only these go: every other `CLAUDE_CODE_*` variable
-/// is a user's or operator's setting (sign-in, provider, limits,
-/// certificates, ...) and stays.
+/// messaging socket with its token). Only these go: every other
+/// `CLAUDE_CODE_*` variable is a user's or operator's setting (sign-in,
+/// provider, limits, certificates, ...) and stays; for
+/// `CLAUDE_CODE_EFFORT_LEVEL` see [`launch_env`].
 const MARKERS: &[&str] = &[
     "CLAUDECODE",
     "CLAUDE_CODE_ENTRYPOINT",
@@ -701,7 +707,6 @@ const MARKERS: &[&str] = &[
     "CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS",
     "CLAUDE_PID",
     "CLAUDE_EFFORT",
-    "CLAUDE_CODE_EFFORT_LEVEL",
     // A parent session's own switch: H7 asks for subagents' text only
     // when `H7_CLAUDE_FORWARD_SUBAGENT_TEXT=1` says so.
     "CLAUDE_CODE_FORWARD_SUBAGENT_TEXT",
@@ -719,15 +724,37 @@ pub(crate) fn scrub_env(command: &mut Command, keys: impl IntoIterator<Item = Os
     }
 }
 
+/// The user's own default effort. It takes precedence over `--effort`.
+const EFFORT_LEVEL: &str = "CLAUDE_CODE_EFFORT_LEVEL";
+
+/// [`scrub_env`] for a chat. A chat with an effort of its own also leaves
+/// out [`EFFORT_LEVEL`], which would quietly override it; one at the
+/// default effort (no `--effort`) keeps the user's level.
+fn launch_env(command: &mut Command, launch: &Launch, keys: impl IntoIterator<Item = OsString>) {
+    let keys: Vec<OsString> = keys.into_iter().collect();
+    scrub_env(command, keys.iter().cloned());
+    if launch.effort.is_none() {
+        return;
+    }
+    for key in keys {
+        // Windows names ignore case.
+        if key
+            .to_str()
+            .is_some_and(|name| name.eq_ignore_ascii_case(EFFORT_LEVEL))
+        {
+            command.env_remove(&key);
+        }
+    }
+}
+
 /// Where a `--help` probe for a program and flag is.
 #[derive(Debug, Clone, Copy)]
 enum Probe {
+    /// Asked for the first time, or again once old: no answer until read.
     Asking,
     /// Read from real `--help` output at that time: asked again in the
     /// background after [`REFRESH`], as a `claude` can update itself.
     Known(bool, Instant),
-    /// Known, and being asked again: the old answer holds until then.
-    Refreshing(bool),
     /// It could not be run or did not answer, or a refresh failed (an old
     /// answer is not trusted past its time): asked again after [`RETRY`].
     Failed(Instant),
@@ -743,10 +770,10 @@ static PROBES: Mutex<BTreeMap<(PathBuf, String), Probe>> = Mutex::new(BTreeMap::
 
 /// [`help_has`] without waiting: `None` until a thread of its own has the
 /// answer. The first call for a program and flag starts that thread. An
-/// answer read from real `--help` output is kept, and asked again in the
-/// background every ten minutes (a `claude` that updated itself may have
-/// dropped the flag). One that could not be read, first or on a refresh,
-/// is `None` and asked again a minute later.
+/// answer read from real `--help` output is kept for ten minutes, then
+/// asked again (a `claude` that updated itself may have dropped the
+/// flag): it is `None` until read again. One that could not be read,
+/// first or on a refresh, is `None` and asked again a minute later.
 pub fn help_has_later(program: &Path, flag: &str) -> Option<bool> {
     probe_later(program, flag, RETRY, REFRESH, help_text)
 }
@@ -755,7 +782,7 @@ pub fn help_has_later(program: &Path, flag: &str) -> Option<bool> {
 pub fn help_answer(program: &Path, flag: &str) -> Option<bool> {
     let probes = PROBES.lock().unwrap_or_else(PoisonError::into_inner);
     match probes.get(&(program.to_path_buf(), flag.to_string())) {
-        Some(Probe::Known(has, _) | Probe::Refreshing(has)) => Some(*has),
+        Some(Probe::Known(has, at)) if at.elapsed() < REFRESH => Some(*has),
         _ => None,
     }
 }
@@ -768,20 +795,18 @@ fn probe_later(
     help: fn(&Path) -> Option<String>,
 ) -> Option<bool> {
     let key = (program.to_path_buf(), flag.to_string());
-    let known = {
+    {
         let mut probes = PROBES.lock().unwrap_or_else(PoisonError::into_inner);
-        let known = match probes.get(&key) {
+        match probes.get(&key) {
             Some(Probe::Known(has, at)) if at.elapsed() < refresh => return Some(*has),
-            Some(Probe::Known(has, _)) => Some(*has),
-            Some(Probe::Refreshing(has)) => return Some(*has),
             Some(Probe::Asking) => return None,
             Some(Probe::Failed(at)) if at.elapsed() < retry => return None,
-            _ => None,
-        };
-        let next = known.map_or(Probe::Asking, Probe::Refreshing);
-        probes.insert(key.clone(), next);
-        known
-    };
+            // New, failed long enough ago, or old: an old answer is not
+            // trusted while it is asked again.
+            _ => {}
+        }
+        probes.insert(key.clone(), Probe::Asking);
+    }
     thread::spawn(move || {
         let probe = match help(&key.0) {
             Some(text) => Probe::Known(help_lists(&text, &key.1), Instant::now()),
@@ -792,7 +817,7 @@ fn probe_later(
         let mut probes = PROBES.lock().unwrap_or_else(PoisonError::into_inner);
         probes.insert(key, probe);
     });
-    known
+    None
 }
 
 pub(crate) use h7_backend::proc::hide_console;
@@ -921,7 +946,7 @@ mod tests {
         loop {
             let probes = PROBES.lock().unwrap_or_else(PoisonError::into_inner);
             let probe = probes[&(program.to_path_buf(), flag.to_string())];
-            if !matches!(probe, Probe::Asking | Probe::Refreshing(_)) {
+            if !matches!(probe, Probe::Asking) {
                 return probe;
             }
             drop(probes);
@@ -954,13 +979,14 @@ mod tests {
             probe_later(program, flag, Duration::ZERO, REFRESH, failed),
             Some(true)
         );
+        assert!(matches!(settled(program, flag), Probe::Known(true, _)));
         // The real probe of a program that cannot run fails the same way.
         let missing = Path::new("no-such-claude-for-the-help-test");
         assert_eq!(help_text(missing), None);
         assert!(!help_has(missing, flag));
     }
 
-    // A known answer is asked again once it is old: the old answer holds
+    // A known answer is asked again once it is old: it is withheld
     // meanwhile, a new one replaces it, and a refresh that fails drops it
     // until it is read again.
     #[test]
@@ -978,17 +1004,17 @@ mod tests {
             Some(true)
         );
         assert!(matches!(settled(program, flag), Probe::Known(true, _)));
-        // Once old, the old answer holds while it is asked again.
+        // Once old, it is no answer while it is asked again.
         assert_eq!(
             probe_later(program, flag, RETRY, Duration::ZERO, drops),
-            Some(true)
+            None
         );
         assert!(matches!(settled(program, flag), Probe::Known(false, _)));
         assert_eq!(help_answer(program, flag), Some(false));
         // A refresh that cannot read --help drops what was known.
         assert_eq!(
             probe_later(program, flag, RETRY, Duration::ZERO, failed),
-            Some(false)
+            None
         );
         assert!(matches!(settled(program, flag), Probe::Failed(_)));
         assert_eq!(help_answer(program, flag), None);
@@ -1005,10 +1031,10 @@ mod tests {
         let lists: fn(&Path) -> Option<String> = |_| Some("  --forward-subagent-text".into());
         assert_eq!(probe_later(program, flag, RETRY, REFRESH, lists), None);
         assert!(matches!(settled(program, flag), Probe::Known(true, _)));
-        // Old now: the refresh fails.
+        // Old now: withheld while asked again, and the refresh fails.
         assert_eq!(
             probe_later(program, flag, RETRY, Duration::ZERO, failed),
-            Some(true)
+            None
         );
         assert!(matches!(settled(program, flag), Probe::Failed(_)));
         assert_eq!(help_answer(program, flag), None);
@@ -1027,6 +1053,10 @@ mod tests {
     fn scrubbed(vars: &[&str]) -> Vec<String> {
         let mut command = Command::new("claude");
         scrub_env(&mut command, vars.iter().map(OsString::from));
+        removed(&command)
+    }
+
+    fn removed(command: &Command) -> Vec<String> {
         let mut removed: Vec<String> = command
             .get_envs()
             .filter(|(_, value)| value.is_none())
@@ -1056,7 +1086,6 @@ mod tests {
             "CLAUDE_CODE_FORWARD_SUBAGENT_TEXT",
             "CLAUDE_PID",
             "claude_effort",
-            "CLAUDE_CODE_EFFORT_LEVEL",
             "CLAUDE_CONFIG_DIR",
             "ANTHROPIC_API_KEY",
             "H7_CLAUDE_INITIALIZE",
@@ -1069,7 +1098,6 @@ mod tests {
                 "CLAUDE_CODE_BRIDGE_SESSION_ID",
                 "CLAUDE_CODE_CHILD_NOTES_DIR",
                 "CLAUDE_CODE_CHILD_SESSION",
-                "CLAUDE_CODE_EFFORT_LEVEL",
                 "CLAUDE_CODE_ENTRYPOINT",
                 "CLAUDE_CODE_EXECPATH",
                 "CLAUDE_CODE_FORWARD_SUBAGENT_TEXT",
@@ -1103,6 +1131,7 @@ mod tests {
             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
             "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB",
             "CLAUDE_CODE_POWERSHELL_RESPECT_EXECUTION_POLICY",
+            "CLAUDE_CODE_EFFORT_LEVEL",
             "CLAUDE_CODE_ENTRYPOINTS",
             "CLAUDE_PIDS",
         ];
@@ -1110,6 +1139,47 @@ mod tests {
         let mut nested = settings.to_vec();
         nested.push("CLAUDECODE");
         assert_eq!(scrubbed(&nested), ["CLAUDECODE"]);
+    }
+
+    // The user's own default effort outranks --effort: it stays for a chat
+    // at the default effort, and goes only when H7 passes one.
+    #[test]
+    fn the_users_effort_level_goes_only_when_a_chat_sets_its_own() {
+        let vars = ["Claude_Code_Effort_Level", "CLAUDECODE", "PATH"];
+        let mut launch = Launch::new("claude", ".");
+        let mut command = Command::new("claude");
+        launch_env(&mut command, &launch, vars.iter().map(OsString::from));
+        assert_eq!(removed(&command), ["CLAUDECODE"]);
+        launch.effort = Some("high".into());
+        let mut command = Command::new("claude");
+        launch_env(&mut command, &launch, vars.iter().map(OsString::from));
+        assert_eq!(
+            removed(&command),
+            ["CLAUDECODE", "Claude_Code_Effort_Level"]
+        );
+    }
+
+    // An old answer is no answer while it is asked again.
+    #[test]
+    fn an_old_answer_is_withheld_while_it_is_asked_again() {
+        let program = Path::new("no-such-claude-for-the-withheld-test");
+        let flag = "--forward-subagent-text";
+        let lists: fn(&Path) -> Option<String> = |_| Some("  --forward-subagent-text".into());
+        let slow: fn(&Path) -> Option<String> = |_| {
+            thread::sleep(Duration::from_millis(500));
+            Some("  --forward-subagent-text".into())
+        };
+        assert_eq!(probe_later(program, flag, RETRY, REFRESH, lists), None);
+        assert!(matches!(settled(program, flag), Probe::Known(true, _)));
+        assert_eq!(help_answer(program, flag), Some(true));
+        assert_eq!(
+            probe_later(program, flag, RETRY, Duration::ZERO, slow),
+            None
+        );
+        assert_eq!(help_answer(program, flag), None);
+        assert_eq!(probe_later(program, flag, RETRY, REFRESH, lists), None);
+        assert!(matches!(settled(program, flag), Probe::Known(true, _)));
+        assert_eq!(help_answer(program, flag), Some(true));
     }
 
     #[test]
@@ -1126,6 +1196,7 @@ mod tests {
         assert!(help_lists(prose, "--print"));
         assert!(!help_lists(prose, "--forward-subagent-text"));
         assert!(!help_lists(prose, "--resume-session-at"));
+        assert!(help_lists(prose, "--legacy"));
     }
 
     #[test]

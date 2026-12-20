@@ -82,7 +82,8 @@ fn names(text: &str) -> Vec<&str> {
 
 // Run from a Claude Code shell: the chat, h7.complete and the --help
 // probe each start a claude without that session's markers, while the
-// user's own CLAUDE_CODE_* settings get through.
+// user's own CLAUDE_CODE_* settings get through. The user's effort level
+// goes only for a chat that sets its own effort.
 #[test]
 fn children_never_see_a_parent_sessions_variables() {
     let markers = [
@@ -101,9 +102,9 @@ fn children_never_see_a_parent_sessions_variables() {
         ("CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS", "1"),
         ("CLAUDE_PID", "1"),
         ("CLAUDE_EFFORT", "low"),
-        ("CLAUDE_CODE_EFFORT_LEVEL", "low"),
     ];
     let settings = [
+        ("CLAUDE_CODE_EFFORT_LEVEL", "low"),
         ("CLAUDE_CODE_OAUTH_TOKEN", "t"),
         ("CLAUDE_CODE_MAX_OUTPUT_TOKENS", "9"),
         ("CLAUDE_CODE_STOP_HOOK_BLOCK_CAP", "20"),
@@ -113,6 +114,7 @@ fn children_never_see_a_parent_sessions_variables() {
         return;
     }
     let seen = [
+        "CLAUDE_CODE_EFFORT_LEVEL",
         "CLAUDE_CODE_MAX_OUTPUT_TOKENS",
         "CLAUDE_CODE_OAUTH_TOKEN",
         "CLAUDE_CODE_STOP_HOOK_BLOCK_CAP",
@@ -124,6 +126,15 @@ fn children_never_see_a_parent_sessions_variables() {
     let env = read_when_there(&dir.path().join("fake-claude.env"));
     claude.stop();
     assert_eq!(names(&env), seen, "chat");
+
+    // A chat with an effort of its own: the user's level would override it.
+    let dir = tempfile::tempdir().unwrap();
+    let mut launch = Launch::new(fake_claude(), dir.path());
+    launch.effort = Some("high".into());
+    let (claude, _events) = Claude::spawn(&launch).unwrap();
+    let env = read_when_there(&dir.path().join("fake-claude.env"));
+    claude.stop();
+    assert_eq!(names(&env), seen[1..], "chat with an effort");
 
     // h7.complete.
     let dir = tempfile::tempdir().unwrap();

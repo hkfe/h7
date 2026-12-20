@@ -14,11 +14,16 @@ use std::path::{Path, PathBuf};
 
 use h7_claude::Event;
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// Tools that start a subagent.
 const TASK_TOOLS: &[&str] = &["Task", "Agent"];
 const TODO_TOOL: &str = "TodoWrite";
+
+/// The `parent_tool_use_id` of a forked skill's (`/<skill>`) forwarded
+/// messages. They come after the skill finished, with no tool call to end
+/// it: such an agent is done as soon as it is seen.
+const FORKED_SKILL: &str = "forked-command-";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -312,9 +317,15 @@ impl Agents {
     }
 
     fn nested(&mut self, parent: &str, event: &Event, now_ms: u64) -> Vec<Change> {
+        let mut changes = Vec::new();
         if self.entry(parent).is_none() {
-            // A subagent whose Task call came before H7 saw the session.
-            self.start(parent, &Value::Null, now_ms);
+            if parent.starts_with(FORKED_SKILL) {
+                self.start(parent, &json!({"description": "skill"}), now_ms);
+                changes = self.finish(parent, AgentState::Done, "", now_ms);
+            } else {
+                // A subagent whose Task call came before H7 saw the session.
+                self.start(parent, &Value::Null, now_ms);
+            }
         }
         let cwd = self.cwd.clone();
         let mut owned = None;
@@ -323,11 +334,11 @@ impl Agents {
         };
         let index = entry.events.len() as u64;
         entry.events.push(event.clone());
-        let mut changes = vec![Change::Event {
+        changes.push(Change::Event {
             agent_id: parent.into(),
             index,
             event: event.clone(),
-        }];
+        });
         let agent = &mut entry.agent;
         let changed = match event {
             Event::ToolCall { id, name, input } => {

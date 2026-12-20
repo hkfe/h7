@@ -5,6 +5,8 @@ use h7_core::agents::{AgentState, Agents, Change};
 
 const SUBAGENTS: &str = include_str!("../../h7-claude/tests/fixtures/subagents.jsonl");
 const BACKGROUND: &str = include_str!("../../h7-claude/tests/fixtures/subagents_background.jsonl");
+const FORKED_SKILL: &str =
+    include_str!("../../h7-claude/tests/fixtures/subagents_forked_skill.jsonl");
 
 fn events() -> Vec<Event> {
     parse(SUBAGENTS)
@@ -74,6 +76,27 @@ fn a_task_becomes_an_agent_that_works_waits_and_finishes() {
             .iter()
             .any(|c| matches!(c, Change::Todos(t) if t.len() == 2))
     );
+}
+
+// A forked skill's forwarded messages come after it finished, with no
+// call to end it. They made an agent that ran until claude exited: the
+// session never slept and deferred effort changes meanwhile.
+#[test]
+fn a_forked_skills_forwarded_text_leaves_no_agent_running() {
+    let mut agents = Agents::default();
+    for (i, event) in parse(FORKED_SKILL).iter().enumerate() {
+        agents.fold(event, 1000 + i as u64);
+        assert!(!agents.active(), "active after {event:?}");
+    }
+    let list = agents.list();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].id, "forked-command-7f3a");
+    assert_eq!(list[0].state, AgentState::Done);
+    assert!(list[0].ended_at.is_some());
+    let (_, own) = agents.get("forked-command-7f3a").unwrap();
+    assert!(own.contains(&Event::Text {
+        text: "Two issues: a missing test and a stale comment.".into()
+    }));
 }
 
 #[test]
