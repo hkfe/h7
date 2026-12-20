@@ -39,6 +39,9 @@ extra = ["Tools", "Prompt", "Workspace", "Git", "Backends", "Windows"]
 # ("Uses files on your computer: reads $workspace; writes $data"). The
 # service's plain may fill in only required parameters ({hosts}), so it
 # never shows an empty clause; a parameter's plain fills in only itself.
+# The prompt shows the service's plain for every grant, so it names what the
+# service is about and claims nothing a scope gives ("Your chats"); each
+# granted scope's plain says what that scope lets it do.
 #
 # How a service's "sensitivity" shows in the install and update prompt.
 #   basic      listed together on one line ("draws UI, adds commands, keeps its own data")

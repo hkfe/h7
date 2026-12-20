@@ -101,8 +101,10 @@ GROUPS = {
         "devtools/dev/*",
         "scripts/dev",
         "scripts/dev.cmd",
-        # The plugin API v2 folder (tools/test_apis_bundle.py checks its layout).
+        # The plugin API v2 folder (tools/test_apis_bundle.py checks its layout),
+        # and the TUI palette its Tokens must cover.
         "apis/*",
+        "clients/tui/src/ui/theme.ts",
     ],
     # h7-qa's scenarios against the real server: any server code, h7-qa,
     # fake-claude, the scenarios, and the default plugins the server seeds.

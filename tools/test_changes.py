@@ -53,6 +53,8 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(runs(["apis/log/Log.d.luau"]), {"python", "luau"})
         self.assertEqual(runs(["apis/apis.toml"]), {"python", "luau"})
         self.assertEqual(runs([".github/scripts/apis_bundle.py"]), {"python", "luau"})
+        # test_tokens_cover_the_tui_palette reads the TUI palette.
+        self.assertEqual(runs(["clients/tui/src/ui/theme.ts"]), {"tui", "e2e", "snap", "python"})
 
     def test_python_tools(self):
         self.assertEqual(runs(["tools/h7up/core.py"]), {"python"})

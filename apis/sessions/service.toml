@@ -4,7 +4,7 @@ version = "2.0.0"
 stability = "stable"
 set = "core"
 sensitivity = "sensitive"
-plain = "Sees your threads: their folder, model, state and what the agent does"
+plain = "Your threads"
 # Today: h7.sessions/h7.session/Session (h7-lua api.rs over h7_core::Session),
 # events from h7-server events.rs. To build: reactive values fed from the
 # session snapshot revs (SessionInfo.rev exists), signals split per event.

@@ -32,8 +32,10 @@ export type ToolSpec = {
 	--- Must match a [tools.<name>] in plugin.toml.
 	Name: string,
 	Input: JsonSchema,
-	--- May yield (Await); the call budget is 30 s unless [tools.<name>]
-	--- timeout_ms says more (at most 600000).
+	--- May yield (Await). Two limits: each slice of the handler between
+	--- yields gets 1000 ms (the call budget), and the whole call, waits
+	--- included, gets 30 s unless [tools.<name>] timeout_ms says more (at
+	--- most 600000 ms, 600 s).
 	Handler: (input: any, cx: ToolContext) -> ToolOutput,
 }
 

@@ -4,7 +4,7 @@ version = "2.0.0"
 stability = "stable"
 set = "extra"
 sensitivity = "sensitive"
-plain = "Reads the git status of your threads' folders"
+plain = "Git in your threads' folders"
 # Today: none (the git plugin reads .git/HEAD by hand; worktrees runs git).
 # To build: a per-repository watcher in core: `git status --porcelain=v2
 # --branch -z` on HEAD/index/refs changes and after each turn, debounced,

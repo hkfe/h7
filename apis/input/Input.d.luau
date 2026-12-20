@@ -61,8 +61,9 @@ export type Binding = {
 	Desc: string,
 	--- "default", "user" (config.toml) or "folder" (a repo's .h7, narrowing only).
 	Source: "default" | "user" | "folder",
-	--- Actions of other plugins (or H7's own) that want one of these keys in
-	--- the same mode; the first by tier then name keeps it.
+	--- Who else wants one of this binding's keys in the same mode: actions of
+	--- other plugins (the first by tier then name keeps the key), and "h7"
+	--- when it asked for a key H7 reserves, which no plugin keeps.
 	Conflicts: { string },
 }
 
@@ -78,13 +79,13 @@ declare extern type Input with
 	function Command(self, spec: CommandSpec): Handle
 	--- Map keys to an action. A key H7 reserves (ctrl+c, ctrl+d, ctrl+r,
 	--- ctrl+j, ctrl+o, ctrl+v, alt+v, the scroll keys) is never given to a
-	--- plugin, whatever its tier: the binding is dropped and listed in its
-	--- Conflicts as "h7", and [keys] cannot bind it either (Plugins:Rebind
-	--- fails with h7/key_reserved). A key another plugin holds in the same
-	--- mode is a conflict: the first by tier then name keeps it, /plugins
-	--- shows the conflict, and the user decides in [keys]. No plugin key
-	--- answers an approval or question card: core's card keys come first
-	--- while one shows (spec 9.5).
+	--- plugin, whatever its tier: that key is dropped from the binding (its
+	--- Binding.Keys leaves it out), its Conflicts lists "h7", and [keys]
+	--- cannot bind it either (Plugins:Rebind fails with h7/key_reserved). A
+	--- key another plugin holds in the same mode is a conflict: the first by
+	--- tier then name keeps it, /plugins shows the conflict, and the user
+	--- decides in [keys]. No plugin key answers an approval or question
+	--- card: core's card keys come first while one shows (spec 9.5).
 	--- @since 2.0
 	function Map(self, spec: MapSpec): Handle
 	--- Run when no key or click came for AfterMs in a window. Lasting.

@@ -29,8 +29,13 @@ elseif err then
 	local _code: string = err.code
 end
 
--- Permissions pane: "Allow without asking: status [x]"; unticking revokes.
+-- Permissions pane: one "Allow without asking: status [x]" line per grant.
 for _, grant in Plugins:Grants("git"):Get() do
 	local _tool: string = grant.Tool
-	local _revoked: Future<boolean> = Plugins:Revoke("git", grant.Rule)
 end
+
+-- Unticking a line revokes that grant only.
+local function onUntick(grant: InstallGrant): Future<boolean>
+	return Plugins:Revoke("git", grant.Rule)
+end
+local _ = onUntick

@@ -287,6 +287,12 @@ def _check(apis: Path) -> list[str]:
     problems.extend(case_problems(apis, top, "apis"))
     for svc in listed:
         problems.extend(case_problems(apis / svc.key, SERVICE_ENTRIES, f"apis/{svc.key}"))
+    # Definitions, examples and fail fixtures, listed or not.
+    problems.extend(folder_clashes(apis, "apis"))
+    for folder in sorted((p for p in apis.iterdir() if p.is_dir()), key=lambda p: p.name):
+        problems.extend(folder_clashes(folder, f"apis/{folder.name}"))
+        for sub in sorted((p for p in folder.iterdir() if p.is_dir()), key=lambda p: p.name):
+            problems.extend(folder_clashes(sub, f"apis/{folder.name}/{sub.name}"))
     for path in bundle_files(apis, test=True):
         rel = path.relative_to(apis).as_posix()
         if not exact_case(apis, path):
@@ -323,6 +329,21 @@ def case_problems(folder: Path, names: set[str], where: str) -> list[str]:
             for p in sorted(folder.iterdir(), key=lambda p: p.name) if p.name not in names and p.name.lower() in folded]
 
 
+def clashes(names: list[str], where: str) -> list[str]:
+    """Names that differ only in case: Linux keeps both, Windows cannot."""
+    first: dict[str, str] = {}
+    problems = []
+    for name in sorted(names):
+        other = first.setdefault(name.casefold(), name)
+        if other != name:
+            problems.append(f"{where}/{name}: differs from {other} only in case, which Windows cannot hold")
+    return problems
+
+
+def folder_clashes(folder: Path, where: str) -> list[str]:
+    return clashes([p.name for p in folder.iterdir()], where) if folder.is_dir() else []
+
+
 def check_shape(where: str, meta: dict, services: set[str]) -> list[str]:
     """The keys service.toml may hold and their types (see apis.toml). The
     service's plain fills in only required parameters, and a parameter's
@@ -334,7 +355,7 @@ def check_shape(where: str, meta: dict, services: set[str]) -> list[str]:
     for key in ("plain", "primitive"):
         if not isinstance(meta.get(key), str) or not meta.get(key, "").strip():
             problems.append(f"{at}: `{key}` must be a non-empty string")
-    if "stability" in meta and meta["stability"] not in STABILITY:
+    if "stability" in meta and (not isinstance(meta["stability"], str) or meta["stability"] not in STABILITY):
         problems.append(f"{at}: stability {meta['stability']!r} is not one of {sorted(STABILITY)}")
     depends = meta.get("depends", [])
     if not isinstance(depends, list) or not all(isinstance(d, str) for d in depends):
@@ -367,7 +388,7 @@ def check_shape(where: str, meta: dict, services: set[str]) -> list[str]:
         head = f"{at}: [params.{param}]"
         for key in sorted(set(spec) - PARAM_KEYS):
             problems.append(f"{head} has unknown key {key!r}")
-        if spec.get("type") not in PARAM_TYPES:
+        if not isinstance(spec.get("type"), str) or spec["type"] not in PARAM_TYPES:
             problems.append(f"{head} type {spec.get('type')!r} is not one of {sorted(PARAM_TYPES)}")
         if not isinstance(spec.get("required"), bool):
             problems.append(f"{head} required must be true or false")
@@ -537,6 +558,32 @@ def probe_test() -> str:
     ]) + "\n"
 
 
+# A global or type the test files declare: `declare function describe`,
+# `declare H7Test:`, `export type FakeWindow`, `declare extern type H with`.
+TEST_GLOBAL = re.compile(r"^declare\s+function\s+([A-Za-z_]\w*)|^declare\s+(?!extern\b|function\b)([A-Za-z_]\w*)\s*:")
+TEST_TYPE = re.compile(r"^export\s+type\s+([A-Za-z_]\w*)|^declare\s+extern\s+type\s+([A-Za-z_]\w*)")
+
+
+def test_only_probes(apis: Path) -> list[tuple[str, str]]:
+    """One probe per global and type of the test files, each using only that
+    name: each must fail with the author bundle, so a test global that leaks
+    into the shared definitions is caught on its own."""
+    probes = []
+    for rel in listed_files(index(apis), "test"):
+        path = apis / rel
+        if not path.is_file():
+            continue
+        for line in path.read_text(encoding="utf-8").splitlines():
+            value, kind = TEST_GLOBAL.match(line), TEST_TYPE.match(line)
+            if value:
+                name = value.group(1) or value.group(2)
+                probes.append((name, f"{STRICT}\nlocal _ = {name}\n"))
+            elif kind:
+                name = kind.group(1) or kind.group(2)
+                probes.append((name, f"{STRICT}\nlocal _: {name}? = nil\n"))
+    return probes
+
+
 def write_outputs(apis: Path, out: Path) -> None:
     out.mkdir(parents=True, exist_ok=True)
     (out / "h7.d.luau").write_text(bundle(apis), encoding="utf-8", newline="\n")
@@ -568,9 +615,24 @@ def analyze(lsp: str, apis: Path, out: Path) -> list[str]:
     code, output = run_lsp(lsp, test, [out / "probe-test.luau"])
     if code != 0:
         failures.append(f"probe-test.luau with h7-test.d.luau:\n{output}")
-    code, output = run_lsp(lsp, author, [out / "probe-test.luau"])
-    if code == 0 or "H7Test" not in output:
-        failures.append(f"probe-test.luau passed with h7.d.luau: the author bundle has the test harness\n{output}")
+    # Each test-only name on its own: valid with the test bundle, unknown
+    # without it.
+    only = out / "test-only"
+    only.mkdir(exist_ok=True)
+    probes = []
+    for n, (name, text) in enumerate(test_only_probes(apis)):
+        path = only / f"only-{n}.luau"
+        path.write_text(text, encoding="utf-8", newline="\n")
+        probes.append((name, path))
+    if probes:
+        code, output = run_lsp(lsp, test, [path for _, path in probes])
+        if code != 0:
+            failures.append(f"test-only probes with h7-test.d.luau:\n{output}")
+        code, output = run_lsp(lsp, author, [path for _, path in probes])
+        lines = output.splitlines()
+        for name, path in probes:
+            if code == 0 or not any(path.name in line and f"'{name}'" in line for line in lines):
+                failures.append(f"{name} is known with h7.d.luau: the author bundle has a test-only name\n{output}")
     for path in fail_files(apis):
         expect = EXPECT.search(path.read_text(encoding="utf-8"))
         code, output = run_lsp(lsp, test, [path])

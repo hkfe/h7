@@ -1,6 +1,7 @@
 --!strict
--- A background thread can end without a turn: its process may exit first.
--- Check Reason before reading the turn.
+-- BackgroundEnded fires once for each turn that ends, then "ended" when the
+-- process exits, then "dropped" if no chat keeps the thread. The process may
+-- exit before any turn ends, so check Reason before reading the turn.
 local Agents = h7:GetService("Agents")
 
 Agents.BackgroundEnded:Connect(function(_session: Session, done: BackgroundEnd)

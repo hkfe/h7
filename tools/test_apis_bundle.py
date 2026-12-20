@@ -336,6 +336,38 @@ class LayoutTest(unittest.TestCase):
         for words in ("is never given to a", "whatever its tier", "h7/key_reserved", "core's card keys come first"):
             self.assertIn(words, keys)
         self.assertNotIn("A key H7 reserves, or one", keys)
+        # Map and Binding agree: a reserved key leaves Binding.Keys, and
+        # Conflicts shows "h7" for it, not a tier contest it could win.
+        self.assertIn("Binding.Keys leaves it out", keys)
+        conflicts = " ".join(line.strip() for line in block("input/Input.d.luau", "export type Binding = {"))
+        self.assertIn('"h7"', conflicts)
+        self.assertIn("which no plugin keeps", conflicts)
+        self.assertNotIn("(or H7's own)", conflicts)
+
+    def test_saver_closes_on_any_key(self):
+        # P-SAVER-01: any key returns, and does not run its bound action.
+        spec = " ".join(line.strip() for line in block("ui/UI.d.luau", "export type ScreenSpec = {"))
+        self.assertIn("AnyKeyCloses: boolean?,", spec)
+        for words in ("any key closes the screen", "not to Keys, not to the action it is bound to"):
+            self.assertIn(words, spec)
+        example = (APIS / "ui" / "examples" / "saver.luau").read_text(encoding="utf-8")
+        self.assertIn("AnyKeyCloses = true", example)
+
+    def test_revoke_example_revokes_one_grant(self):
+        # Unticking revokes the grant it was on, not every grant in a loop.
+        example = (APIS / "plugins" / "examples" / "detail.luau").read_text(encoding="utf-8")
+        self.assertIn("local function onUntick(grant: InstallGrant): Future<boolean>", example)
+        loop = example[example.index('for _, grant in Plugins:Grants("git"):Get() do'):]
+        self.assertNotIn("Revoke", loop[:loop.index("\nend\n")])
+
+    def test_tool_handler_limits(self):
+        # Spec 7.1: 1000 ms per handler slice; 30 s (up to 600 s) wall cap.
+        doc = " ".join(line.strip().removeprefix("--- ") for line in block("tools/Tools.d.luau", "export type ToolSpec = {")
+                       if line.strip().startswith("---"))
+        for words in ("each slice of the handler between yields gets 1000 ms (the call budget)",
+                      "the whole call, waits included, gets 30 s", "at most 600000 ms, 600 s"):
+            self.assertIn(words, doc)
+        self.assertNotIn("the call budget is 30 s", doc)
 
     def test_background_ended_says_why(self):
         # hub.rs sends turn_ended, ended (the process exited first) and dropped.
@@ -346,6 +378,34 @@ class LayoutTest(unittest.TestCase):
         self.assertIn("\tBackgroundEnded: Signal<Session, BackgroundEnd>", lines)
         example = (APIS / "agents" / "examples" / "background-ended.luau").read_text(encoding="utf-8")
         self.assertIn('elseif done.Reason == "ended" then', example)
+        # hub.rs tell_origin sends one per TurnEnded and per Ended, then a
+        # drop: the doc gives that order, not "once per thread".
+        doc = " ".join(tags("agents/Agents.d.luau", "declare extern type Agents with")["BackgroundEnded"])
+        self.assertNotIn("once per thread", doc)
+        for words in ("Fires several times per thread", "turn_ended", "for each turn", "ended when its process exits",
+                      "then dropped if no chat"):
+            self.assertIn(words, doc)
+        self.assertIn("once for each turn that ends", example)
+
+    def test_read_only_grants_claim_no_more(self):
+        # The prompt shows the service's plain for every grant: a read-only
+        # grant must not read as if it could start, refuse, rename or read
+        # full text. Those claims live in the stronger scopes' plains.
+        stronger = {
+            "agents": ("read", "start", ("Starts", "with your account")),
+            "approvals": ("observe", "narrow", ("refuse", "make H7 ask")),
+            "chat": ("read", "write", ("Renames", "pins")),
+            "history": ("usage", "read", ("every stored chat", "including its text")),
+            "sessions": ("read", "drive", ("Sends", "stops")),
+            "git": ("read", "write", ("Adds", "removes")),
+        }
+        for key, (weak, strong, words) in stronger.items():
+            with self.subTest(key=key):
+                meta = tomllib.loads((APIS / key / "service.toml").read_text(encoding="utf-8"))
+                read_only = meta["plain"] + ": " + meta["scopes"][weak]["plain"]
+                for word in words:
+                    self.assertNotIn(word, read_only)
+                    self.assertIn(word, meta["scopes"][strong]["plain"])
 
     def test_batch_rows_have_their_own_id(self):
         # An open batch shows its row and its calls' rows at once.
@@ -683,6 +743,9 @@ class CheckMoreTest(unittest.TestCase):
             (LOG_TOML.replace('sensitivity = "basic"\n', 'sensitivity = "basic"\nstability = "beta"\n', 1), "stability 'beta'"),
             ('depends = ["Nope"]\n' + LOG_TOML, "depends on 'Nope'"),
             (LOG_TOML + '[params.hosts]\ntype = "urls"\nrequired = true\n', "[params.hosts] type 'urls'"),
+            # Not strings: reported, not a TypeError on the set lookup.
+            (LOG_TOML.replace('sensitivity = "basic"\n', 'sensitivity = "basic"\nstability = ["stable"]\n', 1), "stability ['stable']"),
+            (LOG_TOML + '[params.hosts]\ntype = {}\nrequired = true\n', "[params.hosts] type {}"),
             (LOG_TOML + '[params.hosts]\ntype = "hosts"\n', "[params.hosts] required must be"),
             (LOG_TOML + '[params.hosts]\ntype = "enum-list"\nrequired = true\n', "[params.hosts] values must be"),
             (LOG_TOML + '[params.hosts]\ntype = "hosts"\nrequired = true\nport = 1\n', "[params.hosts] has unknown key 'port'"),
@@ -716,6 +779,18 @@ class CheckMoreTest(unittest.TestCase):
                 write(self.root, "apis.toml", INDEX.replace('plugin = ["Log"]', f'plugin = ["Log", {bad!r}]'.replace("'", '"')))
                 self.assertProblem("[sets] plugin has", "not a service name")
                 self.assertEqual([svc.name for svc in apis_bundle.services(self.root)], ["UI", "Log"])
+
+    def test_case_only_clashes(self):
+        # Windows cannot hold both, so check() refuses them wherever they are.
+        # Windows cannot make them either: clashes() is checked on names.
+        self.assertEqual(apis_bundle.clashes(["View.d.luau", "view.d.luau", "UI.d.luau"], "apis/ui"),
+                         ["apis/ui/view.d.luau: differs from View.d.luau only in case, which Windows cannot hold"])
+        self.assertEqual(len(apis_bundle.clashes(["a.luau", "A.luau", "b.luau"], "apis/_fail")), 1)
+        self.assertEqual(apis_bundle.clashes(["a.luau", "b.luau"], "apis/ui/examples"), [])
+        if not (self.root / "UI").exists():  # a case-sensitive file system
+            write(self.root, "ui/examples/A.luau", "--!strict\n")
+            write(self.root, "ui/examples/a.luau", "--!strict\n")
+            self.assertProblem("apis/ui/examples/a.luau: differs from A.luau only in case")
 
     def test_definition_files_by_exact_name(self):
         # Windows globs case-insensitively; only lowercase .d.luau counts.
@@ -767,6 +842,15 @@ class BundleTest(unittest.TestCase):
         probe = apis_bundle.probe_test()
         for use in ("H7Test.new()", "describe(", "beforeEach(", "it(", "expect(", ".never:"):
             self.assertIn(use, probe)
+
+    def test_each_test_only_name_is_probed(self):
+        # A leaked describe would pass a probe that only looks for H7Test.
+        probes = dict(apis_bundle.test_only_probes(APIS))
+        for name in ("describe", "it", "beforeEach", "expect", "H7Test"):
+            self.assertEqual(probes[name], f"--!strict\nlocal _ = {name}\n")
+        for name in ("H7TestHarness", "FakeWindow", "Expectation"):
+            self.assertEqual(probes[name], f"--!strict\nlocal _: {name}? = nil\n")
+        self.assertNotIn("Session", probes)
 
 
 if __name__ == "__main__":

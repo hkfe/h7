@@ -4,7 +4,7 @@ version = "2.0.0"
 stability = "stable"
 set = "power"
 sensitivity = "powerful"
-plain = "Sees subagents and starts background threads"
+plain = "Subagents and background threads"
 # Today: Session:agents (h7-core agents.rs), h7.agents.start. To build: the
 # Task/Agent detection moves to the canonical ToolView in h7-backend
 # (audit 2a, top-10 #6).

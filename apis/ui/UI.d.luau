@@ -143,6 +143,10 @@ export type ScreenSpec = {
 	Id: string,
 	Title: CanBeState<string>?,
 	Keys: SurfaceKeys?,
+	--- True: any key closes the screen, a screen saver. That key goes
+	--- nowhere else: not to Keys, not to the action it is bound to. A card
+	--- shown over the screen still takes its own keys first.
+	AnyKeyCloses: boolean?,
 	Render: (scope: Scope, win: Window, props: any) -> Rendered,
 }
 
