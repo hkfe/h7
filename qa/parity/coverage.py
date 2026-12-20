@@ -1730,7 +1730,9 @@ def read_name_status(path, modified=None):
     gives it. Removed counts a deleted file, one whose type changed away
     from a regular file (to a link, say) and, with --raw, one emptied to
     nothing. With --raw, the other edited files go to the list `modified`
-    as (path, new blob), for blank_blobs. Raises DiffError on anything
+    as (path, new blob, path to count as removed), for blank_blobs: an
+    edited file as itself, a file renamed with edits as its old path (a
+    move within an area, cut down to comments, deletes the code too). Raises DiffError on anything
     else (a UTF-16 file from a PowerShell redirect: use `git diff --output
     FILE` there)."""
     # Bytes: no newline translation, and a name that is not UTF-8 still
@@ -1751,9 +1753,11 @@ def read_name_status(path, modified=None):
         paths = words[i + 1:i + 1 + count]
         if len(paths) != count or not all(paths):
             raise DiffError(f"a {status} entry without its paths")
-        new_mode, new_blob = (meta[1], meta[3]) if raw else ("", "")
+        new_mode, old_blob, new_blob = (meta[1], meta[2], meta[3]) if raw else ("", "", "")
         if status[0] == "R":
             renamed.append((paths[0], paths[1]))
+            if raw and modified is not None and new_blob != old_blob:
+                modified.append((paths[1], new_blob, paths[0]))
         elif status == "D":
             removed.append(paths[0])
         elif status == "T" and new_mode not in REGULAR_MODES:
@@ -1761,7 +1765,7 @@ def read_name_status(path, modified=None):
         elif status == "M" and new_blob in EMPTY_BLOBS:
             removed.append(paths[0])
         elif status == "M" and raw and modified is not None:
-            modified.append((paths[0], new_blob))
+            modified.append((paths[0], new_blob, paths[0]))
         i += 1 + count
     if any(words[i:]):
         raise DiffError("not git diff -z output: an empty entry before the end")
@@ -1794,11 +1798,11 @@ def no_code(path, body):
 
 
 def blank_blobs(modified, root):
-    """The paths among `modified` ((path, blob)) whose blob holds no code
+    """The paths among `modified` ((path, blob, ...)) whose blob holds no code
     (no_code), read with `git cat-file --batch` in `root`. Raises
     DiffError when git cannot read one, so an unread file does not pass
     as edited."""
-    blobs = sorted({blob for _, blob in modified})
+    blobs = sorted({blob for _, blob, *_ in modified})
     if not blobs:
         return set()
     try:
@@ -1816,7 +1820,7 @@ def blank_blobs(modified, root):
         body = out[end + 1:end + 1 + size]
         i = end + 2 + size
         bodies[blob] = body
-    return {path for path, blob in modified if no_code(path, bodies[blob])}
+    return {path for path, blob, *_ in modified if no_code(path, bodies[blob])}
 
 
 def read_base(path):
@@ -1881,7 +1885,7 @@ def main(argv=None):
             more = read_name_status(args.diff, modified)
             # A v1 file emptied but for whitespace and comments is deleted too.
             prefixes = [p for paths in v1_prefixes(base, ledger).values() for p in paths]
-            modified = [(path, blob) for path, blob in modified if under(path, prefixes)]
+            modified = [m for m in modified if under(m[0], prefixes)]
             blank = blank_blobs(modified, args.root)
             raw = is_raw_diff(args.diff)
         except DiffError as e:
@@ -1889,7 +1893,7 @@ def main(argv=None):
         if not raw:
             print(f"::warning title=parity::--diff {args.diff} is not `git diff --raw` output, so files "
                   "emptied to nothing are not checked: write it with `git diff --raw --no-abbrev -z -M`")
-        removed = removed + more[0] + [path for path, _ in modified if path in blank]
+        removed = removed + more[0] + [gone for path, _, gone in modified if path in blank]
         renamed = renamed + more[1]
     problems, ticked = check_pr(ledger, tests, read_text(args.body), removed, renamed,
                                 base, args.pr, args.merge)

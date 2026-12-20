@@ -1681,6 +1681,28 @@ class MainTest(RepoCase):
         code, out = self.workflow_step(clone, "push")
         self.assertEqual(code, 0, out)
 
+    def test_a_move_within_an_area_cut_down_to_comments_counts_as_deleting_it(self):
+        _, _, clone, run = self.origin_and_clone()
+        header = "".join(f"-- git plugin, line {i}\n" for i in range(20))
+        (clone / "plugin-registry/git/init.lua").write_text(header + "return {}\n", encoding="utf-8")
+        run("commit", "-qam", "header")
+        # Moved within the area, with its code cut (git sees a rename).
+        run("mv", "plugin-registry/git/init.lua", "plugin-registry/git/main.lua")
+        (clone / "plugin-registry/git/main.lua").write_text(header, encoding="utf-8")
+        run("commit", "-qam", "move")
+        diff = run("diff", "--raw", "--no-abbrev", "-z", "-M", "HEAD^1", "HEAD").stdout
+        self.assertIn(b" R0", diff)
+        code, out = self.workflow_step(clone, "push")
+        self.assertEqual(code, 1, out)
+        self.assertIn("plugin-registry/git/init.lua: deletes v1 code of area git", out)
+        # A move that keeps the code is not a deletion.
+        run("reset", "-q", "--hard", "HEAD^1")
+        run("mv", "plugin-registry/git/init.lua", "plugin-registry/git/main.lua")
+        (clone / "plugin-registry/git/main.lua").write_text(header + "return { v2 = true }\n", encoding="utf-8")
+        run("commit", "-qam", "move")
+        code, out = self.workflow_step(clone, "push")
+        self.assertEqual(code, 0, out)
+
     def test_a_file_of_comments_holds_no_code(self):
         for path, body, empty in [("a/init.lua", b"-- x\n--[==[ y ]==]\n", True),
                                   ("a/init.luau", b"--!strict\n-- x\n", True),

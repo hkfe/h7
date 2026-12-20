@@ -12,10 +12,15 @@ name: Parity
 # on every change: a deletion or a Parity line can come with any path. The
 # `parity` check is required next to `ci`. The release workflows push with
 # GITHUB_TOKEN, which starts no pull_request runs, so they start this one
-# with `gh workflow run` (workflow_dispatch), as they do ci.yml.
+# with `gh workflow run` (workflow_dispatch), as they do ci.yml; so must
+# the weekly staging-to-v2 sync once it exists (plan M0.8).
+#
+# Checks are not strict, so two pull requests can each pass and break the
+# ledger together: a push run after each merge catches that, on v2 too
+# (listed before the branch exists, so M0.8 cannot miss it).
 on:
   push:
-    branches: [staging, master]
+    branches: [staging, master, v2]
   pull_request:
     types: [opened, synchronize, reopened, edited]
   merge_group:
@@ -51,7 +56,7 @@ jobs:
       # way) read its description and diff against its base. A dispatch
       # first merges its branch into the base tip, as a pull request's
       # merge commit does, so rows the base gained after the branch was
-      # cut are not read as dropped. A push to staging or master diffs
+      # cut are not read as dropped. A push to staging, master or v2 diffs
       # the commit before the push with HEAD (every commit it brings, not
       # just the last), a merge queue group its base with HEAD, and, with
       # no description, both run as a branch merge (--merge). A branch merge (v2 into staging, the
