@@ -76,14 +76,16 @@ export class Burst {
     const due = this.deadline()
     if (due === undefined || now < due) return []
     const one = [...this.held].length === 1
+    const next = this.next
     const out = this.flush()
     const paste = out.find((input) => "paste" in input)
-    // A single key does not keep a paste going: typing one key at a time
-    // just after a paste goes on a paste once at most.
+    // A single key does not keep a paste going longer: typing one key at a
+    // time just after a paste goes on it only within the window of the
+    // last longer chunk. The console's next chunk (an Enter) still can.
     if (paste && "paste" in paste && !one) {
       this.pastedAt = now
       this.pastedFrom = paste.at
-    } else this.pastedAt = this.pastedFrom = undefined
+    } else if (!(paste && next)) this.pastedAt = this.pastedFrom = undefined
     return out
   }
 

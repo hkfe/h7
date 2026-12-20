@@ -28,7 +28,7 @@ const ACCENT: Style = { fg: "accent" }
  * One folder however it is spelled: on Windows `C:/repo/` is `C:\repo`, and
  * a share's `\\host` keeps its two separators; elsewhere only `/` separates.
  * Case does not count on Windows and macOS, as h7-history matches folders.
- * No folder is none.
+ * `.` and `..` parts go, as the server tidies a folder. No folder is none.
  */
 export function sameFolder(a: string, b: string, platform: string = process.platform): boolean {
   const windows = platform === "win32"
@@ -37,10 +37,24 @@ export function sameFolder(a: string, b: string, platform: string = process.plat
     let slashed = windows ? folder.replace(/[\\/]+/g, "/") : folder.replace(/\/+/g, "/")
     if (windows && /^[\\/]{2}[^\\/]/.test(folder)) slashed = `/${slashed}`
     if (caseless) slashed = slashed.toLowerCase()
+    slashed = tidy(slashed)
     // A root keeps its separator: `/` is not no folder.
     return /^([a-z]:)?\/$/i.test(slashed) ? slashed : slashed.replace(/\/$/, "")
   }
   return a !== "" && b !== "" && spell(a) === spell(b)
+}
+
+/** `slashed` without `.` and `..` parts; `..` at the root stays there. */
+function tidy(slashed: string): string {
+  const root = /^([a-z]:)?\/*/i.exec(slashed)![0]
+  const out: string[] = []
+  for (const part of slashed.slice(root.length).split("/")) {
+    if (part === "" || part === ".") continue
+    if (part !== "..") out.push(part)
+    else if (out.length > 0 && out.at(-1) !== "..") out.pop()
+    else if (root === "") out.push(part)
+  }
+  return root + out.join("/") || "."
 }
 
 /** The picker box, `columns` wide, showing at most `rows` entries. */

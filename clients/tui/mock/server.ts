@@ -245,7 +245,7 @@ export class MockServer {
       }
       case "session.open": {
         // As the server does: the thread by id, else the chat's, else a new one.
-        if (session) return this.attach(c, m.id, session)
+        if (session) return this.attach(c, m.id, session, m.full)
         const held = m.chat_id ? [...this.sessions.values()].find((x) => x.info.chat_id === m.chat_id) : undefined
         if (held) return this.attach(c, m.id, held)
         const stored = m.chat_id ? this.chats(m.cwd).find((chat) => chat.id === m.chat_id) : undefined
@@ -376,13 +376,14 @@ export class MockServer {
    * Puts `c` on `s`, as the server does: it leaves the thread it was on
    * (which ends if nobody used it), then gets the reply and the thread's
    * status and panel pieces. On it already: the reply alone, with no
-   * transcript. `after`, given before the reply goes, is written in the
-   * same chunk right after it (a test's live events).
+   * transcript, unless `full`. `after`, given before the reply goes, is
+   * written in the same chunk right after it (a test's live events).
    */
-  private attach(c: Connection, id: number, s: Session) {
-    const again = c.on === s.info.session_id
-    const left = again ? undefined : c.on
-    if (!again) {
+  private attach(c: Connection, id: number, s: Session, full = false) {
+    const on = c.on === s.info.session_id
+    const again = on && !full
+    const left = on ? undefined : c.on
+    if (!on) {
       c.on = s.info.session_id
       s.clients.add(c)
       s.info = { ...s.info, attached_clients: s.clients.size, rev: (s.info.rev ?? 0) + 1 }
@@ -398,7 +399,7 @@ export class MockServer {
     }
     lines.push(...(this.after.shift() ?? []).map((event) => this.played(s, event, c)))
     if (!c.socket.destroyed) c.socket.write(lines.map(encode).join(""))
-    if (!again) this.tell([s.info])
+    if (!on) this.tell([s.info])
     // After the reply, as the server does.
     if (left !== undefined) this.leave(c, left)
   }

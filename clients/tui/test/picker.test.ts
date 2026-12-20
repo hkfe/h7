@@ -112,9 +112,23 @@ test.if(process.platform === "win32")("a chat in the shown folder is `here`, how
   const at = (cwd: string): Chat => ({ id: cwd, title: cwd, cwd, updated_at: 0, pinned: false })
   const chats = [at("C:\\code\\repo.worktrees\\feat-x"), at("C:\\code\\repo.worktrees\\feat-x\\"), at("C:\\code\\feat-y")]
   const state = { kind: "chats" as const, picker: chatPicker(chats) }
-  const rows = pickerBox(state, "C:/code/repo.worktrees/feat-x", 80, 0).map((row) => plain(row))
-  const folders = rows.slice(1, 4).map((row) => row.slice(2, -2).trimEnd().split(/\s{2,}/).at(-2))
-  expect(folders).toEqual(["here", "here", "feat-y"])
+  for (const cwd of ["C:/code/repo.worktrees/feat-x", "C:\\code\\.\\repo.worktrees\\..\\repo.worktrees\\feat-x"]) {
+    const rows = pickerBox(state, cwd, 80, 0).map((row) => plain(row))
+    const folders = rows.slice(1, 4).map((row) => row.slice(2, -2).trimEnd().split(/\s{2,}/).at(-2))
+    expect(folders).toEqual(["here", "here", "feat-y"])
+  }
+})
+
+// The server ranks a window folder's chats first with `.` and `..` tidied away: they are `here` too.
+test.if(process.platform !== "win32")("a chat in the shown folder is `here`, with `.` and `..` in its spelling", () => {
+  const at = (cwd: string): Chat => ({ id: cwd, title: cwd, cwd, updated_at: 0, pinned: false })
+  const chats = [at("/code/work"), at("/code/work/"), at("/code/other")]
+  const state = { kind: "chats" as const, picker: chatPicker(chats) }
+  for (const cwd of ["/code/work", "/code/./work/../work"]) {
+    const rows = pickerBox(state, cwd, 80, 0).map((row) => plain(row))
+    const folders = rows.slice(1, 4).map((row) => row.slice(2, -2).trimEnd().split(/\s{2,}/).at(-2))
+    expect(folders).toEqual(["here", "here", "other"])
+  }
 })
 
 test("folders are the same as each system spells them", () => {
@@ -124,6 +138,15 @@ test("folders are the same as each system spells them", () => {
   expect(sameFolder("\\\\host\\share\\repo", "//HOST/share/repo/", "win32")).toBe(true)
   expect(sameFolder("\\\\host\\share\\repo", "\\host\\share\\repo", "win32")).toBe(false)
   expect(sameFolder("/work/a/", "/work/a", "linux")).toBe(true)
+  // `.` and `..` go, as the server tidies a folder; `..` at the root stays there.
+  expect(sameFolder("/work/../work", "/work", "linux")).toBe(true)
+  expect(sameFolder("/work/./a/b/..", "/work/a", "darwin")).toBe(true)
+  expect(sameFolder("/..", "/", "linux")).toBe(true)
+  expect(sameFolder("C:\\work\\..\\work\\.", "c:/work", "win32")).toBe(true)
+  expect(sameFolder("C:\\..", "C:\\", "win32")).toBe(true)
+  expect(sameFolder("\\\\host\\share\\x\\..\\repo", "//host/share/repo", "win32")).toBe(true)
+  expect(sameFolder("../a", "a", "linux")).toBe(false)
+  expect(sameFolder("/work/a/..", "/work/b/..", "linux")).toBe(true)
   // On Unix a backslash is part of a name, case counts, and `/` is a folder.
   expect(sameFolder("/work/a\\b", "/work/a/b", "linux")).toBe(false)
   expect(sameFolder("/Work/a", "/work/a", "linux")).toBe(false)

@@ -285,12 +285,14 @@ export class App {
    */
   private switchedAt = Number.NEGATIVE_INFINITY
   /**
-   * The open of a chat chosen in the picker, while it is on its way: Enter
-   * waits until it settles (shown, overtaken or failed). One number per
+   * A chat chosen in the picker, while it opens: Enter waits until its
+   * open settled (shown, overtaken or failed) and the window shows the
+   * thread the connection is on, or no open is on its way. One per
    * choice, so an earlier open that settles late does not end a later hold.
    */
-  private chosen: number | undefined
-  private chooses = 0
+  private chosen: { settled: boolean } | undefined
+  /** Opens on their way. */
+  private opening = 0
   /** The key being handled came while the guard held. */
   private held = false
   /** A clipboard image is being read; messages taken from the input so far. */
@@ -424,6 +426,16 @@ export class App {
   /** A chat chosen in the picker is still opening. */
   private get chatChosen(): boolean {
     return this.chosen !== undefined
+  }
+
+  /**
+   * Ends the hold of a chosen chat once its open settled, unless an open
+   * it overtook moved the connection to a thread the window does not show
+   * yet while another is still on its way (Enter would send to the thread left).
+   */
+  private release() {
+    const moving = this.opening > 0 && this.on !== undefined && this.on !== this.session?.session_id
+    if (this.chosen?.settled && !moving) this.chosen = undefined
   }
 
   /** The chat switches under the chat picker: the composer waits out the guard. */
@@ -914,8 +926,9 @@ export class App {
    * dropping twice. Only the latest attach shows its thread: one a later
    * attach overtook is not shown, and neither are its events.
    */
-  private async attach(request: Extract<Request, { type: "session.open" }>) {
+  private async attach(request: Extract<Request, { type: "session.open" }>, recovering = false) {
     const n = ++this.attaches
+    this.opening++
     try {
       await this.server.request(request, (reply) => {
         const id = reply.session.session_id
@@ -929,13 +942,18 @@ export class App {
     } catch (error) {
       // The latest open failed, but one it overtook moved the connection:
       // the thread shown may be gone, and sends to it would fail. The
-      // window shows the thread the connection is on, before the failure is told.
+      // window shows the thread the connection is on, before the failure is
+      // told. It dropped that thread's transcript and pieces: all of them
+      // again. Tried once: a failed try does not try again.
       const on = this.on
-      if (n === this.attaches && on !== undefined && on !== this.session?.session_id) {
+      if (!recovering && n === this.attaches && on !== undefined && on !== this.session?.session_id) {
         const cwd = this.threads.get(on)?.cwd || this.session?.cwd || this.cwd
-        await this.attach({ type: "session.open", session_id: on, cwd }).catch(() => undefined)
+        await this.attach({ type: "session.open", session_id: on, cwd, full: true }, true).catch(() => undefined)
       }
       throw error
+    } finally {
+      this.opening--
+      this.release()
     }
   }
 
@@ -1392,6 +1410,8 @@ export class App {
 
   /** Closes the picker; the next waiting pick, if any, opens. */
   private closePicker() {
+    // A list asked for again before it closed does not open it again.
+    if (this.picker?.kind === "chats") this.chatsAsked.clear()
     const next = this.picks.shift()
     this.picker = next ? this.titled(next) : undefined
   }
@@ -1434,10 +1454,14 @@ export class App {
   async openChatPicker() {
     // A chat chosen in the picker is opening: the list would be for the
     // chat left, and dropped once the chosen one shows.
-    if (this.chatChosen) return
+    if (this.chatChosen) return this.notice("Still opening the chat chosen; ctrl+r once it shows.")
     const ask = ++this.chatAsks
+    // Only the latest ask opens the picker: an earlier list that comes
+    // late does not reset one being filtered.
+    this.chatsAsked.clear()
     this.chatsAsked.add(ask)
-    // Dropped: a chat was chosen meanwhile, or the chat switched (each switch drops every ask).
+    // Dropped: a later ask, a chat chosen meanwhile, the picker closed, or
+    // the chat switched (each switch drops every ask).
     const stale = () => !this.chatsAsked.has(ask)
     try {
       const { chats } = await this.server.request({ type: "chats.list", cwd: this.here(), scope: "all" })
@@ -1534,9 +1558,9 @@ export class App {
     const form = top === undefined ? undefined : this.screens.get(top)?.form
     if (form && formPaste(form, text)) return this.changed()
     if (top !== undefined || this.viewing !== undefined) return
-    // Fast typing comes as a paste: a pick-list in its guard, or held while
+    // Fast typing comes as a paste: a pick-list in its guard when it began, or held while
     // a chosen chat opens, takes none of it, as with keys.
-    if (this.picker?.kind === "pick" && (this.guardLeft() > 0 || this.chatChosen)) return this.typed()
+    if (this.picker?.kind === "pick" && (this.guardLeft(at) > 0 || this.chatChosen)) return this.typed()
     // The rest of a paste meant for the chat picker, after a switch closed
     // it, also when it is handed on after the guard ended. It is typing: a
     // card or pick shown meanwhile waits on.
@@ -2115,7 +2139,7 @@ export class App {
         if (!chat) return
         // A second Enter waits, here and in the chat once it opens; the
         // hold ends however this open ends.
-        const chosen = ++this.chooses
+        const chosen = { settled: false }
         this.chosen = chosen
         this.chatsAsked.clear()
         // What is typed from now on is meant for the chat chosen: an earlier
@@ -2125,7 +2149,8 @@ export class App {
         this.open(chat.id, chat.cwd || this.cwd)
           .catch((error) => this.fail("could not open the chat", error))
           .finally(() => {
-            if (this.chosen === chosen) this.chosen = undefined
+            chosen.settled = true
+            this.release()
           })
         return
       }

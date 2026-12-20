@@ -503,8 +503,9 @@ test("Enter is not held once the chosen chat's open is overtaken by one that fai
   give(true)
   await waitFor(() => JSON.stringify(w!.app.transcript.items).includes("could not open the chat"), "the error")
   // The overtaken open moved the connection to chat-1 (the thread shown
-  // before is gone with it): the window shows where it is.
+  // before is gone with it): the window shows where it is, with its history.
   expect(w.app.session?.chat_id).toBe("chat-1")
+  expect(JSON.stringify(w.app.transcript.items)).toContain("What is in this folder?")
   expect((w.app as unknown as { on?: string }).on).toBe(w.app.session!.session_id)
   w.advance(GUARD_MS)
   press(w.app, "enter")
@@ -512,6 +513,89 @@ test("Enter is not held once the chosen chat's open is overtaken by one that fai
   expect(sends()[0]).toMatchObject({ session_id: w.app.session!.session_id, text: "draft" })
   await waitFor(() => w!.app.transcript.items.some((item) => item.kind === "assistant"), "the reply")
   expect(JSON.stringify(w.app.transcript.items)).not.toContain("could not send")
+})
+
+/** Holds the window's opens of chats `ids` until each is given: true lets it go, false fails it. */
+function gateOpens(w: World, ids: string[]): (id: string, ok: boolean) => void {
+  const request = w.client.request.bind(w.client)
+  const gates = new Map<string, { given: Promise<boolean>; give: (ok: boolean) => void }>()
+  for (const id of ids) {
+    let give!: (ok: boolean) => void
+    const given = new Promise<boolean>((resolve) => {
+      give = resolve
+    })
+    gates.set(id, { given, give })
+  }
+  w.client.request = (async (...args: Parameters<typeof request>) => {
+    const message = args[0]
+    const gate = message.type === "session.open" && message.chat_id ? gates.get(message.chat_id) : undefined
+    if (gate && !(await gate.given)) throw new Error("chat not found")
+    return request(...args)
+  }) as typeof w.client.request
+  return (id, ok) => gates.get(id)!.give(ok)
+}
+
+/** Chooses the first chat in the picker, then a script opens `other` before it comes back. */
+async function chooseThenOpen(w: World, other: string, asked: string[]) {
+  w.app.composer.set("draft")
+  press(w.app, ctrl("r"))
+  await waitFor(() => w.app.picker !== undefined, "the picker")
+  press(w.app, "enter")
+  w.server.ui({ kind: "action", name: "open_chat", arg: other })
+  await waitFor(() => asked.includes(other), "the second open")
+}
+
+// The chosen chat's open settled (overtaken) while the script's was on its
+// way: Enter sent what was typed for the chosen chat to the one left.
+test("Enter waits while the window shows a thread the connection left", async () => {
+  w = await world()
+  const sends = () => w!.server.received.filter((m) => m.type === "session.send")
+  const gate = gateOpens(w, ["chat-1", "no-such-chat"])
+  const asked: string[] = []
+  watchOpens(w, asked)
+  const left = w.app.session!.session_id
+  await chooseThenOpen(w, "no-such-chat", asked)
+  gate("chat-1", true)
+  const on = () => (w!.app as unknown as { on?: string }).on
+  await waitFor(() => on() !== left, "the overtaken open")
+  await Bun.sleep(20)
+  expect(w.app.session?.session_id).toBe(left)
+  type(w.app, " for chat-1")
+  w.advance(GUARD_MS)
+  press(w.app, "enter")
+  await Bun.sleep(20)
+  expect(sends()).toEqual([])
+  gate("no-such-chat", true)
+  await waitFor(() => JSON.stringify(w!.app.transcript.items).includes("could not open the chat"), "the error")
+  expect(w.app.session?.chat_id).toBe("chat-1")
+  w.advance(GUARD_MS)
+  press(w.app, "enter")
+  await waitFor(() => sends().length === 1, "the send")
+  expect(sends()[0]).toMatchObject({ session_id: on(), text: "draft for chat-1" })
+})
+
+// The window's open of the thread the connection is on failed too, and
+// that failure started another, without end.
+test("a failed reopen after a failed open is not tried again", async () => {
+  w = await world()
+  const gate = gateOpens(w, ["chat-1", "no-such-chat"])
+  const request = w.client.request.bind(w.client)
+  w.client.request = ((...args: Parameters<typeof request>) => {
+    if (args[0].type === "session.open" && args[0].session_id) return Promise.reject(new Error("server busy"))
+    return request(...args)
+  }) as typeof w.client.request
+  const asked: string[] = []
+  const opens = watchOpens(w, asked)
+  await chooseThenOpen(w, "no-such-chat", asked)
+  gate("chat-1", true)
+  gate("no-such-chat", true)
+  await waitFor(() => JSON.stringify(w!.app.transcript.items).includes("could not open the chat"), "the error")
+  await Bun.sleep(50)
+  // The chosen chat, the script's and one reopen.
+  expect(opens).toHaveLength(3)
+  expect(JSON.stringify(w.app.transcript.items).match(/could not open the chat/g)).toHaveLength(1)
+  // The open that failed first is the one told.
+  expect(JSON.stringify(w.app.transcript.items)).toContain("no chat no-such-chat")
 })
 
 // Choosing closed the picker, and the guard of a switch before it dropped
@@ -546,6 +630,8 @@ test("Ctrl+R while a chosen chat opens asks for no list", async () => {
   await waitFor(() => w!.app.picker !== undefined, "the picker")
   press(w.app, "enter")
   press(w.app, ctrl("r"))
+  // It says why nothing opens.
+  expect(JSON.stringify(w.app.transcript.items)).toContain("Still opening the chat chosen")
   give(true)
   await waitFor(() => w!.app.session?.chat_id === "chat-1", "the chat")
   await Bun.sleep(20)
@@ -553,6 +639,36 @@ test("Ctrl+R while a chosen chat opens asks for no list", async () => {
   expect(w.app.picker).toBeUndefined()
   type(w.app, " do not")
   expect(w.app.composer.text()).toBe("draft do not")
+})
+
+// Every ask stayed good until a switch or a choice: a late list reset the
+// picker being filtered, or opened again one closed with Esc.
+test("a chat list asked for before the latest does not replace or reopen the picker", async () => {
+  w = await world()
+  const request = w.client.request.bind(w.client)
+  const late: (() => void)[] = []
+  let asks = 0
+  w.client.request = (async (...args: Parameters<typeof request>) => {
+    // The first and third lists come late.
+    if (args[0].type === "chats.list" && args[0].scope === "all" && ++asks % 2 === 1) {
+      await new Promise<void>((resolve) => late.push(resolve))
+    }
+    return request(...args)
+  }) as typeof w.client.request
+  press(w.app, ctrl("r"))
+  press(w.app, ctrl("r"))
+  await waitFor(() => w!.app.picker?.kind === "chats", "the picker")
+  type(w.app, "fix")
+  late.shift()!()
+  await Bun.sleep(30)
+  expect(w.app.picker?.picker.filter).toBe("fix")
+  // A script's resume while it is open, then Esc.
+  void w.app.openChatPicker()
+  await waitFor(() => late.length === 1, "the third ask")
+  press(w.app, "escape")
+  late.shift()!()
+  await Bun.sleep(30)
+  expect(w.app.picker).toBeUndefined()
 })
 
 // Asks were told apart by the thread only: a list asked for before a

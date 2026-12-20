@@ -9,7 +9,7 @@ export const MIN_PROTOCOL = 6
 export type ClientMessage =
   | { "type": "hello", id: number, protocol: number, client: string, version: string, nonce?: string, min_protocol?: number, declaration?: ClientDeclaration }
   | { "type": "chats.list", id: number, cwd: string, scope: Scope }
-  | { "type": "session.open", id: number, session_id?: string, chat_id?: string, cwd: string }
+  | { "type": "session.open", id: number, session_id?: string, chat_id?: string, cwd: string, full?: boolean }
   | { "type": "session.detach", id: number, session_id: string }
   | { "type": "session.close", id: number, session_id: string }
   | { "type": "session.send", id: number, session_id: string, text: string, attachments?: Array<Attachment> }

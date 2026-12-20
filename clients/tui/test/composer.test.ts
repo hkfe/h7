@@ -288,6 +288,21 @@ describe("paste detection", () => {
     expect(burst.tick(flushed + 500)).toEqual([{ paste: "d", at: 0 }])
   })
 
+  // A one-key chunk that went on a paste ended its window: the console's
+  // Enter after it sent the paste's first lines (Windows, no bracketed paste).
+  test("a one-key chunk of a paste keeps the paste's window for the next", () => {
+    const burst = new Burst()
+    for (const [at, c] of [[0, "a"], [1, "b"], [2, "c"]] as const) burst.key(char(c), at)
+    expect(burst.tick(82)).toEqual([{ paste: "abc", at: 0 }])
+    burst.key(char("d"), 90)
+    expect(burst.tick(102)).toEqual([{ paste: "d", at: 0 }])
+    expect(burst.key(key("enter"), 115)).toEqual([])
+    expect(burst.tick(500)).toEqual([{ paste: "\r", at: 0 }])
+    // The window is not stretched: an Enter later than it after the paste sends.
+    burst.key(char("e"), 520)
+    expect(burst.key(key("enter"), 600)).toEqual([{ key: char("e"), at: 520 }, { key: key("enter") }])
+  })
+
   // Each typed key re-armed the paste: letters 120 ms apart all took the
   // first paste's time, and a switch guard dropped every one.
   test("keys typed one at a time after a paste go on it once at most", () => {

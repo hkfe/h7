@@ -43,6 +43,7 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
             session_id,
             chat_id,
             cwd,
+            full,
             ..
         } => {
             let target = Target {
@@ -50,7 +51,7 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
                 chat_id,
                 cwd: PathBuf::from(cwd),
             };
-            if let Err((code, message)) = hub.attach(conn, target, id) {
+            if let Err((code, message)) = hub.attach(conn, target, id, full) {
                 conn.error(Some(id), code, message);
             }
             return Flow::Continue;
