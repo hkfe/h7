@@ -15,7 +15,7 @@
 //! - `H7_TEST_SEED`: a number; [`seed_for`] mixes it with a name.
 //!
 //! Points: `kept.write`, `kept.rename`, `home.write`, `log.write`, `request.panic`,
-//! `conn.write`, `launch.lookup`.
+//! `conn.write`, `launch.lookup`, `agents.start`.
 
 use std::collections::HashMap;
 use std::io;

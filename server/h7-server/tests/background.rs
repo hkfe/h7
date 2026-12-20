@@ -341,6 +341,124 @@ mod testkit {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     }
+
+    const DRIVER: &str = r#"--! permissions: agents, sessions
+    h7.command("bg", "Start", function(args, ctx)
+      local what, cwd = args:match("^(%a+) (.*)$")
+      h7.agents.start({ cwd = cwd, prompt = "fix it", name = "dispatch #11" },
+        function(result, ctx)
+          local session = h7.session(result.session_id)
+          if what == "send" then session:send("second") else session:interrupt() end
+          ctx.notify("started " .. result.session_id)
+        end)
+    end)
+    h7.command("ping", "Ping", function(args, ctx) ctx.notify("pong") end)"#;
+
+    /// Starts `DRIVER` (allowed to start and drive sessions), runs
+    /// `bg <what>` and lets the paused `agents.start` go once it is
+    /// reached: the work folder, and the notice the run ends with.
+    async fn drive_a_paused_start(
+        server: &Server,
+        what: &str,
+    ) -> (std::path::PathBuf, tokio::task::JoinHandle<String>) {
+        let config = server.home.join("config.toml");
+        let text = fs::read_to_string(&config).unwrap();
+        let allowed = "[plugins.allowed]\nstarter = [\"agents\", \"sessions\"]\n";
+        fs::write(&config, format!("{text}{allowed}")).unwrap();
+        let scripts = server.home.join("scripts");
+        fs::create_dir_all(&scripts).unwrap();
+        fs::write(scripts.join("starter.luau"), DRIVER).unwrap();
+        let here = server.temp.path().join("here");
+        fs::create_dir_all(&here).unwrap();
+        let mut client = server.client().await;
+        let ping = json!({"type":"command.run","cwd":here,"name":"ping","args":""});
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while client.request(ping.clone()).await.unwrap()["handled"] != true {
+            assert!(Instant::now() < deadline, "the script was not loaded");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let work = server.folder("work", "tool.jsonl");
+        let args = format!("{what} {}", work.display());
+        let run = json!({"type":"command.run","cwd":here,"name":"bg","args":args});
+        // The start waits for its launch thread: so does the run.
+        let started = tokio::spawn(async move {
+            client.request(run).await.unwrap();
+            loop {
+                let text = notice(&mut client).await;
+                if text != "pong" {
+                    return text;
+                }
+            }
+        });
+        reach(server, "agents.start").await;
+        fs::write(server.home.join("chaos.agents.start.go"), "").unwrap();
+        (work, started)
+    }
+
+    /// Waits until the paused chaos `point` is reached.
+    async fn reach(server: &Server, point: &str) {
+        let reached = server.home.join(format!("chaos.{point}.reached"));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !reached.exists() {
+            assert!(Instant::now() < deadline, "{point} was never reached");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// The notice the run ended with.
+    async fn heard(started: tokio::task::JoinHandle<String>) -> String {
+        let text = tokio::time::timeout(Duration::from_secs(10), started)
+            .await
+            .expect("the plugin heard it started")
+            .unwrap();
+        assert!(text.starts_with("started s"), "{text}");
+        text
+    }
+
+    // The id went back before the launch held the session: a message the
+    // plugin sent at once could go first, and an interrupt did nothing.
+    #[tokio::test]
+    async fn a_message_sent_as_a_background_session_starts_comes_after_its_prompt() {
+        let server = Server::start_with(&[("H7_CHAOS", "agents.start=pause:1")]);
+        let (work, started) = drive_a_paused_start(&server, "send").await;
+        heard(started).await;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let log = fs::read_to_string(work.join("fake-claude.log")).unwrap_or_default();
+            if let (Some(first), Some(second)) = (log.find("fix it"), log.find("second")) {
+                assert!(first < second, "{log}");
+                break;
+            }
+            assert!(Instant::now() < deadline, "{log}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn an_interrupt_as_a_background_session_starts_stops_its_launch() {
+        let chaos = "agents.start=pause:1,launch.lookup=pause:1";
+        let server = Server::start_with(&[("H7_CHAOS", chaos)]);
+        let (work, started) = drive_a_paused_start(&server, "stop").await;
+        reach(&server, "launch.lookup").await;
+        // The plugin interrupted while the launch looks for claude.
+        heard(started).await;
+        fs::write(server.home.join("chaos.launch.lookup.go"), "").unwrap();
+        let mut client = server.client().await;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let list = client
+                .request(json!({"type":"sessions.list"}))
+                .await
+                .unwrap();
+            if list["sessions"] == json!([]) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{list}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let log = fs::read_to_string(work.join("fake-claude.log")).unwrap_or_default();
+        assert!(!log.contains("fix it"), "{log}");
+    }
 }
 
 const DROPPED: &str = r#"--! permissions: agents

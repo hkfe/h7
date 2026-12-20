@@ -608,6 +608,33 @@ impl Session {
     /// Sends a user message with images (see [`Session::send`]).
     pub fn send_with(&self, text: &str, images: &[Image]) -> io::Result<()> {
         let _transition = self.transition();
+        self.send_held(text, images)
+    }
+
+    /// Sends a session's first message: `held` runs once the launch lock
+    /// is held and the launch counts as started, so a message sent after
+    /// it comes second and an interrupt after it stops the launch.
+    pub fn send_first(&self, text: &str, held: impl FnOnce()) -> io::Result<()> {
+        let _transition = self.transition();
+        {
+            let mut state = self.state();
+            if state.claude.is_none() {
+                state.starting.get_or_insert(false);
+            }
+        }
+        held();
+        let sent = self.send_held(text, &[]);
+        if sent.is_err() {
+            let mut state = self.state();
+            if state.claude.is_none() {
+                state.starting = None;
+            }
+        }
+        sent
+    }
+
+    /// [`Session::send_with`], with the launch lock held.
+    fn send_held(&self, text: &str, images: &[Image]) -> io::Result<()> {
         let closed = || io::Error::new(io::ErrorKind::NotConnected, "the session is closed");
         // A sleeping session reads its chat again first.
         self.wake_held()?;
@@ -919,7 +946,9 @@ impl Session {
     fn start<'a>(&'a self, mut state: MutexGuard<'a, State>) -> io::Result<MutexGuard<'a, State>> {
         let inputs = state.env_inputs();
         let trust = state.trust.clone();
-        state.starting = Some(false);
+        // Marked already by [`Session::send_first`], where an interrupt
+        // may have come.
+        state.starting.get_or_insert(false);
         drop(state);
         let found = self.find_program(inputs, trust);
         let mut state = self.state();
