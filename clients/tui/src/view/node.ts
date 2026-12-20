@@ -1,0 +1,442 @@
+// The generic renderer for plugin views (protocol 8): one renderer for
+// all plugin UI. A view is a tree of nodes, `{t, k?, p, c?}`; here it
+// becomes lines a given number of columns wide, and a map of where each
+// node landed, so a click or Enter can be sent back as a `view.event`
+// naming the node by its path of child indices.
+//
+// This draws the layout components and Text. A component it does not
+// draw, or one the client did not declare, is drawn as its `fallback`
+// text, its own `text`, or its children's text. Props arrive from a
+// plugin, so every one is checked: a wrong type is ignored, never thrown
+// on. Colours are theme tokens (palette names); a `#rrggbb` is ignored.
+
+import type { Anim, ClientMessage, ViewColor, ViewEventKind, ViewNode } from "../protocol"
+import { type Align, type Claim, type Grid, align, blit, distribute, fromLines, grid, toLines, under } from "./layout"
+import { type Line, type Style, clip, cutTo, oneRow, span, width, wrap } from "./text"
+
+/** What this renderer draws. */
+export const COMPONENTS: readonly string[] = ["Text", "Row", "Column", "Stack", "Box", "Spacer"]
+
+export interface RenderOptions {
+  /** Exactly this many rows: cut or padded. Without it, as many as the view needs. */
+  rows?: number
+  /** The components the client declared; the rest fall back. Default `COMPONENTS`. */
+  components?: readonly string[]
+  /** `none` draws colour tokens as bold or dim. Default `truecolor`. */
+  color?: ViewColor
+}
+
+/** Where a node landed: its path of child indices from the root, and its cells. */
+export interface Hit {
+  path: number[]
+  x: number
+  y: number
+  w: number
+  h: number
+}
+
+export interface Rendered {
+  /** Each exactly `columns` wide. */
+  lines: Line[]
+  columns: number
+  /** Every drawn node, parents before their children, lower layers first. */
+  hits: Hit[]
+}
+
+interface Ctx {
+  known: ReadonlySet<string>
+  mono: boolean
+}
+
+interface Drawn {
+  g: Grid
+  hits: Hit[]
+}
+
+/** `tree` drawn `columns` wide. */
+export function renderView(tree: ViewNode, columns: number, options: RenderOptions = {}): Rendered {
+  const ctx: Ctx = { known: new Set(options.components ?? COMPONENTS), mono: options.color === "none" }
+  columns = Math.max(0, Math.floor(columns))
+  if (!visible(tree)) return { lines: [], columns, hits: [] }
+  const rows = options.rows === undefined ? undefined : Math.max(0, Math.floor(options.rows))
+  const { g, hits } = draw(tree, [], columns, rows, ctx)
+  return { lines: toLines(g), columns, hits }
+}
+
+/** The path of the deepest node drawn at column `x`, row `y`; the top layer wins. */
+export function nodeAt(view: Rendered, x: number, y: number): number[] | undefined {
+  let found: Hit | undefined
+  for (const hit of view.hits) {
+    if (x < hit.x || x >= hit.x + hit.w || y < hit.y || y >= hit.y + hit.h) continue
+    if (!found || hit.path.length >= found.path.length) found = hit
+  }
+  return found?.path
+}
+
+/** A `view.event` request, without the `id` the connection gives it. */
+export type ViewEventRequest = Omit<Extract<ClientMessage, { type: "view.event" }>, "id">
+
+/** The `view.event` for what the user did to node `node` of a view drawn at `rev`. */
+export function viewEvent(view: string, rev: number, node: number[], event: ViewEventKind, value?: unknown): ViewEventRequest {
+  return value === undefined ? { type: "view.event", view, node, event, rev } : { type: "view.event", view, node, event, value, rev }
+}
+
+// Props
+
+type Props = Record<string, unknown>
+
+function props(node: ViewNode): Props {
+  const p = (node as { p?: unknown }).p
+  return p !== null && typeof p === "object" && !Array.isArray(p) ? (p as Props) : {}
+}
+
+function children(node: ViewNode): ViewNode[] {
+  const c = (node as { c?: unknown }).c
+  return Array.isArray(c) ? (c.filter((x) => x !== null && typeof x === "object") as ViewNode[]) : []
+}
+
+function component(node: ViewNode): string {
+  return typeof node.t === "string" ? node.t : ""
+}
+
+const num = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) ? v : undefined)
+const cells = (v: unknown): number => Math.max(0, Math.floor(num(v) ?? 0))
+const flag = (v: unknown): boolean => v === true
+
+function str(v: unknown): string | undefined {
+  if (typeof v === "string") return v
+  if (typeof v === "number" && Number.isFinite(v)) return String(v)
+  return undefined
+}
+
+function alignOf(v: unknown): Align | undefined {
+  return v === "start" || v === "center" || v === "end" ? v : undefined
+}
+
+function visible(node: ViewNode): boolean {
+  return props(node).visible !== false
+}
+
+type Length = number | "fill" | "fit" | undefined
+
+function length(v: unknown): Length {
+  if (v === "fill" || v === "fit") return v
+  const n = num(v)
+  return n === undefined ? undefined : Math.max(0, Math.floor(n))
+}
+
+/** A palette name: a theme token, never a colour value. */
+const TOKEN = /^[a-z][a-z0-9_]{0,31}$/
+
+function token(v: unknown): string | undefined {
+  return typeof v === "string" && TOKEN.test(v) ? v : undefined
+}
+
+/** Tokens a client without colour draws bold, and ones it draws dim. */
+const LOUD = new Set(["accent", "accent_dim", "heading", "strong", "err", "fail", "warn", "gold", "user_mark", "t0", "t0b"])
+const QUIET = new Set(["t2", "t3", "t4", "dim", "faint", "hair", "lnum", "think_txt", "err_dim"])
+
+/** A Text's style from its props: colours by token; for a client without colour, bold or dim by role. */
+export function textStyle(p: Props, color?: ViewColor): Style | undefined {
+  const out: Style = {}
+  const fg = token(p.color)
+  const bg = token(p.bg)
+  if (color === "none") {
+    if (fg && LOUD.has(fg)) out.bold = true
+    if (fg && QUIET.has(fg)) out.dim = true
+  } else {
+    if (fg) out.fg = fg
+    if (bg) out.bg = bg
+  }
+  if (flag(p.bold)) out.bold = true
+  if (flag(p.dim)) out.dim = true
+  if (flag(p.italic)) out.italic = true
+  if (flag(p.underline)) out.underline = true
+  const anim = animOf(p.anim)
+  if (anim) out.anim = anim
+  return Object.keys(out).length > 0 ? out : undefined
+}
+
+function animOf(v: unknown): Anim | undefined {
+  if (typeof v === "string" && v) return { preset: v }
+  if (v !== null && typeof v === "object" && !Array.isArray(v)) return v as Anim
+  return undefined
+}
+
+// Fallbacks
+
+/** What a client draws for a node it cannot: its `fallback`, its own `text`, or its children's text. */
+export function fallbackText(node: ViewNode): string {
+  const p = props(node)
+  const own = str(p.fallback) ?? str(p.text)
+  if (own !== undefined) return own
+  return children(node)
+    .filter(visible)
+    .map(fallbackText)
+    .filter((t) => t !== "")
+    .join(" ")
+}
+
+/** The component a node is drawn as: its own, or `""` for its fallback text. */
+function kind(node: ViewNode, ctx: Ctx): string {
+  const t = component(node)
+  return COMPONENTS.includes(t) && ctx.known.has(t) ? t : ""
+}
+
+// Measuring
+
+/** The columns `node` wants: its natural width. */
+export function measure(node: ViewNode, options: RenderOptions = {}): number {
+  return natural(node, { known: new Set(options.components ?? COMPONENTS), mono: options.color === "none" })
+}
+
+function natural(node: ViewNode, ctx: Ctx): number {
+  if (!visible(node)) return 0
+  const p = props(node)
+  const fixed = length(p.width)
+  if (typeof fixed === "number") return fixed
+  const kids = children(node).filter(visible)
+  switch (kind(node, ctx)) {
+    case "Text":
+      return textWidth(str(p.text) ?? "")
+    case "Spacer":
+      return 0
+    case "Row": {
+      const widths = kids.map((c) => natural(c, ctx))
+      return widths.reduce((a, b) => a + b, 0) + cells(p.gap) * Math.max(0, kids.length - 1)
+    }
+    case "Column":
+    case "Stack":
+      return Math.max(0, ...kids.map((c) => natural(c, ctx)))
+    case "Box": {
+      const { edge, pad } = boxFrame(p)
+      const inner = Math.max(0, ...kids.map((c) => natural(c, ctx)))
+      const title = str(p.title)
+      // `╭─ title ─╮`: the title and six cells of border.
+      const top = title ? textWidth(title) + 6 : 0
+      return Math.max(inner + 2 * edge + 2 * pad, top)
+    }
+    default:
+      return textWidth(fallbackText(node))
+  }
+}
+
+function textWidth(text: string): number {
+  return Math.max(0, ...text.split("\n").map((l) => width(oneRow(l))))
+}
+
+// Drawing
+
+/** `node` drawn `w` wide, and `h` rows high when given (else as high as it needs). */
+function draw(node: ViewNode, path: number[], w: number, h: number | undefined, ctx: Ctx): Drawn {
+  const p = props(node)
+  const own: Hit = { path, x: 0, y: 0, w, h: 0 }
+  let out: Drawn
+  switch (kind(node, ctx)) {
+    case "Text":
+      out = drawText(str(p.text) ?? "", p, w, h, ctx)
+      break
+    case "Spacer":
+      out = { g: grid(w, h ?? 0), hits: [] }
+      break
+    case "Row":
+      out = drawRow(node, path, w, h, ctx)
+      break
+    case "Column":
+      out = drawColumn(node, path, w, h, ctx)
+      break
+    case "Stack":
+      out = drawStack(node, path, w, h, ctx)
+      break
+    case "Box":
+      out = drawBox(node, path, w, h, ctx)
+      break
+    default:
+      out = drawText(fallbackText(node), p, w, h, ctx)
+  }
+  own.h = out.g.rows.length
+  return { g: out.g, hits: [own, ...out.hits] }
+}
+
+function drawText(text: string, p: Props, w: number, h: number | undefined, ctx: Ctx): Drawn {
+  const style = textStyle(p, ctx.mono ? "none" : undefined)
+  const mode = p.overflow === "wrap" || p.overflow === "clip" ? p.overflow : "ellipsis"
+  const rows: Line[] = []
+  for (const part of text.split("\n")) {
+    const line = [span(oneRow(part), style)]
+    if (w <= 0) rows.push([])
+    else if (mode === "wrap") rows.push(...wrap(line, w))
+    else if (mode === "clip") rows.push(clip(line, w))
+    else rows.push([span(cutTo(part, w), style)])
+  }
+  const height = h ?? rows.length
+  const g = fromLines(rows.slice(0, height), w)
+  while (g.rows.length < height) g.rows.push(new Array(g.w).fill(undefined))
+  // A background covers the Text's whole room, not just its characters.
+  if (style?.bg) under(g, { bg: style.bg })
+  return { g, hits: [] }
+}
+
+/** A child, with its index among all children (the path counts the hidden ones too). */
+type Child = { node: ViewNode; index: number }
+
+function shown(node: ViewNode): Child[] {
+  return children(node)
+    .map((n, index) => ({ node: n, index }))
+    .filter((c) => visible(c.node))
+}
+
+/** A child's claim on its parent's main axis: a fixed size, a share (`fill`, `grow`), or what it wants. */
+function claim(c: ViewNode, size: Length, want: () => number, ctx: Ctx): Claim {
+  const grow = Math.max(0, num(props(c).grow) ?? (kind(c, ctx) === "Spacer" ? 1 : 0))
+  if (typeof size === "number") return { base: size, grow: 0 }
+  if (size === "fill") return { base: 0, grow: Math.max(1, grow) }
+  return { base: want(), grow }
+}
+
+function place(into: Drawn, child: Drawn, x: number, y: number): void {
+  blit(into.g, child.g, x, y)
+  const h = into.g.rows.length
+  for (const hit of child.hits) {
+    const hx = hit.x + x
+    const hy = hit.y + y
+    const x0 = Math.max(0, hx)
+    const y0 = Math.max(0, hy)
+    const x1 = Math.min(into.g.w, hx + hit.w)
+    const y1 = Math.min(h, hy + hit.h)
+    if (x1 > x0 && y1 > y0) into.hits.push({ path: hit.path, x: x0, y: y0, w: x1 - x0, h: y1 - y0 })
+  }
+}
+
+function drawRow(node: ViewNode, path: number[], w: number, h: number | undefined, ctx: Ctx): Drawn {
+  const p = props(node)
+  const kids = shown(node)
+  const gap = cells(p.gap)
+  const gaps = gap * Math.max(0, kids.length - 1)
+  const widths = distribute(
+    kids.map((c) => claim(c.node, length(props(c.node).width), () => natural(c.node, ctx), ctx)),
+    w - gaps,
+  )
+  const drawn = kids.map((c, i) => {
+    const ch = length(props(c.node).height)
+    const rows = typeof ch === "number" ? ch : ch === "fill" ? h : undefined
+    return draw(c.node, [...path, c.index], widths[i]!, rows, ctx)
+  })
+  const height = h ?? Math.max(0, ...drawn.map((d) => d.g.rows.length))
+  const out: Drawn = { g: grid(w, height), hits: [] }
+  let x = 0
+  drawn.forEach((d, i) => {
+    place(out, d, x, align(alignOf(p.align), height, d.g.rows.length))
+    x += widths[i]! + gap
+  })
+  return out
+}
+
+/** How wide a child of a Column or Stack is drawn: its Width, else all the room (or what it wants, when aligned). */
+function crossWidth(c: ViewNode, w: number, how: Align | undefined, ctx: Ctx): number {
+  const size = length(props(c).width)
+  if (typeof size === "number") return Math.min(size, w)
+  if (size === "fill") return w
+  if (size === "fit" || (how !== undefined && how !== "start")) return Math.min(natural(c, ctx), w)
+  return w
+}
+
+function drawColumn(node: ViewNode, path: number[], w: number, h: number | undefined, ctx: Ctx): Drawn {
+  const p = props(node)
+  const how = alignOf(p.align)
+  return stackRows(shown(node), path, w, h, cells(p.gap), how, ctx)
+}
+
+/** Children top to bottom; with `h` given, growers share the spare rows and the rest is cut. */
+function stackRows(kids: Child[], path: number[], w: number, h: number | undefined, gap: number, how: Align | undefined, ctx: Ctx): Drawn {
+  const widths = kids.map((c) => crossWidth(c.node, w, how, ctx))
+  const first = kids.map((c, i) => {
+    const size = length(props(c.node).height)
+    return draw(c.node, [...path, c.index], widths[i]!, typeof size === "number" ? size : undefined, ctx)
+  })
+  const gaps = gap * Math.max(0, kids.length - 1)
+  let drawn = first
+  let heights = first.map((d) => d.g.rows.length)
+  if (h !== undefined) {
+    heights = distribute(
+      kids.map((c, i) => claim(c.node, length(props(c.node).height), () => first[i]!.g.rows.length, ctx)),
+      h - gaps,
+    )
+    drawn = kids.map((c, i) => (heights[i] === first[i]!.g.rows.length ? first[i]! : draw(c.node, [...path, c.index], widths[i]!, heights[i], ctx)))
+  }
+  const total = h ?? heights.reduce((a, b) => a + b, 0) + gaps
+  const out: Drawn = { g: grid(w, total), hits: [] }
+  let y = 0
+  drawn.forEach((d, i) => {
+    place(out, d, align(how, w, widths[i]!), y)
+    y += heights[i]! + gap
+  })
+  return out
+}
+
+function drawStack(node: ViewNode, path: number[], w: number, h: number | undefined, ctx: Ctx): Drawn {
+  const how = alignOf(props(node).align)
+  const drawn = shown(node).map((c) => {
+    const cw = crossWidth(c.node, w, how, ctx)
+    const size = length(props(c.node).height)
+    const rows = typeof size === "number" ? size : size === "fill" ? h : undefined
+    return { d: draw(c.node, [...path, c.index], cw, rows, ctx), cw }
+  })
+  const height = h ?? Math.max(0, ...drawn.map(({ d }) => d.g.rows.length))
+  const out: Drawn = { g: grid(w, height), hits: [] }
+  for (const { d, cw } of drawn) place(out, d, align(how, w, cw), 0)
+  return out
+}
+
+const BORDERS = {
+  round: { tl: "╭", tr: "╮", bl: "╰", br: "╯", h: "─", v: "│" },
+  single: { tl: "┌", tr: "┐", bl: "└", br: "┘", h: "─", v: "│" },
+}
+
+/** A Box's border cells (0 or 1 a side) and padding columns (default 1 with a border, else 0). */
+function boxFrame(p: Props): { edge: number; pad: number } {
+  const edge = p.border === "none" ? 0 : 1
+  const pad = num(p.padding) === undefined ? edge : cells(p.padding)
+  return { edge, pad }
+}
+
+function drawBox(node: ViewNode, path: number[], w: number, h: number | undefined, ctx: Ctx): Drawn {
+  const p = props(node)
+  const { edge, pad } = boxFrame(p)
+  const inner = Math.max(0, w - 2 * edge - 2 * pad)
+  const innerH = h === undefined ? undefined : Math.max(0, h - 2 * edge)
+  const body = stackRows(shown(node), path, inner, innerH, 0, undefined, ctx)
+  const bodyH = body.g.rows.length
+  const out: Drawn = { g: grid(w, bodyH + 2 * edge), hits: [] }
+  if (edge) {
+    const lines = p.border === "single" ? BORDERS.single : BORDERS.round
+    const color = ctx.mono ? undefined : token(p.border_color) ?? "t3"
+    const border: Style = color ? { fg: color } : { dim: true }
+    const top = edgeLine(lines.tl, lines.tr, lines.h, w, border, str(p.title), str(p.right))
+    const bottom = edgeLine(lines.bl, lines.br, lines.h, w, border, undefined, str(p.footer))
+    const side = Array.from({ length: bodyH }, (): Line => [span(lines.v, border), span(" ".repeat(Math.max(0, w - 2))), span(lines.v, border)])
+    const frame = fromLines([top, ...side, bottom], w)
+    // The space between the sides is not drawn: only the border is.
+    for (const row of frame.rows.slice(1, -1)) for (let x = 1; x < w - 1; x++) row[x] = undefined
+    blit(out.g, frame, 0, 0)
+  }
+  place(out, body, edge + pad, edge)
+  const bg = ctx.mono ? undefined : token(p.bg)
+  if (bg) under(out.g, { bg })
+  return out
+}
+
+/** A top or bottom border: a title on the left, a note on the right; a title too wide is cut, a note that does not fit goes. */
+function edgeLine(left: string, right: string, rule: string, w: number, border: Style, title?: string, note?: string): Line {
+  if (w < 2) return [span(left.repeat(w), border)]
+  const room = w - 2
+  let t = title ? oneRow(title) : ""
+  // `─ title ` and at least one rule after it.
+  if (t && width(t) + 4 > room) t = room - 4 >= 2 ? cutTo(t, room - 4) : ""
+  const head = t ? [span(`${rule} `, border), span(t, border), span(" ", border)] : []
+  const headW = t ? width(t) + 3 : 0
+  const n = note ? oneRow(note) : ""
+  const tail = n && headW + width(n) + 4 <= room ? [span(" ", border), span(n, border), span(` ${rule}`, border)] : []
+  const tailW = tail.length > 0 ? width(n) + 3 : 0
+  return [span(left, border), ...head, span(rule.repeat(Math.max(0, room - headW - tailW)), border), ...tail, span(right, border)]
+}

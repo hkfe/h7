@@ -1,0 +1,226 @@
+// The generic renderer of plugin views: each layout component drawn as
+// text (the snapshots), Text styles by theme token, fallbacks for what
+// this client does not draw, and the node a click lands on.
+
+import { expect, test } from "bun:test"
+
+import type { ViewNode } from "../src/protocol"
+import { COMPONENTS, fallbackText, measure, nodeAt, renderView, textStyle, viewEvent } from "../src/view/node"
+import { type Line, plain, span } from "../src/view/text"
+
+const n = (t: string, p: Record<string, unknown> = {}, c?: ViewNode[], k?: string): ViewNode => ({ t, p, ...(c ? { c } : {}), ...(k ? { k } : {}) })
+const txt = (text: string, p: Record<string, unknown> = {}) => n("Text", { text, ...p })
+const draw = (tree: ViewNode, columns: number, rows?: number) => renderView(tree, columns, rows === undefined ? {} : { rows }).lines.map((l) => plain(l))
+/** The style of the span that holds `text`. */
+const styleOf = (lines: Line[], text: string) => lines.flat().find((s) => s.text.includes(text))?.style
+
+test("the renderer draws the layout components and Text", () => {
+  expect([...COMPONENTS].sort()).toEqual(["Box", "Column", "Row", "Spacer", "Stack", "Text"])
+})
+
+// Text
+
+test("Text: cut with … by default, every row exactly the width", () => {
+  expect(draw(txt("main"), 6)).toEqual(["main  "])
+  expect(draw(txt("feature/long-branch"), 8)).toEqual(["feature…"])
+})
+
+test("Text: overflow clip and wrap", () => {
+  expect(draw(txt("feature/long-branch", { overflow: "clip" }), 8)).toEqual(["feature/"])
+  expect(draw(txt("one two three", { overflow: "wrap" }), 7)).toEqual(["one two", "three  "])
+})
+
+test("Text: each line of a text is its own row; control characters never reach the terminal", () => {
+  expect(draw(txt("a\nb\x1b[2Jc"), 4)).toEqual(["a   ", "b[2…"])
+})
+
+test("Text: styles by theme token", () => {
+  const { lines } = renderView(txt("hi", { color: "accent", bg: "head_bg", bold: true, italic: true, underline: true }), 4)
+  expect(styleOf(lines, "hi")).toEqual({ fg: "accent", bg: "head_bg", bold: true, italic: true, underline: true })
+  expect(textStyle({ dim: true })).toEqual({ dim: true })
+  expect(textStyle({ anim: "spinner" })).toEqual({ anim: { preset: "spinner" } })
+  expect(textStyle({ anim: { kind: "pulse", ms: 800 } })).toEqual({ anim: { kind: "pulse", ms: 800 } })
+  expect(textStyle({})).toBeUndefined()
+})
+
+test("Text: a colour that is not a token (a #rrggbb, a number) is ignored", () => {
+  expect(textStyle({ color: "#ff0000", bg: 3, bold: "yes" })).toBeUndefined()
+  expect(textStyle({ color: "Accent Red" })).toBeUndefined()
+})
+
+test("Text: a client without colour draws loud tokens bold and quiet ones dim", () => {
+  expect(textStyle({ color: "accent" }, "none")).toEqual({ bold: true })
+  expect(textStyle({ color: "t3" }, "none")).toEqual({ dim: true })
+  expect(textStyle({ color: "ok", bg: "sel_bg" }, "none")).toBeUndefined()
+  const { lines } = renderView(txt("x", { color: "err" }), 2, { color: "none" })
+  expect(styleOf(lines, "x")).toEqual({ bold: true })
+})
+
+test("Text: numbers are drawn, other values are not text", () => {
+  expect(draw(txt("", { text: 42 }), 3)).toEqual(["42 "])
+  expect(draw(n("Text", { text: { a: 1 } }), 3)).toEqual(["   "])
+})
+
+test("Visible false draws nothing and takes no room", () => {
+  expect(draw(n("Row", {}, [txt("a"), txt("b", { visible: false }), txt("c")]), 4)).toEqual(["ac  "])
+  expect(renderView(txt("a", { visible: false }), 4).lines).toEqual([])
+})
+
+// Row
+
+test("Row: children left to right, each its own width, with a gap", () => {
+  expect(draw(n("Row", {}, [txt("main"), txt("●3")]), 10)).toEqual(["main●3    "])
+  expect(draw(n("Row", { gap: 1 }, [txt("main"), txt("●3")]), 10)).toEqual(["main ●3   "])
+})
+
+test("Row: a Spacer pushes what follows to the right", () => {
+  expect(draw(n("Row", {}, [txt("left"), n("Spacer"), txt("right")]), 14)).toEqual(["left     right"])
+})
+
+test("Row: growers share the spare room by weight; a fixed width is cut or padded", () => {
+  const row = n("Row", {}, [txt("a", { grow: 1, bg: "sel_bg" }), txt("b", { grow: 2 }), txt("abcdef", { width: 3 })])
+  expect(draw(row, 12)).toEqual(["a   b    ab…"])
+  expect(draw(n("Row", {}, [txt("x", { width: "fill" }), txt("y")]), 5)).toEqual(["x   y"])
+})
+
+test("Row: short of room the last children shrink first", () => {
+  expect(draw(n("Row", {}, [txt("first"), txt("second")]), 8)).toEqual(["firstse…"])
+})
+
+test("Row: children of different heights line up by align", () => {
+  const tall = n("Column", {}, [txt("1"), txt("2"), txt("3")])
+  expect(draw(n("Row", {}, [tall, txt("top")]), 4)).toEqual(["1top", "2   ", "3   "])
+  expect(draw(n("Row", { align: "center" }, [tall, txt("mid")]), 4)).toEqual(["1   ", "2mid", "3   "])
+  expect(draw(n("Row", { align: "end" }, [tall, txt("end")]), 4)).toEqual(["1   ", "2   ", "3end"])
+})
+
+// Column
+
+test("Column: children top to bottom, with a gap of rows", () => {
+  expect(draw(n("Column", {}, [txt("one"), txt("two")]), 5)).toEqual(["one  ", "two  "])
+  expect(draw(n("Column", { gap: 1 }, [txt("one"), txt("two")]), 5)).toEqual(["one  ", "     ", "two  "])
+})
+
+test("Column: align places narrower children", () => {
+  expect(draw(n("Column", { align: "center" }, [txt("ab"), txt("abcd")]), 6)).toEqual(["  ab  ", " abcd "])
+  expect(draw(n("Column", { align: "end" }, [txt("ab")]), 6)).toEqual(["    ab"])
+})
+
+test("Column: with rows to fill, growers take the spare rows and too many rows are cut", () => {
+  const col = n("Column", {}, [txt("head"), n("Spacer"), txt("foot")])
+  expect(draw(col, 4, 4)).toEqual(["head", "    ", "    ", "foot"])
+  expect(draw(n("Column", {}, [txt("1"), txt("2"), txt("3")]), 1, 2)).toEqual(["1", "2"])
+  expect(draw(n("Column", {}, [txt("a", { height: 2 }), txt("b")]), 1)).toEqual(["a", " ", "b"])
+})
+
+// Stack
+
+test("Stack: children are layers, later ones on top; what a layer leaves undrawn shows the one below", () => {
+  const stack = n("Stack", {}, [txt("··········"), n("Row", {}, [n("Spacer", { width: 3 }), txt("top")])])
+  expect(draw(stack, 10)).toEqual(["···top····"])
+  expect(draw(n("Stack", { align: "end" }, [txt("··········"), txt("ab", { width: "fit" })]), 10)).toEqual(["········ab"])
+})
+
+test("Stack: as tall as its tallest layer", () => {
+  expect(draw(n("Stack", {}, [n("Column", {}, [txt("a"), txt("b")]), txt("X")]), 2)).toEqual(["X ", "b "])
+})
+
+// Box
+
+test("Box: a round border with title, right and footer, and one column of padding", () => {
+  const box = n("Box", { title: "git", right: "3", footer: "enter open" }, [txt("main ●3")])
+  expect(draw(box, 24)).toEqual([
+    "╭─ git " + "─".repeat(12) + " 3 ─╮",
+    "│ main ●3" + " ".repeat(13) + " │",
+    "╰" + "─".repeat(9) + " enter open ─╯",
+  ])
+})
+
+test("Box: single and no border, padding, and a narrow box cuts its title and drops the rest", () => {
+  expect(draw(n("Box", { border: "single", padding: 0 }, [txt("ab")]), 4)).toEqual(["┌──┐", "│ab│", "└──┘"])
+  expect(draw(n("Box", { border: "none" }, [txt("ab")]), 4)).toEqual(["ab  "])
+  expect(draw(n("Box", { border: "none", padding: 1 }, [txt("ab")]), 4)).toEqual([" ab "])
+  expect(draw(n("Box", { title: "a long title", right: "9" }, [txt("x")]), 12)).toEqual(["╭─ a lon… ─╮", "│ x        │", "╰──────────╯"])
+})
+
+test("Box: border colour by token (dim by default), and a background under everything in it", () => {
+  const plainBox = renderView(n("Box", {}, [txt("x")]), 5).lines
+  expect(styleOf(plainBox, "╭")).toEqual({ fg: "t3" })
+  const { lines } = renderView(n("Box", { border_color: "accent", bg: "head_bg" }, [txt("x", { color: "ok" })]), 5)
+  expect(styleOf(lines, "╭")).toEqual({ fg: "accent", bg: "head_bg" })
+  expect(styleOf(lines, "x")).toEqual({ fg: "ok", bg: "head_bg" })
+})
+
+test("Box: with rows to fill, its children get the rows inside the border", () => {
+  expect(draw(n("Box", { padding: 0 }, [txt("a"), n("Spacer"), txt("z")]), 3, 5)).toEqual(["╭─╮", "│a│", "│ │", "│z│", "╰─╯"])
+})
+
+// Measuring
+
+test("measure: the width a tree wants", () => {
+  expect(measure(txt("main"))).toBe(4)
+  expect(measure(n("Row", { gap: 1 }, [txt("main"), txt("●3")]))).toBe(7)
+  expect(measure(n("Column", {}, [txt("ab"), txt("abcd")]))).toBe(4)
+  expect(measure(n("Box", {}, [txt("ab")]))).toBe(6)
+  expect(measure(n("Box", { title: "longer title" }, [txt("ab")]))).toBe(18)
+  expect(measure(txt("abc", { width: 10 }))).toBe(10)
+  expect(measure(n("Spacer"))).toBe(0)
+})
+
+// Fallbacks
+
+test("a component this client does not draw shows its Fallback text", () => {
+  expect(draw(n("Sparkline", { fallback: "▁▃▅▇" }), 6)).toEqual(["▁▃▅▇  "])
+})
+
+test("without a Fallback: its own text, or its children's text", () => {
+  expect(fallbackText(n("Badge", { text: "3" }))).toBe("3")
+  expect(fallbackText(n("Fancy", {}, [txt("main"), n("Row", {}, [txt("●3"), txt("")])]))).toBe("main ●3")
+  expect(draw(n("Fancy", { color: "accent" }, [txt("main")]), 5)).toEqual(["main "])
+  expect(fallbackText(n("Fancy"))).toBe("")
+})
+
+test("a component the client did not declare falls back, even one this renderer knows", () => {
+  const tree = n("Row", {}, [n("Box", { fallback: "[box]" }, [txt("inside")])])
+  expect(renderView(tree, 8, { components: ["Row", "Text"] }).lines.map((l) => plain(l))).toEqual(["[box]   "])
+})
+
+test("a malformed tree draws what it can and never throws", () => {
+  const bad = { t: "Row", p: { gap: "wide", align: 7 }, c: [{ t: "Text", p: null }, { t: 5 }, txt("ok")] } as unknown as ViewNode
+  expect(draw(bad, 4)).toEqual(["ok  "])
+  expect(draw(n("Row", {}, [txt("a")]), 0)).toEqual([""])
+})
+
+// Events back
+
+test("nodeAt: the deepest node under a cell, by child index as the server counts them", () => {
+  const tree = n("Box", { padding: 0 }, [n("Row", {}, [txt("hidden", { visible: false }), txt("ab"), txt("cd")])])
+  const view = renderView(tree, 8)
+  expect(nodeAt(view, 1, 1)).toEqual([0, 1])
+  expect(nodeAt(view, 3, 1)).toEqual([0, 2])
+  expect(nodeAt(view, 5, 1)).toEqual([0])
+  expect(nodeAt(view, 0, 0)).toEqual([])
+  expect(nodeAt(view, 8, 0)).toBeUndefined()
+  expect(nodeAt(view, 0, 3)).toBeUndefined()
+})
+
+test("nodeAt: in a Stack the top layer wins", () => {
+  const view = renderView(n("Stack", {}, [txt("under"), txt("top", { width: "fit" })]), 5)
+  expect(nodeAt(view, 1, 0)).toEqual([1])
+  expect(nodeAt(view, 4, 0)).toEqual([0])
+})
+
+test("viewEvent: the view.event request for a node, at the rev it was drawn from", () => {
+  expect(viewEvent("git/branch#w3", 7, [0, 2], "activate")).toEqual({ type: "view.event", view: "git/branch#w3", node: [0, 2], event: "activate", rev: 7 })
+  expect(viewEvent("x/y#w1", 2, [], "change", "abc")).toEqual({ type: "view.event", view: "x/y#w1", node: [], event: "change", value: "abc", rev: 2 })
+})
+
+test("every row of a view is exactly its width, with wide characters", () => {
+  const tree = n("Box", { title: "日本" }, [n("Row", {}, [txt("語"), n("Spacer"), txt("🙂x")])])
+  for (const w of [3, 4, 7, 12]) for (const line of renderView(tree, w).lines) expect(Bun.stringWidth(plain(line))).toBe(w)
+})
+
+test("a view a span at a time: one style per run", () => {
+  const { lines } = renderView(n("Row", {}, [txt("a", { color: "ok" }), txt("b", { color: "ok" }), txt("c")]), 3)
+  expect(lines[0]).toEqual([span("ab", { fg: "ok" }), span("c")])
+})
