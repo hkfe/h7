@@ -169,7 +169,9 @@ function held(now = () => 1_000_000) {
     while (replies.length === 0) await Bun.sleep(1)
     replies.shift()!.refuse(new Error(message))
   }
-  return { app, event, piece, label, removed, close, screen, reply, refuse, requests, answers, info }
+  /** A piece of thread `session_id` (none: global). */
+  const ui = (piece: UiMessage["piece"], session_id?: string) => toUi({ type: "ui", ui_id: `u-${piece.kind}`, ...(session_id ? { session_id } : {}), piece } as UiMessage)
+  return { app, event, piece, label, removed, close, screen, ui, reply, refuse, requests, answers, info }
 }
 
 const user = (text: string): Event => ({ kind: "user", text })
@@ -380,12 +382,12 @@ test("a failed switch whose overtaken thread was closed meanwhile opens the show
   await h.reply("s2", [user("two")], 1)
   h.removed("s2")
   await h.refuse("no chat nope")
-  const results = await Promise.allSettled(moves)
-  expect(results.map((r) => r.status)).toEqual(["fulfilled", "rejected"])
   // The window asks for its thread again.
   await waitFor(() => h.requests.filter((r) => r.type === "session.open").length === 4, "the rejoin")
   expect(h.requests.at(-1)).toMatchObject({ type: "session.open", session_id: "s1" })
   await h.reply("s1", [user("one")], 1)
+  const results = await Promise.allSettled(moves)
+  expect(results.map((r) => r.status)).toEqual(["fulfilled", "rejected"])
   expect(h.app.session!.session_id).toBe("s1")
   expect(texts(h.app)).toEqual(["one"])
   h.event("s1", 2, user("later"))
@@ -554,7 +556,6 @@ test("a failed switch with the shown and the overtaken thread both closed opens 
   h.removed("s1")
   h.removed("s2")
   await h.refuse("no chat nope")
-  await Promise.allSettled(moves)
   await waitFor(() => h.requests.filter((r) => r.type === "session.open").length === 4, "the new chat")
   const last = h.requests.at(-1) as Record<string, unknown>
   expect(last).toMatchObject({ type: "session.open", cwd: "/w" })
@@ -562,6 +563,7 @@ test("a failed switch with the shown and the overtaken thread both closed opens 
   expect(last.chat_id).toBeUndefined()
   await h.reply("s3", [], 0)
   await waitFor(() => h.app.session?.session_id === "s3", "the new chat shown")
+  await Promise.allSettled(moves)
   expect(leaves(h)).toEqual([])
 })
 
@@ -576,10 +578,10 @@ test("a refused rejoin is not tried again", async () => {
   await h.reply("s2", [user("two")], 1)
   h.removed("s2")
   await h.refuse("no chat nope")
-  await Promise.allSettled(moves)
   const opens = () => h.requests.filter((r) => r.type === "session.open").length
   await waitFor(() => opens() === 4, "the rejoin")
   await h.refuse("bad request")
+  await Promise.allSettled(moves)
   await Bun.sleep(30)
   expect(opens()).toBe(4)
   expect(h.app.session!.session_id).toBe("s1")
@@ -623,4 +625,137 @@ test("a close for this window sent while an overtaken attach's thread does not s
   await Promise.all(moves)
   expect(h.app.session!.session_id).toBe("s2")
   expect(h.app.screens.has("watch")).toBe(false)
+})
+
+/** From s1, s2 then s1 twice; s1 went on while the window was on s2. What `meanwhile` sends comes between the two s1 replies. */
+async function backThroughAnother(h: ReturnType<typeof held>, start: Event[], meanwhile: () => number, change: Partial<SessionInfo> = {}) {
+  const moves = [h.app.openSession("s2"), h.app.openSession("s1"), h.app.openSession("s1")]
+  await h.reply("s2", [user("two")], 1)
+  await h.reply("s1", [...start, user("more")], start.length + 1, change)
+  const seq = meanwhile()
+  await h.reply("s1", [], seq, change)
+  await Promise.all(moves)
+}
+
+// Round 20: the held events withdrew r1 and asked a new r1 (ids are
+// reused). The replay brought back the old card and its edit: Enter
+// approved the new request with the old input.
+test("an approval withdrawn and asked again with the same id while the reply is held ends its edit", async () => {
+  const h = held()
+  const first = h.app.openSession("s1")
+  await h.reply("s1", [user("one"), ask("r1")], 2)
+  await first
+  h.app.editing = "r1"
+  h.app.composer.set('{"command":"pwd"}')
+  await backThroughAnother(h, [user("one"), ask("r1")], () => {
+    h.event("s1", 4, { kind: "approval_cancelled", request_id: "r1" })
+    h.event("s1", 5, { kind: "approval_needed", request_id: "r1", tool: "Bash", input: { command: "rm -rf build" } })
+    return 5
+  })
+  expect(asks(h.app)).toEqual(["r1"])
+  expect(h.app.cards[0]).toMatchObject({ kind: "approval", input: { command: "rm -rf build" } })
+  expect(h.app.editing).toBeUndefined()
+  expect(h.app.composer.text()).toBe("")
+})
+
+// Round 20: a box that came while the reply was held was replayed as
+// history, under the screensaver, which stayed.
+test("an approval and a question held behind a reply close the screensaver", async () => {
+  let t = 1_000_000
+  const h = held(() => t)
+  const first = h.app.openSession("s1")
+  await h.reply("s1", [user("one")], 1, { busy: false })
+  await first
+  h.app.bindings = [{ key: "idle", description: "screensaver", after_ms: 1000 }]
+  h.app.timers(t)
+  t += 2000
+  h.app.timers(t)
+  h.ui({ kind: "screen", key: "saver", lines: [] } as UiMessage["piece"], "s1")
+  expect(h.app.screens.has("saver")).toBe(true)
+  await backThroughAnother(
+    h,
+    [user("one")],
+    () => {
+      h.event("s1", 3, ask("r1"))
+      h.event("s1", 4, { kind: "question", request_id: "q1", questions: [{ question: "Which?", header: "Pick", multi_select: false, options: [{ label: "A", description: "" }] }] })
+      return 4
+    },
+    { busy: false },
+  )
+  expect(asks(h.app)).toEqual(["r1", "q1"])
+  expect(h.app.screens.has("saver")).toBe(false)
+  expect(h.requests.some((r) => r.type === "ui.key" && r.key === "close" && r.view === "saver")).toBe(true)
+})
+
+// Round 20: a script's open_agent came right after the agent event, while
+// both were held. It ran at once and found no agent; the view never opened.
+test("a script's action held behind a reply runs after the events before it", async () => {
+  const h = held()
+  h.answers["session.agent"] = { agent: undefined, events: [], next: 0 }
+  const first = h.app.openSession("s1")
+  await h.reply("s1", [user("one")], 1)
+  await first
+  const agent = { id: "a1", n: 1, name: "helper", kind: "general-purpose", state: "running" as const, started_at: 1000, tools: 0, tokens: 0, todos: [] }
+  await backThroughAnother(h, [user("one")], () => {
+    h.event("s1", 3, { kind: "agent", agent })
+    h.ui({ kind: "action", name: "open_agent", arg: "a1" } as UiMessage["piece"], "s1")
+    return 3
+  })
+  expect(h.app.agents.has("a1")).toBe(true)
+  expect(h.app.viewing).toBe("a1")
+})
+
+// Round 20: a script's notice for the shown thread, while its reply was
+// held, went on the transcript the replay then replaced.
+test("a notice held behind a reply shows after it", async () => {
+  const h = held()
+  const first = h.app.openSession("s1")
+  await h.reply("s1", [user("one")], 1)
+  await first
+  await backThroughAnother(h, [user("one")], () => {
+    h.event("s1", 3, user("live"))
+    h.ui({ kind: "notice", text: "from a script", level: "info" } as UiMessage["piece"], "s1")
+    return 3
+  })
+  expect(texts(h.app)).toEqual(["one", "more", "live"])
+  expect(h.app.transcript.items.at(-1)).toMatchObject({ kind: "notice", text: "from a script" })
+})
+
+// Round 20: after a failed switch, the window opened its thread again and
+// rebuilt it from the reply: the error said just before went with it.
+test("a failed switch says why after the shown thread is opened again", async () => {
+  const h = held()
+  const first = h.app.open("c-s1")
+  await h.reply("s1", [user("one")], 1)
+  await first
+  const move = h.app.openSession("s2")
+  h.ui({ kind: "action", name: "open_chat", arg: "nope" } as UiMessage["piece"])
+  await h.reply("s2", [user("two")], 1)
+  h.removed("s2")
+  await h.refuse("no chat nope")
+  await waitFor(() => h.requests.filter((r) => r.type === "session.open").length === 4, "the rejoin")
+  // The rejoin's reply takes a while to come.
+  await Bun.sleep(10)
+  // s1 went on meanwhile: the reply is shown afresh.
+  await h.reply("s1", [user("one"), user("later")], 2)
+  await move
+  await waitFor(() => h.app.transcript.items.some((i) => i.kind === "notice" && i.text.includes("no chat nope")), "the error")
+  expect(texts(h.app)).toEqual(["one", "later"])
+})
+
+// Round 20: the shown thread was closed while a switch waited for its
+// reply. The window opened a new chat, which overtook the switch.
+test("the shown thread closed while a switch waits for its reply ends on the thread asked for", async () => {
+  const h = held()
+  const first = h.app.openSession("s1")
+  await h.reply("s1", [user("one")], 1)
+  await first
+  const move = h.app.openSession("s2")
+  h.removed("s1")
+  await h.reply("s2", [user("two")], 1)
+  await move
+  await Bun.sleep(20)
+  expect(h.app.session!.session_id).toBe("s2")
+  expect(texts(h.app)).toEqual(["two"])
+  expect(h.requests.filter((r) => r.type === "session.open")).toHaveLength(2)
 })

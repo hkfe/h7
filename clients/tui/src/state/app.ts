@@ -202,11 +202,15 @@ export class App {
    * The thread the connection is on while the window shows another, or
    * missed its events (an overtaken attach put it there): its transcript
    * and the events after it, to show when a later attach to it comes with
-   * none, or the latest one fails. Its status, panel and label pieces
-   * too: the server sends those once, after that attach's reply. `seq` is
-   * its last event's.
+   * none, or the latest one fails. `seq` is the last event's in
+   * `transcript`. `after` is what comes once it shows, in the order it came:
+   * its status, panel and label pieces (the server sends those once, after
+   * that attach's reply), and, when it is the shown thread, every event
+   * and piece for it, taken in as if they came then.
    */
-  private onThread: { session: SessionInfo; transcript: Event[]; seq: number; pieces: UiMessage[] } | undefined
+  private onThread: { session: SessionInfo; transcript: Event[]; seq: number; after: (EventMessage | UiMessage)[] } | undefined
+  /** The latest attach has its reply or its error. */
+  private replied = true
   /** The shown thread's last event, as far as the window has it: an attach reply that has no newer one brought nothing it missed. */
   private shownSeq: number | undefined
   /** The connection dropped and is not back, or the thread is not open again yet. */
@@ -469,10 +473,12 @@ export class App {
       if (id === this.onThread?.session.session_id) this.onThread = undefined
     }
     // The shown thread was closed (from another window, or a plugin). Not
-    // one the window already left for a thread it is about to show.
+    // one the window already left for a thread it is about to show, nor
+    // while a switch waits for its reply: that thread shows, and a failed
+    // switch opens a new chat itself (see `attach`).
     const shown = this.session?.session_id
     const removed = message.removed ?? []
-    if (shown !== undefined && shown === this.on && removed.includes(shown)) void this.moveOn(shown)
+    if (shown !== undefined && shown === this.on && this.replied && removed.includes(shown)) void this.moveOn(shown)
     // The thread the connection was on is gone: it is on none now.
     if (this.on !== undefined && removed.includes(this.on)) this.on = undefined
     this.changed()
@@ -775,11 +781,13 @@ export class App {
    */
   private async attach(request: Extract<Request, { type: "session.open" }>) {
     const n = ++this.attaches
+    this.replied = false
     try {
       await this.server.request(request, (reply) => {
         const id = reply.session.session_id
         const again = id === this.on
         this.on = id
+        if (n === this.attaches) this.replied = true
         // Back on the shown thread, which missed nothing: what shows is current.
         const current = !again && !this.reconnecting && id === this.session?.session_id && reply.seq === this.shownSeq
         if (current) {
@@ -788,33 +796,51 @@ export class App {
           // this reply: only the ones that still exist.
           this.views.clearBars()
           this.transcript.labels.clear()
-        } else if (!again) this.onThread = { session: reply.session, transcript: [...reply.transcript], seq: reply.seq, pieces: [] }
+        } else if (!again) this.onThread = { session: reply.session, transcript: [...reply.transcript], seq: reply.seq, after: [] }
         else if (this.onThread) this.onThread.session = reply.session
         if (n !== this.attaches) return current ? this.kept(reply.session) : undefined
         const held = this.onThread
         this.onThread = undefined
         // The shown thread, never left: nothing it shows changes.
         if ((current || again) && held === undefined && id === this.session?.session_id) return this.kept(reply.session)
-        if (again) this.show(reply.session, held?.transcript ?? [], held?.seq)
+        if (again && held) this.showHeld(held)
+        else if (again) this.show(reply.session, [], undefined)
         else this.show(reply.session, reply.transcript, reply.seq)
-        if (again && held) this.restorePieces(held.pieces)
       })
     } catch (error) {
       const held = this.onThread
       const shown = this.session?.session_id
+      if (n === this.attaches) this.replied = true
       if (n === this.attaches && held) {
         this.onThread = undefined
-        this.show(held.session, held.transcript, held.seq)
-        this.restorePieces(held.pieces)
+        this.showHeld(held)
       } else if (n === this.attaches && shown !== undefined && this.on !== shown && !this.reconnecting && !this.movingOn && !this.rejoining) {
         // The thread an overtaken attach put the connection on was closed
         // since: the window is on none, so it opens the shown one again,
-        // or a new chat in its folder if that one is gone too.
-        if (this.gone.has(shown)) void this.moveOn(shown)
-        else void this.rejoin(shown)
+        // or a new chat in its folder if that one is gone too. The error
+        // is said once that is done, so it shows in the chat it lands on.
+        if (this.gone.has(shown)) await this.moveOn(shown)
+        else await this.rejoin(shown)
       }
       throw error
     }
+  }
+
+  /**
+   * Shows what the window kept of the thread the connection is on: its
+   * transcript, then what came for it after, in order, as if it came now
+   * (a box closes the screensaver; an answered or withdrawn one ends its
+   * edit; an action finds the subagent an event before it brought).
+   */
+  private showHeld(held: NonNullable<App["onThread"]>) {
+    this.show(held.session, held.transcript, held.seq)
+    for (const message of held.after) {
+      if (message.type === "event") {
+        this.shownSeq = message.seq
+        this.follow(message.event)
+      } else this.piece(message)
+    }
+    if (held.after.length > 0) this.changed()
   }
 
   /** Opens the shown thread again; one the server no longer has leaves a new chat. */
@@ -828,12 +854,6 @@ export class App {
     } finally {
       this.rejoining = false
     }
-  }
-
-  /** Puts back the status, panel and label pieces an overtaken attach's thread was sent: none come again. */
-  private restorePieces(pieces: UiMessage[]) {
-    for (const message of pieces) this.piece(message)
-    if (pieces.length > 0) this.changed()
   }
 
   /** The connection dropped: the window says so and waits for it to come back; `stopped`: on purpose. */
@@ -1005,12 +1025,13 @@ export class App {
   }
 
   private event(message: EventMessage) {
-    if (message.session_id === this.onThread?.session.session_id) {
-      this.onThread.transcript.push(message.event)
-      this.onThread.seq = message.seq
+    const held = this.onThread
+    if (message.session_id === held?.session.session_id) {
       // The shown thread missed events that a held reply has: this one
-      // shows with them, once a later attach or a failed one takes it in.
-      if (message.session_id === this.session?.session_id) return
+      // comes after them, once a later attach or a failed one takes it in.
+      if (message.session_id === this.session?.session_id) return void held.after.push(message)
+      held.transcript.push(message.event)
+      held.seq = message.seq
     }
     // Another thread's: one this window left, or one an attach overtaken
     // by a later one opened.
@@ -1124,7 +1145,12 @@ export class App {
   private ui(message: UiMessage) {
     const id = message.session_id
     const piece = message.piece
-    if (id !== undefined && id === this.onThread?.session.session_id && (piece.kind === "status" || piece.kind === "panel" || piece.kind === "label")) this.onThread.pieces.push(message)
+    const held = this.onThread
+    if (id !== undefined && id === held?.session.session_id) {
+      // The shown thread's, while its events are held: in order with them.
+      if (id === this.session?.session_id) return void held.after.push(message)
+      if (piece.kind === "status" || piece.kind === "panel" || piece.kind === "label") held.after.push(message)
+    }
     // A pick answered anywhere closes here; one about another thread
     // shows here too, named after that thread.
     const elsewhere = id !== undefined && id !== this.session?.session_id
