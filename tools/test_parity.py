@@ -441,10 +441,25 @@ class FindTestsTest(RepoCase):
         # A spec whose only case is under an `if` has no case.
         for body in ["if os.getenv(\"H7_SLOW\") then\n  kit.it(\"x\", function() end)\nend\n",
                      "if false then\n  kit.it(\"x\", function() end)\nend\n",
-                     "local _ = if SLOW then kit.it(\"x\", function() end) else nil\n"]:
+                     "local _ = if SLOW then kit.it(\"x\", function() end) else nil\n",
+                     "while false do\n  kit.it(\"x\", function() end)\nend\n",
+                     "while SLOW do\n  kit.it(\"x\", function() end)\n  break\nend\n"]:
             with self.subTest(body=body):
                 files = {spec: f"-- {MARK} P-GIT-01\n{body}"}
                 self.assertEqual(self.repo(files=files, cases=False).tests(), {})
+        # A line that ends in a string does not make the next `if` an
+        # expression; a `while true` body runs, a `for` body runs.
+        files = {spec: "local mode = \"fast\"\n"
+                       f"if os.getenv(\"H7_SLOW\") then\nelse\n  local x = 1\n  -- {MARK} P-GIT-04\n"
+                       "  kit.it(\"x\", function() end)\nend\n"
+                       f"-- {MARK} P-GIT-01\nkit.it(\"y\", function() end)\n"
+                       f"while false do\n  -- {MARK} P-GIT-03\n  kit.it(\"z\", function() end)\nend\n"
+                       f"while true do\n  -- {MARK} P-GIT-02\n  kit.it(\"w\", function() end)\n  break\nend\n"
+                       f"for _, n in {{1}} do\n  -- {MARK} P-SAVER-01\n  kit.it(\"v\" .. n, function() end)\nend\n"
+                       "local tail = 'x'\n"
+                       f"if false then\nend\n-- {MARK} P-SAVER-02\nkit.it(\"u\", function() end)\n"}
+        self.assertEqual(self.repo(files=files, cases=False).tests(),
+                         {"P-GIT-01": [spec], "P-GIT-02": [spec], "P-SAVER-01": [spec], "P-SAVER-02": [spec]})
 
     def test_a_marker_on_a_skipped_test_does_not_count(self):
         # A marker inside a skipped case, or in the comments right above

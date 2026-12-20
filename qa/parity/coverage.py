@@ -267,8 +267,11 @@ def _luau_if_dead(code):
     """[(start, end)] of the branches of `if` statements and expressions
     that may not run when the spec loads, as _js_if_dead: only a literal
     condition is known. `if true then` runs its branch, `if false then`
-    its `else`; an `elseif` is never known. An `end` closes the innermost
-    function, do, then (of a statement) or repeat (until) block."""
+    its `else`; an `elseif` is never known. A `while` body is dead in the
+    same way unless its condition is `true`. An `end` closes the innermost
+    function, do, while, then (of a statement) or repeat (until) block.
+    `code` has its strings filled with operands (luau_scan), so a line
+    that ends in one does not make the next `if` an expression."""
     tokens = list(LUAU_TOKEN.finditer(code))
     dead, stack, kinds = [], [], {}
 
@@ -304,6 +307,10 @@ def _luau_if_dead(code):
                 close(stack.pop(), m.start())
             if stack:
                 stack.pop()
+        elif t == "while":
+            stack.append({"kind": "while", "start": m.start(), "if_end": m.end()})
+        elif t == "do" and top and top["kind"] == "while" and "cond" not in top:
+            top["cond"] = code[top["if_end"]:m.start()].strip()
         elif t in ("function", "do", "repeat"):
             stack.append({"kind": "block"})
         elif t == "if":
@@ -321,7 +328,7 @@ def _luau_if_dead(code):
                     top["has_else"] = t == "else"
                     top["else_at"] = i
         elif t in ("end", "until"):
-            if top and top["kind"] in ("if", "block"):
+            if top and top["kind"] in ("if", "while", "block"):
                 item = stack.pop()
                 close(item, m.end())
         if stack and stack[-1]["kind"] == "ifexpr" and stack[-1].get("has_else") and stack[-1]["else_at"] != i:
@@ -331,11 +338,13 @@ def _luau_if_dead(code):
     return dead
 
 
-def luau_scan(code):
-    """(whether there is an `it(` call outside the `if` branches that may
-    not run, [(start, end)] of those branches)."""
+def luau_scan(code, text):
+    """(whether there is an `it(` call outside the `if` branches and
+    `while` bodies that may not run, [(start, end)] of those). `text` is
+    the spec as written: the branches are found in it with its comments
+    blanked and its strings filled with an operand."""
     out = list(code)
-    dead = _luau_if_dead(code)
+    dead = _luau_if_dead(mask_strings(text, ".luau", comments=True, operand=True))
     for a, b in dead:
         for k in range(a, b):
             if out[k] != "\n":
@@ -807,7 +816,7 @@ def scan(rel, code, text, features=frozenset(), runs=None):
     if suffix in JS_SUFFIXES:
         return js_scan(code, E2E_FILTER in rel)
     if suffix == ".luau":
-        return luau_scan(code)
+        return luau_scan(code, text)
     return scenario_has_steps(text), []
 
 
@@ -1156,11 +1165,13 @@ BLOCK_FILL = "*"
 BLOCK_COMMENT = {".luau": re.compile(r"--\[=*\["), **{s: re.compile(r"/\*") for s in JS_SUFFIXES}}
 
 
-def mask_strings(text, suffix, comments=False):
+def mask_strings(text, suffix, comments=False, operand=False):
     """A Python, TOML, Luau or JavaScript file with its strings blanked
     and its block comments filled with BLOCK_FILL (same length, newlines
     kept), and all its comments blanked when `comments`, so a marker line
-    inside a multiline string or a block comment does not count."""
+    inside a multiline string or a block comment does not count. With
+    `operand`, each string is a space and then `_`s instead, so it still
+    reads as an operand."""
     comment_end, string_end = SCANNERS[suffix]
     block = BLOCK_COMMENT.get(suffix)
     out = list(text)
@@ -1184,7 +1195,9 @@ def mask_strings(text, suffix, comments=False):
         if end is None:
             i += 1
             continue
-        blank(i, end)
+        blank(i, end, "_" if operand else " ")
+        if operand:
+            out[i] = " "
         i = end
     return "".join(out)
 
