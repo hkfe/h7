@@ -152,6 +152,10 @@ fn src(l: &mut Layout<'_>, dir: &Path) {
             ));
         } else if !e.name.ends_with(".luau") {
             l.extra(&path, e);
+        } else if !module_name(&e.name) {
+            l.bad(format!(
+                "{path}: a module's name is letters, digits, `_` and `-`, then .luau"
+            ));
         } else if e.name == "exports.luau" && l.m.exports.is_none() {
             l.bad("src/exports.luau is only for a plugin with [exports]".into());
         } else if e.size > MAX_SOURCE {
@@ -168,6 +172,17 @@ fn src(l: &mut Layout<'_>, dir: &Path) {
     if l.m.exports.is_some() && !has("exports.luau") {
         l.bad("[exports] needs src/exports.luau with `export type Exports = {...}`".into());
     }
+}
+
+/// Whether `name` is a module file name the lints read and print:
+/// `[A-Za-z0-9_-]+.luau`.
+pub(super) fn module_name(name: &str) -> bool {
+    name.strip_suffix(".luau").is_some_and(|stem| {
+        !stem.is_empty()
+            && stem
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    })
 }
 
 fn tests(l: &mut Layout<'_>, dir: &Path) {

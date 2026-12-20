@@ -180,6 +180,43 @@ impl File<'_> {
         ends.iter().any(|e| self.op(i + 1, e)).then_some(s)
     }
 
+    /// The token ending the call whose arguments start at `open`: the `)`
+    /// of `f(...)`, the `}` of `f{...}`, or the string of `f"..."`. `None`
+    /// when `open` starts no call.
+    fn call_end(&self, open: usize) -> Option<usize> {
+        if self.op(open, "(") || self.op(open, "{") {
+            Some(self.close(open))
+        } else {
+            self.string(open).map(|_| open)
+        }
+    }
+
+    /// The string literal that is the first argument of the call whose
+    /// arguments start at `open`: `f("x")` (followed by one of `ends`) or
+    /// `f"x"`.
+    fn first_literal(&self, open: usize, ends: &[&str]) -> Option<&str> {
+        if self.op(open, "(") {
+            self.literal(open + 1, ends)
+        } else {
+            self.string(open)
+        }
+    }
+
+    /// The table constructor that is the first argument of the call whose
+    /// arguments start at `open`: `f({...})` or `f{...}`.
+    fn first_table(&self, open: usize) -> Option<usize> {
+        if self.op(open, "{") {
+            Some(open)
+        } else {
+            (self.op(open, "(") && self.op(open + 1, "{")).then_some(open + 1)
+        }
+    }
+
+    /// Whether the token at `k` follows a table separator or the opening `{`.
+    fn starts_field(&self, k: usize) -> bool {
+        k > 0 && (self.op(k - 1, "{") || self.op(k - 1, ",") || self.op(k - 1, ";"))
+    }
+
     /// In the table constructor opening at `open`, the string given to
     /// `field`: `Some(Some(name))`, `Some(None)` when it is not a literal,
     /// `None` when the field is not there.
@@ -187,14 +224,21 @@ impl File<'_> {
         let end = self.close(open);
         let mut k = open + 1;
         while k < end {
+            // `["<field>"] = value`
+            let bracketed = self.op(k, "[")
+                && self.string(k + 1) == Some(field)
+                && self.op(k + 2, "]")
+                && self.op(k + 3, "=")
+                && self.starts_field(k);
+            if bracketed {
+                return Some(self.literal(k + 4, &[",", ";", "}"]).map(String::from));
+            }
             // Skip a nested bracket whole: only top-level keys count.
             if self.bracket(k) > 0 {
                 k = self.close(k) + 1;
                 continue;
             }
-            let key = self.name(k) == Some(field)
-                && self.op(k + 1, "=")
-                && (self.op(k - 1, "{") || self.op(k - 1, ",") || self.op(k - 1, ";"));
+            let key = self.name(k) == Some(field) && self.op(k + 1, "=") && self.starts_field(k);
             if key {
                 return Some(self.literal(k + 2, &[",", ";", "}"]).map(String::from));
             }
@@ -334,14 +378,14 @@ impl<'a> Lints<'a> {
             palettes: Vec::new(),
         };
         for i in 0..f.t.len() {
+            // `h7:GetService("Name")` or `h7:GetService"Name"`.
             if f.name(i) == Some("h7")
                 && f.op(i + 1, ":")
                 && f.name(i + 2) == Some("GetService")
-                && f.op(i + 3, "(")
-                && f.op(i + 5, ")")
-                && let Some(name) = f.string(i + 4).map(String::from)
+                && let Some(name) = f.first_literal(i + 3, &[")"]).map(String::from)
+                && let Some(end) = f.call_end(i + 3)
             {
-                self.get_service(&mut f, i, &name);
+                self.get_service(&mut f, i, end, &name);
             }
             let dot = f.op(i, ":") || f.op(i, ".");
             if let (true, Some(member)) = (dot, f.name(i + 1).map(String::from)) {
@@ -356,7 +400,8 @@ impl<'a> Lints<'a> {
         self.colours(&f);
     }
 
-    fn get_service(&mut self, f: &mut File<'_>, i: usize, name: &str) {
+    /// `h7:GetService(name)` at `i`, its call ending at `end`.
+    fn get_service(&mut self, f: &mut File<'_>, i: usize, end: usize, name: &str) {
         let declared = services::by_name(name).filter(|d| self.m.services.contains_key(d.key));
         let Some(def) = declared else {
             let message = match services::by_name(name) {
@@ -371,7 +416,7 @@ impl<'a> Lints<'a> {
             return;
         };
         self.used.insert(def.key);
-        f.closes.insert(i + 5, Bound::Service(def.name));
+        f.closes.insert(end, Bound::Service(def.name));
         if let Some(local) = f.assigned(i) {
             f.names.insert(local, Bound::Service(def.name));
         }
@@ -389,10 +434,12 @@ impl<'a> Lints<'a> {
                 Level::Error,
             );
         }
-        let call = f.op(i + 2, "(");
+        // `f(...)`, `f{...}` or `f"..."`.
+        let end = f.call_end(i + 2);
+        let call = end.is_some();
+        let end = end.unwrap_or(i + 2);
         match (svc, member) {
             ("Settings", "For") if call => {
-                let end = f.close(i + 2);
                 f.closes.insert(end, Bound::SettingsView);
                 if let Some(local) = f.assigned(i - 1) {
                     f.names.insert(local, Bound::SettingsView);
@@ -400,20 +447,18 @@ impl<'a> Lints<'a> {
             }
             ("Settings", _) => self.getter(f, i, member),
             ("Storage", "GetStore" | "GetRecord") if call => self.open_store(f, i, member),
-            ("Storage", "Migrate") if call => self.migrate(f, i),
+            ("Storage", "Migrate") if f.op(i + 2, "(") => self.migrate(f, i),
             ("Input", "Command") if call => self.binding(f, i, Binding::Command, "Name"),
             ("Input", "Map") if call => self.binding(f, i, Binding::Key, "Action"),
             ("Tools", "Register") if call => self.binding(f, i, Binding::Tool, "Name"),
             // Starting an agent with approvals off also needs Sessions bypass.
             ("Agents", "Start")
-                if call
-                    && f.op(i + 3, "{")
-                    && f.field(i + 3, "Mode") == Some(Some(BYPASS_MODE.into())) =>
+                if f.first_table(i + 2).and_then(|t| f.field(t, "Mode"))
+                    == Some(Some(BYPASS_MODE.into())) =>
             {
                 self.scope(f, i + 1, "sessions", "Agents:Start", "bypass", Level::Error);
             }
             ("Theme", "Register") if call => {
-                let end = f.close(i + 2);
                 f.palettes.push((i + 2, end));
             }
             _ => {}
@@ -451,14 +496,15 @@ impl<'a> Lints<'a> {
         let Some((_, key, scope)) = OBJECT_METHODS.iter().find(|(m, _, _)| *m == method) else {
             return;
         };
-        if !f.op(i + 2, "(") || f.defines(i) {
+        if f.call_end(i + 2).is_none() || f.defines(i) {
             return;
         }
         // `Notify:Send` on a handle the lints cannot follow.
         if method == "Send" && self.m.services.contains_key("notify") {
             return;
         }
-        let scope = if method == "SetMode" && f.string(i + 3) == Some(BYPASS_MODE) {
+        let bypass = f.first_literal(i + 2, &[")", ","]) == Some(BYPASS_MODE);
+        let scope = if method == "SetMode" && bypass {
             "bypass"
         } else {
             *scope
@@ -468,10 +514,10 @@ impl<'a> Lints<'a> {
 
     /// `Settings:<getter>("key")` at `i`.
     fn getter(&mut self, f: &File<'_>, i: usize, getter: &str) {
-        if !GETTERS.contains(&getter) || !f.op(i + 2, "(") || !f.op(i + 4, ")") {
+        if !GETTERS.contains(&getter) {
             return;
         }
-        let Some(key) = f.string(i + 3) else {
+        let Some(key) = f.first_literal(i + 2, &[")"]) else {
             return;
         };
         let message = match self.m.settings.iter().find(|s| s.key == key) {
@@ -491,7 +537,7 @@ impl<'a> Lints<'a> {
 
     /// `Storage:GetStore(name)` or `Storage:GetRecord(name)` at `i`.
     fn open_store(&mut self, f: &File<'_>, i: usize, method: &str) {
-        let Some(name) = f.literal(i + 3, &[")"]) else {
+        let Some(name) = f.first_literal(i + 2, &[")"]) else {
             return;
         };
         let store = self.m.storage.as_ref().and_then(|s| s.stores.get(name));
@@ -552,11 +598,10 @@ impl<'a> Lints<'a> {
 
     /// `Input:Command({...})`, `Input:Map({...})` or `Tools:Register({...})`.
     fn binding(&mut self, f: &File<'_>, i: usize, kind: Binding, field: &str) {
-        let found = if f.op(i + 3, "{") {
-            f.field(i + 3, field).flatten()
-        } else {
-            None
-        };
+        let found = f
+            .first_table(i + 2)
+            .and_then(|t| f.field(t, field))
+            .flatten();
         let Some(name) = found else {
             self.dynamic.insert(kind);
             return;
@@ -594,13 +639,20 @@ impl<'a> Lints<'a> {
                 self.at(f, k, "raw_colour", message);
                 continue;
             }
-            // A colour prop is a table field: `{ Color = "accent" }`.
-            let field = k >= 3
-                && f.op(k - 1, "=")
-                && (f.op(k - 3, "{") || f.op(k - 3, ",") || f.op(k - 3, ";"));
-            let prop = (ui && field)
+            // A colour prop is a table field: `{ Color = "accent" }` or
+            // `{ ["Color"] = "accent" }`.
+            let named = (k >= 2 && f.op(k - 1, "=") && f.starts_field(k - 2))
                 .then(|| f.name(k - 2))
-                .flatten()
+                .flatten();
+            let bracketed = (k >= 4
+                && f.op(k - 1, "=")
+                && f.op(k - 2, "]")
+                && f.op(k - 4, "[")
+                && f.starts_field(k - 4))
+            .then(|| f.string(k - 3))
+            .flatten();
+            let prop = (named.or(bracketed))
+                .filter(|_| ui)
                 .filter(|p| COLOUR_PROPS.contains(p));
             if let Some(prop) = prop
                 && !TOKENS.contains(&text)

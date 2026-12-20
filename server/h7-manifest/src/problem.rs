@@ -138,7 +138,7 @@ impl Problem {
 impl fmt::Display for Problem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if let Some((file, line, column)) = &self.at {
-            write!(f, "{file}:{line}:{column}: ")?;
+            write!(f, "{}:{line}:{column}: ", printable(file))?;
         }
         write!(
             f,
@@ -197,8 +197,9 @@ pub fn core_error(code: &str) -> Option<&'static ErrorDoc> {
     core_errors().get(code)
 }
 
-/// Text with control characters escaped, so a manifest's keys cannot add
-/// lines or terminal codes to what `h7-manifest check` prints.
+/// Text with control characters escaped, so a manifest's keys or a file
+/// name cannot add lines or terminal codes to what `h7-manifest check`
+/// prints.
 fn printable(text: &str) -> String {
     text.chars()
         .flat_map(|c| {

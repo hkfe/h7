@@ -33,8 +33,8 @@ pub(crate) fn check_plugin(dir: &Path, m: &Manifest) -> Vec<Problem> {
 }
 
 /// The plain `src/*.luau` files the lints read, sorted: `(relative path,
-/// path)`. A file over [`layout::MAX_SOURCE`] is left out; the layout check
-/// reports it.
+/// path)`. A file over [`layout::MAX_SOURCE`] or with a name outside
+/// [`layout::module_name`] is left out; the layout check reports it.
 fn sources(dir: &Path) -> Vec<(String, std::path::PathBuf)> {
     let src = dir.join("src");
     // A linked `src` is a layout problem; never read through it.
@@ -51,7 +51,7 @@ fn sources(dir: &Path) -> Vec<(String, std::path::PathBuf)> {
                 .is_ok_and(|meta| meta.is_file() && meta.len() <= layout::MAX_SOURCE)
         })
         .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
-        .filter(|(name, _)| name.ends_with(".luau"))
+        .filter(|(name, _)| layout::module_name(name))
         .map(|(name, path)| (format!("src/{name}"), path))
         .collect();
     out.sort();

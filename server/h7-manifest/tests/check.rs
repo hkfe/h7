@@ -399,3 +399,53 @@ fn a_huge_store_version_is_one_short_problem() {
         "{problems:?}"
     );
 }
+
+#[test]
+fn a_module_name_outside_the_safe_set_is_refused_and_not_read() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = plugin(root.path(), "");
+    std::fs::write(
+        dir.join("src").join("my mod.luau"),
+        "local x = \"#ff0000\"\n",
+    )
+    .unwrap();
+    let messages = layout_messages(&dir);
+    assert_eq!(messages.len(), 1, "{messages:?}");
+    assert!(
+        messages[0].starts_with("src/my mod.luau: a module's name is letters"),
+        "{messages:?}"
+    );
+    let problems = lint_problems(&dir);
+    assert!(problems.is_empty(), "{problems:?}");
+}
+
+/// A file name with terminal codes or a line break prints escaped. Windows
+/// does not allow such names.
+#[cfg(unix)]
+#[test]
+fn a_hostile_file_name_prints_escaped() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = plugin(root.path(), "");
+    let name = "x\u{1b}[2J\nerror forged: y.luau";
+    std::fs::write(dir.join("src").join(name), "--!strict\n").unwrap();
+    let problems = check_dir(&dir);
+    assert!(!problems.is_empty());
+    for p in &problems {
+        let shown = p.to_string();
+        assert!(
+            !shown.contains('\u{1b}') && !shown.contains('\n'),
+            "{shown:?}"
+        );
+    }
+}
+
+#[test]
+fn a_problem_prints_its_file_escaped() {
+    let mut p = Problem::core("demo", "raw_colour", "m");
+    p.at = Some(("src/a\u{1b}[2J\nb.luau".into(), 1, 2));
+    let shown = p.to_string();
+    assert!(
+        shown.starts_with("src/a\\u{1b}[2J\\nb.luau:1:2: "),
+        "{shown:?}"
+    );
+}
