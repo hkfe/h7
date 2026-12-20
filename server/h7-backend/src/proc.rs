@@ -44,28 +44,41 @@ pub fn hide_console(command: &mut Command) {
 #[cfg(not(windows))]
 pub fn hide_console(_command: &mut Command) {}
 
-/// The program to run for `name`: `name` itself, or on Windows without a
-/// `name.exe` on `path`, the first `name.cmd` there. Windows finds a bare
-/// program only as an `.exe`, and npm installs CLIs as `.cmd` shims. Only
-/// absolute folders count.
+/// The program to run for `name`: on Windows the first one [`find`]
+/// finds on `path`, else `name` itself. Elsewhere `name` itself: the
+/// system looks it up on the PATH the program gets.
 pub fn on_path(name: &str, windows: bool, path: Option<OsString>) -> PathBuf {
-    let bare = PathBuf::from(name);
-    let Some(path) = path.filter(|_| windows) else {
-        return bare;
+    (path.filter(|_| windows))
+        .and_then(|path| find(name, windows, &path))
+        .unwrap_or_else(|| PathBuf::from(name))
+}
+
+/// Where `name` is on `path`, walked in order, as the system would run
+/// it: on Windows the first folder with `name.exe` or else `name.cmd`
+/// (npm installs CLIs as `.cmd` shims, which Windows does not find by a
+/// bare name); elsewhere the first with an executable `name`. Only
+/// absolute folders count.
+pub fn find(name: &str, windows: bool, path: &std::ffi::OsStr) -> Option<PathBuf> {
+    let names: Vec<String> = if windows {
+        vec![format!("{name}.exe"), format!("{name}.cmd")]
+    } else {
+        vec![name.to_string()]
     };
-    let folders: Vec<PathBuf> = std::env::split_paths(&path)
+    (std::env::split_paths(path))
         .filter(|d| d.is_absolute())
-        .collect();
-    if folders
-        .iter()
-        .any(|d| d.join(format!("{name}.exe")).is_file())
-    {
-        return bare;
-    }
-    (folders.into_iter())
-        .map(|d| d.join(format!("{name}.cmd")))
-        .find(|c| c.is_file())
-        .unwrap_or(bare)
+        .flat_map(|d| names.iter().map(move |n| d.join(n)).collect::<Vec<_>>())
+        .find(|file| file.is_file() && (windows || executable(file)))
+}
+
+#[cfg(unix)]
+fn executable(file: &std::path::Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(file).is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(not(unix))]
+fn executable(_file: &std::path::Path) -> bool {
+    true
 }
 
 #[cfg(test)]
@@ -73,7 +86,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_npm_shim_is_found_only_on_windows_without_an_exe() {
+    fn a_program_is_the_first_on_the_path_exe_or_npm_shim() {
         let dir = std::env::temp_dir().join(format!("h7-on-path-{}", std::process::id()));
         let npm = dir.join("npm");
         let bin = dir.join("bin");
@@ -89,8 +102,18 @@ mod tests {
             on_path("gemini", true, Some(path.clone())),
             npm.join("gemini.cmd")
         );
+        // An install later on the PATH never wins over an earlier one.
         std::fs::write(bin.join("gemini.exe"), "").unwrap();
-        assert_eq!(on_path("gemini", true, Some(path)), PathBuf::from("gemini"));
+        assert_eq!(on_path("gemini", true, Some(path)), bin.join("gemini.exe"));
+        let path = std::env::join_paths([&npm, &bin]).unwrap();
+        assert_eq!(on_path("gemini", true, Some(path)), npm.join("gemini.cmd"));
+        // In one folder, the .exe.
+        std::fs::write(npm.join("gemini.exe"), "").unwrap();
+        let path = std::env::join_paths([&npm]).unwrap();
+        assert_eq!(find("gemini", true, &path), Some(npm.join("gemini.exe")));
+        // Not on this PATH: nothing found, never another one.
+        let path = std::env::join_paths([dir.join("none")]).unwrap();
+        assert_eq!(find("gemini", true, &path), None);
         assert_eq!(on_path("gemini", true, None), PathBuf::from("gemini"));
         let _ = std::fs::remove_dir_all(&dir);
     }

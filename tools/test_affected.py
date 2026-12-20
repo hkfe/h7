@@ -103,6 +103,10 @@ class AffectedTest(unittest.TestCase):
         )
         self.assertEqual(self.check(["tools/h7pkg/core.py"]), ["h7-server"])
 
+    def test_the_tuis_env_list_tests_the_core(self):
+        found = self.check(["clients/tui/src/connection/env.ts"])
+        self.assertIn("h7-core", found)
+
     def test_shared_fixtures_test_the_manifest_crate(self):
         # Its reverse dependencies are tested with it (h7-lua and
         # h7-server check plugins with it), and nothing that does not use it.

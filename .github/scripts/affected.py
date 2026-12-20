@@ -59,6 +59,8 @@ EXTRA = {
     "protocol/conformance/*": ["h7-qa"],
     # h7-claude's reads.rs checks the parser against the drift manifest.
     "devtools/drift/reads.toml": ["h7-claude"],
+    # h7-core's env.rs checks the TUI sends the variables it allows.
+    "clients/tui/src/connection/env.ts": ["h7-core"],
 }
 
 

@@ -25,13 +25,20 @@ pub struct ClaudeBackend {
 }
 
 /// The program `program` names for a launch with `env`: a bare `claude`
-/// is found on the launch's PATH (on Windows an npm `claude.cmd` there,
-/// not the server's); any other is itself.
-pub fn program_on(program: &Path, env: &BTreeMap<String, Option<String>>) -> PathBuf {
+/// is the first on the launch's PATH (on Windows a `claude.exe` or an npm
+/// `claude.cmd`), never one only the server's PATH has; any other is
+/// itself. An error if the launch's PATH has none.
+pub fn program_on(program: &Path, env: &BTreeMap<String, Option<String>>) -> io::Result<PathBuf> {
     if program != Path::new("claude") {
-        return program.to_path_buf();
+        return Ok(program.to_path_buf());
     }
-    h7_backend::proc::on_path("claude", cfg!(windows), h7_backend::proc::path_of(env))
+    let path = h7_backend::proc::path_of(env).unwrap_or_default();
+    h7_backend::proc::find("claude", cfg!(windows), &path).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            "claude is not on this thread's PATH",
+        )
+    })
 }
 
 impl ClaudeBackend {
@@ -46,9 +53,9 @@ impl ClaudeBackend {
     }
 
     /// The `claude` launch for an H7 launch.
-    pub fn launch(&self, launch: &h7_backend::Launch) -> Launch {
-        Launch {
-            program: program_on(&self.program, &launch.env),
+    pub fn launch(&self, launch: &h7_backend::Launch) -> io::Result<Launch> {
+        Ok(Launch {
+            program: program_on(&self.program, &launch.env)?,
             cwd: launch.cwd.clone(),
             resume: launch.resume.clone(),
             model: launch.model.clone(),
@@ -60,7 +67,7 @@ impl ClaudeBackend {
             resume_at: launch.fork_at.clone(),
             hooks: launch.hooks,
             env: launch.env.clone(),
-        }
+        })
     }
 }
 
@@ -112,7 +119,7 @@ impl Backend for ClaudeBackend {
     fn probe(&self) -> Probe {
         // One `--help`: Claude Code's lists `-p, --print`.
         let program = program_on(&self.program, &BTreeMap::new());
-        let available = crate::process::help_has(&program, "--print");
+        let available = (program.as_ref()).is_ok_and(|p| crate::process::help_has(p, "--print"));
         Probe {
             available,
             version: None,
@@ -126,7 +133,7 @@ impl Backend for ClaudeBackend {
     }
 
     fn spawn(&self, launch: &h7_backend::Launch) -> io::Result<(Box<dyn Driver>, Receiver<Event>)> {
-        let (claude, events) = Claude::spawn(&self.launch(launch))?;
+        let (claude, events) = Claude::spawn(&self.launch(launch)?)?;
         Ok((Box::new(claude), events))
     }
 
@@ -247,22 +254,58 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_bare_claude_is_found_on_the_launchs_path() {
+    fn a_bare_claude_is_the_first_on_the_launchs_path() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("claude.cmd"), "").unwrap();
-        let path = dir.path().to_string_lossy().into_owned();
-        let env = BTreeMap::from([("PATH".to_string(), Some(path))]);
-        let want = if cfg!(windows) {
-            dir.path().join("claude.cmd")
+        let (npm, other) = (dir.path().join("npm"), dir.path().join("other"));
+        std::fs::create_dir_all(&npm).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let shim = if cfg!(windows) {
+            "claude.cmd"
         } else {
-            PathBuf::from("claude")
+            "claude"
         };
-        assert_eq!(program_on(Path::new("claude"), &env), want);
+        install(&npm.join(shim));
+        let exe = if cfg!(windows) {
+            "claude.exe"
+        } else {
+            "claude"
+        };
+        install(&other.join(exe));
+        let env = |dirs: &[&PathBuf]| {
+            let path = std::env::join_paths(dirs).unwrap().into_string().unwrap();
+            BTreeMap::from([("PATH".to_string(), Some(path))])
+        };
+        // node_modules/.bin first: its shim, not a claude.exe later on.
+        let first = env(&[&npm, &other]);
+        assert_eq!(
+            program_on(Path::new("claude"), &first).unwrap(),
+            npm.join(shim)
+        );
         let backend = ClaudeBackend::new("claude");
-        assert_eq!(backend.launch(&h7(|l| l.env = env.clone())).program, want);
+        let launch = backend.launch(&h7(|l| l.env = first.clone())).unwrap();
+        assert_eq!(launch.program, npm.join(shim));
+        assert_eq!(
+            program_on(Path::new("claude"), &env(&[&other, &npm])).unwrap(),
+            other.join(exe)
+        );
+        // A PATH without one: an error, never the server's claude.
+        let none = env(&[&dir.path().join("empty")]);
+        let err = program_on(Path::new("claude"), &none).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+        assert!(backend.launch(&h7(|l| l.env = none.clone())).is_err());
         // A program config.toml names is run as it is.
         let named = Path::new("/opt/claude/bin/claude");
-        assert_eq!(program_on(named, &env), named);
+        assert_eq!(program_on(named, &none).unwrap(), named);
+    }
+
+    /// An empty program at `file`, executable.
+    fn install(file: &Path) {
+        std::fs::write(file, "").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
     }
 
     fn h7(f: impl FnOnce(&mut h7_backend::Launch)) -> h7_backend::Launch {
@@ -329,7 +372,7 @@ mod tests {
             ),
         ];
         for (h7, claude) in cases {
-            let made = backend.launch(&h7);
+            let made = backend.launch(&h7).unwrap();
             assert_eq!(made, claude, "{h7:?}");
             assert_eq!(made.args(), claude.args());
         }

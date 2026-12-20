@@ -164,6 +164,51 @@ async fn a_fork_runs_in_the_environment_of_the_thread_it_forks() {
 }
 
 #[tokio::test]
+async fn a_thread_from_a_shell_with_another_path_forks_at_a_message_at_once() {
+    // This claude can fork at a message.
+    let server = Server::start_with(&[("FAKE_CLAUDE_FORK_AT", "1")]);
+    let scripts = server.home.join("scripts");
+    fs::create_dir_all(&scripts).unwrap();
+    fs::write(scripts.join("forker.luau"), FORKER).unwrap();
+    let dir = server.folder("chat", "resume.jsonl");
+    stored_chat(&server, &dir, CHAT);
+    let other = "11111111-1111-1111-1111-111111111111";
+    stored_chat(&server, &dir, other);
+    let mut a = server.client().await;
+    until_loaded(&mut a, &dir).await;
+    // A thread in the server's environment, once the server knows what
+    // its claude can do.
+    let opened = a
+        .request(json!({"type":"session.open","chat_id":CHAT,"cwd":dir}))
+        .await
+        .unwrap();
+    let first = opened["session"]["session_id"].clone();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let forked = run(&mut a, &first, &dir, "forkit", "at").await;
+        if forked.starts_with('s') {
+            break;
+        }
+        assert!(forked.contains("try again"), "{forked}");
+        assert!(Instant::now() < deadline, "{forked}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    // A shell whose PATH differs but runs the same claude: the answer is
+    // known already.
+    let server_path = std::env::var_os("PATH").unwrap_or_default();
+    let dirs = std::iter::once(server.temp.path().join("other-bin"))
+        .chain(std::env::split_paths(&server_path));
+    let path = std::env::join_paths(dirs).unwrap().into_string().unwrap();
+    let opened = a
+        .request(json!({"type":"session.open","chat_id":other,"cwd":dir,"env":{"PATH":path}}))
+        .await
+        .unwrap();
+    let second = opened["session"]["session_id"].clone();
+    let forked = run(&mut a, &second, &dir, "forkit", "at").await;
+    assert!(forked.starts_with('s'), "{forked}");
+}
+
+#[tokio::test]
 async fn a_fork_is_a_new_chat_and_leaves_the_thread_it_forks() {
     // This claude cannot fork at a message.
     let mut server = Server::start_with(&[("FAKE_CLAUDE_FORK_AT", "0")]);

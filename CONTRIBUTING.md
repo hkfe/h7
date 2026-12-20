@@ -268,7 +268,7 @@ irrelevant counts as passed; a failed or cancelled one fails it.
 | `protocol/`, `server/`, `devtools/fake-claude/`, `devtools/h7-qa/`, `devtools/h7-snap/`, `qa/scenarios/`, `qa/fixtures/*.jsonl`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `.cargo/`, `clippy.toml`, `.config/nextest.toml` | rust, e2e, qa, snap |
 | `devtools/h7-fuzz-targets/`, `devtools/fuzz/regressions/` | rust, e2e, qa, snap |
 | `protocol/rust/` | rust, e2e, qa, snap, tui |
-| `clients/tui/` | tui, e2e, snap (`clients/tui/src/protocol.ts`: rust too) |
+| `clients/tui/` | tui, e2e, snap (`clients/tui/src/protocol.ts` and `clients/tui/src/connection/env.ts`: rust too) |
 | `plugin-registry/` | rust, e2e, qa, snap, index, luau |
 | `tools/h7pkg/` | python, index, rust |
 | `tools/`, `install.py`, `.github/scripts/`, `scripts/registry.py`, `devtools/dev/`, `scripts/dev*` | python |

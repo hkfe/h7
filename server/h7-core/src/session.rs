@@ -379,7 +379,13 @@ impl Session {
                 (state.launch_env(&folder), folder)
             }
         };
-        crate::env::describe(state.env.as_ref(), &changes, &folder, &server_var)
+        crate::env::describe(
+            state.env.as_ref(),
+            &changes,
+            &folder,
+            &state.status.cwd,
+            &server_var,
+        )
     }
 
     /// The chat this session forks, while Claude has not given it its own id.

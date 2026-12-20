@@ -43,6 +43,9 @@ class PlanTest(unittest.TestCase):
     def test_generated_protocol_is_checked_from_rust(self):
         self.assertEqual(runs(["clients/tui/src/protocol.ts"]), {"tui", "e2e", "snap", "rust"})
 
+    def test_the_tuis_env_list_is_checked_from_rust(self):
+        self.assertEqual(runs(["clients/tui/src/connection/env.ts"]), {"tui", "e2e", "snap", "rust"})
+
     def test_plugin_registry(self):
         self.assertEqual(runs(["plugin-registry/motion/init.luau"]), {"rust", "e2e", "qa", "snap", "index", "luau"})
         for path in ("plugin-registry/index.v2.json", "plugin-registry/yanked.toml", "server/h7-lua/src/api_version.rs"):

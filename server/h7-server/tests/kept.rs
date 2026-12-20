@@ -676,15 +676,22 @@ async fn a_thread_keeps_the_environment_of_the_shell_that_opened_it_across_a_res
     stored_chat(&server, &dir);
     fs::write(
         dir.join("fake-claude.env"),
-        "VIRTUAL_ENV\nH7_TEST_UNSHARED\n",
+        "PATH\nVIRTUAL_ENV\nH7_TEST_UNSHARED\n",
     )
     .unwrap();
-    // The shell's own PATH, so fake-claude still starts.
-    let path = std::env::var("PATH").unwrap_or_default();
+    // Each shell its own PATH, the server's after it so fake-claude still
+    // starts.
+    let shell_path = |name: &str| {
+        let server_path = std::env::var_os("PATH").unwrap_or_default();
+        let first = server.temp.path().join(name);
+        let dirs = std::iter::once(first).chain(std::env::split_paths(&server_path));
+        std::env::join_paths(dirs).unwrap().into_string().unwrap()
+    };
+    let (path_a, path_b) = (shell_path("shell-a"), shell_path("shell-b"));
     let mut a = server.client().await;
     let opened = a
         .request(json!({"type":"session.open","cwd":dir,
-                        "env":{"PATH":path,"VIRTUAL_ENV":"/venv-a","H7_TEST_UNSHARED":"window"}}))
+                        "env":{"PATH":path_a,"VIRTUAL_ENV":"/venv-a","H7_TEST_UNSHARED":"window"}}))
         .await
         .unwrap();
     let id = opened["session"]["session_id"].clone();
@@ -714,7 +721,7 @@ async fn a_thread_keeps_the_environment_of_the_shell_that_opened_it_across_a_res
     // Another shell attaches: the thread keeps the environment it had.
     b.request(
         json!({"type":"session.open","session_id":again["session_id"],"cwd":"",
-                     "env":{"PATH":path,"VIRTUAL_ENV":"/venv-b"}}),
+                     "env":{"PATH":path_b,"VIRTUAL_ENV":"/venv-b"}}),
     )
     .await
     .unwrap();
@@ -726,6 +733,7 @@ async fn a_thread_keeps_the_environment_of_the_shell_that_opened_it_across_a_res
     let log = fs::read_to_string(dir.join("fake-claude.log")).unwrap_or_default();
     assert_eq!(envs.len(), 2, "{envs:?} {log}");
     for env in &envs {
+        assert_eq!(env["PATH"], path_a.as_str(), "{envs:?}");
         assert_eq!(env["VIRTUAL_ENV"], "/venv-a", "{envs:?}");
         assert_eq!(env["H7_TEST_UNSHARED"], "server", "{envs:?}");
     }

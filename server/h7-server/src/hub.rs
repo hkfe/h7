@@ -70,15 +70,15 @@ pub struct Hub {
     epoch: u64,
     /// A client asked the server to stop: no other request is served.
     stopping: AtomicBool,
-    /// Whether `claude` can fork at a message, by the program a thread
-    /// runs and the PATH it runs with (a thread's own PATH may pick
-    /// another `claude`): `None` while it is being asked.
+    /// Whether `claude` can fork at a message, by the file a thread runs
+    /// (a thread's own PATH may pick another `claude`): `None` while it is
+    /// being asked.
     forks_at: Mutex<ForkProbes>,
 }
 
-/// Whether a `claude` can fork at a message, by its program and PATH;
+/// Whether a `claude` can fork at a message, by its file, links resolved;
 /// `None` while it is being asked.
-type ForkProbes = BTreeMap<(PathBuf, Option<std::ffi::OsString>), Option<bool>>;
+type ForkProbes = BTreeMap<PathBuf, Option<bool>>;
 
 /// What a fork is (see [`Hub::fork`]).
 #[derive(Debug, Default, Clone)]
@@ -429,6 +429,11 @@ impl Hub {
         let first_user = log.iter().find_map(first_user);
         let fork_of = session.forking();
         let env = session.env();
+        if env.is_some() {
+            // Its PATH may pick another `claude`: asked now, so a fork at
+            // a message need not wait.
+            self.probe_forks_at(session.launch_env());
+        }
         let log: Vec<Arc<Event>> = log.into_iter().map(Arc::new).collect();
         let seq = log.len() as u64;
         let log = match snapshot.asleep() {
@@ -789,10 +794,11 @@ impl Hub {
 
     /// Whether the `claude` a launch with `env` runs can fork at a message
     /// (`--resume-session-at`): `None` until known. Asked once for each
-    /// program and PATH, off the caller's thread.
+    /// `claude` file, off the caller's thread: PATHs that pick the same
+    /// one share the answer.
     fn probe_forks_at(self: &Arc<Self>, env: h7_core::env::Changes) -> Option<bool> {
         let program = self.core.claude_program_in(&env);
-        let key = (program.clone(), h7_core::env::path_of(&env));
+        let key = std::fs::canonicalize(&program).unwrap_or_else(|_| program.clone());
         let mut known = self.forks_at.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(answer) = known.get(&key) {
             return *answer;

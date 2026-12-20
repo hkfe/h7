@@ -1,8 +1,5 @@
 import { expect, test } from "bun:test"
-import { readFileSync } from "node:fs"
-import { join } from "node:path"
-
-import { ALLOW, shellEnv } from "../src/connection/env"
+import { shellEnv } from "../src/connection/env"
 import { key } from "../src/input/key"
 import { press, type, waitFor, world } from "./helpers"
 
@@ -21,11 +18,10 @@ test("elsewhere names match exactly", () => {
   expect(env).toEqual({ PATH: "/a", H7_ENV_ALLOW: "aws_profile, KUBECONFIG", KUBECONFIG: "/k" })
 })
 
-test("the list matches the server's", () => {
-  const rust = readFileSync(join(import.meta.dir, "..", "..", "..", "server", "h7-core", "src", "env.rs"), "utf8")
-  const block = rust.slice(rust.indexOf("pub const ALLOW"), rust.indexOf("];"))
-  const names = [...block.matchAll(/"([A-Z0-9_]+)"/g)].map((m) => m[1])
-  expect([...names, "H7_ENV_ALLOW"]).toEqual(ALLOW)
+test("on Windows only ASCII case is folded, as the server does", () => {
+  // "ß" upper-cases to "SS" in Unicode: the server would drop this name.
+  const env = shellEnv({ H7_ENV_ALLOW: "STRASSE,Ä_VAR", "straße": "x", "ä_var": "y", "Ä_VAR": "z" }, true)
+  expect(env).toEqual({ H7_ENV_ALLOW: "STRASSE,Ä_VAR", "Ä_VAR": "z" })
 })
 
 test("a window sends its shell's variables when it opens a thread", async () => {

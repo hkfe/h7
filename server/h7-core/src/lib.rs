@@ -152,9 +152,11 @@ impl Core {
     }
 
     /// The `claude` a launch with `env` runs (a thread's environment, see
-    /// [`env::launch`]): config.toml's, else the one on its PATH.
+    /// [`env::launch`]): config.toml's, else the first on its PATH (a bare
+    /// `claude` if it has none).
     pub fn claude_program_in(&self, env: &env::Changes) -> PathBuf {
-        h7_claude::program_on(&self.session_program(), env)
+        let program = self.session_program();
+        h7_claude::program_on(&program, env).unwrap_or(program)
     }
 
     /// What a session runs: config.toml's `claude`, else a bare `claude`
@@ -407,24 +409,10 @@ fn default_claude() -> PathBuf {
     claude_on_path(cfg!(windows), std::env::var_os("PATH"))
 }
 
-/// `claude`, or on Windows without a `claude.exe` on `path`, the first
-/// `claude.cmd` there: Windows finds a bare program only as an `.exe`, and
-/// npm installs Claude Code as `claude.cmd`. Only absolute folders count.
+/// `claude` as the server runs it: on Windows the first `claude.exe` or
+/// npm `claude.cmd` on `path` (see [`h7_backend::proc::on_path`]).
 fn claude_on_path(windows: bool, path: Option<std::ffi::OsString>) -> PathBuf {
-    let bare = PathBuf::from("claude");
-    let Some(path) = path.filter(|_| windows) else {
-        return bare;
-    };
-    let folders: Vec<PathBuf> = std::env::split_paths(&path)
-        .filter(|d| d.is_absolute())
-        .collect();
-    if folders.iter().any(|d| d.join("claude.exe").is_file()) {
-        return bare;
-    }
-    (folders.into_iter())
-        .map(|d| d.join("claude.cmd"))
-        .find(|c| c.is_file())
-        .unwrap_or(bare)
+    h7_backend::proc::on_path("claude", windows, path)
 }
 
 /// `$var` if set and not empty, otherwise `~/<default>`.
@@ -496,10 +484,12 @@ mod tests {
         assert_eq!(claude_on_path(true, path.clone()), npm.join("claude.cmd"));
         // Elsewhere, `claude` as it is.
         assert_eq!(claude_on_path(false, path), PathBuf::from("claude"));
-        // A claude.exe anywhere on the PATH is what Windows would run.
+        // The first on the PATH, as Windows would run it.
         std::fs::write(other.join("claude.exe"), "").unwrap();
         let path = std::env::join_paths([&npm, &other]).ok();
-        assert_eq!(claude_on_path(true, path), PathBuf::from("claude"));
+        assert_eq!(claude_on_path(true, path), npm.join("claude.cmd"));
+        let path = std::env::join_paths([&other, &npm]).ok();
+        assert_eq!(claude_on_path(true, path), other.join("claude.exe"));
         assert_eq!(claude_on_path(true, None), PathBuf::from("claude"));
     }
 }

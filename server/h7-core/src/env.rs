@@ -54,10 +54,12 @@ pub const ALLOW: &[&str] = &[
 pub const ALLOW_VAR: &str = "H7_ENV_ALLOW";
 
 /// Variables a thread never takes from its shell or its folder: the
-/// server's own. H7 reads Claude's chats in the server's
-/// `CLAUDE_CONFIG_DIR`; a `claude` writing them elsewhere would lose its
-/// chat on the next restart.
-pub const SERVER_ONLY: &[&str] = &["CLAUDE_CONFIG_DIR"];
+/// server's own. H7 reads Claude's chats where the server's `claude`
+/// keeps them, `CLAUDE_CONFIG_DIR` or else `~/.claude`; a `claude` with
+/// another one, or another home, would write them elsewhere and lose its
+/// chat on the next restart. (Pinning `CLAUDE_CONFIG_DIR` to the server's
+/// `~/.claude` instead would move Claude's login and `~/.claude.json`.)
+pub const SERVER_ONLY: &[&str] = &["CLAUDE_CONFIG_DIR", "HOME", "USERPROFILE"];
 
 /// The folder file, under the folder's `.h7`.
 pub const FILE: &str = "env.toml";
@@ -106,7 +108,40 @@ impl ThreadEnv {
                 ALLOW.iter().any(|a| same_name(a, k)) || extra.iter().any(|e| same_name(e, k))
             })
             .collect();
-        ThreadEnv { vars }
+        let mut env = ThreadEnv { vars };
+        env.pin_fnm();
+        env
+    }
+
+    /// fnm's Node, pinned: its `FNM_MULTISHELL_PATH` is a link of the
+    /// shell's own, which `fnm use` points at another version and which
+    /// goes with the shell. The PATH gets the version's folder the link
+    /// points at now, and the link is not kept.
+    fn pin_fnm(&mut self) {
+        let Some((name, link)) = (self.vars.iter())
+            .find(|(k, _)| same_name(k, "FNM_MULTISHELL_PATH"))
+            .map(|(k, v)| (k.clone(), PathBuf::from(v)))
+        else {
+            return;
+        };
+        self.vars.remove(&name);
+        let Ok(target) = std::fs::canonicalize(&link) else {
+            return;
+        };
+        let target = plain(target);
+        let Some((_, path)) = (self.vars.iter_mut()).find(|(k, _)| same_name(k, "PATH")) else {
+            return;
+        };
+        let dirs = std::env::split_paths(path.as_str()).map(|d| {
+            let pinned = d.strip_prefix(&link).ok().map(|rest| target.join(rest));
+            pinned.unwrap_or(d)
+        });
+        if let Some(joined) = std::env::join_paths(dirs)
+            .ok()
+            .and_then(|p| p.into_string().ok())
+        {
+            *path = joined;
+        }
     }
 
     /// Its variable `name`, matched as [`same_name`].
@@ -120,6 +155,16 @@ impl ThreadEnv {
 /// A name a process environment can hold.
 fn good_name(name: &str) -> bool {
     !name.is_empty() && !name.contains('=') && !name.contains('\0')
+}
+
+/// `path` without Windows' `\\?\` prefix, which `canonicalize` adds and
+/// a PATH folder does not have.
+fn plain(path: PathBuf) -> PathBuf {
+    let plain = (path.to_str())
+        .and_then(|p| p.strip_prefix(r"\\?\"))
+        .filter(|rest| !rest.starts_with("UNC\\"))
+        .map(PathBuf::from);
+    plain.unwrap_or(path)
 }
 
 /// A folder's `.h7/env.toml`, as read.
@@ -216,9 +261,11 @@ pub fn launch(
                 Some((k, v)) => (k.to_string(), v.clone()),
                 None => ("PATH".to_string(), server("PATH")),
             };
-            let first = env.path.iter().map(|p| cwd.join(p));
+            let first = folder_path(env, cwd);
             let rest = base.iter().flat_map(std::env::split_paths);
-            let joined = std::env::join_paths(first.chain(rest))
+            // A folder with the PATH separator in it cannot go on PATH:
+            // none do then, and `/info` says why (see `describe`).
+            let joined = std::env::join_paths(first.into_iter().chain(rest))
                 .ok()
                 .and_then(|p| p.into_string().ok());
             if let Some(joined) = joined {
@@ -227,6 +274,14 @@ pub fn launch(
         }
     }
     out
+}
+
+/// The folders a folder file puts first on PATH, for a thread in `cwd`:
+/// relative ones from `cwd`, made absolute (a CLI runs in `cwd`, and
+/// would take a relative folder from there again).
+fn folder_path(env: &FolderEnv, cwd: &Path) -> Vec<PathBuf> {
+    let cwd = std::path::absolute(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    env.path.iter().map(|p| cwd.join(p)).collect()
 }
 
 /// `name`'s change in `changes`, and the name it has there.
@@ -246,13 +301,15 @@ fn set(out: &mut Changes, name: &str, value: Option<String>) {
     out.insert(name.to_string(), value);
 }
 
-/// The lines `/info` shows about a launch's environment: `changes`, made
-/// of `kept` and `folder` (see [`launch`]). `server` reads the server's
-/// own variables, which a launch has where `changes` leaves them.
+/// The lines `/info` shows about a launch's environment in `cwd`:
+/// `changes`, made of `kept` and `folder` (see [`launch`]). `server` reads
+/// the server's own variables, which a launch has where `changes` leaves
+/// them.
 pub fn describe(
     kept: Option<&ThreadEnv>,
     changes: &Changes,
     folder: &Folder,
+    cwd: &Path,
     server: &dyn Fn(&str) -> Option<String>,
 ) -> Vec<String> {
     let mut lines = Vec::new();
@@ -295,7 +352,10 @@ pub fn describe(
         Folder::Loaded(env) => {
             let mut what: Vec<String> = Vec::new();
             if !env.path.is_empty() {
-                what.push(format!("{} on PATH", env.path.len()));
+                what.push(match std::env::join_paths(folder_path(env, cwd)) {
+                    Ok(_) => format!("{} on PATH", env.path.len()),
+                    Err(e) => format!("path not used ({e})"),
+                });
             }
             what.extend(env.vars.keys().filter(|k| !server_only(k)).cloned());
             format!(".h7/{FILE}: {}", none_if_empty(&what.join(", ")))
@@ -341,8 +401,20 @@ fn node(get: &dyn Fn(&str) -> Option<String>) -> String {
     if get("VOLTA_HOME").is_some() {
         return "volta".to_string();
     }
-    if get("FNM_MULTISHELL_PATH").is_some() {
-        return "fnm".to_string();
+    // fnm's, pinned when the thread was opened (see `ThreadEnv::pin_fnm`):
+    // `.../node-versions/v20.11.0/installation/bin`.
+    let fnm = (get("PATH").iter())
+        .flat_map(std::env::split_paths)
+        .find_map(|dir| {
+            let parts: Vec<String> = (dir.components())
+                .filter_map(|c| c.as_os_str().to_str().map(str::to_string))
+                .collect();
+            (parts.windows(2))
+                .find(|w| w[0] == "node-versions" && is_version(&w[1]))
+                .map(|w| w[1].clone())
+        });
+    if let Some(version) = fnm {
+        return format!("{version} (fnm)");
     }
     "from PATH".to_string()
 }
@@ -466,9 +538,9 @@ mod tests {
         assert_eq!(b["VIRTUAL_ENV"], None);
         assert!(b.contains_key("VIRTUAL_ENV"));
         assert_eq!(a["NVM_BIN"], None);
-        let lines = describe(Some(&two), &b, &Folder::None, &bare);
+        let lines = describe(Some(&two), &b, &Folder::None, Path::new("/two"), &bare);
         assert!(lines.contains(&"Node: v20.11.0 (nvm)".into()), "{lines:?}");
-        let lines = describe(Some(&one), &a, &Folder::None, &bare);
+        let lines = describe(Some(&one), &a, &Folder::None, Path::new("/one"), &bare);
         assert!(
             lines.contains(&"Python: venv /one/.venv".into()),
             "{lines:?}"
@@ -519,7 +591,7 @@ mod tests {
     #[test]
     fn without_a_kept_environment_nothing_changes() {
         assert!(launch(None, &Folder::None, Path::new("."), &bare).is_empty());
-        let lines = describe(None, &Changes::new(), &Folder::None, &bare);
+        let lines = describe(None, &Changes::new(), &Folder::None, Path::new("."), &bare);
         assert_eq!(lines[0], "environment: the server's (no shell's was kept)");
         assert_eq!(lines[1], "PATH: the server's");
     }
@@ -550,7 +622,7 @@ mod tests {
         let read = folder(dir.path(), true);
         assert!(matches!(read, Folder::Broken(_)), "{read:?}");
         assert!(launch(None, &read, dir.path(), &bare).is_empty());
-        let lines = describe(None, &Changes::new(), &read, &bare);
+        let lines = describe(None, &Changes::new(), &read, dir.path(), &bare);
         assert!(lines.last().unwrap().starts_with(".h7/env.toml: not read"));
     }
 
@@ -567,12 +639,12 @@ mod tests {
         });
         let server = |name: &str| (name == "PATH").then(|| "/server/bin".to_string());
         let out = launch(Some(&kept), &file, cwd, &server);
-        let bin = cwd.join("bin");
+        let bin = std::path::absolute(cwd).unwrap().join("bin");
         let want = joined(&[bin.to_str().unwrap(), "/shell/bin"]);
         assert_eq!(out["PATH"].as_deref(), Some(want.as_str()));
         assert_eq!(out["RUST_LOG"].as_deref(), Some("debug"));
         // `/info` tells what the launch has, the folder's part too.
-        let lines = describe(Some(&kept), &out, &file, &server);
+        let lines = describe(Some(&kept), &out, &file, cwd, &server);
         let first = format!("PATH: 2 folders, first {}", bin.display());
         assert!(lines.contains(&first), "{lines:?}");
         assert!(lines.contains(&"Python: venv /w/.venv".into()), "{lines:?}");
@@ -581,9 +653,111 @@ mod tests {
         let want = joined(&[bin.to_str().unwrap(), "/server/bin"]);
         assert_eq!(out["PATH"].as_deref(), Some(want.as_str()));
         assert_eq!(
-            describe(None, &out, &file, &server).last().unwrap(),
+            describe(None, &out, &file, cwd, &server).last().unwrap(),
             ".h7/env.toml: 1 on PATH, RUST_LOG, VIRTUAL_ENV"
         );
+    }
+
+    #[test]
+    fn home_stays_the_servers_so_claude_keeps_its_chats() {
+        // The server has no CLAUDE_CONFIG_DIR: Claude keeps its chats in
+        // the home's `.claude`, which a thread must not move.
+        let kept = ThreadEnv::capture(shell(&[
+            ("H7_ENV_ALLOW", "HOME,USERPROFILE"),
+            ("HOME", "/elsewhere"),
+            ("USERPROFILE", r"C:\elsewhere"),
+        ]));
+        assert_eq!(kept.get("HOME"), None);
+        assert_eq!(kept.get("USERPROFILE"), None);
+        let file = Folder::Loaded(FolderEnv {
+            path: Vec::new(),
+            vars: BTreeMap::from([("HOME".to_string(), "/folder".to_string())]),
+        });
+        let server = |name: &str| (name == "HOME").then(|| "/home/u".to_string());
+        let out = launch(Some(&kept), &file, Path::new("."), &server);
+        assert!(!out.contains_key("HOME"), "{out:?}");
+        assert!(!out.contains_key("USERPROFILE"), "{out:?}");
+        assert!(!out.contains_key("CLAUDE_CONFIG_DIR"), "{out:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fnms_node_is_pinned_to_the_version_the_shell_had() {
+        let dir = tempfile::tempdir().unwrap();
+        let version = dir.path().join("node-versions/v20.11.0/installation");
+        std::fs::create_dir_all(version.join("bin")).unwrap();
+        let link = dir.path().join("fnm_multishells/123_456");
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&version, &link).unwrap();
+        let path = joined(&[link.join("bin").to_str().unwrap(), "/usr/bin"]);
+        let kept = ThreadEnv::capture(shell(&[
+            ("PATH", path.as_str()),
+            ("FNM_MULTISHELL_PATH", link.to_str().unwrap()),
+        ]));
+        let real = std::fs::canonicalize(&version).unwrap().join("bin");
+        let want = joined(&[real.to_str().unwrap(), "/usr/bin"]);
+        assert_eq!(kept.get("PATH"), Some(want.as_str()));
+        // The shell's link is not kept: `fnm use` there moves it.
+        assert_eq!(kept.get("FNM_MULTISHELL_PATH"), None);
+        // A later `fnm use` in the shell changes nothing for the thread.
+        std::fs::remove_file(&link).unwrap();
+        let out = launch(Some(&kept), &Folder::None, Path::new("/w"), &bare);
+        assert_eq!(out["PATH"].as_deref(), Some(want.as_str()));
+        assert_eq!(out.get("FNM_MULTISHELL_PATH"), Some(&None));
+        let lines = describe(Some(&kept), &out, &Folder::None, Path::new("/w"), &bare);
+        assert!(lines.contains(&"Node: v20.11.0 (fnm)".into()), "{lines:?}");
+    }
+
+    #[test]
+    fn fnms_version_is_told_from_the_path() {
+        let bin = Path::new("/f/node-versions/v18.2.0/installation/bin");
+        let kept = ThreadEnv::capture(shell(&[("PATH", bin.to_str().unwrap())]));
+        let out = launch(Some(&kept), &Folder::None, Path::new("/w"), &bare);
+        let lines = describe(Some(&kept), &out, &Folder::None, Path::new("/w"), &bare);
+        assert!(lines.contains(&"Node: v18.2.0 (fnm)".into()), "{lines:?}");
+    }
+
+    #[test]
+    fn a_relative_folder_goes_on_path_from_the_threads_absolute_folder() {
+        let file = Folder::Loaded(FolderEnv {
+            path: vec![PathBuf::from("bin")],
+            vars: BTreeMap::new(),
+        });
+        let out = launch(None, &file, Path::new("project"), &bare);
+        let want = std::path::absolute("project").unwrap().join("bin");
+        let path = out["PATH"].as_deref().unwrap();
+        let first = std::env::split_paths(path).next().unwrap();
+        assert_eq!(first, want);
+        assert!(first.is_absolute());
+    }
+
+    #[test]
+    fn a_folder_path_that_cannot_go_on_path_is_said() {
+        // Unix cannot hold a folder with `:` on PATH, Windows one with `"`.
+        let sep = if cfg!(windows) { "a\"b" } else { "a:b" };
+        let file = Folder::Loaded(FolderEnv {
+            path: vec![PathBuf::from(sep)],
+            vars: BTreeMap::new(),
+        });
+        let server = |name: &str| (name == "PATH").then(|| "/server/bin".to_string());
+        let out = launch(None, &file, Path::new("/w"), &server);
+        assert!(!out.contains_key("PATH"), "{out:?}");
+        let lines = describe(None, &out, &file, Path::new("/w"), &server);
+        let last = lines.last().unwrap();
+        assert!(last.starts_with(".h7/env.toml: path not used ("), "{last}");
+    }
+
+    /// The TUI sends only these names (`clients/tui/src/connection/env.ts`):
+    /// checked here, as CI runs this crate's tests when either file changes.
+    #[test]
+    fn the_tui_sends_the_same_names() {
+        let file =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../clients/tui/src/connection/env.ts");
+        let text = std::fs::read_to_string(&file).unwrap();
+        let block = &text[text.find("export const ALLOW").unwrap()..];
+        let block = &block[..block.find(']').unwrap()];
+        let names: Vec<&str> = block.split('"').skip(1).step_by(2).collect();
+        assert_eq!(names, ALLOW);
     }
 
     #[test]

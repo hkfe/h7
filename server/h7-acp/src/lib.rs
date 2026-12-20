@@ -74,7 +74,7 @@ impl AcpBackend {
         AcpBackend {
             id: "gemini".into(),
             name: "Gemini CLI".into(),
-            program: program.unwrap_or_else(|| on_path("gemini")),
+            program: program.unwrap_or_else(|| PathBuf::from("gemini")),
             args: Args::Gemini(OnceLock::new()),
             env: Vec::new(),
         }
@@ -85,7 +85,7 @@ impl AcpBackend {
         AcpBackend {
             id: "opencode".into(),
             name: "OpenCode".into(),
-            program: program.unwrap_or_else(|| on_path("opencode")),
+            program: program.unwrap_or_else(|| PathBuf::from("opencode")),
             args: Args::Fixed(vec!["acp".into()]),
             env: Vec::new(),
         }
@@ -97,7 +97,7 @@ impl AcpBackend {
             Args::Fixed(args) => args.clone(),
             Args::Gemini(cached) => cached
                 .get_or_init(|| {
-                    let help = help(&self.program).unwrap_or_default();
+                    let help = help(&self.program_in(&Env::new())).unwrap_or_default();
                     vec![gemini_flag(&help).into()]
                 })
                 .clone(),
@@ -107,8 +107,8 @@ impl AcpBackend {
     /// The agent's command, in a thread's environment `env` (see
     /// `Launch::env`): the agent's configured variables and the no-browser
     /// guard come after it, so it never undoes them.
-    fn command(&self, env: &std::collections::BTreeMap<String, Option<String>>) -> Command {
-        let mut command = Command::new(&self.program);
+    fn command(&self, env: &Env) -> Command {
+        let mut command = Command::new(self.program_in(env));
         h7_backend::proc::set_env(&mut command, env);
         // Never a browser (a login page) and never a console window.
         command.env("BROWSER", "none");
@@ -121,9 +121,29 @@ impl AcpBackend {
     }
 }
 
-fn on_path(name: &str) -> PathBuf {
-    h7_backend::proc::on_path(name, cfg!(windows), std::env::var_os("PATH"))
+impl AcpBackend {
+    /// The program a launch with `env` (`Launch::env`) runs: a bare name
+    /// (`gemini`) as found on the PATH it runs with (the agent's own, else
+    /// the launch's), so on Windows the npm shim of a thread's PATH, not
+    /// the server's; any other as it is.
+    fn program_in(&self, env: &Env) -> PathBuf {
+        let bare = self.program.components().count() == 1 && self.program.extension().is_none();
+        let mut env = env.clone();
+        for (key, value) in &self.env {
+            env.retain(|k, _| !(cfg!(windows) && k.eq_ignore_ascii_case(key)));
+            env.insert(key.clone(), Some(value.clone()));
+        }
+        match self.program.to_str() {
+            Some(name) if bare => {
+                h7_backend::proc::on_path(name, cfg!(windows), h7_backend::proc::path_of(&env))
+            }
+            _ => self.program.clone(),
+        }
+    }
 }
+
+/// A launch's changes to the server's environment (`Launch::env`).
+type Env = std::collections::BTreeMap<String, Option<String>>;
 
 /// The Gemini CLI's ACP flag, from its `--help`.
 fn gemini_flag(help: &str) -> &'static str {
@@ -200,7 +220,7 @@ impl Backend for AcpBackend {
     }
 
     fn probe(&self) -> Probe {
-        match help(&self.program) {
+        match help(&self.program_in(&Env::new())) {
             Some(_) => Probe {
                 available: true,
                 version: None,
@@ -340,6 +360,27 @@ mod tests {
         assert_eq!(got["BROWSER"].as_deref(), Some("none"));
         assert_eq!(got["JAVA_HOME"].as_deref(), Some("/agent/java"));
         assert_eq!(got["VIRTUAL_ENV"].as_deref(), Some("/v"));
+    }
+
+    #[test]
+    fn an_agent_is_found_on_the_threads_path_not_the_servers() {
+        let dir = std::env::temp_dir().join(format!("h7-acp-path-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("gemini.cmd"), "").unwrap();
+        let path = dir.to_string_lossy().into_owned();
+        let env = Env::from([("PATH".to_string(), Some(path))]);
+        let gemini = AcpBackend::gemini(None);
+        let want = if cfg!(windows) {
+            dir.join("gemini.cmd")
+        } else {
+            PathBuf::from("gemini")
+        };
+        assert_eq!(gemini.program_in(&env), want);
+        assert_eq!(gemini.command(&env).get_program(), want.as_os_str());
+        // A program config names is run as it is.
+        let named = AcpBackend::gemini(Some(dir.join("gemini.cmd")));
+        assert_eq!(named.program_in(&Env::new()), dir.join("gemini.cmd"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
