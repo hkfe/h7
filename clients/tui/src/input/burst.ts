@@ -47,14 +47,8 @@ export class Burst {
     this.held += c
     this.last = now
     // Before it is a paste, at most RUN characters are held, so counting them stays cheap.
-    // A run that starts right after a paste was handed on or dropped is that paste going on.
-    if (!this.paste && (goesOn || [...this.held].length >= RUN || c === "\r" || c === "\t")) this.paste = true
+    if (!this.paste && ([...this.held].length >= RUN || c === "\r" || c === "\t")) this.paste = true
     return out
-  }
-
-  /** When the last held character came, if any is held. */
-  heldAt(): number | undefined {
-    return this.held.length === 0 ? undefined : this.last
   }
 
   /** When held characters are due, if any. */
@@ -70,16 +64,6 @@ export class Burst {
     const out = this.flush()
     if (out.some((input) => "paste" in input)) this.pastedAt = now
     return out
-  }
-
-  /**
-   * Throws held characters away at `now` (they would land nowhere). They
-   * may be a console paste's first chunk: an Enter that starts the next
-   * one still goes on with it, rather than sending.
-   */
-  drop(now: number) {
-    if (this.held.length > 0) this.pastedAt = now
-    this.flush()
   }
 
   /** Hands on held characters now: one or two typed keys stay keys; a paste is a paste. */

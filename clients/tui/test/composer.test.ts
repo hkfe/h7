@@ -272,34 +272,6 @@ describe("paste detection", () => {
     expect(burst.key(key("enter"), flushed + 5000)).toEqual([{ key: key("enter") }])
   })
 
-  // A move to another thread ended with a console paste's first chunk
-  // held: it was dropped with no mark, and the next chunk's Enter sent.
-  test("an Enter right after held characters were dropped goes on with the paste; later it sends", () => {
-    const burst = new Burst()
-    for (const [at, c] of [[0, "a"], [1, "b"]] as const) burst.key(char(c), at)
-    burst.drop(3)
-    expect(burst.deadline()).toBeUndefined()
-    expect(burst.key(key("enter"), 3 + WINDOW_MS - 10)).toEqual([])
-    expect(burst.tick(3 + WINDOW_MS * 3)).toEqual([{ paste: "\r" }])
-    expect(burst.key(key("enter"), 5000)).toEqual([{ key: key("enter") }])
-    // Nothing held, nothing marked: Enter sends.
-    const idle = new Burst()
-    idle.drop(0)
-    expect(idle.key(key("enter"), 5)).toEqual([{ key: key("enter") }])
-  })
-
-  // A key right after the drop started a run that was not a paste: it was
-  // handed on as typed, and the Enter after it sent the draft.
-  test("keys right after held characters were dropped go on with the paste, Enter included", () => {
-    const burst = new Burst()
-    for (const [at, c] of [[0, "a"], [1, "b"], [2, "c"]] as const) burst.key(char(c), at)
-    burst.drop(3)
-    expect(burst.key(char("d"), 63)).toEqual([])
-    expect(burst.tick(75)).toEqual([])
-    expect(burst.key(key("enter"), 103)).toEqual([])
-    expect(burst.tick(103 + WINDOW_MS)).toEqual([{ paste: "d\r" }])
-  })
-
   test("a long paste typed in as keys takes linear time", () => {
     const burst = new Burst()
     const n = 200_000

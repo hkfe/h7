@@ -196,34 +196,6 @@ export class App {
   private sentAt: number | undefined
   /** Goes up with each attach: only the latest one's reply is shown. */
   private attaches = 0
-  /** The latest attach while its reply is on its way: the thread it moves the window to, and its end. */
-  private heading: { sessionId: string | undefined; n: number; done: Promise<unknown> } | undefined
-  /** Goes up each time a thread shows (another, or the same one again): its subagents start over. */
-  private visits = 0
-  /** Goes up each time the user or a script opens or closes an agent's view: a lookup on its way is then old. */
-  private navs = 0
-  /** Goes up each time a move to a thread is asked for, before it waits its turn: an older one waiting then gives way. */
-  private asks = 0
-  /**
-   * Moves that waited behind another and are not done: the thread showing
-   * meanwhile is only on the way, so the chat takes no keys (a draft sent
-   * there would go to the wrong thread).
-   */
-  private transit = 0
-  /** When `transit` last went up from 0. */
-  private transitFrom = 0
-  /**
-   * The thread a move left while threads only on the way show, with its
-   * cards: what the user did on them (an approval's input being edited)
-   * is kept if the move comes back to it.
-   */
-  private away: { sessionId: string; cards: Card[] } | undefined
-  /** Attaches waiting for the one on its way (see `attach`). */
-  private queued = 0
-  /** `open_agent` moves waiting for the attaches before them (see `openAgentIn`). */
-  private agentsQueued = 0
-  /** The end of the latest attach sent. */
-  private lastSent: Promise<unknown> = Promise.resolve()
   /** The thread the server has this connection on, from its last attach reply. */
   private on: string | undefined
   /** The connection dropped and is not back, or the thread is not open again yet. */
@@ -236,8 +208,6 @@ export class App {
   private drops = 0
   /** The shown thread went (closed elsewhere): a new chat is being opened. */
   private movingOn = false
-  /** The shown thread was closed while a move was on its way: the window waits for it before moving on. */
-  private leaving = false
   private listeners: (() => void)[] = []
   readonly now: () => number
 
@@ -306,7 +276,15 @@ export class App {
     if (this.picker) return this.picker.kind === "pick" ? `pick:${this.picker.uiId}` : "picker"
     if (this.editing !== undefined) return "edit"
     const card = this.cards[0]
-    return card ? `card:${cardId(card)}` : "input"
+    return card ? `card:${this.cardKey(card)}` : "input"
+  }
+
+  /**
+   * A card's identity across threads: request ids are only unique within
+   * a thread, so another thread's card with the same id is a new card.
+   */
+  private cardKey(card: Card): string {
+    return `${this.session?.session_id ?? ""}/${cardId(card)}`
   }
 
   /**
@@ -318,7 +296,7 @@ export class App {
    */
   private noteFront() {
     const top = this.cards[0]
-    const id = top ? cardId(top) : undefined
+    const id = top ? this.cardKey(top) : undefined
     if (id !== this.topCard) {
       this.topCard = id
       this.cardChoice = 0
@@ -486,23 +464,8 @@ export class App {
    * the window opens a new chat in its folder and says why.
    */
   private async moveOn(sessionId: string) {
-    if (this.session?.session_id !== sessionId || this.reconnecting || this.movingOn || this.leaving) return
-    // A move on its way decides first: the window leaves only if it is still on the closed thread after it.
-    if (this.heading || this.queued > 0 || this.agentsQueued > 0) {
-      this.leaving = true
-      try {
-        // An open_agent move waiting too: it sends in the step it wakes in, so `heading` covers it from then on.
-        while (this.heading || this.queued > 0 || this.agentsQueued > 0) await (this.heading?.done ?? this.lastSent).catch(() => undefined)
-      } finally {
-        this.leaving = false
-      }
-    }
     const session = this.session
-    if (!session || this.reconnecting || this.movingOn) return
-    // The move it waited for showed a thread that was closed too (its notice,
-    // read meanwhile, found this one waiting): the window moves on from that one.
-    const shown = session.session_id
-    if (shown !== sessionId && !(shown === this.on && this.gone.has(shown))) return
+    if (session?.session_id !== sessionId || this.reconnecting || this.movingOn) return
     this.movingOn = true
     try {
       await this.open(undefined, session.cwd || this.cwd)
@@ -606,8 +569,6 @@ export class App {
 
   /** Shows subagent `id` full-screen; fetches its transcript when it did not all come live. */
   openAgent(id: string) {
-    // Even an agent not known here is the newer choice: a lookup on its way is old.
-    this.navs++
     if (!this.agents.has(id)) return
     if (this.viewing !== id) {
       this.agentScroll = new Scroll()
@@ -620,176 +581,57 @@ export class App {
 
   /** Moves the window to thread `sessionId`, then shows its subagent `id`. */
   private async openAgentIn(sessionId: string, id: string, back?: string) {
-    // One attach at a time (see `attach`): a move already on its way lands
-    // first, so the window shows the thread the connection is on (a failed
-    // move after it leaves both there), and a second attach to the same
-    // thread is not sent (its reply has no transcript). Then the window
-    // moves, if it is not on the thread yet, and an agent not known yet is
-    // fetched whole. An agent opened or closed meanwhile (by the user, or a
-    // later open_agent) is the newer choice, and so is a move asked for
-    // meanwhile: this one stops, and a failure says nothing; a move asked
-    // for once this one went decides first, and the agent opens only if
-    // the window is still on its thread after it. The lookup
-    // belongs to this visit of the thread; its failure shows while its
-    // agent does.
-    const nav = ++this.navs
-    // A move asked for: an older one still waiting gives way to it.
-    const asked = ++this.asks
-    let ask: number | undefined
-    let visit: number | undefined
-    const same = () => this.visits === visit && this.session?.session_id === sessionId
-    // True if the window is still on the thread after any move asked for since (one may still wait its turn).
-    let seen: number | undefined
-    const stays = async () => {
-      seen ??= ask ?? asked
-      while (this.asks !== seen) {
-        seen = this.asks
-        await this.settle()
-      }
-      return this.session?.session_id === sessionId && this.navs === nav
-    }
-    // A thread shown on the way here takes no keys until this move is done.
-    const waits = this.heading !== undefined || this.queued > 0
-    if (waits) this.intransit()
     try {
-      try {
-        if (waits) {
-          // Its failure is its sender's to report. A thread closed meanwhile waits for it (see `moveOn`).
-          this.agentsQueued++
-          try {
-            await this.settle()
-          } finally {
-            this.agentsQueued--
-          }
-          if (this.navs !== nav || this.asks !== asked) return
-        }
-        // A thread closed meanwhile: opening it would start a new chat.
-        if (this.gone.has(sessionId)) throw new Error("that thread was closed")
-        if (this.session?.session_id !== sessionId) {
-          ask = this.asks + 1
-          await this.openSession(sessionId)
-        }
-      } finally {
-        if (waits) this.untransit()
-      }
-      if (this.session?.session_id !== sessionId || this.navs !== nav || !(await stays())) return
+      await this.openSession(sessionId)
+      if (this.session?.session_id !== sessionId) return
       if (!this.agents.has(id)) {
-        visit = this.visits
-        const whole = await this.fetchWhole(id, sessionId)
-        if (!whole || !(await stays()) || !same()) return
+        const result = await this.server.request({ type: "session.agent", session_id: sessionId, agent_id: id })
+        if (this.session?.session_id !== sessionId) return
+        this.agents.set(id, result.agent)
       }
-      // `stays` decided before its await gave way: a choice made since is newer.
-      if (this.navs !== nav || this.session?.session_id !== sessionId) return
       this.openAgent(id)
       this.viewBack = this.viewing === id ? back : undefined
     } catch (error) {
-      if (visit !== undefined) {
-        if (same() && (this.navs === nav || this.viewing === id)) this.fail("could not open that agent", error)
-        return
-      }
-      if (this.navs === nav && this.asks === (ask ?? asked)) this.fail("could not open that agent", error)
+      this.fail("could not open that agent", error)
     }
   }
 
-  /** Waits until no attach is on its way or waiting to go. */
-  private async settle() {
-    // Its reply clears `heading` before its end: waiters still wake on that end.
-    while (this.heading || this.queued > 0) await (this.heading?.done ?? this.lastSent).catch(() => undefined)
-  }
-
-  /** A move waits behind another: the shown thread takes no keys until it is done. */
-  private intransit() {
-    if (this.transit++ === 0) this.transitFrom = this.now()
-  }
-
-  /**
-   * A move that waited is done: the shown thread takes keys again once
-   * none is left. Characters typed meanwhile that paste detection still
-   * holds are dropped too, like the keys handled in it; not those for a
-   * script's screen or a subagent's view, which take keys on the way.
-   */
-  private untransit() {
-    this.transit--
-    if (this.transit === 0 && this.away) {
-      // The move ended on another thread: the edit kept for the one it left is over.
-      if (this.away.sessionId !== this.session?.session_id) this.endEdit()
-      this.away = undefined
-    }
-    const chat = this.pluginOnTop() === undefined && this.viewing === undefined
-    if (this.transit === 0 && chat && (this.burst.heldAt() ?? -1) >= this.transitFrom) {
-      this.burst.drop(this.now())
-      this.typed()
-    }
-    this.changed()
-  }
-
-  /**
-   * True while a move to a named thread is on its way and the window did
-   * not lose its thread: an agent picked on the shown thread then waits
-   * for it, and the window comes back if it moved. A new chat, a chat
-   * opened by id or the move on from a closed thread are not contested.
-   */
-  private contested(): boolean {
-    return this.heading?.sessionId !== undefined && !this.movingOn
-  }
-
-  /** Fetches subagent `id`'s whole transcript; a failure shows. */
+  /** Fetches subagent `id`'s whole transcript. */
   private fetchAgent(id: string) {
     const session = this.session
     if (!session) return
-    this.fetchWhole(id, session.session_id).catch((error) => this.fail("could not open the agent", error))
-  }
-
-  /**
-   * Fetches subagent `id`'s whole transcript, and its record unless an
-   * `agent` event came meanwhile. False if a switch or a later fetch
-   * overtook it; throws if it failed.
-   */
-  private async fetchWhole(id: string, sessionId: string): Promise<boolean> {
     const done = this.agentTranscripts.fetching(id)
     const before = this.agents.get(id)
-    try {
-      const result = await this.server.request({ type: "session.agent", session_id: sessionId, agent_id: id })
-      // A reply after a switch belongs to the chat left.
-      if (this.session?.session_id !== sessionId) return false
-      // A reply with no agent is not kept: its transcript would pass for complete.
-      if (!result.agent) throw new Error(`the server sent no agent ${id}`)
-      // One a later fetch or a switch away and back overtook changes nothing.
-      // The agent's record goes in once the transcript is built: a held
-      // event that cannot be shown throws after that, a bad reply before.
-      let failed: { error: unknown } | undefined
-      try {
-        const record = () => {
-          // An `agent` event that came during the fetch is newer than the reply.
-          if (this.agents.get(id) === before) this.agents.set(id, result.agent)
+    this.server
+      .request({ type: "session.agent", session_id: session.session_id, agent_id: id })
+      .then((result) => {
+        // A reply after a switch belongs to the chat left.
+        if (this.session?.session_id !== session.session_id) return
+        // One a later fetch or a switch away and back overtook changes nothing.
+        // The agent's record goes in once the transcript is built: a held
+        // event that cannot be shown throws after that, a bad reply before.
+        let failed: { error: unknown } | undefined
+        try {
+          const record = () => {
+            // An `agent` event that came during the fetch is newer than the reply.
+            if (this.agents.get(id) === before && result.agent) this.agents.set(id, result.agent)
+          }
+          if (!done(result, record)) return
+        } catch (error) {
+          failed = { error }
         }
-        if (!done(result, record)) return false
-      } catch (error) {
-        failed = { error }
-      }
-      this.changed()
-      if (failed) throw failed.error
-      return true
-    } catch (error) {
-      if (this.session?.session_id !== sessionId) return false
-      try {
-        if (!done()) return false
-      } catch {
-        // A held event that cannot be shown: the error thrown says enough.
-      }
-      throw error
-    }
-  }
-
-  /**
-   * The user picked agent `id` of the shown thread. A move elsewhere on its
-   * way would show another thread over it: the window comes back for it.
-   */
-  private pickAgent(id: string) {
-    const back = this.viewBack
-    const sessionId = this.session?.session_id
-    this.openAgent(id)
-    if (sessionId !== undefined && this.contested()) void this.openAgentIn(sessionId, id, back)
+        this.changed()
+        if (failed) throw failed.error
+      })
+      .catch((error) => {
+        if (this.session?.session_id !== session.session_id) return
+        try {
+          if (!done()) return
+        } catch {
+          // A held event that cannot be shown: the error below says enough.
+        }
+        this.fail("could not open the agent", error)
+      })
   }
 
   /** Keys inside a subagent: [ and ] step between agents, Esc goes back; it is read-only. */
@@ -797,26 +639,22 @@ export class App {
     const list = this.agentList()
     const at = list.findIndex((a) => a.id === this.viewing)
     if (key.name === "escape" || (key.ctrl && key.name === "char" && key.char === "c")) {
-      this.navs++
       this.viewing = undefined
       const back = this.viewBack
       this.viewBack = undefined
       // Back where it was opened from: the script draws its list again.
-      // Not on a thread shown on the way: the key would go to that thread.
-      if (back !== undefined && key.name === "escape" && this.transit === 0) this.sendKey(back)
+      if (back !== undefined && key.name === "escape") this.sendKey(back)
       return
     }
-    // A key a script bound, which the view does not use (ctrl+b, ctrl+t); none on the way (see `key`).
+    // A key a script bound, which the view does not use (ctrl+b, ctrl+t).
     const name = keyName(key)
-    const bound = this.bindings.some((b) => b.key === name && b.after_ms === undefined)
-    if (this.transit === 0 && (key.ctrl || key.alt) && !keyReserved(name) && bound) {
-      this.navs++
+    if ((key.ctrl || key.alt) && !keyReserved(name) && this.bindings.some((b) => b.key === name && b.after_ms === undefined)) {
       this.viewing = undefined
       this.viewBack = undefined
       return this.sendKey(name)
     }
-    if (key.name === "char" && key.char === "[" && at > 0) this.pickAgent(list[at - 1]!.id)
-    else if (key.name === "char" && key.char === "]" && at < list.length - 1) this.pickAgent(list[at + 1]!.id)
+    if (key.name === "char" && key.char === "[" && at > 0) this.openAgent(list[at - 1]!.id)
+    else if (key.name === "char" && key.char === "]" && at < list.length - 1) this.openAgent(list[at + 1]!.id)
     else if (key.name === "up") this.agentScroll.by(-1)
     else if (key.name === "down") this.agentScroll.by(1)
   }
@@ -904,85 +742,32 @@ export class App {
    * dropping twice. Only the latest attach shows its thread: one a later
    * attach overtook is not shown, and neither are its events.
    *
-   * A second attach to the thread the connection is on gets no
-   * transcript, so one that may go to the thread the attach on its way
-   * goes to (the same session, or a chat or session not known to differ)
-   * waits for it, and that one's reply shows: the thread it shows is only
-   * on the way, and takes no keys until the later one is done. A new chat,
-   * or another named thread, goes at once, unless one waits already; one
-   * that goes while the shown thread is only on the way keeps it so until
-   * it is done. If it fails after the one it overtook landed, the
-   * connection goes back to the shown thread (see `send`).
-   *
-   * The latest move asked for decides: a waiting one that a newer one
-   * overtook (it went at once, or waits too) is not sent. Waiters wake
-   * together, so each checks, in the step it sends in, that nothing is on
-   * its way: one attach is on its way at a time.
+   * A reply for the thread the connection is on already has no
+   * transcript. If the window does not show that thread (an overtaken
+   * attach put the connection there), it leaves the thread and attaches
+   * once more, so the reply brings the whole transcript.
    */
-  private async attach(request: Extract<Request, { type: "session.open" }>) {
-    const ask = ++this.asks
-    const heading = this.heading
-    const fresh = request.session_id === undefined && request.chat_id === undefined
-    const other = heading?.sessionId !== undefined && request.session_id !== undefined && heading.sessionId !== request.session_id
-    if (!heading || (this.queued === 0 && (fresh || other))) {
-      if (this.transit === 0) return this.send(request)
-      // The shown thread is only on the way (a move that waited is not done): it stays so until this one is done.
-      this.intransit()
-      try {
-        return await this.send(request)
-      } finally {
-        this.untransit()
-      }
-    }
-    this.queued++
-    this.intransit()
-    let waiting = true
-    try {
-      while (this.heading) await this.heading.done.catch(() => undefined)
-      waiting = false
-      this.queued--
-      if (this.asks !== ask) return
-      // A thread closed meanwhile: the server would open a new chat for its id.
-      const id = request.session_id
-      if (id !== undefined && request.chat_id === undefined && this.gone.has(id)) throw new Error("that thread was closed")
-      await this.send(request)
-    } finally {
-      if (waiting) this.queued--
-      this.untransit()
-    }
-  }
-
-  /** Sends one attach (see `attach`). */
-  private async send(request: Extract<Request, { type: "session.open" }>) {
+  private async attach(request: Extract<Request, { type: "session.open" }>, retry = true) {
     const n = ++this.attaches
-    const done = this.server.request(request, (reply) => {
+    let blind: string | undefined
+    await this.server.request(request, (reply) => {
       const id = reply.session.session_id
       const again = id === this.on
       this.on = id
-      if (this.heading?.n === n) this.heading = undefined
       if (n !== this.attaches) return
       // The thread it is on already (opened again): nothing it shows changes.
       if (again && id === this.session?.session_id) return this.kept(reply.session)
+      if (again && retry) {
+        blind = id
+        return
+      }
       this.show(reply.session, reply.transcript)
     })
-    this.heading = { sessionId: request.session_id, n, done }
-    this.lastSent = done
-    try {
-      await done
-    } catch (error) {
-      // The latest move failed after one it overtook landed: the connection
-      // is on a thread the window does not show, and opening that one would
-      // get no transcript. It goes back to the shown thread, before any
-      // move waiting for this one wakes (they then wait for it).
-      const shown = this.session?.session_id
-      const back = shown !== undefined && this.on !== undefined && this.on !== shown && request.session_id !== shown
-      if (back && n === this.attaches && !this.reconnecting) {
-        void this.send({ type: "session.open", session_id: shown, cwd: this.session?.cwd || this.cwd }).catch(() => undefined)
-      }
-      throw error
-    } finally {
-      if (this.heading?.n === n) this.heading = undefined
-    }
+    if (blind === undefined || n !== this.attaches) return
+    await this.server.request({ type: "session.detach", session_id: blind })
+    if (this.on === blind) this.on = undefined
+    if (n !== this.attaches) return
+    await this.attach({ type: "session.open", session_id: blind, cwd: request.cwd }, false)
   }
 
   /** The connection dropped: the window says so and waits for it to come back; `stopped`: on purpose. */
@@ -1067,21 +852,13 @@ export class App {
     // The same thread again (back after a drop): its cards still waiting
     // keep what the user did on them (an answer half given, an input
     // being edited), as the server still waits on the same requests.
-    // Back to the thread a move left, after threads shown only on the way: the same.
-    const same = before?.session_id === session.session_id
-    const back = !same && this.away?.sessionId === session.session_id ? this.away : undefined
-    const rejoin = same || back !== undefined
-    const kept = new Map<string, Card>((same ? this.cards : (back?.cards ?? [])).map((card) => [cardId(card), card] as const))
-    if (back) this.away = undefined
-    // Left for a thread only on the way (a move waits behind this one): its cards wait for the move's end.
-    else if (!same && before && this.transit > 0) this.away ??= { sessionId: before.session_id, cards: this.cards }
-    // An edit kept for the thread left stays open until the move ends.
-    const holds = this.away !== undefined
+    const rejoin = before?.session_id === session.session_id
+    const kept = new Map<string, Card>(rejoin ? this.cards.map((card) => [cardId(card), card] as const) : [])
     this.session = session
     this.gone.delete(session.session_id)
     this.keepRecord(session)
     this.cards = []
-    if (!rejoin && !holds) this.endEdit()
+    if (!rejoin) this.endEdit()
     // The server replays the session's status and panel pieces after the reply.
     this.views.clearBars()
     this.expanded.clear()
@@ -1090,7 +867,6 @@ export class App {
     this.context = { used: 0, window: 0 }
     this.agents.clear()
     this.agentTranscripts.clear()
-    this.visits++
     this.viewing = undefined
     this.transcript = new Transcript(session.cwd || this.cwd)
     this.recent = []
@@ -1105,7 +881,7 @@ export class App {
     }
     this.cards = this.cards.map((card) => kept.get(cardId(card)) ?? card)
     // The approval being edited is gone: the composer gets its draft back.
-    if (!holds && this.editing !== undefined && !this.cards.some((card) => cardId(card) === this.editing)) this.endEdit()
+    if (this.editing !== undefined && !this.cards.some((card) => cardId(card) === this.editing)) this.endEdit()
     // Another thread's turn has its own clock: a busy one starts a fresh one.
     if (before?.session_id !== session.session_id) {
       this.turnStarted = undefined
@@ -1204,14 +980,14 @@ export class App {
       case "turn_ended":
         // A subagent may still ask after the main turn ends.
         this.cards = this.cards.filter((card) => card.agentId !== undefined)
-        // An edit of a subagent's card that still waits goes on, and one kept for the thread a move left.
-        if (!this.away && this.editing !== undefined && !this.cards.some((c) => cardId(c) === this.editing)) this.endEdit()
+        // An edit of a subagent's card that still waits goes on.
+        if (this.editing !== undefined && !this.cards.some((c) => cardId(c) === this.editing)) this.endEdit()
         this.context = { used: event.context_used, window: event.context_window }
         this.cost = event.cost_usd
         break
       case "ended":
         this.cards = []
-        if (!this.away) this.endEdit()
+        this.endEdit()
         this.setBusy(false)
         break
       case "status":
@@ -1358,24 +1134,15 @@ export class App {
 
   private action(name: Extract<UiPiece, { kind: "action" }>["name"], arg?: string, sessionId?: string, back?: string) {
     switch (name) {
-      case "open_agent": {
+      case "open_agent":
         if (!arg) return
-        // The latest choice wins. One that names a thread moves there, after
-        // any move on its way. One for the shown thread waits for a move to
-        // a named thread, and comes back (see `contested`); with no move on
-        // its way, an agent not known yet is looked up.
-        const shown = this.session?.session_id
-        const target = sessionId ?? shown
-        // A move waiting its turn may go elsewhere: this one goes after it, and it gives way.
-        const move = sessionId !== undefined ? this.heading !== undefined || this.queued > 0 || sessionId !== shown : this.contested() || this.queued > 0
-        if (target !== undefined && (move || (!this.heading && !this.agents.has(arg)))) {
-          void this.openAgentIn(target, arg, back)
+        if (sessionId !== undefined && sessionId !== this.session?.session_id) {
+          void this.openAgentIn(sessionId, arg, back)
           return
         }
         this.openAgent(arg)
         this.viewBack = this.viewing === arg ? back : undefined
         return
-      }
       case "compose":
         this.composer.set(arg ?? "")
         return this.changed()
@@ -1473,8 +1240,6 @@ export class App {
     const form = top === undefined ? undefined : this.screens.get(top)?.form
     if (form && formPaste(form, text)) return this.changed()
     if (top !== undefined || this.viewing !== undefined) return
-    // A thread shown on the way to another takes no paste either (see `key`); it holds a guard like typing.
-    if (this.transit > 0) return this.typed()
     // Fast typing comes as a paste: a pick-list in its guard takes none of it.
     if (this.picker?.kind === "pick" && this.guardLeft() > 0) return this.typed()
     if (this.picker) {
@@ -1590,20 +1355,6 @@ export class App {
     // In a subagent's view: its scroll and fold keys once, the rest are the view's.
     if (this.viewing !== undefined) {
       if (!this.scrollKey(key)) this.viewKey(key)
-      return
-    }
-    // A thread shown on the way to another takes no keys: what they do would land on the wrong thread.
-    // Ctrl+C and Ctrl+D still quit, so a slow move never traps the user. A key dropped here is still
-    // typing: a card that stays when the thread shows waits out its guard after it.
-    if (this.transit > 0) {
-      if (ctrlC) return this.transitCancel()
-      if (key.ctrl && key.name === "char" && key.char === "d") {
-        if (this.composer.isEmpty() && this.cards.length === 0 && !this.picker) this.quit = true
-        return
-      }
-      if (this.scrollKey(key)) return
-      this.typed()
-      if (key.name === "enter") this.showToast("Opening another thread: send once it shows")
       return
     }
     // A key a script bound, which H7 does not use.
@@ -1775,8 +1526,7 @@ export class App {
     }
     if (this.lastInput === 0) this.lastInput = now
     // A running turn or a box waiting on the user is not idle either.
-    // Nor is a move on its way: the thread shown meanwhile is not the one the key is for.
-    if (this.session?.busy || this.cards.length > 0 || this.transit > 0) this.lastInput = now
+    if (this.session?.busy || this.cards.length > 0) this.lastInput = now
     for (const binding of this.bindings) {
       if (binding.after_ms === undefined || this.idleSent.has(binding.key)) continue
       const left = binding.after_ms - (now - this.lastInput)
@@ -2081,33 +1831,13 @@ export class App {
     // not quit with the card unanswered.
     else if (this.cards.length > 0) this.showToast("Answer the card first, or Esc to dismiss it")
     else if (!this.composer.isEmpty()) this.composer.clear()
-    else return this.armQuit(now)
-    this.quitArmed = undefined
-  }
-
-  /**
-   * Ctrl+C on a thread shown on the way to another: it closes a picker,
-   * and otherwise quits on a second press. The card, the draft and the
-   * turn belong to a thread that is only on the way: a card there cannot
-   * be answered, so it must not keep the user from quitting.
-   */
-  private transitCancel() {
-    if (!this.picker) return this.armQuit(this.now())
-    const state = this.picker
-    this.closePicker()
-    if (state.kind === "pick") this.reply(state.uiId, null)
-    this.quitArmed = undefined
-  }
-
-  /** The first press says how to quit; a second within `QUIT_MS` quits. */
-  private armQuit(now: number) {
-    if (this.quitArmed !== undefined && now <= this.quitArmed) {
-      this.quit = true
-      this.quitArmed = undefined
+    else if (this.quitArmed !== undefined && now <= this.quitArmed) this.quit = true
+    else {
+      this.quitArmed = now + QUIT_MS
+      this.showToast("Press Ctrl+C again to quit", QUIT_MS)
       return
     }
-    this.quitArmed = now + QUIT_MS
-    this.showToast("Press Ctrl+C again to quit", QUIT_MS)
+    this.quitArmed = undefined
   }
 
   private interrupt() {

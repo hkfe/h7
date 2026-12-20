@@ -333,10 +333,8 @@ export class MockServer {
         if (!needSession()) return
         const agent = [...session!.transcript].reverse().find((e) => e.kind === "agent" && e.agent.id === m.agent_id)
         if (!agent || agent.kind !== "agent") return this.error(c, m.id, "not_found", "no such agent")
-        const own = session!.transcript.flatMap((e) => (e.kind === "agent_event" && e.agent_id === m.agent_id ? [e] : []))
-        // As the server does: indices count events it keeps out (usage), so `next` is past the last index, not the count.
-        const next = own.reduce((n, e) => Math.max(n, e.index + 1), 0)
-        return this.ok(c, m.id, { agent: agent.agent, events: own.map((e) => e.event), next })
+        const events = session!.transcript.flatMap((e) => (e.kind === "agent_event" && e.agent_id === m.agent_id ? [e.event] : []))
+        return this.ok(c, m.id, { agent: agent.agent, events, next: events.length })
       }
       case "sessions.list":
         return this.ok(c, m.id, { sessions: [...this.sessions.values()].map((s) => s.info) })
@@ -391,9 +389,7 @@ export class MockServer {
     }
     // As the server does: the reply and the session's pieces leave together,
     // so a client reads them in one chunk.
-    // As the server does: a subagent's own events stay out of the log
-    // (`session.agent` fetches them).
-    const transcript = again ? [] : s.transcript.filter((e) => e.kind !== "agent_event")
+    const transcript = again ? [] : [...s.transcript]
     const lines: ServerMessage[] = [{ type: "ok", id, result: { session: s.info, transcript, more: false, seq: s.seq } }]
     if (!again) {
       for (const piece of s.pieces.values()) {
