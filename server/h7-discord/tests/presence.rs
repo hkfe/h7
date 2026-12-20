@@ -536,6 +536,26 @@ fn an_app_id_that_changes_during_the_handshake_is_never_shown_under_the_old_app(
     assert_eq!(sent_per_app(&discord), [("222".into(), json!("two"))]);
 }
 
+// A stop that gives up waiting during the handshake: the activity queued
+// before it never goes out once READY comes.
+#[test]
+fn a_stop_during_the_handshake_never_shows_the_activity() {
+    let at = endpoint();
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let discord = FakeDiscord::start(&at, Answer::Gated(Arc::clone(&gate)));
+    let presence = Presence::start(options(vec![at], "1234"));
+    presence.set(working("one"));
+    wait_until("the handshake", || {
+        discord.frames().iter().any(|f| f.1 == HANDSHAKE)
+    });
+    presence.stop(Duration::from_millis(50));
+    gate.notify_one();
+    wait_until("the close", || {
+        discord.frames().iter().any(|f| f.1 == CLOSE)
+    });
+    assert_eq!(discord.activities(), Vec::<Value>::new());
+}
+
 // After a refusal, a corrected app id is tried at once, not after `retry`.
 #[test]
 fn a_corrected_app_id_does_not_wait_out_the_refusal() {

@@ -115,7 +115,8 @@ pub fn old_discord(home: &Path) -> Option<&'static str> {
     let folder = named(&scripts, "discord")
         .filter(|f| named(f, "init.luau").is_some_and(|p| p.is_file()))?;
     let disabled = crate::plugins::disabled_in(home).unwrap_or_default();
-    if disabled.iter().any(|n| n == "discord") {
+    // As the loader does: `discord.luau` turns it off too.
+    if (disabled.iter()).any(|n| n.strip_suffix(".luau").unwrap_or(n) == "discord") {
         return None;
     }
     if named(&scripts, "discord.luau").is_some_and(|p| p.is_file()) {
@@ -477,6 +478,8 @@ end)"#,
         let config = home.join("config.toml");
         std::fs::write(&config, "[plugins]\ndisabled = [\"discord\"]\n").unwrap();
         assert_eq!(old_discord(&home), None, "disabled");
+        std::fs::write(&config, "[plugins]\ndisabled = [\"discord.luau\"]\n").unwrap();
+        assert_eq!(old_discord(&home), None, "disabled by file name");
         std::fs::remove_file(&config).unwrap();
         // Without a discord/ folder the loose script is the only one: no
         // advice to remove it.

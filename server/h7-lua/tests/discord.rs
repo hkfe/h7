@@ -207,6 +207,9 @@ fn the_client_id_setting_is_the_app_id_the_card_is_shown_with() {
         ("client_id = \"1234\"", Some("1234")),
         ("client_id = 5678", Some("5678")),
         ("client_id = \" 1234 \"", Some("1234")),
+        // Unicode spaces went too when the server trimmed the id.
+        ("client_id = \"\\u00A01234\\u3000\"", Some("1234")),
+        ("client_id = \"\\u2009\\u00851234\\uFEFF \"", Some("1234")),
         (
             "client_id = \"12345678901234567890\"",
             Some("12345678901234567890"),
@@ -216,6 +219,7 @@ fn the_client_id_setting_is_the_app_id_the_card_is_shown_with() {
     let invalid = [
         "client_id = \"12a\"",
         "client_id = \"123456789012345678901\"",
+        "client_id = \"12\\u00A034\"",
     ];
     for (config, app_id, bad) in
         (valid.iter().map(|&(c, a)| (c, a, false))).chain(invalid.iter().map(|&c| (c, None, true)))

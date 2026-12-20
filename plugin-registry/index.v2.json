@@ -1,7 +1,7 @@
 {
   "api": "1.0.0",
   "format": 2,
-  "generated_from": "75f1eb70fcc8996579995d65a2b2cac42d0690aa",
+  "generated_from": "6104ff9ee55fe666617fcc77a03178e86f687ac7",
   "plugins": {
     "agents": {
       "authors": [
@@ -640,7 +640,7 @@
                 "init.luau",
                 "plugin.toml"
               ],
-              "hash": "38718a3c28b763b8bc8bb63f421b15529bd51695592b8d1ea067c652384534fe"
+              "hash": "55224be6e7faea01c21de1a5578c1ddfa000a098f4ceade31a69af543d455f22"
             }
           ],
           "conflicts": {},
@@ -656,7 +656,7 @@
             "min": "0.3.0"
           },
           "lazy": null,
-          "notes": "- The plugin passes `client_id` to H7 with each update (`app_id` in\n  `h7.presence.set`); the server no longer reads it from config.toml.\n- `client_id` may be a number (`client_id = 1234`) or have spaces\n  around it, as before.\n- After an update or reload, a card a window already shows is drawn\n  again at once, so it moves to your own app without waiting for the\n  next event.",
+          "notes": "- The plugin passes `client_id` to H7 with each update (`app_id` in\n  `h7.presence.set`); the server no longer reads it from config.toml.\n- `client_id` may be a number (`client_id = 1234`) or have spaces\n  around it (Unicode spaces too), as before.\n- After an update or reload, a card a window already shows is drawn\n  again at once, so it moves to your own app without waiting for the\n  next event.",
           "optional": {},
           "permissions": {
             "presence": "shows what you do in H7 on your Discord profile"

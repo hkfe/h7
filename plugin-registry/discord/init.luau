@@ -65,6 +65,33 @@ local function setting(key: string)
   return h7.settings[key]
 end
 
+-- The spaces that go from around a setting besides ASCII ones (%s):
+-- Unicode's, as plugin.toml's pattern lets through.
+local SPACES = {
+  "\u{85}", "\u{A0}", "\u{1680}", "\u{2028}", "\u{2029}", "\u{202F}", "\u{205F}", "\u{3000}", "\u{FEFF}",
+}
+for code = 0x2000, 0x200A do
+  table.insert(SPACES, utf8.char(code))
+end
+
+-- `text` without spaces around it, Unicode ones too.
+local function trim(text: string): string
+  local before: string
+  repeat
+    before = text
+    text = string.match(text, "^%s*(.-)%s*$") or text
+    for _, space in SPACES do
+      if string.sub(text, 1, #space) == space then
+        text = string.sub(text, #space + 1)
+      end
+      if #text >= #space and string.sub(text, -#space) == space then
+        text = string.sub(text, 1, -#space - 1)
+      end
+    end
+  until text == before
+  return text
+end
+
 function discord.family(model: string?): string?
   if model == nil then
     return nil
@@ -224,7 +251,7 @@ function discord.activity(list)
   -- in config.toml (client_id = 1234) as text; spaces around it go.
   local app_id = setting("client_id")
   if type(app_id) == "string" then
-    activity.app_id = string.match(app_id, "^%s*(%d+)%s*$")
+    activity.app_id = string.match(trim(app_id), "^(%d+)$")
   end
   if setting("show_model") == true then
     local family = discord.family(focus.model)

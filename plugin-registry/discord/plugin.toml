@@ -54,7 +54,8 @@ advanced = true
 type = "string"
 default = ""
 optional = true
-pattern = '^\s*[0-9]{0,20}\s*$'
+# Spaces around the id, Unicode ones too, as H7 trimmed them before 0.3.1.
+pattern = '^[\s\u{85}\u{A0}\u{1680}\u{2000}-\u{200A}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}\u{FEFF}]*[0-9]{0,20}[\s\u{85}\u{A0}\u{1680}\u{2000}-\u{200A}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}\u{FEFF}]*$'
 max_len = 32
 title = "Discord application id"
 help = "Your own Discord app instead of h7.dev's: its Application ID, up to 20 digits. Leave empty for H7's. The plugin passes it with each update."

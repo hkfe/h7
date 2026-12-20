@@ -559,10 +559,11 @@ fn run(options: &Options, shared: &(Mutex<Shared>, Condvar)) {
                     }
                     Some((c, for_asked, _)) => {
                         let mut s = locked();
-                        // The app id changed since it was read (during the
-                        // handshake, say): this connection may be the old
-                        // app's. The next round sees the new one.
-                        if s.app_id != *for_asked {
+                        // Stopped or the app id changed since they were
+                        // read (during the handshake, say): stop() may
+                        // have returned already, or this connection may
+                        // be the old app's. The next round sees which.
+                        if s.stop || s.app_id != *for_asked {
                             continue;
                         }
                         // Discord that quits or restarts closes the
