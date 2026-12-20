@@ -162,6 +162,14 @@ class CompareTest(unittest.TestCase):
         self.assertIn(("breaking", "rate_limit_event rate_limit_info.unifiedWindows"
                        ".tier\\[\\].resetsAt: number -> missing"), changes)
 
+    def test_a_wildcard_matches_a_key_but_not_an_array(self):
+        read = {"rate_limit_info.unifiedWindows.*.resetsAt"}
+        # `tier` holding an array of windows: the parser ignores it.
+        self.assertFalse(drift.is_read("rate_limit_info.unifiedWindows.tier[].resetsAt", read))
+        # A window named `tier[]`, and one named `tier\` holding an array.
+        self.assertTrue(drift.is_read("rate_limit_info.unifiedWindows.tier\\[\\].resetsAt", read))
+        self.assertFalse(drift.is_read("rate_limit_info.unifiedWindows.tier\\\\[].resetsAt", read))
+
     def test_losing_an_overage_reset_breaks(self):
         def event(info):
             return [{"type": "rate_limit_event", "rate_limit_info": info}]

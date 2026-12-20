@@ -163,7 +163,8 @@ def split_path(path):
 
 
 def is_read(path, read):
-    """Whether `path` is in `read`, where a `*` part matches any one part."""
+    """Whether `path` is in `read`, where a `*` part matches any one key
+    (never a part that goes into an array)."""
     if path in read:
         return True
     parts = split_path(path)
@@ -171,7 +172,22 @@ def is_read(path, read):
         if "*" not in pattern:
             continue
         wanted = pattern.split(".")
-        if len(wanted) == len(parts) and all(w in ("*", p) for w, p in zip(wanted, parts)):
+        if len(wanted) == len(parts) and all(
+            w == p or (w == "*" and not is_array(p)) for w, p in zip(wanted, parts)
+        ):
+            return True
+    return False
+
+
+def is_array(part):
+    """Whether `part` goes into an array: it has a `[` that is not escaped."""
+    escaped = False
+    for ch in part:
+        if escaped:
+            escaped = False
+        elif ch == "\\":
+            escaped = True
+        elif ch == "[":
             return True
     return False
 
