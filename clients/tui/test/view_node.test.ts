@@ -5,7 +5,9 @@
 import { expect, test } from "bun:test"
 
 import type { ViewNode } from "../src/protocol"
-import { COMPONENTS, fallbackText, measure, nodeAt, renderView, textStyle, viewEvent } from "../src/view/node"
+import { FALLBACK_MOTION, ease, resolve } from "../src/ui/motion"
+import { hex } from "../src/ui/theme"
+import { COMPONENTS, MAX_VIEW_ROWS, fallbackText, measure, nodeAt, renderView, textStyle, viewEvent } from "../src/view/node"
 import { type Line, plain, span } from "../src/view/text"
 
 const n = (t: string, p: Record<string, unknown> = {}, c?: ViewNode[], k?: string): ViewNode => ({ t, p, ...(c ? { c } : {}), ...(k ? { k } : {}) })
@@ -212,6 +214,21 @@ test("deep nesting renders in time: each node is drawn once per size", () => {
   expect(lines.length).toBe(40)
 })
 
+test("heights and gaps are capped: at the rows given, or MAX_VIEW_ROWS without them", () => {
+  const start = performance.now()
+  expect(draw(n("Column", {}, [txt("a", { height: 1e6 })]), 3, 1)).toEqual(["a  "])
+  expect(draw(n("Row", {}, [txt("a", { height: 1e6 })]), 3, 1)).toEqual(["a  "])
+  expect(draw(n("Stack", {}, [n("Spacer", { height: 1e6 }), txt("b")]), 3, 2)).toEqual(["b  ", "   "])
+  // The gap takes the rows first, as any gap does.
+  expect(draw(n("Column", { gap: 1e6 }, [txt("a"), txt("b")]), 3, 2)).toEqual(["   ", "   "])
+  expect(draw(n("Column", { gap: 1e6 }, []), 3).length).toBe(0)
+  expect(draw(n("Column", { gap: 1e6 }, [txt("a"), txt("b")]), 3).length).toBe(MAX_VIEW_ROWS)
+  expect(draw(n("Stack", {}, [txt("a", { height: 1e6 })]), 3).length).toBe(MAX_VIEW_ROWS)
+  expect(draw(n("Row", {}, [n("Spacer", { height: 1e6 })]), 3).length).toBe(MAX_VIEW_ROWS)
+  expect(draw(n("Column", {}, [txt("a", { height: 1e6 }), txt("b", { height: 1e6 })]), 3).length).toBe(MAX_VIEW_ROWS)
+  expect(performance.now() - start).toBeLessThan(500)
+})
+
 test("a malformed tree draws what it can and never throws", () => {
   const bad = { t: "Row", p: { gap: "wide", align: 7 }, c: [{ t: "Text", p: null }, { t: 5 }, txt("ok")] } as unknown as ViewNode
   expect(draw(bad, 4)).toEqual(["ok  "])
@@ -242,6 +259,29 @@ test("nodeAt: a top layer wins over a deeper node in a lower one", () => {
   expect(plain(view.lines[0]!)).toBe("toper")
   expect(nodeAt(view, 1, 0)).toEqual([1])
   expect(nodeAt(view, 4, 0)).toEqual([0, 0])
+})
+
+test("nodeAt: a cell a top layer left undrawn belongs to the layer that drew it", () => {
+  const view = renderView(n("Stack", {}, [txt("click me"), txt("!")]), 10)
+  expect(plain(view.lines[0]!)).toBe("!lick me  ")
+  expect(nodeAt(view, 0, 0)).toEqual([1])
+  expect(nodeAt(view, 3, 0)).toEqual([0])
+  // Drawn by neither: the top layer, as before.
+  expect(nodeAt(view, 9, 0)).toEqual([1])
+})
+
+test("an anim named after an Object.prototype key is dropped, and motion never looks one up", () => {
+  expect(textStyle({ anim: { ease: "constructor", preset: "constructor", kind: "spin" } })).toEqual({ anim: { kind: "spin" } })
+  expect(textStyle({ anim: "constructor" })).toBeUndefined()
+  expect(textStyle({ color: "constructor" })).toBeUndefined()
+  // Even when one gets past the gate: the defaults, never a throw.
+  const r = resolve(FALLBACK_MOTION, { preset: "constructor", ease: "constructor", kind: "constructor" as never })
+  expect(r.kind).toBe("constructor" as never)
+  expect(r.ms).toBeGreaterThan(0)
+  expect(ease(FALLBACK_MOTION, "constructor", 0.5)).toBeCloseTo(ease(FALLBACK_MOTION, "standard", 0.5), 5)
+  expect(ease(FALLBACK_MOTION, "toString", 0.5)).toBeCloseTo(ease(FALLBACK_MOTION, "standard", 0.5), 5)
+  expect(hex("constructor")).toBeUndefined()
+  expect(hex("toString")).toBeUndefined()
 })
 
 test("viewEvent: the view.event request for a node, at the rev it was drawn from", () => {

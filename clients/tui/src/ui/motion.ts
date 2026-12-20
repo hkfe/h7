@@ -9,7 +9,7 @@
 
 import type { Anim, UiPiece } from "../protocol"
 import type { Line, Span, Style } from "../view/text"
-import { FALLBACK, type Palette, hex, mix } from "./theme"
+import { FALLBACK, type Palette, hex, mix, own } from "./theme"
 
 export type MotionPiece = Extract<UiPiece, { kind: "motion" }>
 
@@ -65,7 +65,7 @@ export function motionFrom(piece: MotionPiece): Motion {
 
 /** A token's milliseconds. */
 export function token(motion: Motion, name: string): number {
-  return motion.tokens[name] ?? FALLBACK_MOTION.tokens[name] ?? 240
+  return own(motion.tokens, name) ?? own(FALLBACK_MOTION.tokens, name) ?? 240
 }
 
 const solvers = new Map<string, (x: number) => number>()
@@ -106,7 +106,7 @@ function bezier([x1, y1, x2, y2]: [number, number, number, number]): (x: number)
 
 /** Easing `name` at `x` (0 to 1); an unknown name is `standard`. */
 export function ease(motion: Motion, name: string | undefined, x: number): number {
-  const curve = motion.easings[name ?? "standard"] ?? FALLBACK_MOTION.easings[name ?? ""] ?? FALLBACK_MOTION.easings.standard!
+  const curve = own(motion.easings, name ?? "standard") ?? own(FALLBACK_MOTION.easings, name ?? "") ?? FALLBACK_MOTION.easings.standard!
   return bezier(curve)(Math.min(1, Math.max(0, x)))
 }
 
@@ -126,7 +126,7 @@ export interface Resolved {
 }
 
 export function resolve(motion: Motion, anim: Anim): Resolved {
-  const preset = anim.preset ? (motion.presets[anim.preset] ?? FALLBACK_MOTION.presets[anim.preset]) : undefined
+  const preset = anim.preset ? (own(motion.presets, anim.preset) ?? own(FALLBACK_MOTION.presets, anim.preset)) : undefined
   const a: Anim = { ...preset, ...strip(anim) }
   const kind = a.kind ?? "spin"
   const spinner = motion.presets.spinner ?? FALLBACK_MOTION.presets.spinner!
@@ -137,7 +137,7 @@ export function resolve(motion: Motion, anim: Anim): Resolved {
     fade: { ms: token(motion, "normal"), ease: "enter", loop: false, width: 1 },
     tween: { ms: token(motion, "normal"), ease: "standard", loop: false, width: 1 },
   }
-  const d = defaults[kind]
+  const d = own(defaults, kind) ?? defaults.spin
   return {
     kind,
     ms: Math.max(1, a.ms ?? d.ms),

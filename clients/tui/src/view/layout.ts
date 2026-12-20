@@ -7,8 +7,11 @@
 
 import { type Line, type Style, graphemes, oneRow, span, width } from "./text"
 
-/** One drawn character, `""` for the right half of a wide one; `undefined` is undrawn. */
-export type Cell = { c: string; style?: Style } | undefined
+/**
+ * One drawn character, `""` for the right half of a wide one; `undefined`
+ * is undrawn. `by` is the path of the view node that drew it.
+ */
+export type Cell = { c: string; style?: Style; by?: number[] } | undefined
 
 export interface Grid {
   w: number
@@ -71,8 +74,8 @@ function repair(row: Cell[]): void {
   for (let i = 0; i < row.length; i++) {
     const c = row[i]
     if (!c) continue
-    if (c.c === "" && (i === 0 || !isWide(row[i - 1]))) row[i] = cell(" ", c.style)
-    else if (c.c !== "" && width(c.c) === 2 && row[i + 1]?.c !== "") row[i] = cell(" ", c.style)
+    if (c.c === "" && (i === 0 || !isWide(row[i - 1]))) row[i] = { ...c, c: " " }
+    else if (c.c !== "" && width(c.c) === 2 && row[i + 1]?.c !== "") row[i] = { ...c, c: " " }
   }
 }
 
@@ -85,7 +88,7 @@ export function under(g: Grid, style: Style): void {
   for (const row of g.rows) {
     for (let i = 0; i < row.length; i++) {
       const c = row[i]
-      row[i] = c ? cell(c.c, { ...style, ...c.style }) : cell(" ", style)
+      row[i] = c ? { ...c, style: { ...style, ...c.style } } : cell(" ", style)
     }
   }
 }

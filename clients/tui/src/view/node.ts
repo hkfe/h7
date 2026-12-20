@@ -17,6 +17,9 @@ import { type Line, type Style, clip, cutTo, oneRow, span, width, wrap } from ".
 /** What this renderer draws. */
 export const COMPONENTS: readonly string[] = ["Text", "Row", "Column", "Stack", "Box", "Spacer"]
 
+/** The most rows a view or any node in it is drawn, unless the rows given are more. */
+export const MAX_VIEW_ROWS = 1000
+
 export interface RenderOptions {
   /** Exactly this many rows: cut or padded. Without it, as many as the view needs. */
   rows?: number
@@ -41,6 +44,8 @@ export interface Rendered {
   columns: number
   /** Every drawn node, parents before their children, lower layers first. */
   hits: Hit[]
+  /** The path of the node that drew each cell, by row then column; `undefined` where none did. */
+  owners: (number[] | undefined)[][]
 }
 
 interface Ctx {
@@ -60,18 +65,32 @@ export function renderView(tree: ViewNode, columns: number, options: RenderOptio
   const ctx: Ctx = { known: new Set(options.components ?? COMPONENTS), mono: options.color === "none", memo: new WeakMap() }
   columns = Math.max(0, Math.floor(columns))
   const rows = options.rows === undefined ? undefined : Math.max(0, Math.floor(options.rows))
-  if (!visible(tree)) return { lines: toLines(grid(columns, rows ?? 0)), columns, hits: [] }
+  if (!visible(tree)) {
+    const empty = grid(columns, rows ?? 0)
+    return { lines: toLines(empty), columns, hits: [], owners: ownersOf(empty) }
+  }
   const { g, hits } = draw(tree, [], columns, rows, ctx)
   if (rows !== undefined && g.rows.length !== rows) {
     const exact = grid(columns, rows)
     blit(exact, g, 0, 0)
-    return { lines: toLines(exact), columns, hits: hits.filter((hit) => hit.y < rows).map((hit) => ({ ...hit, h: Math.min(hit.h, rows - hit.y) })) }
+    const cut = hits.filter((hit) => hit.y < rows).map((hit) => ({ ...hit, h: Math.min(hit.h, rows - hit.y) }))
+    return { lines: toLines(exact), columns, hits: cut, owners: ownersOf(exact) }
   }
-  return { lines: toLines(g), columns, hits }
+  return { lines: toLines(g), columns, hits, owners: ownersOf(g) }
 }
 
-/** The path of the deepest node drawn at column `x`, row `y`; the top layer wins. */
+function ownersOf(g: Grid): (number[] | undefined)[][] {
+  return g.rows.map((row) => row.map((c) => c?.by))
+}
+
+/**
+ * The path of the node under column `x`, row `y`: the node that drew the
+ * cell. Where none did, the deepest node of the topmost layer there, so a
+ * layer's undrawn cells do not hide the drawn ones below it.
+ */
 export function nodeAt(view: Rendered, x: number, y: number): number[] | undefined {
+  const owner = view.owners[y]?.[x]
+  if (owner) return owner
   // Hits are parents before children and lower layers first, so the last
   // one under the cell is the deepest node of the topmost layer.
   let found: Hit | undefined
@@ -137,7 +156,8 @@ function length(v: unknown): Length {
 const TOKEN = /^[a-z][a-z0-9_]{0,31}$/
 
 function token(v: unknown): string | undefined {
-  return typeof v === "string" && TOKEN.test(v) ? v : undefined
+  // `constructor` fits the pattern but is a name every object answers to.
+  return typeof v === "string" && TOKEN.test(v) && !(v in Object.prototype) ? v : undefined
 }
 
 /** Tokens a client without colour draws bold, and ones it draws dim. */
@@ -296,7 +316,14 @@ function drawNode(node: ViewNode, path: number[], w: number, h: number | undefin
       out = drawText(fallbackText(node), p, w, h, ctx)
   }
   own.h = out.g.rows.length
+  // The cells no child drew are this node's own.
+  for (const row of out.g.rows) for (const c of row) if (c && !c.by) c.by = path
   return { g: out.g, hits: [own, ...out.hits] }
+}
+
+/** `n` rows, at most the `h` given, or `MAX_VIEW_ROWS` without one. */
+function capRows(n: number, h: number | undefined): number {
+  return Math.min(n, h ?? MAX_VIEW_ROWS)
 }
 
 function drawText(text: string, p: Props, w: number, h: number | undefined, ctx: Ctx): Drawn {
@@ -310,7 +337,7 @@ function drawText(text: string, p: Props, w: number, h: number | undefined, ctx:
     else if (mode === "clip") rows.push(clip(line, w))
     else rows.push([span(cutTo(part, w), style)])
   }
-  const height = h ?? rows.length
+  const height = h ?? capRows(rows.length, undefined)
   const g = fromLines(rows.slice(0, height), w)
   while (g.rows.length < height) g.rows.push(new Array(g.w).fill(undefined))
   // A background covers the Text's whole room, not just its characters.
@@ -360,7 +387,7 @@ function drawRow(node: ViewNode, path: number[], w: number, h: number | undefine
   )
   const drawn = kids.map((c, i) => {
     const ch = length(props(c.node).height)
-    const rows = typeof ch === "number" ? ch : ch === "fill" ? h : undefined
+    const rows = typeof ch === "number" ? capRows(ch, h) : ch === "fill" ? h : undefined
     return draw(c.node, [...path, c.index], widths[i]!, rows, ctx)
   })
   const height = h ?? Math.max(0, ...drawn.map((d) => d.g.rows.length))
@@ -385,7 +412,7 @@ function crossWidth(c: ViewNode, w: number, how: Align | undefined, ctx: Ctx): n
 function drawColumn(node: ViewNode, path: number[], w: number, h: number | undefined, ctx: Ctx): Drawn {
   const p = props(node)
   const how = alignOf(p.align)
-  return stackRows(shown(node), path, w, h, cells(p.gap), how, ctx)
+  return stackRows(shown(node), path, w, h, capRows(cells(p.gap), h), how, ctx)
 }
 
 /** Children top to bottom; with `h` given, growers share the spare rows and the rest is cut. */
@@ -393,7 +420,7 @@ function stackRows(kids: Child[], path: number[], w: number, h: number | undefin
   const widths = kids.map((c) => crossWidth(c.node, w, how, ctx))
   const first = kids.map((c, i) => {
     const size = length(props(c.node).height)
-    return draw(c.node, [...path, c.index], widths[i]!, typeof size === "number" ? size : undefined, ctx)
+    return draw(c.node, [...path, c.index], widths[i]!, typeof size === "number" ? capRows(size, h) : undefined, ctx)
   })
   const gaps = gap * Math.max(0, kids.length - 1)
   let drawn = first
@@ -405,7 +432,7 @@ function stackRows(kids: Child[], path: number[], w: number, h: number | undefin
     )
     drawn = kids.map((c, i) => (heights[i] === first[i]!.g.rows.length ? first[i]! : draw(c.node, [...path, c.index], widths[i]!, heights[i], ctx)))
   }
-  const total = h ?? heights.reduce((a, b) => a + b, 0) + gaps
+  const total = h ?? capRows(heights.reduce((a, b) => a + b, 0) + gaps, undefined)
   const out: Drawn = { g: grid(w, total), hits: [] }
   let y = 0
   drawn.forEach((d, i) => {
@@ -420,7 +447,7 @@ function drawStack(node: ViewNode, path: number[], w: number, h: number | undefi
   const drawn = shown(node).map((c) => {
     const cw = crossWidth(c.node, w, how, ctx)
     const size = length(props(c.node).height)
-    const rows = typeof size === "number" ? size : size === "fill" ? h : undefined
+    const rows = typeof size === "number" ? capRows(size, h) : size === "fill" ? h : undefined
     return { d: draw(c.node, [...path, c.index], cw, rows, ctx), cw }
   })
   const height = h ?? Math.max(0, ...drawn.map(({ d }) => d.g.rows.length))
