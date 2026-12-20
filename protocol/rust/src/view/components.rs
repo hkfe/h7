@@ -72,7 +72,10 @@ pub struct Schema {
 /// read, so a bad one is a bug: it panics rather than pass every tree.
 pub fn schema() -> &'static Schema {
     static SCHEMA: OnceLock<Schema> = OnceLock::new();
-    SCHEMA.get_or_init(|| serde_json::from_str(COMPONENTS_JSON).expect("components.json reads"))
+    SCHEMA.get_or_init(|| match serde_json::from_str(COMPONENTS_JSON) {
+        Ok(schema) => schema,
+        Err(e) => panic!("components.json does not read: {e}"),
+    })
 }
 
 /// What is wrong with one node of a tree: its path of child indices from

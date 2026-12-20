@@ -101,6 +101,8 @@ test("Time: the view says when it next changes", () => {
 test("Time: none, or a bad one, draws nothing", () => {
   expect(draw(n("Time", { at_ms: 0 }), 2)).toEqual(["  "])
   expect(draw(n("Time", { at_ms: "soon" }), 2)).toEqual(["  "])
+  // Past the range of a Date: no `NaN:NaN`.
+  expect(draw(n("Time", { at_ms: 9e15, format: "clock" }), 5)).toEqual(["     "])
 })
 
 // Spinner
@@ -160,4 +162,13 @@ test("a client that did not declare a component draws its fallback", () => {
   expect(draw(n("Progress", { progress: 0.5, fallback: "50%" }), 3, {}).length).toBe(1)
   const { lines } = renderView(n("Progress", { progress: 0.5, fallback: "50%" }), 3, { components: ["Text"] })
   expect(plain(lines[0]!)).toBe("50%")
+})
+
+test("a component without a required prop draws its fallback", () => {
+  expect(draw(n("Progress", { fallback: "50%" }), 3)).toEqual(["50%"])
+  expect(draw(n("Badge", { fallback: "new", color: "accent" }), 3)).toEqual(["new"])
+  expect(draw(n("Badge", { text: null, fallback: "new" }), 3)).toEqual(["new"])
+  expect(draw(n("KeyHint", { fallback: "keys" }), 4)).toEqual(["keys"])
+  // With it, the component is drawn.
+  expect(draw(n("Progress", { progress: 1, fallback: "50%" }), 3)).toEqual(["███"])
 })

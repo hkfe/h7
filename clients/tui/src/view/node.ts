@@ -13,7 +13,7 @@
 
 import type { Anim, AnimKind, ClientMessage, ViewColor, ViewEventKind, ViewNode } from "../protocol"
 import { ago } from "../ui/list"
-import { COMPONENT_NAMES } from "./components"
+import { COMPONENT_NAMES, SCHEMA } from "./components"
 import { type Align, type Claim, type Grid, align, blit, distribute, fromLines, grid, toLines, under } from "./layout"
 import { type Line, type Style, clip, cutTo, oneRow, plain, span, width, wrap } from "./text"
 
@@ -348,6 +348,8 @@ function timeText(p: Props, now: number): { text: string; next?: number } {
   const two = (n: number) => String(n).padStart(2, "0")
   if (p.format === "clock") {
     const d = new Date(at)
+    // Past the range of a Date it is invalid: no clock, not `NaN:NaN`.
+    if (Number.isNaN(d.getTime())) return { text: "" }
     return { text: `${two(d.getHours())}:${two(d.getMinutes())}` }
   }
   const gone = Math.max(0, now - at)
@@ -412,10 +414,22 @@ export function fallbackText(node: ViewNode): string {
     .join(" ")
 }
 
-/** The component a node is drawn as: its own, or `""` for its fallback text. */
+/** The required props of each component, from the schemas. */
+const REQUIRED: ReadonlyMap<string, readonly string[]> = new Map(
+  Object.entries(SCHEMA.components).map(([name, c]) => [
+    name,
+    Object.entries(c.props)
+      .filter(([, spec]) => spec.required)
+      .map(([prop]) => prop),
+  ]),
+)
+
+/** The component a node is drawn as: its own, or `""` for its fallback text (also when a required prop is missing). */
 function kind(node: ViewNode, ctx: Ctx): string {
   const t = component(node)
-  return COMPONENTS.includes(t) && ctx.known.has(t) ? t : ""
+  if (!COMPONENTS.includes(t) || !ctx.known.has(t)) return ""
+  const p = props(node)
+  return (REQUIRED.get(t) ?? []).every((k) => p[k] !== undefined && p[k] !== null) ? t : ""
 }
 
 // Measuring
