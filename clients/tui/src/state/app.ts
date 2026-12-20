@@ -198,6 +198,8 @@ export class App {
   private attaches = 0
   /** Goes up each time a thread shows (another, or the same one again): its subagents start over. */
   private visits = 0
+  /** Goes up each time the user or a script opens or closes an agent's view: a lookup on its way is then old. */
+  private navs = 0
   /** The thread the server has this connection on, from its last attach reply. */
   private on: string | undefined
   /** The connection dropped and is not back, or the thread is not open again yet. */
@@ -564,6 +566,7 @@ export class App {
   /** Shows subagent `id` full-screen; fetches its transcript when it did not all come live. */
   openAgent(id: string) {
     if (!this.agents.has(id)) return
+    this.navs++
     if (this.viewing !== id) {
       this.agentScroll = new Scroll()
       this.agentExpanded.clear()
@@ -579,26 +582,27 @@ export class App {
     // (and back: the same session id) its reply is old and its failure not
     // this chat's.
     // A switch that overtakes the move itself: its failure is not the
-    // chat's switched to either. An agent opened meanwhile is the user's
-    // newer choice, and the reply leaves it.
+    // chat's switched to either. An agent opened or closed meanwhile (by
+    // the user, or a later open_agent) is the newer choice: the reply
+    // leaves it, and a failure says nothing.
     const attach = this.attaches + 1
+    const nav = ++this.navs
     let visit: number | undefined
-    let viewing: string | undefined
     const same = () => this.visits === visit && this.session?.session_id === sessionId
     try {
       await this.openSession(sessionId)
-      if (this.session?.session_id !== sessionId) return
+      if (this.session?.session_id !== sessionId || this.navs !== nav) return
       if (!this.agents.has(id)) {
         visit = this.visits
-        viewing = this.viewing
         const result = await this.server.request({ type: "session.agent", session_id: sessionId, agent_id: id })
-        if (!same() || this.viewing !== viewing) return
+        if (!same() || this.navs !== nav) return
         // An `agent` event that came meanwhile is newer than the reply.
         if (!this.agents.has(id)) this.agents.set(id, result.agent)
       }
       this.openAgent(id)
       this.viewBack = this.viewing === id ? back : undefined
     } catch (error) {
+      if (this.navs !== nav) return
       if (visit === undefined ? this.attaches === attach : same()) this.fail("could not open that agent", error)
     }
   }
@@ -615,16 +619,18 @@ export class App {
         // A reply after a switch belongs to the chat left.
         if (this.session?.session_id !== session.session_id) return
         // One a later fetch or a switch away and back overtook changes nothing.
-        // A held event that cannot be shown throws after the reply is in:
-        // the agent's record goes in too, then the error shows.
+        // The agent's record goes in once the transcript is built: a held
+        // event that cannot be shown throws after that, a bad reply before.
         let failed: { error: unknown } | undefined
         try {
-          if (!done(result)) return
+          const record = () => {
+            // An `agent` event that came during the fetch is newer than the reply.
+            if (this.agents.get(id) === before && result.agent) this.agents.set(id, result.agent)
+          }
+          if (!done(result, record)) return
         } catch (error) {
           failed = { error }
         }
-        // An `agent` event that came during the fetch is newer than the reply.
-        if (this.agents.get(id) === before) this.agents.set(id, result.agent)
         this.changed()
         if (failed) throw failed.error
       })
@@ -644,6 +650,7 @@ export class App {
     const list = this.agentList()
     const at = list.findIndex((a) => a.id === this.viewing)
     if (key.name === "escape" || (key.ctrl && key.name === "char" && key.char === "c")) {
+      this.navs++
       this.viewing = undefined
       const back = this.viewBack
       this.viewBack = undefined
@@ -654,6 +661,7 @@ export class App {
     // A key a script bound, which the view does not use (ctrl+b, ctrl+t).
     const name = keyName(key)
     if ((key.ctrl || key.alt) && !keyReserved(name) && this.bindings.some((b) => b.key === name && b.after_ms === undefined)) {
+      this.navs++
       this.viewing = undefined
       this.viewBack = undefined
       return this.sendKey(name)

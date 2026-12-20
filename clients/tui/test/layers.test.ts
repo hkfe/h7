@@ -3,7 +3,8 @@
 // the state never runs drawing code, so it can be tested and reused
 // without a terminal. Type-only imports are fine: they vanish at runtime.
 // Imports are followed through every file they load (state -> input -> ui
-// counts), and the drawing library itself (@opentui/*) counts as drawing.
+// counts), and the drawing library itself (@opentui/*) counts as drawing,
+// JSX included: it compiles to an import of the tsconfig's jsxImportSource.
 
 import { expect, test } from "bun:test"
 import { existsSync, readFileSync, realpathSync } from "node:fs"
@@ -12,7 +13,9 @@ import { dirname, isAbsolute, join, relative } from "node:path"
 const src = join(import.meta.dir, "..", "src")
 const realSrc = realpathSync.native(src)
 // verbatimModuleSyntax: every import but a type-only one stays at runtime.
-const transpilers = { ts: new Bun.Transpiler({ loader: "ts" }), tsx: new Bun.Transpiler({ loader: "tsx" }) }
+// The tsconfig names JSX's runtime; without it JSX would load react's.
+const tsconfig = readFileSync(join(import.meta.dir, "..", "tsconfig.json"), "utf8")
+const transpilers = { ts: new Bun.Transpiler({ loader: "ts", tsconfig }), tsx: new Bun.Transpiler({ loader: "tsx", tsconfig }) }
 
 /** What `text` (file `file`, a path under src/ with `/`) loads at runtime: files under src/, and packages. */
 function importsOf(file: string, text: string): { files: string[]; packages: string[] } {
@@ -72,7 +75,8 @@ function reach(dir: string, glob = `${dir}/**/*.{ts,tsx}`): { file: string; via:
   return found
 }
 
-const drawing = (loads: string) => layerOf(loads) === "ui" || loads.startsWith("@opentui/")
+// Package names are lower case; one written otherwise is the same package where case does not count.
+const drawing = (loads: string) => layerOf(loads) === "ui" || loads.toLowerCase().startsWith("@opentui/")
 
 test("every runtime import form is seen, and type-only ones are not", () => {
   const forms: [string, string[]][] = [
@@ -90,6 +94,8 @@ test("every runtime import form is seen, and type-only ones are not", () => {
   expect(importsOf("state/deep/x.ts", `import "../../ui/h"`).files).toEqual(["ui/h"])
   // Packages are seen; a type-only one is not.
   expect(importsOf("view/x.ts", `import { RGBA } from "@opentui/core"\nimport type { T } from "@opentui/solid"`).packages).toEqual(["@opentui/core"])
+  // JSX loads the drawing library's runtime, with no import written.
+  expect(importsOf("state/x.tsx", `export const x = <box />`).packages.some(drawing)).toBe(true)
 })
 
 test("an import path finds its file however it is written", () => {
@@ -112,6 +118,7 @@ test.skipIf(!existsSync(join(src, "UI")))("an import path in another case finds 
 test("the drawing library counts as drawing; data layers do not", () => {
   expect(drawing("@opentui/core")).toBe(true)
   expect(drawing("@opentui/solid")).toBe(true)
+  expect(drawing("@OpenTUI/core")).toBe(true)
   expect(drawing("ui/theme.ts")).toBe(true)
   expect(drawing("view/text.ts")).toBe(false)
   expect(drawing("state/app.ts")).toBe(false)

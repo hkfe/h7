@@ -225,6 +225,23 @@ test("a fetched transcript that cannot be shown shows the error, keeps live even
   await waitFor(() => w!.server.received.slice(asked).some((m) => m.type === "session.agent"), "a second fetch")
 })
 
+// The agent's record went in even when the reply's transcript could not be
+// built: a reply with no agent stored `undefined` and drawing threw.
+test("a fetched reply that cannot be built leaves the agent's record, and the window still draws", async () => {
+  w = await agents()
+  const id = w.app.session!.session_id
+  agentNine(w, id)
+  await waitFor(() => w!.app.agents.has("a9"), "agent 9")
+  const old = w.app.agents.get("a9")
+  const fetch = holdAgentFetch(w)
+  w.app.openAgent("a9")
+  await waitFor(fetch.asked, "the fetch")
+  await fetch.answer((reply) => ({ ...reply, agent: undefined, events: [null] }))
+  await waitFor(() => w!.app.transcript.items.some((i) => i.kind === "notice" && i.text.includes("could not open the agent")), "the error")
+  expect(w.app.agents.get("a9")).toBe(old)
+  expect(() => shown(w!)).not.toThrow()
+})
+
 // A -> B -> A reuses A's session id, so a late reply from the first visit
 // passed the session check and put back an older transcript and agent.
 test("an agent's transcript fetched before a switch away and back is dropped", async () => {
@@ -377,6 +394,89 @@ test("open_agent's lookup leaves an agent the user opened while it was on its wa
   lookup.answer(agentSeven)
   await Bun.sleep(20)
   expect(w.app.viewing).toBe("a1")
+})
+
+/** Holds each `session.agent` lookup by agent; `answer` settles one, and later fetches of that agent get the same reply. */
+function holdAgentLookups(w: World) {
+  const server = w.app.server
+  const request = server.request.bind(server)
+  const waiting = new Map<string, (reply: unknown) => void>()
+  const answered = new Map<string, unknown>()
+  server.request = ((r: { type: string; agent_id?: string }, attached?: unknown) => {
+    if (r.type !== "session.agent") return request(r as never, attached as never)
+    if (answered.has(r.agent_id!)) return Promise.resolve(answered.get(r.agent_id!))
+    return new Promise((resolve) => waiting.set(r.agent_id!, resolve as (reply: unknown) => void))
+  }) as typeof server.request
+  return {
+    asked: (id: string) => waiting.has(id),
+    answer: (agent: { id: string }) => {
+      const reply = { agent, events: [], next: 0 }
+      answered.set(agent.id, reply)
+      waiting.get(agent.id)!(reply)
+    },
+  }
+}
+
+const agentEight = { ...agentSeven, id: "a8", n: 8, name: "eighth agent" }
+
+// Both lookups saw no agent open: the first reply opened its agent, and the
+// later action's reply was dropped, so the older action won.
+test("of two open_agent actions on their way, the later one wins whichever reply comes first", async () => {
+  for (const order of [["a7", "a8"], ["a8", "a7"]]) {
+    w = await agents()
+    const a = w.app.session!.session_id
+    await w.app.open()
+    const lookups = holdAgentLookups(w)
+    // Both actions come while the window is on its way to the thread, and
+    // both moves finish together (their replies in one read): both go on.
+    const server = w.app.server
+    const request = server.request.bind(server)
+    const moves: (() => void)[] = []
+    server.request = ((r: { type: string }, attached?: unknown) => {
+      if (r.type !== "session.open") return request(r as never, attached as never)
+      const move = request(r as never, attached as never)
+      return new Promise((resolve) => moves.push(() => resolve(move)))
+    }) as typeof server.request
+    w.server.ui({ kind: "action", name: "open_agent", arg: "a7", session_id: a })
+    w.server.ui({ kind: "action", name: "open_agent", arg: "a8", session_id: a })
+    await waitFor(() => moves.length === 2 && w!.app.session?.session_id === a, "both moves")
+    await Bun.sleep(20)
+    for (const move of moves) move()
+    await waitFor(() => lookups.asked("a8"), "the later lookup")
+    await Bun.sleep(20)
+    // The older action may give up before it asks.
+    for (const id of order) if (lookups.asked(id)) lookups.answer(id === "a7" ? agentSeven : agentEight)
+    await waitFor(() => w!.app.viewing === "a8", "the later agent")
+    await Bun.sleep(20)
+    expect({ order, viewing: w.app.viewing }).toEqual({ order, viewing: "a8" })
+    await w.close()
+    w = undefined
+  }
+})
+
+// Opening and closing another agent put `viewing` back as it was, so a late
+// lookup still opened its agent, or showed its error, after the user moved on.
+test("open_agent's lookup after the user opened and closed another agent changes nothing and says nothing", async () => {
+  for (const ending of ["answer", "refuse"] as const) {
+    w = await agents()
+    const a = w.app.session!.session_id
+    await w.app.open()
+    const lookup = holdAgentLookup(w)
+    w.server.ui({ kind: "action", name: "open_agent", arg: "a7", session_id: a })
+    await waitFor(lookup.asked, "the lookup")
+    w.app.openAgent("a1")
+    press(w.app, "escape")
+    expect(w.app.viewing).toBeUndefined()
+    w.app.toast = undefined
+    if (ending === "answer") lookup.answer(agentSeven)
+    else lookup.refuse()
+    await Bun.sleep(20)
+    expect({ ending, viewing: w.app.viewing }).toEqual({ ending, viewing: undefined })
+    expect(w.app.transcript.items.some((i) => i.kind === "notice" && i.text.includes("could not open that agent"))).toBe(false)
+    expect(w.app.toastText() ?? "").not.toContain("could not open that agent")
+    await w.close()
+    w = undefined
+  }
 })
 
 // open_agent's move to the thread failed after another switch, and its

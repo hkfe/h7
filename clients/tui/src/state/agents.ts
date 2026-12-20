@@ -52,14 +52,16 @@ export class AgentTranscripts {
    * changes nothing, and the function returns false; the later fetch keeps
    * the events it held. A held event that cannot be shown is thrown once
    * the rest are, and the agent is fetched again next time; the failure's
-   * own call after that returns true, so the error shows.
+   * own call after that returns true, so the error shows. `built` runs once
+   * the reply's transcript is in, before the held events: a reply that
+   * cannot be built throws without it.
    */
-  fetching(id: string): (reply?: { events: Event[]; next: number }) => boolean {
+  fetching(id: string): (reply?: { events: Event[]; next: number }, built?: () => void) => boolean {
     this.complete.add(id)
     const held: Held = [...(this.held.get(id) ?? [])]
     this.held.set(id, held)
     let settled = false
-    return (reply) => {
+    return (reply, built) => {
       if (settled) return !this.held.has(id)
       if (this.held.get(id) !== held) return false
       if (reply) {
@@ -70,6 +72,7 @@ export class AgentTranscripts {
         this.transcripts.set(id, transcript)
         this.next.set(id, reply.next)
         this.complete.add(id)
+        built?.()
       } else {
         this.complete.delete(id)
       }
