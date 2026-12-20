@@ -60,6 +60,9 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(runs(["CONTRIBUTING.md"]), {"python"})
         self.assertEqual(runs(["server/h7-lua/src/settings_form.rs"]), {"rust", "e2e", "qa", "snap", "python"})
         self.assertEqual(runs(["server/h7-lua/src/http.rs"]), {"rust", "e2e", "qa", "snap", "python"})
+        # test_apis_bundle.py reads api.rs (v1 path rule) and store.rs (Storage's files).
+        self.assertIn("python", runs(["server/h7-lua/src/api.rs"]))
+        self.assertIn("python", runs(["server/h7-lua/src/store.rs"]))
         self.assertIn("python", runs(["plugin-registry/discord/plugin.toml"]))
 
     def test_every_file_the_apis_test_reads_plans_python(self):
