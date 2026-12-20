@@ -23,7 +23,9 @@ pub const LANES: &str = "lanes";
 
 /// `claude:` names in `commands.list` for the Claude commands H7's side
 /// shadows (with `sends`), and `session.send` of `/claude:name ...` sent
-/// to Claude as `/name ...`.
+/// to Claude as `/name ...`. The `claude:` prefix is read in any case;
+/// the name, and the check for a real `claude:name` command, are matched
+/// as typed.
 pub const COMMANDS_CLAUDE: &str = "commands.claude";
 
 /// Protocol 7: `debug.tap`, `debug.untap` and `debug.state`. Any client

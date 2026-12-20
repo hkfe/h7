@@ -105,7 +105,9 @@ client declares (`protocol/rust/src/caps.rs`).
   `session.send` of `/<name>`, no `command.run`). `session.send` of
   `/claude:<name> ...` goes to Claude as `/<name> ...`, resolved when it
   is sent, unless `claude:<name>` is a real command (a skill of that
-  name). Any name but a built-in's is sent, with a row or not
+  name). The `claude:` prefix is read in any case (`/Claude:<name>`);
+  the name, and the check for a real `claude:<name>` command, are matched
+  as typed. Any name but a built-in's is sent, with a row or not
   (`/claude:clear` under a script's `/clear` sends `/clear`). A Claude
   plugin named `claude` is known only once the CLI reports its commands:
   before that, its `/claude:<name>` goes to Claude as `/<name>`. An H7
