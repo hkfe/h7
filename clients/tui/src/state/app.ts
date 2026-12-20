@@ -271,6 +271,14 @@ export class App {
   private inputFrom = Number.NEGATIVE_INFINITY
   /** Chat lists asked for by Ctrl+R that have not come back yet. */
   private chatsAsked = 0
+  /**
+   * When the chat switched away from the chat picker (closed under a
+   * switch, or a chat chosen in it): until `GUARD_MS` later, Esc, Ctrl+C
+   * and pastes meant for the picker do not act on the composer.
+   */
+  private switchedAt = Number.NEGATIVE_INFINITY
+  /** A chat was chosen in the picker and is opening: its switch guards the composer again. */
+  private chatChosen = false
   /** The key being handled came while the guard held. */
   private held = false
   /** A clipboard image is being read; messages taken from the input so far. */
@@ -399,6 +407,16 @@ export class App {
     if (guardedFront(front)) return Math.max(0, Math.max(this.guardFrom, this.typedAt) + GUARD_MS - now)
     if (front === "input" || front === "edit") return Math.max(0, this.inputFrom + GUARD_MS - now)
     return 0
+  }
+
+  /** The chat switches away from the chat picker: the composer waits out the guard. */
+  private guardSwitch() {
+    this.inputFrom = this.switchedAt = this.now()
+  }
+
+  /** Whether keys and pastes meant for the chat picker may still be coming after a switch. */
+  private switching(now = this.now()): boolean {
+    return this.picker === undefined && now < this.switchedAt + GUARD_MS
   }
 
   /** The user typed: a change to the composer, or a character no card answers to. */
@@ -977,13 +995,14 @@ export class App {
     // still on its way; a plugin's pick waiting behind it still opens,
     // titled for the chat now shown. The composer is shared: keys held for
     // the picker are dropped, and Enter waits before it sends there.
-    if (!rejoin && (this.picker?.kind === "chats" || this.chatsAsked > 0)) {
+    if (!rejoin && (this.picker?.kind === "chats" || this.chatsAsked > 0 || this.chatChosen)) {
       if (this.picker?.kind === "chats") {
         this.closePicker()
         this.burst.flush()
       }
-      this.inputFrom = this.now()
+      this.guardSwitch()
     }
+    this.chatChosen = false
     // A pick shown for the chat left is named for it.
     if (!rejoin && this.picker?.kind === "pick") this.picker = this.titled(this.picker)
     this.gone.delete(session.session_id)
@@ -1467,6 +1486,8 @@ export class App {
     if (top !== undefined || this.viewing !== undefined) return
     // Fast typing comes as a paste: a pick-list in its guard takes none of it.
     if (this.picker?.kind === "pick" && this.guardLeft() > 0) return this.typed()
+    // The rest of a paste meant for the chat picker, after a switch closed it.
+    if (this.switching()) return
     if (this.picker) {
       for (const c of text) if (!/\p{Cc}/u.test(c)) this.picker.picker.typeChar(c)
       return
@@ -1585,6 +1606,9 @@ export class App {
     // A key a script bound, which H7 does not use.
     const name = keyName(key)
     if (!keyReserved(name) && this.bindings.some((b) => b.key === name && b.after_ms === undefined)) return this.sendKey(name)
+    // Just switched away from the chat picker: an Esc or Ctrl+C meant for
+    // it does not interrupt the chat now shown or clear its draft.
+    if ((ctrlC || key.name === "escape") && this.switching(now)) return
     if (key.ctrl && key.name === "char" && key.char === "c") return this.cancel()
     if (this.scrollKey(key)) return
     if (this.picker?.kind === "pick") {
@@ -2025,7 +2049,11 @@ export class App {
         this.closePicker()
         if (state.kind === "pick") return this.reply(state.uiId, state.picker.chosenIndex() ?? null)
         const chat = state.picker.chosen()
-        if (chat) this.open(chat.id, chat.cwd || this.cwd).catch((error) => this.fail("could not open the chat", error))
+        if (!chat) return
+        // A second Enter waits, here and in the chat once it opens.
+        this.guardSwitch()
+        this.chatChosen = true
+        this.open(chat.id, chat.cwd || this.cwd).catch((error) => this.fail("could not open the chat", error))
         return
       }
       default:

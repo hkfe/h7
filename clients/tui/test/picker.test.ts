@@ -118,15 +118,21 @@ test.if(process.platform === "win32")("a chat in the shown folder is `here`, how
 })
 
 test("folders are the same as each system spells them", () => {
-  expect(sameFolder("C:\\code\\repo\\", "c:/code/repo", true)).toBe(true)
-  expect(sameFolder("C:\\", "c:/", true)).toBe(true)
-  expect(sameFolder("/work/a/", "/work/a", false)).toBe(true)
+  expect(sameFolder("C:\\code\\repo\\", "c:/code/repo", "win32")).toBe(true)
+  expect(sameFolder("C:\\", "c:/", "win32")).toBe(true)
+  // A share is not a folder on the current drive.
+  expect(sameFolder("\\\\host\\share\\repo", "//HOST/share/repo/", "win32")).toBe(true)
+  expect(sameFolder("\\\\host\\share\\repo", "\\host\\share\\repo", "win32")).toBe(false)
+  expect(sameFolder("/work/a/", "/work/a", "linux")).toBe(true)
   // On Unix a backslash is part of a name, case counts, and `/` is a folder.
-  expect(sameFolder("/work/a\\b", "/work/a/b", false)).toBe(false)
-  expect(sameFolder("/Work/a", "/work/a", false)).toBe(false)
-  expect(sameFolder("/", "", false)).toBe(false)
-  expect(sameFolder("/", "/", false)).toBe(true)
-  expect(sameFolder("", "", false)).toBe(false)
+  expect(sameFolder("/work/a\\b", "/work/a/b", "linux")).toBe(false)
+  expect(sameFolder("/Work/a", "/work/a", "linux")).toBe(false)
+  expect(sameFolder("/", "", "linux")).toBe(false)
+  expect(sameFolder("/", "/", "linux")).toBe(true)
+  expect(sameFolder("", "", "linux")).toBe(false)
+  // macOS: `/` separates, and case does not count.
+  expect(sameFolder("/Users/Me/Repo/", "/users/me/repo", "darwin")).toBe(true)
+  expect(sameFolder("/work/a\\b", "/work/a/b", "darwin")).toBe(false)
 })
 
 test("a box title wider than the border is cut, not dropped", () => {

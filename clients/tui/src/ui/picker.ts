@@ -25,12 +25,18 @@ const DIM: Style = { fg: "dim" }
 const ACCENT: Style = { fg: "accent" }
 
 /**
- * One folder however it is spelled: on Windows `C:/repo/` is `C:\repo`; on
- * Unix only `/` separates and case counts. No folder is none.
+ * One folder however it is spelled: on Windows `C:/repo/` is `C:\repo`, and
+ * a share's `\\host` keeps its two separators; elsewhere only `/` separates.
+ * Case does not count on Windows and macOS, as h7-history matches folders.
+ * No folder is none.
  */
-export function sameFolder(a: string, b: string, windows = process.platform === "win32"): boolean {
+export function sameFolder(a: string, b: string, platform: string = process.platform): boolean {
+  const windows = platform === "win32"
+  const caseless = windows || platform === "darwin"
   const spell = (folder: string) => {
-    const slashed = windows ? folder.replace(/[\\/]+/g, "/").toLowerCase() : folder.replace(/\/+/g, "/")
+    let slashed = windows ? folder.replace(/[\\/]+/g, "/") : folder.replace(/\/+/g, "/")
+    if (windows && /^[\\/]{2}[^\\/]/.test(folder)) slashed = `/${slashed}`
+    if (caseless) slashed = slashed.toLowerCase()
     // A root keeps its separator: `/` is not no folder.
     return /^([a-z]:)?\/$/i.test(slashed) ? slashed : slashed.replace(/\/$/, "")
   }

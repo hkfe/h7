@@ -3,7 +3,7 @@
 import { afterEach, expect, test } from "bun:test"
 
 import { frame, frameText, screen } from "../src/ui/screen"
-import { char } from "../src/input/key"
+import { char, ctrl } from "../src/input/key"
 import { WINDOW_MS } from "../src/input/burst"
 import { GUARD_MS, TOAST_MS } from "../src/state/app"
 import { type World, demo, press, type, waitFor, world } from "./helpers"
@@ -359,12 +359,64 @@ test("keys held for the chat picker are dropped when it closes on a switch", asy
     // Typed faster than paste detection hands keys on (a Windows paste).
     for (const c of "query") w.app.input(char(c))
     await switchTo(w, other.id)
+    // The console hands on the paste's next chunk after the switch.
+    for (const c of " more") w.app.input(char(c))
     w.advance(WINDOW_MS + 1)
     w.app.tick()
+    w.app.pasted("and the end")
     expect(w.app.composer.text()).toBe("draft")
+    // Once the guard ends, a paste goes into the composer again.
+    w.advance(GUARD_MS)
+    w.app.pasted(" here")
+    expect(w.app.composer.text()).toBe("draft here")
   } finally {
     other.close()
   }
+})
+
+test("Esc and Ctrl+C meant for the chat picker do not act on the chat switched to", async () => {
+  w = await world()
+  const other = await elsewhere(w)
+  try {
+    const interrupts = () => w!.server.received.filter((m) => m.type === "session.interrupt")
+    w.app.composer.set("draft")
+    await w.app.openChatPicker()
+    await switchTo(w, other.id)
+    // A busy chat is not interrupted, an idle one keeps its draft.
+    w.app.session!.busy = true
+    press(w.app, "escape")
+    press(w.app, ctrl("c"))
+    w.app.session!.busy = false
+    press(w.app, ctrl("c"))
+    expect(interrupts()).toEqual([])
+    expect(w.app.composer.text()).toBe("draft")
+    w.advance(GUARD_MS)
+    press(w.app, ctrl("c"))
+    expect(w.app.composer.text()).toBe("")
+    w.app.session!.busy = true
+    press(w.app, "escape")
+    await waitFor(() => interrupts().length === 1, "the interrupt")
+  } finally {
+    other.close()
+  }
+})
+
+test("a second Enter after choosing a chat in the picker does not send the draft", async () => {
+  w = await world()
+  const sends = () => w!.server.received.filter((m) => m.type === "session.send")
+  w.app.composer.set("draft")
+  press(w.app, ctrl("r"))
+  await waitFor(() => w!.app.picker !== undefined, "the picker")
+  press(w.app, "enter")
+  // Before the chat opens, and once it is shown.
+  press(w.app, "enter")
+  await waitFor(() => w!.app.session?.chat_id === "chat-1", "the chat")
+  press(w.app, "enter")
+  expect(sends()).toEqual([])
+  expect(w.app.composer.text()).toBe("draft")
+  w.advance(GUARD_MS)
+  press(w.app, "enter")
+  await waitFor(() => sends().length === 1, "the send")
 })
 
 test("a pick shown for one chat is titled for it after a switch", async () => {

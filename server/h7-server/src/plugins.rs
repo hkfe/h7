@@ -857,7 +857,13 @@ fn folder_at(path: &Path) -> Result<PathBuf, String> {
     if !path.is_dir() {
         return Err(format!("no folder {}", path.display()));
     }
-    Ok(tidy(path))
+    // A link's target may be named in bytes that are not UTF-8: threads keep
+    // their folder as text, and one such folder would stop them all being kept.
+    let folder = tidy(path);
+    if folder.to_str().is_none() {
+        return Err(format!("folder {} is not named in UTF-8", folder.display()));
+    }
+    Ok(folder)
 }
 
 /// `path` without `.` and `..` parts, naming the same folder as the
@@ -2933,6 +2939,22 @@ mod tests {
         let folder = folder_at(&root.join("a/link/../repo")).unwrap();
         assert_eq!(folder, root.join("b/repo"));
         assert_eq!(tidy(Path::new(".")), PathBuf::from("."));
+    }
+
+    // A link whose target is not named in UTF-8 gives no folder.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_folder_resolved_to_a_name_not_in_utf8_is_refused() {
+        use std::os::unix::ffi::OsStrExt;
+        let temp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(temp.path()).unwrap();
+        let odd = root.join(std::ffi::OsStr::from_bytes(b"b\xff"));
+        std::fs::create_dir_all(odd.join("sub")).unwrap();
+        std::fs::create_dir_all(odd.join("repo")).unwrap();
+        std::fs::create_dir_all(root.join("a/repo")).unwrap();
+        std::os::unix::fs::symlink(odd.join("sub"), root.join("a/link")).unwrap();
+        let refused = folder_at(&root.join("a/link/../repo")).unwrap_err();
+        assert!(refused.contains("not named in UTF-8"), "{refused}");
     }
 
     // `C:..\repo` is the parent of the drive's own folder, not `C:repo`.
