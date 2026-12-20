@@ -10,12 +10,16 @@ co-author line (right or wrong) or another assistant's attribution line.
 For those, it warns on each non-merge commit whose final trailer block
 lacks TRAILER, on a description without TRAILER as a line of its own, on
 malformed h7-agent lines, on other assistants' attribution and on any
-other co-author line. Dispatch
-and release pull requests (release/* into master, which bring in
-staging's already checked commits) are left alone.
+other co-author line. A pull request opened by a bot account (other than
+Dispatch, GitHub Actions and dependency updaters) counts as an agent's
+too. Dispatch, release (release/* into master) and back-merge
+(back-merge/* into staging) pull requests are left alone: the last two
+bring in commits already checked, and the release commit.
 
-Known limit: all commits are authored as the maintainer, so a human's
-commit inside an agent's pull request is warned on like an agent's.
+Known limits: all commits are authored as the maintainer, so a human's
+commit inside an agent's pull request is warned on like an agent's, and
+a maintainer's agent that leaves out every attribution line looks like
+the maintainer and is not warned on.
 
 It only warns: the exit code is 0 whatever it finds. It reads the pull
 request with `gh` (GH_TOKEN, GITHUB_REPOSITORY). Standard library only.
@@ -36,42 +40,50 @@ TITLE = "h7-agent co-author"
 # Attribution lines coding assistants add by default: a co-author line with
 # an assistant's name or address, or a line that starts with "Generated
 # with" one. A person's name that happens to start with one ("Claude
-# Dubois") is not one.
+# Dubois"), or a person at an assistant's company, is not one.
 OTHER = re.compile(
-    r"^\s*co-authored-by\s*:\s*("
-    r"(claude( (code|opus|sonnet|haiku)\b[^<]*)?|codex|(github )?copilot|cursor( agent)?)(\[bot\])?\s*(<|$)"
-    r"|[^<\n]*<[^>\n]*@(anthropic|openai|cursor)\.com>"
-    r"|[^<\n]*<([0-9]+\+)?(claude|codex|copilot|cursor)(-swe-agent|-agent)?(\[bot\])?@users\.noreply\.github\.com>"
+    r"^[ \t]*co-authored-by[ \t]*:[ \t]*("
+    r"(claude( (code|opus|sonnet|haiku)\b[^<]*)?|codex|(github )?copilot|cursor( agent)?|gemini( cli| code assist)?)(\[bot\])?\s*(<|$)"
+    r"|[^<\n]*<(no-?reply@(anthropic|openai|cursor)\.com|codex@openai\.com|cursoragent@cursor\.com)>"
+    r"|[^<\n]*<([0-9]+\+)?(claude|codex|copilot|cursor|gemini)(-swe-agent|-agent|-code-assist)?(\[bot\])?@users\.noreply\.github\.com>"
     r")"
-    r"|^[^\w\n]*generated with \[?(claude|codex|cursor|(github )?copilot)\b",
+    r"|^[^\w\n]*generated with \[?(claude|codex|cursor|(github )?copilot|gemini)\b",
     re.IGNORECASE | re.MULTILINE,
 )
 # Any h7-agent co-author line, right or wrong: by its name or its address.
 H7_LINE = re.compile(
-    r"^\s*co-authored-by\s*:(\s*h7-agent\b|.*\bh7-agent\[bot\]@|.*\b371237253\+).*$",
+    r"^[ \t]*co-authored-by[ \t]*:([ \t]*h7-agent\b|.*\bh7-agent\[bot\]@|.*\b371237253\+).*$",
     re.IGNORECASE | re.MULTILINE,
 )
 # Any co-author line.
-CO_AUTHOR = re.compile(r"^\s*co-authored-by\s*:.*$", re.IGNORECASE | re.MULTILINE)
-# HTML comments, where a template's instructions live (an unclosed one hides the rest).
-COMMENT = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
+CO_AUTHOR = re.compile(r"^[ \t]*co-authored-by[ \t]*:.*$", re.IGNORECASE | re.MULTILINE)
+# Inline code, where `<!--` starts no HTML comment.
+CODE_SPAN = re.compile(r"(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)")
 # Markdown code: a fence (maybe in a list item) opens a fenced block; 4
 # spaces or a tab indent a line after a blank line or a heading.
-FENCE = re.compile(r"^ {0,3}(?:(?:[-*+]|[0-9]{1,9}[.)])[ \t]+)*(`{3,}|~{3,})")
+FENCE = re.compile(r"^ {0,3}((?:(?:[-*+]|[0-9]{1,9}[.)])[ \t]+)*)(`{3,}|~{3,})")
 INDENTED = re.compile(r"^( {4}|\t)")
 HEADING = re.compile(r"^ {0,3}#{1,6}([ \t]|$)")
+# A closing fence: at most 3 spaces of indent (past a list item's), then only the fence.
+CLOSING = re.compile(r"^( *)(`{3,}|~{3,})[ \t]*$")
 # Git drops a commit message from this line on (`git commit -v`).
 SCISSORS = "# ------------------------ >8 ------------------------"
 # Lines git counts as trailers whatever the rest of the block holds (trailer.c).
 GIT_GENERATED = ("Signed-off-by: ", "(cherry picked from commit ")
 # A release pull request: release/vX.Y.Z into master (.github/scripts/release.py).
 RELEASE = re.compile(r"\Arelease/")
+# Its back-merge into staging (.github/workflows/tag-release.yml).
+BACK_MERGE = re.compile(r"\Aback-merge/")
+# Bot accounts that open pull requests but are not coding agents.
+NOT_AGENTS = {"h7-dispatch[bot]", "github-actions[bot]", "dependabot[bot]", "renovate[bot]"}
+# Git's isspace(): ASCII only, so a no-break space is not blank.
+SPACE = " \t\n\r"
 # A Dispatch branch (.github/scripts/dispatch_bot.py).
 DISPATCH = re.compile(r"\Adispatch/([0-9]{1,9})\Z")
 
 
 def is_trailer(line: str) -> bool:
-    return line.strip().lower() == TRAILER.lower()
+    return line.strip(SPACE).lower() == TRAILER.lower()
 
 
 def separator(line: str) -> int:
@@ -83,11 +95,31 @@ def separator(line: str) -> int:
             return i
         if not space and (c.isascii() and c.isalnum() or c == "-"):
             continue
-        if i and c in " \t":
+        if i and c in SPACE:
             space = True
             continue
         break
     return -1
+
+
+def log_end(lines: list[str]) -> int:
+    """Where the message ends once git drops its trailing comments, empty
+    lines and old `Conflicts:` block (ignored_log_message_bytes)."""
+    start = None
+    conflicts = False
+    # A final "" is what follows the last newline, not a line.
+    count = len(lines) - 1 if lines and lines[-1] == "" else len(lines)
+    for i, line in enumerate(lines[:count]):
+        if line.startswith("#") or line == "":
+            start = i if start is None else start
+        elif line == "Conflicts:":
+            conflicts = True
+            start = i if start is None else start
+        elif conflicts and line.startswith("\t"):
+            pass
+        elif start is not None:
+            start, conflicts = None, False
+    return len(lines) if start is None else start
 
 
 def final_trailers(message: str) -> list[str]:
@@ -97,10 +129,12 @@ def final_trailers(message: str) -> list[str]:
     git-generated one and at least a quarter are trailers. An indented line
     continues the trailer before it (unfolded here); `#` lines are comments.
     [] when there is none."""
-    lines = (message or "").replace("\r\n", "\n").split("\n")
+    # Git keeps a carriage return: such a line is blank to it, not empty.
+    lines = (message or "").split("\n")
     if SCISSORS in lines:
         lines = lines[: lines.index(SCISSORS)]
-    blank = lambda line: not line.strip()
+    lines = lines[: log_end(lines)]
+    blank = lambda line: not line.strip(SPACE)
     # The subject paragraph cannot hold trailers.
     title = next((i for i, line in enumerate(lines) if not line.startswith("#") and blank(line)), len(lines))
     trailers = non_trailers = continuations = 0
@@ -124,10 +158,10 @@ def final_trailers(message: str) -> list[str]:
             trailers += 1
             continuations = 0
             recognized = True
-        elif separator(line) >= 1 and not line[0].isspace():
+        elif separator(line) >= 1 and line[0] not in SPACE:
             trailers += 1
             continuations = 0
-        elif line[0].isspace():
+        elif line[0] in SPACE:
             continuations += 1
         else:
             non_trailers += 1 + continuations
@@ -139,10 +173,10 @@ def final_trailers(message: str) -> list[str]:
     for line in lines[start:]:
         if blank(line):
             continue
-        if line[0].isspace() and found and last_is_trailer:
-            found[-1] += " " + line.strip()
-        elif separator(line) >= 1 and not line[0].isspace():
-            found.append(line.rstrip())
+        if line[0] in SPACE and found and last_is_trailer:
+            found[-1] += " " + line.strip(SPACE)
+        elif separator(line) >= 1 and line[0] not in SPACE:
+            found.append(line.rstrip(SPACE))
             last_is_trailer = True
         else:
             last_is_trailer = False
@@ -160,23 +194,56 @@ def visible(text: str) -> str:
     the line."""
     kept: list[str] = []
     fence = ""
+    fence_indent = 0
     code = False
     opens_code = True
-    for line in COMMENT.sub("", text or "").replace("\r\n", "\n").split("\n"):
-        if fence:
-            closing = line.strip()
-            if closing and set(closing) == {fence[0]} and len(closing) >= len(fence):
+    comment = False
+    for line in (text or "").replace("\r\n", "\n").split("\n"):
+        if comment:
+            end = line.find("-->")
+            if end < 0:
+                continue
+            comment = False
+            line = line[end + 3 :]
+        elif fence:
+            closing = CLOSING.match(line)
+            if (
+                closing and len(closing.group(1)) <= fence_indent + 3
+                and closing.group(2)[0] == fence[0] and len(closing.group(2)) >= len(fence)
+            ):
                 fence = ""
             continue
-        opened = FENCE.match(line)
-        if opened:
-            fence = opened.group(1)
-            continue
-        code = bool(line.strip()) and bool(INDENTED.match(line)) and (opens_code or code)
-        if not code:
-            kept.append(line)
+        else:
+            opened = FENCE.match(line)
+            if opened:
+                fence = opened.group(2)
+                # In a list item, indent counts from the item's content.
+                fence_indent = opened.start(2) if opened.group(1) else 0
+                continue
+            code = bool(line.strip()) and bool(INDENTED.match(line)) and (opens_code or code)
+            if code:
+                opens_code = False
+                continue
+        line, comment = uncommented(line)
+        kept.append(line)
         opens_code = not line.strip() or bool(HEADING.match(line))
     return "\n".join(kept)
+
+
+def uncommented(line: str) -> tuple[str, bool]:
+    """`line` without its HTML comments, outside inline code, and whether
+    the last one is still open at its end."""
+    out = ""
+    while True:
+        masked = CODE_SPAN.sub(lambda m: "x" * len(m.group(0)), line)
+        start = masked.find("<!--")
+        if start < 0:
+            return out + line, False
+        out += line[:start]
+        end = line.find("-->", start + 4)
+        if end < 0:
+            return out, True
+        line = line[end + 3 :]
 
 
 def body_has_trailer(body: str) -> bool:
@@ -207,14 +274,23 @@ def is_agent_text(text: str) -> bool:
     return bool(H7_LINE.search(text)) or has_other_attribution(text)
 
 
+def is_agent_account(pr: dict) -> bool:
+    """A pull request opened by a bot account that is not a known non-agent."""
+    login = (pr.get("user") or {}).get("login") or ""
+    return login.lower().endswith("[bot]") and login not in NOT_AGENTS
+
+
 def is_dispatch(pr: dict) -> bool:
     return bool(DISPATCH.match(pr["head"]["ref"])) or pr["user"]["login"] == "h7-dispatch[bot]"
 
 
 def is_release(pr: dict) -> bool:
-    """A release pull request brings staging's merged work into master:
-    those commits were checked on their own pull requests."""
-    return (pr.get("base") or {}).get("ref") == "master" and bool(RELEASE.match(pr["head"]["ref"]))
+    """A release pull request brings staging's merged work into master, and
+    its back-merge brings the release commit into staging: those commits
+    were checked on their own pull requests, or made by the release bot."""
+    base = (pr.get("base") or {}).get("ref")
+    head = pr["head"]["ref"]
+    return (base == "master" and bool(RELEASE.match(head))) or (base == "staging" and bool(BACK_MERGE.match(head)))
 
 
 def warnings(pr: dict, commits: list[dict]) -> list[str]:
@@ -228,7 +304,7 @@ def warnings(pr: dict, commits: list[dict]) -> list[str]:
     body = visible(pr.get("body") or "")
     own = [c for c in commits if len(c.get("parents", [])) <= 1]
     messages = [c["commit"]["message"] or "" for c in own]
-    if not any(is_agent_text(t) for t in [body, *messages]):
+    if not is_agent_account(pr) and not any(is_agent_text(t) for t in [body, *messages]):
         return found
     for c, message in zip(own, messages):
         name = f"Commit {c['sha'][:7]} ({message.splitlines()[0] if message else ''})"
@@ -273,6 +349,12 @@ def main(argv: list[str]) -> int:
     if len(argv) != 1 or not argv[0].isdigit():
         print("usage: coauthor_check.py <pr-number>", file=sys.stderr)
         return 2
+    # Warnings quote commit subjects: never fail on a console that cannot
+    # print them (Windows code pages).
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, ValueError, OSError):
+        pass
     repo = os.environ.get("GITHUB_REPOSITORY") or "hkfe/h7"
     number = argv[0]
     try:

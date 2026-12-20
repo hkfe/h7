@@ -7,8 +7,10 @@ the workflow are checked to say the same trailer.
 import importlib.util
 import io
 import json
+import os
 import shutil
 import subprocess
+import tempfile
 import unittest
 from contextlib import redirect_stdout
 from unittest import mock
@@ -57,6 +59,17 @@ GIT_CASES = [
     "Fix it\n\nSigned-off-by: A <a@b>\n" + TRAILER + "\n# note\n  detail",
     "Fix it\n\n# ------------------------ >8 ------------------------\n" + TRAILER,
     "Fix it\n\n" + TRAILER + "\n# ------------------------ >8 ------------------------\nmore",
+    # Git drops an old merge's trailing Conflicts: block.
+    "Fix it\n\n" + TRAILER + "\n\nConflicts:\n\ta.cpp",
+    "Fix it\n\n" + TRAILER + "\n\nConflicts:\n\ta.cpp\n\tb.cpp\n# note\n",
+    "Fix it\n\n" + TRAILER + "\n\nConflicts:\n\ta.cpp\nmore",
+    # A no-break space is not blank to git.
+    "Fix it\n\n" + TRAILER + "\n\u00a0",
+    "Fix it\n\n" + TRAILER + "\n\u00a0\n",
+    "Fix it\n\n\u00a0\n\n" + TRAILER,
+    "Fix it\n\n" + TRAILER + "\n\nConflicts:",
+    "Fix it\r\n\r\n" + TRAILER + "\r\n",
+    "Fix it\r\n\r\n" + TRAILER + "\r\n\r\nConflicts:\r\n\ta.cpp",
 ]
 
 
@@ -98,14 +111,23 @@ class TrailerTest(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("git"), "needs git")
     def test_trailers_match_git_interpret_trailers(self):
-        for message in GIT_CASES:
-            done = subprocess.run(
-                ["git", "-c", "trailer.separators=:", "-c", "core.commentChar=#", "interpret-trailers", "--parse", "--no-divider"],
-                input=message.encode("utf-8"), capture_output=True, check=True,
-            )
-            git = [line.rstrip() for line in done.stdout.decode("utf-8").splitlines()]
-            ours = [" ".join(t.split()).replace(" :", ":", 1) for t in check.final_trailers(message)]
-            self.assertEqual(ours, git, repr(message))
+        # Git runs without the developer's config (a trailer.*.key changes the output).
+        with tempfile.TemporaryDirectory() as home:
+            empty = os.path.join(home, "gitconfig")
+            open(empty, "w").close()
+            env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+            env.update(GIT_CONFIG_GLOBAL=empty, GIT_CONFIG_NOSYSTEM="1", HOME=home, XDG_CONFIG_HOME=home, GIT_CEILING_DIRECTORIES=home)
+            for message in GIT_CASES:
+                self.assert_git_agrees(message, env, home)
+
+    def assert_git_agrees(self, message, env, cwd):
+        done = subprocess.run(
+            ["git", "-c", "trailer.separators=:", "-c", "core.commentChar=#", "interpret-trailers", "--parse", "--no-divider"],
+            input=message.encode("utf-8"), capture_output=True, check=True, env=env, cwd=cwd,
+        )
+        git = [line.rstrip() for line in done.stdout.decode("utf-8").splitlines()]
+        ours = [" ".join(t.split()).replace(" :", ":", 1) for t in check.final_trailers(message)]
+        self.assertEqual(ours, git, repr(message))
 
     def test_other_git_trailer_forms_keep_the_block(self):
         self.assertTrue(check.commit_has_trailer("Fix it\n\nRefs : 42\nAcked-by:\n" + TRAILER))
@@ -118,6 +140,10 @@ class TrailerTest(unittest.TestCase):
         self.assertTrue(check.body_has_trailer("<!-- note -->\n" + TRAILER))
         # A review bot may append text after it.
         self.assertTrue(check.body_has_trailer("Body\n\n" + TRAILER + "\n\n<!-- bot -->\nSummary by a bot"))
+
+    def test_a_no_break_space_line_does_not_join_the_next(self):
+        self.assertEqual(check.malformed("Fix\n\n\u00a0\n\n" + TRAILER), [])
+        self.assertEqual(check.other_co_authors("x\n\u00a0\nCo-authored-by: Bob <b@ex.org>"), ["Co-authored-by: Bob <b@ex.org>"])
 
     def test_malformed_h7_agent_lines(self):
         wrong = "Co-authored-by: h7-agent[bot] <123+h7-agent[bot]@users.noreply.github.com>"
@@ -141,6 +167,9 @@ class TrailerTest(unittest.TestCase):
         self.assertFalse(check.has_other_attribution("x\n\nCo-authored-by: Claude Dubois <cd@ex.org>"))
         self.assertFalse(check.has_other_attribution("x\n\nCo-authored-by: Cursory Codex Fan <fan@ex.org>"))
         self.assertFalse(check.has_other_attribution("x\n\nCo-authored-by: C. Dubois <12345+claudedubois@users.noreply.github.com>"))
+        # People who work at an assistant's company.
+        self.assertFalse(check.has_other_attribution("x\n\nCo-authored-by: Jane Doe <jane.doe@openai.com>"))
+        self.assertFalse(check.has_other_attribution("x\n\nCo-authored-by: Sam <sam@anthropic.com>"))
 
     def test_assistant_names_and_addresses_are_attribution(self):
         for line in [
@@ -149,7 +178,9 @@ class TrailerTest(unittest.TestCase):
             "Co-authored-by: Claude Code <x@ex.org>",
             "Co-authored-by: Copilot <175728472+Copilot@users.noreply.github.com>",
             "Co-authored-by: Cursor Agent <cursoragent@cursor.com>",
-            "Co-authored-by: Someone <bot@openai.com>",
+            "Co-authored-by: Someone <noreply@openai.com>",
+            "Co-authored-by: Gemini <gemini@ex.org>",
+            "Co-authored-by: gemini-code-assist[bot] <176961590+gemini-code-assist[bot]@users.noreply.github.com>",
             "Co-authored-by: Copilot[bot] <copilot[bot]@users.noreply.github.com>",
         ]:
             self.assertTrue(check.has_other_attribution("x\n\n" + line), line)
@@ -177,6 +208,22 @@ class TrailerTest(unittest.TestCase):
         self.assertNotIn("example", check.visible("1. ```\n   example\n   ```\n"))
         self.assertTrue(check.has_other_attribution("x\n\nGenerated with GitHub Copilot"))
         self.assertTrue(check.has_other_attribution("x\n\nGenerated with Cursor"))
+
+    def test_a_closing_fence_has_at_most_3_spaces_of_indent(self):
+        body = "```\nexample\n    ```\n" + TRAILER + "\n"
+        self.assertFalse(check.body_has_trailer(body))
+        self.assertTrue(check.body_has_trailer("```\nexample\n   ```\n" + TRAILER + "\n"))
+        # In a list item, it counts from the item's content.
+        self.assertTrue(check.body_has_trailer("10. ~~~\n    x\n    ~~~\n\n" + TRAILER))
+        self.assertFalse(check.body_has_trailer("- ~~~\n  x\n      ~~~\n" + TRAILER))
+
+    def test_comments_are_read_line_by_line(self):
+        self.assertTrue(check.body_has_trailer("Use `<!--` here.\n\n" + TRAILER))
+        self.assertTrue(check.body_has_trailer("Use ``<!--`` here.\n\n" + TRAILER))
+        self.assertTrue(check.body_has_trailer("```\n<!--\n```\n\n" + TRAILER))
+        self.assertFalse(check.body_has_trailer("x <!-- a `b` \n" + TRAILER + "\n-->"))
+        self.assertFalse(check.body_has_trailer("See ``<!--`\n" + TRAILER + "\n-->"))
+        self.assertTrue(check.body_has_trailer("x <!-- a --> y <!-- b\nc --> " + TRAILER))
 
 
 class WarningsTest(unittest.TestCase):
@@ -278,6 +325,45 @@ class WarningsTest(unittest.TestCase):
         self.assertNotEqual(check.warnings(pr("Release", branch="release/v0.4.0"), commits), [])
         self.assertEqual(check.warnings(pr("Release", branch="release/1.2.3", base="master"), commits), [])
 
+    def test_inline_code_comment_opener_does_not_hide_warnings(self):
+        body = "Use `<!--` here.\n\n" + TRAILER
+        found = check.warnings(pr(body), [commit("One\n\n" + TRAILER, "1" * 40), commit("Two", "2" * 40)])
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("2222222", found[0])
+
+    def test_a_quoted_trailer_after_an_indented_fence_is_warned(self):
+        body = "Docs:\n\n```\nexample\n    ```\n" + TRAILER + "\n```\n"
+        found = check.warnings(pr(body), [commit("One\n\n" + TRAILER)])
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("description has no h7-agent trailer", found[0])
+
+    def test_back_merges_into_staging_are_not_checked(self):
+        commits = [commit("Release v0.4.0", "1" * 40), commit("Changelog\n\n" + TRAILER, "2" * 40)]
+        self.assertEqual(check.warnings(pr("Back-merge", branch="back-merge/v0.4.0", author="github-actions[bot]"), commits), [])
+        # The same branch name into master is checked.
+        self.assertNotEqual(check.warnings(pr("Back-merge", branch="back-merge/v0.4.0", base="master"), commits), [])
+
+    def test_a_bot_opened_pr_counts_as_an_agent_pr(self):
+        found = check.warnings(pr("Fixes the bug.", author="copilot-swe-agent[bot]"), [commit("Fix the bug")])
+        joined = "\n".join(found)
+        self.assertIn("aaaaaaa", joined)
+        self.assertIn("description", joined)
+        # Bots that are not coding agents are left alone.
+        for author in ("github-actions[bot]", "dependabot[bot]", "renovate[bot]"):
+            self.assertEqual(check.warnings(pr("Bump", author=author), [commit("Bump x")]), [], author)
+
+    def test_gemini_attribution_marks_an_agent_pr(self):
+        found = check.warnings(pr("Body\n\nGenerated with Gemini CLI"), [commit("Fix the bug")])
+        joined = "\n".join(found)
+        self.assertIn("aaaaaaa", joined)
+        self.assertIn("another assistant's attribution", joined)
+
+    def test_a_person_at_an_assistant_company_is_another_co_author(self):
+        message = "One\n\nCo-authored-by: Jane Doe <jane.doe@openai.com>\n" + TRAILER
+        found = check.warnings(pr("Body\n\n" + TRAILER), [commit(message)])
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("another co-author line", found[0])
+
     def test_a_missing_body_is_empty(self):
         found = check.warnings({"body": None, "head": {"ref": "x"}, "base": {"ref": "staging"}, "user": {"login": "hkfe"}}, [commit("One\n\n" + TRAILER)])
         self.assertEqual(len(found), 1)
@@ -331,6 +417,18 @@ class MainTest(unittest.TestCase):
         code, out, _ = self.run_main([(1, "")])
         self.assertEqual(code, 0)
         self.assertEqual(out, "::warning title=h7-agent co-author::Could not read the pull request: boom%0Asecond line\n")
+
+    def test_a_code_page_console_gets_no_crash(self):
+        body = json.dumps(dict(pr("Body\n\n" + TRAILER), commits=1))
+        raw = io.BytesIO()
+        stream = io.TextIOWrapper(raw, encoding="cp1252")
+        with mock.patch.object(check.subprocess, "run", lambda args, **kw: subprocess.CompletedProcess(
+            args, 0, stdout=body if "--paginate" not in args else json.dumps([[commit("Ship \U0001f680")]]), stderr=""
+        )), redirect_stdout(stream):
+            code = check.main(["7"])
+            stream.flush()
+        self.assertEqual(code, 0)
+        self.assertIn("Ship \U0001f680".encode("utf-8"), raw.getvalue())
 
     def test_empty_output_is_a_warning_not_a_crash(self):
         code, out, _ = self.run_main([(0, "")])
