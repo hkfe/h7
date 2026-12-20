@@ -701,6 +701,16 @@ class Home:
                     found[d.name] = self.lock["plugins"].get(d.name, {})
         return found
 
+    def loose(self, name: str) -> bool:
+        """A loose ``<name>.luau`` replaces the folder. h7 matches the exact
+        name, so compare against the real names (Windows ignores case)."""
+        root = plugins_dir(self.path)
+        want = f"{name}.luau"
+        try:
+            return any(p.name == want and p.is_file() for p in root.iterdir())
+        except OSError:
+            return False
+
     def schema_3(self, name: str) -> bool:
         """Its code is in src/, or its plugin.toml says schema = 3: the
         folder is taken, but this h7 cannot load it (a schema-3 manifest
@@ -708,7 +718,7 @@ class Home:
         dependency."""
         d = self.dir(name)
         # A loose <name>.luau replaces the folder: h7 loads that instead.
-        if (plugins_dir(self.path) / f"{name}.luau").is_file():
+        if self.loose(name):
             return False
         # h7 loads a root init.luau whenever there is one (and does not
         # look in src/ then): only src/init.luau without it is schema 3.
@@ -771,7 +781,13 @@ def resolve(names: list[str], registry: Registry, home: Home, h7_version: str | 
                 f"{stack[-1]} needs {name}, but your {name} is a schema 3 plugin, "
                 "which this h7 cannot load: move that folder aside first"
             )
+        if home.loose(name):
+            # h7 loads the loose script, not the folder its lock entry is for.
+            return
         for dep in home.requires(name):
+            # One the user named too is installed afresh, so is not kept.
+            if dep in requested or dep in planned:
+                continue
             if dep in installed and dep not in stack:
                 check_installed(dep, stack + [name])
 

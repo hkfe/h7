@@ -738,6 +738,45 @@ class InstallTest(Base):
         self.assertIn("sparkle needs motion, but your motion is a schema 3 plugin", err)
         self.assertFalse((core.plugins_dir(self.w.home) / "party").exists())
 
+    def port_motion(self):
+        motion = core.plugins_dir(self.w.home) / "motion"
+        (motion / "init.luau").unlink()
+        (motion / "src").mkdir()
+        (motion / "plugin.toml").write_text('schema = 3\nname = "motion"\n')
+        (motion / "src" / "init.luau").write_text("-- ported\n")
+        return motion
+
+    def test_a_forced_schema_3_plugin_further_down_is_replaced_whatever_the_order(self):
+        self.w.plugin("party", requires=["sparkle"])
+        self.w.build()
+        for order in (("party", "motion"), ("motion", "party")):
+            with self.subTest(order=order):
+                self.ok("install", "sparkle")
+                motion = self.port_motion()
+                lines = self.ok("install", *order, "--force")
+                self.assertIn("installed party 0.1.0", lines)
+                self.assertTrue((motion / "init.luau").is_file())
+                self.ok("remove", "party", "sparkle", "--force")
+
+    def test_a_loose_script_does_not_inherit_the_folder_dependencies(self):
+        self.w.plugin("party", requires=["sparkle"])
+        self.w.build()
+        self.ok("install", "sparkle")
+        self.port_motion()
+        # h7 loads sparkle.luau, so the folder's lock needs do not apply.
+        (core.plugins_dir(self.w.home) / "sparkle.luau").write_text("return {}\n")
+        self.assertIn("installed party 0.1.0", self.ok("install", "party"))
+
+    def test_a_loose_script_must_match_the_name_exactly(self):
+        # h7 does not load Sparkle.luau for sparkle, even where case is ignored.
+        own = core.plugins_dir(self.w.home) / "sparkle"
+        (own / "src").mkdir(parents=True)
+        (own / "plugin.toml").write_text('schema = 3\nname = "sparkle"\n')
+        (own / "src" / "init.luau").write_text("-- my own\n")
+        (core.plugins_dir(self.w.home) / "Sparkle.luau").write_text("return {}\n")
+        err = self.fails("install", "celebrate")
+        self.assertIn("celebrate needs sparkle, but your sparkle is a schema 3 plugin", err)
+
     def test_a_loose_script_in_place_of_a_schema_3_folder_counts_as_a_dependency(self):
         # h7 loads sparkle.luau, which replaces the folder.
         own = core.plugins_dir(self.w.home) / "sparkle"
