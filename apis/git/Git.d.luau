@@ -3,8 +3,11 @@
 --
 -- Only your threads' folders: a string folder must be in $workspace (a
 -- folder a thread runs in, or below it), compared as Fs compares paths
--- (see Fs.d.luau). Outside it Watch and Status give nil, and Worktrees and
--- the write calls fail with h7/git_denied. A Session is always in it.
+-- (see Fs.d.luau). For a tier that may not use $home, a thread in the
+-- user's home or a folder holding it adds nothing, as in Fs.d.luau.
+-- Outside it Watch and Status give nil, and Worktrees and the write calls
+-- fail with h7/git_denied. A Session is always in it, unless its thread
+-- runs in such a home folder and the tier may not use $home.
 
 --- @since 2.0
 export type GitStatus = {
@@ -38,6 +41,11 @@ export type GitStatus = {
 	Remote: string?,
 }
 
+--- One worktree of a repository, with its status: Worktrees reads it
+--- through the repository in $workspace, so a worktree outside it (a
+--- sibling in <repo>.worktrees/ with no thread) still has its /wt dirty
+--- marker and ahead/behind. The status fields are nil when Prunable (the
+--- folder is gone).
 --- @since 2.0
 export type Worktree = {
 	Path: string,
@@ -46,6 +54,13 @@ export type Worktree = {
 	Main: boolean,
 	Locked: boolean,
 	Prunable: boolean,
+	--- As GitStatus: files with any change, each counted once.
+	Changed: number?,
+	--- Changed > 0.
+	Dirty: boolean?,
+	Upstream: string?,
+	Ahead: number?,
+	Behind: number?,
 }
 
 declare extern type Git with
@@ -63,14 +78,22 @@ declare extern type Git with
 	--- @scope read
 	--- @since 2.0
 	function Worktrees(self, folder: string): Future<{ Worktree }>
-	--- Creates the branch from HEAD when it does not exist. path must be in
-	--- $workspace or in <MainRoot>.worktrees/ (the folder beside the main
-	--- repository that holds its worktrees), and never a path Fs:Write
-	--- refuses (the list in Fs.d.luau); else it fails with h7/git_denied.
+	--- Creates the branch when it does not exist, at from (a revision such
+	--- as "origin/main", default HEAD); from with a branch that exists fails
+	--- with h7/git_branch_exists. path must be in a worktree root, else it
+	--- fails with h7/git_denied. The roots: $workspace; <MainRoot>.worktrees/
+	--- (the folder beside the main repository that holds its worktrees);
+	--- the plugin's own $data; and the folder the calling plugin's `dir`
+	--- setting names, which the user sets in config.toml (a plugin cannot
+	--- save its own settings), on any drive, but never the user's home or a
+	--- folder holding it. path is never a path Fs:Write refuses (the list
+	--- in Fs.d.luau).
 	--- @scope write
 	--- @since 2.0
-	function AddWorktree(self, folder: string, branch: string, path: string): Future<Worktree>
-	--- Refuses a dirty worktree or one with untracked files.
+	function AddWorktree(self, folder: string, branch: string, path: string, from: string?): Future<Worktree>
+	--- Refuses a dirty worktree or one with untracked files (git also
+	--- deletes its ignored files). path must be in a worktree root, as for
+	--- AddWorktree, else it fails with h7/git_denied.
 	--- @scope write
 	--- @since 2.0
 	function RemoveWorktree(self, folder: string, path: string): Future<boolean>

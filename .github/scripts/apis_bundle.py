@@ -44,7 +44,10 @@ SINCE_TAG = re.compile(r"^\s*--- @since \d+\.\d+$")
 # A member of a `declare extern type ... with` block, at any indentation,
 # with or without a `read` or `write` modifier.
 MEMBER = re.compile(r"^\s*(?:(?:read|write)\s+)?(function\s+)?([A-Za-z_]\w*)\s*[:(]")
-SIGNAL_MEMBER = re.compile(r"^\s*(?:(?:read|write)\s+)?[A-Za-z_]\w*\s*:\s*Signal\s*<")
+# A Signal member; its type may sit in parentheses: `Name: (Signal<T>)`.
+SIGNAL_MEMBER = re.compile(r"^\s*(?:(?:read|write)\s+)?[A-Za-z_]\w*\s*:\s*(?:\(\s*)*Signal\s*<")
+# A string or a line comment, left out when counting brackets.
+NOT_CODE = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|`(?:\\.|[^`\\])*`|--.*$')
 # A service name in apis.toml [sets]: it names a folder, so letters and
 # digits only (no drive, separator or dot).
 SERVICE_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9]*$")
@@ -350,7 +353,10 @@ def _check(apis: Path) -> list[str]:
     for path in sorted((p for p in apis.rglob("*") if definition_name(p.name)), key=lambda p: p.as_posix()):
         parts = path.relative_to(apis).parts
         rel = "/".join(parts)
-        if rel in bundled or parts[0].startswith("_") or (len(parts) > 1 and parts[0] not in keys):
+        # A `_` folder's files are reported above (_fail's below); a file at
+        # the top is reported here whatever its name.
+        if rel in bundled or (len(parts) > 1 and (parts[0].startswith("_") and parts[0] != "_fail" or
+                                                  not parts[0].startswith("_") and parts[0] not in keys)):
             continue
         problems.append(f"apis/{rel}: in no bundle, so luau-lsp never checks it: a service's definitions sit "
                         f"directly in its folder, shared ones are listed in apis.toml")
@@ -358,16 +364,24 @@ def _check(apis: Path) -> list[str]:
         for path in sorted(folder.iterdir(), key=lambda p: p.name):
             if definition_name(path.name) and not path.name.endswith(SUFFIX):
                 problems.append(f"apis/{folder.name}/{path.name}: spell the suffix {SUFFIX}")
+    # Every other Luau file must be an example or a fail fixture, which
+    # analyze runs; anything else luau-lsp would never see.
+    checked = {path.relative_to(apis).as_posix() for path in example_files(apis) + fail_files(apis)}
+    for path in sorted((p for p in apis.rglob("*") if p.is_file() and p.name.casefold().endswith(".luau")
+                        and not definition_name(p.name)), key=lambda p: p.as_posix()):
+        rel = path.relative_to(apis).as_posix()
+        if rel not in checked:
+            problems.append(f"apis/{rel}: luau-lsp never checks it: examples sit directly in apis/<key>/examples/ "
+                            f"and fail fixtures in apis/_fail/, each spelled .luau")
     top = {"apis.toml", "_fail"} | keys | {PurePosixPath(rel).parts[0] for key in ("shared", "test") for rel in listed_files(idx, key)}
     problems.extend(case_problems(apis, top, "apis"))
     for svc in listed:
         problems.extend(case_problems(apis / svc.key, SERVICE_ENTRIES, f"apis/{svc.key}"))
     # Definitions, examples and fail fixtures, listed or not.
+    # Every folder, at any depth.
     problems.extend(folder_clashes(apis, "apis"))
-    for folder in sorted((p for p in apis.iterdir() if p.is_dir()), key=lambda p: p.name):
-        problems.extend(folder_clashes(folder, f"apis/{folder.name}"))
-        for sub in sorted((p for p in folder.iterdir() if p.is_dir()), key=lambda p: p.name):
-            problems.extend(folder_clashes(sub, f"apis/{folder.name}/{sub.name}"))
+    for folder in sorted((p for p in apis.rglob("*") if p.is_dir()), key=lambda p: p.as_posix()):
+        problems.extend(folder_clashes(folder, f"apis/{folder.relative_to(apis).as_posix()}"))
     for path in bundle_files(apis, test=True):
         rel = path.relative_to(apis).as_posix()
         if not exact_case(apis, path):
@@ -596,7 +610,11 @@ def check_file(apis: Path, path: Path, key: str, scopes: dict[str, set[str]], us
             problems.append(f"apis/{rel}:{tagged_signal}: @signal is not in the doc comment of a member")
 
     lines = code_lines(path.read_text(encoding="utf-8"))
+    depth = 0  # brackets a member left open: its later lines are not members
     for number, line in enumerate(lines, 1):
+        if depth > 0:
+            depth = max(0, depth + bracket_depth(line))
+            continue
         if TYPE_START.match(line):
             in_type, previous = True, ""
         elif TYPE_END.match(line):
@@ -620,11 +638,18 @@ def check_file(apis: Path, path: Path, key: str, scopes: dict[str, set[str]], us
                 problems.append(f"apis/{rel}:{number}: write `--- @since <major>.<minor>`")
             since = True
         elif member:
-            # A member split after its colon: its type is on the next line.
+            # A member split after its colon (its type is on the next line),
+            # or over several lines inside brackets: read it whole.
             whole = line
             if line.rstrip().endswith(":"):
                 rest = next((later for later in lines[number:] if later.strip()), "")
                 whole = f"{line.rstrip()} {rest.strip()}"
+            depth = max(0, bracket_depth(line))
+            open_now, later = depth, number
+            while open_now > 0 and later < len(lines):
+                whole = f"{whole.rstrip()} {lines[later].strip()}"
+                open_now += bracket_depth(lines[later])
+                later += 1
             signal = bool(SIGNAL_MEMBER.match(whole))
             if signal and not tagged_signal:
                 problems.append(f"apis/{rel}:{number}: a Signal member needs `--- @signal` in its doc comment")
@@ -641,6 +666,13 @@ def check_file(apis: Path, path: Path, key: str, scopes: dict[str, set[str]], us
             tagged_signal, since, pending = 0, False, []
     detached()
     return problems
+
+
+def bracket_depth(line: str) -> int:
+    """How many ( and { the line opens minus those it closes, outside
+    strings and comments."""
+    code = NOT_CODE.sub("", line)
+    return code.count("(") + code.count("{") - code.count(")") - code.count("}")
 
 
 def bundle(apis: Path, test: bool = False) -> str:

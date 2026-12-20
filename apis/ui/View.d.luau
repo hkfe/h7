@@ -116,7 +116,9 @@ export type Column = {
 --- @since 2.0
 export type TableRow = {
 	Id: string,
-	Cells: { [string]: Node | string },
+	--- Read-only, so a typed { [string]: string } or { [string]: Node } is
+	--- accepted too.
+	Cells: { read [string]: Node | string },
 	Glyph: Node?,
 	Mark: Node?,
 	Depth: number?,

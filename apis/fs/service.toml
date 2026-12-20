@@ -8,7 +8,11 @@ plain = "Uses files on your computer"
 primitive = "h7.fs in server/h7-lua/src/api.rs (exists: read-only, 1 MiB); writes and path scopes to build"
 
 # Paths may start with these tokens:
-#   $workspace  any folder a thread runs in (and below)
+#   $workspace  any folder a thread runs in (and below). A thread folder
+#               that is the user's home or holds it (C:\Users, a drive
+#               root, /) adds nothing for a plugin whose tier may not use
+#               $home (token_tiers): it would reach ~/.ssh, the shell
+#               profiles and the Startup folder. Fs.d.luau says the same.
 #   $data       the plugin's own data folder (<home>/plugin-data/<name>)
 #   $home       the user's home folder
 # Either may be declared alone, so each has its own clause.

@@ -118,6 +118,12 @@ export type SettingField = {
 	Type: "bool" | "int" | "float" | "string" | "enum" | "path" | "model" | "list" | "secret",
 	Title: string,
 	Help: string?,
+	--- The heading the form shows it under (plugin.toml group), nil for
+	--- none. Fields of one group keep their manifest order.
+	Group: string?,
+	--- plugin.toml advanced = true: shown only once the form's advanced
+	--- settings are opened.
+	Advanced: boolean,
 	--- enum: the values, in order, with their labels.
 	Choices: { SettingChoice }?,
 	--- int and float: the bounds.
@@ -263,9 +269,10 @@ export type Job = {
 
 declare extern type Plugins with
 	--- Publish this plugin's exports (once, at load). The table's shape must
-	--- match src/exports.luau.
+	--- match src/exports.luau. Any table type is accepted, so a value
+	--- annotated with its Exports type passes (local api: Exports = ...).
 	--- @since 2.0
-	function Export(self, api: { [string]: any }): ()
+	function Export(self, api: {}): ()
 	--- A dependency's exports, loading it if lazy. Annotate:
 	---   local groups: Exports_groups = Plugins:Get("groups")
 	--- @since 2.0

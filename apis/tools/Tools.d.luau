@@ -7,8 +7,8 @@
 --   read_only = true      # the install prompt offers "allow without asking"
 --   input = { type = "object", properties = { path = { type = "string" } }, required = ["path"] }
 --
--- input is the tool's JSON Schema, inline or as a path to a .json file in
--- the plugin's folder (input = "schemas/status.json"). tools/list sends it
+-- input is the tool's JSON Schema, inline in plugin.toml: the fixed folder
+-- layout (spec 13.1) holds no other file for it. tools/list sends it
 -- before the plugin loads (spec 10.1), so a lazy tool is listed with its
 -- arguments. With no input the tool takes none: { type = "object" }.
 --
@@ -29,7 +29,11 @@ export type ToolContext = {
 }
 
 --- What a handler returns: text, or JSON (sent as text), or an error the
---- agent sees (isError).
+--- agent sees (isError). Exactly one of the three: a result with two or
+--- more (or none) is rejected when the handler returns. The agent gets
+--- the error "h7/tool_output: return one of Text, Json or Error" and the
+--- plugin's log a line naming the tool. The type does not refuse it:
+--- luau-lsp 1.71.0 then also refuses { Text = "note " .. name }.
 --- @since 2.0
 export type ToolOutput = { read Text: string } | { read Json: Json } | { read Error: string }
 

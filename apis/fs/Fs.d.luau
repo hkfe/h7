@@ -8,6 +8,13 @@
 -- drive (an alternate stream), fails with h7/fs_denied; an 8.3 short name
 -- (PROGRA~1) is resolved to its long name before the check.
 --
+-- $workspace is every folder a thread runs in, and below. A thread folder
+-- that is the user's home or holds it (C:\Users, a drive root, /) adds
+-- nothing to $workspace for a plugin whose tier may not use $home (spec
+-- 9.2; Community): that would reach ~/.ssh, the shell profiles and the
+-- Startup folder, which the list below does not cover. Git and Workspace
+-- use this same $workspace.
+--
 -- Write never writes, whatever write lists, to a path that would get a
 -- plugin past the approval gate (spec 9.4) or run code later:
 --   - H7's home (<home>, config.toml with its [approvals] allow list),

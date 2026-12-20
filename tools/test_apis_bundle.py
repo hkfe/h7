@@ -270,6 +270,56 @@ class LayoutTest(unittest.TestCase):
         meta = tomllib.loads((APIS / "plugins" / "service.toml").read_text(encoding="utf-8"))
         self.assertEqual(meta["scopes"]["manage"].get("tiers"), ["official"])
 
+    def test_manage_prompt_names_everything_it_grants(self):
+        # The consent text covers each manage member, not only install.
+        plain = tomllib.loads((APIS / "plugins" / "service.toml").read_text(encoding="utf-8"))["scopes"]["manage"]["plain"]
+        granted = {"Install": "Installs", "Update": "updates", "Remove": "removes", "Reload": "reloads",
+                   "Enable": "turns plugins on or off", "Log": "reads every plugin's logs", "Health": "health",
+                   "SaveSettings": "changes any plugin's settings", "Rebind": "key bindings",
+                   "Revoke": "revokes the approval rules a plugin's install added"}
+        members = tags("plugins/Plugins.d.luau", "declare extern type Plugins with")
+        for name, words in granted.items():
+            self.assertIn("--- @scope manage", members[name], name)
+            self.assertIn(words, plain, name)
+
+    def test_typed_exports_type_check(self):
+        # Spec 8.1: a provider declares its Exports type; a value annotated
+        # with it must be accepted (a { [string]: any } parameter refuses it).
+        self.assertIn("\tfunction Export(self, api: {}): ()", block("plugins/Plugins.d.luau", "declare extern type Plugins with"))
+        example = (APIS / "plugins" / "examples" / "export-typed.luau").read_text(encoding="utf-8")
+        for words in ("export type Exports = {", "local api: Exports = {", "Plugins:Export(api)"):
+            self.assertIn(words, example)
+        self.assertIn("export-not-a-table.luau", {p.name for p in apis_bundle.fail_files(APIS)})
+
+    def test_table_cells_accept_typed_maps(self):
+        self.assertIn("Cells: { read [string]: Node | string },",
+                      [line.strip() for line in block("ui/View.d.luau", "export type TableRow = {")])
+        example = (APIS / "ui" / "examples" / "typed-cells.luau").read_text(encoding="utf-8")
+        for words in ("local texts: { [string]: string }", "local nodes: { [string]: Node }", "Cells = texts", "Cells = nodes"):
+            self.assertIn(words, example)
+        self.assertIn("table-cells-boolean.luau", {p.name for p in apis_bundle.fail_files(APIS)})
+
+    def test_mixed_tool_output_is_rejected(self):
+        # The type cannot refuse { Text = "x", Error = "y" } without also
+        # refusing { Text = "x" .. name }, so the rule is a run-time one.
+        text = (APIS / "tools" / "Tools.d.luau").read_text(encoding="utf-8")
+        doc = " ".join(line.removeprefix("---").strip() for line in text[:text.index("export type ToolOutput")].splitlines()[-7:])
+        for words in ("Exactly one of the three: a result with two or more (or none) is rejected when the handler returns",
+                      '"h7/tool_output: return one of Text, Json or Error"', "a line naming the tool"):
+            self.assertIn(words, doc)
+
+    def test_setting_fields_keep_group_and_advanced(self):
+        # settings_form.rs sends group and advanced; discord uses both.
+        rust = (ROOT / "server" / "h7-lua" / "src" / "settings_form.rs").read_text(encoding="utf-8")
+        self.assertIn("group: s.group.clone(),", rust)
+        self.assertIn("advanced: s.advanced,", rust)
+        discord = (ROOT / "plugin-registry" / "discord" / "plugin.toml").read_text(encoding="utf-8")
+        self.assertIn('group = "Privacy"', discord)
+        self.assertIn("advanced = true", discord)
+        fields = [line.strip() for line in block("plugins/Plugins.d.luau", "export type SettingField = {")]
+        self.assertIn("Group: string?,", fields)
+        self.assertIn("Advanced: boolean,", fields)
+
     def test_examples_and_fail_snippets_are_found(self):
         examples = {p.relative_to(APIS).as_posix() for p in apis_bundle.example_files(APIS)}
         self.assertLessEqual({"tools/examples/json-output.luau", "net/examples/json-body.luau", "ui/examples/render-live.luau"}, examples)
@@ -394,8 +444,10 @@ class LayoutTest(unittest.TestCase):
         # it loads, so the schema is in plugin.toml.
         text = (APIS / "tools" / "Tools.d.luau").read_text(encoding="utf-8")
         header = " ".join(line.removeprefix("--").strip() for line in text[:text.index("--- A JSON Schema")].splitlines())
+        # Spec 13.1's fixed layout holds no schema file.
+        self.assertNotIn(".json", header)
         for words in ('input = { type = "object", properties = { path = { type = "string" } }, required = ["path"] }',
-                      "input is the tool's JSON Schema, inline or as a path to a .json file",
+                      "input is the tool's JSON Schema, inline in plugin.toml", "the fixed folder layout (spec 13.1)",
                       "tools/list sends it before the plugin loads", "With no input the tool takes none"):
             self.assertIn(words, header)
         fields = [line.strip() for line in block("tools/Tools.d.luau", "export type ToolSpec = {")]
@@ -518,10 +570,49 @@ class LayoutTest(unittest.TestCase):
         for words in ("a string folder must be in $workspace", "compared as Fs compares paths",
                       "Outside it Watch and Status give nil, and Worktrees and the write calls fail with h7/git_denied"):
             self.assertIn(words, header)
-        add = " ".join(line.removeprefix("--- ") for line in tags("git/Git.d.luau", "declare extern type Git with")["AddWorktree"])
-        for words in ("path must be in $workspace or in <MainRoot>.worktrees/", "never a path Fs:Write refuses",
-                      "h7/git_denied"):
+        members = tags("git/Git.d.luau", "declare extern type Git with")
+        add = " ".join(line.removeprefix("--- ") for line in members["AddWorktree"])
+        # P-WT-01: <repo>.worktrees/ or the worktrees plugin's `dir`, which
+        # may be on another drive (plugin-registry/worktrees/init.luau).
+        for words in ("path must be in a worktree root, else it fails with h7/git_denied", "The roots: $workspace;",
+                      "<MainRoot>.worktrees/", "the plugin's own $data",
+                      "the folder the calling plugin's `dir` setting names, which the user sets in config.toml",
+                      "on any drive, but never the user's home or a folder holding it", "never a path Fs:Write refuses"):
             self.assertIn(words, add)
+        self.assertIn('dir = "/path/to/worktrees"', (ROOT / "plugin-registry" / "worktrees" / "init.luau").read_text(encoding="utf-8"))
+        # RemoveWorktree deletes a folder (and its ignored files): the same roots.
+        remove = " ".join(line.removeprefix("--- ") for line in members["RemoveWorktree"])
+        for words in ("path must be in a worktree root, as for AddWorktree, else it fails with h7/git_denied",
+                      "deletes its ignored files"):
+            self.assertIn(words, remove)
+
+    def test_worktrees_have_their_status(self):
+        # Spec 16.2: /wt shows a dirty marker and ahead/behind for every
+        # worktree, also a sibling with no thread (outside $workspace).
+        fields = [line.strip() for line in block("git/Git.d.luau", "export type Worktree = {")]
+        for field in ("Changed: number?,", "Dirty: boolean?,", "Upstream: string?,", "Ahead: number?,", "Behind: number?,"):
+            self.assertIn(field, fields)
+        text = (APIS / "git" / "Git.d.luau").read_text(encoding="utf-8")
+        doc = " ".join(line.removeprefix("---").strip() for line in text[:text.index("export type Worktree = {")].splitlines()[-6:])
+        for words in ("Worktrees reads it through the repository in $workspace", "a worktree outside it",
+                      "still has its /wt dirty marker and ahead/behind", "nil when Prunable"):
+            self.assertIn(words, doc)
+        example = (APIS / "git" / "examples" / "worktrees.luau").read_text(encoding="utf-8")
+        for words in ("wt.Dirty", "wt.Ahead", "wt.Behind", "Git:Worktrees(repo)"):
+            self.assertIn(words, example)
+
+    def test_add_worktree_takes_a_starting_revision(self):
+        # dispatch runs `worktree add -b <branch> <path> origin/<base>`, so
+        # local unpushed commits stay out of the new branch.
+        self.assertIn('"worktree", "add", "-b", branch, path, "origin/" .. base',
+                      (ROOT / "plugin-registry" / "dispatch" / "init.luau").read_text(encoding="utf-8"))
+        self.assertIn("\tfunction AddWorktree(self, folder: string, branch: string, path: string, from: string?): Future<Worktree>",
+                      block("git/Git.d.luau", "declare extern type Git with"))
+        add = " ".join(line.removeprefix("--- ") for line in tags("git/Git.d.luau", "declare extern type Git with")["AddWorktree"])
+        for words in ('at from (a revision such as "origin/main", default HEAD)', "h7/git_branch_exists"):
+            self.assertIn(words, add)
+        example = (APIS / "git" / "examples" / "worktrees.luau").read_text(encoding="utf-8")
+        self.assertIn('Git:AddWorktree(repo, "issue-42", "C:/src/app.worktrees/issue-42", "origin/main")', example)
 
     def test_git_prunes_worktrees_without_exec(self):
         # Spec 16.2: /wt prune with git:write and no Exec.
@@ -564,6 +655,14 @@ class LayoutTest(unittest.TestCase):
         for words in ("local names: { [string]: string }", "local fields: JsonObject", 'Log:Info("status", names)',
                       'SaveSettings("working", counts'):
             self.assertIn(words, example)
+        # It saves working's own settings, and the second save waits for
+        # the first (the same Rev twice gives h7/stale_form).
+        manifest = tomllib.loads((ROOT / "plugin-registry" / "working" / "plugin.toml").read_text(encoding="utf-8"))
+        self.assertLessEqual({"every_s", "extra_words"}, set(manifest["settings"]))
+        saves = example[example.index("SaveSettings("):]
+        self.assertIn(":Then(function(saved: boolean?", saves)
+        self.assertNotIn("dirty", saves)
+        self.assertIn('SaveSettings("working", words, form:Get().Rev)', saves)
 
     def test_empty_array_is_written_without_a_literal(self):
         doc = " ".join(line.strip().removeprefix("--- ") for line in block("_shared/Global.d.luau", "declare extern type H7 with"))
@@ -674,6 +773,20 @@ class LayoutTest(unittest.TestCase):
         for name in ("read", "write"):
             self.assertEqual(meta["params"][name]["token_tiers"], {"$home": ["official", "verified", "unverified"]}, name)
         self.assertNotIn("community", str(meta["params"]))
+        # A thread in ~ (or C:\Users, a drive root) would put home in
+        # $workspace: for those tiers it adds nothing, in Fs and in Git.
+        def flat(rel: str) -> str:
+            text = (APIS / rel).read_text(encoding="utf-8")
+            return " ".join(line.lstrip("#-").strip() for line in text.splitlines())
+        self.assertIn("A thread folder that is the user's home or holds it (C:\\Users, a drive root, /) adds nothing for "
+                      "a plugin whose tier may not use $home (token_tiers)", flat("fs/service.toml"))
+        fs = flat("fs/Fs.d.luau")
+        for words in ("$workspace is every folder a thread runs in, and below.",
+                      "A thread folder that is the user's home or holds it (C:\\Users, a drive root, /) adds nothing to "
+                      "$workspace for a plugin whose tier may not use $home", "Git and Workspace use this same $workspace"):
+            self.assertIn(words, fs)
+        self.assertIn("For a tier that may not use $home, a thread in the user's home or a folder holding it adds nothing",
+                      flat("git/Git.d.luau"))
 
     def test_fs_write_refuses_paths_past_the_gate(self):
         # Spec 9.4: claude reads its own allow rules (.claude/, launched with
@@ -1240,6 +1353,49 @@ class CheckMoreTest(unittest.TestCase):
         # A service's own extra file is bundled, so it is fine.
         write(self.root, "log/More.d.luau", "--!strict\nexport type More = {}\n")
         self.assertFalse(any("log/More.d.luau" in p for p in self.problems()))
+
+    def test_every_luau_file_is_checked(self):
+        # A Luau file luau-lsp never sees: a top-level `_` definition, a
+        # definition in _fail/, and a .luau outside examples/ or _fail/ or
+        # with another spelling of the suffix.
+        write(self.root, "log/examples/ok.luau", "--!strict\nlocal _ok = 1\n")
+        self.assertEqual(self.problems(), [])
+        write(self.root, "_Other.d.luau", "--!strict\nlocal x: number = 'a'\n")
+        self.assertProblem("apis/_Other.d.luau", "in no bundle")
+        write(self.root, "_fail/X.d.luau", "--!strict\n")
+        self.assertProblem("apis/_fail/X.d.luau", "in no bundle")
+        for rel in ("_fail/sub/x.luau", "log/examples/sub/x.luau", "log/examples/x.LUAU", "log/x.luau", "x.luau"):
+            write(self.root, rel, "--!strict\n")
+            self.assertProblem(f"apis/{rel}", "luau-lsp never checks it")
+        self.assertFalse(any("log/examples/ok.luau" in p for p in self.problems()))
+
+    def test_reserved_names_at_any_depth(self):
+        write(self.root, "apis.toml", INDEX.replace('shared = ["_shared/Core.d.luau"]',
+                                                    'shared = ["_shared/Core.d.luau", "_shared/a/b/AUX.d.luau"]'))
+        try:
+            write(self.root, "_shared/a/b/AUX.d.luau", "--!strict\n")
+        except OSError:
+            self.skipTest("this OS cannot make AUX.d.luau, which is the point")
+        if not (self.root / "_shared" / "a" / "b" / "AUX.d.luau").is_file():
+            self.skipTest("this OS maps AUX to the device")
+        self.assertProblem("apis/_shared/a/b/AUX.d.luau", "Windows cannot hold")
+
+    def test_members_over_several_lines(self):
+        # One parameter per line: the parameters are not members.
+        fetch = ("\t--- @scope write\n\t--- @since 2.0\n\tfunction Fetch(\n\t\tself,\n\t\tfolder: string,\n"
+                 "\t\tremote: string?\n\t): boolean\n")
+        write(self.root, "log/Log.d.luau", LOG.replace("end\n", fetch + "end\n"))
+        self.assertEqual(self.problems(), [])
+        # A Signal in parentheses over several lines still needs @signal.
+        split = "Written: (\n\t\tSignal<string>\n\t)"
+        write(self.root, "log/Log.d.luau", LOG.replace("\t--- @signal\n", "").replace("Written: Signal<string>", split))
+        self.assertProblem("Log.d.luau:7", "needs `--- @signal`")
+        write(self.root, "log/Log.d.luau", LOG.replace("Written: Signal<string>", split))
+        self.assertEqual(self.problems(), [])
+        # A bracket in a comment or a string opens nothing.
+        write(self.root, "log/Log.d.luau", LOG.replace("function Put(self, text: string): ()",
+                                                       'function Put(self, text: "(" | "{"): () -- (see {x'))
+        self.assertEqual(self.problems(), [])
 
     def test_split_signal_member_needs_its_tag(self):
         write(self.root, "log/Log.d.luau", LOG.replace("\t--- @signal\n", "").replace("Written: Signal<string>",

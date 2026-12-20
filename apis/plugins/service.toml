@@ -12,6 +12,6 @@ plain = "Uses the plugins it depends on"
 primitive = "server/h7-lua/src/exports.rs + manage.rs (exist); cross-VM calls and Rust pkg to build"
 
 [scopes.manage]
-plain = "Installs, updates, removes and turns plugins on or off"
+plain = "Installs, updates, removes, reloads and turns plugins on or off; reads every plugin's logs and health; changes any plugin's settings and key bindings; and revokes the approval rules a plugin's install added"
 # Only Official plugins may hold manage (the manager). Others are refused at load.
 tiers = ["official"]
