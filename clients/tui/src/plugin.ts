@@ -14,6 +14,7 @@ import { spawnSync } from "node:child_process"
 import { existsSync, lstatSync, statSync } from "node:fs"
 import { delimiter, dirname, join } from "node:path"
 
+import { runServer } from "./bug"
 import { h7Home } from "./connection/address"
 import { serverPath } from "./connection/start"
 
@@ -107,7 +108,7 @@ function serverVersion(server: string): string | undefined {
 }
 
 /** h7-server's arguments for `h7 plugin <argv>`, when h7-server runs it rather than h7pkg. */
-export function serverArgs(argv: string[]): string[] | undefined {
+export function serverArgs(argv: string[]): [string, ...string[]] | undefined {
   if (argv[0] === "reset-defaults") return ["seed", "--reset", ...argv.slice(1)]
   if (argv[0] === "tools") return ["plugin", ...argv]
   return undefined
@@ -117,14 +118,8 @@ export function serverArgs(argv: string[]): string[] | undefined {
 export function runPlugin(argv: string[], env: NodeJS.ProcessEnv = process.env): number {
   const server = serverPath(env)
   const args = serverArgs(argv)
-  if (args) {
-    if (!existsSync(server)) {
-      process.stderr.write(`h7: h7-server not found at ${server} (set H7_SERVER)\n`)
-      return 1
-    }
-    const done = spawnSync(server, args, { stdio: "inherit", windowsHide: true, env })
-    return done.status ?? 1
-  }
+  // H7_SERVER may be a bare name on PATH: spawn finds it, or says why not.
+  if (args) return runServer(args[0], args.slice(1), env)
   const python = findPython(env.PATH ?? env.Path)
   if (!python) {
     process.stderr.write(`${NO_PYTHON}\n`)

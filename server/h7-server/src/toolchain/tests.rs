@@ -1,5 +1,5 @@
 //! The toolchain against a fake download server on 127.0.0.1 and local
-//! folders. Only the pinned selene test downloads (from GitHub), and only
+//! folders. Only the pinned tools' tests download (from GitHub), and only
 //! with `H7_NETWORK_TESTS=1`.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
@@ -99,10 +99,15 @@ fn archive_of(tool: &str) -> Vec<u8> {
 /// A toolchain of `tools`, each version 1.0 and built for this platform
 /// as `http://127.0.0.1:9/<tool>.zip`, with its [`archive_of`]'s hash.
 fn offline_chain(tools: &[&str]) -> Toolchain {
+    chain_at("http://127.0.0.1:9", tools)
+}
+
+/// [`offline_chain`], with each archive at `<base>/<tool>.zip`.
+fn chain_at(base: &str, tools: &[&str]) -> Toolchain {
     let mut text = String::new();
     for tool in tools {
         text.push_str(&format!(
-            "[{tool}]\nversion = \"1.0\"\n[{tool}.builds.{}]\nurl = \"http://127.0.0.1:9/{tool}.zip\"\nsha256 = \"{}\"\n",
+            "[{tool}]\nversion = \"1.0\"\n[{tool}.builds.{}]\nurl = \"{base}/{tool}.zip\"\nsha256 = \"{}\"\n",
             platform(),
             sha256(&archive_of(tool))
         ));
@@ -155,6 +160,41 @@ fn serve(body: Vec<u8>) -> (String, Arc<AtomicUsize>) {
         }
     });
     (url, count)
+}
+
+/// A download server that answers `/<tool>.zip` with [`archive_of`] for
+/// each of `tools`, and 404 for anything else. Returns its base URL.
+fn serve_archives(tools: &[&str]) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    let files: Vec<(String, Vec<u8>)> = (tools.iter())
+        .map(|tool| (format!("/{tool}.zip"), archive_of(tool)))
+        .collect();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut first = String::new();
+            let _ = reader.read_line(&mut first);
+            let mut line = String::new();
+            while reader.read_line(&mut line).is_ok_and(|n| n > 0) && line != "\r\n" {
+                line.clear();
+            }
+            let path = first.split(' ').nth(1).unwrap_or_default();
+            let (status, body) = match files.iter().find(|(p, _)| p == path) {
+                Some((_, body)) => ("200 OK", body.as_slice()),
+                None => ("404 Not Found", &b""[..]),
+            };
+            let head = format!(
+                "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(body);
+            let _ = stream.flush();
+        }
+    });
+    base
 }
 
 /// A URL nothing listens on: a test that uses it must not touch the network.
@@ -457,6 +497,66 @@ fn a_check_tool_that_cannot_start_fails_the_command() {
 }
 
 #[test]
+fn a_failed_luau_lsp_download_does_not_stop_the_check_tools() {
+    let base = serve_archives(&["luau-analyze", "selene", "stylua"]);
+    let chain = chain_at(&base, &["luau-analyze", "luau-lsp", "selene", "stylua"]);
+    let home = tempfile::tempdir().unwrap();
+    let lines = run(&chain, home.path(), None, |_, _| Ok(())).unwrap();
+    assert!(lines[0].starts_with("luau-analyze: "), "{lines:?}");
+    assert!(
+        lines[1].starts_with("luau-lsp: cannot download luau-lsp: ") && lines[1].contains("404"),
+        "{lines:?}"
+    );
+    for (line, tool) in [(&lines[2], "selene"), (&lines[3], "stylua")] {
+        assert!(line.starts_with(&format!("{tool}: ")), "{lines:?}");
+        assert!(installed_at(home.path(), &chain, tool).is_file());
+    }
+    assert!(home.path().join("tools").join("h7.yml").is_file());
+
+    // A check tool that fails to download fails the command, named.
+    let base = serve_archives(&["luau-analyze", "luau-lsp", "stylua"]);
+    let chain = chain_at(&base, &["luau-analyze", "luau-lsp", "selene", "stylua"]);
+    let home = tempfile::tempdir().unwrap();
+    let error = run(&chain, home.path(), None, |_, _| Ok(())).unwrap_err();
+    assert!(error.starts_with("cannot download selene: "), "{error}");
+    assert!(installed_at(home.path(), &chain, "stylua").is_file());
+}
+
+#[test]
+fn a_probe_that_does_not_finish_fails_and_is_killed() {
+    // A tool that never answers `--version`.
+    let mut blocking = Command::new(if cfg!(windows) { "ping" } else { "sleep" });
+    if cfg!(windows) {
+        blocking.args(["-n", "60", "127.0.0.1"]);
+    } else {
+        blocking.arg("60");
+    }
+    let start = std::time::Instant::now();
+    let error = start_once(blocking, Duration::from_millis(300)).unwrap_err();
+    assert!(error.contains("did not finish"), "{error}");
+    // It was killed and reaped, not waited out.
+    assert!(
+        start.elapsed() < Duration::from_secs(20),
+        "{:?}",
+        start.elapsed()
+    );
+
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Diagnostics::Debug::{
+            GetErrorMode, SEM_FAILCRITICALERRORS,
+        };
+        // SAFETY: reads this process's error mode.
+        let mode = unsafe { GetErrorMode() };
+        assert_ne!(
+            mode & SEM_FAILCRITICALERRORS,
+            0,
+            "the loader may show a dialog"
+        );
+    }
+}
+
+#[test]
 fn a_loader_refusal_is_told_from_a_tool_that_ran() {
     // Windows: STATUS_DLL_NOT_FOUND, as an i32 exit code.
     let missing_dll = 0xC000_0135_u32.cast_signed();
@@ -597,6 +697,56 @@ fn the_configs_are_written_next_to_the_tools() {
             "{gone}"
         );
     }
+}
+
+#[test]
+fn a_changed_config_is_replaced_whole() {
+    let home = tempfile::tempdir().unwrap();
+    let tools = home.path().join("tools");
+    fs::create_dir_all(&tools).unwrap();
+    fs::write(tools.join("selene.toml"), "std = \"old\"\n").unwrap();
+    write_configs(home.path()).unwrap();
+    let selene = fs::read_to_string(tools.join("selene.toml")).unwrap();
+    assert!(selene.contains("std = \"h7\""), "{selene}");
+    let mut names: Vec<String> = (fs::read_dir(&tools).unwrap())
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["h7.yml", "selene.toml", "stylua.toml"]);
+}
+
+/// Every pinned tool built for this platform downloads from its real URL,
+/// matches its hash and starts here: `h7-server plugin tools` end to end.
+/// It downloads from GitHub, so it runs only with `H7_NETWORK_TESTS=1`.
+#[test]
+fn the_pinned_tools_download_and_start_here() {
+    if std::env::var_os("H7_NETWORK_TESTS").is_none_or(|v| v != "1") {
+        eprintln!("skipped: set H7_NETWORK_TESTS=1 to download and run the pinned tools");
+        return;
+    }
+    let chain = pinned();
+    if chain.check_ready(&platform()).is_err() {
+        return;
+    }
+    let home = tempfile::tempdir().unwrap();
+    let lines = run(&chain, home.path(), None, |tool, path| {
+        chain.runs(tool, path)
+    })
+    .unwrap();
+    let built = (chain.tools.values())
+        .filter(|spec| spec.builds.contains_key(&platform()))
+        .count();
+    assert_eq!(lines.len(), chain.tools.len(), "{lines:?}");
+    for (tool, spec) in &chain.tools {
+        if spec.builds.contains_key(&platform()) {
+            let path = installed_at(home.path(), &chain, tool);
+            assert!(
+                lines.contains(&format!("{tool}: {}", path.display())),
+                "{tool}: {lines:?}"
+            );
+        }
+    }
+    assert!(built >= CHECK_TOOLS.len());
 }
 
 /// H7's selene config, run by the pinned selene: what the plugin sandbox

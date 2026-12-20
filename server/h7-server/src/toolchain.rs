@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use flate2::read::DeflateDecoder;
 use serde::Deserialize;
@@ -108,7 +108,7 @@ pub fn write_configs(home: &Path) -> io::Result<()> {
     for (name, text) in CONFIGS {
         let path = dir.join(name);
         if fs::read_to_string(&path).ok().as_deref() != Some(*text) {
-            fs::write(path, text)?;
+            h7_core::write_replacing(&path, text.as_bytes())?;
         }
     }
     Ok(())
@@ -210,8 +210,9 @@ impl Toolchain {
     }
 
     /// Starts `tool`'s binary at `path` once (`--version`): an error when
-    /// the system lacks what the build needs, so the tool cannot start.
-    /// A tool that starts passes, whatever it exits with.
+    /// the system lacks what the build needs, so the tool cannot start, or
+    /// when it does not finish within [`PROBE_TIMEOUT`]. A tool that starts
+    /// and finishes passes, whatever it exits with.
     pub fn runs(&self, tool: &str, path: &Path) -> Result<(), String> {
         let needs = (self.tools.get(tool))
             .and_then(|spec| spec.builds.get(&platform()))
@@ -227,28 +228,8 @@ impl Toolchain {
             ),
         };
         let mut command = Command::new(path);
-        (command.arg("--version"))
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped());
-        no_window(&mut command);
-        let child = command.spawn().map_err(|e| cannot(&e.to_string()))?;
-        let (send, receive) = mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = send.send(child.wait_with_output());
-        });
-        // Still running: it started.
-        let Ok(output) = receive.recv_timeout(PROBE_TIMEOUT) else {
-            return Ok(());
-        };
-        let output = output.map_err(|e| cannot(&e.to_string()))?;
-        match start_failure(
-            output.status.code(),
-            &String::from_utf8_lossy(&output.stderr),
-        ) {
-            Some(why) => Err(cannot(&why)),
-            None => Ok(()),
-        }
+        command.arg("--version");
+        start_once(command, PROBE_TIMEOUT).map_err(|why| cannot(&why))
     }
 
     /// Whether `h7 plugin check` can run on `platform`: an error naming
@@ -289,6 +270,56 @@ fn binary_path(home: &Path, tool: &str, spec: &Tool, build: &Build) -> PathBuf {
         .join(file)
 }
 
+/// Starts `command` and waits up to `timeout` for it: why it never really
+/// started, or did not finish in time (it is then killed).
+fn start_once(mut command: Command, timeout: Duration) -> Result<(), String> {
+    (command.stdin(Stdio::null()))
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    no_window(&mut command);
+    no_error_dialogs();
+    let mut child = command.spawn().map_err(|e| e.to_string())?;
+    let stderr = child.stderr.take();
+    let (send, receive) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut text = Vec::new();
+        if let Some(stderr) = stderr {
+            let _ = stderr.take(64 << 10).read_to_end(&mut text);
+        }
+        let _ = send.send(String::from_utf8_lossy(&text).into_owned());
+    });
+    let start = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if start.elapsed() < timeout => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!(
+                    "`--version` did not finish in {} s",
+                    timeout.as_secs()
+                ));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(e.to_string());
+            }
+        }
+    };
+    // A child of the tool could keep stderr open: do not wait for it long.
+    let stderr = receive
+        .recv_timeout(Duration::from_secs(1))
+        .unwrap_or_default();
+    match start_failure(status.code(), &stderr) {
+        Some(why) => Err(why),
+        None => Ok(()),
+    }
+}
+
 /// Why a tool that exited with `code` and printed `stderr` never really
 /// started: the system's loader refused it. None when it ran.
 fn start_failure(code: Option<i32>, stderr: &str) -> Option<String> {
@@ -323,6 +354,23 @@ fn no_window(command: &mut Command) {
 
 #[cfg(not(windows))]
 fn no_window(_: &mut Command) {}
+
+/// Keeps Windows' loader from showing a dialog (a missing DLL) for a child
+/// that cannot start: the child inherits this process's error mode, and
+/// fails with an exit code instead. `CREATE_NO_WINDOW` does not hide it.
+#[cfg(windows)]
+fn no_error_dialogs() {
+    use windows_sys::Win32::System::Diagnostics::Debug::{
+        GetErrorMode, SEM_FAILCRITICALERRORS, SetErrorMode,
+    };
+    // SAFETY: both only read and set this process's error mode.
+    unsafe {
+        SetErrorMode(GetErrorMode() | SEM_FAILCRITICALERRORS);
+    }
+}
+
+#[cfg(not(windows))]
+fn no_error_dialogs() {}
 
 /// An archive on disk, refused over [`MAX_BYTES`] as a download is.
 fn read_archive(path: &Path) -> io::Result<Vec<u8>> {
@@ -576,12 +624,28 @@ fn run(
 ) -> Result<Vec<String>, String> {
     let platform = platform();
     chain.check_ready(&platform)?;
+    // Optional tools that failed to download or install, with why.
+    let mut failed: Vec<(String, String)> = Vec::new();
     let installed: Vec<(String, PathBuf)> = match offline {
         Some(dir) => chain.install_offline(home, dir)?,
-        None => (chain.tools.iter())
-            .filter(|(_, spec)| spec.builds.contains_key(&platform))
-            .map(|(tool, _)| chain.ensure(home, tool).map(|path| (tool.clone(), path)))
-            .collect::<Result<_, String>>()?,
+        None => {
+            let mut installed = Vec::new();
+            let mut errors = Vec::new();
+            for (tool, spec) in &chain.tools {
+                if !spec.builds.contains_key(&platform) {
+                    continue;
+                }
+                match chain.ensure(home, tool) {
+                    Ok(path) => installed.push((tool.clone(), path)),
+                    Err(e) if CHECK_TOOLS.contains(&tool.as_str()) => errors.push(e),
+                    Err(e) => failed.push((tool.clone(), e)),
+                }
+            }
+            if !errors.is_empty() {
+                return Err(errors.join("\n"));
+            }
+            installed
+        }
     };
     write_configs(home).map_err(|e| format!("cannot write the configs: {e}"))?;
     let mut lines = Vec::new();
@@ -592,8 +656,13 @@ fn run(
             continue;
         };
         let Some((_, path)) = installed.iter().find(|(name, _)| name == tool) else {
-            let file = archive_name(&build.url).unwrap_or_default();
-            lines.push(format!("{tool}: not installed, no {file}"));
+            match failed.iter().find(|(name, _)| name == tool) {
+                Some((_, e)) => lines.push(format!("{tool}: {e}")),
+                None => {
+                    let file = archive_name(&build.url).unwrap_or_default();
+                    lines.push(format!("{tool}: not installed, no {file}"));
+                }
+            }
             continue;
         };
         match probe(tool, path) {

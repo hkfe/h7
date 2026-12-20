@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -77,5 +77,20 @@ test("h7-server runs `tools` and `reset-defaults`, without Python or h7pkg", () 
   } finally {
     process.stderr.write = write
   }
-  expect(written.join("")).toBe(`h7: h7-server not found at ${missing} (set H7_SERVER)\n`)
+  const said = written.join("")
+  expect(said.startsWith(`h7: cannot run h7-server (${missing}): `)).toBe(true)
+  expect(said.endsWith(" (set H7_SERVER)\n")).toBe(true)
+})
+
+// A bare H7_SERVER name is looked up on PATH, as at a normal start.
+test.skipIf(process.platform === "win32")("plugin tools finds a bare H7_SERVER on PATH", () => {
+  const dir = mkdtempSync(join(tmpdir(), "h7-plugin-path-"))
+  try {
+    const seen = join(dir, "args")
+    writeFileSync(join(dir, "h7-fake-server"), `#!/bin/sh\necho "$@" > "${seen}"\nexit 7\n`, { mode: 0o755 })
+    expect(runPlugin(["tools", "--offline", "x"], { H7_SERVER: "h7-fake-server", PATH: dir })).toBe(7)
+    expect(readFileSync(seen, "utf8")).toBe("plugin tools --offline x\n")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
