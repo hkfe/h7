@@ -11,7 +11,9 @@
 //! the last one brings no new limit to wait for.
 //!
 //! A wait that starts while the turn still runs ends quietly if that turn
-//! then finishes fine. Closing the session ends a wait quietly too.
+//! then finishes fine. Closing the session ends a wait quietly too
+//! ([`Resume::close`]). When the plan is no longer limited, a wait falls
+//! due at once.
 //!
 //! Once it gives up or the user presses Esc, it holds: it starts no new
 //! wait, even when the turn ends refused, until a new turn starts.
@@ -180,6 +182,13 @@ impl Resume {
                 if limits.limited {
                     self.limited(limits.resets_at_ms, now)
                 } else {
+                    // The plan is fine again (or runs on extra usage): no
+                    // reason to wait. It still sends only once no turn runs.
+                    if let State::Waiting { at_ms } = self.state {
+                        self.state = State::Waiting {
+                            at_ms: at_ms.min(now),
+                        };
+                    }
                     Vec::new()
                 }
             }
@@ -216,12 +225,11 @@ impl Resume {
                 }
             }
             Event::Ended { reason } => {
-                self.in_turn = false;
                 if reason == "closed" {
-                    // The session is gone: nothing to resume.
-                    self.reset();
+                    self.close();
                     return Vec::new();
                 }
+                self.in_turn = false;
                 match self.state {
                     State::Running => self.failed(self.reset_at(now), now),
                     // A wait that fell due while the turn ran sends now.
@@ -261,6 +269,15 @@ impl Resume {
             State::Waiting { .. } => vec![Action::Cancelled],
             _ => Vec::new(),
         }
+    }
+
+    /// The session closed: nothing to resume, so the wait ends quietly.
+    /// The session calls it on every close, as a session that sleeps or
+    /// whose claude exited sends no `Ended { reason: "closed" }`.
+    pub fn close(&mut self) {
+        self.reset();
+        self.in_turn = false;
+        self.cut = false;
     }
 
     /// Sending [`CONTINUE`] failed at `now`: a failed run.
@@ -869,6 +886,32 @@ mod tests {
         };
         assert!(resume.event(&gone, T0 + MIN).is_empty());
         assert_eq!(resume.due(), due);
+    }
+
+    #[test]
+    fn closing_a_session_whose_claude_exited_ends_the_wait() {
+        let mut resume = hit();
+        let gone = Event::Ended {
+            reason: "exit".into(),
+        };
+        resume.event(&gone, T0 + MIN);
+        resume.close();
+        assert_eq!(resume.due(), None);
+        assert!(resume.tick(T0 + 60 * MIN).is_empty());
+    }
+
+    #[test]
+    fn a_plan_no_longer_limited_resumes_at_once() {
+        let mut resume = hit();
+        // Claude runs a turn of its own; the plan then is fine again.
+        resume.event(&text(), T0 + MIN);
+        resume.event(&allowed(), T0 + MIN);
+        assert_eq!(resume.due(), None, "not while the turn runs");
+        assert_eq!(resume.event(&ended(false), T0 + MIN), [Action::Send]);
+        // While idle, it falls due at once.
+        let mut resume = hit();
+        resume.event(&allowed(), T0 + MIN);
+        assert_eq!(resume.due(), Some(T0 + MIN));
     }
 
     #[test]
