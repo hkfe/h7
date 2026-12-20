@@ -867,8 +867,10 @@ async fn a_queue_is_kept_when_its_chat_was_never_written() {
     a.request(json!({"type":"session.send","session_id":id,"text":"then the docs"}))
         .await
         .unwrap();
-    // Its first turn said its chat's id; Claude wrote no chat yet.
+    // Its first turn said its chat's id; Claude wrote no chat yet (it
+    // has others, so its chats can be listed).
     listed(&mut a, ASKING_CHAT).await;
+    stored_chat_as(&server, &dir, "c-other");
 
     stop_and_start(&mut server, &mut a).await;
     let mut b = window(&server, "000000000000000b").await;
