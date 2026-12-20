@@ -1,4 +1,4 @@
-# Protocol 7: a tool call and its approval carry the canonical `view`.
+# Protocol 8 (H7 0.5.0): a tool call and its approval carry the canonical `view`.
 # (The fixture's path is a literal Windows one, so its target is not
 # checked here: h7-backend's tool_view tests cover relative paths.)
 name = "tool-view"

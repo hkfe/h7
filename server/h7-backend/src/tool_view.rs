@@ -119,6 +119,8 @@ impl ToolView {
     }
 
     fn new(kind: ToolKind, verb: String, target: String) -> ToolView {
+        // An ACP agent's title may be the verb: cut it like a target.
+        let verb = cut(&one_line(&verb), 100);
         let target = cut(&target, MAX_TARGET);
         let summary = cut(&one_line(format!("{verb} {target}").trim()), 120);
         ToolView {
@@ -417,6 +419,13 @@ mod tests {
         let v = view("Custom", json!({ "text": "y".repeat(200) }));
         assert_eq!(v.target.chars().count(), 100);
         assert!(v.target.ends_with('…'));
+    }
+
+    #[test]
+    fn a_long_title_verb_is_cut_to_one_line() {
+        let v = view(&format!("Delete\n{}", "x".repeat(200)), json!({}));
+        assert_eq!(v.verb.chars().count(), 100);
+        assert!(!v.verb.contains('\n'));
     }
 
     #[test]

@@ -2030,9 +2030,15 @@ fn leave(state: &mut State, session_id: &str, conn_id: u64) -> Option<Left> {
 }
 
 /// A tool call in a few words, for the thread list: its view's summary,
-/// or its name from a view-less event.
+/// or its name from a view-less event. An MCP or other tool's target is
+/// its raw input, so those show only their verb.
 fn summary(name: &str, view: Option<&h7_protocol::ToolView>) -> String {
-    view.map_or_else(|| name.to_string(), |view| view.summary.clone())
+    use h7_protocol::ToolKind::{Mcp, Other};
+    match view {
+        None => name.to_string(),
+        Some(view) if matches!(view.kind, Mcp | Other) => view.verb.clone(),
+        Some(view) => view.summary.clone(),
+    }
 }
 
 /// A thread's folder: tool views show paths relative to it.
@@ -2338,6 +2344,24 @@ fn finishes_block(event: &Event) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_mcp_or_other_tool_shows_only_its_verb() {
+        use h7_protocol::{ToolKind, ToolView};
+        let view = |kind, verb: &str, target: &str| ToolView {
+            kind,
+            verb: verb.into(),
+            target: target.into(),
+            summary: format!("{verb} {target}"),
+        };
+        let mcp = view(ToolKind::Mcp, "git:status", r#"{"short":true}"#);
+        assert_eq!(summary("mcp__git__status", Some(&mcp)), "git:status");
+        let plan = view(ToolKind::Other, "ExitPlanMode", r#"{"plan":"a\nb"}"#);
+        assert_eq!(summary("ExitPlanMode", Some(&plan)), "ExitPlanMode");
+        let run = view(ToolKind::Run, "Run", "cargo test");
+        assert_eq!(summary("Bash", Some(&run)), "Run cargo test");
+        assert_eq!(summary("Bash", None), "Bash");
+    }
 
     fn texts(log: &[Arc<Event>]) -> Vec<Event> {
         log.iter().map(|e| (**e).clone()).collect()

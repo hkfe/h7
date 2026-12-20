@@ -57,7 +57,7 @@ pub enum Event {
         name: String,
         #[cfg_attr(test, ts(type = "unknown"))]
         input: Value,
-        /// Protocol 7: what the call does, said the same way for every
+        /// Protocol 8 (H7 0.5.0): what the call does, said the same way for every
         /// backend. Absent from an older server.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         view: Option<ToolView>,
@@ -72,7 +72,7 @@ pub enum Event {
         tool: String,
         #[cfg_attr(test, ts(type = "unknown"))]
         input: Value,
-        /// Protocol 7: what the tool would do, as a `tool_call`'s `view`.
+        /// Protocol 8 (H7 0.5.0): what the tool would do, as a `tool_call`'s `view`.
         /// Absent from an older server.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         view: Option<ToolView>,
@@ -184,7 +184,7 @@ pub enum Event {
     },
 }
 
-/// Protocol 7: one tool call in a few words, the same for every backend
+/// Protocol 8 (H7 0.5.0): one tool call in a few words, the same for every backend
 /// (`Run cargo test`, `Read src/lib.rs`). Clients show this, not the
 /// backend's own tool names.
 #[cfg_attr(test, derive(ts_rs::TS))]
