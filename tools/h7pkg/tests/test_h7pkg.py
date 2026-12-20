@@ -171,6 +171,35 @@ class LockWriteTest(unittest.TestCase):
             self.assertEqual(sorted(p.name for p in (home / "scripts").iterdir()), ["lock.json"])
 
 
+class SchemaThreeTest(unittest.TestCase):
+    def test_schema_3_is_read_as_h7_reads_it_with_or_without_tomllib(self):
+        yes = [
+            "schema = 3\n",
+            "\ufeffschema = 3\n",
+            '"schema" = 3\n',
+            "'schema' = 3  # ported\n",
+            "schema = +3\n",
+            "schema=0x3\n",
+            'name = "a"\nschema = 3\n[x]\nschema = 2\n',
+        ]
+        no = [
+            "schema = 2\n",
+            "schema = 30\n",
+            'schema = "3"\n',
+            'name = "a"\n[x]\nschema = 3\n',
+        ]
+        for text in yes + no:
+            want = text in yes
+            with mock.patch.dict(sys.modules, {"tomllib": None}):
+                self.assertIs(core.says_schema_3(text), want, ("no tomllib", text))
+            if sys.version_info >= (3, 11):
+                self.assertIs(core.says_schema_3(text), want, text)
+
+    @unittest.skipIf(sys.version_info < (3, 11), "tomllib")
+    def test_a_float_is_not_schema_3(self):
+        self.assertFalse(core.says_schema_3("schema = 3.0\n"))
+
+
 class PlaceTest(unittest.TestCase):
     """Swapping a plugin's folder in, while Windows holds a new file."""
 
@@ -457,6 +486,24 @@ class InstallTest(Base):
         self.assertIn("not one h7 wrote", self.fails("remove", "motion", "--force"))
         self.assertTrue((core.plugins_dir(self.w.home) / "sparkle").exists())
 
+    def test_a_lock_that_cannot_be_saved_after_the_swaps_undoes_the_install(self):
+        self.ok("install", "celebrate")
+        self.ok("remove", "celebrate")
+        before = self.w.lock()
+        real = core.Home.save
+
+        def save(home):
+            # The save that marks sparkle, asked for by name, explicit.
+            if home.lock["plugins"].get("sparkle", {}).get("explicit") is True:
+                raise OSError("the disk is full")
+            real(home)
+
+        with mock.patch.object(core.Home, "save", save):
+            self.assertIn("the disk is full", self.fails("install", "celebrate", "sparkle"))
+        self.assertFalse((core.plugins_dir(self.w.home) / "celebrate").exists())
+        self.assertEqual(self.w.lock()["plugins"], before["plugins"])
+        self.assertFalse(core.journal_path(self.w.home).exists())
+
     def test_installing_a_dependency_by_name_makes_it_explicit(self):
         self.ok("install", "celebrate")
         self.assertIs(self.w.lock()["plugins"]["sparkle"]["explicit"], False)
@@ -677,6 +724,24 @@ class InstallTest(Base):
         (own / "init.luau").write_text("-- my own\n")
         self.assertIn("installed celebrate 0.1.0", self.ok("install", "celebrate"))
         self.assertEqual((own / "init.luau").read_text(), "-- my own\n")
+
+    def test_a_schema_2_folder_with_a_src_init_still_counts_as_a_dependency(self):
+        # h7 runs the root init.luau; src/ is only files then.
+        own = core.plugins_dir(self.w.home) / "sparkle"
+        (own / "src").mkdir(parents=True)
+        (own / "plugin.toml").write_text('schema = 2\nname = "sparkle"\n')
+        (own / "init.luau").write_text("-- my own\n")
+        (own / "src" / "init.luau").write_text("-- a file\n")
+        self.assertIn("installed celebrate 0.1.0", self.ok("install", "celebrate"))
+        self.assertEqual((own / "init.luau").read_text(), "-- my own\n")
+
+    def test_a_schema_3_manifest_with_a_byte_order_mark_does_not_count_as_a_dependency(self):
+        own = core.plugins_dir(self.w.home) / "sparkle"
+        own.mkdir(parents=True)
+        (own / "plugin.toml").write_text('\ufeffschema = 3\nname = "sparkle"\n', encoding="utf-8")
+        (own / "init.luau").write_text("-- left over\n")
+        err = self.fails("install", "celebrate")
+        self.assertIn("celebrate needs sparkle, but your sparkle is a schema 3 plugin", err)
 
     def test_a_forced_schema_3_folder_is_replaced_whatever_the_order(self):
         for order in (("celebrate", "sparkle"), ("sparkle", "celebrate")):

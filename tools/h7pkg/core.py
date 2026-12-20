@@ -386,11 +386,16 @@ _STRING_KEY = re.compile(
 )
 
 
-_SCHEMA_LINE = re.compile(r"^schema\s*=\s*3\s*(?:#.*)?$")
+# The ways TOML writes the integer 3 for the bare or quoted key ``schema``.
+_SCHEMA_LINE = re.compile(
+    r"""^(?:schema|"schema"|'schema')\s*=\s*(?:\+?3|0x0*3|0o0*3|0b0*11)\s*(?:#.*)?$"""
+)
 
 
 def says_schema_3(text: str) -> bool:
-    """Whether a plugin.toml's top level has ``schema = 3``."""
+    """Whether a plugin.toml's top level has ``schema = 3``, read as h7
+    reads it (a leading byte order mark is skipped)."""
+    text = text.removeprefix("\ufeff")
     try:
         import tomllib  # Python 3.11+
     except ImportError:
@@ -402,9 +407,10 @@ def says_schema_3(text: str) -> bool:
                 return True
         return False
     try:
-        return tomllib.loads(text).get("schema") == 3
+        schema = tomllib.loads(text).get("schema")
     except ValueError:
         return False
+    return type(schema) is int and schema == 3
 
 
 def simple_plugins_table(text: str) -> dict:
@@ -680,7 +686,9 @@ class Home:
         beside a root init.luau is refused too), so it does not count as a
         dependency."""
         d = self.dir(name)
-        if (d / "src" / "init.luau").is_file():
+        # h7 loads a root init.luau whenever there is one (and does not
+        # look in src/ then): only src/init.luau without it is schema 3.
+        if not (d / "init.luau").is_file() and (d / "src" / "init.luau").is_file():
             return True
         try:
             text = (d / "plugin.toml").read_text(encoding="utf-8")
@@ -1137,6 +1145,9 @@ def install(
     txn = Txn(home, "update" if upgrade_only else "install")
     try:
         _apply(plan, names, downloads, available, home, txn, report, server, upgrade_only)
+        # Inside the transaction: once it is committed, a failure must
+        # not fail the command.
+        mark_named()
     except BaseException:
         try:
             txn.undo()
@@ -1144,7 +1155,6 @@ def install(
             pass  # The journal stays: the next command undoes it.
         raise
     txn.commit()
-    mark_named()
     return report
 
 

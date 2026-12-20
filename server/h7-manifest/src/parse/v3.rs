@@ -833,7 +833,7 @@ fn store_type(ck: &mut Ck<'_>, v: &Value, p: Vec<String>) -> Option<StoreType> {
                 None
             }
         }
-        Value::Table(t) if !t.is_empty() => {
+        Value::Table(t) => {
             let mut fields = BTreeMap::new();
             for (field, v) in t {
                 // `x-` keys are free and declare nothing (spec 13.2); a
@@ -853,6 +853,11 @@ fn store_type(ck: &mut Ck<'_>, v: &Value, p: Vec<String>) -> Option<StoreType> {
                 if let Some(ty) = store_type(ck, v, fp) {
                     fields.insert(field.clone(), ty);
                 }
+            }
+            // Empty, or only `x-` keys: no field is declared.
+            if t.keys().all(|k| k.starts_with("x-")) {
+                ck.bad(p, "a type is text such as \"string\", or a table of types");
+                return None;
             }
             Some(StoreType::Table(fields))
         }
