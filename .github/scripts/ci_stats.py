@@ -114,19 +114,38 @@ def refresh_timings(repo, path, run_id=None, api=gh, download=gh_bytes):
     return run_id
 
 
-def drifted(old, new):
-    """Whether new timings would split the shards differently enough to
-    commit: a binary or runner came or went, or a binary's time moved by
-    more than 2 s and a quarter."""
-    if set(old) != set(new):
-        return True
+def changes_module():
+    path = Path(__file__).resolve().parent / "changes.py"
+    spec = importlib.util.spec_from_file_location("changes", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def drifted(old, new, counts=None, threshold=0.10):
+    """Whether new timings are worth committing: on some runner the shards
+    planned from them would be more even. Both plans split the binaries
+    of the new timings and are weighed by the new seconds; the new one
+    must cut the heaviest shard by more than `threshold`. `counts` is
+    {runner: shards} (changes.PLATFORMS)."""
+    shards = shards_module()
+    if counts is None:
+        counts = dict(changes_module().PLATFORMS)
     for os_name, times in new.items():
+        count = counts.get(os_name)
+        if not count or not times:
+            continue
+        ids = sorted(times)
         before = old.get(os_name) or {}
-        if set(before) != set(times):
+
+        def heaviest(timings):
+            result = shards.plan(ids, timings, count)
+            if result["source"] == "hash":
+                return float("inf")
+            return max(sum(times[b] for b in s["binaries"]) for s in result["shards"])
+
+        if heaviest(times) < heaviest(before) * (1 - threshold):
             return True
-        for binary, seconds in times.items():
-            if abs(seconds - before[binary]) > max(2.0, 0.25 * before[binary]):
-                return True
     return False
 
 
@@ -263,7 +282,8 @@ def main(argv=None):
         after = path.read_text(encoding="utf-8")
         if before is not None and not drifted(json.loads(before), json.loads(after)):
             # Small moves only: keep the file as it was.
-            path.write_text(before, encoding="utf-8", newline="")
+            with open(path, "w", encoding="utf-8", newline="") as f:
+                f.write(before)
             print(f"Timings from run {run_id}: no material change; {path} kept")
         else:
             print(f"Timings from run {run_id} in {path}")

@@ -2,7 +2,7 @@
 """Which CI jobs a change needs, and the `ci` gate. Standard library only.
 
     changes.py plan --event EVENT [--files FILE] [--labels FILE] [--ref REF]
-                    [--diff FILE] [--platform-files FILE]
+                    [--diff FILE] [--platform-files FILE] [--base BRANCH]
         Print `key=value` lines for $GITHUB_OUTPUT: `true|false` for each
         job group (rust, tui, e2e, qa, snap, python, index, luau,
         actionlint, build, upload, coverage), `full`, `native` (a job of
@@ -221,6 +221,7 @@ MACOS_PATHS = GROUPS["build"] + [
     ".github/workflows/ci-platform.yml",
     ".github/scripts/shards.py",
     ".config/nextest.toml",
+    ".config/test-timings.json",
     # By name: processes, terminals, signals, pipes, IPC, locks.
     "*process*",
     "*/proc.rs",
@@ -264,6 +265,7 @@ PLATFORM_LINE = re.compile(
     r"cfg(_attr)?!?\s*\(.*\b(unix|windows|macos)\b"
     r"|target_os|target_family|target_vendor"
     r"|process\.platform|sys\.platform|platform\.system\(|\bos\.name\b|os\.platform\("
+    r"|consts::(OS|FAMILY)\b"
     r"|std::os::\w+|libc::|windows_sys|signal::unix|SignalKind"
     r"|\bSIG(TERM|KILL|INT|HUP|CHLD|PIPE|QUIT|STOP|CONT)\b"
     # Starting processes.
@@ -272,13 +274,20 @@ PLATFORM_LINE = re.compile(
 
 # Files that already branch on the platform somewhere: an edit inside
 # their `#[cfg(unix)]` block changes no line PLATFORM_LINE sees, so any
-# change to them runs macOS. The `changes` job lists them (git grep).
-PLATFORM_FILES_GREP = r"cfg(_attr)?!?\((.*[^a-z_])?(unix|windows|macos)\b|target_os|process\.platform"
+# change to them runs macOS. The `changes` job lists them (git grep -E:
+# POSIX ERE, no Python-only syntax; tools/test_changes.py runs git grep).
+PLATFORM_FILES_GREP = (
+    r"cfg(_attr)?!?\((.*[^a-z_])?(unix|windows|macos)\b|target_os|process\.platform"
+    r"|sys\.platform|platform\.system\(|\bos\.name\b|consts::(OS|FAMILY)\b"
+)
 
 # The runners of ci-platform.yml and their number of test shards (the
 # Rust test archive is split across that many jobs). Windows is the
 # slowest; macOS also has the fewest runners (5 at a time).
+# The reference runner draws the snapshot report and is the one whose snap
+# job can fail `ci`.
 PLATFORMS = [("windows-latest", 3), ("ubuntu-latest", 2), ("macos-latest", 2)]
+SNAP_REFERENCE = "ubuntu-latest"
 
 # Events that always run everything.
 FULL_EVENTS = {"push", "merge_group", "workflow_dispatch", "schedule"}
@@ -342,12 +351,18 @@ def changed_lines(diff):
             yield path, line[1:]
 
 
-def needs_macos(event, files, labels, diff, platform_files=()):
+def needs_macos(event, files, labels, diff, platform_files=(), base=""):
     """Whether the macOS legs run (see MACOS_PATHS, PLATFORM_LINE and
-    PLATFORM_FILES_GREP; `platform_files` are the files that grep found)."""
+    PLATFORM_FILES_GREP; `platform_files` are the files that grep found,
+    None when it failed). Pull requests into master (hotfixes) always do."""
     if event != "pull_request" or "ci:full" in labels or len(files) >= MAX_FILES:
         return True
+    if base == "master":
+        return True
     if any(matches(f, MACOS_PATHS) for f in files):
+        return True
+    if platform_files is None:
+        # The grep failed: run it rather than guess.
         return True
     platform_files = set(platform_files)
     if any(f in platform_files and not matches(f, CI_ITSELF) and not matches(f, NO_JOB) for f in files):
@@ -369,11 +384,16 @@ def platforms(result):
     for os_name, count in PLATFORMS:
         if os_name.startswith("macos") and not result["macos"]:
             continue
-        include.append({"os": os_name, "shards": count, "shard_list": json.dumps(list(range(1, count + 1)), separators=(",", ":"))})
+        include.append({
+            "os": os_name,
+            "shards": count,
+            "shard_list": json.dumps(list(range(1, count + 1)), separators=(",", ":")),
+            "snap_reference": os_name == SNAP_REFERENCE,
+        })
     return {"include": include}
 
 
-def plan(event, files, labels, ref="", diff=None, platform_files=()):
+def plan(event, files, labels, ref="", diff=None, platform_files=(), base=""):
     """The plan: {key: bool} for KEYS, EXTRA_KEYS and `full`. `diff` is
     the pull request's unified diff (None when it could not be read)."""
     labels = set(labels)
@@ -392,7 +412,7 @@ def plan(event, files, labels, ref="", diff=None, platform_files=()):
     result["coverage"] = event == "push" and ref == "refs/heads/staging"
     result["full"] = full
     result["native"] = any(result[k] for k in ("rust", "e2e", "qa", "snap"))
-    result["macos"] = needs_macos(event, files, labels, diff, platform_files)
+    result["macos"] = needs_macos(event, files, labels, diff, platform_files, base)
     return result
 
 
@@ -463,6 +483,7 @@ def main(argv=None):
     p.add_argument("--ref", default="")
     p.add_argument("--diff")
     p.add_argument("--platform-files")
+    p.add_argument("--base", default="", help="the pull request's base branch")
     sub.add_parser("platform-grep", help="print PLATFORM_FILES_GREP, for git grep -E")
     g = sub.add_parser("gate")
     g.add_argument("needs")
@@ -475,7 +496,11 @@ def main(argv=None):
         if args.diff and os.path.exists(args.diff):
             with open(args.diff, encoding="utf-8", errors="replace") as f:
                 diff = f.read()
-        result = plan(args.event, files, read_lines(args.labels), args.ref, diff, read_lines(args.platform_files))
+        platform_files = ()
+        if args.platform_files:
+            # Missing: the grep failed (macOS runs).
+            platform_files = read_lines(args.platform_files) if os.path.exists(args.platform_files) else None
+        result = plan(args.event, files, read_lines(args.labels), args.ref, diff, platform_files, args.base)
         for key in KEYS + EXTRA_KEYS + ["full"]:
             print(f"{key}={'true' if result[key] else 'false'}")
         print(f"platforms={json.dumps(platforms(result), separators=(',', ':'))}")

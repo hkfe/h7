@@ -107,12 +107,16 @@ def zipped(files):
 
 
 class TimingsTest(unittest.TestCase):
-    def test_small_moves_are_not_drift(self):
-        old = {"u": {"a": 10.0, "b": 1.0}}
-        self.assertFalse(stats.drifted(old, {"u": {"a": 11.5, "b": 2.9}}))
-        self.assertTrue(stats.drifted(old, {"u": {"a": 13.0, "b": 1.0}}))
-        self.assertTrue(stats.drifted(old, {"u": {"a": 10.0}}))
-        self.assertTrue(stats.drifted(old, {"u": {"a": 10.0, "b": 1.0}, "w": {}}))
+    def test_drift_is_a_more_even_split(self):
+        counts = {"u": 2}
+        old = {"u": {"a": 10.0, "b": 10.0, "c": 10.0, "d": 10.0}}
+        # Noise that leaves the split as it is: not worth a commit.
+        self.assertFalse(stats.drifted(old, {"u": {"a": 11.0, "b": 9.0, "c": 10.5, "d": 9.5}}, counts))
+        # a and b got slow: the old plan put them together (45 s against 5 s).
+        new = {"u": {"a": 20.0, "b": 25.0, "c": 2.0, "d": 3.0}}
+        self.assertTrue(stats.drifted(old, new, counts))
+        # A runner with no old timings at all.
+        self.assertTrue(stats.drifted({}, new, counts))
 
     def test_which_artifacts_hold_timings(self):
         artifacts = [

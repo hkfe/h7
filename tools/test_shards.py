@@ -59,6 +59,31 @@ class PlanTest(unittest.TestCase):
             self.assertTrue(data.get(os_name), os_name)
 
 
+class TestCountsTest(unittest.TestCase):
+    LISTING = {"rust-suites": {
+        "a": {"testcases": {"t1": {"filter-match": {"status": "matches"}}, "t2": {"filter-match": {"status": "matches"}}}},
+        "b": {"testcases": {"t": {"filter-match": {"status": "mismatch", "reason": "ignored"}}}},
+        "new": {"testcases": {"t1": {"filter-match": {"status": "matches"}}, "t2": {"filter-match": {"status": "matches"}}, "t3": {"filter-match": {"status": "matches"}}, "t4": {"filter-match": {"status": "matches"}}}},
+    }}
+
+    def test_counts(self):
+        self.assertEqual(shards.test_counts(self.LISTING), {"a": 2, "b": 0, "new": 4})
+        self.assertEqual(shards.test_counts({"rust-suites": {"a": {}}}), {})
+
+    def test_a_binary_with_no_tests_now_is_not_tested(self):
+        # `b` had tests when timed, has none now: its shard may run nothing.
+        plan = shards.plan(["a", "b"], {"a": 1.0, "b": 50.0}, 2, {"a": 2, "b": 0})
+        by_binary = {b: s for s in plan["shards"] for b in s["binaries"]}
+        self.assertFalse(by_binary["b"]["tested"])
+        self.assertTrue(by_binary["a"]["tested"])
+        self.assertEqual(shards.args(plan, plan["shards"].index(by_binary["b"]) + 1)[-1], "--no-tests=pass")
+
+    def test_an_unmeasured_binary_weighs_its_tests(self):
+        # 2 tests took 4 s: 2 s a test, so 4 new tests weigh 8 s.
+        plan = shards.plan(["a", "new"], {"a": 4.0}, 1, shards.test_counts(self.LISTING))
+        self.assertEqual(plan["shards"][0]["seconds"], 12.0)
+
+
 class ArgsTest(unittest.TestCase):
     def test_a_filterset_of_the_shards_binaries(self):
         plan = shards.plan(["h7-server::bin/h7-server", "h7-lua", "h7-server::lanes"], {"h7-lua": 1, "h7-server::lanes": 5, "h7-server::bin/h7-server": 3}, 2)

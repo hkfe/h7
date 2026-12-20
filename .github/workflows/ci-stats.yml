@@ -33,6 +33,7 @@ jobs:
         run: python3 .github/scripts/ci_stats.py --repo "$REPO"
       - name: Test shard timings
         id: timings
+        if: ${{ !cancelled() }}
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}

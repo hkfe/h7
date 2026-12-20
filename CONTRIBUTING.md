@@ -316,12 +316,12 @@ process (`cfg(unix)`, `cfg_attr(windows, ...)`, `target_os`, `std::os::`,
 `PLATFORM_LINE`); or any change to a file that already has platform code
 (`PLATFORM_FILES_GREP`: an edit inside its `#[cfg(unix)]` block may not
 show it). The label `ci:full` runs it too. Pushes, the merge queue and
-manual runs always run macOS; what this rule misses shows on the push to
-`staging`.
+manual runs always run macOS, and so do pull requests into `master`;
+what this rule misses shows on the push to `staging`.
 
 The shard timings: every Monday *CI stats* measures them again from
-staging's last run, and when they changed materially (a binary came or
-went, or moved by more than 2 s and a quarter) its run has the artifact
+staging's last run, and when shards planned from them would be more even
+(the heaviest shard more than 10% lighter) its run has the artifact
 `test-timings` and a note in its summary. Commit that file as
 `.config/test-timings.json`, or make it yourself:
 `python .github/scripts/ci_stats.py --repo hkfe/h7 --timings .config/test-timings.json`.

@@ -93,9 +93,17 @@ jobs:
           fi
           # The files that already branch on the platform: a change inside
           # their platform code may not show it in the diff.
-          git grep -lE "$(python3 .github/scripts/changes.py platform-grep)" HEAD -- . \
-            | sed 's|^HEAD:||' > "$RUNNER_TEMP/platform-files" || true
-          echo "$(wc -l < "$RUNNER_TEMP/platform-files") file(s) branch on the platform"
+          # git grep: 0 found some, 1 found none; anything else failed, and
+          # then no list is passed on (the plan runs macOS).
+          pattern="$(python3 .github/scripts/changes.py platform-grep)"
+          rc=0
+          git grep -lE "$pattern" HEAD -- . > "$RUNNER_TEMP/grep" || rc=$?
+          if [ "$rc" -le 1 ]; then
+            sed 's|^HEAD:||' "$RUNNER_TEMP/grep" > "$RUNNER_TEMP/platform-files"
+            echo "$(wc -l < "$RUNNER_TEMP/platform-files") file(s) branch on the platform"
+          else
+            echo "::warning::git grep failed ($rc); macOS runs"
+          fi
       # The layout and dependency rules (scripts/check-deps.py): here, so
       # every pull request is checked, whatever it changes.
       - name: Dependency rules
@@ -105,12 +113,13 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           REF: ${{ github.ref }}
+          BASE: ${{ github.base_ref }}
         run: |
           set -euo pipefail
-          touch "$RUNNER_TEMP/files" "$RUNNER_TEMP/labels" "$RUNNER_TEMP/platform-files"
+          touch "$RUNNER_TEMP/files" "$RUNNER_TEMP/labels"
           python3 .github/scripts/changes.py plan --event "$EVENT" --ref "$REF" \
             --files "$RUNNER_TEMP/files" --labels "$RUNNER_TEMP/labels" --diff "$RUNNER_TEMP/diff" \
-            --platform-files "$RUNNER_TEMP/platform-files" \
+            --platform-files "$RUNNER_TEMP/platform-files" --base "$BASE" \
             | tee -a "$GITHUB_OUTPUT"
       # The Rust packages to test: the changed crates and every crate that
       # depends on them (.github/scripts/affected.py), or all of them.
@@ -155,6 +164,7 @@ jobs:
       os: ${{ matrix.os }}
       shards: ${{ matrix.shards }}
       shard_list: ${{ matrix.shard_list }}
+      snap_reference: ${{ matrix.snap_reference }}
       packages: ${{ needs.changes.outputs.rust_packages }}
       rust: ${{ needs.changes.outputs.rust == 'true' }}
       testkit: ${{ needs.changes.outputs.testkit == 'true' }}

@@ -3,23 +3,25 @@
 time. Standard library only.
 
     shards.py plan --binaries LIST_JSON --timings FILE --os OS --count N --out PLAN
-        LIST_JSON is `cargo nextest list --list-type binaries-only
-        --message-format json`. Writes PLAN (JSON): the binaries of each of
-        the N shards, and prints a Markdown summary of it.
+        LIST_JSON is `cargo nextest list --message-format json` (with
+        `--list-type binaries-only` too, without test counts). Writes PLAN
+        (JSON): the binaries of each of the N shards, and prints a
+        Markdown summary of it.
     shards.py args --plan PLAN --shard K
         Print the `cargo nextest run` arguments of shard K (1-based), one
         per line: `-E` and a filterset naming its binaries, or, when there
         were no timings, `--partition` and `hash:K/N`; then `--no-tests=`:
-        `fail` when a binary of the shard ran tests in the timings (a
-        filterset that matches nothing must not pass), else `pass`.
+        `fail` when a binary of the shard has tests to run (a filterset
+        that matches nothing must not pass), else `pass`.
     shards.py timings --os OS --into FILE XML...
         Set OS's entry in the timings FILE (written when missing) to the
         seconds each test binary took in the nextest JUnit files XML.
 
 How it splits: each binary weighs the seconds its tests took on that
 runner (the sum of its test cases' times in the last measured run, from
-the timings file); a binary with no timing weighs the median of the
-others. The heaviest binary goes first, each to the lightest shard so
+the timings file); a binary with no timing weighs its number of tests
+times the mean seconds of a test (the median of the others when the
+listing has no tests), and a binary with no test to run weighs nothing. The heaviest binary goes first, each to the lightest shard so
 far (ties: the lower shard, then the binary's name), so the same inputs
 always give the same shards and every binary is in exactly one. With no
 timings for the runner at all, nextest's hash partition splits the tests
@@ -48,6 +50,20 @@ def binary_ids(listing):
     return sorted(suites)
 
 
+def test_counts(listing):
+    """{binary id: number of tests it will run}, or {} when the listing
+    has no test cases (binaries-only)."""
+    counts = {}
+    for binary, suite in (listing.get("rust-suites") or {}).items():
+        cases = suite.get("testcases")
+        if cases is None:
+            return {}
+        counts[binary] = sum(
+            1 for case in cases.values() if (case.get("filter-match") or {}).get("status") == "matches"
+        )
+    return counts
+
+
 def median(values):
     values = sorted(values)
     if not values:
@@ -56,16 +72,28 @@ def median(values):
     return values[mid] if len(values) % 2 else (values[mid - 1] + values[mid]) / 2
 
 
-def plan(ids, timings, count):
-    """{"count", "source", "shards": [{"binaries", "seconds"}]}; `timings`
-    is {binary id: seconds} for this runner (empty: hash partition)."""
+def plan(ids, timings, count, tests=None):
+    """{"count", "source", "shards": [{"binaries", "seconds", "tested"}]};
+    `timings` is {binary id: seconds} for this runner (empty: hash
+    partition), `tests` {binary id: tests to run} (None: not listed)."""
     if count < 1:
         raise ValueError("count must be at least 1")
+    tests = tests or {}
     known = {i: float(timings[i]) for i in ids if i in timings}
     if not known:
         return {"count": count, "source": "hash", "shards": [{"binaries": [], "seconds": 0.0} for _ in range(count)]}
+    counted = sum(tests.get(i, 0) for i in known)
+    per_test = sum(known.values()) / counted if tests and counted else None
     guess = median(known.values())
-    weights = {i: known.get(i, guess) for i in ids}
+
+    def weight(i):
+        if tests and tests.get(i, 0) == 0:
+            return 0.0
+        if i in known:
+            return known[i]
+        return tests[i] * per_test if per_test is not None else guess
+
+    weights = {i: weight(i) for i in ids}
     shards = [{"binaries": [], "seconds": 0.0} for _ in range(count)]
     for binary in sorted(ids, key=lambda i: (-weights[i], i)):
         lightest = min(range(count), key=lambda k: (shards[k]["seconds"], k))
@@ -74,8 +102,11 @@ def plan(ids, timings, count):
     for shard in shards:
         shard["binaries"].sort()
         shard["seconds"] = round(shard["seconds"], 1)
-        # The timings list only binaries that ran tests.
-        shard["tested"] = any(b in known for b in shard["binaries"])
+        if tests:
+            shard["tested"] = any(tests.get(b, 0) > 0 for b in shard["binaries"])
+        else:
+            # The timings list only binaries that ran tests.
+            shard["tested"] = any(b in known for b in shard["binaries"])
     return {"count": count, "source": "timings", "unmeasured": sorted(set(ids) - set(known)), "shards": shards}
 
 
@@ -107,7 +138,7 @@ def summary(shard_plan, os_name):
         lines.append(f"| {k} | {len(shard['binaries'])} | {shard['seconds']} |")
     if shard_plan.get("unmeasured"):
         names = ", ".join(f"`{b}`" for b in shard_plan["unmeasured"])
-        lines += ["", f"No timing yet (weighed as the median): {names}."]
+        lines += ["", f"No timing yet (weighed by their tests): {names}."]
     return "\n".join(lines) + "\n"
 
 
@@ -157,9 +188,10 @@ def main(argv=None):
 
     if ns.command == "plan":
         with open(ns.binaries, encoding="utf-8") as f:
-            ids = binary_ids(json.load(f))
+            listing = json.load(f)
+        ids = binary_ids(listing)
         timings = read_json(ns.timings, {}).get(ns.os) or {}
-        result = plan(ids, timings, ns.count)
+        result = plan(ids, timings, ns.count, test_counts(listing))
         with open(ns.out, "w", encoding="utf-8") as f:
             json.dump(result, f, indent=1)
             f.write("\n")

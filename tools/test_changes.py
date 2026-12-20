@@ -409,7 +409,7 @@ class MacosTest(unittest.TestCase):
             self.assertFalse(macos([path], diff), path)
 
     def test_how_ci_runs_the_tests_runs_macos(self):
-        for path in [".github/workflows/ci.yml", ".github/workflows/ci-platform.yml", ".github/scripts/shards.py", ".config/nextest.toml"]:
+        for path in [".github/workflows/ci.yml", ".github/workflows/ci-platform.yml", ".github/scripts/shards.py", ".config/nextest.toml", ".config/test-timings.json"]:
             self.assertTrue(macos([path], ""), path)
 
     def test_more_platform_lines_run_macos(self):
@@ -449,6 +449,41 @@ class MacosTest(unittest.TestCase):
                 "--- docs/old comment\n-local a = 1\n")
         self.assertEqual(list(changes.changed_lines(diff)),
                          [("plugin-registry/x/init.luau", "-- docs/old comment"), ("plugin-registry/x/init.luau", "local a = 1")])
+
+    def test_git_grep_reads_the_platform_pattern(self):
+        """The pattern is POSIX ERE for git grep -E, not only Python re."""
+        import subprocess
+
+        out = subprocess.run(["git", "grep", "-lE", changes.PLATFORM_FILES_GREP, "HEAD", "--", "server"],
+                             cwd=ROOT, capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        found = {line.split(":", 1)[1] for line in out.stdout.splitlines()}
+        self.assertIn("server/h7-server/src/lock.rs", found)
+        self.assertNotIn("server/h7-server/src/hub.rs", found)
+
+    def test_a_failed_grep_runs_macos(self):
+        files = ["server/h7-core/src/rules.rs"]
+        self.assertTrue(changes.plan("pull_request", files, [], "", "", None)["macos"])
+
+    def test_a_hotfix_into_master_runs_macos(self):
+        files = ["server/h7-core/src/rules.rs"]
+        self.assertTrue(changes.plan("pull_request", files, [], "", "", (), "master")["macos"])
+        self.assertFalse(changes.plan("pull_request", files, [], "", "", (), "staging")["macos"])
+
+    def test_os_constants_and_python_platform_checks_run_macos(self):
+        for line in ["+    if std::env::consts::OS == \"macos\" {", "+if os.name == \"nt\":", "+    if platform.system() == \"Darwin\":"]:
+            diff = patch("server/h7-core/src/rules.rs", line)
+            self.assertTrue(macos(["server/h7-core/src/rules.rs"], diff), line)
+        import re as re_
+
+        pattern = re_.compile(changes.PLATFORM_FILES_GREP)
+        for text in ["if os.name == \"nt\":", "sys.platform == \"win32\"", "consts::OS"]:
+            self.assertTrue(pattern.search(text), text)
+
+    def test_the_snap_reference_is_one_runner(self):
+        full = changes.plan("push", [], [], "refs/heads/staging")
+        refs = [p["os"] for p in changes.platforms(full)["include"] if p["snap_reference"]]
+        self.assertEqual(refs, [changes.SNAP_REFERENCE])
 
     def test_no_diff_runs_macos(self):
         self.assertTrue(macos(["server/h7-core/src/rules.rs"], None))

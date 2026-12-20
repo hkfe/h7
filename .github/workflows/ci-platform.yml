@@ -33,6 +33,10 @@ on:
         description: The shards as a JSON list, [1, ..., shards].
         type: string
         required: true
+      snap_reference:
+        description: This runner's snap job can fail CI and draws the report.
+        type: boolean
+        default: false
       packages:
         description: The Rust packages to test (affected.py), or `all`.
         type: string
@@ -122,7 +126,9 @@ jobs:
           echo "Testing: ${args[*]}"
           mkdir -p tests
           cargo nextest archive --locked --profile ci "${args[@]}" --archive-file tests/tests.tar.zst
-          cargo nextest list --locked --profile ci "${args[@]}" --list-type binaries-only \
+          # Every test of every binary (the binaries run with --list): the
+          # shards' plan counts the tests each binary will run.
+          cargo nextest list --locked --profile ci "${args[@]}" \
             --message-format json > tests/binaries.json
           ls -l tests
       - name: Shards
@@ -439,8 +445,8 @@ jobs:
           fi
 
   # The TUI's snapshot scenes (clients/tui/snap) drawn now and compared
-  # with their baselines. Only the ubuntu leg can fail it (the others
-  # continue on error). The ubuntu leg is the reference: on a pull request
+  # with their baselines. Only the reference leg (ubuntu, `snap_reference`)
+  # can fail it (the others continue on error). It also: on a pull request
   # it also draws the pictures of what changed since the base
   # (`snap-report`, which snap-comment.yml posts). The other systems
   # compare without failing, so a difference between systems shows in
@@ -450,7 +456,7 @@ jobs:
     needs: build
     if: ${{ !cancelled() && inputs.snap }}
     runs-on: ${{ inputs.os }}
-    continue-on-error: ${{ inputs.os != 'ubuntu-latest' }}
+    continue-on-error: ${{ !inputs.snap_reference }}
     timeout-minutes: 30
     defaults:
       run:
@@ -502,7 +508,7 @@ jobs:
       # What the pull request changes on screen: the base's baselines
       # against the frames drawn now.
       - name: Pictures of the change
-        if: inputs.os == 'ubuntu-latest' && github.event_name == 'pull_request'
+        if: inputs.snap_reference && github.event_name == 'pull_request'
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
@@ -533,7 +539,7 @@ jobs:
               f.write("\n")
           PY
       - uses: actions/upload-artifact@v4
-        if: inputs.os == 'ubuntu-latest' && github.event_name == 'pull_request' && !cancelled()
+        if: inputs.snap_reference && github.event_name == 'pull_request' && !cancelled()
         with:
           name: snap-report
           path: ${{ runner.temp }}/snap-report/
