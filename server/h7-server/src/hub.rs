@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -214,6 +214,15 @@ struct Live {
     /// Its record changed since every client last heard.
     announce: bool,
     news: News,
+    /// Held to read the session's status into its record (shared), and
+    /// by a queue change until it is kept (alone): no window hears of a
+    /// queued id or rev the next server might not have (see
+    /// [`Hub::keeping`]).
+    keeping: Arc<RwLock<()>>,
+    /// The snapshot version its record was last made from: one installed
+    /// but not listed yet (its naming read meanwhile) is still news to
+    /// [`Hub::settle`].
+    shown: u64,
 }
 
 /// A session's transcript, as the hub holds it.
@@ -441,6 +450,8 @@ impl Hub {
         };
         let _ = thread.set(id.clone());
         let live = Live {
+            keeping: Arc::default(),
+            shown: 0,
             session,
             snapshot,
             first_user,
@@ -543,12 +554,22 @@ impl Hub {
         }
         for mut thread in threads {
             if kept::folder_gone(&thread.cwd) {
-                log::write(format!(
-                    "chat {}: its folder {} is gone, not held again",
-                    thread.chat_id,
-                    thread.cwd.display()
-                ));
-                continue;
+                // Its messages are not dropped with it: they wait, to be
+                // read and withdrawn (or sent, if the folder comes back).
+                if !thread.queued.is_empty() {
+                    log::write(format!(
+                        "chat {}: its folder {} is gone; held again for its queue",
+                        thread.chat_id,
+                        thread.cwd.display()
+                    ));
+                } else {
+                    log::write(format!(
+                        "chat {}: its folder {} is gone, not held again",
+                        thread.chat_id,
+                        thread.cwd.display()
+                    ));
+                    continue;
+                }
             }
             // One with no chat yet (kept for its queue) has none to miss.
             if !thread.chat_id.is_empty()
@@ -710,11 +731,12 @@ impl Hub {
     /// lock), so a change its events have not brought to the hub yet is
     /// kept too. The news thread calls it after each change (see
     /// [`tell`]), a queue change before it is answered, and
-    /// [`Hub::shutdown`] once more.
-    pub fn save(&self) {
+    /// [`Hub::shutdown`] once more. False if they could not be written
+    /// (logged).
+    pub fn save(&self) -> bool {
         let mut memory = self.memory();
         if !memory.serving {
-            return;
+            return true;
         }
         let sessions: Vec<(String, Session)> = (self.state().sessions.iter())
             .map(|(id, live)| (id.clone(), live.session.clone()))
@@ -731,11 +753,17 @@ impl Hub {
             })
             .collect();
         if threads == memory.written {
-            return;
+            return true;
         }
         match kept::write(self.core.h7_home(), self.epoch, &threads) {
-            Ok(()) => memory.written = threads,
-            Err(e) => log::write(format!("cannot keep the threads: {e}")),
+            Ok(()) => {
+                memory.written = threads;
+                true
+            }
+            Err(e) => {
+                log::write(format!("cannot keep the threads: {e}"));
+                false
+            }
         }
     }
 
@@ -872,6 +900,10 @@ impl Hub {
     /// `if_empty`, only if it is empty (see [`empty`]) and no window is
     /// on it: what is left when the last window leaves. True if it ended.
     fn end(&self, session_id: &str, if_empty: bool) -> bool {
+        let Some(keeping) = self.keeping(session_id) else {
+            return false;
+        };
+        let reading = keeping.read().unwrap_or_else(|p| p.into_inner());
         let _opening = self.opening.lock().unwrap_or_else(|p| p.into_inner());
         // Its status now, read outside the hub's lock: a message may have
         // just been sent.
@@ -900,6 +932,7 @@ impl Hub {
         state.removed.push(session_id.into());
         state.attached.retain(|_, on| on != session_id);
         drop(state);
+        drop(reading);
         self.news.wake();
         live.seq += 1;
         for conn in live.clients.values() {
@@ -960,6 +993,8 @@ impl Hub {
     pub fn attach(self: &Arc<Self>, conn: &Conn, target: Target, id: u64) -> Result<(), Failure> {
         let session_id = self.resolve(target)?;
         let not_found = || (ErrorCode::NotFound, format!("no session {session_id}"));
+        let keeping = self.keeping(&session_id).ok_or_else(not_found)?;
+        let reading = keeping.read().unwrap_or_else(|p| p.into_inner());
         let session = self.session(&session_id).ok_or_else(not_found)?;
         let transition = session.transition();
         if let Err(e) = transition.wake() {
@@ -1017,6 +1052,7 @@ impl Hub {
         }
         drop(state);
         drop(transition);
+        drop(reading);
         self.left(left);
         let cwd = session.status().cwd;
         self.plugins.told(&session_id, session, "attached");
@@ -1280,7 +1316,7 @@ impl Hub {
         let known: Vec<(String, Session, u64)> = {
             let state = self.state();
             (state.sessions.iter())
-                .map(|(id, live)| (id.clone(), live.session.clone(), live.snapshot.version))
+                .map(|(id, live)| (id.clone(), live.session.clone(), live.shown))
                 .collect()
         };
         for (id, session, version) in known {
@@ -1291,6 +1327,10 @@ impl Hub {
     }
 
     fn read_status(&self, session_id: &str) {
+        let Some(keeping) = self.keeping(session_id) else {
+            return;
+        };
+        let _reading = keeping.read().unwrap_or_else(|p| p.into_inner());
         let Some(session) = self.session(session_id) else {
             return;
         };
@@ -1398,6 +1438,16 @@ impl Hub {
     pub fn session(&self, session_id: &str) -> Option<Session> {
         let state = self.state();
         state.sessions.get(session_id).map(|l| l.session.clone())
+    }
+
+    /// Session `session_id`'s keeping lock: a queue change holds it
+    /// (written) from the change until [`Hub::save`] kept it, and its
+    /// status is read into its record only under it (read), so no window
+    /// is told of the change before it is kept. Taken before the
+    /// session's transition and the hub's locks, never while holding them.
+    pub fn keeping(&self, session_id: &str) -> Option<Arc<RwLock<()>>> {
+        let state = self.state();
+        (state.sessions.get(session_id)).map(|l| Arc::clone(&l.keeping))
     }
 
     /// A thread by its id, or by its chat's id (or one the chat had).
@@ -1919,6 +1969,12 @@ impl Hub {
     ) {
         let mut blocks = Blocks::default();
         for update in updates {
+            // A message went to Claude (one from the queue, say): kept
+            // now, before any window hears of it, not a moment later, so
+            // a crash meanwhile does not bring it back to send again.
+            if let Update::Event(h7_core::Event::UserMessage { .. }) = &update {
+                self.save();
+            }
             let session = self.session(session_id);
             let mut out: Vec<Event> = match update {
                 // A hook call Claude made (H7 answered it already): only
@@ -2217,21 +2273,22 @@ const QUEUED_PREVIEW: usize = 4096;
 /// adds about 20 KiB to a line at most: 16 MiB holds some 800 such.
 const QUEUED_BUDGET: usize = 16 * 1024;
 
-/// The most queued text the records of one line carry, as JSON, in
-/// bytes: past it (some 500 threads with full queues), every queued
-/// message is listed with no text, `cut` (a window reads it with `get`),
-/// so the line stays within [`h7_protocol::framing::MAX_LINE`].
+/// The most the queues of one line's records take, as JSON (texts, ids,
+/// revs and keys), in bytes: past it (some 500 threads with full
+/// queues), every queued message is listed with no text, `cut` (a window
+/// reads it with `get`), so the line stays within
+/// [`h7_protocol::framing::MAX_LINE`].
 const QUEUED_LINE_BUDGET: usize = 8 * 1024 * 1024;
 
 /// Lists every queued message of `sessions` with no text, if all their
-/// texts take more than [`QUEUED_LINE_BUDGET`]: records that go to a
-/// client in one line.
+/// queues take more than [`QUEUED_LINE_BUDGET`] as JSON: records that go
+/// to a client in one line.
 pub fn fit_queues(sessions: &mut [SessionInfo]) {
-    let text: usize = (sessions.iter())
-        .flat_map(|info| &info.queued)
-        .map(|queued| queued.text.chars().map(json_size).sum::<usize>())
-        .sum();
-    if text <= QUEUED_LINE_BUDGET {
+    let json: usize = (sessions.iter())
+        .filter(|info| !info.queued.is_empty())
+        .map(|info| serde_json::to_string(&info.queued).map_or(usize::MAX, |line| line.len()))
+        .fold(0, usize::saturating_add);
+    if json <= QUEUED_LINE_BUDGET {
         return;
     }
     for queued in sessions.iter_mut().flat_map(|info| &mut info.queued) {
@@ -2242,13 +2299,18 @@ pub fn fit_queues(sessions: &mut [SessionInfo]) {
     }
 }
 
-/// A thread's queue as its record lists it (see [`QUEUED_BUDGET`]).
-fn queued_records(items: &[Arc<h7_core::QueuedItem>]) -> Vec<h7_protocol::Queued> {
+/// A thread's queue as its record lists it (see [`QUEUED_BUDGET`]):
+/// those of `waiting` wait for a "send now".
+fn queued_records(
+    items: &[Arc<h7_core::QueuedItem>],
+    waiting: &[String],
+) -> Vec<h7_protocol::Queued> {
     let mut left = QUEUED_BUDGET;
     (items.iter())
         .map(|item| {
-            let (record, size) = queued_record(item, left.min(QUEUED_PREVIEW));
+            let (mut record, size) = queued_record(item, left.min(QUEUED_PREVIEW));
             left -= size;
+            record.waits = waiting.contains(&item.id);
             record
         })
         .collect()
@@ -2272,6 +2334,7 @@ fn queued_record(item: &h7_core::QueuedItem, most: usize) -> (h7_protocol::Queue
         text: item.text[..end].into(),
         images: item.images.len() as u32,
         cut: end < item.text.len(),
+        waits: false,
     };
     (record, size)
 }
@@ -2333,6 +2396,7 @@ fn sweep(hub: Weak<Hub>, timeout: Duration) {
 /// its `rev` raised and sent to its clients (all but `except`) as
 /// `session_updated` if anything changed.
 fn update(session_id: &str, live: &mut Live, except: Option<u64>) -> SessionInfo {
+    live.shown = live.snapshot.version;
     let status = live.snapshot.status.clone();
     let waiting = live.snapshot.waiting();
     let changed =
@@ -2367,7 +2431,7 @@ fn update(session_id: &str, live: &mut Live, except: Option<u64>) -> SessionInfo
         attached_clients: live.clients.values().filter(|c| c.is_window()).count() as u32,
         background: live.background.clone(),
         dormant: live.snapshot.asleep(),
-        queued: queued_records(&live.snapshot.queued),
+        queued: queued_records(&live.snapshot.queued, &live.snapshot.queue_waiting),
     };
     if now == live.sent {
         return now;
@@ -2626,7 +2690,7 @@ mod tests {
         for _ in 0..h7_core::queue::MAX_QUEUED {
             queue.push(&"é".repeat(10_000), &[]);
         }
-        let records = queued_records(&queue.items());
+        let records = queued_records(&queue.items(), &[]);
         assert_eq!(records.len(), h7_core::queue::MAX_QUEUED);
         assert!(records.iter().all(|r| r.cut));
         assert_eq!(records[0].text.len(), QUEUED_PREVIEW);
@@ -2644,7 +2708,7 @@ mod tests {
         for _ in 0..h7_core::queue::MAX_QUEUED {
             queue.push(&"\u{1}\"".repeat(4096), &[]);
         }
-        let records = queued_records(&queue.items());
+        let records = queued_records(&queue.items(), &[]);
         let line = serde_json::to_string(&records).map_or(usize::MAX, |l| l.len());
         assert!(line < 24 * 1024, "{line}");
         let (one, size) = queued_record(&queue.items()[0], 7);
@@ -2660,7 +2724,7 @@ mod tests {
         for _ in 0..h7_core::queue::MAX_QUEUED {
             queue.push(&"x".repeat(10_000), &[]);
         }
-        let queued = queued_records(&queue.items());
+        let queued = queued_records(&queue.items(), &[]);
         let mut sessions = vec![
             SessionInfo {
                 queued,
@@ -2674,10 +2738,50 @@ mod tests {
         assert!((sessions[0].queued.iter()).all(|q| q.cut && q.text.is_empty()));
         // A few full queues are listed as they are.
         let mut few = sessions[..1].to_vec();
-        few[0].queued = queued_records(&queue.items());
+        few[0].queued = queued_records(&queue.items(), &[]);
         let before = few.clone();
         fit_queues(&mut few);
         assert_eq!(few, before);
+    }
+
+    // The line budget counted queued texts only: many threads of short
+    // messages, their texts under it, took more than it with their ids,
+    // revs and keys.
+    #[test]
+    fn the_line_budget_counts_the_whole_json_of_the_queues() {
+        let mut queue = h7_core::queue::Queue::default();
+        for _ in 0..h7_core::queue::MAX_QUEUED {
+            queue.push(&"x".repeat(60), &[]);
+        }
+        let queued = queued_records(&queue.items(), &[]);
+        let json = serde_json::to_string(&queued).map_or(usize::MAX, |l| l.len());
+        let text: usize = queued.iter().map(|q| q.text.len()).sum();
+        // Just past the budget as JSON, well under it as text.
+        let threads = QUEUED_LINE_BUDGET / json + 1;
+        assert!(
+            threads * text < QUEUED_LINE_BUDGET * 3 / 4,
+            "{threads} {text}"
+        );
+        let mut sessions = vec![
+            SessionInfo {
+                queued: queued.clone(),
+                ..SessionInfo::default()
+            };
+            threads
+        ];
+        fit_queues(&mut sessions);
+        assert!((sessions.iter().flat_map(|s| &s.queued)).all(|q| q.cut && q.text.is_empty()));
+        // One thread fewer is at the budget: listed as it is.
+        let mut under = vec![
+            SessionInfo {
+                queued,
+                ..SessionInfo::default()
+            };
+            threads - 1
+        ];
+        let before = under.clone();
+        fit_queues(&mut under);
+        assert_eq!(under, before);
     }
 
     // A plugin's session added while the server stopped (after every

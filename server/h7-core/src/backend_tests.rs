@@ -227,6 +227,151 @@ fn a_queued_message_at_a_turns_end_restarts_the_driver_for_a_new_effort() {
     assert!(session.snapshot().queued.is_empty());
 }
 
+fn turn_ended() -> Event {
+    Event::TurnEnded {
+        usage: json!({}),
+        context_tokens: 0,
+        context_window: 0,
+        cost_usd: 0.0,
+        duration_ms: 0,
+        is_error: false,
+    }
+}
+
+/// The ids of the queued messages, as the session lists them.
+fn listed(session: &Session) -> Vec<String> {
+    (session.snapshot().queued.iter())
+        .map(|item| item.id.clone())
+        .collect()
+}
+
+/// Waits until the running driver was asked to stop (a relaunch).
+fn until_stopped(handle: &h7_backend::fake::Handle) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !handle.calls().contains(&Call::Stop) {
+        assert!(Instant::now() < deadline, "the old driver never stopped");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+// `claude` exited after a turn's end took a queued message for a
+// relaunch, before the relaunch ran: the message was in neither the
+// queue nor the chat once another message cleared it, or the relaunch
+// sent it with the rest of the queue paused and the thread not busy.
+#[test]
+fn a_message_taken_for_a_relaunch_waits_again_if_claude_exits_first() {
+    let fake = FakeBackend::new("fake");
+    let session = on(&fake, None);
+    let events = session.subscribe();
+    session.send("one").unwrap();
+    session.send("two").unwrap();
+    session.send("three").unwrap();
+    session.set_effort("high").unwrap();
+    let first = fake.handles()[0].clone();
+    {
+        // The relaunch cannot start yet.
+        let _held = session.transition();
+        first.emit(turn_ended());
+        // A second end takes no other message.
+        first.emit(turn_ended());
+        first.exit("crashed");
+        until(&events, |e| matches!(e, Event::Ended { .. }));
+        let snapshot = session.snapshot();
+        assert_eq!(listed(&session), ["q1", "q2"]);
+        assert!(snapshot.queue_paused);
+        assert_eq!(snapshot.queue_waiting, ["q1", "q2"]);
+        assert!(!snapshot.status.busy);
+    }
+    // The relaunch finds nothing to send: no driver starts.
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(fake.handles().len(), 1);
+    // Another window's message goes; the queue still waits.
+    session.send("four").unwrap();
+    let handles = fake.handles();
+    assert_eq!(handles.len(), 2);
+    assert_eq!(
+        handles[1].calls(),
+        [Call::Send {
+            text: "four".into(),
+            images: 0
+        }]
+    );
+    assert_eq!(listed(&session), ["q1", "q2"]);
+}
+
+// During a relaunch the message on its way is listed first, but a
+// change to the queue did not count it: `get` said it was gone, and a
+// move landed one place off.
+#[test]
+fn queue_changes_during_a_relaunch_count_the_message_on_its_way() {
+    let fake = FakeBackend::new("fake");
+    let session = on(&fake, None);
+    let events = session.subscribe();
+    session.send("one").unwrap();
+    for text in ["two", "three", "four"] {
+        session.send(text).unwrap();
+    }
+    session.set_effort("high").unwrap();
+    let first = fake.handles()[0].clone();
+    let exit = fake.hold_stop();
+    first.emit(turn_ended());
+    until_stopped(&first);
+    assert_eq!(listed(&session), ["q1", "q2", "q3"]);
+    assert_eq!(session.queued("q1", 1).unwrap().text, "two");
+    let on_its_way = session.edit_queued("q1", 1, "changed").unwrap_err();
+    assert!(
+        matches!(on_its_way, crate::queue::QueueError::Gone(_)),
+        "{on_its_way}"
+    );
+    // Place 1 as listed: right behind the message on its way.
+    session.move_queued("q3", 1, 1).unwrap();
+    assert_eq!(listed(&session), ["q1", "q3", "q2"]);
+    drop(exit);
+    until(
+        &events,
+        |e| matches!(e, Event::UserMessage { text } if text == "two"),
+    );
+    assert_eq!(listed(&session), ["q3", "q2"]);
+}
+
+// A full queue took one more message while a relaunch sent its first: a
+// failed relaunch put it back as the 65th, which a restart cut.
+#[test]
+fn the_message_on_its_way_counts_against_a_full_queue() {
+    let fake = FakeBackend::new("fake");
+    let session = Arc::new(on(&fake, None));
+    let events = session.subscribe();
+    session.send("one").unwrap();
+    for n in 0..crate::queue::MAX_QUEUED {
+        session.send(&format!("queued {n}")).unwrap();
+    }
+    session.set_effort("high").unwrap();
+    let first = fake.handles()[0].clone();
+    // The relaunch cannot start `claude`.
+    fake.fail_spawn(Some("no claude"));
+    let other = {
+        // The relaunch waits for this; so does another window's message.
+        let _held = session.transition();
+        first.emit(turn_ended());
+        until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+        assert_eq!(listed(&session).len(), crate::queue::MAX_QUEUED);
+        let session = Arc::clone(&session);
+        let other = std::thread::spawn(move || session.send("one too many"));
+        std::thread::sleep(Duration::from_millis(100));
+        other
+    };
+    // Whichever goes first, the message on its way still counts.
+    let _ = other.join().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while session.snapshot().status.busy {
+        assert!(Instant::now() < deadline, "the relaunch never ended");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let ids = listed(&session);
+    assert_eq!(ids.len(), crate::queue::MAX_QUEUED, "{ids:?}");
+    assert_eq!(ids[0], "q1");
+}
+
 #[test]
 fn interrupt_model_and_mode_go_to_the_running_driver() {
     let fake = FakeBackend::new("fake");

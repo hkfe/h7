@@ -1,6 +1,7 @@
 //! What each request does. Every request gets exactly one reply, sent
 //! through the connection.
 
+use std::cell::Cell;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -70,12 +71,20 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
             attachments,
             ..
         } => match images(attachments.unwrap_or_default()) {
-            // Kept: a `sessions.list` right after lists the message if
-            // it was queued, and a crash after the reply does not lose it.
-            Ok(images) => kept(
-                hub,
-                with_session(hub, &session_id, |s| s.send_with(&text, &images)),
-            ),
+            // A `sessions.list` right after lists the message if it was
+            // queued, and a queued one is kept before the reply, so a
+            // crash after it does not lose it. One sent at once is
+            // Claude's: nothing to keep first.
+            Ok(images) => kept(hub, &session_id, || {
+                let queued = Cell::new(false);
+                let sent = with_session(hub, &session_id, |s| {
+                    let before = s.snapshot().queue_next;
+                    let sent = s.send_with(&text, &images);
+                    queued.set(s.snapshot().queue_next != before);
+                    sent
+                });
+                (sent, queued.get())
+            }),
             Err(failure) => Err(failure),
         },
         ClientMessage::SessionApprove {
@@ -156,7 +165,12 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
             rev,
             op,
             ..
-        } => kept(hub, queue_change(hub, &session_id, &item, rev, op)),
+        } => {
+            let changes = !matches!(op, QueueOp::Get);
+            kept(hub, &session_id, || {
+                (queue_change(hub, &session_id, &item, rev, op), changes)
+            })
+        }
         ClientMessage::SessionSetModel {
             session_id, model, ..
         } => settled(hub, with_session(hub, &session_id, |s| s.set_model(&model))),
@@ -198,7 +212,7 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
         ClientMessage::UiReply { ui_id, value, .. } => {
             match hub.plugins.reply(ui_id.clone(), value) {
                 Some(shown) => {
-                    hub.settle();
+                    plugins_ran(hub);
                     hub.deliver(Some(conn), shown);
                     Ok(json!({}))
                 }
@@ -340,17 +354,38 @@ fn settled(
     result
 }
 
-/// [`settled`], and what it changed is kept for the next server before
-/// the reply: a queue change a window was told of survives a crash (a
-/// message withdrawn does not come back, an id or rev told is not given
-/// again).
+/// [`settled`] for a change to thread `session_id`'s queue (`run`, true
+/// with its result if it changed it), kept for the next server first:
+/// before the reply, and before any window hears of it (see
+/// [`Hub::keeping`]). So a queue change a window was told of survives a
+/// crash: a message withdrawn does not come back, an id or rev told is
+/// not given again. A write that fails is tried once more; if that fails
+/// too, the change stands (it was made) and is answered, logged as not
+/// kept.
 fn kept(
     hub: &Hub,
-    result: Result<serde_json::Value, Failure>,
+    session_id: &str,
+    run: impl FnOnce() -> (Result<serde_json::Value, Failure>, bool),
 ) -> Result<serde_json::Value, Failure> {
+    let result = {
+        let keeping = hub.keeping(session_id);
+        let _alone = (keeping.as_deref()).map(|k| k.write().unwrap_or_else(|p| p.into_inner()));
+        let (result, changed) = run();
+        if changed && !hub.save() {
+            hub.save();
+        }
+        result
+    };
     hub.settle();
-    hub.save();
     result
+}
+
+/// After plugin code ran for a request: what it changed is kept (a
+/// message it queued with `ctx.session:send()`, say) and in the thread
+/// list before the reply, as for a window's own change (see [`kept`]).
+fn plugins_ran(hub: &Hub) {
+    hub.save();
+    hub.settle();
 }
 
 fn with_session(
@@ -509,7 +544,7 @@ fn run_command(
         return Ok(json!(CommandRunResult { handled: true }));
     }
     let call = hub.plugins.run(cwd, name.clone(), args, session, conn.id);
-    hub.settle();
+    plugins_ran(hub);
     let handled = answered(hub, conn, call, || format!("/{name}"))?;
     Ok(json!(CommandRunResult { handled }))
 }
@@ -769,7 +804,7 @@ fn ui_key(
     key.session = session;
     let name = key.key.clone();
     let call = hub.plugins.key(key);
-    hub.settle();
+    plugins_ran(hub);
     let handled = answered(hub, conn, call, || format!("key {name}"))?;
     Ok(json!(UiKeyResult { handled }))
 }

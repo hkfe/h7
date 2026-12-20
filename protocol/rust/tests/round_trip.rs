@@ -1242,6 +1242,7 @@ fn the_queue_its_changes_and_its_items() {
                 text: "after this".into(),
                 images: 0,
                 cut: false,
+                waits: false,
             },
             Queued {
                 id: "q3".into(),
@@ -1249,6 +1250,7 @@ fn the_queue_its_changes_and_its_items() {
                 text: "see the picture".into(),
                 images: 2,
                 cut: true,
+                waits: true,
             },
         ],
         ..SessionInfo::default()
@@ -1258,7 +1260,8 @@ fn the_queue_its_changes_and_its_items() {
         json!({"session_id":"s1","rev":0,"title":"","pinned":false,"cwd":"/w",
                "mode":"default","busy":false,"waiting":false,"attached_clients":0,
                "queued":[{"id":"q1","rev":2,"text":"after this"},
-                         {"id":"q3","rev":1,"text":"see the picture","images":2,"cut":true}]}),
+                         {"id":"q3","rev":1,"text":"see the picture","images":2,"cut":true,
+                          "waits":true}]}),
     );
     // A record from a server before the queue has none.
     let old: SessionInfo = serde_json::from_value(json!({"session_id":"s1","cwd":"/w",

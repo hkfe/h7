@@ -680,6 +680,9 @@ export class MockServer {
       s.info.busy = true
       this.listQueue(s)
       void this.runTurn(s, next.text)
+    } else {
+      // Idle, at a higher rev than any that said busy.
+      this.update(s, { busy: false })
     }
   }
 }

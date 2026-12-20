@@ -135,6 +135,7 @@ export type Queued = {
   text: string,
   images?: number,
   cut?: boolean,
+  waits?: boolean,
 };
 
 export type Command = {

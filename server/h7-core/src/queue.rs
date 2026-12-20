@@ -241,6 +241,12 @@ impl Queue {
         self.going.contains(id)
     }
 
+    /// Whether item `id` waits for a "send now": the queue is paused and
+    /// it was not queued since.
+    pub fn waits(&self, id: &str) -> bool {
+        self.paused && !self.going.contains(id)
+    }
+
     /// The number the next item's id gets: kept, so a restart does not
     /// give an id again.
     pub fn next(&self) -> u64 {

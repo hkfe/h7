@@ -92,8 +92,10 @@ fn h7_history_key(dir: &Path) -> String {
         .collect()
 }
 
+/// `path` as a TOML string: a JSON string is one, escapes and all (a
+/// path may hold a quote: O'Neil).
 fn toml_string(path: &Path) -> String {
-    format!("'{}'", path.display())
+    serde_json::to_string(&path.to_string_lossy()).unwrap()
 }
 
 fn until(events: &Receiver<Event>, stop: impl Fn(&Event) -> bool) -> Vec<Event> {
@@ -1130,7 +1132,9 @@ fn kept_item(id: &str, text: &str) -> h7_core::QueuedItem {
 // as if it were gone, while it waited in the queue again.
 #[test]
 fn send_now_that_cannot_start_claude_says_so_and_keeps_the_message() {
-    let world = World::running(&std::env::temp_dir().join("no-such-claude.exe"));
+    // In a folder of its own: nothing there by that name.
+    let missing = tempfile::tempdir().unwrap();
+    let world = World::running(&missing.path().join("no-such-claude.exe"));
     let dir = world.folder("queue_unsent", "approval_allow.jsonl");
     let session = world.core.open(Open::New(dir)).unwrap();
     session.set_queue(vec![kept_item("q3", "kept")], 0);

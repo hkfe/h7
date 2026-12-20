@@ -735,6 +735,36 @@ test("the mock's record says busy at the rev that starts a queued turn", async (
   }
 })
 
+// The mock said busy in the record that started a queued turn, but no
+// later rev said idle once that turn ended.
+test("the mock's record says idle after the last queued turn", async () => {
+  const { address, server } = await mock()
+  const client = await Client.connect(address)
+  let record: SessionInfo | undefined
+  client.onEvent((m) => {
+    if (m.event.kind === "session_updated") record = m.event.session
+  })
+  try {
+    const { session } = await client.request({ type: "session.open", cwd: "/work/demo" })
+    const id = session.session_id
+    await client.request({ type: "session.send", session_id: id, text: "slow" })
+    await waitFor(() => record?.busy === true, "the turn to start")
+    await client.request({ type: "session.send", session_id: id, text: "slow again" })
+    await waitFor(() => record?.queued !== undefined, "the queued record")
+    await client.request({ type: "session.interrupt", session_id: id })
+    await waitFor(() => record?.queued === undefined, "the queued turn to start")
+    const busy = record!.rev!
+    await client.request({ type: "session.interrupt", session_id: id })
+    await waitFor(() => record?.busy === false, "the idle record")
+    expect(record!.rev!).toBeGreaterThan(busy)
+    const { sessions } = await client.request({ type: "sessions.list" })
+    expect(sessions.find((s) => s.session_id === id)!.busy).toBe(false)
+  } finally {
+    client.close()
+    await server.close()
+  }
+})
+
 // The mock took edits, and queued messages, too large to read back in
 // one line, which the server refuses.
 test("the mock refuses a queued message or edit too large to read back, as the server does", async () => {

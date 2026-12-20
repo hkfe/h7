@@ -111,6 +111,12 @@ pub struct Queued {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(test, ts(as = "Option<bool>", optional))]
     pub cut: bool,
+    /// The queue waits (kept across a restart, or Claude stopped or
+    /// could not take a message): no turn's end sends this one until a
+    /// `send_now` (of any item) lets the queue go on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(test, ts(as = "Option<bool>", optional))]
+    pub waits: bool,
 }
 
 fn is_zero(n: &u32) -> bool {
