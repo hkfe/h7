@@ -2882,3 +2882,133 @@ test("an image dropped as keys while a thread opens is attached, though the swit
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test("keys paste detection holds when a thread does not open answer no card of the thread shown", async () => {
+  for (const draft of ["", "mine"]) {
+    const { app, approvals, hold, held, end, advance } = fake()
+    await app.openSession("s2")
+    await app.openSession("s1")
+    if (draft) type(app, draft)
+    app.cards.push(approval())
+    app.changed()
+    advance(GUARD_MS)
+    end("s2", false)
+    hold.holdOpen = true
+    const opening = app.openSession("s2").catch(() => {})
+    app.input(char("y"))
+    held.opens.shift()!()
+    await opening
+    expect(app.session?.session_id).toBe("s1")
+    advance(100)
+    app.tick()
+    press(app, "enter")
+    await Bun.sleep(5)
+    expect(approvals).toEqual([])
+    expect(app.guardLeft()).toBeGreaterThan(0)
+    expect(app.composer.text()).toBe(draft)
+  }
+})
+
+test("the thread shown asked for again by chat and then by id keeps what came while the connection was away", async () => {
+  const { app, hold, held, emit, transcripts, busy } = fake()
+  transcripts.s1 = [user("first")]
+  busy.add("s1")
+  await app.openSession("s1")
+  hold.holdOpen = true
+  const toS2 = app.openSession("s2")
+  const byChat = app.open("c-s1")
+  await waitFor(() => held.opens.length === 2, "both opens")
+  const byId = app.openSession("s1")
+  await waitFor(() => held.opens.length === 3, "the third open")
+  held.opens.shift()!()
+  await toS2
+  // While the connection is on s2, s1 asks; its transcript has it once s1 is opened again.
+  transcripts.s1 = [user("first"), { kind: "approval_needed", request_id: "p1", tool: "Bash", input: { command: "ls" } }]
+  held.opens.shift()!()
+  await byChat
+  emit("s1", { kind: "approval_needed", request_id: "p2", tool: "Bash", input: { command: "pwd" } })
+  held.opens.shift()!()
+  await byId
+  expect(app.session?.session_id).toBe("s1")
+  expect(app.cards.map((card) => (card.kind === "approval" ? card.requestId : ""))).toEqual(["p1", "p2"])
+})
+
+test("a split paste whose start alone names an image, but whole does not, goes in as text", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "h7-drop-"))
+  try {
+    const path = join(dir, "shot.png")
+    writeFileSync(path, new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]))
+    for (const where of ["asked", "left"]) {
+      const { app, hold, held, advance } = fake()
+      await app.openSession("s2")
+      await app.openSession("s1")
+      if (where === "asked") {
+        hold.holdOpen = true
+        const opening = app.openSession("s2")
+        for (const c of path) app.input(char(c))
+        held.opens.shift()!()
+        await opening
+      } else {
+        for (const c of path) app.input(char(c))
+        await app.openSession("s2")
+      }
+      for (const c of " is the old one") app.input(char(c))
+      advance(1000)
+      app.tick()
+      if (where === "left") await app.openSession("s1")
+      expect(app.composer.images()).toEqual([])
+      expect(app.composer.text()).toBe(`${path} is the old one`)
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("a sent message recalled with Up while a thread opens gives way to that thread's draft", async () => {
+  const { app, sends, hold, held } = fake()
+  await app.openSession("s2")
+  type(app, "for s2")
+  await app.openSession("s1")
+  type(app, "sent one")
+  press(app, "enter")
+  await waitFor(() => sends.length === 1, "the send")
+  sends[0]!.settle()
+  hold.holdOpen = true
+  const opening = app.openSession("s2")
+  press(app, "up")
+  expect(app.composer.text()).toBe("sent one")
+  held.opens.shift()!()
+  await opening
+  expect(app.session?.session_id).toBe("s2")
+  expect(app.composer.text()).toBe("for s2")
+  expect(notices(app)).toEqual([])
+})
+
+test("what is set aside for a stored chat that did not open is named by that chat", async () => {
+  const { app, hold, held, end } = fake()
+  await app.openSession("s2")
+  await app.openSession("s1")
+  end("s2", false)
+  hold.holdOpen = true
+  const opening = app.open("c-s2").catch(() => {})
+  await waitFor(() => held.opens.length === 1, "the open")
+  type(app, "for that chat")
+  held.opens.shift()!()
+  await opening
+  expect(app.draft()).toBe("[/w/s2]\nfor that chat")
+})
+
+test("a notice after a thought cut off stays before the messages that came after it", async () => {
+  const { app, transcripts, emit } = fake()
+  transcripts.s1 = [user("first")]
+  await app.openSession("s1")
+  emit("s1", { kind: "thinking_delta", text: "hmm" } as Event)
+  emit("s1", user("second"))
+  app.notice("a note")
+  await app.openSession("s2")
+  // The server keeps no thought cut off short.
+  transcripts.s1 = [user("first"), user("second"), user("third")]
+  await app.openSession("s1")
+  const order = app.transcript.items.map((item) => (item.kind === "user" || item.kind === "notice" ? item.text : item.kind))
+  expect(order).toEqual(["first", "second", "a note", "third"])
+})

@@ -272,10 +272,24 @@ export class Transcript {
   /**
    * Puts back what `ownItems` took from this chat shown before: each after
    * as many of the server's items as it followed, so the items and rows
-   * before a spot are the same as they were.
+   * before a spot are the same as they were. `was`: the server's items'
+   * marks then (see `marks`): one the replay lacks (the server keeps no
+   * thought cut off short) is not counted, so what came after it stays after.
    */
-  putOwn(kept: { after: number; item: Item }[]) {
+  putOwn(kept: { after: number; item: Item }[], was?: string[]) {
     if (kept.length === 0) return
+    if (was) {
+      const now = this.marks()
+      // How many of the first `n` items then are still there.
+      const still = [0]
+      let j = 0
+      for (const mark of was) {
+        const there = j < now.length && markKind(now[j]!) === markKind(mark)
+        if (there) j++
+        still.push(still.at(-1)! + (there ? 1 : 0))
+      }
+      kept = kept.map(({ after, item }) => ({ after: after < still.length ? still[after]! : after - was.length + still.at(-1)!, item }))
+    }
     const out: Item[] = []
     let server = 0
     let k = 0

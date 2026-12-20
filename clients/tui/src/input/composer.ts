@@ -412,13 +412,14 @@ export class Composer {
     return { text, images }
   }
 
-  /** Inserts an image as `[Image #N]`, numbered after the message's others. */
-  attach(image: Image) {
+  /** Inserts an image as `[Image #N]`, numbered after the message's others; returns that label. */
+  attach(image: Image): string {
     let n = 1
     while (this._text.includes(`[Image #${n}]`) || this.pastes.some((p) => p.label === `[Image #${n}]`)) n++
     const label = `[Image #${n}]`
     this.pastes.push({ label, image })
     this.insert(label)
+    return label
   }
 
   /** The images in the text now. */
