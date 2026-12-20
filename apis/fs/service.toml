@@ -13,7 +13,9 @@ primitive = "h7.fs in server/h7-lua/src/api.rs (exists: read-only, 1 MiB); write
 #               root, /) adds nothing for a plugin whose tier may not use
 #               $home (token_tiers): it would reach ~/.ssh, the shell
 #               profiles and the Startup folder. Fs.d.luau says the same.
-#   $data       the plugin's own data folder (<home>/plugin-data/<name>)
+#   $data       the plugin's own folder (<home>/plugin-data/<name>/files);
+#               Storage's store.json and purge markers sit outside it, and
+#               Fs files do not count against the [storage] quota
 #   $home       the user's home folder
 # Either may be declared alone, so each has its own clause.
 # token_tiers: the tiers that may use a token (spec 9.2). $home is refused

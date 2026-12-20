@@ -809,6 +809,51 @@ class LayoutTest(unittest.TestCase):
         self.assertIn("--- h7/fs_denied outside write, and on the paths the header lists.",
                       tags("fs/Fs.d.luau", "declare extern type Fs with")["Write"])
 
+    def test_fs_refuses_network_paths_from_their_text(self):
+        # v1 readable() refuses non-drive prefixes: resolving \\host\share
+        # would send the user's credentials to that computer.
+        self.assertIn("matches!(prefix.kind(), Prefix::Disk(_))",
+                      (ROOT / "server" / "h7-lua" / "src" / "api.rs").read_text(encoding="utf-8"))
+        def flat(rel: str) -> str:
+            text = (APIS / rel).read_text(encoding="utf-8")
+            return " ".join(line.removeprefix("--").strip() for line in text.splitlines() if line.startswith("--"))
+        fs = flat("fs/Fs.d.luau")
+        for words in ("a network share (\\\\server\\share\\...), a device path (\\\\?\\, \\\\.\\) or a drive-relative path (C:x)",
+                      "decided from the text before any file call",
+                      "under a $workspace folder that is itself such a path"):
+            self.assertIn(words, fs)
+        self.assertIn("refused from its text, before any file or git call", flat("git/Git.d.luau"))
+        self.assertIn("gives nil from its text, before any file call", flat("workspace/Workspace.d.luau"))
+
+    def test_fs_read_cannot_see_more_than_history(self):
+        # read = ["$home"] is only sensitive; chats and sign-ins stay behind
+        # History (powerful) and Secrets.
+        header = " ".join(line.removeprefix("--").strip()
+                          for line in (APIS / "fs" / "Fs.d.luau").read_text(encoding="utf-8").splitlines()
+                          if line.startswith("--"))
+        for words in ("Read, Exists and List never look, whatever read lists,",
+                      "H7's home (<home>: secrets.toml, run/, other plugins' plugin-data), except the plugin's own $data",
+                      "~/.claude/projects/, ~/.claude/.credentials.json and ~/.claude.json",
+                      "CLAUDE_CONFIG_DIR", "~/.codex/sessions/ and ~/.codex/auth.json (or under CODEX_HOME)",
+                      "Chats are read through History (powerful), not through Fs."):
+            self.assertIn(words, header)
+        meta = tomllib.loads((APIS / "history" / "service.toml").read_text(encoding="utf-8"))
+        self.assertEqual(meta["sensitivity"], "powerful")
+
+    def test_fs_data_is_not_the_storage_folder(self):
+        # store.rs keeps store.json and .purge in <home>/plugin-data/<name>.
+        store = (ROOT / "server" / "h7-lua" / "src" / "store.rs").read_text(encoding="utf-8")
+        self.assertIn('dir.join("store.json")', store)
+        self.assertIn('dir.join(".purge")', store)
+        toml = (APIS / "fs" / "service.toml").read_text(encoding="utf-8")
+        self.assertIn("(<home>/plugin-data/<name>/files)", toml)
+        self.assertIn("do not count against the [storage] quota", " ".join(l.lstrip("#").strip() for l in toml.splitlines()))
+        header = " ".join(line.removeprefix("--").strip()
+                          for line in (APIS / "fs" / "Fs.d.luau").read_text(encoding="utf-8").splitlines()
+                          if line.startswith("--"))
+        self.assertIn("$data is <home>/plugin-data/<name>/files: Storage keeps store.json and its purge markers one level up",
+                      header)
+
     def test_surface_keys_never_take_reserved_keys(self):
         # Input:Map and Plugins:Rebind refuse them; surfaces do too, and a
         # saver's any-key still lets quit and interrupt run.
@@ -1529,6 +1574,10 @@ class BundleTest(unittest.TestCase):
         self.assertIn("--- The URL that answered, after redirects.", response)
         self.assertIn("Url: string,", response)
         self.assertIn("h7/net_too_large", " ".join(block("net/Net.d.luau", "declare extern type Net with")))
+        # v1 parity: http.rs takes HEAD too.
+        self.assertIn("GET, POST, PUT, PATCH, DELETE or HEAD", rust)
+        self.assertIn('Method: ("GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD")?,', request)
+        self.assertIn("A HEAD response has an empty Body.", request)
 
     def test_mocks_can_stub_failures(self):
         # A plugin must handle a missing gh or a dead host; tests must be
@@ -1539,7 +1588,7 @@ class BundleTest(unittest.TestCase):
                       "An unstubbed program fails with h7/exec_not_found.",
                       "Exec:Has is true only for a stubbed program whose stub is not h7/exec_not_found.",
                       "response: { Status: number, Body: string, Headers: { [string]: string }? } | H7Error,",
-                      'method: ("GET" | "POST" | "PUT" | "PATCH" | "DELETE")?',
+                      'method: ("GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD")?',
                       "An unstubbed url fails with h7/net_failed."):
             self.assertIn(words, flat)
 

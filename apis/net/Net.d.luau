@@ -5,7 +5,8 @@
 --- @since 2.0
 export type Request = {
 	Url: string,
-	Method: ("GET" | "POST" | "PUT" | "PATCH" | "DELETE")?,
+	--- Default GET. A HEAD response has an empty Body.
+	Method: ("GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD")?,
 	--- A Secret is accepted as a header value, for the hosts its setting allows.
 	--- Read-only, so a typed { [string]: string } map is accepted too.
 	Headers: { read [string]: string | Secret }?,

@@ -7,7 +7,10 @@
 -- user's home or a folder holding it adds nothing, as in Fs.d.luau.
 -- Outside it Watch and Status give nil, and Worktrees and the write calls
 -- fail with h7/git_denied. A Session is always in it, unless its thread
--- runs in such a home folder and the tier may not use $home.
+-- runs in such a home folder and the tier may not use $home. As in Fs, a
+-- network share, device or drive-relative path on Windows is refused from
+-- its text, before any file or git call, unless it is under a $workspace
+-- folder that is itself such a path.
 
 --- @since 2.0
 export type GitStatus = {

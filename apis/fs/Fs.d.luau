@@ -1,12 +1,18 @@
 --!strict
--- Fs: files under the paths plugin.toml lists. H7's secrets.toml is never
--- readable. Paths are compared after resolving . and .. and symlinks: the
--- check runs on the real path of the deepest parent that exists, with the
--- rest of the path added to it. Names are compared ignoring case on Windows
+-- Fs: files under the paths plugin.toml lists, less the ones below. Paths
+-- are compared after resolving . and .. and symlinks: the check runs on
+-- the real path of the deepest parent that exists, with the rest of the
+-- path added to it. Names are compared ignoring case on Windows
 -- and macOS, so .Claude/ and .GIT are the same as .claude/ and .git. On
 -- Windows a name ending in a dot or a space, or a ':' anywhere after the
 -- drive (an alternate stream), fails with h7/fs_denied; an 8.3 short name
 -- (PROGRA~1) is resolved to its long name before the check.
+--
+-- On Windows a network share (\\server\share\...), a device path (\\?\,
+-- \\.\) or a drive-relative path (C:x) fails with h7/fs_denied, decided
+-- from the text before any file call: resolving such a path would connect
+-- to that computer with the user's credentials. The one exception is a
+-- path under a $workspace folder that is itself such a path.
 --
 -- $workspace is every folder a thread runs in, and below. A thread folder
 -- that is the user's home or holds it (C:\Users, a drive root, /) adds
@@ -14,6 +20,22 @@
 -- 9.2; Community): that would reach ~/.ssh, the shell profiles and the
 -- Startup folder, which the list below does not cover. Git and Workspace
 -- use this same $workspace.
+--
+-- $data is <home>/plugin-data/<name>/files: Storage keeps store.json and
+-- its purge markers one level up, out of Fs's reach, so Fs cannot get
+-- around Storage's quota or schema. Fs files do not count against the
+-- [storage] quota.
+--
+-- Read, Exists and List never look, whatever read lists, at files that
+-- hold other plugins' data, chats or sign-ins (Exists gives false, Read
+-- and List nil; Fs:Write is refused there too):
+--   - H7's home (<home>: secrets.toml, run/, other plugins' plugin-data),
+--     except the plugin's own $data;
+--   - each backend's chat history and sign-in files: claude's
+--     ~/.claude/projects/, ~/.claude/.credentials.json and ~/.claude.json
+--     (or the same under CLAUDE_CONFIG_DIR when it is set); codex's
+--     ~/.codex/sessions/ and ~/.codex/auth.json (or under CODEX_HOME).
+-- Chats are read through History (powerful), not through Fs.
 --
 -- Write never writes, whatever write lists, to a path that would get a
 -- plugin past the approval gate (spec 9.4) or run code later:
@@ -37,7 +59,8 @@
 export type DirEntry = { Name: string, Dir: boolean, Size: number }
 
 declare extern type Fs with
-	--- A UTF-8 file of at most 1 MiB, or nil.
+	--- A UTF-8 file of at most 1 MiB, or nil (also outside read and on the
+	--- paths the header refuses).
 	--- @scope read
 	--- @since 2.0
 	function Read(self, path: string): string?

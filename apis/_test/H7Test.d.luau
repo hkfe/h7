@@ -117,7 +117,7 @@ export type NetMock = {
 		self: NetMock,
 		url: string,
 		response: { Status: number, Body: string, Headers: { [string]: string }? } | H7Error,
-		method: ("GET" | "POST" | "PUT" | "PATCH" | "DELETE")?
+		method: ("GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD")?
 	) -> (),
 	Calls: { Request },
 }

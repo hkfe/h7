@@ -1,6 +1,9 @@
 --!strict
 -- Workspace: folders as H7 sees them. One instance of a plugin serves every
--- folder; this is how it tells them apart.
+-- folder; this is how it tells them apart. $workspace and path checks are
+-- Fs's (see Fs.d.luau): on Windows a network share, device or
+-- drive-relative path gives nil from its text, before any file call,
+-- unless it is under a $workspace folder that is itself such a path.
 
 --- @since 2.0
 export type Folder = {
