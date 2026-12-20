@@ -75,6 +75,14 @@ CASE = {
     ".rs": "\n#[test]\nfn works() {}\n",
     ".ts": JS_CASE, ".tsx": JS_CASE, ".js": JS_CASE, ".mjs": JS_CASE,
 }
+# A scenario's step (not added to manifests and other TOML files).
+STEP = '\n[[step]]\nsend = { type = "hello" }\n'
+
+
+def case_for(path):
+    if path.endswith(".toml"):
+        return STEP if path.startswith(coverage.SCENARIOS) else ""
+    return CASE.get(Path(path).suffix, "")
 
 
 class Repo:
@@ -88,7 +96,7 @@ class Repo:
         (self.root / "qa" / "parity" / "ledger.toml").write_text(textwrap.dedent(ledger), encoding="utf-8")
         files = {"Cargo.toml": WORKSPACE, **(files or {})}
         for path, text in files.items():
-            self.write(path, text + (CASE.get(Path(path).suffix, "") if cases else ""))
+            self.write(path, text + (case_for(path) if cases else ""))
 
     def write(self, path, text):
         p = self.root / path
@@ -298,8 +306,16 @@ class FindTestsTest(RepoCase):
                                               "    #[test]\n    fn t() {}\n}\n",
         }
         self.assertEqual(self.repo(files=files, cases=False).tests(), {})
-        # A scenario is a test by itself.
-        repo = self.repo(files={"qa/scenarios/smoke/a.toml": f"# {MARK} P-GIT-01\n"}, cases=False)
+        # A scenario is a test when it has a step: h7-qa runs one with
+        # none green, checking nothing.
+        files = {
+            "qa/scenarios/smoke/a.toml": f'# {MARK} P-GIT-01\nname = "pending"\n',
+            "qa/scenarios/smoke/b.toml": f'# {MARK} P-GIT-01\nname = "pending"\nstep = []\n',
+            "qa/scenarios/smoke/c.toml": f'# {MARK} P-GIT-01\nname = "x"\n[[step]]\n',
+            "qa/scenarios/smoke/d.toml": f'# {MARK} P-GIT-01\nname = \n',
+        }
+        self.assertEqual(self.repo(files=files, cases=False).tests(), {})
+        repo = self.repo(files={"qa/scenarios/smoke/a.toml": f"# {MARK} P-GIT-01\n{STEP}"}, cases=False)
         self.assertEqual(repo.tests(), {"P-GIT-01": ["qa/scenarios/smoke/a.toml"]})
 
     def test_a_skipped_test_is_not_a_test(self):
@@ -342,12 +358,140 @@ class FindTestsTest(RepoCase):
             "tools/test_a.py": f"# {MARK} P-GIT-01\nclass T(\n    unittest.TestCase,\n):\n    @unittest.skipIf(False, \"\")\n"
                                "    def test_x(self):\n        pass\n",
             # A skipped suite beside one that runs.
-            "clients/tui/src/b.test.ts": f"// {MARK} P-GIT-01\ndescribe.skip(\"s\", () => {{ test(\"x\", () => {{}}); }});\n"
+            "clients/tui/src/b.test.ts": f"describe.skip(\"s\", () => {{ test(\"x\", () => {{}}); }});\n"
+                                         f"// {MARK} P-GIT-01\n"
                                          "describe(\"t\", () => {\n  test.if(true)(\"y\", () => {});\n});\n",
         }
         self.assertEqual(sorted(self.repo(files=files, cases=False).tests()["P-GIT-01"]),
                          ["clients/tui/src/a.test.ts", "clients/tui/src/b.test.ts", "server/h7-api/tests/a.rs",
                           "tools/test_a.py"])
+
+    def test_a_marker_on_a_skipped_test_does_not_count(self):
+        # A marker inside a skipped case, or in the comments right above
+        # it, names that case, even when the file has another that runs.
+        files = {
+            "clients/tui/src/a.test.ts": "test(\"runs\", () => {});\n\n"
+                                         f"describe.skip(\"s\", () => {{\n  // {MARK} P-GIT-01\n  test(\"x\", () => {{}});\n}});\n"
+                                         f"// {MARK} P-GIT-02\n// why\ntest.skip(\"y\", () => {{}});\n",
+            "server/h7-api/tests/a.rs": "#[test]\nfn runs() {}\n\n"
+                                        f"// {MARK} P-GIT-01\n#[test]\n#[ignore]\nfn later() {{}}\n\n"
+                                        f"#[test]\n#[ignore = \"slow\"]\nfn slow() {{\n    // {MARK} P-GIT-02\n}}\n",
+            "server/h7-api/src/lib.rs": "#[cfg(test)]\nmod tests {\n    #[test]\n    fn runs() {}\n\n"
+                                        f"    /// Later.\n    // {MARK} P-GIT-01\n    #[ignore]\n    #[test]\n    fn t() {{}}\n}}\n",
+            "tools/test_a.py": "import unittest\n\n\nclass A(unittest.TestCase):\n    def test_runs(self):\n        pass\n\n"
+                               f"    # {MARK} P-GIT-01\n    @unittest.skip(\"later\")\n    def test_x(self):\n        pass\n\n\n"
+                               f"@unittest.skip(\"later\")\nclass B(unittest.TestCase):\n    def test_y(self):\n"
+                               f"        # {MARK} P-GIT-02\n        pass\n\n\n"
+                               f"if __name__ == \"__main__\":\n    # {MARK} P-SAVER-01\n    unittest.main()\n",
+            "server/h7-api/Cargo.toml": CRATE,
+        }
+        self.assertEqual(self.repo(files=files, cases=False).tests(), {})
+        # A marker for the file, or above a case that runs, still counts.
+        files = {
+            "clients/tui/src/a.test.ts": f"// {MARK} P-GIT-01\n\ntest.skip(\"x\", () => {{}});\n"
+                                         f"// {MARK} P-GIT-02\ntest(\"y\", () => {{}});\n",
+            "server/h7-api/tests/a.rs": f"// {MARK} P-GIT-01\n\n#[test]\n#[ignore]\nfn later() {{}}\n\n"
+                                        f"// {MARK} P-GIT-02\n#[test]\nfn runs() {{}}\n",
+            "tools/test_a.py": f"# {MARK} P-GIT-01\nimport unittest\n\n\nclass A(unittest.TestCase):\n"
+                               f"    @unittest.skip(\"later\")\n    def test_x(self):\n        pass\n\n"
+                               f"    # {MARK} P-GIT-02\n    def test_y(self):\n        pass\n",
+            "server/h7-api/Cargo.toml": CRATE,
+        }
+        self.assertEqual(self.repo(files=files, cases=False).tests(), {
+            "P-GIT-01": ["clients/tui/src/a.test.ts", "server/h7-api/tests/a.rs", "tools/test_a.py"],
+            "P-GIT-02": ["clients/tui/src/a.test.ts", "server/h7-api/tests/a.rs", "tools/test_a.py"],
+        })
+
+    def test_python_classes_as_unittest_finds_them(self):
+        # A class in the `if __name__ == "__main__":` block is never
+        # loaded; one that inherits TestCase through a class of the same
+        # module is.
+        files = {"tools/test_a.py": f"# {MARK} P-GIT-01\nimport unittest\n\nif __name__ == \"__main__\":\n"
+                                    "    class T(unittest.TestCase):\n        def test_x(self):\n            pass\n"
+                                    "else:\n    pass\n"}
+        self.assertEqual(self.repo(files=files, cases=False).tests(), {})
+        files = {
+            "tools/test_a.py": f"# {MARK} P-GIT-01\nimport unittest\n\n\nclass Base(unittest.TestCase):\n    pass\n\n\n"
+                               "class Mid(Base):\n    pass\n\n\nclass T(Mid):\n    def test_x(self):\n        pass\n",
+            # A main guard written the other way round, a class in its else.
+            "tools/test_b.py": f"# {MARK} P-GIT-01\nimport unittest\n\nif \"__main__\" == __name__:\n    unittest.main()\n"
+                               "else:\n    class T(unittest.TestCase):\n        def test_x(self):\n            pass\n",
+            # Bases that loop do not hang it.
+            "tools/test_c.py": f"# {MARK} P-GIT-02\nclass A(B):\n    def test_x(self):\n        pass\n\n\n"
+                               "class B(A):\n    pass\n",
+        }
+        self.assertEqual(self.repo(files=files, cases=False).tests(),
+                         {"P-GIT-01": ["tools/test_a.py", "tools/test_b.py"]})
+
+    def test_rust_tests_a_cfg_removes_do_not_count(self):
+        # Features: the crate's default ones are on in CI's test builds,
+        # others are off. A platform cfg is on for some runner.
+        manifest = CRATE + '\n[features]\ndefault = ["discord"]\ndiscord = ["dep:d", "rich"]\nrich = []\nslow = []\n'
+        files = {
+            "server/h7-api/Cargo.toml": manifest,
+            "server/h7-api/tests/presence.rs": f'#![cfg(feature = "discord")]\n// {MARK} P-GIT-01\n#[test]\nfn t() {{}}\n',
+            "server/h7-api/tests/rich.rs": f'#![cfg(all(feature = "rich", unix))]\n// {MARK} P-GIT-02\n#[test]\nfn t() {{}}\n',
+            "server/h7-api/tests/os.rs": f'// {MARK} P-SAVER-01\n#[cfg(any(windows, target_os = "macos"))]\n#[test]\nfn t() {{}}\n',
+            "server/h7-api/tests/slow.rs": f'#![cfg(feature = "slow")]\n// {MARK} P-NOTIFY-01\n#[test]\nfn t() {{}}\n',
+            "server/h7-api/tests/fns.rs": "#[test]\nfn runs() {}\n\n"
+                                          f'// {MARK} P-NOTIFY-02\n#[cfg(feature = "slow")]\n#[test]\nfn t() {{}}\n\n'
+                                          f'#[cfg(not(feature = "discord"))]\n#[test]\nfn u() {{\n    // {MARK} P-NOTIFY-03\n}}\n',
+            "server/h7-api/tests/mods.rs": f'mod off;\n#[cfg(feature = "slow")]\nmod gated;\nmod inner {{\n'
+                                           f'    #![cfg(feature = "slow")]\n    // {MARK} P-NOTIFY-04\n    #[test]\n    fn t() {{}}\n}}\n'
+                                           "#[test]\nfn runs() {}\n",
+            "server/h7-api/tests/mods/off.rs": f'#![cfg(feature = "slow")]\n// {MARK} P-NOTIFY-05\n#[test]\nfn t() {{}}\n',
+            "server/h7-api/tests/mods/gated.rs": f'// {MARK} P-NOTIFY-06\n#[test]\nfn t() {{}}\n',
+            "server/h7-api/src/lib.rs": '#[cfg(test)]\n#[cfg(feature = "slow")]\nmod tests {\n'
+                                        f'    // {MARK} P-NOTIFY-07\n    #[test]\n    fn t() {{}}\n}}\n'
+                                        '#[cfg(test)]\nmod more {\n    #[test]\n    fn runs() {}\n}\n',
+        }
+        self.assertEqual(self.repo(files=files, cases=False).tests(), {
+            "P-GIT-01": ["server/h7-api/tests/presence.rs"],
+            "P-GIT-02": ["server/h7-api/tests/rich.rs"],
+            "P-SAVER-01": ["server/h7-api/tests/os.rs"],
+        })
+
+    def test_testkit_tests_count_when_the_ci_testkit_run_picks_them(self):
+        # The testkit feature is off in the plain runs. The ci-testkit run
+        # turns it on in h7-core and h7-server and runs only the tests its
+        # filter names: binaries testkit, crash and chaos_*, and tests with
+        # testkit in their names.
+        manifest = CRATE + '\n[features]\ntestkit = []\n'
+        gated = f'#![cfg(feature = "testkit")]\n// {MARK} P-GIT-01\n#[test]\nfn t() {{}}\n'
+        files = {
+            "server/h7-server/Cargo.toml": manifest,
+            "server/h7-core/Cargo.toml": manifest,
+            "server/h7-api/Cargo.toml": manifest,
+            "server/h7-server/tests/testkit.rs": gated,
+            "server/h7-server/tests/crash.rs": gated,
+            "server/h7-server/tests/chaos_persist/main.rs": gated,
+            "server/h7-server/tests/other.rs": gated.replace("P-GIT-01", "P-GIT-02"),
+            "server/h7-server/tests/named.rs": gated.replace("P-GIT-01", "P-SAVER-01").replace("fn t(", "fn testkit_t("),
+            "server/h7-api/tests/testkit.rs": gated.replace("P-GIT-01", "P-NOTIFY-01"),
+            "server/h7-core/src/lib.rs": "pub mod testkit;\npub mod run;\n",
+            "server/h7-core/src/testkit.rs": '#[cfg(test)]\nmod tests {\n'
+                                             f'    // {MARK} P-NOTIFY-02\n    #[cfg(feature = "testkit")]\n'
+                                             "    #[test]\n    fn t() {}\n}\n",
+            "server/h7-core/src/run.rs": '#[cfg(test)]\nmod tests {\n'
+                                         f'    // {MARK} P-NOTIFY-03\n    #[cfg(feature = "testkit")]\n'
+                                         "    #[test]\n    fn t() {}\n}\n",
+        }
+        found = self.repo(files=files, cases=False).tests()
+        self.assertEqual({rid: sorted(paths) for rid, paths in found.items()}, {
+            "P-GIT-01": ["server/h7-server/tests/chaos_persist/main.rs", "server/h7-server/tests/crash.rs",
+                         "server/h7-server/tests/testkit.rs"],
+            "P-SAVER-01": ["server/h7-server/tests/named.rs"],
+            "P-NOTIFY-02": ["server/h7-core/src/testkit.rs"],
+        })
+
+    def test_the_testkit_run_matches_ci(self):
+        ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        crates = " ".join(f"-p {c.rsplit('/', 1)[1]}" for c in coverage.TESTKIT_CRATES)
+        self.assertIn(f"--profile ci-testkit {crates} --features h7-server/{coverage.TESTKIT_FEATURE}", ci)
+        nextest = tomllib.loads((ROOT / ".config" / "nextest.toml").read_text(encoding="utf-8"))
+        self.assertEqual(nextest["profile"]["ci-testkit"]["default-filter"],
+                         "binary(testkit) | binary(crash) | binary(/^chaos_/) | test(testkit)")
+        self.assertEqual(coverage.TESTKIT_BINARY.pattern, r"testkit|crash|chaos_\w*")
 
     def test_a_hidden_spec_is_not_run(self):
         # ci.yml's compgen -G "tests/*.spec.luau" skips dotfiles.
@@ -1037,6 +1181,24 @@ class MainTest(RepoCase):
         self.assertEqual(coverage.read_name_status(repo.root / "diff"),
                          (["plugin-registry/git/a.luau", "plugin-registry/git/c.luau", "plugin-registry/git/e.luau"],
                           [("plugin-registry/git/f.luau", "g.luau")]))
+
+    def test_pr_warns_on_a_name_status_diff(self):
+        # --name-status has no blob ids: an emptied file goes unseen, so
+        # it reads, with a warning. The --raw output CI writes does not warn.
+        repo = self.repo()
+        repo.write("body", "")
+        repo.write("diff", "M\0plugin-registry/git/a.luau\0")
+        code, out = self.run_main("pr", "--root", str(repo.root), "--body", str(repo.root / "body"),
+                                  "--diff", str(repo.root / "diff"))
+        self.assertEqual(code, 0)
+        self.assertIn("::warning title=parity::", out)
+        self.assertIn("git diff --raw --no-abbrev -z -M", out)
+        other = "1" * 40
+        repo.write("diff", f":100644 100644 {other} {other} R090\0x.luau\0y.luau\0")
+        code, out = self.run_main("pr", "--root", str(repo.root), "--body", str(repo.root / "body"),
+                                  "--diff", str(repo.root / "diff"))
+        self.assertEqual(code, 0)
+        self.assertNotIn("::warning", out)
 
     def test_pr_rejects_a_diff_that_is_not_git_output(self):
         # PowerShell 5.1's `>` writes UTF-16LE: it must not read as "no

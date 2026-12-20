@@ -39,9 +39,17 @@ Rows marked `new = true` are v2 behaviour that v1 does not have.
    The file (or Rust test module) must also hold a test case: `#[test]`
    (Rust), a `def test...` method of a TestCase class (Python),
    `test(` or `it(`
-   (TypeScript) or `it(` (Luau). A comment alone is not a test, nor is a
-   skipped one (`#[ignore]`, `@unittest.skip`, `test.skip(`,
-   `describe.skip(`).
+   (TypeScript) or `it(` (Luau), or a scenario with a `[[step]]`. A
+   comment alone is not a test, nor is a skipped one (`#[ignore]`,
+   `@unittest.skip`, `test.skip(`, `describe.skip(`), a class in
+   `if __name__ == "__main__":`, or a Rust test that a cfg removes from
+   CI's test builds: a feature that is not one of the crate's default
+   features is off, except `testkit` in `h7-core` and `h7-server` for
+   the tests the `ci-testkit` run picks (test binaries `testkit`,
+   `crash` and `chaos_*`, and tests with `testkit` in their names).
+   A marker inside a skipped or removed case, or in the comment lines
+   right above it, does not count either, even when the file has other
+   cases.
 2. In `ledger.toml`, set the row's `status = "done"` and add the pull
    request's number to `prs`.
 3. Add a line to the pull request's description:
@@ -90,4 +98,15 @@ Locally:
 python qa/parity/coverage.py check
 python qa/parity/coverage.py report
 python -m unittest tools.test_parity
+```
+
+To check a branch the way the gate does, give `pr` the `--raw` diff
+(`--name-status` has no blob ids, so it cannot see emptied files and
+gives a warning). In PowerShell use `--output`, not `>`, which writes
+UTF-16:
+
+```sh
+git diff --raw --no-abbrev -z -M --diff-filter=DRTM --output diff.bin origin/staging HEAD
+git show origin/staging:qa/parity/ledger.toml > base-ledger.toml
+python qa/parity/coverage.py pr --body body.md --diff diff.bin --base-ledger base-ledger.toml
 ```
