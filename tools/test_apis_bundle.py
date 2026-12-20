@@ -32,7 +32,9 @@ def block(rel: str, header: str) -> list[str]:
 
 
 def tags(rel: str, header: str) -> dict[str, list[str]]:
-    """Each member of a type, by name, with the doc lines above it."""
+    """Each member of a type, by name, with the doc lines above it. An
+    overload is keyed by its name and its place ("Update#2"), so each
+    signature's doc is checked on its own."""
     found: dict[str, list[str]] = {}
     doc: list[str] = []
     for line in block(rel, header):
@@ -42,7 +44,11 @@ def tags(rel: str, header: str) -> dict[str, list[str]]:
             continue
         if text and ":" in text:
             name = text.removeprefix("function ").split(":")[0].split("(")[0].strip()
-            found[name] = doc
+            key, n = name, 1
+            while key in found:
+                n += 1
+                key = f"{name}#{n}"
+            found[key] = doc
         doc = []
     return found
 
@@ -60,6 +66,7 @@ INDEX = (
 )
 LOG_TOML = (
     'name = "Log"\nkey = "log"\nversion = "2.0.0"\nset = "plugin"\nsensitivity = "basic"\n'
+    'plain = "Logs"\nprimitive = "h7.log"\n'
     '[scopes.write]\nplain = "Writes"\nsensitivity = "powerful"\n'
 )
 LOG = (
@@ -74,7 +81,8 @@ def fixture(root: Path) -> None:
     write(root, "apis.toml", INDEX)
     write(root, "_shared/Core.d.luau", "--!strict\n-- core\nexport type Json = any\n")
     write(root, "_test/T.d.luau", "--!strict\ndeclare function it(name: string): ()\n")
-    write(root, "ui/service.toml", 'name = "UI"\nkey = "ui"\nversion = "2.0.0"\nset = "core"\nsensitivity = "basic"\n')
+    write(root, "ui/service.toml", 'name = "UI"\nkey = "ui"\nversion = "2.0.0"\nset = "core"\nsensitivity = "basic"\n'
+          'plain = "Draws UI"\nprimitive = "h7.ui"\n')
     write(root, "ui/UI.d.luau", "--!strict\ndeclare extern type UI with\nend\n")
     write(root, "ui/View.d.luau", "--!strict\nexport type Props = {}\n")
     write(root, "ui/CHANGELOG.md", "# UI\n\n## [2.0.0]\n\n### Added\n- UI.\n")
@@ -220,7 +228,7 @@ class LayoutTest(unittest.TestCase):
         # §15.2-15.7: every management member is manage-only; only Export
         # and Get (a plugin's own exports and its dependencies) are not.
         members = tags("plugins/Plugins.d.luau", "declare extern type Plugins with")
-        for name in ("All", "Costs", "Log", "Health", "Registry", "Detail", "Install", "Update", "Remove", "Enable",
+        for name in ("All", "Costs", "Log", "Health", "Registry", "Detail", "Install", "Update", "Update#2", "Remove", "Enable",
                      "SettingsOf", "SaveSettings", "KeysOf", "Rebind", "Grants", "Revoke", "Reload"):
             self.assertIn("--- @scope manage", members[name], name)
         self.assertEqual(sorted(n for n, doc in members.items() if "--- @scope manage" not in doc), ["Export", "Get"])
@@ -295,6 +303,89 @@ class LayoutTest(unittest.TestCase):
         for field in ("Rule: string,", "Tool: string,", "Scope: string,"):
             self.assertIn(field, fields)
         self.assertIn("Note: string?,", [line.strip() for line in block("plugins/Plugins.d.luau", "export type RegistryEntry = {")])
+
+    def test_overloads_are_keyed_apart(self):
+        members = tags("plugins/Plugins.d.luau", "declare extern type Plugins with")
+        self.assertIn("--- Update one plugin. When the new version's permissions differ, its Job", members["Update"])
+        self.assertIn("--- With no name: every plugin with an update, a Job each. Core prompts", members["Update#2"])
+
+    def test_plugin_jobs_wait_for_core_consent(self):
+        # §4.5, §9.4, §15.5: core draws the install and update prompt; a Job
+        # waits for it, and the user may decline.
+        job = " ".join(line.strip() for line in block("plugins/Plugins.d.luau", "export type Job = {"))
+        self.assertIn('"checking" | "confirming" | "installing"', job)
+        self.assertIn('"done" | "declined" | "failed"', job)
+        text = (APIS / "plugins" / "Plugins.d.luau").read_text(encoding="utf-8")
+        self.assertIn("Core draws that prompt, not the plugin that", text)
+        members = tags("plugins/Plugins.d.luau", "declare extern type Plugins with")
+        self.assertTrue(any("core's install" in line for line in members["Install"]))
+        self.assertTrue(any("core's update prompt" in line for line in members["Update"]))
+        self.assertTrue(any("once per plugin whose permissions changed" in line for line in members["Update#2"]))
+        self.assertIn('"declined"', (APIS / "plugins" / "examples" / "update.luau").read_text(encoding="utf-8"))
+
+    def test_approval_cards_stay_on_top(self):
+        # §9.5 on every surface that could cover or restyle a card.
+        ui = tags("ui/UI.d.luau", "declare extern type UI with")
+        for name in ("Split", "Float", "Screen"):
+            self.assertTrue(any("card" in line for line in ui[name]), name)
+        self.assertIn("--- approval and question cards, never over them (spec 9.5).", ui["Split"])
+        theme = " ".join(tags("theme/Theme.d.luau", "declare extern type Theme with")["Register"])
+        for words in ("h7/theme_contrast", "under 3:1", "fg on bg"):
+            self.assertIn(words, theme)
+        keys = " ".join(tags("input/Input.d.luau", "declare extern type Input with")["Map"])
+        for words in ("is never given to a", "whatever its tier", "h7/key_reserved", "core's card keys come first"):
+            self.assertIn(words, keys)
+        self.assertNotIn("A key H7 reserves, or one", keys)
+
+    def test_background_ended_says_why(self):
+        # hub.rs sends turn_ended, ended (the process exited first) and dropped.
+        lines = (APIS / "agents" / "Agents.d.luau").read_text(encoding="utf-8").splitlines()
+        for variant in ('\t{ Reason: "turn_ended", Turn: TurnResult }', '\t| { Reason: "ended", Text: string? }',
+                        '\t| { Reason: "dropped", Text: string }'):
+            self.assertIn(variant, lines)
+        self.assertIn("\tBackgroundEnded: Signal<Session, BackgroundEnd>", lines)
+        example = (APIS / "agents" / "examples" / "background-ended.luau").read_text(encoding="utf-8")
+        self.assertIn('elseif done.Reason == "ended" then', example)
+
+    def test_batch_rows_have_their_own_id(self):
+        # An open batch shows its row and its calls' rows at once.
+        doc = " ".join(tags("ui/UI.d.luau", "declare extern type ChatRow with")["Id"])
+        self.assertIn('A batch row has its own id, "batch:" and its first tool call\'s id', doc)
+        self.assertIn('"batch:<first tool call id>"', (APIS / "_test" / "H7Test.d.luau").read_text(encoding="utf-8"))
+
+    def test_optional_settings_of_every_type(self):
+        # The manifest allows optional = true with no default for any type.
+        members = block("settings/Settings.d.luau", "declare extern type Settings with")
+        view = [line.strip() for line in block("settings/Settings.d.luau", "export type SettingsView = {")]
+        for name, kind in (("MaybeBool", "boolean"), ("MaybeNumber", "number"), ("MaybeString", "string"), ("MaybeList", "{ string }")):
+            self.assertIn(f"\tfunction {name}(self, key: string): ReadValue<{kind}?>", members)
+            self.assertIn(f"{name}: (self: SettingsView, key: string) -> ReadValue<{kind}?>,", view)
+
+    def test_tokens_cover_the_tui_palette(self):
+        # Register needs every Token, so a palette role the TUI draws with
+        # must be a Token, or plugin themes cannot colour it.
+        import re
+        ts = (ROOT / "clients" / "tui" / "src" / "ui" / "theme.ts").read_text(encoding="utf-8")
+        body = ts[ts.index("export const FALLBACK: Palette = {"):]
+        roles = set(re.findall(r"^  ([a-z0-9_]+): \"#", body[:body.index("\n}")], re.M))
+        theme = (APIS / "theme" / "Theme.d.luau").read_text(encoding="utf-8")
+        tokens = set(re.findall(r'"([a-z0-9_]+)"', theme[theme.index("export type Token ="):theme.index("export type Preset")]))
+        self.assertGreater(len(roles), 60)
+        self.assertEqual(roles - tokens, set())
+
+    def test_git_counts_each_changed_file_once(self):
+        # P-GIT-05 "main ●3": Staged and Unstaged overlap.
+        fields = [line.strip() for line in block("git/Git.d.luau", "export type GitStatus = {")]
+        self.assertIn("Changed: number,", fields)
+        self.assertIn("--- Changed > 0.", fields)
+        self.assertIn("--- overlap: a partially staged file counts in both. Do not add them up", fields)
+        self.assertIn("status.Changed", (APIS / "git" / "examples" / "changed.luau").read_text(encoding="utf-8"))
+
+    def test_fs_prompt_has_a_clause_per_path_list(self):
+        meta = tomllib.loads((APIS / "fs" / "service.toml").read_text(encoding="utf-8"))
+        self.assertNotIn("{", meta["plain"])
+        self.assertEqual(meta["params"]["read"]["plain"], "reads {read}")
+        self.assertEqual(meta["params"]["write"]["plain"], "writes {write}")
 
 
 class CheckTest(unittest.TestCase):
@@ -574,6 +665,50 @@ class CheckMoreTest(unittest.TestCase):
                                                         "\t--- @since 2.0\n\twrite Level: string\nend\n"))
         self.assertEqual(self.problems(), [])
 
+    def test_backslash_paths_are_refused(self):
+        # Windows finds _shared\\Core.d.luau; Linux not.
+        write(self.root, "apis.toml", INDEX.replace('["_shared/Core.d.luau"]', '["_shared\\\\Core.d.luau"]'))
+        self.assertProblem("`shared` entry", "relative path inside apis/")
+        self.assertEqual(len(apis_bundle.bundle_files(self.root)), 3)
+
+    def test_service_toml_shape(self):
+        cases = [
+            (LOG_TOML + 'sensitivty = "powerful"\n', "[scopes.write] has unknown key 'sensitivty'"),
+            (LOG_TOML + "eager = 1\n", "[scopes.write] eager must be true"),
+            (LOG_TOML + 'tiers = ["gold"]\n', "[scopes.write] tiers must be"),
+            (LOG_TOML + "tiers = []\n", "[scopes.write] tiers must be"),
+            (LOG_TOML.replace('plain = "Writes"\n', ""), "[scopes.write] needs a plain"),
+            (LOG_TOML.replace('plain = "Logs"\n', ""), "`plain` must be a non-empty string"),
+            ('colour = "red"\n' + LOG_TOML, "unknown key 'colour'"),
+            (LOG_TOML.replace('sensitivity = "basic"\n', 'sensitivity = "basic"\nstability = "beta"\n', 1), "stability 'beta'"),
+            ('depends = ["Nope"]\n' + LOG_TOML, "depends on 'Nope'"),
+            (LOG_TOML + '[params.hosts]\ntype = "urls"\nrequired = true\n', "[params.hosts] type 'urls'"),
+            (LOG_TOML + '[params.hosts]\ntype = "hosts"\n', "[params.hosts] required must be"),
+            (LOG_TOML + '[params.hosts]\ntype = "enum-list"\nrequired = true\n', "[params.hosts] values must be"),
+            (LOG_TOML + '[params.hosts]\ntype = "hosts"\nrequired = true\nport = 1\n', "[params.hosts] has unknown key 'port'"),
+            (LOG_TOML + '[params.hosts]\ntype = "hosts"\nrequired = false\nplain = "to {write}"\n', "may fill in only {hosts}"),
+            (LOG_TOML + "[scopes.hosts]\nplain = \"x\"\n[params.hosts]\ntype = \"hosts\"\nrequired = true\n", "both a scope and a parameter"),
+        ]
+        for text, problem in cases:
+            with self.subTest(problem=problem):
+                write(self.root, "log/service.toml", text)
+                self.assertProblem("log/service.toml", problem)
+
+    def test_service_plain_fills_in_only_required_params(self):
+        # An optional parameter left out would leave an empty clause.
+        top = LOG_TOML.replace('plain = "Logs"', 'plain = "Logs to {hosts}"')
+        write(self.root, "log/service.toml", top + '[params.hosts]\ntype = "hosts"\nrequired = false\n')
+        self.assertProblem("plain names {hosts}, which is optional")
+        write(self.root, "log/service.toml", top.replace("{hosts}", "{nope}") + '[params.hosts]\ntype = "hosts"\nrequired = true\n')
+        self.assertProblem("plain names {nope}, which is not a parameter")
+        write(self.root, "log/service.toml", top + '[params.hosts]\ntype = "hosts"\nrequired = true\n')
+        write(self.root, "log/Log.d.luau", LOG.replace("\t--- @signal\n", "\t--- @scope hosts\n\t--- @signal\n"))
+        self.assertEqual(self.problems(), [])
+
+    def test_harness_members_need_since(self):
+        write(self.root, "_test/T.d.luau", "--!strict\ndeclare extern type H with\n\tClock: number\nend\n")
+        self.assertProblem("_test/T.d.luau:3", "Clock needs `--- @since")
+
     def test_malformed_service_names(self):
         # A name builds a path: no drive, separator or dot, on any OS.
         for bad in ("C:Evil", "a\\b", "a/b", "..", "Log.x", ""):
@@ -629,7 +764,9 @@ class BundleTest(unittest.TestCase):
             self.assertEqual(names, ["h7-test.d.luau", "h7.d.luau", "probe-test.luau", "probe.luau"])
 
     def test_probe_test_uses_the_harness(self):
-        self.assertIn("H7Test.new()", apis_bundle.probe_test())
+        probe = apis_bundle.probe_test()
+        for use in ("H7Test.new()", "describe(", "beforeEach(", "it(", "expect(", ".never:"):
+            self.assertIn(use, probe)
 
 
 if __name__ == "__main__":

@@ -72,7 +72,8 @@ export type FakeWindow = Window & {
 	Press: (self: FakeWindow, key: string) -> (),
 	--- Run a slash command as if typed.
 	Command: (self: FakeWindow, line: string) -> (),
-	--- Enter transcript mode with this row focused.
+	--- Enter transcript mode with this row focused: a ChatRow.Id, so
+	--- "batch:<first tool call id>" for a folded batch's own row.
 	FocusRow: (self: FakeWindow, rowId: string) -> (),
 	--- What OpenSession/OpenAgent/Compose did, in order: "agent <session> <id>".
 	Actions: { string },
@@ -113,37 +114,54 @@ export type GitMock = {
 }
 
 declare extern type H7TestHarness with
+	--- @since 2.0
 	Clock: FakeClock
+	--- @since 2.0
 	Model: ModelMock
+	--- @since 2.0
 	Exec: ExecMock
+	--- @since 2.0
 	Net: NetMock
+	--- @since 2.0
 	Git: GitMock
 	--- Log lines and problems the plugin wrote.
+	--- @since 2.0
 	Logs: { string }
+	--- @since 2.0
 	Problems: { string }
 	--- OS notifications sent.
+	--- @since 2.0
 	Notes: { Note }
 	--- Settings, as config.toml would set them.
+	--- @since 2.0
 	function SetSetting(self, key: string, value: any): ()
+	--- @since 2.0
 	function Session(self, spec: FakeSessionSpec): FakeSession
+	--- @since 2.0
 	function Window(self, spec: { Columns: number?, Rows: number?, Session: Session? }?): FakeWindow
 	--- Fire a service signal: h:Fire("Sessions.TurnEnded", s, { IsError = false, ... }).
 	--- Runs the handlers and every task they start until all are done or
 	--- parked on the clock; mock futures (Model, Exec, Net, Git) resolve at
 	--- once. Sessions.ToolCalled/ThinkingFinished/TextFinished/UserSent also
 	--- add the row to the thread's fake transcript.
+	--- @since 2.0
 	function Fire(self, signal: string, ...: any): ()
 	--- Rename a chat as the user would (Chat NamedBy = "user").
+	--- @since 2.0
 	function RenameAsUser(self, session: Session, name: string): ()
 	--- Load the plugin (runs src/init.luau). Lazy triggers are ignored.
+	--- @since 2.0
 	function Start(self): ()
 	--- Unload and load again with the same store contents (tests persistence
 	--- and migrations).
+	--- @since 2.0
 	function Restart(self): ()
 	--- The chat names set through Chat:Rename, by session id.
+	--- @since 2.0
 	function NameOf(self, session: Session): string?
 	--- A store's raw contents: by key, or for a record store by target (a
 	--- thread's chat id, a folder path, "").
+	--- @since 2.0
 	function Store(self, name: string): { [string]: any }
 end
 

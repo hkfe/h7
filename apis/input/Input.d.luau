@@ -76,9 +76,15 @@ declare extern type Input with
 
 	--- @since 2.0
 	function Command(self, spec: CommandSpec): Handle
-	--- Map keys to an action. A key H7 reserves, or one another plugin holds
-	--- in the same mode, is a conflict: the first by tier then name keeps it,
-	--- /plugins shows the conflict, and the user decides in [keys].
+	--- Map keys to an action. A key H7 reserves (ctrl+c, ctrl+d, ctrl+r,
+	--- ctrl+j, ctrl+o, ctrl+v, alt+v, the scroll keys) is never given to a
+	--- plugin, whatever its tier: the binding is dropped and listed in its
+	--- Conflicts as "h7", and [keys] cannot bind it either (Plugins:Rebind
+	--- fails with h7/key_reserved). A key another plugin holds in the same
+	--- mode is a conflict: the first by tier then name keeps it, /plugins
+	--- shows the conflict, and the user decides in [keys]. No plugin key
+	--- answers an approval or question card: core's card keys come first
+	--- while one shows (spec 9.5).
 	--- @since 2.0
 	function Map(self, spec: MapSpec): Handle
 	--- Run when no key or click came for AfterMs in a window. Lasting.

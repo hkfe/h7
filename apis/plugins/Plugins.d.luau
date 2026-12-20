@@ -194,12 +194,18 @@ export type InstallGrant = {
 	Scope: string,
 }
 
---- Progress of an install, update or remove, live.
+--- Progress of an install, update or remove, live. An install, and an
+--- update whose permissions changed, stop at "confirming" while core shows
+--- its consent prompt (§4.5). Core draws that prompt, not the plugin that
+--- called: no plugin can answer it. The user's esc ends the Job "declined"
+--- and changes nothing; Done then resolves false and Error stays nil.
 --- @since 2.0
 export type Job = {
 	Name: string,
-	Step: ReadValue<"fetching" | "verifying" | "checking" | "installing" | "loading" | "done" | "failed">,
+	Step: ReadValue<"fetching" | "verifying" | "checking" | "confirming" | "installing" | "loading" | "done" | "declined" | "failed">,
+	--- Why it failed; nil unless Step is "failed".
 	Error: ReadValue<string?>,
+	--- true when Step reaches "done"; false when "declined" or "failed".
 	Done: Future<boolean>,
 }
 
@@ -236,14 +242,19 @@ declare extern type Plugins with
 	--- @scope manage
 	--- @since 2.0
 	function Detail(self, name: string, version: string?): Future<PluginDetail>
+	--- Install a plugin. Its Job waits at "confirming" for core's install
+	--- prompt (permissions and read-only tool grants); see Job.
 	--- @scope manage
 	--- @since 2.0
 	function Install(self, name: string): Job
-	--- Update one plugin.
+	--- Update one plugin. When the new version's permissions differ, its Job
+	--- waits at "confirming" for core's update prompt; see Job.
 	--- @scope manage
 	--- @since 2.0
 	function Update(self, name: string): Job
-	--- With no name: every plugin with an update, a Job each.
+	--- With no name: every plugin with an update, a Job each. Core prompts
+	--- once per plugin whose permissions changed, one prompt at a time; a
+	--- declined one ends "declined" and the others go on.
 	--- @scope manage
 	--- @since 2.0
 	function Update(self): { Job }

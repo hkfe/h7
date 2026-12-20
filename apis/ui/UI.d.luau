@@ -36,8 +36,10 @@ export type Placement = "replace" | "below" | "label" | "gutter"
 --- Session fields.
 --- @since 2.0
 declare extern type ChatRow with
-	--- The entry id (a tool call id, a thinking block id, a message id; a
-	--- batch's first tool call id).
+	--- The entry id: a tool call id, a thinking block id or a message id.
+	--- A batch row has its own id, "batch:" and its first tool call's id,
+	--- so it never shares one with that call's own "tool" row (both show
+	--- when the batch is open).
 	--- @since 2.0
 	Id: string
 	--- @since 2.0
@@ -179,13 +181,15 @@ declare extern type UI with
 	--- A row of the plugin's own in a thread's transcript (not saved with the chat).
 	--- @since 2.0
 	function InsertRow(self, session: Session, spec: CustomRowSpec): Handle
-	--- A side or bottom split.
+	--- A side or bottom split. Splits, floats and screens stack under
+	--- approval and question cards, never over them (spec 9.5).
 	--- @since 2.0
 	function Split(self, spec: SplitSpec): Openable
-	--- A float over the chat.
+	--- A float over the chat, and under any approval or question card.
 	--- @since 2.0
 	function Float(self, spec: FloatSpec): Openable
-	--- A full-window screen.
+	--- A full-window screen. A pending approval or question card still
+	--- shows over it.
 	--- @since 2.0
 	function Screen(self, spec: ScreenSpec): Openable
 	--- A short line that fades: in one window, every window showing a thread,

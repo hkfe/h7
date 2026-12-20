@@ -13,11 +13,17 @@ export type GitStatus = {
 	Upstream: string?,
 	Ahead: number,
 	Behind: number,
+	--- Files by bucket, as `git status` lists them. Staged and Unstaged
+	--- overlap: a partially staged file counts in both. Do not add them up
+	--- for a file count; use Changed.
 	Staged: number,
 	Unstaged: number,
 	Untracked: number,
 	Conflicted: number,
-	--- Staged + Unstaged + Untracked + Conflicted > 0.
+	--- Files with any change (staged, unstaged, untracked or conflicted),
+	--- each counted once: the "●3" of the git segment.
+	Changed: number,
+	--- Changed > 0.
 	Dirty: boolean,
 	--- A rebase, merge, cherry-pick or bisect in progress.
 	Operation: ("rebase" | "merge" | "cherry-pick" | "bisect")?,

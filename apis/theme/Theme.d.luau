@@ -22,6 +22,8 @@ export type Token =
 	| "meter_on" | "meter_off"
 	-- subagents and badges
 	| "agent_band" | "agent_rail" | "head_bg" | "badge_bg" | "badge_fg"
+	-- where a command, skill or setting comes from
+	| "src_h7" | "src_claude" | "src_user" | "src_project" | "src_skill" | "src_plugin" | "src_script"
 	-- light and flicker
 	| "gold" | "forge_1" | "forge_2" | "forge_3" | "forge_4" | "forge_light"
 
@@ -68,7 +70,10 @@ declare extern type Theme with
 	--- @since 2.0
 	function Ms(self, token: string | number): number
 
-	--- Define a palette: every Token must be given, as "#rrggbb".
+	--- Define a palette: every Token must be given, as "#rrggbb". Fails with
+	--- h7/theme_contrast when fg on bg is under 3:1 (WCAG contrast ratio):
+	--- approval cards use these, and must stay readable (spec 9.5). A theme
+	--- may recolour a card, never change its layout or text.
 	--- @scope define
 	--- @since 2.0
 	function Register(self, name: string, palette: { [Token]: string }): Handle

@@ -41,6 +41,17 @@ export type StartSpec = {
 	NotifySession: Session?,
 }
 
+--- How a background thread this plugin started ended, by Reason:
+---   turn_ended  its first turn ended; Turn is that turn
+---   ended       its process exited before the turn ended (a crash, a bad
+---               model, a stop); Text is the backend's reason, if any
+---   dropped     it ended with no chat to keep it and was dropped
+--- @since 2.0
+export type BackgroundEnd =
+	{ Reason: "turn_ended", Turn: TurnResult }
+	| { Reason: "ended", Text: string? }
+	| { Reason: "dropped", Text: string }
+
 declare extern type Agents with
 	--- A thread's subagents, in start order.
 	--- @scope read
@@ -68,9 +79,10 @@ declare extern type Agents with
 	--- @signal
 	--- @since 2.0
 	SubagentFinished: Signal<Session, Subagent>
-	--- A thread this plugin started ended its first turn or its process.
+	--- A thread this plugin started ended its first turn or its process,
+	--- or was dropped. Fires once per thread; check end.Reason first.
 	--- @scope read
 	--- @signal
 	--- @since 2.0
-	BackgroundEnded: Signal<Session, TurnResult>
+	BackgroundEnded: Signal<Session, BackgroundEnd>
 end

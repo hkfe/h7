@@ -51,6 +51,14 @@ SERVICE_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9]*$")
 TYPE_START = re.compile(r"^\s*declare\s+extern\s+type\b")
 TYPE_END = re.compile(r"^\s*end\s*$")
 EXPECT = re.compile(r"^-- expect: (\S.*)$", re.M)
+# The keys service.toml may hold (see apis.toml); the rest are refused.
+SERVICE_KEYS = {"name", "key", "version", "stability", "set", "sensitivity", "plain", "primitive", "scopes", "params", "depends"}
+SCOPE_KEYS = {"plain", "sensitivity", "implies", "eager", "tiers"}
+PARAM_KEYS = {"type", "required", "values", "plain"}
+PARAM_TYPES = {"paths", "programs", "hosts", "enum-list", "tool-list"}
+STABILITY = {"stable", "preview"}
+TIERS = ["official", "verified", "community", "unverified"]
+PLACEHOLDER = re.compile(r"\{([^{}]*)\}")
 
 
 class ApisError(Exception):
@@ -83,9 +91,12 @@ def index(apis: Path) -> dict:
 
 
 def relative(rel: str) -> bool:
-    """rel names a file inside apis/: not empty, not absolute, no `..`."""
-    parts = PurePosixPath(rel.replace("\\", "/")).parts
-    return bool(parts) and not PureWindowsPath(rel).anchor and not rel.startswith("/") and ".." not in parts
+    """rel names a file inside apis/: not empty, not absolute, no `..`, and
+    `/` between folders. A backslash is refused: Windows would find
+    _shared\\Core.d.luau, Linux not."""
+    parts = PurePosixPath(rel).parts
+    return (bool(parts) and "\\" not in rel and not PureWindowsPath(rel).anchor
+            and not rel.startswith("/") and ".." not in parts)
 
 
 def listed_files(idx: dict, key: str) -> list[str]:
@@ -256,6 +267,7 @@ def _check(apis: Path) -> list[str]:
             elif isinstance(base, str) and base in rank and rank[level] < rank[base]:
                 problems.append(f"{where}/service.toml: [scopes.{scope}] sensitivity {level!r} is lower than the service's {base!r}")
         scopes[svc.key] = set(named) | set(params)
+        problems.extend(check_shape(where, meta, {s.name for s in listed}))
         problems.extend(check_implies(where, named))
         version = meta.get("version", "")
         if not isinstance(version, str):
@@ -289,7 +301,7 @@ def _check(apis: Path) -> list[str]:
     for svc in listed:
         if svc.key in scopes:
             problems.extend(check_tags(apis, svc, scopes))
-    for rel in listed_files(idx, "shared"):
+    for rel in listed_files(idx, "shared") + listed_files(idx, "test"):
         if exact_case(apis, apis / rel):
             problems.extend(check_file(apis, apis / rel, "", scopes, set()))
     for path in example_files(apis) + fail_files(apis):
@@ -309,6 +321,74 @@ def case_problems(folder: Path, names: set[str], where: str) -> list[str]:
         return []
     return [f"{where}/{p.name}: spell it {folded[p.name.lower()]}"
             for p in sorted(folder.iterdir(), key=lambda p: p.name) if p.name not in names and p.name.lower() in folded]
+
+
+def check_shape(where: str, meta: dict, services: set[str]) -> list[str]:
+    """The keys service.toml may hold and their types (see apis.toml). The
+    service's plain fills in only required parameters, and a parameter's
+    plain only itself, so the prompt never shows an empty clause."""
+    problems = []
+    at = f"{where}/service.toml"
+    for key in sorted(set(meta) - SERVICE_KEYS):
+        problems.append(f"{at}: unknown key {key!r}")
+    for key in ("plain", "primitive"):
+        if not isinstance(meta.get(key), str) or not meta.get(key, "").strip():
+            problems.append(f"{at}: `{key}` must be a non-empty string")
+    if "stability" in meta and meta["stability"] not in STABILITY:
+        problems.append(f"{at}: stability {meta['stability']!r} is not one of {sorted(STABILITY)}")
+    depends = meta.get("depends", [])
+    if not isinstance(depends, list) or not all(isinstance(d, str) for d in depends):
+        problems.append(f"{at}: depends must be a list of service names")
+    else:
+        for name in depends:
+            if name not in services:
+                problems.append(f"{at}: depends on {name!r}, which apis.toml does not list")
+    named, params = meta.get("scopes", {}), meta.get("params", {})
+    for table, value in (("scopes", named), ("params", params)):
+        if not isinstance(value, dict) or not all(isinstance(v, dict) for v in value.values()):
+            problems.append(f"{at}: [{table}.<name>] must be tables")
+    named = {k: v for k, v in named.items() if isinstance(v, dict)} if isinstance(named, dict) else {}
+    params = {k: v for k, v in params.items() if isinstance(v, dict)} if isinstance(params, dict) else {}
+    for name in sorted(set(named) & set(params)):
+        problems.append(f"{at}: {name!r} is both a scope and a parameter")
+    for scope, spec in named.items():
+        head = f"{at}: [scopes.{scope}]"
+        for key in sorted(set(spec) - SCOPE_KEYS):
+            problems.append(f"{head} has unknown key {key!r}")
+        if not isinstance(spec.get("plain"), str) or not spec.get("plain", "").strip():
+            problems.append(f"{head} needs a plain")
+        if "eager" in spec and spec["eager"] is not True:
+            problems.append(f"{head} eager must be true, or left out")
+        if "tiers" in spec:
+            tiers = spec["tiers"]
+            if not isinstance(tiers, list) or not tiers or not all(t in TIERS for t in tiers):
+                problems.append(f"{head} tiers must be a non-empty list of {TIERS}")
+    for param, spec in params.items():
+        head = f"{at}: [params.{param}]"
+        for key in sorted(set(spec) - PARAM_KEYS):
+            problems.append(f"{head} has unknown key {key!r}")
+        if spec.get("type") not in PARAM_TYPES:
+            problems.append(f"{head} type {spec.get('type')!r} is not one of {sorted(PARAM_TYPES)}")
+        if not isinstance(spec.get("required"), bool):
+            problems.append(f"{head} required must be true or false")
+        values = spec.get("values")
+        if (values is not None or spec.get("type") == "enum-list") and (
+                not isinstance(values, list) or not values or not all(isinstance(v, str) for v in values)):
+            problems.append(f"{head} values must be a non-empty list of strings, for an enum-list")
+        if "plain" in spec:
+            text = spec["plain"]
+            if not isinstance(text, str) or not text.strip():
+                problems.append(f"{head} plain must be a non-empty string")
+            elif any(name != param for name in PLACEHOLDER.findall(text)):
+                problems.append(f"{head} plain may fill in only {{{param}}}")
+    if isinstance(meta.get("plain"), str):
+        for name in PLACEHOLDER.findall(meta["plain"]):
+            if name not in params:
+                problems.append(f"{at}: plain names {{{name}}}, which is not a parameter")
+            elif params[name].get("required") is not True:
+                problems.append(f"{at}: plain names {{{name}}}, which is optional: an empty clause when it is "
+                                f"not declared; give [params.{name}] its own plain")
+    return problems
 
 
 def check_implies(where: str, named: dict) -> list[str]:
@@ -438,8 +518,23 @@ def probe(apis: Path) -> str:
 
 
 def probe_test() -> str:
-    """Uses the harness: passes with the test bundle, fails without it."""
-    return "\n".join([STRICT, "-- The test harness, only in the test bundle.", "local _harness: H7TestHarness = H7Test.new()"]) + "\n"
+    """Uses the harness and each of its globals: passes with the test
+    bundle, fails without it."""
+    return "\n".join([
+        STRICT,
+        "-- The test harness, only in the test bundle.",
+        "describe(\"probe\", function()",
+        "\tlocal harness: H7TestHarness = H7Test.new()",
+        "\tbeforeEach(function()",
+        "\t\tharness = H7Test.new()",
+        "\tend)",
+        "\tit(\"runs\", function()",
+        "\t\tlocal _window: FakeWindow = harness:Window()",
+        "\t\texpect(harness.Logs):toEqual({})",
+        "\t\texpect(1).never:toBe(2)",
+        "\tend)",
+        "end)",
+    ]) + "\n"
 
 
 def write_outputs(apis: Path, out: Path) -> None:
