@@ -275,7 +275,7 @@ impl std::io::Write for SizeLimit {
 
 /// Whether `schema` uses the 2020-12 keywords correctly, at every depth.
 /// Keywords not in 2020-12 or older drafts are left alone. Each `$ref`,
-/// `$dynamicRef` and `$recursiveRef` must point at a part of the schema
+/// `$dynamicRef` and `$recursiveRef` (only `#`) must point at a part of the schema
 /// that was checked as a schema (see [`Walk::resolve`]), and following refs
 /// must always move into the instance: see [`acyclic`].
 fn schema_ok(schema: &Value) -> bool {
@@ -376,12 +376,18 @@ impl Walk {
                     })
                 }),
                 "enum" => value.is_array(),
-                // `$recursiveRef` (2019-09) resolves like `$ref`: with no
-                // nested `$id` there is one resource, so it lands on `#`.
-                "$ref" | "$dynamicRef" | "$recursiveRef" => value.as_str().is_some_and(|r| {
+                "$ref" | "$dynamicRef" => value.as_str().is_some_and(|r| {
                     self.refs.push((at.to_owned(), r.to_owned()));
                     true
                 }),
+                // `$recursiveRef` (2019-09) must be `#`: validators ignore
+                // its value and, with no nested `$id`, always land on `#`.
+                "$recursiveRef" => {
+                    value.as_str() == Some("#") && {
+                        self.refs.push((at.to_owned(), "#".to_owned()));
+                        true
+                    }
+                }
                 // A name may be declared once; `$anchor` and
                 // `$dynamicAnchor` on one schema may share it.
                 "$anchor" | "$dynamicAnchor" => value.as_str().is_some_and(|a| {
@@ -730,6 +736,8 @@ mod tests {
             json!({"type": "object", "$defs": {"a": {"$anchor": "a", "if": {"$ref": "#a"}}}}),
             json!({"type": "object", "dependentSchemas": {"x": {"$ref": "#"}}}),
             json!({"type": "object", "$schema": "https://json-schema.org/draft/2019-09/schema", "$recursiveRef": "#"}),
+            json!({"type": "object", "$schema": "https://json-schema.org/draft/2019-09/schema", "$defs": {"a": {"type": "string"}}, "not": {"$recursiveRef": "#/$defs/a"}}),
+            json!({"type": "object", "properties": {"x": {"$recursiveRef": "#/$defs/a"}}, "$defs": {"a": {"type": "string"}}}),
             json!({"type": "object", "$recursiveAnchor": "yes"}),
             // Identifiers 2020-12 refuses.
             json!({"type": "object", "$defs": {"a": {"$anchor": ""}}}),
