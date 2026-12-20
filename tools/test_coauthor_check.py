@@ -59,8 +59,6 @@ GIT_CASES = [
     "Fix it\n\nSigned-off-by: A <a@b>\n" + TRAILER + "\n# note\n  detail",
     "Fix it\n\n# ------------------------ >8 ------------------------\n" + TRAILER,
     "Fix it\n\n" + TRAILER + "\n# ------------------------ >8 ------------------------\nmore",
-    "Fix it\r\n\r\n# ------------------------ >8 ------------------------\r\n" + TRAILER + "\r\n",
-    "Fix it\r\n\r\n" + TRAILER + "\r\n# ------------------------ >8 ------------------------\r\nmore\r\n",
     # Git drops an old merge's trailing Conflicts: block.
     "Fix it\n\n" + TRAILER + "\n\nConflicts:\n\ta.cpp",
     "Fix it\n\n" + TRAILER + "\n\nConflicts:\n\ta.cpp\n\tb.cpp\n# note\n",
@@ -97,6 +95,13 @@ class TrailerTest(unittest.TestCase):
         self.assertFalse(check.commit_has_trailer("Fix it\n\n# ------------------------ >8 ------------------------\n" + TRAILER))
         # A continuation line changes the value.
         self.assertFalse(check.commit_has_trailer("Fix it\n\n" + TRAILER + "\n  extra"))
+
+    def test_a_crlf_scissors_line_cuts_the_message(self):
+        # As Git for Windows reads it, where these commits are made; git
+        # on Linux (2.56) keeps the line, so this is not in GIT_CASES.
+        scissors = "# ------------------------ >8 ------------------------\r\n"
+        self.assertFalse(check.commit_has_trailer("Fix it\r\n\r\n" + scissors + TRAILER + "\r\n"))
+        self.assertTrue(check.commit_has_trailer("Fix it\r\n\r\n" + TRAILER + "\r\n" + scissors + "more\r\n"))
 
     def test_a_dash_line_does_not_end_a_commit_message(self):
         # Git applies no `---` divider to commit messages.

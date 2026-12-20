@@ -132,7 +132,8 @@ def final_trailers(message: str) -> list[str]:
     [] when there is none."""
     # Git keeps a carriage return: such a line is blank to it, not empty.
     lines = (message or "").split("\n")
-    # Git finds the scissors line with or without a carriage return.
+    # Git for Windows finds the scissors line with or without a carriage
+    # return (git on Linux needs it without).
     cut = next((i for i, line in enumerate(lines) if line.rstrip("\r") == SCISSORS), None)
     if cut is not None:
         lines = lines[:cut]
