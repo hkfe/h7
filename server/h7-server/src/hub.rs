@@ -2548,6 +2548,14 @@ impl Hub {
                 )
             };
             if out.iter().any(turn) {
+                // A turn that starts is kept once its message is written
+                // (it is then cut short by a crash), which takes a moment
+                // only for an agent that does not read its input.
+                if let Some(session) = &session
+                    && out.iter().any(|e| matches!(e, Event::User { .. }))
+                {
+                    session.wait_turn_written(WRITE_WAIT);
+                }
                 self.keep_turn(session_id);
             }
             self.publish(session_id, out.clone());

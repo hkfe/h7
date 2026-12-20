@@ -783,11 +783,11 @@ async fn a_restart_warning_stays_until_a_window_sees_it() {
     let seen = notices(&b.request(open("s1-1")).await.unwrap());
     let unsure = |t: &String| t.contains("may not have reached Claude");
     let cut = |t: &String| t.contains("interrupted");
-    assert_eq!(seen.iter().filter(|t| unsure(*t)).count(), 1, "{seen:?}");
+    assert_eq!(seen.iter().filter(|t| unsure(t)).count(), 1, "{seen:?}");
     assert!(seen.iter().any(cut), "{seen:?}");
     let lost = notices(&b.request(open("s1-2")).await.unwrap());
     let again = |t: &String| t.contains("first message");
-    assert_eq!(lost.iter().filter(|t| again(*t)).count(), 1, "{lost:?}");
+    assert_eq!(lost.iter().filter(|t| again(t)).count(), 1, "{lost:?}");
     // Seen: the next server does not say it again. Still interrupted.
     until("the warnings are dropped", || {
         !threads(&server).contains("\"warning\"")

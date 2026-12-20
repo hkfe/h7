@@ -702,6 +702,14 @@ impl Session {
         written.is_none_or(|w| w.wait(timeout))
     }
 
+    /// Waits up to `timeout` for the message whose turn runs, tagged or
+    /// not, to be written to the agent's input: true once it is (or no
+    /// message's turn runs).
+    pub fn wait_turn_written(&self, timeout: Duration) -> bool {
+        let written = self.state().turn_written.clone();
+        written.is_none_or(|w| w.wait(timeout))
+    }
+
     /// Answers an approval. An error if it is not open (answered already,
     /// from another window, or withdrawn).
     pub fn approve(&self, request_id: &str, approval: Approval) -> io::Result<()> {
