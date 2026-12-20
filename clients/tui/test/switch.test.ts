@@ -155,6 +155,8 @@ function held(now = () => 1_000_000) {
   const label = (session_id: string, target: string, text: string) => toUi({ type: "ui", ui_id: `l-${target}`, session_id, piece: { kind: "label", target, text } })
   /** Another window closed thread `id`. */
   const removed = (id: string) => toSessions({ type: "sessions_changed", sessions: [], removed: [id] } as SessionsChangedMessage)
+  /** A script closed view `key`, named after thread `session_id`. */
+  const close = (session_id: string, key: string) => toUi({ type: "ui", ui_id: `c-${key}`, session_id, piece: { kind: "close", key } as UiMessage["piece"] })
   const screen = (session_id: string, key: string, agent_id: string) =>
     toUi({ type: "ui", ui_id: key, session_id, piece: { kind: "screen", key, lines: [], view: { agent_id } } as UiMessage["piece"] })
   /** Answers the oldest open or attach still waiting. */
@@ -167,7 +169,7 @@ function held(now = () => 1_000_000) {
     while (replies.length === 0) await Bun.sleep(1)
     replies.shift()!.refuse(new Error(message))
   }
-  return { app, event, piece, label, removed, screen, reply, refuse, requests, answers, info }
+  return { app, event, piece, label, removed, close, screen, reply, refuse, requests, answers, info }
 }
 
 const user = (text: string): Event => ({ kind: "user", text })
@@ -308,9 +310,11 @@ test("going back to the shown thread through another keeps an approval edit", as
   h.app.composer.set('{"command":"pwd"}')
   const moves = [h.app.openSession("s2"), h.app.openSession("s1"), h.app.openSession("s1")]
   await h.reply("s2", [user("other")], 1)
-  await h.reply("s1", [user("one"), ended, user("two"), ask("r1")], 4)
-  await h.reply("s1", [], 4)
+  // s1 went on while the window was on s2: the reply is replayed.
+  await h.reply("s1", [user("one"), ended, user("two"), ask("r1"), user("more")], 5)
+  await h.reply("s1", [], 5)
   await Promise.all(moves)
+  expect(texts(h.app)).toEqual(["one", "two", "more"])
   expect(asks(h.app)).toEqual(["r1"])
   expect(h.app.editing).toBe("r1")
   expect(h.app.composer.text()).toBe('{"command":"pwd"}')
@@ -516,4 +520,107 @@ test("a thread the server removed is not brought back by a late record", async (
   ;(w.app as unknown as { keepRecord(info: SessionInfo): void }).keepRecord({ ...record, rev: (record.rev ?? 0) + 5, waiting: true })
   expect(w.app.threads.has(id)).toBe(false)
   expect(w.app.needYou()).toBe(0)
+})
+
+// Round 5: from A, B, A, B, A. The overtaken A reply was held, then a live
+// A event moved the shown thread's place on: the last A reply looked like
+// nothing new, and the approval it had never showed.
+test("a live event while the shown thread's reply is held does not hide what it missed", async () => {
+  const h = held()
+  const first = h.app.openSession("s1")
+  await h.reply("s1", [user("one")], 1)
+  await first
+  const moves = [h.app.openSession("s2"), h.app.openSession("s1"), h.app.openSession("s2"), h.app.openSession("s1")]
+  await h.reply("s2", [user("two")], 1)
+  await h.reply("s1", [user("one"), ask("r1")], 2)
+  h.event("s1", 3, user("live"))
+  await h.reply("s2", [user("two")], 1)
+  await h.reply("s1", [user("one"), ask("r1"), user("live")], 3)
+  await Promise.all(moves)
+  expect(h.app.session!.session_id).toBe("s1")
+  expect(texts(h.app)).toEqual(["one", "live"])
+  expect(asks(h.app)).toEqual(["r1"])
+})
+
+// Round 5: from an empty A, B then a chat that cannot open; A and B were
+// both closed meanwhile. The window stayed on the deleted A.
+test("a failed switch with the shown and the overtaken thread both closed opens a new chat", async () => {
+  const h = held()
+  const first = h.app.open("c-s1")
+  await h.reply("s1", [], 0)
+  await first
+  const moves = [h.app.openSession("s2"), h.app.open("nope")]
+  await h.reply("s2", [user("two")], 1)
+  h.removed("s1")
+  h.removed("s2")
+  await h.refuse("no chat nope")
+  await Promise.allSettled(moves)
+  await waitFor(() => h.requests.filter((r) => r.type === "session.open").length === 4, "the new chat")
+  const last = h.requests.at(-1) as Record<string, unknown>
+  expect(last).toMatchObject({ type: "session.open", cwd: "/w" })
+  expect(last.session_id).toBeUndefined()
+  expect(last.chat_id).toBeUndefined()
+  await h.reply("s3", [], 0)
+  await waitFor(() => h.app.session?.session_id === "s3", "the new chat shown")
+  expect(leaves(h)).toEqual([])
+})
+
+// Round 5: the rejoin after a failed switch was refused, and its own
+// failure started another rejoin, with no end.
+test("a refused rejoin is not tried again", async () => {
+  const h = held()
+  const first = h.app.open("c-s1")
+  await h.reply("s1", [user("one")], 1)
+  await first
+  const moves = [h.app.openSession("s2"), h.app.open("nope")]
+  await h.reply("s2", [user("two")], 1)
+  h.removed("s2")
+  await h.refuse("no chat nope")
+  await Promise.allSettled(moves)
+  const opens = () => h.requests.filter((r) => r.type === "session.open").length
+  await waitFor(() => opens() === 4, "the rejoin")
+  await h.refuse("bad request")
+  await Bun.sleep(30)
+  expect(opens()).toBe(4)
+  expect(h.app.session!.session_id).toBe("s1")
+})
+
+// Round 5: back on the shown thread with nothing missed, a thought label
+// removed meanwhile stayed: the server sends only the labels that exist.
+test("going to another thread and back drops thought labels removed meanwhile", async () => {
+  const h = held()
+  const first = h.app.openSession("s1")
+  await h.reply("s1", [user("one")], 1)
+  await first
+  h.label("s1", "t1", "pondering")
+  h.label("s1", "t2", "musing")
+  expect(h.app.transcript.labels.get("t1")?.text).toBe("pondering")
+  const moves = [h.app.openSession("s2"), h.app.openSession("s1")]
+  await h.reply("s2", [user("two")], 1)
+  await h.reply("s1", [user("one")], 1)
+  // The server sends again the one that still exists.
+  h.label("s1", "t2", "musing")
+  await Promise.all(moves)
+  expect(h.app.transcript.labels.has("t1")).toBe(false)
+  expect(h.app.transcript.labels.get("t2")?.text).toBe("musing")
+})
+
+// Round 5: a close for this window comes named after the thread the
+// connection is on. While the shown thread was still the old one, it was
+// dropped, and the screen stayed after the switch with no script behind it.
+test("a close for this window sent while an overtaken attach's thread does not show yet is taken", async () => {
+  const h = held()
+  const first = h.app.openSession("s1")
+  await h.reply("s1", [user("one")], 1)
+  await first
+  h.answers["session.agent"] = { agent: undefined, events: [], next: 0 }
+  h.screen("s1", "watch", "a1")
+  expect(h.app.screens.has("watch")).toBe(true)
+  const moves = [h.app.openSession("s2"), h.app.openSession("s2")]
+  await h.reply("s2", [user("two")], 1)
+  h.close("s2", "watch")
+  await h.reply("s2", [], 1)
+  await Promise.all(moves)
+  expect(h.app.session!.session_id).toBe("s2")
+  expect(h.app.screens.has("watch")).toBe(false)
 })

@@ -219,6 +219,8 @@ export class App {
   private drops = 0
   /** The shown thread went (closed elsewhere): a new chat is being opened. */
   private movingOn = false
+  /** The shown thread is being opened again after a failed switch. */
+  private rejoining = false
   private listeners: (() => void)[] = []
   readonly now: () => number
 
@@ -768,7 +770,8 @@ export class App {
    * nothing shown either.
    *
    * A latest attach that fails leaves the window on the thread the
-   * connection is on; if that thread is gone, it opens the shown one again.
+   * connection is on; if that thread is gone, it opens the shown one again,
+   * or a new chat in its folder when the shown one is gone too.
    */
   private async attach(request: Extract<Request, { type: "session.open" }>) {
     const n = ++this.attaches
@@ -781,8 +784,10 @@ export class App {
         const current = !again && !this.reconnecting && id === this.session?.session_id && reply.seq === this.shownSeq
         if (current) {
           this.onThread = undefined
-          // The server sends its status and panel pieces again, after this reply.
+          // The server sends its status, panel and label pieces again, after
+          // this reply: only the ones that still exist.
           this.views.clearBars()
+          this.transcript.labels.clear()
         } else if (!again) this.onThread = { session: reply.session, transcript: [...reply.transcript], seq: reply.seq, pieces: [] }
         else if (this.onThread) this.onThread.session = reply.session
         if (n !== this.attaches) return current ? this.kept(reply.session) : undefined
@@ -801,10 +806,12 @@ export class App {
         this.onThread = undefined
         this.show(held.session, held.transcript, held.seq)
         this.restorePieces(held.pieces)
-      } else if (n === this.attaches && shown !== undefined && this.on !== shown && !this.reconnecting && !this.movingOn && !this.gone.has(shown)) {
+      } else if (n === this.attaches && shown !== undefined && this.on !== shown && !this.reconnecting && !this.movingOn && !this.rejoining) {
         // The thread an overtaken attach put the connection on was closed
-        // since: the window is on none, so it opens the shown one again.
-        void this.rejoin(shown)
+        // since: the window is on none, so it opens the shown one again,
+        // or a new chat in its folder if that one is gone too.
+        if (this.gone.has(shown)) void this.moveOn(shown)
+        else void this.rejoin(shown)
       }
       throw error
     }
@@ -812,10 +819,14 @@ export class App {
 
   /** Opens the shown thread again; one the server no longer has leaves a new chat. */
   private async rejoin(sessionId: string) {
+    // A rejoin that fails does not start another: `failed` says why.
+    this.rejoining = true
     try {
       await this.openSession(sessionId)
     } catch (error) {
       await this.failed("could not open the chat again", error, sessionId)
+    } finally {
+      this.rejoining = false
     }
   }
 
@@ -997,6 +1008,9 @@ export class App {
     if (message.session_id === this.onThread?.session.session_id) {
       this.onThread.transcript.push(message.event)
       this.onThread.seq = message.seq
+      // The shown thread missed events that a held reply has: this one
+      // shows with them, once a later attach or a failed one takes it in.
+      if (message.session_id === this.session?.session_id) return
     }
     // Another thread's: one this window left, or one an attach overtaken
     // by a later one opened.
@@ -1118,8 +1132,10 @@ export class App {
       this.piece(message)
       return this.changed()
     }
-    // Pieces of a thread this window is not on.
-    if (id && id !== this.session?.session_id) return
+    // Pieces of a thread this window is not on. A close for this window
+    // comes named after the thread the connection is on, which may not
+    // show yet.
+    if (id && id !== this.session?.session_id && !(piece.kind === "close" && id === this.on)) return
     this.piece(message)
     this.changed()
   }
