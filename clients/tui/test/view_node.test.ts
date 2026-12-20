@@ -7,7 +7,7 @@ import { expect, test } from "bun:test"
 import type { ViewNode } from "../src/protocol"
 import { Animator, FALLBACK_MOTION, ease, resolve } from "../src/ui/motion"
 import { FALLBACK, hex } from "../src/ui/theme"
-import { COMPONENTS, MAX_VIEW_ROWS, fallbackText, measure, nodeAt, renderView, textStyle, viewEvent } from "../src/view/node"
+import { COMPONENTS, MAX_LENGTH, MAX_VIEW_ROWS, fallbackText, measure, nodeAt, renderView, textStyle, viewEvent } from "../src/view/node"
 import { type Line, plain, span } from "../src/view/text"
 
 const n = (t: string, p: Record<string, unknown> = {}, c?: ViewNode[], k?: string): ViewNode => ({ t, p, ...(c ? { c } : {}), ...(k ? { k } : {}) })
@@ -167,6 +167,13 @@ test("measure: the width a tree wants", () => {
   expect(measure(n("Box", { title: "longer title" }, [txt("ab")]))).toBe(18)
   expect(measure(txt("abc", { width: 10 }))).toBe(10)
   expect(measure(n("Spacer"))).toBe(0)
+})
+
+test("measure and Row: a huge width or gap is capped, so a Row still draws", () => {
+  const huge = n("Row", {}, [txt("left", { width: 1e308 }), txt("right", { width: 1e308 })])
+  expect(measure(huge)).toBe(2 * MAX_LENGTH)
+  expect(draw(huge, 20)[0]).toBe("left" + " ".repeat(16))
+  expect(measure(n("Row", { gap: 1e308 }, [txt("a"), txt("b")]))).toBe(MAX_LENGTH + 2)
 })
 
 test("measure: a Box is wide enough for its notes, so they draw at that width", () => {
@@ -415,4 +422,42 @@ test("animated, a view keeps its width: a counted tween keeps its Text's width",
   const animator = new Animator()
   animator.begin(0)
   expect(plain(animator.lines(lines, "view", { ...FALLBACK_MOTION, reduced: false }, FALLBACK)[0]!)).toStartWith(" 0 files")
+})
+
+test("animated, a counted tween ends on the plugin's text; leading zeros stay while it counts", () => {
+  const tween = (from: number) => ({ anim: { kind: "tween", ms: 200, from_value: from } })
+  const at = (text: string, from: number, now: number) => {
+    const { lines } = renderView(txt(text, tween(from)), 20, { rows: 1 })
+    const animator = new Animator()
+    animator.begin(0)
+    animator.lines(lines, "view", { ...FALLBACK_MOTION, reduced: false }, FALLBACK)
+    animator.begin(now)
+    return plain(animator.lines(lines, "view", { ...FALLBACK_MOTION, reduced: false }, FALLBACK)[0]!).trimEnd()
+  }
+  for (const text of ["09:05", "007 left", "12345678901234567890", "-3.50 C"]) expect(at(text, 0, 5000)).toBe(text)
+  expect(at("09:05", 0, 0)).toBe("00:05")
+  expect(at("007 left", 1, 0)).toBe("001 left")
+  expect(at("-07", 0, 0)).toBe(" 00")
+})
+
+test("animated, without colour a Text only spins or counts, and gets no colour", () => {
+  const tree = n("Row", {}, [
+    txt("build", { color: "accent", anim: { kind: "pulse" } }),
+    txt(" ok", { anim: { kind: "fade" } }),
+    txt(" 42", { anim: { kind: "tween", ms: 200, from_value: 0, to: "gold" } }),
+    txt(" sweep", { anim: { kind: "sweep" } }),
+    txt(" x", { anim: { kind: "spin", frames: ["Y"] } }),
+  ])
+  const { lines } = renderView(tree, 40, { color: "none", rows: 1 })
+  expect(styleOf(lines, "build")).toMatchObject({ bold: true })
+  const animator = new Animator()
+  for (const now of [0, 100, 300]) {
+    animator.begin(now)
+    const shown = animator.lines(lines, "view", { ...FALLBACK_MOTION, reduced: false }, FALLBACK)
+    for (const s of shown[0]!) {
+      expect(s.style?.fg).toBeUndefined()
+      expect(s.style?.bg).toBeUndefined()
+    }
+    if (now === 0) expect(plain(shown[0]!)).toStartWith("build ok  0 sweepY ")
+  }
 })

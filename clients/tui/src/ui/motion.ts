@@ -197,9 +197,11 @@ export interface Frame {
  */
 export function animate(s: Span, anim: Anim, now: number, start: number, motion: Motion, palette: Palette): Frame {
   const r = resolve(motion, anim)
-  const base = s.style ? { ...s.style, anim: undefined } : undefined
+  const base = s.style ? { ...s.style, anim: undefined, mono: undefined } : undefined
   const plainSpan = (style?: Style, text = s.text): Span => (style ? { text, style } : { text })
   const own = fgOf(s.style, palette)
+  // Without colour, a span only spins or counts.
+  const mono = s.style?.mono === true
   if (r.kind === "spin") {
     if (motion.reduced) return { spans: [plainSpan(base, fitFrame(r.frames[0]!, s.text))] }
     const step = Math.floor(now / r.ms)
@@ -212,11 +214,12 @@ export function animate(s: Span, anim: Anim, now: number, start: number, motion:
     const t = (now - start - r.delay) / r.ms
     const done = motion.reduced || t >= 1
     const x = done ? 1 : t <= 0 ? 0 : ease(motion, r.ease, t)
-    const text = r.fromValue !== undefined ? fitCount(counted(s.text, r.fromValue, x), s.text) : s.text
-    const spans = [plainSpan({ ...base, fg: mix(from, to, x, palette) }, text)]
+    // Once done, the text is the plugin's own, exactly.
+    const text = r.fromValue !== undefined && !done ? fitCount(counted(s.text, r.fromValue, x), s.text) : s.text
+    const spans = [plainSpan(mono ? base : { ...base, fg: mix(from, to, x, palette) }, text)]
     return { spans, next: done ? undefined : t < 0 ? start + r.delay - now : 0 }
   }
-  if (motion.reduced) return { spans: [plainSpan(base)] }
+  if (motion.reduced || mono) return { spans: [plainSpan(base)] }
   const cycle = r.ms + r.delay
   const phase = (((now - (r.loop ? 0 : start)) % cycle) + cycle) % cycle
   if (!r.loop && now - start >= cycle) return { spans: [plainSpan(base)] }
@@ -264,11 +267,18 @@ function fitCount(count: string, text: string): string {
   return " ".repeat(Math.max(0, w - width(cut))) + cut
 }
 
-/** `text` with its first number counted from `from` towards itself, `x` of the way. */
+/**
+ * `text` with its first number counted from `from` towards itself, `x` of
+ * the way. A number written with leading zeros (`09`) keeps its digits.
+ */
 function counted(text: string, from: number, x: number): string {
   return text.replace(/-?\d+(?:\.\d+)?/, (n) => {
-    const decimals = n.includes(".") ? n.split(".")[1]!.length : 0
-    return (from + (Number(n) - from) * x).toFixed(decimals)
+    const [int, frac] = n.replace("-", "").split(".")
+    const v = (from + (Number(n) - from) * x).toFixed(frac?.length ?? 0)
+    if (int!.length < 2 || !int!.startsWith("0")) return v
+    const sign = v.startsWith("-") ? "-" : ""
+    const [vi, vf] = v.slice(sign.length).split(".")
+    return sign + vi!.padStart(int!.length, "0") + (vf === undefined ? "" : `.${vf}`)
   })
 }
 

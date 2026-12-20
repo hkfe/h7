@@ -34,6 +34,9 @@ export const MAX_VIEW_ROWS = 1000
  */
 export const MAX_VIEW_CELLS = 500_000
 
+/** The most cells a plugin's size, gap or padding asks for: more is this many. */
+export const MAX_LENGTH = 10_000
+
 export interface RenderOptions {
   /** Exactly this many rows: cut or padded. Without it, as many as the view needs. */
   rows?: number
@@ -143,7 +146,7 @@ function component(node: ViewNode): string {
 }
 
 const num = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) ? v : undefined)
-const cells = (v: unknown): number => Math.max(0, Math.floor(num(v) ?? 0))
+const cells = (v: unknown): number => Math.min(MAX_LENGTH, Math.max(0, Math.floor(num(v) ?? 0)))
 const flag = (v: unknown): boolean => v === true
 
 function str(v: unknown): string | undefined {
@@ -165,7 +168,7 @@ type Length = number | "fill" | "fit" | undefined
 function length(v: unknown): Length {
   if (v === "fill" || v === "fit") return v
   const n = num(v)
-  return n === undefined ? undefined : Math.max(0, Math.floor(n))
+  return n === undefined ? undefined : Math.min(MAX_LENGTH, Math.max(0, Math.floor(n)))
 }
 
 /** A palette name: a theme token, never a colour value. */
@@ -198,6 +201,8 @@ export function textStyle(p: Props, color?: ViewColor): Style | undefined {
   if (flag(p.underline)) out.underline = true
   const anim = animOf(p.anim)
   if (anim) out.anim = anim
+  // Without colour, an anim only spins or counts (`ui/motion`).
+  if (anim && color === "none") out.mono = true
   return Object.keys(out).length > 0 ? out : undefined
 }
 
