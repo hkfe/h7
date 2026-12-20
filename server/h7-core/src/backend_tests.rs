@@ -10,7 +10,7 @@ use h7_backend::fake::{Call, FakeBackend, Reply};
 use h7_backend::{Approval, Event};
 use serde_json::json;
 
-use crate::gate::{GateRequest, Policy, Verdicts};
+use crate::gate::{GateRequest, Narrow, OfferChoice, Policy, Verdicts};
 use crate::session::Session;
 
 fn on(fake: &FakeBackend, mode: Option<&str>) -> Session {
@@ -271,7 +271,9 @@ fn a_turn_that_ignores_an_interrupt_is_stopped_and_the_next_message_resumes() {
 #[test]
 fn a_turn_that_ends_after_an_interrupt_keeps_its_process() {
     let fake = FakeBackend::new("fake");
-    let (session, events) = stuck(&fake, Duration::from_millis(100));
+    // Long enough that the turn's end reaches the session first.
+    let timeout = Duration::from_secs(1);
+    let (session, events) = stuck(&fake, timeout);
     session.interrupt().unwrap();
     fake.handles()[0].emit(Event::TurnEnded {
         usage: json!({}),
@@ -282,7 +284,7 @@ fn a_turn_that_ends_after_an_interrupt_keeps_its_process() {
         is_error: true,
     });
     until(&events, |e| matches!(e, Event::TurnEnded { .. }));
-    std::thread::sleep(Duration::from_millis(400));
+    std::thread::sleep(timeout + Duration::from_millis(300));
     assert!(!fake.handles()[0].calls().contains(&Call::Stop));
     assert!(session.status().running);
     // A later turn that ignores nothing is not stopped either.
@@ -309,6 +311,10 @@ fn an_open_ask_defers_the_stop_until_it_is_answered() {
         !handle.calls().contains(&Call::Stop),
         "the user is still asked"
     );
+    assert!(
+        !handle.calls().contains(&Call::Interrupt),
+        "the interrupt waits for the ask"
+    );
     assert!(session.waiting());
     let answered = Instant::now();
     session.approve("r1", Approval::Allow).unwrap();
@@ -316,6 +322,11 @@ fn an_open_ask_defers_the_stop_until_it_is_answered() {
         request_id: "r1".into(),
     });
     until(&events, |e| matches!(e, Event::Ended { .. }));
+    // It went once the ask closed, after the answer.
+    let calls = handle.calls();
+    let interrupt = calls.iter().position(|c| *c == Call::Interrupt);
+    let approve = calls.iter().position(|c| matches!(c, Call::Approve { .. }));
+    assert!(interrupt > approve && approve.is_some(), "{calls:?}");
     // The turn got the whole timeout again once it was answered.
     assert!(answered.elapsed() >= Duration::from_millis(100));
     stopped(&handle);
@@ -354,6 +365,7 @@ fn a_request_the_hooks_hold_defers_the_stop() {
     // stop waited for it.
     until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
     assert!(!handle.calls().contains(&Call::Stop));
+    assert!(!handle.calls().contains(&Call::Interrupt));
     let answered = Instant::now();
     session.approve("r1", Approval::Deny("no".into())).unwrap();
     until(&events, |e| matches!(e, Event::Ended { .. }));
@@ -425,4 +437,87 @@ fn an_interrupt_that_could_not_be_sent_still_stops_the_turn() {
     assert!(reason.contains("interrupt"), "{reason}");
     stopped(&fake.handles()[0]);
     assert!(!session.status().running);
+}
+
+#[test]
+fn a_backend_that_cannot_resume_is_not_stopped() {
+    let caps = h7_backend::Caps {
+        resume: false,
+        ..h7_backend::Caps::default()
+    };
+    let fake = FakeBackend::new("fake").with_caps(caps);
+    let (session, events) = stuck(&fake, Duration::from_millis(100));
+    session.interrupt().unwrap();
+    let notice = until(
+        &events,
+        |e| matches!(e, Event::Notice { text } if text.contains("cannot resume")),
+    );
+    let Event::Notice { text } = notice else {
+        unreachable!()
+    };
+    assert!(text.contains("cannot resume"), "{text}");
+    std::thread::sleep(Duration::from_millis(300));
+    let handle = &fake.handles()[0];
+    assert!(handle.calls().contains(&Call::Interrupt));
+    assert!(!handle.calls().contains(&Call::Stop));
+    let status = session.status();
+    assert!(status.busy && status.running, "{status:?}");
+}
+
+/// Hooks that deny every request at once: the user never sees one.
+struct Denies;
+
+impl Policy for Denies {
+    fn active(&self, _: &std::path::Path) -> bool {
+        true
+    }
+    fn decide(&self, _: GateRequest, _: Duration, done: Box<dyn FnOnce(Verdicts) + Send>) {
+        done(Verdicts {
+            answers: vec![(
+                "guard".into(),
+                Narrow::Deny {
+                    reason: "no".into(),
+                },
+                OfferChoice::default(),
+            )],
+            missing: Vec::new(),
+            lost: Vec::new(),
+        });
+    }
+}
+
+// A turn that ignores the interrupt and keeps making tool calls the hooks
+// decide alone is still stopped on time.
+#[test]
+fn requests_the_hooks_decide_alone_do_not_put_the_stop_off() {
+    let fake = FakeBackend::new("fake");
+    let timeout = Duration::from_millis(300);
+    let (session, events) = stuck(&fake, timeout);
+    session.set_policy(Arc::new(Denies));
+    let handle = fake.handles()[0].clone();
+    let interrupted = Instant::now();
+    session.interrupt().unwrap();
+    let calls = handle.clone();
+    let busy = std::thread::spawn(move || {
+        let mut n = 0;
+        while !calls.calls().contains(&Call::Stop) && interrupted.elapsed() < Duration::from_secs(4)
+        {
+            n += 1;
+            calls.emit(Event::ApprovalNeeded {
+                request_id: format!("r{n}"),
+                tool: "Bash".into(),
+                input: json!({"command": "ls"}),
+                tool_use_id: None,
+            });
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    });
+    until(&events, |e| matches!(e, Event::Ended { .. }));
+    assert!(
+        interrupted.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        interrupted.elapsed()
+    );
+    stopped(&handle);
+    busy.join().unwrap();
 }
