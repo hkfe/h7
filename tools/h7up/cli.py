@@ -151,7 +151,13 @@ def deploy(home: Home, state: State, source: Source, system: System, say: Say, t
     switches to it and seeds the default plugins. Returns its name. When
     that version is the one in use already, the server is left running:
     only ``install.json`` and ``bin/`` are written again. A clone with
-    changes in no commit is always built, under a name of its own."""
+    changes in no commit is always built, under a name of its own. It
+    holds the home's update lock throughout (see ``Home.update_lock``)."""
+    with home.update_lock(say):
+        return _deploy(home, state, source, system, say, timeout)
+
+
+def _deploy(home: Home, state: State, source: Source, system: System, say: Say, timeout: float) -> str:
     build = source.describe()
     name = build.name
     if not build.dirty and home.complete(name) and name == home.in_use() == state.current:
@@ -454,17 +460,18 @@ def install_archive(argv: list[str], system: System, say: Say, ask: Ask) -> int:
     state = state or State(mode="release")
     state.mode, state.channel, state.clone, state.branch = "release", args.channel, None, None
     build = core.Build(version, "")
-    if home.complete(build.name) and home.build_of(build.name) is not None:
-        say(f"{build.name} is installed already")
-        name = build.name
-    else:
-        staged = home.staging()
-        try:
-            folder = unpack_build(archive, staged / "unpacked")
-            name = home.adopt(folder, build)
-        finally:
-            shutil.rmtree(staged, ignore_errors=True)
-    core.switch(home, state, name, system, say, args.timeout)
+    with home.update_lock(say):
+        if home.complete(build.name) and home.build_of(build.name) is not None:
+            say(f"{build.name} is installed already")
+            name = build.name
+        else:
+            staged = home.staging()
+            try:
+                folder = unpack_build(archive, staged / "unpacked")
+                name = home.adopt(folder, build)
+            finally:
+                shutil.rmtree(staged, ignore_errors=True)
+        core.switch(home, state, name, system, say, args.timeout)
     core.seed(home, name, system, say)
     say(f"installed h7 {version} ({target}) in {home.folder(name)}")
     put_on_path(home, system, say, ask, args.path, args.no_path)
@@ -546,16 +553,17 @@ def update_release(
         state = State(mode="release")
     assert state is not None
     state.mode, state.channel, state.clone, state.branch = "release", channel, None, None
-    name = deploy_release(home, release, target, system, say)
-    stopper = None
-    if adopting:
-        assert unpacked is not None
-        kept = keep_unpacked(home, unpacked, current, say)
-        if kept:
-            state.current = kept
-        stopper = unpacked
-    # Adopting, the version in use is the unpacked one, kept or not.
-    core.switch(home, state, name, system, say, args.timeout, stopper, replacing=current if adopting else None)
+    with home.update_lock(say):
+        name = deploy_release(home, release, target, system, say)
+        stopper = None
+        if adopting:
+            assert unpacked is not None
+            kept = keep_unpacked(home, unpacked, current, say)
+            if kept:
+                state.current = kept
+            stopper = unpacked
+        # Adopting, the version in use is the unpacked one, kept or not.
+        core.switch(home, state, name, system, say, args.timeout, stopper, replacing=current if adopting else None)
     core.seed(home, name, system, say)
     say(f"updated H7 to {release.version}, from {current}: {home.folder(name)}")
     number = preview_number(channel)
@@ -612,6 +620,12 @@ def deploy_release(home: Home, release: Release, target: str, system: System, sa
 
 
 def rollback(home: Home, state: State, system: System, say: Say, timeout: float) -> int:
+    with home.update_lock(say):
+        # Read again under the lock: another update may have switched.
+        return _rollback(home, home.load() or state, system, say, timeout)
+
+
+def _rollback(home: Home, state: State, system: System, say: Say, timeout: float) -> int:
     previous = next((p for p in state.previous if home.complete(p)), None)
     if previous is None:
         raise Failure("there is no previous version to go back to")

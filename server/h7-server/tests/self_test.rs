@@ -8,8 +8,14 @@
 mod support;
 
 use std::fs;
-use std::path::Path;
-use std::process::Command;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+/// How long a self-test may take: one that went on to serve must fail the
+/// test, not hang it.
+const DEADLINE: Duration = Duration::from_secs(60);
 
 /// A temporary folder with a short path: a socket path must be short, and
 /// a macOS `TMPDIR` is too long for one.
@@ -27,39 +33,77 @@ fn short_tempdir() -> tempfile::TempDir {
 /// Runs `h7-server --self-test` (with `dir` after it) from `temp/work`, with
 /// an empty H7 home, a Claude folder of its own, a fake `claude` first on
 /// `PATH`, `TMPDIR` (`TMP`, `TEMP`) at `tmp`, and a relative `H7_TRACE_DIR`.
-/// Checks that it passed and touched none of those: `claude` never ran
-/// (fake-cli would log to its working folder), and no trace was written.
-fn self_test(temp: &Path, dir: Option<&Path>, tmp: &Path) {
-    let home = temp.join("home");
-    let claude = temp.join("claude");
-    let work = temp.join("work");
-    for folder in [&home, &claude, &work] {
+/// It is killed, and the test fails, if it does not end within
+/// [`DEADLINE`]. Returns what it printed and those three folders.
+fn run_self_test(temp: &Path, dir: Option<&Path>, tmp: &Path) -> (Output, [PathBuf; 3]) {
+    let folders = [temp.join("home"), temp.join("claude"), temp.join("work")];
+    for folder in &folders {
         fs::create_dir(folder).unwrap();
     }
+    let [home, claude, work] = &folders;
     let bin = support::fake_tools(temp, &["claude"]);
     let path = std::env::var_os("PATH").unwrap_or_default();
     let path =
         std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&path))).unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_h7-server"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_h7-server"))
         .arg("--self-test")
         .args(dir)
-        .current_dir(&work)
-        .env("H7_HOME", &home)
-        .env("CLAUDE_CONFIG_DIR", &claude)
+        .current_dir(work)
+        .env("H7_HOME", home)
+        .env("CLAUDE_CONFIG_DIR", claude)
         .env("PATH", path)
         .env("TMPDIR", tmp)
         .env("TMP", tmp)
         .env("TEMP", tmp)
         .env("H7_TRACE_DIR", "trace")
-        .output()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .unwrap();
+    let mut stdout = child.stdout.take().unwrap();
+    let mut stderr = child.stderr.take().unwrap();
+    let stdout = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = stdout.read_to_end(&mut bytes);
+        bytes
+    });
+    let stderr = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = stderr.read_to_end(&mut bytes);
+        bytes
+    });
+    let deadline = Instant::now() + DEADLINE;
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("h7-server --self-test did not end within {DEADLINE:?}");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let out = Output {
+        status,
+        stdout: stdout.join().unwrap(),
+        stderr: stderr.join().unwrap(),
+    };
+    (out, folders)
+}
+
+/// Runs the self-test (see [`run_self_test`]) and checks that it passed and
+/// touched none of those folders: `claude` never ran (fake-cli would log to
+/// its working folder), and no trace was written.
+fn self_test(temp: &Path, dir: Option<&Path>, tmp: &Path) {
+    let (out, folders) = run_self_test(temp, dir, tmp);
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "stdout: {stdout}\nstderr: {stderr}");
     assert!(stdout.contains("self-test ok"), "{stdout}");
-    for folder in [&home, &claude, &work] {
-        let left: Vec<_> = fs::read_dir(folder).unwrap().collect();
-        assert!(left.is_empty(), "{}: {left:?}", folder.display());
+    for folder in &folders {
+        assert!(is_empty(folder), "{}", folder.display());
     }
 }
 
@@ -118,22 +162,20 @@ fn a_server_that_cannot_listen_fails_and_leaves_nothing() {
     let given = temp
         .path()
         .join("a-folder-too-long-for-a-socket-".repeat(5));
-    let home = temp.path().join("home");
+    let tmp = temp.path().join("tmp");
     fs::create_dir(&given).unwrap();
-    fs::create_dir(&home).unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_h7-server"))
-        .arg("--self-test")
-        .arg(&given)
-        .env("H7_HOME", &home)
-        .output()
-        .unwrap();
+    fs::create_dir(&tmp).unwrap();
+    let (out, folders) = run_self_test(temp.path(), Some(&given), &tmp);
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success(), "stdout: {stdout}\nstderr: {stderr}");
     assert!(!stdout.contains("self-test ok"), "{stdout}");
     assert!(stderr.contains("cannot listen"), "{stderr}");
     assert!(is_empty(&given));
-    assert!(is_empty(&home));
+    assert!(is_empty(&tmp));
+    for folder in &folders {
+        assert!(is_empty(folder), "{}", folder.display());
+    }
 }
 
 /// The updater's own self-test (`tools/h7up`, as `h7 update` runs it) on

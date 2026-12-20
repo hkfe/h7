@@ -251,7 +251,9 @@ class World:
 
 class Case(unittest.TestCase):
     def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory()
+        # A short folder: under a long TMPDIR (macOS) the self-test's
+        # socket would not fit, and the tests that run it would fail.
+        self._tmp = tempfile.TemporaryDirectory(dir=None if WINDOWS else "/tmp")
         self.w = World(Path(self._tmp.name))
 
     def tearDown(self):
@@ -570,6 +572,40 @@ class UpdateTest(Case):
         self.assertEqual(Path(made[0]).parent, w.home)
         self.assertFalse(Path(made[0]).exists())
 
+    def test_a_temp_folder_without_hard_links_runs_the_self_test_in_the_h7_home(self):
+        # The server key is written with a hard link: a FAT or exFAT temp
+        # folder is no fault of the build.
+        w = self.w
+        w.push("two")
+        real, tried = os.link, []
+
+        def fat(src, dst, *args, **kwargs):
+            tried.append(Path(dst).parent)
+            if Path(dst).parent.parent != w.home:
+                raise OSError(1, "Operation not permitted")
+            return real(src, dst, *args, **kwargs)
+
+        with unittest.mock.patch.object(core.os, "link", fat):
+            self.assertEqual(w.run("update"), 0, w.text())
+        self.assertIn("self-test passed", w.text())
+        self.assertEqual(len(tried), 2, tried)
+        self.assertEqual(tried[-1].parent, w.home)
+
+    def test_no_hard_links_anywhere_keeps_the_build_and_switches_nothing(self):
+        w = self.w
+        new = w.push("two")
+        name = f"0.2.0-{new[:7]}"
+
+        def fat(*args, **kwargs):
+            raise OSError(1, "Operation not permitted")
+
+        with unittest.mock.patch.object(core.os, "link", fat):
+            self.assertEqual(w.run("update"), 1, w.text())
+        self.assertIn("takes no hard links", w.text())
+        self.assertNotIn("failed its self-test", w.text())
+        self.assertEqual(w.in_use(), self.first)
+        self.assertTrue(w.h7home.complete(name))
+
     @unittest.skipIf(WINDOWS, "a pipe's name does not depend on the folder")
     def test_a_socket_path_too_long_keeps_the_build_and_switches_nothing(self):
         # Without /tmp the self-test runs in the H7 home: a long one leaves
@@ -812,6 +848,25 @@ class UpdateTest(Case):
         self.assertNotIn("build two", w.log_lines())
 
 
+class _QuietSystem(core.System):
+    """Every version passes its self-test; no server runs."""
+
+    def __init__(self):
+        super().__init__({})
+
+    def run(self, argv, *args, **kwargs):
+        return subprocess.CompletedProcess(argv, 0, "h7-server x\n", "")
+
+    def self_test(self, server, timeout, tmp):
+        return True, "self-test ok"
+
+    def server_state(self, home):
+        return "gone"
+
+    def sleep(self, seconds):
+        pass
+
+
 class PiecesTest(unittest.TestCase):
     def test_a_bare_program_is_never_taken_from_the_current_folder(self):
         # CreateProcess tries the current folder first: a git.exe or
@@ -917,12 +972,23 @@ class PiecesTest(unittest.TestCase):
     def test_an_update_lock_held_too_long_fails_clearly(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = core.Home(Path(tmp) / "home")
-            said = []
+            said, caught = [], []
+
+            def other():
+                try:
+                    with core.Home(home.path).update_lock(said.append, timeout=0.3):
+                        caught.append("the lock was taken twice")
+                except core.Failure as e:
+                    caught.append(str(e))
+
             with home.update_lock(said.append):
-                with self.assertRaises(core.Failure) as caught:
-                    with home.update_lock(said.append, timeout=0.3):
-                        self.fail("the lock was taken twice")
-            self.assertIn("did not finish within 0.3 seconds", str(caught.exception))
+                # The thread that holds it takes it again at once.
+                with home.update_lock(said.append, timeout=0):
+                    pass
+                t = threading.Thread(target=other)
+                t.start()
+                t.join(10)
+            self.assertIn("did not finish within 0.3 seconds", caught[0])
             self.assertIn("waiting for another h7 update", said[0])
             # Released: it is taken at once.
             with home.update_lock(said.append, timeout=0):
@@ -934,12 +1000,78 @@ class PiecesTest(unittest.TestCase):
         self.assertEqual(env["PATH"], "p")
 
     def test_a_self_test_socket_must_fit(self):
+        # A short path that need not exist: the temp folder may be long.
+        base = os.path.realpath(os.sep + "t")
+        room = core.SOCKET_PATH_MAX - core.SELF_TEST_SOCKET - len(os.fsencode(base)) - 1
+        self.assertTrue(core.socket_fits(Path(base) / ("a" * room), windows=False))
+        self.assertFalse(core.socket_fits(Path(base) / ("a" * (room + 1)), windows=False))
+        self.assertTrue(core.socket_fits(Path(base) / ("a" * (room + 1)), windows=True))
+
+    def test_an_update_with_an_old_state_keeps_the_previous_version(self):
+        # Two updates read install.json before either switched: the second
+        # must not lose the version the first kept to roll back to.
         with tempfile.TemporaryDirectory() as tmp:
-            base = os.path.realpath(tmp)
-            room = core.SOCKET_PATH_MAX - core.SELF_TEST_SOCKET - len(os.fsencode(base)) - 1
-            self.assertTrue(core.socket_fits(Path(base) / ("a" * room), windows=False))
-            self.assertFalse(core.socket_fits(Path(base) / ("a" * (room + 1)), windows=False))
-            self.assertTrue(core.socket_fits(Path(base) / ("a" * (room + 1)), windows=True))
+            home = core.Home(Path(tmp) / "home")
+            for v in ("A", "B"):
+                home.folder(v).mkdir(parents=True)
+                for exe in ("h7", "h7-server"):
+                    (home.folder(v) / (exe + EXE)).write_text("")
+            home.link("A")
+            home.save(core.State(current="A"))
+            first, second = home.load(), home.load()
+            system = _QuietSystem()
+            core.switch(home, first, "B", system, lambda _: None)
+            core.switch(home, second, "B", system, lambda _: None)
+            self.assertEqual(home.load().previous, ["A"])
+            self.assertTrue(home.complete("A"))
+
+    def test_an_update_never_deletes_what_another_is_building(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = core.Home(Path(tmp) / "home")
+            for v in ("A",):
+                home.folder(v).mkdir(parents=True)
+                for exe in ("h7", "h7-server"):
+                    (home.folder(v) / (exe + EXE)).write_text("")
+            home.link("A")
+            home.save(core.State(current="A"))
+            building, other_waits = threading.Event(), threading.Event()
+
+            class Slow:
+                def describe(self):
+                    return core.Build("0.3.0", "c" * 40)
+
+                def stage(self, folder, say):
+                    building.set()
+                    other_waits.wait(10)
+                    for exe in ("h7", "h7-server"):
+                        (folder / (exe + EXE)).write_text("")
+                    return core.Build("0.3.0", "c" * 40)
+
+            errors = []
+
+            def build():
+                try:
+                    cli.deploy(home, home.load(), Slow(), _QuietSystem(), lambda _: None, 1.0)
+                except Exception as e:  # noqa: BLE001
+                    errors.append(repr(e))
+
+            def say_other(line):
+                if "waiting for another h7 update" in line:
+                    other_waits.set()
+
+            t = threading.Thread(target=build)
+            t.start()
+            self.assertTrue(building.wait(10))
+            # This switch (a rollback to A) waits for the build: its prune
+            # must not delete the staging folder the build is going into.
+            core.switch(home, home.load(), "A", _QuietSystem(), say_other)
+            other_waits.set()
+            t.join(30)
+            self.assertEqual(errors, [])
+            built = core.Build("0.3.0", "c" * 40).name
+            self.assertEqual(home.in_use(), "A")
+            self.assertEqual(home.load().previous, [built])
+            self.assertTrue(home.complete(built))
 
     def test_a_new_build_is_renamed_in_once_nothing_holds_it(self):
         with tempfile.TemporaryDirectory() as tmp:

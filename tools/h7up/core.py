@@ -40,6 +40,7 @@ import socket
 import sys
 import subprocess
 import tempfile
+import threading
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -211,8 +212,10 @@ class System:
         exist. It is made in the temp folder (``/tmp`` on Unix: a socket
         path must be short, and a macOS ``TMPDIR`` is too long for one),
         else in ``home`` (the H7 home). Raises ``OSError`` when it can be
-        made in neither, or (on Unix) when the self-test's socket would not
-        fit in either: that is no fault of the build."""
+        made in neither, or when the self-test could not work in either:
+        its socket would not fit (on Unix), or the folder takes no hard
+        links (FAT, exFAT), which the server key needs. That is no fault of
+        the build."""
         error: Optional[OSError] = None
         for where, prefix in ((None if WINDOWS else "/tmp", "h7up-"), (str(home), ".self-test-")):
             tmp = None
@@ -223,6 +226,7 @@ class System:
                         f"{tmp} is too long a path for the self-test's socket "
                         f"(at most {SOCKET_PATH_MAX - SELF_TEST_SOCKET} bytes)"
                     )
+                _check_hard_links(tmp)
                 (tmp / "home").mkdir()
                 (tmp / "claude").mkdir()
                 # An older server lists Claude's chats and asks `claude
@@ -335,6 +339,20 @@ def _kill(proc: subprocess.Popen) -> None:
     kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
     kernel32.TerminateProcess.restype = wintypes.BOOL
     kernel32.TerminateProcess(int(proc._handle), KILLED)  # type: ignore[attr-defined]
+
+
+def _check_hard_links(folder: Path) -> None:
+    """Raises ``OSError`` unless a hard link can be made in ``folder``: the
+    server writes its key with one (``transport::server_key``)."""
+    probe = folder / "link-probe"
+    probe.write_bytes(b"")
+    try:
+        os.link(probe, folder / "link-probe-2")
+    except OSError as e:
+        raise OSError(e.errno, f"{folder} takes no hard links, which the server key needs ({e})") from e
+    finally:
+        probe.unlink()
+    (folder / "link-probe-2").unlink()
 
 
 def socket_fits(folder: Path, windows: bool = WINDOWS) -> bool:
@@ -662,10 +680,17 @@ class Home:
 
     @contextlib.contextmanager
     def update_lock(self, say: Say, timeout: float = UPDATE_LOCK_TIMEOUT) -> Iterator[None]:
-        """Holds ``<home>/update.lock`` while a version is self-tested,
-        switched to and the others deleted, so two updates in one home never
-        do that at once: one could delete the version the other just put in
-        use. Waits up to ``timeout`` seconds for another update."""
+        """Holds ``<home>/update.lock`` while a version is built or
+        downloaded, moved into ``versions/``, self-tested, switched to and
+        the others deleted, so two updates in one home never do that at
+        once: one could delete what the other is building, or the version
+        it just put in use. Waits up to ``timeout`` seconds for another
+        update. A thread that holds it already takes it again at once."""
+        key = os.path.normcase(os.path.abspath(self.path))
+        held = _held_locks()
+        if key in held:
+            yield
+            return
         self.path.mkdir(parents=True, exist_ok=True)
         fd = os.open(self.path / "update.lock", os.O_RDWR | os.O_CREAT, 0o600)
         try:
@@ -681,9 +706,11 @@ class Home:
                     say(f"waiting for another h7 update in {self.path} to finish")
                     waiting = True
                 time.sleep(0.2)
+            held.add(key)
             try:
                 yield
             finally:
+                held.discard(key)
                 _unlock(fd)
         finally:
             os.close(fd)
@@ -716,6 +743,16 @@ class Home:
             except OSError as e:
                 left.append(f"could not delete {folder}: {e}")
         return left
+
+
+_HELD = threading.local()
+
+
+def _held_locks() -> set[str]:
+    """The homes whose update lock this thread holds."""
+    if not hasattr(_HELD, "homes"):
+        _HELD.homes = set()
+    return _HELD.homes
 
 
 def _try_lock(fd: int) -> bool:
@@ -887,6 +924,11 @@ def _switch(
     stopper: Optional[Path],
     replacing: Optional[str],
 ) -> None:
+    # Read again under the lock: another update may have switched since
+    # ``state`` was read, and its previous version must not be lost.
+    saved = home.load()
+    if saved is not None:
+        state.current, state.previous = saved.current, saved.previous
     old = home.in_use() or state.current or replacing
     if old and old != name:
         self_test(home, state, name, system, say, replacing)
