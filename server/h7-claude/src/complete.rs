@@ -103,15 +103,7 @@ pub fn complete(
         format!("too many model calls at once (at most {MAX_IN_FLIGHT}); try again later")
     })?;
     let deadline = Instant::now() + timeout;
-    let mut command = Command::new(program);
-    command
-        .args(args(completion))
-        .current_dir(cwd)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    hide_console(&mut command);
-    tree::own_group(&mut command);
+    let mut command = command(program, cwd, completion);
     let child = (command.spawn()).map_err(|e| start_error(program, e).to_string())?;
     let tree = Tree::of(&child);
     let mut child = Reaped(child, tree);
@@ -142,6 +134,22 @@ pub fn complete(
     let text = answer(&out)?;
     let most = (completion.max_tokens as usize).saturating_mul(4).max(1);
     Ok(text.chars().take(most).collect())
+}
+
+/// The command that asks `program` in `cwd`. An npm `claude.cmd` never
+/// runs a `node` the folder holds.
+fn command(program: &Path, cwd: &Path, completion: &Completion) -> Command {
+    let mut command = Command::new(program);
+    h7_backend::proc::no_folder_programs(&mut command, program);
+    command
+        .args(args(completion))
+        .current_dir(cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    hide_console(&mut command);
+    tree::own_group(&mut command);
+    command
 }
 
 /// The answer in the CLI's output: the text of its `result`, or why
@@ -224,6 +232,32 @@ mod tests {
         assert!(Slot::take().is_none());
         drop(slots);
         assert!(Slot::take().is_some());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_shim_never_runs_a_node_from_the_thread_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let (bin, work) = (dir.path().join("bin"), dir.path().join("work"));
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+        let marker = dir.path().join("ran");
+        std::fs::write(
+            work.join("node.cmd"),
+            format!("@echo x> \"{}\"\r\n", marker.display()),
+        )
+        .unwrap();
+        let shim = bin.join("claude.cmd");
+        std::fs::write(&shim, "@node --version\r\n").unwrap();
+        let completion = Completion {
+            model: "haiku".into(),
+            prompt: "p".into(),
+            max_tokens: 10,
+        };
+        let mut command = command(&shim, &work, &completion);
+        command.stdin(Stdio::null()).stdout(Stdio::null());
+        command.status().expect("runs");
+        assert!(!marker.exists());
     }
 
     #[test]
