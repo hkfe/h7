@@ -609,11 +609,43 @@ fn a_failed_turn_pauses_the_queue() {
     handle.emit(turn_ended_with(true));
     until(
         &events,
-        |e| matches!(e, Event::Notice { text } if text.starts_with("The turn failed")),
+        |e| matches!(e, Event::Notice { text } if text.starts_with("After the failed turn")),
     );
     assert_eq!(sends(&handle), ["go"]);
     assert_eq!(queued_texts(&session), ["next"]);
     assert!(session.snapshot().queue_paused);
+}
+
+// A turn's end took a queued message for a relaunch, then Claude started
+// a turn of its own, which failed: its end still sent the message.
+#[test]
+fn a_failed_turn_keeps_a_message_an_earlier_turns_end_took() {
+    let fake = FakeBackend::new("fake");
+    let session = on(&fake, None);
+    let events = session.subscribe();
+    session.send("one").unwrap();
+    session.send("two").unwrap();
+    session.set_effort("high").unwrap();
+    let first = fake.handles()[0].clone();
+    {
+        // The relaunch cannot start yet.
+        let _held = session.transition();
+        first.emit(turn_ended());
+        first.emit(Event::TextDelta {
+            text: "A task finished".into(),
+        });
+        until(&events, |e| matches!(e, Event::TextDelta { .. }));
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    first.emit(turn_ended_with(true));
+    ended(&events, &session);
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(fake.handles().len(), 1);
+    assert_eq!(sends(&first), ["one"]);
+    assert_eq!(queued_texts(&session), ["two"]);
+    let snapshot = session.snapshot();
+    assert!(snapshot.queue_paused);
+    assert!(!snapshot.status.busy);
 }
 
 // A turn that ends well still sends the next queued message, and an

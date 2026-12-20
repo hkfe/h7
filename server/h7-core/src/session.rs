@@ -1294,7 +1294,15 @@ fn follow(inner: &Arc<Inner>, generation: u64, mut event: Event) -> bool {
         // A failed turn pauses the queue; a stopped one paused it already.
         let stopped = std::mem::take(&mut state.interrupted);
         if failed && !stopped {
-            state.pause_queue("The turn failed");
+            // One an earlier turn's end took, not sent yet (it waited for
+            // this turn, which Claude started itself): first in line again.
+            if std::mem::take(&mut state.sending_taken)
+                && let Some(item) = state.sending.take()
+            {
+                state.queued.put_front(item);
+            }
+            // The turn's own notice said it failed already.
+            state.pause_queue("After the failed turn");
         }
         // A new setting waits: the next message restarts `claude` with
         // it, which waits for the old one to exit, off this thread.
