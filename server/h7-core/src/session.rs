@@ -800,14 +800,14 @@ impl Session {
     }
 
     /// Stops the running turn. Esc: it also cancels a wait to resume after
-    /// a usage limit; with no turn running, that is all it does.
+    /// a usage limit; with no turn running, that is all it does (the TUI
+    /// sends Esc in an idle thread too, for the wait it cannot see).
     pub fn interrupt(&self) -> io::Result<()> {
         let mut state = self.state();
-        let waited = state.resume.waiting();
         let cancelled = state.resume.cancel();
         state.resumed.extend(cancelled);
         resume_now(&self.inner, &mut state);
-        if waited && !state.status.busy {
+        if !state.status.busy {
             return Ok(());
         }
         match state.claude.as_mut() {
@@ -1024,14 +1024,15 @@ fn resume_now(inner: &Arc<Inner>, state: &mut State) {
     }
 }
 
-/// Waits until `at` (Unix ms), then calls [`Resume::tick`], unless the
-/// session has since moved the wait or ended.
+/// Waits until `at` (Unix ms), then calls [`Resume::tick`]. It ends at
+/// the next slice once the session has moved or ended the wait, so an old
+/// timer does not sleep on until a reset days away.
 fn resume_timer(inner: Weak<Inner>, at: u64) {
     // In slices: the sleep's clock stops while the machine is suspended,
     // the wall clock does not.
     loop {
         let left = at.saturating_sub(now_ms());
-        if left == 0 {
+        if left == 0 || !timer_current(&inner, at) {
             break;
         }
         thread::sleep(Duration::from_millis(left.min(RESUME_SLICE_MS)));
@@ -1045,6 +1046,14 @@ fn resume_timer(inner: Weak<Inner>, at: u64) {
     let actions = state.resume.tick(now_ms().max(at));
     state.resumed.extend(actions);
     resume_now(&inner, &mut state);
+}
+
+/// Whether the session is alive and its timer is still the one for `at`.
+fn timer_current(inner: &Weak<Inner>, at: u64) -> bool {
+    inner.upgrade().is_some_and(|inner| {
+        let state = inner.state.lock().unwrap_or_else(|p| p.into_inner());
+        state.resume_timer == Some(at)
+    })
 }
 
 /// The longest the resume timer sleeps before it reads the clock again.
@@ -1673,6 +1682,33 @@ mod tests {
         assert_eq!(asked_as(&asked, cut), long);
         assert_eq!(asked_as(&asked, "Other\n[x]".into()), "Other\n[x]");
         assert_eq!(asked_as(&asked, "Unknown".into()), "Unknown");
+    }
+
+    // A timer whose wait was cancelled or moved ends at once, not at a
+    // reset that may be days away.
+    #[test]
+    fn a_stale_resume_timer_ends_at_once() {
+        let session = Session::new(
+            PathBuf::from("claude"),
+            PathBuf::from("."),
+            None,
+            None,
+            None,
+            Vec::new(),
+            0,
+        );
+        let far = now_ms() + 7 * 24 * 60 * 60 * 1000;
+        session.state().resume_timer = Some(far + 1);
+        let inner = Arc::downgrade(&session.inner);
+        let (done, ended) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            resume_timer(inner, far);
+            let _ = done.send(());
+        });
+        ended
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the stale timer ends");
+        assert_eq!(session.state().resume_timer, Some(far + 1));
     }
 
     // A turn H7 did not send (Claude starts one after a background task,

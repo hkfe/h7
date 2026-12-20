@@ -18,6 +18,9 @@
 //! Once it gives up or the user presses Esc, it holds: it starts no new
 //! wait, even when the turn ends refused, until a new turn starts.
 //!
+//! A wait lives only in memory: a server restart loses it, and nothing
+//! tells the user. Showing or keeping it across a restart is later work.
+//!
 //! [`Resume`] is pure: it reads the time only as the `now` (Unix ms) it is
 //! given, and only says what to do ([`Action`]). The session sends, shows
 //! the notices and calls [`Resume::tick`] at [`Resume::due`].

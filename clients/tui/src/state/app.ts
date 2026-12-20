@@ -1799,7 +1799,9 @@ export class App {
     else if (key.name === "enter") {
       if (!this.held) this.submit()
     } else if (key.name === "escape" && this.editing !== undefined) this.endEdit()
-    else if (key.name === "escape" && this.session?.busy) this.interrupt()
+    // Idle, Esc still goes to the server: it cancels a wait to resume
+    // after a usage limit ("esc cancels"), which the TUI cannot see.
+    else if (key.name === "escape" && this.session) this.interrupt()
     else if (c !== undefined && !key.ctrl && !key.alt) {
       this.composer.insert(c)
       this.typed()

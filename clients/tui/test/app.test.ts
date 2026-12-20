@@ -102,6 +102,13 @@ test("while Claude works, the first Ctrl+C stops the turn and does not quit", as
   expect(w.app.quit).toBe(false)
 })
 
+test("Esc in an idle thread asks the server to cancel a resume wait", async () => {
+  w = await world()
+  expect(w.app.session!.busy).toBe(false)
+  press(w.app, "escape")
+  await waitFor(() => sent(w, "session.interrupt").length === 1, "the interrupt")
+})
+
 test("composer keys make new lines and recall sent messages", async () => {
   w = await world()
   type(w.app, "a")

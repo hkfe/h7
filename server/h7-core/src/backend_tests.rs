@@ -329,6 +329,25 @@ fn esc_cancels_the_wait_without_interrupting_claude() {
 }
 
 #[test]
+fn esc_in_an_idle_thread_does_not_reach_claude() {
+    let fake = FakeBackend::new("fake");
+    let session = on(&fake, None);
+    let events = session.subscribe();
+    session.send("go").unwrap();
+    fake.handles()[0].emit(Event::TurnEnded {
+        usage: serde_json::Value::Null,
+        context_tokens: 0,
+        context_window: 0,
+        cost_usd: 0.0,
+        duration_ms: 0,
+        is_error: false,
+    });
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    session.interrupt().unwrap();
+    assert!(!fake.handles()[0].calls().contains(&Call::Interrupt));
+}
+
+#[test]
 fn closing_the_session_ends_the_wait() {
     let fake = FakeBackend::new("fake");
     let session = on(&fake, None);
