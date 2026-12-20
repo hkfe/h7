@@ -88,5 +88,8 @@ permissions: nothing in H7 backed them, so a manifest that asks for one is
 refused. The planned v2 replacements are Prompt context chips and
 `Session:Steer`. This is a deliberate exception to the rule that breaking
 removals wait for 2.0: v0.4.0 accepted these four names, but they never
-did anything. If your manifest declares any of them, delete those lines.
+granted a runtime capability (their only effect was to forbid `lazy =
+true`). If your plugin declares any of them, delete them from the manifest
+and from the script's `--! permissions:` header, or H7 warns with
+`h7/header_mismatch`.
 (Narrowers need no permission and are not covered by this rule.)
