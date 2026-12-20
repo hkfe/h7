@@ -535,9 +535,10 @@ end)
 - Two permissions reach past a thread, so a plugin a folder's
   `.h7/scripts` brings never gets them: `notify` (OS notifications;
   H7's defaults have it) and `history` (read every Claude Code chat on
-  the computer; always asked, H7's defaults too). A full-text index of
-  the plugin's own, in H7's home, is not a permission: every home plugin
-  has one, and a folder's plugin none. Do not declare `index`.
+  the computer; always asked, H7's defaults too). `index` is not a
+  permission: the one full-text index is H7's shared chat index
+  (`index/chats.sqlite` in H7's home), which comes with `history`
+  (`h7.history.index` and `h7.history.search`). Do not declare `index`.
 - `h7.history.scan(cursor, fn(batch, ctx))`, with `history`: what was
   added to Claude's stored chats since `cursor` (nil: everything), at
   most 4 MiB of chat lines a call, read off the plugin thread. `batch` is

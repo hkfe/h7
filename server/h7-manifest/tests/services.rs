@@ -217,3 +217,65 @@ fn schema_1_header_warnings_are_capped() {
     let m = h7_manifest::parse_loose(&file).unwrap_or_else(|p| panic!("{p:?}"));
     assert_eq!(m.warnings.len(), 100);
 }
+
+// Each name recounted its line's characters for its column: a long line
+// of short names took minutes.
+#[test]
+fn a_long_header_line_reads_in_linear_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("probe.luau");
+    let line = format!("--! run: {}-helper\n", "git, ".repeat(200_000));
+    std::fs::write(&file, format!("--! permissions: run\n{line}")).unwrap();
+    let started = std::time::Instant::now();
+    let m = h7_manifest::parse_loose(&file).unwrap_or_else(|p| panic!("{p:?}"));
+    assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
+    let [w] = &m.warnings[..] else {
+        panic!("{:?}", m.warnings);
+    };
+    assert_eq!(
+        w.at.as_ref().map(|a| (a.1, a.2)),
+        Some((2, 10 + 5 * 200_000))
+    );
+    assert_eq!(m.permissions.run.as_ref().unwrap().items, ["git"]);
+}
+
+// Columns count characters, not bytes.
+#[test]
+fn header_columns_count_characters() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("probe.luau");
+    std::fs::write(&file, "--! run: über, -x\n").unwrap();
+    let m = h7_manifest::parse_loose(&file).unwrap_or_else(|p| panic!("{p:?}"));
+    let mut at: Vec<_> = (m.warnings.iter())
+        .map(|w| w.at.as_ref().map(|a| a.2))
+        .collect();
+    at.sort();
+    assert_eq!(at, [Some(10), Some(16)], "{:?}", m.warnings);
+}
+
+// parse() kept "-helper" in a schema-1 `run` list while the header path,
+// the runtime and the CLI left it out.
+#[test]
+fn a_schema_1_run_list_leaves_out_what_is_not_a_program() {
+    let m = parse(
+        "name = \"probe\"\nversion = \"0.1.0\"\npermissions = [\"run\"]\nrun = [\"git\", \"-helper\"]\n",
+        "plugin.toml",
+    )
+    .unwrap_or_else(|p| panic!("{p:?}"));
+    assert_eq!(m.permissions.run.as_ref().unwrap().items, ["git"]);
+    let said: Vec<&str> = (m.warnings.iter())
+        .map(|w| w.message.as_str())
+        .filter(|m| m.contains("program"))
+        .collect();
+    let [w] = &said[..] else {
+        panic!("{:?}", m.warnings);
+    };
+    assert!(w.contains("\"-helper\" is not a program name"), "{w}");
+    // The header path says the same of the same name.
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("probe.luau");
+    std::fs::write(&file, "--! permissions: run\n--! run: git, -helper\n").unwrap();
+    let h = h7_manifest::parse_loose(&file).unwrap_or_else(|p| panic!("{p:?}"));
+    assert_eq!(h.permissions.run.as_ref().unwrap().items, ["git"]);
+    assert_eq!(h.warnings[0].message, *w);
+}

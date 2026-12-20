@@ -278,3 +278,70 @@ fn a_schema_1_folders_unknown_permissions_are_left_out() {
     left_out(&notices);
     assert_eq!(permissions, ["ok    permissions: presence"]);
 }
+
+// The compare dropped names that are not programs, so `git, -helper`
+// matched a manifest's `git` and nothing was said.
+#[test]
+fn a_bad_program_on_the_header_is_a_disagreement() {
+    let run = "run = { programs = [\"git\"], why = \"x\" }";
+    for (header, said) in [("git", false), ("git, -helper", true)] {
+        let dir = tempfile::tempdir().unwrap();
+        plugin(
+            dir.path(),
+            &manifest(run),
+            &format!("--! permissions: run\n--! run: {header}\n{CODE}"),
+        );
+        let (mut scripts, _) = load(Setup {
+            dirs: vec![dir.path().to_path_buf()],
+            ..Setup::default()
+        });
+        let shown = pieces(&mut scripts);
+        let mismatch = shown.iter().any(|p| {
+            matches!(p, UiPiece::Notice { text, .. } if text.starts_with("h7/header_mismatch:"))
+        });
+        assert_eq!(mismatch, said, "{header}: {shown:?}");
+    }
+}
+
+/// A schema-1 header of 300 names H7 does not have.
+fn many_bad() -> String {
+    let names: Vec<String> = (0..300).map(|i| format!("bad{i}")).collect();
+    format!(
+        "--! permissions: presence, {}\nreturn {{}}\n",
+        names.join(", ")
+    )
+}
+
+fn capped(notices: &[String]) {
+    assert_eq!(notices.len(), 6, "{notices:?}");
+    assert!(
+        notices[..5].iter().all(|n| n.ends_with("(left out)")),
+        "{notices:?}"
+    );
+    assert_eq!(notices[5], "prober: 295 more --! permissions left out");
+}
+
+#[test]
+fn a_loose_scripts_left_out_notices_are_capped() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("prober.luau"), many_bad()).unwrap();
+    let (notices, permissions) = schema_1(dir.path(), "prober");
+    capped(&notices);
+    assert_eq!(permissions, ["ok    permissions: presence"]);
+}
+
+#[test]
+fn a_schema_1_folders_left_out_notices_are_capped() {
+    let dir = tempfile::tempdir().unwrap();
+    let plugin = dir.path().join("prober");
+    fs::create_dir_all(&plugin).unwrap();
+    fs::write(
+        plugin.join("plugin.toml"),
+        "name = \"prober\"\nversion = \"0.1.0\"\ndescription = \"x\"\nauthor = \"x\"\nrequires = []\nmin_h7 = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(plugin.join("init.luau"), many_bad()).unwrap();
+    let (notices, permissions) = schema_1(dir.path(), "prober");
+    capped(&notices);
+    assert_eq!(permissions, ["ok    permissions: presence"]);
+}

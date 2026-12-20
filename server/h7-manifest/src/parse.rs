@@ -536,10 +536,21 @@ fn v1(ck: &mut Ck<'_>) -> Option<Manifest> {
             ck.bad(path!["permissions"], message);
         }
     }
-    if let Some(programs) = ck.strings(t, &[], "run", false)
-        && let Some(run) = &mut m.permissions.run
-    {
-        run.items = programs;
+    if let Some(programs) = ck.strings(t, &[], "run", false) {
+        // As the header path does: a program that is not a bare name is
+        // left out with a warning. In a folder the headers give `run`, so
+        // the list's names are not checked there.
+        let mut kept = Vec::new();
+        for program in programs {
+            if program_name(&program) {
+                kept.push(program);
+            } else if !ck.headers_rule {
+                ck.bad(path!["run"], not_a_program(&program));
+            }
+        }
+        if let Some(run) = &mut m.permissions.run {
+            run.items = kept;
+        }
     }
     Some(m)
 }
@@ -1342,15 +1353,18 @@ fn check_range(ck: &mut Ck<'_>, p: &[String], what: &str, min: Option<u32>, max:
     }
 }
 
-/// A name on a `--!` header line, and where: file, line and column (from 1).
+/// A name on a `--!` header line, and where in its file: line and column
+/// (from 1).
 struct Named {
     name: String,
-    at: (String, u32, u32),
+    line: u32,
+    col: u32,
 }
 
-/// The names on the `--!` header lines of script `file`: `(permissions,
-/// programs)`.
-fn headers(file: &str, code: &str) -> (Vec<Named>, Vec<Named>) {
+/// The names on the `--!` header lines of `code`: `(permissions,
+/// programs)`. Linear in the length of `code`: columns are counted as the
+/// names are read.
+fn headers(code: &str) -> (Vec<Named>, Vec<Named>) {
     let mut perms = Vec::new();
     let mut runs = Vec::new();
     for (i, line) in code.lines().enumerate() {
@@ -1365,67 +1379,73 @@ fn headers(file: &str, code: &str) -> (Vec<Named>, Vec<Named>) {
         } else {
             continue;
         };
-        // `rest` ends `line`, so its names' columns count from there.
-        let mut column = line.len() - rest.len();
-        for word in rest.split([',', ' ']) {
-            let start = column + (word.len() - word.trim_start().len());
-            column += word.len() + 1;
-            let word = word.trim();
+        let line_no = u32::try_from(i + 1).unwrap_or(u32::MAX);
+        // `rest` ends `line`; `column` is the character column (from 0) of
+        // each piece's start. Each separator is one character.
+        let mut column = line[..line.len() - rest.len()].chars().count();
+        for piece in rest.split([',', ' ']) {
+            let word = piece.trim_start();
+            let start = column + piece[..piece.len() - word.len()].chars().count();
+            column += piece.chars().count() + 1;
+            let word = word.trim_end();
             if word.is_empty() {
                 continue;
             }
-            let line_no = u32::try_from(i + 1).unwrap_or(u32::MAX);
-            let col = u32::try_from(line[..start].chars().count() + 1).unwrap_or(u32::MAX);
             list.push(Named {
                 name: word.to_string(),
-                at: (file.to_string(), line_no, col),
+                line: line_no,
+                col: u32::try_from(start + 1).unwrap_or(u32::MAX),
             });
         }
     }
     (perms, runs)
 }
 
+/// The message for a `run` entry that is not a [`program_name`].
+fn not_a_program(program: &str) -> String {
+    format!("{program:?} is not a program name: a bare name that starts with a letter, digit or _")
+}
+
 /// A schema-1 header warning at `at`, within [`MAX_PROBLEMS`].
-fn warn_at(m: &mut Manifest, at: (String, u32, u32), message: String) {
+fn warn_at(m: &mut Manifest, at: (&str, u32, u32), message: String) {
     if m.warnings.len() < MAX_PROBLEMS {
         let mut p = v1_warning(&m.name, message);
-        p.at = Some(at);
+        p.at = Some((at.0.to_string(), at.1, at.2));
         m.warnings.push(p);
     }
 }
 
 /// Schema 1: `m`'s permissions are the `--!` headers of `scripts` (file,
-/// code). A name the service registry does not back, or a program that is
-/// not a bare name ([`program_name`]), is left out with a warning at it.
-fn v1_headers(m: &mut Manifest, scripts: &[(String, String)]) {
-    let mut perms: BTreeMap<String, (String, u32, u32)> = BTreeMap::new();
-    let mut runs: BTreeMap<String, (String, u32, u32)> = BTreeMap::new();
+/// code), read one at a time. A name the service registry does not back,
+/// or a program that is not a bare name ([`program_name`]), is left out
+/// with a warning at it.
+fn v1_headers(m: &mut Manifest, scripts: impl IntoIterator<Item = (String, String)>) {
+    // Each file name is kept once, shared by the names found in it.
+    let mut files: Vec<String> = Vec::new();
+    let mut perms: BTreeMap<String, (usize, u32, u32)> = BTreeMap::new();
+    let mut runs: BTreeMap<String, (usize, u32, u32)> = BTreeMap::new();
     for (file, code) in scripts {
-        let (p, r) = headers(file, code);
+        let (p, r) = headers(&code);
+        let f = files.len();
+        files.push(file);
         for (into, named) in [(&mut perms, p), (&mut runs, r)] {
             for n in named {
-                into.entry(n.name).or_insert(n.at);
+                into.entry(n.name).or_insert((f, n.line, n.col));
             }
         }
     }
     let mut programs = Vec::new();
-    for (program, at) in runs {
+    for (program, (f, line, col)) in runs {
         if program_name(&program) {
             programs.push(program);
         } else {
-            warn_at(
-                m,
-                at,
-                format!(
-                    "{program:?} is not a program name: a bare name that starts with a letter, digit or _"
-                ),
-            );
+            warn_at(m, (&files[f], line, col), not_a_program(&program));
         }
     }
     m.permissions = Permissions::default();
-    for (perm, at) in perms {
+    for (perm, (f, line, col)) in perms {
         if let Some(message) = add_v1_permission(&mut m.permissions, &perm, &programs) {
-            warn_at(m, at, message);
+            warn_at(m, (&files[f], line, col), message);
         }
     }
 }
@@ -1502,14 +1522,12 @@ pub fn parse_dir(dir: &Path) -> Result<Manifest, Vec<Problem>> {
         }
     };
     if m.schema == 1 {
-        let scripts: Vec<(String, String)> = luau_files(dir)
-            .into_iter()
-            .filter_map(|f| {
-                let code = std::fs::read_to_string(&f).ok()?;
-                Some((f.to_string_lossy().into_owned(), code))
-            })
-            .collect();
-        v1_headers(&mut m, &scripts);
+        // Lazily: one file's code is held at a time.
+        let scripts = luau_files(dir).into_iter().filter_map(|f| {
+            let code = std::fs::read_to_string(&f).ok()?;
+            Some((f.to_string_lossy().into_owned(), code))
+        });
+        v1_headers(&mut m, scripts);
     }
     Ok(m)
 }
@@ -1545,7 +1563,7 @@ pub fn parse_loose(file: &Path) -> Result<Manifest, Vec<Problem>> {
             .with_level(Level::Warn),
         );
     }
-    v1_headers(&mut m, &[(file.to_string_lossy().into_owned(), code)]);
+    v1_headers(&mut m, [(file.to_string_lossy().into_owned(), code)]);
     Ok(m)
 }
 

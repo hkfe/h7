@@ -781,15 +781,26 @@ pub fn declared(code: &str) -> BTreeSet<String> {
 /// is not a bare program name ([`h7_manifest::program_name`]) is left out,
 /// as the manifest reader leaves it out.
 pub fn declared_runs(code: &str) -> BTreeSet<String> {
+    let mut runs = header_runs(code);
+    runs.retain(|p| h7_manifest::program_name(p));
+    runs
+}
+
+/// Every name on a script's `--! run:` lines, bare program names or not.
+fn header_runs(code: &str) -> BTreeSet<String> {
     (code.lines())
         .filter_map(|l| l.trim().strip_prefix("--!"))
         .filter_map(|l| l.trim().strip_prefix("run:"))
         .flat_map(|l| l.split([',', ' ']))
         .map(str::trim)
-        .filter(|p| h7_manifest::program_name(p))
+        .filter(|p| !p.is_empty())
         .map(String::from)
         .collect()
 }
+
+/// At most this many "left out" notices for one script's `--!` lines;
+/// one more says how many others there were.
+const MAX_LEFT_OUT: usize = 5;
 
 /// The permissions module `name` of plugin `id` declares, and the
 /// programs it runs. A plugin with a schema-2 manifest declares them in
@@ -803,7 +814,7 @@ fn permissions_of(
     name: &str,
     code: &str,
 ) -> (BTreeSet<String>, BTreeSet<String>) {
-    let (header, header_runs) = (declared(code), declared_runs(code));
+    let header = declared(code);
     let manifest = (r.settings.plugins.get(&id.name))
         .filter(|(m, _)| m.schema >= 2)
         .map(|(m, _)| Rc::clone(m));
@@ -811,17 +822,27 @@ fn permissions_of(
         // Schema 1: the header, less what the service registry does not back.
         None => {
             let mut header = header;
+            let mut problems = Vec::new();
             header.retain(|p| match h7_manifest::services::schema_1_problem(p) {
                 None => true,
                 Some(problem) => {
-                    r.show(UiPiece::Notice {
-                        text: format!("{}: {problem} (left out)", id.label()),
-                        level: Level::Warn,
-                    });
+                    problems.push(problem);
                     false
                 }
             });
-            (header, header_runs)
+            for problem in problems.iter().take(MAX_LEFT_OUT) {
+                r.show(UiPiece::Notice {
+                    text: format!("{}: {problem} (left out)", id.label()),
+                    level: Level::Warn,
+                });
+            }
+            if let Some(more) = problems.len().checked_sub(MAX_LEFT_OUT).filter(|n| *n > 0) {
+                r.show(UiPiece::Notice {
+                    text: format!("{}: {more} more --! permissions left out", id.label()),
+                    level: Level::Warn,
+                });
+            }
+            (header, declared_runs(code))
         }
         Some(m) => {
             let wanted: BTreeSet<String> = m.permissions.names().into_iter().collect();
@@ -830,8 +851,10 @@ fn permissions_of(
                 .collect();
             // Only the plugin's own file is read for the header: its others
             // load later, and their lines are as ignored.
-            let headed = !header.is_empty() || !header_runs.is_empty();
-            if name == id.name && headed && (header != wanted || header_runs != runs) {
+            // The raw names: a bad one (`-helper`) is a disagreement too.
+            let raw_runs = header_runs(code);
+            let headed = !header.is_empty() || !raw_runs.is_empty();
+            if name == id.name && headed && (header != wanted || raw_runs != runs) {
                 let doc = h7_manifest::core_errors().get("header_mismatch");
                 let said = doc.map_or("its --! lines and its plugin.toml disagree", |d| {
                     d.message.as_str()
