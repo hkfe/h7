@@ -10,7 +10,7 @@
 //! With `H7_TRACE_DIR` set (tests and CI do), every record also goes to a
 //! file there: [`trace_to_dir`].
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -49,7 +49,9 @@ const SECRETS: &[&str] = &[
     "api_key",
 ];
 
-static BUS: OnceLock<broadcast::Sender<Arc<TapRecord>>> = OnceLock::new();
+static BUS: OnceLock<broadcast::Sender<Arc<Bused>>> = OnceLock::new();
+/// The order things happened in, for the tap: see [`next_seq`].
+static SEQ: AtomicU64 = AtomicU64::new(0);
 static TAPPERS: AtomicUsize = AtomicUsize::new(0);
 /// Tappers whose filter names Claude's lines: only then are they made,
 /// so a flood of tokens never crowds out what other tappers watch.
@@ -63,8 +65,27 @@ static LOCK_TAPPERS: AtomicUsize = AtomicUsize::new(0);
 /// of locks alone does not slow the sends it times.
 static WIRE_TAPPERS: AtomicUsize = AtomicUsize::new(0);
 
-fn bus() -> &'static broadcast::Sender<Arc<TapRecord>> {
+fn bus() -> &'static broadcast::Sender<Arc<Bused>> {
     BUS.get_or_init(|| broadcast::channel(CAPACITY).0)
+}
+
+/// A record on the bus, with its place in the order things happened.
+struct Bused {
+    /// From [`next_seq`]: when it happened, which Unix time cannot say
+    /// once the wall clock steps back or stands still.
+    seq: u64,
+    record: TapRecord,
+}
+
+/// The next place in the order things happened: never the same twice,
+/// and always later than any read before it, whatever the wall clock
+/// does.
+pub(crate) fn next_seq() -> u64 {
+    SEQ.fetch_add(1, Ordering::SeqCst)
+}
+
+fn send(seq: u64, record: TapRecord) {
+    let _ = bus().send(Arc::new(Bused { seq, record }));
 }
 
 /// Whether anyone is tapping: when not, [`emit`] builds nothing.
@@ -87,7 +108,7 @@ pub fn emit(make: impl FnOnce() -> TapRecord) {
     if !listening() {
         return;
     }
-    let _ = bus().send(Arc::new(make()));
+    send(next_seq(), make());
 }
 
 /// Unix time in microseconds.
@@ -209,13 +230,11 @@ pub fn lock_held(held: crate::lock_timing::Held) {
     if !locks_tapped() {
         return;
     }
-    emit(|| {
-        let site = crate::lock_timing::site_name(held.site);
-        let mut record = lock_record(held.lock, &site, held.wait, held.hold);
-        // Its own time, not when it was told.
-        record.ts_us = held.at_us;
-        record
-    });
+    let site = crate::lock_timing::site_name(held.site);
+    let mut record = lock_record(held.lock, &site, held.wait, held.hold);
+    // Its own time and place in the order, not when it was told.
+    record.ts_us = held.at_us;
+    send(held.seq, record);
 }
 
 fn lock_record(lock: &str, site: &str, wait: Duration, hold: Duration) -> TapRecord {
@@ -409,21 +428,29 @@ pub fn trace_to_dir() -> Option<JoinHandle<()>> {
     Some(tokio::spawn(async move {
         let mut out = std::io::BufWriter::new(file);
         loop {
+            let lost;
+            let bused;
             let record = match listener.receiver.recv().await {
-                Ok(record) => record,
-                Err(RecvError::Lagged(n)) => Arc::new(TapRecord {
-                    ts_us: now_us(),
-                    kind: TapKind::Lost,
-                    conn: None,
-                    client_kind: None,
-                    session: None,
-                    bytes: None,
-                    sensitive: false,
-                    body: json!({ "lost": n }),
-                }),
+                Ok(got) => {
+                    bused = got;
+                    &bused.record
+                }
+                Err(RecvError::Lagged(n)) => {
+                    lost = TapRecord {
+                        ts_us: now_us(),
+                        kind: TapKind::Lost,
+                        conn: None,
+                        client_kind: None,
+                        session: None,
+                        bytes: None,
+                        sensitive: false,
+                        body: json!({ "lost": n }),
+                    };
+                    &lost
+                }
                 Err(RecvError::Closed) => break,
             };
-            if serde_json::to_writer(&mut out, &*record).is_ok() {
+            if serde_json::to_writer(&mut out, record).is_ok() {
                 let _ = out.write_all(b"\n");
             }
             if listener.receiver.is_empty() {
@@ -436,16 +463,16 @@ pub fn trace_to_dir() -> Option<JoinHandle<()>> {
 
 /// Counts a tapper while it lives, and the opt-in kinds it wants.
 struct Subscriber {
-    receiver: broadcast::Receiver<Arc<TapRecord>>,
+    receiver: broadcast::Receiver<Arc<Bused>>,
     counted: Vec<&'static AtomicUsize>,
-    /// When it started, in Unix microseconds.
-    since_us: u64,
+    /// When it started, from [`next_seq`].
+    since: u64,
 }
 
 impl Subscriber {
     /// A tapper wanting `filter`'s kinds; `None`: no opt-in kinds.
     fn new(filter: Option<&TapFilter>) -> Subscriber {
-        let since_us = now_us();
+        let since = next_seq();
         TAPPERS.fetch_add(1, Ordering::Relaxed);
         let mut counted: Vec<&'static AtomicUsize> = Vec::new();
         let wire = filter.is_none_or(|f| {
@@ -471,15 +498,16 @@ impl Subscriber {
         Subscriber {
             receiver: bus().subscribe(),
             counted,
-            since_us,
+            since,
         }
     }
 
     /// Whether `record` is a lock hold let go before this tapper started.
     /// A hold let go under another is told only once the outer one is,
     /// which may be after a new tapper started: that tapper skips it.
-    fn before_me(&self, record: &TapRecord) -> bool {
-        record.kind == TapKind::Lock && record.ts_us < self.since_us
+    /// Ordered by [`next_seq`], not Unix time, which can step back.
+    fn before_me(&self, bused: &Bused) -> bool {
+        bused.record.kind == TapKind::Lock && bused.seq < self.since
     }
 }
 
@@ -535,7 +563,8 @@ impl Tapping {
                     }
                 };
                 if let Some(record) = &record
-                    && (listener.before_me(record) || !filter.matches(record, Some(conn.id)))
+                    && (listener.before_me(record)
+                        || !filter.matches(&record.record, Some(conn.id)))
                 {
                     continue;
                 }
@@ -565,7 +594,7 @@ impl Tapping {
                 }
                 if let Some(record) = record {
                     let message = ServerMessage::Tap {
-                        record: (*record).clone(),
+                        record: record.record.clone(),
                     };
                     conn.send_line(line(&message));
                 }
@@ -681,12 +710,13 @@ mod tests {
     /// forwarder would send them.
     fn holds_of(listener: &mut Subscriber, lock: &str) -> Vec<TapRecord> {
         let mut found = Vec::new();
-        while let Ok(record) = listener.receiver.try_recv() {
+        while let Ok(bused) = listener.receiver.try_recv() {
+            let record = &bused.record;
             if record.kind == TapKind::Lock
                 && record.body["lock"] == lock
-                && !listener.before_me(&record)
+                && !listener.before_me(&bused)
             {
-                found.push((*record).clone());
+                found.push(record.clone());
             }
         }
         found
@@ -737,35 +767,38 @@ mod tests {
         };
         let outer = TimedMutex::new("test.boundary.outer", ());
         let inner = TimedMutex::new("test.boundary.inner", ());
-        let mut first = Subscriber::new(Some(&wants));
-        first.since_us = 100;
+        // Unix time when the inner and the outer are let go: going
+        // forward, stepping back, standing still. All are far behind the
+        // real time the tappers start at, and none changes who gets what.
+        for (inner_us, outer_us) in [(150, 250), (250, 150), (200, 200)] {
+            let mut first = Subscriber::new(Some(&wants));
+            let held = outer.lock_into(Location::caller(), Some(lock_held), clock);
+            // Let go under the outer hold: told only once that is let go.
+            AT_US.store(inner_us, Ordering::SeqCst);
+            drop(inner.lock_into(Location::caller(), Some(lock_held), clock));
+            let mut second = Subscriber::new(Some(&wants));
+            AT_US.store(outer_us, Ordering::SeqCst);
+            drop(held);
 
-        let held = outer.lock_into(Location::caller(), Some(lock_held), clock);
-        // Let go under the outer hold: told only once that is let go.
-        AT_US.store(150, Ordering::SeqCst);
-        drop(inner.lock_into(Location::caller(), Some(lock_held), clock));
-        let mut second = Subscriber::new(Some(&wants));
-        second.since_us = 200;
-        AT_US.store(250, Ordering::SeqCst);
-        drop(held);
-
-        // Both are told when the outer is let go, at 250: the first tapper
-        // gets both, the second only the outer, let go after it started.
-        let names = |s: &mut Subscriber| {
-            let mut got = Vec::new();
-            while let Ok(record) = s.receiver.try_recv() {
-                if record.kind == TapKind::Lock && !s.before_me(&record) {
-                    got.push(record.body["lock"].as_str().unwrap_or("").to_string());
+            // Both are told when the outer is let go: the first tapper gets
+            // both, the second only the outer, let go after it started.
+            let told = |s: &mut Subscriber| {
+                let mut got = Vec::new();
+                while let Ok(bused) = s.receiver.try_recv() {
+                    let lock = bused.record.body["lock"].as_str().unwrap_or("");
+                    if lock.starts_with("test.boundary.") && !s.before_me(&bused) {
+                        got.push((lock.to_string(), bused.record.ts_us));
+                    }
                 }
-            }
-            got.retain(|lock| lock.starts_with("test.boundary."));
-            got
-        };
-        assert_eq!(
-            names(&mut first),
-            ["test.boundary.inner", "test.boundary.outer"]
-        );
-        assert_eq!(names(&mut second), ["test.boundary.outer"]);
+                got
+            };
+            let (inner_at, outer_at) = (
+                ("test.boundary.inner".to_string(), inner_us),
+                ("test.boundary.outer".to_string(), outer_us),
+            );
+            assert_eq!(told(&mut first), [inner_at, outer_at.clone()]);
+            assert_eq!(told(&mut second), [outer_at]);
+        }
     }
 
     #[test]

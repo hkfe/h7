@@ -33,6 +33,9 @@ pub struct Held {
     /// When it was let go, in Unix microseconds: a hold told later, once
     /// an outer one is let go, still keeps its own time.
     pub at_us: u64,
+    /// When it was let go, from [`crate::tap::next_seq`]: orders it
+    /// against a tapper's start, whatever the wall clock does.
+    pub seq: u64,
 }
 
 /// Where a [`Held`] goes: the tap, or a test's list.
@@ -145,10 +148,10 @@ impl<T> Drop for Timed<'_, T> {
         // thread holds: those wait for the outermost to be let go.
         let timing = (self.timing.take()).map(|t| {
             let hold = (t.clock.now)().saturating_duration_since(t.got);
-            (hold, (t.clock.unix_us)(), t)
+            (hold, (t.clock.unix_us)(), crate::tap::next_seq(), t)
         });
         drop(self.guard.take());
-        let Some((hold, at_us, t)) = timing else {
+        let Some((hold, at_us, seq, t)) = timing else {
             return;
         };
         let held = Held {
@@ -157,6 +160,7 @@ impl<T> Drop for Timed<'_, T> {
             wait: t.wait,
             hold,
             at_us,
+            seq,
         };
         let still = HELD.with(|n| {
             n.set(n.get().saturating_sub(1));
