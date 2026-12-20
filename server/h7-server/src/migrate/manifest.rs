@@ -570,7 +570,7 @@ fn services(out: &mut String, table: &Table, found: &Found, writes_data: bool) {
         entries.entry("fs").or_default();
     }
     if let Some(e) = entries.get_mut("fs") {
-        if found.services.contains("fs") {
+        if found.fs_reads {
             e.params
                 .push(("read", Value::Array(vec![Value::from("$workspace")])));
             e.todo = Some("check the paths it reads ($workspace, $data, ...)".into());
@@ -862,6 +862,27 @@ mod tests {
             "{out}"
         );
         assert!(out.contains("schema 3 has no key odd"));
+    }
+
+    #[test]
+    fn only_file_reads_ask_for_read_paths() {
+        let src = "name = \"d\"\n";
+        let helpers = Found {
+            services: ["fs"].into(),
+            ..Found::default()
+        };
+        let out = rewrite(&src.parse().unwrap(), &helpers).unwrap();
+        assert!(out.contains("\nfs = \"^2.0\"\n"), "{out}");
+        assert!(!out.contains("$workspace"), "{out}");
+        let reads = Found {
+            fs_reads: true,
+            ..helpers
+        };
+        let out = rewrite(&src.parse().unwrap(), &reads).unwrap();
+        assert!(
+            out.contains("fs = { version = \"^2.0\", read = [\"$workspace\"] }"),
+            "{out}"
+        );
     }
 
     #[test]

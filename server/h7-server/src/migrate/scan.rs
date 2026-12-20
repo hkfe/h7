@@ -130,6 +130,10 @@ pub struct Scan {
     pub long: Vec<(usize, usize)>,
     /// The file's own `return <values>` at its end: where it starts.
     pub returns: Option<usize>,
+    /// Where each `...` used as a value is.
+    pub varargs: Vec<usize>,
+    /// The bodies of the functions that take `...`.
+    pub vararg_fns: Vec<(usize, usize)>,
     /// Where the blocks being visited end.
     blocks: Vec<usize>,
     /// Where the `repeat` whose block comes next ends: its `until` test
@@ -187,45 +191,49 @@ fn string(token: &TokenReference) -> Option<String> {
     }
 }
 
-/// A quoted Luau string's text with its escapes read.
+/// A quoted Luau string's text with its escapes read. `\ddd` and `\xNN`
+/// are bytes, so a UTF-8 character written as escapes reads as itself.
 fn unescape(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
+    fn push(out: &mut Vec<u8>, c: char) {
+        let mut buf = [0; 4];
+        out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+    }
+    let mut out: Vec<u8> = Vec::with_capacity(raw.len());
     let mut chars = raw.chars().peekable();
     while let Some(c) = chars.next() {
         if c != '\\' {
-            out.push(c);
+            push(&mut out, c);
             continue;
         }
         let Some(e) = chars.next() else {
-            out.push('\\');
+            out.push(b'\\');
             break;
         };
         match e {
-            'n' | '\n' => out.push('\n'),
+            'n' | '\n' => out.push(b'\n'),
             '\r' => {
-                out.push('\n');
+                out.push(b'\n');
                 chars.next_if_eq(&'\n');
             }
-            't' => out.push('\t'),
-            'r' => out.push('\r'),
-            'a' => out.push('\u{7}'),
-            'b' => out.push('\u{8}'),
-            'f' => out.push('\u{c}'),
-            'v' => out.push('\u{b}'),
+            't' => out.push(b'\t'),
+            'r' => out.push(b'\r'),
+            'a' => out.push(7),
+            'b' => out.push(8),
+            'f' => out.push(12),
+            'v' => out.push(11),
             'z' => while chars.next_if(|c| c.is_whitespace()).is_some() {},
             'x' => {
                 let hex: String = (0..2)
                     .filter_map(|_| chars.next_if(char::is_ascii_hexdigit))
                     .collect();
-                let code = u32::from_str_radix(&hex, 16).unwrap_or(0);
-                out.push(char::from_u32(code).unwrap_or('\u{fffd}'));
+                out.push(u8::from_str_radix(&hex, 16).unwrap_or(0));
             }
             'u' if chars.next_if_eq(&'{').is_some() => {
                 let hex: String =
                     std::iter::from_fn(|| chars.next_if(char::is_ascii_hexdigit)).collect();
                 chars.next_if_eq(&'}');
                 let code = u32::from_str_radix(&hex, 16).unwrap_or(0xfffd);
-                out.push(char::from_u32(code).unwrap_or('\u{fffd}'));
+                push(&mut out, char::from_u32(code).unwrap_or('\u{fffd}'));
             }
             d if d.is_ascii_digit() => {
                 let mut code = d.to_digit(10).unwrap_or(0);
@@ -235,12 +243,12 @@ fn unescape(raw: &str) -> String {
                         None => break,
                     }
                 }
-                out.push(char::from_u32(code).unwrap_or('\u{fffd}'));
+                out.push(u8::try_from(code).unwrap_or(b'?'));
             }
-            other => out.push(other),
+            other => push(&mut out, other),
         }
     }
-    out
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 fn call_args(args: &FunctionArgs) -> Option<CallArgs> {
@@ -472,8 +480,10 @@ impl Visitor for Scan {
         let (_, close) = node.parameters_parentheses().tokens();
         let body = (end(close), start(node.end_token()));
         for p in node.parameters() {
-            if let Parameter::Name(token) = p {
-                self.bind(token, body.0, body.1, true);
+            match p {
+                Parameter::Name(token) => self.bind(token, body.0, body.1, true),
+                Parameter::Ellipsis(_) => self.vararg_fns.push(body),
+                _ => {}
             }
         }
     }
@@ -523,6 +533,11 @@ impl Visitor for Scan {
         {
             self.strings.push((start(token), text));
         }
+        if let Expression::Symbol(token) = node
+            && token.token().to_string() == "..."
+        {
+            self.varargs.push(start(token));
+        }
     }
 }
 
@@ -535,5 +550,8 @@ mod tests {
         assert_eq!(unescape(r#"a\"b\\c\n"#), "a\"b\\c\n");
         assert_eq!(unescape(r"\x41\65\u{e9}\z   x"), "AAéx");
         assert_eq!(unescape(r"tab\tend\"), "tab\tend\\");
+        // A UTF-8 character written as byte escapes is that character.
+        assert_eq!(unescape(r"Caf\xC3\xA9 \195\169"), "Café é");
+        assert_eq!(unescape("déjà"), "déjà");
     }
 }

@@ -191,6 +191,12 @@ pub fn migrate(dir: &Path, out: Option<&Path>) -> Result<Report, String> {
     if dir.join("src").exists() {
         return Err(format!("{} already has a src folder", dir.display()));
     }
+    if let Some(link) = folder_link(dir) {
+        return Err(format!(
+            "{} links to a folder: replace the link with a copy, or remove it, and migrate again",
+            link.display()
+        ));
+    }
     if out.is_some() {
         if canonical(&target).starts_with(canonical(dir)) {
             return Err(format!(
@@ -249,7 +255,10 @@ pub fn migrate(dir: &Path, out: Option<&Path>) -> Result<Report, String> {
         files.insert(file, readme(&name, &table, &found));
     }
     if !has_spec(&target.join("tests")) {
-        files.insert("tests/basic.spec.luau".into(), SPEC_STUB.into());
+        files.insert(
+            format!("tests/{}", stub_name(&target.join("tests"))),
+            SPEC_STUB.into(),
+        );
     }
     for file in nested_luau(dir, dir) {
         let text = if file.starts_with("tests/") {
@@ -333,6 +342,44 @@ fn has_spec(tests: &Path) -> bool {
             let path = e.path();
             path.is_file() && path.as_os_str().as_encoded_bytes().ends_with(b".spec.luau")
         })
+}
+
+/// A name for the spec stub that no file in `tests` has, whatever the
+/// case: on a file system that ignores case, `basic.spec.luau` would be
+/// a `basic.SPEC.LUAU` that is there.
+fn stub_name(tests: &Path) -> String {
+    let taken: Vec<String> = (fs::read_dir(tests).into_iter().flatten().flatten())
+        .map(|e| e.file_name().to_string_lossy().to_lowercase())
+        .collect();
+    let mut name = "basic.spec.luau".to_string();
+    let mut n = 2;
+    while taken.contains(&name) {
+        name = format!("basic{n}.spec.luau");
+        n += 1;
+    }
+    name
+}
+
+/// The first link to a folder (or a junction, or a broken link) under
+/// `dir`, not followed: the migration writes and copies only inside the
+/// plugin, so it refuses them.
+fn folder_link(dir: &Path) -> Option<PathBuf> {
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_symlink() {
+            if !path.is_file() {
+                return Some(path);
+            }
+        } else if kind.is_dir()
+            && let Some(link) = folder_link(&path)
+        {
+            return Some(link);
+        }
+    }
+    None
 }
 
 /// The `.luau` files below the root of `root` (`dir` is where to look),
@@ -811,6 +858,79 @@ mod tests {
             dir.join("tests/basic.spec.luau").is_file(),
             "h7 plugin test would run no spec"
         );
+    }
+
+    #[test]
+    fn a_spec_in_another_case_is_not_overwritten() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = v1(tmp.path(), "demo", true);
+        fs::create_dir_all(dir.join("tests")).unwrap();
+        fs::write(dir.join("tests/basic.SPEC.LUAU"), "-- mine\n").unwrap();
+        migrate(&dir, None).unwrap();
+        let mut names: Vec<String> = (fs::read_dir(dir.join("tests")).unwrap())
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["basic.SPEC.LUAU", "basic2.spec.luau"]);
+        assert_eq!(
+            fs::read_to_string(dir.join("tests/basic.SPEC.LUAU")).unwrap(),
+            "-- mine\n"
+        );
+    }
+
+    /// A link to the folder `to` at `at`: a symlink, or on Windows a
+    /// junction when this user may not make symlinks. False when neither
+    /// can be made.
+    fn link_folder(to: &Path, at: &Path) -> bool {
+        #[cfg(unix)]
+        return std::os::unix::fs::symlink(to, at).is_ok();
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            if std::os::windows::fs::symlink_dir(to, at).is_ok() {
+                return true;
+            }
+            // No console window (CREATE_NO_WINDOW).
+            std::process::Command::new("cmd")
+                .args(["/d", "/c", "mklink", "/J"])
+                .arg(at)
+                .arg(to)
+                .creation_flags(0x0800_0000)
+                .output()
+                .is_ok_and(|o| o.status.success())
+        }
+    }
+
+    #[test]
+    fn a_linked_folder_is_refused_before_anything_is_written() {
+        let tmp = tempfile::tempdir().unwrap();
+        let outside = tmp.path().join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        let dir = v1(tmp.path(), "demo", true);
+        if !link_folder(&outside, &dir.join("tests")) {
+            return;
+        }
+        for out in [None, Some(tmp.path().join("out"))] {
+            let e = migrate(&dir, out.as_deref()).unwrap_err();
+            assert!(e.contains("links to a folder"), "{e}");
+            assert_eq!(
+                fs::read_dir(&outside).unwrap().count(),
+                0,
+                "nothing outside"
+            );
+            assert!(dir.join("init.luau").is_file());
+            assert!(!dir.join("src").exists());
+            assert!(out.is_none_or(|o| !o.exists()));
+        }
+        // A loop below the root is refused too, not walked for ever.
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = v1(tmp.path(), "demo", true);
+        fs::create_dir_all(dir.join("assets")).unwrap();
+        if !link_folder(&dir, &dir.join("assets").join("loop")) {
+            return;
+        }
+        let e = migrate(&dir, Some(&tmp.path().join("out"))).unwrap_err();
+        assert!(e.contains("links to a folder"), "{e}");
     }
 
     #[test]

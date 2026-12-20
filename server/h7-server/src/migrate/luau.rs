@@ -60,6 +60,9 @@ pub struct Found {
     pub store: bool,
     /// It used `h7.presence`.
     pub presence: bool,
+    /// It reads files (`h7.fs.read`, `h7.fs.exists`): Fs needs read
+    /// paths. Join and Parent check none.
+    pub fs_reads: bool,
     /// `--! permissions:` and `--! run:` header values.
     pub permissions: Vec<String>,
     pub programs: Vec<String>,
@@ -81,6 +84,7 @@ impl Found {
         self.dependencies.extend(other.dependencies);
         self.store |= other.store;
         self.presence |= other.presence;
+        self.fs_reads |= other.fs_reads;
         self.permissions.extend(other.permissions);
         self.programs.extend(other.programs);
         self.segments += other.segments;
@@ -126,6 +130,15 @@ fn key_of(global: &str) -> &'static str {
         .iter()
         .find(|(_, g)| *g == global)
         .map_or("", |(k, _)| *k)
+}
+
+/// v1 `h7.run`'s timeout in seconds as v2's TimeoutMs: 60 s when nil,
+/// zero, negative or not finite; at most 600 s.
+fn timeout_ms(seconds: Option<f64>) -> u64 {
+    match seconds {
+        Some(s) if s.is_finite() && s > 0.0 => (s * 1000.0).round().min(600_000.0) as u64,
+        _ => 60_000,
+    }
 }
 
 /// A v1 event kind -> the v2 signal, `Service.Signal`. Each of these
@@ -417,6 +430,10 @@ struct Rewrite<'a> {
     idents: Vec<(usize, String)>,
     /// Strings and comments that span lines.
     long: &'a [(usize, usize)],
+    /// Each `...` used as a value, and the bodies of the functions that
+    /// take `...`.
+    varargs: &'a [usize],
+    vararg_fns: &'a [(usize, usize)],
     edits: Vec<Edit>,
     /// (line start, text).
     todos: BTreeSet<(usize, String)>,
@@ -443,6 +460,8 @@ pub fn rewrite(src: &str, plugin: &Plugin) -> Result<(String, Found), String> {
         binders: &scan.binders,
         idents,
         long: &scan.long,
+        varargs: &scan.varargs,
+        vararg_fns: &scan.vararg_fns,
         edits: Vec::new(),
         todos: BTreeSet::new(),
         scopes: Vec::new(),
@@ -590,6 +609,13 @@ impl Rewrite<'_> {
             }
         }
         for name in &scan.names {
+            if name.name == "h7" && !self.bound("h7", name.start) {
+                self.todo(
+                    name.start,
+                    "the v1 h7 table used as a value: the calls made through it are not migrated; call the v2 services (h7:GetService) by hand and declare them in plugin.toml",
+                );
+                continue;
+            }
             self.bare(name.start, name.end, &name.name);
         }
         for (at, text) in &scan.strings {
@@ -706,6 +732,7 @@ impl Rewrite<'_> {
             (p, Some(call)) if renamed(p).is_some() => {
                 let (service, method) = renamed(p).unwrap_or_default();
                 self.use_service(service);
+                self.found.fs_reads |= matches!(p, "fs.read" | "fs.exists");
                 let local = self.local(service);
                 self.edit(chain.start, callee_end, format!("{local}:{method}"));
                 if matches!(p, "after" | "every") {
@@ -721,6 +748,7 @@ impl Rewrite<'_> {
             (p, None) if renamed(p).is_some() || reshaped(p).is_some() => {
                 let (service, method) = renamed(p).or_else(|| reshaped(p)).unwrap_or_default();
                 self.use_service(service);
+                self.found.fs_reads |= matches!(p, "fs.read" | "fs.exists");
                 let local = self.local(service);
                 self.todo(
                     chain.start,
@@ -897,6 +925,7 @@ impl Rewrite<'_> {
         };
         let mut left = Vec::new();
         let mut missing = Vec::new();
+        let mut notes = Vec::new();
         match call.args.first() {
             Some(Arg {
                 kind: ArgKind::Table(table),
@@ -930,12 +959,24 @@ impl Rewrite<'_> {
                         Some((v1, v2)) => {
                             self.edit(*start, *end, *v2);
                             if *v1 == "timeout" {
-                                // v1 counted seconds, 60 when nil.
                                 let (from, to) = (field.value.start, field.value.end);
-                                let ms = match self.text(from, to).parse::<u64>() {
-                                    Ok(s) => s.saturating_mul(1000).to_string(),
-                                    Err(_) if self.text(from, to) == "nil" => "60000".into(),
-                                    Err(_) => format!("({} or 60) * 1000", self.text(from, to)),
+                                let text = self.text(from, to);
+                                // A number literal (not `inf` or `nan`, names in Luau).
+                                let literal = text.starts_with(|c: char| {
+                                    c.is_ascii_digit() || c == '.' || c == '-'
+                                });
+                                let ms = match text
+                                    .parse::<f64>()
+                                    .ok()
+                                    .filter(|_| literal)
+                                    .ok_or(())
+                                {
+                                    Ok(s) => timeout_ms(Some(s)).to_string(),
+                                    Err(_) if text == "nil" => timeout_ms(None).to_string(),
+                                    Err(_) => {
+                                        notes.push("TimeoutMs = (x or 60) * 1000 assumes 0 < x <= 600: v1 waited 60 s for x <= 0 and at most 600 s, and v2 refuses more than 600000");
+                                        format!("({text} or 60) * 1000")
+                                    }
                                 };
                                 self.edit(from, to, ms);
                             }
@@ -971,6 +1012,9 @@ impl Rewrite<'_> {
         if !missing.is_empty() {
             todo.push_str(&format!("; v2 requires {}", missing.join(", ")));
         }
+        for note in notes {
+            todo.push_str(&format!("; {note}"));
+        }
         self.todo(chain.start, todo);
     }
 
@@ -980,7 +1024,7 @@ impl Rewrite<'_> {
         self.need_scope("approvals", "narrow");
         let local = self.local("Approvals");
         self.edit(chain.start, callee_end, format!("{local}:Narrow"));
-        let mut todo = "the request's fields are Id, Session, Tool, AgentId and Offer, and the verdict is { Verdict = \"ask\" or \"deny\", Reason, Offer } (v1: lower case); the narrower cannot yield".to_string();
+        let mut todo = "the shapes changed: v1's request had input, cwd, mode, eligible and offer = { label, scopes }, and its verdict pass/allow/deny with offer = false or { scopes }; v2's request is { Id, Session, Tool (a ToolCall), AgentId, Offer (the scope list) }, and the verdict is nil (pass) or { Verdict = \"ask\" or \"deny\", Reason, Offer } (a subset of the request's Offer; {} removes it; there is no allow); the narrower cannot yield".to_string();
         if call.args.len() != 1 {
             todo.push_str("; Narrow takes the function only");
         }
@@ -1159,6 +1203,12 @@ impl Rewrite<'_> {
         self.use_service(service);
         if service == "Agents" {
             self.need_scope("agents", "read");
+        }
+        if kind == "background_ended" {
+            self.todo(
+                chain.start,
+                "v1's ctx was the session that started the background thread; Agents.BackgroundEnded passes the background thread itself, so ctx.notify and ctx.session now point at it: keep the starting session (from where Agents:Start ran) to notify that one",
+            );
         }
         let local = self.local(service);
         let handler = &call.args[1];
@@ -1472,7 +1522,12 @@ impl Rewrite<'_> {
         let name = name.strip_suffix(".luau").unwrap_or(&name).to_string();
         let me = &self.plugin.name;
         if let Some(module) = name.strip_prefix(&format!("{me}/")) {
-            if self.plugin.modules.contains(module) {
+            if self.plugin.modules.contains(module) && self.bound("require", chain.start) {
+                self.todo(
+                    chain.start,
+                    format!("require is a local name here, so it would not be Luau's require: rename that local, then use require(\"./{module}\")"),
+                );
+            } else if self.plugin.modules.contains(module) {
                 let path = format!("./{module}");
                 self.edit(chain.start, chain.end, format!("require({path:?})"));
             } else {
@@ -1767,10 +1822,31 @@ impl Rewrite<'_> {
         let todo = match what {
             "status" => return self.status(chain, call),
             "list" => {
+                // v1 showed a list full screen unless its placement was
+                // "popup". The columns are copied whole.
+                let placement = field(1, "placement").map(|(s, e)| self.text(s, e).to_string());
+                let (kind, width, note) = match placement.as_deref() {
+                    Some("\"popup\"" | "'popup'") => (
+                        "Float",
+                        format!(" Width = {},", text_of(field(1, "width"))),
+                        "",
+                    ),
+                    None | Some("nil" | "\"screen\"" | "'screen'") => ("Screen", String::new(), ""),
+                    Some(_) => (
+                        "Screen",
+                        String::new(),
+                        " (a UI:Float with Width where its placement is \"popup\")",
+                    ),
+                };
+                let columns = field(1, "columns").map_or("...".to_string(), |(s, e)| {
+                    self.text(s, e)
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                });
                 format!(
-                    "ctx.list: make it once as UI:Float({{ Id = {key}, Title = {}, Render = function(scope, win) return UI.Table({{ Columns = {}, Rows = {}, Empty = {}, Header = true }}) end }}) and :Open(win) it; check the columns' fields (Key, Title, Align)",
+                    "ctx.list: make it once as UI:{kind}({{ Id = {key}, Title = {},{width} Render = function(scope, win) return UI.Table({{ Columns = {columns}, Rows = {}, Empty = {}, Header = true }}) end }}){note} and :Open(win) it; check the columns' fields (Key, Title, Align)",
                     text_of(field(1, "title")),
-                    text_of(field(1, "columns")),
                     text_of(field(1, "rows")),
                     text_of(field(1, "empty")),
                 )
@@ -1801,6 +1877,23 @@ impl Rewrite<'_> {
             self.todo(chain.start, format!("ctx.status: {}", ctx_hint("status")));
             return;
         };
+        // Render is not a vararg function: a `...` of the code around
+        // would not compile there.
+        let outer_dots = self.varargs.iter().any(|at| {
+            (spans.start..spans.end).contains(at)
+                && !(self.vararg_fns.iter())
+                    .any(|(from, to)| spans.start <= *from && from <= at && at < to)
+        });
+        if outer_dots {
+            self.todo(
+                chain.start,
+                format!(
+                    "ctx.status uses ...: copy what it reads from ... into locals first, since UI:Segment's Render cannot see them; {}",
+                    ctx_hint("status")
+                ),
+            );
+            return;
+        }
         self.use_service("UI");
         let mut bar = "status";
         if let Some(Arg {
@@ -2278,6 +2371,8 @@ mod tests {
             binders: &[],
             idents: Vec::new(),
             long: &[],
+            varargs: &[],
+            vararg_fns: &[],
             edits: Vec::new(),
             todos: BTreeSet::new(),
             scopes: Vec::new(),
@@ -2475,10 +2570,30 @@ mod tests {
              ctx.screen(\"saver\", lines)\nend\n",
         );
         assert!(out.contains(
-            "TODO(migrate): ctx.list: make it once as UI:Float({ Id = \"threads\", Title = \"threads\", \
+            "TODO(migrate): ctx.list: make it once as UI:Screen({ Id = \"threads\", Title = \"threads\", \
              Render = function(scope, win) return UI.Table({ Columns = COLS, Rows = rows, Empty = ..., Header = true }) end })"
         ), "{out}");
         assert!(out.contains("ctx.screen: make it once as UI:Screen({ Id = \"saver\""));
+    }
+
+    #[test]
+    fn a_popup_list_is_a_float_and_its_columns_are_whole() {
+        let columns = "{ { key = \"name\", title = \"Name\" }, { key = \"age\", title = \"Age\", align = \"right\" } }";
+        let (out, _) = run(&format!(
+            "local function draw(ctx)\n  ctx.list(\"plan\", {{ title = \"plan\", placement = \"popup\", width = 30, columns = {columns}, rows = rows }})\n\
+             ctx.list(\"x\", {{ title = \"x\", placement = where, columns = C, rows = r }})\nend\n"
+        ));
+        assert!(
+            out.contains(&format!(
+                "ctx.list: make it once as UI:Float({{ Id = \"plan\", Title = \"plan\", Width = 30, \
+                 Render = function(scope, win) return UI.Table({{ Columns = {columns}, Rows = rows,"
+            )),
+            "{out}"
+        );
+        assert!(
+            out.contains("UI:Screen({ Id = \"x\", Title = \"x\", Render = function(scope, win) return UI.Table({ Columns = C, Rows = r, Empty = ..., Header = true }) end }) (a UI:Float with Width where its placement is \"popup\")"),
+            "{out}"
+        );
     }
 
     #[test]
@@ -2686,6 +2801,61 @@ mod tests {
     }
 
     #[test]
+    fn background_ended_says_the_thread_is_not_the_starting_session() {
+        let (out, _) =
+            run("h7.on(\"background_ended\", function(e, ctx) ctx.notify(\"done\") end)\n");
+        assert!(out.contains("UI:Notice(session, \"done\")"), "{out}");
+        assert!(
+            out.contains("Agents.BackgroundEnded passes the background thread itself"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn status_spans_with_outer_dots_are_left_alone() {
+        let (out, _) = run(
+            "local function draw(ctx, ...)\n  ctx.status({ ... })\nend\n\
+             local function more(ctx)\n  ctx.status(pick(function(...) return ... end))\nend\n",
+        );
+        assert!(out.contains("  ctx.status({ ... })\n"), "{out}");
+        assert!(
+            out.contains("TODO(migrate): ctx.status uses ...: copy"),
+            "{out}"
+        );
+        assert!(
+            out.contains("Render = function(scope, win) return UI.Row({ Children = pick(function(...) return ... end) }) end })"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_local_require_is_not_used_for_modules() {
+        let (out, _) = run(
+            "local function load(require)\n  return h7.require(\"demo/util\")\nend\n\
+             local u = h7.require(\"demo/util\")\n",
+        );
+        assert!(out.contains("return h7.require(\"demo/util\")"), "{out}");
+        assert!(
+            out.contains("TODO(migrate): require is a local name here"),
+            "{out}"
+        );
+        assert!(out.contains("local u = require(\"./util\")"), "{out}");
+    }
+
+    #[test]
+    fn a_bare_h7_read_gets_a_todo() {
+        let (out, _) =
+            run("local api = h7\nlocal t = api.now_ms()\nlocal function f(h7) return h7 end\n");
+        assert_eq!(
+            out.matches("TODO(migrate): the v1 h7 table used as a value")
+                .count(),
+            1,
+            "{out}"
+        );
+        assert!(out.contains("table used as a value: the calls made through it are not migrated; call the v2 services (h7:GetService) by hand and declare them in plugin.toml\nlocal api = h7"), "{out}");
+    }
+
+    #[test]
     fn background_ended_needs_only_the_read_scope() {
         let (_, found) = run("h7.on(\"background_ended\", function(e) end)\n");
         assert_eq!(found.scopes["agents"], ["read"].into());
@@ -2733,9 +2903,38 @@ mod tests {
             "{out}"
         );
         assert!(out.contains("local Approvals = h7:GetService(\"Approvals\")"));
-        assert!(out.contains("the verdict is { Verdict = \"ask\" or \"deny\""));
+        assert!(out.contains("the verdict is nil (pass) or { Verdict = \"ask\" or \"deny\""));
+        assert!(
+            out.contains(
+                "v1's request had input, cwd, mode, eligible and offer = { label, scopes }"
+            )
+        );
+        assert!(out.contains("Tool (a ToolCall)"));
+        assert!(!out.contains("lower case"));
         assert!(!out.contains("no mechanical v2 equivalent"), "{out}");
         assert_eq!(found.scopes["approvals"], ["narrow"].into());
+    }
+
+    #[test]
+    fn exec_literal_timeouts_keep_the_v1_edges() {
+        let (out, _) = run(
+            "h7.run({ cmd = \"a\", timeout = 0 })\nh7.run({ cmd = \"b\", timeout = 900 })\n\
+             h7.run({ cmd = \"c\", timeout = 1.5 })\nh7.run({ cmd = \"d\", timeout = -3 })\n\
+             h7.run({ cmd = \"e\", timeout = inf })\n",
+        );
+        for (cmd, ms) in [
+            ("a", "60000"),
+            ("b", "600000"),
+            ("c", "1500"),
+            ("d", "60000"),
+            ("e", "(inf or 60) * 1000"),
+        ] {
+            assert!(
+                out.contains(&format!("Program = \"{cmd}\", TimeoutMs = {ms} }})")),
+                "{cmd}: {out}"
+            );
+        }
+        assert_eq!(out.matches("assumes 0 < x <= 600").count(), 1, "{out}");
     }
 
     #[test]
