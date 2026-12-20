@@ -472,17 +472,18 @@ fn no_window(command: &mut Command) {
 #[cfg(not(windows))]
 fn no_window(_: &mut Command) {}
 
-/// Keeps Windows' loader from showing a dialog (a missing DLL) for a child
-/// that cannot start: the child inherits this process's error mode, and
-/// fails with an exit code instead. `CREATE_NO_WINDOW` does not hide it.
+/// Keeps Windows from showing a dialog for a child that cannot start (a
+/// missing DLL) or that crashes (the fault box): the child inherits this
+/// process's error mode, and fails with an exit code instead.
+/// `CREATE_NO_WINDOW` does not hide these.
 #[cfg(windows)]
 fn no_error_dialogs() {
     use windows_sys::Win32::System::Diagnostics::Debug::{
-        GetErrorMode, SEM_FAILCRITICALERRORS, SetErrorMode,
+        GetErrorMode, SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SetErrorMode,
     };
     // SAFETY: both only read and set this process's error mode.
     unsafe {
-        SetErrorMode(GetErrorMode() | SEM_FAILCRITICALERRORS);
+        SetErrorMode(GetErrorMode() | SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
     }
 }
 
@@ -725,7 +726,7 @@ pub fn usage(chain: &Toolchain) -> String {
     let mut text = format!(
         "usage: h7-server plugin tools [--offline <dir>]
 
-Installs the Luau tools `h7 plugin check` runs (luau-analyze, StyLua,
+Installs the Luau tools for checking plugins (luau-analyze, StyLua,
 selene) and luau-lsp for editors into <home>/tools, checking each
 archive's SHA-256. With --offline, reads the archives from <dir>, named
 as their URLs end, instead of downloading them. On {platform}:

@@ -28,7 +28,7 @@ h7 plugin <command> [options]
   check [path...]        Check plugin folders' manifests without running
                          them (default: current folder)
   types [path]           Copy H7's Luau definitions into .h7-types/
-  tools [--offline DIR]  Install the Luau tools check runs into
+  tools [--offline DIR]  Install the Luau tools for checking plugins into
                          <home>/tools; --offline reads their release
                          archives from DIR (h7 plugin tools --help
                          lists each file, its URL and what it needs)

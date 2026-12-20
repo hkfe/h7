@@ -362,10 +362,10 @@ fn first_use_downloads_checks_and_installs_the_binary() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        assert_eq!(
-            fs::metadata(&path).unwrap().permissions().mode() & 0o111,
-            0o111
-        );
+        // Execute bits for the owner and for whoever may read it, so a
+        // restrictive umask (0600 becomes 0700) passes too.
+        let mode = fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o111, 0o100 | ((mode & 0o044) >> 2));
     }
 
     // The second use finds it installed and does not download again.
@@ -819,7 +819,7 @@ fn a_probe_that_does_not_finish_fails_and_is_killed() {
     #[cfg(windows)]
     {
         use windows_sys::Win32::System::Diagnostics::Debug::{
-            GetErrorMode, SEM_FAILCRITICALERRORS,
+            GetErrorMode, SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX,
         };
         // SAFETY: reads this process's error mode.
         let mode = unsafe { GetErrorMode() };
@@ -828,6 +828,7 @@ fn a_probe_that_does_not_finish_fails_and_is_killed() {
             0,
             "the loader may show a dialog"
         );
+        assert_ne!(mode & SEM_NOGPFAULTERRORBOX, 0, "a crash may show a dialog");
     }
 }
 
