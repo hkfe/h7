@@ -26,12 +26,16 @@ spec.loader.exec_module(check)
 TRAILER = "Co-authored-by: h7-agent[bot] <371237253+h7-agent[bot]@users.noreply.github.com>"
 
 
+def user(login):
+    return {"login": login, "type": "Bot" if login.endswith("[bot]") else "User"}
+
+
 def commit(message, sha="a" * 40, parents=1, author="hkfe"):
-    return {"sha": sha, "commit": {"message": message}, "parents": [{"sha": "p"}] * parents, "author": {"login": author}}
+    return {"sha": sha, "commit": {"message": message}, "parents": [{"sha": "p"}] * parents, "author": user(author)}
 
 
 def pr(body="", branch="feature", author="hkfe", base="staging"):
-    return {"body": body, "head": {"ref": branch}, "base": {"ref": base}, "user": {"login": author}}
+    return {"body": body, "head": {"ref": branch}, "base": {"ref": base}, "user": user(author)}
 
 
 # Commit messages whose trailers git and the check must read alike.
@@ -222,7 +226,30 @@ class TrailerTest(unittest.TestCase):
         self.assertTrue(check.body_has_trailer("```\nexample\n   ```\n" + TRAILER + "\n"))
         # In a list item, it counts from the item's content.
         self.assertTrue(check.body_has_trailer("10. ~~~\n    x\n    ~~~\n\n" + TRAILER))
-        self.assertFalse(check.body_has_trailer("- ~~~\n  x\n      ~~~\n" + TRAILER))
+        self.assertFalse(check.body_has_trailer("- ~~~\n  x\n      ~~~\n  " + TRAILER))
+        # A line that leaves the list item ends its fence too.
+        self.assertTrue(check.body_has_trailer("- ~~~\n  x\n      ~~~\n" + TRAILER))
+        self.assertTrue(check.body_has_trailer("- Item\n    ~~~\n    text\n\n" + TRAILER))
+
+    def test_a_fence_continuing_a_list_item_is_code(self):
+        # The fence sits 1 space past the item's content (column 3): a fenced block in the item.
+        body = "1. Example:\n    ```\n    " + TRAILER + "\n    ```\n"
+        self.assertFalse(check.body_has_trailer(body))
+        self.assertNotIn(TRAILER, check.visible(body))
+        listed = check.visible("- a\n\n  ~~~\n  x\n  ~~~\n\n" + TRAILER)
+        self.assertNotIn("x", listed.replace(TRAILER, ""))
+        self.assertIn(TRAILER, listed)
+        found = check.warnings(pr(body), [commit("One\n\n" + TRAILER)])
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("description has no h7-agent trailer", found[0])
+        # After the list ends, a fence needs 0-3 spaces again.
+        self.assertIn(TRAILER, check.visible("- a\n\nText\n    ```\n" + TRAILER))
+        # A paragraph continuing a list item is not indented code.
+        self.assertIn(TRAILER, check.visible("- a\n\n    " + TRAILER))
+        # Nested items count from their own content.
+        self.assertFalse(check.body_has_trailer("- parent\n\n    - ~~~\n      " + TRAILER + "\n      ~~~"))
+        # A thematic break is no list item.
+        self.assertFalse(check.body_has_trailer("- - -\n\n    " + TRAILER))
 
     def test_a_backtick_in_the_info_string_opens_no_fence(self):
         body = "```cargo test``` passes.\n\n" + TRAILER
@@ -345,12 +372,22 @@ class WarningsTest(unittest.TestCase):
         for branch in ("dispatch/docs", "dispatch/12/x", "dispatch/"):
             self.assertNotEqual(check.warnings(pr("Body", branch=branch), commits), [], branch)
 
-    def test_release_prs_into_master_are_not_checked(self):
-        commits = [commit("One\n\n" + TRAILER, "1" * 40), commit("Older work", "2" * 40)]
-        self.assertEqual(check.warnings(pr("Release", branch="release/v0.4.0", base="master"), commits), [])
-        # The same branch name into staging is checked.
-        self.assertNotEqual(check.warnings(pr("Release", branch="release/v0.4.0"), commits), [])
-        self.assertEqual(check.warnings(pr("Release", branch="release/1.2.3", base="master"), commits), [])
+    def test_release_prs_check_only_their_new_commits(self):
+        older = [commit("One\n\n" + TRAILER, "1" * 40), commit("Older work", "2" * 40)]
+        release = commit("Release v0.4.0", "3" * 40, author="github-actions[bot]")
+        inherited = {"1" * 40, "2" * 40}
+        data = pr("Release", branch="release/v0.4.0", base="master")
+        self.assertEqual(check.warnings(data, [*older, release], inherited), [])
+        # An agent's changelog fix on the release branch is checked; the
+        # bot-written description is not.
+        fix = commit("Fix the changelog\n\nCo-Authored-By: Claude <noreply@anthropic.com>", "4" * 40)
+        found = check.warnings(data, [*older, release, fix], inherited)
+        self.assertEqual(len(found), 2, found)
+        self.assertTrue(all("4444444" in w for w in found), found)
+        self.assertEqual(check.warnings(data, [*older, release, commit("Fix it\n\n" + TRAILER, "4" * 40)], inherited), [])
+        # A fix with no trailer is warned once the release branch has an agent's commit.
+        found = check.warnings(data, [*older, release, fix, commit("Tidy", "5" * 40)], inherited)
+        self.assertIn("5555555", "\n".join(found))
 
     def test_inline_code_comment_opener_does_not_hide_warnings(self):
         body = "Use `<!--` here.\n\n" + TRAILER
@@ -365,10 +402,28 @@ class WarningsTest(unittest.TestCase):
         self.assertIn("description has no h7-agent trailer", found[0])
 
     def test_back_merges_into_staging_are_not_checked(self):
-        commits = [commit("Release v0.4.0", "1" * 40), commit("Changelog\n\n" + TRAILER, "2" * 40)]
-        self.assertEqual(check.warnings(pr("Back-merge", branch="back-merge/v0.4.0", author="github-actions[bot]"), commits), [])
-        # The same branch name into master is checked.
+        commits = [commit("Release v0.4.0", "1" * 40, author="github-actions[bot]"), commit("Changelog\n\n" + TRAILER, "2" * 40)]
+        inherited = {"1" * 40, "2" * 40}
+        self.assertEqual(check.warnings(pr("Back-merge", branch="back-merge/v0.4.0", author="github-actions[bot]"), commits, inherited), [])
+        # The same branch name into master is checked as any branch.
         self.assertNotEqual(check.warnings(pr("Back-merge", branch="back-merge/v0.4.0", base="master"), commits), [])
+
+    def test_sync_prs_between_long_lived_branches_skip_inherited_commits(self):
+        commits = [
+            commit("One\n\n" + TRAILER, "1" * 40),
+            commit("Release v0.4.0", "2" * 40, author="github-actions[bot]"),
+            commit("Fix #12\n\nCo-Authored-By: Claude <noreply@anthropic.com>", "3" * 40, author="h7-dispatch[bot]"),
+        ]
+        inherited = {c["sha"] for c in commits}
+        # Merge staging into v2 (M0.8), and v2 back into staging (M10).
+        self.assertEqual(check.warnings(pr("Merge staging into v2", branch="staging", base="v2"), commits, inherited), [])
+        self.assertEqual(check.warnings(pr("Merge v2", branch="v2", base="staging"), commits, inherited), [])
+        # A fixup made on the way is checked; the description is not.
+        found = check.warnings(pr("Merge staging into v2", branch="staging", base="v2"), [*commits, commit("Fix the merge", "4" * 40)], inherited | {"1" * 40})
+        self.assertEqual(found, [])
+        fresh = commit("Fix the merge\n\n" + TRAILER.replace("371237253", "1"), "4" * 40)
+        found = check.warnings(pr("Merge v2", branch="v2", base="staging"), [*commits, fresh], inherited)
+        self.assertTrue(found and all("4444444" in w for w in found), found)
 
     def test_a_bot_opened_pr_counts_as_an_agent_pr(self):
         found = check.warnings(pr("Fixes the bug.", author="copilot-swe-agent[bot]"), [commit("Fix the bug")])
@@ -378,6 +433,23 @@ class WarningsTest(unittest.TestCase):
         # Bots that are not coding agents are left alone.
         for author in ("github-actions[bot]", "dependabot[bot]", "renovate[bot]"):
             self.assertEqual(check.warnings(pr("Bump", author=author), [commit("Bump x")]), [], author)
+
+    def test_a_bot_without_the_bot_suffix_counts_as_an_agent(self):
+        # GitHub's Copilot agent opens and authors as "Copilot" (type Bot).
+        commits = [commit("Fix the bug\n\nCo-authored-by: Bob <bob@ex.org>", author="Copilot")]
+        found = check.warnings(pr("Fixes the bug.", author="Copilot"), commits)
+        joined = "\n".join(found)
+        self.assertIn("has no h7-agent trailer", joined)
+        self.assertIn("another co-author line", joined)
+        self.assertIn("description", joined)
+        # A commit author alone marks a human-opened pull request.
+        self.assertIn("aaaaaaa", "\n".join(check.warnings(pr("Plain."), [commit("Fix", author="Copilot")])))
+        # Any account of type Bot does.
+        other = dict(commit("Fix"), author={"login": "some-agent", "type": "Bot"})
+        self.assertIn("aaaaaaa", "\n".join(check.warnings(pr("Plain."), [other])))
+        self.assertTrue(check.is_agent_user({"login": "copilot"}))
+        self.assertFalse(check.is_agent_user({"login": "github-actions[bot]", "type": "Bot"}))
+        self.assertFalse(check.is_agent_user({"login": "hkfe", "type": "User"}))
 
     def test_a_bot_authored_commit_marks_a_human_opened_pr(self):
         commits = [commit("One\n\n" + TRAILER, "1" * 40), commit("Fix the bug", "2" * 40, author="copilot-swe-agent[bot]")]
@@ -389,6 +461,24 @@ class WarningsTest(unittest.TestCase):
         # Bots that are not coding agents, and commits with no GitHub user, are left alone.
         self.assertEqual(check.warnings(pr("Bump"), [commit("Bump x", author="dependabot[bot]")]), [])
         self.assertEqual(check.warnings(pr("Plain."), [dict(commit("Fix"), author=None)]), [])
+
+    def test_a_line_folded_into_another_trailer_is_warned(self):
+        # Git reads the indented line as the sign-off's value: no co-author.
+        message = "One\n\nSigned-off-by: x\n  " + TRAILER
+        self.assertFalse(check.commit_has_trailer(message))
+        found = check.warnings(pr("Body"), [commit(message)])
+        joined = "\n".join(found)
+        self.assertIn("outside its final trailer block", joined)
+        self.assertIn("description", joined)
+        wrong = "Co-authored-by: h7-agent[bot] <1+h7-agent[bot]@users.noreply.github.com>"
+        found = check.warnings(pr("Body\n\n" + TRAILER), [commit("One\n\nSigned-off-by: x\n  " + wrong)])
+        self.assertIn("malformed h7-agent line: " + wrong, "\n".join(found))
+        found = check.warnings(pr("Body\n\n" + TRAILER), [commit("One\n\nSigned-off-by: x\n  Co-Authored-By: Claude <noreply@anthropic.com>\n" + TRAILER)])
+        self.assertIn("another assistant's attribution", "\n".join(found))
+        # A trailer folded onto its own value is read whole, not line by line.
+        folded = "One\n\n" + TRAILER.replace(" <", "\n  <")
+        self.assertEqual(check.warnings(pr("Body\n\n" + TRAILER), [commit(folded)]), [])
+        self.assertEqual(check.warnings(pr("Plain."), [commit("One\n\nCo-authored-by: Claude\n  Dubois <cd@ex.org>")]), [])
 
     def test_a_folded_trailer_gets_no_warning(self):
         folded = "One\n\nCo-authored-by:\n  h7-agent[bot] <371237253+h7-agent[bot]@users.noreply.github.com>"
@@ -475,6 +565,35 @@ class MainTest(unittest.TestCase):
             stream.flush()
         self.assertEqual(code, 0)
         self.assertIn("Ship \U0001f680".encode("utf-8"), raw.getvalue())
+
+    def test_commits_already_on_a_long_lived_branch_are_skipped(self):
+        data = dict(pr("Merge staging into v2", branch="staging", base="v2"), commits=2)
+        data["head"]["sha"] = "2" * 40
+        commits = [commit("Older work", "1" * 40), commit("Fix the merge", "2" * 40, author="Copilot")]
+        compare_staging = [{"ahead_by": 0, "commits": []}]
+        compare_master = [{"ahead_by": 2, "commits": [{"sha": "1" * 40}, {"sha": "2" * 40}]}]
+        code, out, calls = self.run_main([
+            (0, json.dumps(data)), (0, json.dumps([commits])),
+            (0, json.dumps(compare_staging)), (0, json.dumps(compare_master)),
+        ])
+        self.assertEqual(code, 0)
+        self.assertEqual([c[0][-1] for c in calls[2:]], [
+            "repos/hkfe/h7/compare/staging..." + "2" * 40 + "?per_page=100",
+            "repos/hkfe/h7/compare/master..." + "2" * 40 + "?per_page=100",
+        ])
+        self.assertEqual(out.strip(), "No missing h7-agent trailers.")
+        # A partial or failed compare exempts nothing.
+        code, out, _ = self.run_main([
+            (0, json.dumps(data)), (0, json.dumps([commits])),
+            (1, ""), (0, json.dumps([{"ahead_by": 300, "commits": []}])),
+        ])
+        self.assertIn("2222222", out)
+        self.assertIn("1111111", out)
+        # A push between the two reads: the listed head is not the one compared.
+        moved = dict(data, head=dict(data["head"], sha="9" * 40))
+        code, out, calls = self.run_main([(0, json.dumps(moved)), (0, json.dumps([commits]))])
+        self.assertEqual(len(calls), 2)
+        self.assertIn("1111111", out)
 
     def test_empty_output_is_a_warning_not_a_crash(self):
         code, out, _ = self.run_main([(0, "")])

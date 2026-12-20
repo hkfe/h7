@@ -11,11 +11,14 @@ For those, it warns on each non-merge commit whose final trailer block
 lacks TRAILER, on a description without TRAILER as a line of its own, on
 malformed h7-agent lines, on other assistants' attribution and on any
 other co-author line. A pull request opened by a bot account (other than
-Dispatch, GitHub Actions and dependency updaters) counts as an agent's
-too, and so does one with a commit whose GitHub author is such a bot
-account. Dispatch, release (release/* into master) and back-merge
-(back-merge/* into staging) pull requests are left alone: the last two
-bring in commits already checked, and the release commit.
+Dispatch, GitHub Actions and dependency updaters; GitHub's Copilot agent
+is one) counts as an agent's too, and so does one with a commit whose
+GitHub author is such a bot account. Dispatch pull requests are left
+alone. Commits already on staging, master or v2 (checked on their own
+pull requests) and commits by those non-agent bots (the release commit)
+are not checked. Release (release/* into master), back-merge
+(back-merge/* into staging) and sync pull requests (from staging, master
+or v2) are checked on their other commits only, not their description.
 
 Known limits: a maintainer's agent commits as the maintainer, so a
 human's commit inside an agent's pull request is warned on like an
@@ -63,6 +66,10 @@ CODE_SPAN = re.compile(r"(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)")
 # Markdown code: a fence (maybe in a list item) opens a fenced block; 4
 # spaces or a tab indent a line after a blank line or a heading.
 FENCE = re.compile(r"^ {0,3}((?:(?:[-*+]|[0-9]{1,9}[.)])[ \t]+)*)(`{3,}|~{3,})")
+# A list item's first line: its content starts after the marker's spaces.
+LIST_ITEM = re.compile(r"^ {0,3}(?:[-*+]|[0-9]{1,9}[.)]) {1,4}(?=\S)")
+# A thematic break, which is no list item ("- - -").
+THEMATIC = re.compile(r"^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$")
 INDENTED = re.compile(r"^( {4}|\t)")
 HEADING = re.compile(r"^ {0,3}#{1,6}([ \t]|$)")
 # A closing fence: at most 3 spaces of indent (past a list item's), then only the fence.
@@ -77,6 +84,10 @@ RELEASE = re.compile(r"\Arelease/")
 BACK_MERGE = re.compile(r"\Aback-merge/")
 # Bot accounts that open pull requests but are not coding agents.
 NOT_AGENTS = {"h7-dispatch[bot]", "github-actions[bot]", "dependabot[bot]", "renovate[bot]"}
+# Coding agents whose GitHub login has no [bot] suffix (any case).
+AGENT_LOGINS = {"copilot"}
+# Long-lived branches: their commits were checked when they landed.
+LONG_LIVED = ("staging", "master", "v2")
 # Git's isspace(): ASCII only, so a no-break space is not blank.
 SPACE = " \t\n\r"
 # A Dispatch branch (.github/scripts/dispatch_bot.py).
@@ -206,24 +217,41 @@ def unfolded(message: str) -> str:
     return "\n".join(out)
 
 
+def folded_lines(message: str) -> str:
+    """The indented lines `unfolded` joins onto a trailer, one per line:
+    git reads them as part of its value, so a co-author line there is none."""
+    out: list[str] = []
+    joins = False
+    for line in (message or "").split("\n"):
+        if joins and line[:1] in (" ", "\t") and line.strip(SPACE):
+            out.append(line.strip(SPACE))
+            continue
+        joins = separator(line) >= 1 and line[:1] not in SPACE
+    return "\n".join(out)
+
+
 def visible(text: str) -> str:
     """`text` without its HTML comments and Markdown code blocks (fenced, or
     indented after a blank line or a heading), where a description may quote
-    the line. Inline code is masked."""
+    the line. Inline code is masked. In a list item, indents count from the
+    item's content."""
     kept: list[str] = []
     fence = ""
     fence_indent = 0
+    # Where the open list item's content starts (0: none).
+    list_indent = 0
     code = False
     opens_code = True
     comment = False
     for line in (text or "").replace("\r\n", "\n").split("\n"):
+        indent = len(line) - len(line.lstrip(" "))
         if comment:
             end = line.find("-->")
             if end < 0:
                 continue
             comment = False
             line = line[end + 3 :]
-        elif fence:
+        elif fence and not (fence_indent and line.strip() and indent < fence_indent):
             closing = CLOSING.match(line)
             if (
                 closing and len(closing.group(1)) <= fence_indent + 3
@@ -232,14 +260,22 @@ def visible(text: str) -> str:
                 fence = ""
             continue
         else:
-            opened = FENCE.match(line)
+            # A less indented line ends the list item, and a fence in it.
+            fence = ""
+            if line.strip() and indent < list_indent:
+                list_indent = 0
+            base = list_indent if line.strip() else 0
+            rest = line[base:]
+            item = LIST_ITEM.match(rest)
+            if item and not THEMATIC.match(rest):
+                list_indent = base + item.end()
+            opened = FENCE.match(rest)
             # A backtick fence's info string holds no backtick: "```x```" is inline code.
-            if opened and not (opened.group(2)[0] == "`" and "`" in line[opened.end(2) :]):
+            if opened and not (opened.group(2)[0] == "`" and "`" in rest[opened.end(2) :]):
                 fence = opened.group(2)
-                # In a list item, indent counts from the item's content.
-                fence_indent = opened.start(2) if opened.group(1) else 0
+                fence_indent = base + (opened.start(2) if opened.group(1) else 0)
                 continue
-            code = bool(line.strip()) and bool(INDENTED.match(line)) and (opens_code or code)
+            code = bool(line.strip()) and bool(INDENTED.match(rest)) and (opens_code or code)
             if code:
                 opens_code = False
                 continue
@@ -296,12 +332,21 @@ def is_agent_text(text: str) -> bool:
 
 def is_agent_account(pr: dict) -> bool:
     """A pull request opened by a bot account that is not a known non-agent."""
-    return is_agent_login((pr.get("user") or {}).get("login") or "")
+    return is_agent_user(pr.get("user"))
 
 
-def is_agent_login(login: str) -> bool:
-    """A bot account that is not a known non-agent."""
-    return (login or "").lower().endswith("[bot]") and login not in NOT_AGENTS
+def is_agent_user(user: dict | None) -> bool:
+    """A bot account (by `[bot]` suffix, type Bot or a known agent login)
+    that is not a known non-agent."""
+    login = (user or {}).get("login") or ""
+    if not login or login in NOT_AGENTS:
+        return False
+    return login.lower().endswith("[bot]") or (user or {}).get("type") == "Bot" or login.lower() in AGENT_LOGINS
+
+
+def is_not_agent_bot(c: dict) -> bool:
+    """A commit whose GitHub author is a bot that is not a coding agent."""
+    return ((c.get("author") or {}).get("login") or "") in NOT_AGENTS
 
 
 def is_dispatch(pr: dict) -> bool:
@@ -310,42 +355,57 @@ def is_dispatch(pr: dict) -> bool:
 
 def is_release(pr: dict) -> bool:
     """A release pull request brings staging's merged work into master, and
-    its back-merge brings the release commit into staging: those commits
-    were checked on their own pull requests, or made by the release bot."""
+    its back-merge brings the release commit into staging."""
     base = (pr.get("base") or {}).get("ref")
     head = pr["head"]["ref"]
     return (base == "master" and bool(RELEASE.match(head))) or (base == "staging" and bool(BACK_MERGE.match(head)))
 
 
-def warnings(pr: dict, commits: list[dict]) -> list[str]:
-    """The warnings for a pull request (the REST API's shapes)."""
-    if is_dispatch(pr) or is_release(pr):
+def is_integration(pr: dict) -> bool:
+    """A release, back-merge or sync pull request (from a long-lived branch,
+    such as "Merge staging into v2"): a bot or a maintainer writes its
+    description, and only its commits not yet on a long-lived branch are new."""
+    return is_release(pr) or pr["head"]["ref"] in LONG_LIVED
+
+
+def warnings(pr: dict, commits: list[dict], inherited: set[str] | frozenset[str] = frozenset()) -> list[str]:
+    """The warnings for a pull request (the REST API's shapes). `inherited`
+    holds the SHAs of its commits already on a long-lived branch."""
+    if is_dispatch(pr):
         return []
     found = []
     total = pr.get("commits")
     if isinstance(total, int) and len(commits) < total:
         found.append(f"Only {len(commits)} of {total} commits could be read; the rest are not checked.")
-    body = visible(pr.get("body") or "")
-    own = [c for c in commits if len(c.get("parents", [])) <= 1]
+    # A sync or release description is not an agent's.
+    body = "" if is_integration(pr) else visible(pr.get("body") or "")
+    own = [
+        c for c in commits
+        if len(c.get("parents", [])) <= 1 and c.get("sha") not in inherited and not is_not_agent_bot(c)
+    ]
     messages = [c["commit"]["message"] or "" for c in own]
-    # Folded trailers read as one line, as git reads them.
+    # Folded trailers read as one line, as git reads them; a co-author line
+    # folded into another trailer is still shown, though git sees none.
     texts = [unfolded(m) for m in messages]
-    bot_commit = any(is_agent_login((c.get("author") or {}).get("login") or "") for c in own)
-    if not is_agent_account(pr) and not bot_commit and not any(is_agent_text(t) for t in [body, *texts]):
+    folds = [folded_lines(m) for m in messages]
+    bot_commit = any(is_agent_user(c.get("author")) for c in own)
+    if not is_agent_account(pr) and not bot_commit and not any(is_agent_text(t) for t in [body, *texts, *folds]):
         return found
-    for c, message, text in zip(own, messages, texts):
+    for c, message, text, fold in zip(own, messages, texts, folds):
         name = f"Commit {c['sha'][:7]} ({message.splitlines()[0] if message else ''})"
         if not commit_has_trailer(message):
             if any(is_trailer(line) for line in message.splitlines()):
                 found.append(f"{name} has the h7-agent line outside its final trailer block. Put it last, after a blank line: {TRAILER}")
             else:
                 found.append(f"{name} has no h7-agent trailer. End it with: {TRAILER}")
-        for line in malformed(text):
+        for line in dict.fromkeys(malformed(text) + malformed(fold)):
             found.append(f"{name} has a malformed h7-agent line: {line}. Use exactly: {TRAILER}")
-        if has_other_attribution(text):
+        if has_other_attribution(text) or has_other_attribution(fold):
             found.append(f"{name} carries another assistant's attribution. Remove it: the h7-agent line is the only one.")
         for line in other_co_authors(text):
             found.append(f"{name} has another co-author line: {line}. Agent commits carry only the h7-agent line.")
+    if is_integration(pr):
+        return found
     if not body_has_trailer(body):
         found.append(f"The pull request description has no h7-agent trailer. End it with: {TRAILER}")
     for line in malformed(body):
@@ -372,6 +432,33 @@ def gh_json(*args: str):
     return json.loads(done.stdout or "")
 
 
+def inherited_shas(repo: str, pr: dict, commits: list[dict]) -> set[str]:
+    """The SHAs of `commits` already on a long-lived branch other than the
+    pull request's base: those the branch lacks are listed by a compare."""
+    head = (pr.get("head") or {}).get("sha")
+    base = (pr.get("base") or {}).get("ref")
+    # A push between reading the pull request and its commits: exempt nothing.
+    if not head or not commits or commits[-1].get("sha") != head:
+        return set()
+    shas: set[str] = set()
+    for branch in LONG_LIVED:
+        if branch == base:
+            continue
+        try:
+            pages = gh_json("api", "--paginate", "--slurp", f"repos/{repo}/compare/{branch}...{head}?per_page=100")
+        except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired):
+            # No such branch: nothing is on it.
+            continue
+        if not pages or not isinstance(pages[0], dict):
+            continue
+        ahead = {c.get("sha") for page in pages for c in page.get("commits") or []}
+        # A partial list would exempt new commits.
+        if len(ahead) < (pages[0].get("ahead_by") or 0):
+            continue
+        shas |= {c["sha"] for c in commits if c.get("sha") not in ahead}
+    return shas
+
+
 def main(argv: list[str]) -> int:
     if len(argv) != 1 or not argv[0].isdigit():
         print("usage: coauthor_check.py <pr-number>", file=sys.stderr)
@@ -392,7 +479,7 @@ def main(argv: list[str]) -> int:
             print(line)
         return 0
     commits = [c for page in pages for c in page]
-    found = warnings(pr, commits)
+    found = warnings(pr, commits, inherited_shas(repo, pr, commits))
     for line in annotate(found):
         print(line)
     if not found:

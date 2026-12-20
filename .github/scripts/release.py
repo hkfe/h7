@@ -230,6 +230,9 @@ def is_release_plumbing(title: str) -> bool:
 
 
 #: Keep a Changelog's sections, in its order.
+# The agent co-author line (.github/scripts/coauthor_check.py): a line of
+# its own at the end of a PR body, not a change.
+TRAILER = "Co-authored-by: h7-agent[bot] <371237253+h7-agent[bot]@users.noreply.github.com>"
 SECTIONS = ["Added", "Changed", "Deprecated", "Removed", "Fixed", "Security"]
 SECTION_OF_LABEL = {
     "type:feature": "Added",
@@ -275,11 +278,14 @@ def changelog_lines(body: str | None) -> list[str] | None:
     if section is None:
         return None
     bullets: list[str] = []
+    fence = None
     for line in section:
         line = line.rstrip()
-        if re.match(r"^co-authored-by:", line, re.IGNORECASE):
-            # A trailer at the end of the body, not a change. An indented
-            # one continues a wrapped bullet.
+        marker = re.match(r"^\s*(```|~~~)", line)
+        if marker:
+            fence = None if fence == marker.group(1) else (fence or marker.group(1))
+        elif fence is None and line.strip().lower() == TRAILER.lower():
+            # The trailer, indented or not, as the co-author check reads it.
             continue
         m = re.match(r"^\s*[-*+]\s+(.*)$", line)
         if m:
