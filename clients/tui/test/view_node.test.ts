@@ -390,6 +390,16 @@ test("nodeAt: the deepest node under a cell, by child index as the server counts
   expect(nodeAt(view, 0, 3)).toBeUndefined()
 })
 
+test("nodeAt: a Box's bg on a child's empty cells still names the child", () => {
+  const column = n("Column", {}, [txt("one"), txt("two")])
+  expect(nodeAt(renderView(n("Box", {}, [column]), 12), 8, 1)).toEqual([0, 0])
+  expect(nodeAt(renderView(n("Box", { bg: "user_bg" }, [column]), 12), 8, 1)).toEqual([0, 0])
+  const row = n("Box", { bg: "user_bg", border: "none" }, [n("Row", {}, [txt("a", { width: 4 }), txt("b")])])
+  const view = renderView(row, 12)
+  expect(nodeAt(view, 0, 0)).toEqual([0, 0])
+  expect(nodeAt(view, 2, 0)).toEqual([0, 0])
+})
+
 test("nodeAt: in a Stack the top layer wins", () => {
   const view = renderView(n("Stack", {}, [txt("under"), txt("top", { width: "fit" })]), 5)
   expect(nodeAt(view, 1, 0)).toEqual([1])

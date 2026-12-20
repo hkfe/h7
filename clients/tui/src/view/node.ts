@@ -116,20 +116,26 @@ function ownersOf(g: Grid): (number[] | undefined)[][] {
 }
 
 /**
- * The path of the node under column `x`, row `y`: the node that drew the
- * cell. Where none did, the deepest node of the topmost layer there, so a
- * layer's undrawn cells do not hide the drawn ones below it.
+ * The path of the node under column `x`, row `y`: the deepest node there
+ * inside the node that drew the cell, so a Box's bg on a child's empty
+ * cells still names the child. Where no node drew the cell, the deepest
+ * node of the topmost layer there, so a layer's undrawn cells do not hide
+ * the drawn ones below it.
  */
 export function nodeAt(view: Rendered, x: number, y: number): number[] | undefined {
   const owner = view.owners[y]?.[x]
-  if (owner) return owner
   // Hits are parents before children and lower layers first, so the last
   // one under the cell is the deepest node of the topmost layer.
   let found: Hit | undefined
   for (const hit of view.hits) {
-    if (x >= hit.x && x < hit.x + hit.w && y >= hit.y && y < hit.y + hit.h) found = hit
+    if (x >= hit.x && x < hit.x + hit.w && y >= hit.y && y < hit.y + hit.h && (!owner || within(hit.path, owner))) found = hit
   }
-  return found?.path
+  return found?.path ?? owner
+}
+
+/** Whether `path` is `root` or a node inside it. */
+function within(path: number[], root: number[]): boolean {
+  return path.length >= root.length && root.every((i, at) => path[at] === i)
 }
 
 /** A `view.event` request, without the `id` the connection gives it. */
