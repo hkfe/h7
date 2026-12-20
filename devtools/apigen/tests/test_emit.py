@@ -229,6 +229,10 @@ class ComponentsRefuseTest(Temp):
         self.edit("ui/UI.d.luau", "(props: BoxProps)", "(props: LidProps)")
         self.refused("ui/UI.d.luau: component Box: props type LidProps is not declared")
 
+    def test_component_in_another_form(self):
+        self.edit("ui/UI.d.luau", "(props: BoxProps)", "(props: { Title: string })")
+        self.refused("ui/UI.d.luau: component Box: write it as (props: <Props>) -> Node")
+
     def test_duplicate_prop(self):
         self.edit("ui/View.d.luau", "export type Style = { Bold", "export type Style = { Key: string?, Bold")
         self.refused("ui/View.d.luau: TextProps: prop Key twice")

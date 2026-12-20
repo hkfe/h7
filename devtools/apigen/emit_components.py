@@ -145,9 +145,14 @@ def schema(api: Api) -> dict | None:
             if cls.name != "UI":
                 continue
             for member in cls.members:
-                m = COMPONENT.match(member.signature) if member.kind == "field" else None
-                if m is None:
+                if member.kind != "field" or not member.signature.endswith("-> Node"):
                     continue
+                m = COMPONENT.match(member.signature)
+                if m is None:
+                    raise ApiError(
+                        f"{mod.path}: component {member.name}: write it as (props: <Props>) -> Node,"
+                        f" not {member.signature}"
+                    )
                 if m.group(1) not in props.types:
                     raise ApiError(f"{mod.path}: component {member.name}: props type {m.group(1)} is not declared")
                 components[member.name] = {
