@@ -40,7 +40,8 @@ H7_SERVER=../../target/debug/h7-server bun snap/golden.ts --repeat 2          # 
 - `v1/<area>/<name>.jsonl` is what each client got, client by client
   and step by step: before each step that sends, the capture waits for
   every client to be quiet for one 300 ms window they share, and for
-  each client's thread list to catch up with every thread it heard of
+  each client's thread list to catch up with every thread it heard of,
+  left (by opening another or `session.detach`) or saw closed
   (`sessions_changed` comes on its own, after the change; a capture that
   is not quiet in 10 s fails), and what came before that step is
   the steps' before it. A step with `together = true` is sent right

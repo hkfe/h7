@@ -97,6 +97,8 @@ struct Window {
     cursor: usize,
     /// The last id its requests used (from 1000, clear of the client's).
     next_id: u64,
+    /// The `session.detach` requests it sent: id and thread.
+    detaches: Vec<(u64, String)>,
 }
 
 impl Window {
@@ -318,6 +320,7 @@ impl<'a> Run<'a> {
                     marks: Vec::new(),
                     cursor: 0,
                     next_id: 1000,
+                    detaches: Vec::new(),
                 }
             })
             .collect();
@@ -542,6 +545,11 @@ impl<'a> Run<'a> {
         window.next_id += 1;
         let id = window.next_id;
         send["id"] = json!(id);
+        if send["type"] == "session.detach"
+            && let Some(thread) = send["session_id"].as_str()
+        {
+            window.detaches.push((id, thread.into()));
+        }
         let Some(client) = window.client.as_mut() else {
             return Err(format!("client {} is not connected", window.name));
         };
@@ -575,6 +583,11 @@ impl<'a> Run<'a> {
         window.next_id += 1;
         let id = window.next_id;
         send["id"] = json!(id);
+        if send["type"] == "session.detach"
+            && let Some(thread) = send["session_id"].as_str()
+        {
+            window.detaches.push((id, thread.into()));
+        }
         let Some(client) = window.client.as_mut() else {
             return Err(format!("client {} is not connected", window.name));
         };
@@ -795,7 +808,9 @@ async fn quiet(windows: &mut [Window], quiet: Duration, most: Duration) -> Resul
         // quiet window, and would land in the next step.
         let lagging = (windows.iter())
             .filter(|w| w.client.is_some())
-            .find_map(|w| behind(&w.seen).map(|why| format!("client {}: {why}", w.name)));
+            .find_map(|w| {
+                behind(&w.seen, &w.detaches).map(|why| format!("client {}: {why}", w.name))
+            });
         if !got && lagging.is_none() {
             return Ok(());
         }
@@ -823,10 +838,13 @@ async fn quiet(windows: &mut [Window], quiet: Duration, most: Duration) -> Resul
 /// opens another thread leaves the one it was on, which raises that
 /// thread's `rev` (or ends it) after the window stopped hearing of it: the
 /// list must then show the old thread newer than anything the window knew
-/// of it when the reply came, or removed. Every change to a record raises
-/// its `rev` and goes to every client in a `sessions_changed` (`update` in
-/// the hub), so the list does catch up.
-fn behind(seen: &[Value]) -> Option<String> {
+/// of it when the reply came, or removed. So must a thread the window
+/// detached from (`detaches`: the `session.detach` requests it sent, id
+/// and thread). A thread closed under the window (`ended`, as
+/// `session.close` ends it) must be removed. Every change to a record
+/// raises its `rev` and goes to every client in a `sessions_changed`
+/// (`update` in the hub), so the list does catch up.
+fn behind<'a>(seen: &'a [Value], detaches: &[(u64, String)]) -> Option<String> {
     let mut listed: BTreeMap<&str, u64> = BTreeMap::new();
     let mut removed: BTreeSet<&str> = BTreeSet::new();
     let mut newest: BTreeMap<&str, u64> = BTreeMap::new();
@@ -834,6 +852,8 @@ fn behind(seen: &[Value]) -> Option<String> {
     // The thread the last attach reply (`session.open`, `session.new`)
     // put the window on.
     let mut on: Option<&str> = None;
+    // Threads closed under the window: only `removed` lists them.
+    let mut closed: BTreeSet<&str> = BTreeSet::new();
     let rev = |record: &Value| record["rev"].as_u64().unwrap_or_default();
     for message in seen {
         if message["type"] == "sessions_changed" {
@@ -849,16 +869,33 @@ fn behind(seen: &[Value]) -> Option<String> {
             continue;
         }
         let result = &message["result"];
+        let mut leave = |left: &'a str| {
+            let known = (newest.get(left).copied().unwrap_or_default())
+                .max(listed.get(left).copied().unwrap_or_default());
+            newest.insert(left, known + 1);
+        };
         // An attach reply carries the thread's `seq` with its record.
         if let Some(id) = result["session"]["session_id"].as_str()
             && result.get("seq").is_some()
         {
             if let Some(left) = on.filter(|&before| before != id) {
-                let known = (newest.get(left).copied().unwrap_or_default())
-                    .max(listed.get(left).copied().unwrap_or_default());
-                newest.insert(left, known + 1);
+                leave(left);
             }
             on = Some(id);
+        }
+        // A detach reply: the window left the thread it was on.
+        if message["type"] == "ok"
+            && let Some(left) = on
+            && (detaches.iter()).any(|(id, thread)| message["id"] == json!(id) && thread == left)
+        {
+            leave(left);
+            on = None;
+        }
+        if message["event"]["kind"] == "ended"
+            && message["event"]["reason"] == "the thread was closed"
+            && let Some(id) = message["session_id"].as_str()
+        {
+            closed.insert(id);
         }
         let records = [&result["session"], &message["event"]["session"]];
         for record in records {
@@ -877,6 +914,11 @@ fn behind(seen: &[Value]) -> Option<String> {
     named.into_iter().find_map(|id| {
         if removed.contains(id) {
             return None;
+        }
+        if closed.contains(id) {
+            return Some(format!(
+                "thread {id} was closed and is not removed from its list"
+            ));
         }
         let Some(&have) = listed.get(id) else {
             return Some(format!("thread {id} is not in its thread list"));
@@ -914,6 +956,7 @@ mod tests {
             marks: Vec::new(),
             cursor: 0,
             next_id: 1000,
+            detaches: Vec::new(),
         };
         (window, theirs)
     }
@@ -1040,7 +1083,7 @@ mod tests {
             .filter(|m| m["type"] == "sessions_changed")
             .count();
         assert_eq!(lists, 3, "{:?}", windows[0].seen);
-        assert_eq!(behind(&windows[0].seen), None);
+        assert_eq!(behind(&windows[0].seen, &[]), None);
         drop(late.await);
     }
 
@@ -1073,12 +1116,12 @@ mod tests {
             changed("s1-1", 4),
             json!({"type":"event","session_id":"s1-2","seq":1}),
         ];
-        assert!(behind(&seen).is_some_and(|why| why.contains("s1-2")));
+        assert!(behind(&seen, &[]).is_some_and(|why| why.contains("s1-2")));
         seen.push(json!({"type":"sessions_changed","full":false,"sessions":[],"removed":["s1-2"]}));
-        assert_eq!(behind(&seen), None);
+        assert_eq!(behind(&seen, &[]), None);
         seen.push(json!({"type":"event","session_id":"s1-1","seq":2,
             "event":{"kind":"session_updated","session":{"session_id":"s1-1","rev":5}}}));
-        assert!(behind(&seen).is_some_and(|why| why.contains("rev 4")));
+        assert!(behind(&seen, &[]).is_some_and(|why| why.contains("rev 4")));
     }
 
     #[test]
@@ -1094,21 +1137,41 @@ mod tests {
             changed("s1-2", 1),
         ];
         assert!(
-            behind(&seen)
+            behind(&seen, &[])
                 .is_some_and(|why| why.contains("s1-1 is at rev 2") && why.contains("not 3"))
         );
         seen.push(changed("s1-1", 3));
-        assert_eq!(behind(&seen), None);
+        assert_eq!(behind(&seen, &[]), None);
         // An empty thread the window left ends: it is removed instead.
         seen.push(open("s1-3", 1));
         seen.push(changed("s1-3", 1));
-        assert!(behind(&seen).is_some_and(|why| why.contains("s1-2")));
+        assert!(behind(&seen, &[]).is_some_and(|why| why.contains("s1-2")));
         seen.push(json!({"type":"sessions_changed","full":false,"sessions":[],"removed":["s1-2"]}));
-        assert_eq!(behind(&seen), None);
+        assert_eq!(behind(&seen, &[]), None);
         // Opening the same thread again leaves nothing.
         seen.push(open("s1-3", 2));
         seen.push(changed("s1-3", 2));
-        assert_eq!(behind(&seen), None);
+        assert_eq!(behind(&seen, &[]), None);
+        // Detaching leaves the thread too; another request's reply does not.
+        let detaches = [(1001, "s1-3".to_string())];
+        seen.push(json!({"type":"ok","id":1000,"result":{}}));
+        assert_eq!(behind(&seen, &detaches), None);
+        seen.push(json!({"type":"ok","id":1001,"result":{}}));
+        assert!(
+            behind(&seen, &detaches)
+                .is_some_and(|why| why.contains("s1-3 is at rev 2") && why.contains("not 3"))
+        );
+        seen.push(changed("s1-3", 3));
+        assert_eq!(behind(&seen, &detaches), None);
+        // A thread closed under the window must leave the list.
+        seen.push(open("s1-4", 1));
+        seen.push(changed("s1-4", 1));
+        seen.push(changed("s1-3", 4));
+        seen.push(json!({"type":"event","session_id":"s1-4","seq":1,
+            "event":{"kind":"ended","reason":"the thread was closed"}}));
+        assert!(behind(&seen, &detaches).is_some_and(|why| why.contains("s1-4 was closed")));
+        seen.push(json!({"type":"sessions_changed","full":false,"sessions":[],"removed":["s1-4"]}));
+        assert_eq!(behind(&seen, &detaches), None);
     }
 
     #[test]
