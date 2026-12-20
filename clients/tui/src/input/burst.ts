@@ -92,10 +92,16 @@ export class Burst {
    * Hands on held characters now, as `flush`, as the window moves to
    * another thread at `now`. A paste still coming goes on: what comes of
    * it from now on is handed on as its `rest`, never as typed keys whose
-   * Enter would send the next thread's input.
+   * Enter would send the next thread's input. So do characters held that
+   * are not a paste yet (a run may be starting), and the rest of a paste
+   * cut short before (a second switch during it).
    */
   cut(now: number): Input[] {
-    const going = this.paste || (this.pastedAt !== undefined && now - this.pastedAt <= WINDOW_MS)
+    const going =
+      this.paste ||
+      this.held.length > 0 ||
+      this.resting(now) ||
+      (this.pastedAt !== undefined && now - this.pastedAt <= WINDOW_MS)
     const out = this.flush()
     this.restAt = going ? now : undefined
     return out

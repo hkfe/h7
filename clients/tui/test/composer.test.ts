@@ -366,11 +366,25 @@ describe("paste detection", () => {
     expect(burst.tick(200)).toEqual([{ key: char("d") }])
   })
 
-  test("typing cut by a thread switch stays typing", () => {
+  test("keys held at a thread switch stay keys, and what comes right after is a paste's rest", () => {
     const burst = new Burst()
     burst.key(char("x"), 0)
-    expect(burst.cut(5)).toEqual([{ key: char("x") }])
-    expect(burst.key(key("enter"), 10)).toEqual([{ key: key("enter") }])
+    burst.key(char("y"), 1)
+    expect(burst.cut(2)).toEqual([{ key: char("x") }, { key: char("y") }])
+    // A run of two may be a paste starting: its Enter must not send the next thread's input.
+    expect(burst.key(key("enter"), 3)).toEqual([])
+    expect(burst.tick(200)).toEqual([{ paste: "\r", rest: true }])
+    expect(burst.key(key("enter"), 1000)).toEqual([{ key: key("enter") }])
+  })
+
+  test("a second thread switch during a paste's rest keeps it a rest", () => {
+    const burst = new Burst()
+    for (const [at, c] of [[0, "a"], [1, "b"], [2, "c"]] as const) burst.key(char(c), at)
+    burst.cut(3)
+    expect(burst.cut(20)).toEqual([])
+    expect(burst.resting(60)).toBe(true)
+    expect(burst.key(key("enter"), 60)).toEqual([])
+    expect(burst.tick(300)).toEqual([{ paste: "\r", rest: true }])
   })
 
   test("a long paste typed in as keys takes linear time", () => {

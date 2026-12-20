@@ -288,7 +288,7 @@ export class App {
   private typedAt = Number.NEGATIVE_INFINITY
   /** When the composer came back in front after a card or a popup. */
   private inputFrom = Number.NEGATIVE_INFINITY
-  /** When a thread shown put its draft back in the input, until the user types. */
+  /** When a draft put back in the input came into sight, until the user types. */
   private restoredFrom = Number.NEGATIVE_INFINITY
   /** The key being handled came while the guard held. */
   private held = false
@@ -298,7 +298,11 @@ export class App {
    * (a card, a list, an approval's input), and its rest goes nowhere.
    */
   private pasteFor: { id: string; label: string; drop: boolean } | undefined
-  /** A clipboard image is being read; messages taken from the input so far. */
+  /**
+   * A clipboard image is being read; how many times the input's message
+   * was taken (sent) or replaced by a draft put back: an image read
+   * meanwhile is not for the message there now.
+   */
   private readingClipboard = false
   private sends = 0
   /** The session's subagents, by id. */
@@ -421,6 +425,12 @@ export class App {
     this.frontKey = front
     if (guardedFront(front)) this.guardFrom = this.now()
     else if ((front === "input" || front === "edit") && (guardedFront(before) || before === "edit")) this.inputFrom = this.now()
+    // A draft put back while something else was in front (the picker, a
+    // view, a screen) is first seen now: its guard starts now.
+    if (front === "input" && this.restoredFrom !== Number.NEGATIVE_INFINITY) this.restoredFrom = this.now()
+    // The `/` menu shows again: its highlight goes to the command picked
+    // for Claude, which a card or an approval's input hid it from.
+    if (front === "input") this.highlightPick()
   }
 
   /**
@@ -629,6 +639,10 @@ export class App {
     this.movingOn = true
     try {
       if (!this.uiLoaded) await this.loadUi()
+      // A thread the user picked before is the one to show: its reply is
+      // waited for, not overtaken by a new chat.
+      while (this.attaching.size > 0) await Promise.allSettled([...this.attaching])
+      if (this.session?.session_id !== sessionId) return
       // Only if the new chat is shown: a thread the user picked meanwhile
       // is not where the closed thread's messages go.
       await this.attach({ type: "session.open", cwd: session.cwd || this.cwd }, sessionId, (shown) => {
@@ -990,8 +1004,13 @@ export class App {
         }, before?.session_id, replaced)
       } catch (error) {
         if (drop !== this.drops) return
-        await this.attach({ type: "session.open", cwd }, before?.session_id, replaced)
-        this.notice(`could not open the chat again (${(error as Error).message}): this is a new chat`, "warn")
+        // A thread the user picked while it failed is shown, or on its way: no new chat in its place.
+        while (this.attaching.size > 0) await Promise.allSettled([...this.attaching])
+        if (drop !== this.drops) return
+        if (this.session?.session_id === before?.session_id) {
+          await this.attach({ type: "session.open", cwd }, before?.session_id, replaced)
+          this.notice(`could not open the chat again (${(error as Error).message}): this is a new chat`, "warn")
+        }
       }
       // The scripts' views did not come back with it.
       if (drop === this.drops && this.session) this.dropViews(this.session.session_id)
@@ -1186,6 +1205,7 @@ export class App {
    */
   private restoreInput(draft: Draft, picked?: string) {
     this.composer.restore(draft)
+    this.sends++
     this.pickedForClaude = picked
     this.menuSelected = this.menuStart()
     this.highlightPick()
@@ -2194,7 +2214,7 @@ export class App {
   private endEdit() {
     if (this.editing === undefined) return
     this.editing = undefined
-    if (this.editDraft) this.composer.restore(this.editDraft)
+    if (this.editDraft) this.composer.restore(this.editDraft, true)
     else this.composer.clear()
     this.editDraft = undefined
   }
@@ -2356,6 +2376,18 @@ export class App {
       const tooBig = messageTooBig(message.text.trimEnd(), message.images)
       if (tooBig) return this.showToast(tooBig)
     }
+    // An approval's input that is not JSON stays in the input as it is,
+    // chips and all: nothing is taken from it (a kept draft recalled in it
+    // is kept still).
+    let input: unknown
+    if (this.editing !== undefined) {
+      try {
+        input = JSON.parse(this.composer.message().text.trimEnd())
+      } catch (error) {
+        this.transcript.notice(`that input is not valid JSON: ${(error as Error).message}`, "error")
+        return
+      }
+    }
     const draft = this.composer.save()
     // One kept with nowhere to go and brought back with Up: it goes now.
     // Only that one: another thread's the same is still not sent.
@@ -2372,14 +2404,8 @@ export class App {
     const session = this.session
     if (this.editing !== undefined) {
       const requestId = this.editing
-      try {
-        const input: unknown = JSON.parse(text)
-        this.endEdit()
-        this.approve(requestId, { decision: "allow", input })
-      } catch (error) {
-        this.transcript.notice(`that input is not valid JSON: ${(error as Error).message}`, "error")
-        this.composer.set(text)
-      }
+      this.endEdit()
+      this.approve(requestId, { decision: "allow", input })
       return
     }
     if (!session) return

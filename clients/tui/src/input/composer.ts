@@ -12,9 +12,11 @@ type Chip = { label: string; text?: string; image?: Image }
 /**
  * A message kept for recall; `picked`: the `/` menu pick it was sent with;
  * `draft`: what it was taken or kept from; `kept`: a draft that was not
- * sent (see `keep`), never trimmed away.
+ * sent (see `keep`), never trimmed away; `was`: once its images are
+ * dropped (and `draft` with them), which draft and line it came from, so
+ * that the message is still known if its send fails (see `forget`).
  */
-type Sent = { text: string; chips: Chip[]; picked?: string; draft?: Draft; kept?: boolean }
+type Sent = { text: string; chips: Chip[]; picked?: string; draft?: Draft; kept?: boolean; was?: { self: object; line?: object } }
 
 /** What the composer holds, to put back later: its text, cursor and chips. */
 export interface Draft {
@@ -43,11 +45,30 @@ export function draftText(draft: Draft): string {
   return text
 }
 
-/** The draft each saved draft was restored from (see `Composer.restore`): the same message, if `sameDraft`. */
-const origins = new WeakMap<Draft, Draft>()
+/**
+ * Each draft's line: drafts saved from one put back (see
+ * `Composer.restore`) share it with that one, and are the same message if
+ * `sameDraft`. A token, not the draft before: a draft parked and put back
+ * many times must not hold on to each earlier one, and the images removed
+ * from them.
+ */
+const lines = new WeakMap<Draft, object>()
 
-/** The message recalled when each draft was saved, and its `/` menu pick: `restore` puts them back. */
-const recalls = new WeakMap<Draft, { entry?: Sent; pick?: string }>()
+/** A token for each draft whose entry dropped it (see `Sent.was`). */
+const selves = new WeakMap<Draft, object>()
+
+/** `draft`'s line, a new one if it has none. */
+function lineOf(draft: Draft): object {
+  let line = lines.get(draft)
+  if (!line) lines.set(draft, (line = {}))
+  return line
+}
+
+/**
+ * The message recalled when each draft was saved, and its `/` menu pick:
+ * `restore` puts them back. `unedited`: it showed that message as it was.
+ */
+const recalls = new WeakMap<Draft, { entry?: Sent; pick?: string; unedited?: boolean }>()
 
 /** A recalled message as a draft, to compare. */
 const asDraft = (entry: Sent): Draft => ({ text: entry.text, cursor: 0, pastes: entry.chips })
@@ -122,8 +143,8 @@ export class Composer {
   private recallPick: string | undefined
   /** Large pastes and images: the placeholder in `text` and what it stands for. */
   private pastes: Chip[] = []
-  /** The draft `restore` put back, while the input comes from it. */
-  private origin: Draft | undefined
+  /** The line of the draft `restore` put back, while the input comes from it. */
+  private origin: object | undefined
   /** The width the composer was last laid out at, for Up and Down. */
   private columns: number | undefined
 
@@ -157,10 +178,10 @@ export class Composer {
   /** What it holds now, chips and all, for `restore`. */
   save(): Draft {
     const draft = { text: this._text, cursor: this.cursor, pastes: [...this.pastes] }
-    if (this.origin) origins.set(draft, this.origin)
+    if (this.origin) lines.set(draft, this.origin)
     const entry = this.recall === undefined ? this.recalled : this.sent[this.recall]
     const pick = this.recalledPick()
-    if (entry || pick !== undefined) recalls.set(draft, { entry, pick })
+    if (entry || pick !== undefined) recalls.set(draft, { entry, pick, ...(this.recall !== undefined ? { unedited: true } : {}) })
     return draft
   }
 
@@ -173,8 +194,12 @@ export class Composer {
     return this.save()
   }
 
-  /** Puts back what `save` took: the message it was recalled from too, if still kept for recall, and its pick. */
-  restore(draft: Draft) {
+  /**
+   * Puts back what `save` took: the message it was recalled from too, if
+   * still kept for recall, and its pick. `asWas`: a sent message it showed
+   * unedited is shown so again, still history and not a draft.
+   */
+  restore(draft: Draft, asWas = false) {
     const was = recalls.get(draft)
     this._text = draft.text
     this.cursor = Math.min(draft.cursor, draft.text.length)
@@ -182,7 +207,13 @@ export class Composer {
     this.recalled = was?.entry && this.sent.includes(was.entry) ? was.entry : undefined
     this.recallPick = was?.pick
     this.pastes = [...draft.pastes]
-    this.origin = draft
+    this.origin = lineOf(draft)
+    const at = asWas && was?.unedited && this.recalled ? this.sent.indexOf(this.recalled) : -1
+    if (at >= 0) {
+      // As Up showed it (see `recallStep`).
+      this.recall = at
+      this.origin = undefined
+    }
   }
 
   /** Takes the text out (to send it), with pastes put back, and remembers it for recall. */
@@ -206,8 +237,9 @@ export class Composer {
     if (kept) this.sent = this.sent.filter((e) => e !== kept)
     // A failed send put back and sent again is one message.
     this.forget(draft, true)
-    // Its entry keeps `draft`: what it came from is not kept with it.
-    origins.delete(draft)
+    // Its entry keeps `draft`, on a line of its own: a draft put back from
+    // it is that message, not the ones before it.
+    lines.set(draft, {})
     recalls.delete(draft)
     if (text.trim().length > 0) this.remember({ text: this._text, chips: present, picked, draft })
     this._text = ""
@@ -246,13 +278,17 @@ export class Composer {
   }
 
   /**
-   * Drops the entries of `draft`, and of each draft it was put back from
-   * (see `restore`) that is still the same message; `older`: those only.
+   * Drops the entries of `draft`, and of each draft of its line (see
+   * `restore`) that is still the same message; `older`: those only.
    */
   private forget(draft: Draft, older = false) {
-    const same = new Set<Draft>(older ? [] : [draft])
-    for (let d = origins.get(draft); d !== undefined; d = origins.get(d)) if (sameDraft(d, draft)) same.add(d)
-    if (same.size > 0) this.sent = this.sent.filter((e) => e.draft === undefined || !same.has(e.draft))
+    const line = lines.get(draft)
+    const same = (d: Draft) => (d === draft ? !older : line !== undefined && lines.get(d) === line && sameDraft(d, draft))
+    // An entry whose images were dropped: the same draft, or one of its
+    // line with the same text (its images are gone to compare).
+    const was = (w: NonNullable<Sent["was"]>, text: string) =>
+      w.self === selves.get(draft) ? !older : line !== undefined && w.line === line && text === draft.text
+    this.sent = this.sent.filter((e) => (e.draft ? !same(e.draft) : !e.was || !was(e.was, e.text)))
   }
 
   /**
@@ -302,7 +338,12 @@ export class Composer {
     for (const e of sent.slice(0, -SENT_IMAGES)) {
       if (!e.chips.some((c) => c.image)) continue
       e.chips = e.chips.filter((c) => !c.image)
-      // Its draft would hold the images too.
+      // Its draft would hold the images too: a token for it stays.
+      if (e.draft) {
+        let self = selves.get(e.draft)
+        if (!self) selves.set(e.draft, (self = {}))
+        e.was = { self, line: lines.get(e.draft) }
+      }
       e.draft = undefined
     }
   }
@@ -329,8 +370,8 @@ export class Composer {
     let n = 1
     while (this._text.includes(`[Image #${n}]`) || this.pastes.some((p) => p.label === `[Image #${n}]`)) n++
     const label = `[Image #${n}]`
-    this.insert(label)
     this.pastes.push({ label, image })
+    this.insert(label)
   }
 
   /** The images in the text now. */
@@ -362,8 +403,9 @@ export class Composer {
     for (let n = 2; this._text.includes(label) || this.pastes.some((p) => p.label === label); n++) {
       label = `[${base} #${n}]`
     }
-    this.insert(label)
+    // The chip first: the edit sees the message with its pasted text.
     this.pastes.push({ label, text })
+    this.insert(label)
   }
 
   insert(raw: string) {
