@@ -22,6 +22,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+pub use h7_backend::proc::path_of;
 use serde::{Deserialize, Serialize};
 
 /// The variables a thread keeps from the shell that opened it: the PATH
@@ -52,8 +53,35 @@ pub const ALLOW: &[&str] = &[
 /// `H7_ENV_ALLOW=AWS_PROFILE,KUBECONFIG`.
 pub const ALLOW_VAR: &str = "H7_ENV_ALLOW";
 
+/// Variables a thread never takes from its shell or its folder: the
+/// server's own. H7 reads Claude's chats in the server's
+/// `CLAUDE_CONFIG_DIR`; a `claude` writing them elsewhere would lose its
+/// chat on the next restart.
+pub const SERVER_ONLY: &[&str] = &["CLAUDE_CONFIG_DIR"];
+
 /// The folder file, under the folder's `.h7`.
 pub const FILE: &str = "env.toml";
+
+/// Whether two variable names are the same one: without case on Windows
+/// (it has `Path`), exactly elsewhere.
+pub fn same_name(a: &str, b: &str) -> bool {
+    if cfg!(windows) {
+        a.eq_ignore_ascii_case(b)
+    } else {
+        a == b
+    }
+}
+
+fn server_only(name: &str) -> bool {
+    SERVER_ONLY.iter().any(|n| same_name(n, name))
+}
+
+/// The names a `H7_ENV_ALLOW` value lists.
+fn listed(value: &str) -> impl Iterator<Item = String> + '_ {
+    (value.split(','))
+        .map(|n| n.trim().to_string())
+        .filter(|n| good_name(n))
+}
 
 /// What a thread keeps of the shell that opened it.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -64,31 +92,27 @@ pub struct ThreadEnv {
 
 impl ThreadEnv {
     /// What a thread keeps of a shell's variables: those on [`ALLOW`] and
-    /// those named in its `H7_ENV_ALLOW`. Names are matched without case
-    /// (Windows has `Path`); an empty or odd name is dropped.
+    /// those named in its `H7_ENV_ALLOW`, never [`SERVER_ONLY`] ones.
+    /// Names are matched as [`same_name`]; an empty or odd name is dropped.
     pub fn capture(shell: impl IntoIterator<Item = (String, String)>) -> ThreadEnv {
         let shell: Vec<(String, String)> = shell.into_iter().collect();
-        let extra: Vec<String> = shell
-            .iter()
-            .filter(|(k, _)| k.eq_ignore_ascii_case(ALLOW_VAR))
-            .flat_map(|(_, v)| v.split(',').map(|n| n.trim().to_ascii_uppercase()))
-            .filter(|n| !n.is_empty())
+        let extra: Vec<String> = (shell.iter())
+            .filter(|(k, _)| same_name(k, ALLOW_VAR))
+            .flat_map(|(_, v)| listed(v).collect::<Vec<_>>())
             .collect();
-        let vars = shell
-            .into_iter()
-            .filter(|(k, _)| good_name(k))
+        let vars = (shell.into_iter())
+            .filter(|(k, _)| good_name(k) && !server_only(k))
             .filter(|(k, _)| {
-                let upper = k.to_ascii_uppercase();
-                ALLOW.contains(&upper.as_str()) || extra.contains(&upper)
+                ALLOW.iter().any(|a| same_name(a, k)) || extra.iter().any(|e| same_name(e, k))
             })
             .collect();
         ThreadEnv { vars }
     }
 
-    /// Its variable `name`, matched without case.
+    /// Its variable `name`, matched as [`same_name`].
     pub fn get(&self, name: &str) -> Option<&str> {
         (self.vars.iter())
-            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .find(|(k, _)| same_name(k, name))
             .map(|(_, v)| v.as_str())
     }
 }
@@ -145,39 +169,52 @@ pub fn folder(dir: &Path, trusted: bool) -> Folder {
     }
 }
 
-/// The changes to the server's environment for a launch in `cwd`: a value
-/// sets a variable, `None` removes it.
+/// A launch's changes to the server's environment: a value sets a
+/// variable, `None` removes it.
+pub type Changes = BTreeMap<String, Option<String>>;
+
+/// The changes to the server's environment for a launch in `cwd`.
+/// `server` reads the server's own variables.
 ///
-/// With a kept environment, its variables are set, and an [`ALLOW`]ed
-/// one it lacks is removed (but never PATH): a venv of the shell that
-/// started the server does not leak into a thread opened without one. The
-/// folder's file comes on top. `server_path` is the PATH a launch has
-/// without a kept one.
+/// With a kept environment, its variables are set, and an allowed one it
+/// lacks is removed (but never PATH): those on [`ALLOW`] and those the
+/// kept or the server's `H7_ENV_ALLOW` names. A venv or profile of the
+/// shell that started the server does not leak into a thread opened
+/// without one. The folder's file comes on top. [`SERVER_ONLY`] variables
+/// are never changed.
 pub fn launch(
     kept: Option<&ThreadEnv>,
     folder: &Folder,
     cwd: &Path,
-    server_path: Option<String>,
-) -> BTreeMap<String, Option<String>> {
-    let mut out: BTreeMap<String, Option<String>> = BTreeMap::new();
+    server: &dyn Fn(&str) -> Option<String>,
+) -> Changes {
+    let mut out = Changes::new();
     if let Some(kept) = kept {
-        for name in ALLOW {
-            if *name != "PATH" && kept.get(name).is_none() {
-                out.insert((*name).to_string(), None);
+        let server_allow = server(ALLOW_VAR).unwrap_or_default();
+        let custom = listed(kept.get(ALLOW_VAR).unwrap_or_default()).chain(listed(&server_allow));
+        let allowed: Vec<String> = ALLOW.iter().map(|n| n.to_string()).chain(custom).collect();
+        for name in allowed {
+            let removed = out.keys().any(|k| same_name(k, &name));
+            if !same_name(&name, "PATH")
+                && !server_only(&name)
+                && kept.get(&name).is_none()
+                && !removed
+            {
+                out.insert(name, None);
             }
         }
         for (k, v) in &kept.vars {
-            out.insert(k.clone(), Some(v.clone()));
+            set(&mut out, k, Some(v.clone()));
         }
     }
     if let Folder::Loaded(env) = folder {
         for (k, v) in &env.vars {
-            set(&mut out, k, v.clone());
+            set(&mut out, k, Some(v.clone()));
         }
         if !env.path.is_empty() {
-            let (key, base) = match out.iter().find(|(k, _)| k.eq_ignore_ascii_case("PATH")) {
-                Some((k, v)) => (k.clone(), v.clone()),
-                None => ("PATH".to_string(), server_path),
+            let (key, base) = match lookup(&out, "PATH") {
+                Some((k, v)) => (k.to_string(), v.clone()),
+                None => ("PATH".to_string(), server("PATH")),
             };
             let first = env.path.iter().map(|p| cwd.join(p));
             let rest = base.iter().flat_map(std::env::split_paths);
@@ -192,19 +229,44 @@ pub fn launch(
     out
 }
 
-/// Sets `name` in `out`, replacing a name that differs only in case.
-fn set(out: &mut BTreeMap<String, Option<String>>, name: &str, value: String) {
-    out.retain(|k, _| !k.eq_ignore_ascii_case(name) || k == name);
-    out.insert(name.to_string(), Some(value));
+/// `name`'s change in `changes`, and the name it has there.
+fn lookup<'a>(changes: &'a Changes, name: &str) -> Option<(&'a str, &'a Option<String>)> {
+    (changes.iter())
+        .find(|(k, _)| same_name(k, name))
+        .map(|(k, v)| (k.as_str(), v))
 }
 
-/// The lines `/info` shows about a thread's environment.
-pub fn describe(kept: Option<&ThreadEnv>, folder: &Folder) -> Vec<String> {
+/// Sets `name` in `out`, replacing a name that is the same one
+/// ([`same_name`]). A [`SERVER_ONLY`] name is left alone.
+fn set(out: &mut Changes, name: &str, value: Option<String>) {
+    if server_only(name) {
+        return;
+    }
+    out.retain(|k, _| !same_name(k, name));
+    out.insert(name.to_string(), value);
+}
+
+/// The lines `/info` shows about a launch's environment: `changes`, made
+/// of `kept` and `folder` (see [`launch`]). `server` reads the server's
+/// own variables, which a launch has where `changes` leaves them.
+pub fn describe(
+    kept: Option<&ThreadEnv>,
+    changes: &Changes,
+    folder: &Folder,
+    server: &dyn Fn(&str) -> Option<String>,
+) -> Vec<String> {
     let mut lines = Vec::new();
-    match kept {
-        None => lines.push("environment: the server's (no shell's was kept)".to_string()),
-        Some(kept) => {
-            let path = kept.get("PATH").unwrap_or_default();
+    if kept.is_none() {
+        lines.push("environment: the server's (no shell's was kept)".to_string());
+    }
+    let get = |name: &str| -> Option<String> {
+        match lookup(changes, name) {
+            Some((_, value)) => value.clone(),
+            None => server(name),
+        }
+    };
+    match lookup(changes, "PATH") {
+        Some((_, Some(path))) => {
             let mut dirs = std::env::split_paths(path).filter(|d| !d.as_os_str().is_empty());
             match dirs.next() {
                 Some(first) => lines.push(format!(
@@ -212,17 +274,20 @@ pub fn describe(kept: Option<&ThreadEnv>, folder: &Folder) -> Vec<String> {
                     1 + dirs.count(),
                     first.display()
                 )),
-                None => lines.push("PATH: the server's".to_string()),
+                None => lines.push("PATH: empty".to_string()),
             }
-            lines.push(format!("Python: {}", python(kept)));
-            lines.push(format!("Node: {}", node(kept)));
-            let others: Vec<&str> = (kept.vars.keys())
-                .map(String::as_str)
-                .filter(|k| !k.eq_ignore_ascii_case("PATH"))
-                .collect();
-            if !others.is_empty() {
-                lines.push(format!("kept: {}", others.join(", ")));
-            }
+        }
+        _ => lines.push("PATH: the server's".to_string()),
+    }
+    lines.push(format!("Python: {}", python(&get)));
+    lines.push(format!("Node: {}", node(&get)));
+    if let Some(kept) = kept {
+        let others: Vec<&str> = (kept.vars.keys())
+            .map(String::as_str)
+            .filter(|k| !same_name(k, "PATH"))
+            .collect();
+        if !others.is_empty() {
+            lines.push(format!("kept: {}", others.join(", ")));
         }
     }
     lines.push(match folder {
@@ -232,7 +297,7 @@ pub fn describe(kept: Option<&ThreadEnv>, folder: &Folder) -> Vec<String> {
             if !env.path.is_empty() {
                 what.push(format!("{} on PATH", env.path.len()));
             }
-            what.extend(env.vars.keys().cloned());
+            what.extend(env.vars.keys().filter(|k| !server_only(k)).cloned());
             format!(".h7/{FILE}: {}", none_if_empty(&what.join(", ")))
         }
         Folder::Untrusted => format!(".h7/{FILE}: not read, the folder is not trusted"),
@@ -245,37 +310,38 @@ fn none_if_empty(text: &str) -> &str {
     if text.is_empty() { "empty" } else { text }
 }
 
-/// The Python a kept environment picks.
-fn python(kept: &ThreadEnv) -> String {
-    if let Some(venv) = kept.get("VIRTUAL_ENV") {
+/// The Python an environment picks; `get` reads its variables.
+fn python(get: &dyn Fn(&str) -> Option<String>) -> String {
+    if let Some(venv) = get("VIRTUAL_ENV") {
         return format!("venv {venv}");
     }
-    if let Some(conda) = kept.get("CONDA_DEFAULT_ENV").or(kept.get("CONDA_PREFIX")) {
+    if let Some(conda) = get("CONDA_DEFAULT_ENV").or_else(|| get("CONDA_PREFIX")) {
         return format!("conda {conda}");
     }
-    if let Some(version) = kept.get("PYENV_VERSION") {
+    if let Some(version) = get("PYENV_VERSION") {
         return format!("pyenv {version}");
     }
     "from PATH".to_string()
 }
 
-/// The Node a kept environment picks: nvm's version, from `NVM_BIN`
+/// The Node an environment picks: nvm's version, from `NVM_BIN`
 /// (`.../versions/node/v20.11.0/bin`), else the manager it uses.
-fn node(kept: &ThreadEnv) -> String {
-    if let Some(bin) = kept.get("NVM_BIN") {
-        let version = Path::new(bin)
+fn node(get: &dyn Fn(&str) -> Option<String>) -> String {
+    if let Some(bin) = get("NVM_BIN") {
+        let version = Path::new(&bin)
             .components()
             .filter_map(|c| c.as_os_str().to_str())
-            .find(|c| is_version(c));
+            .find(|c| is_version(c))
+            .map(str::to_string);
         return match version {
             Some(v) => format!("{v} (nvm)"),
             None => format!("nvm {bin}"),
         };
     }
-    if kept.get("VOLTA_HOME").is_some() {
+    if get("VOLTA_HOME").is_some() {
         return "volta".to_string();
     }
-    if kept.get("FNM_MULTISHELL_PATH").is_some() {
+    if get("FNM_MULTISHELL_PATH").is_some() {
         return "fnm".to_string();
     }
     "from PATH".to_string()
@@ -307,6 +373,11 @@ mod tests {
         std::env::join_paths(dirs).unwrap().into_string().unwrap()
     }
 
+    /// A server with no variables of its own.
+    fn bare(_: &str) -> Option<String> {
+        None
+    }
+
     #[test]
     fn only_allowed_variables_are_kept_never_secrets() {
         let env = ThreadEnv::capture(shell(&[
@@ -323,7 +394,7 @@ mod tests {
     #[test]
     fn the_shell_can_allow_more_names() {
         let env = ThreadEnv::capture(shell(&[
-            ("H7_ENV_ALLOW", "aws_profile, KUBECONFIG"),
+            ("H7_ENV_ALLOW", "AWS_PROFILE, KUBECONFIG"),
             ("AWS_PROFILE", "dev"),
             ("KUBECONFIG", "/k"),
             ("GITHUB_TOKEN", "secret"),
@@ -334,12 +405,46 @@ mod tests {
     }
 
     #[test]
-    fn windows_path_is_matched_without_case() {
-        let env = ThreadEnv::capture(shell(&[("Path", r"C:\a")]));
-        assert_eq!(env.get("PATH"), Some(r"C:\a"));
-        let out = launch(Some(&env), &Folder::None, Path::new("."), None);
-        assert_eq!(out.get("Path"), Some(&Some(r"C:\a".to_string())));
-        assert!(!out.contains_key("PATH"));
+    fn names_differ_by_case_except_on_windows() {
+        let env = ThreadEnv::capture(shell(&[
+            ("Path", r"C:\a"),
+            ("virtual_env", "/v"),
+            ("H7_ENV_ALLOW", "aws_profile"),
+            ("AWS_PROFILE", "dev"),
+        ]));
+        let out = launch(Some(&env), &Folder::None, Path::new("."), &bare);
+        if cfg!(windows) {
+            assert_eq!(env.get("PATH"), Some(r"C:\a"));
+            assert_eq!(out.get("Path"), Some(&Some(r"C:\a".to_string())));
+            assert!(!out.contains_key("PATH"));
+            assert_eq!(env.get("VIRTUAL_ENV"), Some("/v"));
+            assert!(!out.contains_key("VIRTUAL_ENV"));
+            assert_eq!(env.get("AWS_PROFILE"), Some("dev"));
+        } else {
+            // `Path` and `virtual_env` are other variables than the
+            // allowed ones: not kept, and the server's venv is removed.
+            assert_eq!(env.get("PATH"), None);
+            assert_eq!(env.get("virtual_env"), None);
+            assert_eq!(out.get("VIRTUAL_ENV"), Some(&None));
+            assert_eq!(env.get("AWS_PROFILE"), None);
+        }
+    }
+
+    #[test]
+    fn a_folder_variable_replaces_only_the_same_name() {
+        let kept = ThreadEnv::capture(shell(&[("PATH", "/shell/bin")]));
+        let file = Folder::Loaded(FolderEnv {
+            path: Vec::new(),
+            vars: BTreeMap::from([("Path".to_string(), "/folder".to_string())]),
+        });
+        let out = launch(Some(&kept), &file, Path::new("/w"), &bare);
+        if cfg!(windows) {
+            assert_eq!(out.get("Path"), Some(&Some("/folder".to_string())));
+            assert!(!out.contains_key("PATH"));
+        } else {
+            assert_eq!(out["PATH"].as_deref(), Some("/shell/bin"));
+            assert_eq!(out["Path"].as_deref(), Some("/folder"));
+        }
     }
 
     #[test]
@@ -352,8 +457,8 @@ mod tests {
             ("PATH", "/two/bin"),
             ("NVM_BIN", "/n/versions/node/v20.11.0/bin"),
         ]));
-        let a = launch(Some(&one), &Folder::None, Path::new("/one"), None);
-        let b = launch(Some(&two), &Folder::None, Path::new("/two"), None);
+        let a = launch(Some(&one), &Folder::None, Path::new("/one"), &bare);
+        let b = launch(Some(&two), &Folder::None, Path::new("/two"), &bare);
         assert_eq!(a["PATH"].as_deref(), Some("/one/bin"));
         assert_eq!(b["PATH"].as_deref(), Some("/two/bin"));
         assert_eq!(a["VIRTUAL_ENV"].as_deref(), Some("/one/.venv"));
@@ -361,17 +466,62 @@ mod tests {
         assert_eq!(b["VIRTUAL_ENV"], None);
         assert!(b.contains_key("VIRTUAL_ENV"));
         assert_eq!(a["NVM_BIN"], None);
-        assert!(describe(Some(&two), &Folder::None).contains(&"Node: v20.11.0 (nvm)".into()));
-        assert!(describe(Some(&one), &Folder::None).contains(&"Python: venv /one/.venv".into()));
+        let lines = describe(Some(&two), &b, &Folder::None, &bare);
+        assert!(lines.contains(&"Node: v20.11.0 (nvm)".into()), "{lines:?}");
+        let lines = describe(Some(&one), &a, &Folder::None, &bare);
+        assert!(
+            lines.contains(&"Python: venv /one/.venv".into()),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn a_custom_allowed_name_the_shell_lacks_is_removed() {
+        let server = |name: &str| match name {
+            "H7_ENV_ALLOW" => Some("KUBECONFIG".to_string()),
+            "KUBECONFIG" => Some("/server/kube".to_string()),
+            "AWS_PROFILE" => Some("server".to_string()),
+            _ => None,
+        };
+        // Named by the thread's own H7_ENV_ALLOW.
+        let kept = ThreadEnv::capture(shell(&[("PATH", "/a"), ("H7_ENV_ALLOW", "AWS_PROFILE")]));
+        let out = launch(Some(&kept), &Folder::None, Path::new("."), &server);
+        assert_eq!(out.get("AWS_PROFILE"), Some(&None));
+        // Named by the server's.
+        assert_eq!(out.get("KUBECONFIG"), Some(&None));
+        // One the shell has is set, not removed.
+        let kept = ThreadEnv::capture(shell(&[
+            ("H7_ENV_ALLOW", "AWS_PROFILE"),
+            ("AWS_PROFILE", "dev"),
+        ]));
+        let out = launch(Some(&kept), &Folder::None, Path::new("."), &server);
+        assert_eq!(out["AWS_PROFILE"].as_deref(), Some("dev"));
+        // Never PATH.
+        assert!(!out.contains_key("PATH"));
+    }
+
+    #[test]
+    fn claude_config_dir_stays_the_servers() {
+        let kept = ThreadEnv::capture(shell(&[
+            ("H7_ENV_ALLOW", "CLAUDE_CONFIG_DIR"),
+            ("CLAUDE_CONFIG_DIR", "/elsewhere"),
+        ]));
+        assert_eq!(kept.get("CLAUDE_CONFIG_DIR"), None);
+        let file = Folder::Loaded(FolderEnv {
+            path: Vec::new(),
+            vars: BTreeMap::from([("CLAUDE_CONFIG_DIR".to_string(), "/folder".to_string())]),
+        });
+        let server = |name: &str| (name == "H7_ENV_ALLOW").then(|| "CLAUDE_CONFIG_DIR".to_string());
+        let out = launch(Some(&kept), &file, Path::new("."), &server);
+        assert!(!out.contains_key("CLAUDE_CONFIG_DIR"), "{out:?}");
     }
 
     #[test]
     fn without_a_kept_environment_nothing_changes() {
-        assert!(launch(None, &Folder::None, Path::new("."), None).is_empty());
-        assert_eq!(
-            describe(None, &Folder::None)[0],
-            "environment: the server's (no shell's was kept)"
-        );
+        assert!(launch(None, &Folder::None, Path::new("."), &bare).is_empty());
+        let lines = describe(None, &Changes::new(), &Folder::None, &bare);
+        assert_eq!(lines[0], "environment: the server's (no shell's was kept)");
+        assert_eq!(lines[1], "PATH: the server's");
     }
 
     #[test]
@@ -399,8 +549,9 @@ mod tests {
         std::fs::write(dir.path().join(".h7").join(FILE), "nope = 1\n").unwrap();
         let read = folder(dir.path(), true);
         assert!(matches!(read, Folder::Broken(_)), "{read:?}");
-        assert!(launch(None, &read, dir.path(), None).is_empty());
-        assert!(describe(None, &read)[1].starts_with(".h7/env.toml: not read"));
+        assert!(launch(None, &read, dir.path(), &bare).is_empty());
+        let lines = describe(None, &Changes::new(), &read, &bare);
+        assert!(lines.last().unwrap().starts_with(".h7/env.toml: not read"));
     }
 
     #[test]
@@ -409,20 +560,29 @@ mod tests {
         let kept = ThreadEnv::capture(shell(&[("PATH", "/shell/bin")]));
         let file = Folder::Loaded(FolderEnv {
             path: vec![PathBuf::from("bin")],
-            vars: BTreeMap::from([("RUST_LOG".to_string(), "debug".to_string())]),
+            vars: BTreeMap::from([
+                ("RUST_LOG".to_string(), "debug".to_string()),
+                ("VIRTUAL_ENV".to_string(), "/w/.venv".to_string()),
+            ]),
         });
-        let out = launch(Some(&kept), &file, cwd, Some("/server/bin".into()));
+        let server = |name: &str| (name == "PATH").then(|| "/server/bin".to_string());
+        let out = launch(Some(&kept), &file, cwd, &server);
         let bin = cwd.join("bin");
         let want = joined(&[bin.to_str().unwrap(), "/shell/bin"]);
         assert_eq!(out["PATH"].as_deref(), Some(want.as_str()));
         assert_eq!(out["RUST_LOG"].as_deref(), Some("debug"));
+        // `/info` tells what the launch has, the folder's part too.
+        let lines = describe(Some(&kept), &out, &file, &server);
+        let first = format!("PATH: 2 folders, first {}", bin.display());
+        assert!(lines.contains(&first), "{lines:?}");
+        assert!(lines.contains(&"Python: venv /w/.venv".into()), "{lines:?}");
         // Without a kept PATH, the server's comes after the folder's.
-        let out = launch(None, &file, cwd, Some("/server/bin".into()));
+        let out = launch(None, &file, cwd, &server);
         let want = joined(&[bin.to_str().unwrap(), "/server/bin"]);
         assert_eq!(out["PATH"].as_deref(), Some(want.as_str()));
         assert_eq!(
-            describe(None, &file)[1],
-            ".h7/env.toml: 1 on PATH, RUST_LOG"
+            describe(None, &out, &file, &server).last().unwrap(),
+            ".h7/env.toml: 1 on PATH, RUST_LOG, VIRTUAL_ENV"
         );
     }
 

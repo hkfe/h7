@@ -103,6 +103,51 @@ async fn a_plugin_starts_a_background_session_the_lists_show() {
     assert!(text.starts_with("no: no folder"), "{text}");
 }
 
+#[tokio::test]
+async fn a_background_session_runs_in_the_environment_of_the_thread_that_started_it() {
+    let server = Server::start();
+    let config = server.home.join("config.toml");
+    let text = fs::read_to_string(&config).unwrap();
+    fs::write(
+        &config,
+        format!("{text}[plugins.allowed]\nstarter = [\"agents\"]\n"),
+    )
+    .unwrap();
+    let scripts = server.home.join("scripts");
+    fs::create_dir_all(&scripts).unwrap();
+    fs::write(scripts.join("starter.luau"), STARTER).unwrap();
+    let work = server.folder("work", "tool.jsonl");
+    fs::write(work.join("fake-claude.env"), "VIRTUAL_ENV\n").unwrap();
+    let home = server.temp.path().join("here");
+    fs::create_dir_all(&home).unwrap();
+    let mut client = server.client().await;
+    let path = std::env::var("PATH").unwrap_or_default();
+    let opened = client
+        .request(json!({"type":"session.open","cwd":home,
+                        "env":{"PATH":path,"VIRTUAL_ENV":"/venv-a"}}))
+        .await
+        .unwrap();
+    let origin = opened["session"]["session_id"].clone();
+
+    let run = json!({"type":"command.run","cwd":home,"name":"bg","args":work,
+                     "session_id":origin});
+    let deadline = Instant::now() + Duration::from_secs(10);
+    // Once the server loaded the script.
+    while client.request(run.clone()).await.unwrap()["handled"] != true {
+        assert!(Instant::now() < deadline, "the script was not loaded");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let want = json!({"env":{"VIRTUAL_ENV":"/venv-a"}}).to_string();
+    loop {
+        let log = fs::read_to_string(work.join("fake-claude.log")).unwrap_or_default();
+        if log.lines().any(|l| l == want) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{log}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 /// A path without a trailing separator, for comparing.
 fn dunce(value: &Value) -> String {
     value

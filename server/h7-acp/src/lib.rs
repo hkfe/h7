@@ -104,8 +104,12 @@ impl AcpBackend {
         }
     }
 
-    fn command(&self) -> Command {
+    /// The agent's command, in a thread's environment `env` (see
+    /// `Launch::env`): the agent's configured variables and the no-browser
+    /// guard come after it, so it never undoes them.
+    fn command(&self, env: &std::collections::BTreeMap<String, Option<String>>) -> Command {
         let mut command = Command::new(&self.program);
+        h7_backend::proc::set_env(&mut command, env);
         // Never a browser (a login page) and never a console window.
         command.env("BROWSER", "none");
         for (key, value) in &self.env {
@@ -241,8 +245,7 @@ impl Backend for AcpBackend {
                 ),
             ));
         }
-        let mut command = self.command();
-        h7_backend::proc::set_env(&mut command, &launch.env);
+        let mut command = self.command(&launch.env);
         command
             .args(self.args())
             .current_dir(&launch.cwd)
@@ -309,6 +312,34 @@ mod tests {
         assert_eq!(gemini_flag("--acp, --experimental-acp"), "--acp");
         // Unknown help: the current flag.
         assert_eq!(gemini_flag(""), "--acp");
+    }
+
+    #[test]
+    fn a_threads_environment_never_undoes_the_agents_own() {
+        let custom = AcpBackend::custom(
+            "mine",
+            "My agent",
+            &["my-agent".into()],
+            &[("JAVA_HOME".into(), "/agent/java".into())],
+        );
+        let env = std::collections::BTreeMap::from([
+            ("BROWSER".to_string(), Some("firefox".to_string())),
+            ("JAVA_HOME".to_string(), None),
+            ("VIRTUAL_ENV".to_string(), Some("/v".to_string())),
+        ]);
+        let command = custom.command(&env);
+        let got: std::collections::BTreeMap<_, _> = command
+            .get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.map(|v| v.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        assert_eq!(got["BROWSER"].as_deref(), Some("none"));
+        assert_eq!(got["JAVA_HOME"].as_deref(), Some("/agent/java"));
+        assert_eq!(got["VIRTUAL_ENV"].as_deref(), Some("/v"));
     }
 
     #[test]

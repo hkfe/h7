@@ -17,10 +17,21 @@ use crate::process::{Claude, Launch};
 /// What `--effort` takes.
 pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
-/// The `claude` CLI at `program`.
+/// The `claude` CLI at `program`. A bare `claude` is looked up on each
+/// launch's PATH (see [`program_on`]).
 #[derive(Debug, Clone)]
 pub struct ClaudeBackend {
     program: PathBuf,
+}
+
+/// The program `program` names for a launch with `env`: a bare `claude`
+/// is found on the launch's PATH (on Windows an npm `claude.cmd` there,
+/// not the server's); any other is itself.
+pub fn program_on(program: &Path, env: &BTreeMap<String, Option<String>>) -> PathBuf {
+    if program != Path::new("claude") {
+        return program.to_path_buf();
+    }
+    h7_backend::proc::on_path("claude", cfg!(windows), h7_backend::proc::path_of(env))
 }
 
 impl ClaudeBackend {
@@ -37,7 +48,7 @@ impl ClaudeBackend {
     /// The `claude` launch for an H7 launch.
     pub fn launch(&self, launch: &h7_backend::Launch) -> Launch {
         Launch {
-            program: self.program.clone(),
+            program: program_on(&self.program, &launch.env),
             cwd: launch.cwd.clone(),
             resume: launch.resume.clone(),
             model: launch.model.clone(),
@@ -100,7 +111,8 @@ impl Backend for ClaudeBackend {
 
     fn probe(&self) -> Probe {
         // One `--help`: Claude Code's lists `-p, --print`.
-        let available = crate::process::help_has(&self.program, "--print");
+        let program = program_on(&self.program, &BTreeMap::new());
+        let available = crate::process::help_has(&program, "--print");
         Probe {
             available,
             version: None,
@@ -234,6 +246,25 @@ impl Driver for Claude {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_bare_claude_is_found_on_the_launchs_path() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("claude.cmd"), "").unwrap();
+        let path = dir.path().to_string_lossy().into_owned();
+        let env = BTreeMap::from([("PATH".to_string(), Some(path))]);
+        let want = if cfg!(windows) {
+            dir.path().join("claude.cmd")
+        } else {
+            PathBuf::from("claude")
+        };
+        assert_eq!(program_on(Path::new("claude"), &env), want);
+        let backend = ClaudeBackend::new("claude");
+        assert_eq!(backend.launch(&h7(|l| l.env = env.clone())).program, want);
+        // A program config.toml names is run as it is.
+        let named = Path::new("/opt/claude/bin/claude");
+        assert_eq!(program_on(named, &env), named);
+    }
+
     fn h7(f: impl FnOnce(&mut h7_backend::Launch)) -> h7_backend::Launch {
         let mut launch = h7_backend::Launch {
             cwd: "/w".into(),
@@ -247,36 +278,36 @@ mod tests {
     // The trait's launch gives exactly today's arguments.
     #[test]
     fn an_h7_launch_gives_the_same_arguments() {
-        let backend = ClaudeBackend::new("claude");
+        let backend = ClaudeBackend::new("/bin/claude");
         let cases: Vec<(h7_backend::Launch, Launch)> = vec![
-            (h7(|_| {}), Launch::new("claude", "/w")),
+            (h7(|_| {}), Launch::new("/bin/claude", "/w")),
             (h7(|l| l.resume = Some("c1".into())), {
-                let mut c = Launch::new("claude", "/w");
+                let mut c = Launch::new("/bin/claude", "/w");
                 c.resume = Some("c1".into());
                 c
             }),
             (h7(|l| l.model = Some("opus".into())), {
-                let mut c = Launch::new("claude", "/w");
+                let mut c = Launch::new("/bin/claude", "/w");
                 c.model = Some("opus".into());
                 c
             }),
             (h7(|l| l.mode = Some("plan".into())), {
-                let mut c = Launch::new("claude", "/w");
+                let mut c = Launch::new("/bin/claude", "/w");
                 c.permission_mode = Some("plan".into());
                 c
             }),
             (h7(|l| l.mode = Some("bypassPermissions".into())), {
-                let mut c = Launch::new("claude", "/w");
+                let mut c = Launch::new("/bin/claude", "/w");
                 c.permission_mode = Some("bypassPermissions".into());
                 c
             }),
             (h7(|l| l.effort = Some("high".into())), {
-                let mut c = Launch::new("claude", "/w");
+                let mut c = Launch::new("/bin/claude", "/w");
                 c.effort = Some("high".into());
                 c
             }),
             (h7(|l| l.project_settings = false), {
-                let mut c = Launch::new("claude", "/w");
+                let mut c = Launch::new("/bin/claude", "/w");
                 c.project_settings = false;
                 c
             }),
@@ -288,7 +319,7 @@ mod tests {
                     l.context_tokens = 42;
                 }),
                 {
-                    let mut c = Launch::new("claude", "/w");
+                    let mut c = Launch::new("/bin/claude", "/w");
                     c.resume = Some("c1".into());
                     c.fork_session = true;
                     c.resume_at = Some("m7".into());

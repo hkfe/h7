@@ -16,6 +16,22 @@ pub fn set_env(command: &mut Command, env: &BTreeMap<String, Option<String>>) {
     }
 }
 
+/// The PATH a launch with `env` (`Launch::env`) runs with: the one it
+/// sets, else the server's. `None` if it has none.
+pub fn path_of(env: &BTreeMap<String, Option<String>>) -> Option<OsString> {
+    let is_path = |k: &str| {
+        if cfg!(windows) {
+            k.eq_ignore_ascii_case("PATH")
+        } else {
+            k == "PATH"
+        }
+    };
+    match env.iter().find(|(k, _)| is_path(k)) {
+        Some((_, value)) => value.as_ref().map(OsString::from),
+        None => std::env::var_os("PATH"),
+    }
+}
+
 /// Starts `command` without a console window (Windows): a background CLI
 /// must never open one, or it steals focus.
 #[cfg(windows)]
@@ -93,6 +109,15 @@ mod tests {
         hide_console(&mut command);
         let status = command.status().expect("runs");
         assert_eq!(status.code(), Some(3));
+    }
+
+    #[test]
+    fn a_launch_runs_with_its_own_path_else_the_servers() {
+        let env = BTreeMap::from([("PATH".to_string(), Some("/shell/bin".to_string()))]);
+        assert_eq!(path_of(&env), Some(OsString::from("/shell/bin")));
+        let removed = BTreeMap::from([("PATH".to_string(), None)]);
+        assert_eq!(path_of(&removed), None);
+        assert_eq!(path_of(&BTreeMap::new()), std::env::var_os("PATH"));
     }
 
     #[test]

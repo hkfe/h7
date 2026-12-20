@@ -22,9 +22,9 @@ Open windows ride out a restart or crash: they reconnect, starting the server ag
 
 ## Each thread's environment
 
-A thread runs Claude in the toolchain of the shell that opened it, not the one that started the server: its `PATH`, Python venv or conda env, Node version (nvm, Volta, fnm), and Go, Rust and Java settings. Nothing else of the shell is sent, so its secrets stay there; to keep more variables, name them in `H7_ENV_ALLOW` (`export H7_ENV_ALLOW=AWS_PROFILE,KUBECONFIG`). The thread keeps its environment while it sleeps and across server restarts.
+A thread runs Claude in the toolchain of the shell that opened it, not the one that started the server: its `PATH`, Python venv or conda env, Node version (nvm, Volta, fnm), and Go, Rust and Java settings. Nothing else of the shell is sent, so its secrets stay there; to keep more variables, name them in `H7_ENV_ALLOW` (`export H7_ENV_ALLOW=AWS_PROFILE,KUBECONFIG`). The thread keeps its environment while it sleeps and across server restarts, and background sessions and forks it starts get it too. `CLAUDE_CONFIG_DIR` always stays the server's.
 
-A folder you trust can add to it in `.h7/env.toml`:
+A folder can add to it in `.h7/env.toml`, read once you trust the folder (H7 asks):
 
 ```toml
 path = ["node_modules/.bin"]   # first on PATH, from the folder

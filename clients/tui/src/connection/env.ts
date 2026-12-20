@@ -23,18 +23,18 @@ export const ALLOW = [
   "H7_ENV_ALLOW",
 ]
 
-/** This shell's variables a thread keeps: those on `ALLOW`, and those its `H7_ENV_ALLOW` names (comma-separated). Names match without case (Windows has `Path`). */
-export function shellEnv(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
-  const allowName = Object.keys(env).find((k) => k.toUpperCase() === "H7_ENV_ALLOW")
+/** This shell's variables a thread keeps: those on `ALLOW`, and those its `H7_ENV_ALLOW` names (comma-separated). Names match without case on Windows only (it has `Path`), as the server's do. */
+export function shellEnv(env: NodeJS.ProcessEnv = process.env, windows = process.platform === "win32"): Record<string, string> {
+  const same = (a: string, b: string) => (windows ? a.toUpperCase() === b.toUpperCase() : a === b)
+  const allowName = Object.keys(env).find((k) => same(k, "H7_ENV_ALLOW"))
   const extra = (allowName ? (env[allowName] ?? "") : "")
     .split(",")
-    .map((n) => n.trim().toUpperCase())
+    .map((n) => n.trim())
     .filter((n) => n !== "")
   const out: Record<string, string> = {}
   for (const [name, value] of Object.entries(env)) {
     if (value === undefined) continue
-    const upper = name.toUpperCase()
-    if (ALLOW.includes(upper) || extra.includes(upper)) out[name] = value
+    if (ALLOW.some((a) => same(a, name)) || extra.some((e) => same(e, name))) out[name] = value
   }
   return out
 }

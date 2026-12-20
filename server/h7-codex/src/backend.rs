@@ -33,8 +33,11 @@ impl CodexBackend {
         &self.program
     }
 
-    fn command(&self) -> Command {
+    /// `codex app-server`, in a thread's environment `env` (see
+    /// `Launch::env`): the no-browser guard comes after it.
+    fn command(&self, env: &std::collections::BTreeMap<String, Option<String>>) -> Command {
         let mut command = program_command(&self.program);
+        h7_backend::proc::set_env(&mut command, env);
         command.arg("app-server").env("BROWSER", "none");
         hide_console(&mut command);
         tree::own_group(&mut command);
@@ -43,7 +46,7 @@ impl CodexBackend {
 
     fn answers_help(&self) -> bool {
         let Ok(mut child) = self
-            .command()
+            .command(&Default::default())
             .arg("--help")
             .current_dir(std::env::temp_dir())
             .stdin(Stdio::null())
@@ -141,9 +144,8 @@ impl Backend for CodexBackend {
                 "To start Codex, trust the folder first.",
             ));
         }
-        let mut command = self.command();
-        h7_backend::proc::set_env(&mut command, &launch.env);
-        let mut child = command
+        let mut child = self
+            .command(&launch.env)
             .current_dir(&launch.cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -186,6 +188,19 @@ fn catalog() -> Catalog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_threads_environment_never_lets_a_browser_open() {
+        let env = std::collections::BTreeMap::from([(
+            "BROWSER".to_string(),
+            Some("firefox".to_string()),
+        )]);
+        let command = CodexBackend::new("codex").command(&env);
+        let browser = (command.get_envs())
+            .find(|(k, _)| *k == "BROWSER")
+            .and_then(|(_, v)| v);
+        assert_eq!(browser, Some(std::ffi::OsStr::new("none")));
+    }
 
     #[test]
     fn capabilities_before_a_thread_starts() {

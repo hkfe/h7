@@ -806,6 +806,9 @@ fn agents_access(grants: &Grants, hub: &Weak<Hub>, at: &At) -> AgentsAccess {
             let session = (hub.core)
                 .open(h7_core::Open::New(folder.clone()))
                 .map_err(|e| e.to_string())?;
+            // The environment of the shell that opened the thread it was
+            // started from.
+            session.set_env(origin.and_then(Session::env));
             if let Some(model) = &start.model {
                 session.set_model(model).map_err(|e| e.to_string())?;
             }
@@ -2079,12 +2082,18 @@ impl Host {
         let folder = cwd.join(".h7").join("scripts");
         let scripts = folder_scripts(&self.core, cwd).is_some();
         let claude = self.core.brings_claude_config(cwd);
+        let env = brings_env(cwd);
         let title = match (scripts, claude) {
+            (false, false) => format!(
+                "Trust {}? Its .h7/env.toml would set the PATH and variables Claude runs \
+                 with; until then it is not read.",
+                cwd.display()
+            ),
             (true, false) => format!(
                 "Trust the scripts in {}? They would run as H7 plugins, with your account.",
                 folder.display()
             ),
-            (false, _) => format!(
+            (false, true) => format!(
                 "Trust {}? Its Claude settings (.claude/settings, .mcp.json) can run hooks \
                  and MCP servers, with your account; until then Claude runs there without them.",
                 cwd.display()
@@ -2094,6 +2103,11 @@ impl Host {
                  (.claude/settings, .mcp.json) can run hooks and MCP servers, with your account.",
                 cwd.display()
             ),
+        };
+        let title = if env && (scripts || claude) {
+            format!("{title} Its .h7/env.toml would set the PATH and variables Claude runs with.")
+        } else {
+            title
         };
         let ui = Ui {
             ui_id: next_ui_id(),
@@ -2135,7 +2149,8 @@ impl Host {
         if !trusted {
             let what = match folder_scripts(&self.core, cwd) {
                 Some(_) => folder.clone(),
-                None => cwd.join(".claude"),
+                None if self.core.brings_claude_config(cwd) => cwd.join(".claude"),
+                None => cwd.join(".h7").join(h7_core::env::FILE),
             };
             let text = format!("not loading {} until H7 restarts", what.display());
             return Shown {
@@ -2174,7 +2189,7 @@ impl Host {
         let text = match folder_scripts(&self.core, cwd) {
             Some(_) => format!("loaded {}", folder.display()),
             None => format!(
-                "trusted {}: its Claude settings load when Claude next starts there",
+                "trusted {}: its settings load when Claude next starts there",
                 cwd.display()
             ),
         };
@@ -2749,11 +2764,16 @@ fn folder_scripts(core: &Core, cwd: &Path) -> Option<PathBuf> {
     has.then_some(folder)
 }
 
-/// Whether `cwd` has scripts, or Claude settings of its own (hooks, MCP
-/// servers), the user has not trusted yet.
+/// Whether `cwd` has scripts, Claude settings of its own (hooks, MCP
+/// servers) or an `.h7/env.toml` the user has not trusted yet.
 fn needs_trust(core: &Core, cwd: &Path) -> bool {
-    (folder_scripts(core, cwd).is_some() || core.brings_claude_config(cwd))
+    (folder_scripts(core, cwd).is_some() || core.brings_claude_config(cwd) || brings_env(cwd))
         && !core.folder_trusted(cwd)
+}
+
+/// Whether `cwd` has an `.h7/env.toml` (read only once trusted).
+fn brings_env(cwd: &Path) -> bool {
+    cwd.join(".h7").join(h7_core::env::FILE).is_file()
 }
 
 #[cfg(test)]

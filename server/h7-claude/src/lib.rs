@@ -10,11 +10,13 @@ mod parse;
 mod process;
 mod wire;
 
-pub use backend::{ClaudeBackend, catalog};
+pub use backend::{ClaudeBackend, catalog, program_on};
 pub use complete::Completion;
 pub use h7_backend::{Approval, Event, Image, Question, QuestionOption};
 pub use parse::{Parser, QUESTION_TOOL, content_text};
-pub use process::{Claude, ClaudeLine, Direction, Launch, STALL, STDIN_QUEUE, help_has};
+pub use process::{
+    Claude, ClaudeLine, Direction, Launch, STALL, STDIN_QUEUE, help_has, help_has_in,
+};
 pub use wire::{HookEvent, initialize};
 
 static LOG: OnceLock<fn(&str)> = OnceLock::new();

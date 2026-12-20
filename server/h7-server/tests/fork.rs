@@ -128,6 +128,42 @@ async fn until(what: &str, done: impl Fn() -> bool) {
 }
 
 #[tokio::test]
+async fn a_fork_runs_in_the_environment_of_the_thread_it_forks() {
+    let server = Server::start();
+    let scripts = server.home.join("scripts");
+    fs::create_dir_all(&scripts).unwrap();
+    fs::write(scripts.join("forker.luau"), FORKER).unwrap();
+    let dir = server.folder("chat", "resume.jsonl");
+    stored_chat(&server, &dir, CHAT);
+    fs::write(dir.join("fake-claude.env"), "VIRTUAL_ENV\n").unwrap();
+    let mut a = server.client().await;
+    until_loaded(&mut a, &dir).await;
+    let path = std::env::var("PATH").unwrap_or_default();
+    let opened = a
+        .request(json!({"type":"session.open","chat_id":CHAT,"cwd":dir,
+                        "env":{"PATH":path,"VIRTUAL_ENV":"/venv-a"}}))
+        .await
+        .unwrap();
+    let parent = opened["session"]["session_id"].clone();
+    let fork = run(&mut a, &parent, &dir, "forkit", "").await;
+    assert!(fork.starts_with('s'), "{fork}");
+    a.request(json!({"type":"session.open","session_id":fork,"cwd":""}))
+        .await
+        .unwrap();
+    a.request(json!({"type":"session.send","session_id":fork,"text":"try another way"}))
+        .await
+        .unwrap();
+    a.events_until("turn_ended").await;
+    let log = fs::read_to_string(dir.join("fake-claude.log")).unwrap_or_default();
+    let lines: Vec<&str> = log.lines().collect();
+    let at = (lines.iter())
+        .rposition(|l| l.contains("--fork-session"))
+        .expect("the fork launched");
+    let want = json!({"env":{"VIRTUAL_ENV":"/venv-a"}}).to_string();
+    assert_eq!(lines.get(at + 1).copied(), Some(want.as_str()), "{log}");
+}
+
+#[tokio::test]
 async fn a_fork_is_a_new_chat_and_leaves_the_thread_it_forks() {
     // This claude cannot fork at a message.
     let mut server = Server::start_with(&[("FAKE_CLAUDE_FORK_AT", "0")]);

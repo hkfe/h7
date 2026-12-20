@@ -669,15 +669,22 @@ async fn info(client: &mut Client, id: &Value, dir: &Path) -> Vec<String> {
 
 #[tokio::test]
 async fn a_thread_keeps_the_environment_of_the_shell_that_opened_it_across_a_restart() {
-    let mut server = Server::start();
+    // A variable only the server has: what a window sends of it is never
+    // used.
+    let mut server = Server::start_with(&[("H7_TEST_UNSHARED", "server")]);
     let dir = server.folder("chat", "resume.jsonl");
-    fs::write(dir.join("fake-claude.env"), "VIRTUAL_ENV\nSECRET_TOKEN\n").unwrap();
+    stored_chat(&server, &dir);
+    fs::write(
+        dir.join("fake-claude.env"),
+        "VIRTUAL_ENV\nH7_TEST_UNSHARED\n",
+    )
+    .unwrap();
     // The shell's own PATH, so fake-claude still starts.
     let path = std::env::var("PATH").unwrap_or_default();
     let mut a = server.client().await;
     let opened = a
         .request(json!({"type":"session.open","cwd":dir,
-                        "env":{"PATH":path,"VIRTUAL_ENV":"/venv-a","SECRET_TOKEN":"x"}}))
+                        "env":{"PATH":path,"VIRTUAL_ENV":"/venv-a","H7_TEST_UNSHARED":"window"}}))
         .await
         .unwrap();
     let id = opened["session"]["session_id"].clone();
@@ -699,14 +706,18 @@ async fn a_thread_keeps_the_environment_of_the_shell_that_opened_it_across_a_res
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     let kept = fs::read_to_string(server.home.join("threads.json")).unwrap();
-    assert!(!kept.contains("SECRET_TOKEN"), "{kept}");
+    assert!(!kept.contains("H7_TEST_UNSHARED"), "{kept}");
 
     stop_and_start(&mut server, &mut a).await;
     let mut b = server.client().await;
     let again = listed(&mut b, CHAT).await;
-    b.request(json!({"type":"session.open","session_id":again["session_id"],"cwd":""}))
-        .await
-        .unwrap();
+    // Another shell attaches: the thread keeps the environment it had.
+    b.request(
+        json!({"type":"session.open","session_id":again["session_id"],"cwd":"",
+                     "env":{"PATH":path,"VIRTUAL_ENV":"/venv-b"}}),
+    )
+    .await
+    .unwrap();
     b.request(json!({"type":"session.send","session_id":again["session_id"],"text":"more"}))
         .await
         .unwrap();
@@ -716,6 +727,6 @@ async fn a_thread_keeps_the_environment_of_the_shell_that_opened_it_across_a_res
     assert_eq!(envs.len(), 2, "{envs:?} {log}");
     for env in &envs {
         assert_eq!(env["VIRTUAL_ENV"], "/venv-a", "{envs:?}");
-        assert_eq!(env["SECRET_TOKEN"], Value::Null, "{envs:?}");
+        assert_eq!(env["H7_TEST_UNSHARED"], "server", "{envs:?}");
     }
 }

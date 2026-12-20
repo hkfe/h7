@@ -211,6 +211,9 @@ struct State {
     /// What it keeps of the shell that opened it: every launch runs in it
     /// (see [`crate::env`]).
     env: Option<ThreadEnv>,
+    /// The environment its running CLI started in, and the folder file
+    /// it was made of: `/info` tells that one, not today's file.
+    launched_env: Option<(crate::env::Changes, crate::env::Folder)>,
 }
 
 impl Session {
@@ -291,6 +294,7 @@ impl Session {
             trust: None,
             fork: None,
             env: None,
+            launched_env: None,
         };
         Session {
             inner: Arc::new(Inner {
@@ -357,10 +361,25 @@ impl Session {
         self.state().env.clone()
     }
 
-    /// Its environment as `/info` shows it.
+    /// The changes to the server's environment its next launch makes
+    /// (see [`crate::env::launch`]).
+    pub fn launch_env(&self) -> crate::env::Changes {
+        let state = self.state();
+        state.launch_env(&state.folder_env())
+    }
+
+    /// Its environment as `/info` shows it: the running CLI's, else the
+    /// one its next launch gets.
     pub fn env_lines(&self) -> Vec<String> {
         let state = self.state();
-        crate::env::describe(state.env.as_ref(), &state.folder_env())
+        let (changes, folder) = match &state.launched_env {
+            Some(launched) if state.status.running => launched.clone(),
+            _ => {
+                let folder = state.folder_env();
+                (state.launch_env(&folder), folder)
+            }
+        };
+        crate::env::describe(state.env.as_ref(), &changes, &folder, &server_var)
     }
 
     /// The chat this session forks, while Claude has not given it its own id.
@@ -872,6 +891,8 @@ impl Session {
     }
 
     fn start(&self, state: &mut State) -> io::Result<()> {
+        let folder = state.folder_env();
+        let env = state.launch_env(&folder);
         let launch = Launch {
             cwd: state.status.cwd.clone(),
             resume: (state.fork.as_ref().map(|(chat, _)| chat.clone()))
@@ -891,15 +912,11 @@ impl Session {
             fork_at: state.fork.as_ref().and_then(|(_, at)| at.clone()),
             hooks: (state.trust.as_ref())
                 .is_some_and(|(h7_home, _)| crate::home::hooks_enabled(h7_home)),
-            env: crate::env::launch(
-                state.env.as_ref(),
-                &state.folder_env(),
-                &state.status.cwd,
-                std::env::var("PATH").ok(),
-            ),
+            env: env.clone(),
         };
         let (claude, events) = self.inner.backend.spawn(&launch)?;
         state.claude = Some(claude);
+        state.launched_env = Some((env, folder));
         state.launched_mode = launch.mode;
         // Requests of an earlier process are not answered any more.
         state.forget_gating();
@@ -1223,6 +1240,11 @@ impl State {
         let trusted = (self.trust.as_ref())
             .is_some_and(|(h7_home, _)| crate::home::trusted(h7_home, &self.status.cwd));
         crate::env::folder(&self.status.cwd, trusted)
+    }
+
+    /// The changes a launch with its folder file `folder` makes.
+    fn launch_env(&self, folder: &crate::env::Folder) -> crate::env::Changes {
+        crate::env::launch(self.env.as_ref(), folder, &self.status.cwd, &server_var)
     }
 
     fn phase(&self) -> Phase {
@@ -1582,6 +1604,11 @@ impl State {
             .as_mut()
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "claude is not running"))
     }
+}
+
+/// The server's own variable `name`.
+fn server_var(name: &str) -> Option<String> {
+    std::env::var(name).ok()
 }
 
 #[cfg(test)]

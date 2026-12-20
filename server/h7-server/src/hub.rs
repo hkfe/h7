@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -70,9 +70,15 @@ pub struct Hub {
     epoch: u64,
     /// A client asked the server to stop: no other request is served.
     stopping: AtomicBool,
-    /// Whether `claude` can fork at a message, once asked.
-    forks_at: OnceLock<bool>,
+    /// Whether `claude` can fork at a message, by the program a thread
+    /// runs and the PATH it runs with (a thread's own PATH may pick
+    /// another `claude`): `None` while it is being asked.
+    forks_at: Mutex<ForkProbes>,
 }
+
+/// Whether a `claude` can fork at a message, by its program and PATH;
+/// `None` while it is being asked.
+type ForkProbes = BTreeMap<(PathBuf, Option<std::ffi::OsString>), Option<bool>>;
 
 /// What a fork is (see [`Hub::fork`]).
 #[derive(Debug, Default, Clone)]
@@ -312,7 +318,7 @@ impl Hub {
                 memory: Mutex::new(memory),
                 epoch: held.epoch,
                 stopping: AtomicBool::new(false),
-                forks_at: OnceLock::new(),
+                forks_at: Mutex::default(),
             }
         })
     }
@@ -508,12 +514,7 @@ impl Hub {
     pub fn reopen(self: &Arc<Self>, threads: Vec<Kept>) {
         // Asked now, off every other thread: a plugin's fork at a message
         // then never waits for `claude --help`.
-        let prober = Arc::downgrade(self);
-        thread::spawn(move || {
-            if let Some(hub) = prober.upgrade() {
-                hub.probe_forks_at();
-            }
-        });
+        self.probe_forks_at(h7_core::env::Changes::new());
         // Claude's chats cannot be listed (its folder is missing or not
         // readable, or this server looks in another one): every thread is
         // held again, unchecked, rather than all dropped from threads.json.
@@ -742,8 +743,9 @@ impl Hub {
         let status = parent.status();
         let chat = status.session_id.clone().ok_or(ForkError::NoChat)?;
         if spec.at_entry.is_some() {
-            // Asked when the server started; never waited for here.
-            match self.forks_at.get() {
+            // Asked when the server started (for a thread in another
+            // environment, now); never waited for here.
+            match self.probe_forks_at(parent.launch_env()) {
                 Some(true) => {}
                 Some(false) => return Err(ForkError::AtUnsupported),
                 None => {
@@ -785,12 +787,26 @@ impl Hub {
         Ok(self.add_with(fork, None, Some(naming), None, None))
     }
 
-    /// Whether this `claude` can fork at a message (`--resume-session-at`),
-    /// asked once.
-    fn probe_forks_at(&self) {
-        self.forks_at.get_or_init(|| {
-            h7_core::claude_help_has(&self.core.claude_program(), "--resume-session-at")
+    /// Whether the `claude` a launch with `env` runs can fork at a message
+    /// (`--resume-session-at`): `None` until known. Asked once for each
+    /// program and PATH, off the caller's thread.
+    fn probe_forks_at(self: &Arc<Self>, env: h7_core::env::Changes) -> Option<bool> {
+        let program = self.core.claude_program_in(&env);
+        let key = (program.clone(), h7_core::env::path_of(&env));
+        let mut known = self.forks_at.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(answer) = known.get(&key) {
+            return *answer;
+        }
+        known.insert(key.clone(), None);
+        drop(known);
+        let prober = Arc::downgrade(self);
+        thread::spawn(move || {
+            let has = h7_core::claude_help_has_in(&program, "--resume-session-at", &env);
+            if let Some(hub) = prober.upgrade() {
+                (hub.forks_at.lock().unwrap_or_else(|p| p.into_inner())).insert(key, Some(has));
+            }
         });
+        None
     }
 
     /// The id chat `chat_id` has now: a thread that resumed it under a

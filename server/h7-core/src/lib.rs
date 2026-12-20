@@ -22,6 +22,7 @@ pub use agents::{Agent, AgentState, Change, Todo};
 pub use env::ThreadEnv;
 pub use h7_claude::complete;
 pub use h7_claude::help_has as claude_help_has;
+pub use h7_claude::help_has_in as claude_help_has_in;
 pub use h7_claude::json::lenient as lenient_json;
 pub use h7_claude::set_line_tap as set_claude_tap;
 pub use h7_claude::set_log as set_claude_log;
@@ -150,6 +151,21 @@ impl Core {
         self.config.claude.clone().unwrap_or_else(default_claude)
     }
 
+    /// The `claude` a launch with `env` runs (a thread's environment, see
+    /// [`env::launch`]): config.toml's, else the one on its PATH.
+    pub fn claude_program_in(&self, env: &env::Changes) -> PathBuf {
+        h7_claude::program_on(&self.session_program(), env)
+    }
+
+    /// What a session runs: config.toml's `claude`, else a bare `claude`
+    /// each launch finds on its own PATH.
+    fn session_program(&self) -> PathBuf {
+        self.config
+            .claude
+            .clone()
+            .unwrap_or_else(|| PathBuf::from("claude"))
+    }
+
     /// Chats, pinned first, then this folder's, newest first. A name given
     /// in H7 replaces the title.
     pub fn list_chats(&self, scope: Scope) -> Vec<ChatSummary> {
@@ -194,7 +210,7 @@ impl Core {
 
     /// Opens a session. Nothing runs until its first message.
     pub fn open(&self, open: Open) -> io::Result<Session> {
-        let program = self.config.claude.clone().unwrap_or_else(default_claude);
+        let program = self.session_program();
         let model = self.config.model.clone();
         let mode = self.config.permission_mode.clone();
         match open {
@@ -251,7 +267,7 @@ impl Core {
     /// transcript is read, and its `claude` started with `--resume`, only
     /// once something needs them (see [`Session::transition`]).
     pub fn dormant(&self, chat_id: &str, cwd: PathBuf) -> Session {
-        let program = self.config.claude.clone().unwrap_or_else(default_claude);
+        let program = self.session_program();
         let session = Session::new(
             program,
             cwd,
