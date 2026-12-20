@@ -395,3 +395,24 @@ test("animated, a view keeps its width: each spinner its own span, each frame it
     expect(plain(shown[0]!).slice(5, 7)).toMatch(/^(X|Y) $/)
   }
 })
+
+test("animated, a view keeps its width: a counted tween keeps its Text's width", () => {
+  const tween = (from: number) => ({ anim: { kind: "tween", ms: 200, from_value: from } })
+  for (const tree of [
+    n("Row", {}, [txt("42 files", tween(0)), txt("|next")]),
+    n("Row", {}, [txt("5", { width: 1, ...tween(1e15) }), txt("|next")]),
+  ]) {
+    const { lines } = renderView(tree, 20, { rows: 1 })
+    const animator = new Animator()
+    for (const now of [0, 100, 300]) {
+      animator.begin(now)
+      const shown = animator.lines(lines, "view", { ...FALLBACK_MOTION, reduced: false }, FALLBACK)
+      for (const line of shown) expect(plain(line).length).toBe(20)
+    }
+  }
+  // Numbers stay right-aligned while they count up.
+  const { lines } = renderView(n("Row", {}, [txt("42 files", tween(0))]), 20, { rows: 1 })
+  const animator = new Animator()
+  animator.begin(0)
+  expect(plain(animator.lines(lines, "view", { ...FALLBACK_MOTION, reduced: false }, FALLBACK)[0]!)).toStartWith(" 0 files")
+})

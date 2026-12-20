@@ -212,7 +212,7 @@ export function animate(s: Span, anim: Anim, now: number, start: number, motion:
     const t = (now - start - r.delay) / r.ms
     const done = motion.reduced || t >= 1
     const x = done ? 1 : t <= 0 ? 0 : ease(motion, r.ease, t)
-    const text = r.fromValue !== undefined ? counted(s.text, r.fromValue, x) : s.text
+    const text = r.fromValue !== undefined ? fitCount(counted(s.text, r.fromValue, x), s.text) : s.text
     const spans = [plainSpan({ ...base, fg: mix(from, to, x, palette) }, text)]
     return { spans, next: done ? undefined : t < 0 ? start + r.delay - now : 0 }
   }
@@ -252,6 +252,16 @@ function fitFrame(frame: string, text: string): string {
   if (w === 0) return frame
   const cut = plain(clip([{ text: frame }], w))
   return cut + " ".repeat(Math.max(0, w - width(cut)))
+}
+
+/**
+ * A counted text as wide as the text it counts towards: padded with spaces
+ * at the start, so numbers stay right-aligned, or cut when wider.
+ */
+function fitCount(count: string, text: string): string {
+  const w = width(text)
+  const cut = plain(clip([{ text: count }], w))
+  return " ".repeat(Math.max(0, w - width(cut))) + cut
 }
 
 /** `text` with its first number counted from `from` towards itself, `x` of the way. */
