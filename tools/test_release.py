@@ -194,9 +194,8 @@ class ChangelogFromLabelsTest(unittest.TestCase):
         # Bot text appended after the trailer is not the author's.
         self.assertEqual(release.changelog_lines("## Changelog\nNone.\n\n" + trailer + "\n\nSummary by a bot"), [])
         self.assertEqual(release.changelog_lines("## Changelog\n- A.\n\n" + trailer + "\n\n- Bot note"), ["A."])
-        # So is a bot's own Changelog section after it.
-        self.assertIsNone(release.changelog_lines("Body.\n\n" + trailer + "\n\n## Changelog\n- Bot bullet\n"))
-        self.assertIsNone(release.changelog_lines("Body.\n\n" + trailer + "\n\n## Changelog\nNone\n"))
+        # So is a bot's own Changelog section after it, when the author's
+        # section comes first.
         self.assertEqual(release.changelog_lines("## Changelog\n- A.\n\n" + trailer + "\n\n## Changelog\nNone\n"), ["A."])
         # A trailer quoted before the section (an HTML quote, an inline
         # <pre> or a pasted commit message) ends nothing: the last one does.
@@ -259,6 +258,14 @@ class ChangelogFromLabelsTest(unittest.TestCase):
         # An HTML <blockquote> block ends at a blank line.
         body = "Intro\n\n<blockquote>\nquoted\n\n## Changelog\n\n- A.\n\n" + trailer
         self.assertEqual(release.changelog_lines(body), ["A."])
+
+    def test_a_pasted_trailer_with_no_section_before_it_ends_nothing(self):
+        trailer = "Co-authored-by: h7-agent[bot] <371237253+h7-agent[bot]@users.noreply.github.com>"
+        # A commit message pasted above the section, with no trailer after
+        # it: the whole body is read, as on staging.
+        body = "## Summary\n\nCherry-picks this commit:\n\nFix a\n\n" + trailer + "\n\n## Changelog\n\n- Fixed: a.\n"
+        self.assertEqual(release.changelog_lines(body), ["Fixed: a."])
+        self.assertEqual(release.changelog_lines("Body.\n\n" + trailer + "\n\n## Changelog\nNone\n"), [])
 
     def test_a_quoted_trailer_before_the_section_ends_nothing(self):
         trailer = "Co-authored-by: h7-agent[bot] <371237253+h7-agent[bot]@users.noreply.github.com>"

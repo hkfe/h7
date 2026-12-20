@@ -270,17 +270,22 @@ def changelog_lines(body: str | None) -> list[str] | None:
     # `shown` has each line, blank where it is code.
     text = re.sub(r"<!--.*?(?:-->|\Z)", "", body, flags=re.DOTALL).replace("\r\n", "\n")
     shown = coauthor_check.visible(text).split("\n")
-    # What follows the last trailer outside code is a bot's: its own
-    # `## Changelog` section does not count. An earlier one is quoted text
-    # (a commit message pasted as is).
+    # When a `## Changelog` section starts before the last trailer outside
+    # code, what follows that trailer is a bot's: its own section does not
+    # count. Earlier trailers are quoted text (a commit message pasted as
+    # is). With no section before it, the trailer may be pasted too, so the
+    # whole body is read.
+    heading = re.compile(r"^\s{0,3}##\s+changelog\s*$", re.IGNORECASE)
     ends = [i for i, seen in enumerate(shown) if coauthor_check.is_trailer(seen)]
-    end = ends[-1] if ends else len(shown)
+    end = len(shown)
+    if ends and any(heading.match(seen) for seen in shown[: ends[-1]]):
+        end = ends[-1]
     section: list[tuple[str, str]] | None = None
     for line, seen in zip(text.split("\n")[:end], shown[:end]):
         if re.match(r"^\s{0,3}#{1,2}(?:\s|$)", seen):
             if section is not None:
                 break
-            if re.match(r"^\s{0,3}##\s+changelog\s*$", seen, re.IGNORECASE):
+            if heading.match(seen):
                 section = []
             continue
         if section is not None:
