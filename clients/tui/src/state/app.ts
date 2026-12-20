@@ -199,6 +199,8 @@ export class App {
   private editDraft: Draft | undefined
   /** The queued message picked over the composer (its id); its keys are the queue's. */
   queuePick: string | undefined
+  /** The last frame had room for the queue's box: if not, Up does not pick from it. */
+  queueFits = true
   /** Where the pick was, for the one after it when it goes. */
   private queuePickAt = 0
   /** The message this window withdrew (its thread and id; ids repeat across threads): only its going moves the pick on. */
@@ -2105,7 +2107,7 @@ export class App {
 
   /** Up on an empty composer, not recalling, with messages queued: Up picks one. */
   private canPickQueue(): boolean {
-    return this.queued().length > 0 && this.composer.isEmpty() && !this.composer.recalling() && this.editing === undefined && this.queueEdit === undefined
+    return this.queued().length > 0 && this.queueFits && this.composer.isEmpty() && !this.composer.recalling() && this.editing === undefined && this.queueEdit === undefined
   }
 
   private pickQueue(at: number) {

@@ -110,7 +110,13 @@ function layout(app: App, columns: number, rows: number, now: number): Screen {
   const working = app.picker ? undefined : workingLine(app, now, columns)
   const over: Line[] = working ? [working] : []
   // Between it and the composer: the queued messages, unless a card has the composer's place.
-  const queued = ask ? [] : queueBox(app, columns)
+  // As many messages as the rows left fit; with no room for one, no box, and Up does not go to the queue.
+  let queued: Line[] = []
+  if (!ask) {
+    queued = queueBox(app, columns, rows - top.length - input.lines.length - 1 - over.length)
+    app.queueFits = queued.length > 0 || (app.session?.queued?.length ?? 0) === 0
+    if (!app.queueFits) app.queuePick = undefined
+  }
 
   // Plugin panels, over the rest, as many as fit leaving the chat some rows.
   let panelRows = indent(panels(app, bw))

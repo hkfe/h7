@@ -447,3 +447,22 @@ test("a queue edit the server fails to save stays an edit: Enter saves it again,
   expect(queueOps(w)).toEqual([{ kind: "edit", text: "one more" }])
   expect(sent(w, "session.send").length).toBe(2)
 })
+
+test("A short window shows fewer queued messages, and none with no room, where Up does not pick", async () => {
+  w = await world()
+  await queue(w, ["one", "two", "three", "four"])
+  const at = (rows: number) => frameText(screen(w.app, 80, rows, 1_000_000))
+  // Nine rows: the box keeps one message, and the picked one is it.
+  expect(at(9).some((r) => r.includes("1  one"))).toBe(true)
+  press(w.app, "up")
+  expect(w.app.queuePick).toBe(w.app.session?.queued?.[3]?.id)
+  const short = at(9)
+  expect(short.some((r) => r.includes("› 4  four"))).toBe(true)
+  expect(short.some((r) => r.includes("+3 more"))).toBe(true)
+  expect(short.some((r) => r.includes("1  one"))).toBe(false)
+  // Seven rows: no room for the box; the pick ends and Up does not start one.
+  expect(at(7).some((r) => r.includes("queued 4"))).toBe(false)
+  expect(w.app.queuePick).toBeUndefined()
+  press(w.app, "up")
+  expect(w.app.queuePick).toBeUndefined()
+})

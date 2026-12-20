@@ -36,17 +36,19 @@ const PLACEHOLDER = "ask h7 to change, explain or run something"
 export const QUEUE_ROWS = 4
 
 /**
- * The queued messages in a box `columns` wide, just over the composer, the
- * picked one marked; none when nothing is queued. A long queue shows the
+ * The queued messages in a box `columns` wide and at most `room` rows high,
+ * just over the composer, the picked one marked; none when nothing is
+ * queued or `room` has no space for one message. A long queue shows the
  * rows around the pick.
  */
-export function queueBox(app: App, columns: number): Line[] {
+export function queueBox(app: App, columns: number, room = QUEUE_ROWS + 2): Line[] {
   const queued = app.session?.queued ?? []
-  if (queued.length === 0) return []
+  const most = Math.min(QUEUE_ROWS, room - 2)
+  if (queued.length === 0 || most < 1) return []
   const picked = queued.findIndex((q) => q.id === app.queuePick)
-  const start = Math.max(0, Math.min(picked - QUEUE_ROWS + 1, queued.length - QUEUE_ROWS))
+  const start = Math.max(0, Math.min(picked - most + 1, queued.length - most))
   const inner = Math.max(1, columns - 4)
-  const rows = queued.slice(start, start + QUEUE_ROWS).map((q, i): Line => {
+  const rows = queued.slice(start, start + most).map((q, i): Line => {
     const at = start + i
     const mine = at === picked
     const more: string[] = []
