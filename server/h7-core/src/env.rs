@@ -154,8 +154,9 @@ impl ThreadEnv {
             return;
         };
         let real = plain(real);
-        // A network folder keeps the name the shell gave it.
-        if real.to_str().is_none_or(|r| r.starts_with(r"\\")) {
+        // A folder that is no link, or a network folder, keeps the name
+        // the shell gave it.
+        if real == *first || real.to_str().is_none_or(|r| r.starts_with(r"\\")) {
             return;
         }
         *first = real;
@@ -865,7 +866,7 @@ mod tests {
         let work = dir.path().join("work");
         std::fs::create_dir_all(&work).unwrap();
         let out = launch(Some(&kept), &Folder::None, &work, &bare);
-        let want = joined(&[v20.to_str().unwrap(), &path]);
+        let want = joined(&[v20.to_str().unwrap(), shims.to_str().unwrap(), "/usr/bin"]);
         assert_eq!(out["PATH"].as_deref(), Some(want.as_str()));
         let lines = describe(Some(&kept), &out, &Folder::None, &work, &bare);
         assert!(
