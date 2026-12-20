@@ -202,9 +202,10 @@ export class App {
    * The thread the connection is on while the window shows another, or
    * missed its events (an overtaken attach put it there): its transcript
    * and the events after it, to show when a later attach to it comes with
-   * none, or the latest one fails.
+   * none, or the latest one fails. Its status and panel pieces too: the
+   * server sends those once, after that attach's reply.
    */
-  private onThread: { session: SessionInfo; transcript: Event[] } | undefined
+  private onThread: { session: SessionInfo; transcript: Event[]; bars: UiMessage[] } | undefined
   /** The connection dropped and is not back, or the thread is not open again yet. */
   reconnecting = false
   /** It dropped because the server was stopped on purpose (`h7 stop`): the window waits for one to appear. */
@@ -764,7 +765,7 @@ export class App {
         const id = reply.session.session_id
         const again = id === this.on
         this.on = id
-        if (!again) this.onThread = { session: reply.session, transcript: [...reply.transcript] }
+        if (!again) this.onThread = { session: reply.session, transcript: [...reply.transcript], bars: [] }
         else if (this.onThread) this.onThread.session = reply.session
         if (n !== this.attaches) return
         const held = this.onThread
@@ -772,15 +773,23 @@ export class App {
         // The shown thread, never left: nothing it shows changes.
         if (again && held === undefined && id === this.session?.session_id) return this.kept(reply.session)
         this.show(reply.session, again ? (held?.transcript ?? []) : reply.transcript)
+        if (again && held) this.restoreBars(held.bars)
       })
     } catch (error) {
       const held = this.onThread
       if (n === this.attaches && held) {
         this.onThread = undefined
         this.show(held.session, held.transcript)
+        this.restoreBars(held.bars)
       }
       throw error
     }
+  }
+
+  /** Puts back the status and panel pieces an overtaken attach's thread was sent: none come again. */
+  private restoreBars(bars: UiMessage[]) {
+    for (const message of bars) this.views.take(message.piece, message.ui_id)
+    if (bars.length > 0) this.changed()
   }
 
   /** The connection dropped: the window says so and waits for it to come back; `stopped`: on purpose. */
@@ -886,11 +895,13 @@ export class App {
     this.recent = []
     this.recentSelected = undefined
     for (const event of transcript) this.follow(event, false)
-    if (!session.busy) {
+    // The newest record: the replay may have brought a newer one than `session`.
+    const now = this.session ?? session
+    if (!now.busy) {
       // A subagent may still ask after the main turn ends, as on
       // `turn_ended`: its cards stay, and all of them while the server
       // says the session waits for an answer.
-      if (!session.waiting) this.cards = this.cards.filter((card) => card.agentId !== undefined)
+      if (!now.waiting) this.cards = this.cards.filter((card) => card.agentId !== undefined)
       this.transcript.close()
     }
     this.cards = this.cards.map((card) => kept.get(cardId(card)) ?? card)
@@ -902,8 +913,14 @@ export class App {
       this.turnTokens = 0
       this.sentAt = undefined
     }
-    this.setBusy(session.busy)
+    this.setBusy(now.busy)
     this.worked = undefined
+    // A screen kept through a rejoin that shows a subagent: its transcript comes whole again.
+    if (rejoin) {
+      for (const screen of this.views.screens.values()) {
+        if (screen.view && !this.agentTranscripts.isComplete(screen.view)) this.fetchAgent(screen.view)
+      }
+    }
     this.refreshCommands()
     if (this.transcript.items.length === 0) void this.loadRecent()
     this.changed()
@@ -981,7 +998,8 @@ export class App {
       case "approval_cancelled":
       case "approval_resolved":
         this.cards = this.cards.filter((c) => cardId(c) !== event.request_id)
-        if (this.editing === event.request_id) this.endEdit()
+        // In a replay, `show` checks the edit once the cards are all in.
+        if (live && this.editing === event.request_id) this.endEdit()
         break
       case "usage":
         this.turnTokens = event.output_tokens
@@ -996,13 +1014,13 @@ export class App {
         // A subagent may still ask after the main turn ends.
         this.cards = this.cards.filter((card) => card.agentId !== undefined)
         // An edit of a subagent's card that still waits goes on.
-        if (this.editing !== undefined && !this.cards.some((c) => cardId(c) === this.editing)) this.endEdit()
+        if (live && this.editing !== undefined && !this.cards.some((c) => cardId(c) === this.editing)) this.endEdit()
         this.context = { used: event.context_used, window: event.context_window }
         this.cost = event.cost_usd
         break
       case "ended":
         this.cards = []
-        this.endEdit()
+        if (live) this.endEdit()
         this.setBusy(false)
         break
       case "status":
@@ -1052,6 +1070,7 @@ export class App {
   private ui(message: UiMessage) {
     const id = message.session_id
     const piece = message.piece
+    if (id !== undefined && id === this.onThread?.session.session_id && (piece.kind === "status" || piece.kind === "panel")) this.onThread.bars.push(message)
     // A pick answered anywhere closes here; one about another thread
     // shows here too, named after that thread.
     const elsewhere = id !== undefined && id !== this.session?.session_id

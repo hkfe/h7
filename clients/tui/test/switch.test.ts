@@ -150,6 +150,8 @@ function held(now = () => 1_000_000) {
   const info = (id: string, change: Partial<SessionInfo> = {}): SessionInfo => ({ session_id: id, rev: 1, title: "", pinned: false, cwd: "/w", mode: "default", busy: true, waiting: false, attached_clients: 1, chat_id: `c-${id}`, ...change })
   const event = (session_id: string, seq: number, event: Event) => toEvent({ type: "event", session_id, seq, event })
   const piece = (session_id: string, key: string) => toUi({ type: "ui", ui_id: key, session_id, piece: { kind: "status", key, text: key } })
+  const screen = (session_id: string, key: string, agent_id: string) =>
+    toUi({ type: "ui", ui_id: key, session_id, piece: { kind: "screen", key, lines: [], view: { agent_id } } as UiMessage["piece"] })
   /** Answers the oldest open or attach still waiting. */
   const reply = async (id: string, transcript: Event[], seq: number, change: Partial<SessionInfo> = {}) => {
     while (replies.length === 0) await Bun.sleep(1)
@@ -160,7 +162,7 @@ function held(now = () => 1_000_000) {
     while (replies.length === 0) await Bun.sleep(1)
     replies.shift()!.refuse(new Error(message))
   }
-  return { app, event, piece, reply, refuse, requests, answers, info }
+  return { app, event, piece, screen, reply, refuse, requests, answers, info }
 }
 
 const user = (text: string): Event => ({ kind: "user", text })
@@ -220,13 +222,16 @@ test("the same thread twice from another shows it from the first reply, and neve
   await first
   const moves = [h.app.openSession("s2"), h.app.openSession("s2")]
   await h.reply("s2", [user("two"), ask("r1")], 2)
+  // The server sends s2's status pieces once, after that reply.
+  h.piece("s2", "two")
   h.event("s2", 3, user("two more"))
-  // The connection is on s2 already: no transcript.
+  // The connection is on s2 already: no transcript, and no pieces.
   await h.reply("s2", [], 3)
   await Promise.all(moves)
   expect(h.app.session!.session_id).toBe("s2")
   expect(texts(h.app)).toEqual(["two", "two more"])
   expect(asks(h.app)).toEqual(["r1"])
+  expect(h.app.segments.has("two")).toBe(true)
   expect(leaves(h)).toEqual([])
   expect(h.requests.filter((r) => r.type === "session.open")).toHaveLength(3)
 })
@@ -235,19 +240,23 @@ test("the same thread twice from another shows it from the first reply, and neve
 // while the connection was on B: A's events never came.
 test("a failed switch after overtaken ones shows the thread the connection is on", async () => {
   const h = held()
-  const first = h.app.openSession("s1")
+  // Opened by chat: the scripts' look is loaded, so the later opens go out at once.
+  const first = h.app.open("c-s1")
   await h.reply("s1", [user("one")], 1)
   await first
   const moves = [h.app.openSession("s2"), h.app.openSession("s2"), h.app.open("nope")]
   await h.reply("s2", [user("two")], 1)
+  h.piece("s2", "two")
   await h.reply("s2", [], 1)
   h.event("s2", 2, ask("r1"))
+  expect(h.app.session!.session_id).toBe("s1")
   await h.refuse("no chat nope")
   const results = await Promise.allSettled(moves)
   expect(results.map((r) => r.status)).toEqual(["fulfilled", "fulfilled", "rejected"])
   expect(h.app.session!.session_id).toBe("s2")
   expect(texts(h.app)).toEqual(["two"])
   expect(asks(h.app)).toEqual(["r1"])
+  expect(h.app.segments.has("two")).toBe(true)
   // Its events go on showing.
   h.event("s2", 3, user("later"))
   expect(texts(h.app)).toEqual(["two", "later"])
@@ -265,13 +274,82 @@ test("going back to the shown thread through another shows what it missed", asyn
   const moves = [h.app.openSession("s2"), h.app.openSession("s1"), h.app.openSession("s1")]
   await h.reply("s2", [user("two")], 1)
   await h.reply("s1", [user("one"), ask("r1")], 2)
+  // Sent once, after that reply, while s1 still shows.
+  h.piece("s1", "one")
   h.event("s1", 3, ask("r2"))
   await h.reply("s1", [], 3)
   await Promise.all(moves)
   expect(h.app.session!.session_id).toBe("s1")
   expect(texts(h.app)).toEqual(["one"])
   expect(asks(h.app)).toEqual(["r1", "r2"])
+  expect(h.app.segments.has("one")).toBe(true)
   expect(leaves(h)).toEqual([])
+})
+
+const ended: Event = { kind: "turn_ended", usage: {}, cost_usd: 0, duration_ms: 1, context_used: 1, context_window: 2 }
+
+// Round 3: the same way back, while an approval's input was being edited.
+// The replay's earlier `turn_ended` found no card yet and ended the edit.
+test("going back to the shown thread through another keeps an approval edit", async () => {
+  const h = held()
+  const first = h.app.openSession("s1")
+  await h.reply("s1", [user("one"), ended, user("two"), ask("r1")], 4)
+  await first
+  h.app.editing = "r1"
+  h.app.composer.set('{"command":"pwd"}')
+  const moves = [h.app.openSession("s2"), h.app.openSession("s1"), h.app.openSession("s1")]
+  await h.reply("s2", [user("other")], 1)
+  await h.reply("s1", [user("one"), ended, user("two"), ask("r1")], 4)
+  await h.reply("s1", [], 4)
+  await Promise.all(moves)
+  expect(asks(h.app)).toEqual(["r1"])
+  expect(h.app.editing).toBe("r1")
+  expect(h.app.composer.text()).toBe('{"command":"pwd"}')
+})
+
+// Round 3: a screen showing a subagent stays through the way back, but
+// its transcript was cleared and never fetched again.
+test("going back to the shown thread through another fetches a kept screen's subagent again", async () => {
+  const h = held()
+  h.answers["session.agent"] = { agent: undefined, events: [], next: 0 }
+  const first = h.app.openSession("s1")
+  await h.reply("s1", [user("one")], 1)
+  await first
+  h.screen("s1", "watch", "a1")
+  const fetches = () => h.requests.filter((r) => r.type === "session.agent").length
+  await waitFor(() => fetches() === 1, "the first fetch")
+  const moves = [h.app.openSession("s2"), h.app.openSession("s1"), h.app.openSession("s1")]
+  await h.reply("s2", [user("two")], 1)
+  await h.reply("s1", [user("one")], 1)
+  await h.reply("s1", [], 1)
+  await Promise.all(moves)
+  expect(h.app.screens.has("watch")).toBe(true)
+  expect(fetches()).toBe(2)
+})
+
+// Round 3: a failed switch showed the thread the connection is on from its
+// reply's record, not the newer one its events brought.
+test("a failed switch shows the newest record of the thread the connection is on", async () => {
+  const cases: [boolean, boolean][] = [
+    [false, true],
+    [true, false],
+  ]
+  for (const [from, to] of cases) {
+    const h = held()
+    const first = h.app.open("c-s1")
+    await h.reply("s1", [user("one")], 1)
+    await first
+    const moves = [h.app.openSession("s2"), h.app.open("nope")]
+    await h.reply("s2", [user("two")], 1, { busy: from, waiting: false })
+    if (to) h.event("s2", 2, ask("r1"))
+    h.event("s2", 3, { kind: "session_updated", session: h.info("s2", { rev: 2, busy: to, waiting: to }) })
+    await h.refuse("no chat nope")
+    await Promise.allSettled(moves)
+    expect(h.app.session!.session_id).toBe("s2")
+    expect(h.app.session!.busy).toBe(to)
+    expect(asks(h.app)).toEqual(to ? ["r1"] : [])
+    expect(h.app.workingFor() !== undefined).toBe(to)
+  }
 })
 
 // F5-1: a thread whose main turn had ended, with a subagent still asking,
