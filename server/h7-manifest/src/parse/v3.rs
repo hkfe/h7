@@ -440,16 +440,6 @@ fn services_table(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
                 );
             }
         }
-        // Fs's read and write are each optional, but one of them is needed:
-        // a bare fs grants nothing.
-        if def.name == "Fs"
-            && !table.is_some_and(|d| d.contains_key("read") || d.contains_key("write"))
-        {
-            ck.bad(
-                p.clone(),
-                "Fs needs read = [...] or write = [...]: write fs = { version = \"^2.0\", read = [...] }",
-            );
-        }
         m.services.insert(key.clone(), svc);
     }
 }

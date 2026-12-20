@@ -1741,6 +1741,15 @@ impl Scripts {
                 moving.insert(m.name.clone());
                 moving.extend(m.dependencies.keys().cloned());
             }
+            // Where each is in the order: an optional one placed after the
+            // plugin closes a cycle the order broke, so it is not waited for.
+            let place: BTreeMap<String, usize> = (check.order.iter().enumerate())
+                .map(|(i, name)| (name.clone(), i))
+                .collect();
+            let before = |dep: &str, name: &str| match (place.get(dep), place.get(name)) {
+                (Some(d), Some(n)) => d < n,
+                _ => true,
+            };
             let wanted: Vec<String> = (check.order.into_iter())
                 .filter(|name| moving.contains(name) && !refused.contains(name))
                 .collect();
@@ -1750,7 +1759,10 @@ impl Scripts {
             for (m, _, _) in members.iter().filter(|(m, _, _)| v2(m)) {
                 let required: Vec<String> = (m.dependencies.iter())
                     .filter(|(dep, d)| {
-                        !d.optional || (present(dep).is_some() && !refused.contains(*dep))
+                        !d.optional
+                            || (present(dep).is_some()
+                                && !refused.contains(*dep)
+                                && before(dep, &m.name))
                     })
                     .map(|(dep, _)| dep.clone())
                     .collect();

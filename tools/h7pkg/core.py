@@ -386,10 +386,37 @@ _STRING_KEY = re.compile(
 )
 
 
-# The ways TOML writes the integer 3 for the bare or quoted key ``schema``.
+# The bare or quoted key ``schema`` set to an integer (any TOML form:
+# ``+3``, ``0x3``, ``0b1_1``), read by ``int(..., 0)``.
 _SCHEMA_LINE = re.compile(
-    r"""^(?:schema|"schema"|'schema')\s*=\s*(?:\+?3|0x0*3|0o0*3|0b0*11)\s*(?:#.*)?$"""
+    r"""^(?:schema|"schema"|'schema')\s*=\s*(\+?(?:0[xob])?[0-9A-Fa-f_]+)\s*(?:#.*)?$"""
 )
+
+
+def _scan_schema_3(text: str) -> bool:
+    """``schema = 3`` at the top level, line by line: for Pythons without
+    tomllib, and for TOML 1.1 that tomllib (TOML 1.0) cannot read but h7
+    can. Lines inside a multi-line string are skipped."""
+    inside = None
+    for line in text.splitlines():
+        if inside:
+            if inside in line:
+                inside = None
+            continue
+        line = line.strip()
+        if line.startswith("["):
+            return False
+        found = _SCHEMA_LINE.match(line)
+        if found:
+            try:
+                return int(found.group(1), 0) == 3
+            except ValueError:
+                return False
+        for quotes in ('"""', "'''"):
+            if line.count(quotes) % 2 == 1:
+                inside = quotes
+                break
+    return False
 
 
 def says_schema_3(text: str) -> bool:
@@ -399,17 +426,11 @@ def says_schema_3(text: str) -> bool:
     try:
         import tomllib  # Python 3.11+
     except ImportError:
-        for line in text.splitlines():
-            line = line.strip()
-            if line.startswith("["):
-                return False
-            if _SCHEMA_LINE.match(line):
-                return True
-        return False
+        return _scan_schema_3(text)
     try:
         schema = tomllib.loads(text).get("schema")
     except ValueError:
-        return False
+        return _scan_schema_3(text)
     return type(schema) is int and schema == 3
 
 
@@ -686,6 +707,9 @@ class Home:
         beside a root init.luau is refused too), so it does not count as a
         dependency."""
         d = self.dir(name)
+        # A loose <name>.luau replaces the folder: h7 loads that instead.
+        if (plugins_dir(self.path) / f"{name}.luau").is_file():
+            return False
         # h7 loads a root init.luau whenever there is one (and does not
         # look in src/ then): only src/init.luau without it is schema 3.
         if not (d / "init.luau").is_file() and (d / "src" / "init.luau").is_file():
@@ -734,6 +758,22 @@ def resolve(names: list[str], registry: Registry, home: Home, h7_version: str | 
     planned: set[str] = set()
     # A dependency the user named too is wanted, whatever the order.
     requested = set(names)
+    checked: set[str] = set()
+
+    def check_installed(name: str, stack: list[str]) -> None:
+        """An installed dependency is kept, so what it needs must load
+        too: none of them may be a schema 3 plugin."""
+        if name in checked:
+            return
+        checked.add(name)
+        if home.schema_3(name):
+            raise Failure(
+                f"{stack[-1]} needs {name}, but your {name} is a schema 3 plugin, "
+                "which this h7 cannot load: move that folder aside first"
+            )
+        for dep in home.requires(name):
+            if dep in installed and dep not in stack:
+                check_installed(dep, stack + [name])
 
     def visit(name: str, stack: list[str], wanted: bool) -> None:
         safe_name(name)
@@ -743,11 +783,8 @@ def resolve(names: list[str], registry: Registry, home: Home, h7_version: str | 
         if name in planned:
             return
         if name in installed and not wanted:
-            if stack and home.schema_3(name):
-                raise Failure(
-                    f"{stack[-1]} needs {name}, but your {name} is a schema 3 plugin, "
-                    "which this h7 cannot load: move that folder aside first"
-                )
+            if stack:
+                check_installed(name, stack)
             return
         entry = available.get(name)
         if entry and entry.get("default") and name in home.lock["removed"] and name not in installed:
@@ -902,6 +939,12 @@ class Txn:
         self.data["steps"][-1]["done"] = True
         self.write()
 
+    def mark(self, entries: dict[str, dict]) -> None:
+        """Lock entries about to change without a swap, journaled first as
+        they were: an undo puts them back."""
+        self.data.setdefault("marks", {}).update(copy.deepcopy(entries))
+        self.write()
+
     def write(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         temp = self.path.with_name(f"txn.{os.getpid()}.tmp")
@@ -959,9 +1002,18 @@ def undo(home: Path, data: dict) -> list[str]:
     plugins put back."""
     kept_dir = txn_dir(home, data.get("id", ""))
     steps = data.get("steps")
-    if not isinstance(steps, list) or not all(_valid_step(step) for step in steps):
+    marks = data.get("marks", {})
+    if (
+        not isinstance(steps, list)
+        or not all(_valid_step(step) for step in steps)
+        or not isinstance(marks, dict)
+        or not all(isinstance(n, str) and NAME.match(n) and isinstance(e, dict) for n, e in marks.items())
+    ):
         raise Failure(f"the install journal {journal_path(home)} is not one h7 wrote; look at it, then delete it")
     lock = read_lock(home)
+    # Entries changed without a swap (a dependency marked explicit).
+    for name, entry in marks.items():
+        lock["plugins"][name] = entry
     names = []
     for n, step in reversed(list(enumerate(steps))):
         name = step["name"]
@@ -1129,15 +1181,19 @@ def install(
                 continue
         downloads[step.name] = registry.download(step.name)
 
-    def mark_named() -> None:
-        changed = False
+    def mark_named(txn: "Txn | None" = None) -> None:
+        marks = {}
         for name in named:
             recorded = home.lock["plugins"].get(name)
             if isinstance(recorded, dict) and recorded.get("explicit") is not True:
-                recorded["explicit"] = True
-                changed = True
-        if changed:
-            home.save()
+                marks[name] = recorded
+        if not marks:
+            return
+        if txn:
+            txn.mark(marks)
+        for recorded in marks.values():
+            recorded["explicit"] = True
+        home.save()
 
     if not downloads and not any(step.kind == "restore" for step in plan):
         mark_named()
@@ -1146,8 +1202,8 @@ def install(
     try:
         _apply(plan, names, downloads, available, home, txn, report, server, upgrade_only)
         # Inside the transaction: once it is committed, a failure must
-        # not fail the command.
-        mark_named()
+        # not fail the command. Journaled: an undo puts the flags back.
+        mark_named(txn)
     except BaseException:
         try:
             txn.undo()

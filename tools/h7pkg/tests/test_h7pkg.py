@@ -180,6 +180,9 @@ class SchemaThreeTest(unittest.TestCase):
             "'schema' = 3  # ported\n",
             "schema = +3\n",
             "schema=0x3\n",
+            "schema = 0b1_1\n",
+            # TOML 1.1 (a trailing comma in an inline table): h7 reads it.
+            "schema = 3\nx = { a = 1, }\n",
             'name = "a"\nschema = 3\n[x]\nschema = 2\n',
         ]
         no = [
@@ -187,6 +190,9 @@ class SchemaThreeTest(unittest.TestCase):
             "schema = 30\n",
             'schema = "3"\n',
             'name = "a"\n[x]\nschema = 3\n',
+            "schema = 1_0\n",
+            'name = "a"\nnotes = """\nschema = 3\n"""\nschema = 2\n',
+            "notes = '''\nschema = 3\n'''\n",
         ]
         for text in yes + no:
             want = text in yes
@@ -504,6 +510,18 @@ class InstallTest(Base):
         self.assertEqual(self.w.lock()["plugins"], before["plugins"])
         self.assertFalse(core.journal_path(self.w.home).exists())
 
+    def test_an_install_killed_before_its_commit_undoes_the_explicit_mark(self):
+        self.ok("install", "celebrate")
+        self.ok("remove", "celebrate")
+        before = self.w.lock()
+        # Killed after the lock was saved, before the journal went.
+        with mock.patch.object(core.Txn, "commit"):
+            self.ok("install", "celebrate", "sparkle")
+        self.assertIs(self.w.lock()["plugins"]["sparkle"]["explicit"], True)
+        self.assertIn("undone (celebrate)", core.recover(self.w.home)[0])
+        self.assertEqual(self.w.lock()["plugins"], before["plugins"])
+        self.assertIs(self.w.lock()["plugins"]["sparkle"]["explicit"], False)
+
     def test_installing_a_dependency_by_name_makes_it_explicit(self):
         self.ok("install", "celebrate")
         self.assertIs(self.w.lock()["plugins"]["sparkle"]["explicit"], False)
@@ -705,6 +723,30 @@ class InstallTest(Base):
         self.assertFalse((core.plugins_dir(self.w.home) / "celebrate").exists())
         self.assertEqual((own / "src" / "init.luau").read_text(), "-- my own\n")
         self.assertNotIn("celebrate", self.w.lock().get("plugins", {}))
+
+    def test_a_schema_3_plugin_further_down_an_installed_dependency_is_refused(self):
+        self.w.plugin("party", requires=["sparkle"])
+        self.w.build()
+        self.ok("install", "sparkle")
+        # sparkle (installed, kept) needs motion, which is now schema 3.
+        motion = core.plugins_dir(self.w.home) / "motion"
+        (motion / "init.luau").unlink()
+        (motion / "src").mkdir()
+        (motion / "plugin.toml").write_text('schema = 3\nname = "motion"\n')
+        (motion / "src" / "init.luau").write_text("-- ported\n")
+        err = self.fails("install", "party")
+        self.assertIn("sparkle needs motion, but your motion is a schema 3 plugin", err)
+        self.assertFalse((core.plugins_dir(self.w.home) / "party").exists())
+
+    def test_a_loose_script_in_place_of_a_schema_3_folder_counts_as_a_dependency(self):
+        # h7 loads sparkle.luau, which replaces the folder.
+        own = core.plugins_dir(self.w.home) / "sparkle"
+        (own / "src").mkdir(parents=True)
+        (own / "plugin.toml").write_text('schema = 3\nname = "sparkle"\n')
+        (own / "src" / "init.luau").write_text("-- my own\n")
+        (core.plugins_dir(self.w.home) / "sparkle.luau").write_text("return {}\n")
+        self.assertIn("installed celebrate 0.1.0", self.ok("install", "celebrate"))
+        self.assertEqual((own / "src" / "init.luau").read_text(), "-- my own\n")
 
     def test_a_schema_3_manifest_beside_a_root_init_does_not_count_as_a_dependency(self):
         # Half ported: h7 refuses a schema-3 manifest with its code at the root.

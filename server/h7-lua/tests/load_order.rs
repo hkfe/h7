@@ -450,3 +450,18 @@ fn a_dependency_with_an_invalid_manifest_blocks_its_dependent() {
     );
     assert!(commands(&scripts).is_empty(), "{:?}", commands(&scripts));
 }
+
+#[test]
+fn an_optional_dependency_that_closes_a_cycle_is_not_waited_for() {
+    let dir = tempfile::tempdir().unwrap();
+    // alpha needs beta; beta only may use alpha.
+    plugin(dir.path(), "alpha", "[dependencies]\nbeta = \"^1\"");
+    plugin(
+        dir.path(),
+        "beta",
+        "[dependencies]\nalpha = { version = \"^1\", optional = true }",
+    );
+    let (scripts, said) = load(dir.path());
+    assert!(said.is_empty(), "{said:?}");
+    assert_eq!(commands(&scripts), ["beta", "alpha"]);
+}
