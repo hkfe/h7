@@ -340,3 +340,24 @@ fn a_method_definition_is_not_a_call() {
     let problems = lint_problems(&dir);
     assert!(problems.is_empty(), "{problems:?}");
 }
+
+#[test]
+fn a_huge_store_version_is_one_short_problem() {
+    let root = tempfile::tempdir().unwrap();
+    let extra = "[services]\nstorage = \"^2.0\"\n\
+                 [storage.stores.cache]\nscope = \"global\"\nversion = 4000000000\nschema = \"any\"\n";
+    let dir = plugin(root.path(), extra);
+    let code = "--!strict\nlocal Storage = h7:GetService(\"Storage\")\n\
+                local _ = Storage:GetStore(\"cache\")\n\
+                Storage:Migrate(\"cache\", 2, function(v) return v end)\n";
+    std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
+    let problems: Vec<String> = lint_problems(&dir)
+        .into_iter()
+        .filter(|p| p.starts_with("h7/store_migration"))
+        .collect();
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(
+        problems[0].ends_with("for from = 1, 3, 4, 5, 6 and 3999999993 more"),
+        "{problems:?}"
+    );
+}

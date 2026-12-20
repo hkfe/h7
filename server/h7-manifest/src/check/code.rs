@@ -29,6 +29,9 @@ use crate::problem::{Level, Problem};
 use crate::settings::{Kind, Setting};
 use crate::{Manifest, Service};
 
+/// How many missing store migrations one problem names.
+const MIGRATIONS_SHOWN: usize = 5;
+
 /// What a local name holds.
 #[derive(Debug, Clone, PartialEq)]
 enum Bound {
@@ -609,22 +612,43 @@ impl<'a> Lints<'a> {
         }
         if let Some(storage) = &m.storage {
             for (name, store) in &storage.stores {
-                for from in 1..store.version {
-                    if !self.migrations.contains(&(name.clone(), from)) {
-                        let message = format!(
-                            "the store {name:?} is at version {}; it needs \
-                             Storage:Migrate({name:?}, {from}, fn)",
-                            store.version
-                        );
-                        let key = vec![
-                            "storage".into(),
-                            "stores".into(),
-                            name.clone(),
-                            "version".into(),
-                        ];
-                        self.key(key, "store_migration", message);
-                    }
+                // One problem per store, and never a walk over every version:
+                // the version comes from an untrusted manifest and may be huge.
+                if store.version <= 1 {
+                    continue;
                 }
+                let have = self
+                    .migrations
+                    .range((name.clone(), 1)..(name.clone(), store.version))
+                    .count();
+                let missing = u64::from(store.version - 1) - have as u64;
+                if missing == 0 {
+                    continue;
+                }
+                let shown: Vec<String> = (1..store.version)
+                    .filter(|from| !self.migrations.contains(&(name.clone(), *from)))
+                    .take(MIGRATIONS_SHOWN)
+                    .map(|from| from.to_string())
+                    .collect();
+                let more = missing - shown.len() as u64;
+                let more = if more > 0 {
+                    format!(" and {more} more")
+                } else {
+                    String::new()
+                };
+                let message = format!(
+                    "the store {name:?} is at version {}; it needs \
+                     Storage:Migrate({name:?}, from, fn) for from = {}{more}",
+                    store.version,
+                    shown.join(", ")
+                );
+                let key = vec![
+                    "storage".into(),
+                    "stores".into(),
+                    name.clone(),
+                    "version".into(),
+                ];
+                self.key(key, "store_migration", message);
             }
         }
         self.out
