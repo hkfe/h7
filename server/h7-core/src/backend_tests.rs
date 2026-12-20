@@ -2,8 +2,8 @@
 //! of its driver, with no process at all.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use h7_backend::fake::{Call, FakeBackend, Reply};
@@ -555,8 +555,9 @@ fn interrupts(handle: &h7_backend::fake::Handle) -> usize {
 
 /// Hooks that deny each request after a delay (well under the hooks'
 /// deadline, so none is shown even on a slow runner): their checks overlap
-/// while the turn keeps making tool calls. The first check is sent on.
-struct SlowDenies(Duration, Sender<()>);
+/// while the turn keeps making tool calls. The first check is sent on, and
+/// is decided only once the test says go.
+struct SlowDenies(Duration, Sender<()>, Mutex<Option<Receiver<()>>>);
 
 impl Policy for SlowDenies {
     fn active(&self, _: &std::path::Path) -> bool {
@@ -565,7 +566,11 @@ impl Policy for SlowDenies {
     fn decide(&self, _: GateRequest, _: Duration, done: Box<dyn FnOnce(Verdicts) + Send>) {
         let _ = self.1.send(());
         let delay = self.0;
+        let go = self.2.lock().unwrap().take();
         std::thread::spawn(move || {
+            if let Some(go) = go {
+                let _ = go.recv_timeout(Duration::from_secs(5));
+            }
             std::thread::sleep(delay);
             done(Verdicts {
                 answers: vec![(
@@ -589,13 +594,16 @@ fn hook_checks_after_a_held_interrupt_do_not_hold_it_for_ever() {
     let fake = FakeBackend::new("fake");
     let (session, events) = stuck(&fake, Duration::from_millis(100));
     let (asked, checks) = mpsc::channel();
-    session.set_policy(Arc::new(SlowDenies(Duration::from_millis(50), asked)));
+    let (go, gate) = mpsc::channel();
+    let hooks = SlowDenies(Duration::from_millis(50), asked, Mutex::new(Some(gate)));
+    session.set_policy(Arc::new(hooks));
     let handle = fake.handles()[0].clone();
     ask(&handle, "r0", None);
     checks.recv_timeout(Duration::from_secs(5)).unwrap();
     let interrupted = Instant::now();
     session.interrupt().unwrap();
     until(&events, held);
+    go.send(()).unwrap();
     let calls = handle.clone();
     let busy = std::thread::spawn(move || {
         let mut n = 0;
@@ -639,6 +647,9 @@ fn a_subagents_open_ask_holds_the_interrupt_after_the_turn() {
     std::thread::sleep(Duration::from_millis(200));
     assert_eq!(interrupts(&handle), 0, "the interrupt waits for the ask");
     session.approve("sub", Approval::Allow).unwrap();
+    // Again before the held one goes: with no turn and no ask, nothing is
+    // stopped either.
+    session.interrupt().unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     while interrupts(&handle) == 0 {
         assert!(Instant::now() < deadline, "the interrupt goes");
@@ -649,12 +660,77 @@ fn a_subagents_open_ask_holds_the_interrupt_after_the_turn() {
     assert!(session.status().running);
 }
 
+// An interrupt held while no turn ran is not sent to a turn Claude starts
+// on its own meanwhile.
+#[test]
+fn a_turn_claude_starts_during_an_idle_hold_is_not_interrupted() {
+    let fake = FakeBackend::new("fake");
+    let (session, events) = stuck(&fake, Duration::from_millis(100));
+    let handle = fake.handles()[0].clone();
+    handle.emit(Event::ToolCall {
+        id: "task-1".into(),
+        name: "Task".into(),
+        input: json!({"description": "look around"}),
+    });
+    ask(&handle, "sub", Some("task-1"));
+    until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    turn_ended(&handle);
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    session.interrupt().unwrap();
+    until(&events, held);
+    handle.emit(Event::TextDelta {
+        text: "back from the task".into(),
+    });
+    until(&events, |e| matches!(e, Event::TextDelta { .. }));
+    session.approve("sub", Approval::Allow).unwrap();
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(interrupts(&handle), 0);
+    assert!(!handle.calls().contains(&Call::Stop));
+    assert!(session.status().running);
+}
+
+// After a held interrupt went, one held again for a later ask goes as
+// soon as that ask closes, not a whole timeout later.
+#[test]
+fn an_interrupt_held_again_goes_once_the_later_ask_closes() {
+    let fake = FakeBackend::new("fake");
+    let (session, events) = stuck(&fake, Duration::from_secs(3));
+    let handle = fake.handles()[0].clone();
+    let wait_for = |n: usize| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while interrupts(&handle) < n {
+            assert!(Instant::now() < deadline, "interrupt {n} goes");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    ask(&handle, "r1", None);
+    until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    session.interrupt().unwrap();
+    until(&events, held);
+    session.approve("r1", Approval::Allow).unwrap();
+    wait_for(1);
+    ask(&handle, "r2", None);
+    until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    session.interrupt().unwrap();
+    until(&events, held);
+    let answered = Instant::now();
+    session.approve("r2", Approval::Allow).unwrap();
+    wait_for(2);
+    assert!(
+        answered.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        answered.elapsed()
+    );
+    assert!(!handle.calls().contains(&Call::Stop));
+}
+
 // An ask opened after the interrupt went holds a second interrupt, which
 // goes again once the ask closes.
 #[test]
 fn an_interrupt_repeated_during_a_later_ask_goes_again() {
     let fake = FakeBackend::new("fake");
-    let (session, events) = stuck(&fake, Duration::from_millis(100));
+    // Long enough that the ask reaches the session before the stop.
+    let (session, events) = stuck(&fake, Duration::from_secs(1));
     let handle = fake.handles()[0].clone();
     session.interrupt().unwrap();
     ask(&handle, "r1", None);
@@ -709,6 +785,25 @@ fn a_launch_stopped_before_the_chat_started_says_the_chat_is_new() {
     stopped(&fake.handles()[0]);
     session.send("again").unwrap();
     assert_eq!(fake.handles()[1].launch.resume, None);
+}
+
+// A backend that cannot resume is stopped too while it has no chat yet:
+// there is none to lose.
+#[test]
+fn a_backend_that_cannot_resume_is_stopped_before_the_chat_started() {
+    let caps = h7_backend::Caps {
+        resume: false,
+        ..h7_backend::Caps::default()
+    };
+    let fake = FakeBackend::new("fake").with_caps(caps);
+    let session = on(&fake, None);
+    session.set_stop_timeout(Duration::from_millis(100));
+    let events = session.subscribe();
+    session.send("go").unwrap();
+    session.interrupt().unwrap();
+    until(&events, |e| matches!(e, Event::Ended { .. }));
+    stopped(&fake.handles()[0]);
+    assert!(!session.status().running);
 }
 
 // An ask opened after the interrupt went, and answered just before the

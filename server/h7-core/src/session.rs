@@ -54,6 +54,9 @@ struct Stopping {
     /// When the interrupt went (or failed to go). `None` while it is held
     /// for the open approvals and questions (see [`State::held_for`]).
     sent: Option<Instant>,
+    /// Whether a turn ran when it came: one held while none ran is not
+    /// meant for a turn Claude starts on its own meanwhile.
+    turn: bool,
 }
 
 /// What a status line shows about a session.
@@ -819,11 +822,13 @@ impl Session {
     /// ended [`STOP_TIMEOUT`] after the interrupt went, `claude` is stopped
     /// (listeners hear `Ended`); the next message starts it again, resuming
     /// the chat. The clock waits while the user is asked: stopping would
-    /// drop the ask. A backend that cannot resume a chat is not stopped,
-    /// which would lose the chat: a notice says the turn goes on. A stop
-    /// drops the messages queued behind the turn, with a notice, as when
-    /// `claude` exits on its own (a turn that ends in time sends them). An
-    /// interrupt that could not be sent is an error, and is watched too.
+    /// drop the ask. A backend that cannot resume a chat is not stopped
+    /// once it started one, which would lose the chat: a notice says the
+    /// turn goes on. An interrupt held while no turn ran is dropped if
+    /// Claude starts one on its own meanwhile. A stop drops the messages
+    /// queued behind the turn, with a notice, as when `claude` exits on its
+    /// own (a turn that ends in time sends them). An interrupt that could
+    /// not be sent is an error, and is watched too.
     pub fn interrupt(&self) -> io::Result<()> {
         let mut state = self.state();
         if state.claude.is_none() {
@@ -846,11 +851,17 @@ impl Session {
             .flatten();
         let generation = state.generation;
         let now = sent.as_ref().map(|_| Instant::now());
+        // An interrupt that met no turn and no ask has nothing to stop:
+        // an earlier one held while no turn ran is done too.
+        if !busy && !asked {
+            state.stopping = None;
+        }
         let watched = match state.stopping.as_mut() {
             Some(stopping) if stopping.generation == generation => {
                 // Held again for an ask opened after it went: it goes
                 // again once that closes.
                 stopping.sent = if asked { None } else { stopping.sent.or(now) };
+                stopping.turn |= busy;
                 true
             }
             _ => false,
@@ -862,6 +873,7 @@ impl Session {
                 generation,
                 id,
                 sent: now,
+                turn: busy,
             });
             let timeout = state.stop_timeout;
             let inner = Arc::downgrade(&self.inner);
@@ -872,6 +884,13 @@ impl Session {
             // one tries again.
             if let Err(error) = spawned {
                 state.stopping = None;
+                // Held, it would never go: the notice said it would.
+                if asked {
+                    state.held_for.clear();
+                    return Err(io::Error::other(format!(
+                        "The interrupt could not be held for the open ask: {error}"
+                    )));
+                }
                 state.broadcast(Event::Notice {
                     text: format!("A turn that ignores the interrupt will not be stopped: {error}"),
                 });
@@ -1088,6 +1107,12 @@ fn watch_stop(inner: &Weak<Inner>, generation: u64, id: u64, timeout: Duration) 
                 due = Instant::now() + poll;
                 continue;
             }
+            // Held while no turn ran, and Claude started one on its own
+            // since: that turn was not the one interrupted.
+            if !stopping.turn && state.status.busy {
+                state.stopping = None;
+                return;
+            }
             // The last ask closed and the turn runs on: the interrupt goes.
             let sent = state.claude.as_mut().map(|claude| claude.interrupt());
             if let Some(Err(error)) = sent {
@@ -1104,9 +1129,16 @@ fn watch_stop(inner: &Weak<Inner>, generation: u64, id: u64, timeout: Duration) 
                 sent: Some(Instant::now()),
                 ..stopping
             });
-            due = Instant::now() + timeout;
+            // Looks again soon: held again for a later ask, it goes as
+            // soon as that closes.
+            due = Instant::now() + poll;
             continue;
         };
+        // No turn runs: there is none to stop.
+        if !state.status.busy {
+            state.stopping = None;
+            return;
+        }
         // Only asks the user sees hold it: requests the hooks decide alone
         // never put the stop off.
         if !state.pending.is_empty() {
@@ -1124,8 +1156,11 @@ fn watch_stop(inner: &Weak<Inner>, generation: u64, id: u64, timeout: Duration) 
             continue;
         }
         state.stopping = None;
-        // Stopping would lose a chat the backend cannot resume.
-        if !inner.backend.caps().resume {
+        // Nothing to resume: `claude` had not started the chat.
+        let fresh = state.fork.is_none() && state.status.session_id.is_none();
+        // Stopping would lose a chat the backend cannot resume (with no
+        // chat yet, there is none to lose).
+        if !inner.backend.caps().resume && !fresh {
             state.broadcast(Event::Notice {
                 text: format!(
                     "The turn has not ended {}s after the interrupt. {} cannot resume a chat, \
@@ -1136,8 +1171,6 @@ fn watch_stop(inner: &Weak<Inner>, generation: u64, id: u64, timeout: Duration) 
             });
             return;
         }
-        // Nothing to resume: `claude` had not started the chat.
-        let fresh = state.fork.is_none() && state.status.session_id.is_none();
         let claude = state.claude.take();
         // Its own exit is not passed on: this `Ended` says why.
         state.generation += 1;
