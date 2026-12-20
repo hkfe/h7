@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use h7_backend::{
@@ -21,12 +22,16 @@ pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 #[derive(Debug, Clone)]
 pub struct ClaudeBackend {
     program: PathBuf,
+    /// Whether it takes a user line mid-turn ([`crate::steer::probe`]),
+    /// asked once.
+    steers: Arc<OnceLock<bool>>,
 }
 
 impl ClaudeBackend {
     pub fn new(program: impl Into<PathBuf>) -> ClaudeBackend {
         ClaudeBackend {
             program: program.into(),
+            steers: Arc::default(),
         }
     }
 
@@ -92,7 +97,10 @@ impl Backend for ClaudeBackend {
             history: true,
             compaction: true,
             slash_commands: true,
-            steer: false,
+            // Off until a recorded fixture proves it (see `steer.rs`).
+            steer: *self
+                .steers
+                .get_or_init(|| crate::steer::probe(&self.program)),
             fork: true,
         }
     }
