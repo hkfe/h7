@@ -304,7 +304,8 @@ requests that change `scripts/build*`, `tools/h7up/`, `install.py`,
 of `ci`: if your change touches those paths, check that it is green.
 
 *Parity* (`.github/workflows/parity.yml`) runs on every change, and its
-`parity` check is required next to `ci`. It checks the parity ledger
+`parity` check is required next to `ci` on branches that hold it
+(`RELEASING.md` says when). It checks the parity ledger
 (`qa/parity/`): the rows a pull request ticks with `Parity:` lines in its
 description must be done in the ledger, with a test and the pull
 request's number, every row it marks done must be ticked, and v1 plugin

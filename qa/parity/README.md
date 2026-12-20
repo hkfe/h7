@@ -133,17 +133,19 @@ both files as bytes: in PowerShell `>` writes UTF-16, and `git show
 base ledger would protect nothing).
 
 Compare the merge with the base, as the gate does, not your branch
-with the base tip: files and rows that staging gained after you
-branched would show up as deleted or dropped. Merge `origin/staging`
-into your branch first, or check a scratch merge (`git switch
---detach` then `git merge origin/staging`, and switch back after).
-When staging has no ledger yet, the base ledger file is left empty,
-which reads as no rows. These lines work in both shells:
+with the base tip: files and rows that the base gained after you
+branched would show up as deleted or dropped. The base is your pull
+request's base branch: `v2` for M1-M9 work (where rows are ticked),
+`staging` for the rest. Merge it into your branch first, or check a
+scratch merge (`git switch --detach` then `git merge origin/<base>`,
+and switch back after). When the base has no ledger yet, the base
+ledger file is left empty, which reads as no rows. These lines work in
+both shells (shown for `v2`; put your base in all three places):
 
 ```sh
 git fetch origin
-git merge origin/staging
-git diff --raw --no-abbrev -z -M --diff-filter=DRTM --output diff.bin origin/staging HEAD
-python -c "import subprocess; open('base-ledger.toml', 'wb').write(subprocess.run(['git', 'show', 'origin/staging:qa/parity/ledger.toml'], capture_output=True).stdout)"
+git merge origin/v2
+git diff --raw --no-abbrev -z -M --diff-filter=DRTM --output diff.bin origin/v2 HEAD
+python -c "import subprocess; open('base-ledger.toml', 'wb').write(subprocess.run(['git', 'show', 'origin/v2:qa/parity/ledger.toml'], capture_output=True).stdout)"
 python qa/parity/coverage.py pr --body body.md --diff diff.bin --base-ledger base-ledger.toml --pr 123
 ```
