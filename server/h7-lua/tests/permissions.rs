@@ -27,6 +27,7 @@ impl FakePresence {
             }),
             set: Arc::new(|_| {}),
             status: Arc::new(|| ("waiting".into(), String::new())),
+            check_app_id: Arc::new(|_: &str| Ok::<(), String>(())),
         }
     }
 }

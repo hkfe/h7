@@ -243,12 +243,14 @@ local function heard(event, _ctx)
   local list = h7.sessions()
   if event.kind == "opened" then
     -- A window attaches next and draws the card then; a thread opening
-    -- alone changes nothing, unless something works.
-    local working = false
+    -- alone changes nothing, unless something works or a window already
+    -- shows it. H7 sends `opened` again after the plugin reloads (an
+    -- update, say): the card is drawn anew then, with the new settings.
+    local drawn = false
     for _, info in list do
-      working = working or info.busy == true or info.waiting == true
+      drawn = drawn or rank(info) > 0
     end
-    if not working then
+    if not drawn then
       return
     end
   end

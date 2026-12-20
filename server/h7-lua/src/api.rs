@@ -1997,8 +1997,8 @@ fn start(registry: &mut Registry, model: &ModelAccess, completion: Completion, w
 /// `h7.presence`, for a plugin that declares `--! permissions: presence`:
 /// `set{details, state, start, large_image, large_text, small_image,
 /// small_text, buttons, app_id}` shows an activity on the user's Discord
-/// profile (`app_id`: the plugin's own Discord app, 1 to 20 digits;
-/// empty: H7's),
+/// profile (`app_id`: the plugin's own app, in the form the provider
+/// takes; empty: H7's),
 /// `clear()` takes it away, and `status()` is `{state, text}`. The first
 /// time, the user is asked whether the plugin may (H7's default plugins
 /// may); until then the latest activity waits.
@@ -2042,7 +2042,7 @@ fn presence_table(
     presence.set(
         "set",
         lua.create_function(move |lua, spec: Table| {
-            let activity = activity(&spec)?;
+            let activity = activity(&spec, a.as_ref())?;
             presence_request(lua, &r, &owner, a.as_ref(), "set", Some(activity))
         })?,
     )?;
@@ -2069,7 +2069,8 @@ fn presence_table(
 }
 
 /// An activity from a plugin's table; `start` is Unix time in seconds.
-fn activity(spec: &Table) -> Result<Activity> {
+/// `access` checks its app id.
+fn activity(spec: &Table, access: Option<&PresenceAccess>) -> Result<Activity> {
     let text = |key: &str| spec.get::<Option<String>>(key);
     let start = spec
         .get::<Option<f64>>("start")?
@@ -2094,22 +2095,27 @@ fn activity(spec: &Table) -> Result<Activity> {
         small_image: text("small_image")?,
         small_text: text("small_text")?,
         buttons,
-        app_id: app_id(spec.get::<Value>("app_id")?)?,
+        app_id: app_id(spec.get::<Value>("app_id")?, access)?,
     })
 }
 
-/// The plugin's app id, trimmed: `None` when absent or empty. Anything
-/// but a string of 1 to 20 ASCII digits (a Discord snowflake) is an error,
-/// so it never replaces the connection or reaches a handshake. A number is
-/// refused too: Luau keeps it as a double, so a snowflake above 2^53
-/// would already be rounded to another app's id.
-fn app_id(id: Value) -> Result<Option<String>> {
+/// The plugin's app id, trimmed: `None` when absent or empty. Its form
+/// is the provider's to check ([`PresenceAccess::check_app_id`]): one it
+/// refuses is an error, so it never reaches the provider. A number is
+/// refused whatever the provider: Luau keeps it as a double, so a long id
+/// would already be rounded to another app's.
+fn app_id(id: Value, access: Option<&PresenceAccess>) -> Result<Option<String>> {
     let id = match id {
         Value::Nil => None,
         Value::String(id) => Some(String::from(&*id.to_str()?)),
+        Value::Integer(_) | Value::Number(_) => {
+            return Err(mlua::Error::runtime(
+                "h7.presence.set: app_id must be a string, not a number",
+            ));
+        }
         other => {
             return Err(mlua::Error::runtime(format!(
-                "h7.presence.set: app_id must be a string of digits, not a {}",
+                "h7.presence.set: app_id must be a string, not {}",
                 other.type_name()
             )));
         }
@@ -2120,10 +2126,11 @@ fn app_id(id: Value) -> Result<Option<String>> {
     else {
         return Ok(None);
     };
-    if id.len() > 20 || !id.bytes().all(|b| b.is_ascii_digit()) {
-        let shown: String = id.chars().take(24).collect();
+    if let Some(access) = access
+        && let Err(why) = (access.check_app_id)(&id)
+    {
         return Err(mlua::Error::runtime(format!(
-            "h7.presence.set: app_id must be 1 to 20 digits, not {shown:?}"
+            "h7.presence.set: app_id {why}"
         )));
     }
     Ok(Some(id))

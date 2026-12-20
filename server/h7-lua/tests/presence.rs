@@ -28,6 +28,14 @@ impl FakePresence {
             }),
             set: Arc::new(move |activity| c.shown.lock().unwrap().push(activity)),
             status: Arc::new(|| ("waiting".into(), "Discord is not running".into())),
+            // A provider whose app ids are 1 to 20 digits, as Discord's.
+            check_app_id: Arc::new(|id: &str| {
+                if id.len() <= 20 && id.bytes().all(|b| b.is_ascii_digit()) {
+                    Ok(())
+                } else {
+                    Err(format!("must be 1 to 20 digits, not {id:?}"))
+                }
+            }),
         }
     }
 
@@ -270,8 +278,8 @@ end)"#,
     );
 }
 
-// The app id reaches the provider only as 1 to 20 digits: anything else
-// is the plugin's error, and nothing is shown.
+// The app id reaches the provider only in the form it takes (here 1 to
+// 20 digits): anything else is the plugin's error, and nothing is shown.
 #[test]
 fn a_malformed_or_oversized_app_id_is_an_error() {
     let dir = tempfile::tempdir().unwrap();
@@ -309,7 +317,7 @@ end)"#,
 }
 
 // Luau keeps a number as a double: 9007199254740993 would arrive as
-// ...992, another app. Only a string is taken.
+// ...992, another app. Only a string is taken, whatever the provider.
 #[test]
 fn a_numeric_app_id_is_an_error() {
     let dir = tempfile::tempdir().unwrap();
@@ -330,6 +338,9 @@ end)"#,
         panic!("{shown:?}");
     };
     assert_eq!(*level, Level::Error);
-    assert!(text.contains("app_id must be a string of digits"), "{text}");
+    assert!(
+        text.contains("app_id must be a string, not a number"),
+        "{text}"
+    );
     assert!(presence.shown().is_empty());
 }

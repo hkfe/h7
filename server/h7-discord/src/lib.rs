@@ -100,7 +100,8 @@ pub fn client_id(configured: Option<&str>) -> String {
 }
 
 /// Whether `id` can be a Discord app id: 1 to 20 ASCII digits (a
-/// snowflake). Anything else never reaches a handshake.
+/// snowflake). Anything else, the plugin's or [`Options::client_id`]'s,
+/// never reaches a handshake.
 pub fn valid_app_id(id: &str) -> bool {
     (1..=20).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit())
 }
@@ -199,7 +200,8 @@ impl Activity {
 pub enum Status {
     /// No plugin has set an activity yet: nothing connects.
     Unused,
-    /// No app id: neither the plugin nor [`DEFAULT_CLIENT_ID`] has one.
+    /// No app id: neither the plugin nor [`Options::client_id`] has one
+    /// that [`valid_app_id`] takes.
     NoClientId,
     /// Discord is not running; it is tried again every [`RETRY`].
     Waiting,
@@ -230,7 +232,8 @@ impl Status {
 #[derive(Clone)]
 pub struct Options {
     /// The app id when the activity names none ([`Presence::set_as`]),
-    /// asked again before each connection. Empty: none.
+    /// asked again before each connection. Empty, or not an app id
+    /// ([`valid_app_id`]): none.
     pub client_id: Arc<dyn Fn() -> String + Send + Sync>,
     /// Tried in order; the first that answers is used.
     pub endpoints: Vec<PathBuf>,
@@ -366,9 +369,10 @@ impl Presence {
         }
     }
 
-    /// Whether an app id is set (the plugin's or [`DEFAULT_CLIENT_ID`]).
+    /// Whether an app id is set (the plugin's or [`Options::client_id`]'s)
+    /// that can reach a handshake.
     pub fn has_client_id(&self) -> bool {
-        !self.app_id().is_empty()
+        valid_app_id(&self.app_id())
     }
 
     /// One line for `/plugin info`: how to set the app id when none is.
@@ -456,7 +460,7 @@ fn run(options: &Options, shared: &(Mutex<Shared>, Condvar)) {
         // How long to sleep, unless something changes.
         let mut sleep = options.retry;
         if used {
-            if id.is_empty() {
+            if !valid_app_id(&id) {
                 if let Some((c, ..)) = conn.take() {
                     c.close();
                 }
@@ -499,10 +503,11 @@ fn run(options: &Options, shared: &(Mutex<Shared>, Condvar)) {
                     if !wanted {
                         // Nothing to show and, without a connection,
                         // nothing shown: there is nothing to connect for,
-                        // and no try is coming.
+                        // and no try is coming. `None`: a first set and
+                        // its clear came before this thread saw either.
                         if matches!(
                             s.status,
-                            Some(Status::Connected | Status::Waiting | Status::Refused(_))
+                            None | Some(Status::Connected | Status::Waiting | Status::Refused(_))
                         ) {
                             s.status = Some(Status::Stopped);
                         }
@@ -674,6 +679,36 @@ mod tests {
         assert_eq!(limiter.ready(), Some(start + Duration::from_secs(20)));
         limiter.sent(start + Duration::from_secs(30));
         assert_eq!(limiter.ready(), Some(start + Duration::from_secs(35)));
+    }
+
+    // A first set and its clear, both before the thread looks: nothing
+    // was shown and no try is coming, so the status is Stopped, not
+    // Unused ("nothing has been shown yet").
+    #[test]
+    fn a_set_and_clear_seen_together_say_stopped() {
+        let shared: Arc<(Mutex<Shared>, Condvar)> = Arc::new((
+            Mutex::new(Shared {
+                used: true,
+                ..Shared::default()
+            }),
+            Condvar::new(),
+        ));
+        let mut options = Options::new(Arc::new(|| DEFAULT_CLIENT_ID.to_string()));
+        options.endpoints = vec![std::env::temp_dir().join("h7-test-no-discord-here")];
+        let worker = Arc::clone(&shared);
+        let thread = thread::spawn(move || run(&options, &worker));
+        let start = Instant::now();
+        let status = loop {
+            if let Some(status) = shared.0.lock().unwrap().status.clone() {
+                break status;
+            }
+            assert!(start.elapsed() < Duration::from_secs(10), "no status");
+            thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(status, Status::Stopped);
+        shared.0.lock().unwrap().stop = true;
+        shared.1.notify_all();
+        thread.join().unwrap();
     }
 
     #[test]

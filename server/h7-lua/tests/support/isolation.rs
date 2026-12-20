@@ -73,6 +73,7 @@ impl Recorder {
             }),
             set: Arc::new(move |activity| c.shown.lock().unwrap().push(activity)),
             status: Arc::new(|| ("connected".into(), "connected to Discord".into())),
+            check_app_id: Arc::new(|_: &str| Ok::<(), String>(())),
         }
     }
 

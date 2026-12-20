@@ -477,7 +477,13 @@ pub struct PresenceAccess {
     pub set: Arc<dyn Fn(Option<Activity>) + Send + Sync>,
     /// A word (`connected`, `waiting`, `no_client_id`, ...) and a line.
     pub status: Arc<dyn Fn() -> (String, String) + Send + Sync>,
+    /// Whether the provider takes a (trimmed, non-empty) app id; `Err`
+    /// says what it takes, after "app_id ": `must be 1 to 20 digits`.
+    pub check_app_id: CheckAppId,
 }
+
+/// See [`PresenceAccess::check_app_id`].
+pub type CheckAppId = Arc<dyn Fn(&str) -> std::result::Result<(), String> + Send + Sync>;
 
 /// What lets plugins show OS notifications (`h7.os.notify`): whether the
 /// user let a plugin, letting it, and handing a note on to be shown. `show`

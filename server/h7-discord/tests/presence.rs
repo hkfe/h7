@@ -323,7 +323,7 @@ fn without_an_app_id_it_never_connects_and_says_how_to_set_one() {
 fn a_refused_app_id_is_reported_and_tried_again_later() {
     let at = endpoint();
     let discord = FakeDiscord::start(&at, Answer::Refuse("Invalid Client ID"));
-    let presence = Presence::start(options(vec![at], "nope"));
+    let presence = Presence::start(options(vec![at], "1111"));
     presence.set(working("one"));
     wait_until("refused", || {
         presence.status() == Status::Refused("Invalid Client ID".into())
@@ -723,6 +723,20 @@ fn a_malformed_app_id_is_dropped() {
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(handshakes(&discord), 1);
     assert_eq!(sent_per_app(&discord), [("111".into(), json!("one"))]);
+}
+
+// A fallback app id that is not 1 to 20 digits never reaches a
+// handshake either: it counts as none.
+#[test]
+fn a_malformed_fallback_app_id_counts_as_none() {
+    let at = endpoint();
+    let discord = FakeDiscord::start(&at, Answer::Ready);
+    let presence = Presence::start(options(vec![at], "nope"));
+    presence.set(working("one"));
+    wait_until("no app id", || presence.status() == Status::NoClientId);
+    assert!(!presence.has_client_id());
+    std::thread::sleep(Duration::from_millis(250));
+    assert!(discord.frames().is_empty());
 }
 
 // The fallback app id is asked without the presence's lock held: a

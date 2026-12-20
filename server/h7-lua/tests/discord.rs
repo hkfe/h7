@@ -112,6 +112,12 @@ impl World {
                 allow: Arc::new(|_: &h7_lua::PluginId| {}),
                 set: Arc::new(move |a| shown.lock().unwrap().push(a)),
                 status: Arc::new(|| ("connected".into(), "connected to Discord".into())),
+                // As H7's Discord provider: 1 to 20 digits.
+                check_app_id: Arc::new(|id: &str| {
+                    (id.len() <= 20 && id.bytes().all(|b| b.is_ascii_digit()))
+                        .then_some(())
+                        .ok_or_else(|| "must be 1 to 20 digits".to_string())
+                }),
             }),
             ..Setup::default()
         })
@@ -313,6 +319,21 @@ fn a_thread_opening_sends_nothing_until_a_window_shows_it() {
     world.set_sessions(vec![world.info("s1", 1)]);
     world.event(&mut scripts, "attached");
     assert_eq!(world.card().state.as_deref(), Some("Idle"));
+}
+
+// After an update (0.3.0 to 0.3.1, say) H7 reloads the plugin and sends
+// `opened` again for each thread. An idle thread a window shows is drawn
+// anew then, with the new plugin's app id, not left under H7's app until
+// the next event.
+#[test]
+fn an_idle_window_is_drawn_again_when_the_plugin_reloads() {
+    let world = World::new("client_id = \"1234\"");
+    let mut scripts = world.scripts();
+    world.set_sessions(vec![world.info("s1", 1)]);
+    world.event(&mut scripts, "opened");
+    let card = world.card();
+    assert_eq!(card.state.as_deref(), Some("Idle"));
+    assert_eq!(card.app_id.as_deref(), Some("1234"));
 }
 
 #[test]

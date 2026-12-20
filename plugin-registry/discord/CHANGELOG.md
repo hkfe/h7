@@ -6,6 +6,9 @@
   `h7.presence.set`); the server no longer reads it from config.toml.
 - `client_id` may be a number (`client_id = 1234`) or have spaces
   around it, as before.
+- After an update or reload, a card a window already shows is drawn
+  again at once, so it moves to your own app without waiting for the
+  next event.
 
 ## 0.3.0
 
