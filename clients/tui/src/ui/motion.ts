@@ -8,7 +8,7 @@
 // animation is a still frame.
 
 import type { Anim, UiPiece } from "../protocol"
-import type { Line, Span, Style } from "../view/text"
+import { type Line, type Span, type Style, clip, plain, width } from "../view/text"
 import { FALLBACK, type Palette, hex, mix, own } from "./theme"
 
 export type MotionPiece = Extract<UiPiece, { kind: "motion" }>
@@ -201,9 +201,9 @@ export function animate(s: Span, anim: Anim, now: number, start: number, motion:
   const plainSpan = (style?: Style, text = s.text): Span => (style ? { text, style } : { text })
   const own = fgOf(s.style, palette)
   if (r.kind === "spin") {
-    if (motion.reduced) return { spans: [plainSpan(base, r.frames[0])] }
+    if (motion.reduced) return { spans: [plainSpan(base, fitFrame(r.frames[0]!, s.text))] }
     const step = Math.floor(now / r.ms)
-    return { spans: [plainSpan(base, r.frames[step % r.frames.length])], next: (step + 1) * r.ms - now }
+    return { spans: [plainSpan(base, fitFrame(r.frames[step % r.frames.length]!, s.text))], next: (step + 1) * r.ms - now }
   }
   if (r.kind === "fade" || r.kind === "tween") {
     // From `from` (a fade's default: the background) to the span's own, or from its own to `to`.
@@ -240,6 +240,18 @@ export function animate(s: Span, anim: Anim, now: number, start: number, motion:
     else out.push({ text: ch, style: { ...base, fg } })
   })
   return { spans: out, next: 0 }
+}
+
+/**
+ * A spin frame as wide as the text it stands in for, cut or padded with
+ * spaces, so a line keeps its width as frames change. Empty text, which
+ * holds no room, shows the frame as it is.
+ */
+function fitFrame(frame: string, text: string): string {
+  const w = width(text)
+  if (w === 0) return frame
+  const cut = plain(clip([{ text: frame }], w))
+  return cut + " ".repeat(Math.max(0, w - width(cut)))
 }
 
 /** `text` with its first number counted from `from` towards itself, `x` of the way. */

@@ -276,9 +276,15 @@ function natural(node: ViewNode, ctx: Ctx): number {
       const { edge, pad } = boxFrame(p)
       const inner = Math.max(0, ...kids.map((c) => natural(c, ctx)))
       const title = str(p.title)
-      // `╭─ title ─╮`: the title and six cells of border.
-      const top = title ? textWidth(title) + 6 : 0
-      return Math.max(inner + 2 * edge + 2 * pad, top)
+      const right = str(p.right)
+      const footer = str(p.footer)
+      // `╭─ title ─╮`: the title and six cells of border. With a note on
+      // the right, `╭─ title ── note ─╮`: both and nine (`edgeLine`); a
+      // note alone, or the footer's, `╰── note ─╯`: six.
+      const head = title ? textWidth(title) + 6 : 0
+      const notes = right ? textWidth(right) + (title ? textWidth(title) + 9 : 6) : 0
+      const foot = footer ? textWidth(footer) + 6 : 0
+      return Math.max(inner + 2 * edge + 2 * pad, head, notes, foot)
     }
     default:
       return textWidth(fallbackText(node))

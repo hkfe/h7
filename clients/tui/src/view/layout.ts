@@ -93,20 +93,32 @@ export function under(g: Grid, style: Style): void {
   }
 }
 
-/** The grid as lines, `w` columns each: undrawn cells are plain spaces, runs of one style one span. */
+/**
+ * The grid as lines, `w` columns each: undrawn cells are plain spaces, runs
+ * of one style one span. An animated run joins only cells one node drew, so
+ * two spinners side by side stay two spans, each animated on its own.
+ */
 export function toLines(g: Grid): Line[] {
   return g.rows.map((row) => {
     const out: Line = []
+    let lastBy: number[] | undefined
     for (const c of row) {
       if (c?.c === "") continue
       const text = c ? c.c : " "
       const style = c?.style
       const last = out[out.length - 1]
-      if (last && sameStyle(last.style, style)) last.text += text
+      if (last && sameStyle(last.style, style) && (!style?.anim || samePath(lastBy, c?.by))) last.text += text
       else out.push(span(text, style))
+      lastBy = c?.by
     }
     return out
   })
+}
+
+function samePath(a: number[] | undefined, b: number[] | undefined): boolean {
+  if (a === b) return true
+  if (!a || !b || a.length !== b.length) return false
+  return a.every((n, i) => n === b[i])
 }
 
 function sameStyle(a: Style | undefined, b: Style | undefined): boolean {

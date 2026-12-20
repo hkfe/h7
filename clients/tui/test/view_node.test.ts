@@ -5,8 +5,8 @@
 import { expect, test } from "bun:test"
 
 import type { ViewNode } from "../src/protocol"
-import { FALLBACK_MOTION, ease, resolve } from "../src/ui/motion"
-import { hex } from "../src/ui/theme"
+import { Animator, FALLBACK_MOTION, ease, resolve } from "../src/ui/motion"
+import { FALLBACK, hex } from "../src/ui/theme"
 import { COMPONENTS, MAX_VIEW_ROWS, fallbackText, measure, nodeAt, renderView, textStyle, viewEvent } from "../src/view/node"
 import { type Line, plain, span } from "../src/view/text"
 
@@ -167,6 +167,19 @@ test("measure: the width a tree wants", () => {
   expect(measure(n("Box", { title: "longer title" }, [txt("ab")]))).toBe(18)
   expect(measure(txt("abc", { width: 10 }))).toBe(10)
   expect(measure(n("Spacer"))).toBe(0)
+})
+
+test("measure: a Box is wide enough for its notes, so they draw at that width", () => {
+  const box = n("Box", { title: "git", right: "3 ahead", footer: "main" }, [txt("ok")])
+  expect(measure(box)).toBe(19)
+  const at = draw(box, measure(box))
+  expect(at[0]).toContain("3 ahead")
+  expect(at[2]).toContain("main")
+  expect(draw(box, measure(box) - 1)[0]).not.toContain("3 ahead")
+  expect(measure(n("Box", { right: "3 ahead" }, [txt("ok")]))).toBe(13)
+  expect(draw(n("Box", { right: "3 ahead" }, [txt("ok")]), 13)[0]).toContain("3 ahead")
+  expect(measure(n("Box", { footer: "a long footer" }, [txt("ok")]))).toBe(19)
+  expect(draw(n("Box", { footer: "a long footer" }, [txt("ok")]), 19)[2]).toContain("a long footer")
 })
 
 // Fallbacks
@@ -363,4 +376,22 @@ test("every row of a view is exactly its width, with wide characters", () => {
 test("a view a span at a time: one style per run", () => {
   const { lines } = renderView(n("Row", {}, [txt("a", { color: "ok" }), txt("b", { color: "ok" }), txt("c")]), 3)
   expect(lines[0]).toEqual([span("ab", { fg: "ok" }), span("c")])
+})
+
+test("animated, a view keeps its width: each spinner its own span, each frame its Text's width", () => {
+  const spin = { anim: { kind: "spin", frames: ["X", "Y"] } }
+  const tree = n("Row", {}, [txt("a", spin), txt("b", spin), txt("cd"), txt("e", { width: 1, anim: { kind: "spin", frames: ["W".repeat(20)] } }), txt("fg", spin)])
+  const { lines } = renderView(tree, 10)
+  // Two spinners side by side, same style: two spans, not one.
+  expect(lines[0]!.slice(0, 2).map((s) => s.text)).toEqual(["a", "b"])
+  const animator = new Animator()
+  for (const now of [0, 100, 200]) {
+    animator.begin(now)
+    const shown = animator.lines(lines, "view", { ...FALLBACK_MOTION, reduced: false }, FALLBACK)
+    for (const line of shown) expect(plain(line).length).toBe(10)
+    expect(plain(shown[0]!).slice(0, 2)).toMatch(/^(XX|YY)$/)
+    // A frame too wide is cut to its cell; one too narrow is padded.
+    expect(plain(shown[0]!).slice(4, 5)).toBe("W")
+    expect(plain(shown[0]!).slice(5, 7)).toMatch(/^(X|Y) $/)
+  }
 })
