@@ -101,7 +101,7 @@ jobs:
         with:
           name: bins-${{ inputs.os }}
           path: bins.tar
-          retention-days: 3
+          retention-days: 1
       - if: inputs.rust
         uses: taiki-e/install-action@v2
         with:
@@ -142,7 +142,7 @@ jobs:
           path: tests/
           # Already zstd.
           compression-level: 0
-          retention-days: 3
+          retention-days: 1
       # Last, so the tests and the rest run even when only a lint fails
       # (they wait for this job, but not for its success).
       - if: ${{ !cancelled() && inputs.rust }}
@@ -197,7 +197,11 @@ jobs:
         run: |
           set -euo pipefail
           if python3 -c "" > /dev/null 2>&1; then py=python3; else py=python; fi
-          mapfile -t shard < <("$py" .github/scripts/shards.py args --plan "$RUNNER_TEMP/tests/shards.json" --shard "$SHARD" | tr -d '\r')
+          # One argument a line (macOS has bash 3: no mapfile).
+          shard=()
+          while IFS= read -r arg; do shard+=("${arg%$'\r'}"); done \
+            < <("$py" .github/scripts/shards.py args --plan "$RUNNER_TEMP/tests/shards.json" --shard "$SHARD")
+          [ "${#shard[@]}" -eq 2 ] || { echo "::error::no arguments for shard $SHARD"; exit 1; }
           echo "Shard $SHARD: ${shard[*]}"
           # Into the checkout, where the build had its target/.
           cargo-nextest nextest run --archive-file "$RUNNER_TEMP/tests/tests.tar.zst" \
