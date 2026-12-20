@@ -120,6 +120,23 @@ FAKE_SERVER = textwrap.dedent(
 )
 
 
+def another_install_meanwhile(state: dict):
+    """Patches ``Home.update_lock`` so that another install has written
+    ``state`` into ``install.json`` by the time the lock is taken (as if
+    it held the lock first), unless there is one already."""
+    real = core.Home.update_lock
+
+    @contextlib.contextmanager
+    def update_lock(home, say, timeout=core.UPDATE_LOCK_TIMEOUT):
+        if not home.state_file.exists():
+            home.path.mkdir(parents=True, exist_ok=True)
+            home.state_file.write_text(json.dumps(state))
+        with real(home, say, timeout):
+            yield
+
+    return unittest.mock.patch.object(core.Home, "update_lock", update_lock)
+
+
 def make_build(folder: Path) -> None:
     """Placeholder files that make ``folder`` a whole build."""
     for exe in ("h7", "h7-server"):
@@ -401,6 +418,32 @@ class InstallTest(Case):
         self.assertIn(f"h7 stop {name}", w.log_lines())
         self.assertTrue(w.h7home.complete(name))
         self.assertEqual(w.in_use(), name)
+
+    def test_a_repair_of_the_version_in_use_stops_the_server_before_it_touches_the_folder(self):
+        w = self.w
+        self.assertEqual(w.install("--no-path"), 0, w.text())
+        name = w.in_use()
+        folder = w.home / "versions" / name
+        (folder / f"h7-server{EXE}").unlink()
+        # The server runs from that folder, and will not stop.
+        w.server.write_text("stuck")
+        self.assertEqual(w.install("--no-path"), 1, w.text())
+        self.assertIn("did not stop within 30 seconds", w.text())
+        # The folder is as it was: nothing was put in place.
+        self.assertEqual(sorted(p.name for p in folder.iterdir()), sorted(["build.json", f"h7{EXE}", "h7pkg", "h7up"]))
+        self.assertEqual(w.in_use(), name)
+        self.assertEqual([p for p in w.versions() if p.startswith(".staging")], [])
+
+    def test_a_source_install_never_takes_over_a_release_install_that_came_first(self):
+        w = self.w
+        theirs = {"mode": "release", "channel": "stable", "current": "0.3.0", "previous": []}
+        with another_install_meanwhile(theirs):
+            self.assertEqual(w.install("--no-path"), 1, w.text())
+        self.assertIn("another install put H7", w.text())
+        self.assertIn("mode 'release'", w.text())
+        self.assertEqual(w.state(), theirs)
+        self.assertNotIn("build", " ".join(w.log_lines()))
+        self.assertFalse((w.home / "versions").exists())
 
     def test_a_dirty_clone_is_built_under_a_name_of_its_own_and_never_reused(self):
         w = self.w
@@ -979,6 +1022,46 @@ class PiecesTest(unittest.TestCase):
         done = system.run([sys.executable, "-c", "print('out'); import sys; sys.exit('err')"], timeout=10)
         self.assertEqual((done.returncode, done.stdout.strip(), done.stderr.strip()), (1, "out", "err"))
 
+    def test_a_timed_run_that_is_interrupted_leaves_no_program_running(self):
+        started = []
+
+        class Interrupted(subprocess.Popen):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                started.append(self)
+
+            def wait(self, timeout=None):
+                if len(started) == 1 and not hasattr(self, "_interrupted"):
+                    self._interrupted = True
+                    raise KeyboardInterrupt
+                return super().wait(timeout)
+
+        system = core.System(dict(os.environ))
+        with unittest.mock.patch.object(core.subprocess, "Popen", Interrupted):
+            with self.assertRaises(KeyboardInterrupt):
+                system.run([sys.executable, "-c", "import time; time.sleep(60)"], timeout=30)
+        self.assertEqual(len(started), 1)
+        self.assertIsNotNone(started[0].poll())
+
+    def test_no_room_for_a_timed_runs_output_is_a_scratch_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = Path(tmp) / "missing"
+            with self.assertRaises(core.ScratchError) as caught:
+                core.System(dict(os.environ)).run([sys.executable, "-c", "pass"], timeout=10, scratch=missing)
+            self.assertIn(str(missing), str(caught.exception))
+            # Made in the folder it is given.
+            seen = []
+            real = tempfile.TemporaryFile
+
+            def temporary_file(*args, **kwargs):
+                seen.append(kwargs.get("dir"))
+                return real(*args, **kwargs)
+
+            with unittest.mock.patch.object(core.tempfile, "TemporaryFile", temporary_file):
+                done = core.System(dict(os.environ)).run([sys.executable, "-c", "print(1)"], timeout=10, scratch=Path(tmp))
+            self.assertEqual((done.returncode, done.stdout.strip()), (0, "1"))
+            self.assertEqual(seen, [Path(tmp), Path(tmp)])
+
     def test_a_bare_program_is_never_taken_from_the_current_folder(self):
         # CreateProcess tries the current folder first: a git.exe or
         # cmd.exe left where `h7 update` runs from ran instead.
@@ -1271,6 +1354,28 @@ class PiecesTest(unittest.TestCase):
                 core.self_test(home, core.State(current="A"), "B", Full({}), lambda _: None)
             self.assertIn("cannot self-test B", str(caught.exception))
             self.assertIn("H7 stays on A", str(caught.exception))
+            self.assertTrue(home.complete("B"))
+
+    def test_no_room_for_the_version_checks_output_keeps_the_build(self):
+        # The system temp folder is full; the version check's output went
+        # there, and the build was taken for broken and deleted.
+        with tempfile.TemporaryDirectory() as tmp:
+            home = core.Home(Path(tmp) / "home")
+            for v in ("A", "B"):
+                home.folder(v).mkdir(parents=True)
+                make_build(home.folder(v))
+            home.link("A")
+
+            class Real(core.System):
+                def tool(self, folder, name):
+                    return [sys.executable, "-c", f"print('{name} x')"]
+
+            full = OSError(errno.ENOSPC, "No space left on device")
+            with unittest.mock.patch.object(core.tempfile, "TemporaryFile", side_effect=full):
+                with self.assertRaises(core.Failure) as caught:
+                    core.self_test(home, core.State(current="A"), "B", Real({}), lambda _: None)
+            self.assertIn("cannot self-test B", str(caught.exception))
+            self.assertIn("No space left", str(caught.exception))
             self.assertTrue(home.complete("B"))
 
     def test_a_new_build_is_renamed_in_once_nothing_holds_it(self):

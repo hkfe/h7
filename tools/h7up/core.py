@@ -152,13 +152,17 @@ class System:
         cwd: Optional[Path] = None,
         timeout: Optional[float] = None,
         env: Optional[dict[str, str]] = None,
+        scratch: Optional[Path] = None,
     ) -> subprocess.CompletedProcess:
         """Runs a program and returns its output (text, both streams).
         ``env`` replaces ``self.env`` for the program (not to find it).
         With a ``timeout`` it raises ``subprocess.TimeoutExpired`` once that
         is over, the program killed: its output then goes to files, not
         pipes, as a program it started that keeps a pipe open would hold
-        ``subprocess.run`` until it exits (on Windows, with no limit)."""
+        ``subprocess.run`` until it exits (on Windows, with no limit).
+        Those files are made in ``scratch`` (else the temp folder); it
+        raises ``ScratchError`` when they cannot be. The program never
+        outlives the call (not even an interrupted one)."""
         program = [find_program(argv[0], self.env), *argv[1:]]
         env = self.env if env is None else env
         if timeout is None:
@@ -174,7 +178,13 @@ class System:
                 errors="replace",
                 creationflags=_no_window(),
             )
-        with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        with contextlib.ExitStack() as files:
+            try:
+                out = files.enter_context(tempfile.TemporaryFile(dir=scratch))
+                err = files.enter_context(tempfile.TemporaryFile(dir=scratch))
+            except OSError as e:
+                where = scratch or tempfile.gettempdir()
+                raise ScratchError(f"cannot write the output of {Path(argv[0]).name} in {where}: {e}") from e
             proc = subprocess.Popen(
                 program,
                 cwd=cwd,
@@ -186,10 +196,12 @@ class System:
             )
             try:
                 proc.wait(timeout)
-            except subprocess.TimeoutExpired:
-                _kill(proc)
-                _reap(proc)
-                raise
+            finally:
+                # Over time, or interrupted (Ctrl+C reaches no windowless
+                # child): it is stopped either way.
+                if proc.poll() is None:
+                    _kill(proc)
+                    _reap(proc)
             text = []
             for f in (out, err):
                 f.seek(0)
@@ -883,14 +895,16 @@ def stop_server(
     home: Home, system: System, say: Say, timeout: float = STOP_TIMEOUT, stopper: Optional[Path] = None
 ) -> None:
     """Stops the H7 server with the installed ``h7 stop`` (or, when the home
-    has none yet, the one in ``stopper``) and waits until it has exited."""
+    has none yet or its folder has no h7, the one in ``stopper``) and waits
+    until it has exited."""
     name = home.in_use()
-    folder = home.folder(name) if name else stopper
+    folders = [f for f in (home.folder(name) if name else None, stopper) if f is not None]
+    folder = next((f for f in folders if (f / ("h7" + EXE)).is_file()), None)
     state = system.server_state(home.path)
     if state == "gone":
         return
     if state == "listening":
-        if folder is None or not (folder / ("h7" + EXE)).is_file():
+        if folder is None:
             raise Failure(
                 "h7-server is running, and the installed h7 that would stop it is missing. "
                 "Stop it with `h7 stop` from the h7 that started it, then try again."
@@ -982,10 +996,13 @@ def self_test(
 def _version_fails(system: System, program: list[str], what: str, tmp: Path) -> Optional[str]:
     """Runs ``<what> --version`` of a build being self-tested, in the
     temporary home (one that does not know --version may start a server,
-    which must not start in the user's home). Returns what went wrong, or
-    None when it said ``<what> <version>``."""
+    which must not start in the user's home), its output written in
+    ``tmp``. Returns what went wrong, or None when it said ``<what>
+    <version>``. Raises ``ScratchError`` when ``tmp`` takes no output."""
     try:
-        done = system.run(program + ["--version"], timeout=SELF_TEST_TIMEOUT, env=system.scratch_env(tmp))
+        done = system.run(
+            program + ["--version"], timeout=SELF_TEST_TIMEOUT, env=system.scratch_env(tmp), scratch=tmp
+        )
     except subprocess.TimeoutExpired:
         return f"`{what} --version` did not answer within {SELF_TEST_TIMEOUT:g} seconds"
     except OSError as e:
@@ -1002,8 +1019,14 @@ def refresh(home: Home, state: State) -> None:
     previous one, and what was built) from ``install.json`` as it is now,
     keeping the rest (how H7 is installed: what the caller set). Called
     under the update lock: another update may have switched since
-    ``state`` was read."""
+    ``state`` was read. Raises ``Failure`` when another install has put H7
+    there another way (from source, from a release) meanwhile."""
     saved = home.load()
+    if saved is not None and saved.mode != state.mode:
+        raise Failure(
+            f"another install put H7 in {home.path} while this one waited ({home.state_file} now says "
+            f"mode {saved.mode!r}, and this one installs mode {state.mode!r}). Nothing was changed."
+        )
     if saved is not None:
         state.current, state.previous = saved.current, saved.previous
         state.version, state.commit, state.dirty = saved.version, saved.commit, saved.dirty
@@ -1015,17 +1038,30 @@ def replaces_in_use(home: Home, state: State, name: str) -> bool:
     return in_use is not None and _same_folder(home.folder(name), home.folder(in_use))
 
 
-def adopt_tested(home: Home, state: State, staged: Path, build: Build, system: System, say: Say) -> tuple[str, bool]:
+def adopt_tested(
+    home: Home,
+    state: State,
+    staged: Path,
+    build: Build,
+    system: System,
+    say: Say,
+    timeout: float = STOP_TIMEOUT,
+    stopper: Optional[Path] = None,
+) -> tuple[str, bool]:
     """Moves a finished build in ``staged`` into ``versions/<name>``
     (``Home.adopt``). When that is the folder of the version in use, which
     a switch to it would not test, it is self-tested in ``staged`` first:
-    one that fails never takes the place of the version in use. Returns
-    its name, and whether it took that place (then pass it to ``switch``
-    as ``fresh``, which stops the server). Under the update lock."""
+    one that fails never takes the place of the version in use. Then the
+    server, which may run from that folder, is stopped (see
+    ``stop_server``; the h7 in ``staged`` stops it when that folder has
+    none) before the folder is replaced: one that does not stop leaves it
+    as it was. Returns its name, and whether it took that place (then pass
+    it to ``switch`` as ``fresh``). Under the update lock."""
     if not replaces_in_use(home, state, build.name):
         return home.adopt(staged, build), False
     home.check_whole(staged)
     self_test(home, state, build.name, system, say, folder=staged)
+    stop_server(home, system, say, timeout, stopper or staged)
     return home.adopt(staged, build), True
 
 

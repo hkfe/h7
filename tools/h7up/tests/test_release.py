@@ -22,7 +22,7 @@ from pathlib import Path
 
 from h7up import cli, core, release
 from h7up.core import EXE, WINDOWS
-from h7up.tests.test_h7up import FAKE_H7, FAKE_SERVER, FakeRegistry, FakeSystem
+from h7up.tests.test_h7up import FAKE_H7, FAKE_SERVER, FakeRegistry, FakeSystem, another_install_meanwhile
 
 TARGET = "x86_64-pc-windows-msvc" if WINDOWS else "x86_64-unknown-linux-gnu"
 PLATFORM = ("Windows", "AMD64") if WINDOWS else ("Linux", "x86_64")
@@ -302,6 +302,35 @@ class ReleaseUpdateTest(ReleaseCase):
         self.assertNotIn("0.2.2", self.versions())
         self.assertEqual(self.server.read_text(), "listening")
 
+    def test_a_release_put_over_the_version_in_use_is_self_tested_first(self):
+        # An interrupted switch: `current` names 0.2.2, install.json still
+        # 0.2.1, and the folder of 0.2.2 is not whole. Its server runs.
+        self.github.publish("0.2.1")
+        self.assertEqual(self.run_update(), 0, self.text())
+        self.system.env["H7_UPDATE_EXE"] = str(self.home / "versions" / "0.2.1" / f"h7{EXE}")
+        folder = self.home / "versions" / "0.2.2"
+        folder.mkdir()
+        (folder / f"h7-server{EXE}").write_text("0.2.2")
+        (self.home / "current").write_text("0.2.2")
+        self.server.write_text("listening")
+        self.log.write_text("")
+        self.github.publish("0.2.2", server="deaf")
+        self.assertEqual(self.run_update(), 1, self.text())
+        self.assertIn("0.2.2 failed its self-test", self.text())
+        self.assertEqual([p.name for p in folder.iterdir()], [f"h7-server{EXE}"])
+        self.assertEqual(self.server.read_text(), "listening")
+        self.assertEqual(self.log_lines(), [])
+        self.github.publish("0.2.2")
+        self.assertEqual(self.run_update(), 0, self.text())
+        self.assertIn("self-testing 0.2.2", self.text())
+        # Stopped once, before the folder was replaced, by the new h7 (the
+        # folder had none).
+        stops = [line for line in self.log_lines() if line.startswith("h7 stop ")]
+        self.assertEqual(len(stops), 1, stops)
+        self.assertNotEqual(stops, ["h7 stop 0.2.2"])
+        self.assertEqual((self.in_use(), self.state()["current"]), ("0.2.2", "0.2.2"))
+        self.assertTrue((folder / f"h7{EXE}").is_file())
+
     def test_adopting_self_tests_even_when_the_unpacked_folder_cannot_be_kept(self):
         self.github.publish("0.2.1", server="deaf")
         self.server.write_text("listening")
@@ -452,11 +481,38 @@ class ReleaseUpdateTest(ReleaseCase):
             return real(releases, channel)
 
         with unittest.mock.patch.object(release.Releases, "latest", latest):
-            self.assertEqual(self.run_update("--channel", "pre"), 0, self.text())
-        self.assertIn("up to date", self.text())
+            self.assertEqual(self.run_update("--channel", "pre"), 1, self.text())
+        # What it found up to date was 0.2.1: it records nothing.
+        self.assertIn("another h7 update changed H7 while this one waited (it now runs 0.2.0", self.text())
         state = self.state()
-        self.assertEqual((state["current"], state["previous"], state["channel"]), ("0.2.0", ["0.2.1"], "pre"))
+        self.assertEqual((state["current"], state["previous"], state["channel"]), ("0.2.0", ["0.2.1"], "stable"))
         self.assertEqual(self.in_use(), "0.2.0")
+
+    def test_switching_channel_never_records_it_over_a_build_another_update_just_installed(self):
+        self.github.publish("0.2.1")
+        self.assertEqual(self.run_update(), 0, self.text())
+        self.system.env["H7_UPDATE_EXE"] = str(self.home / "versions" / "0.2.1" / f"h7{EXE}")
+        self.assertEqual(self.run_update("--channel", "pre"), 0, self.text())
+        self.assertEqual(self.state()["channel"], "pre")
+        self.github.publish("0.3.0-nightly.202612190317", tag="nightly")
+        real = release.Releases.latest
+        others = []
+
+        def latest(releases, channel):
+            # Another h7 update switches to a nightly build while this one
+            # finds the stable channel up to date.
+            if channel == "stable" and not others:
+                others.append(cli.run(["update", "--channel", "nightly"], self.system, lambda _: None, lambda q: False))
+            return real(releases, channel)
+
+        with unittest.mock.patch.object(release.Releases, "latest", latest):
+            self.assertEqual(self.run_update("--channel", "stable"), 1, self.text())
+        self.assertEqual(others, [0])
+        self.assertIn("another h7 update changed H7 while this one waited", self.text())
+        self.assertEqual((self.in_use(), self.state()["channel"]), ("0.3.0-nightly.202612190317", "nightly"))
+        # Asked again, it goes back to the stable release.
+        self.assertEqual(self.run_update("--channel", "stable"), 0, self.text())
+        self.assertEqual((self.in_use(), self.state()["channel"]), ("0.2.1", "stable"))
 
     def test_an_update_that_waited_never_undoes_a_switch_to_another_channel(self):
         self.github.publish("0.2.1")
@@ -691,7 +747,10 @@ class InstallArchiveTest(ReleaseCase):
         shutil.rmtree(folder)
         self.assertEqual(self.install(str(archive), "--no-path"), 0, self.text())
         self.assertIn("self-testing 0.3.0", self.text())
-        self.assertIn("h7 stop 0.3.0", self.log_lines())
+        # Stopped once, before the folder was put back, by the new h7 (the
+        # folder had none).
+        stops = [line for line in self.log_lines() if line.startswith("h7 stop ")]
+        self.assertEqual(len(stops), 1, stops)
         self.assertEqual(self.in_use(), "0.3.0")
 
     def test_a_failed_repair_of_the_version_in_use_puts_nothing_in_its_place(self):
@@ -735,6 +794,16 @@ class InstallArchiveTest(ReleaseCase):
         archive, _ = self.write_archive("0.3.0")
         self.assertEqual(self.install(str(archive)), 1)
         self.assertIn("built from source", self.text())
+        self.assertEqual(self.versions(), [])
+
+    def test_never_takes_over_a_source_install_that_came_first(self):
+        theirs = {"mode": "source", "clone": "/src/h7", "branch": "main", "current": "0.3.0-abc1234", "previous": []}
+        archive, sums = self.write_archive("0.3.0")
+        with another_install_meanwhile(theirs):
+            self.assertEqual(self.install(str(archive), "--sums", str(sums), "--no-path"), 1, self.text())
+        self.assertIn("another install put H7", self.text())
+        self.assertIn("mode 'source'", self.text())
+        self.assertEqual(self.state(), theirs)
         self.assertEqual(self.versions(), [])
 
     def test_channels_it_records(self):

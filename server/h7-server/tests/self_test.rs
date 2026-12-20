@@ -218,13 +218,27 @@ fn h7_update_self_tests_this_server() {
         version.join(format!("h7-server{suffix}")),
     )
     .unwrap();
+    // The rest of a build, which the self-test also checks: an `h7` (a
+    // stand-in that says its version: h7 is another crate's binary) and
+    // the updater.
+    fs::create_dir(version.join("h7up")).unwrap();
+    fs::write(version.join("h7up").join("__main__.py"), "").unwrap();
     let tools = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools");
-    let script = "import sys\n\
-        from pathlib import Path\n\
-        sys.path.insert(0, sys.argv[1])\n\
-        from h7up import core\n\
-        home = core.Home(Path(sys.argv[2]))\n\
-        core.self_test(home, core.State(current='old'), 'new', core.System(), print)\n";
+    let script = r#"
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from h7up import core
+
+class System(core.System):
+    def tool(self, folder, name):
+        if name == "h7":
+            return [sys.executable, "-c", "print('h7 0.0.0')"]
+        return super().tool(folder, name)
+
+home = core.Home(Path(sys.argv[2]))
+core.self_test(home, core.State(current="old"), "new", System(), print)
+"#;
     let out = Command::new(python)
         .arg("-c")
         .arg(script)
