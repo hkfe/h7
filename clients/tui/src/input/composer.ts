@@ -9,14 +9,31 @@ import type { Image } from "./attach"
 /** A placeholder in the text and what it stands for: pasted text or an image. */
 type Chip = { label: string; text?: string; image?: Image }
 
-/** A message kept for recall; `picked`: the `/` menu pick it was sent with. */
-type Sent = { text: string; chips: Chip[]; picked?: string }
+/**
+ * A message kept for recall; `picked`: the `/` menu pick it was sent with;
+ * `draft`: what it was taken or kept from; `kept`: a draft that was not
+ * sent (see `keep`), never trimmed away.
+ */
+type Sent = { text: string; chips: Chip[]; picked?: string; draft?: Draft; kept?: boolean }
 
 /** What the composer holds, to put back later: its text, cursor and chips. */
 export interface Draft {
   text: string
   cursor: number
   pastes: Chip[]
+}
+
+/**
+ * True if `a` and `b` hold the same message: the same text, pasted text
+ * and images. An image is the same only if it is the same attachment: two
+ * screenshots that both show as `[Image #1]` are two messages.
+ */
+export function sameDraft(a: Draft, b: Draft): boolean {
+  if (a === b) return true
+  if (a.text !== b.text) return false
+  const present = (d: Draft) => d.pastes.filter((p) => d.text.includes(p.label))
+  const [x, y] = [present(a), present(b)]
+  return x.length === y.length && x.every((c, i) => c === y[i] || (!c.image && !y[i]!.image && c.label === y[i]!.label && c.text === y[i]!.text))
 }
 
 /** A draft's text with its pasted text put back (an image's `[Image #N]` stays). */
@@ -141,12 +158,15 @@ export class Composer {
    * Takes the message out: its text with pastes put back (an image's
    * `[Image #N]` stays, for Claude to refer to), and its images in the
    * order they appear. It is remembered, chips and all, for recall, with
-   * `picked`, the `/` menu pick it goes with.
+   * `picked`, the `/` menu pick it goes with; `draft`: what `save` took
+   * of it, the one to `keep` if the message is not sent after all.
    */
-  takeMessage(picked?: string): { text: string; images: Image[] } {
+  takeMessage(picked?: string, draft = this.save()): { text: string; images: Image[] } {
     const { text, images } = this.message()
     const present = this.pastes.filter((p) => this._text.includes(p.label))
-    if (text.trim().length > 0) this.remember({ text: this._text, chips: present, picked })
+    // A kept draft sent (recalled with Up): it is a sent message now, not kept twice.
+    this.sent = this.sent.filter((e) => !(e.kept && e.draft && sameDraft(e.draft, draft)))
+    if (text.trim().length > 0) this.remember({ text: this._text, chips: present, picked, draft })
     this._text = ""
     this.cursor = 0
     this.recall = undefined
@@ -155,16 +175,25 @@ export class Composer {
   }
 
   /**
-   * Keeps `draft` for recall, as if sent (once: as the newest if it is
-   * kept already): Up in an empty input brings it back, chips and all.
+   * Keeps `draft`, a message not sent, for recall as the newest (once: the
+   * same message, see `sameDraft`, is not kept twice). Up in an empty input
+   * brings it back, images too, however many are sent after it. A message
+   * being recalled stays in the input, still recalled.
    */
   keep(draft: Draft, picked?: string) {
     if (draft.text.trim().length === 0) return
     const chips = draft.pastes.filter((p) => draft.text.includes(p.label))
-    const same = (e: Sent) => e.text === draft.text && e.chips.length === chips.length && e.chips.every((c, i) => c === chips[i] || (c.label === chips[i]!.label && c.text === chips[i]!.text))
-    this.sent = this.sent.filter((e) => !same(e))
-    this.recall = undefined
-    this.remember({ text: draft.text, chips, picked })
+    const recalled = this.recall === undefined ? undefined : this.sent[this.recall]
+    this.sent = this.sent.filter((e) => !(e.draft && sameDraft(e.draft, draft)))
+    this.remember({ text: draft.text, chips, picked, draft, kept: true })
+    if (!recalled) return
+    const at = this.sent.indexOf(recalled)
+    if (at >= 0) this.recall = at
+    else {
+      // The one recalled is this message: kept now, images and all.
+      this.recall = this.sent.length - 1
+      this.pastes = [...chips]
+    }
   }
 
   /** The `/` menu pick of the sent message recalled and not edited, if any. */
@@ -172,12 +201,24 @@ export class Composer {
     return this.recall === undefined ? undefined : this.sent[this.recall]?.picked
   }
 
-  /** Keeps a sent message for recall: the newest SENT_MAX, only the newest SENT_IMAGES with their images. */
+  /**
+   * Keeps a sent message for recall: the newest SENT_MAX, only the newest
+   * SENT_IMAGES with their images. A draft `keep` kept is the only copy of
+   * its message: it stays whole.
+   */
   private remember(entry: Sent) {
     this.sent.push(entry)
-    if (this.sent.length > SENT_MAX) this.sent.splice(0, this.sent.length - SENT_MAX)
-    const older = this.sent[this.sent.length - 1 - SENT_IMAGES]
-    if (older) older.chips = older.chips.filter((c) => !c.image)
+    const sent = this.sent.filter((e) => !e.kept)
+    if (sent.length > SENT_MAX) {
+      const cut = new Set(sent.slice(0, sent.length - SENT_MAX))
+      this.sent = this.sent.filter((e) => !cut.has(e))
+    }
+    for (const e of sent.slice(0, -SENT_IMAGES)) {
+      if (!e.chips.some((c) => c.image)) continue
+      e.chips = e.chips.filter((c) => !c.image)
+      // Its draft would hold the images too.
+      e.draft = undefined
+    }
   }
 
   /** How many sent messages are kept for recall, and how many of them still hold images. */

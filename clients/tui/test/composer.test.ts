@@ -223,6 +223,33 @@ describe("recall history", () => {
     expect(c.text()).toBe("message 144 [Image #1]")
     expect(c.images()).toEqual([])
   })
+
+  test("a draft kept while a sent message is recalled leaves the recall as it is", () => {
+    const c = new Composer()
+    c.insert("sent")
+    c.takeMessage("status")
+    c.up()
+    c.keep({ text: "not sent", cursor: 8, pastes: [] })
+    expect(c.text()).toBe("sent")
+    expect(c.recalling()).toBe(true)
+    expect(c.draft()).toBeUndefined()
+    expect(c.recalledPick()).toBe("status")
+    c.down()
+    expect(c.text()).toBe("not sent")
+  })
+
+  test("a kept draft is never trimmed away, and keeps its images", () => {
+    const c = new Composer()
+    const image = { media_type: "image/png", data: "AAAA" }
+    c.keep({ text: "[Image #1]", cursor: 10, pastes: [{ label: "[Image #1]", image }] })
+    for (let i = 0; i < 150; i++) {
+      c.insert(`message ${i}`)
+      c.takeMessage()
+    }
+    for (let i = 0; i < 101; i++) c.up()
+    expect(c.text()).toBe("[Image #1]")
+    expect(c.images()).toEqual([image])
+  })
 })
 
 describe("paste detection", () => {

@@ -99,20 +99,23 @@ export interface Label {
   style?: Style
 }
 
-/** What changes in an item as more of it comes. */
+/** What an item is, then `#` and what changes in it as more of it comes. */
 function markOf(item: Item): string {
   switch (item.kind) {
     case "user":
     case "assistant":
     case "thinking":
     case "notice":
-      return `${item.kind}:${item.text.length}`
+      return `${item.kind}#${item.text.length}`
     case "tool":
-      return `tool:${item.tool.id}:${(item.tool.live ?? []).join("\n").length}:${item.tool.result ? 1 : 0}`
+      return `tool:${item.tool.id}#${item.tool.outputs ?? 0}:${item.tool.result ? 1 : 0}`
     default:
-      return item.kind
+      return `${item.kind}#`
   }
 }
+
+/** What an item is, from its mark (see `markOf`). */
+export const markKind = (mark: string) => mark.slice(0, mark.lastIndexOf("#"))
 
 /** A block: one item, or a batch of tools. */
 type Block = { kind: "item"; index: number } | { kind: "batch"; first: number; last: number; closed: boolean }
@@ -178,7 +181,10 @@ export class Transcript {
         break
       case "tool_output": {
         const tool = this.tool(event.id)
-        if (tool) tool.live = [...(tool.live ?? []), ...event.text.replace(/\r/g, "").replace(/\n$/, "").split("\n")].slice(-20)
+        if (tool) {
+          tool.live = [...(tool.live ?? []), ...event.text.replace(/\r/g, "").replace(/\n$/, "").split("\n")].slice(-20)
+          tool.outputs = (tool.outputs ?? 0) + 1
+        }
         break
       }
       case "tool_result": {
@@ -282,13 +288,22 @@ export class Transcript {
   }
 
   /**
-   * The server's items and a mark of the last one: one that differs later
-   * means messages came (a new item, or a reply that went on streaming).
+   * A mark of each of the server's items: one that differs later means
+   * messages came (a new item, a reply that went on streaming, output of
+   * any tool running), or one that is not there now went.
    */
-  mark(): { items: number; last: string } {
-    const server = this.items.filter((item) => !this.own.has(item))
-    const last = server[server.length - 1]
-    return { items: server.length, last: last ? markOf(last) : "" }
+  marks(): string[] {
+    return this.items.filter((item) => !this.own.has(item)).map(markOf)
+  }
+
+  /** Where the server's `n`th item is among all items (the window's own too). */
+  serverAt(n: number): number {
+    let server = 0
+    for (let i = 0; i < this.items.length; i++) {
+      if (this.own.has(this.items[i]!)) continue
+      if (server++ === n) return i
+    }
+    return this.items.length
   }
 
   /** Marks everything finished: streaming text, and tools that will get no result. */

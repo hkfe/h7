@@ -59,3 +59,14 @@ test("wheel movement still easing does not move a position put back", () => {
   expect(scroll.step()).toBe(false)
   expect(scroll.window(100, 20)).toBe(40)
 })
+
+test("a change after the count a position was put back at is new", () => {
+  const scroll = new Scroll()
+  scroll.window(100, 20, 1, 80)
+  scroll.by(-30)
+  const spot = scroll.save()
+  scroll.toBottom()
+  scroll.restore(spot, false, 5)
+  scroll.window(102, 20, 6, 80)
+  expect(scroll.newBelow).toBe(true)
+})

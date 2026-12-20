@@ -4,7 +4,7 @@
 import type { Attached, ChatsChangedMessage, EventMessage, Request, Results, SessionsChangedMessage, UiMessage } from "../connection/client"
 import { Burst, type Input } from "../input/burst"
 import { clipboardImage, filesIn, fuzzy, imageOf, mention, mentionAt, messageTooBig, pastedPath, readImage } from "../input/attach"
-import { Composer, type Draft, draftText } from "../input/composer"
+import { Composer, type Draft, draftText, sameDraft } from "../input/composer"
 import type { Key } from "../input/key"
 import type { Agent, ApproveScope, Chat, Command, Decision, Event, KeyBinding, SessionInfo, Transition, UiPiece } from "../protocol"
 import { Reveal } from "../ui/reveal"
@@ -16,7 +16,7 @@ import { type Line, type Style, pluginStyle, span } from "../view/text"
 import { type ListView, adopt, move as moveList } from "../ui/list"
 import { type FormView, adoptForm, formKey, formPaste } from "../ui/form"
 import { running, toolVerb } from "../view/tools"
-import { folds, type Item, Transcript } from "../view/transcript"
+import { folds, type Item, markKind, Transcript } from "../view/transcript"
 import { GROUPS, filter, origin, parseCommand, query, toClaude } from "./menu"
 import { Picker, chatPicker } from "./picker"
 import { type ApprovalAnswer, approvalOptions } from "../ui/cards"
@@ -93,8 +93,8 @@ type Parked = {
   expanded: Set<number>
   /** The window's own items (notices, help): the server's replay lacks them. */
   own: { after: number; item: Item }[]
-  /** A mark of the server's items when left: another one when shown again means messages came. */
-  mark: { items: number; last: string }
+  /** A mark of each of the server's items when left (see `Transcript.marks`). */
+  marks: string[]
   /** What to call the thread when its draft has to be shown elsewhere. */
   label: string
 }
@@ -288,6 +288,8 @@ export class App {
   private typedAt = Number.NEGATIVE_INFINITY
   /** When the composer came back in front after a card or a popup. */
   private inputFrom = Number.NEGATIVE_INFINITY
+  /** When a thread shown put its draft back in the input, until the user types. */
+  private restoredFrom = Number.NEGATIVE_INFINITY
   /** The key being handled came while the guard held. */
   private held = false
   /** A clipboard image is being read; messages taken from the input so far. */
@@ -423,13 +425,15 @@ export class App {
     this.noteFront()
     const front = this.frontKey
     if (guardedFront(front)) return Math.max(0, Math.max(this.guardFrom, this.typedAt) + GUARD_MS - now)
-    if (front === "input" || front === "edit") return Math.max(0, this.inputFrom + GUARD_MS - now)
+    if (front === "input" || front === "edit") return Math.max(0, Math.max(this.inputFrom, this.restoredFrom) + GUARD_MS - now)
     return 0
   }
 
   /** The user typed: a change to the composer, or a character no card answers to. */
   private typed() {
     this.typedAt = this.now()
+    // The draft put back is seen: what is typed goes with it.
+    this.restoredFrom = Number.NEGATIVE_INFINITY
   }
 
   /** The chat's folder, with the home folder as `~`. */
@@ -1035,7 +1039,8 @@ export class App {
     this.corner.clear()
     this.panels.clear()
     this.expanded.clear()
-    this.scroll.toBottom()
+    // Wheel movement still easing belongs to the chat left.
+    this.scroll.reset()
     this.cost = 0
     this.context = { used: 0, window: 0 }
     this.agents.clear()
@@ -1051,12 +1056,23 @@ export class App {
     const parked = switched?.parked
     this.transcript.putOwn(own ?? parked?.own ?? [])
     if (parked) {
-      this.expanded = parked.expanded
-      const mark = this.transcript.mark()
-      // More items, or the last one grew. A replay shorter than what was
-      // seen live (a thought cut off) is not new.
-      const came = mark.items > parked.mark.items || (mark.items === parked.mark.items && mark.last !== parked.mark.last)
-      this.scroll.restore(parked.scroll, came)
+      const marks = this.transcript.marks()
+      const was = parked.marks
+      // The first item seen that the replay lacks: the server keeps no
+      // thought cut off short. Every one after it moved up a place.
+      const lost = was.findIndex((mark, i) => marks[i] === undefined || markKind(marks[i]!) !== markKind(mark))
+      if (lost === -1) {
+        this.expanded = parked.expanded
+        // More items, or one grew (a reply, any tool's output).
+        const came = marks.length > was.length || was.some((mark, i) => marks[i] !== mark)
+        this.scroll.restore(parked.scroll, came, this.transcript.changes)
+      } else {
+        // Only the items before it are where they were: they stay unfolded,
+        // and the view follows the bottom rather than show another row.
+        const at = this.transcript.serverAt(lost)
+        // A folded batch's key is `batchKey` of its first item.
+        this.expanded = new Set([...parked.expanded].filter((key) => (key >= 0 ? key : -key - 1) < at))
+      }
     }
     if (!session.busy) {
       // A subagent may still ask after the main turn ends, as on
@@ -1093,12 +1109,19 @@ export class App {
    */
   private unpark(from: SessionInfo | undefined, to: string, carry: boolean): { parked?: Parked; stray?: { draft: Draft; label: string; closed: boolean; picked?: string } } {
     this.endEdit()
+    this.restoredFrom = Number.NEGATIVE_INFINITY
     const kept = this.parked.get(to)
     this.parked.delete(to)
+    // A draft put back waits out the guard before Enter sends it: a second
+    // press of the Enter that picked the thread must not send it unseen.
+    const refill = (draft: Draft, picked?: string) => {
+      this.restoreInput(draft, picked)
+      this.restoredFrom = this.now()
+    }
     if (carry || from === undefined) {
       if (!kept?.draft) return {}
       if (this.composer.isEmpty()) {
-        this.restoreInput(kept.draft, kept.picked)
+        refill(kept.draft, kept.picked)
         return {}
       }
       return { stray: { draft: kept.draft, label: kept.label, closed: false, picked: kept.picked } }
@@ -1109,11 +1132,11 @@ export class App {
       scroll: this.scroll.save(),
       expanded: new Set(this.expanded),
       own: this.transcript.ownItems(),
-      mark: this.transcript.mark(),
+      marks: this.transcript.marks(),
       label: label(from),
     }
     if (!this.gone.has(from.session_id)) this.parked.set(from.session_id, left)
-    if (kept?.draft) this.restoreInput(kept.draft, kept.picked)
+    if (kept?.draft) refill(kept.draft, kept.picked)
     else {
       this.composer.clear()
       this.pickedForClaude = undefined
@@ -1228,6 +1251,8 @@ export class App {
       this.commands = commands
       const at = was ? (this.menu() ?? []).findIndex((e) => e.name === was.name && e.source === was.source) : -1
       if (at >= 0) this.menuSelected = at
+      // A draft put back before this list came: its pick is found in this one.
+      this.highlightPick()
       this.changed()
     } catch (error) {
       // Lost with the connection: the list comes again once it is back.
@@ -1773,8 +1798,8 @@ export class App {
     if (this.composer.isEmpty()) this.pickedForClaude = undefined
     const entries = this.menu()
     if (entries && this.menuKey(key, entries)) return
-    // Typing the command's name again undoes a pick.
-    if (entries) this.pickedForClaude = undefined
+    // Typing the command's name again undoes a pick; Ctrl+R and the like do not.
+    if (entries && !key.ctrl && !key.alt) this.pickedForClaude = undefined
     const files = entries ? undefined : this.mentions()
     if (files && this.mentionKey(key, files)) return
     if ((key.ctrl || key.alt) && key.name === "char" && key.char === "v") return this.pasteImage()
@@ -2255,11 +2280,10 @@ export class App {
     }
     const draft = this.composer.save()
     // One kept with nowhere to go and brought back with Up: it goes now.
-    const sending = draftText(draft)
-    this.stray = this.stray.filter((s) => draftText(s.draft) !== sending)
+    this.stray = this.stray.filter((s) => !sameDraft(s.draft, draft))
     // A message recalled with Up goes where it was picked to go.
     if (this.pickedForClaude === undefined) this.pickedForClaude = this.composer.recalledPick()
-    const taken = this.composer.takeMessage(this.editing === undefined ? this.pickedForClaude : undefined)
+    const taken = this.composer.takeMessage(this.editing === undefined ? this.pickedForClaude : undefined, draft)
     this.sends++
     const text = taken.text.trimEnd()
     const images = taken.images
@@ -2330,7 +2354,7 @@ export class App {
     const shown = input ? draftText(input) : ""
     const others = [...this.parked.values()].flatMap((p) => (p.draft ? [{ label: p.label, text: draftText(p.draft) }] : []))
     // A kept draft brought back into the input is printed once.
-    others.push(...this.stray.flatMap((s) => (draftText(s.draft) === shown ? [] : [{ label: s.label, text: draftText(s.draft) }])))
+    others.push(...this.stray.flatMap((s) => (input && sameDraft(s.draft, input) ? [] : [{ label: s.label, text: draftText(s.draft) }])))
     if (others.length === 0) return shown
     const all = shown ? [{ label: this.session ? label(this.session) : "this window", text: shown }, ...others] : others
     return all.map((d) => `[${d.label}]\n${d.text}`).join("\n\n")

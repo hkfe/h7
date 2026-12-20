@@ -8,7 +8,7 @@ import { expect, test } from "bun:test"
 import type { Attached } from "../src/connection/client"
 import type { SessionsChangedMessage } from "../src/connection/client"
 import type { Command, Event, SessionInfo, SessionResult } from "../src/protocol"
-import { App, type Server } from "../src/state/app"
+import { App, GUARD_MS, type Server } from "../src/state/app"
 import { char, ctrl } from "../src/input/key"
 import { press, type, waitFor } from "./helpers"
 
@@ -48,6 +48,8 @@ function fake() {
     { name: "status", description: "A plugin's", source: "script", runs: true },
     { name: "status", description: "Claude's", source: "claude", runs: false },
   ]
+  /** A thread's own command list, in place of `commands`. */
+  const commandsFor: Record<string, Command[]> = {}
   const server: Server = {
     request: ((r: Record<string, unknown> & { type: string }, attached?: Attached) => {
       if (r.type === "session.open") {
@@ -75,6 +77,7 @@ function fake() {
         return new Promise((resolve, reject) => sends.push({ request: r, settle: (error) => (error ? reject(error) : resolve({} as never)) }))
       }
       if (r.type === "ui.load" && hold.holdUi) return new Promise((resolve) => held.ui.push(() => resolve({ pieces: [] } as never)))
+      if (r.type === "commands.list") return Promise.resolve({ commands: commandsFor[r.session_id as string] ?? commands })
       if (r.type === "sessions.list") return Promise.resolve({ sessions: [...opened].filter((id) => !ended.has(id)).map(info) })
       const answers: Record<string, unknown> = { "ui.load": { pieces: [] }, "commands.list": { commands }, "chats.list": { chats: [] } }
       return Promise.resolve(answers[r.type] ?? {})
@@ -90,7 +93,7 @@ function fake() {
   let clock = 1_000_000
   const advance = (ms: number) => void (clock += ms)
   const app = new App(server, { cwd: "/w", version: "0.1.0", now: () => clock, clipboard: async () => undefined })
-  return { app, sends, runs, transcripts, held, hold, end, emit, full, advance }
+  return { app, sends, runs, transcripts, held, hold, end, emit, full, advance, commandsFor }
 }
 
 /** The texts of the notices shown. */
@@ -615,4 +618,182 @@ test("a new chat shown in place of a thread gone on a reconnect keeps the window
   expect(notices(app).some((n) => n.includes("closed thread (/w/s1)") && n.includes("for s1"))).toBe(true)
   press(app, "up")
   expect(app.composer.text()).toBe("for s1")
+})
+
+const png = (data: string) => ({ media_type: "image/png", data })
+
+/** Sends `text` in the shown thread, and the server takes it. */
+async function sent(app: App, sends: ReturnType<typeof fake>["sends"], text: string) {
+  const before = sends.length
+  type(app, text)
+  press(app, "enter")
+  await waitFor(() => sends.length === before + 1, "the send")
+  sends[before]!.settle()
+}
+
+test("a closed thread's draft keeps its screenshot however many messages are sent after it", async () => {
+  const { app, sends, end } = fake()
+  await app.openSession("s1")
+  type(app, "look ")
+  app.composer.attach(png("SHOT"))
+  await app.openSession("s2")
+  end("s1")
+  await waitFor(() => notices(app).some((n) => n.includes("closed thread (/w/s1)")), "the notice")
+  for (let i = 0; i < 6; i++) await sent(app, sends, `m${i}`)
+  for (let i = 0; i < 7; i++) press(app, "up")
+  expect(app.composer.text()).toBe("look [Image #1]")
+  expect(app.composer.images()).toEqual([png("SHOT")])
+})
+
+test("two closed threads' screenshots are two drafts, and sending one keeps the other", async () => {
+  const { app, sends, end } = fake()
+  await app.openSession("s1")
+  app.composer.attach(png("FIRST"))
+  await app.openSession("s3")
+  app.composer.attach(png("SECOND"))
+  await app.openSession("s2")
+  end("s1")
+  end("s3")
+  await waitFor(() => notices(app).filter((n) => n.includes("closed thread")).length === 2, "the notices")
+  press(app, "up")
+  expect(app.composer.images()).toEqual([png("SECOND")])
+  press(app, "up")
+  expect(app.composer.images()).toEqual([png("FIRST")])
+  press(app, "enter")
+  await waitFor(() => sends.length === 1, "the send")
+  expect(sends[0]!.request).toMatchObject({ attachments: [{ kind: "image", ...png("FIRST") }] })
+  expect(app.draft()).toBe("[/w/s3]\n[Image #1]")
+})
+
+test("a failed command picked for Claude goes to Claude when its thread lists other commands than the one shown", async () => {
+  const { app, sends, runs, advance, commandsFor } = fake()
+  commandsFor.s2 = [{ name: "status", description: "A plugin's", source: "script", runs: true }]
+  await app.openSession("s1")
+  await waitFor(() => app.commands.length === 2, "s1's commands")
+  type(app, "/status")
+  press(app, "down")
+  press(app, "enter")
+  await waitFor(() => sends.length === 1, "the send")
+  await app.openSession("s2")
+  await waitFor(() => app.commands.length === 1, "s2's commands")
+  sends[0]!.settle(new Error("connection lost"))
+  await waitFor(() => notices(app).some((n) => n.includes("could not send")), "the failure")
+  await app.openSession("s1")
+  await waitFor(() => app.commands.length === 2, "s1's commands again")
+  expect(app.composer.text()).toBe("/status")
+  advance(GUARD_MS)
+  press(app, "enter")
+  await waitFor(() => sends.length === 2, "the second send")
+  expect(runs).toEqual([])
+})
+
+test("a draft put back when its thread is shown waits out the guard before Enter sends it", async () => {
+  const { app, sends, advance } = fake()
+  await app.openSession("s1")
+  type(app, "not yet")
+  await app.openSession("s2")
+  await app.openSession("s1")
+  expect(app.composer.text()).toBe("not yet")
+  // A second press of the Enter that picked the thread.
+  press(app, "enter")
+  await Bun.sleep(5)
+  expect(sends.length).toBe(0)
+  advance(GUARD_MS)
+  press(app, "enter")
+  await waitFor(() => sends.length === 1, "the send")
+})
+
+test("a thought cut off while a thread was not shown leaves the view at the bottom and only earlier items unfolded", async () => {
+  const { app, transcripts, emit } = fake()
+  transcripts.s1 = Array.from({ length: 5 }, (_, i) => user(`line ${i}`))
+  await app.openSession("s1")
+  emit("s1", { kind: "thinking_delta", text: "hmm" } as Event)
+  emit("s1", user("after it"))
+  app.expanded.add(2)
+  app.expanded.add(6)
+  app.scroll.window(40, 10, app.transcript.changes)
+  app.scroll.by(-5)
+  await app.openSession("s2")
+  // The server keeps no thought cut off short.
+  transcripts.s1 = [...transcripts.s1, user("after it")]
+  await app.openSession("s1")
+  expect([...app.expanded]).toEqual([2])
+  expect(app.scroll.following).toBe(true)
+})
+
+test("output of any tool running while a thread was not shown shows as new below", async () => {
+  const { app, transcripts } = fake()
+  const calls: Event[] = [
+    ...Array.from({ length: 30 }, (_, i) => user(`line ${i}`)),
+    { kind: "tool_call", id: "a", name: "Bash", input: { command: "a" } } as Event,
+    { kind: "tool_call", id: "b", name: "Bash", input: { command: "b" } } as Event,
+  ]
+  transcripts.s1 = calls
+  await app.openSession("s1")
+  app.scroll.window(100, 10, app.transcript.changes)
+  app.scroll.by(-30)
+  await app.openSession("s2")
+  transcripts.s1 = [...calls, { kind: "tool_output", id: "a", text: "more\n" } as Event]
+  await app.openSession("s1")
+  app.scroll.window(101, 10, app.transcript.changes)
+  expect(app.scroll.newBelow).toBe(true)
+})
+
+test("a message that comes between a thread shown again and its first paint shows as new below", async () => {
+  const { app, transcripts, emit } = fake()
+  transcripts.s1 = Array.from({ length: 50 }, (_, i) => user(`line ${i}`))
+  await app.openSession("s1")
+  app.scroll.window(100, 10, app.transcript.changes)
+  app.scroll.by(-30)
+  await app.openSession("s2")
+  await app.openSession("s1")
+  emit("s1", user("just now"))
+  app.scroll.window(102, 10, app.transcript.changes)
+  expect(app.scroll.newBelow).toBe(true)
+})
+
+test("wheel movement still easing does not carry into a thread not shown before", async () => {
+  const { app } = fake()
+  await app.openSession("s1")
+  app.scroll.window(100, 10)
+  app.scroll.ease(-10)
+  expect(app.scroll.easing).toBe(true)
+  await app.openSession("s2")
+  expect(app.scroll.easing).toBe(false)
+})
+
+test("Ctrl+R over a restored Claude command pick keeps the pick with its thread's draft", async () => {
+  const { app, sends, runs, advance } = fake()
+  await app.openSession("s1")
+  await waitFor(() => app.commands.length === 2, "the commands")
+  type(app, "/status")
+  press(app, "down")
+  press(app, "enter")
+  await waitFor(() => sends.length === 1, "the send")
+  sends[0]!.settle(new Error("connection lost"))
+  await waitFor(() => app.composer.text() === "/status", "the draft back")
+  press(app, ctrl("r"))
+  await waitFor(() => app.picker !== undefined, "the chat picker")
+  press(app, "escape")
+  await app.openSession("s2")
+  // The menu's highlight moves back to its first row.
+  type(app, "a")
+  press(app, "backspace")
+  await app.openSession("s1")
+  await waitFor(() => app.composer.text() === "/status", "the draft")
+  advance(GUARD_MS)
+  press(app, "enter")
+  await waitFor(() => sends.length === 2, "the second send")
+  expect(runs).toEqual([])
+})
+
+test("the exit print keeps a closed thread's screenshot that shows as the input's does", async () => {
+  const { app, end } = fake()
+  await app.openSession("s1")
+  app.composer.attach(png("THEIRS"))
+  await app.openSession("s2")
+  end("s1")
+  await waitFor(() => notices(app).some((n) => n.includes("closed thread (/w/s1)")), "the notice")
+  app.composer.attach(png("MINE"))
+  expect(app.draft()).toBe("[/w/s2]\n[Image #1]\n\n[/w/s1]\n[Image #1]")
 })

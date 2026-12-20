@@ -21,6 +21,8 @@ export class Scroll {
   private width: number | undefined
   /** Put back by `restore` and not shown since: a new width makes its row point elsewhere. */
   private restored = false
+  /** The content's change count `restore` was told; later changes are new. */
+  private restoredChanges: number | undefined
   /** Rows were added below while the user looked further up. */
   newBelow = false
   /** The content's change count when last shown (see `window`). */
@@ -52,8 +54,9 @@ export class Scroll {
       // Laid out at another width since: the row saved shows something
       // else now, so the view follows the bottom.
       if (width !== undefined && this.width !== undefined && width !== this.width) this.toBottom()
-      // `restore` said already whether anything came.
-      this.changes = changes
+      // `restore` said already whether anything came up to the count it
+      // was told; what came after it is new.
+      this.changes = this.restoredChanges ?? changes
     }
     if (width !== undefined) this.width = width
     const came = changes === undefined || changes !== this.changes
@@ -125,18 +128,25 @@ export class Scroll {
 
   /**
    * Back to where `save` was, laid out the same way; `came`: messages came
-   * since, which show as new below, as if the user had stayed. Laid out at
-   * another width, it follows the bottom instead.
+   * since, which show as new below, as if the user had stayed; `changes`:
+   * the content's change count then (see `window`). Laid out at another
+   * width, it follows the bottom instead.
    */
-  restore(spot: ScrollSpot, came = false) {
-    this.toBottom()
-    this.pending = 0
+  restore(spot: ScrollSpot, came = false, changes?: number) {
+    this.reset()
     if (spot.top === undefined) return
+    this.restoredChanges = changes
     this.top = spot.top
     this.total = spot.total
     this.width = spot.width
     this.newBelow = spot.newBelow || came
     this.restored = true
+  }
+
+  /** Follows the bottom, with no wheel movement left to ease (another chat shown). */
+  reset() {
+    this.toBottom()
+    this.pending = 0
   }
 
   toBottom() {

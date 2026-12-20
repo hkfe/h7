@@ -37,8 +37,9 @@ export interface Tool {
   /** When it started and finished, when seen live. */
   started?: number
   finished?: number
-  /** Output while it runs, line by line. */
+  /** Output while it runs, line by line (the last 20), and how many times it came. */
   live?: string[]
+  outputs?: number
   /** An Edit's or MultiEdit's first line, per edit: found once, when its result came. */
   starts?: number[]
 }

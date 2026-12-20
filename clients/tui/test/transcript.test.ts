@@ -585,3 +585,12 @@ describe("markdown tables", () => {
     expect(markdownLines("a | b", 40).map((l) => plain(l))).toEqual(["a | b"])
   })
 })
+
+test("a tool's mark changes with each output, past the 20 lines it shows", () => {
+  const t = new Transcript()
+  t.apply({ kind: "tool_call", id: "1", name: "Bash", input: { command: "watch" } })
+  for (let i = 0; i < 25; i++) t.apply({ kind: "tool_output", id: "1", text: "tick\n" })
+  const before = t.marks()
+  t.apply({ kind: "tool_output", id: "1", text: "tick\n" })
+  expect(t.marks()).not.toEqual(before)
+})
