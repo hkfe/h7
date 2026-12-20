@@ -53,8 +53,8 @@ pub fn setting(home: &Path, key: &str) -> Option<toml::Value> {
 }
 
 /// Like [`setting`], for keys that grant something (`plugins.allowed`,
-/// `[approvals] allow`): while the file cannot be read, nothing, so a grant
-/// removed in a save H7 cannot read is not kept.
+/// `[approvals] allow`, `[hooks] enabled`): while the file cannot be read,
+/// nothing, so a grant removed in a save H7 cannot read is not kept.
 fn grant_setting(home: &Path, key: &str) -> Option<toml::Value> {
     lookup(&config_table(home, false)?, key)
 }
@@ -97,8 +97,9 @@ fn config_table(home: &Path, keep_unreadable: bool) -> Option<toml::Table> {
 /// Whether config.toml's `[hooks] enabled` is true: new `claude`
 /// processes register Claude's hooks and tell plugins about each call.
 /// Off by default: the CLI's hook protocol is not a public contract.
+/// Off too while the file cannot be read, like a grant.
 pub fn hooks_enabled(home: &Path) -> bool {
-    setting(home, "hooks.enabled").and_then(|v| v.as_bool()) == Some(true)
+    grant_setting(home, "hooks.enabled").and_then(|v| v.as_bool()) == Some(true)
 }
 
 /// Whether config.toml's `[plugins.allowed]` lets `plugin` have `permission`.
@@ -1254,18 +1255,21 @@ mod tests {
         let config = home.join("config.toml");
         fs::write(
             &config,
-            "[plugins.allowed]\nx = [\"model\"]\n[approvals]\nallow = [\"Bash(cargo test)\"]\n",
+            "[plugins.allowed]\nx = [\"model\"]\n[approvals]\nallow = [\"Bash(cargo test)\"]\n\
+             [hooks]\nenabled = true\n",
         )
         .unwrap();
         assert!(allowed(home, "x", "model"));
         assert_eq!(config_allow(home).0, vec![cargo_test()]);
-        // Both grants removed, saved as UTF-16 (Windows PowerShell).
+        assert!(hooks_enabled(home));
+        // All grants removed, saved as UTF-16 (Windows PowerShell).
         let utf16: Vec<u8> = (b"\xff\xfe".iter().copied())
             .chain("model = 'opus'\n".encode_utf16().flat_map(u16::to_le_bytes))
             .collect();
         fs::write(&config, utf16).unwrap();
         assert!(!allowed(home, "x", "model"));
         assert_eq!(config_allow(home), (vec![], vec![]));
+        assert!(!hooks_enabled(home));
     }
 
     #[test]
