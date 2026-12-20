@@ -269,6 +269,16 @@ fn load(out: &mut String, table: &Table, found: &Found) {
         out.push_str("\n[load]\n# approvals.narrow forces eager loading: keep it\neager = true\n");
         return;
     }
+    // Lasting calls are refused while a lazy plugin loads: such a plugin
+    // stays eager.
+    if !found.lasting.is_empty() {
+        let calls = found.lasting.iter().copied().collect::<Vec<_>>().join(", ");
+        let _ = write!(
+            out,
+            "\n[load]\n# {calls}: lasting calls, refused while a lazy plugin loads: keep eager\neager = true\n"
+        );
+        return;
+    }
     if schema < 2 || !lazy {
         let _ = write!(
             out,
@@ -914,6 +924,25 @@ mod tests {
         assert!(out.contains("eager = true"), "{out}");
         assert!(
             !out.contains("eager = false") && !out.contains("drop eager"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_lazy_plugin_with_lasting_calls_stays_eager() {
+        let src = "schema = 2\nname = \"d\"\n[load]\nlazy = true\nevents = [\"turn_ended\"]\n";
+        let table: Table = src.parse().unwrap();
+        let found = Found {
+            lasting: BTreeSet::from(["Input:Idle", "UI:SetWorkingWords"]),
+            ..Found::default()
+        };
+        let out = rewrite(&table, &found).unwrap();
+        assert!(
+            out.contains("\n[load]\n# Input:Idle, UI:SetWorkingWords: lasting calls, refused while a lazy plugin loads: keep eager\neager = true\n"),
+            "{out}"
+        );
+        assert!(
+            !out.contains("eager = false") && !out.contains("\non = "),
             "{out}"
         );
     }

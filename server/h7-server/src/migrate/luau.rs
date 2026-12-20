@@ -73,6 +73,9 @@ pub struct Found {
     pub segments: usize,
     /// `init.luau` returns a value: v1 shared it with other plugins.
     pub exports: bool,
+    /// Lasting calls made (`Input:Idle`, `Theme:Register`...): v2
+    /// refuses them while a lazy plugin loads (spec §7.3).
+    pub lasting: BTreeSet<&'static str>,
 }
 
 impl Found {
@@ -92,6 +95,7 @@ impl Found {
         self.programs.extend(other.programs);
         self.segments += other.segments;
         self.exports |= other.exports;
+        self.lasting.extend(other.lasting);
     }
 }
 
@@ -255,6 +259,8 @@ const MOTION_FIELDS: &[(&str, &str)] = &[
     ("presets", "Presets"),
     ("fps", "Fps"),
 ];
+
+const WORKING_FIELDS: &[(&str, &str)] = &[("every_ms", "EveryMs"), ("style", "Anim")];
 
 /// What a v1 Net response read becomes.
 const RESPONSE: &str = "a Future of a Response: add :Await() (v1 :await()) and read Status, Headers, Body and :Json() (v1 status, headers, body, url, json)";
@@ -770,10 +776,12 @@ impl Rewrite<'_> {
             ("motion", Some(call)) => {
                 self.use_service("Theme");
                 self.need_scope("theme", "define");
+                self.found.lasting.insert("Theme:SetMotion");
                 let local = self.local("Theme");
                 self.edit(chain.start, callee_end, format!("{local}:SetMotion"));
                 self.spec_table(chain, call.args.first(), MOTION_FIELDS, String::new(), &[]);
             }
+            ("working_words", Some(call)) => self.working_words(chain, call, callee_end),
             (p, Some(call)) if renamed(p).is_some() => {
                 let (service, method) = renamed(p).unwrap_or_default();
                 self.use_service(service);
@@ -838,10 +846,34 @@ impl Rewrite<'_> {
         }
     }
 
+    /// `h7.working_words(words, { every_ms, style })` ->
+    /// `UI:SetWorkingWords(words, { EveryMs, Anim })`.
+    fn working_words(&mut self, chain: &Chain, call: &CallArgs, callee_end: usize) {
+        self.use_service("UI");
+        self.found.lasting.insert("UI:SetWorkingWords");
+        let local = self.local("UI");
+        self.edit(chain.start, callee_end, format!("{local}:SetWorkingWords"));
+        let Some(opts) = call.args.get(1) else {
+            return;
+        };
+        if self.text(opts.start, opts.end).trim() == "nil" {
+            return;
+        }
+        let style = matches!(&opts.kind, ArgKind::Table(t)
+            if t.iter().any(|f| f.key.as_ref().is_some_and(|k| k.0 == "style")));
+        let todo = if style {
+            "v1 style is Anim now: a v2 motion Preset name; check the value".to_string()
+        } else {
+            String::new()
+        };
+        self.spec_table(chain, Some(opts), WORKING_FIELDS, todo, &[]);
+    }
+
     /// `h7.theme(name, colours)` -> `Theme:Register(name, colours)`.
     fn theme(&mut self, chain: &Chain, call: &CallArgs, callee_end: usize) {
         self.use_service("Theme");
         self.need_scope("theme", "define");
+        self.found.lasting.insert("Theme:Register");
         let local = self.local("Theme");
         self.edit(chain.start, callee_end, format!("{local}:Register"));
         if let Some(palette) = call.args.get(1) {
@@ -1449,6 +1481,7 @@ impl Rewrite<'_> {
             return;
         };
         self.use_service("Input");
+        self.found.lasting.insert("Input:Idle");
         if let Some(opts) = opts {
             self.edit(run.end, opts.end, "");
         }
@@ -1555,6 +1588,13 @@ impl Rewrite<'_> {
 
     /// A read of this plugin's setting `key`, from `start` to `end`.
     fn setting(&mut self, start: usize, end: usize, key: &str) {
+        if assigned(&self.src[end.min(self.src.len())..]) {
+            self.todo(
+                start,
+                format!("h7.settings.{key} is assigned: v2 settings are read-only to the plugin (Settings:<Getter>(\"{key}\"):Get() reads one); keep the value in a local"),
+            );
+            return;
+        }
         let Some(setting) = self.plugin.settings.get(key).cloned() else {
             self.todo(
                 start,
@@ -2026,6 +2066,7 @@ impl Rewrite<'_> {
             _ => {}
         }
         self.found.segments += 1;
+        self.found.lasting.insert("UI:Segment");
         let id = match self.plugin.segments + self.found.segments {
             1 => self.plugin.name.clone(),
             n => format!("{}-{n}", self.plugin.name),
@@ -2248,12 +2289,25 @@ fn long_bracket(line: &str) -> bool {
         .is_some_and(|rest| rest.trim_start_matches('=').starts_with('['))
 }
 
+/// Whether `rest`, the text after an expression, assigns to it: `=` (not
+/// `==`) or a compound `+=`, `..=`...
+fn assigned(rest: &str) -> bool {
+    let rest = rest.trim_start();
+    let op = rest
+        .strip_prefix("..")
+        .or_else(|| rest.strip_prefix("//"))
+        .or_else(|| rest.strip_prefix(['+', '-', '*', '/', '%', '^']))
+        .unwrap_or(rest);
+    op.starts_with('=') && !op.starts_with("==")
+}
+
 fn ctx_hint(field: &str) -> &'static str {
     match field {
         "status" => {
             "make a UI:Segment{Bar = \"status\" (or \"top\"), Render = ...} with UI.Text spans and bind values"
         }
-        "list" | "popup" | "screen" | "pick" | "row" | "close" | "size" => {
+        "size" => "read inv.Window.Size:Get() ({ Columns, Rows })",
+        "list" | "popup" | "screen" | "pick" | "row" | "close" => {
             "rebuild it as a UI:Float or UI:Screen with UI.Table, columns copied over"
         }
         "label" => "use a label decoration",
@@ -2993,6 +3047,56 @@ mod tests {
         assert!(!out.contains("raw colour"), "{out}");
         assert!(out.contains("local Theme = h7:GetService(\"Theme\")"));
         assert!(found.scopes["theme"].contains("define"));
+    }
+
+    #[test]
+    fn working_words_become_ui_set_working_words() {
+        let (out, found) =
+            run("h7.working_words(w, { every_ms = 900, style = s })\nh7.working_words(w)\n");
+        assert!(
+            out.contains("UI:SetWorkingWords(w, { EveryMs = 900, Anim = s })"),
+            "{out}"
+        );
+        assert!(out.contains("UI:SetWorkingWords(w)\n"), "{out}");
+        assert!(out.contains("v1 style is Anim now"), "{out}");
+        assert!(!out.contains("no mechanical v2 equivalent"), "{out}");
+        assert!(found.services.contains("ui"));
+        assert!(found.lasting.contains("UI:SetWorkingWords"));
+    }
+
+    #[test]
+    fn lasting_calls_are_recorded() {
+        let (_, found) = run("h7.theme(\"e\", {})\nh7.motion({ fps = 60 })\n\
+             h7.key(\"idle\", \"rest\", function() end, { after_ms = 5000 })\n");
+        assert_eq!(
+            found.lasting,
+            BTreeSet::from(["Input:Idle", "Theme:Register", "Theme:SetMotion"])
+        );
+        let (_, found) = run("h7.key(\"ctrl+t\", \"plan\", function() end)\n");
+        assert!(found.lasting.is_empty());
+    }
+
+    #[test]
+    fn an_assigned_setting_is_left_with_a_todo() {
+        let (out, _) = run(
+            "h7.settings.every = 5\nh7.settings.every ..= \"x\"\nlocal same = h7.settings.every == 5\n",
+        );
+        assert!(out.contains("h7.settings.every = 5\n"), "{out}");
+        assert!(out.contains("h7.settings.every ..= \"x\"\n"), "{out}");
+        assert!(out.contains("h7.settings.every is assigned"), "{out}");
+        assert!(
+            out.contains("local same = Settings:Number(\"every\"):Get() == 5"),
+            "{out}"
+        );
+        parse(&out).unwrap();
+    }
+
+    #[test]
+    fn ctx_size_reads_the_window_size() {
+        assert_eq!(
+            ctx_hint("size"),
+            "read inv.Window.Size:Get() ({ Columns, Rows })"
+        );
     }
 
     #[test]
