@@ -236,13 +236,17 @@ fn check_schema(tool: &ToolDecl) -> Result<(), DeclareError> {
     Ok(())
 }
 
-/// What MCP itself asks of `inputSchema`, beyond JSON Schema: a string
-/// `$schema`, and an object (not `true` or `false`) for each property.
+/// What MCP and the Messages API ask of `inputSchema`, beyond JSON
+/// Schema: a string `$schema`, an object (not `true` or `false`) for each
+/// property, and no `anyOf`, `oneOf` or `allOf` at the root.
 fn envelope_ok(schema: &Value) -> bool {
     let Some(object) = schema.as_object() else {
         return false;
     };
-    object.get("$schema").is_none_or(Value::is_string)
+    !["anyOf", "oneOf", "allOf"]
+        .iter()
+        .any(|key| object.contains_key(*key))
+        && object.get("$schema").is_none_or(Value::is_string)
         && object.get("properties").is_none_or(|p| {
             p.as_object()
                 .is_some_and(|m| m.values().all(Value::is_object))
@@ -269,8 +273,8 @@ impl std::io::Write for SizeLimit {
     }
 }
 
-/// Whether `schema` uses the keywords Claude reads correctly, at every
-/// depth. Keywords not listed here are left alone.
+/// Whether `schema` uses the 2020-12 keywords correctly, at every depth.
+/// Keywords not in 2020-12 or older drafts are left alone.
 fn schema_ok(schema: &Value, depth: usize) -> bool {
     if depth > MAX_DEPTH {
         return false;
@@ -315,7 +319,14 @@ fn schema_ok(schema: &Value, depth: usize) -> bool {
             .as_object()
             .is_some_and(|m| m.values().all(|v| distinct_strings(v) || sub(v))),
         "enum" => value.is_array(),
-        "title" | "description" | "pattern" | "format" | "$ref" | "$schema" => value.is_string(),
+        "title" | "description" | "pattern" | "format" | "$ref" | "$schema" | "$id" | "$anchor"
+        | "$dynamicRef" | "$dynamicAnchor" | "$comment" | "contentEncoding"
+        | "contentMediaType" => value.is_string(),
+        "readOnly" | "writeOnly" | "deprecated" => value.is_boolean(),
+        "examples" => value.is_array(),
+        "$vocabulary" => value
+            .as_object()
+            .is_some_and(|m| m.values().all(Value::is_boolean)),
         "minimum" | "maximum" | "exclusiveMinimum" | "exclusiveMaximum" => value.is_number(),
         "multipleOf" => value.as_f64().is_some_and(|n| n > 0.0),
         "minLength" | "maxLength" | "minItems" | "maxItems" | "minProperties" | "maxProperties"
@@ -528,6 +539,13 @@ mod tests {
             json!({"type": "object", "properties": {"l": {"type": "array", "items": [{"type": "string"}]}}}),
             json!({"type": "object", "properties": {"n": {"type": "number", "multipleOf": 0}}}),
             json!({"type": "object", "properties": {"n": {"type": "number", "multipleOf": -2}}}),
+            json!({"type": "object", "anyOf": [{"required": ["path"]}]}),
+            json!({"type": "object", "oneOf": [{"required": ["path"]}]}),
+            json!({"type": "object", "allOf": [{"required": ["path"]}]}),
+            json!({"type": "object", "$id": 7}),
+            json!({"type": "object", "properties": {"path": {"readOnly": "yes"}}}),
+            json!({"type": "object", "properties": {"path": {"deprecated": 1}}}),
+            json!({"type": "object", "properties": {"path": {"examples": "a"}}}),
         ] {
             let mut bad = tool("read");
             bad.input_schema = schema.clone();

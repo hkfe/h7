@@ -304,6 +304,18 @@ fn h7s_server_goes_only_to_a_claude_that_takes_mcp_config() {
 }
 
 #[test]
+fn a_claude_that_could_not_run_is_asked_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let later = dir
+        .path()
+        .join(format!("later-claude{}", std::env::consts::EXE_SUFFIX));
+    // Not there yet: no answer, so nothing is kept.
+    assert!(!h7_claude::launch::takes_mcp_config(&later));
+    std::fs::copy(fake_claude(), &later).unwrap();
+    assert!(h7_claude::launch::takes_mcp_config(&later));
+}
+
+#[test]
 fn a_claude_that_stops_reading_never_blocks_the_writer_and_is_stopped() {
     let dir = chat_dir("text.jsonl");
     std::fs::write(dir.path().join("fake-claude.stall"), "").unwrap();

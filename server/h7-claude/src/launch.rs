@@ -3,7 +3,7 @@
 //! The server writes the config file (see `h7-server`'s `mcp::config`);
 //! this module says what goes in it, and how `claude` is told about it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -30,10 +30,12 @@ pub fn mcp_config(server: &McpServer) -> Value {
 }
 
 /// Whether the `claude` at `program` takes `--mcp-config`, from its
-/// `--help` (the drift job watches the flag too). Asked once per program
-/// while the server runs.
+/// `--help`. The flag is not watched by the drift job yet: M7.1 records a
+/// real MCP fixture. Only an answer is kept for the server's life; a
+/// `claude` that could not be run or did not answer is asked again.
 pub fn takes_mcp_config(program: &Path) -> bool {
     static ASKED: Mutex<BTreeMap<PathBuf, bool>> = Mutex::new(BTreeMap::new());
+    static TOLD: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
     let known = ASKED
         .lock()
         .ok()
@@ -42,9 +44,26 @@ pub fn takes_mcp_config(program: &Path) -> bool {
         return known;
     }
     // Not under the lock: `--help` can take seconds.
-    let takes = crate::process::help_has(program, "--mcp-config");
-    if let Ok(mut asked) = ASKED.lock() {
-        asked.insert(program.to_path_buf(), takes);
+    let answer = crate::process::help_answer(program, "--mcp-config");
+    if let (Some(takes), Ok(mut asked)) = (answer, ASKED.lock()) {
+        // A concurrent probe's answer is as good as this one.
+        asked.entry(program.to_path_buf()).or_insert(takes);
+    }
+    let takes = answer.unwrap_or(false);
+    // Said once per program, not on every launch.
+    if !takes
+        && TOLD
+            .lock()
+            .is_ok_and(|mut told| told.insert(program.to_path_buf()))
+    {
+        let why = match answer {
+            Some(_) => "its --help does not list --mcp-config",
+            None => "its --help did not answer",
+        };
+        crate::log(&format!(
+            "h7-claude: H7's tools are off for {}: {why}",
+            program.display()
+        ));
     }
     takes
 }

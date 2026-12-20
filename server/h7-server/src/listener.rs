@@ -170,8 +170,27 @@ mod windows {
             format!("D:P(A;OICI;FA;;;{sid})(A;OICI;FA;;;SY)")
         }
 
-        fn wide(path: &Path) -> Vec<u16> {
-            path.as_os_str().encode_wide().chain(Some(0)).collect()
+        /// `path` for the wide Windows calls, NUL-terminated. Unlike
+        /// `std::fs`, they take a path over `MAX_PATH` only in the
+        /// verbatim `\\?\` form, so every path gets it.
+        fn wide(path: &Path) -> io::Result<Vec<u16>> {
+            let full: Vec<u16> = std::path::absolute(path)?
+                .as_os_str()
+                .encode_wide()
+                .collect();
+            let starts = |prefix: &str| full.iter().copied().take(4).eq(prefix.encode_utf16());
+            let (prefix, rest): (&str, &[u16]) = if starts(r"\\?\") || starts(r"\\.\") {
+                ("", &full)
+            } else if full.starts_with(&[u16::from(b'\\'), u16::from(b'\\')]) {
+                // `\\server\share` becomes `\\?\UNC\server\share`.
+                (r"\\?\UNC", &full[1..])
+            } else {
+                (r"\\?\", &full)
+            };
+            let mut name: Vec<u16> = prefix.encode_utf16().collect();
+            name.extend_from_slice(rest);
+            name.push(0);
+            Ok(name)
         }
 
         /// Gives the folder at `path` a protected DACL for this user and
@@ -179,7 +198,7 @@ mod windows {
         /// does on Unix.
         pub fn own_folder(path: &Path) -> io::Result<()> {
             let descriptor = Descriptor::from_sddl(&owner_only_folder_sddl(&current_user_sid()?))?;
-            let name = wide(path);
+            let name = wide(path)?;
             // SAFETY: `descriptor` is valid and outlives both calls, which
             // only read it; `name` is NUL-terminated.
             unsafe {
@@ -215,7 +234,7 @@ mod windows {
                 current_user_sid()?
             ))?;
             let attributes = descriptor.attributes();
-            let name = wide(path);
+            let name = wide(path)?;
             // SAFETY: `name` is NUL-terminated; `attributes` points at
             // `descriptor`, which outlives the call. A good handle is
             // owned by the returned `File`.

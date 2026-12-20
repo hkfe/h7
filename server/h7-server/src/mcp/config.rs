@@ -305,6 +305,19 @@ mod tests {
         assert!(dir.join("notes.txt").exists());
     }
 
+    #[test]
+    fn a_long_home_still_gets_its_file() {
+        let home = tempfile::tempdir().unwrap();
+        // Over Windows' 260-character MAX_PATH with the file's name.
+        let long = home.path().join("h".repeat(100)).join("o".repeat(100));
+        let dir = long.join("run").join("mcp");
+        let launch = McpLaunch::prepare(&at(&dir), &Tokens::new(), "t1").unwrap();
+        let file = launch.server().config_file.clone().unwrap();
+        assert!(file.as_os_str().len() > 260, "{}", file.display());
+        let config: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        assert!(config["mcpServers"]["h7"].is_object());
+    }
+
     #[cfg(windows)]
     #[test]
     fn the_file_and_its_folder_are_for_their_owner_only() {

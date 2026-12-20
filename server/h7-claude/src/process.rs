@@ -605,6 +605,12 @@ fn drain_stderr(
 /// how H7 learns what this CLI can do. False if it cannot be run, or does
 /// not answer in 10 seconds.
 pub fn help_has(program: &Path, flag: &str) -> bool {
+    help_answer(program, flag).unwrap_or(false)
+}
+
+/// Like [`help_has`], but `None` when `--help` gave no answer: it could
+/// not be run, or did not answer in 10 seconds.
+pub(crate) fn help_answer(program: &Path, flag: &str) -> Option<bool> {
     let mut command = Command::new(program);
     command
         .arg("--help")
@@ -615,7 +621,7 @@ pub fn help_has(program: &Path, flag: &str) -> bool {
     hide_console(&mut command);
     tree::own_group(&mut command);
     let Ok(mut child) = command.spawn() else {
-        return false;
+        return None;
     };
     // A `.cmd` shim's node, and whatever it starts, go with it.
     let tree = Tree::of(&child);
@@ -623,7 +629,7 @@ pub fn help_has(program: &Path, flag: &str) -> bool {
         tree.kill();
         let _ = child.kill();
         let _ = child.wait();
-        return false;
+        return None;
     };
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
@@ -631,12 +637,15 @@ pub fn help_has(program: &Path, flag: &str) -> bool {
         let _ = stdout.read_to_string(&mut text);
         let _ = tx.send(text);
     });
-    let text = rx.recv_timeout(Duration::from_secs(10)).unwrap_or_default();
+    let text = rx.recv_timeout(Duration::from_secs(10)).ok();
     tree.kill();
     let _ = child.kill();
     let _ = child.wait();
-    text.split(|c: char| c.is_whitespace() || c == ',')
-        .any(|word| word == flag)
+    let text = text?;
+    Some(
+        text.split(|c: char| c.is_whitespace() || c == ',')
+            .any(|word| word == flag),
+    )
 }
 
 pub(crate) use h7_backend::proc::hide_console;
