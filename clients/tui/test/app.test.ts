@@ -510,6 +510,30 @@ test("messages waiting for a thread that was replaced come back in the new one",
   await waitFor(() => w.app.composer.text() === (back === "one" ? "two" : "one"), "the other message back")
 })
 
+// R5 round 3 (minor): a send still on its way when its thread was replaced
+// came back twice: once with the thread, once from its own failure.
+test("a send on its way when its thread is replaced comes back once", async () => {
+  w = await world()
+  const first = w.app.session!.session_id
+  w.server.slow.set("session.send", 200)
+  type(w.app, "two")
+  press(w.app, "enter")
+  await waitFor(() => sent(w, "session.send").length === 1, "the slow send")
+  w.server.slow.delete("session.send")
+  w.server.forget(first)
+  type(w.app, "one")
+  press(w.app, "enter")
+  await waitFor(() => w.app.session?.session_id !== first, "the new thread")
+  await Bun.sleep(400)
+  const back: string[] = []
+  for (let i = 0; i < 4 && !w.app.composer.isEmpty(); i++) {
+    back.push(w.app.composer.text())
+    press(w.app, "enter")
+    await Bun.sleep(150)
+  }
+  expect(back.sort()).toEqual(["one", "two"])
+})
+
 // R5 round 5: Ctrl+C cleared a message given back but kept its send_id:
 // typed again, it went as the old one.
 test("a message given back and cleared with Ctrl+C goes with a new send_id", async () => {

@@ -187,9 +187,11 @@ type Restored = Unsent & { text: string; images: string[] }
  * A message the server took that Claude may not have yet (see
  * `App.unconfirmed`), from the moment it is sent: `pending` until the
  * reply says `sending` or `queued`. `started`: its `user` event came (its
- * turn started); `ended`: Claude stopped before the reply came.
+ * turn started); `ended`: Claude stopped before the reply came;
+ * `movedOn`: its thread was replaced, and it waits in the new one (see
+ * `App.replaced`), so its send's reply or failure does nothing more.
  */
-type Unconfirmed = Unsent & { sendId: string; state: "pending" | "sending" | "queued"; started?: boolean; ended?: boolean }
+type Unconfirmed = Unsent & { sendId: string; state: "pending" | "sending" | "queued"; started?: boolean; ended?: boolean; movedOn?: boolean }
 
 export class App {
   readonly cwd: string
@@ -2181,6 +2183,7 @@ export class App {
     const sendId = reused ?? crypto.randomUUID()
     const unsent = { session: session.session_id, draft }
     let sending = false
+    let entry: Unconfirmed | undefined
     void (async () => {
       try {
         if (command) {
@@ -2205,7 +2208,7 @@ export class App {
         }
         const attachments = images.map((image) => ({ kind: "image" as const, ...image }))
         sending = true
-        if (this.session?.session_id === session.session_id) this.unconfirmed.push({ ...unsent, sendId, state: "pending" })
+        if (this.session?.session_id === session.session_id) this.unconfirmed.push((entry = { ...unsent, sendId, state: "pending" }))
         const result = await this.server.request({
           type: "session.send",
           session_id: session.session_id,
@@ -2214,6 +2217,8 @@ export class App {
           send_id: sendId,
         })
         const followed = this.unfollow(sendId)
+        // Its thread was replaced meanwhile: it waits in the new one already.
+        if (entry?.movedOn) return
         const duplicate = "duplicate" in result && result.duplicate === true
         const state = "state" in result ? result.state : undefined
         const later = (now: boolean) => (now ? "" : " (it comes back once you send what is in the input)")
@@ -2252,6 +2257,8 @@ export class App {
         // message, images too, waits in the input; if something else is
         // there now, once it is empty.
         const movedOn = await this.failed("could not send", error, session.session_id)
+        // Its thread was replaced first: it waits in the new one already.
+        if (entry?.movedOn) return
         // Its thread is gone: it goes with the window to the new one.
         const owner = movedOn ? (this.session?.session_id ?? session.session_id) : session.session_id
         // Sent again as it was, in its thread, it keeps its id: the one it
@@ -2276,6 +2283,7 @@ export class App {
     const lost = [...this.left, ...this.unconfirmed].filter((u) => u.session === gone)
     this.left = this.left.filter((u) => u.session !== gone)
     this.unconfirmed = this.unconfirmed.filter((u) => u.session !== gone)
+    for (const u of lost) u.movedOn = true
     this.waiting.push(...lost.map((u) => ({ session: now, draft: u.draft })))
     if (lost.length > 0) this.showToast("A message on its way when its thread closed may not have reached Claude: check before sending it again")
     this.bringBack(now)
@@ -2293,13 +2301,20 @@ export class App {
    * each message on its way, as if heard live. One whose turn started
    * and ended is with Claude, and so is one queued whose turn started;
    * one whose turn Claude then stopped comes back, with its id. One the
-   * transcript does not show stays followed: sent again, the server says
-   * what became of it.
+   * transcript does not show (a server that restarted keeps no `send_id`
+   * in it) comes back now, with its id: sent again, the server says what
+   * became of it. One with no reply yet: the reply says (see `send`).
    */
   private reconcile(transcript: Event[]) {
     for (const u of [...this.unconfirmed]) {
       const at = transcript.findIndex((e) => e.kind === "user" && e.send_id === u.sendId)
-      if (at < 0) continue
+      if (at < 0) {
+        if (u.state !== "pending") {
+          this.unfollow(u.sendId)
+          this.giveBack({ session: u.session, draft: u.draft, sendId: u.sendId })
+        }
+        continue
+      }
       const after = transcript.slice(at + 1).find((e) => e.kind === "turn_ended" || e.kind === "ended")
       if (u.state === "queued" || after?.kind === "turn_ended") this.unfollow(u.sendId)
       else if (after?.kind === "ended" && u.state === "pending") u.ended = true

@@ -403,3 +403,34 @@ test("a message on its way comes back in the thread that replaced its own", asyn
     await w.close()
   }
 })
+
+// R5 round 3 (minor): a server that restarted keeps the thread's id but no
+// send_id in its transcript; a message on its way stayed followed, and the
+// next turn's end dropped it without a word.
+test("a rejoin whose transcript does not show a message on its way gives it back with its id", async () => {
+  const w = await linked()
+  try {
+    await w.app.open()
+    const id = w.app.session!.session_id
+    // Used: the thread outlives the drop.
+    type(w.app, "Reply with exactly: pong")
+    press(w.app, "enter")
+    await waitFor(() => !w.app.session!.busy && hasReply(w.app, "pong"), "the turn")
+    w.server().holdSends = 1
+    type(w.app, "hello there")
+    press(w.app, "enter")
+    const sends = () => (w.server().received.filter((m) => m.type === "session.send") as { send_id: string }[]).slice(1)
+    await waitFor(() => sends().length === 1, "the send")
+    await Bun.sleep(30)
+    w.server().drop()
+    await waitFor(() => w.lost() === 1, "the drop")
+    await waitFor(() => !w.app.reconnecting, "the reconnect")
+    expect(w.app.session!.session_id).toBe(id)
+    await waitFor(() => w.app.composer.text() === "hello there", "the message back in the input")
+    press(w.app, "enter")
+    await waitFor(() => sends().length === 2, "the send again")
+    expect(sends()[1]!.send_id).toBe(sends()[0]!.send_id)
+  } finally {
+    await w.close()
+  }
+})
