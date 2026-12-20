@@ -583,7 +583,11 @@ mod tests {
                         .unwrap()
                 })
                 .collect();
-            let ok = runs.into_iter().filter(|r| r.join().unwrap()).count();
+            let ok = runs
+                .into_iter()
+                .map(|r| r.join().unwrap())
+                .filter(|ok| *ok)
+                .count();
             assert_eq!(ok, 1, "round {round}: one run migrates");
             let manifest = fs::read_to_string(dir.join("plugin.toml")).unwrap();
             assert!(manifest.starts_with("schema = 3\n"), "round {round}");
