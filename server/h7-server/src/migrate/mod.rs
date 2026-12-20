@@ -101,7 +101,9 @@ pub struct Todo {
     pub text: String,
 }
 
-/// Migrates the v1 plugin in `dir`, into `out` or in place.
+/// Migrates the v1 plugin in `dir`, into `out` or in place (the command
+/// goes through [`migrate_named`]).
+#[cfg(test)]
 pub fn migrate(dir: &Path, out: Option<&Path>) -> Result<Report, String> {
     migrate_named(dir, dir, out)
 }
