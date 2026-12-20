@@ -15,7 +15,7 @@ valid and refuse every fixture marked invalid, at the key it names.
 
 | Topic | Decision |
 |---|---|
-| API version | `[h7] api = "^1.x"`, a semver range. There is no "API 2": every addition below is additive, so each is a **minor** bump of `h7_lua::API_VERSION`. The release pull request bumps it, not feature pull requests. Breaking removals wait for a future 2.0, with one exception: see [Hook permissions](#hook-permissions). |
+| API version | `[h7] api = "^1.x"`, a semver range. There is no "API 2": every addition below is additive, so each is a **minor** bump of `h7_lua::API_VERSION`. The release pull request bumps it, not feature pull requests. Breaking removals wait for a future 2.0, with two exceptions: see [Hook permissions](#hook-permissions) and [Program names](#program-names). |
 | Feature probing | `h7.api.version: string` and `h7.api.has(feature): boolean`. Feature names: `future`, `store`, `store.log`, `store.files`, `http`, `secret`, `bus`, `exports`, `claude.observe`, `narrow.pre_tool`, `intercept.tool_rewrite`, `intercept.prompt_rewrite`, `intercept.prompt_check`, `intercept.context`, `intercept.tool_after`, `intercept.turn_stop`, `chats`, `scrub`. Each pull request that ships one adds its name to `FEATURES` in `server/h7-lua/src/api_version.rs`. |
 | Error codes | `h7/<code>` for core, `<plugin>/<code>` for plugins, matching `^[a-z0-9-]+/[a-z0-9_]+$`. So the network error is `h7/net_host_denied`, not `net.host_denied`, and an approvals error is `approvals/none`, not `E_APPROVALS_NONE`. A plugin declares its codes as `[errors.<code>]`, where `<code>` matches `^[a-z0-9_]+$`; `h7.error("<code>")` prefixes the plugin's name. |
 | Network permission | `[permissions] network = { hosts = [...], why = "..." }`, the same shape as `run`. Host matching is described below. |
@@ -97,7 +97,18 @@ A program `h7.run` may run, in `--! run:`, a schema-1 `run = [...]` or
 `[permissions] run`, is a bare name that starts with a letter, digit or
 `_`. v0.4.0 also took a name that starts with `-` (such as `-helper`),
 which a program can read as an option. This is a deliberate exception to
-the rule that breaking removals wait for 2.0: such a name is now left
-out, with a warning from `h7 plugin check` and a notice when the plugin
-loads, and `h7.run` refuses it. Rename the program, or run it through a
-wrapper with a bare name.
+the rule that breaking removals wait for 2.0, and `h7.run` now refuses
+such a name:
+
+- Schema 1 (`--! run:` or `run = [...]`): the name is left out, with a
+  warning from `h7 plugin check` and a notice when the plugin loads.
+- Schema 2 (`[permissions] run`): the name is an error, so H7 refuses
+  the manifest and does not load the plugin.
+
+Rename the program, or run it through a wrapper with a bare name.
+
+The names on a `--!` line are split on commas and ASCII whitespace only.
+v0.4.0 also trimmed other Unicode whitespace from each name, so
+`git` followed by an ideographic space (U+3000) was `git`. Now that
+space stays part of the name, which is then not a bare program name and
+is left out. Use plain spaces or commas between names.

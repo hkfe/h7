@@ -1137,7 +1137,7 @@ class RegistryScriptTest(Base):
         code, err = self.check()
         self.assertEqual(code, 1)
         self.assertIn(
-            "plugin-registry/namer: plugin.toml's permissions ['model'] do not match init.luau's --! permissions line []",
+            "plugin-registry/namer: plugin.toml's permissions ['model'] do not match the .luau files' --! permissions lines []",
             err,
         )
         self.assertIn("plugin-registry/odd/plugin.toml: unknown permission root", err)
@@ -1164,13 +1164,41 @@ class RegistryScriptTest(Base):
         )
 
     def test_header_words_match_h7_manifest(self):
+        # Read back from a file, as the check reads a plugin: a lone
+        # carriage return must stay inside its line, as in Rust.
         cases = json.loads((REPO / "qa/fixtures/header-words.json").read_text(encoding="utf-8"))
+        folder = self.w.root / "probe"
+        folder.mkdir()
         for rest, words in cases["cases"]:
             with self.subTest(rest=rest):
-                for header, prefix in ((registry_script.HEADER, "permissions:"), (registry_script.RUN_HEADER, "run:")):
-                    code = f"--! {prefix}{rest}\nreturn nil\n"
-                    got = [w for line in header.findall(code) for w in registry_script.header_words(line)]
-                    self.assertEqual(got, words)
+                self.assertEqual(registry_script.header_words(rest), words)
+                code = f"--! permissions:{rest}\n--! run:{rest}\nreturn nil\n"
+                (folder / "init.luau").write_bytes(code.encode("utf-8"))
+                self.assertEqual(registry_script.folder_headers(folder), (set(words), set(words)))
+
+    def test_check_reads_a_lone_carriage_return_as_rust_does(self):
+        # Luau ends the comment at the CR, so `notify` is declared too.
+        self.w.plugin("namer")
+        (self.w.registry / "namer/init.luau").write_bytes(b"--! permissions: model\r-- notify\nreturn nil\n")
+        (self.w.registry / "namer/plugin.toml").write_text(manifest("namer") + 'permissions = ["model"]\n')
+        code, err = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("plugin.toml's permissions ['model'] do not match the .luau files' --! permissions lines", err)
+        self.assertIn("['--', 'model', 'notify']", err)
+
+    def test_check_reads_the_headers_of_every_module(self):
+        # H7 adds each required module's `--!` names, as h7-manifest reads
+        # every .luau file of a schema-1 folder.
+        sub = "--! permissions: notify\n--! run: git\nreturn {}\n"
+        self.w.plugin("runner", code="--! permissions: run\n--! run: gh\nreturn nil\n", extra={"words.luau": sub})
+        toml = self.w.registry / "runner/plugin.toml"
+        toml.write_text(manifest("runner") + 'permissions = ["run"]\nrun = ["gh"]\n')
+        err = self.check()[1]
+        self.assertIn("plugin.toml's permissions ['run'] do not match the .luau files' --! permissions lines", err)
+        self.assertIn("plugin.toml's run ['gh'] does not match the .luau files' --! run lines ['gh', 'git']", err)
+        toml.write_text(manifest("runner") + 'permissions = ["notify", "run"]\nrun = ["gh", "git"]\n')
+        self.w.build()
+        self.assertEqual(self.check(), (0, ""))
 
     def test_schema_1_permissions_fail_rather_than_drop_a_key(self):
         table = (
@@ -1220,7 +1248,7 @@ class RegistryScriptTest(Base):
         code, err = self.check()
         self.assertEqual(code, 1)
         self.assertIn(
-            "plugin-registry/runner: plugin.toml's run ['gh'] does not match init.luau's --! run line ['gh', 'git']",
+            "plugin-registry/runner: plugin.toml's run ['gh'] does not match the .luau files' --! run lines ['gh', 'git']",
             err,
         )
         toml.write_text(manifest("runner") + 'permissions = ["run"]\n')

@@ -107,13 +107,10 @@ def registry_problems(tool: Path | None) -> list[str]:
     return []
 
 
-# What a plugin may ask the user for; H7 reads them from init.luau's
-# `--! permissions: model` line, so the two must agree.
+# What a plugin may ask the user for; H7 reads them from its .luau files'
+# `--! permissions: model` lines, so the two must agree.
 PERMISSIONS = schema_1_permissions((ROOT / "server/h7-manifest/src/services.rs").read_text(encoding="utf-8"))
 EMBED = re.compile(r'include_(?:str|bytes)!\(\s*"([^"]*(?:\.luau|plugin\.toml))"')
-HEADER = re.compile(r"^\s*--!\s*permissions:(.*)$", re.MULTILINE)
-# The programs a plugin with the `run` permission runs: `--! run: gh, git`.
-RUN_HEADER = re.compile(r"^\s*--!\s*run:(.*)$", re.MULTILINE)
 PROGRAM = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$")
 # What separates the names on a `--!` line: commas and ASCII whitespace,
 # as h7-manifest's `header_separator` (qa/fixtures/header-words.json).
@@ -123,6 +120,47 @@ HEADER_SEPARATOR = re.compile(r"[,\s]+", re.ASCII)
 def header_words(text: str) -> list[str]:
     """The names in what follows ``--! permissions:`` or ``--! run:``."""
     return [p for p in HEADER_SEPARATOR.split(text) if p]
+
+
+# What Rust's `str::trim_start` strips: Unicode White_Space.
+WHITE_SPACE = "\t\n\x0b\x0c\r \x85\xa0\u1680" + "".join(map(chr, range(0x2000, 0x200B))) + "\u2028\u2029\u202f\u205f\u3000"
+
+
+def headers(code: str) -> tuple[set[str], set[str]]:
+    """The names on ``code``'s ``--! permissions:`` and ``--! run:`` lines,
+    read as h7-manifest and h7-lua read them: lines end only at ``\\n``, so
+    a lone carriage return stays inside a line (and separates names)."""
+    perms: set[str] = set()
+    runs: set[str] = set()
+    for line in code.split("\n"):
+        rest = line.lstrip(WHITE_SPACE)
+        if not rest.startswith("--!"):
+            continue
+        rest = rest[3:].lstrip(WHITE_SPACE)
+        for prefix, into in (("permissions:", perms), ("run:", runs)):
+            if rest.startswith(prefix):
+                into.update(header_words(rest[len(prefix) :]))
+    return perms, runs
+
+
+def folder_headers(folder: Path) -> tuple[set[str], set[str]]:
+    """:func:`headers` over every ``.luau`` file of a plugin folder, as
+    h7-manifest reads a schema-1 folder and H7 adds each required module's
+    names. Clutter is left out: it is not published. Bytes are decoded
+    without newline translation, so a lone carriage return stays one."""
+    perms: set[str] = set()
+    runs: set[str] = set()
+    for path in sorted(folder.rglob("*.luau")):
+        if not path.is_file() or core.clutter(path.relative_to(folder).as_posix()):
+            continue
+        try:
+            code = path.read_bytes().decode("utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        p, r = headers(code)
+        perms |= p
+        runs |= r
+    return perms, runs
 
 
 def manifest_tool(root: Path) -> Path | None:
@@ -327,22 +365,18 @@ def permission_problems(folder: Path, wanted: object, where: str) -> list[str]:
     if not isinstance(wanted, list) or not all(isinstance(p, str) for p in wanted):
         return [f"{where}/plugin.toml: permissions is not a list of names"]
     problems = [f"{where}/plugin.toml: unknown permission {p}" for p in wanted if p not in PERMISSIONS]
-    try:
-        code = (folder / "init.luau").read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        return problems
-    header = {p for line in HEADER.findall(code) for p in header_words(line)}
+    header = folder_headers(folder)[0]
     if header != set(wanted):
         problems.append(
             f"{where}: plugin.toml's permissions {sorted(wanted)} do not match"
-            f" init.luau's --! permissions line {sorted(header)}"
+            f" the .luau files' --! permissions lines {sorted(header)}"
         )
     return problems
 
 
 def run_problems(folder: Path, manifest: dict, where: str) -> list[str]:
     """``run = ["gh", "git"]``: bare program names, given exactly when the
-    ``run`` permission is, matching init.luau's ``--! run:`` line."""
+    ``run`` permission is, matching the ``--! run:`` lines of its ``.luau`` files."""
     wanted = manifest.get("run", [])
     asks = "run" in (manifest.get("permissions") or [])
     if not isinstance(wanted, list) or not all(isinstance(p, str) for p in wanted):
@@ -352,14 +386,10 @@ def run_problems(folder: Path, manifest: dict, where: str) -> list[str]:
         problems.append(f"{where}/plugin.toml: the run permission needs run = [the programs]")
     if wanted and not asks:
         problems.append(f"{where}/plugin.toml: run needs the run permission")
-    try:
-        code = (folder / "init.luau").read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        return problems
-    header = {p for line in RUN_HEADER.findall(code) for p in header_words(line)}
+    header = folder_headers(folder)[1]
     if header != set(wanted):
         problems.append(
-            f"{where}: plugin.toml's run {sorted(wanted)} does not match init.luau's --! run line {sorted(header)}"
+            f"{where}: plugin.toml's run {sorted(wanted)} does not match the .luau files' --! run lines {sorted(header)}"
         )
     return problems
 
