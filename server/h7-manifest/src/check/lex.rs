@@ -102,6 +102,12 @@ impl Lexer {
                     Some('r') => out.push('\r'),
                     Some('t') => out.push('\t'),
                     Some('v') => out.push('\u{b}'),
+                    Some('\r') => {
+                        if self.peek(0) == Some('\n') {
+                            self.bump();
+                        }
+                        out.push('\n');
+                    }
                     Some('z') => {
                         while self.peek(0).is_some_and(char::is_whitespace) {
                             self.bump();
@@ -363,6 +369,14 @@ mod tests {
                 op(".."),
                 name("e"),
             ]
+        );
+    }
+
+    #[test]
+    fn a_backslash_before_crlf_continues_the_string() {
+        assert_eq!(
+            toks("\"a\\\r\nb\" 'c'"),
+            [Tok::Str("a\nb".into()), Tok::Str("c".into())]
         );
     }
 

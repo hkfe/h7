@@ -85,6 +85,9 @@ pub(crate) struct Lints<'a> {
 struct File<'a> {
     path: &'a str,
     t: Vec<Token>,
+    /// For each opening bracket, the index of the bracket closing it (the
+    /// end of the file when it is not closed); built once by [`pairs`].
+    pairs: Vec<usize>,
     names: BTreeMap<String, Bound>,
     /// The `)` closing a call that gives a handle, such as
     /// `h7:GetService("UI")`, so a chained `:Method` resolves.
@@ -137,14 +140,7 @@ impl File<'_> {
     /// The index of the bracket closing the one at `open` (the end of the
     /// file when it is not closed).
     fn close(&self, open: usize) -> usize {
-        let mut depth = 0isize;
-        for k in open..self.t.len() {
-            depth += self.bracket(k);
-            if depth <= 0 {
-                return k;
-            }
-        }
-        self.t.len()
+        self.pairs.get(open).copied().unwrap_or(self.t.len())
     }
 
     /// What the expression ending at `i` holds: a bound local (not a
@@ -189,16 +185,20 @@ impl File<'_> {
     /// `None` when the field is not there.
     fn field(&self, open: usize, field: &str) -> Option<Option<String>> {
         let end = self.close(open);
-        let mut depth = 0isize;
-        for k in open..end {
-            depth += self.bracket(k);
-            let key = depth == 1
-                && self.name(k) == Some(field)
+        let mut k = open + 1;
+        while k < end {
+            // Skip a nested bracket whole: only top-level keys count.
+            if self.bracket(k) > 0 {
+                k = self.close(k) + 1;
+                continue;
+            }
+            let key = self.name(k) == Some(field)
                 && self.op(k + 1, "=")
                 && (self.op(k - 1, "{") || self.op(k - 1, ",") || self.op(k - 1, ";"));
             if key {
                 return Some(self.literal(k + 2, &[",", ";", "}"]).map(String::from));
             }
+            k += 1;
         }
         None
     }
@@ -219,9 +219,44 @@ impl File<'_> {
         false
     }
 
-    fn in_palette(&self, i: usize) -> bool {
-        self.palettes.iter().any(|(a, b)| (*a..=*b).contains(&i))
+    /// For each token, whether it is inside a `Theme:Register(...)`.
+    fn in_palette(&self) -> Vec<bool> {
+        let mut delta = vec![0isize; self.t.len() + 2];
+        for &(a, b) in &self.palettes {
+            delta[a] += 1;
+            delta[b.min(self.t.len()) + 1] -= 1;
+        }
+        let mut depth = 0;
+        (0..self.t.len())
+            .map(|k| {
+                depth += delta[k];
+                depth > 0
+            })
+            .collect()
     }
+}
+
+/// For each token, the index of the bracket closing it when it opens one
+/// (`tokens.len()` when not closed), else its own index. Any closing
+/// bracket closes the innermost open one, as a depth count would.
+fn pairs(tokens: &[Token]) -> Vec<usize> {
+    let mut out: Vec<usize> = (0..tokens.len()).collect();
+    let mut open = Vec::new();
+    for (k, t) in tokens.iter().enumerate() {
+        match &t.tok {
+            Tok::Op(o) if matches!(o.as_str(), "(" | "{" | "[") => {
+                out[k] = tokens.len();
+                open.push(k);
+            }
+            Tok::Op(o) if matches!(o.as_str(), ")" | "}" | "]") => {
+                if let Some(start) = open.pop() {
+                    out[start] = k;
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 /// The getter a setting is read with.
@@ -289,9 +324,11 @@ impl<'a> Lints<'a> {
 
     /// Lints one source file; `path` names it in problems.
     pub(crate) fn file(&mut self, path: &str, src: &str) {
+        let t = lex(src);
         let mut f = File {
             path,
-            t: lex(src),
+            pairs: pairs(&t),
+            t,
             names: BTreeMap::new(),
             closes: BTreeMap::new(),
             palettes: Vec::new(),
@@ -542,11 +579,12 @@ impl<'a> Lints<'a> {
 
     fn colours(&mut self, f: &File<'_>) {
         let ui = self.m.services.contains_key("ui");
+        let palette = f.in_palette();
         for k in 0..f.t.len() {
             let Some(text) = f.string(k) else {
                 continue;
             };
-            if f.in_palette(k) {
+            if palette.get(k) == Some(&true) {
                 continue;
             }
             if raw_colour(text) {

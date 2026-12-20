@@ -36,7 +36,12 @@ pub(crate) fn check_plugin(dir: &Path, m: &Manifest) -> Vec<Problem> {
 /// path)`. A file over [`layout::MAX_SOURCE`] is left out; the layout check
 /// reports it.
 fn sources(dir: &Path) -> Vec<(String, std::path::PathBuf)> {
-    let Ok(entries) = std::fs::read_dir(dir.join("src")) else {
+    let src = dir.join("src");
+    // A linked `src` is a layout problem; never read through it.
+    if !std::fs::symlink_metadata(&src).is_ok_and(|meta| meta.is_dir()) {
+        return Vec::new();
+    }
+    let Ok(entries) = std::fs::read_dir(&src) else {
         return Vec::new();
     };
     let mut out: Vec<_> = entries

@@ -180,6 +180,19 @@ fn a_semicolon_separates_table_fields() {
 }
 
 #[test]
+fn deeply_nested_unclosed_calls_are_checked_quickly() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = plugin(root.path(), "[services]\ninput = \"^2.0\"\n");
+    let mut code = String::from("--!strict\nlocal Input = h7:GetService(\"Input\")\n");
+    // About 1 MiB: a quadratic bracket scan would take minutes here.
+    code.push_str(&"Input:Command({".repeat(60_000));
+    std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
+    let start = std::time::Instant::now();
+    let _ = check_dir(&dir);
+    assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
+}
+
+#[test]
 fn an_escaped_raw_colour_is_still_a_raw_colour() {
     let root = tempfile::tempdir().unwrap();
     let dir = plugin(root.path(), "");
@@ -209,6 +222,31 @@ fn links_are_refused() {
         messages.iter().any(|m| m.contains("src/x.luau is a link")),
         "{messages:?}"
     );
+}
+
+#[test]
+fn a_linked_src_folder_is_not_read() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = plugin(root.path(), "");
+    let outside = root.path().join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("init.luau"), "local x = \"#ff0000\"\n").unwrap();
+    std::fs::remove_dir_all(dir.join("src")).unwrap();
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(&outside, dir.join("src")).is_ok();
+    #[cfg(windows)]
+    let made = std::os::windows::fs::symlink_dir(&outside, dir.join("src")).is_ok();
+    if !made {
+        // Windows without the right to make links.
+        return;
+    }
+    let messages = layout_messages(&dir);
+    assert!(
+        messages.iter().any(|m| m.contains("src is a link")),
+        "{messages:?}"
+    );
+    let problems = lint_problems(&dir);
+    assert!(problems.is_empty(), "{problems:?}");
 }
 
 #[test]
