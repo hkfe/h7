@@ -1184,6 +1184,15 @@ test("an approval page shows a space that ends a line", () => {
   expect(view(p, 80, 12)).not.toEqual(view(edit("x", "x"), 80, 12))
   // A space inside a line draws as itself.
   expect(view(edit("a b", "a  b"), 80, 12).join("\n")).not.toContain("<U+0020>")
+  // A blank line is signed alone: no space after its sign to reveal.
+  const blank = edit("a\n\nb", "a\n\nc")
+  expect(view(blank, 80, 12).join("\n")).not.toContain("<U+0020>")
+  expect(blank.text()).not.toContain("do not show")
+  expect(blank.text()).toContain("-\n")
+  // A real space at a line's end is still shown, and the sign's space is not.
+  const space = edit("a\n \nb", "a\n\nb")
+  expect(view(space, 80, 12).join("\n")).toContain("- <U+0020>\n")
+  expect(space.text()).toContain("1 character that does not show")
 })
 
 test("search on a line of many tabs takes time in step with its length", () => {

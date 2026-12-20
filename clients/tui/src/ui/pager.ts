@@ -48,6 +48,8 @@ export interface PageRow {
   text: string
   style?: Style
   mark?: Mark
+  /** How many characters H7 put before the text (a diff's sign and its space): never drawn as escapes. */
+  lead?: number
 }
 
 const lines = (value: unknown): string[] =>
@@ -68,11 +70,11 @@ const ESCAPE: Style = { fg: "t3" }
  * as something else, and each space that ends a row (`<U+0020>`), which
  * would look like no space at all.
  */
-function revealed(text: string): Escaped[] {
+function revealed(text: string, lead = 0): Escaped[] {
   const out: Escaped[] = [...text.matchAll(UNSEEN)]
   // The spaces that end it, found from the end: a regex looks through the rest of a long run of spaces for each space.
   let end = text.length
-  while (end > 0 && text[end - 1] === " ") end--
+  while (end > lead && text[end - 1] === " ") end--
   for (let at = end; at < text.length; at++) out.push({ index: at, 0: " " })
   return out
 }
@@ -156,9 +158,9 @@ function fold(text: string): { lower: string; start: number[]; end: number[] } {
  * escapes, else a tab as four spaces), each as a range of `text`: a hit in
  * a drawn escape covers its character.
  */
-function findShown(text: string, q: string, reveal: boolean): [number, number][] {
+function findShown(text: string, q: string, reveal: boolean, lead = 0): [number, number][] {
   // What draws other than itself, as `piece` finds it.
-  const unseen: Escaped[] = reveal ? revealed(text) : [...text.matchAll(/\t/g)]
+  const unseen: Escaped[] = reveal ? revealed(text, lead) : [...text.matchAll(/\t/g)]
   if (unseen.length === 0) return find(text, q)
   // The drawn text, and for each of its code units the part of `text` it draws.
   let drawn = ""
@@ -267,7 +269,7 @@ export class Pager {
       const found: NonNullable<Pager["found"]> = { query: this.query, hits: [], ranges: new Map() }
       if (q) {
         this.rows.forEach((r, row) => {
-          const ranges = findShown(r.text, q, this.reveal)
+          const ranges = findShown(r.text, q, this.reveal, r.lead)
           if (ranges.length === 0) return
           found.ranges.set(row, ranges)
           for (const [at] of ranges) found.hits.push({ row, at })
@@ -444,7 +446,7 @@ export class Pager {
     const style = row.mark ? (row.mark === "h7" ? ACC : T2) : (row.style ?? T2)
     const out: Line = []
     // The escapes are found in the whole row: a joiner or selector next to a hit is still an emoji's.
-    const unseen = this.reveal ? revealed(row.text) : []
+    const unseen = this.reveal ? revealed(row.text, row.lead) : []
     // The pieces go left to right: the next escape is looked for from where the last one was.
     const next = { i: 0 }
     let from = 0
@@ -661,7 +663,9 @@ function textNotes(whole: string, what = "", final: "absent" | "present" | false
  */
 function diff(edits: unknown[], path: string, starts: (number | undefined)[] | "file", each: boolean, marks: Marks): PageRow[] {
   const out: PageRow[] = []
-  const signed = (text: string, sign: string, style: Style) => rowsOf(text, style, marks.notes).map((r) => ({ ...r, text: `${sign} ${r.text}` }))
+  // The sign and its space are H7's, never the agent's space at a line's end; a blank line is its sign alone.
+  const signed = (text: string, sign: string, style: Style) =>
+    rowsOf(text, style, marks.notes).map((r) => (r.text ? { ...r, text: `${sign} ${r.text}`, lead: sign.length + 1 } : { ...r, text: sign }))
   edits.forEach((edit, i) => {
     if (i > 0) out.push({ text: "" })
     if (!isObject(edit)) {
@@ -763,7 +767,7 @@ export function approvalPage(card: Approval, cwd: string): Pager {
   const input = inputRows(card.tool, card.input, cwd, "file", card.cut ? { notes: true, stub: true } : NO_MARKS)
   // What draws as nothing, or as something else, is drawn as an escape: a row first says how many.
   let unseen = 0
-  for (const row of input) unseen += revealed(row.text).length
+  for (const row of input) unseen += revealed(row.text, row.lead).length
   const what =
     unseen === 1
       ? "1 character that does not show (a tab, a space at a line's end, control, bidi, zero-width or other invisible character) is"

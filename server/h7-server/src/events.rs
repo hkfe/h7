@@ -71,6 +71,16 @@ impl Open {
     }
 }
 
+/// What a terminal shows of `line`: what follows its last lone `\r`, as
+/// a progress frame overwrites the one before. A `\r` at the end is kept,
+/// so what comes next starts over.
+fn shown(line: &str) -> &str {
+    match line.trim_end_matches('\r').rfind('\r') {
+        Some(at) => &line[at + 1..],
+        None => line,
+    }
+}
+
 /// What a client without `output.delta` gets for an event.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Whole {
@@ -133,16 +143,18 @@ impl WholeLines {
                         text: before,
                         resends,
                     }) if resends < RESENDS && before.len() + first.len() <= RESEND_MAX => {
+                        let line = format!("{before}{first}");
+                        let line = shown(&line);
                         let open = match text.rsplit_once('\n') {
                             Some((_, tail)) => Open::start(tail),
                             None => Some(Open::Line {
-                                text: format!("{before}{text}"),
+                                text: line.to_owned(),
                                 resends: resends + 1,
                             }),
                         };
                         let whole = Whole::As(Box::new(Event::ToolOutput {
                             id: id.clone(),
-                            text: format!("{before}{text}"),
+                            text: format!("{line}{}", &text[first.len()..]),
                         }));
                         (whole, open)
                     }
@@ -679,6 +691,22 @@ mod tests {
         };
         assert_eq!(whole.event(&nested("x")), Whole::Same);
         assert_eq!(whole.event(&nested("y")), Whole::As(Box::new(nested("xy"))));
+    }
+
+    // Progress frames (`\r`) overwrite the line: such a client, which
+    // drops `\r`, gets each frame alone, not all of them run together.
+    #[test]
+    fn progress_frames_are_sent_alone() {
+        let mut whole = WholeLines::default();
+        let as_ = |text: &str| Whole::As(Box::new(output("t", text)));
+        assert_eq!(whole.event(&output("t", "working")), Whole::Same);
+        assert_eq!(whole.event(&output("t", "\r 50%")), as_(" 50%"));
+        assert_eq!(whole.event(&output("t", "\r 90%")), as_(" 90%"));
+        // A frame that ends with `\r` gives way to the next.
+        assert_eq!(whole.event(&output("t", " done\r")), as_(" 90% done\r"));
+        assert_eq!(whole.event(&output("t", "next")), as_("next"));
+        // `\r\n` ends a line; it is no frame.
+        assert_eq!(whole.event(&output("t", "!\r\nb")), as_("next!\r\nb"));
     }
 
     // A window that attaches mid-line gets the transcript as it would
