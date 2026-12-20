@@ -555,6 +555,81 @@ test("typing dropped by the switch guard keeps a pick shown meanwhile waiting", 
   }
 })
 
+test("typing dropped by the switch guard keeps an approval shown meanwhile waiting", async () => {
+  w = await world()
+  const other = await elsewhere(w)
+  try {
+    await w.app.openChatPicker()
+    await switchTo(w, other.id)
+    w.app.cards.push({ kind: "approval", requestId: "r-late", tool: "Bash", input: { command: "rm -rf build" } })
+    w.app.guardLeft()
+    w.advance(GUARD_MS - 100)
+    press(w.app, char("q"))
+    // Just after the switch guard: the user is still typing, so neither an answer key nor Enter answers.
+    w.advance(150)
+    press(w.app, char("y"))
+    w.advance(100)
+    press(w.app, "enter")
+    expect(w.server.received.some((m) => m.type === "session.approve")).toBe(false)
+    expect(w.app.cards.length).toBe(1)
+  } finally {
+    other.close()
+  }
+})
+
+test("a paste does not change a pick back from behind the chat picker while the chosen chat opens", async () => {
+  w = await world()
+  const first = w.app.session!.session_id
+  w.server.ui({ kind: "pick", title: "Allow git?", options: [{ label: "Yes" }, { label: "No" }] }, first)
+  await waitFor(() => w!.app.picker?.kind === "pick", "the pick")
+  const give = holdOpens(w)
+  await w.app.openChatPicker()
+  press(w.app, "enter")
+  w.app.guardLeft()
+  // The pick's guard runs out before the chat opens: keys and pastes both stay out.
+  w.advance(GUARD_MS * 3)
+  w.app.pasted("No")
+  const picker = w.app.picker
+  expect(picker?.kind).toBe("pick")
+  if (picker?.kind !== "pick") return
+  expect(picker.picker.filter).toBe("")
+  expect(picker.picker.selected).toBe(0)
+  give(true)
+  await waitFor(() => w!.app.session?.chat_id === "chat-1", "the chat")
+})
+
+test("a Ctrl+R list still on its way when a chat is chosen does not open the picker again", async () => {
+  w = await world()
+  await w.app.openChatPicker()
+  const giveChats = holdChats(w)
+  const again = w.app.openChatPicker()
+  const giveOpen = holdOpens(w)
+  press(w.app, "enter")
+  // The late list comes back while the chosen chat still opens.
+  giveChats(true)
+  await again
+  expect(w.app.picker).toBeUndefined()
+  giveOpen(true)
+  await waitFor(() => w!.app.session?.chat_id === "chat-1", "the chat")
+  expect(w.app.picker).toBeUndefined()
+})
+
+test("typing after choosing a chat goes into the draft while a second Ctrl+R list is on its way", async () => {
+  w = await world()
+  w.app.composer.set("draft")
+  await w.app.openChatPicker()
+  const give = holdChats(w)
+  const again = w.app.openChatPicker()
+  press(w.app, "enter")
+  await waitFor(() => w!.app.session?.chat_id === "chat-1", "the chat")
+  type(w.app, " do")
+  w.app.pasted(" it")
+  expect(w.app.composer.text()).toBe("draft do it")
+  give(true)
+  await again
+  expect(w.app.picker).toBeUndefined()
+})
+
 test("a paste that comes as keys in the switch guard stays out when it is handed on after it", async () => {
   w = await world()
   const other = await elsewhere(w)

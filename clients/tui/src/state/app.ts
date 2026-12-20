@@ -269,8 +269,13 @@ export class App {
   private typedAt = Number.NEGATIVE_INFINITY
   /** When the composer came back in front after a card or a popup. */
   private inputFrom = Number.NEGATIVE_INFINITY
-  /** Chat lists asked for by Ctrl+R that have not come back yet. */
-  private chatsAsked = 0
+  /**
+   * Chat lists asked for by Ctrl+R that have not come back yet, one number
+   * per ask. Choosing a chat drops them all: a late list does not open the
+   * picker again, nor hold the keys meant for the chat chosen.
+   */
+  private chatsAsked = new Set<number>()
+  private chatAsks = 0
   /**
    * When the chat switched under the chat picker (open, or its list still
    * on its way): until `GUARD_MS` later, Esc, Ctrl+C, characters and
@@ -1009,7 +1014,7 @@ export class App {
     // still on its way; a plugin's pick waiting behind it still opens,
     // titled for the chat now shown. The composer is shared: keys held for
     // the picker are dropped, and Enter waits before it sends there.
-    const underPicker = !rejoin && (this.picker?.kind === "chats" || this.chatsAsked > 0)
+    const underPicker = !rejoin && (this.picker?.kind === "chats" || this.chatsAsked.size > 0)
     if (underPicker) {
       if (this.picker?.kind === "chats") {
         this.closePicker()
@@ -1409,20 +1414,23 @@ export class App {
 
   async openChatPicker() {
     const sessionId = this.session?.session_id
-    this.chatsAsked++
+    const ask = ++this.chatAsks
+    this.chatsAsked.add(ask)
+    // Dropped: a chat was chosen meanwhile, or the chat switched.
+    const stale = () => !this.chatsAsked.has(ask) || this.session?.session_id !== sessionId
     try {
       const { chats } = await this.server.request({ type: "chats.list", cwd: this.here(), scope: "all" })
       // A reply after a switch is ranked for the folder left.
-      if (this.session?.session_id !== sessionId) return
+      if (stale()) return
       // An open pick-list is not dropped unanswered: it waits, first, until the chat picker closes.
       if (this.picker?.kind === "pick") this.picks.unshift(this.picker)
       this.picker = { kind: "chats", picker: chatPicker(chats) }
     } catch (error) {
       // A failure after a switch is the chat left's: the one shown gets no notice.
-      if (this.session?.session_id !== sessionId) return
+      if (stale()) return
       this.fail("could not list chats", error)
     } finally {
-      this.chatsAsked--
+      this.chatsAsked.delete(ask)
     }
     this.changed()
   }
@@ -1505,8 +1513,9 @@ export class App {
     const form = top === undefined ? undefined : this.screens.get(top)?.form
     if (form && formPaste(form, text)) return this.changed()
     if (top !== undefined || this.viewing !== undefined) return
-    // Fast typing comes as a paste: a pick-list in its guard takes none of it.
-    if (this.picker?.kind === "pick" && this.guardLeft() > 0) return this.typed()
+    // Fast typing comes as a paste: a pick-list in its guard, or held while
+    // a chosen chat opens, takes none of it, as with keys.
+    if (this.picker?.kind === "pick" && (this.guardLeft() > 0 || this.chatChosen)) return this.typed()
     // The rest of a paste meant for the chat picker, after a switch closed
     // it, also when it is handed on after the guard ended. It is typing: a
     // card or pick shown meanwhile waits on.
@@ -2084,6 +2093,7 @@ export class App {
         // hold ends however this open ends.
         const chosen = ++this.chooses
         this.chosen = chosen
+        this.chatsAsked.clear()
         this.inputFrom = this.now()
         this.open(chat.id, chat.cwd || this.cwd)
           .catch((error) => this.fail("could not open the chat", error))

@@ -31,6 +31,8 @@ export class Burst {
    * busy): an Enter that starts it is the paste going on, not a send.
    */
   private pastedAt: number | undefined
+  /** When the first key of the paste `tick` last handed on came. */
+  private pastedFrom: number | undefined
 
   /** Takes a key pressed at `now` (ms); returns what to hand on now. */
   key(key: Key, now: number): Input[] {
@@ -48,7 +50,9 @@ export class Burst {
     const out = joins ? [] : this.flush()
     if (this.held.length === 0) {
       this.first = key
-      this.firstAt = now
+      // A chunk that goes on a paste came with it: it keeps the paste's start.
+      this.firstAt = goesOn ? (this.pastedFrom ?? now) : now
+      if (goesOn) this.paste = true
     }
     this.held += c
     this.last = now
@@ -68,7 +72,11 @@ export class Burst {
     const due = this.deadline()
     if (due === undefined || now < due) return []
     const out = this.flush()
-    if (out.some((input) => "paste" in input)) this.pastedAt = now
+    const paste = out.find((input) => "paste" in input)
+    if (paste && "paste" in paste) {
+      this.pastedAt = now
+      this.pastedFrom = paste.at
+    }
     return out
   }
 

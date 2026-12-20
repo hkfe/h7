@@ -420,6 +420,45 @@ async fn a_background_thread_keeps_its_flag_when_dormant_and_after_a_restart() {
     );
 }
 
+// A thread kept before folders were tidied could keep `work/` (`C:\repo\`
+// on Windows): after a restart its folder's stored chats were looked up
+// under a project key with a trailing `-`, and its history was missing.
+#[tokio::test]
+async fn a_thread_kept_with_a_trailing_separator_finds_its_folders_chats() {
+    let mut server = Server::start();
+    let work = server.folder("work", "resume.jsonl");
+    let project = server
+        .claude_dir()
+        .join("projects")
+        .join(support::project_key(&work));
+    fs::create_dir_all(&project).unwrap();
+    let user = json!({"type":"user","message":{"role":"user","content":"fix it"},"cwd":work,"sessionId":"c-old"});
+    fs::write(project.join("c-old.jsonl"), format!("{user}\n")).unwrap();
+    server.kill();
+    let kept = work.join("");
+    fs::write(
+        server.home.join("threads.json"),
+        json!({"threads":[{"id":"s1-1","chat_id":"c-old","cwd":kept}]}).to_string(),
+    )
+    .unwrap();
+    server.restart();
+    let mut client = server.client().await;
+    let list = client
+        .request(json!({"type":"sessions.list"}))
+        .await
+        .unwrap();
+    let cwd = list["sessions"][0]["cwd"].clone();
+    // The window looks the session's folder up as the server gave it.
+    let chats = client
+        .request(json!({"type":"chats.list","cwd":cwd,"scope":"here"}))
+        .await
+        .unwrap();
+    let ids: Vec<&Value> = (chats["chats"].as_array().unwrap().iter())
+        .map(|c| &c["id"])
+        .collect();
+    assert!(ids.contains(&&json!("c-old")), "{chats}");
+}
+
 // A kept thread that could not be held again was only logged: its window
 // came back to nothing, with no word why.
 #[tokio::test]

@@ -268,8 +268,20 @@ describe("paste detection", () => {
     expect(burst.tick(flushed)).toEqual([{ paste: "abc", at: 0 }])
     expect(burst.key(key("enter"), flushed + 5)).toEqual([])
     burst.key(char("d"), flushed + 6)
-    expect(burst.tick(flushed + 500)).toEqual([{ paste: "\rd", at: flushed + 5 }])
+    // It is the same paste: it came when the paste's first key did.
+    expect(burst.tick(flushed + 500)).toEqual([{ paste: "\rd", at: 0 }])
     expect(burst.key(key("enter"), flushed + 5000)).toEqual([{ key: key("enter") }])
+  })
+
+  // The next chunk got its own time: dropped by the switch guard, a
+  // paste's first chunk was followed into the new draft by the rest.
+  test("a short chunk that goes on a paste is that paste, from its first key", () => {
+    const burst = new Burst()
+    for (const [at, c] of [[0, "a"], [1, "b"], [2, "c"]] as const) burst.key(char(c), at)
+    const flushed = 2 + WINDOW_MS + 30
+    expect(burst.tick(flushed)).toEqual([{ paste: "abc", at: 0 }])
+    burst.key(char("d"), flushed + 5)
+    expect(burst.tick(flushed + 500)).toEqual([{ paste: "d", at: 0 }])
   })
 
   test("a long paste typed in as keys takes linear time", () => {
