@@ -8,6 +8,14 @@ import { plain, span } from "../src/view/text"
 
 const text = (lines: ReturnType<typeof toLines>) => lines.map((l) => plain(l))
 
+test("distribute: a weight or size that is not finite never overflows", () => {
+  expect(distribute([{ base: 0, grow: 1e308 }, { base: 1, grow: 0 }], 20)).toEqual([19, 1])
+  expect(distribute([{ base: 0, grow: 1e308 }, { base: 0, grow: 1e308 }], 20)).toEqual([10, 10])
+  expect(distribute([{ base: 0, grow: Infinity }, { base: 0, grow: Number.NaN }], 6)).toEqual([0, 0])
+  expect(distribute([{ base: Infinity, grow: 1 }, { base: Number.NaN, grow: 1 }], 6)).toEqual([3, 3])
+  expect(distribute([{ base: 0, grow: 1 }], Infinity)).toEqual([0])
+})
+
 test("distribute: bases first, spare room to growers by weight, the rest of it to the first", () => {
   expect(distribute([{ base: 3, grow: 0 }, { base: 0, grow: 1 }, { base: 2, grow: 0 }], 10)).toEqual([3, 5, 2])
   expect(distribute([{ base: 0, grow: 1 }, { base: 0, grow: 2 }], 10)).toEqual([4, 6])

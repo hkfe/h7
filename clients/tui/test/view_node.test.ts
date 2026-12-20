@@ -315,6 +315,19 @@ test("the cell budget bounds a view with no rows, even with a background on ever
   }
 })
 
+test("a huge grow is capped: the view is drawn, never thrown", () => {
+  for (const tree of [
+    n("Row", {}, [txt("a", { grow: 1e308 }), txt("b")]),
+    n("Row", {}, [txt("a", { grow: 1e308 }), txt("b", { grow: 1e308 })]),
+    n("Column", {}, [txt("a", { grow: 1e308 }), txt("b", { grow: 1e308 })]),
+  ]) {
+    const { lines } = renderView(tree, 20, { rows: 4 })
+    for (const line of lines) expect(Bun.stringWidth(plain(line))).toBe(20)
+  }
+  // Equal huge weights still share the room evenly.
+  expect(plain(renderView(n("Row", {}, [txt("a", { grow: 1e308 }), txt("b", { grow: 1e308 })]), 20).lines[0]!)).toBe(`a${" ".repeat(9)}b${" ".repeat(9)}`)
+})
+
 test("a malformed tree draws what it can and never throws", () => {
   const bad = { t: "Row", p: { gap: "wide", align: 7 }, c: [{ t: "Text", p: null }, { t: 5 }, txt("ok")] } as unknown as ViewNode
   expect(draw(bad, 4)).toEqual(["ok  "])
@@ -438,6 +451,12 @@ test("animated, a counted tween ends on the plugin's text; leading zeros stay wh
   expect(at("09:05", 0, 0)).toBe("00:05")
   expect(at("007 left", 1, 0)).toBe("001 left")
   expect(at("-07", 0, 0)).toBe(" 00")
+  // A count wider than its number is held at what fits; the rest of the text is never cut.
+  expect(at("5 left", -20, 0)).toBe("0 left")
+  expect(at("5 left", -20, 160)).toBe("4 left")
+  expect(at("00:05", -5, 0)).toBe("00:05")
+  expect(at("5", 1e15, 0)).toBe("9")
+  expect(at("2.5 s", 100, 0)).toBe("9.9 s")
 })
 
 test("animated, without colour a Text only spins or counts, and gets no colour", () => {

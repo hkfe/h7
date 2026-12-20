@@ -399,7 +399,7 @@ function shown(node: ViewNode): Child[] {
 
 /** A child's claim on its parent's main axis: a fixed size, a share (`fill`, `grow`), or what it wants. */
 function claim(c: ViewNode, size: Length, want: () => number, ctx: Ctx): Claim {
-  const grow = Math.max(0, num(props(c).grow) ?? (kind(c, ctx) === "Spacer" ? 1 : 0))
+  const grow = Math.min(MAX_LENGTH, Math.max(0, num(props(c).grow) ?? (kind(c, ctx) === "Spacer" ? 1 : 0)))
   if (typeof size === "number") return { base: size, grow: 0 }
   if (size === "fill") return { base: 0, grow: Math.max(1, grow) }
   return { base: want(), grow }

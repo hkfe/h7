@@ -259,7 +259,8 @@ function fitFrame(frame: string, text: string): string {
 
 /**
  * A counted text as wide as the text it counts towards: padded with spaces
- * at the start, so numbers stay right-aligned, or cut when wider.
+ * at the start, so numbers stay right-aligned. `counted` already keeps the
+ * number within its room; the cut is only a guard.
  */
 function fitCount(count: string, text: string): string {
   const w = width(text)
@@ -270,15 +271,30 @@ function fitCount(count: string, text: string): string {
 /**
  * `text` with its first number counted from `from` towards itself, `x` of
  * the way. A number written with leading zeros (`09`) keeps its digits.
+ * The count takes no more room than the number it ends on: one that would
+ * is held at the widest value that fits on its side, or at 0, so the rest
+ * of the text is never cut.
  */
 function counted(text: string, from: number, x: number): string {
   return text.replace(/-?\d+(?:\.\d+)?/, (n) => {
     const [int, frac] = n.replace("-", "").split(".")
-    const v = (from + (Number(n) - from) * x).toFixed(frac?.length ?? 0)
-    if (int!.length < 2 || !int!.startsWith("0")) return v
-    const sign = v.startsWith("-") ? "-" : ""
-    const [vi, vf] = v.slice(sign.length).split(".")
-    return sign + vi!.padStart(int!.length, "0") + (vf === undefined ? "" : `.${vf}`)
+    const digits = frac?.length ?? 0
+    const pad = int!.length >= 2 && int!.startsWith("0") ? int!.length : 0
+    const show = (v: number) => {
+      const s = v.toFixed(digits)
+      const sign = s.startsWith("-") ? "-" : ""
+      const [vi, vf] = s.slice(sign.length).split(".")
+      return sign + vi!.padStart(pad, "0") + (vf === undefined ? "" : `.${vf}`)
+    }
+    const v = show(from + (Number(n) - from) * x)
+    if (v.length <= n.length) return v
+    // Too wide: the widest value of this sign that fits, else 0.
+    const sign = v.startsWith("-") ? -1 : 1
+    for (let k = Math.min(n.length, 300); k >= 1; k--) {
+      const held = show(sign * (10 ** k - 10 ** -digits))
+      if (held.length <= n.length) return held
+    }
+    return show(0)
   })
 }
 

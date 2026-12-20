@@ -141,8 +141,10 @@ export interface Claim {
  * of room, the last ones shrink first, down to nothing.
  */
 export function distribute(claims: Claim[], total: number): number[] {
-  const sizes = claims.map((c) => Math.max(0, Math.floor(c.base)))
-  let spare = Math.max(0, total) - sizes.reduce((a, b) => a + b, 0)
+  // Not a finite number: a base of nothing, a weight of none.
+  const finite = (n: number) => (Number.isFinite(n) ? Math.max(0, n) : 0)
+  const sizes = claims.map((c) => Math.floor(finite(c.base)))
+  let spare = finite(total) - sizes.reduce((a, b) => a + b, 0)
   if (spare < 0) {
     for (let i = sizes.length - 1; i >= 0 && spare < 0; i--) {
       const cut = Math.min(sizes[i]!, -spare)
@@ -151,16 +153,20 @@ export function distribute(claims: Claim[], total: number): number[] {
     }
     return sizes
   }
-  const weight = claims.reduce((n, c) => n + Math.max(0, c.grow), 0)
+  // Weights so big their sum overflows are scaled down first.
+  let grows = claims.map((c) => finite(c.grow))
+  const top = Math.max(0, ...grows)
+  if (!Number.isFinite(grows.reduce((a, b) => a + b, 0))) grows = grows.map((g) => g / top)
+  const weight = grows.reduce((a, b) => a + b, 0)
   if (weight <= 0 || spare === 0) return sizes
   let left = spare
-  claims.forEach((c, i) => {
-    const share = Math.floor((spare * Math.max(0, c.grow)) / weight)
+  grows.forEach((g, i) => {
+    const share = Math.min(left, Math.floor(spare * (g / weight)))
     sizes[i]! += share
     left -= share
   })
   for (let i = 0; left > 0 && i < claims.length; i++) {
-    if (claims[i]!.grow > 0) {
+    if (grows[i]! > 0) {
       sizes[i]! += 1
       left -= 1
     }
