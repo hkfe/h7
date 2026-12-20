@@ -139,12 +139,16 @@ impl Registry {
         self.plugins.remove(plugin);
     }
 
-    /// Whether any plugin has a tool: a launch adds H7's server only then.
+    /// Whether any plugin has a tool. This covers every plugin; the tools
+    /// service checks only the plugins enabled for the thread's folder
+    /// before it adds H7's server to a launch (spec §9.3, §10.1).
     pub fn is_empty(&self) -> bool {
         self.plugins.is_empty()
     }
 
-    /// Every tool, as `tools/list` shows it, sorted by name.
+    /// Every plugin's tools, sorted by name. The tools service filters
+    /// this to the plugins enabled for the thread's folder before
+    /// `tools/list` shows it (spec §9.3, §10.1).
     pub fn list(&self) -> Vec<Tool> {
         let mut tools: Vec<Tool> = self
             .plugins
@@ -161,7 +165,9 @@ impl Registry {
         tools
     }
 
-    /// The tool the agent calls `name` (without the `mcp__h7__` prefix).
+    /// The tool the agent calls `name` (without the `mcp__h7__` prefix),
+    /// in any plugin. The tools service refuses a call to a plugin that is
+    /// not enabled for the thread's folder.
     pub fn find(&self, name: &str) -> Option<Found<'_>> {
         self.plugins.iter().find_map(|(plugin, tools)| {
             let tool = tools
@@ -229,15 +235,15 @@ impl std::io::Write for SizeLimit {
 /// Whether `schema` uses the keywords Claude reads correctly, at every
 /// depth. Keywords not listed here are left alone.
 fn schema_ok(schema: &Value, depth: usize) -> bool {
+    if depth > MAX_DEPTH {
+        return false;
+    }
     if schema.is_boolean() {
         return true;
     }
     let Some(object) = schema.as_object() else {
         return false;
     };
-    if depth > MAX_DEPTH {
-        return false;
-    }
     let sub = |v: &Value| schema_ok(v, depth + 1);
     let map_of_schemas = |v: &Value| v.as_object().is_some_and(|m| m.values().all(sub));
     let list_of_schemas = |v: &Value| {
@@ -246,19 +252,35 @@ fn schema_ok(schema: &Value, depth: usize) -> bool {
     };
     object.iter().all(|(key, value)| match key.as_str() {
         "type" => type_ok(value),
-        "properties" | "patternProperties" | "$defs" | "definitions" => map_of_schemas(value),
-        "additionalProperties" | "not" | "contains" | "propertyNames" | "additionalItems" => {
-            sub(value)
+        "properties" | "patternProperties" | "$defs" | "definitions" | "dependentSchemas" => {
+            map_of_schemas(value)
         }
-        // A list of schemas is the older tuple form.
-        "items" => sub(value) || list_of_schemas(value),
+        // 2020-12, MCP's default dialect, has no tuple form of `items`.
+        "items"
+        | "additionalProperties"
+        | "not"
+        | "contains"
+        | "propertyNames"
+        | "additionalItems"
+        | "if"
+        | "then"
+        | "else"
+        | "unevaluatedProperties"
+        | "unevaluatedItems"
+        | "contentSchema" => sub(value),
         "prefixItems" | "anyOf" | "oneOf" | "allOf" => list_of_schemas(value),
         "required" => distinct_strings(value),
+        "dependentRequired" => value
+            .as_object()
+            .is_some_and(|m| m.values().all(distinct_strings)),
+        // Older drafts: each value is a schema or a list of names.
+        "dependencies" => value
+            .as_object()
+            .is_some_and(|m| m.values().all(|v| distinct_strings(v) || sub(v))),
         "enum" => value.is_array(),
         "title" | "description" | "pattern" | "format" | "$ref" => value.is_string(),
-        "minimum" | "maximum" | "exclusiveMinimum" | "exclusiveMaximum" | "multipleOf" => {
-            value.is_number()
-        }
+        "minimum" | "maximum" | "exclusiveMinimum" | "exclusiveMaximum" => value.is_number(),
+        "multipleOf" => value.as_f64().is_some_and(|n| n > 0.0),
         "minLength" | "maxLength" | "minItems" | "maxItems" | "minProperties" | "maxProperties" => {
             value.is_u64()
         }
@@ -382,6 +404,16 @@ mod tests {
             json!({"type": "object", "additionalProperties": {"type": "nope"}}),
             json!({"type": "object", "properties": {"s": {"type": "string", "maxLength": -1}}}),
             json!({"type": "object", "properties": {"d": {"description": 3}}}),
+            json!({"type": "object", "if": {"type": 42}}),
+            json!({"type": "object", "then": {"type": "nope"}, "else": true}),
+            json!({"type": "object", "dependentSchemas": {"a": 42}}),
+            json!({"type": "object", "dependentSchemas": [{"type": "object"}]}),
+            json!({"type": "object", "dependentRequired": {"a": ["b", "b"]}}),
+            json!({"type": "object", "dependencies": {"a": ["b", 1]}}),
+            json!({"type": "object", "dependencies": {"a": {"type": "x"}}}),
+            json!({"type": "object", "unevaluatedProperties": {"type": "x"}}),
+            json!({"type": "object", "properties": {"l": {"unevaluatedItems": 3}}}),
+            json!({"type": "object", "properties": {"s": {"contentSchema": {"type": 1}}}}),
         ] {
             let mut bad = tool("bad");
             bad.input_schema = schema.clone();
@@ -403,7 +435,13 @@ mod tests {
                 "tags": {"type": "array", "items": {"type": "string"}},
                 "opt": {"type": "object", "properties": {"x": {"type": "boolean"}}, "required": ["x"]},
                 "either": {"anyOf": [{"type": "string"}, {"type": "number"}]},
+                "step": {"type": "number", "multipleOf": 0.5},
+                "cond": {"if": {"type": "string"}, "then": {"maxLength": 3}, "else": true},
             },
+            "dependentSchemas": {"path": {"required": ["mode"]}},
+            "dependentRequired": {"path": ["mode"]},
+            "dependencies": {"n": ["path"], "tags": {"required": ["opt"]}},
+            "unevaluatedProperties": false,
             "required": ["path", "any"],
             "additionalProperties": false,
         });
@@ -434,6 +472,9 @@ mod tests {
             json!({"type": "object", "required": ["path", "path"]}),
             json!({"type": "object", "properties": {"path": {"type": 42}}}),
             json!({"type": "object", "properties": {"l": {"type": "array", "items": {"type": "x"}}}}),
+            json!({"type": "object", "properties": {"l": {"type": "array", "items": [{"type": "string"}]}}}),
+            json!({"type": "object", "properties": {"n": {"type": "number", "multipleOf": 0}}}),
+            json!({"type": "object", "properties": {"n": {"type": "number", "multipleOf": -2}}}),
         ] {
             let mut bad = tool("read");
             bad.input_schema = schema.clone();
@@ -471,6 +512,31 @@ mod tests {
             Registry::new().declare("p", vec![deep]),
             Err(DeclareError::SchemaMalformed("deep".into()))
         );
+    }
+
+    /// A tool whose schema has `leaf` at `depth` (the root is depth 0).
+    fn leaf_at(leaf: Value, depth: usize) -> ToolDecl {
+        let mut schema = leaf;
+        for _ in 1..depth {
+            schema = json!({"not": schema});
+        }
+        let mut t = tool("t");
+        t.input_schema = json!({"type": "object", "properties": {"x": schema}});
+        t
+    }
+
+    #[test]
+    fn the_depth_limit_holds_for_boolean_schemas_too() {
+        for leaf in [json!(true), json!(false), json!({})] {
+            Registry::new()
+                .declare("p", vec![leaf_at(leaf.clone(), MAX_DEPTH)])
+                .unwrap();
+            assert_eq!(
+                Registry::new().declare("p", vec![leaf_at(leaf.clone(), MAX_DEPTH + 1)]),
+                Err(DeclareError::SchemaMalformed("t".into())),
+                "{leaf}"
+            );
+        }
     }
 
     #[test]
