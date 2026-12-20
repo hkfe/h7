@@ -1090,23 +1090,23 @@ mod tests {
                 Some(LISTS.to_string())
             }
         }
-        let start = Instant::now();
-        while start.elapsed() < Duration::from_millis(500) {
-            keep_asking(program, FLAG, timing, help(&asked));
-            thread::sleep(Duration::from_millis(10));
-        }
-        assert!(
+        let probing = || {
             PROBES
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .contains_key(&key)
-        );
+        };
+        // Checked right after each read: the probe can only stop once
+        // `idle` has passed since one.
         let start = Instant::now();
-        while PROBES
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .contains_key(&key)
-        {
+        while start.elapsed() < Duration::from_millis(500) {
+            keep_asking(program, FLAG, timing, help(&asked));
+            assert!(probing());
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(asked.load(Ordering::SeqCst) > 1);
+        let start = Instant::now();
+        while probing() {
             assert!(start.elapsed() < Duration::from_secs(10), "still asking");
             thread::sleep(Duration::from_millis(5));
         }

@@ -189,6 +189,13 @@ impl Agents {
                 let Some(agent_id) = self.owners.get(call).cloned() else {
                     return Vec::new();
                 };
+                // One that comes after its agent failed (held for the hooks
+                // while the agent failed with its parent, say) can no longer
+                // be answered. A forked skill shows as done at once, yet its
+                // calls still ask.
+                if (self.entry(&agent_id)).is_some_and(|e| e.agent.state == AgentState::Failed) {
+                    return vec![Change::Withdrawn(request_id.clone())];
+                }
                 self.waiting.insert(request_id.clone(), agent_id.clone());
                 self.set_state(&agent_id, AgentState::Waiting)
             }

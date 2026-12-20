@@ -1868,6 +1868,49 @@ mod tests {
         assert_eq!(late.kind(), io::ErrorKind::NotFound);
     }
 
+    // The same, with the child's approval still held for the hooks when
+    // the parent fails: once the hooks answer, it is withdrawn too.
+    #[test]
+    fn a_failed_childs_held_request_is_withdrawn() {
+        let (session, _stub, updates) = gated_session(None);
+        let nested = |parent: &str, event: Event| Event::Nested {
+            parent: parent.into(),
+            event: Box::new(event),
+        };
+        follow(&session.inner, 0, task("outer", "survey"));
+        follow(&session.inner, 0, nested("outer", task("inner", "audit")));
+        let bash = Event::ToolCall {
+            id: "bash-1".into(),
+            name: "Bash".into(),
+            input: serde_json::json!({"command": "ls"}),
+        };
+        follow(&session.inner, 0, nested("inner", bash));
+        let mut from_child = asks("r1", "ls");
+        if let Event::ApprovalNeeded { tool_use_id, .. } = &mut from_child {
+            *tool_use_id = Some("bash-1".into());
+        }
+        follow(&session.inner, 0, from_child);
+        assert!(!session.state().gating.is_empty());
+        let interrupted = Event::ToolResult {
+            id: "outer".into(),
+            output: "Interrupted.".into(),
+            is_error: true,
+        };
+        follow(&session.inner, 0, interrupted);
+        heard(&updates);
+        // The hooks' deadline passes after the parent failed.
+        gated(&Arc::downgrade(&session.inner), "r1", 1, None);
+        let cancelled = heard(&updates)
+            .into_iter()
+            .any(|e| matches!(e, Event::ApprovalCancelled { request_id } if request_id == "r1"));
+        assert!(cancelled);
+        assert_eq!(session.agent_for_request("r1"), None);
+        assert!(!session.waiting());
+        assert_ne!(session.phase(), Phase::Waiting);
+        let late = session.approve("r1", Approval::Allow).unwrap_err();
+        assert_eq!(late.kind(), io::ErrorKind::NotFound);
+    }
+
     #[test]
     fn a_request_withdrawn_while_held_is_never_shown() {
         let (session, _stub, updates) = gated_session(None);
