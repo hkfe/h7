@@ -307,3 +307,29 @@ end)"#,
         .collect();
     assert_eq!(ids, [Some("5678".to_string()), Some(most)]);
 }
+
+// Luau keeps a number as a double: 9007199254740993 would arrive as
+// ...992, another app. Only a string is taken.
+#[test]
+fn a_numeric_app_id_is_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("discord.luau"),
+        r#"--! permissions: presence
+h7.command("show", "Show", function(args, ctx)
+  h7.presence.set({ details = "Working", app_id = 9007199254740993 })
+end)"#,
+    )
+    .unwrap();
+    let presence = Arc::new(FakePresence::default());
+    presence.allowed.lock().unwrap().push("discord".into());
+    let mut scripts = load(dir.path(), &presence);
+    assert!(scripts.run_command("show", "", None));
+    let shown = pieces(&mut scripts);
+    let [UiPiece::Notice { text, level }] = shown.as_slice() else {
+        panic!("{shown:?}");
+    };
+    assert_eq!(*level, Level::Error);
+    assert!(text.contains("app_id must be a string of digits"), "{text}");
+    assert!(presence.shown().is_empty());
+}

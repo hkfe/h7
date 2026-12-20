@@ -290,7 +290,7 @@ impl Hub {
             thread::spawn(move || sweep(sweeper, idle_timeout()));
             let teller = hub.clone();
             thread::spawn(move || tell(teller, woken));
-            let presence = crate::presence::start();
+            let presence = crate::presence::start(&core);
             Hub {
                 plugins: Plugins::start(
                     hub.clone(),

@@ -28,6 +28,9 @@ enum Answer {
     Gated(Arc<tokio::sync::Notify>),
     /// Refuses this app id; ready for any other.
     RefuseId(&'static str),
+    /// Ready, but the first connection's first update waits for the gate
+    /// and then the connection closes unanswered.
+    DropFirstSet(Arc<tokio::sync::Notify>),
 }
 
 struct FakeDiscord {
@@ -80,12 +83,22 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(mut s: S, conn: usize, log: Lo
                 write_frame(&mut s, CLOSE, close).await;
                 return;
             }
-            (HANDSHAKE, Answer::Ready | Answer::RefuseDetails(_) | Answer::RefuseId(_)) => {
+            (
+                HANDSHAKE,
+                Answer::Ready
+                | Answer::RefuseDetails(_)
+                | Answer::RefuseId(_)
+                | Answer::DropFirstSet(_),
+            ) => {
                 let ready = json!({"cmd": "DISPATCH", "evt": "READY", "data": {"v": 1}});
                 write_frame(&mut s, FRAME, ready).await;
             }
             (HANDSHAKE, Answer::Refuse(why)) => {
                 write_frame(&mut s, CLOSE, json!({"code": 4000, "message": why})).await;
+                return;
+            }
+            (FRAME, Answer::DropFirstSet(gate)) if conn == 1 => {
+                gate.notified().await;
                 return;
             }
             (FRAME, Answer::RefuseDetails(bad)) if body["args"]["activity"]["details"] == *bad => {
@@ -603,6 +616,90 @@ fn a_clear_after_a_refusal_stops_the_retries() {
     // Several `retry`s (100 ms).
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(handshakes(&discord), before);
+    // No try is coming, so it no longer says one is.
+    assert_eq!(presence.status(), Status::Stopped);
+    assert_eq!(presence.describe(), "stopped");
+}
+
+// A connection lost while a new app id waits must not let the new
+// handshake go before `min_interval` after the last one.
+#[test]
+fn a_lost_connection_does_not_rush_a_pending_app_id() {
+    let at = endpoint();
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let discord = FakeDiscord::start(&at, Answer::DropFirstSet(Arc::clone(&gate)));
+    let presence = Presence::start(Options {
+        min_interval: Duration::from_secs(3),
+        retry: Duration::from_secs(30),
+        ..options(vec![at], "1234")
+    });
+    let start = Instant::now();
+    presence.set_as(Some("111"), working("one"));
+    wait_until("the first update", || discord.activities().len() == 1);
+    presence.set_as(Some("222"), working("two"));
+    // The update under 111 fails: the connection is gone.
+    gate.notify_one();
+    // Until 3 s after the first handshake, none for 222.
+    while start.elapsed() < Duration::from_millis(2800) {
+        assert_eq!(handshakes(&discord), 1, "{:?}", start.elapsed());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    wait_until("the card under 222", || {
+        sent_per_app(&discord).contains(&("222".into(), json!("two")))
+    });
+    assert_eq!(handshakes(&discord), 2);
+}
+
+// Asking for another app id after a refusal, then going back before it
+// was tried, keeps the refused id's backoff.
+#[test]
+fn a_brief_other_app_id_keeps_the_refusal_backoff() {
+    let at = endpoint();
+    let discord = FakeDiscord::start(&at, Answer::Refuse("Invalid Client ID"));
+    let presence = Presence::start(Options {
+        min_interval: Duration::from_secs(1),
+        retry: Duration::from_secs(30),
+        ..options(vec![at], "1234")
+    });
+    presence.set_as(Some("13"), working("one"));
+    wait_until("refused", || {
+        presence.status() == Status::Refused("Invalid Client ID".into())
+    });
+    presence.set_as(Some("14"), working("one"));
+    std::thread::sleep(Duration::from_millis(50));
+    presence.set_as(Some("13"), working("one"));
+    // Well past `min_interval`, well before `retry`.
+    std::thread::sleep(Duration::from_millis(2500));
+    assert_eq!(handshakes(&discord), 1);
+}
+
+// A clear while a new app id waits closes the old connection; the status
+// says so instead of `connected`.
+#[test]
+fn a_clear_before_a_pending_switch_says_stopped() {
+    let at = endpoint();
+    let discord = FakeDiscord::start(&at, Answer::Ready);
+    let presence = Presence::start(Options {
+        min_interval: Duration::from_secs(2),
+        retry: Duration::from_secs(30),
+        ..options(vec![at], "1234")
+    });
+    presence.set_as(Some("111"), working("one"));
+    wait_until("the card", || discord.activities().len() == 1);
+    presence.set_as(Some("222"), working("two"));
+    presence.clear();
+    wait_until("stopped", || presence.status() == Status::Stopped);
+    wait_until("the close", || {
+        discord.frames().iter().any(|f| f.1 == CLOSE)
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(handshakes(&discord), 1);
+    // A new card connects again.
+    presence.set_as(Some("222"), working("three"));
+    wait_until("the card under 222", || {
+        sent_per_app(&discord).contains(&("222".into(), json!("three")))
+    });
+    assert_eq!(presence.status(), Status::Connected);
 }
 
 // An app id that is not 1 to 20 digits never reaches a handshake, nor

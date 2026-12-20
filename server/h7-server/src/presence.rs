@@ -5,7 +5,9 @@
 //! Plugins and h7-lua see only the provider-neutral trait; h7-discord is
 //! wired here and nowhere else (check-deps R11). The app id is the
 //! plugin's (`app_id` in `h7.presence.set`), else the provider's own: core
-//! reads no plugin setting for it.
+//! reads no plugin setting for it. It reads `[plugins.discord] client_id`
+//! only to warn when the installed discord plugin is older than 0.3.1,
+//! which does not pass it: the user's own app would silently become H7's.
 //!
 //! Built without the `discord` feature, the provider is `Off`: plugins
 //! may still call `h7.presence`, and nothing is shown.
@@ -14,6 +16,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use h7_core::Core;
 use h7_lua::{Activity, PluginId, PresenceAccess};
 
 use crate::plugins::Grants;
@@ -56,18 +59,52 @@ impl PresenceProvider for Off {
 
 /// Built without Discord: nothing to start.
 #[cfg(not(feature = "discord"))]
-pub fn start() -> Arc<dyn PresenceProvider> {
+pub fn start(_core: &Arc<Core>) -> Arc<dyn PresenceProvider> {
     Arc::new(Off)
 }
 
 /// Starts the Discord provider's thread; it connects once a plugin shows
 /// something.
 #[cfg(feature = "discord")]
-pub fn start() -> Arc<dyn PresenceProvider> {
+pub fn start(core: &Arc<Core>) -> Arc<dyn PresenceProvider> {
     let endpoints = std::env::var_os(discord::IPC_ENV)
         .filter(|v| !v.is_empty())
         .map(|paths| std::env::split_paths(&paths).collect());
-    Arc::new(discord::Discord::start(endpoints))
+    let core = Arc::clone(core);
+    let old_plugin: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(move || old_discord(&core));
+    if old_plugin() {
+        crate::log::write(format!("presence: {}", discord::OLD_PLUGIN));
+    }
+    Arc::new(discord::Discord::start(endpoints, old_plugin))
+}
+
+/// `[plugins.discord] client_id` (or the old `[discord] client_id`) when
+/// it is an app id: only for [`old_discord`], never used as the app id.
+#[cfg(feature = "discord")]
+fn configured_client_id(core: &Core) -> Option<String> {
+    let configured =
+        (core.setting("plugins.discord.client_id")).or_else(|| core.setting("discord.client_id"));
+    let text = configured.as_ref().and_then(|v| {
+        (v.as_str().map(String::from)).or_else(|| v.as_integer().map(|n| n.to_string()))
+    })?;
+    let text = text.trim();
+    h7_discord::valid_app_id(text).then(|| text.to_string())
+}
+
+/// Whether config.toml sets an app id and the installed discord plugin is
+/// older than 0.3.1, which passes it with each update: H7 would show its
+/// own app instead of the user's.
+#[cfg(feature = "discord")]
+fn old_discord(core: &Core) -> bool {
+    if configured_client_id(core).is_none() {
+        return false;
+    }
+    let scripts = core.h7_home().join("scripts");
+    match h7_manifest::parse_dir(&scripts.join("discord")) {
+        Ok(m) if m.schema >= 2 => (m.version.major, m.version.minor, m.version.patch) < (0, 3, 1),
+        // A plugin without plugin.toml is older still.
+        _ => scripts.join("discord/init.luau").is_file() || scripts.join("discord.luau").is_file(),
+    }
 }
 
 /// What plugins get: H7's default plugins may show an activity; others
@@ -109,13 +146,25 @@ mod discord {
     /// real Discord.
     pub const IPC_ENV: &str = "H7_DISCORD_IPC";
 
+    /// Said when config.toml sets an app id and the discord plugin is
+    /// older than 0.3.1, so nothing passes it: H7 no longer reads it.
+    pub const OLD_PLUGIN: &str = "config.toml sets [plugins.discord] client_id, but the \
+         discord plugin does not pass it, so H7's own app shows; update the plugin \
+         (h7 plugin update discord) to use yours";
+
     pub struct Discord {
         presence: Presence,
+        /// Whether [`OLD_PLUGIN`] applies, asked for `/plugin info`.
+        old_plugin: Arc<dyn Fn() -> bool + Send + Sync>,
     }
 
     impl Discord {
         /// `endpoints`: where to look for Discord; `None`: its own places.
-        pub fn start(endpoints: Option<Vec<PathBuf>>) -> Discord {
+        /// `old_plugin`: whether [`OLD_PLUGIN`] applies.
+        pub fn start(
+            endpoints: Option<Vec<PathBuf>>,
+            old_plugin: Arc<dyn Fn() -> bool + Send + Sync>,
+        ) -> Discord {
             // H7's own app, for an activity that names none.
             let mut options = Options::new(Arc::new(|| h7_discord::client_id(None)));
             if let Some(endpoints) = endpoints {
@@ -123,6 +172,7 @@ mod discord {
             }
             Discord {
                 presence: Presence::start(options),
+                old_plugin,
             }
         }
 
@@ -167,7 +217,12 @@ mod discord {
         }
 
         fn describe(&self) -> String {
-            self.presence.describe()
+            let line = self.presence.describe();
+            if (self.old_plugin)() {
+                format!("{line}; {OLD_PLUGIN}")
+            } else {
+                line
+            }
         }
 
         fn stop(&self, wait: Duration) {
@@ -295,7 +350,7 @@ mod tests {
     #[test]
     fn discord_connects_with_the_plugins_app_id_and_reads_no_config() {
         let nowhere = std::env::temp_dir().join("h7-test-no-discord-here");
-        let discord = discord::Discord::start(Some(vec![nowhere]));
+        let discord = discord::Discord::start(Some(vec![nowhere]), Arc::new(|| false));
         assert_eq!(discord.app_id(), h7_discord::DEFAULT_CLIENT_ID);
         discord.set(Activity {
             details: Some("Working".into()),
@@ -306,6 +361,57 @@ mod tests {
         // A plugin that passes none gets H7's own again.
         discord.set(Activity::default());
         assert_eq!(discord.app_id(), h7_discord::DEFAULT_CLIENT_ID);
+        discord.stop(Duration::from_secs(1));
+    }
+
+    // discord 0.3.0 passes no app id: with client_id in config.toml, H7
+    // shows its own app, and /plugin info says how to fix it.
+    #[cfg(feature = "discord")]
+    #[test]
+    fn an_old_discord_plugin_with_a_configured_client_id_is_warned_about() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("h7");
+        let plugin = home.join("scripts/discord");
+        std::fs::create_dir_all(&plugin).unwrap();
+        let core = Arc::new(Core::new(home.clone(), dir.path().join("claude")).unwrap());
+        let config = |text: &str| std::fs::write(home.join("config.toml"), text).unwrap();
+        let version = |v: &str| {
+            let toml = format!(
+                "schema = 2\nname = \"discord\"\nversion = \"{v}\"\ndescription = \"x\"\n\n[h7]\napi = \"^1\"\n\n[permissions]\npresence = \"x\"\n"
+            );
+            std::fs::write(plugin.join("plugin.toml"), toml).unwrap();
+            std::fs::write(plugin.join("init.luau"), "return nil\n").unwrap();
+        };
+        version("0.3.0");
+        // No client_id, or not an app id: nothing to warn about.
+        assert!(!old_discord(&core));
+        config("[plugins.discord]\nclient_id = \"12a\"\n");
+        assert!(!old_discord(&core));
+        config("[plugins.discord]\nclient_id = 1234\n");
+        assert!(old_discord(&core));
+        config("[discord]\nclient_id = \" 1234 \"\n");
+        assert!(old_discord(&core));
+        // 0.3.1 passes it itself.
+        version("0.3.1");
+        assert!(!old_discord(&core));
+
+        version("0.3.0");
+        let c = Arc::clone(&core);
+        let nowhere = std::env::temp_dir().join("h7-test-no-discord-here");
+        let discord =
+            discord::Discord::start(Some(vec![nowhere]), Arc::new(move || old_discord(&c)));
+        discord.set(Activity {
+            details: Some("Working".into()),
+            ..Activity::default()
+        });
+        assert_eq!(discord.app_id(), h7_discord::DEFAULT_CLIENT_ID);
+        assert!(
+            discord.describe().ends_with(discord::OLD_PLUGIN),
+            "{}",
+            discord.describe()
+        );
+        version("0.3.1");
+        assert!(!discord.describe().contains(discord::OLD_PLUGIN));
         discord.stop(Duration::from_secs(1));
     }
 }

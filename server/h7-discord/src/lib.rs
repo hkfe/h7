@@ -206,7 +206,8 @@ pub enum Status {
     Connected,
     /// Discord refused the app id; it is tried again every [`RETRY`].
     Refused(String),
-    /// The activity was cleared and the connection closed.
+    /// Nothing to show and no connection: the activity was cleared (or
+    /// H7 is stopping), so no try is coming.
     Stopped,
 }
 
@@ -428,6 +429,9 @@ fn run(options: &Options, shared: &(Mutex<Shared>, Condvar)) {
     let mut tried: Option<String> = None;
     // Discord refused the last try: another app id is tried before `retry`.
     let mut refused = false;
+    // What the last try came to (`Waiting` or `Refused`), shown again
+    // when an activity comes back before the next try.
+    let mut last_failure: Option<Status> = None;
     // When the last handshake began. One for a new app id waits
     // `min_interval` after it, so plugins that alternate app ids get at
     // most one handshake per interval, never one per event.
@@ -475,20 +479,49 @@ fn run(options: &Options, shared: &(Mutex<Shared>, Condvar)) {
                         }
                         next_try = now;
                     }
-                } else if conn.is_none() && refused && tried.as_deref() != Some(id.as_str()) {
-                    // A new app id after a refusal is tried before `retry`;
-                    // one while Discord is not running waits for it.
-                    next_try = next_try.min(switch_at);
                 }
-                // Nothing to show and, without a connection, nothing
-                // shown: there is nothing to connect for.
-                if conn.is_none() && wanted && now >= next_try {
+                // When this app id may shake hands. The one last tried
+                // keeps its own deadline (`retry` after a failure, now
+                // after a lost connection). A new one never goes before
+                // `switch_at`, with or without a connection; after a
+                // refusal it goes then, while Discord is not running it
+                // also waits for the next try. `next_try` is left alone,
+                // so going back to the refused id keeps its backoff.
+                let due = if tried.as_deref() == Some(id.as_str()) {
+                    next_try
+                } else if refused {
+                    switch_at
+                } else {
+                    next_try.max(switch_at)
+                };
+                if conn.is_none() {
+                    let mut s = locked();
+                    if !wanted {
+                        // Nothing to show and, without a connection,
+                        // nothing shown: there is nothing to connect for,
+                        // and no try is coming.
+                        if matches!(
+                            s.status,
+                            Some(Status::Connected | Status::Waiting | Status::Refused(_))
+                        ) {
+                            s.status = Some(Status::Stopped);
+                        }
+                    } else if s.status == Some(Status::Stopped)
+                        && let Some(failure) = &last_failure
+                    {
+                        // Shown again before the next try: say how the
+                        // last one went.
+                        s.status = Some(failure.clone());
+                    }
+                }
+                if conn.is_none() && wanted && now >= due {
                     tried = Some(id.clone());
                     last_try = Some(now);
                     refused = false;
                     let status = match ipc::Conn::connect(&options.endpoints, &id) {
                         Ok(c) => {
                             conn = Some((c, asked.clone(), id.clone()));
+                            last_failure = None;
                             shown = false;
                             locked().dirty = true;
                             Status::Connected
@@ -501,11 +534,12 @@ fn run(options: &Options, shared: &(Mutex<Shared>, Condvar)) {
                     };
                     if conn.is_none() {
                         next_try = now + options.retry;
+                        last_failure = Some(status.clone());
                     }
                     locked().status = Some(status);
                 }
                 match &mut conn {
-                    None if wanted => sleep = next_try.saturating_duration_since(Instant::now()),
+                    None if wanted => sleep = due.saturating_duration_since(Instant::now()),
                     None => {}
                     // Not switched yet: nothing goes over the old app's
                     // connection.

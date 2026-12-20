@@ -2094,14 +2094,26 @@ fn activity(spec: &Table) -> Result<Activity> {
         small_image: text("small_image")?,
         small_text: text("small_text")?,
         buttons,
-        app_id: app_id(text("app_id")?)?,
+        app_id: app_id(spec.get::<Value>("app_id")?)?,
     })
 }
 
 /// The plugin's app id, trimmed: `None` when absent or empty. Anything
-/// but 1 to 20 ASCII digits (a Discord snowflake) is an error, so it never
-/// replaces the connection or reaches a handshake.
-fn app_id(id: Option<String>) -> Result<Option<String>> {
+/// but a string of 1 to 20 ASCII digits (a Discord snowflake) is an error,
+/// so it never replaces the connection or reaches a handshake. A number is
+/// refused too: Luau keeps it as a double, so a snowflake above 2^53
+/// would already be rounded to another app's id.
+fn app_id(id: Value) -> Result<Option<String>> {
+    let id = match id {
+        Value::Nil => None,
+        Value::String(id) => Some(String::from(&*id.to_str()?)),
+        other => {
+            return Err(mlua::Error::runtime(format!(
+                "h7.presence.set: app_id must be a string of digits, not a {}",
+                other.type_name()
+            )));
+        }
+    };
     let Some(id) = id
         .map(|id| id.trim().to_string())
         .filter(|id| !id.is_empty())
