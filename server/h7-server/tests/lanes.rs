@@ -148,6 +148,59 @@ async fn an_approval_is_answered_while_commands_list_is_stalled() {
     assert_eq!(ids, [100, 101, 102, 103]);
 }
 
+// A `/claude:` send reads the folder's last command list: it and an
+// interrupt behind it do not wait for a script that holds the plugins.
+#[tokio::test]
+async fn a_claude_name_and_an_interrupt_do_not_wait_for_a_slow_script() {
+    let (_server, mut client, dir) = setup(&["lanes", "commands.claude"]).await;
+    let opened = client
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let session = &opened["session"]["session_id"];
+    // A chat to pin: the slow command says so when it has started.
+    client
+        .request(json!({"type":"session.send","session_id":session,"text":"write it"}))
+        .await
+        .unwrap();
+    client.events_until("approval_needed").await;
+    client
+        .request(json!({"type":"commands.list","cwd":dir,"session_id":session}))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let mut command = slow(100, &dir);
+    command["session_id"] = session.clone();
+    client.send_line(&encode(&command)).await;
+    loop {
+        let message = client.next().await.unwrap();
+        if message["type"] == "chats_changed" && message["chat"]["pinned"] == true {
+            break;
+        }
+        assert_ne!(message["id"], 100, "{message}");
+    }
+    let send = json!({"id":101,"type":"session.send","session_id":session,
+                      "text":"/claude:compact now"});
+    client.send_line(&encode(&send)).await;
+    let interrupt = json!({"id":102,"type":"session.interrupt","session_id":session});
+    client.send_line(&encode(&interrupt)).await;
+    let started = Instant::now();
+    for id in [101, 102] {
+        let message = reply(&mut client).await;
+        assert_eq!(message["id"], id, "{message}");
+    }
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
+
+    fs::write(dir.join("release"), "").unwrap();
+    let message = reply(&mut client).await;
+    assert_eq!(message["id"], 100, "{message}");
+}
+
 /// With the UI lane full, a read is refused at once. The UI requests
 /// finish in order when released and the same read then succeeds.
 async fn at_limit(client: &mut Client, dir: &Path, count: u64) {

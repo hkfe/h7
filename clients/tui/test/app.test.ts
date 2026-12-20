@@ -1265,6 +1265,61 @@ test("a claude: name that did not send is sent again as typed, not as the first 
   expect(sent(w, "session.send").map((m) => ("text" in m ? m.text : undefined))).toEqual(["/claude:dep", "/claude:dep"])
 })
 
+// The list moves while the send is out: /claude:dep's row is gone, and
+// the first row (/claude:deploy) is not highlighted in its place.
+test("a send that failed after its row went highlights none: Enter sends what is typed", async () => {
+  const script = prefixed({ refuseSend: ["/claude:dep"] })
+  w = await world(script)
+  await waitFor(() => w.app.commands.length > 0, "the commands")
+  type(w.app, "/claude:dep")
+  w.server.slow.set("session.send", 300)
+  press(w.app, "enter")
+  script.commands = script.commands!.filter((c) => c.name !== "claude:dep")
+  await w.app.refreshCommands()
+  await waitFor(() => w.app.composer.text() === "/claude:dep", "the text back in the input")
+  expect(w.app.menu()!.map((c) => c.name)).toEqual(["claude:deploy"])
+  expect(w.app.menuSelected).toBe(-1)
+  script.refuseSend = []
+  w.server.slow.delete("session.send")
+  press(w.app, "enter")
+  await waitFor(() => sent(w, "session.send").length === 2, "the second send")
+  expect(sent(w, "session.send").map((m) => ("text" in m ? m.text : undefined))).toEqual(["/claude:dep", "/claude:dep"])
+})
+
+// /claude:status-all is listed first; typed in full, /claude:status comes
+// first. Picked while the link is down, the highlight follows the name.
+test("a row picked while reconnecting stays highlighted by name, not by its old place", async () => {
+  w = await world({
+    ...demo,
+    commands: [
+      { name: "claude:status-all", description: "All", source: "project", runs: true, sends: "status-all" },
+      { name: "claude:status", description: "One", source: "project", runs: true, sends: "status" },
+    ] as Command[],
+  })
+  await waitFor(() => w.app.commands.length > 0, "the commands")
+  type(w.app, "/claude:stat")
+  expect(w.app.menu()!.map((c) => c.name)).toEqual(["claude:status-all", "claude:status"])
+  press(w.app, "down")
+  Object.assign(w.app, { reconnecting: true })
+  press(w.app, "enter")
+  expect(w.app.composer.text()).toBe("/claude:status")
+  expect(w.app.menu()![w.app.menuSelected]!.name).toBe("claude:status")
+  Object.assign(w.app, { reconnecting: false })
+  await w.app.refreshCommands()
+  press(w.app, "enter")
+  await waitFor(() => sent(w, "session.send").length === 1, "the send")
+  expect(sent(w, "session.send")[0]).toMatchObject({ text: "/claude:status" })
+})
+
+// The plugins were busy once (a script running): the list comes a moment
+// later, with no error.
+test("a busy command list is asked for again, without an error", async () => {
+  w = await world({ ...demo, busyLists: 1 })
+  await waitFor(() => w.app.commands.length > 0, "the commands")
+  expect(sent(w, "commands.list").length).toBe(2)
+  expect(hasText(w.app, "could not list commands")).toBe(false)
+})
+
 test("a command pasted in full is highlighted, not the first row", async () => {
   w = await world(prefixed())
   await waitFor(() => w.app.commands.length > 0, "the commands")
@@ -1373,6 +1428,23 @@ test("a picked Claude row is sent to Claude again after a failed send and on rec
   press(w.app, "enter")
   await waitFor(() => sent(w, "session.send").length === 3, "the recalled send")
   expect(sent(w, "session.send").map((m) => ("text" in m ? m.text : undefined))).toEqual(["/status", "/status", "/status"])
+  expect(sent(w, "command.run")).toEqual([])
+})
+
+// Back after a failed send, "/status" with Claude's row picked: arguments
+// typed after it keep the pick; a changed name drops it.
+test("arguments added to a restored Claude pick keep it", async () => {
+  const script = takenName({ refuseSend: ["/status"] })
+  w = await world(script)
+  await waitFor(() => w.app.commands.length > 0, "the commands")
+  type(w.app, "/status")
+  press(w.app, "down")
+  press(w.app, "enter")
+  await waitFor(() => w.app.composer.text() === "/status", "the text back in the input")
+  type(w.app, " now")
+  press(w.app, "enter")
+  await waitFor(() => sent(w, "session.send").length === 2, "the second send")
+  expect(sent(w, "session.send")[1]).toMatchObject({ text: "/status now" })
   expect(sent(w, "command.run")).toEqual([])
 })
 

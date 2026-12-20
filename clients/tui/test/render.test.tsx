@@ -558,7 +558,8 @@ test("menu rows say where each command comes from, on the right", async () => {
   type(w.app, "/")
   let rows = shown(w, 80, 30)
   const row = (name: string) => rows.find((r) => r.includes(` /${name} `)) ?? ""
-  expect(row("clear")).toMatch(/script · chats · runs$/)
+  // Claude's /clear is listed as /claude:clear: the plugin's /clear has the name alone.
+  expect(row("clear")).toMatch(/script · chats$/)
   type(w.app, "d")
   rows = shown(w, 80, 30)
   expect(row("deploy")).toMatch(/project$/)
@@ -579,7 +580,7 @@ test("help lists the keys, then commands grouped by where they come from", async
   expect(at("script")).toBeLessThan(at("skill"))
   expect(at("skill")).toBeLessThan(at("project"))
   expect(at("project")).toBeLessThan(at("claude"))
-  expect(rows.some((r) => r.startsWith("  /clear") && r.endsWith("Clear the conversation (shadowed)"))).toBe(true)
+  expect(rows.some((r) => r.startsWith("  /claude:clear") && r.endsWith("Clear the conversation (sends /clear)"))).toBe(true)
   expect(rows.some((r) => r.includes("Say hello (hello.luau)"))).toBe(true)
 })
 

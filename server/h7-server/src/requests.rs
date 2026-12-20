@@ -382,9 +382,9 @@ fn command_list(
 }
 
 /// A message `/claude:name ...` as Claude gets it, `/name ...`, for a
-/// client with `commands.claude`; any other as it is. `busy` when the
-/// plugins do not say their commands in time: without them a built-in's
-/// name (`/claude:help`) would be sent on.
+/// client with `commands.claude`; any other as it is. `busy` when there
+/// is no command list yet and the plugins do not give one soon: without it
+/// a built-in's name (`/claude:help`) would be sent on.
 fn claude_text(hub: &Hub, conn: &Conn, session_id: &str, text: String) -> Result<String, Failure> {
     if !conn.has(caps::COMMANDS_CLAUDE) || !text.starts_with("/claude:") {
         return Ok(text);
@@ -394,7 +394,9 @@ fn claude_text(hub: &Hub, conn: &Conn, session_id: &str, text: String) -> Result
         .ok_or_else(|| no_session(session_id))?;
     let cwd = session.status().cwd;
     let found = hub.core.commands(&cwd);
-    let scripts = hub.plugins.commands(cwd).ok_or_else(|| {
+    // The last list will do: this runs in the control lane, where waiting
+    // on a slow script would hold back interrupts and approvals.
+    let scripts = hub.plugins.commands_soon(cwd).ok_or_else(|| {
         (
             ErrorCode::Busy,
             "the plugins did not list their commands in time; send it again".to_string(),

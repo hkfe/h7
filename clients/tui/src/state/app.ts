@@ -1036,7 +1036,10 @@ export class App {
     }
   }
 
-  async refreshCommands() {
+  /** How long after a `busy` command list it is asked for again, once. */
+  commandsRetryMs = 1000
+
+  async refreshCommands(retry = true): Promise<void> {
     const sessionId = this.session?.session_id
     // What the list means hangs on the server that gives it, not the one
     // connected to when a row is picked (none while the link is down).
@@ -1070,6 +1073,13 @@ export class App {
       } else if (before) this.menuSelected = 0
       this.changed()
     } catch (error) {
+      // The plugins were slow (a script running): asked again a moment later,
+      // with no error, unless the thread changed meanwhile.
+      if (retry && (error as { code?: string }).code === "busy") {
+        await new Promise((resolve) => setTimeout(resolve, this.commandsRetryMs))
+        if (this.session?.session_id === sessionId) return this.refreshCommands(false)
+        return
+      }
       // Lost with the connection: the list comes again once it is back.
       if (!this.reconnecting) this.fail("could not list commands", error)
     }
@@ -1616,12 +1626,15 @@ export class App {
     if (this.composer.isEmpty()) this.pickedForClaude = undefined
     const entries = this.menu()
     if (entries && this.menuKey(key, entries)) return
-    // Typing the command's name again undoes a pick.
-    if (entries) this.pickedForClaude = undefined
     const files = entries ? undefined : this.mentions()
     if (files && this.mentionKey(key, files)) return
     if ((key.ctrl || key.alt) && key.name === "char" && key.char === "v") return this.pasteImage()
     this.inputKey(key)
+    // Arguments after a picked name keep the pick; changing the name undoes it.
+    if (this.pickedForClaude !== undefined && parseCommand(this.composer.text())?.name !== this.pickedForClaude) {
+      this.pickedForClaude = undefined
+      if (this.menu()) this.menuSelected = this.menuStart()
+    }
   }
 
   /** A key in a settings form: it edits the form here; a save, a reset or a close goes to the server. */
@@ -1879,14 +1892,16 @@ export class App {
   /**
    * Where the `/` menu's highlight starts for what is typed: the Claude
    * row picked (a message back after a failed send), else a command typed
-   * in full, else the first.
+   * in full, else the first; with `exact`, none rather than the first.
    */
-  private menuStart(): number {
+  private menuStart(exact = false): number {
     const entries = this.menu()
     const picked = this.pickedForClaude
     const isPicked = (c: Command) => c.name === picked && toClaude(c, this.commands, this.claudePicks())
     const at = picked === undefined || !entries ? -1 : entries.findIndex(isPicked)
-    return at >= 0 ? at : exactAt(entries, query(this.composer.text()))
+    if (at >= 0) return at
+    const typed = query(this.composer.text())
+    return exact && entries ? exactOnly(entries, typed) : exactAt(entries, typed)
   }
 
   /** Keys of the open `/` menu. False when the key is not the menu's. */
@@ -1904,23 +1919,26 @@ export class App {
     // An older server's Claude row under a plugin's: picked, it goes to Claude as typed.
     else if (toClaude(entry, this.commands, this.claudePicks())) {
       this.pickedForClaude = entry.name
-      if (key.name === "tab") this.composer.set(`/${entry.name} `)
-      else {
-        this.composer.set(`/${entry.name}`)
-        this.submit()
-      }
+      this.pick(entry, key.name === "tab")
     }
     // A shadowed row would run the command that shadows it: it is not picked.
     else if (!entry.runs) this.showToast(`This /${entry.name} is shadowed: another command of that name runs`)
-    else if (key.name === "tab") {
+    else {
       this.pickedForClaude = undefined
-      this.composer.set(`/${entry.name} `)
-    } else {
-      this.pickedForClaude = undefined
-      this.composer.set(`/${entry.name}`)
-      this.submit()
+      this.pick(entry, key.name === "tab")
     }
     return true
+  }
+
+  /**
+   * Puts a row's name in the input: with Tab, to add to; with Enter, sent.
+   * Not sent (the link is down), the highlight is the row named exactly
+   * that, or none: the old index may now be a longer name's.
+   */
+  private pick(entry: Command, tab: boolean) {
+    this.composer.set(tab ? `/${entry.name} ` : `/${entry.name}`)
+    this.menuSelected = this.menuStart(true)
+    if (!tab) this.submit()
   }
 
   /**
@@ -2202,8 +2220,9 @@ export class App {
           this.composer.restore(draft)
           this.pickedForClaude = parsed?.name === picked ? picked : undefined
           // Sent again, it runs the command named as typed (or the Claude
-          // row picked), not the first in the menu.
-          this.menuSelected = this.menuStart()
+          // row picked), not the first in the menu: with neither listed, no
+          // row is highlighted and Enter sends what is typed.
+          this.menuSelected = this.menuStart(true)
           this.changed()
         }
       }

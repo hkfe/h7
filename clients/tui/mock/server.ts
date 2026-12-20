@@ -28,6 +28,8 @@ export interface Script {
   busy?: string[]
   /** How long `command.run` takes to answer, in ms. */
   runDelay?: number
+  /** How many `commands.list` requests answer `busy` before one is listed. */
+  busyLists?: number
   /** Messages whose `session.send` is refused (`bad_request`), as typed. */
   refuseSend?: string[]
   /** Capabilities left out, as a server older than them. */
@@ -368,6 +370,10 @@ export class MockServer {
       case "sessions.list":
         return this.ok(c, m.id, { sessions: [...this.sessions.values()].map((s) => s.info) })
       case "commands.list": {
+        if (this.script.busyLists) {
+          this.script.busyLists--
+          return this.error(c, m.id, "busy", "the plugins did not list their commands in time")
+        }
         const commands = [...BUILTINS, ...(this.script.commands ?? [])]
         if (c.caps?.includes("commands.claude")) return this.ok(c, m.id, { commands })
         // As h7-server without commands.claude: Claude's row keeps its own name and does not run.
@@ -484,6 +490,12 @@ export class MockServer {
       case "help":
       case "quit":
         action(name)
+        return true
+      case "version":
+        notice("h7 0.1.0-mock")
+        return true
+      case "plugin":
+        notice(args ? `/plugin ${args}: not in the mock` : "no plugins installed")
         return true
       case "model":
       case "mode":

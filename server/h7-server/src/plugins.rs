@@ -284,9 +284,16 @@ fn call_wait() -> Duration {
         .map_or(CALL_WAIT, Duration::from_millis)
 }
 
+/// How long [`Plugins::commands_soon`] waits when it has no list yet.
+const SOON: Duration = Duration::from_millis(300);
+
 /// The answer to `job`, or `None` after [`call_wait`], logged.
 fn wait<T>(answer: &mpsc::Receiver<T>, job: &str) -> Option<T> {
-    let limit = call_wait();
+    wait_for(answer, job, call_wait())
+}
+
+/// The answer to `job`, or `None` after `limit`, logged.
+fn wait_for<T>(answer: &mpsc::Receiver<T>, job: &str, limit: Duration) -> Option<T> {
     match answer.recv_timeout(limit) {
         Ok(answer) => Some(answer),
         Err(RecvTimeoutError::Timeout) => {
@@ -1051,6 +1058,9 @@ pub struct Plugins {
     guards: Arc<Guards>,
     /// Each folder's last theme and keys, for a `load` that gets no answer.
     loaded: Mutex<HashMap<PathBuf, Vec<Ui>>>,
+    /// Each folder's last command list, for a `/claude:` send that must
+    /// not wait on the plugin thread.
+    listed: Mutex<HashMap<PathBuf, Vec<ScriptCommand>>>,
     wanted: Arc<Wanted>,
 }
 
@@ -1105,6 +1115,7 @@ impl Plugins {
             jobs,
             guards,
             loaded: Mutex::default(),
+            listed: Mutex::default(),
             wanted,
         }
     }
@@ -1132,9 +1143,31 @@ impl Plugins {
     /// The built-ins and script commands for a folder. `None` when the
     /// plugin thread did not answer in time (or is gone).
     pub fn commands(&self, cwd: PathBuf) -> Option<Vec<ScriptCommand>> {
+        self.ask_commands(cwd, call_wait())
+    }
+
+    /// The folder's last command list, or a new one if the plugin thread
+    /// gives it within [`SOON`]: a caller in the control lane must not hold
+    /// back interrupts and approvals behind a slow script.
+    pub fn commands_soon(&self, cwd: PathBuf) -> Option<Vec<ScriptCommand>> {
+        let listed = self.listed.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(last) = listed.get(&cwd) {
+            return Some(last.clone());
+        }
+        drop(listed);
+        self.ask_commands(cwd, SOON.min(call_wait()))
+    }
+
+    fn ask_commands(&self, cwd: PathBuf, limit: Duration) -> Option<Vec<ScriptCommand>> {
         let (reply, answer) = mpsc::channel();
-        let _ = self.jobs.send(Job::Commands { cwd, reply });
-        wait(&answer, "commands")
+        let _ = self.jobs.send(Job::Commands {
+            cwd: cwd.clone(),
+            reply,
+        });
+        let commands = wait_for(&answer, "commands", limit)?;
+        let mut listed = self.listed.lock().unwrap_or_else(|e| e.into_inner());
+        listed.insert(cwd, commands.clone());
+        Some(commands)
     }
 
     /// The health of plugin `name` in the user's plugin folder:
