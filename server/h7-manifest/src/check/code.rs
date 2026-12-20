@@ -465,11 +465,15 @@ impl<'a> Lints<'a> {
         }
     }
 
-    /// Checks that `svc` (by name in code) is declared with `scope`.
+    /// Checks that `svc` (by name in code) is declared with `scope`. A
+    /// declared service needed for a scope counts as used.
     fn scope(&mut self, f: &File<'_>, i: usize, svc: &str, what: &str, scope: &str, level: Level) {
         let Some(def) = services::by_name(svc).or_else(|| services::by_key(svc)) else {
             return;
         };
+        if self.m.services.contains_key(def.key) {
+            self.used.insert(def.key);
+        }
         match self.m.services.get(def.key) {
             Some(service) if grants(service, scope) => {}
             Some(_) => {
