@@ -30,18 +30,26 @@ export class Burst {
    */
   private pastedAt: number | undefined
   /**
-   * When a paste was cut short by a thread switch, or its rest last handed
-   * on: keys this close are more of its rest (see `cut`).
+   * When a paste was cut short by a thread switch, or a chunk of its rest
+   * that came at paste speed was last handed on: keys this close are more
+   * of its rest (see `cut`).
    */
   private restAt: number | undefined
   /** The held characters are a paste's rest. */
   private rest = false
+  /** Keys in a row held so far, each within `GAP_MS` of the one before. */
+  private streak = 0
+  /** `RUN` of the held keys came in a row at paste speed. */
+  private fast = false
 
   /** Takes a key pressed at `now` (ms); returns what to hand on now. */
   key(key: Key, now: number): Input[] {
     const since = this.last === undefined ? undefined : now - this.last
     const close = since !== undefined && since <= GAP_MS
-    const joins = this.held.length > 0 && (close || (this.paste && since !== undefined && since <= WINDOW_MS))
+    // A paste's rest goes on past a pause only once it came at paste speed:
+    // keys typed one by one after a switch are not more of it.
+    const pasting = this.paste && (!this.rest || this.fast)
+    const joins = this.held.length > 0 && (close || (pasting && since !== undefined && since <= WINDOW_MS))
     const goesOn = this.held.length === 0 && this.pastedAt !== undefined && now - this.pastedAt <= WINDOW_MS
     const rest = this.held.length === 0 && this.restAt !== undefined && now - this.restAt <= WINDOW_MS
     const plain = !key.ctrl && !key.alt
@@ -63,6 +71,8 @@ export class Burst {
       this.rest = rest
       this.paste = rest
     }
+    this.streak = joins && close ? this.streak + 1 : 1
+    if (this.streak >= RUN) this.fast = true
     this.held += c
     this.last = now
     // Before it is a paste, at most RUN characters are held, so counting them stays cheap.
@@ -73,7 +83,7 @@ export class Burst {
   /** When held characters are due, if any. */
   deadline(): number | undefined {
     if (this.held.length === 0 || this.last === undefined) return undefined
-    return this.last + (this.paste ? WINDOW_MS : GAP_MS)
+    return this.last + (this.paste && (!this.rest || this.fast) ? WINDOW_MS : GAP_MS)
   }
 
   /** Hands on held characters once no more came for a moment. */
@@ -81,10 +91,14 @@ export class Burst {
     const due = this.deadline()
     if (due === undefined || now < due) return []
     const rest = this.rest
+    const fast = this.fast
     const out = this.flush()
-    if (out.some((input) => "paste" in input)) this.pastedAt = now
-    // A long paste's rest comes in more chunks: they are its rest too.
-    this.restAt = rest ? now : undefined
+    if (out.some((input) => "paste" in input) && (!rest || fast)) this.pastedAt = now
+    // A long paste's rest comes in more chunks: they are its rest too. Only
+    // a chunk that came at paste speed says more may come; keys typed one
+    // by one do not keep the rest going: an Enter typed later sends.
+    if (!rest) this.restAt = undefined
+    else if (fast) this.restAt = now
     return out
   }
 
@@ -94,7 +108,9 @@ export class Burst {
    * it from now on is handed on as its `rest`, never as typed keys whose
    * Enter would send the next thread's input. So do characters held that
    * are not a paste yet (a run may be starting), and the rest of a paste
-   * cut short before (a second switch during it).
+   * cut short before (a second switch during it). Characters held are
+   * handed on as a paste: one or two keys of a paste starting must not
+   * answer a card in front of the thread left (a `y` would approve).
    */
   cut(now: number): Input[] {
     const going =
@@ -102,6 +118,7 @@ export class Burst {
       this.held.length > 0 ||
       this.resting(now) ||
       (this.pastedAt !== undefined && now - this.pastedAt <= WINDOW_MS)
+    this.paste = this.held.length > 0
     const out = this.flush()
     this.restAt = going ? now : undefined
     return out
@@ -131,6 +148,8 @@ export class Burst {
     this.first = undefined
     this.paste = false
     this.rest = false
+    this.streak = 0
+    this.fast = false
     if (held.length === 0) return []
     if (!paste && first && held.length <= 2) {
       return held.map((c, i) => ({ key: i === 0 ? first : char(c) }))

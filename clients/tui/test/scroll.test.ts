@@ -83,6 +83,17 @@ test("a view a selection held is put back held: the selection gone, it follows a
   expect(scroll.following).toBe(true)
 })
 
+test("a view a selection held follows again when the selection ended while another chat was shown", () => {
+  const scroll = new Scroll()
+  scroll.window(100, 20, 1, 80)
+  scroll.hold()
+  const spot = scroll.save()
+  scroll.reset()
+  scroll.release()
+  scroll.restore(spot)
+  expect(scroll.following).toBe(true)
+})
+
 test("a change since the last paint is new below in a position saved", () => {
   const scroll = new Scroll()
   scroll.window(100, 20, 1, 80)

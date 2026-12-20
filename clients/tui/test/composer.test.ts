@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 
-import { Burst, GAP_MS, WINDOW_MS } from "../src/input/burst"
+import { Burst, GAP_MS, type Input, WINDOW_MS } from "../src/input/burst"
 import { Composer } from "../src/input/composer"
 import { char, ctrl, key } from "../src/input/key"
 
@@ -337,14 +337,36 @@ describe("paste detection", () => {
     expect(burst.cut(3)).toEqual([{ paste: "abc" }])
     // One key of it is a paste still: its Enter must not send.
     burst.key(char("d"), 30)
-    expect(burst.tick(200)).toEqual([{ paste: "d", rest: true }])
-    expect(burst.key(key("enter"), 210)).toEqual([])
-    expect(burst.tick(400)).toEqual([{ paste: "\r", rest: true }])
-    // Its rest is coming, for the thread it began in: not for the input shown.
-    expect(burst.resting(400)).toBe(true)
-    expect(burst.busy(400)).toBe(false)
+    expect(burst.tick(42)).toEqual([{ paste: "d", rest: true }])
+    expect(burst.key(key("enter"), 50)).toEqual([])
+    expect(burst.tick(62)).toEqual([{ paste: "\r", rest: true }])
+    // A chunk at paste speed says more may come, for the thread it began in: not for the input shown.
+    for (const [at, c] of [[70, "e"], [71, "f"], [72, "g"]] as const) burst.key(char(c), at)
+    expect(burst.tick(152)).toEqual([{ paste: "efg", rest: true }])
+    expect(burst.resting(200)).toBe(true)
+    expect(burst.busy(200)).toBe(false)
+    expect(burst.key(key("enter"), 200)).toEqual([])
+    expect(burst.tick(212)).toEqual([{ paste: "\r", rest: true }])
     expect(burst.resting(1000)).toBe(false)
     expect(burst.key(key("enter"), 1000)).toEqual([{ key: key("enter") }])
+  })
+
+  test("keys typed one by one after a thread switch do not keep a paste's rest going", () => {
+    const burst = new Burst()
+    burst.key(char("x"), 0)
+    expect(burst.cut(5)).toEqual([{ paste: "x" }])
+    // The first key right after the switch may be the paste's: it is its rest.
+    burst.key(char("h"), 40)
+    expect(burst.tick(52)).toEqual([{ paste: "h", rest: true }])
+    // Typing goes on 60 to 120 ms apart: keys, and Enter sends.
+    const typed: Input[] = []
+    let at = 52
+    for (const [gap, k] of [[60, char("i")], [120, char(" ")], [90, char("o")], [60, char("k")], [100, key("enter")]] as const) {
+      at += gap
+      typed.push(...burst.tick(at), ...burst.key(k, at))
+    }
+    typed.push(...burst.tick(at + 1000))
+    expect(typed).toEqual([{ key: char("i") }, { key: char(" ") }, { key: char("o") }, { key: char("k") }, { key: key("enter") }])
   })
 
   test("another key ends a paste's rest", () => {
@@ -366,11 +388,12 @@ describe("paste detection", () => {
     expect(burst.tick(200)).toEqual([{ key: char("d") }])
   })
 
-  test("keys held at a thread switch stay keys, and what comes right after is a paste's rest", () => {
+  test("keys held at a thread switch are a paste, and what comes right after is its rest", () => {
     const burst = new Burst()
     burst.key(char("x"), 0)
     burst.key(char("y"), 1)
-    expect(burst.cut(2)).toEqual([{ key: char("x") }, { key: char("y") }])
+    // A paste starting with `y` must not answer a card in front of the thread left.
+    expect(burst.cut(2)).toEqual([{ paste: "xy" }])
     // A run of two may be a paste starting: its Enter must not send the next thread's input.
     expect(burst.key(key("enter"), 3)).toEqual([])
     expect(burst.tick(200)).toEqual([{ paste: "\r", rest: true }])

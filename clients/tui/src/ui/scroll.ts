@@ -9,7 +9,7 @@
  * the rows the chat had, the width they were laid out at, whether new
  * messages waited below, and whether a selection held it (see `hold`).
  */
-export type ScrollSpot = { top: number | undefined; total: number; width: number | undefined; newBelow: boolean; held: boolean }
+export type ScrollSpot = { top: number | undefined; total: number; width: number | undefined; newBelow: boolean; held: boolean; releases: number }
 
 export class Scroll {
   /** The first row shown, while not following. */
@@ -31,6 +31,8 @@ export class Scroll {
   private pending = 0
   /** `hold` stopped the following, not the user. */
   private held = false
+  /** Selections ended so far (see `release`): one ended after a `save` frees the view it held. */
+  private releases = 0
 
   get following(): boolean {
     return this.top === undefined
@@ -113,6 +115,7 @@ export class Scroll {
 
   /** The selection is gone: follows again if `hold` stopped it and the user did not scroll since. */
   release() {
+    this.releases++
     if (this.held) this.toBottom()
   }
 
@@ -130,7 +133,7 @@ export class Scroll {
     // Put back and not shown since: the count `restore` was told is the last shown.
     const shown = this.restored ? this.restoredChanges : this.changes
     const came = this.top !== undefined && changes !== undefined && shown !== undefined && changes !== shown
-    return { top: this.top, total: this.total, width: this.width, newBelow: this.newBelow || came, held: this.held }
+    return { top: this.top, total: this.total, width: this.width, newBelow: this.newBelow || came, held: this.held, releases: this.releases }
   }
 
   /**
@@ -142,6 +145,8 @@ export class Scroll {
   restore(spot: ScrollSpot, came = false, changes?: number) {
     this.reset()
     if (spot.top === undefined) return
+    // The selection that held it ended while another chat was shown: it follows.
+    if (spot.held && spot.releases !== this.releases) return
     this.restoredChanges = changes
     this.top = spot.top
     this.total = spot.total

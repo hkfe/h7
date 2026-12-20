@@ -82,6 +82,11 @@ export function keptOf(draft: Draft): Draft | undefined {
   return entry?.kept && sameDraft(asDraft(entry), draft) ? entry.draft : undefined
 }
 
+/** `draft` was saved while it showed a sent message recalled and not edited: it is history, not a draft. */
+export function unedited(draft: Draft): boolean {
+  return recalls.get(draft)?.unedited === true
+}
+
 /** Sent messages kept for recall, at most. */
 const SENT_MAX = 100
 /** The newest sent messages that keep their images for recall; older ones keep their text. */
@@ -161,14 +166,20 @@ export class Composer {
     return this.recall !== undefined
   }
 
+  /**
+   * Replaces the text. The same text again (a `/` menu pick of the command
+   * it holds) is still the draft it was: a failed send put back and sent
+   * so again is one message in recall.
+   */
   set(text: string) {
+    const same = text.length > 0 && text === this._text
     this._text = text
     this.cursor = text.length
     this.recall = undefined
     this.recalled = undefined
     this.recallPick = undefined
     this.pastes = []
-    this.origin = undefined
+    if (!same) this.origin = undefined
   }
 
   clear() {
@@ -275,6 +286,19 @@ export class Composer {
       this.recall = this.sent.length - 1
       this.pastes = [...chips]
     }
+  }
+
+  /**
+   * The kept draft `was` grew into `next` (the rest of a paste came for
+   * it): its entry holds `next` now, where it was. False if none holds `was`.
+   */
+  grow(was: Draft, next: Draft): boolean {
+    const entry = this.sent.find((e) => e.kept && e.draft === was)
+    if (!entry) return false
+    entry.text = next.text
+    entry.chips = next.pastes.filter((p) => next.text.includes(p.label))
+    entry.draft = next
+    return true
   }
 
   /**

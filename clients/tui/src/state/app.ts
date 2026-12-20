@@ -4,7 +4,7 @@
 import type { Attached, ChatsChangedMessage, EventMessage, Request, Results, SessionsChangedMessage, UiMessage } from "../connection/client"
 import { Burst, type Input } from "../input/burst"
 import { clipboardImage, filesIn, fuzzy, imageOf, mention, mentionAt, messageTooBig, pastedPath, readImage } from "../input/attach"
-import { Composer, type Draft, draftText, keptOf } from "../input/composer"
+import { Composer, type Draft, draftText, keptOf, unedited } from "../input/composer"
 import type { Key } from "../input/key"
 import type { Agent, ApproveScope, Chat, Command, Decision, Event, KeyBinding, SessionInfo, Transition, UiPiece } from "../protocol"
 import { Reveal } from "../ui/reveal"
@@ -219,6 +219,8 @@ export class App {
   picks: Extract<PickerState, { kind: "pick" }>[] = []
   /** The highlighted `/` menu entry. */
   menuSelected = 0
+  /** A card or an approval's input hid the `/` menu when its highlight was placed (see `placeMenu`). */
+  private menuHidden = false
   /** A Claude command picked in the `/` menu over a plugin's of the same name: sent to Claude as typed. */
   private pickedForClaude: string | undefined
   /** The text before the cursor when Esc closed the `@` list: it stays closed until that changes. */
@@ -336,6 +338,12 @@ export class App {
   private sentAt: number | undefined
   /** Goes up with each attach: only the latest one's reply is shown. */
   private attaches = 0
+  /**
+   * The user's latest attach (`n`), the thread shown when it was asked,
+   * and whether its input was empty then, nothing held by paste detection:
+   * what is typed until the reply comes is for the thread asked for.
+   */
+  private asked: { n: number; from: string | undefined; empty: boolean } | undefined
   /** The thread the server has this connection on, from its last attach reply. */
   private on: string | undefined
   /** The connection dropped and is not back, or the thread is not open again yet. */
@@ -354,7 +362,7 @@ export class App {
    * Drafts with no thread to wait in (closed, or its input holds another):
    * shown in a notice, kept for Up, and printed when the window goes.
    */
-  private stray: { label: string; draft: Draft }[] = []
+  private stray: { label: string; draft: Draft; id?: string }[] = []
   /** Threads that went while shown, and the new chat the window moved on to from each. */
   private movedTo = new Map<string, string>()
   /** Attaches waiting for their reply (see `attach`). */
@@ -428,9 +436,13 @@ export class App {
     // A draft put back while something else was in front (the picker, a
     // view, a screen) is first seen now: its guard starts now.
     if (front === "input" && this.restoredFrom !== Number.NEGATIVE_INFINITY) this.restoredFrom = this.now()
-    // The `/` menu shows again: its highlight goes to the command picked
-    // for Claude, which a card or an approval's input hid it from.
-    if (front === "input") this.highlightPick()
+    // The `/` menu shows again: its highlight goes where typing the input
+    // would put it, if a card or an approval's input hid the menu when it
+    // was placed, and to the command picked for Claude.
+    if (front === "input") {
+      if (this.menuHidden) this.placeMenu()
+      this.highlightPick()
+    }
   }
 
   /**
@@ -939,6 +951,10 @@ export class App {
    */
   private async attach(request: Extract<Request, { type: "session.open" }>, carry?: string, shown?: (session: SessionInfo) => void) {
     const n = ++this.attaches
+    if (carry === undefined) {
+      const empty = this.editing === undefined && this.composer.draft() === undefined && this.burst.deadline() === undefined
+      this.asked = { n, from: this.session?.session_id, empty }
+    }
     const done = this.attachReply(request, n, carry, shown)
     this.attaching.add(done)
     try {
@@ -1056,7 +1072,17 @@ export class App {
     // the rest of a paste still coming. The same thread again, or a new
     // chat that keeps the input as it is: a paste still coming goes on.
     const left = this.session
-    if (left && left.session_id !== session.session_id && carry !== left.session_id) {
+    // The input was empty when the user asked for this thread: what was
+    // typed since, and keys still held, are for it, not the thread left.
+    const asked = this.asked
+    const since =
+      left !== undefined &&
+      asked?.n === this.attaches &&
+      asked.from === left.session_id &&
+      asked.empty &&
+      this.editing === undefined &&
+      (this.composer.draft() !== undefined || this.burst.deadline() !== undefined)
+    if (left && left.session_id !== session.session_id && carry !== left.session_id && !since) {
       // A paste's rest already coming stays with the thread it began in.
       const resting = this.burst.resting(this.now())
       this.give(this.burst.cut(this.now()))
@@ -1087,7 +1113,7 @@ export class App {
     // The thread left's commands are not this one's: a draft put back is
     // matched against this thread's list, once it comes.
     if (!rejoin) this.commands = []
-    const switched = rejoin ? undefined : this.unpark(before, session.session_id, carrying)
+    const switched = rejoin ? undefined : this.unpark(before, session.session_id, carrying, since)
     // The server replays the session's status and panel pieces after the reply.
     this.segments.clear()
     this.corner.clear()
@@ -1149,7 +1175,7 @@ export class App {
     this.refreshCommands()
     if (this.transcript.items.length === 0) void this.loadRecent()
     // The thread left was closed already: its draft has nowhere to wait.
-    if (switched?.stray) this.putBack(switched.stray.draft, switched.stray.label, switched.stray.closed, switched.stray.picked)
+    if (switched?.stray) this.putBack(switched.stray.draft, switched.stray.label, switched.stray.closed, switched.stray.picked, before?.session_id)
     this.changed()
   }
 
@@ -1158,10 +1184,11 @@ export class App {
    * it (an approval's input being edited is not), its `/` menu pick and its
    * own items, and `to` gets back its own; what `to` kept, if it was shown
    * before. A draft with nowhere to go comes back as `stray`: that of a
-   * `from` closed already, or with `carry`, `to`'s while the input holds
-   * another. `carry`: the input stays as it is.
+   * `from` closed already, or with `carry` or `since`, `to`'s while the
+   * input holds another. `carry`: the input stays as it is; `since`: so
+   * does what was typed after the switch was asked for, which is `to`'s.
    */
-  private unpark(from: SessionInfo | undefined, to: string, carry: boolean): { parked?: Parked; stray?: { draft: Draft; label: string; closed: boolean; picked?: string } } {
+  private unpark(from: SessionInfo | undefined, to: string, carry: boolean, since = false): { parked?: Parked; stray?: { draft: Draft; label: string; closed: boolean; picked?: string } } {
     this.endEdit()
     const kept = this.parked.get(to)
     this.parked.delete(to)
@@ -1176,9 +1203,9 @@ export class App {
     }
     this.restoredFrom = Number.NEGATIVE_INFINITY
     const left: Parked = {
-      draft: this.composer.draft(),
+      draft: since ? undefined : this.composer.draft(),
       // A recalled message's pick too, kept while its arguments are typed.
-      picked: this.pickedForClaude ?? this.composer.recalledPick(),
+      picked: since ? undefined : (this.pickedForClaude ?? this.composer.recalledPick()),
       scroll: this.scroll.save(this.transcript.changes),
       expanded: new Set(this.expanded),
       own: this.transcript.ownItems(),
@@ -1186,6 +1213,7 @@ export class App {
       label: label(from),
     }
     if (!this.gone.has(from.session_id)) this.parked.set(from.session_id, left)
+    if (since) return kept?.draft ? { parked: kept, stray: { draft: kept.draft, label: kept.label, closed: false, picked: kept.picked } } : { parked: kept }
     if (kept?.draft) this.restoreInput(kept.draft, kept.picked)
     else {
       this.composer.clear()
@@ -1207,7 +1235,7 @@ export class App {
     this.composer.restore(draft)
     this.sends++
     this.pickedForClaude = picked
-    this.menuSelected = this.menuStart()
+    this.placeMenu()
     this.highlightPick()
     this.restoredFrom = this.now()
   }
@@ -1228,7 +1256,7 @@ export class App {
     const left = this.parked.get(sessionId)
     this.parked.delete(sessionId)
     for (const [from, to] of this.movedTo) if (to === sessionId) this.movedTo.delete(from)
-    if (left?.draft) this.putBack(left.draft, left.label, true, left.picked)
+    if (left?.draft) this.putBack(left.draft, left.label, true, left.picked, sessionId)
   }
 
   /**
@@ -1238,10 +1266,11 @@ export class App {
    * back, images too, for the user to send where they choose; and it is
    * printed when the window goes. `where`: the thread's name; `closed`:
    * it is closed, else its input holds another draft; `picked`: its `/`
-   * menu pick, which Up brings back with it.
+   * menu pick, which Up brings back with it; `id`: the closed thread's,
+   * whose paste still coming goes with it (see `pasteRest`).
    */
-  private putBack(draft: Draft, where: string, closed: boolean, picked?: string) {
-    this.stray.push({ label: where, draft })
+  private putBack(draft: Draft, where: string, closed: boolean, picked?: string, id?: string) {
+    this.stray.push({ label: where, draft, ...(closed && id !== undefined ? { id } : {}) })
     this.composer.keep(draft, picked)
     const what = closed ? `A message for a closed thread (${where}) was not sent.` : `A message to ${where} was not sent: its input holds another.`
     this.notice(`${what} Up in an empty input brings it back:\n${draftText(draft)}`, "warn")
@@ -1315,7 +1344,7 @@ export class App {
       this.commands = commands
       const at = was ? (this.menu() ?? []).findIndex((e) => e.name === was.name && e.source === was.source) : -1
       if (at >= 0) this.menuSelected = at
-      else if (!moved) this.menuSelected = this.menuStart()
+      else if (!moved) this.placeMenu()
       // A draft put back before this list came: its pick is found in this one.
       this.highlightPick()
       this.changed()
@@ -1717,16 +1746,25 @@ export class App {
    */
   private pasteRest(text: string) {
     const to = this.pasteFor
-    if (to === undefined || to.id === this.session?.session_id) return this.paste(text)
+    if (to === undefined) return this.paste(text)
+    // It went to an approval's input, a card or a list: so does its rest,
+    // which is dropped, also once the window is back on its thread.
     if (to.drop) return
+    if (to.id === this.session?.session_id) return this.paste(text)
     const parked = this.parked.get(to.id)
+    // Its thread closed since: the draft kept for it gets the rest, as one.
+    const stray = parked ? undefined : this.stray.findLast((s) => s.id === to.id)
     const composer = new Composer()
-    if (parked?.draft) composer.restore(parked.draft)
+    const was = parked?.draft ?? stray?.draft
+    if (was) composer.restore(was)
     composer.paste(text)
     const draft = composer.draft()
     if (!draft) return
     if (parked) parked.draft = draft
-    else this.putBack(draft, to.label, true)
+    else if (stray && this.composer.grow(stray.draft, draft)) {
+      stray.draft = draft
+      this.notice(`The rest of a paste into ${to.label} went with its message:\n${draftText(draft)}`, "warn")
+    } else this.putBack(draft, to.label, true, undefined, to.id)
   }
 
   paste(text: string) {
@@ -1744,7 +1782,8 @@ export class App {
       return
     }
     this.typed()
-    if (this.composer.isEmpty()) this.pickedForClaude = undefined
+    // An approval's input being edited is not the draft the pick goes with.
+    if (this.editing === undefined && this.composer.isEmpty()) this.pickedForClaude = undefined
     // A card hides the composer: a paste goes into an `Other` answer being
     // typed, as one line, and is dropped otherwise.
     const card = this.cards[0]
@@ -1882,7 +1921,8 @@ export class App {
     // Just back after a card or a popup: Enter waits here too, so the `/`
     // or `@` list or a recent chat does not take a second press.
     if (this.held && key.name === "enter" && !key.shift && !key.alt) return
-    if (this.composer.isEmpty()) this.pickedForClaude = undefined
+    // An approval's input being edited is not the draft the pick goes with.
+    if (this.editing === undefined && this.composer.isEmpty()) this.pickedForClaude = undefined
     const entries = this.menu()
     if (entries && this.menuKey(key, entries)) return
     const files = entries ? undefined : this.mentions()
@@ -2139,6 +2179,16 @@ export class App {
     else if (key.name === "end") this.composer.end()
   }
 
+  /**
+   * Puts the `/` menu's highlight where typing the input would. A card or
+   * an approval's input hiding the menu leaves no row to find: it is
+   * placed again once the input is in front (see `noteFront`).
+   */
+  private placeMenu() {
+    this.menuHidden = this.cards.length > 0 || this.editing !== undefined
+    this.menuSelected = this.menuStart()
+  }
+
   /** Where the `/` menu's highlight starts for what is typed: a command typed in full, else the first. */
   private menuStart(): number {
     return exactAt(this.menu(), query(this.composer.text()))
@@ -2348,8 +2398,10 @@ export class App {
     // A card hides the composer: its draft is not cleared, and Ctrl+C does
     // not quit with the card unanswered.
     else if (this.cards.length > 0) this.showToast("Answer the card first, or Esc to dismiss it")
-    else if (!this.composer.isEmpty()) this.composer.clear()
-    else if (this.quitArmed !== undefined && now <= this.quitArmed) this.quit = true
+    else if (!this.composer.isEmpty()) {
+      this.composer.clear()
+      this.restoredFrom = Number.NEGATIVE_INFINITY
+    } else if (this.quitArmed !== undefined && now <= this.quitArmed) this.quit = true
     else {
       this.quitArmed = now + QUIT_MS
       this.showToast("Press Ctrl+C again to quit", QUIT_MS)
@@ -2397,6 +2449,8 @@ export class App {
     if (this.pickedForClaude === undefined) this.pickedForClaude = this.composer.recalledPick()
     const taken = this.composer.takeMessage(this.editing === undefined ? this.pickedForClaude : undefined, draft)
     this.sends++
+    // A draft put back is gone with it: its guard does not come back with the input.
+    if (this.editing === undefined) this.restoredFrom = Number.NEGATIVE_INFINITY
     const text = taken.text.trimEnd()
     const images = taken.images
     this.menuSelected = 0
@@ -2456,7 +2510,7 @@ export class App {
   draft(): string {
     const editing = this.editing !== undefined
     // A message recalled with Up and not edited is not a draft: it is kept already.
-    const input = editing ? this.editDraft : this.composer.draft()
+    const input = editing ? (this.editDraft && !unedited(this.editDraft) ? this.editDraft : undefined) : this.composer.draft()
     const shown = input ? draftText(input) : ""
     const others = [...this.parked.values()].flatMap((p) => (p.draft ? [{ label: p.label, text: draftText(p.draft) }] : []))
     // A kept draft brought back into the input is printed once; another
