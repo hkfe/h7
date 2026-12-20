@@ -88,7 +88,10 @@ export function renderView(tree: ViewNode, columns: number, options: RenderOptio
     const empty = grid(columns, rows ?? 0)
     return { lines: toLines(empty), columns, hits: [], owners: ownersOf(empty) }
   }
-  const { g, hits } = draw(tree, [], columns, rows, ctx, Math.max(rows ?? 0, MAX_VIEW_ROWS))
+  // Without rows given, a root with its own Height is that many rows high.
+  const own = length(props(tree).height)
+  const h = rows ?? (typeof own === "number" ? Math.min(own, MAX_VIEW_ROWS) : undefined)
+  const { g, hits } = draw(tree, [], columns, h, ctx, Math.max(rows ?? 0, MAX_VIEW_ROWS))
   if (rows !== undefined && g.rows.length !== rows) {
     const exact = grid(columns, rows)
     blit(exact, g, 0, 0)
@@ -280,9 +283,10 @@ function natural(node: ViewNode, ctx: Ctx): number {
     case "Box": {
       const { edge, pad } = boxFrame(p)
       const inner = Math.max(0, ...kids.map((c) => natural(c, ctx)))
-      const title = str(p.title)
-      const right = str(p.right)
-      const footer = str(p.footer)
+      // The title and notes are drawn on the border: without one, they are not.
+      const title = edge ? str(p.title) : undefined
+      const right = edge ? str(p.right) : undefined
+      const footer = edge ? str(p.footer) : undefined
       // `╭─ title ─╮`: the title and six cells of border. With a note on
       // the right, `╭─ title ── note ─╮`: both and nine (`edgeLine`); a
       // note alone, or the footer's, `╰── note ─╯`: six.
@@ -431,17 +435,39 @@ function drawRow(node: ViewNode, path: number[], w: number, h: number | undefine
     kids.map((c) => claim(c.node, length(props(c.node).width), () => natural(c.node, ctx), ctx)),
     w - gaps,
   )
-  const drawn = kids.map((c, i) => {
-    const ch = length(props(c.node).height)
-    const rows = typeof ch === "number" ? capRows(ch, h, max) : ch === "fill" ? h : undefined
-    return draw(c.node, [...path, c.index], widths[i]!, rows, ctx, Math.min(h ?? max, max))
-  })
+  const drawn = sideBySide(
+    kids,
+    (c, i, rows) => draw(c.node, [...path, c.index], widths[i]!, rows, ctx, Math.min(h ?? max, max)),
+    h,
+    max,
+  )
   const height = h ?? Math.max(0, ...drawn.map((d) => d.g.rows.length))
   const out: Drawn = { g: grid(w, height), hits: [] }
   let x = 0
   drawn.forEach((d, i) => {
     place(out, d, x, align(alignOf(p.align), height, d.g.rows.length))
     x += widths[i]! + gap
+  })
+  return out
+}
+
+/**
+ * Children that share rows (a Row's, a Stack's layers), drawn: a `fill`
+ * child takes all the rows, `h` if given, else the rows the others take,
+ * so it is drawn after them. With no others it is as high as it needs.
+ */
+function sideBySide(kids: Child[], drawOne: (c: Child, i: number, rows: number | undefined) => Drawn, h: number | undefined, max: number): Drawn[] {
+  const fill = (c: Child) => length(props(c.node).height) === "fill"
+  const out: Drawn[] = new Array(kids.length)
+  kids.forEach((c, i) => {
+    if (fill(c)) return
+    const ch = length(props(c.node).height)
+    out[i] = drawOne(c, i, typeof ch === "number" ? capRows(ch, h, max) : undefined)
+  })
+  const others = out.filter((d) => d !== undefined)
+  const rows = h ?? (others.length > 0 ? Math.max(0, ...others.map((d) => d.g.rows.length)) : undefined)
+  kids.forEach((c, i) => {
+    if (fill(c)) out[i] = drawOne(c, i, rows)
   })
   return out
 }
@@ -506,15 +532,12 @@ function stackRows(kids: Child[], path: number[], w: number, h: number | undefin
 /** Layers over each other, each within its rows (`h`, else `max`); `MAX_VIEW_CELLS` bounds how many are drawn. */
 function drawStack(node: ViewNode, path: number[], w: number, h: number | undefined, ctx: Ctx, max: number): Drawn {
   const how = alignOf(props(node).align)
-  const drawn = shown(node).map((c) => {
-    const cw = crossWidth(c.node, w, how, ctx)
-    const size = length(props(c.node).height)
-    const rows = typeof size === "number" ? capRows(size, h, max) : size === "fill" ? h : undefined
-    return { d: draw(c.node, [...path, c.index], cw, rows, ctx, Math.min(h ?? max, max)), cw }
-  })
-  const height = h ?? Math.max(0, ...drawn.map(({ d }) => d.g.rows.length))
+  const kids = shown(node)
+  const widths = kids.map((c) => crossWidth(c.node, w, how, ctx))
+  const drawn = sideBySide(kids, (c, i, rows) => draw(c.node, [...path, c.index], widths[i]!, rows, ctx, Math.min(h ?? max, max)), h, max)
+  const height = h ?? Math.max(0, ...drawn.map((d) => d.g.rows.length))
   const out: Drawn = { g: grid(w, height), hits: [] }
-  for (const { d, cw } of drawn) place(out, d, align(how, w, cw), 0)
+  drawn.forEach((d, i) => place(out, d, align(how, w, widths[i]!), 0))
   return out
 }
 
