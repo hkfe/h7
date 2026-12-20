@@ -94,7 +94,7 @@ export function renderView(tree: ViewNode, columns: number, options: RenderOptio
   const h = typeof own === "number" ? Math.min(own, rows ?? MAX_VIEW_ROWS, MAX_VIEW_ROWS) : rows
   // A root with its own Width (or `fit`) is drawn that wide, at the left.
   const width = length(props(tree).width)
-  const w = typeof width === "number" ? Math.min(width, columns) : width === "fit" ? Math.min(natural(tree, ctx), columns) : columns
+  const w = typeof width === "number" ? Math.min(width, columns) : width === "fit" ? Math.min(natural(tree, ctx, h ?? MAX_VIEW_ROWS), columns) : columns
   let root = draw(tree, [], w, h, ctx, Math.max(rows ?? 0, MAX_VIEW_ROWS))
   if (w !== columns) {
     const full: Drawn = { g: grid(columns, root.g.rows.length), hits: [] }
@@ -277,16 +277,20 @@ function kind(node: ViewNode, ctx: Ctx): string {
 
 // Measuring
 
-/** The columns `node` wants: its natural width. */
+/** The columns `node` wants: its natural width (in `options.rows` rows, when given). */
 export function measure(node: ViewNode, options: RenderOptions = {}): number {
-  return natural(node, { known: new Set(options.components ?? COMPONENTS), mono: options.color === "none" })
+  const rows = options.rows === undefined ? MAX_VIEW_ROWS : Math.max(0, Math.floor(options.rows))
+  return natural(node, { known: new Set(options.components ?? COMPONENTS), mono: options.color === "none" }, rows)
 }
 
-function natural(node: ViewNode, ctx: Ctx): number {
+/** The columns `node` wants when it has at most `rows` rows: a Box under two rows has no border (`drawBox`). */
+function natural(node: ViewNode, ctx: Ctx, rows: number): number {
   if (!visible(node)) return 0
   const p = props(node)
   const fixed = length(p.width)
   if (typeof fixed === "number") return fixed
+  const tall = length(p.height)
+  if (typeof tall === "number") rows = Math.min(rows, tall)
   const kids = children(node).filter(visible)
   switch (kind(node, ctx)) {
     case "Text":
@@ -294,15 +298,17 @@ function natural(node: ViewNode, ctx: Ctx): number {
     case "Spacer":
       return 0
     case "Row": {
-      const widths = kids.map((c) => natural(c, ctx))
+      const widths = kids.map((c) => natural(c, ctx, rows))
       return widths.reduce((a, b) => a + b, 0) + cells(p.gap) * Math.max(0, kids.length - 1)
     }
     case "Column":
     case "Stack":
-      return Math.max(0, ...kids.map((c) => natural(c, ctx)))
+      return Math.max(0, ...kids.map((c) => natural(c, ctx, rows)))
     case "Box": {
-      const { edge, pad } = boxFrame(p)
-      const inner = Math.max(0, ...kids.map((c) => natural(c, ctx)))
+      const box = boxFrame(p)
+      const edge = rows < 2 ? 0 : box.edge
+      const pad = box.pad
+      const inner = Math.max(0, ...kids.map((c) => natural(c, ctx, rows - 2 * edge)))
       // The title and notes are drawn on the border: without one, they are not.
       const title = edge ? str(p.title) : undefined
       const right = edge ? str(p.right) : undefined
@@ -452,7 +458,7 @@ function drawRow(node: ViewNode, path: number[], w: number, h: number | undefine
   const gap = cells(p.gap)
   const gaps = gap * Math.max(0, kids.length - 1)
   const widths = distribute(
-    kids.map((c) => claim(c.node, length(props(c.node).width), () => natural(c.node, ctx), ctx)),
+    kids.map((c) => claim(c.node, length(props(c.node).width), () => natural(c.node, ctx, Math.min(h ?? max, max)), ctx)),
     w - gaps,
   )
   const drawn = sideBySide(
@@ -493,11 +499,11 @@ function sideBySide(kids: Child[], drawOne: (c: Child, i: number, rows: number |
 }
 
 /** How wide a child of a Column or Stack is drawn: its Width, else all the room (or what it wants, when aligned). */
-function crossWidth(c: ViewNode, w: number, how: Align | undefined, ctx: Ctx): number {
+function crossWidth(c: ViewNode, w: number, rows: number, how: Align | undefined, ctx: Ctx): number {
   const size = length(props(c).width)
   if (typeof size === "number") return Math.min(size, w)
   if (size === "fill") return w
-  if (size === "fit" || (how !== undefined && how !== "start")) return Math.min(natural(c, ctx), w)
+  if (size === "fit" || (how !== undefined && how !== "start")) return Math.min(natural(c, ctx, rows), w)
   return w
 }
 
@@ -513,8 +519,8 @@ function drawColumn(node: ViewNode, path: number[], w: number, h: number | undef
  * those above it; once none are left, the rest are not drawn.
  */
 function stackRows(kids: Child[], path: number[], w: number, h: number | undefined, gap: number, how: Align | undefined, ctx: Ctx, max: number): Drawn {
-  const widths = kids.map((c) => crossWidth(c.node, w, how, ctx))
   const room = h ?? max
+  const widths = kids.map((c) => crossWidth(c.node, w, room, how, ctx))
   let used = 0
   const first = kids.map((c, i): Drawn => {
     const left = room - used
@@ -561,7 +567,7 @@ function stackRows(kids: Child[], path: number[], w: number, h: number | undefin
 function drawStack(node: ViewNode, path: number[], w: number, h: number | undefined, ctx: Ctx, max: number): Drawn {
   const how = alignOf(props(node).align)
   const kids = shown(node)
-  const widths = kids.map((c) => crossWidth(c.node, w, how, ctx))
+  const widths = kids.map((c) => crossWidth(c.node, w, Math.min(h ?? max, max), how, ctx))
   const drawn = sideBySide(kids, (c, i, rows) => draw(c.node, [...path, c.index], widths[i]!, rows, ctx, Math.min(h ?? max, max)), h, max)
   const height = h ?? Math.max(0, ...drawn.map((d) => d.g.rows.length))
   const out: Drawn = { g: grid(w, height), hits: [] }

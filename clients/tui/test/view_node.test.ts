@@ -169,6 +169,15 @@ test("measure: the width a tree wants", () => {
   expect(measure(n("Spacer"))).toBe(0)
 })
 
+test("measure: in one row a Box has no border or title, only its padding", () => {
+  expect(measure(n("Box", {}, [txt("main")]), { rows: 1 })).toBe(6)
+  expect(measure(n("Box", { title: "branch" }, [txt("main")]), { rows: 1 })).toBe(6)
+  expect(measure(n("Box", { height: 1 }, [txt("main")]))).toBe(6)
+  expect(measure(n("Box", {}, [txt("main")]), { rows: 2 })).toBe(8)
+  // A Row claims that width, so the gap after the Box is one cell.
+  expect(draw(n("Row", { gap: 1 }, [n("Box", {}, [txt("main")]), txt("x")]), 20, 1)[0]).toBe(" main  x" + " ".repeat(12))
+})
+
 test("measure and Row: a huge width or gap is capped, so a Row still draws", () => {
   const huge = n("Row", {}, [txt("left", { width: 1e308 }), txt("right", { width: 1e308 })])
   expect(measure(huge)).toBe(2 * MAX_LENGTH)
