@@ -4,6 +4,8 @@
 
 - The plugin passes `client_id` to H7 with each update (`app_id` in
   `h7.presence.set`); the server no longer reads it from config.toml.
+- `client_id` may be a number (`client_id = 1234`) or have spaces
+  around it, as before.
 
 ## 0.3.0
 

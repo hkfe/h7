@@ -1,7 +1,7 @@
 {
   "api": "1.0.0",
   "format": 2,
-  "generated_from": "a41420cb212d3b6c4aca8c6f6b8a208ff473b0cb",
+  "generated_from": "1b9abdaa9b6f22abe3dba41f52a9c9fa03bd2671",
   "plugins": {
     "agents": {
       "authors": [
@@ -640,7 +640,7 @@
                 "init.luau",
                 "plugin.toml"
               ],
-              "hash": "ff54d5d6b1ab8b6bdd03688cff7d5930bb8aa896fba03183c95573b231ab7aab"
+              "hash": "d83bb49120703833e6589bb8265fd2d59172f6b19f79b9535f8a12f785dacd58"
             }
           ],
           "conflicts": {},
@@ -656,7 +656,7 @@
             "min": "0.3.0"
           },
           "lazy": null,
-          "notes": "- The plugin passes `client_id` to H7 with each update (`app_id` in\n  `h7.presence.set`); the server no longer reads it from config.toml.",
+          "notes": "- The plugin passes `client_id` to H7 with each update (`app_id` in\n  `h7.presence.set`); the server no longer reads it from config.toml.\n- `client_id` may be a number (`client_id = 1234`) or have spaces\n  around it, as before.",
           "optional": {},
           "permissions": {
             "presence": "shows what you do in H7 on your Discord profile"

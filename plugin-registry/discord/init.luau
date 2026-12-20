@@ -220,10 +220,11 @@ function discord.activity(list)
   if focus.since_ms ~= nil then
     activity.start = math.floor(focus.since_ms / 1000)
   end
-  -- Your own Discord app, if you set one; else H7's.
+  -- Your own Discord app, if you set one; else H7's. H7 gives a number
+  -- in config.toml (client_id = 1234) as text; spaces around it go.
   local app_id = setting("client_id")
-  if type(app_id) == "string" and app_id ~= "" then
-    activity.app_id = app_id
+  if type(app_id) == "string" then
+    activity.app_id = string.match(app_id, "^%s*(%d+)%s*$")
   end
   if setting("show_model") == true then
     local family = discord.family(focus.model)

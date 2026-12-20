@@ -1997,7 +1997,8 @@ fn start(registry: &mut Registry, model: &ModelAccess, completion: Completion, w
 /// `h7.presence`, for a plugin that declares `--! permissions: presence`:
 /// `set{details, state, start, large_image, large_text, small_image,
 /// small_text, buttons, app_id}` shows an activity on the user's Discord
-/// profile (`app_id`: the plugin's own Discord app; empty: H7's),
+/// profile (`app_id`: the plugin's own Discord app, 1 to 20 digits;
+/// empty: H7's),
 /// `clear()` takes it away, and `status()` is `{state, text}`. The first
 /// time, the user is asked whether the plugin may (H7's default plugins
 /// may); until then the latest activity waits.
@@ -2093,10 +2094,27 @@ fn activity(spec: &Table) -> Result<Activity> {
         small_image: text("small_image")?,
         small_text: text("small_text")?,
         buttons,
-        app_id: text("app_id")?
-            .map(|id| id.trim().to_string())
-            .filter(|id| !id.is_empty()),
+        app_id: app_id(text("app_id")?)?,
     })
+}
+
+/// The plugin's app id, trimmed: `None` when absent or empty. Anything
+/// but 1 to 20 ASCII digits (a Discord snowflake) is an error, so it never
+/// replaces the connection or reaches a handshake.
+fn app_id(id: Option<String>) -> Result<Option<String>> {
+    let Some(id) = id
+        .map(|id| id.trim().to_string())
+        .filter(|id| !id.is_empty())
+    else {
+        return Ok(None);
+    };
+    if id.len() > 20 || !id.bytes().all(|b| b.is_ascii_digit()) {
+        let shown: String = id.chars().take(24).collect();
+        return Err(mlua::Error::runtime(format!(
+            "h7.presence.set: app_id must be 1 to 20 digits, not {shown:?}"
+        )));
+    }
+    Ok(Some(id))
 }
 
 /// The access, for a script that declared the permission.

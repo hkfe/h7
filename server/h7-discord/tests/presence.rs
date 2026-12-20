@@ -23,8 +23,9 @@ enum Answer {
     Refuse(&'static str),
     /// Ready, but answers `evt: ERROR` to an activity with these details.
     RefuseDetails(&'static str),
-    /// Ready only after this many milliseconds.
-    SlowReady(u64),
+    /// The first connection's READY waits for the gate; later ones are
+    /// ready at once.
+    Gated(Arc<tokio::sync::Notify>),
     /// Refuses this app id; ready for any other.
     RefuseId(&'static str),
 }
@@ -67,8 +68,10 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(mut s: S, conn: usize, log: Lo
     while let Some((op, body)) = read_frame(&mut s).await {
         log.lock().unwrap().push((conn, op, body.clone()));
         match (op, &answer) {
-            (HANDSHAKE, Answer::SlowReady(ms)) => {
-                tokio::time::sleep(Duration::from_millis(*ms)).await;
+            (HANDSHAKE, Answer::Gated(gate)) => {
+                if conn == 1 {
+                    gate.notified().await;
+                }
                 let ready = json!({"cmd": "DISPATCH", "evt": "READY", "data": {"v": 1}});
                 write_frame(&mut s, FRAME, ready).await;
             }
@@ -480,7 +483,8 @@ fn sent_per_app(discord: &FakeDiscord) -> Vec<(String, Value)> {
 #[test]
 fn an_app_id_that_changes_during_the_handshake_is_never_shown_under_the_old_app() {
     let at = endpoint();
-    let discord = FakeDiscord::start(&at, Answer::SlowReady(400));
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let discord = FakeDiscord::start(&at, Answer::Gated(Arc::clone(&gate)));
     let presence = Presence::start(Options {
         // A wrong send would hold the right one back this long.
         min_interval: Duration::from_secs(3),
@@ -491,37 +495,33 @@ fn an_app_id_that_changes_during_the_handshake_is_never_shown_under_the_old_app(
     wait_until("the first handshake", || {
         discord.frames().iter().any(|f| f.1 == HANDSHAKE)
     });
-    let changed = Instant::now();
     presence.set_as(Some("222"), working("two"));
     assert_eq!(presence.app_id(), "222");
+    // READY for 111 only once the app id has changed.
+    gate.notify_one();
     wait_until("the activity under 222", || {
         sent_per_app(&discord).contains(&("222".into(), json!("two")))
     });
-    assert!(
-        changed.elapsed() < Duration::from_secs(2),
-        "{:?}",
-        changed.elapsed()
-    );
-    assert_eq!(sent_per_app(&discord), [("222".into(), json!("two"))]);
+    assert_eq(sent_per_app(&discord), [("222".into(), json!("two"))]);
 }
 
 // After a refusal, a corrected app id is tried at once, not after `retry`.
 #[test]
 fn a_corrected_app_id_does_not_wait_out_the_refusal() {
     let at = endpoint();
-    let discord = FakeDiscord::start(&at, Answer::RefuseId("bad"));
+    let discord = FakeDiscord::start(&at, Answer::RefuseId("13"));
     let presence = Presence::start(Options {
         retry: Duration::from_secs(30),
         ..options(vec![at], "1234")
     });
-    presence.set_as(Some("bad"), working("one"));
+    presence.set_as(Some("13"), working("one"));
     wait_until("refused", || {
         presence.status() == Status::Refused("Invalid Client ID".into())
     });
     let fixed = Instant::now();
-    presence.set_as(Some("good"), working("one"));
-    wait_until("the activity under good", || {
-        sent_per_app(&discord).contains(&("good".into(), json!("one")))
+    presence.set_as(Some("14"), working("one"));
+    wait_until("the activity under 14", || {
+        sent_per_app(&discord).contains(&("14".into(), json!("one")))
     });
     assert!(
         fixed.elapsed() < Duration::from_secs(5),
@@ -529,4 +529,120 @@ fn a_corrected_app_id_does_not_wait_out_the_refusal() {
         fixed.elapsed()
     );
     assert_eq!(presence.status(), Status::Connected);
+}
+
+fn handshakes(discord: &FakeDiscord) -> usize {
+    (discord.frames().iter())
+        .filter(|f| f.1 == HANDSHAKE)
+        .count()
+}
+
+/// Two plugins that alternate app ids, an event every 10 ms for a second.
+fn alternate(presence: &Presence) {
+    for i in 0..100 {
+        let id = if i % 2 == 0 { "111" } else { "222" };
+        presence.set_as(Some(id), working(id));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+// Each new app id needs a handshake: they go at most one per interval,
+// never one per event.
+#[test]
+fn alternating_app_ids_reconnect_at_most_once_per_interval() {
+    let at = endpoint();
+    let discord = FakeDiscord::start(&at, Answer::Ready);
+    let presence = Presence::start(Options {
+        min_interval: Duration::from_millis(250),
+        retry: Duration::from_secs(30),
+        ..options(vec![at], "1234")
+    });
+    let start = Instant::now();
+    alternate(&presence);
+    let most = start.elapsed().as_millis() / 250 + 2;
+    let n = handshakes(&discord);
+    assert!(n as u128 <= most, "{n} handshakes, at most {most}");
+    // The last app id still wins.
+    wait_until("the last card", || {
+        sent_per_app(&discord).last() == Some(&("222".into(), json!("222")))
+    });
+}
+
+// The same holds when Discord refuses both.
+#[test]
+fn alternating_refused_app_ids_keep_the_backoff() {
+    let at = endpoint();
+    let discord = FakeDiscord::start(&at, Answer::Refuse("Invalid Client ID"));
+    let presence = Presence::start(Options {
+        min_interval: Duration::from_millis(250),
+        retry: Duration::from_secs(30),
+        ..options(vec![at], "1234")
+    });
+    let start = Instant::now();
+    alternate(&presence);
+    let most = start.elapsed().as_millis() / 250 + 2;
+    let n = handshakes(&discord);
+    assert!(n as u128 <= most, "{n} handshakes, at most {most}");
+}
+
+// A clear after a refusal leaves nothing to show: no more handshakes for
+// the plugin's app id.
+#[test]
+fn a_clear_after_a_refusal_stops_the_retries() {
+    let at = endpoint();
+    let discord = FakeDiscord::start(&at, Answer::Refuse("Invalid Client ID"));
+    let presence = Presence::start(options(vec![at], "1234"));
+    presence.set_as(Some("13"), working("one"));
+    wait_until("refused", || {
+        presence.status() == Status::Refused("Invalid Client ID".into())
+    });
+    presence.clear();
+    // A try already under way may still land.
+    std::thread::sleep(Duration::from_millis(50));
+    let before = handshakes(&discord);
+    // Several `retry`s (100 ms).
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(handshakes(&discord), before);
+}
+
+// An app id that is not 1 to 20 digits never reaches a handshake, nor
+// replaces the connection.
+#[test]
+fn a_malformed_app_id_is_dropped() {
+    let at = endpoint();
+    let discord = FakeDiscord::start(&at, Answer::Ready);
+    let presence = Presence::start(options(vec![at], "1234"));
+    presence.set_as(Some("111"), working("one"));
+    wait_until("the card", || discord.activities().len() == 1);
+    let long = "9".repeat(21);
+    for bad in ["12a", "x\"}", long.as_str()] {
+        presence.set_as(Some(bad), working("two"));
+    }
+    assert_eq!(presence.app_id(), "111");
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(handshakes(&discord), 1);
+    assert_eq!(sent_per_app(&discord), [("111".into(), json!("one"))]);
+}
+
+// The fallback app id is asked without the presence's lock held: a
+// callback that calls into the presence must not deadlock.
+#[test]
+fn the_fallback_app_id_is_asked_outside_the_lock() {
+    let at = endpoint();
+    let discord = FakeDiscord::start(&at, Answer::Ready);
+    let cell: Arc<std::sync::OnceLock<std::sync::Weak<Presence>>> = Arc::default();
+    let ask = Arc::clone(&cell);
+    let presence = Arc::new(Presence::start(Options {
+        client_id: Arc::new(move || {
+            if let Some(p) = ask.get().and_then(std::sync::Weak::upgrade) {
+                let _ = p.status();
+            }
+            "1234".into()
+        }),
+        ..options(vec![at], "")
+    }));
+    cell.set(Arc::downgrade(&presence)).unwrap();
+    presence.set(working("one"));
+    wait_until("the card", || discord.activities().len() == 1);
+    presence.stop(Duration::from_secs(5));
 }

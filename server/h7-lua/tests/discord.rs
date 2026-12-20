@@ -191,15 +191,62 @@ fn the_privacy_settings_choose_what_shows() {
 }
 
 /// The app id is the plugin's `client_id` setting: core reads no plugin
-/// setting for it. Empty: H7's own.
+/// setting for it. Empty: H7's own. A number and spaces around the id
+/// work, as they did when the server read it.
 #[test]
 fn the_client_id_setting_is_the_app_id_the_card_is_shown_with() {
-    for (config, app_id) in [("", None), ("client_id = \"1234\"", Some("1234"))] {
+    let valid = [
+        ("", None),
+        ("client_id = \"\"", None),
+        ("client_id = \"1234\"", Some("1234")),
+        ("client_id = 5678", Some("5678")),
+        ("client_id = \" 1234 \"", Some("1234")),
+        (
+            "client_id = \"12345678901234567890\"",
+            Some("12345678901234567890"),
+        ),
+    ];
+    // Not an app id: the setting is invalid, and H7's own is used.
+    let invalid = [
+        "client_id = \"12a\"",
+        "client_id = \"123456789012345678901\"",
+    ];
+    for (config, app_id, bad) in
+        (valid.iter().map(|&(c, a)| (c, a, false))).chain(invalid.iter().map(|&c| (c, None, true)))
+    {
         let world = World::new(config);
         let mut scripts = world.scripts();
+        let notes = format!("{:?}", errors(&mut scripts));
+        assert_eq!(notes.contains("setting_invalid"), bad, "{config}: {notes}");
         world.set_sessions(vec![world.info("s1", 1)]);
         world.event(&mut scripts, "attached");
         assert_eq!(world.card().app_id.as_deref(), app_id, "{config}");
+    }
+}
+
+/// The old `[discord] client_id` still counts when [plugins.discord] sets
+/// none, and [plugins.discord] wins over it.
+#[test]
+fn the_old_discord_client_id_is_read_when_the_new_table_sets_none() {
+    for (own, app_id) in [("", "5678"), ("client_id = 42", "42")] {
+        let world = World::new(own);
+        let config = world.home.join("config.toml");
+        let text = fs::read_to_string(&config).unwrap();
+        fs::write(&config, format!("{text}\n[discord]\nclient_id = 5678\n")).unwrap();
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(2);
+        (fs::File::options().write(true).open(&config).unwrap())
+            .set_modified(later)
+            .unwrap();
+        let mut scripts = world.scripts();
+        let notes = format!("{:?}", errors(&mut scripts));
+        assert_eq!(
+            notes.contains("client_id is read from [discord]"),
+            own.is_empty(),
+            "{notes}"
+        );
+        world.set_sessions(vec![world.info("s1", 1)]);
+        world.event(&mut scripts, "attached");
+        assert_eq!(world.card().app_id.as_deref(), Some(app_id), "{own}");
     }
 }
 

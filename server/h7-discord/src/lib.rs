@@ -16,6 +16,9 @@
 //!   most [`BUDGET`] (4) in any [`BUDGET`] intervals (20 s), even across a
 //!   reconnect: a margin under Discord's rate limit of 5 in 20 s. It
 //!   always sends the latest: the ones in between are dropped.
+//! - A new app id (1 to 20 digits, else the update is dropped) reconnects
+//!   at most once every [`MIN_INTERVAL`]; while Discord is not running it
+//!   waits for the next try. With nothing to show, nothing connects.
 //! - [`Presence::stop`] clears the activity before H7 exits.
 
 mod ipc;
@@ -94,6 +97,12 @@ pub fn client_id(configured: Option<&str>) -> String {
         .filter(|id| !id.is_empty())
         .unwrap_or(DEFAULT_CLIENT_ID)
         .to_string()
+}
+
+/// Whether `id` can be a Discord app id: 1 to 20 ASCII digits (a
+/// snowflake). Anything else never reaches a handshake.
+pub fn valid_app_id(id: &str) -> bool {
+    (1..=20).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// What shows on the profile. Texts are cut to Discord's 128 characters
@@ -248,7 +257,9 @@ struct Shared {
     wanted: Option<Activity>,
     /// The app id `wanted` is for; `None`: [`Options::client_id`]. Set
     /// with `wanted`, under the same lock, so an activity is never sent
-    /// over another app's connection. A clear keeps it.
+    /// over another app's connection. A clear keeps it, so the clear goes
+    /// to the app that shows the card; with nothing to show, no new
+    /// connection is made for it.
     app_id: Option<String>,
     /// `wanted` is not on Discord yet.
     dirty: bool,
@@ -308,11 +319,15 @@ impl Presence {
 
     /// Shows `activity` under the app `app_id` (empty or `None`:
     /// [`Options::client_id`]'s). Another app id than the connection's
-    /// reconnects first.
+    /// reconnects first, at most once every `min_interval`. An app id
+    /// that is not 1 to 20 digits ([`valid_app_id`]) drops the update.
     pub fn set_as(&self, app_id: Option<&str>, activity: Activity) {
         let app_id = (app_id.map(str::trim))
             .filter(|id| !id.is_empty())
             .map(String::from);
+        if app_id.as_deref().is_some_and(|id| !valid_app_id(id)) {
+            return;
+        }
         let mut shared = self.lock();
         if shared.stop {
             return;
@@ -406,52 +421,83 @@ impl Drop for Presence {
 fn run(options: &Options, shared: &(Mutex<Shared>, Condvar)) {
     let (lock, wake) = shared;
     let locked = || lock.lock().unwrap_or_else(|p| p.into_inner());
-    let mut conn: Option<(ipc::Conn, String)> = None;
-    // The app id last tried, connected or not: a new one is tried at once,
-    // even after a refusal.
+    // The connection, the plugin's app id it is for (`None`: the
+    // fallback's) and the app id it shook hands with.
+    let mut conn: Option<(ipc::Conn, Option<String>, String)> = None;
+    // The app id last tried, connected or not.
     let mut tried: Option<String> = None;
+    // Discord refused the last try: another app id is tried before `retry`.
+    let mut refused = false;
+    // When the last handshake began. One for a new app id waits
+    // `min_interval` after it, so plugins that alternate app ids get at
+    // most one handshake per interval, never one per event.
+    let mut last_try: Option<Instant> = None;
     let mut next_try = Instant::now();
     let mut limiter = Limiter::new(options.min_interval);
     let mut shown = false;
     // When the last update went out; the next check of an idle
     // connection is `retry` after it.
     let mut last_sent = Instant::now();
-    let app_id = |s: &Shared| s.app_id.clone().unwrap_or_else(|| (options.client_id)());
     loop {
-        let (used, seen, id) = {
+        let (used, seen, asked, wanted) = {
             let s = locked();
             if s.stop {
                 break;
             }
-            (s.used, s.changes, app_id(&s))
+            (s.used, s.changes, s.app_id.clone(), s.wanted.is_some())
         };
+        // Asked outside the lock: the callback may take locks of its own.
+        let id = (asked.clone()).unwrap_or_else(|| (options.client_id)());
         let now = Instant::now();
         // How long to sleep, unless something changes.
         let mut sleep = options.retry;
         if used {
             if id.is_empty() {
-                if let Some((c, _)) = conn.take() {
+                if let Some((c, ..)) = conn.take() {
                     c.close();
                 }
                 locked().status = Some(Status::NoClientId);
             } else {
-                if tried.as_deref() != Some(id.as_str()) {
-                    if let Some((c, _)) = conn.take() {
-                        c.close();
-                    }
-                    next_try = now;
+                // The earliest a handshake for a new app id may begin.
+                let switch_at = last_try.map_or(now, |t| t + options.min_interval);
+                let switching = conn.as_ref().is_some_and(|(.., c)| *c != id);
+                if let Some((_, for_asked, _)) = &mut conn
+                    && !switching
+                {
+                    for_asked.clone_from(&asked);
                 }
-                if conn.is_none() && now >= next_try {
+                if switching {
+                    // Another app id than the connection's: close it
+                    // (Discord drops its card) once a handshake may go.
+                    if now >= switch_at {
+                        if let Some((c, ..)) = conn.take() {
+                            c.close();
+                        }
+                        next_try = now;
+                    }
+                } else if conn.is_none() && refused && tried.as_deref() != Some(id.as_str()) {
+                    // A new app id after a refusal is tried before `retry`;
+                    // one while Discord is not running waits for it.
+                    next_try = next_try.min(switch_at);
+                }
+                // Nothing to show and, without a connection, nothing
+                // shown: there is nothing to connect for.
+                if conn.is_none() && wanted && now >= next_try {
                     tried = Some(id.clone());
+                    last_try = Some(now);
+                    refused = false;
                     let status = match ipc::Conn::connect(&options.endpoints, &id) {
                         Ok(c) => {
-                            conn = Some((c, id));
+                            conn = Some((c, asked.clone(), id.clone()));
                             shown = false;
                             locked().dirty = true;
                             Status::Connected
                         }
                         Err(Failure::NotRunning) => Status::Waiting,
-                        Err(Failure::Refused(why)) => Status::Refused(why),
+                        Err(Failure::Refused(why)) => {
+                            refused = true;
+                            Status::Refused(why)
+                        }
                     };
                     if conn.is_none() {
                         next_try = now + options.retry;
@@ -459,12 +505,19 @@ fn run(options: &Options, shared: &(Mutex<Shared>, Condvar)) {
                     locked().status = Some(status);
                 }
                 match &mut conn {
-                    None => sleep = next_try.saturating_duration_since(Instant::now()),
-                    Some((c, connected)) => {
+                    None if wanted => sleep = next_try.saturating_duration_since(Instant::now()),
+                    None => {}
+                    // Not switched yet: nothing goes over the old app's
+                    // connection.
+                    Some((_, _, connected)) if *connected != id => {
+                        sleep = switch_at.saturating_duration_since(Instant::now());
+                    }
+                    Some((c, for_asked, _)) => {
                         let mut s = locked();
-                        // The app id changed during the handshake: this
-                        // connection is the old app's. Reconnect first.
-                        if app_id(&s) != *connected {
+                        // The app id changed since it was read (during the
+                        // handshake, say): this connection may be the old
+                        // app's. The next round sees the new one.
+                        if s.app_id != *for_asked {
                             continue;
                         }
                         // Discord that quits or restarts closes the
@@ -536,7 +589,7 @@ fn run(options: &Options, shared: &(Mutex<Shared>, Condvar)) {
             let _ = wake.wait_timeout(s, sleep.max(Duration::from_millis(1)));
         }
     }
-    if let Some((mut c, _)) = conn {
+    if let Some((mut c, ..)) = conn {
         if shown {
             let _ = c.set_activity(options.pid, None);
         }
@@ -587,6 +640,24 @@ mod tests {
         assert_eq!(limiter.ready(), Some(start + Duration::from_secs(20)));
         limiter.sent(start + Duration::from_secs(30));
         assert_eq!(limiter.ready(), Some(start + Duration::from_secs(35)));
+    }
+
+    #[test]
+    fn an_app_id_is_one_to_twenty_digits() {
+        assert!(valid_app_id("1"));
+        assert!(valid_app_id(DEFAULT_CLIENT_ID));
+        assert!(valid_app_id(&"9".repeat(20)));
+        for bad in [
+            "",
+            "12a",
+            "-1",
+            "1 2",
+            "\u{0661}",
+            "1\n",
+            "9".repeat(21).as_str(),
+        ] {
+            assert!(!valid_app_id(bad), "{bad:?}");
+        }
     }
 
     #[test]

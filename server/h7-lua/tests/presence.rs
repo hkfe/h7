@@ -269,3 +269,40 @@ end)"#,
         [Some(card(Some("1234"))), Some(card(None))]
     );
 }
+
+// The app id reaches the provider only as 1 to 20 digits: anything else
+// is the plugin's error, and nothing is shown.
+#[test]
+fn a_malformed_or_oversized_app_id_is_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("discord.luau"),
+        r#"--! permissions: presence
+h7.command("show", "Show", function(args, ctx)
+  h7.presence.set({ details = "Working", app_id = args })
+end)"#,
+    )
+    .unwrap();
+    let presence = Arc::new(FakePresence::default());
+    presence.allowed.lock().unwrap().push("discord".into());
+    let mut scripts = load(dir.path(), &presence);
+    let long = "9".repeat(21);
+    for bad in ["12a", "-1", "1 2", "١٢", long.as_str()] {
+        assert!(scripts.run_command("show", bad, None));
+        let shown = pieces(&mut scripts);
+        let [UiPiece::Notice { text, level }] = shown.as_slice() else {
+            panic!("{bad:?}: {shown:?}");
+        };
+        assert_eq!(*level, Level::Error);
+        assert!(text.contains("app_id must be 1 to 20 digits"), "{text}");
+    }
+    assert!(presence.shown().is_empty());
+    // Padding is trimmed; 20 digits are the most.
+    let most = "9".repeat(20);
+    assert!(scripts.run_command("show", " 5678 ", None));
+    assert!(scripts.run_command("show", &most, None));
+    let ids: Vec<Option<String>> = (presence.shown().into_iter())
+        .map(|a| a.and_then(|a| a.app_id))
+        .collect();
+    assert_eq!(ids, [Some("5678".to_string()), Some(most)]);
+}
