@@ -1,6 +1,7 @@
 //! Persistence under faults (`testkit`): a server killed inside a write,
-//! a full disk for `threads.json`, the log and the epoch. The home is
-//! never left torn and the server keeps serving when it can.
+//! a full disk for `threads.json`, chats.json, config.toml, plugin
+//! stores, the log and the epoch. The home is never left torn and the
+//! server keeps serving when it can.
 
 #![cfg(feature = "testkit")]
 #![allow(clippy::expect_used, clippy::unwrap_used)]
@@ -538,6 +539,171 @@ async fn a_plugin_write_still_at_work_at_stop_fails_the_stop() {
     assert!(!server.wait_exit().success());
     let log = fs::read_to_string(server.home.join("server.log")).unwrap();
     assert!(log.contains("could not finish the last jobs"), "{log}");
+}
+
+// Case 9h: a chat move (Claude resumed it under a new id) still at work
+// on its forward thread when the server stops, which then finds the
+// disk full. The stop waits for it, keeps the change and succeeds.
+#[tokio::test]
+async fn a_chat_move_that_finds_the_disk_full_during_stop_is_kept() {
+    let mut server = Server::start_with(&[
+        ("H7_CHAOS", "chats.write=pause:1-1,chats.write=enospc:1-1"),
+        ("H7_TEST_MEMORY", "normal"),
+    ]);
+    let dir = server.folder("chat", "text.jsonl");
+    let project = server.claude_dir().join("projects").join(project_key(&dir));
+    fs::create_dir_all(&project).unwrap();
+    let user = json!({"type":"user","message":{"role":"user","content":"earlier question"},
+                      "cwd":dir,"sessionId":"chat-1"});
+    fs::write(project.join("chat-1.jsonl"), format!("{user}\n")).unwrap();
+    let chats = server.home.join("chats.json");
+    fs::write(&chats, r#"{"chat-1": {"name": "Release prep"}}"#).unwrap();
+    let mut client = server.client().await;
+    let opened = client
+        .request(json!({"type":"session.open","chat_id":"chat-1","cwd":dir}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].clone();
+    client
+        .request(json!({"type":"session.send","session_id":id,"text":"hi"}))
+        .await
+        .unwrap();
+    let reached = server.home.join("chaos.chats.write.reached");
+    wait_for("the move never paused", || reached.exists());
+    let mut other = server.client().await;
+    other.request(json!({"type":"server.stop"})).await.unwrap();
+    // The stop is at its last write of chats.json by now; the move goes
+    // on and finds the disk full.
+    std::thread::sleep(Duration::from_millis(500));
+    fs::write(server.home.join("chaos.chats.write.go"), b"").unwrap();
+    wait_for_exit(&mut server, Duration::from_secs(30));
+    assert!(server.wait_exit().success());
+    let new_id = "4dc73d39-8383-4de2-9a29-ae27cf1d62c5";
+    let text = fs::read_to_string(&chats).unwrap();
+    assert!(
+        text.contains(new_id) && text.contains("Release prep"),
+        "{text}"
+    );
+    file_is_whole(&server.home);
+}
+
+/// The next form `client` gets: its ui id and piece.
+async fn next_form(client: &mut Client) -> (String, Value) {
+    loop {
+        let message = client.next().await.expect("connection closed");
+        if message["type"] == "ui" && message["piece"]["kind"] == "form" {
+            return (
+                message["ui_id"].as_str().unwrap().to_string(),
+                message["piece"].clone(),
+            );
+        }
+    }
+}
+
+/// The value field `id` of form `piece` shows.
+fn field(piece: &Value, id: &str) -> Value {
+    let fields = piece["fields"].as_array().unwrap();
+    fields.iter().find(|f| f["id"] == id).unwrap()["value"].clone()
+}
+
+// Case 9i: a save from a plugin's settings form finds the disk full, and
+// so does the first retry. The form says saved and shows the new value
+// (kept in memory, and read from there); the window hears of the full
+// disk once and of the room once, and its status line says so
+// meanwhile; the retry writes config.toml on its own.
+#[tokio::test]
+async fn a_settings_save_that_finds_the_disk_full_is_kept_and_written_later() {
+    let server = Server::start_with(&[
+        ("H7_CHAOS", "home.write=enospc:1-2"),
+        ("H7_TEST_MEMORY", "normal"),
+    ]);
+    let plugin = server.home.join("scripts").join("greeter");
+    fs::create_dir_all(&plugin).unwrap();
+    fs::write(
+        plugin.join("plugin.toml"),
+        "schema = 2\nname = \"greeter\"\nversion = \"1.0.0\"\ndescription = \"Greets\"\n\n\
+         [h7]\napi = \"^1\"\n\n[settings.greeting]\ntype = \"string\"\ndefault = \"hi\"\ntitle = \"Greeting\"\n",
+    )
+    .unwrap();
+    fs::write(
+        plugin.join("init.luau"),
+        r#"h7.command("greet", "Greet", function(args, ctx) ctx.notify(h7.settings.greeting) end)"#,
+    )
+    .unwrap();
+    let here = server.temp.path().join("here");
+    fs::create_dir_all(&here).unwrap();
+    let mut client = Client::connect(&server.endpoint).await;
+    client
+        .hello_v7(json!({"kind":"tui","name":"h7-tui","version":"0.3.0",
+                         "platform":{"os":"linux","arch":"x86_64","runtime":"bun"},
+                         "caps":["ui.form"],"instance":"0123456789abcdef"}))
+        .await
+        .unwrap();
+    wait_for_greeter(&mut client, &here).await;
+    let open = json!({"type":"command.run","cwd":here,"name":"plugin","args":"settings greeter"});
+    client.request(open).await.unwrap();
+    let (ui_id, form) = next_form(&mut client).await;
+    assert_eq!(field(&form, "greeting"), "hi");
+    let save = json!({"type":"ui.form.reply","ui_id":ui_id,"rev":form["rev"],
+                      "op":{"kind":"save"},"values":{"greeting":"yo"}});
+    client.request(save).await.unwrap();
+    // The form again and the disk notice, in either order.
+    let (mut again, mut full) = (None, false);
+    while again.is_none() || !full {
+        let message = client.next().await.expect("connection closed");
+        let piece = &message["piece"];
+        let text = piece["text"].as_str().unwrap_or_default();
+        if message["type"] == "ui" && piece["kind"] == "form" {
+            again = Some(piece.clone());
+        } else if piece["kind"] == "notice" && text.starts_with("The disk") {
+            assert!(text.starts_with("The disk is full"), "{text}");
+            full = true;
+        }
+    }
+    let again = again.unwrap();
+    assert_eq!(again["note"], "saved");
+    assert_eq!(field(&again, "greeting"), "yo");
+    let config = server.home.join("config.toml");
+    wait_for(
+        "the settings change was not written once there was room",
+        || fs::read_to_string(&config).is_ok_and(|t| t.contains("\"yo\"")),
+    );
+    assert!(
+        disk_notice(&mut client)
+            .await
+            .starts_with("The disk has room again")
+    );
+    while !health_status(&mut client).await.is_empty() {}
+    let more = more_disk_notices(&mut client, Duration::from_millis(500)).await;
+    assert!(more.is_empty(), "{more:?}");
+    let log = fs::read_to_string(server.home.join("server.log")).unwrap();
+    assert_eq!(log.matches("The disk is full").count(), 1, "{log}");
+    assert_eq!(
+        log.matches("cannot keep a settings change").count(),
+        1,
+        "{log}"
+    );
+    // The form opened again reads the file.
+    let open = json!({"type":"command.run","cwd":here,"name":"plugin","args":"settings greeter"});
+    client.request(open).await.unwrap();
+    assert_eq!(field(&next_form(&mut client).await.1, "greeting"), "yo");
+    file_is_whole(&server.home);
+}
+
+/// Waits until the greeter plugin's command is there.
+async fn wait_for_greeter(client: &mut Client, cwd: &Path) {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let listed = client
+            .request(json!({"type":"commands.list","cwd":cwd}))
+            .await
+            .unwrap();
+        if (listed["commands"].as_array().unwrap().iter()).any(|c| c["name"] == "greet") {
+            return;
+        }
+        assert!(Instant::now() < deadline, "greeter never loaded");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 }
 
 // Case 10: a full disk for the log. Nothing else fails.

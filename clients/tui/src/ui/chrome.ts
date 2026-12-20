@@ -136,7 +136,9 @@ export function modeName(mode: string | undefined): string {
  * The status line: the permission mode (or a toast, or that the window
  * reconnects) on the left; the scripts' segments on the right, in order
  * of their keys, joined by `│`, then `◆ 2 need you ctrl+b` while threads
- * no window shows wait for an answer (it goes last when room is short).
+ * no window shows wait for an answer, then H7's own (keys from `~`, such
+ * as `~h7.health`). When room is short the scripts' go first, then the
+ * count, and H7's own last.
  * Its key is the one a script bound as `threads` (the list opens on the
  * first that needs you); with none, ctrl+n, which opens it directly.
  */
@@ -147,10 +149,12 @@ export function statusLine(app: App, columns: number, own?: Line): Line {
     : toast
       ? [span("  "), span(toast, T1)]
       : [span("  "), ...(own ?? [span(modeName(app.session?.mode), ACCB)])]
-  const segments = [...app.segments.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, s]) => s.spans)
+  const keyed = [...app.segments.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+  const segments = keyed.filter(([k]) => !k.startsWith("~")).map(([, s]) => s.spans)
   const waiting = app.needYou()
   const jump = app.bindings.find((b) => b.description === "threads" && b.after_ms === undefined)?.key ?? "ctrl+n"
   if (waiting > 0) segments.push([span("◆", ACCB), span(` ${waiting} need you`, T1), span(` ${jump}`, T3)])
+  segments.push(...keyed.filter(([k]) => k.startsWith("~")).map(([, s]) => s.spans))
   const room = Math.max(0, columns - width(plain(left)) - 4)
   const right = fitParts(segments, room)
   if (right.length === 0) return clip(left, columns)

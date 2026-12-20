@@ -11,8 +11,8 @@
 use std::cell::RefCell;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -229,8 +229,9 @@ fn records(dir: &Path) -> Vec<(String, PathBuf)> {
 
 /// Deletes all but the newest `keep` records. An empty one left for
 /// [`ABANDONED`] is a name a writer killed before writing its record
-/// took: it is no record, and goes. A younger one may be a record still
-/// being written (the TUI writes its own in place): it stays, and counts
+/// took: it is no record, and goes. A younger one may be a name whose
+/// record is still being written (the server and the TUI each write a
+/// temporary file, then rename it over the name): it stays, and counts
 /// for nothing.
 fn prune(dir: &Path, keep: usize) {
     let mut found = records(dir);
@@ -296,13 +297,52 @@ pub fn started(home: &Path) -> Option<PathBuf> {
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
     let running = format!("running {} {since}\n", std::process::id());
-    write_or_remove(&path, &running, write_state);
+    let mut waiting = held(&RUNNING_UNWRITTEN);
+    let written = write_or_remove(&path, &running, write_state);
+    *waiting = still_waiting(written).then_some((path, running));
     recorded
 }
 
-/// Called on a clean stop.
+/// Called on a clean stop. A `running` still waiting for room is no
+/// longer written.
 pub fn stopped(home: &Path) {
-    write_or_remove(&home.join(RUN_STATE), "stopped\n", write_state);
+    let mut waiting = held(&RUNNING_UNWRITTEN);
+    *waiting = None;
+    let _ = write_or_remove(&home.join(RUN_STATE), "stopped\n", write_state);
+}
+
+/// The `running` a start could not write for lack of room, and where:
+/// tried again by [`retry_running`] until there is room, so a later
+/// unclean exit is still recorded. Held while run.state is written.
+static RUNNING_UNWRITTEN: Mutex<Option<(PathBuf, String)>> = Mutex::new(None);
+
+fn held<T>(lock: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    lock.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Whether a write that came to `written` waits for room.
+fn still_waiting(written: io::Result<()>) -> bool {
+    written.is_err_and(|e| h7_core::atomic::is_disk_full(&e))
+}
+
+/// Writes the `running` a start could not write for lack of room, if
+/// it still waits: called while the server serves, as other writes are
+/// tried again. It waits on while the disk is still full.
+pub fn retry_running() {
+    retry_running_with(&RUNNING_UNWRITTEN, write_state);
+}
+
+fn retry_running_with(
+    waiting: &Mutex<Option<(PathBuf, String)>>,
+    write: impl FnOnce(&Path, &str) -> io::Result<()>,
+) {
+    let mut waiting = held(waiting);
+    let Some((path, state)) = waiting.as_ref() else {
+        return;
+    };
+    if !still_waiting(write_or_remove(path, state, write)) {
+        *waiting = None;
+    }
 }
 
 /// Writes run.state `state` at `path`, with `write`. A write that fails
@@ -310,10 +350,16 @@ pub fn stopped(home: &Path) {
 /// there would be wrong. A `running` left at a clean stop would be an
 /// unclean exit; one of an earlier server left at a start would blame a
 /// later unclean exit on that server, and record it again.
-fn write_or_remove(path: &Path, state: &str, write: impl FnOnce(&Path, &str) -> io::Result<()>) {
-    if write(path, state).is_err() {
+fn write_or_remove(
+    path: &Path,
+    state: &str,
+    write: impl FnOnce(&Path, &str) -> io::Result<()>,
+) -> io::Result<()> {
+    let written = write(path, state);
+    if written.is_err() {
         let _ = std::fs::remove_file(path);
     }
+    written
 }
 
 /// The pid and start (RFC 3339) of a server `state` says was running.
@@ -533,9 +579,10 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path();
         assert!(started(home).is_none());
-        write_or_remove(&home.join(RUN_STATE), "stopped\n", |_, _| {
+        let written = write_or_remove(&home.join(RUN_STATE), "stopped\n", |_, _| {
             Err(io::ErrorKind::StorageFull.into())
         });
+        assert!(written.is_err());
         assert!(!home.join(RUN_STATE).exists());
         assert!(started(home).is_none());
         assert!(all(home).is_empty());
@@ -546,10 +593,32 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join(RUN_STATE);
         std::fs::write(&path, "running 42 0\n").unwrap();
-        write_or_remove(&path, "running 43 1\n", |_, _| {
+        let written = write_or_remove(&path, "running 43 1\n", |_, _| {
             Err(io::ErrorKind::StorageFull.into())
         });
+        assert!(written.is_err());
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_running_state_the_disk_had_no_room_for_is_written_once_it_has() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join(RUN_STATE);
+        // RUNNING_UNWRITTEN's stand-in: other tests start and stop.
+        static WAITING: Mutex<Option<(PathBuf, String)>> = Mutex::new(None);
+        *held(&WAITING) = Some((path.clone(), "running 43 1\n".into()));
+        // Still full: it waits on.
+        retry_running_with(&WAITING, |_, _| Err(io::ErrorKind::StorageFull.into()));
+        assert!(held(&WAITING).is_some());
+        assert!(!path.exists());
+        // Room again: written, and no longer waits.
+        retry_running_with(&WAITING, write_state);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "running 43 1\n");
+        assert!(held(&WAITING).is_none());
+        // Another error is not waited on for ever.
+        *held(&WAITING) = Some((path.clone(), "running 43 1\n".into()));
+        retry_running_with(&WAITING, |_, _| Err(io::ErrorKind::PermissionDenied.into()));
+        assert!(held(&WAITING).is_none());
     }
 
     #[test]

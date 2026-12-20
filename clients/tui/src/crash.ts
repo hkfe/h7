@@ -4,7 +4,7 @@
 // error is written (no messages, no transcript); it stays on this
 // machine, and `h7 bug` scrubs it before anyone sees it.
 
-import { closeSync, mkdirSync, openSync, readdirSync, statSync, unlinkSync, writeSync } from "node:fs"
+import { closeSync, fsyncSync, mkdirSync, openSync, readdirSync, renameSync, statSync, unlinkSync, writeSync } from "node:fs"
 import { join } from "node:path"
 
 import { CLIENT_VERSION } from "./connection/client"
@@ -134,39 +134,68 @@ function empty(path: string): boolean {
   }
 }
 
+/** A temporary file of a TUI record, as the server names its own: `<record>.<pid>-<n>.tmp`. */
+const TEMP = /^tui-.+\.json\.\d+-\d+\.tmp$/
+
+/** How long a temporary record file must be left before it is taken for one a killed writer left. */
+const ABANDONED_MS = 60_000
+
 /**
  * Writes `crash` as a new file only its owner reads (never over another), then keeps the newest {@link KEEP}.
- * A write that fails partway (the disk full) removes the file: a broken record would count toward KEEP.
- * `write` is `writeSync`, or a test's stand-in.
+ * As the server does, the name is taken first, empty, then the record written whole to a temporary file and
+ * renamed over it: a writer killed or a disk full partway never leaves a broken record that counts toward
+ * KEEP. A failed write removes both. `write` is `writeSync`, or a test's stand-in.
  */
 export function writeCrash(home: string, crash: Crash, write: typeof writeSync = writeSync): string {
   const dir = join(home, DIR)
   mkdirSync(dir, { recursive: true })
   const path = join(dir, `tui-${crash.id}.json`)
+  const temp = `${path}.${process.pid}-${next++}.tmp`
   // `encode` replaces half surrogate pairs: the server's JSON reader refuses them.
   const bytes = Buffer.from(encode(crash))
-  const fd = openSync(path, "wx", 0o600)
+  closeSync(openSync(path, "wx", 0o600))
   let whole = false
   try {
-    for (let done = 0; done < bytes.length; ) done += write(fd, bytes, done)
+    const fd = openSync(temp, "wx", 0o600)
+    try {
+      for (let done = 0; done < bytes.length; ) done += write(fd, bytes, done)
+      fsyncSync(fd)
+    } finally {
+      closeSync(fd)
+    }
+    renameSync(temp, path)
     whole = true
   } finally {
-    closeSync(fd)
     if (!whole) {
-      try {
-        unlinkSync(path)
-      } catch {}
+      for (const left of [temp, path]) {
+        try {
+          unlinkSync(left)
+        } catch {}
+      }
     }
   }
-  // An empty record is a reservation (its writer may still be at work, or was killed): it
-  // does not count toward KEEP, as in the server's `prune`.
+  prune(dir)
+  return path
+}
+
+/**
+ * Keeps the newest {@link KEEP} records in `dir`. An empty record is a reservation (its writer may still be
+ * at work, or was killed): it does not count toward KEEP, as in the server's `prune`. A TUI temporary file
+ * left longer than {@link ABANDONED_MS} is one a killed writer left: it goes.
+ */
+function prune(dir: string): void {
   const all = records(dir).filter((name) => !empty(join(dir, name)))
   for (const name of all.slice(0, Math.max(0, all.length - KEEP))) {
     try {
       unlinkSync(join(dir, name))
     } catch {}
   }
-  return path
+  for (const name of readdirSync(dir).filter((n) => TEMP.test(n))) {
+    try {
+      const path = join(dir, name)
+      if (Date.now() - statSync(path).mtimeMs >= ABANDONED_MS) unlinkSync(path)
+    } catch {}
+  }
 }
 
 export type Leaving = {

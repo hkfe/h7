@@ -373,6 +373,13 @@ impl Core {
         home::write_unwritten_extras(&self.h7_home)
     }
 
+    /// [`Core::write_unwritten_chats`] at the server's stop: a write of
+    /// chats.json still at work is waited for first (a bounded time), as
+    /// it may yet keep a change; an error if it is still at work then.
+    pub fn write_unwritten_chats_last(&self) -> io::Result<()> {
+        home::write_unwritten_extras_last(&self.h7_home)
+    }
+
     /// The change to chats.json kept in memory for lack of room (what was
     /// shown), if it was dropped since the last call, the file having
     /// changed on disk meanwhile (that change wins).

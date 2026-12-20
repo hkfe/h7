@@ -918,9 +918,15 @@ impl Hub {
     }
 
     /// Writes chats.json if a change to it waits in memory for room.
-    /// False while one still waits.
-    fn write_chats(&self) -> bool {
-        let written = self.core.write_unwritten_chats();
+    /// False while one still waits. The `last` try, at stop, first waits
+    /// for a write still at work (a chat moved on a forward thread), which
+    /// may yet keep a change.
+    fn write_chats(&self, last: bool) -> bool {
+        let written = if last {
+            self.core.write_unwritten_chats_last()
+        } else {
+            self.core.write_unwritten_chats()
+        };
         let mut failed = self.chats_failed.lock().unwrap_or_else(|p| p.into_inner());
         match written {
             Ok(()) => {
@@ -1985,7 +1991,7 @@ impl Hub {
         }
         // After them: a plugin's last rename or meta waits in memory if
         // the disk is full.
-        if !self.write_chats() {
+        if !self.write_chats(true) {
             log::write("a change to chats.json could not be kept at shutdown");
             kept = false;
         }
@@ -2311,8 +2317,11 @@ fn tell(hub: Weak<Hub>, woken: Receiver<()>) {
         };
         // Kept first: what a window has heard of survives a crash.
         retry = !hub.save();
-        retry |= !hub.write_chats();
+        retry |= !hub.write_chats(false);
         retry |= !hub.write_config();
+        // A start that found the disk full: a later unclean exit still
+        // shows.
+        crate::crash::retry_running();
         hub.tell_dropped();
         // A one-shot write (a crash record, trusted.json) is not tried
         // again: once given up on, it no longer keeps the disk full, even

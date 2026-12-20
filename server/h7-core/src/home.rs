@@ -881,6 +881,31 @@ pub fn write_unwritten_extras(home: &Path) -> io::Result<()> {
     write_unwritten_held(home, &EXTRAS)
 }
 
+/// [`write_unwritten_extras`] at the server's stop. A write of chats.json
+/// still at work (a chat moved on another thread) may yet keep a change
+/// for lack of room, so it is waited for (a bounded time) first: an
+/// error if it is still at work then.
+pub fn write_unwritten_extras_last(home: &Path) -> io::Result<()> {
+    write_settled(home, &EXTRAS)
+}
+
+/// [`write_unwritten_extras_last`], with `lock` held as [`EXTRAS`].
+fn write_settled(home: &Path, lock: &Mutex<()>) -> io::Result<()> {
+    let settled = held_within(lock, EXTRAS_WAIT).is_some();
+    if !settled {
+        return Err(busy());
+    }
+    write_unwritten_held(home, lock)
+}
+
+/// Another write of chats.json held the lock too long.
+fn busy() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::TimedOut,
+        "another write of chats.json is still at work",
+    )
+}
+
 /// [`write_unwritten_extras`], with `lock` held as [`EXTRAS`]. A try
 /// that leaves the change waiting says so, so the disk is not reported
 /// to have room meanwhile.
@@ -910,10 +935,7 @@ fn write_kept_reading(
     // Bounded: a plugin stuck inside a write of chats.json holds it, and
     // the server's stop must not wait for it for ever.
     let Some(_held) = held_within(lock, EXTRAS_WAIT) else {
-        return Err(io::Error::new(
-            io::ErrorKind::TimedOut,
-            "another write of chats.json is still at work",
-        ));
+        return Err(busy());
     };
     // Changed on disk meanwhile (by hand): that change wins.
     let Some((kept, checked)) = kept(path, read) else {
@@ -1310,6 +1332,49 @@ mod tests {
         stuck.join().unwrap();
         write_unwritten_held(home, &LOCK).unwrap();
         assert!(!unwritten().contains_key(&path));
+    }
+
+    #[test]
+    fn the_last_write_at_stop_waits_for_a_write_still_at_work() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path().to_path_buf();
+        let path = extras_path(&home);
+        // EXTRAS's stand-in: the other tests' writers are not held up.
+        static LOCK: Mutex<()> = Mutex::new(());
+        let (taken, is_taken) = std::sync::mpsc::channel::<()>();
+        // A write at work on another thread, which then finds the disk
+        // full and keeps its change in memory.
+        let writer = {
+            let path = path.clone();
+            std::thread::spawn(move || {
+                let _held = LOCK.lock().unwrap();
+                taken.send(()).unwrap();
+                std::thread::sleep(Duration::from_millis(200));
+                let mut extras = AllExtras::new();
+                extras.entry("c1".into()).or_default().name = Some("moved".into());
+                let full = Err(io::Error::from(io::ErrorKind::StorageFull));
+                settle(path, &extras, full, true).unwrap();
+            })
+        };
+        is_taken.recv().unwrap();
+        // Nothing waits yet; the last write sees the change all the same.
+        write_settled(&home, &LOCK).unwrap();
+        writer.join().unwrap();
+        assert!(fs::read_to_string(&path).unwrap().contains("moved"));
+        assert!(!unwritten().contains_key(&path));
+        // A writer stuck for good: the last write says so.
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        let (taken, is_taken) = std::sync::mpsc::channel::<()>();
+        let stuck = std::thread::spawn(move || {
+            let _held = LOCK.lock().unwrap();
+            taken.send(()).unwrap();
+            let _ = wait.recv();
+        });
+        is_taken.recv().unwrap();
+        let error = write_settled(&home, &LOCK).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        drop(release);
+        stuck.join().unwrap();
     }
 
     #[test]

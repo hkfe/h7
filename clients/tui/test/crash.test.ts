@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test"
-import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync, writeSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -102,6 +102,41 @@ test("a write that fails partway leaves no broken record", () => {
   }) as typeof writeSync
   expect(() => writeCrash(home, crashOf(new Error("lost"), new Date(Date.UTC(2022, 0, 1))), full)).toThrow("ENOSPC")
   expect(readdirSync(dir)).toEqual([])
+})
+
+test("a record is written whole to a temporary file, never in place", () => {
+  const home = temp()
+  const dir = join(home, DIR)
+  const crash = crashOf(new Error("whole"), new Date(Date.UTC(2022, 0, 1)))
+  const path = join(dir, `tui-${crash.id}.json`)
+  let seen = -1
+  // A writer killed here would leave only the empty reservation, which counts for nothing.
+  const watch = ((fd: number, bytes: Buffer, offset: number) => {
+    seen = statSync(path).size
+    return writeSync(fd, bytes, offset)
+  }) as typeof writeSync
+  expect(writeCrash(home, crash, watch)).toBe(path)
+  expect(seen).toBe(0)
+  expect(JSON.parse(readFileSync(path, "utf8")).message).toBe("Error: whole")
+  expect(readdirSync(dir)).toEqual([`tui-${crash.id}.json`])
+})
+
+test("a temporary record a killed writer left goes once it is old", () => {
+  const home = temp()
+  const dir = join(home, DIR)
+  mkdirSync(dir, { recursive: true })
+  const old = "tui-20220101T000000Z-000000000-0000000001-000000.json.1-0.tmp"
+  const young = "tui-20220101T000000Z-000000000-0000000002-000000.json.2-0.tmp"
+  const theirs = "server-20220101T000000Z-000000000-0000000003-000000.json.3-0.tmp"
+  for (const name of [old, young, theirs]) writeFileSync(join(dir, name), "{")
+  const hourAgo = new Date(Date.now() - 3_600_000)
+  utimesSync(join(dir, old), hourAgo, hourAgo)
+  utimesSync(join(dir, theirs), hourAgo, hourAgo)
+  writeCrash(home, crashOf(new Error("now"), new Date(Date.UTC(2022, 0, 2))))
+  const left = readdirSync(dir)
+  expect(left).not.toContain(old)
+  expect(left).toContain(young)
+  expect(left).toContain(theirs)
 })
 
 test("empty reservations do not count toward the records kept", () => {
