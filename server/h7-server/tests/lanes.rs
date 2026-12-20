@@ -189,6 +189,8 @@ async fn a_claude_name_and_an_interrupt_do_not_wait_for_a_slow_script() {
     for id in [101, 102] {
         let message = reply(&mut client).await;
         assert_eq!(message["id"], id, "{message}");
+        assert_eq!(message["type"], "ok", "{message}");
+        assert!(message.get("code").is_none(), "{message}");
     }
     assert!(
         started.elapsed() < Duration::from_secs(5),

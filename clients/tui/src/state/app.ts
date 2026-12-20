@@ -206,6 +206,8 @@ export class App {
   editing: string | undefined
   /** What the input held before `e` put the approval's input in it; it comes back after. */
   private editDraft: Draft | undefined
+  /** The Claude row picked for that draft (see `pickedForClaude`): it comes back with it. */
+  private editPick: string | undefined
   picker: PickerState | undefined
   /** Plugin pick-lists that came while another was open, oldest first: each opens when the one before it closes. */
   picks: Extract<PickerState, { kind: "pick" }>[] = []
@@ -1036,6 +1038,25 @@ export class App {
     }
   }
 
+  /**
+   * A draft `/name ...` picked as Claude's on an older server: with a newer
+   * server's list, it takes the row's `claude:` name, which the server
+   * sends Claude as `/name`. With no such row the pick stays: it is sent
+   * to Claude as typed.
+   */
+  private renamePick(commands: Command[]) {
+    const picked = this.pickedForClaude
+    if (picked === undefined || this.editing !== undefined) return
+    if (parseCommand(this.composer.text())?.name !== picked) return
+    const row = commands.find((c) => renamed(c) && c.sends === picked)
+    if (!row) return
+    const draft = this.composer.save()
+    const longer = row.name.length - picked.length
+    const text = `/${row.name}${draft.text.slice(1 + picked.length)}`
+    this.composer.restore({ ...draft, text, cursor: draft.cursor > 0 ? draft.cursor + longer : 0 })
+    this.pickedForClaude = undefined
+  }
+
   /** How long after a `busy` command list it is asked for again, once. */
   commandsRetryMs = 1000
 
@@ -1052,13 +1073,14 @@ export class App {
       })
       // A reply after a switch lists the chat left's commands.
       if (this.session?.session_id !== sessionId) return
+      // A Claude row picked on an older server stays Claude's on a newer one.
+      if (named && !this.namedList) this.renamePick(commands)
       // The highlighted row stays highlighted where the new list moves it;
       // the `@` list's highlight is not the menu's to move.
       const before = this.menu()
       // None highlighted stays so: a row would put its name in place of what is typed.
       const none = before !== undefined && this.menuSelected < 0
       const held = none ? undefined : before?.[Math.min(this.menuSelected, before.length - 1)]
-      if (named !== this.namedList) this.pickedForClaude = undefined
       this.commands = commands
       this.namedList = named
       const after = this.menu()
@@ -1892,7 +1914,8 @@ export class App {
   /**
    * Where the `/` menu's highlight starts for what is typed: the Claude
    * row picked (a message back after a failed send), else a command typed
-   * in full, else the first; with `exact`, none rather than the first.
+   * in full, else the first; with `exact` or a full `claude:` name,
+   * none rather than the first.
    */
   private menuStart(exact = false): number {
     const entries = this.menu()
@@ -1901,7 +1924,12 @@ export class App {
     const at = picked === undefined || !entries ? -1 : entries.findIndex(isPicked)
     if (at >= 0) return at
     const typed = query(this.composer.text())
-    return exact && entries ? exactOnly(entries, typed) : exactAt(entries, typed)
+    // `/claude:review` typed for a Claude command the list shows as
+    // `/review` (no plugin shadows it) has no row of its own: it is sent
+    // as typed, not as a longer row (`/claude:review-all`).
+    const alias = typed?.toLowerCase().match(/^claude:(.+)$/)?.[1]
+    const known = alias !== undefined && this.commands.some((c) => c.name.toLowerCase() === alias)
+    return (exact || known) && entries ? exactOnly(entries, typed) : exactAt(entries, typed)
   }
 
   /** Keys of the open `/` menu. False when the key is not the menu's. */
@@ -1984,6 +2012,8 @@ export class App {
       if (this.session?.busy && card.agentId === undefined) this.interrupt()
     } else {
       this.editDraft = this.composer.save()
+      this.editPick = this.pickedForClaude
+      this.pickedForClaude = undefined
       this.composer.set(JSON.stringify(card.input ?? {}, null, 2))
       this.editing = card.requestId
     }
@@ -1995,7 +2025,9 @@ export class App {
     this.editing = undefined
     if (this.editDraft) this.composer.restore(this.editDraft)
     else this.composer.clear()
+    this.pickedForClaude = this.editDraft ? this.editPick : undefined
     this.editDraft = undefined
+    this.editPick = undefined
   }
 
   private approve(requestId: string, answer: { decision: Decision; input?: unknown; reason?: string; scope?: ApproveScope }) {

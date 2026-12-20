@@ -203,6 +203,57 @@ async fn a_claude_command_a_script_shadows_is_listed_and_sent_under_a_claude_nam
     assert!(log.contains("/claude:deploy now"), "{log}");
 }
 
+// A send reads the folder's last command list: once the script that had
+// /claude:deploy is gone, /claude:deploy goes to Claude as /deploy, not as
+// typed.
+#[tokio::test]
+async fn a_claude_name_follows_the_scripts_as_they_reload() {
+    let server = Server::start();
+    without_bundled(&server);
+    script(
+        &server,
+        "mine.luau",
+        r#"h7.command("claude:deploy", "Mine", function() end)"#,
+    );
+    let dir = server.folder("repo", "text.jsonl");
+    let mut client = claude_names_client(&server).await;
+    let opened = client
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].clone();
+    client
+        .request(json!({"type":"commands.list","cwd":dir,"session_id":id}))
+        .await
+        .unwrap();
+    client
+        .request(json!({"type":"session.send","session_id":id,"text":"/claude:deploy first"}))
+        .await
+        .unwrap();
+    client.events_until("turn_ended").await;
+    let log = fs::read_to_string(dir.join("fake-claude.log")).unwrap();
+    assert!(log.contains("/claude:deploy first"), "{log}");
+
+    // No `commands.list` after this: it would ask the plugins again.
+    fs::remove_file(server.home.join("scripts").join("mine.luau")).unwrap();
+    notices_until(&mut client, |t| t == "scripts reloaded").await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    client
+        .request(json!({"type":"session.send","session_id":id,"text":"/claude:deploy again"}))
+        .await
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let log = fs::read_to_string(dir.join("fake-claude.log")).unwrap();
+        if log.contains("deploy again") {
+            assert!(log.contains("\"/deploy again"), "{log}");
+            break;
+        }
+        assert!(Instant::now() < deadline, "never sent: {log}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 #[tokio::test]
 async fn built_ins_ask_the_client_for_ui_actions_and_drive_the_session() {
     let server = Server::start();

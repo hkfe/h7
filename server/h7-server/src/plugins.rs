@@ -265,6 +265,10 @@ impl Policy for LuaPolicy {
 /// plugin's relative `cwd` when it runs for no thread.
 type Here = Arc<Mutex<Option<PathBuf>>>;
 
+/// Each folder's last command list, by the `cwd` it was asked for. The
+/// plugin thread writes it and keeps it current as runtimes change.
+type Listed = Arc<Mutex<HashMap<PathBuf, Vec<ScriptCommand>>>>;
+
 /// The folder plugin code runs for: its thread's, else the job's.
 fn base(session: Option<&Session>, here: &Here) -> Option<PathBuf> {
     session
@@ -1060,7 +1064,7 @@ pub struct Plugins {
     loaded: Mutex<HashMap<PathBuf, Vec<Ui>>>,
     /// Each folder's last command list, for a `/claude:` send that must
     /// not wait on the plugin thread.
-    listed: Mutex<HashMap<PathBuf, Vec<ScriptCommand>>>,
+    listed: Listed,
     wanted: Arc<Wanted>,
 }
 
@@ -1077,8 +1081,10 @@ impl Plugins {
         let heard = Arc::clone(&wanted);
         let guards = Arc::new(Guards::default());
         let guarded = Arc::clone(&guards);
+        let listed = Listed::default();
+        let lists = Arc::clone(&listed);
         thread::spawn(move || {
-            let mut host = Host::new(hub, core, presence, later, heard, store);
+            let mut host = Host::new(hub, core, presence, later, heard, store, lists);
             host.note_guards(&guarded);
             let mut checked = Instant::now();
             loop {
@@ -1109,13 +1115,14 @@ impl Plugins {
                     host.bare.clear();
                 }
                 host.note_guards(&guarded);
+                host.note_listed();
             }
         });
         Plugins {
             jobs,
             guards,
             loaded: Mutex::default(),
-            listed: Mutex::default(),
+            listed,
             wanted,
         }
     }
@@ -1146,28 +1153,33 @@ impl Plugins {
         self.ask_commands(cwd, call_wait())
     }
 
+    /// [`Plugins::commands`], or the folder's last list when the plugin
+    /// thread does not answer in time. `None` only when there is neither.
+    pub fn commands_or_last(&self, cwd: PathBuf) -> Option<Vec<ScriptCommand>> {
+        self.commands(cwd.clone())
+            .or_else(|| self.last_commands(&cwd))
+    }
+
+    fn last_commands(&self, cwd: &Path) -> Option<Vec<ScriptCommand>> {
+        let listed = self.listed.lock().unwrap_or_else(|e| e.into_inner());
+        listed.get(cwd).cloned()
+    }
+
     /// The folder's last command list, or a new one if the plugin thread
     /// gives it within [`SOON`]: a caller in the control lane must not hold
     /// back interrupts and approvals behind a slow script.
     pub fn commands_soon(&self, cwd: PathBuf) -> Option<Vec<ScriptCommand>> {
-        let listed = self.listed.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(last) = listed.get(&cwd) {
-            return Some(last.clone());
+        if let Some(last) = self.last_commands(&cwd) {
+            return Some(last);
         }
-        drop(listed);
         self.ask_commands(cwd, SOON.min(call_wait()))
     }
 
+    /// The plugin thread notes the list in `listed` as it answers.
     fn ask_commands(&self, cwd: PathBuf, limit: Duration) -> Option<Vec<ScriptCommand>> {
         let (reply, answer) = mpsc::channel();
-        let _ = self.jobs.send(Job::Commands {
-            cwd: cwd.clone(),
-            reply,
-        });
-        let commands = wait_for(&answer, "commands", limit)?;
-        let mut listed = self.listed.lock().unwrap_or_else(|e| e.into_inner());
-        listed.insert(cwd, commands.clone());
-        Some(commands)
+        let _ = self.jobs.send(Job::Commands { cwd, reply });
+        wait_for(&answer, "commands", limit)
     }
 
     /// The health of plugin `name` in the user's plugin folder:
@@ -1471,6 +1483,8 @@ struct Host {
     /// The folder of the job that runs.
     here: Here,
     wanted: Arc<Wanted>,
+    /// The folders' last command lists, shared with [`Plugins`].
+    listed: Listed,
 }
 
 /// `cwd` as runtimes are keyed.
@@ -1486,6 +1500,7 @@ impl Host {
         jobs: Sender<Job>,
         wanted: Arc<Wanted>,
         store: StoreBook,
+        listed: Listed,
     ) -> Host {
         let disabled = disabled_plugins(&core).unwrap_or_default();
         let mut host = Host {
@@ -1510,6 +1525,7 @@ impl Host {
             defaults: DefaultCache::default(),
             here: Here::default(),
             wanted,
+            listed,
         };
         // No plugin command starts while the plugins are read. One that
         // runs already (it held up seeding) does not hold H7 up: what it
@@ -1568,7 +1584,11 @@ impl Host {
             }
             Job::Commands { cwd, reply } => {
                 self.at(Some(&cwd));
-                let _ = reply.send(self.commands(&cwd));
+                let commands = self.commands(&cwd);
+                let mut listed = self.listed.lock().unwrap_or_else(|e| e.into_inner());
+                listed.insert(cwd, commands.clone());
+                drop(listed);
+                let _ = reply.send(commands);
             }
             Job::Form {
                 name,
@@ -1945,11 +1965,17 @@ impl Host {
     /// the folder's own plugins' (which replace the global ones of the
     /// same name there), then the global ones.
     fn commands(&mut self, cwd: &Path) -> Vec<ScriptCommand> {
+        let folder = self.folder_runtime(cwd, true);
+        self.merged_commands(folder.as_ref())
+    }
+
+    /// The built-ins and global commands, with those of runtime `folder`.
+    fn merged_commands(&mut self, folder: Option<&RuntimeKey>) -> Vec<ScriptCommand> {
         let mut commands = self.global.commands();
-        let Some(folder) = self.folder_runtime(cwd, true) else {
+        let Some(folder) = folder else {
             return commands;
         };
-        let own: Vec<ScriptCommand> = (self.runtime(&folder))
+        let own: Vec<ScriptCommand> = (self.runtime(folder))
             .map(|s| s.commands())
             .unwrap_or_default()
             .into_iter()
@@ -2064,6 +2090,27 @@ impl Host {
         self.wanted.star.store(star, Ordering::Relaxed);
         *self.wanted.kinds.write().unwrap_or_else(|e| e.into_inner()) = kinds;
         self.wanted.known.store(true, Ordering::Relaxed);
+    }
+
+    /// Keeps the last command lists current as plugins reload, load
+    /// lazily or go: a `/claude:` send reads them without asking. A folder
+    /// with no runtime is looked at again after each reload check, as a
+    /// `commands.list` would (it may have been trusted or got scripts).
+    fn note_listed(&mut self) {
+        let listed = Arc::clone(&self.listed);
+        let mut listed = listed.lock().unwrap_or_else(|e| e.into_inner());
+        for (cwd, commands) in listed.iter_mut() {
+            let folder = folder_of(cwd);
+            let runtime = if self.folders.contains_key(&folder) {
+                Some(RuntimeKey::Folder(folder))
+            } else if self.bare.contains(&folder) {
+                None
+            } else {
+                self.at(Some(cwd));
+                self.folder_runtime(cwd, true)
+            };
+            *commands = self.merged_commands(runtime.as_ref());
+        }
     }
 
     /// Tells the threads' gates whether any approvals hook exists, or was
@@ -2729,6 +2776,9 @@ impl Host {
         if gone.is_empty() {
             return;
         }
+        let mut listed = self.listed.lock().unwrap_or_else(|e| e.into_inner());
+        listed.retain(|cwd, _| !gone.contains(&folder_of(cwd)));
+        drop(listed);
         for folder in gone {
             self.folders.remove(&folder);
             let runtime = RuntimeKey::Folder(folder.clone());

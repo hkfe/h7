@@ -224,3 +224,34 @@ async fn the_command_list_is_busy_while_the_plugins_do_not_answer() {
     assert!(names.contains(&"plugin"), "{names:?}");
     assert!(!names.contains(&"mark"), "{names:?}");
 }
+
+// A folder listed before: while the plugins do not answer, its last list
+// comes back, not busy, so the window's / menu is not left empty.
+#[tokio::test]
+async fn the_command_list_is_the_last_one_while_the_plugins_do_not_answer() {
+    let server = server();
+    let dir = server.folder("chat", "text.jsonl");
+    let mut a = server.client().await;
+    let mut b = Client::connect(&server.endpoint).await;
+    let declaration = json!({"kind":"tui","name":"h7-tui","version":"0.3.0",
+        "platform":{"os":"linux","arch":"x86_64","runtime":"bun"},
+        "caps":["commands.claude"],"instance":"0123456789abcdef"});
+    b.hello_v7(declaration).await.unwrap();
+    loaded(&mut a, &dir).await;
+    let first = b
+        .request(json!({"type":"commands.list","cwd":dir}))
+        .await
+        .unwrap();
+    // `slow` holds the plugin thread past the wait.
+    let (slow, again) = tokio::join!(command(&mut a, &dir, "slow"), async {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        b.request(json!({"type":"commands.list","cwd":dir})).await
+    });
+    assert_eq!(slow.unwrap_err()["code"], "busy");
+    let again = again.unwrap();
+    assert_eq!(again["commands"], first["commands"]);
+    let names: Vec<&str> = (again["commands"].as_array().unwrap().iter())
+        .filter_map(|c| c["name"].as_str())
+        .collect();
+    assert!(names.contains(&"mark"), "{names:?}");
+}

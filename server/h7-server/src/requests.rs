@@ -362,11 +362,12 @@ fn command_list(
     };
     let found = hub.core.commands(&cwd);
     let claude_names = conn.has(caps::COMMANDS_CLAUDE);
-    // Without the plugins' answer, a `claude:` list would neither name nor
-    // mark the Claude commands their scripts shadow: picked, such a row
-    // would run the script. `busy`, so the client keeps the list it has.
-    // An older client gets H7's `/plugin` alone, as before.
-    let scripts = match hub.plugins.commands(cwd) {
+    // With no answer in time, the folder's last list will do. With none
+    // either, a `claude:` list would neither name nor mark the Claude
+    // commands their scripts shadow: picked, such a row would run the
+    // script. `busy`, so the client keeps the list it has. An older client
+    // gets H7's `/plugin` alone, as before.
+    let scripts = match hub.plugins.commands_or_last(cwd) {
         Some(scripts) => scripts,
         None if claude_names => {
             return Err((

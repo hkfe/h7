@@ -112,8 +112,9 @@ client declares (`protocol/rust/src/caps.rs`).
   built-in's name (`/claude:help`) gets no row and its send is refused
   (`bad_request`): the built-in stands in for Claude's. When the plugins
   do not list their commands in time, a `/claude:` send and
-  `commands.list` are `busy`. A client without it gets the list as before
-  and its text as typed.
+  `commands.list` use the folder's last list (kept current as scripts
+  reload), and are `busy` only when there is none. A client without it
+  gets the list as before and its text as typed.
 - Start-up warnings go only to a window (`tui`, `web`, `desktop`,
   `mobile`, or a protocol-6 client), not to `qa`, `debug` or `cli`.
 

@@ -1505,3 +1505,69 @@ test("in a narrow window a long tag gives way: the highlighted name stays", asyn
   expect(row).toContain("/claude:security-review")
   expect(row).toContain("sends /")
 })
+
+// Claude's /review: no plugin shadows it, so it is listed as /review and
+// /claude:review has no row; /claude:review-all has one. Typed in full,
+// Enter sends /claude:review, not the longer row.
+test("a claude: name typed in full highlights no longer row: Enter sends it as typed", async () => {
+  w = await world({
+    ...demo,
+    commands: [
+      { name: "review", description: "Review", source: "project", runs: true },
+      { name: "claude:review-all", description: "Review all", source: "project", runs: true, sends: "review-all" },
+    ] as Command[],
+  })
+  await waitFor(() => w.app.commands.length > 0, "the commands")
+  type(w.app, "/claude:review")
+  expect(w.app.menu()!.map((c) => c.name)).toEqual(["claude:review-all"])
+  expect(w.app.menuSelected).toBe(-1)
+  press(w.app, "enter")
+  await waitFor(() => sent(w, "session.send").length === 1, "the send")
+  expect(sent(w, "session.send")[0]).toMatchObject({ text: "/claude:review" })
+})
+
+// Picked as Claude's on an older server, "/status now" is reconnected to
+// a newer one: it takes the claude: name, not the plugin's /status.
+test("a Claude pick from an older server takes its claude: name on a newer one", async () => {
+  w = await world({ ...shadowedStatus, without: ["commands.claude"] })
+  await waitFor(() => w.app.commands.length > 0, "the commands")
+  expect(w.app.claudePicks()).toBe(true)
+  type(w.app, "/status")
+  press(w.app, "down")
+  expect(w.app.menu()![w.app.menuSelected]!.source).toBe("claude")
+  press(w.app, "tab")
+  type(w.app, "now")
+  // The newer server: it grants commands.claude and lists claude:status.
+  const connections = (w.server as unknown as { connections: Set<{ caps?: string[] }> }).connections
+  for (const c of connections) c.caps = [...(c.caps ?? []), "commands.claude"]
+  Object.assign(w.client, { caps: [...w.client.caps, "commands.claude"] })
+  await w.app.refreshCommands()
+  expect(w.app.claudePicks()).toBe(false)
+  expect(w.app.composer.text()).toBe("/claude:status now")
+  press(w.app, "enter")
+  await waitFor(() => sent(w, "session.send").length === 1, "the send")
+  expect(sent(w, "session.send")[0]).toMatchObject({ text: "/claude:status now" })
+  expect(sent(w, "command.run")).toEqual([])
+})
+
+// "/status now", Claude's row picked, waits while an approval's input is
+// edited: back in the input, it still goes to Claude.
+test("editing an approval keeps the draft's Claude pick", async () => {
+  w = await world(olderServer)
+  await waitFor(() => w.app.commands.length > 0, "the commands")
+  await approval(w)
+  w.app.composer.set("/status now")
+  Object.assign(w.app, { pickedForClaude: "status" })
+  press(w.app, { name: "char", char: "e" })
+  expect(w.app.editing).toBe("r1")
+  type(w.app, " ")
+  w.advance(GUARD_MS)
+  press(w.app, "enter")
+  expect(w.app.composer.text()).toBe("/status now")
+  await waitFor(idle(w), "the turn")
+  w.advance(GUARD_MS)
+  press(w.app, "enter")
+  await waitFor(() => sent(w, "session.send").length === 2, "the send")
+  expect(sent(w, "session.send")[1]).toMatchObject({ text: "/status now" })
+  expect(sent(w, "command.run")).toEqual([])
+})
