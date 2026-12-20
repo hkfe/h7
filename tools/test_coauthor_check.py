@@ -140,6 +140,34 @@ class TrailerTest(unittest.TestCase):
         ours = [" ".join(t.split()).replace(" :", ":", 1) for t in check.final_trailers(message)]
         self.assertEqual(ours, git, repr(message))
 
+    @unittest.skipUnless(shutil.which("git"), "needs git")
+    def test_folded_crlf_trailers_keep_the_inner_carriage_return(self):
+        # Git unfolds a value by its line feeds only: the carriage return
+        # before one stays in the value, and so does a space.
+        messages = [
+            "Fix it\r\n\r\n" + TRAILER.replace(" <", "\r\n <") + "\r\n",
+            "Fix it\n\n" + TRAILER.replace(" <", " \n  <") + "\n",
+            "Fix it\r\n\r\nCo-authored-by:\r\n  h7-agent[bot] <371237253+h7-agent[bot]@users.noreply.github.com>\r\n",
+        ]
+        with tempfile.TemporaryDirectory() as home:
+            empty = os.path.join(home, "gitconfig")
+            open(empty, "w").close()
+            env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+            env.update(GIT_CONFIG_GLOBAL=empty, GIT_CONFIG_NOSYSTEM="1", HOME=home, XDG_CONFIG_HOME=home, GIT_CEILING_DIRECTORIES=home)
+            for message in messages:
+                done = subprocess.run(
+                    ["git", "-c", "trailer.separators=:", "interpret-trailers", "--parse", "--no-divider"],
+                    input=message.encode("utf-8"), capture_output=True, check=True, env=env, cwd=home,
+                )
+                git = done.stdout.decode("utf-8").split("\n")[:-1]
+                self.assertEqual(check.final_trailers(message), git, repr(message))
+        self.assertFalse(check.commit_has_trailer(messages[0]))
+        self.assertFalse(check.commit_has_trailer(messages[1]))
+        self.assertTrue(check.commit_has_trailer(messages[2]))
+        # The unfolded text shows the same line, so it is warned as malformed.
+        self.assertEqual(len(check.malformed(check.unfolded(messages[0]))), 1)
+        self.assertEqual(check.malformed(check.unfolded(messages[2])), [])
+
     def test_other_git_trailer_forms_keep_the_block(self):
         self.assertTrue(check.commit_has_trailer("Fix it\n\nRefs : 42\nAcked-by:\n" + TRAILER))
         self.assertTrue(check.commit_has_trailer("Fix it\n\n" + TRAILER + "\n(cherry picked from commit abc123)"))
@@ -195,6 +223,15 @@ class TrailerTest(unittest.TestCase):
             "Co-authored-by: Copilot[bot] <copilot[bot]@users.noreply.github.com>",
         ]:
             self.assertTrue(check.has_other_attribution("x\n\n" + line), line)
+
+    def test_an_h7_agent_line_without_a_colon_is_malformed(self):
+        for line in (
+            "Co-authored-by h7-agent[bot] <371237253+h7-agent[bot]@users.noreply.github.com>",
+            "Co-authored-by- H7 <371237253+x@users.noreply.github.com>",
+        ):
+            self.assertEqual(check.malformed("x\n\n" + line), [line])
+            self.assertTrue(check.is_agent_text("x\n\n" + line))
+        self.assertFalse(check.is_agent_text("x\n\nCo-authored-by Bob <bob@ex.org>"))
 
     def test_the_bot_address_marks_an_h7_agent_line(self):
         renamed = "Co-authored-by: H7 Agent <371237253+h7-agent[bot]@users.noreply.github.com>"
@@ -257,6 +294,22 @@ class TrailerTest(unittest.TestCase):
         self.assertIn("passes", check.visible(body))
         # A tilde fence's info string may hold backticks.
         self.assertNotIn(TRAILER, check.visible("~~~ `x`\n" + TRAILER))
+
+    def test_pre_blocks_and_multi_line_code_are_not_visible(self):
+        claude = "Co-Authored-By: Claude <noreply@anthropic.com>"
+        for body in (
+            "Agents add:\n<pre><code>" + claude + "\n</code></pre>\nafter",
+            "Agents add:\n\n<PRE>\n" + claude + "\n</PRE>\n\nafter",
+            "Agents add `the line\n" + claude + "\n` at the end.\nafter",
+            "Agents add <code>the line\n" + claude + "\n</code> at the end.\nafter",
+        ):
+            shown = check.visible(body)
+            self.assertFalse(check.is_agent_text(shown), body)
+            self.assertIn("after", shown, body)
+            # Each line stays a line.
+            self.assertEqual(len(shown.split("\n")), len(body.split("\n")), body)
+        # A span does not cross a blank line.
+        self.assertTrue(check.has_other_attribution(check.visible("A `tick\n\n" + claude + "\n\nand ` one")))
 
     def test_inline_code_is_not_attribution(self):
         self.assertFalse(check.is_agent_text(check.visible("`Generated with Claude Code` is the default footer.")))
@@ -488,6 +541,16 @@ class WarningsTest(unittest.TestCase):
         body = "`Generated with Claude Code` and `" + TRAILER + "` are agent lines.\n"
         self.assertEqual(check.warnings(pr(body), [commit("Fix a typo")]), [])
 
+    def test_quoted_attribution_does_not_mark_a_human_pr(self):
+        for body in (
+            "Their footer:\n\n> Generated with [Claude Code](https://claude.com/claude-code)\n",
+            "Their footer:\n\n  > \U0001f916 Generated with [Claude Code](https://claude.com/claude-code)\n",
+            "Their line:\n<pre><code>Co-Authored-By: Claude &lt;noreply@anthropic.com&gt;\nCo-Authored-By: Claude <noreply@anthropic.com>\n</code></pre>\n",
+        ):
+            self.assertEqual(check.warnings(pr(body), [commit("Fix a typo")]), [], body)
+        # Not quoted, it still marks.
+        self.assertTrue(check.has_other_attribution("\U0001f916 Generated with [Claude Code](https://claude.com/claude-code)"))
+
     def test_gemini_attribution_marks_an_agent_pr(self):
         found = check.warnings(pr("Body\n\nGenerated with Gemini CLI"), [commit("Fix the bug")])
         joined = "\n".join(found)
@@ -504,10 +567,16 @@ class WarningsTest(unittest.TestCase):
         found = check.warnings({"body": None, "head": {"ref": "x"}, "base": {"ref": "staging"}, "user": {"login": "hkfe"}}, [commit("One\n\n" + TRAILER)])
         self.assertEqual(len(found), 1)
 
-    def test_a_truncated_commit_list_is_warned(self):
-        data = dict(pr("Plain change."), commits=300)
-        found = check.warnings(data, [commit("Fix a typo")])
+    def test_a_truncated_commit_list_is_warned_on_agent_prs_only(self):
+        data = dict(pr("Body\n\n" + TRAILER), commits=300)
+        found = check.warnings(data, [commit("Fix\n\n" + TRAILER)])
         self.assertEqual(found, ["Only 1 of 300 commits could be read; the rest are not checked."])
+        # A human pull request, and a release one, get no warning.
+        self.assertEqual(check.warnings(dict(pr("Plain change."), commits=300), [commit("Fix a typo")]), [])
+        release = dict(pr("Release", branch="release/v0.5.0", base="master"), commits=300)
+        self.assertEqual(check.warnings(release, [commit("Release v0.5.0", author="github-actions[bot]")]), [])
+        # A full list read another way (a compare) is not cut.
+        self.assertEqual(check.warnings(data, [commit("Fix\n\n" + TRAILER)], total=1), [])
 
 
 class AnnotationTest(unittest.TestCase):
@@ -529,7 +598,8 @@ class MainTest(unittest.TestCase):
             return subprocess.CompletedProcess(args, code, stdout=out, stderr="boom\nsecond line" if code else "")
 
         buf = io.StringIO()
-        with mock.patch.object(check.subprocess, "run", fake_run), redirect_stdout(buf):
+        with mock.patch.object(check.subprocess, "run", fake_run), redirect_stdout(buf), \
+                mock.patch.dict(os.environ, {"GITHUB_REPOSITORY": "hkfe/h7"}):
             code = check.main(["7"])
         return code, buf.getvalue(), calls
 
@@ -570,30 +640,68 @@ class MainTest(unittest.TestCase):
         data = dict(pr("Merge staging into v2", branch="staging", base="v2"), commits=2)
         data["head"]["sha"] = "2" * 40
         commits = [commit("Older work", "1" * 40), commit("Fix the merge", "2" * 40, author="Copilot")]
+        compare_v2 = [{"ahead_by": 2, "commits": commits}]
         compare_staging = [{"ahead_by": 0, "commits": []}]
         compare_master = [{"ahead_by": 2, "commits": [{"sha": "1" * 40}, {"sha": "2" * 40}]}]
         code, out, calls = self.run_main([
-            (0, json.dumps(data)), (0, json.dumps([commits])),
+            (0, json.dumps(data)), (0, json.dumps([commits])), (0, json.dumps(compare_v2)),
             (0, json.dumps(compare_staging)), (0, json.dumps(compare_master)),
         ])
         self.assertEqual(code, 0)
+        # An integration pull request's commits come from a compare with its base.
         self.assertEqual([c[0][-1] for c in calls[2:]], [
+            "repos/hkfe/h7/compare/v2..." + "2" * 40 + "?per_page=100",
             "repos/hkfe/h7/compare/staging..." + "2" * 40 + "?per_page=100",
             "repos/hkfe/h7/compare/master..." + "2" * 40 + "?per_page=100",
         ])
         self.assertEqual(out.strip(), "No missing h7-agent trailers.")
         # A partial or failed compare exempts nothing.
         code, out, _ = self.run_main([
-            (0, json.dumps(data)), (0, json.dumps([commits])),
+            (0, json.dumps(data)), (0, json.dumps([commits])), (1, ""),
             (1, ""), (0, json.dumps([{"ahead_by": 300, "commits": []}])),
         ])
         self.assertIn("2222222", out)
         self.assertIn("1111111", out)
         # A push between the two reads: the listed head is not the one compared.
         moved = dict(data, head=dict(data["head"], sha="9" * 40))
-        code, out, calls = self.run_main([(0, json.dumps(moved)), (0, json.dumps([commits]))])
-        self.assertEqual(len(calls), 2)
+        code, out, calls = self.run_main([(0, json.dumps(moved)), (0, json.dumps([commits])), (1, "")])
+        self.assertEqual(len(calls), 3)
         self.assertIn("1111111", out)
+
+    def test_a_pr_past_250_commits_is_read_from_a_compare(self):
+        # The commits endpoint stops at 250: the head (last) is not listed.
+        head = "3" * 40
+        data = dict(pr("Release", branch="release/v0.5.0", base="master"), commits=3)
+        data["head"]["sha"] = head
+        merged = [commit("Older\n\n" + TRAILER, "1" * 40), commit("Older, no line", "2" * 40)]
+        fix = commit("Fix the changelog\n\n" + TRAILER.replace("371237253", "1"), head)
+        full = [{"ahead_by": 3, "commits": merged + [fix]}]
+        on_staging = [{"ahead_by": 1, "commits": [fix]}]
+        code, out, calls = self.run_main([
+            (0, json.dumps(data)), (0, json.dumps([merged])), (0, json.dumps(full)),
+            (0, json.dumps(on_staging)), (1, ""),
+        ])
+        self.assertEqual([c[0][-1].split("...")[0] for c in calls[2:]], [
+            "repos/hkfe/h7/compare/master", "repos/hkfe/h7/compare/staging", "repos/hkfe/h7/compare/v2",
+        ])
+        # Staging's commits are not checked; the new one is, and nothing is cut.
+        self.assertNotIn("2222222", out)
+        self.assertIn("3333333", out)
+        self.assertNotIn("Only", out)
+        # Any pull request whose list is cut is read the same way.
+        data = dict(pr("Body\n\n" + TRAILER), commits=2)
+        data["head"]["sha"] = "2" * 40
+        listed = [commit("One\n\n" + TRAILER, "1" * 40)]
+        full = [{"ahead_by": 2, "commits": listed + [commit("Two", "2" * 40)]}]
+        code, out, calls = self.run_main([
+            (0, json.dumps(data)), (0, json.dumps([listed])), (0, json.dumps(full)), (1, ""), (1, ""),
+        ])
+        self.assertEqual(calls[2][0][-1], "repos/hkfe/h7/compare/staging..." + "2" * 40 + "?per_page=100")
+        self.assertIn("2222222", out)
+        self.assertNotIn("Only", out)
+        # A compare that fails leaves the cut list, and says so.
+        code, out, _ = self.run_main([(0, json.dumps(data)), (0, json.dumps([listed])), (1, "")])
+        self.assertIn("Only 1 of 2 commits", out)
 
     def test_empty_output_is_a_warning_not_a_crash(self):
         code, out, _ = self.run_main([(0, "")])

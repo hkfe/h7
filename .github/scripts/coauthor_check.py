@@ -26,7 +26,10 @@ agent's, and a maintainer's agent that leaves out every attribution line
 looks like the maintainer and is not warned on.
 
 It only warns: the exit code is 0 whatever it finds. It reads the pull
-request with `gh` (GH_TOKEN, GITHUB_REPOSITORY). Standard library only.
+request with `gh` (GH_TOKEN, GITHUB_REPOSITORY). Its commits come from
+the pull request's commits endpoint (at most 250) or, for integration
+pull requests and longer ones, from a compare of its base with its head.
+Standard library only.
 """
 
 from __future__ import annotations
@@ -51,18 +54,29 @@ OTHER = re.compile(
     r"|[^<\n]*<(no-?reply@(anthropic|openai|cursor)\.com|codex@openai\.com|cursoragent@cursor\.com)>"
     r"|[^<\n]*<([0-9]+\+)?(claude|codex|copilot|cursor|gemini)(-swe-agent|-agent|-code-assist)?(\[bot\])?@users\.noreply\.github\.com>"
     r")"
-    r"|^[^\w\n]*generated with \[?(claude|codex|cursor|(github )?copilot|gemini)\b",
+    # A Markdown quote ("> Generated with ...") quotes one: it is none.
+    r"|^(?![ \t]*>)[^\w\n]*generated with \[?(claude|codex|cursor|(github )?copilot|gemini)\b",
     re.IGNORECASE | re.MULTILINE,
 )
-# Any h7-agent co-author line, right or wrong: by its name or its address.
+# Any h7-agent co-author line, right or wrong: by its name or its address,
+# or by the bot's name or address whatever follows "co-authored-by" (a
+# missing colon too).
 H7_LINE = re.compile(
-    r"^[ \t]*co-authored-by[ \t]*:([ \t]*h7-agent\b|.*\bh7-agent\[bot\]@|.*\b371237253\+).*$",
+    r"^[ \t]*co-authored-by("
+    r"[ \t]*:([ \t]*h7-agent\b|.*\bh7-agent\[bot\]@|.*\b371237253\+)"
+    r"|(?![ \t]*:).*(\bh7-agent\[bot\]|\b371237253\+)"
+    r").*$",
     re.IGNORECASE | re.MULTILINE,
 )
 # Any co-author line.
 CO_AUTHOR = re.compile(r"^[ \t]*co-authored-by[ \t]*:.*$", re.IGNORECASE | re.MULTILINE)
 # Inline code, where `<!--` starts no HTML comment.
 CODE_SPAN = re.compile(r"(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)")
+# Inline code over several lines of a paragraph, as backticks or HTML.
+PARAGRAPH_CODE = re.compile(r"(?<!`)(`+)(?!`)[^`]*?(?<!`)\1(?!`)|<code\b[^>]*>.*?</code\s*>", re.IGNORECASE | re.DOTALL)
+# An HTML block that shows its text as is (CommonMark type 1), and its end.
+RAW_HTML = re.compile(r"^ {0,3}<(pre|script|style|textarea)(?=[ \t>]|$)", re.IGNORECASE)
+RAW_HTML_END = re.compile(r"</(pre|script|style|textarea)>", re.IGNORECASE)
 # Markdown code: a fence (maybe in a list item) opens a fenced block; 4
 # spaces or a tab indent a line after a blank line or a heading.
 FENCE = re.compile(r"^ {0,3}((?:(?:[-*+]|[0-9]{1,9}[.)])[ \t]+)*)(`{3,}|~{3,})")
@@ -189,13 +203,30 @@ def final_trailers(message: str) -> list[str]:
         if blank(line):
             continue
         if line[0] in SPACE and found and last_is_trailer:
-            found[-1] += " " + line.strip(SPACE)
+            found[-1] += "\n" + line
         elif separator(line) >= 1 and line[0] not in SPACE:
-            found.append(line.rstrip(SPACE))
+            found.append(line)
             last_is_trailer = True
         else:
             last_is_trailer = False
-    return found
+    return [unfold_trailer(t) for t in found]
+
+
+def unfold_trailer(trailer: str) -> str:
+    """A trailer and its continuation lines as git reads them (unfold_value):
+    each line break and the blanks after it become one space; what comes
+    before a break, a carriage return too, stays. The value is trimmed. The
+    gap after the colon is kept as written when the value starts on the
+    first line (git would print one space; the check wants exactly one)."""
+    colon = separator(trailer)
+    rest = trailer[colon + 1 :]
+    value = re.sub(r"\n[ \t\n\r]*", " ", rest).strip(SPACE)
+    first = rest.split("\n", 1)[0]
+    if first.strip(SPACE):
+        gap = first[: len(first) - len(first.lstrip(" \t"))]
+    else:
+        gap = " " if value else ""
+    return trailer[: colon + 1] + gap + value
 
 
 def commit_has_trailer(message: str) -> bool:
@@ -210,11 +241,11 @@ def unfolded(message: str) -> str:
     joins = False
     for line in (message or "").split("\n"):
         if joins and line[:1] in (" ", "\t") and line.strip(SPACE):
-            out[-1] = out[-1].rstrip(SPACE) + " " + line.strip(SPACE)
+            out[-1] += "\n" + line
             continue
         out.append(line)
         joins = separator(line) >= 1 and line[:1] not in SPACE
-    return "\n".join(out)
+    return "\n".join(unfold_trailer(line) if "\n" in line else line for line in out)
 
 
 def folded_lines(message: str) -> str:
@@ -231,12 +262,14 @@ def folded_lines(message: str) -> str:
 
 
 def visible(text: str) -> str:
-    """`text` without its HTML comments and Markdown code blocks (fenced, or
-    indented after a blank line or a heading), where a description may quote
-    the line. Inline code is masked. In a list item, indents count from the
-    item's content."""
+    """`text` without its HTML comments, Markdown code blocks (fenced, or
+    indented after a blank line or a heading) and `<pre>` blocks, where a
+    description may quote the line. Inline code is masked, over several
+    lines of a paragraph too. In a list item, indents count from the item's
+    content. Each line of `text` stays a line (blank when hidden)."""
     kept: list[str] = []
     fence = ""
+    raw_html = False
     fence_indent = 0
     # Where the open list item's content starts (0: none).
     list_indent = 0
@@ -248,9 +281,14 @@ def visible(text: str) -> str:
         if comment:
             end = line.find("-->")
             if end < 0:
+                kept.append("")
                 continue
             comment = False
             line = line[end + 3 :]
+        elif raw_html:
+            raw_html = not RAW_HTML_END.search(line)
+            kept.append("")
+            continue
         elif fence and not (fence_indent and line.strip() and indent < fence_indent):
             closing = CLOSING.match(line)
             if (
@@ -258,6 +296,7 @@ def visible(text: str) -> str:
                 and closing.group(2)[0] == fence[0] and len(closing.group(2)) >= len(fence)
             ):
                 fence = ""
+            kept.append("")
             continue
         else:
             # A less indented line ends the list item, and a fence in it.
@@ -274,16 +313,40 @@ def visible(text: str) -> str:
             if opened and not (opened.group(2)[0] == "`" and "`" in rest[opened.end(2) :]):
                 fence = opened.group(2)
                 fence_indent = base + (opened.start(2) if opened.group(1) else 0)
+                kept.append("")
                 continue
             code = bool(line.strip()) and bool(INDENTED.match(rest)) and (opens_code or code)
             if code:
                 opens_code = False
+                kept.append("")
+                continue
+            if RAW_HTML.match(rest):
+                raw_html = not RAW_HTML_END.search(rest)
+                opens_code = True
+                kept.append("")
                 continue
         line, comment = uncommented(line)
         # Inline code quotes text: it attributes nothing.
         kept.append(CODE_SPAN.sub(lambda m: "x" * len(m.group(0)), line))
         opens_code = not line.strip() or bool(HEADING.match(line))
-    return "\n".join(kept)
+    return "\n".join(masked_paragraphs(kept))
+
+
+def masked_paragraphs(lines: list[str]) -> list[str]:
+    """`lines` with the inline code that spans lines of a paragraph (a run
+    of non-blank lines) masked, line breaks kept."""
+    out: list[str] = []
+    start = 0
+    for i in range(len(lines) + 1):
+        if i < len(lines) and lines[i].strip():
+            continue
+        paragraph = "\n".join(lines[start:i])
+        masked = PARAGRAPH_CODE.sub(lambda m: re.sub(r"[^\n]", "x", m.group(0)), paragraph)
+        out.extend(masked.split("\n") if i > start else [])
+        if i < len(lines):
+            out.append(lines[i])
+        start = i + 1
+    return out
 
 
 def uncommented(line: str) -> tuple[str, bool]:
@@ -368,14 +431,18 @@ def is_integration(pr: dict) -> bool:
     return is_release(pr) or pr["head"]["ref"] in LONG_LIVED
 
 
-def warnings(pr: dict, commits: list[dict], inherited: set[str] | frozenset[str] = frozenset()) -> list[str]:
+def warnings(
+    pr: dict, commits: list[dict], inherited: set[str] | frozenset[str] = frozenset(), total: int | None = None
+) -> list[str]:
     """The warnings for a pull request (the REST API's shapes). `inherited`
-    holds the SHAs of its commits already on a long-lived branch."""
+    holds the SHAs of its commits already on a long-lived branch; `total`
+    is how many commits it has (default: the pull request's count)."""
     if is_dispatch(pr):
         return []
     found = []
-    total = pr.get("commits")
+    total = pr.get("commits") if total is None else total
     if isinstance(total, int) and len(commits) < total:
+        # Said only once the pull request counts as an agent's (below).
         found.append(f"Only {len(commits)} of {total} commits could be read; the rest are not checked.")
     # A sync or release description is not an agent's.
     body = "" if is_integration(pr) else visible(pr.get("body") or "")
@@ -390,7 +457,7 @@ def warnings(pr: dict, commits: list[dict], inherited: set[str] | frozenset[str]
     folds = [folded_lines(m) for m in messages]
     bot_commit = any(is_agent_user(c.get("author")) for c in own)
     if not is_agent_account(pr) and not bot_commit and not any(is_agent_text(t) for t in [body, *texts, *folds]):
-        return found
+        return []
     for c, message, text, fold in zip(own, messages, texts, folds):
         name = f"Commit {c['sha'][:7]} ({message.splitlines()[0] if message else ''})"
         if not commit_has_trailer(message):
@@ -432,30 +499,56 @@ def gh_json(*args: str):
     return json.loads(done.stdout or "")
 
 
-def inherited_shas(repo: str, pr: dict, commits: list[dict]) -> set[str]:
+def compare(repo: str, base: str, head: str) -> list[dict] | None:
+    """The commits on `head` that `base` lacks, every page of them; None
+    when they cannot all be read (no such branch, an error, a cut list)."""
+    try:
+        pages = gh_json("api", "--paginate", "--slurp", f"repos/{repo}/compare/{base}...{head}?per_page=100")
+    except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired):
+        return None
+    if not pages or not isinstance(pages[0], dict):
+        return None
+    commits = [c for page in pages for c in page.get("commits") or []]
+    if len({c.get("sha") for c in commits}) < (pages[0].get("ahead_by") or 0):
+        return None
+    return commits
+
+
+def pr_commits(repo: str, pr: dict, listed: list[dict]) -> tuple[list[dict], int | None, bool]:
+    """The pull request's commits: `listed` (its commits endpoint, at most
+    250), or, for an integration pull request or a cut list, a compare of
+    its base with its head. Returns them, how many there are (None: the
+    pull request's count) and whether they were read at its head SHA."""
+    head = (pr.get("head") or {}).get("sha")
+    base = (pr.get("base") or {}).get("ref")
+    total = pr.get("commits")
+    cut = isinstance(total, int) and len(listed) < total
+    if head and base and (cut or is_integration(pr)):
+        compared = compare(repo, base, head)
+        if compared is not None:
+            return compared, len(compared), True
+    return listed, None, False
+
+
+def inherited_shas(repo: str, pr: dict, commits: list[dict], at_head: bool = False) -> set[str]:
     """The SHAs of `commits` already on a long-lived branch other than the
-    pull request's base: those the branch lacks are listed by a compare."""
+    pull request's base: those the branch lacks are listed by a compare.
+    `at_head`: `commits` were read at the pull request's head SHA."""
     head = (pr.get("head") or {}).get("sha")
     base = (pr.get("base") or {}).get("ref")
     # A push between reading the pull request and its commits: exempt nothing.
-    if not head or not commits or commits[-1].get("sha") != head:
+    if not head or not commits or not (at_head or commits[-1].get("sha") == head):
         return set()
     shas: set[str] = set()
     for branch in LONG_LIVED:
         if branch == base:
             continue
-        try:
-            pages = gh_json("api", "--paginate", "--slurp", f"repos/{repo}/compare/{branch}...{head}?per_page=100")
-        except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired):
-            # No such branch: nothing is on it.
+        ahead = compare(repo, branch, head)
+        # No such branch: nothing is on it. A partial list would exempt new commits.
+        if ahead is None:
             continue
-        if not pages or not isinstance(pages[0], dict):
-            continue
-        ahead = {c.get("sha") for page in pages for c in page.get("commits") or []}
-        # A partial list would exempt new commits.
-        if len(ahead) < (pages[0].get("ahead_by") or 0):
-            continue
-        shas |= {c["sha"] for c in commits if c.get("sha") not in ahead}
+        ahead_shas = {c.get("sha") for c in ahead}
+        shas |= {c["sha"] for c in commits if c.get("sha") not in ahead_shas}
     return shas
 
 
@@ -478,8 +571,8 @@ def main(argv: list[str]) -> int:
         for line in annotate([f"Could not read the pull request: {error}"]):
             print(line)
         return 0
-    commits = [c for page in pages for c in page]
-    found = warnings(pr, commits, inherited_shas(repo, pr, commits))
+    commits, total, at_head = pr_commits(repo, pr, [c for page in pages for c in page])
+    found = warnings(pr, commits, inherited_shas(repo, pr, commits, at_head), total)
     for line in annotate(found):
         print(line)
     if not found:

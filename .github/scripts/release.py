@@ -60,6 +60,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import hashlib
+import importlib.util
 import json
 import re
 import subprocess
@@ -71,6 +72,18 @@ CARGO_TOML = ROOT / "Cargo.toml"
 CHANGELOG = ROOT / "CHANGELOG.md"
 TUI_PACKAGE = ROOT / "clients" / "tui" / "package.json"
 TUI_LOCK = ROOT / "clients" / "tui" / "package-lock.json"
+
+
+def _load_coauthor_check():
+    """The co-author check (.github/scripts/coauthor_check.py), whose
+    trailer and Markdown code rules the changelog shares."""
+    spec = importlib.util.spec_from_file_location("coauthor_check", Path(__file__).resolve().with_name("coauthor_check.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+coauthor_check = _load_coauthor_check()
 
 _IDENT = r"(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)"
 SEMVER = re.compile(
@@ -232,7 +245,7 @@ def is_release_plumbing(title: str) -> bool:
 #: Keep a Changelog's sections, in its order.
 # The agent co-author line (.github/scripts/coauthor_check.py): a line of
 # its own at the end of a PR body, not a change.
-TRAILER = "Co-authored-by: h7-agent[bot] <371237253+h7-agent[bot]@users.noreply.github.com>"
+TRAILER = coauthor_check.TRAILER
 SECTIONS = ["Added", "Changed", "Deprecated", "Removed", "Fixed", "Security"]
 SECTION_OF_LABEL = {
     "type:feature": "Added",
@@ -254,38 +267,29 @@ def changelog_lines(body: str | None) -> list[str] | None:
     no such section (the title is used), [] when it says none."""
     if not body:
         return None
-    # Comments first (an unclosed one hides the rest), then the lines
-    # outside code fences, from a `## Changelog` heading to the next
-    # heading of level 1 or 2.
-    text = re.sub(r"<!--.*?(?:-->|\Z)", "", body, flags=re.DOTALL)
-    section: list[str] | None = None
-    fence = None
-    for line in text.splitlines():
-        marker = re.match(r"^\s{0,3}(```|~~~)", line)
-        if marker:
-            fence = None if fence == marker.group(1) else (fence or marker.group(1))
-            if section is not None:
-                section.append(line)
-            continue
-        if fence is None and re.match(r"^\s{0,3}#{1,2}(?:\s|$)", line):
+    # Comments first (an unclosed one hides the rest), then the lines from
+    # a `## Changelog` heading to the next heading of level 1 or 2. Code
+    # (fenced, indented or <pre>) is read as the co-author check reads it:
+    # `shown` has each line, blank where it is code.
+    text = re.sub(r"<!--.*?(?:-->|\Z)", "", body, flags=re.DOTALL).replace("\r\n", "\n")
+    shown = coauthor_check.visible(text).split("\n")
+    section: list[tuple[str, str]] | None = None
+    for line, seen in zip(text.split("\n"), shown):
+        if re.match(r"^\s{0,3}#{1,2}(?:\s|$)", seen):
             if section is not None:
                 break
-            if re.match(r"^\s{0,3}##\s+changelog\s*$", line, re.IGNORECASE):
+            if re.match(r"^\s{0,3}##\s+changelog\s*$", seen, re.IGNORECASE):
                 section = []
             continue
         if section is not None:
-            section.append(line)
+            section.append((line, seen))
     if section is None:
         return None
     bullets: list[str] = []
-    fence = None
-    for line in section:
+    for line, seen in section:
         line = line.rstrip()
-        marker = re.match(r"^\s*(```|~~~)", line)
-        if marker:
-            fence = None if fence == marker.group(1) else (fence or marker.group(1))
-        elif fence is None and line.strip().lower() == TRAILER.lower():
-            # The trailer, indented or not, as the co-author check reads it.
+        if coauthor_check.is_trailer(seen):
+            # The trailer, indented or not, outside code, as the co-author check reads it.
             continue
         m = re.match(r"^\s*[-*+]\s+(.*)$", line)
         if m:

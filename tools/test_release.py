@@ -194,6 +194,9 @@ class ChangelogFromLabelsTest(unittest.TestCase):
         # A quoted one in a fenced example stays.
         quoted = release.changelog_lines("## Changelog\n- Example\n  ~~~\n  " + trailer + "\n  ~~~\n")
         self.assertEqual(quoted, ["Example ~~~ " + trailer + " ~~~"])
+        # Fences follow the co-author check's rules: one opened in a list item closes there.
+        listed = release.changelog_lines("## Changelog\n- ~~~sh\n  h7 run\n  ~~~\n" + trailer + "\n")
+        self.assertEqual(listed, ["~~~sh h7 run ~~~"])
         # Prose that wraps onto a co-author word goes on with its bullet.
         wrapped = "## Changelog\n- Recover wrapped\n  Co-authored-by: lines when importing a message.\n"
         self.assertEqual(release.changelog_lines(wrapped), ["Recover wrapped Co-authored-by: lines when importing a message."])
