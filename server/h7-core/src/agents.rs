@@ -360,6 +360,16 @@ impl Agents {
         if changed {
             changes.push(Change::Agent(agent.clone()));
         }
+        // A subagent's own Task starts a child agent, named from its call,
+        // so its result, launch notice and later text all find it.
+        if let Event::ToolCall { id, name, input } = event
+            && TASK_TOOLS.contains(&name.as_str())
+            && self.entry(id).is_none()
+        {
+            changes.push(Change::Agent(self.start(id, input, now_ms)));
+        }
+        // The call itself is the parent's: an approval for it makes the
+        // parent wait.
         if let Some(call) = owned {
             self.owners.insert(call, parent.into());
         }

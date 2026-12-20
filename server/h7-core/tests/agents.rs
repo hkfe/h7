@@ -320,3 +320,90 @@ fn an_agent_started_with_no_todo_in_progress_has_none() {
     );
     assert!(agents.list().iter().all(|a| a.todo.is_none()));
 }
+
+fn nested(parent: &str, event: Event) -> Event {
+    Event::Nested {
+        parent: parent.into(),
+        event: Box::new(event),
+    }
+}
+
+fn result(id: &str, output: &str) -> Event {
+    Event::ToolResult {
+        id: id.into(),
+        output: output.into(),
+        is_error: false,
+    }
+}
+
+// A Task inside a Task was only seen as its parent's tool call: the child
+// first appeared with its own forwarded text, as a nameless "agent".
+// Text forwarded after its result made a new agent that never ended.
+#[test]
+fn a_nested_agent_is_named_from_its_call_and_late_text_leaves_it_done() {
+    let mut agents = Agents::default();
+    let outer = serde_json::json!({"description": "survey", "subagent_type": "general-purpose"});
+    let inner = serde_json::json!({"description": "read the tests", "subagent_type": "Explore"});
+    agents.fold(&call("t1", "Task", outer), 1);
+    agents.fold(&nested("t1", call("t2", "Task", inner)), 2);
+    let child = &agents.list()[1];
+    assert_eq!(
+        (child.id.as_str(), child.name.as_str(), child.kind.as_str()),
+        ("t2", "read the tests", "Explore")
+    );
+    assert_eq!((child.n, child.state), (2, AgentState::Running));
+    // An approval for the Task call itself holds up the parent.
+    assert_eq!(agents.owner_of_call("t2").as_deref(), Some("t1"));
+    agents.fold(
+        &nested("t1", result("t2", "The tests cover the parser.")),
+        3,
+    );
+    let late = Event::Text {
+        text: "The tests cover the parser.".into(),
+    };
+    agents.fold(&nested("t2", late), 4);
+    agents.fold(&result("t1", "The repo is small."), 5);
+    assert_eq!(agents.list().len(), 2);
+    assert!(!agents.active());
+    let (child, events) = agents.get("t2").unwrap();
+    assert_eq!(child.state, AgentState::Done);
+    assert_eq!(events.len(), 1);
+}
+
+// A nested background Task's launch notice came before the child had any
+// text: it was dropped, and the task notification (with only a task id)
+// could not find the child, which ran on forever.
+#[test]
+fn a_nested_background_agent_ends_with_its_task_notification() {
+    let mut agents = Agents::default();
+    agents.fold(
+        &call("t1", "Task", serde_json::json!({"description": "survey"})),
+        1,
+    );
+    let inner = serde_json::json!({"description": "audit", "run_in_background": true});
+    agents.fold(&nested("t1", call("t2", "Task", inner)), 2);
+    let notice = "Async agent launched successfully.\nagentId: e5f6 (internal)";
+    agents.fold(&nested("t1", result("t2", notice)), 3);
+    agents.fold(&result("t1", "Started the audit."), 4);
+    let child = &agents.list()[1];
+    assert_eq!(
+        (child.state, child.result.as_deref()),
+        (AgentState::Running, None)
+    );
+    assert!(agents.active());
+    agents.fold(
+        &Event::TaskEnded {
+            task_id: "e5f6".into(),
+            tool_use_id: None,
+            status: "completed".into(),
+            summary: "Agent \"audit\" completed".into(),
+        },
+        5,
+    );
+    let child = &agents.list()[1];
+    assert_eq!(
+        (child.state, child.ended_at, child.result.as_deref()),
+        (AgentState::Done, Some(5), Some("Agent \"audit\" completed"))
+    );
+    assert!(!agents.active());
+}

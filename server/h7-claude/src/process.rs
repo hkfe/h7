@@ -1101,13 +1101,20 @@ mod tests {
         // The next --help waits for the test: the answer only ages.
         thread::sleep(valid * 2);
         assert_eq!(answer(program, FLAG, valid), None);
+        let sent = Instant::now();
         asks.send(Some(LISTS)).unwrap();
-        let start = Instant::now();
-        while answer(program, FLAG, valid).is_none() {
-            assert!(start.elapsed() < Duration::from_secs(10), "no refresh");
+        // Waits for the refresh by its time, not by `answer`: a slow test
+        // thread could let a 100 ms answer age out before it looks.
+        loop {
+            match state(program) {
+                Probe::Known(true, at) if at >= sent => break,
+                probe => assert!(sent.elapsed() < Duration::from_secs(10), "{probe:?}"),
+            }
             thread::sleep(Duration::from_millis(5));
         }
-        assert_eq!(answer(program, FLAG, valid), Some(true));
+        // The refreshed answer is younger than `sent`, the old one far
+        // older: this window holds the first and not the second.
+        assert_eq!(answer(program, FLAG, sent.elapsed() + valid), Some(true));
     }
 
     /// The names `scrub_env` removes when H7's environment has `vars`.
