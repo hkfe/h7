@@ -45,7 +45,7 @@ export function grouped(entries: Command[], typed = ""): Command[] {
  * first (the server tells `claude:Review` from `claude:review`), else in
  * any case.
  */
-export function named(entries: Command[], typed: string): number {
+function named(entries: Command[], typed: string): number {
   const at = entries.findIndex((c) => c.name === typed)
   if (at >= 0) return at
   const q = typed.toLowerCase()

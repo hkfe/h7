@@ -40,6 +40,17 @@ pub fn list(
 /// The prefix of the name that reaches a Claude command H7's side shadows.
 const CLAUDE_PREFIX: &str = "claude:";
 
+/// `name` after a `claude:` in any case (`Claude:usage` gives `usage`).
+fn strip_claude(name: &str) -> Option<&str> {
+    let (head, rest) = name.split_at_checked(CLAUDE_PREFIX.len())?;
+    head.eq_ignore_ascii_case(CLAUDE_PREFIX).then_some(rest)
+}
+
+/// Whether `text` starts `/claude:`, in any case.
+pub fn is_claude_text(text: &str) -> bool {
+    text.strip_prefix('/').and_then(strip_claude).is_some()
+}
+
 /// Sources H7 runs itself (ranks 0 and 1); the others are Claude Code's.
 const H7_SIDE: [Source; 2] = [Source::H7, Source::Script];
 
@@ -99,6 +110,8 @@ fn with_claude_names(all: &mut [Command], best: &HashMap<String, u8>) {
 /// What a message `/claude:name rest` sends Claude: `/name rest`. `None`
 /// when `text` is not one, or `claude:name` is a real command (a skill of
 /// that name, a script's, a Claude plugin's), which gets it as typed.
+/// `claude:` is read in any case (`/Claude:usage`); a real command's name
+/// is matched as typed.
 /// Resolved when sent, not from the list a client holds, so it works
 /// before the CLI has reported its commands and after scripts reload. Any
 /// name but a built-in's is sent, whether the list gave it a row or not
@@ -117,7 +130,7 @@ pub fn to_claude(
         return Ok(None);
     };
     let (name, args) = rest.split_at(rest.find(char::is_whitespace).unwrap_or(rest.len()));
-    let Some(claude) = name.strip_prefix(CLAUDE_PREFIX) else {
+    let Some(claude) = strip_claude(name) else {
         return Ok(None);
     };
     let real = found.iter().any(|c| c.name == name)
@@ -413,5 +426,20 @@ mod tests {
         // it, so the first send is `/lint`; the CLI's list makes it real.
         assert_eq!(send("/claude:lint", &[], &[]), Ok(Some("/lint".into())));
         assert_eq!(send("/claude:lint", &[], &["claude:lint"]), Ok(None));
+        // `claude:` in any case, with arguments or no row; a real
+        // command's name is matched as typed.
+        assert_eq!(
+            send("/Claude:usage 3", &[], &["usage"]),
+            Ok(Some("/usage 3".into()))
+        );
+        assert_eq!(send("/CLAUDE:review", &[], &[]), Ok(Some("/review".into())));
+        assert_eq!(
+            send("/Claude:lint x", &lint, &[]),
+            Ok(Some("/lint x".into()))
+        );
+        assert!(send("/Claude:help", &[], &[]).is_err());
+        assert!(is_claude_text("/Claude:usage"));
+        assert!(!is_claude_text("/claude"));
+        assert!(!is_claude_text("/usage"));
     }
 }

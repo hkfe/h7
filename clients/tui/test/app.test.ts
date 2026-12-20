@@ -1541,9 +1541,9 @@ test("a claude: name the CLI has not reported yet highlights no longer row", asy
   expect(sent(w, "session.send")[0]).toMatchObject({ text: "/claude:review" })
 })
 
-// The server matches `/claude:` in lower case only: /Claude:usage
-// highlights the claude:usage row, so Enter sends its name.
-test("a claude: name typed in another case highlights its row: Enter sends the row's name", async () => {
+// The server reads `/claude:` in any case: /Claude:usage 3 goes out as
+// typed, and the server sends Claude /usage 3.
+test("a claude: name typed in another case is sent as typed", async () => {
   w = await world({
     ...demo,
     commands: [
@@ -1552,11 +1552,10 @@ test("a claude: name typed in another case highlights its row: Enter sends the r
     ] as Command[],
   })
   await waitFor(() => w.app.commands.length > 0, "the commands")
-  type(w.app, "/Claude:usage")
-  expect(w.app.menu()![w.app.menuSelected]).toMatchObject({ name: "claude:usage" })
+  type(w.app, "/Claude:usage 3")
   press(w.app, "enter")
   await waitFor(() => sent(w, "session.send").length === 1, "the send")
-  expect(sent(w, "session.send")[0]).toMatchObject({ text: "/claude:usage" })
+  expect(sent(w, "session.send")[0]).toMatchObject({ text: "/Claude:usage 3" })
 })
 
 // In another case too, a claude: name with no row of its own highlights no longer row.

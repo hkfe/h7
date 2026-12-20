@@ -382,12 +382,12 @@ fn command_list(
     Ok(json!(CommandsListResult { commands }))
 }
 
-/// A message `/claude:name ...` as Claude gets it, `/name ...`, for a
+/// A message `/claude:name ...` (in any case) as Claude gets it, `/name ...`, for a
 /// client with `commands.claude`; any other as it is. `busy` when there
 /// is no command list yet and the plugins do not give one soon: without it
 /// a built-in's name (`/claude:help`) would be sent on.
 fn claude_text(hub: &Hub, conn: &Conn, session_id: &str, text: String) -> Result<String, Failure> {
-    if !conn.has(caps::COMMANDS_CLAUDE) || !text.starts_with("/claude:") {
+    if !conn.has(caps::COMMANDS_CLAUDE) || !commands::is_claude_text(&text) {
         return Ok(text);
     }
     let session = hub

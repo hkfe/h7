@@ -20,7 +20,7 @@ import { folds, type Item, Transcript } from "../view/transcript"
 import { GROUPS, filter, origin, parseCommand, query, renamed, toClaude } from "./menu"
 import { Picker, chatPicker } from "./picker"
 import { type ApprovalAnswer, approvalOptions } from "../ui/cards"
-import { exactAt, exactOnly, grouped, named } from "../ui/menu"
+import { exactAt, exactOnly, grouped } from "../ui/menu"
 import { Questions, type Step } from "./questions"
 
 /** A subagent's own event, as `agent_event` carries it. */
@@ -1933,13 +1933,9 @@ export class App {
     // `/claude:review` typed for a Claude command the list shows as
     // `/review` (no plugin shadows it), or one the CLI has not reported
     // yet, has no row of its own: it is sent as typed, not as a longer row
-    // (`/claude:review-all`). Down highlights one. The server reads only a
-    // lower-case `claude:`, so `/Claude:usage` highlights the `claude:usage`
-    // row in any case: Enter then sends the row's name.
-    if (!entries || typed === undefined) return exactAt(entries, typed)
-    const alias = /^claude:./i.test(typed)
-    if (alias && !exact && !typed.startsWith("claude:")) return named(entries, typed)
-    return exact || alias ? exactOnly(entries, typed) : exactAt(entries, typed)
+    // (`/claude:review-all`). Down highlights one.
+    const alias = typed !== undefined && /^claude:./i.test(typed)
+    return (exact || alias) && entries ? exactOnly(entries, typed) : exactAt(entries, typed)
   }
 
   /** Keys of the open `/` menu. False when the key is not the menu's. */
