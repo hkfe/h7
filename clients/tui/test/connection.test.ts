@@ -4,7 +4,7 @@ import { createConnection, createServer } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { MockServer } from "../mock/server"
+import { MockServer, viewRequestError } from "../mock/server"
 import { KEY_FILE, serverKey, serverProof } from "../src/connection/address"
 import { Client, type EventMessage, ServerError } from "../src/connection/client"
 import { CAPS, clip, terminal } from "../src/connection/declare"
@@ -747,12 +747,32 @@ describe("the mock's protocol 8", () => {
   test("a debug client is not granted view: it is read-only", async () => {
     const debug = (caps: string[]) => ({ ...declaration(caps, { components: ["Text"] }), kind: "debug" })
     const size = { type: "view.size", window: 1, columns: 120, rows: 40 }
-    const v2 = await exchange([{ type: "hello", protocol: 8, min_protocol: 8, client: "t", version: "0", declaration: debug(["view", "errors.v2", "debug"]) }, size])
-    expect(v2[0]).toMatchObject({ type: "hello_ok", caps: ["errors.v2", "debug"] })
+    const v2 = await exchange([
+      { type: "hello", protocol: 8, min_protocol: 8, client: "t", version: "0", declaration: debug(["view", "errors.v2", "debug"]) },
+      size,
+      { type: "session.open", cwd: "/x" },
+      { type: "sessions.list" },
+      { type: "debug.state" },
+    ])
+    // The mock answers no debug.*, so it grants no debug.
+    expect(v2[0]).toMatchObject({ type: "hello_ok", caps: ["errors.v2"] })
     expect(v2[1]).toMatchObject({ type: "error", code: "forbidden" })
+    expect(v2[2]).toMatchObject({ type: "error", code: "forbidden", message: "a debug client is read-only" })
+    expect(v2[3]).toMatchObject({ type: "ok" })
+    expect(v2[4]).toMatchObject({ type: "error", code: "forbidden", message: "needs the debug capability" })
     const older = await exchange([{ type: "hello", protocol: 8, min_protocol: 8, client: "t", version: "0", declaration: debug(["view", "debug"]) }, size])
-    expect(older[0]).toMatchObject({ type: "hello_ok", caps: ["debug"] })
+    expect(older[0]).toMatchObject({ type: "hello_ok" })
+    expect(older[0]?.caps).toBeUndefined()
     expect(older[1]).toMatchObject({ type: "error", code: "bad_request" })
+  })
+
+  test("a hello whose caps is not a list is refused, and a view request needs a whole-number id", async () => {
+    const [refused] = await exchange([{ type: "hello", protocol: 8, min_protocol: 8, client: "t", version: "0", declaration: { ...declaration([]), caps: "view" } }])
+    expect(refused).toMatchObject({ type: "error", code: "bad_request", message: "declaration.caps: not a list of names" })
+    const size = { type: "view.size", window: 1, columns: 120, rows: 40 }
+    expect(viewRequestError({ ...size, id: 1 })).toBeUndefined()
+    expect(viewRequestError({ ...size, id: "x" })).toBe("view.size.id: not a whole number")
+    expect(viewRequestError(size)).toBe("view.size.id: not a whole number")
   })
 
   test("a hello refused for its declaration closes the connection, as h7-server does", async () => {

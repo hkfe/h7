@@ -89,11 +89,13 @@ export function viewCapsError(view: unknown): string | undefined {
 }
 
 const isU32 = (n: unknown) => Number.isInteger(n) && (n as number) >= 0 && (n as number) < 2 ** 32
-// serde refuses a u64 past 2^64 - 1 (and 1e20, say, is one).
+// serde refuses a u64 past 2^64 - 1 (and 1e20, say, is one). JSON.parse rounds
+// anything above about 2^64 - 2048 to 2^64, so this bound is only about 2^64.
 const isU64 = (n: unknown) => Number.isInteger(n) && (n as number) >= 0 && (n as number) < 2 ** 64
 
 /** As h7-server reads a `view.*` request: why it cannot, if it cannot. */
 export function viewRequestError(m: Record<string, unknown>): string | undefined {
+  if (!isU64(m.id)) return `${m.type}.id: not a whole number`
   if (m.type === "view.size") {
     if (!isU64(m.window)) return "view.size.window: not a whole number"
     if (!isU32(m.columns) || !isU32(m.rows)) return "view.size: columns and rows are whole numbers"
@@ -114,8 +116,11 @@ function cutId(id: string): string {
   return chars.length > 64 ? `${chars.slice(0, 64).join("")}...` : id
 }
 
-/** The capabilities the mock grants: h7-server's `caps::ALL` but `ui.form`. */
-const CAPS = ["ui.screen", "ui.keys", "ui.list", "images", "errors.v2", "lanes", "debug", "view"]
+/** The capabilities the mock grants: h7-server's `caps::ALL` but `ui.form` and `debug` (it answers no `debug.*`). */
+const CAPS = ["ui.screen", "ui.keys", "ui.list", "images", "errors.v2", "lanes", "view"]
+
+/** What a debug client may ask, as h7-server: the lists (and `debug.*`, which the mock does not grant). */
+const READ_ONLY = new Set(["sessions.list", "chats.list", "backends.list"])
 
 interface Connection {
   socket: Socket
@@ -275,6 +280,8 @@ export class MockServer {
       // As h7-server: a hello refused for its declaration closes the connection.
       const why = spoken >= 7 && !m.declaration
         ? `a protocol-${spoken} hello needs a declaration`
+        : m.declaration?.caps !== undefined && !(Array.isArray(m.declaration.caps) && m.declaration.caps.every((cap: unknown) => typeof cap === "string"))
+          ? "declaration.caps: not a list of names"
         : m.declaration?.view !== undefined && m.declaration?.view !== null ? viewCapsError(m.declaration.view) : undefined
       if (why) {
         this.error(c, m.id, "bad_request", why)
@@ -297,6 +304,11 @@ export class MockServer {
       return this.write(c, { type: "sessions_changed", sessions: [...this.sessions.values()].map((x) => x.info), full: true })
     }
     if (!c.helloDone) return this.error(c, m.id, "bad_request", "say hello first")
+    // As h7-server, with `forbidden` only for a client that has `errors.v2`.
+    const refused = c.caps?.includes("errors.v2") ? "forbidden" : "bad_request"
+    if ((m.type as string).startsWith("debug.")) return this.error(c, m.id, refused, "needs the debug capability")
+    // A debug client is read-only; `view.*` is read first, below.
+    if (c.debug && !READ_ONLY.has(m.type) && !m.type.startsWith("view.")) return this.error(c, m.id, refused, "a debug client is read-only")
     const session = "session_id" in m && m.session_id ? this.sessions.get(m.session_id) : undefined
     const needSession = () => {
       if (!session) this.error(c, m.id, "not_found", "no such session")
@@ -434,7 +446,7 @@ export class MockServer {
         const unread = viewRequestError(m as unknown as Record<string, unknown>)
         if (unread) return this.error(c, m.id, "bad_request", unread)
         // As the server does: a debug client is read-only (`bad_request` without `errors.v2`).
-        if (c.debug) return this.error(c, m.id, c.caps?.includes("errors.v2") ? "forbidden" : "bad_request", "a debug client is read-only")
+        if (c.debug) return this.error(c, m.id, refused, "a debug client is read-only")
         // As the server does: no plugin mounts a view yet.
         if (!c.caps?.includes("view")) return this.error(c, m.id, "bad_request", "needs the view capability")
         // A window is its connection: `hello_ok.conn`.

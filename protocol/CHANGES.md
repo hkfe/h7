@@ -54,8 +54,9 @@ behaviour within a protocol is gated by a capability a client declares
   `anim`, `color` (`none`, `16`, `256`, `truecolor`) and `min_columns`.
   A `view` that is `null` is read as absent. One that is not an object,
   or out of its limits (at most 256 components and 32 surfaces, names of
-  1 to 32 characters without control characters) refuses the hello. The 0.5.0 design (§6.6) had
-  these in an object `hello.caps.view`; here `caps` stays a list of
+  1 to 32 characters without control characters) refuses the hello.
+  The 0.5.0 design (§6.6) had these in an object `hello.caps.view`;
+  here `caps` stays a list of
   names, as every other capability is, and what the client draws is
   `declaration.view`. Without the capability, `view.*` requests are
   `bad_request`, except from a debug client, which gets `forbidden` as
