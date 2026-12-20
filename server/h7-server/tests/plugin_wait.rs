@@ -186,3 +186,41 @@ async fn a_claude_name_is_busy_while_the_plugins_do_not_answer() {
     let log = fs::read_to_string(dir.join("fake-claude.log")).unwrap_or_default();
     assert!(!log.contains("/help"), "{log}");
 }
+
+// Without the plugins' commands, a list with claude: names could not mark
+// the Claude rows a script shadows: busy, not a list that looks complete.
+#[tokio::test]
+async fn the_command_list_is_busy_while_the_plugins_do_not_answer() {
+    let server = server();
+    let dir = server.folder("chat", "text.jsonl");
+    let mut a = server.client().await;
+    let mut b = Client::connect(&server.endpoint).await;
+    let declaration = json!({"kind":"tui","name":"h7-tui","version":"0.3.0",
+        "platform":{"os":"linux","arch":"x86_64","runtime":"bun"},
+        "caps":["commands.claude"],"instance":"0123456789abcdef"});
+    b.hello_v7(declaration).await.unwrap();
+    loaded(&mut a, &dir).await;
+    let mut c = server.client().await;
+    // `slow` holds the plugin thread past the wait.
+    let (slow, named, older) = tokio::join!(
+        command(&mut a, &dir, "slow"),
+        async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            b.request(json!({"type":"commands.list","cwd":dir})).await
+        },
+        async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            c.request(json!({"type":"commands.list","cwd":dir})).await
+        }
+    );
+    assert_eq!(slow.unwrap_err()["code"], "busy");
+    let error = named.unwrap_err();
+    assert_eq!(error["code"], "busy", "{error}");
+    // A client without `commands.claude` gets the list without them.
+    let list = older.unwrap();
+    let names: Vec<&str> = (list["commands"].as_array().unwrap().iter())
+        .filter_map(|c| c["name"].as_str())
+        .collect();
+    assert!(names.contains(&"plugin"), "{names:?}");
+    assert!(!names.contains(&"mark"), "{names:?}");
+}

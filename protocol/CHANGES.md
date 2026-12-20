@@ -111,8 +111,9 @@ client declares (`protocol/rust/src/caps.rs`).
   before that, its `/claude:<name>` goes to Claude as `/<name>`. An H7
   built-in's name (`/claude:help`) gets no row and its send is refused
   (`bad_request`): the built-in stands in for Claude's. When the plugins
-  do not list their commands in time, a `/claude:` send is `busy`. A
-  client without it gets the list as before and its text as typed.
+  do not list their commands in time, a `/claude:` send and
+  `commands.list` are `busy`. A client without it gets the list as before
+  and its text as typed.
 - Start-up warnings go only to a window (`tui`, `web`, `desktop`,
   `mobile`, or a protocol-6 client), not to `qa`, `debug` or `cli`.
 

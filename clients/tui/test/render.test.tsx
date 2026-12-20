@@ -558,7 +558,7 @@ test("menu rows say where each command comes from, on the right", async () => {
   type(w.app, "/")
   let rows = shown(w, 80, 30)
   const row = (name: string) => rows.find((r) => r.includes(` /${name} `)) ?? ""
-  expect(row("clear")).toMatch(/h7 · runs$/)
+  expect(row("clear")).toMatch(/script · chats · runs$/)
   type(w.app, "d")
   rows = shown(w, 80, 30)
   expect(row("deploy")).toMatch(/project$/)

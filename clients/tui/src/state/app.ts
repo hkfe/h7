@@ -1052,7 +1052,9 @@ export class App {
       // The highlighted row stays highlighted where the new list moves it;
       // the `@` list's highlight is not the menu's to move.
       const before = this.menu()
-      const held = before?.[Math.min(this.menuSelected, before.length - 1)]
+      // None highlighted stays so: a row would put its name in place of what is typed.
+      const none = before !== undefined && this.menuSelected < 0
+      const held = none ? undefined : before?.[Math.min(this.menuSelected, before.length - 1)]
       if (named !== this.namedList) this.pickedForClaude = undefined
       this.commands = commands
       this.namedList = named
@@ -1063,7 +1065,7 @@ export class App {
         // what is typed: Enter would put a longer name in place of it.
         // With none, Enter sends what is typed.
         if (at >= 0) this.menuSelected = at
-        else if (!held) this.menuSelected = this.menuStart()
+        else if (!held && !none) this.menuSelected = this.menuStart()
         else this.menuSelected = exactOnly(after, query(this.composer.text()))
       } else if (before) this.menuSelected = 0
       this.changed()
@@ -1848,11 +1850,12 @@ export class App {
     } else if (key.name === "delete") {
       this.composer.delete()
       this.typed()
+      this.menuSelected = this.menuStart()
     }
     else if (key.name === "left") this.composer.left()
     else if (key.name === "right") this.composer.right()
-    else if (key.name === "up") this.composer.up()
-    else if (key.name === "down") this.composer.down()
+    else if (key.name === "up") this.recallStep(() => this.composer.up())
+    else if (key.name === "down") this.recallStep(() => this.composer.down())
     else if (key.name === "home") this.composer.home()
     else if (key.name === "end") this.composer.end()
   }
@@ -1867,9 +1870,23 @@ export class App {
     return !this.namedList
   }
 
-  /** Where the `/` menu's highlight starts for what is typed: a command typed in full, else the first. */
+  /** Up or Down: a message recalled from history comes with the Claude row it was sent by, if any. */
+  private recallStep(move: () => void) {
+    move()
+    if (this.composer.recalling()) this.pickedForClaude = this.composer.recalledTag()
+  }
+
+  /**
+   * Where the `/` menu's highlight starts for what is typed: the Claude
+   * row picked (a message back after a failed send), else a command typed
+   * in full, else the first.
+   */
   private menuStart(): number {
-    return exactAt(this.menu(), query(this.composer.text()))
+    const entries = this.menu()
+    const picked = this.pickedForClaude
+    const isPicked = (c: Command) => c.name === picked && toClaude(c, this.commands, this.claudePicks())
+    const at = picked === undefined || !entries ? -1 : entries.findIndex(isPicked)
+    return at >= 0 ? at : exactAt(entries, query(this.composer.text()))
   }
 
   /** Keys of the open `/` menu. False when the key is not the menu's. */
@@ -2121,7 +2138,10 @@ export class App {
       if (tooBig) return this.showToast(tooBig)
     }
     const draft = this.composer.save()
-    const taken = this.composer.takeMessage()
+    // A Claude row picked goes with the message: recalled or back after a
+    // failed send, it is sent to Claude again, not run as typed.
+    const picked = this.pickedForClaude
+    const taken = this.composer.takeMessage(picked)
     this.sends++
     const text = taken.text.trimEnd()
     const images = taken.images
@@ -2180,8 +2200,9 @@ export class App {
         await this.failed("could not send", error, session.session_id)
         if (this.composer.isEmpty()) {
           this.composer.restore(draft)
-          // Sent again, it runs the command named as typed, not the first
-          // in the menu.
+          this.pickedForClaude = parsed?.name === picked ? picked : undefined
+          // Sent again, it runs the command named as typed (or the Claude
+          // row picked), not the first in the menu.
           this.menuSelected = this.menuStart()
           this.changed()
         }

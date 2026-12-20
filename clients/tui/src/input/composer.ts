@@ -68,7 +68,7 @@ export class Composer {
   /** Offset of the cursor in `text` (UTF-16 units, on a code point boundary). */
   private cursor = 0
   /** Messages sent, oldest first, for Up/Down recall, with their chips. */
-  private sent: { text: string; chips: Chip[] }[] = []
+  private sent: { text: string; chips: Chip[]; tag?: string }[] = []
   /** Position in `sent` while recalling. */
   private recall: number | undefined
   /** Large pastes and images: the placeholder in `text` and what it stands for. */
@@ -87,6 +87,11 @@ export class Composer {
   /** The text is a sent message recalled with Up or Down, not yet edited. */
   recalling(): boolean {
     return this.recall !== undefined
+  }
+
+  /** The tag the recalled message was sent with (see `takeMessage`). */
+  recalledTag(): string | undefined {
+    return this.recall === undefined ? undefined : this.sent[this.recall]?.tag
   }
 
   set(text: string) {
@@ -121,12 +126,13 @@ export class Composer {
   /**
    * Takes the message out: its text with pastes put back (an image's
    * `[Image #N]` stays, for Claude to refer to), and its images in the
-   * order they appear. It is remembered, chips and all, for recall.
+   * order they appear. It is remembered, chips and all, for recall, with
+   * `tag`: what the caller needs to send it the same way again.
    */
-  takeMessage(): { text: string; images: Image[] } {
+  takeMessage(tag?: string): { text: string; images: Image[] } {
     const { text, images } = this.message()
     const present = this.pastes.filter((p) => this._text.includes(p.label))
-    if (text.trim().length > 0) this.remember({ text: this._text, chips: present })
+    if (text.trim().length > 0) this.remember({ text: this._text, chips: present, ...(tag === undefined ? {} : { tag }) })
     this._text = ""
     this.cursor = 0
     this.recall = undefined
@@ -135,7 +141,7 @@ export class Composer {
   }
 
   /** Keeps a sent message for recall: the newest SENT_MAX, only the newest SENT_IMAGES with their images. */
-  private remember(entry: { text: string; chips: Chip[] }) {
+  private remember(entry: { text: string; chips: Chip[]; tag?: string }) {
     this.sent.push(entry)
     if (this.sent.length > SENT_MAX) this.sent.splice(0, this.sent.length - SENT_MAX)
     const older = this.sent[this.sent.length - 1 - SENT_IMAGES]

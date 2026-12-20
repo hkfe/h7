@@ -1308,6 +1308,9 @@ test("a new list without the highlighted row keeps what is typed: Enter does not
   ]
   await w.app.refreshCommands()
   expect(w.app.menu()!.map((c) => c.name)).toEqual(["claude:review-all"])
+  // The list comes again (a script's keys, a thread started): still none.
+  await w.app.refreshCommands()
+  expect(w.app.menuSelected).toBe(-1)
   // No row highlighted: Tab completes nothing, Enter sends what is typed.
   press(w.app, "tab")
   expect(w.app.composer.text()).toBe("/claude:review")
@@ -1340,6 +1343,66 @@ test("Claude's row whose claude: name is taken is reached by picking it", async 
   press(w.app, "enter")
   await waitFor(() => sent(w, "command.run").length === 1, "the command")
   expect(sent(w, "command.run")[0]).toMatchObject({ name: "status" })
+})
+
+// Claude's /status, picked under a real /claude:status: sent again after a
+// failed send or recalled from history, it still goes to Claude.
+const takenName = (extra: Partial<typeof demo> = {}) => ({
+  ...demo,
+  ...extra,
+  commands: [
+    { name: "status", description: "Claude's status", source: "claude", runs: false, sends: "status" },
+    { name: "claude:status", description: "A skill", source: "skill", runs: true },
+  ] as Command[],
+})
+
+test("a picked Claude row is sent to Claude again after a failed send and on recall", async () => {
+  const script = takenName({ refuseSend: ["/status"] })
+  w = await world(script)
+  await waitFor(() => w.app.commands.length > 0, "the commands")
+  type(w.app, "/status")
+  press(w.app, "down")
+  press(w.app, "enter")
+  await waitFor(() => w.app.composer.text() === "/status", "the text back in the input")
+  expect(w.app.menu()![w.app.menuSelected]!.source).toBe("claude")
+  script.refuseSend = []
+  press(w.app, "enter")
+  await waitFor(() => sent(w, "session.send").length === 2, "the second send")
+  press(w.app, "up")
+  expect(w.app.composer.text()).toBe("/status")
+  press(w.app, "enter")
+  await waitFor(() => sent(w, "session.send").length === 3, "the recalled send")
+  expect(sent(w, "session.send").map((m) => ("text" in m ? m.text : undefined))).toEqual(["/status", "/status", "/status"])
+  expect(sent(w, "command.run")).toEqual([])
+})
+
+// Tab completes /claude:review; Delete takes the space after it: the menu
+// opens again on the row typed in full, not on the old index.
+test("Delete highlights the command typed in full, as typing does", async () => {
+  w = await world({
+    ...demo,
+    commands: [
+      { name: "claude:rev", description: "Rev", source: "user", runs: true, sends: "rev" },
+      { name: "claude:revert", description: "Revert", source: "user", runs: true, sends: "revert" },
+      { name: "claude:review", description: "Review", source: "project", runs: true, sends: "review" },
+      { name: "claude:review-all", description: "Review all", source: "project", runs: true, sends: "review-all" },
+    ] as Command[],
+  })
+  await waitFor(() => w.app.commands.length > 0, "the commands")
+  type(w.app, "/claude:rev")
+  const menu = w.app.menu()!
+  expect(menu.length).toBe(4)
+  while (menu[w.app.menuSelected]!.name !== "claude:review") press(w.app, "down")
+  expect(w.app.menuSelected).toBe(2)
+  press(w.app, "tab")
+  expect(w.app.composer.text()).toBe("/claude:review ")
+  press(w.app, "left")
+  press(w.app, "delete")
+  expect(w.app.menu()!.map((c) => c.name)).toEqual(["claude:review", "claude:review-all"])
+  expect(w.app.menu()![w.app.menuSelected]!.name).toBe("claude:review")
+  press(w.app, "enter")
+  await waitFor(() => sent(w, "session.send").length === 1, "the send")
+  expect(sent(w, "session.send")[0]).toMatchObject({ text: "/claude:review" })
 })
 
 test("the server sends Claude a claude: name as /name, and refuses a built-in's", async () => {

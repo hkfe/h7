@@ -35,16 +35,21 @@ export interface Script {
   turns: Turn[]
 }
 
-/** The built-ins `builtin.luau` will have, and the demo script commands. */
+/**
+ * As h7-server lists them: its built-ins (`builtin.luau`'s and `/plugin`),
+ * then the default plugins' commands and the demo script's.
+ */
 export const BUILTINS: Command[] = [
-  { name: "clear", description: "Start a new chat in this folder", source: "h7", runs: true },
-  { name: "model", description: "Switch the model: /model <name>", source: "h7", runs: true },
-  { name: "mode", description: "Switch the permission mode: /mode <default|acceptEdits|plan|auto>", source: "h7", runs: true },
-  { name: "resume", description: "Open another chat", source: "h7", runs: true },
-  { name: "rename", description: "Name this chat in H7: /rename <name>", source: "h7", runs: true },
-  { name: "pin", description: "Pin this chat to the top of the chat list (/unpin to undo)", source: "h7", runs: true },
   { name: "help", description: "Keys and commands", source: "h7", runs: true },
   { name: "quit", description: "Leave H7", source: "h7", runs: true },
+  { name: "version", description: "H7's version and debug details", source: "h7", runs: true },
+  { name: "plugin", description: "Plugins: /plugin search|info|install|update|remove|list|reset-defaults", source: "h7", runs: true },
+  { name: "clear", description: "Start a new chat in this folder", source: "script", detail: "chats", runs: true },
+  { name: "model", description: "Switch the model: /model <name>", source: "script", detail: "models", runs: true },
+  { name: "mode", description: "Switch the permission mode: /mode <default|acceptEdits|plan|auto>", source: "script", detail: "models", runs: true },
+  { name: "resume", description: "Open another chat", source: "script", detail: "chats", runs: true },
+  { name: "rename", description: "Name this chat in H7: /rename <name>", source: "script", detail: "chats", runs: true },
+  { name: "pin", description: "Pin this chat to the top of the chat list (/unpin to undo)", source: "script", detail: "chats", runs: true },
   { name: "hello", description: "Say hello", source: "script", detail: "hello.luau", runs: true },
   { name: "pick", description: "Pick a fruit", source: "script", detail: "demo.luau", runs: true },
   { name: "status", description: "Toggle a footer segment", source: "script", detail: "demo.luau", runs: true },

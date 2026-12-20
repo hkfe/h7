@@ -361,10 +361,22 @@ fn command_list(
         None => (Vec::new(), PathBuf::from(cwd)),
     };
     let found = hub.core.commands(&cwd);
-    // Without the plugins' answer the list has H7's `/plugin` alone; it
-    // comes again once they answer.
-    let h7 = h7_commands(hub.plugins.commands(cwd).unwrap_or_default());
     let claude_names = conn.has(caps::COMMANDS_CLAUDE);
+    // Without the plugins' answer, a `claude:` list would neither name nor
+    // mark the Claude commands their scripts shadow: picked, such a row
+    // would run the script. `busy`, so the client keeps the list it has.
+    // An older client gets H7's `/plugin` alone, as before.
+    let scripts = match hub.plugins.commands(cwd) {
+        Some(scripts) => scripts,
+        None if claude_names => {
+            return Err((
+                ErrorCode::Busy,
+                "the plugins did not list their commands in time".to_string(),
+            ));
+        }
+        None => Vec::new(),
+    };
+    let h7 = h7_commands(scripts);
     let commands = commands::list(h7, &found, &cli, claude_names);
     Ok(json!(CommandsListResult { commands }))
 }
