@@ -50,14 +50,18 @@ export type MotionSpec = {
 	Easings: { [string]: { number } },
 	Presets: { [string]: { [string]: any } },
 	Fps: number?,
+	--- The motion plugin's `reduced` setting: animations show their still
+	--- frame. Theme.Reduced is true when this or the client asks for it.
+	Reduced: boolean?,
 }
 
 declare extern type Theme with
 	--- The active palette's name and kind.
 	--- @since 2.0
 	Current: ReadValue<ThemeInfo>
-	--- True when the user asked for reduced motion (motion.reduced): animations
-	--- show their still frame.
+	--- True when the user asked for reduced motion: MotionSpec.Reduced (the
+	--- motion plugin's setting) or the client's own. Animations show their
+	--- still frame.
 	--- @since 2.0
 	Reduced: ReadValue<boolean>
 	--- Milliseconds of a motion token ("fast", "normal", ...), or of a number.

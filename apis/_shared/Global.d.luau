@@ -53,9 +53,12 @@ declare extern type H7 with
 	--- @since 2.0
 	function About(self): About
 
-	--- Mark t (or a new table) as a JSON array, so {} encodes as [].
+	--- Mark t (or a new table) as a JSON array, so {} encodes as [], and
+	--- return it. Keeps t's element type: h7:Array(names) is still a
+	--- { string }. A property, not a method, because only a property's type
+	--- can be generic in a `declare extern type`.
 	--- @since 2.0
-	function Array(self, t: { Json }?): { Json }
+	Array: ((self: H7) -> { Json }) & (<T>(self: H7, t: { T }) -> { T })
 
 	--- A plugin error value "<plugin>/<code>", filled from vars.
 	--- @since 2.0

@@ -21,10 +21,14 @@ declare extern type Workspace with
 	--- Folders with at least one thread, live.
 	--- @since 2.0
 	Folders: ReadValue<{ Folder }>
-	--- Facts about any folder (cached; cheap).
+	--- Facts about a folder in $workspace (a thread's folder or below),
+	--- cached and cheap. nil for any other path: without Fs read, a plugin
+	--- cannot probe the disk through Workspace.
 	--- @since 2.0
-	function Describe(self, path: string): Folder
-	--- The nearest ancestor (or dir itself) containing name.
+	function Describe(self, path: string): Folder?
+	--- The nearest ancestor of dir (or dir itself) containing name. dir must
+	--- be in $workspace, else nil; the walk may go above it, to find a
+	--- repository root.
 	--- @since 2.0
 	function FindUp(self, dir: string, name: string): string?
 	--- True if a lies inside b (or is b), by Key.

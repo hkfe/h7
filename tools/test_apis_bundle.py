@@ -192,7 +192,43 @@ class LayoutTest(unittest.TestCase):
     def test_examples_and_fail_snippets_are_found(self):
         examples = {p.relative_to(APIS).as_posix() for p in apis_bundle.example_files(APIS)}
         self.assertLessEqual({"tools/examples/json-output.luau", "net/examples/json-body.luau", "ui/examples/render-live.luau"}, examples)
-        self.assertIn("json-no-functions.luau", {p.name for p in apis_bundle.fail_files(APIS)})
+        fails = {p.name for p in apis_bundle.fail_files(APIS)}
+        # One expectation per file, so each case is checked on its own.
+        self.assertLessEqual({"json-no-function.luau", "json-no-function-in-array.luau", "json-no-function-in-object.luau",
+                              "json-no-function-in-nested-object.luau", "net-body-no-function.luau",
+                              "computed-one-argument.luau", "computed-no-argument.luau", "array-keeps-its-type.luau"}, fails)
+        for path in apis_bundle.fail_files(APIS):
+            self.assertEqual(len(apis_bundle.EXPECT.findall(path.read_text(encoding="utf-8"))), 1, path.name)
+
+    def test_backend_hooks_are_not_basic(self):
+        # Hook payloads carry raw prompts and tool input and output.
+        meta = tomllib.loads((APIS / "backends" / "service.toml").read_text(encoding="utf-8"))
+        self.assertEqual(meta["scopes"]["hooks"].get("sensitivity"), "powerful")
+
+    def test_motion_spec_carries_reduced(self):
+        fields = [line.strip() for line in block("theme/Theme.d.luau", "export type MotionSpec = {")]
+        self.assertIn("Reduced: boolean?,", fields)
+
+    def test_workspace_paths_stay_in_the_workspace(self):
+        members = tags("workspace/Workspace.d.luau", "declare extern type Workspace with")
+        for name in ("Describe", "FindUp"):
+            self.assertTrue(any("$workspace" in line for line in members[name]), name)
+        self.assertIn("\tfunction Describe(self, path: string): Folder?", block("workspace/Workspace.d.luau", "declare extern type Workspace with"))
+
+    def test_settings_save_can_reset_and_rev_is_opaque(self):
+        lines = block("plugins/Plugins.d.luau", "declare extern type Plugins with")
+        self.assertIn("\tfunction SaveSettings(self, name: string, values: { [string]: Json }, rev: string, reset: { string }?): Future<boolean>", lines)
+        self.assertIn("Rev: string,", [line.strip() for line in block("plugins/Plugins.d.luau", "export type SettingsForm = {")])
+
+    def test_manager_has_detail_data(self):
+        # §15.3-15.5: README, captures, permission diff, update notes.
+        members = tags("plugins/Plugins.d.luau", "declare extern type Plugins with")
+        self.assertIn("--- @scope manage", members["Detail"])
+        fields = [line.strip() for line in block("plugins/Plugins.d.luau", "export type PluginDetail = {")]
+        for field in ("Readme: string?,", "Captures: { Capture },", "Permissions: { Permission },",
+                      "PermissionDiff: { PermissionChange }?,", "Notes: string?,"):
+            self.assertIn(field, fields)
+        self.assertIn("Note: string?,", [line.strip() for line in block("plugins/Plugins.d.luau", "export type RegistryEntry = {")])
 
 
 class CheckTest(unittest.TestCase):
@@ -441,6 +477,26 @@ class CheckMoreTest(unittest.TestCase):
         (self.root / "ui" / "CHANGELOG.md").rename(self.root / "ui" / "changelog.md")
         self.assertProblem("apis/ui/CHANGELOG.md", "missing")
         self.assertProblem("apis/ui/changelog.md", "spell it CHANGELOG.md")
+
+    def test_column_one_signal_needs_its_tag(self):
+        write(self.root, "log/Log.d.luau", LOG.replace("\t--- @signal\n", "").replace("\tWritten:", "Written:"))
+        self.assertProblem("Log.d.luau:7", "needs `--- @signal`")
+
+    def test_type_header_with_extra_spaces(self):
+        write(self.root, "log/Log.d.luau", LOG.replace("declare extern type", "declare  extern\ttype")
+              .replace("\t--- @signal\n", ""))
+        self.assertProblem("Log.d.luau:7", "needs `--- @signal`")
+
+    def test_index_by_exact_case(self):
+        (self.root / "apis.toml").rename(self.root / "APIS.TOML")
+        self.assertProblem("apis.toml: missing")
+
+    def test_malformed_shared_paths(self):
+        for bad in ("", "/abs/Core.d.luau", "C:/abs/Core.d.luau", "../Core.d.luau"):
+            with self.subTest(bad=bad):
+                write(self.root, "apis.toml", INDEX.replace('["_shared/Core.d.luau"]', f'["_shared/Core.d.luau", {bad!r}]'.replace("'", '"')))
+                self.assertProblem("`shared` entry", "relative path inside apis/")
+                self.assertEqual(len(apis_bundle.bundle_files(self.root)), 4)
 
     def test_definition_files_by_exact_name(self):
         # Windows globs case-insensitively; only lowercase .d.luau counts.

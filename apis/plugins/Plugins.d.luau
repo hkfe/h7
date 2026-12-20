@@ -103,10 +103,11 @@ export type SettingField = {
 	Folder: boolean,
 }
 
---- A plugin's settings form, live. Rev changes whenever config.toml does.
+--- A plugin's settings form, live. Rev changes whenever config.toml does:
+--- an opaque string (today a SHA-256 of the file), compared only for equality.
 --- @since 2.0
 export type SettingsForm = {
-	Rev: number,
+	Rev: string,
 	Fields: { SettingField },
 }
 
@@ -122,6 +123,57 @@ export type RegistryEntry = {
 	Categories: { string },
 	Services: { [string]: string },
 	Installed: string?,
+	--- The newest version's one-line note, for the Updates tab.
+	Note: string?,
+}
+
+--- One permission line, as the install prompt shows it.
+--- @since 2.0
+export type Permission = {
+	--- The service's manifest key ("git"), or "basic" for the basic line.
+	Service: string,
+	--- Its scopes and parameters, as declared ("read", "net.hosts").
+	Scopes: { string },
+	--- In plain words, as the prompt says it.
+	Text: string,
+	Sensitivity: "basic" | "sensitive" | "powerful",
+}
+
+--- A permission added or removed since the installed version.
+--- @since 2.0
+export type PermissionChange = {
+	Change: "added" | "removed" | "changed",
+	Permission: Permission,
+}
+
+--- A text capture from assets/*.txt, shown in place of a screenshot.
+--- @since 2.0
+export type Capture = {
+	--- The file name, without assets/ ("dirty.txt").
+	Name: string,
+	Text: string,
+}
+
+--- What a detail page shows that PluginInfo and RegistryEntry do not: the
+--- README, captures, permissions and their diff, and the update notes. For
+--- an installed plugin, from its folder; otherwise from the registry.
+--- @since 2.0
+export type PluginDetail = {
+	Name: string,
+	--- The version this detail describes.
+	Version: string,
+	--- The installed version, if any.
+	Installed: string?,
+	--- README.md as text, or nil when it has none.
+	Readme: string?,
+	Captures: { Capture },
+	Permissions: { Permission },
+	--- Against the installed version; nil when it is not installed or is
+	--- this version.
+	PermissionDiff: { PermissionChange }?,
+	--- CHANGELOG.md entries newer than the installed version, newest first;
+	--- nil when there is none.
+	Notes: string?,
 }
 
 --- Progress of an install, update or remove, live.
@@ -160,6 +212,12 @@ declare extern type Plugins with
 	--- @scope manage
 	--- @since 2.0
 	function Registry(self): Future<{ RegistryEntry }>
+	--- A plugin's detail page data: installed or in the registry, at its
+	--- newest version unless one is given. The manager needs no Fs or Net
+	--- for it: H7 reads the plugin folder and the registry index itself.
+	--- @scope manage
+	--- @since 2.0
+	function Detail(self, name: string, version: string?): Future<PluginDetail>
 	--- @scope manage
 	--- @since 2.0
 	function Install(self, name: string): Job
@@ -182,15 +240,17 @@ declare extern type Plugins with
 	--- @since 2.0
 	function SettingsOf(self, name: string): ReadValue<SettingsForm>
 	--- Save a settings form: writes config.toml [plugins.<name>] by today's
-	--- rules. A value equal to the default removes the key; nil removes it.
-	--- Only the keys in values change. Fails with h7/stale_form when
-	--- config.toml changed since rev, h7/setting_invalid when a value does
-	--- not match its type, and h7/setting_secret for a secret: a plugin
-	--- never handles a secret's value, so the client's own secret prompt
-	--- sets it.
+	--- rules. Only the keys in values and reset change. A value equal to
+	--- the default removes the key. A key in reset is removed: back to its
+	--- default, or unset when it has none (a Luau table cannot hold nil, so
+	--- values cannot say it). Fails with h7/stale_form when config.toml
+	--- changed since rev, h7/setting_invalid when a value does not match
+	--- its type or a key is in both, and h7/setting_secret for a secret: a
+	--- plugin never handles a secret's value, so the client's own secret
+	--- prompt sets it.
 	--- @scope manage
 	--- @since 2.0
-	function SaveSettings(self, name: string, values: { [string]: Json }, rev: number): Future<boolean>
+	function SaveSettings(self, name: string, values: { [string]: Json }, rev: string, reset: { string }?): Future<boolean>
 	--- Another plugin's key bindings after overrides, with their conflicts
 	--- (the detail page's Keys pane).
 	--- @scope manage

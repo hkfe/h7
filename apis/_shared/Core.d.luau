@@ -96,11 +96,17 @@ export type Scope = {
 	Value: <T>(self: Scope, initial: T) -> Value<T>,
 	--- A value derived from others. fn must not yield or have side effects.
 	--- `scope` is fresh for each run and cleaned before the next: create the
-	--- nodes and values of a conditional subtree there.
-	Computed: <T>(self: Scope, fn: (use: Use, scope: Scope) -> T) -> ReadValue<T>,
+	--- nodes and values of a conditional subtree there. fn may leave it out
+	--- (function(use) ... end); the scope is variadic so the result type is
+	--- still inferred then. Annotate it to call its methods,
+	--- function(use, scope: Scope): Luau does not infer a callback's
+	--- parameters through a generic method.
+	Computed: <T>(self: Scope, fn: (use: Use, ...Scope) -> T) -> ReadValue<T>,
 	--- A list derived item by item: fn re-runs only for changed items.
+	--- Name all three parameters (function(use, _scope, item)): Luau infers
+	--- O only when the callback takes them all. Annotate scope to use it.
 	ForValues: <I, O>(self: Scope, list: CanBeState<{ I }>, fn: (use: Use, scope: Scope, item: I) -> O) -> ReadValue<{ O }>,
-	--- A map derived pair by pair.
+	--- A map derived pair by pair. Name all four parameters, as ForValues.
 	ForPairs: <K, V, KO, VO>(
 		self: Scope,
 		map: CanBeState<{ [K]: V }>,
@@ -162,6 +168,11 @@ export type Secret = {
 --- JSON data as plugins store, send and receive it. h7.null and h7:Array()
 --- round-trip null and []. The tables are read-only in the type, so a
 --- { number } or a { dirty: boolean } is accepted where Json is expected.
+--- A function is refused at the top, in an array and in any typed value
+--- (apis/_fail/json-*.luau). Known gap: Luau (luau-lsp 1.71.0) does not
+--- check a table literal's named fields against an index signature, so
+--- { callback = fn } written inline type-checks; H7 refuses it at run time
+--- with an error naming its path (callback), as every non-JSON value.
 --- @since 2.0
 export type Json = nil | boolean | number | string | JsonArray | JsonObject
 

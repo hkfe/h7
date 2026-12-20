@@ -30,7 +30,7 @@ import subprocess
 import sys
 import tomllib
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 STRICT = "--!strict"
 # The names a service folder may hold besides its .d.luau files.
@@ -41,9 +41,11 @@ APIS = Path(__file__).resolve().parent.parent.parent / "apis"
 SCOPE_TAG = re.compile(r"^\s*--- @scope ([a-z_]+)(?:\.([a-z_]+))?(?: if \S.*)?$")
 SIGNAL_TAG = re.compile(r"^\s*--- @signal$")
 SINCE_TAG = re.compile(r"^\s*--- @since \d+\.\d+$")
-# A member of a `declare extern type ... with` block: indented by tabs or spaces.
-MEMBER = re.compile(r"^\s+(function\s+)?([A-Za-z_]\w*)\s*[:(]")
-SIGNAL_MEMBER = re.compile(r"^\s+[A-Za-z_]\w*\s*:\s*Signal\s*<")
+# A member of a `declare extern type ... with` block, at any indentation.
+MEMBER = re.compile(r"^\s*(function\s+)?([A-Za-z_]\w*)\s*[:(]")
+SIGNAL_MEMBER = re.compile(r"^\s*[A-Za-z_]\w*\s*:\s*Signal\s*<")
+TYPE_START = re.compile(r"^\s*declare\s+extern\s+type\b")
+TYPE_END = re.compile(r"^\s*end\s*$")
 EXPECT = re.compile(r"^-- expect: (\S.*)$", re.M)
 
 
@@ -69,7 +71,22 @@ def load_toml(path: Path) -> dict:
 
 
 def index(apis: Path) -> dict:
-    return load_toml(apis / "apis.toml")
+    """apis.toml, spelled exactly so: Windows also opens APIS.TOML."""
+    path = child(apis, "apis.toml")
+    if path is None:
+        raise ApisError("apis.toml: missing")
+    return load_toml(path)
+
+
+def relative(rel: str) -> bool:
+    """rel names a file inside apis/: not empty, not absolute, no `..`."""
+    parts = PurePosixPath(rel.replace("\\", "/")).parts
+    return bool(parts) and not PureWindowsPath(rel).anchor and not rel.startswith("/") and ".." not in parts
+
+
+def listed_files(idx: dict, key: str) -> list[str]:
+    """The valid entries of apis.toml `shared` or `test`; check() reports the rest."""
+    return [rel for rel in strings(idx.get(key)) if relative(rel)]
 
 
 def child(folder: Path, name: str) -> Path | None:
@@ -116,11 +133,11 @@ def service_files(apis: Path, svc: Service) -> list[Path]:
 
 def bundle_files(apis: Path, test: bool = False) -> list[Path]:
     idx = index(apis)
-    files = [apis / rel for rel in strings(idx.get("shared"))]
+    files = [apis / rel for rel in listed_files(idx, "shared")]
     for svc in services(apis):
         files.extend(service_files(apis, svc))
     if test:
-        files.extend(apis / rel for rel in strings(idx.get("test")))
+        files.extend(apis / rel for rel in listed_files(idx, "test"))
     return files
 
 
@@ -173,6 +190,9 @@ def _check(apis: Path) -> list[str]:
         value = idx.get(key)
         if not isinstance(value, list) or not value or not all(isinstance(v, str) for v in value):
             problems.append(f"apis.toml: `{key}` must be a non-empty list of files at the top level, before [sets]")
+        for rel in strings(value):
+            if not relative(rel):
+                problems.append(f"apis.toml: `{key}` entry {rel!r} must be a relative path inside apis/")
     sets = idx.get("sets")
     if not isinstance(sets, dict):
         return problems + ["apis.toml: [sets] is missing"]
@@ -243,7 +263,7 @@ def _check(apis: Path) -> list[str]:
     for folder in sorted((p for p in apis.iterdir() if p.is_dir()), key=lambda p: p.name):
         if not folder.name.startswith("_") and folder.name not in keys:
             problems.append(f"apis/{folder.name}: not listed in apis.toml [sets]")
-    top = {"_fail"} | keys | {Path(rel).parts[0] for key in ("shared", "test") for rel in strings(idx.get(key))}
+    top = {"apis.toml", "_fail"} | keys | {PurePosixPath(rel).parts[0] for key in ("shared", "test") for rel in listed_files(idx, key)}
     problems.extend(case_problems(apis, top, "apis"))
     for svc in listed:
         problems.extend(case_problems(apis / svc.key, SERVICE_ENTRIES, f"apis/{svc.key}"))
@@ -261,7 +281,7 @@ def _check(apis: Path) -> list[str]:
     for svc in listed:
         if svc.key in scopes:
             problems.extend(check_tags(apis, svc, scopes))
-    for rel in strings(idx.get("shared")):
+    for rel in listed_files(idx, "shared"):
         if exact_case(apis, apis / rel):
             problems.extend(check_file(apis, apis / rel, "", scopes, set()))
     for path in example_files(apis) + fail_files(apis):
@@ -349,9 +369,9 @@ def check_file(apis: Path, path: Path, key: str, scopes: dict[str, set[str]], us
             problems.append(f"apis/{rel}:{tagged_signal}: @signal is not in the doc comment of a member")
 
     for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-        if line.startswith("declare extern type"):
+        if TYPE_START.match(line):
             in_type, previous = True, ""
-        elif line == "end":
+        elif TYPE_END.match(line):
             in_type = False
         member = MEMBER.match(line) if in_type else None
         if "@scope" in line:

@@ -11,4 +11,7 @@ plain = "Sees which agent CLIs are available and what they can do"
 primitive = "server/h7-backend Caps + BackendFactory (to build) in h7-server"
 
 [scopes.hooks]
-plain = "Sees the raw hook events of the agent CLIs"
+plain = "Sees the raw hook events of the agent CLIs, with your prompts and every tool's input and output"
+# Payloads carry raw prompts and tool input and output: more than
+# sessions.read (sensitive) shows, so the prompt marks it.
+sensitivity = "powerful"
