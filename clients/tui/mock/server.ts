@@ -96,6 +96,8 @@ export class MockServer {
   private segments = new Set<string>()
   /** Requests answered this many ms late, by type: for races. */
   readonly slow = new Map<ClientMessage["type"], number>()
+  /** Requests refused with this message, by type, changing nothing: as a rule the server could not keep. */
+  readonly refuse = new Map<ClientMessage["type"], string>()
   /**
    * Events each coming attach plays in its thread right after its reply,
    * written in the same chunk as the reply (live events a client reads
@@ -231,6 +233,8 @@ export class MockServer {
       return this.write(c, { type: "sessions_changed", sessions: [...this.sessions.values()].map((x) => x.info), full: true })
     }
     if (!c.helloDone) return this.error(c, m.id, "bad_request", "say hello first")
+    const refused = this.refuse.get(m.type)
+    if (refused !== undefined) return this.error(c, m.id, "internal", refused)
     const session = "session_id" in m && m.session_id ? this.sessions.get(m.session_id) : undefined
     const needSession = () => {
       if (!session) this.error(c, m.id, "not_found", "no such session")

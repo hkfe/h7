@@ -258,6 +258,24 @@ test("without scopes, or with only some, don't ask again offers just those", asy
   expect(sent(w, "session.approve")[0]).toMatchObject({ decision: "always" })
 })
 
+// An interrupt waits for an open approval: a card the server still waits
+// on must stay where the user can answer it.
+test("an answer the server refuses brings the card back", async () => {
+  w = await world()
+  await approval(w)
+  const card = w.app.cards[0]!
+  if (card.kind === "approval") card.always = "Write"
+  w.server.refuse.set("session.approve", "could not keep the rule")
+  press(w.app, { name: "char", char: "2" })
+  await waitFor(() => hasText(w.app, "could not keep the rule"), "the error")
+  await waitFor(() => w.app.cards.length === 1, "the card back")
+  w.server.refuse.delete("session.approve")
+  w.advance(GUARD_MS)
+  press(w.app, { name: "char", char: "1" })
+  await waitFor(idle(w), "the turn")
+  expect(sent(w, "session.approve").at(-1)).toMatchObject({ request_id: "r1", decision: "allow" })
+})
+
 test("Esc on an approval says no", async () => {
   w = await world()
   await approval(w)

@@ -863,3 +863,123 @@ fn an_ask_after_the_interrupt_gives_the_turn_the_whole_timeout_again() {
     assert_eq!(interrupts(&handle), 1);
     stopped(&handle);
 }
+
+// An ask Claude withdraws was not answered: the stop keeps the deadline
+// the interrupt set, rather than giving the turn the whole timeout again.
+#[test]
+fn an_ask_claude_withdraws_keeps_the_stop_deadline() {
+    let fake = FakeBackend::new("fake");
+    let timeout = Duration::from_millis(1000);
+    let (session, events) = stuck(&fake, timeout);
+    let handle = fake.handles()[0].clone();
+    session.interrupt().unwrap();
+    ask(&handle, "r1", None);
+    until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    std::thread::sleep(timeout + Duration::from_millis(200));
+    assert!(!handle.calls().contains(&Call::Stop), "the user is asked");
+    let withdrawn = Instant::now();
+    handle.emit(Event::ApprovalCancelled {
+        request_id: "r1".into(),
+    });
+    until(&events, |e| matches!(e, Event::Ended { .. }));
+    assert!(
+        withdrawn.elapsed() < timeout / 2,
+        "{:?}",
+        withdrawn.elapsed()
+    );
+    stopped(&handle);
+}
+
+// A question holds the interrupt like an approval, until it is answered.
+#[test]
+fn an_open_question_holds_the_interrupt_until_it_is_answered() {
+    let fake = FakeBackend::new("fake");
+    let timeout = Duration::from_millis(100);
+    let (session, events) = stuck(&fake, timeout);
+    let handle = fake.handles()[0].clone();
+    handle.emit(Event::Question {
+        request_id: "q1".into(),
+        questions: vec![h7_backend::Question {
+            question: "Which?".into(),
+            header: "Pick".into(),
+            multi_select: false,
+            options: vec![h7_backend::QuestionOption {
+                label: "A".into(),
+                description: String::new(),
+            }],
+        }],
+        input: json!({"questions": [{"question": "Which?"}]}),
+        tool_use_id: None,
+    });
+    until(&events, |e| matches!(e, Event::Question { .. }));
+    session.interrupt().unwrap();
+    until(&events, held);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(interrupts(&handle), 0, "the interrupt waits for the answer");
+    assert!(!handle.calls().contains(&Call::Stop));
+    let answered = Instant::now();
+    let answers = [("Which?".to_string(), "A".to_string())].into();
+    session.answer("q1", answers).unwrap();
+    until(&events, |e| matches!(e, Event::Ended { .. }));
+    assert!(answered.elapsed() >= timeout, "{:?}", answered.elapsed());
+    assert_eq!(interrupts(&handle), 1);
+    stopped(&handle);
+}
+
+// With several asks open, the interrupt waits for the last of them.
+#[test]
+fn several_open_asks_hold_the_interrupt_until_the_last_closes() {
+    let fake = FakeBackend::new("fake");
+    let timeout = Duration::from_millis(100);
+    let (session, events) = stuck(&fake, timeout);
+    let handle = fake.handles()[0].clone();
+    ask(&handle, "r1", None);
+    ask(&handle, "r2", None);
+    until(
+        &events,
+        |e| matches!(e, Event::ApprovalNeeded { request_id, .. } if request_id == "r2"),
+    );
+    session.interrupt().unwrap();
+    until(&events, held);
+    session.approve("r1", Approval::Allow).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(interrupts(&handle), 0, "r2 is still open");
+    assert!(!handle.calls().contains(&Call::Stop));
+    let answered = Instant::now();
+    session.approve("r2", Approval::Allow).unwrap();
+    until(&events, |e| matches!(e, Event::Ended { .. }));
+    assert!(answered.elapsed() >= timeout, "{:?}", answered.elapsed());
+    assert_eq!(interrupts(&handle), 1);
+    stopped(&handle);
+}
+
+// An interrupt that could not be sent does not count as gone: a retry
+// that meets a hook check is held, says so, and goes once the hooks decide.
+#[test]
+fn a_retry_after_a_failed_interrupt_waits_for_the_hooks_and_goes() {
+    let fake = FakeBackend::new("fake");
+    let (session, events) = stuck(&fake, Duration::from_secs(3));
+    let handle = fake.handles()[0].clone();
+    fake.fail_interrupt(true);
+    assert!(session.interrupt().is_err());
+    fake.fail_interrupt(false);
+    let (asked, checks) = mpsc::channel();
+    let (go, gate) = mpsc::channel();
+    let hooks = SlowDenies(Duration::from_millis(10), asked, Mutex::new(Some(gate)));
+    session.set_policy(Arc::new(hooks));
+    ask(&handle, "r1", None);
+    checks.recv_timeout(Duration::from_secs(5)).unwrap();
+    session.interrupt().unwrap();
+    until(
+        &events,
+        |e| matches!(e, Event::Notice { text } if text.contains("waits for the hooks")),
+    );
+    assert_eq!(interrupts(&handle), 0);
+    go.send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while interrupts(&handle) == 0 {
+        assert!(Instant::now() < deadline, "the retry goes");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(!handle.calls().contains(&Call::Stop));
+}

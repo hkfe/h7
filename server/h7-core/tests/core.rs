@@ -957,7 +957,10 @@ fn a_claude_that_ignores_an_interrupt_is_stopped_and_the_next_message_resumes() 
     until(&events, |e| matches!(e, Event::TurnEnded { .. }));
     let args = log_args(&dir);
     assert_eq!(args.len(), 2);
-    assert!(args[1].contains(&"4dc73d39-8383-4de2-9a29-ae27cf1d62c5".to_string()));
+    assert_eq!(
+        flag(&args[1], "--resume"),
+        Some("4dc73d39-8383-4de2-9a29-ae27cf1d62c5")
+    );
     // The paused process is gone: alive, it would take `fake-claude.go`
     // within 10 ms and carry on.
     fs::write(dir.join("fake-claude.go"), "").unwrap();
