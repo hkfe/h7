@@ -291,8 +291,14 @@ test("with no rows given, the root's own Height sets its rows", () => {
   expect(draw(txt("a\nb\nc", { height: 1 }), 2)).toEqual(["a "])
   expect(draw(n("Row", { height: 2 }, [txt("a\nb\nc")]), 2)).toEqual(["a ", "b "])
   expect(draw(n("Spacer", { height: 1e9 }), 1).length).toBe(MAX_VIEW_ROWS)
-  // Rows given win over the root's Height.
+  // With rows given, the view has exactly those rows; the root keeps its Height.
   expect(draw(n("Spacer", { height: 2 }), 1, 4).length).toBe(4)
+  const box = n("Box", { height: 3 }, [])
+  expect(draw(box, 8, 6)).toEqual(draw(n("Column", {}, [box]), 8, 6))
+  expect(draw(box, 8, 6)).toEqual(["╭──────╮", "│      │", "╰──────╯", "        ", "        ", "        "])
+  expect(draw(n("Box", { height: 3, width: 5 }, []), 8, 6)).toEqual(["╭───╮   ", "│   │   ", "╰───╯   ", "        ", "        ", "        "])
+  // A Height taller than the rows given is cut to them.
+  expect(draw(txt("a\nb\nc", { height: 3 }), 1, 2)).toEqual(["a", "b"])
 })
 
 test("the root's own Width sets its columns, at the left of the view", () => {

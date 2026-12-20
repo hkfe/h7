@@ -88,9 +88,10 @@ export function renderView(tree: ViewNode, columns: number, options: RenderOptio
     const empty = grid(columns, rows ?? 0)
     return { lines: toLines(empty), columns, hits: [], owners: ownersOf(empty) }
   }
-  // Without rows given, a root with its own Height is that many rows high.
+  // A root with its own Height is that many rows high, at most the rows given;
+  // the view is then cut or padded to exactly the rows given.
   const own = length(props(tree).height)
-  const h = rows ?? (typeof own === "number" ? Math.min(own, MAX_VIEW_ROWS) : undefined)
+  const h = typeof own === "number" ? Math.min(own, rows ?? MAX_VIEW_ROWS, MAX_VIEW_ROWS) : rows
   // A root with its own Width (or `fit`) is drawn that wide, at the left.
   const width = length(props(tree).width)
   const w = typeof width === "number" ? Math.min(width, columns) : width === "fit" ? Math.min(natural(tree, ctx), columns) : columns
