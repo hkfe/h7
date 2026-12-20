@@ -99,11 +99,13 @@ impl ToolView {
                 };
             }
         };
-        // An ACP agent's input may lack the keys above; its title says it.
-        let target = if target.is_empty() {
-            field(input, "title")
-        } else {
-            target
+        // An ACP agent's input may lack the keys above: its raw input when
+        // it sent one that is not an object, else its title.
+        let target = match &input["input"] {
+            _ if !target.is_empty() => target,
+            Value::Null => field(input, "title"),
+            Value::String(raw) => first_line(raw),
+            raw => first_line(&raw.to_string()),
         };
         ToolView::new(kind, verb.to_string(), target)
     }
@@ -334,15 +336,21 @@ mod tests {
                 (Edit, "Edit", "a.rs +2 more"),
             ),
             ("Patch", json!({"changes": []}), (Edit, "Edit", "")),
-            // ACP: input with none of Claude's keys falls back to its title.
+            // ACP: input with none of Claude's keys shows its raw input,
+            // not the agent's free-text title; with no raw input, the title.
             (
                 "Bash",
-                json!({"input": "ls", "title": "ls -la"}),
-                (Run, "Run", "ls -la"),
+                json!({"input": "ls", "title": "list everything"}),
+                (Run, "Run", "ls"),
             ),
             (
                 "Read",
                 json!({"input": 1, "title": "Read a.rs"}),
+                (Look, "Read", "1"),
+            ),
+            (
+                "Read",
+                json!({"title": "Read a.rs"}),
                 (Look, "Read", "Read a.rs"),
             ),
         ];

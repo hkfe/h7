@@ -40,7 +40,16 @@ function compact(input: unknown): string {
 /** What the server says tool `name` called with `input` does. */
 export function viewOf(name: string, input: unknown, cwd = ""): ToolView {
   const path = (key: string) => relative(field(input, key), cwd)
-  const make = (kind: ToolView["kind"], verb: string, target: string): ToolView => ({
+  const raw = (input as Input | null)?.input
+  // An ACP agent's input may lack the keys a view reads: its raw input
+  // when it sent one, else its title (the server's fallback).
+  const fallback = raw === undefined || raw === null ? field(input, "title") : firstLine(typeof raw === "string" ? raw : JSON.stringify(raw))
+  const make = (kind: ToolView["kind"], verb: string, target: string): ToolView => {
+    target = cut(target || fallback, 500)
+    return { kind, verb, target, summary: cut(`${verb} ${target}`.trim().replace(/[\r\n]/g, " "), 120) }
+  }
+  // An MCP or unknown tool: no fallback, its input is its target.
+  const plain = (kind: ToolView["kind"], verb: string, target: string): ToolView => ({
     kind,
     verb,
     target,
@@ -84,13 +93,23 @@ export function viewOf(name: string, input: unknown, cwd = ""): ToolView {
       const first = Array.isArray(questions) ? (questions[0] as Input | undefined) : undefined
       return make("plan", "Asked", typeof first?.question === "string" ? first.question : "")
     }
+    case "Patch": {
+      // `Write` when it only adds files, else `Edit`; the first file, ` +N more` for the rest.
+      const list = (input as Input | null)?.changes
+      const changes = Array.isArray(list) ? (list as Input[]) : []
+      const added = (c: Input) => c?.kind === "add" || (c?.kind as Input | null)?.type === "add"
+      const adds = changes.length > 0 && changes.every(added)
+      const first = changes[0] ? relative(field(changes[0], "path"), cwd) : ""
+      const more = changes.length > 1 ? ` +${changes.length - 1} more` : ""
+      return make(adds ? "create" : "edit", adds ? "Write" : "Edit", first + more)
+    }
     default: {
       const target = cut(firstLine(compact(input)), 100)
       if (name.startsWith("mcp__")) {
         const [server, ...rest] = name.slice(5).split("__")
-        return make("mcp", `${server}:${rest.join("__")}`, target)
+        return plain("mcp", `${server}:${rest.join("__")}`, target)
       }
-      return make("other", name, target)
+      return plain("other", name, target)
     }
   }
 }

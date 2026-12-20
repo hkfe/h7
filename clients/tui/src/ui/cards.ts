@@ -137,6 +137,20 @@ function cap(rows: Line[], max: number): Line[] {
   return [...rows.slice(0, Math.max(0, max - 1)), [span(`  … +${rows.length - max + 1} lines`, T3)]]
 }
 
+/** `input` as indented JSON, a row per line. */
+function jsonRows(input: unknown, inner: number): Line[] {
+  const json = JSON.stringify(input ?? null, null, 2)
+  return json.split("\n").flatMap((row) => wrap([span(`  ${row}`, T0B)], inner))
+}
+
+/** A Codex change's kind: `add`, `update`, `delete`, or "". */
+function patchKind(change: Input): string {
+  const kind = change?.kind
+  if (typeof kind === "string") return kind
+  const type = (kind as Input | null)?.type
+  return typeof type === "string" ? type : ""
+}
+
 /**
  * The approval box, `columns` wide and at most `rows` tall; `choice` is
  * the highlighted option. `agent` when a subagent asks; `dim` while the
@@ -166,7 +180,8 @@ export function approvalBox(
   if (tool === "Bash" || tool === "PowerShell") {
     title = tool === "Bash" ? "Bash command" : "PowerShell command"
     const command = str(input, "command").replace(/\r/g, "")
-    const rows = command.split("\n").flatMap((row) => wrap([span(`  ${row}`, T0B)], inner))
+    // No command (an ACP agent's raw input): all of the input instead.
+    const rows = command ? command.split("\n").flatMap((row) => wrap([span(`  ${row}`, T0B)], inner)) : jsonRows(input, inner)
     hidden = rows.length > room - 1
     body = cap(rows, room - 1)
     const description = str(input, "description")
@@ -233,16 +248,38 @@ export function approvalBox(
       [span(`  ${relative(str(input, "notebook_path"), cwd)}`, T0B), ...(mode ? [span("   "), span(mode, T3)] : [])],
       ...(source ? [[], ...cap(source.split("\n").flatMap((row) => wrap([span(`  ${row}`, T2)], inner)), room - 2)] : []),
     ]
+  } else if (tool === "Patch") {
+    // A Codex patch: each file with its diff, then why it is asked.
+    const changes = Array.isArray((input as Input | null)?.changes) ? ((input as Input).changes as Input[]) : []
+    const adds = changes.length > 0 && changes.every((c) => patchKind(c) === "add")
+    title = adds ? "Write files" : "Edit files"
+    question = changes.length === 1 ? `Do you want to make this change to ${relative(str(changes[0], "path"), cwd)}?` : "Do you want to make these changes?"
+    const rows: Line[] = []
+    for (const change of changes) {
+      const kind = patchKind(change)
+      rows.push([span(`  ${relative(str(change, "path"), cwd)}`, T0B), ...(kind ? [span("   "), span(kind, T3)] : [])])
+      const diff = str(change, "diff").replace(/\r/g, "").replace(/\n$/, "")
+      for (const row of diff ? diff.split("\n") : []) {
+        const style: Style = row.startsWith("+") ? { fg: "add_fg" } : row.startsWith("-") ? { fg: "del_fg" } : T2
+        rows.push(...wrap([span(`    ${row}`, style)], inner))
+      }
+    }
+    const reason = str(input, "reason")
+    const keep = room - (reason ? 2 : 0)
+    hidden = rows.length > keep
+    body = changes.length > 0 ? cap(rows, keep) : jsonRows(input, inner).slice(0, keep)
+    if (reason) body.push([], ...wrap([span(`  ${reason}`, T3)], inner).slice(0, 1))
   } else if (tool === "ExitPlanMode") {
     const plan = str(input, "plan").replace(/\r/g, "").replace(/\n$/, "")
     body = cap((plan || tool).split("\n").flatMap((row) => wrap([span(`  ${row}`, T1)], inner)), room)
   } else {
     const t = toolView(tool, card.view)
-    if ((t.kind === "mcp" || t.kind === "other") && input !== null && typeof input === "object" && Object.keys(input).length > 0) {
-      // An MCP or unknown tool: all of its input, not a cut first line.
-      const json = JSON.stringify(input, null, 2)
-      body = cap(json.split("\n").flatMap((row) => wrap([span(`  ${row}`, T0B)], inner)), room)
-    } else body = cap(wrap([span(`  ${t.target || tool}`, T0B)], inner), room)
+    const some = input !== null && typeof input === "object" && Object.keys(input).length > 0
+    // An MCP or unknown tool, or input with none of the keys its view
+    // reads (an ACP agent's raw input): all of it, not a cut first line.
+    const raw = some && ("input" in (input as Input) || !t.target)
+    if (some && (t.kind === "mcp" || t.kind === "other" || raw)) body = cap(jsonRows(input, inner), room)
+    else body = cap(wrap([span(`  ${t.target || tool}`, T0B)], inner), room)
   }
   const content: Line[] = [
     [],

@@ -11,6 +11,7 @@ import { Questions } from "../src/state/questions"
 import { approvalBox, questionBox } from "../src/ui/cards"
 import { plain, span, width } from "../src/view/text"
 import { diffRows, outcome } from "../src/view/tools"
+import { viewOf } from "../mock/view"
 
 type Approval = Extract<Card, { kind: "approval" }>
 const box = (tool: string, input: unknown, cwd = "", rows = 30) =>
@@ -23,6 +24,32 @@ test("an MCP or unknown tool shows all of its input", () => {
   const text = rows.join("\n").replace(/[│ \n]/g, "")
   expect(text).toContain(`"body":"${body}"`)
   expect(text).toContain('"to":"a@example.com"')
+})
+
+// A Codex patch showed only `a.rs +1 more`: no diff, no reason.
+test("a Codex patch shows each file's diff and the reason", () => {
+  const input = {
+    changes: [
+      { path: "/w/a.rs", kind: { type: "update" }, diff: "@@ -1 +1 @@\n-old line\n+new line" },
+      { path: "/w/b.rs", kind: { type: "add" }, diff: "+fresh" },
+    ],
+    reason: "needs write access",
+  }
+  const card = { kind: "approval", requestId: "r", tool: "Patch", input, view: viewOf("Patch", input, "/w") } as Approval
+  const rows = approvalBox(card, 0, 70, "/w", 30).map(plain)
+  for (const want of ["Edit files", "a.rs", "-old line", "+new line", "b.rs", "+fresh", "needs write access"])
+    expect(rows.some((r) => r.includes(want))).toBe(true)
+})
+
+// An ACP agent's raw input showed as its free-text title.
+test("an ACP approval with raw input shows the input, not the agent's title", () => {
+  const input = { input: 42, title: "Read the config" }
+  const card = { kind: "approval", requestId: "r", tool: "Read", input, view: viewOf("Read", input) } as Approval
+  const text = approvalBox(card, 0, 70, "", 30).map(plain).join("\n")
+  expect(text).toContain('"input": 42')
+  const bash = { input: "ls", title: "list everything" }
+  const run = approvalBox({ kind: "approval", requestId: "r", tool: "Bash", input: bash, view: viewOf("Bash", bash) } as Approval, 0, 70, "", 30).map(plain)
+  expect(run.some((r) => r.includes('"input": "ls"'))).toBe(true)
 })
 
 test("NotebookEdit shows the new cell source; ExitPlanMode its plan", () => {
