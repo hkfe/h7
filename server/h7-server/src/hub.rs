@@ -71,14 +71,15 @@ pub struct Hub {
     /// A client asked the server to stop: no other request is served.
     stopping: AtomicBool,
     /// Whether `claude` can fork at a message, by the file a thread runs
-    /// (a thread's own PATH may pick another `claude`): `None` while it is
-    /// being asked.
+    /// (a thread's own PATH may pick another `claude`) and the thread's
+    /// environment: `None` while it is being asked.
     forks_at: Mutex<ForkProbes>,
 }
 
-/// Whether a `claude` can fork at a message, by its file, links resolved;
-/// `None` while it is being asked.
-type ForkProbes = BTreeMap<PathBuf, Option<bool>>;
+/// Whether a `claude` can fork at a message, by its file (links resolved)
+/// and the environment it runs in: a shim (asdf, mise, Volta) is one file
+/// that picks a `claude` by its variables. `None` while it is being asked.
+type ForkProbes = BTreeMap<(PathBuf, h7_core::env::Changes), Option<bool>>;
 
 /// What a fork is (see [`Hub::fork`]).
 #[derive(Debug, Default, Clone)]
@@ -432,7 +433,7 @@ impl Hub {
         if env.is_some() {
             // Its PATH may pick another `claude`: asked now, so a fork at
             // a message need not wait.
-            self.probe_forks_at(session.launch_env());
+            self.probe_forks_later(Some(session.clone()));
         }
         let log: Vec<Arc<Event>> = log.into_iter().map(Arc::new).collect();
         let seq = log.len() as u64;
@@ -519,7 +520,7 @@ impl Hub {
     pub fn reopen(self: &Arc<Self>, threads: Vec<Kept>) {
         // Asked now, off every other thread: a plugin's fork at a message
         // then never waits for `claude --help`.
-        self.probe_forks_at(h7_core::env::Changes::new());
+        self.probe_forks_later(None);
         // Claude's chats cannot be listed (its folder is missing or not
         // readable, or this server looks in another one): every thread is
         // held again, unchecked, rather than all dropped from threads.json.
@@ -751,9 +752,10 @@ impl Hub {
             // Asked when the server started (for a thread in another
             // environment, now); never waited for here.
             match self.probe_forks_at(parent.launch_env()) {
-                Some(true) => {}
-                Some(false) => return Err(ForkError::AtUnsupported),
-                None => {
+                Err(why) => return Err(ForkError::Failed(why.to_string())),
+                Ok(Some(true)) => {}
+                Ok(Some(false)) => return Err(ForkError::AtUnsupported),
+                Ok(None) => {
                     return Err(ForkError::Failed(
                         "still finding out what this claude can do: try again in a moment".into(),
                     ));
@@ -793,26 +795,48 @@ impl Hub {
     }
 
     /// Whether the `claude` a launch with `env` runs can fork at a message
-    /// (`--resume-session-at`): `None` until known. Asked once for each
-    /// `claude` file, off the caller's thread: PATHs that pick the same
-    /// one share the answer.
-    fn probe_forks_at(self: &Arc<Self>, env: h7_core::env::Changes) -> Option<bool> {
-        let program = self.core.claude_program_in(&env);
-        let key = std::fs::canonicalize(&program).unwrap_or_else(|_| program.clone());
+    /// (`--resume-session-at`): `None` until known, an error if the launch
+    /// finds no `claude`. Asked once for each `claude` file and
+    /// environment, off the caller's thread, one at a time.
+    fn probe_forks_at(
+        self: &Arc<Self>,
+        env: h7_core::env::Changes,
+    ) -> std::io::Result<Option<bool>> {
+        let program = self.core.claude_program_in(&env)?;
+        let file = std::fs::canonicalize(&program).unwrap_or_else(|_| program.clone());
+        let key = (file, env.clone());
         let mut known = self.forks_at.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(answer) = known.get(&key) {
-            return *answer;
+            return Ok(*answer);
         }
         known.insert(key.clone(), None);
         drop(known);
         let prober = Arc::downgrade(self);
         thread::spawn(move || {
+            // Threads from many shells, held again at once, never start
+            // as many `claude`s.
+            static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+            let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|p| p.into_inner());
             let has = h7_core::claude_help_has_in(&program, "--resume-session-at", &env);
             if let Some(hub) = prober.upgrade() {
                 (hub.forks_at.lock().unwrap_or_else(|p| p.into_inner())).insert(key, Some(has));
             }
         });
-        None
+        Ok(None)
+    }
+
+    /// [`Hub::probe_forks_at`] for `session`'s next launch (the server's
+    /// own environment if none), all of it off the caller's thread:
+    /// finding `claude` stats each PATH folder, and the server serves no
+    /// window until its kept threads are held again.
+    fn probe_forks_later(self: &Arc<Self>, session: Option<Session>) {
+        let hub = Arc::downgrade(self);
+        thread::spawn(move || {
+            let env = session.map(|s| s.launch_env()).unwrap_or_default();
+            if let Some(hub) = hub.upgrade() {
+                let _ = hub.probe_forks_at(env);
+            }
+        });
     }
 
     /// The id chat `chat_id` has now: a thread that resumed it under a

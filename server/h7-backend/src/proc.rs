@@ -70,10 +70,16 @@ pub fn find(name: &str, windows: bool, path: &std::ffi::OsStr) -> Option<PathBuf
         .find(|file| file.is_file() && (windows || executable(file)))
 }
 
+/// Whether this user may run `file`: a file only its owner or group may
+/// run is skipped, as the system's own lookup skips it.
 #[cfg(unix)]
 fn executable(file: &std::path::Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(file).is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(name) = std::ffi::CString::new(file.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: `name` is a valid C string that outlives the call.
+    unsafe { libc::access(name.as_ptr(), libc::X_OK) == 0 }
 }
 
 #[cfg(not(unix))]
@@ -115,6 +121,34 @@ mod tests {
         let path = std::env::join_paths([dir.join("none")]).unwrap();
         assert_eq!(find("gemini", true, &path), None);
         assert_eq!(on_path("gemini", true, None), PathBuf::from("gemini"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_this_user_cannot_run_is_skipped() {
+        use std::os::unix::fs::PermissionsExt;
+        // Root may run any file with an execute bit.
+        // SAFETY: geteuid has no preconditions.
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("h7-access-{}", std::process::id()));
+        let (theirs, ours) = (dir.join("theirs"), dir.join("ours"));
+        std::fs::create_dir_all(&theirs).unwrap();
+        std::fs::create_dir_all(&ours).unwrap();
+        // Runnable by the group and others, but not by its owner (us).
+        std::fs::write(theirs.join("claude"), "").unwrap();
+        std::fs::set_permissions(
+            theirs.join("claude"),
+            std::fs::Permissions::from_mode(0o611),
+        )
+        .unwrap();
+        std::fs::write(ours.join("claude"), "").unwrap();
+        std::fs::set_permissions(ours.join("claude"), std::fs::Permissions::from_mode(0o755))
+            .unwrap();
+        let path = std::env::join_paths([&theirs, &ours]).unwrap();
+        assert_eq!(find("claude", false, &path), Some(ours.join("claude")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

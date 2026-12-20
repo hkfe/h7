@@ -163,8 +163,46 @@ async fn a_fork_runs_in_the_environment_of_the_thread_it_forks() {
     assert_eq!(lines.get(at + 1).copied(), Some(want.as_str()), "{log}");
 }
 
+/// Forks thread `session` at a message, trying again while the server
+/// still finds out what its claude can do: the new thread's id.
+async fn fork_at(client: &mut Client, session: &Value, dir: &Path) -> String {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let forked = run(client, session, dir, "forkit", "at").await;
+        if !forked.contains("try again") {
+            return forked;
+        }
+        assert!(Instant::now() < deadline, "{forked}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 #[tokio::test]
-async fn a_thread_from_a_shell_with_another_path_forks_at_a_message_at_once() {
+async fn a_thread_whose_environment_lets_claude_fork_at_a_message_can() {
+    // The server's claude cannot fork at a message; with the variable the
+    // thread's shell has, the same file can.
+    let server = Server::start();
+    let scripts = server.home.join("scripts");
+    fs::create_dir_all(&scripts).unwrap();
+    fs::write(scripts.join("forker.luau"), FORKER).unwrap();
+    let dir = server.folder("chat", "resume.jsonl");
+    stored_chat(&server, &dir, CHAT);
+    let mut a = server.client().await;
+    until_loaded(&mut a, &dir).await;
+    let path = std::env::var("PATH").unwrap_or_default();
+    let opened = a
+        .request(json!({"type":"session.open","chat_id":CHAT,"cwd":dir,
+                        "env":{"PATH":path,"H7_ENV_ALLOW":"FAKE_CLAUDE_FORK_AT",
+                               "FAKE_CLAUDE_FORK_AT":"1"}}))
+        .await
+        .unwrap();
+    let parent = opened["session"]["session_id"].clone();
+    let forked = fork_at(&mut a, &parent, &dir).await;
+    assert!(forked.starts_with('s'), "{forked}");
+}
+
+#[tokio::test]
+async fn a_thread_from_a_shell_with_another_path_forks_at_a_message() {
     // This claude can fork at a message.
     let server = Server::start_with(&[("FAKE_CLAUDE_FORK_AT", "1")]);
     let scripts = server.home.join("scripts");
@@ -183,18 +221,10 @@ async fn a_thread_from_a_shell_with_another_path_forks_at_a_message_at_once() {
         .await
         .unwrap();
     let first = opened["session"]["session_id"].clone();
-    let deadline = Instant::now() + Duration::from_secs(15);
-    loop {
-        let forked = run(&mut a, &first, &dir, "forkit", "at").await;
-        if forked.starts_with('s') {
-            break;
-        }
-        assert!(forked.contains("try again"), "{forked}");
-        assert!(Instant::now() < deadline, "{forked}");
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    // A shell whose PATH differs but runs the same claude: the answer is
-    // known already.
+    let forked = fork_at(&mut a, &first, &dir).await;
+    assert!(forked.starts_with('s'), "{forked}");
+    // A shell whose PATH differs but runs the same claude: asked again,
+    // as its environment may change what that file runs.
     let server_path = std::env::var_os("PATH").unwrap_or_default();
     let dirs = std::iter::once(server.temp.path().join("other-bin"))
         .chain(std::env::split_paths(&server_path));
@@ -204,7 +234,7 @@ async fn a_thread_from_a_shell_with_another_path_forks_at_a_message_at_once() {
         .await
         .unwrap();
     let second = opened["session"]["session_id"].clone();
-    let forked = run(&mut a, &second, &dir, "forkit", "at").await;
+    let forked = fork_at(&mut a, &second, &dir).await;
     assert!(forked.starts_with('s'), "{forked}");
 }
 

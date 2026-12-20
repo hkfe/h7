@@ -33,10 +33,23 @@ impl CodexBackend {
         &self.program
     }
 
+    /// The program a launch with `env` (`Launch::env`) runs: a bare
+    /// `codex` as found on the PATH it runs with, so on Windows the npm
+    /// shim of the thread's PATH, not the server's; any other as it is.
+    fn program_in(&self, env: &std::collections::BTreeMap<String, Option<String>>) -> PathBuf {
+        let bare = self.program.components().count() == 1 && self.program.extension().is_none();
+        match self.program.to_str() {
+            Some(name) if bare => {
+                h7_backend::proc::on_path(name, cfg!(windows), h7_backend::proc::path_of(env))
+            }
+            _ => self.program.clone(),
+        }
+    }
+
     /// `codex app-server`, in a thread's environment `env` (see
     /// `Launch::env`): the no-browser guard comes after it.
     fn command(&self, env: &std::collections::BTreeMap<String, Option<String>>) -> Command {
-        let mut command = program_command(&self.program);
+        let mut command = program_command(&self.program_in(env));
         h7_backend::proc::set_env(&mut command, env);
         command.arg("app-server").env("BROWSER", "none");
         hide_console(&mut command);
@@ -200,6 +213,38 @@ mod tests {
             .find(|(k, _)| *k == "BROWSER")
             .and_then(|(_, v)| v);
         assert_eq!(browser, Some(std::ffi::OsStr::new("none")));
+    }
+
+    #[test]
+    fn each_thread_runs_the_codex_on_its_own_path() {
+        let dir = std::env::temp_dir().join(format!("h7-codex-path-{}", std::process::id()));
+        let (one, two) = (dir.join("one"), dir.join("two"));
+        for d in [&one, &two] {
+            std::fs::create_dir_all(d).unwrap();
+            std::fs::write(d.join("codex.cmd"), "").unwrap();
+        }
+        let env = |d: &Path| {
+            std::collections::BTreeMap::from([(
+                "PATH".to_string(),
+                Some(d.to_string_lossy().into_owned()),
+            )])
+        };
+        let backend = CodexBackend::new("codex");
+        let (a, b) = (backend.command(&env(&one)), backend.command(&env(&two)));
+        if cfg!(windows) {
+            assert_eq!(a.get_program(), one.join("codex.cmd").as_os_str());
+            assert_eq!(b.get_program(), two.join("codex.cmd").as_os_str());
+        } else {
+            // The system looks `codex` up on the PATH each one runs with.
+            assert_eq!(a.get_program(), "codex");
+        }
+        // A program config names is run as it is.
+        let named = CodexBackend::new(one.join("codex.cmd"));
+        assert_eq!(
+            named.command(&env(&two)).get_program(),
+            one.join("codex.cmd").as_os_str()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

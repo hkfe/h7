@@ -152,11 +152,10 @@ impl Core {
     }
 
     /// The `claude` a launch with `env` runs (a thread's environment, see
-    /// [`env::launch`]): config.toml's, else the first on its PATH (a bare
-    /// `claude` if it has none).
-    pub fn claude_program_in(&self, env: &env::Changes) -> PathBuf {
-        let program = self.session_program();
-        h7_claude::program_on(&program, env).unwrap_or(program)
+    /// [`env::launch`]): config.toml's, else the first on its PATH. An
+    /// error if its PATH has none, as the launch itself would fail.
+    pub fn claude_program_in(&self, env: &env::Changes) -> io::Result<PathBuf> {
+        h7_claude::program_on(&self.session_program(), env)
     }
 
     /// What a session runs: config.toml's `claude`, else a bare `claude`

@@ -126,21 +126,17 @@ impl Backends {
                 experimental: false,
             },
         );
-        // Only an enabled one is looked for on PATH: listing never waits
-        // on a slow folder of PATH.
+        // A bare name is looked for on each launch's PATH (a thread's
+        // own), never once on the server's.
         let program = |id: &str| -> (Option<PathBuf>, bool) {
             let config = config_of(id);
-            let enabled = config.enabled == Some(true);
-            let program = config
-                .program
-                .or_else(|| (!enabled).then(|| PathBuf::from(id)));
-            (program, enabled)
+            (config.program, config.enabled == Some(true))
         };
         let (codex, enabled) = program("codex");
         by_id.insert(
             "codex".into(),
             Entry {
-                backend: Arc::new(CodexBackend::new(codex.unwrap_or_else(|| on_path("codex")))),
+                backend: Arc::new(CodexBackend::new(codex.unwrap_or_else(|| "codex".into()))),
                 enabled,
                 experimental: true,
             },
@@ -233,10 +229,6 @@ fn custom(id: &str, config: &BackendConfig) -> Result<Entry, String> {
         enabled: config.enabled == Some(true),
         experimental: true,
     })
-}
-
-fn on_path(name: &str) -> PathBuf {
-    h7_backend::proc::on_path(name, cfg!(windows), std::env::var_os("PATH"))
 }
 
 #[cfg(test)]

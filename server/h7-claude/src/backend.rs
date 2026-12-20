@@ -36,7 +36,8 @@ pub fn program_on(program: &Path, env: &BTreeMap<String, Option<String>>) -> io:
     h7_backend::proc::find("claude", cfg!(windows), &path).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::NotFound,
-            "claude is not on this thread's PATH",
+            "claude is not on this thread's PATH (/info shows it): close the thread \
+             and reopen its chat from a shell where claude runs",
         )
     })
 }
@@ -292,6 +293,12 @@ mod tests {
         let none = env(&[&dir.path().join("empty")]);
         let err = program_on(Path::new("claude"), &none).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::NotFound);
+        // It says how to get out of it.
+        let why = err.to_string();
+        assert!(
+            why.contains("/info") && why.contains("reopen its chat"),
+            "{why}"
+        );
         assert!(backend.launch(&h7(|l| l.env = none.clone())).is_err());
         // A program config.toml names is run as it is.
         let named = Path::new("/opt/claude/bin/claude");
