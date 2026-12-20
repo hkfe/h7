@@ -40,9 +40,26 @@ export function sameDraft(a: Draft, b: Draft): boolean {
 
 /** A draft's text with its pasted text put back (an image's `[Image #N]` stays). */
 export function draftText(draft: Draft): string {
-  let text = draft.text
-  for (const { label, text: pasted } of draft.pastes) if (pasted !== undefined) text = text.replace(label, () => pasted)
-  return text
+  return expand(draft.text, draft.pastes)
+}
+
+/**
+ * `text` with each chip's pasted text in place of its placeholder, all in
+ * one pass over `text`: a placeholder's label inside text pasted earlier
+ * is that text, not the chip.
+ */
+function expand(text: string, chips: Chip[]): string {
+  const pasted = new Map<string, string>()
+  for (const chip of chips) if (chip.text !== undefined && !pasted.has(chip.label)) pasted.set(chip.label, chip.text)
+  if (pasted.size === 0) return text
+  const labels = [...pasted.keys()].sort((a, b) => b.length - a.length).map((l) => l.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+  return text.replace(new RegExp(labels.join("|"), "g"), (label) => {
+    const full = pasted.get(label)
+    if (full === undefined) return label
+    // Only its first, as the chip stands at one place: a later copy is text.
+    pasted.delete(label)
+    return full
+  })
 }
 
 /**
@@ -325,6 +342,11 @@ export class Composer {
     return this.recallPick
   }
 
+  /** The recalled message's pick no longer holds: the user moved the `/` menu's highlight. */
+  dropPick() {
+    this.recallPick = undefined
+  }
+
   /** The draft kept (see `keep`) that the input holds, recalled with its text as it was, if any. */
   recalledKept(): Draft | undefined {
     return this.recalledEntry()?.draft
@@ -379,9 +401,8 @@ export class Composer {
 
   /** The message `takeMessage` would take, left in place. */
   message(): { text: string; images: Image[] } {
-    let text = this._text
     const present = this.pastes.filter((p) => this._text.includes(p.label))
-    for (const { label, text: pasted } of present) if (pasted !== undefined) text = text.replace(label, () => pasted)
+    const text = expand(this._text, present)
     const images = present
       .filter((p) => p.image)
       .sort((a, b) => this._text.indexOf(a.label) - this._text.indexOf(b.label))

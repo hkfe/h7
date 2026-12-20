@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 
 import { Burst, GAP_MS, type Input, WINDOW_MS } from "../src/input/burst"
-import { Composer } from "../src/input/composer"
+import { Composer, draftText } from "../src/input/composer"
 import { char, ctrl, key } from "../src/input/key"
 
 describe("composer", () => {
@@ -59,6 +59,19 @@ describe("composer", () => {
     expect(c.text()).toBe("second")
     c.down()
     expect(c.text()).toBe("")
+  })
+
+  // Pasted text that shows another chip's label is text: only the chip's own placeholder stands for it.
+  test("a label inside pasted text is not the chip's placeholder", () => {
+    const c = new Composer()
+    const first = `${Array.from({ length: 12 }, (_, i) => `a${i}`).join("\n")}\nsee [Pasted 11 lines]`
+    const second = Array.from({ length: 11 }, (_, i) => `b${i}`).join("\n")
+    c.paste(first)
+    c.insert(" ")
+    c.paste(second)
+    expect(c.text()).toBe("[Pasted 13 lines] [Pasted 11 lines]")
+    expect(draftText(c.save())).toBe(`${first} ${second}`)
+    expect(c.message().text).toBe(`${first} ${second}`)
   })
 
   test("a large paste is one placeholder sent as the text", () => {
@@ -349,6 +362,20 @@ describe("paste detection", () => {
     expect(burst.tick(212)).toEqual([{ paste: "\r", rest: true }])
     expect(burst.resting(1000)).toBe(false)
     expect(burst.key(key("enter"), 1000)).toEqual([{ key: key("enter") }])
+  })
+
+  // A short chunk of the rest (two keys) must keep the rest going too: a
+  // later chunk as typed keys would end with an Enter that sends the
+  // input of the thread switched to.
+  test("a two-key chunk of a paste's rest keeps it going", () => {
+    const burst = new Burst()
+    for (const [at, c] of [[0, "a"], [1, "b"], [2, "c"]] as const) burst.key(char(c), at)
+    expect(burst.cut(3)).toEqual([{ paste: "abc" }])
+    const out: Input[] = [...burst.key(char("d"), 70), ...burst.key(char("e"), 71), ...burst.tick(83)]
+    out.push(...burst.key(char("f"), 120), ...burst.tick(133))
+    out.push(...burst.key(key("enter"), 150), ...burst.tick(1000))
+    expect(out.every((input) => "paste" in input && input.rest)).toBe(true)
+    expect(out.map((input) => ("paste" in input ? input.paste : "")).join("")).toBe("def\r")
   })
 
   // The timer that hands on held keys ran late, or not at all, before the

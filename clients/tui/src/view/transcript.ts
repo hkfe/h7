@@ -217,7 +217,8 @@ export class Transcript {
     this.changes++
   }
 
-  private lastServer(): Item | undefined {
+  /** The server's last item: the window's own notices after it are not part of the chat's flow. */
+  lastServer(): Item | undefined {
     for (let i = this.items.length - 1; i >= 0; i--) if (!this.own.has(this.items[i]!)) return this.items[i]
     return undefined
   }

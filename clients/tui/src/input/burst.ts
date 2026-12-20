@@ -76,7 +76,8 @@ export class Burst {
       this.paste = rest
     }
     this.streak = joins && close ? this.streak + 1 : 1
-    if (this.streak >= RUN) this.fast = true
+    // A paste's rest is a paste already: two keys at paste speed show more of it may come.
+    if (this.streak >= (this.rest ? 2 : RUN)) this.fast = true
     this.held += c
     this.last = now
     // Before it is a paste, at most RUN characters are held, so counting them stays cheap.

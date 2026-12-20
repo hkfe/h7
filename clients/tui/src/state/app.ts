@@ -369,6 +369,13 @@ export class App {
   private asides = 0
   /** The thread the server has this connection on, from its last attach reply. */
   private on: string | undefined
+  /**
+   * The thread the connection is on while another is shown (a later
+   * attach overtook the reply that put it there): its transcript, and its
+   * events since. Asked for again, the server sends none of the
+   * transcript, as the connection is on it already: this is shown instead.
+   */
+  private behind: { id: string; transcript: Event[]; events: Event[] } | undefined
   /** The connection dropped and is not back, or the thread is not open again yet. */
   reconnecting = false
   /** It dropped because the server was stopped on purpose (`h7 stop`): the window waits for one to appear. */
@@ -566,7 +573,7 @@ export class App {
 
   /** What the turn does now, for the working line: `Thinking`, `Running pytest`. */
   activity(): string {
-    const last = this.transcript.items[this.transcript.items.length - 1]
+    const last = this.transcript.lastServer()
     if (last?.kind === "tool" && running(last.tool)) {
       const input = (last.tool.input ?? {}) as Record<string, unknown>
       const str = (k: string) => (typeof input[k] === "string" ? (input[k] as string) : "")
@@ -1017,7 +1024,11 @@ export class App {
       throw error
     } finally {
       this.attaching.delete(done)
-      if (this.opening === n) this.opening = undefined
+      if (this.opening === n) {
+        this.opening = undefined
+        // The `/` menu is back: a pick put back meanwhile gets its highlight (see `restoreInput`).
+        this.highlightPick()
+      }
       if (this.pending?.n === n) this.pending = undefined
       // Settled: what is typed from now on is for the thread shown.
       if (this.asked?.n === n) {
@@ -1035,11 +1046,24 @@ export class App {
       const id = reply.session.session_id
       const again = id === this.on
       this.on = id
-      if (n !== this.attaches) return
+      const behind = this.behind?.id === id ? this.behind : undefined
+      if (n !== this.attaches) {
+        // Not shown: kept, should this thread be asked for again (see `behind`).
+        if (!again) this.behind = { id, transcript: reply.transcript, events: [] }
+        else if (!behind) this.behind = undefined
+        return
+      }
+      this.behind = undefined
       this.opening = undefined
       // The thread it is on already (opened again): nothing it shows changes.
-      if (again && id === this.session?.session_id) this.kept(reply.session)
-      else this.show(reply.session, reply.transcript, carry)
+      if (again && id === this.session?.session_id) {
+        // The `/` menu is back: a pick put back meanwhile gets its highlight (see `restoreInput`).
+        this.highlightPick()
+        this.kept(reply.session)
+      } else if (again && behind) {
+        this.show(reply.session, behind.transcript, carry)
+        for (const event of behind.events) this.follow(event)
+      } else this.show(reply.session, reply.transcript, carry)
       shown?.(reply.session)
     })
   }
@@ -1050,6 +1074,7 @@ export class App {
     this.reconnecting = true
     this.serverStopped = stopped
     this.on = undefined
+    this.behind = undefined
     this.changed()
   }
 
@@ -1289,6 +1314,14 @@ export class App {
   }
 
   /**
+   * While switching: the input held nothing when the thread was asked
+   * for, and was given nothing since, so what it holds is for that thread.
+   */
+  private forAsked(): boolean {
+    return this.switching() && this.asked !== undefined && this.asked.empty && this.asked.puts === this.puts
+  }
+
+  /**
    * What was typed for a thread asked for that is not shown after all
    * leaves the input: Enter there would send it to the thread shown.
    */
@@ -1305,6 +1338,9 @@ export class App {
     if (!draft) return undefined
     // A recalled message's pick too, kept while its arguments are typed.
     const picked = this.pickedForClaude ?? this.composer.recalledPick()
+    // A kept draft recalled into the input is set aside now, not also kept as it was.
+    const recalled = this.composer.recalledKept()
+    if (recalled) this.stray = this.stray.filter((s) => s.draft !== recalled)
     this.composer.clear()
     this.pickedForClaude = undefined
     return { draft, picked, id, where }
@@ -1437,8 +1473,10 @@ export class App {
     if (id === this.session?.session_id) {
       // The input holds what was typed for the thread asked for: the
       // message waits until that thread is shown (it goes back to this
-      // one's draft then) or does not open (back into this input).
-      if (this.typedSince(this.session)) {
+      // one's draft then) or does not open (back into this input). So it
+      // does while the input is empty for the thread asked for: put back
+      // now, what is typed next for that thread would join it.
+      if (this.typedSince(this.session) || (this.forAsked() && this.asked?.from === id)) {
         this.backFor.push({ session, draft, gone, ...(picked !== undefined ? { picked } : {}) })
         return
       }
@@ -1508,7 +1546,11 @@ export class App {
   private event(message: EventMessage) {
     // Another thread's: one this window left, or one an attach overtaken
     // by a later one opened.
-    if (message.session_id !== this.session?.session_id) return
+    if (message.session_id !== this.session?.session_id) {
+      // The thread the connection is on, not shown yet: kept for when it is (see `behind`).
+      if (message.session_id === this.behind?.id) this.behind.events.push(message.event)
+      return
+    }
     this.follow(message.event)
     this.changed()
   }
@@ -1597,12 +1639,13 @@ export class App {
       default:
         break
     }
-    const before = this.transcript.items[this.transcript.items.length - 1]
+    // The server's items: a notice of the window's own after the answer does not end it.
+    const before = this.transcript.lastServer()
     const had = before?.kind === "assistant" ? before.text.length : 0
     this.transcript.apply(event, live ? this.now() : undefined)
     // A live answer comes out at an even pace; what the replay showed of it stays shown.
     if (live && (event.kind === "text_delta" || event.kind === "text")) {
-      const last = this.transcript.items[this.transcript.items.length - 1]
+      const last = this.transcript.lastServer()
       if (last?.kind === "assistant") this.reveal.start(last, this.now(), last === before ? had : 0)
     }
   }
@@ -1786,6 +1829,11 @@ export class App {
         this.viewBack = this.viewing === arg ? back : undefined
         return
       case "compose":
+        // What was typed for a thread asked for is kept, not replaced unseen.
+        if (this.typedSince(this.session)) {
+          const aside = this.takeAside()
+          if (aside) this.setAside(aside, "A script replaced the input while the thread asked for opened")
+        }
         // Not typed by the user: not for a thread asked for meanwhile (see `typedSince`).
         this.puts++
         this.composer.set(arg ?? "")
@@ -1959,7 +2007,9 @@ export class App {
     // A card hides the composer: a paste goes into an `Other` answer being
     // typed, as one line, and is dropped otherwise.
     const card = this.cards[0]
-    // While the thread asked for opens, a paste is for its input, not a card of the thread shown.
+    // While the thread asked for opens, a paste is for its input, not a card of the thread shown,
+    // and not the thread shown's own draft hidden under the card.
+    if (this.editing === undefined && card && this.switching() && !this.forAsked()) return
     if (this.editing === undefined && card && !this.switching()) {
       if (card.kind === "questions" && card.questions.typing !== undefined) {
         card.questions.typing += text.replace(/\r\n?|\n/g, " ").replace(/\p{Cc}/gu, "")
@@ -1999,10 +2049,12 @@ export class App {
     const editing = this.editing
     const sends = this.sends
     const attaches = this.attaches
+    // Nor one a script or a draft put back replaced since.
+    const puts = this.puts
     void this.clipboard()
       .then((bytes) => {
         this.readingClipboard = false
-        if (this.session?.session_id !== sessionId || this.editing !== editing || this.sends !== sends || this.attaches !== attaches) {
+        if (this.session?.session_id !== sessionId || this.editing !== editing || this.sends !== sends || this.attaches !== attaches || this.puts !== puts) {
           this.showToast("The input changed before the clipboard's image came: paste it again")
           return this.changed()
         }
@@ -2098,6 +2150,10 @@ export class App {
     // into the input under the card; Enter, Esc and the rest do nothing.
     if (this.editing === undefined && card && this.switching()) {
       if (key.ctrl || key.alt) return
+      // The user is typing: should the thread not open, Enter must not answer the card at once.
+      this.typed()
+      // The input under the card holds the thread shown's own draft: no key edits it unseen.
+      if (!this.forAsked()) return
       if (this.composer.isEmpty()) this.pickedForClaude = undefined
       if (plainChar && key.char) this.composer.insert(key.char)
       else if (key.name === "backspace") this.composer.backspace()
@@ -2399,7 +2455,10 @@ export class App {
     const selected = Math.min(this.menuSelected, entries.length - 1)
     const entry = entries[selected]!
     // Moving the highlight undoes a pick: Enter or Tab picks again.
-    if (key.name === "up" || key.name === "down") this.pickedForClaude = undefined
+    if (key.name === "up" || key.name === "down") {
+      this.pickedForClaude = undefined
+      this.composer.dropPick()
+    }
     if (key.name === "up") this.menuSelected = Math.max(0, selected - 1)
     else if (key.name === "down") this.menuSelected = Math.min(entries.length - 1, selected + 1)
     else if (key.name === "tab") {
@@ -2580,6 +2639,8 @@ export class App {
     if (!selection || !text) return false
     const copied = selection.copy(text)
     selection.clear()
+    // The selection is gone: the chat no longer stays put for it.
+    this.scroll.release()
     this.showToast(copied ? "Copied to the clipboard" : "Shift+drag to copy with the terminal")
     return true
   }
