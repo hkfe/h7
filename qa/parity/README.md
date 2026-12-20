@@ -35,24 +35,33 @@ Rows marked `new = true` are v2 behaviour that v1 does not have.
      with the modules they declare, the `#[cfg(test)] mod name { }`
      blocks of its other files, and the file of a
      `#[cfg(test)] mod name;` (such as `backend_tests.rs`), with the
-     modules it declares.
+     modules it declares. Only targets whose tests Cargo builds count:
+     `autotests = false` (and `autobins`, `autolib`) stops it finding
+     targets by path, and a target with `test = false`, `harness =
+     false` or a `required-features` entry that is off runs none.
 
    The file (or Rust test module) must also hold a test case: `#[test]`
    (Rust), a `def test...` method of a class whose base is `TestCase`
    (an `async def test...` only in an `IsolatedAsyncioTestCase`, since
    a plain TestCase never awaits it) (Python), `test(` or `it(`
-   (TypeScript) or `it(` (Luau), or a scenario with a `[[step]]`. A
+   (TypeScript) or `it(` (Luau), or a scenario with a step that sends a
+   request or expects something, or an `assert.never`. A
    comment alone is not a test, nor is a skipped one (`#[ignore]`, a
-   `#[cfg_attr(pred, ignore)]` whose pred holds, `@unittest.skip`,
-   `test.skip(`, `describe.skip(`), a class in
-   `if __name__ == "__main__":`, or a Rust test that a cfg removes from
+   `#[cfg_attr(pred, ignore)]` whose pred holds, `@unittest.skip` on
+   the class, a local base class or the method, a setUp or test that
+   always calls `self.skipTest()`, `test.skip(`, `describe.skip(`, also
+   split over lines), a class in `if __name__ == "__main__":` or under
+   a constant false test (`if False:`), or a Rust test that a cfg removes from
    CI's test builds on every runner (Windows, Linux and macOS on
    arm64): a feature that is not one of the crate's default features is
    off, except `testkit` in `h7-core` and `h7-server` for the tests the
    `ci-testkit` run picks (test binaries `testkit`, `crash` and
    `chaos_*`, and tests with `testkit` in their names, which are the
    module path in the binary and the fn name, not the file name), and a
-   `--cfg` name CI does not set is off. A bun conditional case
+   `--cfg` name CI does not set is off. A cfg the gate cannot read (one
+   on `target_has_atomic = "128"`, which differs between targets) counts
+   as off, and a `#[cfg_attr(pred, cfg(...))]` counts as its cfg when
+   pred holds. A bun conditional case
    (`test.if(c)`, `test.skipIf(c)`, `describe.todoIf(c)`) counts only
    with the literal that runs it, or in a `*.e2e.test.*` file: the e2e
    job runs those with `H7_SERVER` set and fails on any skip, while the
@@ -89,16 +98,18 @@ The `parity` check (`.github/workflows/parity.yml`, required next to
   do.
 - The base branch's ledger counts too: its areas, `v1` paths and rows
   stay protected even if the pull request drops them. A row is never
-  dropped, done or not (its test must stay). While an area has rows that
+  dropped, done or not, and a `done` row stays `done` and keeps the
+  pull requests in its `prs` (its test must stay). While an area has rows that
   are not `done`, a pull request may not drop the area, one of its `v1`
   paths, or move one of its rows away; a finished area may drop its
-  `v1` paths.
+  `v1` paths, down to `v1 = []`.
 - Deletions and renames come from `git diff` against the base branch.
   Every event runs these rules: a pull request; a dispatch (how the
   release workflows start Parity on `release/*`, `back-merge/*` and
   `packages/*`) against the merge of its branch into its open pull
   request's base tip, as a pull request's merge commit; a push to
-  `staging` or `master` against `HEAD^1`, as a branch merge.
+  `staging` or `master` against the commit before the push (all the
+  commits of a rebase merge), as a branch merge.
 
 The job reads the description when it starts. Parity runs on `edited`
 events too, so editing the description starts a new Parity run (not a
@@ -114,12 +125,13 @@ python -m unittest tools.test_parity
 
 To check a branch the way the gate does, give `pr` the `--raw` diff
 (`--name-status` has no blob ids, so it cannot see emptied files and
-gives a warning), and the pull request's number with `--pr`. In
-PowerShell use `--output`, not `>`, which writes UTF-16, for both
-files:
+gives a warning), and the pull request's number with `--pr`. Write
+both files as bytes: in PowerShell `>` writes UTF-16, and `git show
+--output` only applies to diffs (it leaves a blob's file empty, so the
+base ledger would protect nothing). These lines work in both shells:
 
 ```sh
 git diff --raw --no-abbrev -z -M --diff-filter=DRTM --output diff.bin origin/staging HEAD
-git show --output base-ledger.toml origin/staging:qa/parity/ledger.toml
+python -c "import subprocess; open('base-ledger.toml', 'wb').write(subprocess.run(['git', 'show', 'origin/staging:qa/parity/ledger.toml'], capture_output=True, check=True).stdout)"
 python qa/parity/coverage.py pr --body body.md --diff diff.bin --base-ledger base-ledger.toml --pr 123
 ```

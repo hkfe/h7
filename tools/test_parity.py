@@ -313,10 +313,21 @@ class FindTestsTest(RepoCase):
             "qa/scenarios/smoke/b.toml": f'# {MARK} P-GIT-01\nname = "pending"\nstep = []\n',
             "qa/scenarios/smoke/c.toml": f'# {MARK} P-GIT-01\nname = "x"\n[[step]]\n',
             "qa/scenarios/smoke/d.toml": f'# {MARK} P-GIT-01\nname = \n',
+            # Steps that check nothing.
+            "qa/scenarios/smoke/e.toml": f'# {MARK} P-GIT-01\nname = "x"\n[[step]]\nclient = "a"\n'
+                                         "[[step]]\nwithin_ms = 1\nsleep_ms = 5\n[[step]]\nexpect_closed = false\n",
+            "qa/scenarios/smoke/f.toml": f'# {MARK} P-GIT-01\nname = "x"\n[assert]\nnever = []\n',
         }
         self.assertEqual(self.repo(files=files, cases=False).tests(), {})
-        repo = self.repo(files={"qa/scenarios/smoke/a.toml": f"# {MARK} P-GIT-01\n{STEP}"}, cases=False)
-        self.assertEqual(repo.tests(), {"P-GIT-01": ["qa/scenarios/smoke/a.toml"]})
+        # A step that checks something, or an `assert.never` alone (the
+        # runner checks it once the steps ran).
+        repo = self.repo(files={
+            "qa/scenarios/smoke/a.toml": f"# {MARK} P-GIT-01\n{STEP}",
+            "qa/scenarios/smoke/b.toml": f'# {MARK} P-GIT-01\nname = "x"\n[assert]\nnever = [{{ type = "x" }}]\n',
+            "qa/scenarios/smoke/c.toml": f'# {MARK} P-GIT-01\nname = "x"\n[[step]]\nexpect_closed = true\n',
+        }, cases=False)
+        self.assertEqual(repo.tests(), {"P-GIT-01": ["qa/scenarios/smoke/a.toml", "qa/scenarios/smoke/b.toml",
+                                                     "qa/scenarios/smoke/c.toml"]})
 
     def test_a_skipped_test_is_not_a_test(self):
         # A case that never runs does not cover a row.
@@ -348,7 +359,12 @@ class FindTestsTest(RepoCase):
                      'describe.if( false )("s", () => { test("x", () => {}); });\n',
                      'it.skipIf(true)("x", () => {});\n',
                      'it.skipIf(f(1))("x", () => {});\n',
-                     'describe.skip.each([1])("s %d", () => { test("x", () => {}); });\n']:
+                     'describe.skip.each([1])("s %d", () => { test("x", () => {}); });\n',
+                     # Across lines, or with a comment before the dot.
+                     'describe\n  .skip("s", () => {\n  test("x", () => {});\n});\n',
+                     'test // later\n  .skip("x", () => {});\n',
+                     'describe /* off */ . if(false)("s", () => { it("x", () => {}); });\n',
+                     'it\n  .skipIf(true)\n  ("x", () => {});\n']:
             with self.subTest(body=body):
                 files = {"clients/tui/src/a.test.ts": f"// {MARK} P-GIT-01\n{body}"}
                 self.assertEqual(self.repo(files=files, cases=False).tests(), {})
@@ -395,9 +411,33 @@ class FindTestsTest(RepoCase):
                                f"@unittest.skip(\"later\")\nclass B(unittest.TestCase):\n    def test_y(self):\n"
                                f"        # {MARK} P-GIT-02\n        pass\n\n\n"
                                f"if __name__ == \"__main__\":\n    # {MARK} P-SAVER-01\n    unittest.main()\n",
+            # A skip on a local base reaches its subclasses; a setUp or a
+            # test that always skips; a class under `if False:`.
+            "tools/test_b.py": "import unittest\n\n\nclass A(unittest.TestCase):\n    def test_runs(self):\n        pass\n\n\n"
+                               "@unittest.skip(\"later\")\nclass Base(unittest.TestCase):\n    pass\n\n\n"
+                               f"# {MARK} P-GIT-01\nclass B(Base):\n    def test_x(self):\n        pass\n\n\n"
+                               "class C(unittest.TestCase):\n    def setUp(self):\n        self.skipTest(\"later\")\n\n"
+                               f"    # {MARK} P-GIT-02\n    def test_x(self):\n        pass\n\n\n"
+                               "class D(unittest.TestCase):\n    def test_x(self):\n"
+                               f"        # {MARK} P-SAVER-01\n        self.skipTest(\"later\")\n\n"
+                               f"    def test_y(self):\n        # {MARK} P-NOTIFY-01\n        raise unittest.SkipTest(\"x\")\n\n\n"
+                               f"if False:\n    # {MARK} P-NOTIFY-02\n    class E(unittest.TestCase):\n"
+                               "        def test_x(self):\n            pass\n",
+            "tools/test_c.py": f"# {MARK} P-GIT-01\nimport unittest\n\nif 0:\n    class T(unittest.TestCase):\n"
+                               "        def test_x(self):\n            pass\n",
+            "clients/tui/src/b.test.ts": "test(\"runs\", () => {});\n\n"
+                                         f"describe\n  .skip(\"s\", () => {{\n  // {MARK} P-GIT-01\n  test(\"x\", () => {{}});\n}});\n",
             "server/h7-api/Cargo.toml": CRATE,
         }
         self.assertEqual(self.repo(files=files, cases=False).tests(), {})
+        # A skip that depends on something, and a test under a branch
+        # that runs, still count.
+        files = {"tools/test_a.py": "import unittest\n\nif True:\n    class T(unittest.TestCase):\n"
+                                    f"        # {MARK} P-GIT-01\n        def test_x(self):\n"
+                                    "            if SLOW:\n                self.skipTest(\"slow\")\n\n"
+                                    "else:\n    class U(unittest.TestCase):\n"
+                                    f"        # {MARK} P-GIT-02\n        def test_y(self):\n            pass\n"}
+        self.assertEqual(self.repo(files=files, cases=False).tests(), {"P-GIT-01": ["tools/test_a.py"]})
         # A marker for the file, or above a case that runs, still counts.
         files = {
             "clients/tui/src/a.test.ts": f"// {MARK} P-GIT-01\n\ntest.skip(\"x\", () => {{}});\n"
@@ -499,6 +539,21 @@ class FindTestsTest(RepoCase):
             "server/h7-api/tests/os_ignored.rs": f'// {MARK} P-GIT-01\n#[test]\n#[cfg_attr(any(unix, windows), ignore = "flaky")]\n'
                                                  "fn t() {}\n",
             "server/h7-api/tests/miri.rs": f'#![cfg(miri)]\n// {MARK} P-GIT-01\n#[test]\nfn t() {{}}\n',
+            # 128-bit atomics differ between targets, so a cfg on them
+            # fails closed; a trailing comma still parses; a cfg that a
+            # cfg_attr adds removes the item.
+            "server/h7-api/tests/atomic.rs": f'// {MARK} P-GIT-01\n#[cfg(target_has_atomic = "128")]\n#[test]\nfn t() {{}}\n',
+            "server/h7-api/tests/no_atomic.rs": f'// {MARK} P-GIT-01\n#[cfg(all(target_os = "macos", '
+                                                'not(target_has_atomic = "128")))]\n#[test]\nfn t() {}\n',
+            "server/h7-api/tests/android.rs": f'// {MARK} P-GIT-01\n#[cfg(target_os = "android",)]\n#[test]\nfn t() {{}}\n',
+            "server/h7-api/tests/inner.rs": f'#![cfg(any(target_os = "android",),)]\n// {MARK} P-GIT-01\n#[test]\nfn t() {{}}\n',
+            "server/h7-api/tests/attr.rs": f'// {MARK} P-GIT-01\n#[cfg_attr(test, cfg(any()))]\n#[test]\nfn t() {{}}\n',
+            "server/h7-api/tests/attr_mod.rs": f'#[cfg_attr(unix, cfg_attr(test, cfg(any())), allow(dead_code))]\n'
+                                               f'#[cfg_attr(windows, cfg(any()))]\nmod m {{\n    // {MARK} P-GIT-01\n'
+                                               "    #[test]\n    fn t() {}\n}\n",
+            "server/h7-api/tests/attr_file.rs": f'#![cfg_attr(test, cfg(any()))]\n// {MARK} P-GIT-01\n#[test]\nfn t() {{}}\n',
+            "server/h7-api/tests/attr_ignore.rs": f'// {MARK} P-GIT-01\n#[cfg_attr(all(), allow(x), ignore)]\n'
+                                                  "#[test]\nfn t() {}\n",
         }
         self.assertEqual(self.repo(files=files, cases=False).tests(), {})
         files = {
@@ -506,9 +561,11 @@ class FindTestsTest(RepoCase):
             "server/h7-api/tests/mac.rs": f'#![cfg(unix)]\n// {MARK} P-GIT-01\n#[cfg(target_os = "macos")]\n#[test]\nfn t() {{}}\n',
             "server/h7-api/tests/slow.rs": f'// {MARK} P-GIT-02\n#[cfg_attr(feature = "slow", ignore)]\n#[test]\nfn t() {{}}\n',
             "server/h7-api/tests/default.rs": f'#![cfg(feature = "default")]\n// {MARK} P-SAVER-01\n#[test]\nfn t() {{}}\n',
+            "server/h7-api/tests/comma.rs": f'// {MARK} P-GIT-01\n#[cfg(any(unix, target_has_atomic = "128"),)]\n'
+                                            '#[cfg_attr(windows, cfg(any()))]\n#[cfg_attr(test, cfg(all()))]\n#[test]\nfn t() {}\n',
         }
         self.assertEqual(self.repo(files=files, cases=False).tests(), {
-            "P-GIT-01": ["server/h7-api/tests/mac.rs"],
+            "P-GIT-01": ["server/h7-api/tests/comma.rs", "server/h7-api/tests/mac.rs"],
             "P-GIT-02": ["server/h7-api/tests/slow.rs"],
             "P-SAVER-01": ["server/h7-api/tests/default.rs"],
         })
@@ -559,6 +616,21 @@ class FindTestsTest(RepoCase):
         }
         found = self.repo(files=files, cases=False).tests()
         self.assertEqual(found, {"P-SAVER-01": ["server/h7-server/tests/deep/testkit_util.rs"]})
+        # The name of an inline test module, and the modules around it,
+        # are part of the test name.
+        files = {
+            "server/h7-core/Cargo.toml": manifest,
+            "server/h7-core/src/lib.rs": "mod run;\n",
+            "server/h7-core/src/run.rs": '#[cfg(test)]\nmod testkit_cases {\n    #[cfg(feature = "testkit")]\n'
+                                         f'    // {MARK} P-GIT-01\n    #[test]\n    fn t() {{}}\n}}\n'
+                                         'mod testkit {\n    #[cfg(test)]\n    mod cases {\n'
+                                         f'        // {MARK} P-GIT-02\n        #[cfg(feature = "testkit")]\n'
+                                         "        #[test]\n        fn t() {}\n    }\n}\n"
+                                         '#[cfg(test)]\nmod other {\n    #[cfg(feature = "testkit")]\n'
+                                         f'    // {MARK} P-SAVER-01\n    #[test]\n    fn t() {{}}\n}}\n',
+        }
+        found = self.repo(files=files, cases=False).tests()
+        self.assertEqual(found, {"P-GIT-01": ["server/h7-core/src/run.rs"], "P-GIT-02": ["server/h7-core/src/run.rs"]})
 
     def test_the_testkit_run_matches_ci(self):
         ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
@@ -686,6 +758,40 @@ class FindTestsTest(RepoCase):
             "P-GIT-01": ["server/h7-api/lib/api.rs"],
             "P-GIT-02": ["server/h7-api/e2e/run.rs"],
         })
+
+    def test_cargo_builds_only_the_targets_its_rules_select(self):
+        # autotests = false finds no tests/ files; required-features off,
+        # harness = false and test = false build no test cases.
+        case = f"// {MARK} P-GIT-01\n#[test]\nfn t() {{}}\n"
+        unit = f"#[cfg(test)]\nmod t {{\n    // {MARK} P-GIT-01\n    #[test]\n    fn t() {{}}\n}}\n"
+        files = {
+            "server/h7-api/Cargo.toml": '[package]\nname = "x"\nautotests = false\n',
+            "server/h7-api/tests/a.rs": case,
+            "server/h7-core/Cargo.toml": CRATE + '\n[features]\nslow = []\n\n[[test]]\nname = "a"\n'
+                                         'required-features = ["slow"]\n\n[[test]]\nname = "b"\nharness = false\n\n'
+                                         '[[bin]]\nname = "tool"\nrequired-features = ["slow"]\n\n'
+                                         '[[bin]]\nname = "fuzz"\ntest = false\n\n[lib]\ntest = false\n',
+            "server/h7-core/tests/a.rs": case,
+            "server/h7-core/tests/b/main.rs": case,
+            "server/h7-core/src/bin/tool.rs": unit,
+            "server/h7-core/src/bin/fuzz/main.rs": unit,
+            "server/h7-core/src/lib.rs": unit,
+            "server/h7-server/Cargo.toml": '[package]\nname = "x"\nautobins = false\nautolib = false\n',
+            "server/h7-server/src/main.rs": unit,
+            "server/h7-server/src/lib.rs": unit,
+        }
+        self.assertEqual(self.repo(files=files, cases=False).tests(), {})
+        # A [[test]] table names a file autotests would not find, and a
+        # required feature that is on (by default) builds it.
+        files = {
+            "server/h7-api/Cargo.toml": '[package]\nname = "x"\nautotests = false\n\n[[test]]\nname = "a"\n',
+            "server/h7-api/tests/a.rs": case,
+            "server/h7-core/Cargo.toml": CRATE + '\n[features]\ndefault = ["slow"]\nslow = []\n\n[[test]]\n'
+                                         'name = "a"\nrequired-features = ["slow"]\n',
+            "server/h7-core/tests/a.rs": case,
+        }
+        self.assertEqual(self.repo(files=files, cases=False).tests(),
+                         {"P-GIT-01": ["server/h7-api/tests/a.rs", "server/h7-core/tests/a.rs"]})
 
     def test_a_module_file_holds_its_modules_in_its_own_folder(self):
         # Only a crate root and mod.rs keep their modules beside them; a
@@ -1030,12 +1136,36 @@ class CheckPrTest(RepoCase):
         problems, _ = coverage.check_pr(head.ledger(), head.tests(), "", ["plugin-registry/saver/init.luau"],
                                         base=base)
         self.assertEqual(problems, [])
+        # Its last v1 path too (an open area may not: test_an_area_needs_v1_paths).
+        head = self.repo(done.replace('v1 = ["plugin-registry/saver/"]', "v1 = []"), files)
+        problems, _ = coverage.check_pr(head.ledger(), head.tests(), "", ["plugin-registry/saver/init.luau"],
+                                        base=base)
+        self.assertEqual(problems, [])
         # Its done rows stay, or a later pull request could drop their
         # tests (spec §22.1, the M10.2 gate).
         head = self.repo(done.replace('v1 = ["plugin-registry/saver/"]', 'v1 = ["plugins/saver/"]')
                          .split('[[rows]]\nid = "P-SAVER-01"')[0], files)
         problems, _ = coverage.check_pr(head.ledger(), head.tests(), "", [], base=base)
         self.assertEqual(problems, ["P-SAVER-01: dropped, but the base branch's ledger has it (rows are never removed)"])
+
+    def test_a_done_row_stays_done_with_its_prs(self):
+        # P-GIT-01 is done in the base (pull request 5). Reopening it, or
+        # dropping 5 from its prs, would let its test go.
+        base = self.repo(GIT_01_DONE, files=GIT_01_TEST).ledger()
+        reopened = self.repo(LEDGER)
+        problems, _ = coverage.check_pr(reopened.ledger(), reopened.tests(), "", [], base=base, pr=7)
+        self.assertEqual(problems, ["P-GIT-01: done in the base branch, but not here (a done row stays done)",
+                                    "P-GIT-01: drops pull requests 5 from prs, which the base branch's ledger lists"])
+        # A branch merge may not either.
+        problems, _ = coverage.check_pr(reopened.ledger(), reopened.tests(), "", [], base=base, pr=7, merge=True)
+        self.assertIn("P-GIT-01: done in the base branch, but not here (a done row stays done)", problems)
+        moved = self.repo(GIT_01_DONE.replace("prs = [5]", "prs = [7]"), files=GIT_01_TEST)
+        problems, _ = coverage.check_pr(moved.ledger(), moved.tests(), "", [], base=base, pr=7)
+        self.assertEqual(problems, ["P-GIT-01: drops pull requests 5 from prs, which the base branch's ledger lists"])
+        # Adding a pull request to its prs is fine.
+        more = self.repo(GIT_01_DONE.replace("prs = [5]", "prs = [5, 7]"), files=GIT_01_TEST)
+        problems, _ = coverage.check_pr(more.ledger(), more.tests(), "Parity: P-GIT-01", [], base=base, pr=7)
+        self.assertEqual(problems, [])
 
     def test_a_rename_into_another_area_counts_as_deleting_it(self):
         # fork is done; git is not.
@@ -1321,7 +1451,7 @@ class MainTest(RepoCase):
             with self.subTest(diff=bad), self.assertRaises(coverage.DiffError):
                 coverage.read_name_status(repo.root / "diff")
 
-    def workflow_step(self, root, event, pr_list="", pr="", ref="staging", base_ref=""):
+    def workflow_step(self, root, event, pr_list="", pr="", ref="staging", base_ref="", before=""):
         """Runs parity.yml's step in `root` (a git repository with an
         `origin`) as GitHub would for `event`, with a stand-in gh that
         lists `pr_list` as the branch's open pull request: (exit code,
@@ -1349,7 +1479,7 @@ class MainTest(RepoCase):
         for name in ("python3", "gh"):
             (tools / name).chmod(0o755)
         env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("GIT_", "GITHUB_"))}
-        env.update(RUNNER_TEMP=str(tools), GH_TOKEN="x", REPO="o/r", OWNER="o", EVENT=event, PR=pr,
+        env.update(RUNNER_TEMP=str(tools), GH_TOKEN="x", REPO="o/r", OWNER="o", EVENT=event, PR=pr, BEFORE=before,
                    HEAD_REF=ref, BASE_REF=base_ref, SAME_REPO="true", PR_LIST=pr_list, GIT_CONFIG_NOSYSTEM="1",
                    GIT_CONFIG_GLOBAL=str(tools / "gitconfig"))
         (tools / "gitconfig").write_text("", encoding="utf-8")
@@ -1396,9 +1526,17 @@ class MainTest(RepoCase):
         code, out = self.workflow_step(clone, "workflow_dispatch", ref="release/v1")
         self.assertEqual(code, 0, out)
         self.assertIn("checking the ledger only", out)
-        # A push diffs HEAD^1..HEAD.
+        # A push diffs the commit before it with HEAD: every commit of
+        # a rebase merge, not just the last.
+        before = run("rev-parse", "origin/master").stdout.decode().strip()
+        code, out = self.workflow_step(clone, "push", before=before)
+        self.assertEqual(code, 1, out)
+        self.assertIn("plugin-registry/git/init.lua: deletes v1 code of area git", out)
+        code, out = self.workflow_step(clone, "push", before=run("rev-parse", "HEAD^1").stdout.decode().strip())
+        self.assertEqual(code, 0, out)
+        # With no commit before it (a new branch), HEAD^1..HEAD.
         run("reset", "-q", "--hard", "HEAD^1")
-        code, out = self.workflow_step(clone, "push")
+        code, out = self.workflow_step(clone, "push", before="0" * 40)
         self.assertEqual(code, 1, out)
         self.assertIn("plugin-registry/git/init.lua: deletes v1 code of area git", out)
         run("reset", "-q", "--hard", "HEAD^1")
