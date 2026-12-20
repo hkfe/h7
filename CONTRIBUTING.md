@@ -285,7 +285,7 @@ Rust tests run only for the crates a change touches and the crates that
 depend on them (`.github/scripts/affected.py`); a change to
 `h7-protocol`, `fake-claude`, the workspace `Cargo.toml` or `Cargo.lock`
 tests them all. The TUI always runs all its tests: they are fast.
-| docs, `*.md`, `site/`, `packaging/` and the rest of `NO_JOB` in `changes.py` | none (`changes`, `parity` and `ci` only); every other path must plan a job (`tools/test_changes.py` checks) |
+| docs, `*.md`, `site/`, `packaging/` and the rest of `NO_JOB` in `changes.py` | none (`changes` and `ci` only); every other path must plan a job (`tools/test_changes.py` checks) |
 
 Pushes to `staging` and `master`, the merge queue, a manual run
 (*Run workflow*) and the `ci:full` label run everything, the build too;
@@ -301,13 +301,14 @@ requests that change `scripts/build*`, `tools/h7up/`, `install.py`,
 *Run workflow* with another `from` tag. It is not required and not part
 of `ci`: if your change touches those paths, check that it is green.
 
-The `parity` job runs on every change. It checks the parity ledger
+*Parity* (`.github/workflows/parity.yml`) runs on every change, and its
+`parity` check is required next to `ci`. It checks the parity ledger
 (`qa/parity/`): the rows a pull request ticks with `Parity:` lines in its
 description must be done in the ledger, with a test and the pull
 request's number, every row it marks done must be ticked, and v1 plugin
 code may be deleted (or renamed away) only once its area's rows are
-done. Editing the description starts a new CI run. `qa/parity/README.md`
-has the details.
+done. Editing the description starts a new Parity run (seconds), not a
+new CI run. `qa/parity/README.md` has the details.
 
 Reports:
 

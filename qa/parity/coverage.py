@@ -28,24 +28,33 @@ library only.
 
 A test names a row in a comment line: `-- parity: P-GIT-01` (Luau),
 `// parity: ...` (Rust, TypeScript) or `# parity: ...` (Python, TOML).
-Only files that a test runner runs count:
-- Luau: `tests/*.spec.luau` (the plugin test runner, `h7-server
-  plugin-test`, runs a plugin's tests/ folder, not its subfolders);
+Only files that a CI job runs count (ci.yml; tools/test_parity.py checks
+that the two agree):
+- Luau: `plugin-registry/<plugin>/tests/*.spec.luau` (the luau job runs
+  each plugin's tests/ folder, not its subfolders, with `h7-server
+  plugin-test`);
 - TypeScript and JavaScript: `*.test.*`, `*_test.*`, `*.spec.*` and
-  `*_spec.*` (bun test);
-- Python: `test*.py` (unittest);
-- TOML: the scenarios CI runs with h7-qa (the qa job in ci.yml):
+  `*_spec.*` under clients/tui/ (bun test);
+- Python: the files `python -m unittest discover` finds in the folders
+  the python job gives it, with its pattern (packages only below them);
+- TOML: the scenarios CI runs with h7-qa (the qa job):
   protocol/conformance/ and qa/scenarios/smoke/;
-- Rust: a crate's tests/ folder, the `#[cfg(test)] mod name { }` blocks
-  of its other files, and the files of `#[cfg(test)] mod name;`.
+- Rust, in a workspace crate: `tests/*.rs` and `tests/*/main.rs` and the
+  modules they declare, the `#[cfg(test)] mod name { }` blocks of its
+  other files, and the files of `#[cfg(test)] mod name;`.
+The file (or Rust test module) must also hold a test case: `#[test]`,
+`def test...` in a TestCase class, `test(` or `it(`, or `it(` in Luau.
 A marker inside a string (a Python triple-quoted string, a TypeScript
-template, a Luau `[[ ]]` string, a TOML multiline string) does not count.
+template or regular expression, a Luau `[[ ]]` string, a TOML multiline
+string) does not count, nor does a marker whose ids run into other text.
 Problems are printed as GitHub `::error` lines and make the exit code 1.
 A Markdown summary goes to $GITHUB_STEP_SUMMARY when that is set.
 """
 
 import argparse
+import fnmatch
 import os
+import posixpath
 import re
 import sys
 import tomllib
@@ -65,8 +74,26 @@ TEST_SUFFIXES = {".luau", ".rs", ".ts", ".tsx", ".js", ".mjs", ".py", ".toml"}
 SKIP_DIRS = {".git", "target", "target-lanes", "node_modules", "dist", "__pycache__"}
 SKIP_PATHS = {"qa/parity"}
 BUN_TEST = re.compile(r"[._](?:test|spec)\.(?:ts|tsx|js|mjs)$")
+# Where the tui and e2e jobs run bun test.
+BUN_DIRS = ("clients/tui/",)
+# The folders whose plugins' specs the luau job runs.
+PLUGIN_DIRS = ("plugin-registry",)
+# The python job's `unittest discover -s START -p PATTERN` runs (the
+# default pattern is test*.py).
+PY_SUITES = (("tools", "test*.py"), ("devtools/drift", "test_*.py"),
+             ("devtools/docs", "test*.py"), ("devtools/h7-snap", "test_*.py"))
 # The h7-qa scenario folders CI runs (ci.yml, the qa job), searched in full.
 SCENARIOS = ("protocol/conformance/", "qa/scenarios/smoke/")
+# A test case, in code with its strings and comments blanked.
+# Python needs both: a TestCase class and a test method.
+JS_CASE = (re.compile(r"(?<![\w.$])(?:test|it)(?:\.\w+)*\s*\("),)
+CASES = {
+    ".rs": (re.compile(r"#\[\s*(?:\w+::)*test\b"),),
+    ".py": (re.compile(r"^[ \t]*class[ \t]+\w+[ \t]*\([^)]*TestCase[^)]*\)", re.MULTILINE),
+            re.compile(r"^[ \t]+(?:async[ \t]+)?def[ \t]+test", re.MULTILINE)),
+    ".luau": (re.compile(r"(?<![\w.])(?:\w+\.)?it\s*\("),),
+    ".ts": JS_CASE, ".tsx": JS_CASE, ".js": JS_CASE, ".mjs": JS_CASE,
+}
 # Rust: a `mod name {` (an inline module) or `mod name;` (a module in a
 # file) item and the attributes before it (`#[cfg(test)]`, `#[path]`).
 RUST_MOD = re.compile(r"((?:#\[[^\]]*\]\s*)*)(?:pub(?:\([^)]*\))?\s+)?\bmod\s+(\w+)\s*([{;])")
@@ -75,9 +102,10 @@ RUST_PATH_ATTR = re.compile(r'#\[path\s*=\s*"([^"]*)"\s*\]')
 RUST_CHAR = re.compile(r"b?'(?:[^'\\\n]|\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]{1,6}\}|.))'")
 RUST_RAW_STRING = re.compile(r'[bc]?r(#*)"')
 # A comment line: only whitespace before the comment, so a marker inside
-# a string or after code does not count.
-MARKER = re.compile(r"^[ \t]*(?:--|//|#)[ \t]*parity:[ \t]*(P-[A-Z]+-\d+(?:[ \t]*,[ \t]*P-[A-Z]+-\d+)*)",
-                    re.MULTILINE)
+# a string or after code does not count. The ids end at a space or the
+# end of the line, so `P-GIT-01-typo` names nothing.
+MARKER = re.compile(r"^[ \t]*(?:--|//|#)[ \t]*parity:[ \t]*(P-[A-Z]+-\d+(?:[ \t]*,[ \t]*P-[A-Z]+-\d+)*)"
+                    r"(?=[ \t]|$)", re.MULTILINE)
 PARITY_LINE = re.compile(r"^\s*Parity:(.*)$")
 
 
@@ -92,28 +120,84 @@ def load_ledger(root=ROOT):
 
 
 def norm_path(path):
-    """A repository path with `/` separators and no leading `./`."""
-    path = path.strip().lstrip("\ufeff").replace("\\", "/")
+    """A path someone wrote (the ledger, a file of paths) as a repository
+    path: `/` separators and no leading `./`. Paths from git -z are used
+    as they are."""
+    path = path.lstrip("\ufeff").replace("\\", "/")
     while path.startswith("./"):
         path = path[2:]
     return path
 
 
-def is_test_file(rel, crates=()):
-    """Whether a runner runs a file as a test, by its path alone (relative,
-    `/` separators). `crates` are the folders of the Rust packages; the
-    files of `#[cfg(test)] mod name;` are found by rust_test_files."""
+def join_path(folder, path):
+    """`folder/path` with `.` and `..` resolved (a `#[path]` attribute)."""
+    return posixpath.normpath(f"{folder}/{path}" if folder else path)
+
+
+def workspace_crates(root):
+    """The folders of the Cargo workspace's crates (`.` for a root
+    package): the members of the root Cargo.toml, less its exclude."""
+    root = Path(root)
+    try:
+        manifest = tomllib.loads(read_text(root / "Cargo.toml"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+        return set()
+    workspace = manifest.get("workspace") or {}
+    crates = {"."} if "package" in manifest else set()
+    for member in workspace.get("members") or []:
+        member = norm_path(member).rstrip("/")
+        if any(c in member for c in "*?["):
+            crates |= {p.relative_to(root).as_posix() for p in root.glob(member) if (p / "Cargo.toml").is_file()}
+        else:
+            crates.add(member)
+    return crates - {norm_path(p).rstrip("/") for p in workspace.get("exclude") or []}
+
+
+def crate_of(rel, crates):
+    """The innermost crate folder that holds a file, or None."""
+    owners = [c for c in crates if c == "." or rel.startswith(f"{c}/")]
+    return max(owners, key=lambda c: 0 if c == "." else len(c), default=None)
+
+
+def python_runs(rel, packages=()):
+    """Whether one of the python job's unittest discover runs loads a file.
+    Below its start folder, discover enters packages only: `packages` are
+    the folders that hold an __init__.py."""
+    folder, _, name = rel.rpartition("/")
+    if not name[:-3].isidentifier():
+        return False
+    for start, pattern in PY_SUITES:
+        if not fnmatch.fnmatchcase(name, pattern) or not (folder == start or folder.startswith(f"{start}/")):
+            continue
+        parts = folder[len(start):].strip("/").split("/") if folder != start else []
+        if all(f"{start}/{'/'.join(parts[:k + 1])}" in packages for k in range(len(parts))):
+            return True
+    return False
+
+
+def is_test_file(rel, crates=(), packages=()):
+    """Whether a CI job runs a file as a test, by its path (relative, `/`
+    separators). `crates` are the workspace's crate folders and `packages`
+    the Python package folders. The modules a Rust test declares are found
+    by rust_test_files."""
     name = rel.rsplit("/", 1)[-1]
+    parts = rel.split("/")
     if name.endswith(".luau"):
-        return name.endswith(".spec.luau") and rel.rsplit("/", 2)[-2:-1] == ["tests"]
+        return (name.endswith(".spec.luau") and len(parts) == 4 and parts[0] in PLUGIN_DIRS
+                and parts[2] == "tests")
     if name.endswith((".ts", ".tsx", ".js", ".mjs")):
-        return bool(BUN_TEST.search(name))
+        return rel.startswith(BUN_DIRS) and bool(BUN_TEST.search(name))
     if name.endswith(".py"):
-        return name.startswith("test")
+        return python_runs(rel, packages)
     if name.endswith(".toml"):
         return rel.startswith(SCENARIOS)
     if name.endswith(".rs"):
-        return any(rel.startswith("tests/" if c == "." else f"{c}/tests/") for c in crates)
+        crate = crate_of(rel, crates)
+        if crate is None:
+            return False
+        inner = (rel if crate == "." else rel[len(crate) + 1:]).split("/")
+        # Cargo's test targets: tests/x.rs and tests/x/main.rs.
+        return inner[0] == "tests" and (len(inner) == 2 or (len(inner) == 3 and inner[2] == "main.rs"))
     return False
 
 
@@ -213,10 +297,49 @@ def _js_comment_end(text, i):
     return None
 
 
+# A `/` after one of these (or a keyword below, or nothing) starts a
+# regular expression; after a value it divides.
+JS_REGEX_AFTER = set("(,=:[!&|?{};+-*%~^<>")
+JS_REGEX_WORDS = {"return", "typeof", "case", "do", "else", "in", "instanceof", "new", "void",
+                  "delete", "throw", "yield", "await", "of"}
+
+
+def _js_regex_end(text, i):
+    """The end of a regular expression literal at i, or None when the `/`
+    there divides."""
+    j = i - 1
+    while j >= 0 and text[j] in " \t\r\n":
+        j -= 1
+    if j >= 1 and text[j] in "+-" and text[j - 1] == text[j]:
+        return None
+    if j >= 0 and text[j] not in JS_REGEX_AFTER:
+        k = j
+        while k >= 0 and (text[k].isalnum() or text[k] in "_$"):
+            k -= 1
+        if text[k + 1:j + 1] not in JS_REGEX_WORDS:
+            return None
+    i, n, in_class = i + 1, len(text), False
+    while i < n and text[i] != "\n":
+        c = text[i]
+        if c == "\\":
+            i += 2
+            continue
+        if in_class:
+            in_class = c != "]"
+        elif c == "[":
+            in_class = True
+        elif c == "/":
+            return i + 1
+        i += 1
+    return min(i, n)
+
+
 def _js_string_end(text, i):
     c = text[i]
     if c in "'\"":
         return _quoted_end(text, i + 1, c)
+    if c == "/":
+        return _js_regex_end(text, i)
     if c != "`":
         return None
     i, n = i + 1, len(text)
@@ -291,25 +414,31 @@ SCANNERS = {
 }
 
 
-def mask_strings(text, suffix):
+def mask_strings(text, suffix, comments=False):
     """A Python, TOML, Luau or JavaScript file with its strings blanked
-    (same length, newlines kept) and its comments kept, so a marker line
-    inside a multiline string does not count."""
+    (same length, newlines kept), and its comments too when `comments`,
+    so a marker line inside a multiline string does not count."""
     comment_end, string_end = SCANNERS[suffix]
     out = list(text)
+
+    def blank(a, b):
+        for k in range(a, b):
+            if out[k] != "\n":
+                out[k] = " "
+
     i, n = 0, len(text)
     while i < n:
         end = comment_end(text, i)
         if end is not None:
+            if comments:
+                blank(i, end)
             i = end
             continue
         end = string_end(text, i)
         if end is None:
             i += 1
             continue
-        for k in range(i, end):
-            if out[k] != "\n":
-                out[k] = " "
+        blank(i, end)
         i = end
     return "".join(out)
 
@@ -347,13 +476,6 @@ def rust_test_blocks(text, masked=None):
     return [m["body"] for m in rust_mods(text, masked) if m["inline"] and m["test"] and not m["outer_test"]]
 
 
-def rust_test_modules(text):
-    """The `#[cfg(test)] mod name { ... }` blocks of a Rust file, joined,
-    with their strings blanked."""
-    code = rust_mask(text, comments=False)
-    return "\n".join(code[a:b] for a, b in rust_test_blocks(text))
-
-
 def rust_mod_dir(rel):
     """The folder of the files of a Rust file's `mod name;` modules."""
     folder, _, name = rel.rpartition("/")
@@ -370,21 +492,26 @@ def rust_mod_file(rel, item, files):
     if path:
         # Relative to the file's folder, or inside inline modules to theirs.
         folder = inline if item["path"] else rel.rpartition("/")[0]
-        candidates = [norm_path(f"{folder}/{path.group(1)}" if folder else path.group(1))]
+        candidates = [join_path(folder, norm_path(path.group(1)))]
     else:
         prefix = f"{inline}/" if inline else ""
         candidates = [f"{prefix}{item['name']}.rs", f"{prefix}{item['name']}/mod.rs"]
     return next((c for c in candidates if c in files), None)
 
 
-def rust_test_files(sources):
+def rust_test_files(sources, crates=()):
     """The Rust files that are test modules: those of `#[cfg(test)] mod
-    name;` (also inside a test module), and of every `mod name;` in such a
-    file. `sources` maps paths to text."""
+    name;` (also inside a test module), of every `mod name;` in a test
+    target (tests/x.rs), and of every `mod name;` in such a file.
+    `sources` maps paths to text; only files of `crates` count."""
     found = set()
     pending = []
     for rel, text in sources.items():
-        if "cfg" in text and "test" in text:
+        if crate_of(rel, crates) is None:
+            continue
+        if is_test_file(rel, crates):
+            pending += [(rel, m) for m in rust_mods(text) if not m["inline"]]
+        elif "cfg" in text and "test" in text:
             pending += [(rel, m) for m in rust_mods(text) if not m["inline"] and m["test"]]
     while pending:
         rel, item = pending.pop()
@@ -396,17 +523,33 @@ def rust_test_files(sources):
     return found
 
 
-def test_text(rel, text, crates=(), rust_tests=()):
-    """The part of a file whose markers count: all of a test file, the
-    test modules of another Rust file, else nothing. Strings are blanked,
-    so a marker line inside one does not count."""
+def test_parts(rel, text, crates=(), rust_tests=(), packages=()):
+    """[(text, code)]: the parts of a file whose markers count, each with
+    its strings blanked (so a marker line inside one does not count) and
+    again as code, with its comments blanked too. All of a test file;
+    each test module of another Rust file of a crate, outside its tests/
+    folder; else none."""
     if rel.endswith(".rs"):
+        crate = crate_of(rel, crates)
+        if crate is None:
+            return []
         if is_test_file(rel, crates) or rel in rust_tests:
-            return rust_mask(text, comments=False)
-        return rust_test_modules(text)
-    if not is_test_file(rel, crates):
-        return ""
-    return mask_strings(text, "." + rel.rsplit(".", 1)[-1])
+            return [(rust_mask(text, comments=False), rust_mask(text))]
+        if (rel if crate == "." else rel[len(crate) + 1:]).startswith("tests/"):
+            return []  # not a test target, nor a module of one
+        code = rust_mask(text)
+        keep = rust_mask(text, comments=False)
+        return [(keep[a:b], code[a:b]) for a, b in rust_test_blocks(text, code)]
+    if not is_test_file(rel, crates, packages):
+        return []
+    suffix = "." + rel.rsplit(".", 1)[-1]
+    return [(mask_strings(text, suffix), mask_strings(text, suffix, comments=True))]
+
+
+def has_cases(rel, code):
+    """Whether a test file's code (strings and comments blanked) holds a
+    test case. A scenario is one."""
+    return all(case.search(code) for case in CASES.get("." + rel.rsplit(".", 1)[-1], ()))
 
 
 def find_tests(root=ROOT):
@@ -414,21 +557,18 @@ def find_tests(root=ROOT):
     to root with `/` separators."""
     root = Path(root)
     sources = {}
-    crates = set()
+    packages = set()
+    crates = workspace_crates(root)
     for dirpath, dirnames, filenames in os.walk(root):
         rel_dir = Path(dirpath).relative_to(root).as_posix()
         dirnames[:] = sorted(
             d for d in dirnames
             if d not in SKIP_DIRS and (d if rel_dir == "." else f"{rel_dir}/{d}") not in SKIP_PATHS
         )
+        if "__init__.py" in filenames:
+            packages.add(rel_dir)
         for name in sorted(filenames):
             path = Path(dirpath) / name
-            if name == "Cargo.toml":
-                try:
-                    if "[package]" in read_text(path):
-                        crates.add(rel_dir)
-                except (UnicodeDecodeError, OSError):
-                    pass
             if path.suffix not in TEST_SUFFIXES:
                 continue
             try:
@@ -437,16 +577,19 @@ def find_tests(root=ROOT):
                 continue
             if path.suffix == ".rs" or "parity:" in text:
                 sources[path.relative_to(root).as_posix()] = text
-    rust_tests = rust_test_files({rel: text for rel, text in sources.items() if rel.endswith(".rs")})
+    rust_tests = rust_test_files({rel: text for rel, text in sources.items() if rel.endswith(".rs")}, crates)
     found = {}
     for rel, text in sources.items():
         if "parity:" not in text:
             continue
-        for match in MARKER.finditer(test_text(rel, text, crates, rust_tests)):
-            for rid in re.split(r"\s*,\s*", match.group(1)):
-                paths = found.setdefault(rid, [])
-                if rel not in paths:
-                    paths.append(rel)
+        for counted, code in test_parts(rel, text, crates, rust_tests, packages):
+            if not has_cases(rel, code):
+                continue
+            for match in MARKER.finditer(counted):
+                for rid in re.split(r"\s*,\s*", match.group(1)):
+                    paths = found.setdefault(rid, [])
+                    if rel not in paths:
+                        paths.append(rel)
     return found
 
 
@@ -537,13 +680,13 @@ def deletions(removed, renamed, areas):
     """[(path, area)]: each removed path under an area's v1 paths, and the
     old path of each rename that leaves an area's v1 paths. A move within
     one area's v1 paths (plugin-registry/git/ to plugins/git/ once both are
-    listed) is not a deletion; a move into another area's is."""
+    listed) is not a deletion; a move into another area's is. Paths are
+    repository paths, as git gives them (read_lines and read_renames
+    normalize what people write)."""
     out = []
     for path in removed:
-        path = norm_path(path)
         out += [(path, name) for name, prefixes in areas.items() if under(path, prefixes)]
     for old, new in renamed:
-        old, new = norm_path(old), norm_path(new)
         out += [(old, name) for name, prefixes in areas.items()
                 if under(old, prefixes) and not under(new, prefixes)]
     return out
@@ -654,19 +797,23 @@ def read_renames(path):
 
 
 def read_name_status(path):
-    """(removed, [(old, new)]) from `git diff --name-status -z -M` output."""
-    words = read_text(path).split("\0")
+    """(removed, [(old, new)]) from `git diff --name-status -z -M` output,
+    with each path exactly as git gives it."""
+    # Bytes: no newline translation, and a name that is not UTF-8 still
+    # reads (its odd bytes kept as surrogates).
+    with open(path, "rb") as f:
+        words = f.read().decode("utf-8", "surrogateescape").split("\0")
     removed, renamed = [], []
     i = 0
     while i < len(words) and words[i]:
         status = words[i]
         if status[:1] in "RC":
             if status[0] == "R":
-                renamed.append((norm_path(words[i + 1]), norm_path(words[i + 2])))
+                renamed.append((words[i + 1], words[i + 2]))
             i += 3
         else:
             if status == "D":
-                removed.append(norm_path(words[i + 1]))
+                removed.append(words[i + 1])
             i += 2
     return removed, renamed
 

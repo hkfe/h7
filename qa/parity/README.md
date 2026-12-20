@@ -10,20 +10,31 @@ Rows marked `new = true` are v2 behaviour that v1 does not have.
 1. Write an automated test for the row and name it in a comment line:
    `-- parity: P-GIT-01` (Luau), `// parity: P-GIT-01` (Rust, TypeScript)
    or `# parity: P-GIT-01` (Python, TOML). One comment may list several
-   ids, separated by commas. A marker inside a string (a multiline
-   string, a template) does not count. Only comment lines in files that
-   a test runner runs count:
-   - Luau: `tests/*.spec.luau` (the plugin test runner, which runs a
-     plugin's `tests/` folder but not its subfolders);
+   ids, separated by commas, and ends at a space or the end of the line
+   (`P-GIT-01-x` names nothing). A marker inside a string (a multiline
+   string, a template, a regular expression) does not count. Only
+   comment lines in files that a CI job runs count:
+   - Luau: `plugin-registry/<plugin>/tests/*.spec.luau` (the luau job
+     runs each plugin's `tests/` folder, not its subfolders, with
+     `h7-server plugin-test`);
    - TypeScript and JavaScript: `*.test.*`, `*_test.*`, `*.spec.*` and
-     `*_spec.*` (bun test);
-   - Python: `test*.py` (unittest);
+     `*_spec.*` under `clients/tui/` (bun test);
+   - Python: the files the python job's `unittest discover` runs find
+     (`tools/`, `devtools/drift/`, `devtools/docs/`,
+     `devtools/h7-snap/`, with their patterns; below the start folder,
+     packages only);
    - TOML: the scenarios CI runs with h7-qa: `protocol/conformance/`
      and `qa/scenarios/smoke/`;
-   - Rust: a crate's `tests/` folder, the `#[cfg(test)] mod name { }`
+   - Rust, in a workspace crate: `tests/*.rs` and `tests/*/main.rs`
+     with the modules they declare, the `#[cfg(test)] mod name { }`
      blocks of its other files, and the file of a
      `#[cfg(test)] mod name;` (such as `backend_tests.rs`), with the
      modules it declares.
+
+   The file (or Rust test module) must also hold a test case: `#[test]`
+   (Rust), a `def test...` method of a TestCase class (Python),
+   `test(` or `it(`
+   (TypeScript) or `it(` (Luau). A comment alone is not a test.
 2. In `ledger.toml`, set the row's `status = "done"` and add the pull
    request's number to `prs`.
 3. Add a line to the pull request's description:
@@ -31,8 +42,8 @@ Rows marked `new = true` are v2 behaviour that v1 does not have.
 
 ## The gate
 
-The `parity` job in `.github/workflows/ci.yml` runs
-`coverage.py` on every change:
+The `parity` check (`.github/workflows/parity.yml`, required next to
+`ci`) runs `coverage.py` on every change:
 
 - The ledger must be well formed, and every `done` row needs a pull
   request and a test.
@@ -54,9 +65,9 @@ The `parity` job in `.github/workflows/ci.yml` runs
   its `v1` paths or one of its rows.
 - Deletions and renames come from `git diff` against the base branch.
 
-The job reads the description when it starts. CI runs on `edited`
-events too, so editing the description starts a new run, and the
-required `ci` check waits for it.
+The job reads the description when it starts. Parity runs on `edited`
+events too, so editing the description starts a new Parity run (not a
+new CI run), and the `parity` check waits for it.
 
 Locally:
 

@@ -19,9 +19,6 @@ on:
   push:
     branches: [staging, master]
   pull_request:
-    # `edited`: the parity job reads the description, so a new description
-    # (or base branch) gets a new run, and `ci` waits for it.
-    types: [opened, synchronize, reopened, edited]
   merge_group:
   workflow_dispatch:
 
@@ -599,62 +596,6 @@ jobs:
       - name: Run actionlint
         run: ./actionlint -color
 
-  # The parity ledger (qa/parity, spec §22.1). Every run checks the ledger.
-  # A pull request's `Parity:` lines tick rows, which must be done in the
-  # ledger with its number in prs, and it may delete (or rename away) an
-  # area's v1 code only once the area's rows are done. The base branch's
-  # ledger counts too, so dropping a v1 path or a row does not get past it.
-  # It runs on every change: it takes seconds, and a deletion or a Parity
-  # line can come with any path. Editing the description starts a new run
-  # (`edited` above), which cancels the old one. A branch merge (v2 into
-  # staging, a release or back-merge) brings rows other pull requests
-  # ticked, so it skips the tick rules (--merge); the rest still holds.
-  parity:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      pull-requests: read
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          # The merge commit and its parents: HEAD^1 is the base branch.
-          fetch-depth: 2
-      - name: Ledger
-        if: github.event_name != 'pull_request'
-        run: python3 qa/parity/coverage.py check
-      - name: Parity lines and deleted v1 code
-        if: github.event_name == 'pull_request'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          PR: ${{ github.event.pull_request.number }}
-          HEAD_REF: ${{ github.head_ref }}
-          # A fork's branch may be called anything.
-          SAME_REPO: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
-        run: |
-          set -euo pipefail
-          dir="$RUNNER_TEMP"
-          merge=()
-          if [ "$SAME_REPO" = true ]; then
-            case "$HEAD_REF" in
-              v2 | staging | master | release/* | back-merge/*) merge=(--merge) ;;
-            esac
-          fi
-          gh api "repos/$REPO/pulls/$PR" --jq '.body // ""' > "$dir/body"
-          # Deletions and renames from git, not the files API (which stops
-          # at 3,000 files); -z keeps odd paths unquoted. Past git's rename
-          # limit a rename shows as a deletion, which fails closed.
-          git diff --name-status -z -M --diff-filter=DR HEAD^1 HEAD > "$dir/diff"
-          # The base branch's ledger; empty while the base has none.
-          if git cat-file -e "HEAD^1:qa/parity/ledger.toml" 2>/dev/null; then
-            git show "HEAD^1:qa/parity/ledger.toml" > "$dir/base-ledger.toml"
-          else
-            : > "$dir/base-ledger.toml"
-          fi
-          python3 qa/parity/coverage.py pr --body "$dir/body" --diff "$dir/diff" \
-            --base-ledger "$dir/base-ledger.toml" --pr "$PR" "${merge[@]}"
-
   # The plugin registry and the install handler: the index is up to date,
   # names are unique, dependencies resolve without cycles
   # (scripts/registry.py check), and the handler's tests pass.
@@ -689,7 +630,8 @@ jobs:
       - name: Install handler and dispatch bot tests
         run: python -m unittest discover -s tools -v
 
-  # Every registry Luau file loads in the server's test harness.
+  # Every registry Luau file loads in the server's test harness, and each
+  # plugin's specs pass.
   luau:
     needs: changes
     if: needs.changes.outputs.luau == 'true'
@@ -707,6 +649,30 @@ jobs:
           save-if: false
       - name: Every registry plugin loads
         run: cargo test --locked -p h7-server --test registry
+      # Each plugin's tests/*.spec.luau (the parity gate counts markers in
+      # these files only: qa/parity/coverage.py, PLUGIN_DIRS). The runner
+      # fails a spec that registers no test case.
+      - name: Plugin specs
+        env:
+          H7_HOME: ${{ runner.temp }}/h7-home
+        run: |
+          set -euo pipefail
+          plugins=()
+          for dir in plugin-registry/*/; do
+            if compgen -G "${dir}tests/*.spec.luau" > /dev/null; then
+              plugins+=("${dir%/}")
+            fi
+          done
+          if [ "${#plugins[@]}" -eq 0 ]; then
+            echo "No plugin has specs."
+            exit 0
+          fi
+          cargo build --locked -p h7-server
+          for dir in "${plugins[@]}"; do
+            echo "::group::$dir"
+            target/debug/h7-server plugin-test "$dir"
+            echo "::endgroup::"
+          done
 
   # The release archives for every target (build.yml): on pull requests only
   # when a build input changed or it is labelled `build` or `preview`
@@ -814,7 +780,7 @@ jobs:
   # a job skipped as irrelevant counts as passed, a cancelled one fails.
   ci:
     name: ci
-    needs: [changes, rust, tui, e2e, qa, snap, python, actionlint, parity, index, luau, build, coverage, report]
+    needs: [changes, rust, tui, e2e, qa, snap, python, actionlint, index, luau, build, coverage, report]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
