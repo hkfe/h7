@@ -249,6 +249,43 @@ fn fix_formats_before_the_check() {
 }
 
 #[test]
+fn fix_leaves_linked_src_and_tests_folders_alone() {
+    let root = tempfile::tempdir().unwrap();
+    let home = home(root.path());
+    let dir = new::create("demo", root.path(), Features::default(), &home).unwrap();
+    let outside = root.path().join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("init.luau"), "").unwrap();
+    fs::write(outside.join("demo.spec.luau"), "").unwrap();
+    for folder in ["src", "tests"] {
+        fs::remove_dir_all(dir.join(folder)).unwrap();
+        #[cfg(unix)]
+        let made = std::os::unix::fs::symlink(&outside, dir.join(folder)).is_ok();
+        #[cfg(windows)]
+        let made = std::os::windows::fs::symlink_dir(&outside, dir.join(folder)).is_ok();
+        if !made {
+            // Windows without the right to make links.
+            return;
+        }
+    }
+    let fake = Fake::default();
+    let checked = check::check(&dir, &home, &fake, true);
+    let ran = fake.ran.borrow();
+    let given: Vec<&String> = ran.iter().flat_map(|r| &r.args).collect();
+    assert!(
+        !given
+            .iter()
+            .any(|a| a.contains(".luau") && !a.contains("--definitions")),
+        "{given:#?}"
+    );
+    let shown: Vec<String> = checked.problems.iter().map(|p| p.to_string()).collect();
+    assert!(
+        shown.iter().any(|m| m.contains("src is a link")),
+        "{shown:#?}"
+    );
+}
+
+#[test]
 fn a_schema_2_plugin_gets_no_luau_tools() {
     let root = tempfile::tempdir().unwrap();
     let home = home(root.path());
@@ -314,10 +351,7 @@ fn the_editor_settings_point_luau_lsp_at_the_homes_types() {
         .collect();
     assert_eq!(
         defs,
-        [
-            home.join("types").join("h7.d.luau").to_string_lossy(),
-            home.join("types").join("h7-test.d.luau").to_string_lossy(),
-        ]
+        [home.join("types").join("h7-test.d.luau").to_string_lossy()]
     );
     assert_eq!(json["luau-lsp.require.mode"], "relativeToFile");
     let (_, luaurc) = files.iter().find(|(rel, _)| rel == ".luaurc").unwrap();

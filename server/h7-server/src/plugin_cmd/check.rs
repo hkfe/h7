@@ -321,9 +321,13 @@ fn definitions(name: &str, path: &Path) -> OsString {
     arg
 }
 
-/// The plain files in `dir` whose names end in `suffix`, sorted. Links
-/// are left out; the layout check reports them.
+/// The plain files in `dir` whose names end in `suffix`, sorted. Links,
+/// and every file of a `dir` that is itself a link, are left out; the
+/// layout check reports them.
 fn luau_files(dir: &Path, suffix: &str) -> Vec<PathBuf> {
+    if !std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
+        return Vec::new();
+    }
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };

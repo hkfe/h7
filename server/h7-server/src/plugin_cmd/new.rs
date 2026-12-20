@@ -273,12 +273,14 @@ const CHANGELOG: &str = "# Changelog\n\n## 0.1.0\n\n- First version.\n";
 
 const LUAURC: &str = "{\n  \"languageMode\": \"strict\"\n}\n";
 
-/// luau-lsp's settings for VS Code: H7's type bundles from `<home>/types`.
+/// luau-lsp's settings for VS Code: H7's test bundle from `<home>/types`.
+/// It is the main bundle plus the test harness, so it alone covers both
+/// `src/` and `tests/`; loading `h7.d.luau` too would declare every class
+/// twice.
 fn vscode(home: &Path) -> String {
     let types = home.join("types");
     let settings = serde_json::json!({
         "luau-lsp.types.definitionFiles": [
-            types.join("h7.d.luau").to_string_lossy(),
             types.join("h7-test.d.luau").to_string_lossy(),
         ],
         "luau-lsp.require.mode": "relativeToFile",
