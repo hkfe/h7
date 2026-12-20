@@ -51,7 +51,9 @@ const H7_SIDE: [Source; 2] = [Source::H7, Source::Script];
 ///   built-in stands in for Claude's own command on purpose, and the CLI's
 ///   list does not say whether a name is Claude's own or a skill's, so a
 ///   `claude:` name could run Claude's;
-/// - when the name is taken.
+/// - when the name is taken: the row then keeps its name and `runs:
+///   false`, with `sends` set to that same name. Picked, a client sends it
+///   to Claude as typed; typed, the name runs H7's.
 ///
 /// A Claude plugin's command (`tools:lint`) gets one too when a script
 /// takes its exact name. A plugin's command (an installed default one too,
@@ -75,13 +77,19 @@ fn with_claude_names(all: &mut [Command], best: &HashMap<String, u8>) {
         let Some(&first) = best.get(&command.name) else {
             continue;
         };
+        let winner = first == 1 && claude_best.get(&command.name) == Some(&rank(command));
+        if !winner {
+            continue;
+        }
+        // Once: two of Claude's of one rank (folders) get one name.
+        claude_best.remove(&command.name);
         let qualified = format!("{CLAUDE_PREFIX}{}", command.name);
-        let reached = first == 1
-            && claude_best.get(&command.name) == Some(&rank(command))
-            && !taken.contains(&qualified);
-        if reached {
-            // Once: two of Claude's of one rank (folders) get one name.
-            claude_best.remove(&command.name);
+        if taken.contains(&qualified) {
+            // Its `claude:` name is a real command's: the row keeps its
+            // name and does not run when typed, but `sends` its name, so
+            // a client sends it to Claude as typed when it is picked.
+            command.sends = Some(command.name.clone());
+        } else {
             command.sends = Some(std::mem::replace(&mut command.name, qualified));
             command.runs = true;
         }
@@ -358,7 +366,8 @@ mod tests {
             summary(&all),
             [
                 ("usage", Source::Script, true, None),
-                ("usage", Source::Claude, false, None),
+                // Picked, it is sent to Claude as typed.
+                ("usage", Source::Claude, false, Some("usage")),
                 ("claude:usage", Source::Plugin, true, None),
             ]
         );

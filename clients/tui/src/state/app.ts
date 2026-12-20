@@ -17,10 +17,10 @@ import { type ListView, adopt, move as moveList } from "../ui/list"
 import { type FormView, adoptForm, formKey, formPaste } from "../ui/form"
 import { running, toolVerb } from "../view/tools"
 import { folds, type Item, Transcript } from "../view/transcript"
-import { GROUPS, filter, origin, parseCommand, query, toClaude } from "./menu"
+import { GROUPS, filter, origin, parseCommand, query, renamed, toClaude } from "./menu"
 import { Picker, chatPicker } from "./picker"
 import { type ApprovalAnswer, approvalOptions } from "../ui/cards"
-import { exactAt, grouped } from "../ui/menu"
+import { exactAt, exactOnly, grouped } from "../ui/menu"
 import { Questions, type Step } from "./questions"
 
 /** A subagent's own event, as `agent_event` carries it. */
@@ -213,6 +213,8 @@ export class App {
   menuSelected = 0
   /** From an older server: a Claude command picked in the `/` menu over a plugin's of the same name, sent to Claude as typed. */
   private pickedForClaude: string | undefined
+  /** The command list came from a server with `commands.claude` (see `claudePicks`). */
+  private namedList = false
   /** The text before the cursor when Esc closed the `@` list: it stays closed until that changes. */
   private mentionClosed: string | undefined
   private readonly clipboard: () => Promise<Uint8Array | undefined>
@@ -1036,6 +1038,9 @@ export class App {
 
   async refreshCommands() {
     const sessionId = this.session?.session_id
+    // What the list means hangs on the server that gives it, not the one
+    // connected to when a row is picked (none while the link is down).
+    const named = this.server.caps.includes("commands.claude")
     try {
       const { commands } = await this.server.request({
         type: "commands.list",
@@ -1048,11 +1053,18 @@ export class App {
       // the `@` list's highlight is not the menu's to move.
       const before = this.menu()
       const held = before?.[Math.min(this.menuSelected, before.length - 1)]
+      if (named !== this.namedList) this.pickedForClaude = undefined
       this.commands = commands
+      this.namedList = named
       const after = this.menu()
       if (after) {
         const at = held ? after.findIndex((c) => sameCommand(c, held)) : -1
-        this.menuSelected = at >= 0 ? at : this.menuStart()
+        // The row gone, another is highlighted only if it is named exactly
+        // what is typed: Enter would put a longer name in place of it.
+        // With none, Enter sends what is typed.
+        if (at >= 0) this.menuSelected = at
+        else if (!held) this.menuSelected = this.menuStart()
+        else this.menuSelected = exactOnly(after, query(this.composer.text()))
       } else if (before) this.menuSelected = 0
       this.changed()
     } catch (error) {
@@ -1389,7 +1401,7 @@ export class App {
         let note = entry.description
         if (entry.detail && origin(entry) !== entry.source) note = `${note} (${entry.detail})`
         if (toClaude(entry, this.commands, this.claudePicks())) note = `${note} (pick it in the / menu to run it)`.trimStart()
-        else if (entry.sends !== undefined) note = `${note} (sends /${entry.sends})`.trimStart()
+        else if (renamed(entry)) note = `${note} (sends /${entry.sends})`.trimStart()
         else if (!entry.runs) note = `${note} (shadowed)`.trimStart()
         lines.push([span("  "), span(`${`/${entry.name}`.padEnd(pad)}  `), span(note, { dim: true })])
       }
@@ -1481,6 +1493,8 @@ export class App {
     }
     if (file) return this.composer.insert(`${mention(file.path, this.session?.cwd || this.cwd)} `)
     this.composer.paste(text)
+    // As typed: a command pasted in full is highlighted, not the first.
+    this.menuSelected = this.menuStart()
   }
 
   /** Ctrl+V or Alt+V: the clipboard's image, as a chip. */
@@ -1523,7 +1537,7 @@ export class App {
 
   /** Keys of the open `@` list. False when the key is not the list's. */
   private mentionKey(key: Key, files: string[]): boolean {
-    const selected = Math.min(this.menuSelected, files.length - 1)
+    const selected = Math.max(0, Math.min(this.menuSelected, files.length - 1))
     if (key.name === "up") this.menuSelected = Math.max(0, selected - 1)
     else if (key.name === "down") this.menuSelected = Math.min(files.length - 1, selected + 1)
     else if (key.name === "tab" || (key.name === "enter" && !key.shift && !key.alt)) {
@@ -1844,12 +1858,13 @@ export class App {
   }
 
   /**
-   * True when the server gives no `claude:` names (one older than
-   * `commands.claude`): a Claude command a plugin's shadows is then
-   * reached by picking its row, which is sent to Claude as typed.
+   * True when the command list came from a server that gives no
+   * `claude:` names (one older than `commands.claude`): a Claude command
+   * a plugin's shadows is then reached by picking its row, which is sent
+   * to Claude as typed.
    */
   claudePicks(): boolean {
-    return !this.server.caps.includes("commands.claude")
+    return !this.namedList
   }
 
   /** Where the `/` menu's highlight starts for what is typed: a command typed in full, else the first. */
@@ -1860,13 +1875,15 @@ export class App {
   /** Keys of the open `/` menu. False when the key is not the menu's. */
   private menuKey(key: Key, entries: Command[]): boolean {
     const selected = Math.min(this.menuSelected, entries.length - 1)
-    const entry = entries[selected]!
+    const entry = entries[selected]
     if (key.name === "up") this.menuSelected = Math.max(0, selected - 1)
     else if (key.name === "down") this.menuSelected = Math.min(entries.length - 1, selected + 1)
     else if (key.name !== "tab" && (key.name !== "enter" || key.shift || key.alt)) {
       if (key.name === "escape") this.composer.clear()
       else return false
     }
+    // No row highlighted (see `refreshCommands`): Enter sends what is typed.
+    else if (!entry) return key.name === "tab"
     // An older server's Claude row under a plugin's: picked, it goes to Claude as typed.
     else if (toClaude(entry, this.commands, this.claudePicks())) {
       this.pickedForClaude = entry.name
@@ -2130,7 +2147,7 @@ export class App {
     // Claude row picked over a plugin's. Another `/claude:name` asks
     // `command.run` first, which leaves it to the server's send.
     const toSend =
-      parsed?.name === this.pickedForClaude || this.commands.some((c) => c.name === parsed?.name && c.sends !== undefined)
+      parsed?.name === this.pickedForClaude || this.commands.some((c) => c.name === parsed?.name && renamed(c))
     const command = toSend ? undefined : parsed
     this.pickedForClaude = undefined
     // The working line shows at once, before the server says the turn started.
@@ -2163,6 +2180,9 @@ export class App {
         await this.failed("could not send", error, session.session_id)
         if (this.composer.isEmpty()) {
           this.composer.restore(draft)
+          // Sent again, it runs the command named as typed, not the first
+          // in the menu.
+          this.menuSelected = this.menuStart()
           this.changed()
         }
       }

@@ -2,6 +2,8 @@
 # shadows the /compact the CLI reported. A client with the capability
 # gets Claude's as /claude:compact, which runs and sends /compact; a
 # client without it gets the list as before, Claude's row not running.
+# A send of /claude:compact reaches Claude as /compact; /claude:plugin
+# (H7's built-in) is refused.
 name = "commands-claude"
 fake_claude = "slash_command.jsonl"
 clients = ["a", "b"]
@@ -55,5 +57,21 @@ expect = { type = "ok", result = { commands = { "$all" = [
   { name = "compact", source = "claude", runs = false },
 ] } } }
 
+# Sent by its claude: name, Claude gets /compact.
+[[step]]
+client = "a"
+send = { type = "session.send", session_id = "$sid", text = "/claude:compact now" }
+expect = { type = "ok" }
+
+[[step]]
+client = "a"
+expect = { type = "event", session_id = "$sid", event = { kind = "user", text = "/compact now" } }
+
+# An H7 built-in stands in for Claude's: its claude: name is refused.
+[[step]]
+client = "a"
+send = { type = "session.send", session_id = "$sid", text = "/claude:plugin" }
+expect = { type = "error", code = "bad_request" }
+
 [assert]
-never = [{ type = "error" }]
+never = [{ type = "error", code = "internal" }]

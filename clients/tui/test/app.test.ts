@@ -1239,3 +1239,134 @@ test("when the scripts reload, the commands are listed again", async () => {
   w.server.ui({ kind: "keys", bindings: [] }, w.app.session!.session_id)
   await waitFor(() => w.app.commands.some((c) => c.name === "celebrate"), "the new command")
 })
+
+// Two claude: rows, one name the start of the other: in the menu the
+// longer one comes first (the user's group is before the project's).
+const prefixed = (extra: Partial<typeof demo> = {}) => ({
+  ...demo,
+  ...extra,
+  commands: [
+    { name: "claude:deploy", description: "The user's", source: "user" as const, runs: true, sends: "deploy" },
+    { name: "claude:dep", description: "The project's", source: "project" as const, runs: true, sends: "dep" },
+  ] as Command[],
+})
+
+test("a claude: name that did not send is sent again as typed, not as the first row", async () => {
+  const script = prefixed({ refuseSend: ["/claude:dep"] })
+  w = await world(script)
+  await waitFor(() => w.app.commands.length > 0, "the commands")
+  type(w.app, "/claude:dep")
+  press(w.app, "enter")
+  await waitFor(() => w.app.composer.text() === "/claude:dep", "the text back in the input")
+  expect(w.app.menu()![w.app.menuSelected]!.name).toBe("claude:dep")
+  script.refuseSend = []
+  press(w.app, "enter")
+  await waitFor(() => sent(w, "session.send").length === 2, "the second send")
+  expect(sent(w, "session.send").map((m) => ("text" in m ? m.text : undefined))).toEqual(["/claude:dep", "/claude:dep"])
+})
+
+test("a command pasted in full is highlighted, not the first row", async () => {
+  w = await world(prefixed())
+  await waitFor(() => w.app.commands.length > 0, "the commands")
+  w.app.pasted("/claude:dep")
+  expect(w.app.menu()![w.app.menuSelected]!.name).toBe("claude:dep")
+})
+
+test("while the link is down, the list keeps the meaning it came with: a shadowed row is not picked", async () => {
+  w = await world({
+    ...demo,
+    commands: [{ name: "status", description: "Claude's status", source: "user", runs: false }],
+  })
+  await waitFor(() => w.app.commands.length > 0, "the commands")
+  // Down: the link grants nothing, but the list is still the new server's.
+  Object.assign(w.client, { caps: [] })
+  expect(w.app.claudePicks()).toBe(false)
+  type(w.app, "/status")
+  press(w.app, "down")
+  press(w.app, "tab")
+  expect(w.app.toastText()).toContain("shadowed")
+  expect(w.app.composer.text()).toBe("/status")
+})
+
+// A script's /review is gone: Claude's /claude:review is /review again,
+// and no longer matches what is typed.
+test("a new list without the highlighted row keeps what is typed: Enter does not pick a longer name", async () => {
+  const script = {
+    ...demo,
+    commands: [
+      { name: "claude:review", description: "Review", source: "project", runs: true, sends: "review" },
+      { name: "claude:review-all", description: "Review all", source: "project", runs: true, sends: "review-all" },
+    ] as Command[],
+  }
+  w = await world(script)
+  await waitFor(() => w.app.commands.length > 0, "the commands")
+  type(w.app, "/claude:review")
+  expect(w.app.menu()![w.app.menuSelected]!.name).toBe("claude:review")
+  script.commands = [
+    { name: "review", description: "Review", source: "project", runs: true },
+    { name: "claude:review-all", description: "Review all", source: "project", runs: true, sends: "review-all" },
+  ]
+  await w.app.refreshCommands()
+  expect(w.app.menu()!.map((c) => c.name)).toEqual(["claude:review-all"])
+  // No row highlighted: Tab completes nothing, Enter sends what is typed.
+  press(w.app, "tab")
+  expect(w.app.composer.text()).toBe("/claude:review")
+  press(w.app, "enter")
+  await waitFor(() => sent(w, "session.send").length === 1, "the send")
+  expect(sent(w, "session.send")[0]).toMatchObject({ text: "/claude:review" })
+})
+
+// The server could not name Claude's /status claude:status (a real
+// command has that name): it marks the row to be picked, as typed.
+test("Claude's row whose claude: name is taken is reached by picking it", async () => {
+  w = await world({
+    ...demo,
+    commands: [
+      { name: "status", description: "Claude's status", source: "claude", runs: false, sends: "status" },
+      { name: "claude:status", description: "A skill", source: "skill", runs: true },
+    ],
+  })
+  await waitFor(() => w.app.commands.length > 0, "the commands")
+  expect(w.app.claudePicks()).toBe(false)
+  type(w.app, "/status")
+  press(w.app, "down")
+  expect(w.app.menu()![w.app.menuSelected]!.source).toBe("claude")
+  press(w.app, "enter")
+  await waitFor(() => sent(w, "session.send").length === 1, "the send")
+  expect(sent(w, "session.send")[0]).toMatchObject({ text: "/status" })
+  expect(sent(w, "command.run")).toEqual([])
+  // Typed, the name runs the plugin's.
+  type(w.app, "/status")
+  press(w.app, "enter")
+  await waitFor(() => sent(w, "command.run").length === 1, "the command")
+  expect(sent(w, "command.run")[0]).toMatchObject({ name: "status" })
+})
+
+test("the server sends Claude a claude: name as /name, and refuses a built-in's", async () => {
+  w = await world(shadowedStatus)
+  await waitFor(() => w.app.commands.length > 0, "the commands")
+  type(w.app, "/claude:status now")
+  press(w.app, "enter")
+  await waitFor(() => w.app.transcript.items.some((i) => i.kind === "user"), "the message")
+  expect(w.app.transcript.items.find((i) => i.kind === "user")).toEqual({ kind: "user", text: "/status now" })
+  await waitFor(idle(w), "the turn")
+  type(w.app, "/claude:help")
+  press(w.app, "enter")
+  await waitFor(() => hasText(w.app, "stands in for Claude's"), "the refusal")
+  expect(w.app.composer.text()).toBe("/claude:help")
+})
+
+test("in a narrow window a long tag gives way: the highlighted name stays", async () => {
+  w = await world({
+    ...demo,
+    commands: [
+      { name: "claude:security-review", description: "Review", source: "skill", detail: "project", runs: true, sends: "security-review" },
+    ],
+  })
+  await waitFor(() => w.app.commands.length > 0, "the commands")
+  type(w.app, "/claude:sec")
+  const rows = frameText(screen(w.app, 40, 24))
+  const row = rows.find((r) => r.includes("▌"))
+  expect(row).toContain("/claude:security-review")
+  expect(row).toContain("sends /")
+})

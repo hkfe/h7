@@ -4,7 +4,9 @@
 // whose name one of H7's takes is listed by the server as `/claude:name`
 // (with `sends`): picked or typed, the server sends `/name` to Claude, so
 // the row picked is the one that runs. A row that does not run is not
-// picked. An older server (without `commands.claude`) gives no such
+// picked, but for Claude's when its `claude:` name is a real command's:
+// the server marks it (`sends` its own name), and picked, it goes to
+// Claude as typed. An older server (without `commands.claude`) gives no such
 // names: there a Claude command a plugin's shadows is picked in the menu
 // and goes to Claude as typed, as before.
 
@@ -22,20 +24,29 @@ export function origin(command: Command): string {
 const H7_SIDE: Command["source"][] = ["h7", "script"]
 
 /**
- * From an older server only (`picks`): true for a Claude command whose
- * name a plugin's command takes. Typed, the name runs the plugin's;
- * picked in the menu, it is sent to Claude as typed, where it runs. H7's
- * own commands are not counted: they stand in for Claude's on purpose.
+ * True for a Claude command a plugin's takes the name of, reached by
+ * picking its row: typed, the name runs the plugin's; picked in the menu,
+ * it is sent to Claude as typed, where it runs. From a server with
+ * `commands.claude`, the row the server marks so (its `claude:` name is a
+ * real command's: `sends` is its own name). From an older server
+ * (`picks`), any such Claude row. H7's own commands are not counted: they
+ * stand in for Claude's on purpose.
  */
 export function toClaude(command: Command, all: Command[], picks: boolean): boolean {
-  if (!picks || command.runs || H7_SIDE.includes(command.source)) return false
-  return all.some((c) => c.runs && c.name === command.name && c.source === "script")
+  if (command.runs || H7_SIDE.includes(command.source)) return false
+  if (command.sends !== undefined) return command.sends === command.name
+  return picks && all.some((c) => c.runs && c.name === command.name && c.source === "script")
+}
+
+/** True for a row whose `claude:` name the server sends Claude as `sends`. */
+export function renamed(command: Command): boolean {
+  return command.sends !== undefined && command.sends !== command.name
 }
 
 /** The tag at the right of a menu row: the origin, and for a shared name whether this one runs. */
 export function tag(command: Command, all: Command[], picks = false): string {
   if (toClaude(command, all, picks)) return `${origin(command)} · pick to run`
-  if (command.sends !== undefined) return `${origin(command)} · sends /${command.sends}`
+  if (renamed(command)) return `${origin(command)} · sends /${command.sends}`
   if (!command.runs) return `${origin(command)} · shadowed`
   const shared = all.filter((c) => c.name === command.name).length > 1
   return shared ? `${origin(command)} · runs` : origin(command)

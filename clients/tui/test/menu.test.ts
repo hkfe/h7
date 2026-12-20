@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 
 import { BUILTINS } from "../mock/server"
 import { filter, parseCommand, query, tag, toClaude } from "../src/state/menu"
-import { exactAt, grouped } from "../src/ui/menu"
+import { exactAt, fitTag, grouped } from "../src/ui/menu"
 import type { Command } from "../src/protocol"
 
 const command = (name: string, source: Command["source"], extra: Partial<Command> = {}): Command => ({
@@ -114,4 +114,21 @@ test("a name typed in full is highlighted first, even after a longer one or in a
   expect(foo.map((c) => c.name)).toEqual(["foo-bar", "foo"])
   expect(exactAt(foo, "FOO")).toBe(1)
   expect(exactAt(foo, "fo")).toBe(0)
+})
+
+test("a tag too wide for the row gives way to the name", () => {
+  const full = "skill · project · sends /security-review"
+  expect(fitTag(full, 60)).toBe(full)
+  expect(fitTag(full, 20)).toBe("sends /security-rev…")
+  expect(fitTag(full, 0)).toBe("")
+})
+
+test("a server's row marked to be picked is picked, whether or not the server is older", () => {
+  const all = [
+    command("usage", "script"),
+    command("usage", "claude", { runs: false, sends: "usage" }),
+    command("claude:usage", "skill"),
+  ]
+  expect(all.map((c) => toClaude(c, all, false))).toEqual([false, true, false])
+  expect(all.map((c) => tag(c, all))).toEqual(["script · runs", "claude · pick to run", "skill"])
 })

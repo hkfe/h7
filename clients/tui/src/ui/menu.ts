@@ -48,6 +48,20 @@ export function exactAt(entries: Command[] | undefined, typed: string | undefine
   return at < 0 ? 0 : at
 }
 
+/** `full` in `room` columns: when too wide, its last part (`sends /x`, `runs`), cut to fit. */
+export function fitTag(full: string, room: number): string {
+  if (width(full) <= room) return full
+  if (room <= 0) return ""
+  const at = full.lastIndexOf(" · ")
+  return cutTo(at < 0 ? full : full.slice(at + 3), room)
+}
+
+/** The command named exactly what is typed, or -1: none is highlighted. */
+export function exactOnly(entries: Command[], typed: string | undefined): number {
+  const q = typed?.toLowerCase()
+  return entries.findIndex((c) => c.name.toLowerCase() === q)
+}
+
 /** `name` with the typed part underlined in the accent. */
 function nameSpans(name: string, typed: string, style: Style, on: boolean): Line {
   const at = typed ? name.toLowerCase().indexOf(typed.toLowerCase(), 1) : -1
@@ -110,7 +124,8 @@ export function menuRows(app: App, entries: Command[], columns: number, rows = M
     const name = `/${entry.name}`
     const row: Line = [span(" "), span(on ? "▌" : " ", { fg: "accent" }), span("   "), ...nameSpans(name, typed, on ? { fg: "accent", bold: true } : T1, on)]
     const pad = Math.max(2, 18 - width(name))
-    const right = tag(entry, app.commands, app.claudePicks())
+    // The tag gives way before the name: the name and the marker are never clipped.
+    const right = fitTag(tag(entry, app.commands, app.claudePicks()), columns - 2 - (5 + width(name) + 1))
     const room = Math.max(0, columns - 5 - width(name) - pad - width(right) - 4)
     row.push(span(" ".repeat(pad)), span(cutTo(entry.description, room), on ? T0 : T3))
     out.push(rightAt(row, [span(right, on ? { fg: sourceColor(entry.source) } : T4)], columns - 2))
@@ -131,7 +146,7 @@ export function menuRows(app: App, entries: Command[], columns: number, rows = M
  */
 export function mentionRows(app: App, files: string[], columns: number, rows = MENU_ROWS): Line[] {
   const typed = /@([^\s"]*)$/.exec(app.composer.beforeCursor())?.[1] ?? ""
-  const selected = Math.min(app.menuSelected, files.length - 1)
+  const selected = Math.max(0, Math.min(app.menuSelected, files.length - 1))
   const k = Math.max(1, Math.min(rows, files.length))
   const top = Math.max(0, Math.min(selected - k + 1, files.length - k))
   const count = ` ${files.length}${files.length >= 50 ? "+" : ""} file${files.length === 1 ? "" : "s"} `

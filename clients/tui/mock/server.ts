@@ -28,6 +28,8 @@ export interface Script {
   busy?: string[]
   /** How long `command.run` takes to answer, in ms. */
   runDelay?: number
+  /** Messages whose `session.send` is refused (`bad_request`), as typed. */
+  refuseSend?: string[]
   /** Capabilities left out, as a server older than them. */
   without?: string[]
   turns: Turn[]
@@ -48,6 +50,20 @@ export const BUILTINS: Command[] = [
   { name: "status", description: "Toggle a footer segment", source: "script", detail: "demo.luau", runs: true },
   { name: "panel", description: "Toggle a panel", source: "script", detail: "demo.luau", runs: true },
 ]
+
+/**
+ * As h7-server's `session.send` for a client with `commands.claude`:
+ * `/claude:name rest` goes to Claude as `/name rest`, unless `claude:name`
+ * is a real command; an H7 built-in's name is refused.
+ */
+export function claudeText(text: string, commands: Command[]): string | { error: string } {
+  const name = /^\/(claude:\S*)/.exec(text)?.[1]
+  if (name === undefined) return text
+  const claude = name.slice("claude:".length)
+  if (claude === "" || commands.some((c) => c.name === name && c.sends === undefined)) return text
+  if (commands.some((c) => c.source === "h7" && c.name === claude)) return { error: `/${name}: H7's /${claude} stands in for Claude's, which is not sent` }
+  return `/${claude}${text.slice(1 + name.length)}`
+}
 
 interface Session {
   info: SessionInfo
@@ -297,16 +313,20 @@ export class MockServer {
         for (const x of s.clients) if (x !== c) this.write(x, { type: "event", session_id: m.session_id, seq: s.seq, event: ended })
         return this.tell([], [m.session_id])
       }
-      case "session.send":
+      case "session.send": {
         if (!needSession()) return
+        const text = c.caps?.includes("commands.claude") ? claudeText(m.text, [...BUILTINS, ...(this.script.commands ?? [])]) : m.text
+        if (typeof text !== "string") return this.error(c, m.id, "bad_request", text.error)
+        if (this.script.refuseSend?.includes(m.text)) return this.error(c, m.id, "bad_request", "refused")
         this.ok(c, m.id)
         // As the server does: a message sent during a turn waits for it to end.
         if (session!.info.busy) {
-          session!.queued.push(m.text)
+          session!.queued.push(text)
           this.emit(session!, { kind: "notice", text: "Queued: this message is sent when the current turn ends.", level: "info" })
           return
         }
-        return this.runTurn(session!, m.text)
+        return this.runTurn(session!, text)
+      }
       case "session.approve":
       case "session.answer": {
         if (!needSession()) return

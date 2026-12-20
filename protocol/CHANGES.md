@@ -99,7 +99,10 @@ client declares (`protocol/rust/src/caps.rs`).
   client without it, protocol 6 included, never gets a form.
 - Capability `commands.claude`: when a plugin's command shadows a
   Claude command, `commands.list` lists Claude's as `claude:<name>`, with
-  `sends` (the name Claude gets) on the row. `session.send` of
+  `sends` (the name Claude gets) on the row. When `claude:<name>` is a
+  real command's, Claude's row keeps `<name>`, `runs: false`, with
+  `sends` the same name: picked, the client sends it as typed (a
+  `session.send` of `/<name>`, no `command.run`). `session.send` of
   `/claude:<name> ...` goes to Claude as `/<name> ...`, resolved when it
   is sent, unless `claude:<name>` is a real command (a skill of that
   name). Any name but a built-in's is sent, with a row or not
