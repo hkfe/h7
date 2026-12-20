@@ -2044,6 +2044,11 @@ export class App {
   private interrupt() {
     const session = this.session
     if (!session) return
+    // The request could not go: idle there is nothing to say, busy says why.
+    if (this.reconnecting) {
+      if (session.busy) this.showToast("Reconnecting to h7-server: stop it once it is back")
+      return
+    }
     this.server
       .request({ type: "session.interrupt", session_id: session.session_id })
       .catch((error) => this.failed("could not interrupt", error, session.session_id))
