@@ -67,6 +67,11 @@ export class Link {
     return this.client?.serverVersion ?? ""
   }
 
+  /** The capabilities the server connected to granted; none while down. */
+  get caps(): string[] {
+    return this.client?.caps ?? []
+  }
+
   /** The epoch of the server connected to; 0 while down. */
   get epoch(): number {
     return this.client?.serverEpoch ?? 0

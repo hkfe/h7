@@ -342,8 +342,12 @@ export class MockServer {
       }
       case "sessions.list":
         return this.ok(c, m.id, { sessions: [...this.sessions.values()].map((s) => s.info) })
-      case "commands.list":
-        return this.ok(c, m.id, { commands: [...BUILTINS, ...(this.script.commands ?? [])] })
+      case "commands.list": {
+        const commands = [...BUILTINS, ...(this.script.commands ?? [])]
+        if (c.caps?.includes("commands.claude")) return this.ok(c, m.id, { commands })
+        // As h7-server without commands.claude: Claude's row keeps its own name and does not run.
+        return this.ok(c, m.id, { commands: commands.map(({ sends, ...row }) => (sends === undefined ? row : { ...row, name: sends, runs: false })) })
+      }
       case "command.run":
         if (this.script.runDelay) await sleep(this.script.runDelay)
         if (this.script.busy?.includes(m.name)) return this.error(c, m.id, "busy", `/${m.name} got no answer from the plugins in time; try again`)

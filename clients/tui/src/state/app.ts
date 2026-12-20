@@ -66,12 +66,16 @@ export interface Selection {
   copy(text: string): boolean
 }
 
-/** What the app needs of the server connection. */
-/** The same row of the command list, in another list. */
+/**
+ * The same row of the command list, in another list. A row is matched by
+ * what it sends, not its name: shadowing can rename Claude's `/review` to
+ * `/claude:review` from one list to the next.
+ */
 function sameCommand(a: Command, b: Command): boolean {
-  return a.name === b.name && a.source === b.source && a.detail === b.detail
+  return (a.sends ?? a.name) === (b.sends ?? b.name) && a.source === b.source && a.detail === b.detail
 }
 
+/** What the app needs of the server connection. */
 export interface Server {
   /** `attached` takes a session reply as soon as it is read, before what follows it on the wire. */
   request<R extends Request>(request: R, attached?: Attached): Promise<Results[R["type"]]>
@@ -81,8 +85,8 @@ export interface Server {
   onChats?(handler: (message: ChatsChangedMessage) => void): void
   /** Every session the server holds, as they come, change and go. */
   onSessions?(handler: (message: SessionsChangedMessage) => void): void
-  /** The capabilities the server granted; older or fake servers may not say. */
-  readonly caps?: string[]
+  /** The capabilities the server granted; none from an older server. */
+  readonly caps: string[]
 }
 
 /** `at` is when the card came. */
@@ -1845,7 +1849,7 @@ export class App {
    * reached by picking its row, which is sent to Claude as typed.
    */
   claudePicks(): boolean {
-    return !(this.server.caps ?? []).includes("commands.claude")
+    return !this.server.caps.includes("commands.claude")
   }
 
   /** Where the `/` menu's highlight starts for what is typed: a command typed in full, else the first. */

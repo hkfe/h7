@@ -4,7 +4,7 @@ import { char, ctrl, key } from "../src/input/key"
 import { frameText, screen } from "../src/ui/screen"
 import { App, GUARD_MS } from "../src/state/app"
 import { approvalOptions } from "../src/ui/cards"
-import type { ClientMessage } from "../src/protocol"
+import type { ClientMessage, Command } from "../src/protocol"
 import { demo, hasReply, hasText, press, type, waitFor, type World, world } from "./helpers"
 
 let w: World
@@ -430,6 +430,26 @@ test("a new command list keeps the highlighted row, though the typed name runs a
   expect(sent(w, "command.run")).toEqual([])
 })
 
+// A script that adds /review renames the project's to /claude:review: the
+// highlight stays on it, not on the script's row that now takes the name.
+test("a new command list keeps the highlighted row when shadowing renames it", async () => {
+  const script = { ...demo, commands: [{ name: "review", description: "Review the diff", source: "project", runs: true }] as Command[] }
+  w = await world(script)
+  await waitFor(() => w.app.commands.length > 0, "the commands")
+  type(w.app, "/review")
+  expect(w.app.menu()![w.app.menuSelected]!.source).toBe("project")
+  script.commands = [
+    { name: "review", description: "A script's review", source: "script", runs: true },
+    { name: "claude:review", description: "Review the diff", source: "project", runs: true, sends: "review" },
+  ]
+  await w.app.refreshCommands()
+  expect(w.app.menu()![w.app.menuSelected]!.name).toBe("claude:review")
+  press(w.app, "enter")
+  await waitFor(() => sent(w, "session.send").length === 1, "the send")
+  expect(sent(w, "session.send")[0]).toMatchObject({ text: "/claude:review" })
+  expect(sent(w, "command.run")).toEqual([])
+})
+
 test("a picked claude: row goes straight to Claude: a message after it does not overtake it", async () => {
   w = await world({ ...shadowedStatus, runDelay: 100 })
   await waitFor(() => w.app.commands.length > 0, "the commands")
@@ -462,6 +482,14 @@ test("from an older server, Claude's row picked under a plugin's goes to Claude 
   await waitFor(() => sent(w, "session.send").length === 1, "the send")
   expect(sent(w, "session.send")[0]).toMatchObject({ text: "/status" })
   expect(sent(w, "command.run")).toEqual([])
+})
+
+test("a client without commands.claude gets Claude's row under its own name, not running", async () => {
+  w = await world({ ...shadowedStatus, without: ["commands.claude"] })
+  await waitFor(() => w.app.commands.length > 0, "the commands")
+  expect(w.app.commands.filter((c) => c.source === "claude")).toEqual([
+    { name: "status", description: "Claude's status", source: "claude", runs: false },
+  ])
 })
 
 test("from an older server, a pick with Tab keeps its arguments, and typing the name again undoes it", async () => {
