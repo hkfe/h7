@@ -98,6 +98,14 @@ pub trait Driver: Send {
         answers: &BTreeMap<String, String>,
     ) -> io::Result<()>;
     fn interrupt(&mut self) -> io::Result<()>;
+    /// Whether this running CLI takes a message mid-turn, where the
+    /// backend's caps allow it ([`Caps::steer`]). Asked of each launch: an
+    /// updated CLI next to an old one answers for itself.
+    ///
+    /// [`Caps::steer`]: crate::Caps::steer
+    fn steers(&self) -> bool {
+        true
+    }
     fn set_model(&mut self, model: &str) -> io::Result<()>;
     fn set_mode(&mut self, mode: &str) -> io::Result<()>;
     /// How long a write may wait for the CLI to read it before the CLI is

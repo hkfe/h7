@@ -3,8 +3,10 @@
 //! proves the CLI takes such a line in the same turn: the drift
 //! recorder's `steer_mid_turn` scenario (`devtools/drift`) records it as
 //! `tests/fixtures/steer.jsonl`, and [`STEER_SINCE`] names the version it
-//! was recorded with. The probe then turns it on for that version and
-//! later ones only.
+//! was recorded with. Its `steer_then_stop` scenario, recorded as
+//! `tests/fixtures/steer_stop.jsonl`, proves a steered turn the user then
+//! denies and stops (No or Esc on the card) still ends once ([`stops`]).
+//! The probe then turns it on for that version and later ones only.
 //!
 //! [`Caps::steer`]: h7_backend::Caps::steer
 
@@ -14,7 +16,8 @@ use h7_backend::Event;
 
 use crate::Parser;
 
-/// The first Claude Code version a reviewed `steer.jsonl` fixture proves
+/// The first Claude Code version reviewed `steer.jsonl` and
+/// `steer_stop.jsonl` fixtures prove
 /// takes a user line in the middle of a turn. `None`: not proven yet, so
 /// no `claude` is steered. It opens every later version too, so once it
 /// is set, `devtools/drift` reads it and reports a `steer_mid_turn`
@@ -76,6 +79,24 @@ pub fn proven(recording: &str) -> bool {
     ends == 1 && !failed && reply.to_lowercase().contains(STEER_MARKER)
 }
 
+/// Whether a recording of the `steer_then_stop` scenario (a steered
+/// line, then the request denied and the turn stopped) has exactly one
+/// turn's end: the steered line starts no turn of its own after the
+/// stop, which H7, waiting for one, would take as the next message's.
+pub fn stops(recording: &str) -> bool {
+    let mut parser = Parser::new();
+    let mut ends = 0;
+    for line in recording.lines() {
+        for event in parser.line(line) {
+            if matches!(event, Event::TurnEnded { .. }) {
+                ends += 1;
+            }
+        }
+        drop(parser.take_replies());
+    }
+    ends == 1
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -118,6 +139,19 @@ mod tests {
         assert!(!proven(&[reply("Done."), result(false)].join("\n")));
         assert!(!proven(&[reply("pineapple"), result(true)].join("\n")));
         assert!(!proven(""));
+    }
+
+    #[test]
+    fn a_stopped_steered_turn_must_end_once() {
+        assert!(stops(&[reply("Stopped."), result(true)].join("\n")));
+        let again = [
+            reply("Stopped."),
+            result(true),
+            reply("pineapple"),
+            result(false),
+        ];
+        assert!(!stops(&again.join("\n")));
+        assert!(!stops(""));
     }
 
     #[test]

@@ -278,7 +278,8 @@ class RecorderCase(unittest.TestCase):
         self.server.write_text(FAKE_SERVER, encoding="utf-8")
         self.out = root / "out" / "2.1.999"
         for patch in (mock.patch.dict(os.environ, H7_HOME=str(root / "home")),
-                      mock.patch.object(drift, "OUT", self.out.parent)):
+                      mock.patch.object(drift, "OUT", self.out.parent),
+                      mock.patch.object(drift, "STEER_QUIET", 0.3)):
             patch.start()
             self.addCleanup(patch.stop)
         os.environ.pop("CI", None)
@@ -410,13 +411,18 @@ print(json.dumps({"type": "result", "subtype": "success"}))
         self.assertNotIn("missing can_use_tool for Read", report)
 
     # The steered line goes in while the turn waits on its first tool
-    # request: before H7's answer, so the turn is still running.
+    # request: before H7's answer, so the turn is still running. The
+    # answer waits until the CLI has been quiet a moment.
     STEERED = FAKE_START + """
+import time
 print(json.dumps({"type": "control_request", "request_id": "r",
                   "request": {"subtype": "can_use_tool", "tool_name": "Bash",
                               "input": {"command": "echo one"}}}), flush=True)
 steered = json.loads(input())
+print(json.dumps({"type": "system", "subtype": "steered"}), flush=True)
+spoke = time.monotonic()
 reply = json.loads(input())
+assert time.monotonic() - spoke >= 0.2, "answered before the CLI was quiet"
 assert steered["type"] == "user" and reply["type"] == "control_response"
 text = "done, " + steered["message"]["content"].split()[-1].strip(".")
 for _ in range(RESULTS):
@@ -432,8 +438,35 @@ for _ in range(RESULTS):
             return self.record("steer_mid_turn")
 
     def test_a_steered_line_answered_in_the_same_turn_proves_steering(self):
-        _, report = self.steer_record(1)
+        status, report = self.steer_record(1)
         self.assertIn("steer: steer_mid_turn: proven", report)
+        self.assertNotIn("inconclusive", report)
+        self.assertNotIn("exited with status", report)
+
+    # Steered, then No and Esc: denied, then stopped. One turn's end
+    # proves the steered line starts no turn of its own.
+    STOPPED = STEERED.split("assert steered")[0] + """
+stop = json.loads(input())
+assert reply["response"]["response"]["behavior"] == "deny"
+assert stop["type"] == "control_request" and stop["request"]["subtype"] == "interrupt"
+for _ in range(RESULTS):
+    print(json.dumps({"type": "result", "subtype": "error_during_execution", "is_error": True,
+                      "usage": {}}), flush=True)
+"""
+
+    def stop_record(self, results):
+        scenario = {"messages": ["run it"], "tools": {"Bash": "deny"},
+                    "steer": "Also end with the word pineapple.", "stop": True}
+        self.claude.write_text(self.STOPPED.replace("RESULTS", str(results)), encoding="utf-8")
+        with mock.patch.object(drift, "load_scenarios", return_value={"steer_then_stop": scenario}):
+            return self.record("steer_then_stop")
+
+    def test_a_steered_turn_denied_and_stopped_must_end_once(self):
+        _, report = self.stop_record(1)
+        self.assertIn("steer: steer_then_stop: proven", report)
+        self.assertNotIn("inconclusive", report)
+        _, report = self.stop_record(2)
+        self.assertIn("steer: steer_then_stop: not proven", report)
 
     def test_a_steered_line_answered_as_a_turn_of_its_own_proves_nothing(self):
         _, report = self.steer_record(2)

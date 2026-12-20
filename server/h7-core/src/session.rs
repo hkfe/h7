@@ -571,8 +571,7 @@ impl Session {
     ///
     /// [`Caps::steer`]: h7_backend::Caps::steer
     pub fn send_queued_now(&self, id: &str, rev: u64) -> Result<(), QueueError> {
-        // Asked first: a probe may run the CLI once, not under the lock.
-        let steers = self.inner.backend.caps().steer;
+        let caps = self.inner.backend.caps().steer;
         // Held from the check to the send: no other window's message
         // starts a turn in between, and this one goes first. The server
         // that stops waits for it (see [`Session::hold_queue`]).
@@ -585,6 +584,7 @@ impl Session {
                 return Err(QueueError::Unsent(closed));
             }
             state.not_sending(id)?;
+            let steers = state.steers(caps);
             if steers && state.steerable() {
                 let item = state.queued.withdraw(id, rev)?;
                 state.queued.resume();
@@ -770,15 +770,16 @@ impl Session {
     ///
     /// [`Caps::steer`]: h7_backend::Caps::steer
     pub fn steer_with(&self, text: &str, images: &[Image]) -> io::Result<()> {
-        // Asked first: a probe may run the CLI once, not under the lock.
-        let steers = self.inner.backend.caps().steer;
+        let caps = self.inner.backend.caps().steer;
         let _transition = self.transition();
-        {
+        let steers = {
             let mut state = self.state();
+            let steers = state.steers(caps);
             if steers && state.steerable() && !state.closed() {
                 return state.steer(text, images, None);
             }
-        }
+            steers
+        };
         let why = match steers {
             true => {
                 "Queued first: a message goes into a turn only while it waits on \
@@ -1671,16 +1672,26 @@ impl State {
         (self.status.busy && self.claude.is_some()) || self.sending_taken
     }
 
-    /// A running turn can take a message now: it waits on an approval
-    /// (shown, or held for the hooks), the one moment the steer fixture
-    /// proves; not a turn the user stopped, nor while a queued message a
-    /// turn's end took waits to go. Steered as Claude writes its reply,
+    /// Whether the running `claude` takes a message mid-turn: the
+    /// backend allows it (`caps`, [`h7_backend::Caps::steer`]) and this
+    /// launch says so ([`Driver::steers`]). Asked of each launch: an old
+    /// and an updated CLI each answer for themselves.
+    fn steers(&self, caps: bool) -> bool {
+        caps && self.claude.as_ref().is_some_and(|c| c.steers())
+    }
+
+    /// A running turn can take a message now: the main agent waits on
+    /// an approval (shown, or held for the hooks), the one moment the
+    /// steer fixtures prove. Not a subagent's request alone, which they
+    /// do not cover; not a turn the user stopped, nor while a queued
+    /// message a turn's end took waits to go. Steered as Claude writes its reply,
     /// the line could end a turn of its own, and the first turn's end
     /// would send the next queued message too early.
     fn steerable(&self) -> bool {
         self.status.busy
             && self.claude.is_some()
-            && (!self.pending.is_empty() || !self.gating.is_empty())
+            && (self.pending.keys().chain(self.gating.keys()))
+                .any(|id| self.agents.for_request(id).is_none())
             && !self.sending_taken
             && !self.interrupted
             && !self.queue_held

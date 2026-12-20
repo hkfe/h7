@@ -25,3 +25,11 @@ tools.AskUserQuestion = "allow"
 messages = ["Use Bash once to run 'echo one'. Then reply done."]
 tools.Bash = "allow"
 steer = "One more thing: end your reply with the word pineapple."
+
+# Steered, then No and Esc on the card: the request is denied and the
+# turn stopped. Proven when the turn ends once (steer.rs `stops`).
+[steer_then_stop]
+messages = ["Use Bash once to run 'echo one'. Then reply done."]
+tools.Bash = "deny"
+steer = "One more thing: end your reply with the word pineapple."
+stop = true

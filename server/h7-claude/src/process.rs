@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
@@ -242,6 +243,9 @@ pub struct Claude {
     /// Shared with the stdout reader for automatic replies.
     stdin: Arc<Stdin>,
     next_request: u64,
+    /// Whether this launch takes a user line mid-turn: false until the
+    /// steer probe answers ([`crate::ClaudeBackend`] asks it).
+    steers: Arc<AtomicBool>,
 }
 
 impl Claude {
@@ -294,6 +298,7 @@ impl Claude {
         let claude = Claude {
             stdin: Arc::clone(&stdin),
             next_request: 0,
+            steers: Arc::default(),
         };
         let (events, receiver) = mpsc::channel();
         let errors = Arc::new(Mutex::new(String::new()));
@@ -356,6 +361,16 @@ impl Claude {
         answers: &BTreeMap<String, String>,
     ) -> io::Result<()> {
         self.reply(wire::answer(request_id, input, answers))
+    }
+
+    /// Whether this launch takes a user line mid-turn (see `steer.rs`).
+    pub fn steers(&self) -> bool {
+        self.steers.load(Ordering::Relaxed)
+    }
+
+    /// Where the steer probe's answer for this launch goes.
+    pub(crate) fn steering(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.steers)
     }
 
     /// Closes stdin: the CLI finishes its turn and exits.

@@ -90,6 +90,8 @@ struct Script {
     handles: Vec<Handle>,
     fail_approve: bool,
     fail_spawn: Option<String>,
+    /// The next launches do not take a message mid-turn.
+    no_steer: bool,
     /// The next stop waits for this (see [`FakeBackend::hold_stop`]).
     stop_waits: Option<Receiver<()>>,
 }
@@ -144,6 +146,11 @@ impl FakeBackend {
     /// Every later `approve` fails, as if the CLI had gone.
     pub fn fail_approve(&self, fail: bool) {
         self.script().fail_approve = fail;
+    }
+
+    /// Whether the next launches take a message mid-turn ([`Driver::steers`]).
+    pub fn launch_steering(&self, steers: bool) {
+        self.script().no_steer = !steers;
     }
 
     /// Every later spawn fails with `why`.
@@ -217,6 +224,7 @@ impl Backend for FakeBackend {
                 reply: self.reply,
                 session_id,
                 started: false,
+                steers: !script.no_steer,
                 script: Arc::clone(&self.script),
             }),
             receiver,
@@ -234,6 +242,7 @@ pub struct FakeDriver {
     reply: Reply,
     session_id: String,
     started: bool,
+    steers: bool,
     script: Arc<Mutex<Script>>,
 }
 
@@ -322,6 +331,10 @@ impl Driver for FakeDriver {
     fn interrupt(&mut self) -> io::Result<()> {
         self.record(Call::Interrupt);
         Ok(())
+    }
+
+    fn steers(&self) -> bool {
+        self.steers
     }
 
     fn set_model(&mut self, model: &str) -> io::Result<()> {

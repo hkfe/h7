@@ -765,6 +765,62 @@ fn a_stopped_turn_is_not_steered() {
     assert_eq!(sends(&handle), ["go", "instead"]);
 }
 
+// Each launch answers for itself: an old CLI and an updated one side by
+// side, one steered, the other not, though both share one backend.
+#[test]
+fn each_launch_says_whether_it_is_steered() {
+    let fake = steering();
+    let (old, new) = (on(&fake, None), on(&fake, None));
+    let (old_events, new_events) = (old.subscribe(), new.subscribe());
+    fake.launch_steering(false);
+    old.send("go").unwrap();
+    fake.launch_steering(true);
+    new.send("go").unwrap();
+    let [old_cli, new_cli] = [0, 1].map(|i| fake.handles()[i].clone());
+    waiting_on_approval(&old_cli, &old_events, "r1");
+    waiting_on_approval(&new_cli, &new_events, "r1");
+    old.steer_with("also the docs", &[]).unwrap();
+    new.steer_with("also the docs", &[]).unwrap();
+    until(
+        &old_events,
+        |e| matches!(e, Event::Notice { text } if text.contains("this CLI cannot")),
+    );
+    assert_eq!(sends(&old_cli), ["go"]);
+    assert_eq!(queued_texts(&old), ["also the docs"]);
+    assert_eq!(sends(&new_cli), ["go", "also the docs"]);
+    assert!(queued_texts(&new).is_empty());
+}
+
+// Only the main agent's request: a subagent's open request alone is not
+// a moment the fixtures prove, so the message waits for the turn's end.
+#[test]
+fn a_subagents_request_alone_is_not_steered() {
+    let fake = steering();
+    let session = on(&fake, None);
+    let events = session.subscribe();
+    session.send("go").unwrap();
+    let handle = fake.handles()[0].clone();
+    handle.emit(Event::ToolCall {
+        id: "t1".into(),
+        name: "Task".into(),
+        input: json!({"description": "look around"}),
+    });
+    handle.emit(Event::ApprovalNeeded {
+        request_id: "sub".into(),
+        tool: "Bash".into(),
+        input: json!({"command": "ls"}),
+        tool_use_id: Some("t1".into()),
+    });
+    until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    session.steer_with("now", &[]).unwrap();
+    assert_eq!(sends(&handle), ["go"]);
+    assert_eq!(queued_texts(&session), ["now"]);
+    // The main agent asks too: now it is steered.
+    waiting_on_approval(&handle, &events, "r1");
+    session.steer_with("also", &[]).unwrap();
+    assert_eq!(sends(&handle), ["go", "also"]);
+}
+
 // "Send now" on a queued message steers it into the running turn too;
 // the others wait for the turn's end as before.
 #[test]
