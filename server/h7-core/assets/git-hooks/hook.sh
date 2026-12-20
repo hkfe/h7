@@ -37,14 +37,19 @@ fi
 case "${2:-}" in
 merge | squash) exit 0 ;;
 esac
+# A merge finished by "git commit" after a conflict comes as "message"
+# (with -m) or with no source: MERGE_HEAD tells.
+git rev-parse -q --verify MERGE_HEAD >/dev/null && exit 0
 first=
 IFS= read -r first <"$1" || true
 case "$first" in
 "fixup! "* | "squash! "* | "amend! "*) exit 0 ;;
 esac
 # A message with no text yet (an editor opens next) stays empty: an
-# unedited one must still abort the commit.
-[ -n "$(git stripspace --strip-comments <"$1")" ] || exit 0
+# unedited one must still abort the commit. With -v the diff below the
+# scissors line is not text.
+[ -n "$(sed '/^. -\{24\} >8 -\{24\}$/,$d' "$1" |
+	git stripspace --strip-comments)" ] || exit 0
 # --no-divider: a "---" line in the body is text, not the end of the
 # message, so the trailer still goes at the end.
 git interpret-trailers --in-place --no-divider --if-exists addIfDifferent \

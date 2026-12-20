@@ -470,6 +470,45 @@ mod tests {
     }
 
     #[test]
+    fn a_conflicted_merge_finished_with_commit_m_gets_none() {
+        let world = World::new();
+        let env = world.thread(COAUTHOR_TRAILER);
+        let file = world.repo.join("f");
+        world.git(None, &["checkout", "-q", "-b", "side"]);
+        fs::write(&file, "side\n").unwrap();
+        world.git(None, &["add", "f"]);
+        world.commit(None, &["-m", "side"]);
+        world.git(None, &["checkout", "-q", "main"]);
+        fs::write(&file, "main\n").unwrap();
+        world.git(None, &["add", "f"]);
+        world.commit(None, &["-m", "main"]);
+        assert!(!world.run(None, &["merge", "-q", "side"]).status.success());
+        fs::write(&file, "both\n").unwrap();
+        world.git(None, &["add", "f"]);
+        world.commit(Some(&env), &["-m", "merged"]);
+        let parents = world.git(None, &["log", "-1", "--format=%P"]);
+        assert_eq!(
+            String::from_utf8_lossy(&parents.stdout)
+                .split_whitespace()
+                .count(),
+            2
+        );
+        assert_eq!(count(&world.message(), COAUTHOR_TRAILER), 0);
+    }
+
+    #[test]
+    fn an_unedited_verbose_commit_still_aborts() {
+        let world = World::new();
+        let mut env = world.thread(COAUTHOR_TRAILER);
+        env.insert("GIT_EDITOR".into(), Some("true".into()));
+        fs::write(world.repo.join("f"), "new\n").unwrap();
+        world.git(None, &["add", "f"]);
+        let out = world.run(Some(&env), &["commit", "-q", "-v"]);
+        assert!(!out.status.success());
+        assert_eq!(world.message().trim(), "first");
+    }
+
+    #[test]
     fn turned_off_or_from_a_plain_shell_there_is_none() {
         let world = World::new();
         // Coauthoring off: core adds no hooks path at all.
