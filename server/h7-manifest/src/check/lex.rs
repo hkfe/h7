@@ -94,12 +94,34 @@ impl Lexer {
                 c if c == quote => break,
                 '\n' => break,
                 '\\' => match self.bump() {
+                    Some('a') => out.push('\u{7}'),
+                    Some('b') => out.push('\u{8}'),
+                    Some('f') => out.push('\u{c}'),
                     Some('n') => out.push('\n'),
+                    Some('r') => out.push('\r'),
                     Some('t') => out.push('\t'),
+                    Some('v') => out.push('\u{b}'),
                     Some('z') => {
                         while self.peek(0).is_some_and(char::is_whitespace) {
                             self.bump();
                         }
+                    }
+                    Some('x') => {
+                        let code = self.digits(16, 2, 0);
+                        out.extend(code.and_then(char::from_u32));
+                    }
+                    Some('u') if self.peek(0) == Some('{') => {
+                        self.bump();
+                        let code = self.digits(16, 8, 0);
+                        if self.peek(0) == Some('}') {
+                            self.bump();
+                        }
+                        out.extend(code.and_then(char::from_u32));
+                    }
+                    Some(d) if d.is_ascii_digit() => {
+                        let first = d.to_digit(10).unwrap_or(0);
+                        let code = self.digits(10, 2, first).unwrap_or(first);
+                        out.extend(char::from_u32(code));
                     }
                     Some(other) => out.push(other),
                     None => break,
@@ -108,6 +130,21 @@ impl Lexer {
             }
         }
         out
+    }
+
+    /// Reads up to `max` more digits in `radix` onto `value`; `None` when
+    /// it read none.
+    fn digits(&mut self, radix: u32, max: u32, mut value: u32) -> Option<u32> {
+        let mut read = 0;
+        while read < max {
+            let Some(d) = self.peek(0).and_then(|c| c.to_digit(radix)) else {
+                break;
+            };
+            value = value.saturating_mul(radix).saturating_add(d);
+            read += 1;
+            self.bump();
+        }
+        (read > 0).then_some(value)
     }
 
     fn interp(&mut self) {
@@ -219,6 +256,21 @@ mod tests {
 
     fn op(s: &str) -> Tok {
         Tok::Op(s.into())
+    }
+
+    #[test]
+    fn string_escapes_are_decoded() {
+        let src = r#""\x23ff0000" "\35ff0000" "\u{23}ff0000" "a\tb\\" "\9x""#;
+        assert_eq!(
+            toks(src),
+            [
+                Tok::Str("#ff0000".into()),
+                Tok::Str("#ff0000".into()),
+                Tok::Str("#ff0000".into()),
+                Tok::Str("a\tb\\".into()),
+                Tok::Str("\tx".into()),
+            ]
+        );
     }
 
     #[test]

@@ -44,9 +44,9 @@ pub(crate) const MEMBERS: &[(&str, &str, &str)] = &[
 ];
 
 /// Methods of objects (a `Session`, a `Window`) that need a scope of the
-/// service that owns the object: `(method, service key, scope)`. Their
-/// names appear on no other API object, so a call by name is a call to
-/// them.
+/// service that owns the object: `(method, service key, scope)`. A call by
+/// name is taken as a call to them, except `Send`, which a Notify handle has
+/// too (`Notify:Send`); the lints skip `Send` when `notify` is declared.
 pub(crate) const OBJECT_METHODS: &[(&str, &str, &str)] = &[
     ("Send", "sessions", "drive"),
     ("Steer", "sessions", "drive"),

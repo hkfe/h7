@@ -17,6 +17,8 @@ use crate::problem::Problem;
 /// The largest screenshot, and all of them together.
 const MAX_ASSET: u64 = 2 << 20;
 const MAX_ASSETS: u64 = 8 << 20;
+/// The largest source file; the lints read only files up to this size.
+pub(super) const MAX_SOURCE: u64 = 1 << 20;
 
 /// Root files that must be there.
 const REQUIRED_FILES: &[&str] = &["plugin.toml", "README.md", "CHANGELOG.md"];
@@ -142,6 +144,11 @@ fn src(l: &mut Layout<'_>, dir: &Path) {
             l.extra(&path, e);
         } else if e.name == "exports.luau" && l.m.exports.is_none() {
             l.bad("src/exports.luau is only for a plugin with [exports]".into());
+        } else if e.size > MAX_SOURCE {
+            l.bad(format!(
+                "{path} is over {} KiB, too large to check; split it into smaller modules",
+                MAX_SOURCE >> 10
+            ));
         }
     }
     let has = |name: &str| list.iter().any(|e| e.name == name && !e.dir && !e.link);

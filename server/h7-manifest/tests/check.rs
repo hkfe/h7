@@ -126,6 +126,71 @@ fn screenshots_have_a_size_limit_each_and_together() {
 }
 
 #[test]
+fn an_oversized_source_file_is_reported_not_skipped() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = plugin(root.path(), "");
+    let mut text = String::from("--!strict\n");
+    while text.len() <= 1 << 20 {
+        text.push_str("-- padding padding padding padding padding padding\n");
+    }
+    std::fs::write(dir.join("src").join("big.luau"), text).unwrap();
+    let messages = layout_messages(&dir);
+    assert_eq!(messages.len(), 1, "{messages:?}");
+    assert!(
+        messages[0].contains("src/big.luau is over 1024 KiB"),
+        "{messages:?}"
+    );
+}
+
+/// The non-layout problems of `dir`, as `<code> <message>`.
+fn lint_problems(dir: &Path) -> Vec<String> {
+    check_dir(dir)
+        .into_iter()
+        .filter(|p| p.code.as_str() != "h7/layout")
+        .map(|p| format!("{} {}", p.code.as_str(), p.message))
+        .collect()
+}
+
+#[test]
+fn notify_send_on_an_unknown_handle_is_not_a_session_send() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = plugin(root.path(), "[services]\nnotify = \"^2.0\"\n");
+    let code =
+        "--!strict\nlocal t = { n = h7:GetService(\"Notify\") }\nt.n:Send({ Text = \"hi\" })\n";
+    std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
+    let problems = lint_problems(&dir);
+    assert!(problems.is_empty(), "{problems:?}");
+}
+
+#[test]
+fn a_semicolon_separates_table_fields() {
+    let root = tempfile::tempdir().unwrap();
+    let extra = "[services]\ninput = \"^2.0\"\n[commands.go]\ndescription = \"Go\"\n\
+                 [commands.wt]\ndescription = \"Never registered\"\n";
+    let dir = plugin(root.path(), extra);
+    let code = "--!strict\nlocal Input = h7:GetService(\"Input\")\n\
+                Input:Command({ Description = \"Go\"; Name = \"go\"; Run = function() end })\n";
+    std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
+    let problems = lint_problems(&dir);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(
+        problems[0].starts_with("h7/lazy_undeclared"),
+        "{problems:?}"
+    );
+}
+
+#[test]
+fn an_escaped_raw_colour_is_still_a_raw_colour() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = plugin(root.path(), "");
+    let code = "--!strict\nlocal RED = \"\\x23ff0000\"\nlocal _ = RED\n";
+    std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
+    let problems = lint_problems(&dir);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].starts_with("h7/raw_colour"), "{problems:?}");
+}
+
+#[test]
 fn links_are_refused() {
     let root = tempfile::tempdir().unwrap();
     let dir = plugin(root.path(), "");

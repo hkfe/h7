@@ -12,9 +12,6 @@ use std::path::Path;
 use crate::Manifest;
 use crate::problem::Problem;
 
-/// The largest source file the lints read.
-const MAX_SOURCE: u64 = 1 << 20;
-
 /// Every layout and lint problem of the schema-3 plugin in `dir`, whose
 /// manifest is `m`. Code problems name files relative to `dir`
 /// (`src/init.luau`).
@@ -36,7 +33,8 @@ pub(crate) fn check_plugin(dir: &Path, m: &Manifest) -> Vec<Problem> {
 }
 
 /// The plain `src/*.luau` files the lints read, sorted: `(relative path,
-/// path)`.
+/// path)`. A file over [`layout::MAX_SOURCE`] is left out; the layout check
+/// reports it.
 fn sources(dir: &Path) -> Vec<(String, std::path::PathBuf)> {
     let Ok(entries) = std::fs::read_dir(dir.join("src")) else {
         return Vec::new();
@@ -45,7 +43,7 @@ fn sources(dir: &Path) -> Vec<(String, std::path::PathBuf)> {
         .flatten()
         .filter(|e| {
             std::fs::symlink_metadata(e.path())
-                .is_ok_and(|meta| meta.is_file() && meta.len() <= MAX_SOURCE)
+                .is_ok_and(|meta| meta.is_file() && meta.len() <= layout::MAX_SOURCE)
         })
         .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
         .filter(|(name, _)| name.ends_with(".luau"))

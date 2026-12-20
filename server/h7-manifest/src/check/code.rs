@@ -179,7 +179,7 @@ impl File<'_> {
             let key = depth == 1
                 && self.name(k) == Some(field)
                 && self.op(k + 1, "=")
-                && (self.op(k - 1, "{") || self.op(k - 1, ","));
+                && (self.op(k - 1, "{") || self.op(k - 1, ",") || self.op(k - 1, ";"));
             if key {
                 return Some(self.string(k + 2).map(String::from));
             }
@@ -375,6 +375,10 @@ impl<'a> Lints<'a> {
             return;
         };
         if !f.op(i + 2, "(") {
+            return;
+        }
+        // `Notify:Send` on a handle the lints cannot follow.
+        if method == "Send" && self.m.services.contains_key("notify") {
             return;
         }
         let scope = if method == "SetMode" && f.string(i + 3) == Some(BYPASS_MODE) {
