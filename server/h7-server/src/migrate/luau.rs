@@ -220,15 +220,6 @@ fn reshaped_scope(path: &str) -> Option<(&'static str, &'static str)> {
     }
 }
 
-/// Whether `text` is a plain Lua name (`opts`, not `a.b` or `f()`).
-fn is_name(text: &str) -> bool {
-    let mut chars = text.chars();
-    chars
-        .next()
-        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-}
-
 /// `h7.http.request{...}` fields -> Net's Request.
 const REQUEST_FIELDS: &[(&str, &str)] = &[
     ("url", "Url"),
@@ -1393,7 +1384,9 @@ impl Rewrite<'_> {
                 return;
             }
         };
-        if matches!(&keys.kind, ArgKind::Str(k) if k == "idle") {
+        // v1 fired any key with after_ms only after quiet time, never on
+        // a press: that is Input:Idle, whatever the key name.
+        if matches!(&keys.kind, ArgKind::Str(k) if k == "idle") || self.after_ms(opts).is_some() {
             self.idle(chain, call, run, opts);
             return;
         }
@@ -1432,50 +1425,50 @@ impl Rewrite<'_> {
     }
 
     /// `h7.key("idle", desc, fn, { after_ms = n })` ->
-    /// `Input:Idle({ AfterMs = n, Run = fn })`.
+    /// `Input:Idle({ AfterMs = n, Run = fn })`. Without a literal after_ms
+    /// the call stays as it is: v1 never fired a key whose after_ms was
+    /// nil, and AfterMs = 0 would fire after every input.
     fn idle(&mut self, chain: &Chain, call: &CallArgs, run: &Arg, opts: Option<&Arg>) {
-        self.use_service("Input");
-        let after = match opts {
-            Some(Arg {
-                kind: ArgKind::Table(fields),
-                ..
-            }) => (fields.iter())
-                .find(|f| f.key.as_ref().is_some_and(|k| k.0 == "after_ms"))
-                .map(|f| self.text(f.value.start, f.value.end).to_string()),
-            // `nil` is no options.
-            Some(opts) if self.text(opts.start, opts.end).trim() == "nil" => None,
-            // A name may be nil: guard it, as v1 read nil.after_ms as nil.
-            Some(opts) if is_name(self.text(opts.start, opts.end).trim()) => {
-                let o = self.text(opts.start, opts.end).trim().to_string();
-                self.todo(
-                    chain.start,
-                    format!("AfterMs comes from {o}.after_ms (0 when it is nil, where the v1 idle key never fired): check it"),
-                );
-                Some(format!("{o} and {o}.after_ms or 0"))
-            }
-            // Computed: it may be nil too, and runs once.
-            Some(opts) => {
-                let o = self.text(opts.start, opts.end).to_string();
-                self.todo(
-                    chain.start,
-                    format!("AfterMs comes from ({}).after_ms (0 when it is nil, where the v1 idle key never fired): check it", self.short(opts.start, opts.end)),
-                );
-                Some(format!("(({o}) or {{}}).after_ms or 0"))
-            }
-            None => None,
-        };
-        let after = after.unwrap_or_else(|| {
+        let Some(after) = self.after_ms(opts) else {
+            let why = match opts {
+                Some(o)
+                    if !matches!(o.kind, ArgKind::Table(_))
+                        && self.text(o.start, o.end).trim() != "nil" =>
+                {
+                    format!(
+                        "after_ms comes from {} and may be nil, where the v1 idle key never fired",
+                        self.short(o.start, o.end)
+                    )
+                }
+                _ => "the v1 idle key had no after_ms, so it never fired".to_string(),
+            };
             self.todo(
                 chain.start,
-                "the v1 idle key had no after_ms, so it never fired: set AfterMs",
+                format!("{why}: delete it, or rewrite as Input:Idle{{AfterMs, Run}}"),
             );
-            "0".to_string()
-        });
+            return;
+        };
+        self.use_service("Input");
         if let Some(opts) = opts {
             self.edit(run.end, opts.end, "");
         }
         let head = format!("{}:Idle({{ AfterMs = {after}, Run = ", self.local("Input"));
         self.handler(chain, call, run, head, 0);
+    }
+
+    /// The value of a literal, non-nil `after_ms` in a key's options.
+    fn after_ms(&self, opts: Option<&Arg>) -> Option<String> {
+        let Some(Arg {
+            kind: ArgKind::Table(fields),
+            ..
+        }) = opts
+        else {
+            return None;
+        };
+        (fields.iter())
+            .find(|f| f.key.as_ref().is_some_and(|k| k.0 == "after_ms"))
+            .map(|f| self.text(f.value.start, f.value.end).trim().to_string())
+            .filter(|v| v != "nil")
     }
 
     /// A command's or key's handler gets an Invocation: `inv`. `ctx` was
@@ -2840,37 +2833,57 @@ mod tests {
         assert!(!out.contains("Input:Map"), "{out}");
         assert!(out.contains("passed on is now the Invocation"), "{out}");
 
-        let (out, _) = run("h7.key(\"idle\", \"x\", function() end)\n");
-        assert!(
-            out.contains("Input:Idle({ AfterMs = 0, Run = function(inv) end })"),
-            "{out}"
-        );
-        assert!(out.contains("had no after_ms, so it never fired"));
-        let (out, _) = run("h7.key(\"idle\", \"x\", f, opts)\n");
-        assert!(
-            out.contains("Input:Idle({ AfterMs = opts and opts.after_ms or 0, Run = f })"),
-            "{out}"
-        );
-        assert!(out.contains("AfterMs comes from opts.after_ms"), "{out}");
-        let (out, _) = run("h7.key(\"idle\", \"x\", f, nil)\n");
-        assert!(
-            out.contains("Input:Idle({ AfterMs = 0, Run = f })"),
-            "{out}"
-        );
-        assert!(out.contains("had no after_ms, so it never fired"), "{out}");
-        assert!(!out.contains("(nil)"), "{out}");
-        let (out, _) = run("h7.key(\"idle\", \"x\", f, get())\n");
-        assert!(
-            out.contains("AfterMs = ((get()) or {}).after_ms or 0"),
-            "{out}"
-        );
-        assert!(out.contains("AfterMs comes from (get()).after_ms"), "{out}");
+        // v1 never fired an idle key whose after_ms was nil: it stays.
+        for src in [
+            "h7.key(\"idle\", \"x\", function() end)\n",
+            "h7.key(\"idle\", \"x\", f, nil)\n",
+            "h7.key(\"idle\", \"x\", f, { after_ms = nil })\n",
+        ] {
+            let (out, found) = run(src);
+            assert!(out.contains(src), "{out}");
+            assert!(
+                out.contains("had no after_ms, so it never fired: delete it"),
+                "{out}"
+            );
+            assert!(
+                !out.contains("Input:") && !found.services.contains("input"),
+                "{out}"
+            );
+        }
+        for (src, from) in [
+            ("h7.key(\"idle\", \"x\", f, opts)\n", "opts"),
+            ("h7.key(\"idle\", \"x\", f, get())\n", "get()"),
+        ] {
+            let (out, _) = run(src);
+            assert!(out.contains(src), "{out}");
+            assert!(
+                out.contains(&format!("after_ms comes from {from} and may be nil")),
+                "{out}"
+            );
+            assert!(!out.contains("Input:"), "{out}");
+        }
         let (out, _) = run("h7.key(\"idle\", \"x\", f, { [\"after_ms\"] = 5000 })\n");
         assert!(
             out.contains("Input:Idle({ AfterMs = 5000, Run = f })"),
             "{out}"
         );
         assert!(!out.contains("never fired"), "{out}");
+    }
+
+    #[test]
+    fn a_key_with_after_ms_becomes_input_idle_not_a_binding() {
+        // v1 fired it only after quiet time, never on a press.
+        let (out, found) = run("h7.key(\"ctrl+n\", \"nudge\", f, { after_ms = 900 })\n");
+        assert!(
+            out.contains("Input:Idle({ AfterMs = 900, Run = f })"),
+            "{out}"
+        );
+        assert!(!out.contains("Input:Map"), "{out}");
+        assert!(found.keys.is_empty(), "{:?}", found.keys);
+        // Other options are still a binding.
+        let (out, found) = run("h7.key(\"ctrl+n\", \"nudge\", f, { repeat = true })\n");
+        assert!(out.contains("Input:Map({ Action = \"nudge\""), "{out}");
+        assert!(found.keys.contains_key("nudge"));
     }
 
     #[test]
