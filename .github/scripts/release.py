@@ -277,8 +277,9 @@ def changelog_lines(body: str | None) -> list[str] | None:
     bullets: list[str] = []
     for line in section:
         line = line.rstrip()
-        if re.match(r"^\s*co-authored-by:", line, re.IGNORECASE):
-            # A trailer at the end of the body, not a change.
+        if re.match(r"^co-authored-by:", line, re.IGNORECASE):
+            # A trailer at the end of the body, not a change. An indented
+            # one continues a wrapped bullet.
             continue
         m = re.match(r"^\s*[-*+]\s+(.*)$", line)
         if m:

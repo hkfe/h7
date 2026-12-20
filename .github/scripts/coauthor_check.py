@@ -12,14 +12,15 @@ lacks TRAILER, on a description without TRAILER as a line of its own, on
 malformed h7-agent lines, on other assistants' attribution and on any
 other co-author line. A pull request opened by a bot account (other than
 Dispatch, GitHub Actions and dependency updaters) counts as an agent's
-too. Dispatch, release (release/* into master) and back-merge
+too, and so does one with a commit whose GitHub author is such a bot
+account. Dispatch, release (release/* into master) and back-merge
 (back-merge/* into staging) pull requests are left alone: the last two
 bring in commits already checked, and the release commit.
 
-Known limits: all commits are authored as the maintainer, so a human's
-commit inside an agent's pull request is warned on like an agent's, and
-a maintainer's agent that leaves out every attribution line looks like
-the maintainer and is not warned on.
+Known limits: a maintainer's agent commits as the maintainer, so a
+human's commit inside an agent's pull request is warned on like an
+agent's, and a maintainer's agent that leaves out every attribution line
+looks like the maintainer and is not warned on.
 
 It only warns: the exit code is 0 whatever it finds. It reads the pull
 request with `gh` (GH_TOKEN, GITHUB_REPOSITORY). Standard library only.
@@ -131,8 +132,10 @@ def final_trailers(message: str) -> list[str]:
     [] when there is none."""
     # Git keeps a carriage return: such a line is blank to it, not empty.
     lines = (message or "").split("\n")
-    if SCISSORS in lines:
-        lines = lines[: lines.index(SCISSORS)]
+    # Git finds the scissors line with or without a carriage return.
+    cut = next((i for i, line in enumerate(lines) if line.rstrip("\r") == SCISSORS), None)
+    if cut is not None:
+        lines = lines[:cut]
     lines = lines[: log_end(lines)]
     blank = lambda line: not line.strip(SPACE)
     # The subject paragraph cannot hold trailers.
@@ -188,10 +191,24 @@ def commit_has_trailer(message: str) -> bool:
     return any(is_trailer(line) for line in final_trailers(message))
 
 
+def unfolded(message: str) -> str:
+    """`message` with each `Token: value` line's indented continuation lines
+    joined onto it, as git reads a folded trailer."""
+    out: list[str] = []
+    joins = False
+    for line in (message or "").split("\n"):
+        if joins and line[:1] in (" ", "\t") and line.strip(SPACE):
+            out[-1] = out[-1].rstrip(SPACE) + " " + line.strip(SPACE)
+            continue
+        out.append(line)
+        joins = separator(line) >= 1 and line[:1] not in SPACE
+    return "\n".join(out)
+
+
 def visible(text: str) -> str:
     """`text` without its HTML comments and Markdown code blocks (fenced, or
     indented after a blank line or a heading), where a description may quote
-    the line."""
+    the line. Inline code is masked."""
     kept: list[str] = []
     fence = ""
     fence_indent = 0
@@ -215,7 +232,8 @@ def visible(text: str) -> str:
             continue
         else:
             opened = FENCE.match(line)
-            if opened:
+            # A backtick fence's info string holds no backtick: "```x```" is inline code.
+            if opened and not (opened.group(2)[0] == "`" and "`" in line[opened.end(2) :]):
                 fence = opened.group(2)
                 # In a list item, indent counts from the item's content.
                 fence_indent = opened.start(2) if opened.group(1) else 0
@@ -225,7 +243,8 @@ def visible(text: str) -> str:
                 opens_code = False
                 continue
         line, comment = uncommented(line)
-        kept.append(line)
+        # Inline code quotes text: it attributes nothing.
+        kept.append(CODE_SPAN.sub(lambda m: "x" * len(m.group(0)), line))
         opens_code = not line.strip() or bool(HEADING.match(line))
     return "\n".join(kept)
 
@@ -276,8 +295,12 @@ def is_agent_text(text: str) -> bool:
 
 def is_agent_account(pr: dict) -> bool:
     """A pull request opened by a bot account that is not a known non-agent."""
-    login = (pr.get("user") or {}).get("login") or ""
-    return login.lower().endswith("[bot]") and login not in NOT_AGENTS
+    return is_agent_login((pr.get("user") or {}).get("login") or "")
+
+
+def is_agent_login(login: str) -> bool:
+    """A bot account that is not a known non-agent."""
+    return (login or "").lower().endswith("[bot]") and login not in NOT_AGENTS
 
 
 def is_dispatch(pr: dict) -> bool:
@@ -304,20 +327,23 @@ def warnings(pr: dict, commits: list[dict]) -> list[str]:
     body = visible(pr.get("body") or "")
     own = [c for c in commits if len(c.get("parents", [])) <= 1]
     messages = [c["commit"]["message"] or "" for c in own]
-    if not is_agent_account(pr) and not any(is_agent_text(t) for t in [body, *messages]):
+    # Folded trailers read as one line, as git reads them.
+    texts = [unfolded(m) for m in messages]
+    bot_commit = any(is_agent_login((c.get("author") or {}).get("login") or "") for c in own)
+    if not is_agent_account(pr) and not bot_commit and not any(is_agent_text(t) for t in [body, *texts]):
         return found
-    for c, message in zip(own, messages):
+    for c, message, text in zip(own, messages, texts):
         name = f"Commit {c['sha'][:7]} ({message.splitlines()[0] if message else ''})"
         if not commit_has_trailer(message):
             if any(is_trailer(line) for line in message.splitlines()):
                 found.append(f"{name} has the h7-agent line outside its final trailer block. Put it last, after a blank line: {TRAILER}")
             else:
                 found.append(f"{name} has no h7-agent trailer. End it with: {TRAILER}")
-        for line in malformed(message):
+        for line in malformed(text):
             found.append(f"{name} has a malformed h7-agent line: {line}. Use exactly: {TRAILER}")
-        if has_other_attribution(message):
+        if has_other_attribution(text):
             found.append(f"{name} carries another assistant's attribution. Remove it: the h7-agent line is the only one.")
-        for line in other_co_authors(message):
+        for line in other_co_authors(text):
             found.append(f"{name} has another co-author line: {line}. Agent commits carry only the h7-agent line.")
     if not body_has_trailer(body):
         found.append(f"The pull request description has no h7-agent trailer. End it with: {TRAILER}")

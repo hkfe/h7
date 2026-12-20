@@ -189,6 +189,9 @@ class ChangelogFromLabelsTest(unittest.TestCase):
         trailer = "Co-authored-by: h7-agent[bot] <371237253+h7-agent[bot]@users.noreply.github.com>"
         self.assertEqual(release.changelog_lines("## Changelog\n\nNone.\n\n" + trailer + "\n"), [])
         self.assertEqual(release.changelog_lines("## Changelog\n\n- A.\n" + trailer), ["A."])
+        # An indented one goes on with a wrapped bullet.
+        wrapped = "## Changelog\n- Recover wrapped\n  Co-authored-by: lines when importing a message.\n"
+        self.assertEqual(release.changelog_lines(wrapped), ["Recover wrapped Co-authored-by: lines when importing a message."])
 
     def test_merging_into_the_hand_written_notes(self):
         body = "### Added\n\n- By hand.\n\n### Fixed\n\n- A hand fix.\n"

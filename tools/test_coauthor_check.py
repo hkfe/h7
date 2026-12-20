@@ -26,8 +26,8 @@ spec.loader.exec_module(check)
 TRAILER = "Co-authored-by: h7-agent[bot] <371237253+h7-agent[bot]@users.noreply.github.com>"
 
 
-def commit(message, sha="a" * 40, parents=1):
-    return {"sha": sha, "commit": {"message": message}, "parents": [{"sha": "p"}] * parents}
+def commit(message, sha="a" * 40, parents=1, author="hkfe"):
+    return {"sha": sha, "commit": {"message": message}, "parents": [{"sha": "p"}] * parents, "author": {"login": author}}
 
 
 def pr(body="", branch="feature", author="hkfe", base="staging"):
@@ -59,6 +59,8 @@ GIT_CASES = [
     "Fix it\n\nSigned-off-by: A <a@b>\n" + TRAILER + "\n# note\n  detail",
     "Fix it\n\n# ------------------------ >8 ------------------------\n" + TRAILER,
     "Fix it\n\n" + TRAILER + "\n# ------------------------ >8 ------------------------\nmore",
+    "Fix it\r\n\r\n# ------------------------ >8 ------------------------\r\n" + TRAILER + "\r\n",
+    "Fix it\r\n\r\n" + TRAILER + "\r\n# ------------------------ >8 ------------------------\r\nmore\r\n",
     # Git drops an old merge's trailing Conflicts: block.
     "Fix it\n\n" + TRAILER + "\n\nConflicts:\n\ta.cpp",
     "Fix it\n\n" + TRAILER + "\n\nConflicts:\n\ta.cpp\n\tb.cpp\n# note\n",
@@ -217,6 +219,26 @@ class TrailerTest(unittest.TestCase):
         self.assertTrue(check.body_has_trailer("10. ~~~\n    x\n    ~~~\n\n" + TRAILER))
         self.assertFalse(check.body_has_trailer("- ~~~\n  x\n      ~~~\n" + TRAILER))
 
+    def test_a_backtick_in_the_info_string_opens_no_fence(self):
+        body = "```cargo test``` passes.\n\n" + TRAILER
+        self.assertTrue(check.body_has_trailer(body))
+        self.assertIn("passes", check.visible(body))
+        # A tilde fence's info string may hold backticks.
+        self.assertNotIn(TRAILER, check.visible("~~~ `x`\n" + TRAILER))
+
+    def test_inline_code_is_not_attribution(self):
+        self.assertFalse(check.is_agent_text(check.visible("`Generated with Claude Code` is the default footer.")))
+        self.assertFalse(check.is_agent_text(check.visible("`" + TRAILER + "`")))
+
+    def test_folded_trailers_are_read_unfolded(self):
+        folded = "Fix it\n\nCo-authored-by:\n  h7-agent[bot] <371237253+h7-agent[bot]@users.noreply.github.com>"
+        self.assertTrue(check.commit_has_trailer(folded))
+        self.assertTrue(check.is_agent_text(check.unfolded(folded)))
+        self.assertEqual(check.other_co_authors(check.unfolded(folded)), [])
+        self.assertEqual(check.malformed(check.unfolded(folded)), [])
+        # An indented line after prose stays its own line.
+        self.assertEqual(check.unfolded("Prose.\n  code"), "Prose.\n  code")
+
     def test_comments_are_read_line_by_line(self):
         self.assertTrue(check.body_has_trailer("Use `<!--` here.\n\n" + TRAILER))
         self.assertTrue(check.body_has_trailer("Use ``<!--`` here.\n\n" + TRAILER))
@@ -352,6 +374,25 @@ class WarningsTest(unittest.TestCase):
         for author in ("github-actions[bot]", "dependabot[bot]", "renovate[bot]"):
             self.assertEqual(check.warnings(pr("Bump", author=author), [commit("Bump x")]), [], author)
 
+    def test_a_bot_authored_commit_marks_a_human_opened_pr(self):
+        commits = [commit("One\n\n" + TRAILER, "1" * 40), commit("Fix the bug", "2" * 40, author="copilot-swe-agent[bot]")]
+        found = check.warnings(pr("Body\n\n" + TRAILER), commits)
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("2222222", found[0])
+        found = check.warnings(pr("Plain change."), [commit("Fix the bug", author="copilot-swe-agent[bot]")])
+        self.assertIn("description", "\n".join(found))
+        # Bots that are not coding agents, and commits with no GitHub user, are left alone.
+        self.assertEqual(check.warnings(pr("Bump"), [commit("Bump x", author="dependabot[bot]")]), [])
+        self.assertEqual(check.warnings(pr("Plain."), [dict(commit("Fix"), author=None)]), [])
+
+    def test_a_folded_trailer_gets_no_warning(self):
+        folded = "One\n\nCo-authored-by:\n  h7-agent[bot] <371237253+h7-agent[bot]@users.noreply.github.com>"
+        self.assertEqual(check.warnings(pr("Body\n\n" + TRAILER), [commit(folded)]), [])
+
+    def test_inline_code_attribution_does_not_mark_a_human_pr(self):
+        body = "`Generated with Claude Code` and `" + TRAILER + "` are agent lines.\n"
+        self.assertEqual(check.warnings(pr(body), [commit("Fix a typo")]), [])
+
     def test_gemini_attribution_marks_an_agent_pr(self):
         found = check.warnings(pr("Body\n\nGenerated with Gemini CLI"), [commit("Fix the bug")])
         joined = "\n".join(found)
@@ -451,6 +492,8 @@ class DocsTest(unittest.TestCase):
         self.assertIn(".github/scripts/coauthor_check.py", text)
         self.assertIn("continue-on-error: true", text)
         # It runs even when the Label step fails.
+        # PRs into v2 (plan-outline.md) are checked too.
+        self.assertIn("branches: [staging, master, v2]", text)
         step = text[text.index("- name: Co-author"):]
         self.assertIn("if: ${{ !cancelled() }}", step)
 
