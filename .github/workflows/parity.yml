@@ -31,7 +31,10 @@ permissions:
 
 concurrency:
   # A pull request's newer run (a push or an edit) cancels its older one.
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'pull_request' && 'pr' || github.event_name }}
+  # Every other run gets its own group: GitHub cancels a pending run when a
+  # newer one joins its group, and a push run diffs only from the commit
+  # before its own push, so a cancelled push's commits would go unchecked.
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'pull_request' && 'pr' || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
