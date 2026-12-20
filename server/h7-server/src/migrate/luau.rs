@@ -3310,12 +3310,11 @@ mod tests {
 
         // [exports.provides] with no return: Plugins:Export still needs
         // the service.
-        let plugin = Plugin {
-            init: true,
+        let provider = Plugin {
             provides: true,
-            ..plugin()
+            ..plugin
         };
-        let (out, found) = rewrite("local m = {}\n", &plugin).unwrap();
+        let (out, found) = rewrite("local m = {}\n", &provider).unwrap();
         assert!(found.services.contains("plugins"));
         assert!(
             out.contains("local Plugins = h7:GetService(\"Plugins\")"),
