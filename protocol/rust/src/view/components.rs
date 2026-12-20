@@ -39,6 +39,18 @@ pub enum Kind {
     Keys,
     /// One of the prop's `values`.
     Enum,
+    /// A List's or Tree's items: `{id, depth?, heading?, dim?}`. Their
+    /// content is the node's children, in the same order.
+    Items,
+    /// A Tree's open nodes: a map of ids to true or false.
+    Open,
+    /// A Table's columns: `{key, title?, align?, min?, max?, flex?, drop?}`.
+    Columns,
+    /// A Table's rows: `{id, cells, glyph?, mark?, depth?, heading?, dim?}`;
+    /// a cell, glyph or mark is text or `{node: i}`, child `i`.
+    Rows,
+    /// Tabs' titles: `{id, title, badge?}`.
+    Tabs,
 }
 
 /// One prop of a component.
@@ -191,7 +203,88 @@ pub fn fits(spec: &Prop, value: &Value) -> bool {
         Kind::Enum => value
             .as_str()
             .is_some_and(|s| spec.values.iter().any(|v| v == s)),
+        Kind::Items => records(
+            value,
+            &[
+                ("id", true, Value::is_string),
+                ("depth", false, is_cells),
+                ("heading", false, Value::is_boolean),
+                ("dim", false, Value::is_boolean),
+            ],
+        ),
+        Kind::Open => value
+            .as_object()
+            .is_some_and(|open| open.values().all(Value::is_boolean)),
+        Kind::Columns => records(
+            value,
+            &[
+                ("key", true, Value::is_string),
+                ("title", false, Value::is_string),
+                ("align", false, |v| {
+                    matches!(v.as_str(), Some("left" | "right"))
+                }),
+                ("min", false, is_cells),
+                ("max", false, is_cells),
+                ("flex", false, Value::is_boolean),
+                ("drop", false, Value::is_number),
+            ],
+        ),
+        Kind::Rows => records(
+            value,
+            &[
+                ("id", true, Value::is_string),
+                ("cells", true, |v| {
+                    v.as_object()
+                        .is_some_and(|cells| cells.values().all(is_cell))
+                }),
+                ("glyph", false, is_cell),
+                ("mark", false, is_cell),
+                ("depth", false, is_cells),
+                ("heading", false, Value::is_boolean),
+                ("dim", false, Value::is_boolean),
+            ],
+        ),
+        Kind::Tabs => records(
+            value,
+            &[
+                ("id", true, Value::is_string),
+                ("title", true, Value::is_string),
+                ("badge", false, Value::is_string),
+            ],
+        ),
     }
+}
+
+/// A field of a record: its name, whether it must be there, and what it holds.
+type Field = (&'static str, bool, fn(&Value) -> bool);
+
+/// Whether `value` is a list of objects with only `fields`, each of its kind.
+fn records(value: &Value, fields: &[Field]) -> bool {
+    value.as_array().is_some_and(|items| {
+        items.iter().all(|item| {
+            item.as_object().is_some_and(|o| {
+                o.keys().all(|k| fields.iter().any(|(name, ..)| name == k))
+                    && fields
+                        .iter()
+                        .all(|(name, required, ok)| match o.get(*name) {
+                            Some(v) => ok(v),
+                            None => !required,
+                        })
+            })
+        })
+    })
+}
+
+/// Cells: a number, not below 0.
+fn is_cells(v: &Value) -> bool {
+    v.as_f64().is_some_and(|n| n >= 0.0)
+}
+
+/// A Table cell, glyph or mark: text, or `{node: i}`.
+fn is_cell(v: &Value) -> bool {
+    v.is_string()
+        || v.as_object()
+            .is_some_and(|o| o.len() == 1 && o.get("node").is_some_and(Value::is_u64))
 }
 
 fn wants(spec: &Prop) -> String {
@@ -207,6 +300,13 @@ fn wants(spec: &Prop) -> String {
             let values: Vec<String> = spec.values.iter().map(|v| format!("`{v}`")).collect();
             format!("one of {}", values.join(", "))
         }
+        Kind::Items => "a list of items `{id, depth?, heading?, dim?}`".into(),
+        Kind::Open => "a map of ids to true or false".into(),
+        Kind::Columns => "a list of columns `{key, title?, align?, min?, max?, flex?, drop?}`".into(),
+        Kind::Rows => {
+            "a list of rows `{id, cells, glyph?, mark?, depth?, heading?, dim?}`, each cell text or `{node: i}`".into()
+        }
+        Kind::Tabs => "a list of tabs `{id, title, badge?}`".into(),
     }
 }
 
@@ -317,13 +417,13 @@ mod tests {
     }
 
     #[test]
-    fn the_schemas_have_wave_a() {
+    fn the_schemas_have_waves_a_and_b() {
         let names: Vec<&str> = schema().components.keys().map(String::as_str).collect();
         assert_eq!(
             names,
             [
-                "Badge", "Box", "Column", "KeyHint", "Progress", "Row", "Spacer", "Spinner",
-                "Stack", "Text", "Time"
+                "Badge", "Box", "Column", "KeyHint", "List", "Progress", "Row", "Spacer",
+                "Spinner", "Stack", "Table", "Tabs", "Text", "Time", "Tree"
             ]
         );
         assert_eq!(schema().version, 1);
@@ -416,6 +516,78 @@ mod tests {
         assert!(!fits(keys, &json!([[]])));
         assert!(!fits(keys, &json!([["q", 1]])));
         assert!(!fits(keys, &json!("q quit")));
+    }
+
+    #[test]
+    fn good_collections_are_left_as_they_are() {
+        let good = json!({"t": "Tabs", "p": {"tabs": [{"id": "a", "title": "A", "badge": "3"}], "selected": "a"}, "c": [
+            {"t": "Column", "c": [
+                {"t": "List", "p": {"items": [{"id": "h", "heading": true}, {"id": "x", "depth": 1, "dim": false}], "selected": "x", "empty": "none"},
+                 "c": [{"t": "Text", "p": {"text": "h"}}, {"t": "Text", "p": {"text": "x"}}]},
+                {"t": "Tree", "p": {"items": [{"id": "src"}, {"id": "a.rs", "depth": 1}], "open": {"src": true, "b": false}}},
+                {"t": "Table", "p": {
+                    "columns": [{"key": "name", "title": "Name", "flex": true, "min": 4, "max": 20}, {"key": "age", "align": "right", "drop": 1}],
+                    "rows": [{"id": "r", "cells": {"name": "git", "age": {"node": 0}}, "glyph": "●", "mark": {"node": 1}, "depth": 0, "heading": false}],
+                    "header": true
+                }, "c": [{"t": "Time", "p": {"at_ms": 1}}, {"t": "Text", "p": {"text": "*"}}]},
+            ]},
+        ]});
+        let mut tree = node(good.clone());
+        assert_eq!(check(&mut tree), []);
+        assert_eq!(tree, node(good));
+    }
+
+    #[test]
+    fn collection_props_are_records_of_the_right_fields() {
+        let prop = |c: &str, p: &str| &schema().components[c].props[p];
+        let items = prop("List", "items");
+        assert!(fits(items, &json!([])));
+        assert!(!fits(items, &json!([{"depth": 1}])));
+        assert!(!fits(items, &json!([{"id": 1}])));
+        assert!(!fits(items, &json!([{"id": "a", "depth": -1}])));
+        assert!(!fits(items, &json!([{"id": "a", "colour": "x"}])));
+        assert!(!fits(items, &json!([{"id": "a", "heading": null}])));
+        assert!(!fits(items, &json!({"id": "a"})));
+        let open = prop("Tree", "open");
+        assert!(fits(open, &json!({})));
+        assert!(!fits(open, &json!({"a": 1})));
+        assert!(!fits(open, &json!(["a"])));
+        let columns = prop("Table", "columns");
+        assert!(!fits(columns, &json!([{"title": "x"}])));
+        assert!(!fits(columns, &json!([{"key": "x", "align": "center"}])));
+        assert!(!fits(columns, &json!([{"key": "x", "flex": 1}])));
+        let rows = prop("Table", "rows");
+        assert!(fits(rows, &json!([{"id": "a", "cells": {}}])));
+        assert!(!fits(rows, &json!([{"id": "a"}])));
+        assert!(!fits(rows, &json!([{"id": "a", "cells": {"x": 3}}])));
+        assert!(!fits(
+            rows,
+            &json!([{"id": "a", "cells": {"x": {"node": -1}}}])
+        ));
+        assert!(!fits(
+            rows,
+            &json!([{"id": "a", "cells": {"x": {"node": 0, "more": 1}}}])
+        ));
+        assert!(!fits(
+            rows,
+            &json!([{"id": "a", "cells": {}, "glyph": {"t": "Text"}}])
+        ));
+        let tabs = prop("Tabs", "tabs");
+        assert!(!fits(tabs, &json!([{"id": "a"}])));
+        assert!(!fits(tabs, &json!([{"id": "a", "title": "A", "badge": 3}])));
+    }
+
+    #[test]
+    fn a_bad_collection_prop_is_removed_and_reported() {
+        let mut tree = node(json!({"t": "List", "p": {"items": "a,b", "selected": 1}}));
+        assert_eq!(
+            messages(&check(&mut tree)),
+            [
+                "`List.items`: wants a list of items `{id, depth?, heading?, dim?}`",
+                "`List.selected`: wants a string",
+            ]
+        );
+        assert!(tree.p.is_empty());
     }
 
     #[test]

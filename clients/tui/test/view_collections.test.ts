@@ -1,0 +1,348 @@
+// Components wave B, the collections: List, Table, Tree and Tabs, drawn
+// and driven from the keyboard.
+
+import { expect, test } from "bun:test"
+
+import type { ViewNode } from "../src/protocol"
+import { collectionPaths, viewKey } from "../src/view/collections"
+import { measure, nodeAt, renderView } from "../src/view/node"
+import { type Line, plain } from "../src/view/text"
+
+const n = (t: string, p: Record<string, unknown> = {}, c?: ViewNode[]): ViewNode => ({ t, p, ...(c ? { c } : {}) })
+const txt = (text: string, p: Record<string, unknown> = {}) => n("Text", { text, ...p })
+const NOW = Date.UTC(2026, 11, 20, 12, 0, 0)
+const draw = (tree: ViewNode, columns: number, more: { rows?: number; color?: "none" } = {}) =>
+  renderView(tree, columns, { now: NOW, ...more }).lines.map((l) => plain(l))
+const styleOf = (lines: Line[], text: string) => lines.flat().find((s) => s.text.includes(text))?.style
+
+/** A List of `ids`, each item's content its id; `more` sets the List's props. */
+function list(ids: string[], more: Record<string, unknown> = {}, flags: Record<string, Record<string, unknown>> = {}): ViewNode {
+  return n(
+    "List",
+    { items: ids.map((id) => ({ id, ...flags[id] })), ...more },
+    ids.map((id) => ({ ...txt(id), k: id })),
+  )
+}
+
+/** `tree` with `props` set on the node at `path`, as the client does with a key's result. */
+function set(tree: ViewNode, path: number[], props: Record<string, unknown>): ViewNode {
+  if (path.length === 0) return { ...tree, p: { ...tree.p, ...props } }
+  const [i, ...rest] = path
+  return { ...tree, c: tree.c!.map((c, k) => (k === i ? set(c, rest, props) : c)) }
+}
+
+/** Presses `keys` one after another on `tree`, applying each result; the events sent. */
+function press(tree: ViewNode, keys: string[], focus?: number[]): { tree: ViewNode; events: unknown[] } {
+  const events: unknown[] = []
+  for (const key of keys) {
+    const out = viewKey(tree, key, { focus })
+    if (!out) continue
+    if (out.set) tree = set(tree, out.path, out.set)
+    if (out.event) events.push({ path: out.path, ...out.event })
+  }
+  return { tree, events }
+}
+
+// List
+
+test("List: one row per item, the selection marked and on its band", () => {
+  const { lines } = renderView(list(["alpha", "beta"], { selected: "beta" }), 10)
+  expect(lines.map((l) => plain(l))).toEqual(["  alpha   ", "▌ beta    "])
+  expect(styleOf(lines, "▌")).toEqual({ fg: "accent", bg: "sel_bg" })
+  expect(styleOf(lines, "beta")?.bg).toBe("sel_bg")
+  expect(styleOf(lines, "alpha")?.bg).toBeUndefined()
+})
+
+test("List: with no selection the first item that is not a heading is selected", () => {
+  const tree = list(["files", "a", "b"], {}, { files: { heading: true } })
+  expect(draw(tree, 8)).toEqual(["  files ", "▌ a     ", "  b     "])
+  // A selection that names no item, or a heading, is the first too.
+  expect(draw(list(["files", "a"], { selected: "files" }, { files: { heading: true } }), 8)[1]).toBe("▌ a     ")
+  expect(draw(list(["a", "b"], { selected: "gone" }), 6)[0]).toBe("▌ a   ")
+})
+
+test("List: depth indents, dim items are dimmed", () => {
+  const tree = list(["root", "child"], {}, { child: { depth: 1, dim: true } })
+  const { lines } = renderView(tree, 12)
+  expect(lines.map((l) => plain(l))).toEqual(["▌ root      ", "    child   "])
+  expect(styleOf(lines, "child")).toEqual({ fg: "t4" })
+})
+
+test("List: an item's content is cut to its room", () => {
+  expect(draw(list(["a long item name"]), 8)).toEqual(["▌ a lon…"])
+})
+
+test("List: empty, it shows its empty text, else nothing", () => {
+  expect(draw(n("List", { items: [], empty: "no threads" }), 14)).toEqual(["  no threads  "])
+  expect(draw(n("List", { items: [] }), 6)).toEqual([])
+})
+
+test("List: too many to fit, it scrolls to the selection and counts what is hidden", () => {
+  const ids = ["a", "b", "c", "d", "e", "f"]
+  expect(draw(list(ids), 12, { rows: 4 })).toEqual(["▌ a         ", "  b         ", "  c         ", "  ↓ 3 more  "])
+  expect(draw(list(ids, { selected: "d" }), 12, { rows: 4 })).toEqual(["  ↑ 2 more  ", "  c         ", "▌ d         ", "  ↓ 2 more  "])
+  expect(draw(list(ids, { selected: "f" }), 12, { rows: 4 })).toEqual(["  ↑ 3 more  ", "  d         ", "  e         ", "▌ f         "])
+})
+
+test("List: without colour the selection is its mark only", () => {
+  const { lines } = renderView(list(["a", "b"]), 4, { color: "none" })
+  expect(lines.map((l) => plain(l))).toEqual(["▌ a ", "  b "])
+  expect(lines.flat().some((s) => s.style?.bg !== undefined)).toBe(false)
+})
+
+test("List: an item without its content draws an empty row; without items it falls back", () => {
+  expect(draw(n("List", { items: [{ id: "a" }, { id: "b" }] }, [txt("a")]), 4)).toEqual(["▌ a ", "    "])
+  // The server removes an items prop of the wrong type, so it is missing here.
+  expect(draw(n("List", { fallback: "two items" }), 10)).toEqual(["two items "])
+})
+
+test("List: a click on an item names its content", () => {
+  const view = renderView(list(["a", "b"]), 6)
+  expect(nodeAt(view, 3, 1)).toEqual([1])
+  expect(nodeAt(view, 0, 1)).toEqual([])
+})
+
+test("List: measured, the widest item and its lead", () => {
+  expect(measure(list(["a", "three"], {}, { a: { depth: 2 } }))).toBe(7)
+})
+
+test("List keys: up and down move the selection, skipping headings, and send select", () => {
+  const tree = list(["h", "a", "b", "c"], {}, { h: { heading: true } })
+  const { tree: after, events } = press(tree, ["down", "down", "down", "up"])
+  expect(after.p.selected).toBe("b")
+  expect(events).toEqual([
+    { path: [], event: "select", value: "b" },
+    { path: [], event: "select", value: "c" },
+    { path: [], event: "select", value: "b" },
+  ])
+  // j and k too; home and end; at an end nothing is sent but the key is taken.
+  expect(press(tree, ["j", "j", "k"]).tree.p.selected).toBe("b")
+  expect(press(tree, ["end"]).tree.p.selected).toBe("c")
+  expect(press(set(tree, [], { selected: "c" }), ["home"]).tree.p.selected).toBe("a")
+  expect(viewKey(tree, "up")).toEqual({ path: [] })
+})
+
+test("List keys: page up and down move a page", () => {
+  const ids = Array.from({ length: 30 }, (_, i) => `i${i}`)
+  expect(press(list(ids), ["pagedown"]).tree.p.selected).toBe("i10")
+  expect(viewKey(list(ids), "pagedown", { page: 5 })?.set).toEqual({ selected: "i5" })
+  expect(press(list(ids, { selected: "i3" }), ["pageup"]).tree.p.selected).toBe("i0")
+})
+
+test("List keys: enter activates the selected item", () => {
+  expect(viewKey(list(["a", "b"], { selected: "b" }), "enter")).toEqual({ path: [], event: { event: "activate", value: "b" } })
+  expect(viewKey(n("List", { items: [] }), "enter")).toBeUndefined()
+})
+
+test("List keys: a key a list does not take is left", () => {
+  expect(viewKey(list(["a"]), "x")).toBeUndefined()
+  expect(viewKey(list(["a"]), "tab")).toBeUndefined()
+})
+
+// Table
+
+const COLUMNS = [
+  { key: "name", title: "Name", flex: true, min: 6 },
+  { key: "state", title: "State", min: 7, drop: 2 },
+  { key: "age", title: "Age", min: 3, align: "right", drop: 1 },
+]
+
+function table(more: Record<string, unknown> = {}, c?: ViewNode[]): ViewNode {
+  return n(
+    "Table",
+    {
+      columns: COLUMNS,
+      rows: [
+        { id: "git", cells: { name: "git", state: "loaded", age: "4m" } },
+        { id: "motion", cells: { name: "motion", state: "lazy", age: "2h" } },
+      ],
+      ...more,
+    },
+    c,
+  )
+}
+
+test("Table: columns laid out as the v1 list's, the header on top", () => {
+  expect(draw(table({ header: true }), 32)).toEqual([
+    "     Name          State    Age ",
+    "▌    git           loaded    4m ",
+    "     motion        lazy      2h ",
+  ])
+  const { lines } = renderView(table({ header: true }), 32)
+  expect(styleOf(lines, "Name")).toEqual({ fg: "t3", bold: true })
+  expect(styleOf(lines, "loaded")?.bg).toBe("sel_bg")
+})
+
+test("Table: narrow, the column with the highest drop goes first", () => {
+  expect(draw(table(), 24)).toEqual(["▌    git             4m ", "     motion          2h "])
+  expect(draw(table(), 14)).toEqual(["▌    git      ", "     motion   "])
+})
+
+test("Table: a cell can be a node, as can a glyph and a mark", () => {
+  const tree = n(
+    "Table",
+    {
+      columns: [{ key: "name", min: 4, flex: true }, { key: "bar", min: 6 }],
+      rows: [{ id: "a", cells: { name: "a", bar: { node: 0 } }, glyph: { node: 1 }, mark: "*" }],
+    },
+    [n("Progress", { progress: 0.5, width: 6 }), txt("●", { color: "ok" })],
+  )
+  const view = renderView(tree, 20)
+  expect(plain(view.lines[0]!)).toBe("▌* ● a       ███─── ")
+  expect(nodeAt(view, 14, 0)).toEqual([0])
+  expect(nodeAt(view, 3, 0)).toEqual([1])
+})
+
+test("Table: rows under others get a tree connector; headings have no glyph and are skipped", () => {
+  const tree = n("Table", {
+    columns: [{ key: "name", min: 8, flex: true }],
+    rows: [
+      { id: "h", cells: { name: "Threads" }, heading: true },
+      { id: "a", cells: { name: "main" } },
+      { id: "b", cells: { name: "sub one" }, depth: 1 },
+      { id: "c", cells: { name: "sub two" }, depth: 1 },
+    ],
+  })
+  expect(draw(tree, 20)).toEqual(["   Threads          ", "▌    main           ", "   ├   sub one      ", "   └   sub two      "])
+  expect(press(tree, ["up", "down"]).events).toEqual([{ path: [], event: "select", value: "b" }])
+})
+
+test("Table: empty, its empty text; measured, its columns", () => {
+  expect(draw(table({ rows: [], empty: "no plugins" }), 14)).toEqual(["  no plugins  "])
+  // The lead, the columns and gaps, one at the right; a flex column wants twice its min, so drawn that wide it drops nothing.
+  expect(measure(table())).toBe(5 + 12 + 2 + 7 + 2 + 3 + 1)
+  expect(draw(table(), 32)[0]).toContain("loaded")
+})
+
+test("Table keys: as a List's", () => {
+  expect(press(table(), ["down"]).events).toEqual([{ path: [], event: "select", value: "motion" }])
+  expect(viewKey(table(), "enter")?.event).toEqual({ event: "activate", value: "git" })
+})
+
+// Tree
+
+/** src (a.rs, view (b.rs)), README, as a Tree's items in order with depths. */
+function tree(more: Record<string, unknown> = {}): ViewNode {
+  const items = [
+    { id: "src", depth: 0 },
+    { id: "a.rs", depth: 1 },
+    { id: "view", depth: 1 },
+    { id: "b.rs", depth: 2 },
+    { id: "README", depth: 0 },
+  ]
+  return n(
+    "Tree",
+    { items, ...more },
+    items.map((i) => ({ ...txt(i.id), k: i.id })),
+  )
+}
+
+test("Tree: closed nodes hide their children; open ones show them", () => {
+  expect(draw(tree(), 14)).toEqual(["▌ ▸ src       ", "    README    "])
+  expect(draw(tree({ open: { src: true } }), 14)).toEqual(["▌ ▾ src       ", "      a.rs    ", "    ▸ view    ", "    README    "])
+  expect(draw(tree({ open: { src: true, view: true } }), 14)).toEqual([
+    "▌ ▾ src       ",
+    "      a.rs    ",
+    "    ▾ view    ",
+    "        b.rs  ",
+    "    README    ",
+  ])
+})
+
+test("Tree: an open node under a closed one stays hidden; a hidden selection shows its first item", () => {
+  expect(draw(tree({ open: { view: true }, selected: "b.rs" }), 14)).toEqual(["▌ ▸ src       ", "    README    "])
+})
+
+test("Tree keys: right opens, then goes to the first child; left closes, then goes to the parent", () => {
+  const { tree: after, events } = press(tree(), ["right", "right", "down", "right", "right", "left", "left", "left", "left"])
+  expect(events).toEqual([
+    { path: [], event: "toggle", value: { src: true } },
+    { path: [], event: "select", value: "a.rs" },
+    { path: [], event: "select", value: "view" },
+    { path: [], event: "toggle", value: { src: true, view: true } },
+    { path: [], event: "select", value: "b.rs" },
+    { path: [], event: "select", value: "view" },
+    { path: [], event: "toggle", value: { src: true, view: false } },
+    { path: [], event: "select", value: "src" },
+    { path: [], event: "toggle", value: { src: false, view: false } },
+  ])
+  expect(after.p).toMatchObject({ selected: "src", open: { src: false, view: false } })
+})
+
+test("Tree keys: up and down go over the shown items only; space toggles; enter activates", () => {
+  expect(press(tree(), ["down"]).tree.p.selected).toBe("README")
+  expect(viewKey(tree(), " ")?.event).toEqual({ event: "toggle", value: { src: true } })
+  expect(viewKey(tree({ selected: "README" }), " ")).toEqual({ path: [] })
+  expect(viewKey(tree(), "enter")?.event).toEqual({ event: "activate", value: "src" })
+})
+
+test("Tree: without colour the arrows are still drawn; measured with closed nodes too, so opening one does not widen it", () => {
+  expect(draw(tree(), 10, { color: "none" })).toEqual(["▌ ▸ src   ", "    README"])
+  // b.rs: the lead, two levels, the arrow's room, the name.
+  expect(measure(tree())).toBe(2 + 4 + 2 + 4)
+})
+
+// Tabs
+
+function tabs(more: Record<string, unknown> = {}): ViewNode {
+  return n(
+    "Tabs",
+    {
+      tabs: [{ id: "installed", title: "Installed", badge: "20" }, { id: "browse", title: "Browse" }, { id: "logs", title: "Logs" }],
+      selected: "installed",
+      ...more,
+    },
+    [txt("the tab's content")],
+  )
+}
+
+test("Tabs: the titles on top, the selected one marked, then a rule and the content", () => {
+  const { lines } = renderView(tabs(), 30)
+  expect(lines.map((l) => plain(l))).toEqual([
+    " Installed 20  Browse  Logs   ",
+    "──────────────────────────────",
+    "the tab's content             ",
+  ])
+  expect(styleOf(lines, "Installed")).toEqual({ fg: "accent", bold: true, underline: true })
+  expect(styleOf(lines, "20")).toEqual({ fg: "t2" })
+  expect(styleOf(lines, "Browse")).toEqual({ fg: "t3" })
+  expect(styleOf(lines, "───")).toEqual({ fg: "hair" })
+})
+
+test("Tabs: without colour the selected title is bracketed", () => {
+  expect(draw(tabs({ selected: "browse" }), 30, { color: "none" })[0]).toBe(" Installed 20 [Browse] Logs   ")
+})
+
+test("Tabs: given rows, the content takes what the titles leave", () => {
+  expect(draw(tabs(), 20, { rows: 4 })).toEqual([" Installed 20  Brow…", "────────────────────", "the tab's content   ", "                    "])
+  expect(nodeAt(renderView(tabs(), 20, { rows: 4 }), 2, 2)).toEqual([0])
+})
+
+test("Tabs: without rows given, the content is as high as it needs", () => {
+  const tree = { ...tabs(), c: [n("Column", {}, [txt("one"), txt("two")])] }
+  expect(draw(tree, 12).slice(2)).toEqual(["one         ", "two         "])
+})
+
+test("Tabs keys: tab and shift+tab move between tabs, round", () => {
+  const { tree: after, events } = press(tabs(), ["tab", "tab", "tab", "shift+tab"])
+  expect(events.map((e) => (e as { value: unknown }).value)).toEqual(["browse", "logs", "installed", "logs"])
+  expect(after.p.selected).toBe("logs")
+  expect(viewKey(tabs(), "down")).toBeUndefined()
+})
+
+// Keys in a view with several collections
+
+test("keys go to the focused collection first, then the ones around it", () => {
+  const view = n("Tabs", { tabs: [{ id: "a", title: "A" }, { id: "b", title: "B" }], selected: "a" }, [list(["x", "y"])])
+  expect(collectionPaths(view)).toEqual([[], [0]])
+  // Without a focus, the innermost takes the keys it knows.
+  expect(viewKey(view, "down")).toEqual({ path: [0], set: { selected: "y" }, event: { event: "select", value: "y" } })
+  expect(viewKey(view, "tab")?.path).toEqual([])
+  // Focused on the tabs, the list inside is not asked.
+  expect(viewKey(view, "down", { focus: [] })).toBeUndefined()
+  expect(viewKey(view, "tab", { focus: [0] })?.path).toEqual([])
+})
+
+test("a collection the client did not declare takes no keys", () => {
+  expect(viewKey(list(["a", "b"]), "down", { components: ["Text"] })).toBeUndefined()
+})

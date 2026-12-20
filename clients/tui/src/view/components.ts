@@ -4,7 +4,7 @@
 // both from apis/ui/View.d.luau (M1.2), they are written by hand.
 
 /** What a prop holds. */
-export type PropKind = "string" | "number" | "boolean" | "token" | "length" | "anim" | "keys" | "enum"
+export type PropKind = "string" | "number" | "boolean" | "token" | "length" | "anim" | "keys" | "enum" | "items" | "open" | "columns" | "rows" | "tabs"
 
 export interface PropSpec {
   type: PropKind
@@ -36,7 +36,12 @@ export const SCHEMA: Schema = {
     "length",
     "anim",
     "keys",
-    "enum"
+    "enum",
+    "items",
+    "open",
+    "columns",
+    "rows",
+    "tabs"
   ],
   "common": {
     "visible": {
@@ -270,9 +275,94 @@ export const SCHEMA: Schema = {
           "type": "string"
         }
       }
+    },
+    "List": {
+      "children": true,
+      "props": {
+        "items": {
+          "type": "items",
+          "required": true
+        },
+        "selected": {
+          "type": "string"
+        },
+        "empty": {
+          "type": "string"
+        }
+      }
+    },
+    "Table": {
+      "children": true,
+      "props": {
+        "columns": {
+          "type": "columns",
+          "required": true
+        },
+        "rows": {
+          "type": "rows",
+          "required": true
+        },
+        "selected": {
+          "type": "string"
+        },
+        "header": {
+          "type": "boolean"
+        },
+        "empty": {
+          "type": "string"
+        }
+      }
+    },
+    "Tree": {
+      "children": true,
+      "props": {
+        "items": {
+          "type": "items",
+          "required": true
+        },
+        "open": {
+          "type": "open"
+        },
+        "selected": {
+          "type": "string"
+        }
+      }
+    },
+    "Tabs": {
+      "children": true,
+      "props": {
+        "tabs": {
+          "type": "tabs",
+          "required": true
+        },
+        "selected": {
+          "type": "string",
+          "required": true
+        }
+      }
     }
   }
 }
 
 /** The components of the schemas. */
 export const COMPONENT_NAMES: readonly string[] = Object.keys(SCHEMA.components)
+
+/** The required props of each component. */
+const REQUIRED: ReadonlyMap<string, readonly string[]> = new Map(
+  Object.entries(SCHEMA.components).map(([name, c]) => [
+    name,
+    Object.entries(c.props)
+      .filter(([, spec]) => spec.required)
+      .map(([prop]) => prop),
+  ]),
+)
+
+/**
+ * What a node of component `t` with props `p` is drawn as: `t`, or `""`
+ * for its fallback text, when `t` is not in the schemas, not in `known`
+ * (what the client declared), or a required prop is missing.
+ */
+export function drawnAs(t: string, p: Record<string, unknown>, known: ReadonlySet<string>): string {
+  if (!Object.hasOwn(SCHEMA.components, t) || !known.has(t)) return ""
+  return (REQUIRED.get(t) ?? []).every((k) => p[k] !== undefined && p[k] !== null) ? t : ""
+}

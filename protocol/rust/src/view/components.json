@@ -1,7 +1,7 @@
 {
   "about": "The props of each view component, as data (design 6.2, 12.2). Written by hand from apis/ui/View.d.luau until devtools/apigen generates it (M1.2). clients/tui/src/view/components.ts holds the same data.",
   "version": 1,
-  "types": ["string", "number", "boolean", "token", "length", "anim", "keys", "enum"],
+  "types": ["string", "number", "boolean", "token", "length", "anim", "keys", "enum", "items", "open", "columns", "rows", "tabs"],
   "common": {
     "visible": { "type": "boolean" },
     "width": { "type": "length" },
@@ -104,6 +104,39 @@
         "color": { "type": "token" },
         "track": { "type": "token" },
         "label": { "type": "string" }
+      }
+    },
+    "List": {
+      "children": true,
+      "props": {
+        "items": { "type": "items", "required": true },
+        "selected": { "type": "string" },
+        "empty": { "type": "string" }
+      }
+    },
+    "Table": {
+      "children": true,
+      "props": {
+        "columns": { "type": "columns", "required": true },
+        "rows": { "type": "rows", "required": true },
+        "selected": { "type": "string" },
+        "header": { "type": "boolean" },
+        "empty": { "type": "string" }
+      }
+    },
+    "Tree": {
+      "children": true,
+      "props": {
+        "items": { "type": "items", "required": true },
+        "open": { "type": "open" },
+        "selected": { "type": "string" }
+      }
+    },
+    "Tabs": {
+      "children": true,
+      "props": {
+        "tabs": { "type": "tabs", "required": true },
+        "selected": { "type": "string", "required": true }
       }
     }
   }

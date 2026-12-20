@@ -1,4 +1,4 @@
-// The components gallery: a text render of every component of wave A, in
+// The components gallery: a text render of every component (waves A and B), in
 // colour and without, checked against test/snapshots/view_gallery.txt.
 // The docs site's gallery (design §13.6) is built from the same trees.
 // To write the file again after a deliberate change:
@@ -43,6 +43,56 @@ const GALLERY: [string, ViewNode][] = [
     "Progress",
     n("Column", {}, [n("Progress", { progress: 0.45 }), n("Progress", { progress: 0.75, label: "3/4", width: "fill" })]),
   ],
+  [
+    "List",
+    n(
+      "List",
+      {
+        items: [{ id: "here", heading: true }, { id: "main" }, { id: "sub", depth: 1 }, { id: "old", dim: true }],
+        selected: "sub",
+      },
+      [txt("This folder", { color: "heading", bold: true }), txt("main: fix the login"), txt("subagent: tests"), txt("yesterday's chat")],
+    ),
+  ],
+  [
+    "Table",
+    n(
+      "Table",
+      {
+        columns: [
+          { key: "name", title: "Plugin", flex: true, min: 8 },
+          { key: "state", title: "State", min: 6, drop: 2 },
+          { key: "load", title: "Load", min: 6, align: "right", drop: 1 },
+        ],
+        rows: [
+          { id: "git", cells: { name: "git", state: "loaded", load: "4.1 ms" }, glyph: { node: 0 } },
+          { id: "motion", cells: { name: "motion", state: "lazy", load: "—" }, glyph: "○", dim: true },
+        ],
+        header: true,
+      },
+      [txt("●", { color: "ok" })],
+    ),
+  ],
+  [
+    "Tree",
+    n(
+      "Tree",
+      {
+        items: [{ id: "src" }, { id: "main", depth: 1 }, { id: "view", depth: 1 }, { id: "node", depth: 2 }, { id: "readme" }],
+        open: { src: true },
+        selected: "view",
+      },
+      [txt("src"), txt("main.rs"), txt("view"), txt("node.ts"), txt("README.md")],
+    ),
+  ],
+  [
+    "Tabs",
+    n(
+      "Tabs",
+      { tabs: [{ id: "installed", title: "Installed", badge: "20" }, { id: "browse", title: "Browse" }], selected: "installed" },
+      [txt("20 plugins, 4.1 ms to load")],
+    ),
+  ],
 ]
 
 function render(color?: ViewColor): string {
@@ -59,7 +109,7 @@ test("the gallery shows every component of the schemas", () => {
 })
 
 test("the gallery, drawn, is the snapshot", () => {
-  const text = `# Components gallery (wave A), ${WIDTH} columns\n\n${render()}\n# Without colour\n\n${render("none")}`
+  const text = `# Components gallery, ${WIDTH} columns\n\n${render()}\n# Without colour\n\n${render("none")}`
   if (process.env.UPDATE_SNAPSHOTS === "1") writeFileSync(FILE, text)
   expect(text).toBe(readFileSync(FILE, "utf8").replace(/\r\n/g, "\n"))
 })

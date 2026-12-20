@@ -5,7 +5,8 @@
 // naming the node by its path of child indices.
 //
 // This draws components wave A: the layout ones, Text, Badge, KeyHint,
-// Time, Spinner and Progress (their props are in `./components`). A
+// Time, Spinner and Progress, and wave B, the collections in
+// `./collections` (their props are in `./components`). A
 // component it does not draw, or one the client did not declare, is
 // drawn as its `fallback` text, its own `text`, or its children's text. Props arrive from a
 // plugin, so every one is checked: a wrong type is ignored, never thrown
@@ -15,7 +16,8 @@ import type { Anim, AnimKind, ClientMessage, ViewColor, ViewEventKind, ViewNode 
 import { ago } from "../ui/list"
 import { FALLBACK_MOTION } from "../ui/motion"
 import { own } from "../ui/theme"
-import { COMPONENT_NAMES, SCHEMA } from "./components"
+import { type Env, drawCollection, measureCollection } from "./collections"
+import { COMPONENT_NAMES, drawnAs } from "./components"
 import { type Align, type Claim, type Grid, align, blit, distribute, fromLines, grid, toLines, under } from "./layout"
 import { type Line, type Style, clip, cutTo, oneRow, plain, span, width, wrap } from "./text"
 
@@ -89,7 +91,8 @@ interface Ctx {
   next?: number
 }
 
-interface Drawn {
+/** A node drawn: its cells, and where it and the nodes under it landed. */
+export interface Drawn {
   g: Grid
   hits: Hit[]
 }
@@ -417,22 +420,9 @@ export function fallbackText(node: ViewNode): string {
     .join(" ")
 }
 
-/** The required props of each component, from the schemas. */
-const REQUIRED: ReadonlyMap<string, readonly string[]> = new Map(
-  Object.entries(SCHEMA.components).map(([name, c]) => [
-    name,
-    Object.entries(c.props)
-      .filter(([, spec]) => spec.required)
-      .map(([prop]) => prop),
-  ]),
-)
-
 /** The component a node is drawn as: its own, or `""` for its fallback text (also when a required prop is missing). */
 function kind(node: ViewNode, ctx: Ctx): string {
-  const t = component(node)
-  if (!COMPONENTS.includes(t) || !ctx.known.has(t)) return ""
-  const p = props(node)
-  return (REQUIRED.get(t) ?? []).every((k) => p[k] !== undefined && p[k] !== null) ? t : ""
+  return drawnAs(component(node), props(node), ctx.known)
 }
 
 // Measuring
@@ -465,6 +455,11 @@ function natural(node: ViewNode, ctx: Ctx, rows: number): number {
       return textWidth(timeText(p, ctx.now).text)
     case "Spinner":
       return width(stillFrame(p, ctx))
+    case "List":
+    case "Table":
+    case "Tree":
+    case "Tabs":
+      return measureCollection(kind(node, ctx), p, envOf(node, [], ctx, rows))
     case "Row": {
       const widths = kids.map((c) => natural(c, ctx, rows))
       return widths.reduce((a, b) => a + b, 0) + cells(p.gap) * Math.max(0, kids.length - 1)
@@ -562,6 +557,12 @@ function drawNode(node: ViewNode, path: number[], w: number, h: number | undefin
     case "Box":
       out = drawBox(node, path, w, h, ctx, max)
       break
+    case "List":
+    case "Table":
+    case "Tree":
+    case "Tabs":
+      out = drawCollection(kind(node, ctx), p, w, h, max, envOf(node, path, ctx, max))
+      break
     default:
       out = drawText(fallbackText(node), p, w, h, ctx, max)
   }
@@ -569,6 +570,29 @@ function drawNode(node: ViewNode, path: number[], w: number, h: number | undefin
   // The cells no child drew are this node's own.
   for (const row of out.g.rows) for (const c of row) if (c && !c.by) c.by = path
   return { g: out.g, hits: [own, ...out.hits] }
+}
+
+/** What a collection draws its children with: child `i` is the i-th of `children(node)`, as in a path. */
+function envOf(node: ViewNode, path: number[], ctx: Ctx, rows: number): Env {
+  const kids = children(node)
+  const shownAt = (i: number) => {
+    const c = kids[i]
+    return c && visible(c) ? c : undefined
+  }
+  const child = (i: number, w: number, h: number | undefined, most: number) => {
+    const c = shownAt(i)
+    return c ? draw(c, [...path, i], Math.max(0, w), h, ctx, Math.max(0, Math.min(most, rows))) : undefined
+  }
+  return {
+    mono: ctx.mono,
+    child,
+    cell: (i, w) => child(i, w, 1, 1),
+    natural: (i) => {
+      const c = shownAt(i)
+      return c ? natural(c, ctx, 1) : 0
+    },
+    place,
+  }
 }
 
 /** `n` rows, at most the `h` given and at most the `max` left. */
