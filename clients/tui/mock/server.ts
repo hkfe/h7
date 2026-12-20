@@ -102,6 +102,8 @@ export class MockServer {
    * together with it), first in first out.
    */
   readonly after: Event[][] = []
+  /** Status and panel pieces each new thread starts with, as a plugin's would be. */
+  readonly startPieces: Extract<UiPiece, { kind: "status" | "panel" }>[] = []
   onStop: (() => void) | undefined
 
   constructor(
@@ -272,7 +274,7 @@ export class MockServer {
           turn: 0,
           waiting: new Map(),
           queued: [],
-          pieces: new Map(),
+          pieces: new Map(this.startPieces.map((piece) => [`${piece.kind}:${piece.key}`, piece])),
         }
         this.sessions.set(id, s)
         return this.attach(c, m.id, s)

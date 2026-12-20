@@ -662,6 +662,43 @@ async fn event_handlers_show_status_to_every_client_and_late_ones_get_it() {
     assert_eq!(next_ui(&mut late).await["piece"], expected);
 }
 
+// A window that opened the thread it is on with `full` (it dropped what
+// it had) got the transcript but none of the thread's pieces, or scripts
+// heard a second `attached` from a window that never left.
+#[tokio::test]
+async fn a_full_open_of_the_thread_a_window_is_on_sends_its_pieces_and_no_attached() {
+    let server = Server::start();
+    without_bundled(&server);
+    script(
+        &server,
+        "count.luau",
+        r#"local n = 0
+           h7.on("attached", function(event, ctx) n += 1; ctx.status("attached " .. n) end)"#,
+    );
+    let dir = server.folder("chat", "text.jsonl");
+    let mut a = server.client().await;
+    let id = a
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap()["session"]["session_id"]
+        .clone();
+    assert_eq!(next_ui(&mut a).await["piece"]["text"], "attached 1");
+    let full = a
+        .request(json!({"type":"session.open","session_id":id,"cwd":"","full":true}))
+        .await
+        .unwrap();
+    assert_eq!(full["session"]["attached_clients"], 1);
+    let ui = next_ui(&mut a).await;
+    assert_eq!(ui["session_id"], id);
+    assert_eq!(ui["piece"]["text"], "attached 1");
+    // The next window is the second one scripts hear of.
+    let mut b = server.client().await;
+    b.request(json!({"type":"session.open","session_id":id,"cwd":""}))
+        .await
+        .unwrap();
+    assert_eq!(next_ui(&mut a).await["piece"]["text"], "attached 2");
+}
+
 #[tokio::test]
 async fn a_new_script_is_picked_up_while_the_server_runs() {
     let server = Server::start();

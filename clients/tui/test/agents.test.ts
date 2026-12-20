@@ -493,6 +493,8 @@ test("Enter is not held once the chosen chat's open is overtaken by one that fai
   const give = holdOpens(w)
   const asked: string[] = []
   watchOpens(w, asked)
+  // The chosen chat's thread has a plugin's status piece.
+  w.server.startPieces.push({ kind: "status", key: "ci", text: "ci green" })
   w.app.composer.set("draft")
   press(w.app, ctrl("r"))
   await waitFor(() => w!.app.picker !== undefined, "the picker")
@@ -507,6 +509,8 @@ test("Enter is not held once the chosen chat's open is overtaken by one that fai
   expect(w.app.session?.chat_id).toBe("chat-1")
   expect(JSON.stringify(w.app.transcript.items)).toContain("What is in this folder?")
   expect((w.app as unknown as { on?: string }).on).toBe(w.app.session!.session_id)
+  // And its pieces, which the reopen in full sent again.
+  await waitFor(() => w!.app.segments.get("ci")?.spans.map((s) => s.text).join("") === "ci green", "the thread's status piece")
   w.advance(GUARD_MS)
   press(w.app, "enter")
   await waitFor(() => sends().length === 1, "the send")
