@@ -453,6 +453,22 @@ class TrailerTest(unittest.TestCase):
         # A later tag on the line that ends still hides.
         self.assertFalse(check.body_has_trailer("Escape <script> and <pre>\n" + TRAILER + "\n</pre>\n"))
 
+    def test_a_tag_that_starts_a_list_item_ends_with_the_item(self):
+        for bullet in ("- <pre> blocks in replies now wrap.", "1. <script> runs.", "* <style> works.",
+                       "- <textarea> focus.", "- <blockquote> quotes."):
+            body = "Summary.\n\n## Changelog\n\n" + bullet + "\n\n## Tests\n\n- ran bun test\n\n" + TRAILER
+            self.assertTrue(check.body_has_trailer(body), bullet)
+            self.assertEqual(check.warnings(pr(body), [commit("One\n\n" + TRAILER)]), [], bullet)
+        # Its indented lines still go on with it.
+        self.assertFalse(check.body_has_trailer("- <pre>\n\n  " + TRAILER + "\n"))
+
+    def test_an_html_blockquote_block_ends_at_a_blank_line(self):
+        body = "Intro\n\n<blockquote>\nquoted\n\n" + TRAILER
+        self.assertTrue(check.body_has_trailer(body))
+        self.assertEqual(check.warnings(pr(body), [commit("One\n\n" + TRAILER)]), [])
+        # A <pre> block does not.
+        self.assertFalse(check.body_has_trailer("Intro\n\n<pre>\nx\n\n" + TRAILER))
+
     def test_a_tag_in_inline_code_hides_nothing(self):
         for body in ("- <kbd>Enter</kbd> inserts `<pre>`.\n\n## Tests\n\nran\n\n" + TRAILER,
                      "- Typing `a\n  <pre>` works.\n\n" + TRAILER,

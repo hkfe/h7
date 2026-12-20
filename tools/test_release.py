@@ -243,6 +243,17 @@ class ChangelogFromLabelsTest(unittest.TestCase):
             body = "## Changelog\n\n- " + bullet + "\n\n## Tests\n\nran\n\n" + trailer + "\n\n- Bot note\n"
             self.assertEqual(release.changelog_lines(body), [bullet.replace("\n  ", " ")], bullet)
 
+    def test_a_tag_that_starts_a_bullet_hides_nothing_after_it(self):
+        trailer = "Co-authored-by: h7-agent[bot] <371237253+h7-agent[bot]@users.noreply.github.com>"
+        # A quoting tag that starts a list item ends with the item.
+        for marker, bullet in (("- ", "<pre> blocks in replies now wrap."), ("* ", "<style> works."),
+                               ("- ", "<textarea> focus."), ("- ", "<blockquote> quotes.")):
+            body = "Summary.\n\n## Changelog\n\n" + marker + bullet + "\n\n## Tests\n\n- ran bun test\n\n" + trailer
+            self.assertEqual(release.changelog_lines(body), [bullet], bullet)
+        # An HTML <blockquote> block ends at a blank line.
+        body = "Intro\n\n<blockquote>\nquoted\n\n## Changelog\n\n- A.\n\n" + trailer
+        self.assertEqual(release.changelog_lines(body), ["A."])
+
     def test_a_quoted_trailer_before_the_section_ends_nothing(self):
         trailer = "Co-authored-by: h7-agent[bot] <371237253+h7-agent[bot]@users.noreply.github.com>"
         # Indented code after a Setext heading, and a lazy line of a quote in a list item.

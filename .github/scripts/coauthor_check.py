@@ -291,7 +291,8 @@ def visible(text: str) -> str:
     indented after a blank line or a heading) and `<pre>` blocks, where a
     description may quote the line. Inline code is masked, over several
     lines of a paragraph too. In a list item, indents count from the item's
-    content. In a blockquote, fences and `<pre>` blocks count, and a
+    content, and a quoting block opened in a list item ends with the item
+    (an HTML `<blockquote>` block at a blank line). In a blockquote, fences and `<pre>` blocks count, and a
     comment, fence or `<pre>` block opened there ends with it; a lazy line
     of a quoted paragraph (in a list item too) is shown quoted. An escaped
     tag ("\\<pre>") and a tag in inline code open nothing, nor does one
@@ -301,6 +302,10 @@ def visible(text: str) -> str:
     fence = ""
     # The open quoting tag and how deep it is nested (0: none).
     raw_tag, raw_count = "", 0
+    # Where the list item it opened in has its content (0: none): it ends
+    # with the item. Whether it ends at a blank line (an HTML <blockquote>
+    # block, CommonMark type 6).
+    raw_list, raw_blank = 0, False
     fence_indent = 0
     # Where the open list item's content starts (0: none).
     list_indent = 0
@@ -333,6 +338,8 @@ def visible(text: str) -> str:
         if depth < comment_depth:
             comment = False
         if depth < raw_depth:
+            raw_count = 0
+        if raw_count and ((raw_list and line.strip() and indent < raw_list) or (raw_blank and not inner.strip())):
             raw_count = 0
         if depth < fence_depth:
             fence = ""
@@ -389,10 +396,12 @@ def visible(text: str) -> str:
                 kept.append("")
                 continue
             opened = RAW_HTML.match(escapes_masked(mrest))
-            # (Such a block runs to its end tag or the end of the text.)
+            # (Such a block runs to its end tag, the end of its list item or
+            # the end of the text; a <blockquote> one to a blank line.)
             if opened:
                 raw_tag, raw_count = raw_state(mrest[opened.start(1) - 1 :], "", 0)
                 raw_depth = depth
+                raw_list, raw_blank = (0 if depth else list_indent), raw_tag == "blockquote"
                 opens_code = True
                 kept.append("")
                 continue
@@ -411,6 +420,7 @@ def visible(text: str) -> str:
         if opened:
             raw_tag, raw_count = raw_state(tags[opened.start() :], "", 0)
             raw_depth = depth
+            raw_list, raw_blank = (0 if depth else list_indent), False
             comment = False
             opens_code = True
             kept.append("")
