@@ -782,6 +782,7 @@ impl Rewrite<'_> {
                 self.spec_table(chain, call.args.first(), MOTION_FIELDS, String::new(), &[]);
             }
             ("working_words", Some(call)) => self.working_words(chain, call, callee_end),
+            ("sessions" | "session", Some(_)) => self.sessions(chain, &path, callee_end),
             (p, Some(call)) if renamed(p).is_some() => {
                 let (service, method) = renamed(p).unwrap_or_default();
                 self.use_service(service);
@@ -826,7 +827,7 @@ impl Rewrite<'_> {
             }
             (p, None) if p.starts_with("settings.") && chain.fields.len() == 2 => {
                 let key = chain.fields[1].0.clone();
-                self.setting(chain.start, callee_end, &key);
+                self.setting(chain.start, callee_end, &key, chain.assigned);
             }
             (p, _) if p.starts_with("presence.") => self.presence(chain, p, call, callee_end),
             ("on", None) => self.todo(
@@ -867,6 +868,24 @@ impl Rewrite<'_> {
             String::new()
         };
         self.spec_table(chain, Some(opts), WORKING_FIELDS, todo, &[]);
+    }
+
+    /// `h7.sessions()` -> `Sessions.All:Get()`; `h7.session(id)` ->
+    /// `Sessions:Get(id)`.
+    fn sessions(&mut self, chain: &Chain, path: &str, callee_end: usize) {
+        self.use_service("Sessions");
+        self.need_scope("sessions", "read");
+        let local = self.local("Sessions");
+        let call = if path == "sessions" {
+            ".All:Get"
+        } else {
+            ":Get"
+        };
+        self.edit(chain.start, callee_end, format!("{local}{call}"));
+        self.todo(
+            chain.start,
+            "a v2 Session is not the v1 table: fields are PascalCase, busy and waiting are session.State:Get(), and fields that change are ReadValues (read them with :Get())",
+        );
     }
 
     /// `h7.theme(name, colours)` -> `Theme:Register(name, colours)`.
@@ -1568,7 +1587,7 @@ impl Rewrite<'_> {
             .or_else(|| key.strip_prefix(&format!("{me}.")));
         match own {
             Some(own) if !own.contains('.') => {
-                self.setting(chain.start, chain.end, own);
+                self.setting(chain.start, chain.end, own, false);
                 // v1 h7.config read the stored value: nil while unset,
                 // whatever the declared default. (Optional settings get
                 // their own TODO; a secret stays nil while unset.)
@@ -1586,9 +1605,10 @@ impl Rewrite<'_> {
         }
     }
 
-    /// A read of this plugin's setting `key`, from `start` to `end`.
-    fn setting(&mut self, start: usize, end: usize, key: &str) {
-        if assigned(&self.src[end.min(self.src.len())..]) {
+    /// A read of this plugin's setting `key`, from `start` to `end`;
+    /// `assigned`: it is set, not read.
+    fn setting(&mut self, start: usize, end: usize, key: &str, assigned: bool) {
+        if assigned {
             self.todo(
                 start,
                 format!("h7.settings.{key} is assigned: v2 settings are read-only to the plugin (Settings:<Getter>(\"{key}\"):Get() reads one); keep the value in a local"),
@@ -2287,18 +2307,6 @@ impl Rewrite<'_> {
 fn long_bracket(line: &str) -> bool {
     line.strip_prefix("--[")
         .is_some_and(|rest| rest.trim_start_matches('=').starts_with('['))
-}
-
-/// Whether `rest`, the text after an expression, assigns to it: `=` (not
-/// `==`) or a compound `+=`, `..=`...
-fn assigned(rest: &str) -> bool {
-    let rest = rest.trim_start();
-    let op = rest
-        .strip_prefix("..")
-        .or_else(|| rest.strip_prefix("//"))
-        .or_else(|| rest.strip_prefix(['+', '-', '*', '/', '%', '^']))
-        .unwrap_or(rest);
-    op.starts_with('=') && !op.starts_with("==")
 }
 
 fn ctx_hint(field: &str) -> &'static str {
@@ -3065,6 +3073,20 @@ mod tests {
     }
 
     #[test]
+    fn sessions_and_session_read_the_sessions_service() {
+        let (out, found) = run("local all = h7.sessions()\nlocal one = h7.session(id)\n");
+        assert!(out.contains("local all = Sessions.All:Get()\n"), "{out}");
+        assert!(out.contains("local one = Sessions:Get(id)\n"), "{out}");
+        assert!(
+            out.contains("busy and waiting are session.State:Get()"),
+            "{out}"
+        );
+        assert!(!out.contains("no mechanical v2 equivalent"), "{out}");
+        assert!(out.contains("local Sessions = h7:GetService(\"Sessions\")"));
+        assert!(found.scopes["sessions"].contains("read"));
+    }
+
+    #[test]
     fn lasting_calls_are_recorded() {
         let (_, found) = run("h7.theme(\"e\", {})\nh7.motion({ fps = 60 })\n\
              h7.key(\"idle\", \"rest\", function() end, { after_ms = 5000 })\n");
@@ -3079,8 +3101,11 @@ mod tests {
     #[test]
     fn an_assigned_setting_is_left_with_a_todo() {
         let (out, _) = run(
-            "h7.settings.every = 5\nh7.settings.every ..= \"x\"\nlocal same = h7.settings.every == 5\n",
+            "h7.settings.every = 5\nh7.settings.every ..= \"x\"\nlocal same = h7.settings.every == 5\n\
+             h7.settings.every, x = 5, 2\nh7.settings.every --[[ c ]] = 6\n",
         );
+        assert!(out.contains("h7.settings.every, x = 5, 2\n"), "{out}");
+        assert!(out.contains("h7.settings.every --[[ c ]] = 6\n"), "{out}");
         assert!(out.contains("h7.settings.every = 5\n"), "{out}");
         assert!(out.contains("h7.settings.every ..= \"x\"\n"), "{out}");
         assert!(out.contains("h7.settings.every is assigned"), "{out}");

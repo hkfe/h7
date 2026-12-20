@@ -5,9 +5,10 @@
 
 use full_moon::ast::luau::{ConstAssignment, ConstFunction};
 use full_moon::ast::{
-    Ast, Block, Call, Expression, Field, FunctionArgs, FunctionBody, FunctionCall,
-    FunctionDeclaration, GenericFor, Index, LastStmt, LocalAssignment, LocalFunction, NumericFor,
-    Parameter, Prefix, Repeat, Stmt, Suffix, TableConstructor, Var, VarExpression,
+    Assignment, Ast, Block, Call, CompoundAssignment, Expression, Field, FunctionArgs,
+    FunctionBody, FunctionCall, FunctionDeclaration, GenericFor, Index, LastStmt, LocalAssignment,
+    LocalFunction, NumericFor, Parameter, Prefix, Repeat, Stmt, Suffix, TableConstructor, Var,
+    VarExpression,
 };
 use full_moon::node::Node;
 use full_moon::tokenizer::{StringLiteralQuoteType, Token, TokenReference, TokenType};
@@ -33,6 +34,8 @@ pub struct Chain {
     /// After a call, the `:name(...)` called on its result (as in
     /// `h7.spawn(f):await()`): the name, where it starts and ends.
     pub after_method: Option<(String, usize, usize)>,
+    /// The chain is what an assignment (`=`, `+=`...) sets.
+    pub assigned: bool,
 }
 
 #[derive(Debug)]
@@ -137,6 +140,8 @@ pub struct Scan {
     pub vararg_fns: Vec<(usize, usize)>,
     /// Where the blocks being visited end.
     blocks: Vec<usize>,
+    /// The assignment targets seen: where each starts and ends.
+    targets: Vec<(usize, usize)>,
     /// Where the `repeat` whose block comes next ends: its `until` test
     /// sees the block's locals.
     repeat_end: Option<usize>,
@@ -149,6 +154,9 @@ pub fn scan(ast: &Ast) -> Scan {
     let mut scan = Scan::default();
     scan.visit_ast(ast);
     scan.returns = top_return(ast.nodes());
+    for chain in &mut scan.chains {
+        chain.assigned = scan.targets.contains(&(chain.start, chain.end));
+    }
     scan.chains.sort_by_key(|c| (c.start, c.end));
     scan.names.sort_by_key(|n| n.start);
     scan.strings.sort_by_key(|s| s.0);
@@ -453,6 +461,7 @@ impl Scan {
             next,
             after,
             after_method,
+            assigned: false,
         });
     }
 
@@ -537,6 +546,16 @@ impl Visitor for Scan {
 
     fn visit_function_declaration(&mut self, node: &FunctionDeclaration) {
         self.method = node.name().method_name().is_some();
+    }
+
+    fn visit_assignment(&mut self, node: &Assignment) {
+        for var in node.variables() {
+            self.targets.push((start(var), end(var)));
+        }
+    }
+
+    fn visit_compound_assignment(&mut self, node: &CompoundAssignment) {
+        self.targets.push((start(node.lhs()), end(node.lhs())));
     }
 
     fn visit_local_assignment(&mut self, node: &LocalAssignment) {
