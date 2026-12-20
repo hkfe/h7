@@ -174,6 +174,13 @@ impl File<'_> {
             .flatten()
     }
 
+    /// The string literal at `i` when it is the whole value, so the token
+    /// after it is one of `ends` (`"a" .. b` is not a literal).
+    fn literal(&self, i: usize, ends: &[&str]) -> Option<&str> {
+        let s = self.string(i)?;
+        ends.iter().any(|e| self.op(i + 1, e)).then_some(s)
+    }
+
     /// In the table constructor opening at `open`, the string given to
     /// `field`: `Some(Some(name))`, `Some(None)` when it is not a literal,
     /// `None` when the field is not there.
@@ -187,10 +194,26 @@ impl File<'_> {
                 && self.op(k + 1, "=")
                 && (self.op(k - 1, "{") || self.op(k - 1, ",") || self.op(k - 1, ";"));
             if key {
-                return Some(self.string(k + 2).map(String::from));
+                return Some(self.literal(k + 2, &[",", ";", "}"]).map(String::from));
             }
         }
         None
+    }
+
+    /// Whether the `:` at `i` names a method in a definition:
+    /// `function a.b:Send(...)`.
+    fn defines(&self, i: usize) -> bool {
+        let mut k = i;
+        while k >= 2 && self.name(k - 1).is_some() {
+            if self.name(k - 2) == Some("function") {
+                return true;
+            }
+            if !self.op(k - 2, ".") {
+                return false;
+            }
+            k -= 2;
+        }
+        false
     }
 
     fn in_palette(&self, i: usize) -> bool {
@@ -380,7 +403,7 @@ impl<'a> Lints<'a> {
         let Some((_, key, scope)) = OBJECT_METHODS.iter().find(|(m, _, _)| *m == method) else {
             return;
         };
-        if !f.op(i + 2, "(") {
+        if !f.op(i + 2, "(") || f.defines(i) {
             return;
         }
         // `Notify:Send` on a handle the lints cannot follow.
@@ -420,7 +443,7 @@ impl<'a> Lints<'a> {
 
     /// `Storage:GetStore(name)` or `Storage:GetRecord(name)` at `i`.
     fn open_store(&mut self, f: &File<'_>, i: usize, method: &str) {
-        let Some(name) = f.string(i + 3) else {
+        let Some(name) = f.literal(i + 3, &[")"]) else {
             return;
         };
         let store = self.m.storage.as_ref().and_then(|s| s.stores.get(name));
@@ -444,8 +467,11 @@ impl<'a> Lints<'a> {
 
     /// `Storage:Migrate(name, from, fn)` at `i`.
     fn migrate(&mut self, f: &File<'_>, i: usize) {
-        let (Some(name), true, Some(from)) = (f.string(i + 3), f.op(i + 4, ","), f.integer(i + 5))
-        else {
+        let name = f.literal(i + 3, &[","]);
+        let from = f
+            .integer(i + 5)
+            .filter(|_| f.op(i + 6, ",") || f.op(i + 6, ")"));
+        let (Some(name), Some(from)) = (name, from) else {
             let message =
                 "Storage:Migrate takes the store's name and the version it migrates from \
                            as literals, so `h7 plugin check` can see them"

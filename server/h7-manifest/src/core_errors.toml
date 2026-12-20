@@ -94,8 +94,8 @@ help = "See the plugin's log in /plugins."
 
 [lazy_undeclared]
 level = "warn"
-message = "A lazy plugin did not register a command or key its manifest declares."
-help = "Register it at load time, or remove it from plugin.toml."
+message = "The plugin declares a command, key or tool its code does not register."
+help = "Register it when the plugin loads, or remove it from plugin.toml."
 
 [lazy_lasting]
 level = "error"

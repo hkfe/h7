@@ -295,3 +295,34 @@ fn code_in_a_backtick_string_is_linted() {
         "{problems:?}"
     );
 }
+
+#[test]
+fn a_literal_with_more_after_it_is_dynamic() {
+    let root = tempfile::tempdir().unwrap();
+    let extra = "[services]\ninput = \"^2.0\"\nstorage = \"^2.0\"\n\
+                 [commands.theme-dark]\ndescription = \"Dark\"\n";
+    let dir = plugin(root.path(), extra);
+    let code = "--!strict\nlocal Input = h7:GetService(\"Input\")\n\
+                local Storage = h7:GetService(\"Storage\")\n\
+                local name, id = \"dark\", \"1\"\n\
+                Input:Command({ Name = \"theme-\" .. name, Run = function() end })\n\
+                local _ = Storage:GetStore(\"cache-\" .. id)\n";
+    std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
+    let problems: Vec<String> = lint_problems(&dir)
+        .into_iter()
+        .filter(|p| !p.starts_with("h7/scope_denied"))
+        .collect();
+    assert!(problems.is_empty(), "{problems:?}");
+}
+
+#[test]
+fn a_method_definition_is_not_a_call() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = plugin(root.path(), "");
+    let code = "--!strict\nlocal Queue = {}\nlocal Panel = { a = {} }\n\
+                function Queue:Send(msg: string) return msg end\n\
+                function Panel.a:Resume() end\n";
+    std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
+    let problems = lint_problems(&dir);
+    assert!(problems.is_empty(), "{problems:?}");
+}
