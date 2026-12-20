@@ -27,7 +27,8 @@ pub enum Read {
     /// need it (`check_set`).
     Old(Box<Manifest>),
     /// One that is wrong: each problem, one line. A schema-2 plugin with
-    /// one does not load; an old one loads as it always has.
+    /// one does not load, nor one with its code in src/; an old one loads
+    /// as it always has.
     Invalid {
         schema_2: bool,
         problems: Vec<String>,
@@ -35,26 +36,22 @@ pub enum Read {
 }
 
 /// The plugin folder of entry file `entry`: the folder that holds it, or
-/// for a schema-3 `src/init.luau`, the folder above with the
-/// `plugin.toml`.
-pub fn plugin_folder(entry: &Path) -> Option<&Path> {
+/// for a plugin with its code in src/ (`src`), the folder above (its
+/// `plugin.toml` there is the manifest, never one in src/).
+pub fn plugin_folder(entry: &Path, src: bool) -> Option<&Path> {
     let dir = entry.parent()?;
-    if dir.file_name().is_some_and(|n| n == "src") && !dir.join("plugin.toml").is_file() {
-        let up = dir.parent()?;
-        if up.join("plugin.toml").is_file() {
-            return Some(up);
-        }
-    }
-    Some(dir)
+    if src { dir.parent() } else { Some(dir) }
 }
 
 /// The manifest of plugin `name`, whose entry file is `entry`: a plugin
-/// folder's `init.luau` (or `src/init.luau`) with a `plugin.toml`.
-pub fn manifest_for(entry: &Path, name: &str) -> Read {
+/// folder's `init.luau` (or, when `src`, `src/init.luau`) with a
+/// `plugin.toml`. Code in src/ is the schema-3 layout: a manifest that is
+/// not schema 3 there is refused, so the plugin does not load.
+pub fn manifest_for(entry: &Path, name: &str, src: bool) -> Read {
     if entry.file_name().is_none_or(|f| f != "init.luau") {
         return Read::Nothing;
     }
-    let Some(dir) = plugin_folder(entry) else {
+    let Some(dir) = plugin_folder(entry, src) else {
         return Read::Nothing;
     };
     let file = dir.join("plugin.toml");
@@ -69,11 +66,20 @@ pub fn manifest_for(entry: &Path, name: &str) -> Read {
         },
         Err(e) => {
             return Read::Invalid {
-                schema_2: false,
+                schema_2: src,
                 problems: vec![format!("plugin.toml is not valid TOML: {}", e.message())],
             };
         }
     };
+    if src && schema != 3 {
+        return Read::Invalid {
+            schema_2: true,
+            problems: vec![
+                "h7/manifest_invalid: its code is in src/, which needs schema = 3 in plugin.toml (at schema)"
+                    .into(),
+            ],
+        };
+    }
     let schema_2 = schema >= 2;
     match h7_manifest::parse_dir(dir) {
         Ok(m) if m.name != name => Read::Invalid {

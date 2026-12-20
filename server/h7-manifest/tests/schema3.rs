@@ -67,6 +67,33 @@ fn memory_has_a_floor_and_a_ceiling() {
 }
 
 #[test]
+fn limits_take_their_exact_edge() {
+    assert_eq!(
+        read("[load]\nmemory = \"256MB\"\n").unwrap().load.memory,
+        256 << 20
+    );
+    let tool = "[services]\ntools = \"^2.0\"\n[tools.t]\ndescription = \"d\"\n";
+    let m = read(&format!("{tool}timeout_ms = 600000\n")).unwrap();
+    assert_eq!(m.tools["t"].timeout_ms, 600_000);
+    assert!(
+        said(
+            &format!("{tool}timeout_ms = 600001\n"),
+            &["tools", "t", "timeout_ms"]
+        )
+        .contains("600000")
+    );
+    // 200 characters, not bytes: each is two bytes in UTF-8.
+    let why = "é".repeat(200);
+    let m = read(&format!(
+        "[services]\nfs = {{ version = \"^2.0\", why = \"{why}\" }}\n"
+    ))
+    .unwrap();
+    assert_eq!(m.services["fs"].why.as_deref(), Some(why.as_str()));
+    let over = format!("[services]\nfs = {{ version = \"^2.0\", why = \"{why}é\" }}\n");
+    assert!(said(&over, &["services", "fs", "why"]).contains("at most 200"));
+}
+
+#[test]
 fn schema_2_keys_name_what_replaced_them() {
     assert!(said("[h7]\napi = \"^2\"\n", &["h7", "api"]).contains("[services]"));
     assert!(said("[load]\nlazy = true\n", &["load", "lazy"]).contains("eager = true"));

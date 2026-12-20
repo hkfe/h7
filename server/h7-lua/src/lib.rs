@@ -1527,7 +1527,7 @@ impl Scripts {
             let winner =
                 (found.iter().rev()).find(|f| f.entry && f.file == *file && f.origin == *origin);
             let read = match winner {
-                Some(f) => settings::manifest_for(&f.path, name),
+                Some(f) => settings::manifest_for(&f.path, name, f.src),
                 None => match self.setup.manifests.iter().find(|(n, _)| n == name) {
                     Some((_, m)) => settings::given(m, name),
                     None => continue,
@@ -4287,6 +4287,9 @@ struct Found {
     /// A loose script or a plugin's `init.luau`: it loads by itself. A
     /// plugin's other files load only when required.
     entry: bool,
+    /// A plugin's `src/init.luau`: its manifest is the `plugin.toml` of
+    /// the folder above, which must be schema 3.
+    src: bool,
     origin: Origin,
     time: Option<SystemTime>,
 }
@@ -4309,13 +4312,14 @@ fn luau_files(dir: &Path) -> Vec<PathBuf> {
 fn scan(dirs: &[(PathBuf, Origin)]) -> Vec<Found> {
     let mut all = Vec::new();
     for (dir, origin) in dirs {
-        let found = |path: PathBuf, name: String, file: String, entry: bool| {
+        let found = |path: PathBuf, name: String, file: String, entry: bool, src: bool| {
             let time = fs::metadata(&path).and_then(|m| m.modified()).ok();
             Found {
                 path,
                 name,
                 file,
                 entry,
+                src,
                 origin: origin.clone(),
                 time,
             }
@@ -4332,12 +4336,14 @@ fn scan(dirs: &[(PathBuf, Origin)]) -> Vec<Found> {
             if !plugin.join("init.luau").is_file() {
                 // A schema-3 plugin keeps its code in src/: only its entry
                 // is found, so its manifest is read and the plugin refused
-                // (this runtime cannot run it).
+                // (this runtime cannot run it, nor one with code in src/
+                // whose manifest is not schema 3).
                 let path = plugin.join("src").join("init.luau");
                 all.push(found(
                     path,
                     folder.clone(),
                     format!("{folder}/src/init.luau"),
+                    true,
                     true,
                 ));
                 continue;
@@ -4350,13 +4356,13 @@ fn scan(dirs: &[(PathBuf, Origin)]) -> Vec<Found> {
                 } else {
                     format!("{folder}/{}", module_name(&file))
                 };
-                all.push(found(path, name, format!("{folder}/{file}"), entry));
+                all.push(found(path, name, format!("{folder}/{file}"), entry, false));
             }
         }
         for path in luau_files(dir) {
             let file = file_name(&path);
             let name = module_name(&file).to_string();
-            all.push(found(path, name, file, true));
+            all.push(found(path, name, file, true, false));
         }
     }
     all
@@ -4374,7 +4380,7 @@ fn src_plugin(folder: &Path) -> bool {
 fn manifest_stamps(found: &[Found]) -> Vec<(PathBuf, Option<SystemTime>)> {
     (found.iter())
         .filter(|f| f.entry && f.path.file_name().is_some_and(|n| n == "init.luau"))
-        .filter_map(|f| settings::plugin_folder(&f.path).map(|d| d.join("plugin.toml")))
+        .filter_map(|f| settings::plugin_folder(&f.path, f.src).map(|d| d.join("plugin.toml")))
         .map(|p| {
             let time = fs::metadata(&p).and_then(|m| m.modified()).ok();
             (p, time)

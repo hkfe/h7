@@ -348,3 +348,62 @@ fn schema_3(dir: &Path, name: &str, version: &str) {
     )
     .unwrap();
 }
+
+/// A plugin `name` with its code in src/ and `manifest` as its
+/// `plugin.toml`, whose code registers command `name` at load.
+fn src_layout(dir: &Path, name: &str, manifest: &str) {
+    let plugin = dir.join(name);
+    fs::create_dir_all(plugin.join("src")).unwrap();
+    fs::write(plugin.join("plugin.toml"), manifest).unwrap();
+    fs::write(
+        plugin.join("src").join("init.luau"),
+        format!("h7.command(\"{name}\", \"x\", function() end)"),
+    )
+    .unwrap();
+}
+
+#[test]
+fn code_in_src_loads_only_with_a_schema_3_manifest() {
+    let dir = tempfile::tempdir().unwrap();
+    src_layout(
+        dir.path(),
+        "one",
+        "name = \"one\"\nversion = \"0.1.0\"\ndescription = \"x\"\n",
+    );
+    src_layout(
+        dir.path(),
+        "two",
+        "schema = 2\nname = \"two\"\nversion = \"1.0.0\"\ndescription = \"x\"\n\n[h7]\napi = \"^1\"\n",
+    );
+    src_layout(dir.path(), "broken", "schema = 2\nname = ");
+    // A schema-3 manifest in src/ does not count: the folder's own is
+    // the manifest.
+    src_layout(
+        dir.path(),
+        "nested",
+        "schema = 2\nname = \"nested\"\nversion = \"1.0.0\"\ndescription = \"x\"\n\n[h7]\napi = \"^1\"\n",
+    );
+    fs::write(
+        dir.path().join("nested").join("src").join("plugin.toml"),
+        "schema = 3\nname = \"nested\"\nversion = \"1.0.0\"\ndescription = \"x\"\n",
+    )
+    .unwrap();
+    plugin(dir.path(), "fine", "");
+    let (scripts, said) = load(dir.path());
+    assert_eq!(commands(&scripts), ["fine"]);
+    for name in ["one", "two", "nested"] {
+        assert!(
+            said.iter()
+                .any(|t| t.contains(&format!("{name}/src/init.luau"))
+                    && t.contains("needs schema = 3")
+                    && t.contains("(not loaded)")),
+            "{name}: {said:?}"
+        );
+    }
+    assert!(
+        said.iter().any(|t| t.contains("broken/src/init.luau")
+            && t.contains("not valid TOML")
+            && t.contains("(not loaded)")),
+        "{said:?}"
+    );
+}

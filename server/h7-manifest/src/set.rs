@@ -34,9 +34,22 @@ pub fn check_set(
     }
     let mut blocked: BTreeMap<String, Vec<Problem>> = BTreeMap::new();
     let mut block = |name: &str, p: Problem| blocked.entry(name.to_string()).or_default().push(p);
+    // A plugin for another API never loads: its version does not matter to
+    // the plugins that need it (a required one is blocked as it is, an
+    // optional one is not waited for).
+    let no_api: BTreeSet<&str> = (plugins.iter())
+        .filter(|(_, m)| !m.h7.api.matches(api))
+        .map(|(n, _)| *n)
+        .collect();
 
     for (name, m) in &plugins {
-        if !m.h7.api.matches(api) {
+        if no_api.contains(name) {
+            // Schema 3 has no [h7] api: its schema sets the API.
+            let key = if m.schema >= 3 {
+                vec!["schema".into()]
+            } else {
+                vec!["h7".into(), "api".into()]
+            };
             block(
                 name,
                 Problem::core(
@@ -44,7 +57,7 @@ pub fn check_set(
                     "api_mismatch",
                     format!("{name} needs plugin API {}; this H7 has {api}", m.h7.api),
                 )
-                .with_key(vec!["h7".into(), "api".into()]),
+                .with_key(key),
             );
         }
         if let Some(min) = m.h7.min.as_ref().filter(|min| cmp_release(h7, min).is_lt()) {
@@ -72,6 +85,7 @@ pub fn check_set(
                     .with_key(key)
                     .with_fix(Fix::Install(dep.clone())),
                 ),
+                Some(_) if no_api.contains(dep.as_str()) => {}
                 Some(other) if !d.req.matches(&other.version) => block(
                     name,
                     Problem::core(
