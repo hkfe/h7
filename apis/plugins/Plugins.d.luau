@@ -94,10 +94,11 @@ export type SettingField = {
 	Help: string?,
 	--- For enum settings.
 	Choices: { string }?,
-	Default: Json,
+	--- nil when the setting has no default.
+	Default: Json?,
 	--- The value config.toml sets, or nil for the default. Always nil for a
 	--- secret: IsSet says whether it has one.
-	Value: Json,
+	Value: Json?,
 	IsSet: boolean,
 	--- May a folder's .h7/config.toml set it.
 	Folder: boolean,
@@ -139,7 +140,7 @@ export type Permission = {
 	Sensitivity: "basic" | "sensitive" | "powerful",
 }
 
---- A permission added or removed since the installed version.
+--- A permission added, removed or changed between two versions.
 --- @since 2.0
 export type PermissionChange = {
 	Change: "added" | "removed" | "changed",
@@ -168,12 +169,29 @@ export type PluginDetail = {
 	Readme: string?,
 	Captures: { Capture },
 	Permissions: { Permission },
-	--- Against the installed version; nil when it is not installed or is
-	--- this version.
+	--- For an update: this version against the installed one; nil when it
+	--- is not installed or is this version.
 	PermissionDiff: { PermissionChange }?,
+	--- The version installed before the installed one, if it was updated.
+	Previous: string?,
+	--- The installed version against Previous, for "since 0.4.0: + Git
+	--- (read)". nil when Previous is nil. Separate from PermissionDiff.
+	PreviousDiff: { PermissionChange }?,
 	--- CHANGELOG.md entries newer than the installed version, newest first;
 	--- nil when there is none.
 	Notes: string?,
+}
+
+--- An approval rule a plugin's install wrote for a read-only tool, with
+--- the user's consent (config.toml [approvals] allow, by = "install:<name>").
+--- @since 2.0
+export type InstallGrant = {
+	--- The rule as written ("mcp__h7__git_status").
+	Rule: string,
+	--- The tool it allows, as the plugin names it ("status").
+	Tool: string,
+	--- Where it applies: "global" for an install grant.
+	Scope: string,
 }
 
 --- Progress of an install, update or remove, live.
@@ -247,7 +265,8 @@ declare extern type Plugins with
 	--- changed since rev, h7/setting_invalid when a value does not match
 	--- its type or a key is in both, and h7/setting_secret for a secret: a
 	--- plugin never handles a secret's value, so the client's own secret
-	--- prompt sets it.
+	--- prompt sets it. When it resolves true, SettingsOf's form already
+	--- holds the new Rev: read it there before the next save.
 	--- @scope manage
 	--- @since 2.0
 	function SaveSettings(self, name: string, values: { [string]: Json }, rev: string, reset: { string }?): Future<boolean>
@@ -262,6 +281,17 @@ declare extern type Plugins with
 	--- @scope manage
 	--- @since 2.0
 	function Rebind(self, action: string, keys: { string }?): Future<boolean>
+	--- The approval rules a plugin's install added and the user still has
+	--- (the detail page's Permissions pane).
+	--- @scope manage
+	--- @since 2.0
+	function Grants(self, name: string): ReadValue<{ InstallGrant }>
+	--- Remove one of those rules from config.toml [approvals] allow. Revoke
+	--- only: nothing here adds a rule. Fails with h7/grant_unknown unless
+	--- the rule is tagged by = "install:<name>".
+	--- @scope manage
+	--- @since 2.0
+	function Revoke(self, name: string, rule: string): Future<boolean>
 	--- Reload one plugin's VM (others keep running).
 	--- @scope manage
 	--- @since 2.0

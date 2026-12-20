@@ -12,9 +12,12 @@
 --- @since 2.0
 export type BarName = "status" | "top" | "composer.left" | "composer.right" | "winbar"
 
---- Transcript rows a decoration can attach to.
+--- Transcript rows a decoration can attach to. "batch" is a folded batch:
+--- three or more tool calls with nothing between them fold into one row
+--- once the model moves on. Its calls keep their own "tool" rows, shown
+--- when the batch is opened.
 --- @since 2.0
-export type RowKind = "user" | "assistant" | "thinking" | "tool" | "notice" | "custom"
+export type RowKind = "user" | "assistant" | "thinking" | "tool" | "batch" | "notice" | "custom"
 
 --- Where a decoration draws relative to its row.
 ---   replace  instead of the row's body (the base row stays as the fallback)
@@ -33,7 +36,8 @@ export type Placement = "replace" | "below" | "label" | "gutter"
 --- Session fields.
 --- @since 2.0
 declare extern type ChatRow with
-	--- The entry id (a tool call id, a thinking block id, a message id).
+	--- The entry id (a tool call id, a thinking block id, a message id; a
+	--- batch's first tool call id).
 	--- @since 2.0
 	Id: string
 	--- @since 2.0
@@ -48,6 +52,11 @@ declare extern type ChatRow with
 	--- @scope sessions.read
 	--- @since 2.0
 	Result: ReadValue<ToolResult?>
+	--- For batch rows: its tool calls, in order (for a "6 Task · 3 Read"
+	--- label). A batch row is made once folded, so the list does not change.
+	--- @scope sessions.read
+	--- @since 2.0
+	Batch: { ToolCall }?
 	--- For thinking rows.
 	--- @scope sessions.read
 	--- @since 2.0
@@ -85,7 +94,8 @@ export type SegmentSpec = {
 export type DecorationSpec = {
 	Id: string,
 	Rows: RowKind | { RowKind },
-	--- For tool rows: only these kinds.
+	--- For tool rows: only these kinds. For batch rows: batches with at
+	--- least one call of these kinds.
 	ToolKinds: { ToolKind }?,
 	Place: Placement,
 	--- Called once per row per window while the row is on screen.

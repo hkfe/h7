@@ -41,9 +41,13 @@ APIS = Path(__file__).resolve().parent.parent.parent / "apis"
 SCOPE_TAG = re.compile(r"^\s*--- @scope ([a-z_]+)(?:\.([a-z_]+))?(?: if \S.*)?$")
 SIGNAL_TAG = re.compile(r"^\s*--- @signal$")
 SINCE_TAG = re.compile(r"^\s*--- @since \d+\.\d+$")
-# A member of a `declare extern type ... with` block, at any indentation.
-MEMBER = re.compile(r"^\s*(function\s+)?([A-Za-z_]\w*)\s*[:(]")
-SIGNAL_MEMBER = re.compile(r"^\s*[A-Za-z_]\w*\s*:\s*Signal\s*<")
+# A member of a `declare extern type ... with` block, at any indentation,
+# with or without a `read` or `write` modifier.
+MEMBER = re.compile(r"^\s*(?:(?:read|write)\s+)?(function\s+)?([A-Za-z_]\w*)\s*[:(]")
+SIGNAL_MEMBER = re.compile(r"^\s*(?:(?:read|write)\s+)?[A-Za-z_]\w*\s*:\s*Signal\s*<")
+# A service name in apis.toml [sets]: it names a folder, so letters and
+# digits only (no drive, separator or dot).
+SERVICE_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9]*$")
 TYPE_START = re.compile(r"^\s*declare\s+extern\s+type\b")
 TYPE_END = re.compile(r"^\s*end\s*$")
 EXPECT = re.compile(r"^-- expect: (\S.*)$", re.M)
@@ -99,12 +103,13 @@ def child(folder: Path, name: str) -> Path | None:
 
 def services(apis: Path) -> list[Service]:
     """The services apis.toml lists, in index order. A name's folder is its
-    lowercase name; check() verifies the folder's service.toml agrees."""
+    lowercase name; check() verifies the folder's service.toml agrees and
+    reports names that are not SERVICE_NAME, which are skipped here."""
     found = []
     sets = index(apis).get("sets", {})
     for set_name, names in (sets.items() if isinstance(sets, dict) else []):
         for name in names if isinstance(names, list) else []:
-            if isinstance(name, str):
+            if isinstance(name, str) and SERVICE_NAME.match(name):
                 found.append(Service(name=name, key=name.lower(), version="", set=set_name))
     for svc in found:
         path = child(apis / svc.key, "service.toml")
@@ -211,6 +216,9 @@ def _check(apis: Path) -> list[str]:
             problems.append(f"apis.toml: [sets] {set_name} must be a list of service names")
             continue
         for name in names:
+            if not SERVICE_NAME.match(name):
+                problems.append(f"apis.toml: [sets] {set_name} has {name!r}, which is not a service name (letters and digits)")
+                continue
             if name.lower() in seen:
                 problems.append(f"apis.toml: {name} is listed twice (in {seen[name.lower()]} and {set_name})")
             seen.setdefault(name.lower(), set_name)

@@ -1,6 +1,7 @@
 --!strict
--- The detail page: README, text captures, permissions with their diff
--- against the installed version, and update notes.
+-- The detail page: README, text captures, permissions with their diffs
+-- (since the previous installed version, and for an update), update notes,
+-- and the install grants the user can revoke.
 local Plugins = h7:GetService("Plugins")
 
 local detail, err = Plugins:Detail("git"):Await()
@@ -12,6 +13,13 @@ if detail then
 	for _, permission in detail.Permissions do
 		local _line: string = permission.Text
 	end
+	-- "since 0.4.0: + Git (read)   - fs (read files)"
+	if detail.Previous then
+		local _since: string = detail.Previous
+		for _, change in detail.PreviousDiff or {} do
+			local _added: boolean = change.Change == "added"
+		end
+	end
 	for _, change in detail.PermissionDiff or {} do
 		local _added: boolean = change.Change == "added"
 		local _what: string = change.Permission.Service
@@ -19,4 +27,10 @@ if detail then
 	local _notes: string? = detail.Notes
 elseif err then
 	local _code: string = err.code
+end
+
+-- Permissions pane: "Allow without asking: status [x]"; unticking revokes.
+for _, grant in Plugins:Grants("git"):Get() do
+	local _tool: string = grant.Tool
+	local _revoked: Future<boolean> = Plugins:Revoke("git", grant.Rule)
 end

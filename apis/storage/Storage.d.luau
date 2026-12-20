@@ -46,12 +46,13 @@ export type Record<T> = {
 }
 
 declare extern type Storage with
-	--- A store plugin.toml declares. Annotate the type:
-	---   local titles: Store<TitleState> = Storage:GetStore("titles")
+	--- A store plugin.toml declares. Name the value type at the call (an
+	--- annotation on the local is not enough: Luau infers Store<unknown>):
+	---   local titles = Storage:GetStore<<TitleState>>("titles")
 	--- @since 2.0
 	GetStore: <T>(self: Storage, name: string) -> Store<T>
-	--- A store declared with record = true:
-	---   local titles: Record<TitleState> = Storage:GetRecord("titles")
+	--- A store declared with record = true, typed the same way:
+	---   local titles = Storage:GetRecord<<TitleState>>("titles")
 	--- @since 2.0
 	GetRecord: <T>(self: Storage, name: string) -> Record<T>
 	--- Turn data of an older store version into the current one. Runs once per

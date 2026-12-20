@@ -32,7 +32,11 @@ export type UsageLimits = {
 	SessionResetsAtMs: number?,
 	--- When the weekly window resets, Unix ms, once the backend reported it.
 	WeeklyResetsAtMs: number?,
-	--- True while the backend refuses turns until the reset.
+	--- When the limit that blocks turns resets, Unix ms: rate_limit_event's
+	--- top-level resetsAt, for the window its rateLimitType names (the
+	--- status line's "limited · resets 14:05"). nil until reported.
+	ResetsAtMs: number?,
+	--- True while the backend refuses turns until ResetsAtMs.
 	Limited: boolean,
 }
 

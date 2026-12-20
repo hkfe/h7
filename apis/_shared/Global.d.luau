@@ -47,7 +47,7 @@ declare extern type H7 with
 
 	--- The JSON null.
 	--- @since 2.0
-	null: any
+	null: JsonNull
 
 	--- H7's version, channel and system.
 	--- @since 2.0

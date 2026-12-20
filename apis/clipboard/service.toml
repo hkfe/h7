@@ -10,4 +10,4 @@ plain = "Copies text to your clipboard"
 primitive = "protocol `clipboard.copy`/`clipboard.read` to the client (to build)"
 
 [scopes.read]
-plain = "Reads your clipboard when you press a key it maps"
+plain = "Reads your clipboard when you press one of its keys or run one of its commands"

@@ -112,11 +112,19 @@ class LayoutTest(unittest.TestCase):
         self.assertIn("declare H7Test", apis_bundle.bundle(APIS, test=True))
 
     def test_every_scope_is_tagged(self):
-        # check() refuses an untagged scope; spot-check the tags it reads.
-        text = (APIS / "sessions" / "Sessions.d.luau").read_text(encoding="utf-8")
-        self.assertIn("--- @scope drive", text)
-        self.assertIn('--- @scope bypass if mode is "bypassPermissions"', text)
-        self.assertIn("--- @signal", text)
+        # check() refuses an untagged scope; spot-check the tags it reads,
+        # on the members that need them.
+        members = tags("sessions/Sessions.d.luau", "declare extern type Session with")
+        for name in ("Send", "Steer", "Interrupt", "SetModel", "SetMode", "SetEffort"):
+            self.assertIn("--- @scope drive", members[name], name)
+        self.assertIn('--- @scope bypass if mode is "bypassPermissions"', members["SetMode"])
+        self.assertIn("--- @signal", (APIS / "sessions" / "Sessions.d.luau").read_text(encoding="utf-8"))
+
+    def test_approvals_narrow_loads_eagerly(self):
+        # §9.4: a narrower can never be missed.
+        meta = tomllib.loads((APIS / "approvals" / "service.toml").read_text(encoding="utf-8"))
+        self.assertIs(meta["scopes"]["narrow"].get("eager"), True)
+        self.assertNotIn("eager", meta["scopes"]["observe"])
 
     def test_session_fields_need_read(self):
         # A Session reaches plugins through Window.Session and others, so
@@ -137,10 +145,52 @@ class LayoutTest(unittest.TestCase):
             doc = []
         self.assertGreater(fields, 10)
 
-    def test_usage_limits_have_both_reset_times(self):
-        text = (APIS / "sessions" / "Sessions.d.luau").read_text(encoding="utf-8")
-        self.assertIn("SessionResetsAtMs: number?", text)
-        self.assertIn("WeeklyResetsAtMs: number?", text)
+    def test_usage_limits_have_every_reset_time(self):
+        # The two windows, and rate_limit_event's top-level resetsAt for the
+        # limit that blocks turns (P-STATUS-04 "limited · resets 14:05").
+        fields = [line.strip() for line in block("sessions/Sessions.d.luau", "export type UsageLimits = {")]
+        for field in ("SessionResetsAtMs: number?,", "WeeklyResetsAtMs: number?,", "ResetsAtMs: number?,", "Limited: boolean,"):
+            self.assertIn(field, fields)
+
+    def test_exec_env_cannot_pick_the_program(self):
+        doc = " ".join(line.strip() for line in block("exec/Exec.d.luau", "export type RunSpec = {"))
+        for words in ("resolved against the", "before Env is applied", "PATH", "LD_*", "DYLD_*", "h7/exec_denied"):
+            self.assertIn(words, doc)
+
+    def test_storage_getters_name_the_type_at_the_call(self):
+        # `local t: Record<T> = Storage:GetRecord(...)` infers Record<unknown>.
+        members = tags("storage/Storage.d.luau", "declare extern type Storage with")
+        self.assertIn('---   local titles = Storage:GetStore<<TitleState>>("titles")', members["GetStore"])
+        self.assertIn('---   local titles = Storage:GetRecord<<TitleState>>("titles")', members["GetRecord"])
+        example = (APIS / "storage" / "examples" / "typed.luau").read_text(encoding="utf-8")
+        self.assertIn("GetRecord<<TitleState>>", example)
+        self.assertIn("GetStore<<number>>", example)
+
+    def test_optional_lists_tell_unset_from_empty(self):
+        self.assertIn("\tfunction MaybeList(self, key: string): ReadValue<{ string }?>",
+                      block("settings/Settings.d.luau", "declare extern type Settings with"))
+        self.assertIn("MaybeList: (self: SettingsView, key: string) -> ReadValue<{ string }?>,",
+                      [line.strip() for line in block("settings/Settings.d.luau", "export type SettingsView = {")])
+
+    def test_folded_batches_can_be_decorated(self):
+        text = (APIS / "ui" / "UI.d.luau").read_text(encoding="utf-8")
+        self.assertIn('"tool" | "batch" |', text)
+        members = tags("ui/UI.d.luau", "declare extern type ChatRow with")
+        self.assertIn("--- @scope sessions.read", members["Batch"])
+        self.assertIn('Rows = "batch"', (APIS / "ui" / "examples" / "batch-label.luau").read_text(encoding="utf-8"))
+
+    def test_json_has_no_nil_and_null_is_opaque(self):
+        core = (APIS / "_shared" / "Core.d.luau").read_text(encoding="utf-8")
+        self.assertIn("export type Json = boolean | number | string | JsonNull | JsonArray | JsonObject", core)
+        self.assertIn("declare extern type JsonNull with", core)
+        self.assertIn("\tnull: JsonNull", (APIS / "_shared" / "Global.d.luau").read_text(encoding="utf-8"))
+        fails = {p.name for p in apis_bundle.fail_files(APIS)}
+        self.assertLessEqual({"json-no-nil-tool-output.luau", "json-no-nil-in-array.luau", "json-null-is-not-any.luau"}, fails)
+
+    def test_clipboard_prompt_covers_commands(self):
+        meta = tomllib.loads((APIS / "clipboard" / "service.toml").read_text(encoding="utf-8"))
+        self.assertIn("command", meta["scopes"]["read"]["plain"])
+        self.assertIn("command the user invoked", " ".join(tags("clipboard/Clipboard.d.luau", "declare extern type Clipboard with")["Read"]))
 
 
     def test_profiler_has_what_the_profile_tab_sorts_by(self):
@@ -167,10 +217,13 @@ class LayoutTest(unittest.TestCase):
             self.assertIn(field, fields)
 
     def test_manager_can_edit_any_plugin(self):
-        # §15.3: the settings form and rebinding [keys], both manage-only.
+        # §15.2-15.7: every management member is manage-only; only Export
+        # and Get (a plugin's own exports and its dependencies) are not.
         members = tags("plugins/Plugins.d.luau", "declare extern type Plugins with")
-        for name in ("SettingsOf", "SaveSettings", "KeysOf", "Rebind", "Log"):
+        for name in ("All", "Costs", "Log", "Health", "Registry", "Detail", "Install", "Update", "Remove", "Enable",
+                     "SettingsOf", "SaveSettings", "KeysOf", "Rebind", "Grants", "Revoke", "Reload"):
             self.assertIn("--- @scope manage", members[name], name)
+        self.assertEqual(sorted(n for n, doc in members.items() if "--- @scope manage" not in doc), ["Export", "Get"])
         self.assertIn("Conflicts: { string },", [line.strip() for line in block("input/Input.d.luau", "export type Binding = {")])
 
     def test_logs_are_structured(self):
@@ -226,7 +279,20 @@ class LayoutTest(unittest.TestCase):
         self.assertIn("--- @scope manage", members["Detail"])
         fields = [line.strip() for line in block("plugins/Plugins.d.luau", "export type PluginDetail = {")]
         for field in ("Readme: string?,", "Captures: { Capture },", "Permissions: { Permission },",
-                      "PermissionDiff: { PermissionChange }?,", "Notes: string?,"):
+                      "PermissionDiff: { PermissionChange }?,", "Previous: string?,",
+                      "PreviousDiff: { PermissionChange }?,", "Notes: string?,"):
+            self.assertIn(field, fields)
+
+    def test_manager_can_revoke_install_grants(self):
+        # §9.4: /plugins > detail > Permissions revokes by = "install:<name>"
+        # rules; nothing in Plugins can add one.
+        lines = block("plugins/Plugins.d.luau", "declare extern type Plugins with")
+        self.assertIn("\tfunction Grants(self, name: string): ReadValue<{ InstallGrant }>", lines)
+        self.assertIn("\tfunction Revoke(self, name: string, rule: string): Future<boolean>", lines)
+        self.assertIn("--- only: nothing here adds a rule. Fails with h7/grant_unknown unless",
+                      tags("plugins/Plugins.d.luau", "declare extern type Plugins with")["Revoke"])
+        fields = [line.strip() for line in block("plugins/Plugins.d.luau", "export type InstallGrant = {")]
+        for field in ("Rule: string,", "Tool: string,", "Scope: string,"):
             self.assertIn(field, fields)
         self.assertIn("Note: string?,", [line.strip() for line in block("plugins/Plugins.d.luau", "export type RegistryEntry = {")])
 
@@ -497,6 +563,24 @@ class CheckMoreTest(unittest.TestCase):
                 write(self.root, "apis.toml", INDEX.replace('["_shared/Core.d.luau"]', f'["_shared/Core.d.luau", {bad!r}]'.replace("'", '"')))
                 self.assertProblem("`shared` entry", "relative path inside apis/")
                 self.assertEqual(len(apis_bundle.bundle_files(self.root)), 4)
+
+    def test_read_write_members_are_checked(self):
+        # `read X:` and `write X:` are members too: untagged, they are refused.
+        write(self.root, "log/Log.d.luau", LOG.replace("end\n", "\tread Changed: Signal<string>\n\twrite Level: string\nend\n"))
+        self.assertProblem("Log.d.luau:9", "a Signal member needs `--- @signal`")
+        self.assertProblem("Log.d.luau:9", "Changed needs `--- @since")
+        self.assertProblem("Log.d.luau:10", "Level needs `--- @since")
+        write(self.root, "log/Log.d.luau", LOG.replace("end\n", "\t--- @signal\n\t--- @since 2.0\n\tread Changed: Signal<string>\n"
+                                                        "\t--- @since 2.0\n\twrite Level: string\nend\n"))
+        self.assertEqual(self.problems(), [])
+
+    def test_malformed_service_names(self):
+        # A name builds a path: no drive, separator or dot, on any OS.
+        for bad in ("C:Evil", "a\\b", "a/b", "..", "Log.x", ""):
+            with self.subTest(bad=bad):
+                write(self.root, "apis.toml", INDEX.replace('plugin = ["Log"]', f'plugin = ["Log", {bad!r}]'.replace("'", '"')))
+                self.assertProblem("[sets] plugin has", "not a service name")
+                self.assertEqual([svc.name for svc in apis_bundle.services(self.root)], ["UI", "Log"])
 
     def test_definition_files_by_exact_name(self):
         # Windows globs case-insensitively; only lowercase .d.luau counts.

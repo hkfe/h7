@@ -100,13 +100,22 @@ export type Scope = {
 	--- (function(use) ... end); the scope is variadic so the result type is
 	--- still inferred then. Annotate it to call its methods,
 	--- function(use, scope: Scope): Luau does not infer a callback's
-	--- parameters through a generic method.
+	--- parameters through a generic method. A parameter of another type is
+	--- refused (apis/_fail/computed-extra-parameter.luau). Known gap: a
+	--- second Scope parameter type-checks, and is nil at run time; no
+	--- signature luau-lsp 1.71.0 accepts both refuses it and keeps the
+	--- result inferred for function(use).
 	Computed: <T>(self: Scope, fn: (use: Use, ...Scope) -> T) -> ReadValue<T>,
 	--- A list derived item by item: fn re-runs only for changed items.
-	--- Name all three parameters (function(use, _scope, item)): Luau infers
-	--- O only when the callback takes them all. Annotate scope to use it.
+	--- Name all three parameters and annotate item (function(use, _scope,
+	--- item: string)), or annotate the result local: an unannotated
+	--- callback that returns its item is made generic and O is not found.
+	--- Annotate scope to use it.
 	ForValues: <I, O>(self: Scope, list: CanBeState<{ I }>, fn: (use: Use, scope: Scope, item: I) -> O) -> ReadValue<{ O }>,
-	--- A map derived pair by pair. Name all four parameters, as ForValues.
+	--- A map derived pair by pair. Name all four parameters and annotate key
+	--- and value (function(use, _scope, k: string, v: number)), or annotate
+	--- the result local: an unannotated `return k, v` is made generic, and
+	--- indexing the result gives *error-type* (ui/examples/for-pairs.luau).
 	ForPairs: <K, V, KO, VO>(
 		self: Scope,
 		map: CanBeState<{ [K]: V }>,
@@ -166,15 +175,24 @@ export type Secret = {
 }
 
 --- JSON data as plugins store, send and receive it. h7.null and h7:Array()
---- round-trip null and []. The tables are read-only in the type, so a
---- { number } or a { dirty: boolean } is accepted where Json is expected.
+--- round-trip null and []. nil is not JSON: write h7.null (a JsonNull) for
+--- null, and Json? where a value may be absent, so { Json = nil } is not a
+--- tool output and { 1, nil, 2 } is not an array. The tables are read-only
+--- in the type, so a { number } or a { dirty: boolean } is accepted where
+--- Json is expected.
 --- A function is refused at the top, in an array and in any typed value
 --- (apis/_fail/json-*.luau). Known gap: Luau (luau-lsp 1.71.0) does not
 --- check a table literal's named fields against an index signature, so
 --- { callback = fn } written inline type-checks; H7 refuses it at run time
 --- with an error naming its path (callback), as every non-JSON value.
 --- @since 2.0
-export type Json = nil | boolean | number | string | JsonArray | JsonObject
+export type Json = boolean | number | string | JsonNull | JsonArray | JsonObject
+
+--- The JSON null, h7.null: a value of its own, never nil (a Luau table
+--- cannot hold nil).
+--- @since 2.0
+declare extern type JsonNull with
+end
 
 --- A JSON array: { 1, 2 }, or h7:Array() for an empty one.
 --- @since 2.0

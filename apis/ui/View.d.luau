@@ -2,6 +2,13 @@
 -- View: the component set. A component call returns a Node description; the
 -- server keeps the tree per window, diffs it when a bound value changes and
 -- sends patches. Props marked CanBeState take live values. Colours are Tokens.
+--
+-- Collection props (List Items, Table Rows, Tree Nodes, Tabs Tabs) are
+-- CanBeState of an item type with optional fields. Luau (luau-lsp 1.71.0)
+-- does not push the item type into an inline literal through that union,
+-- so annotate the items: a local typed { ListItem }, or each item cast
+-- with `:: ListItem`. ui/examples/collections.luau shows both;
+-- apis/_fail/inline-list-items.luau tracks the gap.
 
 --- An element of a view tree. Opaque: build it with UI's components.
 --- @since 2.0

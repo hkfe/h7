@@ -12,7 +12,10 @@ export type RunSpec = {
 	Input: string?,
 	--- Default 30000; at most 600000.
 	TimeoutMs: number?,
-	--- Extra variables. Secrets cannot be passed.
+	--- Extra variables for the child. Program is resolved against the
+	--- thread's environment before Env is applied, so Env cannot change
+	--- which program runs. PATH and loader variables (LD_*, DYLD_*) are
+	--- refused with h7/exec_denied. Secrets cannot be passed.
 	Env: { [string]: string }?,
 }
 

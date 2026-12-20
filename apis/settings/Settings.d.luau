@@ -13,6 +13,8 @@ export type SettingsView = {
 	--- An optional setting: nil while unset.
 	MaybeString: (self: SettingsView, key: string) -> ReadValue<string?>,
 	List: (self: SettingsView, key: string) -> ReadValue<{ string }>,
+	--- An optional list setting: nil while unset, {} when set and empty.
+	MaybeList: (self: SettingsView, key: string) -> ReadValue<{ string }?>,
 }
 
 declare extern type Settings with
@@ -29,6 +31,10 @@ declare extern type Settings with
 	--- list settings (of strings; other items come as their text).
 	--- @since 2.0
 	function List(self, key: string): ReadValue<{ string }>
+	--- An optional list setting with no default: nil while unset, {} when
+	--- set to an empty list (working.words: nil means the built-in words).
+	--- @since 2.0
+	function MaybeList(self, key: string): ReadValue<{ string }?>
 	--- The settings as a folder sees them: a repo's .h7/config.toml may set a
 	--- declared setting that has `folder = true`, never a secret, never hosts.
 	--- @since 2.0
