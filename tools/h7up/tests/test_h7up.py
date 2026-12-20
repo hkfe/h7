@@ -65,12 +65,13 @@ FAKE_H7 = textwrap.dedent(
 # The self-test (--version, --self-test) goes by the marker the build wrote
 # into h7-server: "noversion" fails --version, "deaf" fails --self-test,
 # "hang" never ends, and "old" is an older h7-server that does not know
-# --self-test and serves its H7_HOME. It is not logged. --self-test takes
+# --self-test and serves its H7_HOME (what it would take Claude's folder and
+# program from is written to "old-saw.json"). It is not logged. --self-test takes
 # the folder to make its home in: it is written to "self-test-dir" next to
 # FAKE_SERVER, and a home is made in it (left there when it is killed).
 FAKE_SERVER = textwrap.dedent(
     """\
-    import os, sys, time
+    import json, os, sys, time
     from pathlib import Path
     folder, args = Path(sys.argv[1]), sys.argv[2:]
     marker = (folder / ("h7-server" + (".exe" if os.name == "nt" else ""))).read_text().strip()
@@ -86,7 +87,10 @@ FAKE_SERVER = textwrap.dedent(
         if "deaf" in marker:
             sys.exit("h7-server: cannot listen")
         if "old" in marker:
-            (Path(os.environ["H7_HOME"]) / "fake-listening").write_text("")
+            home = Path(os.environ["H7_HOME"])
+            saw = {"CLAUDE_CONFIG_DIR": os.environ.get("CLAUDE_CONFIG_DIR"), "config": (home / "config.toml").read_text()}
+            Path(os.environ["FAKE_SERVER"]).with_name("old-saw.json").write_text(json.dumps(saw))
+            (home / "fake-listening").write_text("")
         if "old" in marker or "hang" in marker:
             time.sleep(60)
         (scratch / "h7st-home").rmdir()
@@ -445,6 +449,16 @@ class UpdateTest(Case):
         self.assertEqual(w.run("update"), 0, w.text())
         self.assertIn("self-test passed: an h7-server without --self-test listened", w.text())
         self.assertEqual(w.in_use(), f"0.2.0-{w.head()[:7]}")
+        # It never sees the user's Claude: its Claude folder is in the
+        # self-test's folder, and the claude its config names is not there.
+        scratch = Path(w.server.with_name("self-test-dir").read_text())
+        saw = json.loads(w.server.with_name("old-saw.json").read_text())
+        self.assertEqual(Path(saw["CLAUDE_CONFIG_DIR"]).parent, scratch)
+        key, _, value = saw["config"].strip().partition(" = ")
+        self.assertEqual(key, "claude")
+        claude = Path(json.loads(value))
+        self.assertEqual(claude.parent.parent, scratch)
+        self.assertFalse(claude.parent.exists())
 
     def test_a_server_that_never_listens_is_refused(self):
         w = self.w
@@ -679,6 +693,27 @@ class PiecesTest(unittest.TestCase):
             self.assertEqual(cmd, os.path.join(str(tools), "System32", "cmd.exe"))
             self.assertEqual(core.find_program("git", env, windows=False), "git")
             self.assertEqual(core.find_program(str(here / "git.exe"), env, windows=True), str(here / "git.exe"))
+
+    def test_a_failed_self_test_never_deletes_the_version_in_use_by_another_spelling(self):
+        # Where case is ignored, 0.5.0-rc is 0.5.0-RC's folder: it was
+        # deleted, as its name was not the one in use.
+        with tempfile.TemporaryDirectory() as tmp:
+            home = core.Home(Path(tmp) / "home")
+            live = home.folder("0.5.0-RC")
+            live.mkdir(parents=True)
+            if not home.folder("0.5.0-rc").exists():
+                self.skipTest("this file system tells case apart")
+            for name in ("h7", "h7-server"):
+                (live / (name + EXE)).write_text("")
+            home.pointer.write_text("0.5.0-RC")
+
+            class Broken(core.System):
+                def run(self, *args, **kwargs):
+                    return subprocess.CompletedProcess(args, 1, "", "h7-server: broken")
+
+            with self.assertRaises(core.Failure):
+                core.self_test(home, core.State(current="0.5.0-RC"), "0.5.0-rc", Broken({}), lambda _: None)
+            self.assertTrue((live / ("h7-server" + EXE)).is_file())
 
     def test_a_new_build_is_renamed_in_once_nothing_holds_it(self):
         with tempfile.TemporaryDirectory() as tmp:

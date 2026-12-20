@@ -191,18 +191,25 @@ class System:
         made in ``tmp``, which must listen, stops it and prints ``self-test
         ok``. An older h7-server, which does not know ``--self-test``,
         serves that temporary home instead: it passes once it listens there,
-        and is then stopped. ``tmp`` is deleted after, with whatever a
+        and is then stopped. That home's ``config.toml`` names a ``claude``
+        that does not exist and ``CLAUDE_CONFIG_DIR`` is an empty folder in
+        ``tmp``, so it neither runs ``claude`` nor lists the user's chats. ``tmp`` is deleted after, with whatever a
         server that was killed left in it. Returns whether it passed, and
         what it said or what went wrong."""
         # A socket path must be short: a macOS TMPDIR is too long for one.
         tmp = Path(tempfile.mkdtemp(prefix="h7up-", dir=None if WINDOWS else "/tmp"))
         try:
-            home = tmp / "home"
+            home, claude = tmp / "home", tmp / "claude"
             home.mkdir()
+            claude.mkdir()
+            # An older server lists Claude's chats and asks `claude --help`:
+            # it gets an empty Claude folder and a claude that is not there.
+            missing = json.dumps(str(tmp / "no-claude" / ("claude" + EXE)), ensure_ascii=False)
+            (home / "config.toml").write_text(f"claude = {missing}\n", encoding="utf-8")
             with open(tmp / "out.txt", "w+b") as out:
                 proc = subprocess.Popen(
                     [find_program(server[0], self.env), *server[1:], "--self-test", str(tmp)],
-                    env={**self.env, "H7_HOME": str(home)},
+                    env={**self.env, "H7_HOME": str(home), "CLAUDE_CONFIG_DIR": str(claude)},
                     stdin=subprocess.DEVNULL,
                     stdout=out,
                     stderr=subprocess.STDOUT,
@@ -668,9 +675,21 @@ def self_test(
         say(f"self-test passed: {detail}")
         return
     old = home.in_use() or state.current or replacing
-    if name != old and name not in state.previous:
+    # By folder, not by name: where case is ignored (Windows, macOS),
+    # 0.5.0-RC and 0.5.0-rc are one folder.
+    kept = [home.folder(v) for v in (old, *state.previous) if v]
+    if not any(_same_folder(home.folder(name), folder) for folder in kept):
         shutil.rmtree(home.folder(name), ignore_errors=True)
     raise Failure(f"{name} failed its self-test ({detail}). Nothing was switched: H7 stays on {old}.")
+
+
+def _same_folder(a: Path, b: Path) -> bool:
+    """Whether ``a`` and ``b`` are one folder; when one is missing, whether
+    their paths are equal."""
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return a == b
 
 
 def switch(

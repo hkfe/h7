@@ -90,3 +90,26 @@ fn a_long_temp_folder_does_not_stop_it() {
     self_test(temp.path(), None, &tmp);
     assert!(is_empty(&tmp));
 }
+
+#[cfg(any(target_os = "linux", windows))]
+#[test]
+fn a_folder_whose_name_is_not_unicode_is_used() {
+    // It panicked: its arguments were read as Unicode.
+    #[cfg(unix)]
+    let name = {
+        use std::os::unix::ffi::OsStringExt;
+        std::ffi::OsString::from_vec(b"not-\xff-unicode".to_vec())
+    };
+    #[cfg(windows)]
+    let name = {
+        use std::os::windows::ffi::OsStringExt;
+        std::ffi::OsString::from_wide(&[0x6e, 0x6f, 0xd800, 0x74])
+    };
+    let temp = short_tempdir();
+    let given = temp.path().join(name);
+    let tmp = temp.path().join("tmp");
+    fs::create_dir(&given).unwrap();
+    fs::create_dir(&tmp).unwrap();
+    self_test(temp.path(), Some(&given), &tmp);
+    assert!(is_empty(&given));
+}

@@ -55,11 +55,13 @@ use crate::hub::Hub;
 use crate::listener::Listener;
 
 fn main() -> ExitCode {
-    // A plugin path need not be Unicode. Dispatch before converting arguments.
+    // A plugin path, or a self-test's folder, need not be Unicode. Dispatch
+    // these before converting arguments.
     let mut args = std::env::args_os();
     match args.nth(1) {
         Some(arg) if arg == "plugin-test" => return plugin_test::command(args),
         Some(arg) if arg == "plugin-check" => return plugin_check_command(args),
+        Some(arg) if arg == "--self-test" => return self_test(args.next().map(PathBuf::from)),
         _ => {}
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -81,7 +83,6 @@ fn main() -> ExitCode {
             println!("{}", pkg::REGISTRY_REF);
             return ExitCode::SUCCESS;
         }
-        Some("--self-test") => return self_test(args.get(1).map(PathBuf::from)),
         _ => {}
     }
     let home = match transport::canonical_home(&transport::resolve_home()) {
@@ -638,9 +639,6 @@ fn fail(text: String) -> ExitCode {
     ExitCode::FAILURE
 }
 
-/// On Unix, a home other users may enter (made by an older H7, which left
-/// its mode to the umask) is made the owner's only: it holds the socket,
-/// the server key and the log.
 /// Where a self-test makes its home when it is not told.
 fn self_test_dir() -> PathBuf {
     if cfg!(unix) {
@@ -662,6 +660,9 @@ fn private_dir(path: &Path) -> io::Result<()> {
     fs::create_dir(path)
 }
 
+/// On Unix, a home other users may enter (made by an older H7, which left
+/// its mode to the umask) is made the owner's only: it holds the socket,
+/// the server key and the log.
 fn private_home(home: &Path) {
     #[cfg(unix)]
     {
