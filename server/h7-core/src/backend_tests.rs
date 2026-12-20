@@ -228,7 +228,7 @@ fn now_ms() -> u64 {
 }
 
 /// The turn of `fake`'s first process hits the usage limit, which resets
-/// at `resets_at_ms`, and ends refused.
+/// at `resets_at_ms`, and ends refused (the session has seen its end).
 fn hit_the_limit(fake: &FakeBackend, events: &Receiver<Event>, resets_at_ms: u64) {
     let handle = fake.handles()[0].clone();
     handle.emit(Event::Text {
@@ -252,6 +252,40 @@ fn hit_the_limit(fake: &FakeBackend, events: &Receiver<Event>, resets_at_ms: u64
         events,
         |e| matches!(e, Event::Notice { text } if text.starts_with("limit reached")),
     );
+    // The notice comes with the limit, while the turn still runs.
+    until(events, |e| matches!(e, Event::TurnEnded { .. }));
+}
+
+#[test]
+fn a_queued_message_is_the_resumed_run() {
+    let fake = FakeBackend::new("fake");
+    let session = on(&fake, None);
+    let events = session.subscribe();
+    session.send("fix it").unwrap();
+    session.send("and this").unwrap();
+    // The reset has passed: the wait is due when the turn ends, as the
+    // queued message is sent.
+    hit_the_limit(&fake, &events, now_ms() - 60_000);
+    until(
+        &events,
+        |e| matches!(e, Event::UserMessage { text } if text == "and this"),
+    );
+    std::thread::sleep(Duration::from_millis(100));
+    fake.handles()[0].emit(Event::TurnEnded {
+        usage: serde_json::Value::Null,
+        context_tokens: 0,
+        context_window: 0,
+        cost_usd: 0.0,
+        duration_ms: 0,
+        is_error: false,
+    });
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    std::thread::sleep(Duration::from_millis(100));
+    let continued = Call::Send {
+        text: "continue".into(),
+        images: 0,
+    };
+    assert!(!fake.handles()[0].calls().contains(&continued));
 }
 
 #[test]

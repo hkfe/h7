@@ -149,6 +149,12 @@ impl Resume {
         matches!(self.state, State::Waiting { .. })
     }
 
+    /// Whether it sent [`CONTINUE`] (or is about to) and that run has
+    /// not ended yet.
+    pub fn running(&self) -> bool {
+        self.state == State::Running
+    }
+
     /// Follows one of the thread's events, at `now` (Unix ms).
     pub fn event(&mut self, event: &Event, now: u64) -> Vec<Action> {
         match event {

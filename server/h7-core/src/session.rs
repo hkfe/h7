@@ -567,6 +567,16 @@ impl Session {
 
     /// Sends a user message with images (see [`Session::send`]).
     pub fn send_with(&self, text: &str, images: &[Image]) -> io::Result<()> {
+        self.send_as(text, images, false)
+    }
+
+    /// Sends [`resume::CONTINUE`] for "resume at", unless a message of the
+    /// user's got there first: that one then is the resumed run.
+    fn send_continue(&self) -> io::Result<()> {
+        self.send_as(resume::CONTINUE, &[], true)
+    }
+
+    fn send_as(&self, text: &str, images: &[Image], resuming: bool) -> io::Result<()> {
         let _transition = self.transition();
         let closed = || io::Error::new(io::ErrorKind::NotConnected, "the session is closed");
         // A sleeping session reads its chat again first.
@@ -613,6 +623,9 @@ impl Session {
             } else {
                 state.relaunch = false;
             }
+        }
+        if resuming && (state.status.busy || !state.queued.is_empty() || !state.resume.running()) {
+            return Ok(());
         }
         // A turn runs: the message waits for it to end. Written now, the
         // CLI would queue it and answer it as a turn of its own after this
@@ -992,7 +1005,7 @@ fn resume_now(inner: &Arc<Inner>, state: &mut State) {
                 inner: Arc::clone(inner),
             };
             thread::spawn(move || {
-                if session.send(resume::CONTINUE).is_err() {
+                if session.send_continue().is_err() {
                     let mut state = session.state();
                     let failed = state.resume.send_failed(now_ms());
                     state.resumed.extend(failed);
@@ -1014,7 +1027,15 @@ fn resume_now(inner: &Arc<Inner>, state: &mut State) {
 /// Waits until `at` (Unix ms), then calls [`Resume::tick`], unless the
 /// session has since moved the wait or ended.
 fn resume_timer(inner: Weak<Inner>, at: u64) {
-    thread::sleep(Duration::from_millis(at.saturating_sub(now_ms())));
+    // In slices: the sleep's clock stops while the machine is suspended,
+    // the wall clock does not.
+    loop {
+        let left = at.saturating_sub(now_ms());
+        if left == 0 {
+            break;
+        }
+        thread::sleep(Duration::from_millis(left.min(RESUME_SLICE_MS)));
+    }
     let Some(inner) = inner.upgrade() else { return };
     let mut state = inner.state.lock().unwrap_or_else(|p| p.into_inner());
     if state.resume_timer != Some(at) {
@@ -1025,6 +1046,9 @@ fn resume_timer(inner: Weak<Inner>, at: u64) {
     state.resumed.extend(actions);
     resume_now(&inner, &mut state);
 }
+
+/// The longest the resume timer sleeps before it reads the clock again.
+const RESUME_SLICE_MS: u64 = 60_000;
 
 /// `HH:MM UTC` of Unix time `ms`, for the notices.
 fn clock(ms: u64) -> String {
