@@ -255,9 +255,31 @@ test("a Box's borders come out of the row budget: it never draws more than MAX_V
 test("in a one-row view, a Box in a Row or Stack keeps its content, not its top border", () => {
   expect(draw(n("Row", {}, [txt("main "), n("Box", { width: "fit" }, [txt("3")])]), 12, 1)).toEqual(["main  3     "])
   expect(draw(n("Stack", {}, [n("Box", {}, [txt("3")])]), 12, 1)).toEqual([" 3          "])
+  // Each layer is two million lines: cutting them all would take many seconds
+  // on any machine; reading only the one row drawn takes a few milliseconds.
+  const huge = "x\n".repeat(2_000_000)
   const start = performance.now()
-  expect(draw(n("Stack", {}, Array.from({ length: 400 }, () => txt("x\n".repeat(2000)))), 80, 1).length).toBe(1)
-  expect(performance.now() - start).toBeLessThan(100)
+  expect(draw(n("Stack", {}, Array.from({ length: 400 }, () => txt(huge))), 80, 1)).toEqual(["x".padEnd(80)])
+  expect(performance.now() - start).toBeLessThan(2000)
+})
+
+test("a fill child gets only the rows the others leave: the siblings after it still show", () => {
+  const items = Array.from({ length: 50 }, (_, i) => `item${i}`).join("\n")
+  expect(draw(n("Column", {}, [txt(items, { height: "fill" }), txt("FOOTER")]), 8, 5)).toEqual(["item0   ", "item1   ", "item2   ", "item3   ", "FOOTER  "])
+  expect(draw(n("Box", {}, [txt(items, { height: "fill" }), txt("FOOTER")]), 10, 5)).toEqual([
+    "╭────────╮",
+    "│ item0  │",
+    "│ item1  │",
+    "│ FOOTER │",
+    "╰────────╯",
+  ])
+})
+
+test("the cell budget charges each cell once, not again at every level it is nested in", () => {
+  const body = Array.from({ length: 900 }, () => "x").join("\n")
+  const nested = draw(n("Column", {}, [n("Box", {}, [n("Column", {}, [txt(body)])]), txt("TAIL")]), 200)
+  expect(nested.length).toBe(903)
+  expect(nested.at(-1)!.trimEnd()).toBe("TAIL")
 })
 
 test("the cell budget bounds a view with no rows, even with a background on every cell", () => {

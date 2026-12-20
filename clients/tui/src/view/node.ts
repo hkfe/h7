@@ -25,10 +25,12 @@ export const COMPONENTS: readonly string[] = ["Text", "Row", "Column", "Stack", 
 export const MAX_VIEW_ROWS = 1000
 
 /**
- * The most cells one render draws, over all nodes and levels. Layers of a
- * Stack overlap, so they cannot share rows; this bounds them (and deep
- * trees) instead. Once used, the nodes left draw no rows. About two and a
- * half full views at 200 columns by `MAX_VIEW_ROWS`.
+ * The most cells one render draws, over all nodes. Layers of a Stack
+ * overlap, so they cannot share rows; this bounds them instead. A cell is
+ * paid for once, by the node that draws it, not again at each level it is
+ * nested in (the protocol bounds how deep a tree nests). Once used, the
+ * nodes left draw no rows. About two and a half full views at 200 columns
+ * by `MAX_VIEW_ROWS`.
  */
 export const MAX_VIEW_CELLS = 500_000
 
@@ -298,14 +300,19 @@ function draw(node: ViewNode, path: number[], w: number, h: number | undefined, 
   const seen = ctx.memo?.get(node)?.get(key)
   if (seen) return seen
   if (ctx.cells !== undefined && ctx.cells <= 0) return { g: grid(w, 0), hits: [] }
+  const before = ctx.cells
   const out = drawNode(node, path, w, h === undefined ? undefined : Math.min(h, max), ctx, Math.max(0, max))
   if (ctx.memo) {
     let sizes = ctx.memo.get(node)
     if (!sizes) ctx.memo.set(node, (sizes = new Map()))
     sizes.set(key, out)
   }
-  // A row with no columns is still a row to hold.
-  if (ctx.cells !== undefined) ctx.cells -= Math.max(1, w) * out.g.rows.length
+  // A node and the nodes under it pay for its cells once: what its children
+  // already paid for is not paid again at each level up, so nesting costs
+  // only the cells a node draws itself (a Box's frame, a Column's gaps).
+  // Overlapping Stack layers each pay for their own. A row with no columns
+  // is still a row to hold.
+  if (before !== undefined && ctx.cells !== undefined) ctx.cells = Math.min(ctx.cells, before - Math.max(1, w) * out.g.rows.length)
   return out
 }
 
@@ -350,7 +357,12 @@ function drawText(text: string, p: Props, w: number, h: number | undefined, ctx:
   const style = textStyle(p, ctx.mono ? "none" : undefined)
   const mode = p.overflow === "wrap" || p.overflow === "clip" ? p.overflow : "ellipsis"
   const rows: Line[] = []
-  for (const part of text.split("\n")) {
+  // Only the rows it may draw are cut and wrapped: the lines after them are never read.
+  const most = h ?? max
+  for (let at = 0; at <= text.length && rows.length < most; ) {
+    const end = text.indexOf("\n", at)
+    const part = text.slice(at, end < 0 ? text.length : end)
+    at = end < 0 ? text.length + 1 : end + 1
     const line = [span(oneRow(part), style)]
     if (w <= 0) rows.push([])
     else if (mode === "wrap") rows.push(...wrap(line, w))
@@ -449,8 +461,13 @@ function stackRows(kids: Child[], path: number[], w: number, h: number | undefin
   let used = 0
   const first = kids.map((c, i): Drawn => {
     const left = room - used
-    if (left <= 0) return { g: grid(widths[i]!, 0), hits: [] }
     const size = length(props(c.node).height)
+    // A `fill` child takes only the rows the others leave (its claim is 0),
+    // so it is drawn after them and does not use up theirs.
+    if (left <= 0 || (h !== undefined && size === "fill")) {
+      used += gap
+      return { g: grid(widths[i]!, 0), hits: [] }
+    }
     const d = draw(c.node, [...path, c.index], widths[i]!, typeof size === "number" ? capRows(size, h, left) : undefined, ctx, left)
     used += d.g.rows.length + gap
     return d
