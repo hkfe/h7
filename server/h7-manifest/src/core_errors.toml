@@ -131,3 +131,48 @@ help = "See Profile in /plugins; the plugin may need fixing."
 level = "error"
 message = "The plugin was turned off after repeated errors or overruns."
 help = "Fix it, then turn it on again in /plugins."
+
+[layout]
+level = "error"
+message = "The plugin folder does not follow the fixed layout (plugin.toml, src/, tests/, README.md, CHANGELOG.md, assets/)."
+help = "Move or remove the file the problem names; `h7 plugin new` shows the layout."
+
+[raw_colour]
+level = "error"
+message = "The plugin's code uses a raw colour, or a colour prop that is not a theme token."
+help = "Use a token such as \"accent\" or \"t2\"; raw \"#rrggbb\" colours belong only in Theme:Register."
+
+[service_undeclared]
+level = "error"
+message = "The plugin asks for a service its plugin.toml does not declare."
+help = "Add the service to [services], with the scopes it needs."
+
+[service_unused]
+level = "warn"
+message = "The plugin declares a service its code never asks for."
+help = "Remove it from [services]: each service is a permission the user is asked for."
+
+[scope_denied]
+level = "error"
+message = "The plugin calls something that needs a scope its plugin.toml does not declare."
+help = "Add the scope to the service in [services], or stop calling it."
+
+[setting_getter]
+level = "error"
+message = "The plugin reads a setting it does not declare, or with a getter of the wrong type."
+help = "Declare it under [settings.<key>], or use the getter the problem names."
+
+[store_undeclared]
+level = "error"
+message = "The plugin opens a store its plugin.toml does not declare, or opens it as the wrong kind."
+help = "Declare it under [storage.stores.<name>]; a record = true store opens with Storage:GetRecord."
+
+[store_migration]
+level = "error"
+message = "A store's version has no migration from an older version."
+help = "Call Storage:Migrate(store, from, fn) for each older version, with literal arguments."
+
+[binding_undeclared]
+level = "error"
+message = "The plugin registers a command, key or tool its plugin.toml does not declare."
+help = "Add it under [commands.<name>], [keys.<action>] or [tools.<name>]."

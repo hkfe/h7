@@ -10,6 +10,8 @@
 //! - [`parse_dir`] reads a plugin folder: its `plugin.toml`, or a stub from
 //!   its `--!` header lines when it has none.
 //! - [`effective_settings`] gives a plugin's settings from `config.toml`.
+//! - [`check_dir`] checks a plugin folder: its manifest and, for schema 3,
+//!   the fixed layout and the H7 lints on its code.
 //! - [`check_set`] checks the plugins of one runtime together: API,
 //!   dependencies, conflicts and cycles, and the order to load them in.
 //! - [`to_json`] is the canonical JSON form (`h7-manifest json`).
@@ -17,6 +19,7 @@
 //! The rules are in `docs/plugins/manifest.md` and
 //! `docs/plugins/contract.md`; the shared cases in `qa/fixtures/manifest/`.
 
+mod check;
 mod doc;
 pub mod hosts;
 mod json;
@@ -306,7 +309,8 @@ pub enum Origin {
 }
 
 /// Every problem of a plugin folder: its manifest, its name against the
-/// folder's, and the lasting calls a lazy plugin may not make.
+/// folder's, and the lasting calls a lazy plugin may not make. For schema
+/// 3, also the fixed layout and the H7 lints on `src/*.luau`.
 pub fn check_dir(dir: &Path) -> Vec<Problem> {
     let m: Manifest = match parse_dir(dir) {
         Ok(m) => m,
@@ -329,6 +333,9 @@ pub fn check_dir(dir: &Path) -> Vec<Problem> {
             )
             .with_key(vec!["name".into()]),
         );
+    }
+    if m.schema >= 3 {
+        out.extend(check::check_plugin(dir, &m));
     }
     // Schema 3 code lives in src/; its lazy_lasting lint comes later.
     if m.load.lazy && m.schema < 3 {

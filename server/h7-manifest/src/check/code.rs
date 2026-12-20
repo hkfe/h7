@@ -1,0 +1,583 @@
+//! The H7 lints (spec §13.2): what a plugin's code does, checked against
+//! its manifest, without running it.
+//!
+//! - no raw colour (`"#rrggbb"`) outside `Theme:Register`, and every colour
+//!   prop written as a literal is a theme token (`h7/raw_colour`);
+//! - `h7:GetService` only for declared services (`h7/service_undeclared`),
+//!   and every declared service is used (`h7/service_unused`, a warning);
+//! - every member called that needs a scope has it (`h7/scope_denied`);
+//! - each settings getter reads a declared setting of its type
+//!   (`h7/setting_getter`);
+//! - stores opened are declared, as the right kind (`h7/store_undeclared`),
+//!   and a store's version has a migration from each older one
+//!   (`h7/store_migration`);
+//! - commands, keys and tools registered are declared
+//!   (`h7/binding_undeclared`), and the reverse (`h7/lazy_undeclared`, a
+//!   warning).
+//!
+//! The lints read names and literals: a handle is a local assigned from
+//! `h7:GetService("<Name>")`. What they cannot see statically (a name built
+//! at run time) they leave to the runtime, which checks again.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::api::{BYPASS_MODE, COLOUR_PROPS, GETTERS, MEMBERS, OBJECT_METHODS, TOKENS, raw_colour};
+use super::lex::{Tok, Token, lex};
+use crate::parse::services;
+use crate::problem::{Level, Problem};
+use crate::settings::{Kind, Setting};
+use crate::{Manifest, Service};
+
+/// What a local name holds.
+#[derive(Debug, Clone, PartialEq)]
+enum Bound {
+    /// A service handle, by the service's name in code.
+    Service(&'static str),
+    /// `Settings:For(folder)`.
+    SettingsView,
+}
+
+/// The kinds of binding a plugin registers in code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Binding {
+    Command,
+    Key,
+    Tool,
+}
+
+impl Binding {
+    fn table(self) -> &'static str {
+        match self {
+            Binding::Command => "commands",
+            Binding::Key => "keys",
+            Binding::Tool => "tools",
+        }
+    }
+
+    fn call(self) -> &'static str {
+        match self {
+            Binding::Command => "Input:Command",
+            Binding::Key => "Input:Map",
+            Binding::Tool => "Tools:Register",
+        }
+    }
+}
+
+/// The lints over every file of a plugin.
+pub(crate) struct Lints<'a> {
+    m: &'a Manifest,
+    out: Vec<Problem>,
+    /// Declared services `GetService` asked for, by key.
+    used: BTreeSet<&'static str>,
+    /// Names registered in code, by kind.
+    registered: BTreeMap<Binding, BTreeSet<String>>,
+    /// Kinds registered with a name not known statically.
+    dynamic: BTreeSet<Binding>,
+    /// `Storage:Migrate(store, from)` calls.
+    migrations: BTreeSet<(String, u32)>,
+}
+
+/// One file's tokens and the names bound in it.
+struct File<'a> {
+    path: &'a str,
+    t: Vec<Token>,
+    names: BTreeMap<String, Bound>,
+    /// The `)` closing a call that gives a handle, such as
+    /// `h7:GetService("UI")`, so a chained `:Method` resolves.
+    closes: BTreeMap<usize, Bound>,
+    /// Token ranges inside `Theme:Register(...)`.
+    palettes: Vec<(usize, usize)>,
+}
+
+impl File<'_> {
+    fn op(&self, i: usize, op: &str) -> bool {
+        matches!(self.t.get(i), Some(Token { tok: Tok::Op(o), .. }) if o == op)
+    }
+
+    fn name(&self, i: usize) -> Option<&str> {
+        match self.t.get(i) {
+            Some(Token {
+                tok: Tok::Name(n), ..
+            }) => Some(n.as_str()),
+            _ => None,
+        }
+    }
+
+    fn string(&self, i: usize) -> Option<&str> {
+        match self.t.get(i) {
+            Some(Token {
+                tok: Tok::Str(s), ..
+            }) => Some(s.as_str()),
+            _ => None,
+        }
+    }
+
+    fn integer(&self, i: usize) -> Option<u32> {
+        match self.t.get(i) {
+            Some(Token {
+                tok: Tok::Num(n), ..
+            }) => n.parse().ok(),
+            _ => None,
+        }
+    }
+
+    /// +1 for an opening bracket at `i`, -1 for a closing one.
+    fn bracket(&self, i: usize) -> isize {
+        match self.t.get(i).map(|t| &t.tok) {
+            Some(Tok::Op(o)) if matches!(o.as_str(), "(" | "{" | "[") => 1,
+            Some(Tok::Op(o)) if matches!(o.as_str(), ")" | "}" | "]") => -1,
+            _ => 0,
+        }
+    }
+
+    /// The index of the bracket closing the one at `open` (the end of the
+    /// file when it is not closed).
+    fn close(&self, open: usize) -> usize {
+        let mut depth = 0isize;
+        for k in open..self.t.len() {
+            depth += self.bracket(k);
+            if depth <= 0 {
+                return k;
+            }
+        }
+        self.t.len()
+    }
+
+    /// What the expression ending at `i` holds: a bound local (not a
+    /// field, `a.Settings`) or a call that gives a handle.
+    fn receiver(&self, i: usize) -> Option<Bound> {
+        if let Some(b) = self.closes.get(&i) {
+            return Some(b.clone());
+        }
+        let name = self.name(i)?;
+        if i > 0 && (self.op(i - 1, ".") || self.op(i - 1, ":")) {
+            return None;
+        }
+        self.names.get(name).cloned()
+    }
+
+    /// The local a value at `i` is assigned to: `local x = <i>` or
+    /// `local x: T = <i>`.
+    fn assigned(&self, i: usize) -> Option<String> {
+        if i < 2 || !self.op(i - 1, "=") {
+            return None;
+        }
+        if i >= 4 && self.op(i - 3, ":") {
+            return self.name(i - 4).map(String::from);
+        }
+        self.name(i - 2).map(String::from)
+    }
+
+    /// In the table constructor opening at `open`, the string given to
+    /// `field`: `Some(Some(name))`, `Some(None)` when it is not a literal,
+    /// `None` when the field is not there.
+    fn field(&self, open: usize, field: &str) -> Option<Option<String>> {
+        let end = self.close(open);
+        let mut depth = 0isize;
+        for k in open..end {
+            depth += self.bracket(k);
+            let key = depth == 1
+                && self.name(k) == Some(field)
+                && self.op(k + 1, "=")
+                && (self.op(k - 1, "{") || self.op(k - 1, ","));
+            if key {
+                return Some(self.string(k + 2).map(String::from));
+            }
+        }
+        None
+    }
+
+    fn in_palette(&self, i: usize) -> bool {
+        self.palettes.iter().any(|(a, b)| (*a..=*b).contains(&i))
+    }
+}
+
+/// The getter a setting is read with.
+fn getter_for(s: &Setting) -> &'static str {
+    match &s.kind {
+        Kind::Bool => "Bool",
+        Kind::Int { .. } | Kind::Float { .. } => "Number",
+        Kind::List { .. } => "List",
+        Kind::String { .. } | Kind::Enum { .. } | Kind::Path { .. } | Kind::Model => {
+            if s.optional {
+                "MaybeString"
+            } else {
+                "String"
+            }
+        }
+    }
+}
+
+fn kind_name(s: &Setting) -> &'static str {
+    match &s.kind {
+        Kind::Bool => "bool",
+        Kind::Int { .. } => "int",
+        Kind::Float { .. } => "float",
+        Kind::String { .. } => "string",
+        Kind::Enum { .. } => "enum",
+        Kind::List { .. } => "list",
+        Kind::Path { .. } => "path",
+        Kind::Model => "model",
+    }
+}
+
+/// Whether a declared service grants `scope`: a named scope it holds, or a
+/// parameter it lists something in.
+fn grants(service: &Service, scope: &str) -> bool {
+    service.scopes.iter().any(|s| s == scope)
+        || service.params.get(scope).is_some_and(|v| !v.is_empty())
+}
+
+impl<'a> Lints<'a> {
+    pub(crate) fn new(m: &'a Manifest) -> Lints<'a> {
+        Lints {
+            m,
+            out: Vec::new(),
+            used: BTreeSet::new(),
+            registered: BTreeMap::new(),
+            dynamic: BTreeSet::new(),
+            migrations: BTreeSet::new(),
+        }
+    }
+
+    fn at(&mut self, f: &File<'_>, i: usize, code: &str, message: String) -> &mut Problem {
+        let mut p = Problem::core(&self.m.name, code, message);
+        if let Some(t) = f.t.get(i) {
+            p.at = Some((f.path.to_string(), t.line, t.col));
+        }
+        self.out.push(p);
+        let last = self.out.len() - 1;
+        &mut self.out[last]
+    }
+
+    fn key(&mut self, key: Vec<String>, code: &str, message: String) {
+        self.out
+            .push(Problem::core(&self.m.name, code, message).with_key(key));
+    }
+
+    /// Lints one source file; `path` names it in problems.
+    pub(crate) fn file(&mut self, path: &str, src: &str) {
+        let mut f = File {
+            path,
+            t: lex(src),
+            names: BTreeMap::new(),
+            closes: BTreeMap::new(),
+            palettes: Vec::new(),
+        };
+        for i in 0..f.t.len() {
+            if f.name(i) == Some("h7")
+                && f.op(i + 1, ":")
+                && f.name(i + 2) == Some("GetService")
+                && f.op(i + 3, "(")
+                && f.op(i + 5, ")")
+                && let Some(name) = f.string(i + 4).map(String::from)
+            {
+                self.get_service(&mut f, i, &name);
+            }
+            let dot = f.op(i, ":") || f.op(i, ".");
+            if let (true, Some(member)) = (dot, f.name(i + 1).map(String::from)) {
+                match (i > 0).then(|| f.receiver(i - 1)).flatten() {
+                    Some(Bound::Service(svc)) => self.member(&mut f, i, svc, &member),
+                    Some(Bound::SettingsView) => self.getter(&f, i, &member),
+                    None if f.op(i, ":") => self.object_method(&f, i, &member),
+                    None => {}
+                }
+            }
+        }
+        self.colours(&f);
+    }
+
+    fn get_service(&mut self, f: &mut File<'_>, i: usize, name: &str) {
+        let declared = services::by_name(name).filter(|d| self.m.services.contains_key(d.key));
+        let Some(def) = declared else {
+            let message = match services::by_name(name) {
+                Some(d) => format!(
+                    "h7:GetService({name:?}) asks for a service plugin.toml does not declare; \
+                     add {} to [services]",
+                    d.key
+                ),
+                None => format!("h7:GetService({name:?}): there is no service {name:?}"),
+            };
+            self.at(f, i, "service_undeclared", message);
+            return;
+        };
+        self.used.insert(def.key);
+        f.closes.insert(i + 5, Bound::Service(def.name));
+        if let Some(local) = f.assigned(i) {
+            f.names.insert(local, Bound::Service(def.name));
+        }
+    }
+
+    /// `<handle>:<member>` or `<handle>.<member>` at `i`.
+    fn member(&mut self, f: &mut File<'_>, i: usize, svc: &'static str, member: &str) {
+        if let Some((_, _, scope)) = MEMBERS.iter().find(|(s, m, _)| *s == svc && *m == member) {
+            self.scope(
+                f,
+                i + 1,
+                svc,
+                &format!("{svc}:{member}"),
+                scope,
+                Level::Error,
+            );
+        }
+        let call = f.op(i + 2, "(");
+        match (svc, member) {
+            ("Settings", "For") if call => {
+                let end = f.close(i + 2);
+                f.closes.insert(end, Bound::SettingsView);
+                if let Some(local) = f.assigned(i - 1) {
+                    f.names.insert(local, Bound::SettingsView);
+                }
+            }
+            ("Settings", _) => self.getter(f, i, member),
+            ("Storage", "GetStore" | "GetRecord") if call => self.open_store(f, i, member),
+            ("Storage", "Migrate") if call => self.migrate(f, i),
+            ("Input", "Command") if call => self.binding(f, i, Binding::Command, "Name"),
+            ("Input", "Map") if call => self.binding(f, i, Binding::Key, "Action"),
+            ("Tools", "Register") if call => self.binding(f, i, Binding::Tool, "Name"),
+            ("Theme", "Register") if call => {
+                let end = f.close(i + 2);
+                f.palettes.push((i + 2, end));
+            }
+            _ => {}
+        }
+    }
+
+    /// Checks that `svc` (by name in code) is declared with `scope`.
+    fn scope(&mut self, f: &File<'_>, i: usize, svc: &str, what: &str, scope: &str, level: Level) {
+        let Some(def) = services::by_name(svc).or_else(|| services::by_key(svc)) else {
+            return;
+        };
+        match self.m.services.get(def.key) {
+            Some(service) if grants(service, scope) => {}
+            Some(_) => {
+                let message = format!(
+                    "{what} needs {} scope {scope:?}; add it to [services] {}",
+                    def.name, def.key
+                );
+                self.at(f, i, "scope_denied", message).level = level;
+            }
+            None => {
+                let message = format!(
+                    "{what} needs the {} service with scope {scope:?}; add {} to [services]",
+                    def.name, def.key
+                );
+                self.at(f, i, "scope_denied", message).level = level;
+            }
+        }
+    }
+
+    /// `x:<method>(...)` on an object that is not a handle: a Session or a
+    /// Window method needs its service's scope. A warning, as the object's
+    /// type is not known here.
+    fn object_method(&mut self, f: &File<'_>, i: usize, method: &str) {
+        let Some((_, key, scope)) = OBJECT_METHODS.iter().find(|(m, _, _)| *m == method) else {
+            return;
+        };
+        if !f.op(i + 2, "(") {
+            return;
+        }
+        let scope = if method == "SetMode" && f.string(i + 3) == Some(BYPASS_MODE) {
+            "bypass"
+        } else {
+            *scope
+        };
+        self.scope(f, i + 1, key, &format!(":{method}"), scope, Level::Warn);
+    }
+
+    /// `Settings:<getter>("key")` at `i`.
+    fn getter(&mut self, f: &File<'_>, i: usize, getter: &str) {
+        if !GETTERS.contains(&getter) || !f.op(i + 2, "(") || !f.op(i + 4, ")") {
+            return;
+        }
+        let Some(key) = f.string(i + 3) else {
+            return;
+        };
+        let message = match self.m.settings.iter().find(|s| s.key == key) {
+            None => {
+                format!("Settings:{getter}({key:?}) reads a setting plugin.toml does not declare")
+            }
+            Some(s) if getter_for(s) == getter => return,
+            Some(s) => format!(
+                "the setting {key:?} is {}{}; read it with Settings:{}",
+                if s.optional { "an optional " } else { "" },
+                kind_name(s),
+                getter_for(s)
+            ),
+        };
+        self.at(f, i + 1, "setting_getter", message);
+    }
+
+    /// `Storage:GetStore(name)` or `Storage:GetRecord(name)` at `i`.
+    fn open_store(&mut self, f: &File<'_>, i: usize, method: &str) {
+        let Some(name) = f.string(i + 3) else {
+            return;
+        };
+        let store = self.m.storage.as_ref().and_then(|s| s.stores.get(name));
+        let message = match store {
+            None => format!(
+                "Storage:{method}({name:?}) opens a store plugin.toml does not declare \
+                 ([storage.stores.{name}])"
+            ),
+            Some(s) if s.record && method == "GetStore" => {
+                format!(
+                    "the store {name:?} is declared record = true; open it with Storage:GetRecord"
+                )
+            }
+            Some(s) if !s.record && method == "GetRecord" => format!(
+                "the store {name:?} is not declared record = true; open it with Storage:GetStore"
+            ),
+            Some(_) => return,
+        };
+        self.at(f, i + 1, "store_undeclared", message);
+    }
+
+    /// `Storage:Migrate(name, from, fn)` at `i`.
+    fn migrate(&mut self, f: &File<'_>, i: usize) {
+        let (Some(name), true, Some(from)) = (f.string(i + 3), f.op(i + 4, ","), f.integer(i + 5))
+        else {
+            let message =
+                "Storage:Migrate takes the store's name and the version it migrates from \
+                           as literals, so `h7 plugin check` can see them"
+                    .to_string();
+            self.at(f, i + 1, "store_migration", message);
+            return;
+        };
+        let store = self.m.storage.as_ref().and_then(|s| s.stores.get(name));
+        match store {
+            None => {
+                let message = format!(
+                    "Storage:Migrate({name:?}, ...) migrates a store plugin.toml does not declare"
+                );
+                self.at(f, i + 1, "store_undeclared", message);
+            }
+            Some(s) if from == 0 || from >= s.version => {
+                let message = format!(
+                    "Storage:Migrate({name:?}, {from}, ...): the store is at version {}; \
+                     a migration is from an older version (1 to {})",
+                    s.version,
+                    s.version.saturating_sub(1)
+                );
+                self.at(f, i + 1, "store_migration", message);
+            }
+            Some(_) => {
+                self.migrations.insert((name.to_string(), from));
+            }
+        }
+    }
+
+    /// `Input:Command({...})`, `Input:Map({...})` or `Tools:Register({...})`.
+    fn binding(&mut self, f: &File<'_>, i: usize, kind: Binding, field: &str) {
+        let found = if f.op(i + 3, "{") {
+            f.field(i + 3, field).flatten()
+        } else {
+            None
+        };
+        let Some(name) = found else {
+            self.dynamic.insert(kind);
+            return;
+        };
+        let declared = match kind {
+            Binding::Command => self.m.commands.contains_key(&name),
+            Binding::Key => self.m.keys.contains_key(&name),
+            Binding::Tool => self.m.tools.contains_key(&name),
+        };
+        if !declared {
+            let message = format!(
+                "{} registers {name:?}, which plugin.toml does not declare; add [{}.{name}]",
+                kind.call(),
+                kind.table()
+            );
+            self.at(f, i + 1, "binding_undeclared", message);
+        }
+        self.registered.entry(kind).or_default().insert(name);
+    }
+
+    fn colours(&mut self, f: &File<'_>) {
+        for k in 0..f.t.len() {
+            let Some(text) = f.string(k) else {
+                continue;
+            };
+            if f.in_palette(k) {
+                continue;
+            }
+            if raw_colour(text) {
+                let message = format!(
+                    "{text:?} is a raw colour; use a theme token (raw colours belong in Theme:Register)"
+                );
+                self.at(f, k, "raw_colour", message);
+                continue;
+            }
+            let prop = (k >= 2 && f.op(k - 1, "="))
+                .then(|| f.name(k - 2))
+                .flatten()
+                .filter(|p| COLOUR_PROPS.contains(p));
+            if let Some(prop) = prop
+                && !TOKENS.contains(&text)
+            {
+                let message = format!("{prop} = {text:?} is not a theme token");
+                self.at(f, k, "raw_colour", message);
+            }
+        }
+    }
+
+    /// The checks that need every file: unused services, unregistered
+    /// bindings and missing migrations. Returns every problem.
+    pub(crate) fn finish(mut self) -> Vec<Problem> {
+        let m = self.m;
+        for key in m.services.keys() {
+            if !self.used.contains(key.as_str()) {
+                let name = services::by_key(key).map_or(key.as_str(), |d| d.name);
+                let message = format!(
+                    "the service {key} is declared but never asked for (h7:GetService({name:?})); \
+                     remove it from [services]"
+                );
+                self.key(
+                    vec!["services".into(), key.clone()],
+                    "service_unused",
+                    message,
+                );
+            }
+        }
+        for kind in [Binding::Command, Binding::Key, Binding::Tool] {
+            if self.dynamic.contains(&kind) {
+                continue;
+            }
+            let declared: Vec<String> = match kind {
+                Binding::Command => m.commands.keys().cloned().collect(),
+                Binding::Key => m.keys.keys().cloned().collect(),
+                Binding::Tool => m.tools.keys().cloned().collect(),
+            };
+            let registered = self.registered.get(&kind).cloned().unwrap_or_default();
+            for name in declared.into_iter().filter(|n| !registered.contains(n)) {
+                let message = format!(
+                    "[{}.{name}] is declared but the code never registers it with {}",
+                    kind.table(),
+                    kind.call()
+                );
+                self.key(vec![kind.table().into(), name], "lazy_undeclared", message);
+            }
+        }
+        if let Some(storage) = &m.storage {
+            for (name, store) in &storage.stores {
+                for from in 1..store.version {
+                    if !self.migrations.contains(&(name.clone(), from)) {
+                        let message = format!(
+                            "the store {name:?} is at version {}; it needs \
+                             Storage:Migrate({name:?}, {from}, fn)",
+                            store.version
+                        );
+                        let key = vec![
+                            "storage".into(),
+                            "stores".into(),
+                            name.clone(),
+                            "version".into(),
+                        ];
+                        self.key(key, "store_migration", message);
+                    }
+                }
+            }
+        }
+        self.out
+    }
+}

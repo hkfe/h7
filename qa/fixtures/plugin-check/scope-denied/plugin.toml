@@ -1,0 +1,14 @@
+schema = 3
+name = "scope-denied"
+version = "0.1.0"
+description = "A check fixture"
+
+[services]
+git = { version = "^2.0", scopes = ["read"] }
+chat = { version = "^2.0", scopes = ["read"] }
+fs = { version = "^2.0", read = ["$data"] }
+sessions = { version = "^2.0", scopes = ["drive"] }
+input = "^2.0"
+
+[commands.go]
+description = "Go"

@@ -1,0 +1,162 @@
+//! The layout check and the H7 lints on the cases in
+//! `qa/fixtures/plugin-check/`, plus the cases that need files a fixture
+//! cannot hold.
+
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+
+use std::path::{Path, PathBuf};
+
+use h7_manifest::{Problem, check_dir};
+
+fn cases_dir() -> PathBuf {
+    let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+    here.ancestors()
+        .find(|p| p.join("qa").join("fixtures").is_dir())
+        .expect("the repo root, with qa/fixtures")
+        .join("qa")
+        .join("fixtures")
+        .join("plugin-check")
+}
+
+/// Whether `p` is the problem `want` describes: `<level> <code> <where>`.
+fn matches(p: &Problem, want: &str) -> bool {
+    let mut parts = want.splitn(3, ' ');
+    let (level, code, at) = (
+        parts.next().unwrap_or_default(),
+        parts.next().unwrap_or_default(),
+        parts.next().unwrap_or_default(),
+    );
+    if p.level.as_str() != level || p.code.as_str() != code {
+        return false;
+    }
+    if let Some(key) = at.strip_prefix('@') {
+        p.key.join(".") == key
+    } else if let Some(words) = at.strip_prefix('~') {
+        p.message.contains(words)
+    } else {
+        p.at.as_ref()
+            .is_some_and(|(file, line, _)| format!("{file}:{line}") == at)
+    }
+}
+
+#[test]
+fn plugin_check_cases() {
+    let dir = cases_dir();
+    let mut cases: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.to_string_lossy().ends_with(".expected.json"))
+        .collect();
+    cases.sort();
+    assert!(cases.len() >= 15, "found only {} cases", cases.len());
+    let mut failures = Vec::new();
+    for expected_path in &cases {
+        let file = expected_path.file_name().unwrap().to_string_lossy();
+        let case = file.trim_end_matches(".expected.json").to_string();
+        let expected: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(expected_path).unwrap()).unwrap();
+        let want: Vec<&str> = expected["problems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|w| w.as_str().unwrap())
+            .collect();
+        let mut got = check_dir(&dir.join(&case));
+        for w in &want {
+            match got.iter().position(|p| matches(p, w)) {
+                Some(i) => {
+                    got.remove(i);
+                }
+                None => failures.push(format!("{case}: missing {w}")),
+            }
+        }
+        for p in got {
+            failures.push(format!("{case}: unexpected {p} (key {:?})", p.key));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// A clean plugin folder in a temporary directory.
+fn plugin(root: &Path, extra_manifest: &str) -> PathBuf {
+    let dir = root.join("demo");
+    for sub in ["src", "tests", "assets"] {
+        std::fs::create_dir_all(dir.join(sub)).unwrap();
+    }
+    let manifest = format!(
+        "schema = 3\nname = \"demo\"\nversion = \"0.1.0\"\ndescription = \"d\"\n{extra_manifest}"
+    );
+    std::fs::write(dir.join("plugin.toml"), manifest).unwrap();
+    std::fs::write(dir.join("README.md"), "# demo\n").unwrap();
+    std::fs::write(dir.join("CHANGELOG.md"), "## 0.1.0\n").unwrap();
+    std::fs::write(dir.join("src").join("init.luau"), "--!strict\n").unwrap();
+    std::fs::write(dir.join("tests").join("a.spec.luau"), "--!strict\n").unwrap();
+    dir
+}
+
+fn layout_messages(dir: &Path) -> Vec<String> {
+    check_dir(dir)
+        .into_iter()
+        .filter(|p| p.code.as_str() == "h7/layout")
+        .map(|p| p.message)
+        .collect()
+}
+
+#[test]
+fn screenshots_have_a_size_limit_each_and_together() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = plugin(root.path(), "");
+    assert!(layout_messages(&dir).is_empty());
+    let big = vec![0u8; (2 << 20) + 1];
+    std::fs::write(dir.join("assets").join("big.png"), &big).unwrap();
+    let messages = layout_messages(&dir);
+    assert_eq!(messages.len(), 1, "{messages:?}");
+    assert!(
+        messages[0].contains("assets/big.png is 2048 KiB"),
+        "{messages:?}"
+    );
+    std::fs::remove_file(dir.join("assets").join("big.png")).unwrap();
+    let part = vec![0u8; (2 << 20) - 1];
+    for n in 0..5 {
+        std::fs::write(dir.join("assets").join(format!("{n}.gif")), &part).unwrap();
+    }
+    let messages = layout_messages(&dir);
+    assert_eq!(messages.len(), 1, "{messages:?}");
+    assert!(messages[0].contains("together"), "{messages:?}");
+}
+
+#[test]
+fn links_are_refused() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = plugin(root.path(), "");
+    let target = root.path().join("outside.luau");
+    std::fs::write(&target, "--!strict\n").unwrap();
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(&target, dir.join("src").join("x.luau")).is_ok();
+    #[cfg(windows)]
+    let made = std::os::windows::fs::symlink_file(&target, dir.join("src").join("x.luau")).is_ok();
+    if !made {
+        // Windows without the right to make links.
+        return;
+    }
+    let messages = layout_messages(&dir);
+    assert!(
+        messages.iter().any(|m| m.contains("src/x.luau is a link")),
+        "{messages:?}"
+    );
+}
+
+#[test]
+fn the_lints_skip_schema_2() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("demo");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("plugin.toml"),
+        "schema = 2\nname = \"demo\"\nversion = \"0.1.0\"\ndescription = \"d\"\n[h7]\napi = \"^1\"\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("init.luau"), "local x = \"#ff0000\"\n").unwrap();
+    let problems = check_dir(&dir);
+    assert!(problems.is_empty(), "{problems:?}");
+}

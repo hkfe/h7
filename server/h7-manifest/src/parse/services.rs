@@ -7,7 +7,7 @@
 
 /// What a parameter holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Param {
+pub(crate) enum Param {
     /// Program names, as Exec runs them.
     Programs,
     /// Hosts, by the rules of `contract.md`.
@@ -22,15 +22,15 @@ pub(super) enum Param {
 
 /// A named scope: its name, the scopes it implies, and whether declaring
 /// it makes the plugin load at start.
-pub(super) type Scope = (&'static str, &'static [&'static str], bool);
+pub(crate) type Scope = (&'static str, &'static [&'static str], bool);
 
 /// One service: its key in `[services]`, its name in code, its named
 /// scopes and its parameters (`name`, kind, required).
-pub(super) struct Def {
-    pub(super) key: &'static str,
-    pub(super) name: &'static str,
-    pub(super) scopes: &'static [Scope],
-    pub(super) params: &'static [(&'static str, Param, bool)],
+pub(crate) struct Def {
+    pub(crate) key: &'static str,
+    pub(crate) name: &'static str,
+    pub(crate) scopes: &'static [Scope],
+    pub(crate) params: &'static [(&'static str, Param, bool)],
 }
 
 const fn def(
@@ -47,7 +47,7 @@ const fn def(
     }
 }
 
-pub(super) const SERVICES: &[Def] = &[
+pub(crate) const SERVICES: &[Def] = &[
     def(
         "agents",
         "Agents",
@@ -126,7 +126,7 @@ pub(super) const SERVICES: &[Def] = &[
 
 /// The signals on each service, by its name in code (the `Signal` members
 /// of `declare class <Service>` in its `.d.luau`), for `event:` triggers.
-pub(super) const SIGNALS: &[(&str, &[&str])] = &[
+pub(crate) const SIGNALS: &[(&str, &[&str])] = &[
     (
         "Agents",
         &["SubagentStarted", "SubagentFinished", "BackgroundEnded"],
@@ -156,7 +156,7 @@ pub(super) const SIGNALS: &[(&str, &[&str])] = &[
 ];
 
 /// The signals of the service named `name` in code; empty for none.
-pub(super) fn signals(name: &str) -> &'static [&'static str] {
+pub(crate) fn signals(name: &str) -> &'static [&'static str] {
     SIGNALS
         .iter()
         .find(|(n, _)| *n == name)
@@ -164,19 +164,19 @@ pub(super) fn signals(name: &str) -> &'static [&'static str] {
 }
 
 /// The service with this `[services]` key.
-pub(super) fn by_key(key: &str) -> Option<&'static Def> {
+pub(crate) fn by_key(key: &str) -> Option<&'static Def> {
     SERVICES.iter().find(|s| s.key == key)
 }
 
 /// The service with this name in code, such as `Sessions`.
-pub(super) fn by_name(name: &str) -> Option<&'static Def> {
+pub(crate) fn by_name(name: &str) -> Option<&'static Def> {
     SERVICES.iter().find(|s| s.name == name)
 }
 
 impl Def {
     /// `scopes` with every scope they imply, sorted; `Err` names the first
     /// unknown one.
-    pub(super) fn expand(&self, scopes: &[String]) -> Result<Vec<String>, String> {
+    pub(crate) fn expand(&self, scopes: &[String]) -> Result<Vec<String>, String> {
         let mut out: Vec<String> = Vec::new();
         let mut todo: Vec<String> = scopes.to_vec();
         while let Some(s) = todo.pop() {
@@ -193,14 +193,14 @@ impl Def {
     }
 
     /// Whether any of `scopes` makes the plugin load at start.
-    pub(super) fn eager(&self, scopes: &[String]) -> Option<&'static str> {
+    pub(crate) fn eager(&self, scopes: &[String]) -> Option<&'static str> {
         self.scopes
             .iter()
             .find(|(n, _, eager)| *eager && scopes.iter().any(|s| s == n))
             .map(|(n, _, _)| *n)
     }
 
-    pub(super) fn scope_names(&self) -> Vec<&'static str> {
+    pub(crate) fn scope_names(&self) -> Vec<&'static str> {
         self.scopes.iter().map(|(n, _, _)| *n).collect()
     }
 }

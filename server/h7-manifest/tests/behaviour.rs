@@ -335,6 +335,15 @@ fn the_core_catalog_has_every_code_used() {
         "stale_form",
         "txn_recovered",
         "trust_lost",
+        "layout",
+        "raw_colour",
+        "service_undeclared",
+        "service_unused",
+        "scope_denied",
+        "setting_getter",
+        "store_undeclared",
+        "store_migration",
+        "binding_undeclared",
     ] {
         let doc = h7_manifest::core_error(code)
             .unwrap_or_else(|| panic!("h7/{code} is not in core_errors.toml"));

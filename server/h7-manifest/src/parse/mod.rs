@@ -16,7 +16,7 @@ macro_rules! path {
 mod ck;
 mod dir;
 mod names;
-mod services;
+pub(crate) mod services;
 mod setting;
 mod v1;
 mod v2;
