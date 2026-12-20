@@ -1,17 +1,23 @@
 //! H7's git hooks, `<home>/git-hooks/`: one wrapper under every hook name.
 //!
 //! A thread's git runs them through `core.hooksPath`, which core puts in
-//! the thread's environment (see `h7_core::env::coauthor`). Each runs the
+//! the thread's environment (see `crate::env::coauthor`). Each runs the
 //! repository's own hook of the same name, so husky, lefthook and
 //! pre-commit keep working, and `prepare-commit-msg` then adds H7's
 //! co-author trailer. `git commit --no-verify` skips `pre-commit` and
 //! `commit-msg`, not `prepare-commit-msg`: the trailer survives it.
+//!
+//! In a thread, `git rev-parse --git-path hooks` names this folder, so a
+//! hook installer run there (`git lfs install`, lefthook, simple-git-hooks)
+//! would write into it, for every thread in every repository. The wrappers
+//! are read-only, so such an installer fails instead, and threads use the
+//! folder only while every wrapper is as shipped ([`intact`]).
 
 use std::fs;
 use std::io;
 use std::path::Path;
 
-use h7_core::env::GIT_HOOKS;
+use crate::env::GIT_HOOKS;
 
 /// The wrapper, the same under every name: it reads its name from `$0`.
 const HOOK: &str = include_str!("../assets/git-hooks/hook.sh");
@@ -50,40 +56,77 @@ pub const NAMES: &[&str] = &[
     "post-index-change",
 ];
 
-/// Writes the wrappers into `home`'s `git-hooks`, leaving those already
-/// right alone. Core points a thread's git at them only once
-/// `prepare-commit-msg` is there.
+/// The wrapper as written: Git for Windows's sh does not take CRLF,
+/// whatever a checkout did.
+fn text() -> String {
+    HOOK.replace("\r\n", "\n")
+}
+
+/// Writes the read-only wrappers into `home`'s `git-hooks`, putting back
+/// any that changed and leaving those already right alone. Core points a
+/// thread's git at them only once they are all there.
 pub fn install(home: &Path) -> io::Result<()> {
     let dir = home.join(GIT_HOOKS);
     fs::create_dir_all(&dir)?;
-    // Git for Windows's sh does not take CRLF, whatever a checkout did.
-    let text = HOOK.replace("\r\n", "\n");
+    let text = text();
     // prepare-commit-msg last: until it is there, nothing uses the folder.
     let names = NAMES.iter().filter(|n| **n != "prepare-commit-msg");
     for name in names.chain(["prepare-commit-msg"].iter()) {
         let path = dir.join(name);
         if fs::read(&path).ok().as_deref() != Some(text.as_bytes()) {
-            h7_core::write_replacing(&path, text.as_bytes())?;
+            // Windows replaces no read-only file.
+            let _ = writable(&path);
+            crate::write_replacing(&path, text.as_bytes())?;
         }
-        executable(&path)?;
+        read_only(&path)?;
     }
     Ok(())
 }
 
+/// Whether every wrapper in `hooks` is there and as shipped. Without one,
+/// git would skip the repository's own hook of that name; a changed one
+/// (an installer that moved it aside) may run anything.
+pub fn intact(hooks: &Path) -> bool {
+    let text = text();
+    NAMES
+        .iter()
+        .all(|name| fs::read(hooks.join(name)).ok().as_deref() == Some(text.as_bytes()))
+}
+
+/// Executable by all, writable by none.
 #[cfg(unix)]
-fn executable(path: &Path) -> io::Result<()> {
+fn read_only(path: &Path) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let mode = fs::metadata(path)?.permissions().mode();
-    if mode & 0o755 != 0o755 {
-        fs::set_permissions(path, fs::Permissions::from_mode(mode | 0o755))?;
+    if mode & 0o777 != 0o555 {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o555))?;
     }
     Ok(())
 }
 
 /// Git for Windows runs a hook that starts with `#!`.
 #[cfg(not(unix))]
-fn executable(_: &Path) -> io::Result<()> {
+fn read_only(path: &Path) -> io::Result<()> {
+    let mut perms = fs::metadata(path)?.permissions();
+    if !perms.readonly() {
+        perms.set_readonly(true);
+        fs::set_permissions(path, perms)?;
+    }
     Ok(())
+}
+
+#[cfg(unix)]
+fn writable(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755))
+}
+
+#[cfg(not(unix))]
+#[allow(clippy::permissions_set_readonly_false)] // only a file of ours
+fn writable(path: &Path) -> io::Result<()> {
+    let mut perms = fs::metadata(path)?.permissions();
+    perms.set_readonly(false);
+    fs::set_permissions(path, perms)
 }
 
 #[cfg(test)]
@@ -91,7 +134,7 @@ mod tests {
     use std::path::PathBuf;
     use std::process::{Command, Output};
 
-    use h7_core::env::{COAUTHOR_TRAILER, Changes};
+    use crate::env::{COAUTHOR_TRAILER, Changes};
 
     use super::*;
 
@@ -128,7 +171,7 @@ mod tests {
         fn thread(&self, trailer: &str) -> Changes {
             let mut env = Changes::new();
             let hooks = self.home.join(GIT_HOOKS);
-            h7_core::env::coauthor(&mut env, &hooks, trailer, &|_| None);
+            crate::env::coauthor(&mut env, &hooks, trailer, &|_| None);
             env
         }
 
@@ -162,7 +205,7 @@ mod tests {
                 .env("GIT_COMMITTER_NAME", "t")
                 .env("GIT_COMMITTER_EMAIL", "t@example.com")
                 .env_remove("H7_COAUTHOR")
-                .env_remove(h7_core::env::TRAILER_VAR);
+                .env_remove(crate::env::TRAILER_VAR);
             for (k, v) in env.into_iter().flatten() {
                 match v {
                     Some(v) => cmd.env(k, v),
@@ -203,6 +246,67 @@ mod tests {
         text.matches(part).count()
     }
 
+    /// A repository's hook, runnable.
+    fn executable(path: &Path) -> io::Result<()> {
+        writable(path)
+    }
+
+    #[test]
+    fn a_hook_installer_in_a_thread_cannot_change_h7s_hooks() {
+        let world = World::new();
+        let env = world.thread(COAUTHOR_TRAILER);
+        // What git lfs install and lefthook ask git for.
+        let out = world.git(Some(&env), &["rev-parse", "--git-path", "hooks"]);
+        let hooks = PathBuf::from(String::from_utf8(out.stdout).unwrap().trim());
+        let ours = world.home.join(GIT_HOOKS);
+        assert_eq!(
+            fs::canonicalize(&hooks).unwrap(),
+            fs::canonicalize(&ours).unwrap()
+        );
+        for name in ["pre-push", "pre-commit", "prepare-commit-msg"] {
+            assert!(
+                fs::write(hooks.join(name), "#!/bin/sh\n").is_err(),
+                "{name}"
+            );
+        }
+        assert!(intact(&ours));
+    }
+
+    #[test]
+    fn a_changed_hook_is_not_used_until_the_server_writes_it_again() {
+        let world = World::new();
+        let hooks = world.home.join(GIT_HOOKS);
+        assert!(intact(&hooks));
+        // An installer that moves H7's hook aside and writes its own.
+        let path = hooks.join("pre-commit");
+        writable(&path).unwrap();
+        fs::rename(&path, hooks.join("pre-commit.old")).unwrap();
+        assert!(!intact(&hooks));
+        fs::write(&path, "#!/bin/sh\n").unwrap();
+        assert!(!intact(&hooks));
+        install(&world.home).unwrap();
+        assert!(intact(&hooks));
+        assert!(fs::write(&path, "#!/bin/sh\n").is_err());
+    }
+
+    // Git for Windows also runs a hook named <hook>.exe; so does the
+    // wrapper, since Git for Windows's sh finds it as <hook>.
+    #[cfg(windows)]
+    #[test]
+    fn a_repositorys_exe_hook_still_runs_on_windows() {
+        let world = World::new();
+        // git with no arguments fails: the commit stops only if it ran.
+        let out = world.git(None, &["--exec-path"]);
+        let exec = PathBuf::from(String::from_utf8(out.stdout).unwrap().trim());
+        let hook = world.repo.join(".git").join("hooks").join("pre-commit.exe");
+        fs::copy(exec.join("git.exe"), &hook).unwrap();
+        let args = ["commit", "-q", "--allow-empty", "-m", "change"];
+        assert!(!world.run(None, &args).status.success());
+        let env = world.thread(COAUTHOR_TRAILER);
+        assert!(!world.run(Some(&env), &args).status.success());
+        assert_eq!(world.message().trim(), "first");
+    }
+
     #[test]
     fn every_hook_is_written_with_unix_line_ends() {
         let world = World::new();
@@ -214,6 +318,7 @@ mod tests {
         assert!(!world.home.join(GIT_HOOKS).join("push-to-checkout").exists());
         // Again: nothing to do.
         install(&world.home).unwrap();
+        assert!(intact(&world.home.join(GIT_HOOKS)));
     }
 
     #[test]

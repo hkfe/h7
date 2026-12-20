@@ -175,6 +175,7 @@ pub const RESERVED: &[&str] = &[
     "backends",
     "hooks",
     "approvals",
+    "git",
     "registry_ref",
     "registry_repo",
 ];
@@ -739,13 +740,24 @@ mod tests {
 
     #[test]
     fn h7s_own_tables_are_not_a_plugins_to_reset() {
-        let h = home("[plugins]\ndisabled = ['x']\n\n[plugins.allowed]\nx = ['bypass']\n");
+        let h = home(
+            "[plugins]\ndisabled = ['x']\n\n[plugins.allowed]\nx = ['bypass']\n\n[git]\ncoauthor = false\n",
+        );
         let before = text(&h);
-        for name in ["allowed", "disabled", "plugins", "model"] {
-            let err = reset(h.path(), name, &["x", "disabled"], None).unwrap_err();
+        for name in ["allowed", "disabled", "plugins", "model", "git"] {
+            let err = reset(h.path(), name, &["x", "disabled", "coauthor"], None).unwrap_err();
             assert!(matches!(err, ConfigError::Reserved(_)), "{err}");
         }
         assert_eq!(text(&h), before);
+        // A plugin named git saves under [plugins.git], never in [git].
+        let off = [SettingChange {
+            key: "coauthor".into(),
+            old_names: vec![],
+            value: None,
+        }];
+        set_plugin_settings(h.path(), "git", &off, None).unwrap();
+        let table: toml::Table = toml::from_str(&text(&h)).unwrap();
+        assert_eq!(table["git"]["coauthor"].as_bool(), Some(false));
     }
 
     #[test]

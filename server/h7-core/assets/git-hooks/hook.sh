@@ -1,6 +1,6 @@
 #!/bin/sh
-# H7's git hook, written under every hook name by h7-server on start (edits
-# are lost). A thread's git finds it through core.hooksPath (GIT_CONFIG_*
+# H7's git hook, written read-only under every hook name by h7-server on
+# start. A thread's git finds it through core.hooksPath (GIT_CONFIG_*
 # in the thread's environment). It runs the repository's own hook of the
 # same name, with the same arguments and input, and prepare-commit-msg then
 # adds H7's co-author trailer.
@@ -16,6 +16,7 @@ repo_hooks() {
 dir=$(repo_hooks)
 [ -n "$dir" ] || dir="$(git rev-parse --git-common-dir)/hooks"
 hook=
+# Git for Windows also runs <name>.exe: its sh finds that as <name> too.
 # Never H7's own hook again (a repository pointing at H7's folder).
 if [ -f "$dir/$name" ] && [ -x "$dir/$name" ] &&
 	[ "$(cd "$dir" && pwd -P)" != "$(cd "${0%/*}" && pwd -P)" ]; then

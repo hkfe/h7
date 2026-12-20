@@ -75,3 +75,10 @@ with `coauthor = false` under `[git]` in its `.h7/config.toml`, and a shell
 with `H7_COAUTHOR=0`. Commits made through a git library that skips hooks
 (libgit2, JGit) get no trailer, and a repository hook that itself sets
 `core.hooksPath` is not supported.
+
+Inside a thread, `git rev-parse --git-path hooks` names H7's hook folder,
+not your repository's. Install hooks (`git lfs install`, `lefthook
+install`, an `npm install` that runs one) from your own terminal: in a
+thread they usually fail, since H7's hooks are read-only. If a tool moves one of
+them aside anyway, threads stop using the folder until the server's next
+start writes it again.

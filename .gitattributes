@@ -5,4 +5,4 @@ packaging/install/install.sh text eol=lf
 devtools/fuzz/regressions/** -text
 # Snapshot grids are compared byte for byte.
 *.snap text eol=lf
-server/h7-server/assets/git-hooks/* text eol=lf
+server/h7-core/assets/git-hooks/* text eol=lf
