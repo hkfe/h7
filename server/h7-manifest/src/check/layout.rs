@@ -25,6 +25,7 @@ const REQUIRED_FILES: &[&str] = &["plugin.toml", "README.md", "CHANGELOG.md"];
 /// Root files for tools: allowed, never packaged.
 const TOOL_FILES: &[&str] = &[".luaurc", ".gitignore", ".stylua.toml", "selene.toml"];
 /// Root folders for tools: allowed and not looked into, never packaged.
+/// `.git` may also be a file (a worktree or a submodule).
 const TOOL_DIRS: &[&str] = &[".vscode", ".git"];
 /// Empty-folder markers git needs: allowed in `assets/`, never packaged.
 const MARKERS: &[&str] = &[".gitkeep", ".keep"];
@@ -110,6 +111,7 @@ pub(crate) fn check(dir: &Path, m: &Manifest) -> Vec<Problem> {
             ),
             (n, false) if REQUIRED_FILES.contains(&n) || TOOL_FILES.contains(&n) => {}
             (n, true) if TOOL_DIRS.contains(&n) => {}
+            (".git", false) => {}
             _ => l.extra(name, e),
         }
     }

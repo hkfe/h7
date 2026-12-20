@@ -1,8 +1,9 @@
 //! The H7 lints (spec §13.2): what a plugin's code does, checked against
 //! its manifest, without running it.
 //!
-//! - no raw colour (`"#rrggbb"`) outside `Theme:Register`, and every colour
-//!   prop written as a literal is a theme token (`h7/raw_colour`);
+//! - no raw colour (`"#rrggbb"`) outside `Theme:Register`, and in a plugin
+//!   with `ui`, every colour prop field written as a literal is a theme
+//!   token (`h7/raw_colour`);
 //! - `h7:GetService` only for declared services (`h7/service_undeclared`),
 //!   and every declared service is used (`h7/service_unused`, a warning);
 //! - every member called that needs a scope has it (`h7/scope_denied`);
@@ -157,15 +158,20 @@ impl File<'_> {
     }
 
     /// The local a value at `i` is assigned to: `local x = <i>` or
-    /// `local x: T = <i>`.
+    /// `local x: T = <i>`. Only a single local: in `local a, b = <i>, ...`
+    /// the value's target is not followed.
     fn assigned(&self, i: usize) -> Option<String> {
-        if i < 2 || !self.op(i - 1, "=") {
+        if i < 3 || !self.op(i - 1, "=") {
             return None;
         }
-        if i >= 4 && self.op(i - 3, ":") {
-            return self.name(i - 4).map(String::from);
+        if i >= 5 && self.op(i - 3, ":") && self.name(i - 2).is_some() {
+            return (self.name(i - 5) == Some("local"))
+                .then(|| self.name(i - 4).map(String::from))
+                .flatten();
         }
-        self.name(i - 2).map(String::from)
+        (self.name(i - 3) == Some("local"))
+            .then(|| self.name(i - 2).map(String::from))
+            .flatten()
     }
 
     /// In the table constructor opening at `open`, the string given to
@@ -498,6 +504,7 @@ impl<'a> Lints<'a> {
     }
 
     fn colours(&mut self, f: &File<'_>) {
+        let ui = self.m.services.contains_key("ui");
         for k in 0..f.t.len() {
             let Some(text) = f.string(k) else {
                 continue;
@@ -512,7 +519,11 @@ impl<'a> Lints<'a> {
                 self.at(f, k, "raw_colour", message);
                 continue;
             }
-            let prop = (k >= 2 && f.op(k - 1, "="))
+            // A colour prop is a table field: `{ Color = "accent" }`.
+            let field = k >= 3
+                && f.op(k - 1, "=")
+                && (f.op(k - 3, "{") || f.op(k - 3, ",") || f.op(k - 3, ";"));
+            let prop = (ui && field)
                 .then(|| f.name(k - 2))
                 .flatten()
                 .filter(|p| COLOUR_PROPS.contains(p));

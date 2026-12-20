@@ -9,7 +9,8 @@ pub(crate) enum Tok {
     Name(String),
     /// A quoted or long string, with its escapes read.
     Str(String),
-    /// A backtick string; its value is not known statically.
+    /// A backtick string; its value is not known statically. The tokens
+    /// of the code in its `{...}` follow it.
     Interp,
     /// A number, as written.
     Num(String),
@@ -147,24 +148,133 @@ impl Lexer {
         (read > 0).then_some(value)
     }
 
-    fn interp(&mut self) {
+    /// At a backtick: reads the string. The `{...}` expressions in it are
+    /// code, lexed onto `out` after the [`Tok::Interp`] the caller pushed.
+    fn interp(&mut self, out: &mut Vec<Token>, nest: usize) {
         self.bump();
-        let mut depth = 0usize;
         while let Some(c) = self.bump() {
             match c {
                 '\\' => {
                     self.bump();
                 }
-                '{' => depth += 1,
-                '}' => depth = depth.saturating_sub(1),
-                '`' if depth == 0 => break,
+                '{' if nest < MAX_NEST => self.code(out, nest + 1),
+                '{' => self.skip_expr(),
+                '`' => break,
                 _ => {}
             }
         }
     }
+
+    /// Past the `{` of an expression nested too deep to lex: skips to its
+    /// closing `}`.
+    fn skip_expr(&mut self) {
+        let mut depth = 0usize;
+        while let Some(c) = self.bump() {
+            match c {
+                '{' => depth += 1,
+                '}' if depth == 0 => return,
+                '}' => depth -= 1,
+                _ => {}
+            }
+        }
+    }
+
+    /// Lexes code onto `out`. With `nest` above 0 this is an expression in
+    /// a backtick string: it stops after the `}` that closes it.
+    fn code(&mut self, out: &mut Vec<Token>, nest: usize) {
+        let mut depth = 0usize;
+        while let Some(c) = self.peek(0) {
+            let (line, col) = (self.line, self.col);
+            let tok = if c.is_whitespace() {
+                self.bump();
+                continue;
+            } else if c == '}' && nest > 0 && depth == 0 {
+                self.bump();
+                return;
+            } else if c == '-' && self.peek(1) == Some('-') {
+                self.bump();
+                self.bump();
+                match (self.peek(0) == Some('['))
+                    .then(|| self.long_open())
+                    .flatten()
+                {
+                    Some(level) => {
+                        self.long_body(level);
+                    }
+                    None => {
+                        while self.peek(0).is_some_and(|c| c != '\n') {
+                            self.bump();
+                        }
+                    }
+                }
+                continue;
+            } else if c == '"' || c == '\'' {
+                Tok::Str(self.quoted(c))
+            } else if c == '`' {
+                out.push(Token {
+                    tok: Tok::Interp,
+                    line,
+                    col,
+                });
+                self.interp(out, nest);
+                continue;
+            } else if c == '[' && self.long_open().is_some() {
+                let level = self.long_open().unwrap_or(0);
+                Tok::Str(self.long_body(level))
+            } else if c.is_ascii_alphabetic() || c == '_' {
+                let mut name = String::new();
+                while let Some(c) = self
+                    .peek(0)
+                    .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+                {
+                    name.push(c);
+                    self.bump();
+                }
+                Tok::Name(name)
+            } else if c.is_ascii_digit()
+                || (c == '.' && self.peek(1).is_some_and(|d| d.is_ascii_digit()))
+            {
+                let mut num = String::new();
+                while let Some(c) = self.peek(0) {
+                    let exp_sign = (c == '+' || c == '-')
+                        && num.ends_with(['e', 'E'])
+                        && !num.starts_with("0x")
+                        && !num.starts_with("0X");
+                    if c.is_ascii_alphanumeric() || c == '.' || c == '_' || exp_sign {
+                        num.push(c);
+                        self.bump();
+                    } else {
+                        break;
+                    }
+                }
+                Tok::Num(num)
+            } else {
+                let rest: String = self.chars[self.i..].iter().take(3).collect();
+                let op = OPS
+                    .iter()
+                    .find(|op| rest.starts_with(**op))
+                    .map_or_else(|| c.to_string(), |op| (*op).to_string());
+                for _ in 0..op.chars().count() {
+                    self.bump();
+                }
+                match op.as_str() {
+                    "{" => depth += 1,
+                    "}" => depth = depth.saturating_sub(1),
+                    _ => {}
+                }
+                Tok::Op(op)
+            };
+            out.push(Token { tok, line, col });
+        }
+    }
 }
 
-/// The tokens of `src`, comments dropped.
+/// How deep backtick strings nest in each other's expressions before the
+/// inner ones are skipped rather than lexed.
+const MAX_NEST: usize = 16;
+
+/// The tokens of `src`, comments dropped. The code inside a backtick
+/// string's `{...}` follows its [`Tok::Interp`].
 pub(crate) fn lex(src: &str) -> Vec<Token> {
     let mut lx = Lexer {
         chars: src.chars().collect(),
@@ -173,72 +283,7 @@ pub(crate) fn lex(src: &str) -> Vec<Token> {
         col: 1,
     };
     let mut out = Vec::new();
-    while let Some(c) = lx.peek(0) {
-        let (line, col) = (lx.line, lx.col);
-        let tok = if c.is_whitespace() {
-            lx.bump();
-            continue;
-        } else if c == '-' && lx.peek(1) == Some('-') {
-            lx.bump();
-            lx.bump();
-            match (lx.peek(0) == Some('[')).then(|| lx.long_open()).flatten() {
-                Some(level) => {
-                    lx.long_body(level);
-                }
-                None => {
-                    while lx.peek(0).is_some_and(|c| c != '\n') {
-                        lx.bump();
-                    }
-                }
-            }
-            continue;
-        } else if c == '"' || c == '\'' {
-            Tok::Str(lx.quoted(c))
-        } else if c == '`' {
-            lx.interp();
-            Tok::Interp
-        } else if c == '[' && lx.long_open().is_some() {
-            let level = lx.long_open().unwrap_or(0);
-            Tok::Str(lx.long_body(level))
-        } else if c.is_ascii_alphabetic() || c == '_' {
-            let mut name = String::new();
-            while let Some(c) = lx
-                .peek(0)
-                .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
-            {
-                name.push(c);
-                lx.bump();
-            }
-            Tok::Name(name)
-        } else if c.is_ascii_digit() || (c == '.' && lx.peek(1).is_some_and(|d| d.is_ascii_digit()))
-        {
-            let mut num = String::new();
-            while let Some(c) = lx.peek(0) {
-                let exp_sign = (c == '+' || c == '-')
-                    && num.ends_with(['e', 'E'])
-                    && !num.starts_with("0x")
-                    && !num.starts_with("0X");
-                if c.is_ascii_alphanumeric() || c == '.' || c == '_' || exp_sign {
-                    num.push(c);
-                    lx.bump();
-                } else {
-                    break;
-                }
-            }
-            Tok::Num(num)
-        } else {
-            let rest: String = lx.chars[lx.i..].iter().take(3).collect();
-            let op = OPS
-                .iter()
-                .find(|op| rest.starts_with(**op))
-                .map_or_else(|| c.to_string(), |op| (*op).to_string());
-            for _ in 0..op.chars().count() {
-                lx.bump();
-            }
-            Tok::Op(op)
-        };
-        out.push(Token { tok, line, col });
-    }
+    lx.code(&mut out, 0);
     out
 }
 
@@ -305,6 +350,7 @@ mod tests {
             [
                 Tok::Str("a]]b".into()),
                 Tok::Interp,
+                name("x"),
                 Tok::Num("1e-3".into()),
                 Tok::Num("0xFF".into()),
                 name("a"),
@@ -325,5 +371,31 @@ mod tests {
         assert_eq!(toks("\"abc"), [Tok::Str("abc".into())]);
         assert!(toks("--[[ open").is_empty());
         assert_eq!(toks("`a{"), [Tok::Interp]);
+        assert_eq!(toks("`a{b"), [Tok::Interp, name("b")]);
+    }
+
+    #[test]
+    fn interpolated_expressions_are_code() {
+        assert_eq!(
+            toks("`a {Git:Add({ x = 1 })} \\{b} {`in {c}`}` d"),
+            [
+                Tok::Interp,
+                name("Git"),
+                op(":"),
+                name("Add"),
+                op("("),
+                op("{"),
+                name("x"),
+                op("="),
+                Tok::Num("1".into()),
+                op("}"),
+                op(")"),
+                Tok::Interp,
+                name("c"),
+                name("d"),
+            ]
+        );
+        let deep = "`{".repeat(100_000);
+        assert_eq!(toks(&deep).len(), MAX_NEST + 1);
     }
 }

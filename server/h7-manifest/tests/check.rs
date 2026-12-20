@@ -225,3 +225,73 @@ fn the_lints_skip_schema_2() {
     let problems = check_dir(&dir);
     assert!(problems.is_empty(), "{problems:?}");
 }
+
+#[test]
+fn a_git_file_at_the_root_is_allowed() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = plugin(root.path(), "");
+    std::fs::write(dir.join(".git"), "gitdir: ../.git/worktrees/demo\n").unwrap();
+    let messages = layout_messages(&dir);
+    assert!(messages.is_empty(), "{messages:?}");
+}
+
+#[test]
+fn colour_props_are_table_fields_in_a_ui_plugin() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = plugin(root.path(), "");
+    let code = "--!strict\nlocal Color = \"blue\"\nlocal t = { Track = \"Intro\" }\n\
+                local _ = { Color, t }\n";
+    std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
+    let problems = lint_problems(&dir);
+    assert!(problems.is_empty(), "{problems:?}");
+
+    let root = tempfile::tempdir().unwrap();
+    let dir = plugin(root.path(), "[services]\nui = \"^2.0\"\n");
+    let code = "--!strict\nlocal _UI = h7:GetService(\"UI\")\nlocal Color = \"blue\"\n\
+                local _ = { Text = Color, Color = \"blue\" }\n";
+    std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
+    let problems = lint_problems(&dir);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(
+        problems[0].starts_with("h7/raw_colour Color = \"blue\""),
+        "{problems:?}"
+    );
+}
+
+#[test]
+fn only_a_single_local_binds_a_handle() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = plugin(root.path(), "[services]\ngit = \"^2.0\"\nchat = \"^2.0\"\n");
+    let code = "--!strict\n\
+                local Git, Chat = h7:GetService(\"Git\"), h7:GetService(\"Chat\")\n\
+                Chat:AddWorktree(\"x\")\n\
+                local One: any = h7:GetService(\"Git\")\n\
+                One:AddWorktree(\"y\")\n";
+    std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
+    let problems: Vec<Problem> = check_dir(&dir)
+        .into_iter()
+        .filter(|p| p.code.as_str() != "h7/layout")
+        .collect();
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert_eq!(problems[0].code.as_str(), "h7/scope_denied");
+    assert_eq!(problems[0].at.as_ref().map(|a| a.1), Some(5));
+}
+
+#[test]
+fn code_in_a_backtick_string_is_linted() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = plugin(root.path(), "[services]\ngit = \"^2.0\"\nchat = \"^2.0\"\n");
+    let code = "--!strict\nlocal Git = h7:GetService(\"Git\")\n\
+                local a = `{Git:AddWorktree(\"x\")}`\n\
+                local b = `{h7:GetService(\"Chat\")} {h7:GetService(\"Notify\")}`\n\
+                local _ = { a, b }\n";
+    std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
+    let mut problems = lint_problems(&dir);
+    problems.sort();
+    assert_eq!(problems.len(), 2, "{problems:?}");
+    assert!(problems[0].starts_with("h7/scope_denied"), "{problems:?}");
+    assert!(
+        problems[1].starts_with("h7/service_undeclared"),
+        "{problems:?}"
+    );
+}
