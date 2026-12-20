@@ -196,6 +196,8 @@ export class App {
   private sentAt: number | undefined
   /** Goes up with each attach: only the latest one's reply is shown. */
   private attaches = 0
+  /** The latest attach while its reply is on its way: the thread it moves the window to, and its end. */
+  private heading: { sessionId: string | undefined; n: number; done: Promise<unknown> } | undefined
   /** Goes up each time a thread shows (another, or the same one again): its subagents start over. */
   private visits = 0
   /** Goes up each time the user or a script opens or closes an agent's view: a lookup on its way is then old. */
@@ -585,12 +587,23 @@ export class App {
     // chat's switched to either. An agent opened or closed meanwhile (by
     // the user, or a later open_agent) is the newer choice: the reply
     // leaves it, and a failure says nothing.
-    const attach = this.attaches + 1
+    // A move already on its way to the thread is waited for, not sent
+    // again: a second attach's reply has no transcript (the connection is
+    // there already), and the thread would show without its history.
+    // On the thread already, with no move on its way: only the lookup.
     const nav = ++this.navs
+    let attach: number | undefined
     let visit: number | undefined
     const same = () => this.visits === visit && this.session?.session_id === sessionId
     try {
-      await this.openSession(sessionId)
+      const pending = this.heading
+      if (pending ? pending.sessionId !== sessionId : this.session?.session_id !== sessionId) {
+        attach = this.attaches + 1
+        await this.openSession(sessionId)
+      } else if (pending) {
+        attach = pending.n
+        await pending.done
+      }
       if (this.session?.session_id !== sessionId || this.navs !== nav) return
       if (!this.agents.has(id)) {
         visit = this.visits
@@ -757,15 +770,22 @@ export class App {
    */
   private async attach(request: Extract<Request, { type: "session.open" }>) {
     const n = ++this.attaches
-    await this.server.request(request, (reply) => {
+    const done = this.server.request(request, (reply) => {
       const id = reply.session.session_id
       const again = id === this.on
       this.on = id
+      if (this.heading?.n === n) this.heading = undefined
       if (n !== this.attaches) return
       // The thread it is on already (opened again): nothing it shows changes.
       if (again && id === this.session?.session_id) return this.kept(reply.session)
       this.show(reply.session, reply.transcript)
     })
+    this.heading = { sessionId: request.session_id, n, done }
+    try {
+      await done
+    } finally {
+      if (this.heading?.n === n) this.heading = undefined
+    }
   }
 
   /** The connection dropped: the window says so and waits for it to come back; `stopped`: on purpose. */
@@ -1133,15 +1153,20 @@ export class App {
 
   private action(name: Extract<UiPiece, { kind: "action" }>["name"], arg?: string, sessionId?: string, back?: string) {
     switch (name) {
-      case "open_agent":
+      case "open_agent": {
         if (!arg) return
-        if (sessionId !== undefined && sessionId !== this.session?.session_id) {
-          void this.openAgentIn(sessionId, arg, back)
+        // The latest choice wins: a move on its way (to this thread or
+        // another) decides where the agent opens, and an agent not known
+        // yet is looked up, both after any lookup still on its way.
+        const target = sessionId ?? this.session?.session_id
+        if (target !== undefined && (this.heading || target !== this.session?.session_id || !this.agents.has(arg))) {
+          void this.openAgentIn(target, arg, back)
           return
         }
         this.openAgent(arg)
         this.viewBack = this.viewing === arg ? back : undefined
         return
+      }
       case "compose":
         this.composer.set(arg ?? "")
         return this.changed()

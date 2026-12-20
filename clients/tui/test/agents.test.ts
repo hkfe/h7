@@ -419,33 +419,101 @@ function holdAgentLookups(w: World) {
 
 const agentEight = { ...agentSeven, id: "a8", n: 8, name: "eighth agent" }
 
+/** Holds back each `session.open` the window sends; `release` sends them, in order. */
+function holdMoves(w: World) {
+  const server = w.app.server
+  const request = server.request.bind(server)
+  const held: (() => void)[] = []
+  let sent = 0
+  server.request = ((r: { type: string }, attached?: unknown) => {
+    if (r.type !== "session.open") return request(r as never, attached as never)
+    sent++
+    return new Promise((resolve, reject) => held.push(() => request(r as never, attached as never).then(resolve, reject)))
+  }) as typeof server.request
+  return {
+    sent: () => sent,
+    release: () => {
+      for (const send of held.splice(0)) send()
+    },
+  }
+}
+
 // Both lookups saw no agent open: the first reply opened its agent, and the
-// later action's reply was dropped, so the older action won.
-test("of two open_agent actions on their way, the later one wins whichever reply comes first", async () => {
+// later action's reply was dropped, so the older action won. Each action
+// also moved the window: the second move's reply has no transcript (the
+// connection was there already), so the thread showed without its history
+// or its approval card.
+test("of two open_agent actions on their way, the later one wins whichever reply comes first, and the thread keeps its history", async () => {
+  for (const order of [["a7", "a8"], ["a8", "a7"]]) {
+    w = await agents()
+    const a = w.app.session!.session_id
+    const history = w.app.transcript.items.length
+    const cards = w.app.cards.length
+    await w.app.open()
+    const lookups = holdAgentLookups(w)
+    const moves = holdMoves(w)
+    // Both actions come while the window is on its way to the thread.
+    w.server.ui({ kind: "action", name: "open_agent", arg: "a7", session_id: a })
+    w.server.ui({ kind: "action", name: "open_agent", arg: "a8", session_id: a })
+    await waitFor(() => moves.sent() > 0, "the move")
+    await Bun.sleep(20)
+    moves.release()
+    await waitFor(() => lookups.asked("a8"), "the later lookup")
+    await Bun.sleep(20)
+    // The older action may give up before it asks.
+    for (const id of order) if (lookups.asked(id)) lookups.answer(id === "a7" ? agentSeven : agentEight)
+    await waitFor(() => w!.app.viewing === "a8", "the later agent")
+    await Bun.sleep(20)
+    expect({ order, viewing: w.app.viewing }).toEqual({ order, viewing: "a8" })
+    expect(w.app.session!.session_id).toBe(a)
+    expect(w.app.transcript.items.length).toBe(history)
+    expect(w.app.cards.length).toBe(cards)
+    expect(moves.sent()).toBe(1)
+    await w.close()
+    w = undefined
+  }
+})
+
+// Picking a known agent of the shown thread while open_agent's move to
+// another thread was on its way: the move's reply then showed the other
+// thread, the newer pick was lost, and no agent opened.
+test("an agent picked on the shown thread while open_agent's move elsewhere is on its way wins", async () => {
+  w = await agents()
+  const a = w.app.session!.session_id
+  const history = w.app.transcript.items.length
+  const known = w.app.agentList()[0]!.id
+  await w.app.open()
+  const b = w.app.session!.session_id
+  await w.app.openSession(a)
+  const moves = holdMoves(w)
+  w.server.ui({ kind: "action", name: "open_agent", arg: "a7", session_id: b })
+  await waitFor(() => moves.sent() === 1, "the move to the other thread")
+  w.server.ui({ kind: "action", name: "open_agent", arg: known, session_id: a })
+  await Bun.sleep(20)
+  moves.release()
+  await waitFor(() => w!.app.viewing === known, "the picked agent")
+  await Bun.sleep(20)
+  expect(w.app.session!.session_id).toBe(a)
+  expect(w.app.viewing).toBe(known)
+  expect(w.app.transcript.items.length).toBe(history)
+  expect(w.app.transcript.items.some((i) => i.kind === "notice" && i.text.includes("could not open"))).toBe(false)
+})
+
+// Once the window was on the thread, an agent not known yet went to
+// openAgent, which gave up before marking the choice: the older lookup
+// still opened its agent.
+test("an open_agent for an unknown agent of the shown thread overtakes an older lookup", async () => {
   for (const order of [["a7", "a8"], ["a8", "a7"]]) {
     w = await agents()
     const a = w.app.session!.session_id
     await w.app.open()
     const lookups = holdAgentLookups(w)
-    // Both actions come while the window is on its way to the thread, and
-    // both moves finish together (their replies in one read): both go on.
-    const server = w.app.server
-    const request = server.request.bind(server)
-    const moves: (() => void)[] = []
-    server.request = ((r: { type: string }, attached?: unknown) => {
-      if (r.type !== "session.open") return request(r as never, attached as never)
-      const move = request(r as never, attached as never)
-      return new Promise((resolve) => moves.push(() => resolve(move)))
-    }) as typeof server.request
     w.server.ui({ kind: "action", name: "open_agent", arg: "a7", session_id: a })
+    await waitFor(() => lookups.asked("a7"), "the first lookup")
+    expect(w.app.session!.session_id).toBe(a)
     w.server.ui({ kind: "action", name: "open_agent", arg: "a8", session_id: a })
-    await waitFor(() => moves.length === 2 && w!.app.session?.session_id === a, "both moves")
-    await Bun.sleep(20)
-    for (const move of moves) move()
     await waitFor(() => lookups.asked("a8"), "the later lookup")
-    await Bun.sleep(20)
-    // The older action may give up before it asks.
-    for (const id of order) if (lookups.asked(id)) lookups.answer(id === "a7" ? agentSeven : agentEight)
+    for (const id of order) lookups.answer(id === "a7" ? agentSeven : agentEight)
     await waitFor(() => w!.app.viewing === "a8", "the later agent")
     await Bun.sleep(20)
     expect({ order, viewing: w.app.viewing }).toEqual({ order, viewing: "a8" })
