@@ -44,9 +44,10 @@ pub struct Parser {
     goal_capped: bool,
     /// The plan's usage limits as last reported (see [`Parser::limits`]).
     limits: Option<Limits>,
-    /// The window the last rate limit event named: its reset is kept only
-    /// for a later event about the same window.
-    limit_window: String,
+    /// Each window's last known reset (Unix ms), whether or not it was
+    /// limiting then: a later rejection that names no reset uses its own
+    /// window's, while it is still ahead. `overage` is extra usage's.
+    resets: HashMap<String, u64>,
 }
 
 impl Parser {
@@ -181,8 +182,9 @@ impl Parser {
     /// A rejected plan window still serves turns while extra usage
     /// (overage) is in use or allowed. Any other status leaves `limited`
     /// as it was. The reset is the top-level `resetsAt`, else the limiting
-    /// window's, else the last one known for that same window. Info with
-    /// no known status and no use says nothing.
+    /// window's (`overageResetsAt` for the `overage` window), else the last
+    /// one known for that same window if it has not passed. Info with no
+    /// known status and no use says nothing.
     fn limits(&mut self, info: &Value) -> Vec<Event> {
         if !info.is_object() {
             return Vec::new();
@@ -227,12 +229,17 @@ impl Parser {
                     info["overageStatus"].as_str(),
                     Some("allowed" | "allowed_warning")
                 );
-            let same = !window.is_empty() && window == self.limit_window;
             let reset = (info["resetsAt"].as_u64())
                 .or_else(|| windows[window]["resetsAt"].as_u64())
-                .map(|s| s.saturating_mul(1000))
-                .or(limits.resets_at_ms.filter(|_| same));
-            self.limit_window = window.to_string();
+                .or_else(|| {
+                    (window == "overage")
+                        .then(|| info["overageResetsAt"].as_u64())
+                        .flatten()
+                })
+                .map(|s| s.saturating_mul(1000));
+            self.remember_resets(info, window, reset);
+            let reset =
+                reset.or_else(|| (self.resets.get(window).copied()).filter(|&ms| ms > now_ms()));
             limits.limited = status == Some("rejected") && !overage;
             limits.resets_at_ms = reset.filter(|_| limits.limited);
         }
@@ -241,6 +248,24 @@ impl Parser {
         }
         self.limits = Some(limits.clone());
         vec![Event::Limits(limits)]
+    }
+
+    /// Keeps every reset `info` names, each under its own window: the
+    /// limiting window's `reset`, each `unifiedWindows` entry's and extra
+    /// usage's `overageResetsAt`.
+    fn remember_resets(&mut self, info: &Value, window: &str, reset: Option<u64>) {
+        let ms = |value: &Value| value.as_u64().map(|s| s.saturating_mul(1000));
+        for (name, entry) in info["unifiedWindows"].as_object().into_iter().flatten() {
+            if let Some(reset) = ms(&entry["resetsAt"]) {
+                self.resets.insert(name.clone(), reset);
+            }
+        }
+        if let Some(reset) = ms(&info["overageResetsAt"]) {
+            self.resets.insert("overage".to_string(), reset);
+        }
+        if let Some(reset) = reset.filter(|_| !window.is_empty()) {
+            self.resets.insert(window.to_string(), reset);
+        }
     }
 
     /// `ModelChanged` and `ModeChanged` for a model or mode that differs
@@ -812,6 +837,12 @@ fn replace_lone_surrogates(line: &str) -> String {
     }
     out.push_str(&line[start..]);
     out
+}
+
+/// The wall clock in Unix milliseconds.
+fn now_ms() -> u64 {
+    (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH))
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 fn cut(text: &str, max: usize) -> String {

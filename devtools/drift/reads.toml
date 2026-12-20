@@ -49,6 +49,8 @@
 ]
 
 # The plan's usage limits; status "rejected" has not been recorded yet.
+# The parser reads status and resetsAt of any window: the recorded ones
+# are listed.
 "rate_limit_event" = [
     "type", "rate_limit_info", "rate_limit_info.status", "rate_limit_info.resetsAt",
     "rate_limit_info.isUsingOverage", "rate_limit_info.overageStatus",
@@ -57,7 +59,11 @@
     "rate_limit_info.unifiedWindows.five_hour", "rate_limit_info.unifiedWindows.five_hour.utilization",
     "rate_limit_info.unifiedWindows.five_hour.resetsAt", "rate_limit_info.unifiedWindows.five_hour.status",
     "rate_limit_info.unifiedWindows.seven_day", "rate_limit_info.unifiedWindows.seven_day.utilization",
-    "rate_limit_info.unifiedWindows.seven_day.resetsAt", "rate_limit_info.unifiedWindows.seven_day.status"
+    "rate_limit_info.unifiedWindows.seven_day.resetsAt", "rate_limit_info.unifiedWindows.seven_day.status",
+    "rate_limit_info.overageResetsAt",
+    "rate_limit_info.unifiedWindows.seven_day_overage_included",
+    "rate_limit_info.unifiedWindows.seven_day_overage_included.resetsAt",
+    "rate_limit_info.unifiedWindows.seven_day_overage_included.status"
 ]
 
 "tool_progress" = [

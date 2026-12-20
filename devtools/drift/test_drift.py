@@ -119,6 +119,20 @@ class CompareTest(unittest.TestCase):
         self.assertIn(f"{key}.five_hour.resetsAt: number -> missing", report)
         self.assertIn(f"{key}.seven_day.resetsAt: number -> string", report)
 
+    def test_losing_an_overage_reset_breaks(self):
+        def event(info):
+            return [{"type": "rate_limit_event", "rate_limit_info": info}]
+        window = {"resetsAt": 1, "status": "allowed"}
+        old = event({"overageResetsAt": 3,
+                     "unifiedWindows": {"seven_day_overage_included": window}})
+        new = event({"unifiedWindows": {"seven_day_overage_included": {"resetsAt": 1}}})
+        status, report = self.compare_files(old, new)
+        self.assertEqual(status, 1)
+        self.assertIn("breaking: rate_limit_event rate_limit_info.overageResetsAt: "
+                      "number -> missing", report)
+        self.assertIn("breaking: rate_limit_event rate_limit_info.unifiedWindows"
+                      ".seven_day_overage_included.status: string -> missing", report)
+
     def test_mixed_assistant_blocks_use_both_sets_of_reads(self):
         key = "assistant|block=text|block=tool_use"
         old = {key: ["message.content[].text:string", "message.content[].name:string",
