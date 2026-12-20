@@ -635,7 +635,8 @@ mod tests {
             std::fs::write(bin.join("gemini.cmd"), "@type flag.txt\r\n").unwrap();
         } else {
             let file = bin.join("gemini");
-            std::fs::write(&file, "#!/bin/sh\ncat flag.txt\n").unwrap();
+            // Builtins only: the PATH has only `bin`.
+            std::fs::write(&file, "#!/bin/sh\nread f < flag.txt\necho \"$f\"\n").unwrap();
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
