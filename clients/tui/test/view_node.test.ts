@@ -185,6 +185,33 @@ test("a component the client did not declare falls back, even one this renderer 
   expect(renderView(tree, 8, { components: ["Row", "Text"] }).lines.map((l) => plain(l))).toEqual(["[box]   "])
 })
 
+test("Text: a plugin anim is kept field by field; a bad kind, a colour that is not a token or a wrong type is dropped", () => {
+  expect(textStyle({ anim: { kind: "boom", ms: 200 } })?.anim).toEqual({ ms: 200 })
+  expect(textStyle({ anim: { kind: "pulse", to: "#ff0000", from: "gold" } })?.anim).toEqual({ kind: "pulse", from: "gold" })
+  expect(textStyle({ anim: { ms: Number.NaN, loop: "yes", frames: ["a", 1], strength: 0.5 } })?.anim).toEqual({ strength: 0.5 })
+  expect(textStyle({ anim: { frames: ["a\x1b[2J", "b"] } })?.anim).toEqual({ frames: ["a[2J", "b"] })
+  expect(textStyle({ anim: { kind: "boom" } })).toBeUndefined()
+  expect(textStyle({ anim: "pulse" })?.anim).toEqual({ preset: "pulse" })
+  expect(textStyle({ anim: "__proto__" })).toBeUndefined()
+})
+
+test("rows is exact: a bordered Box under two rows drops its border; a hidden root still fills its rows", () => {
+  const box = n("Box", {}, [txt("x")])
+  expect(draw(box, 6, 1)).toEqual([" x    "])
+  expect(draw(box, 6, 0)).toEqual([])
+  expect(draw(txt("x", { visible: false }), 3, 2)).toEqual(["   ", "   "])
+  expect(draw(n("Column", {}, [txt("a"), txt("b"), txt("c")]), 2, 2)).toEqual(["a ", "b "])
+})
+
+test("deep nesting renders in time: each node is drawn once per size", () => {
+  let tree = txt("leaf")
+  for (let i = 0; i < 40; i++) tree = n(i % 2 ? "Box" : "Column", { height: 40 }, [tree])
+  const start = performance.now()
+  const lines = draw(tree, 120, 40)
+  expect(performance.now() - start).toBeLessThan(500)
+  expect(lines.length).toBe(40)
+})
+
 test("a malformed tree draws what it can and never throws", () => {
   const bad = { t: "Row", p: { gap: "wide", align: 7 }, c: [{ t: "Text", p: null }, { t: 5 }, txt("ok")] } as unknown as ViewNode
   expect(draw(bad, 4)).toEqual(["ok  "])
@@ -208,6 +235,13 @@ test("nodeAt: in a Stack the top layer wins", () => {
   const view = renderView(n("Stack", {}, [txt("under"), txt("top", { width: "fit" })]), 5)
   expect(nodeAt(view, 1, 0)).toEqual([1])
   expect(nodeAt(view, 4, 0)).toEqual([0])
+})
+
+test("nodeAt: a top layer wins over a deeper node in a lower one", () => {
+  const view = renderView(n("Stack", {}, [n("Column", {}, [txt("under")]), txt("top", { width: "fit" })]), 5)
+  expect(plain(view.lines[0]!)).toBe("toper")
+  expect(nodeAt(view, 1, 0)).toEqual([1])
+  expect(nodeAt(view, 4, 0)).toEqual([0, 0])
 })
 
 test("viewEvent: the view.event request for a node, at the rev it was drawn from", () => {

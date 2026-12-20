@@ -10,7 +10,7 @@
 // plugin, so every one is checked: a wrong type is ignored, never thrown
 // on. Colours are theme tokens (palette names); a `#rrggbb` is ignored.
 
-import type { Anim, ClientMessage, ViewColor, ViewEventKind, ViewNode } from "../protocol"
+import type { Anim, AnimKind, ClientMessage, ViewColor, ViewEventKind, ViewNode } from "../protocol"
 import { type Align, type Claim, type Grid, align, blit, distribute, fromLines, grid, toLines, under } from "./layout"
 import { type Line, type Style, clip, cutTo, oneRow, span, width, wrap } from "./text"
 
@@ -46,6 +46,8 @@ export interface Rendered {
 interface Ctx {
   known: ReadonlySet<string>
   mono: boolean
+  /** Each node drawn once per size in a render: a parent may draw a child twice to size it. */
+  memo?: WeakMap<object, Map<string, Drawn>>
 }
 
 interface Drawn {
@@ -55,20 +57,26 @@ interface Drawn {
 
 /** `tree` drawn `columns` wide. */
 export function renderView(tree: ViewNode, columns: number, options: RenderOptions = {}): Rendered {
-  const ctx: Ctx = { known: new Set(options.components ?? COMPONENTS), mono: options.color === "none" }
+  const ctx: Ctx = { known: new Set(options.components ?? COMPONENTS), mono: options.color === "none", memo: new WeakMap() }
   columns = Math.max(0, Math.floor(columns))
-  if (!visible(tree)) return { lines: [], columns, hits: [] }
   const rows = options.rows === undefined ? undefined : Math.max(0, Math.floor(options.rows))
+  if (!visible(tree)) return { lines: toLines(grid(columns, rows ?? 0)), columns, hits: [] }
   const { g, hits } = draw(tree, [], columns, rows, ctx)
+  if (rows !== undefined && g.rows.length !== rows) {
+    const exact = grid(columns, rows)
+    blit(exact, g, 0, 0)
+    return { lines: toLines(exact), columns, hits: hits.filter((hit) => hit.y < rows).map((hit) => ({ ...hit, h: Math.min(hit.h, rows - hit.y) })) }
+  }
   return { lines: toLines(g), columns, hits }
 }
 
 /** The path of the deepest node drawn at column `x`, row `y`; the top layer wins. */
 export function nodeAt(view: Rendered, x: number, y: number): number[] | undefined {
+  // Hits are parents before children and lower layers first, so the last
+  // one under the cell is the deepest node of the topmost layer.
   let found: Hit | undefined
   for (const hit of view.hits) {
-    if (x < hit.x || x >= hit.x + hit.w || y < hit.y || y >= hit.y + hit.h) continue
-    if (!found || hit.path.length >= found.path.length) found = hit
+    if (x >= hit.x && x < hit.x + hit.w && y >= hit.y && y < hit.y + hit.h) found = hit
   }
   return found?.path
 }
@@ -157,10 +165,30 @@ export function textStyle(p: Props, color?: ViewColor): Style | undefined {
   return Object.keys(out).length > 0 ? out : undefined
 }
 
+const ANIM_KINDS: ReadonlySet<string> = new Set<AnimKind>(["spin", "pulse", "sweep", "fade", "tween"])
+
+/** An anim from a plugin, field by field: a field of the wrong type, an unknown kind or a colour that is not a token is dropped. */
 function animOf(v: unknown): Anim | undefined {
-  if (typeof v === "string" && v) return { preset: v }
-  if (v !== null && typeof v === "object" && !Array.isArray(v)) return v as Anim
-  return undefined
+  if (typeof v === "string") return token(v) ? { preset: v } : undefined
+  if (v === null || typeof v !== "object" || Array.isArray(v)) return undefined
+  const a = v as Record<string, unknown>
+  const out: Anim = {}
+  if (typeof a.kind === "string" && ANIM_KINDS.has(a.kind)) out.kind = a.kind as AnimKind
+  const preset = token(a.preset)
+  if (preset) out.preset = preset
+  const ease = token(a.ease)
+  if (ease) out.ease = ease
+  if (typeof a.loop === "boolean") out.loop = a.loop
+  const from = token(a.from)
+  if (from) out.from = from
+  const to = token(a.to)
+  if (to) out.to = to
+  for (const key of ["ms", "delay_ms", "strength", "width", "from_value"] as const) {
+    const n = num(a[key])
+    if (n !== undefined) out[key] = n
+  }
+  if (Array.isArray(a.frames) && a.frames.length > 0 && a.frames.every((f) => typeof f === "string")) out.frames = (a.frames as string[]).map(oneRow)
+  return Object.keys(out).length > 0 ? out : undefined
 }
 
 // Fallbacks
@@ -229,6 +257,19 @@ function textWidth(text: string): number {
 
 /** `node` drawn `w` wide, and `h` rows high when given (else as high as it needs). */
 function draw(node: ViewNode, path: number[], w: number, h: number | undefined, ctx: Ctx): Drawn {
+  const key = `${path.join(",")}:${w}:${h ?? ""}`
+  const seen = ctx.memo?.get(node)?.get(key)
+  if (seen) return seen
+  const out = drawNode(node, path, w, h, ctx)
+  if (ctx.memo) {
+    let sizes = ctx.memo.get(node)
+    if (!sizes) ctx.memo.set(node, (sizes = new Map()))
+    sizes.set(key, out)
+  }
+  return out
+}
+
+function drawNode(node: ViewNode, path: number[], w: number, h: number | undefined, ctx: Ctx): Drawn {
   const p = props(node)
   const own: Hit = { path, x: 0, y: 0, w, h: 0 }
   let out: Drawn
@@ -402,7 +443,10 @@ function boxFrame(p: Props): { edge: number; pad: number } {
 
 function drawBox(node: ViewNode, path: number[], w: number, h: number | undefined, ctx: Ctx): Drawn {
   const p = props(node)
-  const { edge, pad } = boxFrame(p)
+  const box = boxFrame(p)
+  // Under two rows there is no room for a top and bottom border: the children only.
+  const edge = h !== undefined && h < 2 ? 0 : box.edge
+  const pad = box.pad
   const inner = Math.max(0, w - 2 * edge - 2 * pad)
   const innerH = h === undefined ? undefined : Math.max(0, h - 2 * edge)
   const body = stackRows(shown(node), path, inner, innerH, 0, undefined, ctx)
