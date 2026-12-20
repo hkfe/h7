@@ -1469,8 +1469,31 @@ class BundleTest(unittest.TestCase):
 
     def test_probe_test_uses_the_harness(self):
         probe = apis_bundle.probe_test()
-        for use in ("H7Test.new()", "describe(", "beforeEach(", "it(", "expect(", ".never:"):
+        for use in ("H7Test.new()", "describe(", "beforeEach(", "it(", "expect(", ".never:",
+                    "harness:Grant(", "harness:Deny(", "harness:Approve(", "harness:CallTool(", "harness:Provide("):
             self.assertIn(use, probe)
+
+    def test_prompt_wrapper_is_escaped(self):
+        # A Prompt-only plugin must not close <context> and speak as the user.
+        text = (APIS / "prompt" / "Prompt.d.luau").read_text(encoding="utf-8")
+        doc = " ".join(line.removeprefix("--").strip() for line in text[:text.index("--- @since")].splitlines())
+        for words in ('<context source="<plugin>: <title>"> ... </context>',
+                      'in source, & < > " become &amp; &lt; &gt; &quot; and line breaks become spaces',
+                      'in the body, each "</context" (any case) becomes "&lt;/context"'):
+            self.assertIn(words, doc)
+
+    def test_harness_drives_callbacks_and_scopes(self):
+        # Spec 13.5: the testkit's grant/deny. A narrower and a tool handler
+        # are callbacks Fire cannot reach, and Plugins:Get needs a provider.
+        members = [line.strip() for line in block("_test/H7Test.d.luau", "declare extern type H7TestHarness with")]
+        for signature in (
+            "function Grant(self, scope: string): ()",
+            "function Deny(self, scope: string): ()",
+            "function Approve(self, req: ApprovalRequest): Verdict?",
+            "function CallTool(self, name: string, input: any, session: Session?): ToolOutput",
+            "function Provide(self, plugin: string, api: {}): ()",
+        ):
+            self.assertIn(signature, members)
 
     def test_each_test_only_name_is_probed(self):
         # A leaked describe would pass a probe that only looks for H7Test.

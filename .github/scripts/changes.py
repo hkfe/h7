@@ -103,11 +103,17 @@ GROUPS = {
         "scripts/dev.cmd",
         # The plugin API v2 folder (tools/test_apis_bundle.py checks its layout),
         # and the other files that test reads: the TUI palette its Tokens must
-        # cover, the approvals plugin its ToolCall.Subjects must match, and
-        # CONTRIBUTING's CI table.
+        # cover, the plugins and settings form the API must match, and
+        # CONTRIBUTING's CI table. tools/test_changes.py checks this list
+        # against the test's reads.
         "apis/*",
         "clients/tui/src/ui/theme.ts",
         "plugin-registry/approvals/init.luau",
+        "plugin-registry/discord/plugin.toml",
+        "plugin-registry/dispatch/init.luau",
+        "plugin-registry/working/plugin.toml",
+        "plugin-registry/worktrees/init.luau",
+        "server/h7-lua/src/settings_form.rs",
         "CONTRIBUTING.md",
     ],
     # h7-qa's scenarios against the real server: any server code, h7-qa,

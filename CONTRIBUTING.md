@@ -269,12 +269,13 @@ irrelevant counts as passed; a failed or cancelled one fails it.
 | `devtools/h7-fuzz-targets/`, `devtools/fuzz/regressions/` | rust, e2e, qa, snap |
 | `protocol/rust/` | rust, e2e, qa, snap, tui |
 | `clients/tui/` | tui, e2e, snap (`clients/tui/src/protocol.ts`: rust too; `src/ui/theme.ts`: python too) |
-| `plugin-registry/` | rust, e2e, qa, snap, index, luau (`approvals/init.luau`: python too) |
+| `plugin-registry/` | rust, e2e, qa, snap, index, luau (`approvals/init.luau`, `discord/plugin.toml`, `dispatch/init.luau`, `working/plugin.toml`, `worktrees/init.luau`: python too) |
 | `apis/` (plugin API v2), `.github/scripts/apis_bundle.py` | python, luau |
 | `tools/h7pkg/` | python, index, rust |
 | `tools/`, `install.py`, `.github/scripts/`, `scripts/registry.py`, `devtools/dev/`, `scripts/dev*`, `CONTRIBUTING.md` | python |
 | `qa/fixtures/` (shared cases: h7-manifest's tests, the Python ones) | python, rust |
 | `server/h7-manifest/`, `server/h7-lua/src/api_version.rs` | rust, e2e, qa, snap, index |
+| `server/h7-lua/src/settings_form.rs` | rust, e2e, qa, snap, python |
 | `.github/workflows/` | actionlint |
 | `Cargo.lock`, `build.rs`, `scripts/build*`, `.cargo/`, `rust-toolchain.toml`, `clients/tui/package.json`, `clients/tui/package-lock.json`, `clients/tui/scripts/`, the build and release workflows and `release.py` | build (the 4 release targets), besides the jobs above |
 | label `build` | build |

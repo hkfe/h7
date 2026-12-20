@@ -55,9 +55,23 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(runs([".github/scripts/apis_bundle.py"]), {"python", "luau"})
         # test_tokens_cover_the_tui_palette reads the TUI palette.
         self.assertEqual(runs(["clients/tui/src/ui/theme.ts"]), {"tui", "e2e", "snap", "python"})
-        # test_apis_bundle.py also reads these two.
+        # test_apis_bundle.py also reads these.
         self.assertIn("python", runs(["plugin-registry/approvals/init.luau"]))
         self.assertEqual(runs(["CONTRIBUTING.md"]), {"python"})
+        self.assertEqual(runs(["server/h7-lua/src/settings_form.rs"]), {"rust", "e2e", "qa", "snap", "python"})
+        self.assertIn("python", runs(["plugin-registry/discord/plugin.toml"]))
+
+    def test_every_file_the_apis_test_reads_plans_python(self):
+        # A file test_apis_bundle.py reads outside apis/ must plan the job
+        # that runs it, or a change there goes untested.
+        import re
+        text = (ROOT / "tools" / "test_apis_bundle.py").read_text(encoding="utf-8")
+        paths = {"/".join(re.findall(r'"([^"]+)"', chain))
+                 for chain in re.findall(r'ROOT((?:\s*/\s*"[^"]+")+)', text)}
+        paths = {p for p in paths if not p.startswith("apis")}
+        self.assertIn("server/h7-lua/src/settings_form.rs", paths)
+        for path in sorted(paths):
+            self.assertIn("python", runs([path]), path)
 
     def test_python_tools(self):
         self.assertEqual(runs(["tools/h7up/core.py"]), {"python"})

@@ -163,6 +163,33 @@ declare extern type H7TestHarness with
 	--- thread's chat id, a folder path, "").
 	--- @since 2.0
 	function Store(self, name: string): { [string]: any }
+	--- Grant a scope the manifest declares ("fs.write", "net.hosts"), as
+	--- the user's consent would. Every declared scope starts granted.
+	--- A scope the manifest does not declare raises an error naming it.
+	--- @since 2.0
+	function Grant(self, scope: string): ()
+	--- Refuse a declared scope, as a user who declined it: what needs it
+	--- fails as it would in H7 (h7/fs_denied, h7/exec_denied...), and a
+	--- service that needs it alone is refused at GetService.
+	--- @since 2.0
+	function Deny(self, scope: string): ()
+	--- Ask this plugin's narrower (Approvals:Narrow) about req, as core
+	--- does before it shows a prompt. nil: no narrower, or it passed. An
+	--- error or an overrun in the narrower gives { Verdict = "ask" }, as in H7.
+	--- @since 2.0
+	function Approve(self, req: ApprovalRequest): Verdict?
+	--- Call one of this plugin's tools (Tools:Register) as the agent would,
+	--- past the approval gate, and run it to the end like Fire. session
+	--- defaults to a fresh FakeSession; ToolContext.CallId is generated.
+	--- An unregistered name raises; a bad result gives the Error the agent
+	--- would get (h7/tool_output).
+	--- @since 2.0
+	function CallTool(self, name: string, input: any, session: Session?): ToolOutput
+	--- Stand in for a dependency: Plugins:Get(plugin) returns api, passed
+	--- as Export's would be (its functions return Futures to the caller).
+	--- A dependency with no Provide acts as one that is not installed.
+	--- @since 2.0
+	function Provide(self, plugin: string, api: {}): ()
 end
 
 declare H7Test: {

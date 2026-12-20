@@ -710,6 +710,17 @@ def probe_test() -> str:
         "\t\texpect(harness.Logs):toEqual({})",
         "\t\texpect(1).never:toBe(2)",
         "\tend)",
+        "\tit(\"drives scopes, narrowers, tools and dependencies\", function()",
+        "\t\tharness:Grant(\"fs.write\")",
+        "\t\tharness:Deny(\"net\")",
+        "\t\tharness:Provide(\"groups\", { Count = 1 })",
+        "\t\tlocal out: ToolOutput = harness:CallTool(\"status\", { path = \".\" }, harness:Session({ Cwd = \"/repo\" }))",
+        "\t\texpect(out):toBeTruthy()",
+        "\tend)",
+        "\tlocal function ask(req: ApprovalRequest): Verdict?",
+        "\t\treturn harness:Approve(req)",
+        "\tend",
+        "\tlocal _ = ask",
         "end)",
     ]) + "\n"
 
