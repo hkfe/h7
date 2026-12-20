@@ -43,7 +43,7 @@ b  s1-2 #1  user  "read it"
 b  s1-2 #2  status  {"busy":true,"mode":"default"}
 b  s1-2 #3  started  {"cwd":"REDACTED_PATH","mcp_servers":["example-server"],"model":"claude-fable-5-2","session_id":"<id 2>","slash_commands":["example-command","review"],"tools":["Bash","Read"]}
 b  s1-2 #4  status  {"busy":true,"mode":"default","model":"claude-fable-5-2"}
-b  s1-2 #5  tool_call  {"id":"toolu_01Gyia4kFhjDudTS1Zg1DapQ","input":{"file_path":"REDACTED_PATH"},"name":"Read"}
+b  s1-2 #5  tool_call  {"id":"toolu_01Gyia4kFhjDudTS1Zg1DapQ","input":{"file_path":"REDACTED_PATH"},"name":"Read","view":{"kind":"look","summary":"Read REDACTED_PATH","target":"REDACTED_PATH","verb":"Read"}}
 b  s1-2 #6  tool_result  {"id":"toolu_01Gyia4kFhjDudTS1Zg1DapQ","is_error":false,"output":"1\th7 fixture"}
 b  s1-2 #7  text  "h7 fixture"
 b  s1-2 #8  turn_ended  {"context_used":45143,"context_window":1000000,"cost_usd":0.39526100000000003,"duration_ms":2258,"usage":{"cache_creation":{"ephemeral_1h_input_tokens":23640,"ephemeral_5m_input_tokens":0},"cache_creation_input_tokens":23640,"cache_read_input_tokens":66545,"fallback_credit":null,"inference_geo":"global","input_tokens":4,"iterations":[{"cache_creation":{"ephemeral_1h_input_tokens":97,"ephemeral_5m_input_tokens":0},"cache_creation_input_tokens":97,"cache_read_input_tokens":45044,"input_tokens":2,"output_tokens":8,"type":"message"}],"output_tokens":92,"output_tokens_details":{"thinking_tokens":0},"server_tool_use":{"web_fetch_requests":0,"web_search_requests":0},"service_tier":"standard","speed":"standard"}}

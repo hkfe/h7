@@ -10,8 +10,8 @@ a  s1-1 #1  user  "write it"
 a  s1-1 #2  status  {"busy":true,"mode":"default"}
 a  s1-1 #3  started  {"cwd":"REDACTED_PATH","mcp_servers":["example-server"],"model":"claude-haiku-5-5","session_id":"<id 1>","slash_commands":["example-command","review"],"tools":["Bash","Write"]}
 a  s1-1 #4  status  {"busy":true,"mode":"default","model":"claude-haiku-5-5"}
-a  s1-1 #5  tool_call  {"id":"toolu_01WHUEGHy5HKE5aWAZsMsoCm","input":{"content":"hi","file_path":"probe.txt"},"name":"Write"}
-a  s1-1 #6  approval_needed  {"always":"Write in this folder","always_scopes":["session","folder"],"input":{"content":"hi","file_path":"probe.txt"},"request_id":"<id 2>","tool":"Write","tool_use_id":"toolu_01WHUEGHy5HKE5aWAZsMsoCm"}
+a  s1-1 #5  tool_call  {"id":"toolu_01WHUEGHy5HKE5aWAZsMsoCm","input":{"content":"hi","file_path":"probe.txt"},"name":"Write","view":{"kind":"create","summary":"Write probe.txt","target":"probe.txt","verb":"Write"}}
+a  s1-1 #6  approval_needed  {"always":"Write in this folder","always_scopes":["session","folder"],"input":{"content":"hi","file_path":"probe.txt"},"request_id":"<id 2>","tool":"Write","tool_use_id":"toolu_01WHUEGHy5HKE5aWAZsMsoCm","view":{"kind":"create","summary":"Write probe.txt","target":"probe.txt","verb":"Write"}}
 a  s1-1 #6  session_updated  {"session":{"action":"Write probe.txt","asks":"Write probe.txt","attached_clients":1,"chat_id":"<id 1>","cwd":"$WORK","mode":"default","model":"claude-haiku-5-5","pinned":false,"session_id":"s1-1","since_ms":0,"title":"write it","waiting":true}}
 a  ui <ui 5>  status  {"key":"status/init.luau","spans":[{"style":{"fg":"t2"},"text":"haiku 5.5"}],"text":"haiku 5.5"}
 a  threads  s1-1  {"action":"Write probe.txt","asks":"Write probe.txt","attached_clients":1,"busy":true,"chat_id":"<id 1>","cwd":"$WORK","mode":"default","model":"claude-haiku-5-5","pinned":false,"since_ms":0,"title":"write it","waiting":true}
