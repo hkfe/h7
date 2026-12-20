@@ -93,6 +93,8 @@ struct Entry {
     /// Once a background agent's launch notice came: its task id (the
     /// notice's `agentId`, empty if it gave none).
     launched: Option<String>,
+    /// The agent whose own Task started it, for a nested agent.
+    parent: Option<String>,
 }
 
 #[derive(Default)]
@@ -198,9 +200,16 @@ impl Agents {
                     .filter(|e| matches!(e.agent.state, AgentState::Running | AgentState::Waiting))
                     .map(|e| e.agent.id.clone())
                     .collect();
-                open.iter()
-                    .flat_map(|id| self.finish(id, AgentState::Failed, "stopped", now_ms))
-                    .collect()
+                // A child may have failed with its parent already.
+                let mut changes = Vec::new();
+                for id in open {
+                    if self.entry(&id).is_some_and(|e| {
+                        matches!(e.agent.state, AgentState::Running | AgentState::Waiting)
+                    }) {
+                        changes.extend(self.finish(&id, AgentState::Failed, "stopped", now_ms));
+                    }
+                }
+                changes
             }
             _ => Vec::new(),
         }
@@ -247,6 +256,7 @@ impl Agents {
             events: Vec::new(),
             background: input["run_in_background"].as_bool() == Some(true),
             launched: None,
+            parent: None,
         });
         agent
     }
@@ -314,7 +324,24 @@ impl Agents {
         agent.state = state;
         agent.ended_at = Some(now_ms);
         agent.result = (!result.is_empty()).then(|| cut(result, 160));
-        vec![Change::Agent(agent.clone())]
+        let mut changes = vec![Change::Agent(agent.clone())];
+        // A failed agent (stopped, say) gets no result for the Tasks it was
+        // still waiting on: those children failed with it. A launched
+        // background child works on.
+        if state == AgentState::Failed {
+            let children: Vec<String> = (self.entries.iter())
+                .filter(|e| {
+                    e.parent.as_deref() == Some(id)
+                        && e.launched.is_none()
+                        && matches!(e.agent.state, AgentState::Running | AgentState::Waiting)
+                })
+                .map(|e| e.agent.id.clone())
+                .collect();
+            for child in children {
+                changes.extend(self.finish(&child, AgentState::Failed, "stopped", now_ms));
+            }
+        }
+        changes
     }
 
     fn nested(&mut self, parent: &str, event: &Event, now_ms: u64) -> Vec<Change> {
@@ -367,6 +394,9 @@ impl Agents {
             && self.entry(id).is_none()
         {
             changes.push(Change::Agent(self.start(id, input, now_ms)));
+            if let Some(child) = self.entry_mut(id) {
+                child.parent = Some(parent.into());
+            }
         }
         // The call itself is the parent's: an approval for it makes the
         // parent wait.

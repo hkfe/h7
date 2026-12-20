@@ -407,3 +407,61 @@ fn a_nested_background_agent_ends_with_its_task_notification() {
     );
     assert!(!agents.active());
 }
+
+// An interrupted parent's Task result is an error, and the Task it was
+// waiting on never gets one: the child ran on until claude exited, so the
+// session never slept and deferred effort changes meanwhile.
+#[test]
+fn a_failed_parent_fails_the_children_it_was_waiting_on() {
+    let fixture: String = (NESTED.lines())
+        .filter(|l| !l.contains(r#""tool_use_id":"toolu_inner""#))
+        .map(|l| {
+            if l.contains(r#""tool_use_id":"toolu_outer""#) {
+                l.replace(r#""is_error":false"#, r#""is_error":true"#)
+            } else {
+                l.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut agents = Agents::default();
+    for (i, event) in parse(&fixture).iter().enumerate() {
+        agents.fold(event, 1000 + i as u64);
+    }
+    assert!(!agents.active());
+    let states: Vec<(String, AgentState)> = (agents.list().into_iter())
+        .take(2)
+        .map(|a| (a.id, a.state))
+        .collect();
+    assert_eq!(
+        states,
+        [
+            ("toolu_outer".to_string(), AgentState::Failed),
+            ("toolu_inner".to_string(), AgentState::Failed),
+        ]
+    );
+}
+
+#[test]
+fn a_failed_parent_leaves_its_launched_background_child_running() {
+    let mut agents = Agents::default();
+    agents.fold(
+        &call("t1", "Task", serde_json::json!({"description": "survey"})),
+        1,
+    );
+    let inner = serde_json::json!({"description": "audit", "run_in_background": true});
+    agents.fold(&nested("t1", call("t2", "Task", inner)), 2);
+    let notice = "Async agent launched successfully.\nagentId: e5f6 (internal)";
+    agents.fold(&nested("t1", result("t2", notice)), 3);
+    agents.fold(
+        &Event::ToolResult {
+            id: "t1".into(),
+            output: "Interrupted.".into(),
+            is_error: true,
+        },
+        4,
+    );
+    let states: Vec<AgentState> = agents.list().into_iter().map(|a| a.state).collect();
+    assert_eq!(states, [AgentState::Failed, AgentState::Running]);
+    assert!(agents.active());
+}
