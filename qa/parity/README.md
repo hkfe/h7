@@ -10,13 +10,16 @@ Rows marked `new = true` are v2 behaviour that v1 does not have.
 1. Write an automated test for the row and name it in a comment line:
    `-- parity: P-GIT-01` (Luau), `// parity: P-GIT-01` (Rust, TypeScript)
    or `# parity: P-GIT-01` (Python, TOML). One comment may list several
-   ids, separated by commas. Only comment lines in files that a test
-   runner runs count:
-   - Luau: `*.spec.luau` (the plugin test runner);
+   ids, separated by commas. A marker inside a string (a multiline
+   string, a template) does not count. Only comment lines in files that
+   a test runner runs count:
+   - Luau: `tests/*.spec.luau` (the plugin test runner, which runs a
+     plugin's `tests/` folder but not its subfolders);
    - TypeScript and JavaScript: `*.test.*`, `*_test.*`, `*.spec.*` and
      `*_spec.*` (bun test);
    - Python: `test*.py` (unittest);
-   - TOML: `qa/scenarios/` (h7-qa);
+   - TOML: the scenarios CI runs with h7-qa: `protocol/conformance/`
+     and `qa/scenarios/smoke/`;
    - Rust: a crate's `tests/` folder, the `#[cfg(test)] mod name { }`
      blocks of its other files, and the file of a
      `#[cfg(test)] mod name;` (such as `backend_tests.rs`), with the
@@ -41,6 +44,10 @@ The `parity` job in `.github/workflows/ci.yml` runs
   rows that are not `done`. A move between `v1` paths of the same area
   (once both are listed) is not a deletion; a move into another area's
   is.
+- A branch merge (`v2` into `staging`, a release or back-merge) brings
+  rows that other pull requests ticked, so the two rules above about
+  ticking do not apply to it (`coverage.py pr --merge`). The other rules
+  do.
 - The base branch's ledger counts too: its areas, `v1` paths and rows
   stay protected even if the pull request drops them. While an area has
   rows that are not `done`, a pull request may not drop the area, one of

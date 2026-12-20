@@ -6,7 +6,7 @@ library only.
         The ledger (qa/parity/ledger.toml) is well formed, and every row
         marked done has a pull request and a test that names it.
     coverage.py pr --body FILE (--diff FILE | --removed FILE [--renamed FILE])
-                   [--base-ledger FILE] [--pr N] [--root DIR]
+                   [--base-ledger FILE] [--pr N] [--merge] [--root DIR]
         `check`, plus a pull request's own rules. FILE (--body) is its
         description; its `Parity: P-GIT-01, P-GIT-02` lines tick rows. Each
         ticked row must be done in the ledger (with N in its prs when --pr
@@ -20,20 +20,26 @@ library only.
         empty file means the base has none): its areas, v1 paths and rows
         are kept too, and while an area has rows that are not done the pull
         request may not drop the area, one of its v1 paths or one of its
-        rows.
+        rows. --merge is for a branch merge (v2 into staging, a release
+        into master): its rows were ticked by the pull requests that did
+        them, so it skips the tick rules and keeps the others.
     coverage.py report [--root DIR]
         Done rows per area, as a Markdown table.
 
 A test names a row in a comment line: `-- parity: P-GIT-01` (Luau),
 `// parity: ...` (Rust, TypeScript) or `# parity: ...` (Python, TOML).
 Only files that a test runner runs count:
-- Luau: `*.spec.luau` (the plugin test runner);
+- Luau: `tests/*.spec.luau` (the plugin test runner, `h7-server
+  plugin-test`, runs a plugin's tests/ folder, not its subfolders);
 - TypeScript and JavaScript: `*.test.*`, `*_test.*`, `*.spec.*` and
   `*_spec.*` (bun test);
 - Python: `test*.py` (unittest);
-- TOML: qa/scenarios/ (h7-qa);
+- TOML: the scenarios CI runs with h7-qa (the qa job in ci.yml):
+  protocol/conformance/ and qa/scenarios/smoke/;
 - Rust: a crate's tests/ folder, the `#[cfg(test)] mod name { }` blocks
   of its other files, and the files of `#[cfg(test)] mod name;`.
+A marker inside a string (a Python triple-quoted string, a TypeScript
+template, a Luau `[[ ]]` string, a TOML multiline string) does not count.
 Problems are printed as GitHub `::error` lines and make the exit code 1.
 A Markdown summary goes to $GITHUB_STEP_SUMMARY when that is set.
 """
@@ -59,7 +65,8 @@ TEST_SUFFIXES = {".luau", ".rs", ".ts", ".tsx", ".js", ".mjs", ".py", ".toml"}
 SKIP_DIRS = {".git", "target", "target-lanes", "node_modules", "dist", "__pycache__"}
 SKIP_PATHS = {"qa/parity"}
 BUN_TEST = re.compile(r"[._](?:test|spec)\.(?:ts|tsx|js|mjs)$")
-SCENARIOS = "qa/scenarios/"
+# The h7-qa scenario folders CI runs (ci.yml, the qa job), searched in full.
+SCENARIOS = ("protocol/conformance/", "qa/scenarios/smoke/")
 # Rust: a `mod name {` (an inline module) or `mod name;` (a module in a
 # file) item and the attributes before it (`#[cfg(test)]`, `#[path]`).
 RUST_MOD = re.compile(r"((?:#\[[^\]]*\]\s*)*)(?:pub(?:\([^)]*\))?\s+)?\bmod\s+(\w+)\s*([{;])")
@@ -98,7 +105,7 @@ def is_test_file(rel, crates=()):
     files of `#[cfg(test)] mod name;` are found by rust_test_files."""
     name = rel.rsplit("/", 1)[-1]
     if name.endswith(".luau"):
-        return name.endswith(".spec.luau")
+        return name.endswith(".spec.luau") and rel.rsplit("/", 2)[-2:-1] == ["tests"]
     if name.endswith((".ts", ".tsx", ".js", ".mjs")):
         return bool(BUN_TEST.search(name))
     if name.endswith(".py"):
@@ -157,6 +164,153 @@ def rust_mask(text, comments=True):
         if comments or not comment:
             blank(i, j)
         i = j
+    return "".join(out)
+
+
+def _quoted_end(text, i, quote, escapes=True, multiline=False):
+    """The end of a quoted string whose body starts at i: after the
+    closing quote, at the newline of an unclosed one-line string, or at
+    the end of the text."""
+    n = len(text)
+    while i < n:
+        if escapes and text[i] == "\\":
+            i += 2
+        elif text.startswith(quote, i):
+            return i + len(quote)
+        elif text[i] == "\n" and not multiline:
+            return i
+        else:
+            i += 1
+    return n
+
+
+def _js_code_end(text, i):
+    """After the `}` that closes the `${` before i, in a JavaScript
+    template."""
+    n, depth = len(text), 0
+    while i < n:
+        end = _js_comment_end(text, i) or _js_string_end(text, i)
+        if end:
+            i = end
+            continue
+        if text[i] == "{":
+            depth += 1
+        elif text[i] == "}":
+            if not depth:
+                return i + 1
+            depth -= 1
+        i += 1
+    return n
+
+
+def _js_comment_end(text, i):
+    if text.startswith("//", i):
+        j = text.find("\n", i)
+        return len(text) if j < 0 else j
+    if text.startswith("/*", i):
+        j = text.find("*/", i + 2)
+        return len(text) if j < 0 else j + 2
+    return None
+
+
+def _js_string_end(text, i):
+    c = text[i]
+    if c in "'\"":
+        return _quoted_end(text, i + 1, c)
+    if c != "`":
+        return None
+    i, n = i + 1, len(text)
+    while i < n:
+        if text[i] == "\\":
+            i += 2
+        elif text[i] == "`":
+            return i + 1
+        elif text.startswith("${", i):
+            i = _js_code_end(text, i + 2)
+        else:
+            i += 1
+    return n
+
+
+LUA_LONG = re.compile(r"\[(=*)\[")
+
+
+def _lua_long_end(text, m):
+    j = text.find("]" + m.group(1) + "]", m.end())
+    return len(text) if j < 0 else j + len(m.group(1)) + 2
+
+
+def _lua_comment_end(text, i):
+    if not text.startswith("--", i):
+        return None
+    if m := LUA_LONG.match(text, i + 2):
+        return _lua_long_end(text, m)
+    j = text.find("\n", i)
+    return len(text) if j < 0 else j
+
+
+def _lua_string_end(text, i):
+    if text[i] in "'\"`":
+        return _quoted_end(text, i + 1, text[i])
+    if m := LUA_LONG.match(text, i):
+        return _lua_long_end(text, m)
+    return None
+
+
+def _hash_comment_end(text, i):
+    if text[i] != "#":
+        return None
+    j = text.find("\n", i)
+    return len(text) if j < 0 else j
+
+
+def _py_string_end(text, i):
+    for quote in ('"""', "'''", '"', "'"):
+        if text.startswith(quote, i):
+            return _quoted_end(text, i + len(quote), quote, multiline=len(quote) == 3)
+    return None
+
+
+def _toml_string_end(text, i):
+    for quote in ('"""', "'''", '"', "'"):
+        if text.startswith(quote, i):
+            return _quoted_end(text, i + len(quote), quote, escapes=quote[0] == '"', multiline=len(quote) == 3)
+    return None
+
+
+# (comment end, string end) by file type: each gives the end of a comment
+# or string that starts at i, or None.
+SCANNERS = {
+    ".py": (_hash_comment_end, _py_string_end),
+    ".toml": (_hash_comment_end, _toml_string_end),
+    ".luau": (_lua_comment_end, _lua_string_end),
+    ".ts": (_js_comment_end, _js_string_end),
+    ".tsx": (_js_comment_end, _js_string_end),
+    ".js": (_js_comment_end, _js_string_end),
+    ".mjs": (_js_comment_end, _js_string_end),
+}
+
+
+def mask_strings(text, suffix):
+    """A Python, TOML, Luau or JavaScript file with its strings blanked
+    (same length, newlines kept) and its comments kept, so a marker line
+    inside a multiline string does not count."""
+    comment_end, string_end = SCANNERS[suffix]
+    out = list(text)
+    i, n = 0, len(text)
+    while i < n:
+        end = comment_end(text, i)
+        if end is not None:
+            i = end
+            continue
+        end = string_end(text, i)
+        if end is None:
+            i += 1
+            continue
+        for k in range(i, end):
+            if out[k] != "\n":
+                out[k] = " "
+        i = end
     return "".join(out)
 
 
@@ -244,13 +398,15 @@ def rust_test_files(sources):
 
 def test_text(rel, text, crates=(), rust_tests=()):
     """The part of a file whose markers count: all of a test file, the
-    test modules of another Rust file, else nothing. Rust strings are
-    blanked, so a marker line inside one does not count."""
+    test modules of another Rust file, else nothing. Strings are blanked,
+    so a marker line inside one does not count."""
     if rel.endswith(".rs"):
         if is_test_file(rel, crates) or rel in rust_tests:
             return rust_mask(text, comments=False)
         return rust_test_modules(text)
-    return text if is_test_file(rel, crates) else ""
+    if not is_test_file(rel, crates):
+        return ""
+    return mask_strings(text, "." + rel.rsplit(".", 1)[-1])
 
 
 def find_tests(root=ROOT):
@@ -393,10 +549,13 @@ def deletions(removed, renamed, areas):
     return out
 
 
-def check_pr(ledger, tests, body, removed, renamed=(), base=None, pr=None):
+def check_pr(ledger, tests, body, removed, renamed=(), base=None, pr=None, merge=False):
     """(problems, ticked ids) for a pull request. `ledger` is the pull
     request's ledger, `base` the base branch's (None or {} when it has
-    none)."""
+    none). `merge` is for a branch merge (v2 into staging, a release into
+    master), which brings rows other pull requests did: it skips the rule
+    that a ticked row lists `pr` and the rule that a row marked done is
+    ticked."""
     base = base or {}
     problems = check_ledger(ledger, tests)
     ticked, junk = parity_ids(body)
@@ -410,11 +569,11 @@ def check_pr(ledger, tests, body, removed, renamed=(), base=None, pr=None):
             problems.append(f"{rid}: ticked, but the ledger has no such row")
         elif row.get("status") != "done":
             problems.append(f'{rid}: ticked, but its status in the ledger is not "done"')
-        elif pr is not None and pr not in (row.get("prs") or []):
+        elif pr is not None and not merge and pr not in (row.get("prs") or []):
             problems.append(f"{rid}: ticked, but its prs in the ledger do not list {pr}")
     # A row this pull request marks done must be ticked, so it lists the PR.
     for rid, row in rows.items():
-        if row.get("status") == "done" and (base_rows.get(rid) or {}).get("status") != "done" \
+        if not merge and row.get("status") == "done" and (base_rows.get(rid) or {}).get("status") != "done" \
                 and rid not in ticked:
             problems.append(f"{rid}: marked done, but no `Parity:` line in the description ticks it")
 
@@ -533,6 +692,9 @@ def finish(problems):
 
 
 def main(argv=None):
+    # Paths may be any Unicode; a redirected Windows stdout is cp1252.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
     for name in ["check", "pr", "report"]:
@@ -545,6 +707,7 @@ def main(argv=None):
             p.add_argument("--renamed")
             p.add_argument("--base-ledger")
             p.add_argument("--pr", type=int)
+            p.add_argument("--merge", action="store_true")
     args = parser.parse_args(argv)
     ledger = load_ledger(args.root)
 
@@ -567,7 +730,7 @@ def main(argv=None):
         more = read_name_status(args.diff)
         removed, renamed = removed + more[0], renamed + more[1]
     problems, ticked = check_pr(ledger, tests, read_text(args.body), removed, renamed,
-                                read_base(args.base_ledger), args.pr)
+                                read_base(args.base_ledger), args.pr, args.merge)
     if ticked:
         print(f"parity: this pull request ticks {', '.join(ticked)}")
     else:

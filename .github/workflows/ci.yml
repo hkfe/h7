@@ -606,7 +606,9 @@ jobs:
   # ledger counts too, so dropping a v1 path or a row does not get past it.
   # It runs on every change: it takes seconds, and a deletion or a Parity
   # line can come with any path. Editing the description starts a new run
-  # (`edited` above), which cancels the old one.
+  # (`edited` above), which cancels the old one. A branch merge (v2 into
+  # staging, a release or back-merge) brings rows other pull requests
+  # ticked, so it skips the tick rules (--merge); the rest still holds.
   parity:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -627,9 +629,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
+          HEAD_REF: ${{ github.head_ref }}
+          # A fork's branch may be called anything.
+          SAME_REPO: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
         run: |
           set -euo pipefail
           dir="$RUNNER_TEMP"
+          merge=()
+          if [ "$SAME_REPO" = true ]; then
+            case "$HEAD_REF" in
+              v2 | staging | master | release/* | back-merge/*) merge=(--merge) ;;
+            esac
+          fi
           gh api "repos/$REPO/pulls/$PR" --jq '.body // ""' > "$dir/body"
           # Deletions and renames from git, not the files API (which stops
           # at 3,000 files); -z keeps odd paths unquoted. Past git's rename
@@ -642,7 +653,7 @@ jobs:
             : > "$dir/base-ledger.toml"
           fi
           python3 qa/parity/coverage.py pr --body "$dir/body" --diff "$dir/diff" \
-            --base-ledger "$dir/base-ledger.toml" --pr "$PR"
+            --base-ledger "$dir/base-ledger.toml" --pr "$PR" "${merge[@]}"
 
   # The plugin registry and the install handler: the index is up to date,
   # names are unique, dependencies resolve without cycles
