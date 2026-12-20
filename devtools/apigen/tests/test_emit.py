@@ -123,6 +123,8 @@ class ManifestTest(Temp):
         self.assertIn('name: "admin",\n                implies: &["write"],\n                tiers: &["official", "verified"],',
                       text)
         self.assertIn('name: "hosts",\n                kind: "hosts",\n                required: true,', text)
+        self.assertIn('token_tiers: &[("$home", &["official"])],', text)
+        self.assertIn("pub token_tiers: &'static [(&'static str, &'static [&'static str])],", text)
         self.assertIn("pub fn get(key: &str) -> Option<&'static Service>", text)
         # The words the user reads live in the registry, not here.
         self.assertNotIn("Reaches", text)
@@ -255,7 +257,7 @@ class DocsTest(unittest.TestCase):
         self.assertIn("| Stability | preview |", beta)
         self.assertIn('| `admin` | Runs "admin" things | `write` | powerful; loads the plugin eagerly; '
                       "official and verified plugins only |", beta)
-        self.assertIn("| `mode` | enum-list | no | `fast`, `slow` |", beta)
+        self.assertIn("| `mode` | enum-list | no | `fast`, `slow` |  |", beta)
         self.assertIn("### `Beta:Put`\n\n```luau\nfunction Put(self, id: string, item: Item): ()\n```\n\n"
                       'Since 2.1. Needs `write`, `alpha.read if id is "x"`.\n', beta)
         self.assertIn("Deprecated: use Get.", beta)
@@ -274,9 +276,30 @@ class DocsTest(unittest.TestCase):
                       self.files["docs/plugins/api/testing.md"])
 
 
+class DocsOverloadTest(Temp):
+    def test_overloads_with_their_own_docs(self):
+        self.edit("alpha/Alpha.d.luau", '\tfunction Pick(self, name: "b"): string\n',
+                  '\t--- The b one.\n\t--- @since 2.1\n\t--- @scope beta.read\n'
+                  '\tfunction Pick(self, name: "b"): string\n\tfunction Pick(self, name: "c"): boolean\n')
+        alpha = emit_docs.emit(load(self.apis))["docs/plugins/api/alpha.md"]
+        self.assertIn('### `Alpha:Pick`\n\n```luau\nfunction Pick(self, name: "a"): number\n```\n\n'
+                      "Overloads keep their order.\n\nSince 2.0.\n\n"
+                      '```luau\nfunction Pick(self, name: "b"): string\nfunction Pick(self, name: "c"): boolean\n```\n\n'
+                      "The b one.\n\nSince 2.1. Needs `beta.read`.\n", alpha)
+
+    def test_token_tiers_in_the_parameters_table(self):
+        beta = emit_docs.emit(load(self.apis))["docs/plugins/api/beta.md"]
+        self.assertIn("| Parameter | Lists | Required | Values | Notes |", beta)
+        self.assertIn("| `files` | paths | no |  | `$home`: official plugins only |", beta)
+
+
 class RealApisOutputsTest(unittest.TestCase):
     def setUp(self):
         self.api = load(REPO / "apis")
+
+    def test_every_overload_doc_reaches_the_docs(self):
+        page = emit_docs.emit(self.api)["docs/plugins/api/plugins.md"]
+        self.assertIn("function Update(self): {Job}\n```\n\nWith no name: every plugin with an update", page)
 
     def test_registry_lists_every_service(self):
         text = emit_registry.emit(self.api)[emit_registry.PATH]

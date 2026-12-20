@@ -105,10 +105,17 @@ Since 2.0. Needs `manage`.
 
 ```luau
 function Update(self, name: string): Job
-function Update(self): {Job}
 ```
 
 Update one plugin. When the new version's permissions differ, its Job waits at "confirming" for core's update prompt; see Job.
+
+Since 2.0. Needs `manage`.
+
+```luau
+function Update(self): {Job}
+```
+
+With no name: every plugin with an update, a Job each. Core prompts once per plugin whose permissions changed, one prompt at a time; a declined one ends "declined" and the others go on.
 
 Since 2.0. Needs `manage`.
 

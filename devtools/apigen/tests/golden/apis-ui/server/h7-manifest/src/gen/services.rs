@@ -35,6 +35,8 @@ pub struct Param {
     pub required: bool,
     /// The values it may hold; empty for any.
     pub values: &'static [&'static str],
+    /// Tokens only some tiers may use, with those tiers: `("$home", &["official"])`.
+    pub token_tiers: &'static [(&'static str, &'static [&'static str])],
 }
 
 impl Service {

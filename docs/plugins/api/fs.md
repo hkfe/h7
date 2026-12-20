@@ -13,10 +13,10 @@ Uses files on your computer
 
 ## Parameters
 
-| Parameter | Lists | Required | Values |
-|---|---|---|---|
-| `read` | paths | no |  |
-| `write` | paths | no |  |
+| Parameter | Lists | Required | Values | Notes |
+|---|---|---|---|---|
+| `read` | paths | no |  | `$home`: official, verified and unverified plugins only |
+| `write` | paths | no |  | `$home`: official, verified and unverified plugins only |
 
 ## Fs
 

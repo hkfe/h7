@@ -13,9 +13,9 @@ Connects to {hosts}
 
 ## Parameters
 
-| Parameter | Lists | Required | Values |
-|---|---|---|---|
-| `hosts` | hosts | yes |  |
+| Parameter | Lists | Required | Values | Notes |
+|---|---|---|---|---|
+| `hosts` | hosts | yes |  |  |
 
 ## Net
 

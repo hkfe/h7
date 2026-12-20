@@ -13,9 +13,9 @@ Shows what you do in H7 on your {providers} profile
 
 ## Parameters
 
-| Parameter | Lists | Required | Values |
-|---|---|---|---|
-| `providers` | enum-list | yes | `discord` |
+| Parameter | Lists | Required | Values | Notes |
+|---|---|---|---|---|
+| `providers` | enum-list | yes | `discord` |  |
 
 ## Presence
 

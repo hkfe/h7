@@ -13,9 +13,9 @@ Gives the agent new tools: {tools}
 
 ## Parameters
 
-| Parameter | Lists | Required | Values |
-|---|---|---|---|
-| `tools` | tool-list | yes |  |
+| Parameter | Lists | Required | Values | Notes |
+|---|---|---|---|---|
+| `tools` | tool-list | yes |  |  |
 
 ## Tools
 

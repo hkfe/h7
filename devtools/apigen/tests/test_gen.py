@@ -124,16 +124,18 @@ class RefuseTest(Temp):
 
 
 class CheckTest(Temp):
-    def run_main(self, *args, emitters=None):
+    def run_main(self, *args, emitters=None, owned=None):
         out = io.StringIO()
-        saved = gen.EMITTERS
+        saved = gen.EMITTERS, gen.OWNED
         if emitters is not None:
             gen.EMITTERS = emitters
+        if owned is not None:
+            gen.OWNED = owned
         try:
             with redirect_stdout(out):
                 code = gen.main([*args, "--apis", str(self.apis), "--root", str(self.tmp)])
         finally:
-            gen.EMITTERS = saved
+            gen.EMITTERS, gen.OWNED = saved
         return code, out.getvalue()
 
     @staticmethod
@@ -165,6 +167,24 @@ class CheckTest(Temp):
         out.mkdir()
         (out / "names.txt").write_bytes(b"Alpha\r\nBeta\r\n")
         self.assertEqual(self.run_main("--check", emitters=[self.names]), (0, ""))
+
+    def test_a_stray_file_in_an_owned_folder_is_stale(self):
+        self.assertEqual(self.run_main(emitters=[self.names], owned=["out"]), (0, ""))
+        stray = self.tmp / "out" / "old" / "gone.md"
+        stray.parent.mkdir()
+        stray.write_text("a removed service\n", encoding="utf-8")
+        code, out = self.run_main("--check", emitters=[self.names], owned=["out"])
+        self.assertEqual(code, 1)
+        self.assertIn("out/old/gone.md is no longer generated", out)
+        self.assertTrue(stray.is_file())
+        self.assertEqual(self.run_main(emitters=[self.names], owned=["out"]), (0, ""))
+        self.assertFalse(stray.exists())
+        self.assertTrue((self.tmp / "out" / "names.txt").is_file())
+        self.assertEqual(self.run_main("--check", emitters=[self.names], owned=["out"]), (0, ""))
+
+    def test_default_owned_folders(self):
+        self.assertEqual(gen.default_owned(),
+                         ["docs/plugins/api", "server/h7-manifest/src/gen", "server/h7-api/src/gen"])
 
     def test_two_emitters_cannot_write_one_file(self):
         code, out = self.run_main(emitters=[self.names, self.names])

@@ -13,9 +13,9 @@ Runs these programs on your computer: {programs}
 
 ## Parameters
 
-| Parameter | Lists | Required | Values |
-|---|---|---|---|
-| `programs` | programs | yes |  |
+| Parameter | Lists | Required | Values | Notes |
+|---|---|---|---|---|
+| `programs` | programs | yes |  |  |
 
 ## Exec
 

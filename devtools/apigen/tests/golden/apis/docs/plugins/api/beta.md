@@ -21,11 +21,11 @@ Reaches {hosts}
 
 ## Parameters
 
-| Parameter | Lists | Required | Values |
-|---|---|---|---|
-| `hosts` | hosts | yes |  |
-| `files` | paths | no |  |
-| `mode` | enum-list | no | `fast`, `slow` |
+| Parameter | Lists | Required | Values | Notes |
+|---|---|---|---|---|
+| `hosts` | hosts | yes |  |  |
+| `files` | paths | no |  | `$home`: official plugins only |
+| `mode` | enum-list | no | `fast`, `slow` |  |
 
 ## Beta
 

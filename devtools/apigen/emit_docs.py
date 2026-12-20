@@ -67,8 +67,18 @@ def _class(cls: ClassDecl) -> list[str]:
     for name, members in groups.items():
         sep = ":" if members[0].kind == "method" else "."
         out += [f"### `{cls.name}{sep}{name}`", ""]
-        out += _code([_member_line(m) for m in members])
-        out += _meta(members[0].doc)
+        # Overloads share a doc block while their docs match; one with no
+        # doc of its own shares the one before it.
+        runs: list[tuple[list[str], list[str]]] = []
+        for m in members:
+            meta = _meta(m.doc)
+            if runs and (not meta or meta == runs[-1][1]):
+                runs[-1][0].append(_member_line(m))
+            else:
+                runs.append(([_member_line(m)], meta))
+        for lines, meta in runs:
+            out += _code(lines)
+            out += meta
     return out
 
 
@@ -131,11 +141,13 @@ def _service(api: Api, svc: Service) -> str:
             out.append(f"| `{name}` | {_cell(meta.get('plain', ''))} | {implies} | {_cell(_scope_notes(meta))} |")
         out.append("")
     if svc.params:
-        out += ["## Parameters", "", "| Parameter | Lists | Required | Values |", "|---|---|---|---|"]
+        out += ["## Parameters", "", "| Parameter | Lists | Required | Values | Notes |", "|---|---|---|---|---|"]
         for name, meta in svc.params.items():
             values = ", ".join(f"`{v}`" for v in meta.get("values", []))
             required = "yes" if meta.get("required") else "no"
-            out.append(f"| `{name}` | {_cell(meta.get('type', ''))} | {required} | {values} |")
+            notes = "; ".join(f"`{token}`: {_words(list(allowed))} plugins only"
+                              for token, allowed in meta.get("token_tiers", {}).items())
+            out.append(f"| `{name}` | {_cell(meta.get('type', ''))} | {required} | {values} | {_cell(notes)} |")
         out.append("")
     out += _modules(svc.modules)
     return _join(out)

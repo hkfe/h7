@@ -221,6 +221,20 @@ def default_emitters() -> list[Emitter]:
 EMITTERS: list[Emitter] | None = None
 
 
+def default_owned() -> list[str]:
+    """The folders only the default emitters write: a file in one that they
+    did not emit is stale (a removed or renamed service's page)."""
+    import emit_docs
+    import emit_manifest
+    import emit_registry
+
+    return [emit_docs.DIR, emit_manifest.PATH.rsplit("/", 1)[0], emit_registry.PATH.rsplit("/", 1)[0]]
+
+
+# None: default_owned() with the default emitters, none with EMITTERS set.
+OWNED: list[str] | None = None
+
+
 def outputs(api: Api, emitters: list[Emitter]) -> dict[str, str]:
     found: dict[str, str] = {}
     for emit in emitters:
@@ -259,9 +273,25 @@ def main(argv: list[str]) -> int:
         else:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(text.encode("utf-8"))
+    owned = OWNED if OWNED is not None else (default_owned() if EMITTERS is None else [])
+    gone = []
+    for folder in owned:
+        base = args.root / folder
+        if not base.is_dir():
+            continue
+        for path in sorted(p for p in base.rglob("*") if p.is_file()):
+            rel = path.relative_to(args.root).as_posix()
+            if rel in files:
+                continue
+            if args.check:
+                gone.append(rel)
+            else:
+                path.unlink()
     for rel in stale:
         print(f"{rel} is out of date: run devtools/apigen/gen.py")
-    return 1 if stale else 0
+    for rel in gone:
+        print(f"{rel} is no longer generated: run devtools/apigen/gen.py to remove it")
+    return 1 if stale or gone else 0
 
 
 if __name__ == "__main__":

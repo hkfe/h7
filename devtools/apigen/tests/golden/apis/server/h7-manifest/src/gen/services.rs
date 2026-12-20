@@ -35,6 +35,8 @@ pub struct Param {
     pub required: bool,
     /// The values it may hold; empty for any.
     pub values: &'static [&'static str],
+    /// Tokens only some tiers may use, with those tiers: `("$home", &["official"])`.
+    pub token_tiers: &'static [(&'static str, &'static [&'static str])],
 }
 
 impl Service {
@@ -96,18 +98,21 @@ pub const SERVICES: &[Service] = &[
                 kind: "hosts",
                 required: true,
                 values: &[],
+                token_tiers: &[],
             },
             Param {
                 name: "files",
                 kind: "paths",
                 required: false,
                 values: &[],
+                token_tiers: &[("$home", &["official"])],
             },
             Param {
                 name: "mode",
                 kind: "enum-list",
                 required: false,
                 values: &["fast", "slow"],
+                token_tiers: &[],
             },
         ],
     },

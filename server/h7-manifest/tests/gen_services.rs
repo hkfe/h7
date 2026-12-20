@@ -1,6 +1,6 @@
 //! The generated service table (src/gen/services.rs, from apis/) holds
 //! together: every scope it implies exists, tiers and parameter kinds are
-//! known words, and the keys are the lower-case service names.
+//! known words (token tiers too), and the keys are the lower-case service names.
 
 use h7_manifest::services::{self, SERVICES};
 
@@ -46,6 +46,16 @@ fn scopes_and_params_are_consistent() {
                 param.name,
                 param.kind
             );
+            for (token, tiers) in param.token_tiers {
+                for tier in *tiers {
+                    assert!(
+                        TIERS.contains(tier),
+                        "{}.{} {token}: {tier}",
+                        svc.key,
+                        param.name
+                    );
+                }
+            }
         }
     }
 }
@@ -71,6 +81,14 @@ fn spec_examples() {
     );
     let fs = services::get("fs").unwrap();
     assert_eq!(fs.param("read").unwrap().kind, "paths");
+    // Spec 9.2: $home is refused for registry plugins below Verified.
+    for name in ["read", "write"] {
+        let tokens = fs.param(name).unwrap().token_tiers;
+        assert_eq!(tokens.len(), 1, "{name}");
+        assert_eq!(tokens[0].0, "$home");
+        assert!(tokens[0].1.contains(&"verified"));
+        assert!(!tokens[0].1.contains(&"community"));
+    }
     assert!(
         services::get("net")
             .unwrap()

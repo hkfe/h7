@@ -1,6 +1,7 @@
 """Writes server/h7-manifest/src/gen/services.rs: what plugin.toml's
 `[services]` may say. The keys, scopes (with what they imply, their tier
-limits and whether they load a plugin eagerly) and parameters. It replaces
+limits and whether they load a plugin eagerly) and parameters (with the
+tokens only some tiers may use). It replaces
 the hand-written permission lists (design spec 12.2, audit #1). The words
 the user reads stay in the registry (emit_registry).
 
@@ -50,6 +51,8 @@ pub struct Param {
     pub required: bool,
     /// The values it may hold; empty for any.
     pub values: &'static [&'static str],
+    /// Tokens only some tiers may use, with those tiers: `("$home", &["official"])`.
+    pub token_tiers: &'static [(&'static str, &'static [&'static str])],
 }
 
 impl Service {
@@ -79,6 +82,13 @@ pub const SERVICES: &[Service] = &[
 """
 
 
+def _token_tiers(svc: Service, name: str, meta: dict) -> str:
+    return ", ".join(
+        f"({rust_str(token)}, {rust_strs(tiers(svc, f'parameter {name}: {token}', allowed))})"
+        for token, allowed in meta.get("token_tiers", {}).items()
+    )
+
+
 def _service(svc: Service) -> list[str]:
     major, minor, patch = svc.version
     lines = ["    Service {", f"        key: {rust_str(svc.key)},", f"        version: ({major}, {minor}, {patch}),"]
@@ -100,6 +110,7 @@ def _service(svc: Service) -> list[str]:
             f"                kind: {rust_str(one_of(svc, f'parameter {name}: type', meta.get('type'), PARAM_TYPES))},",
             f"                required: {'true' if meta.get('required') else 'false'},",
             f"                values: {rust_strs(list(meta.get('values', [])))},",
+            f"                token_tiers: &[{_token_tiers(svc, name, meta)}],",
             "            },",
         ]
     for field, items in (("scopes", scopes), ("params", params)):
