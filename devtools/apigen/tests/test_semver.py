@@ -96,6 +96,44 @@ class DiffTest(Gate):
         self.edit("beta/service.toml", "required = true", "required = false")
         self.assertIn(("patch", "parameter hosts"), self.changes("Beta"))
 
+    def test_parameter_changes(self):
+        region = '\n\n[params.region]\ntype = "enum"\nvalues = ["eu"]\nrequired = true'
+        self.edit("beta/service.toml", "required = true", "required = true" + region)
+        self.assertEqual(self.changes("Beta"), [("major", "added required parameter region")])
+        self.edit("beta/service.toml", 'values = ["eu"]\nrequired = true', 'values = ["eu"]\nrequired = false')
+        self.assertEqual(self.changes("Beta"), [("minor", "added parameter region")])
+        self.edit("beta/service.toml", 'type = "hosts"', 'type = "paths"')
+        self.assertIn(("major", "changed type of parameter hosts"), self.changes("Beta"))
+
+    def test_parameter_required_and_values(self):
+        def with_values(old, new):
+            self.edit("beta/service.toml", 'type = "hosts"', f'type = "hosts"\nvalues = {old}')
+            base = gen.load(self.apis).service("Beta")
+            self.edit("beta/service.toml", f"values = {old}", f"values = {new}")
+            got = [(c.level, c.what) for c in semver.diff(base, gen.load(self.apis).service("Beta"))]
+            self.edit("beta/service.toml", f'type = "hosts"\nvalues = {new}', 'type = "hosts"')
+            return got
+        self.assertEqual(with_values('["a", "b"]', '["a"]'), [("major", "removed values of parameter hosts")])
+        self.assertEqual(with_values('["a"]', '["a", "b"]'), [("minor", "added values to parameter hosts")])
+        self.edit("beta/service.toml", "required = true", "required = false")
+        base = gen.load(self.apis).service("Beta")
+        self.edit("beta/service.toml", "required = false", "required = true")
+        self.assertEqual([(c.level, c.what) for c in semver.diff(base, gen.load(self.apis).service("Beta"))],
+                         [("major", "parameter hosts made required")])
+
+    def test_plain_text_is_not_a_change(self):
+        self.edit("beta/service.toml", 'plain = "Reads beta"', 'plain = "Reads from beta"')
+        self.edit("beta/service.toml", 'plain = "Reaches {hosts}"', 'plain = "Connects to {hosts}"')
+        self.edit("beta/service.toml", 'type = "hosts"', 'type = "hosts"\nplain = "Hosts"')
+        self.assertEqual(self.changes("Beta"), [])
+
+    def test_overload_reorder_still_sees_scopes_and_signal(self):
+        self.edit("alpha/Alpha.d.luau", '\tfunction Pick(self, name: "a"): number\n\tfunction Pick(self, name: "b"): string\n',
+                  '\t--- @scope write\n\tfunction Pick(self, name: "b"): string\n\tfunction Pick(self, name: "a"): number\n')
+        self.assertEqual(self.changes(), [("patch", "scopes of Alpha.Pick")])
+        self.edit("alpha/Alpha.d.luau", "\t--- @scope write\n", "\t--- @signal\n")
+        self.assertEqual(self.changes(), [("major", 'changed Alpha.Pick (self, name: "b"): string')])
+
     def test_sensitivity_change_needs_a_bump(self):
         self.edit("alpha/service.toml", 'sensitivity = "basic"', 'sensitivity = "powerful"')
         self.assertEqual(self.changes(), [("patch", "sensitivity")])
@@ -167,6 +205,23 @@ class CheckTest(Gate):
         self.edit("alpha/Alpha.d.luau", *ADD_MEMBER)
         self.assertEqual(semver.check(base, gen.load(self.apis)),
                          ["Alpha: added Alpha.Soon says @since 2.1; it is new in 2.0"])
+
+    def test_unreleased_minor_cannot_break_released_members(self):
+        self.edit("beta/CHANGELOG.md", "## [2.1.0] - 2026-12-10", "## [2.1.0] - unreleased")
+        base = gen.load(self.apis)
+        self.edit("beta/Beta.d.luau", "\t--- @since 2.0\n\t--- @scope read\n\tfunction Get(self, id: string): Item?\n", "")
+        self.assertEqual(semver.check(base, gen.load(self.apis)),
+                         ["Beta: removed Beta.Get needs a major bump; unreleased 2.1.0 is a minor one"])
+
+    def test_unreleased_minor_can_change_its_own_members(self):
+        self.edit("beta/CHANGELOG.md", "## [2.1.0] - 2026-12-10", "## [2.1.0] - unreleased")
+        base = gen.load(self.apis)
+        self.edit("beta/Beta.d.luau", "id: string, item: Item): ()", "id: string): ()")
+        self.edit("beta/service.toml", "\n[scopes.write]", '\n[scopes.list]\nplain = "Lists beta"\n\n[scopes.write]')
+        self.assertEqual(semver.check(base, gen.load(self.apis)), [])
+        self.edit("beta/service.toml", 'type = "hosts"', 'type = "paths"')
+        self.assertEqual(semver.check(base, gen.load(self.apis)),
+                         ["Beta: changed type of parameter hosts needs a major bump; unreleased 2.1.0 is a minor one"])
 
     def test_new_service_starts_at_the_epoch(self):
         base = gen.load(self.apis)
