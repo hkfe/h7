@@ -1250,3 +1250,37 @@ async fn a_message_a_script_queued_is_kept_before_the_reply() {
     let again = listed(&mut b, ASKING_CHAT).await;
     assert_eq!(again["queued"][0]["text"], "then the docs", "{again}");
 }
+
+// A message a script queued from an event (or a timer: no request whose
+// reply waits for the write) was shown to the window before it was
+// kept: a crash right after lost it.
+#[tokio::test]
+async fn a_message_an_event_queued_is_kept_before_a_window_hears_of_it() {
+    let mut server = Server::start();
+    let scripts = server.home.join("scripts");
+    fs::create_dir_all(&scripts).unwrap();
+    fs::write(
+        scripts.join("then.luau"),
+        r#"h7.on("approval_needed", function(event, ctx)
+             ctx.session:send("then the docs")
+           end)"#,
+    )
+    .unwrap();
+    let dir = asking_folder(&server, "chat", 1);
+    stored_chat_as(&server, &dir, ASKING_CHAT);
+    let mut a = window(&server, "000000000000000a").await;
+    asking(&mut a, &dir, "write it").await;
+    // The window hears it is queued: kill at once.
+    loop {
+        let updated = a.events_until("session_updated").await;
+        let record = &updated.last().unwrap()["event"]["session"];
+        if record["queued"][0]["text"] == "then the docs" {
+            break;
+        }
+    }
+    server.kill();
+    server.restart();
+    let mut b = window(&server, "000000000000000b").await;
+    let again = listed(&mut b, ASKING_CHAT).await;
+    assert_eq!(again["queued"][0]["text"], "then the docs", "{again}");
+}

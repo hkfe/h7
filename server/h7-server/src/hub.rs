@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -128,6 +128,29 @@ struct Memory {
     serving: bool,
 }
 
+/// A thread's queue as threads.json last had it (see
+/// [`Hub::keep_queue`]): its items (shared with the session's, so
+/// comparing an unchanged one reads no text) and its next id.
+struct KeptQueue {
+    items: Vec<Arc<h7_core::QueuedItem>>,
+    next: u64,
+}
+
+impl KeptQueue {
+    fn of(snapshot: &Snapshot) -> KeptQueue {
+        KeptQueue {
+            items: snapshot.queued.clone(),
+            next: snapshot.queue_next,
+        }
+    }
+
+    /// The queue `snapshot` has is this one.
+    fn is(&self, snapshot: &Snapshot) -> bool {
+        // An item kept unchanged is the same `Arc`: compared by address.
+        self.next == snapshot.queue_next && self.items == snapshot.queued
+    }
+}
+
 /// Wakes the news thread; wakes that come while it waits are one.
 #[derive(Clone)]
 struct News(SyncSender<()>);
@@ -214,11 +237,10 @@ struct Live {
     /// Its record changed since every client last heard.
     announce: bool,
     news: News,
-    /// Held to read the session's status into its record (shared), and
-    /// by a queue change until it is kept (alone): no window hears of a
-    /// queued id or rev the next server might not have (see
-    /// [`Hub::keeping`]).
-    keeping: Arc<RwLock<()>>,
+    /// Its queue (and next queued id) as threads.json last had it: one
+    /// that differs is kept before its record is made (see
+    /// [`Hub::keep_queue`]).
+    kept_queue: KeptQueue,
     /// The snapshot version its record was last made from: one installed
     /// but not listed yet (its naming read meanwhile) is still news to
     /// [`Hub::settle`].
@@ -450,7 +472,8 @@ impl Hub {
         };
         let _ = thread.set(id.clone());
         let live = Live {
-            keeping: Arc::default(),
+            // New, or held again from the file: as kept.
+            kept_queue: KeptQueue::of(&snapshot),
             shown: 0,
             session,
             snapshot,
@@ -744,27 +767,30 @@ impl Hub {
         let now: BTreeMap<String, Snapshot> = (sessions.into_iter())
             .map(|(id, session)| (id, session.snapshot()))
             .collect();
+        let mut queues: Vec<(String, KeptQueue)> = Vec::new();
         let threads: Vec<Kept> = (self.state().sessions.iter())
             .filter_map(|(id, live)| {
                 let snapshot = (now.get(id))
                     .filter(|now| now.version >= live.snapshot.version)
                     .unwrap_or(&live.snapshot);
+                queues.push((id.clone(), KeptQueue::of(snapshot)));
                 kept_of(id, live, snapshot)
             })
             .collect();
-        if threads == memory.written {
-            return true;
-        }
-        match kept::write(self.core.h7_home(), self.epoch, &threads) {
-            Ok(()) => {
-                memory.written = threads;
-                true
-            }
-            Err(e) => {
+        if threads != memory.written {
+            if let Err(e) = kept::write(self.core.h7_home(), self.epoch, &threads) {
                 log::write(format!("cannot keep the threads: {e}"));
-                false
+                return false;
+            }
+            memory.written = threads;
+        }
+        let mut state = self.state();
+        for (id, queue) in queues {
+            if let Some(live) = state.sessions.get_mut(&id) {
+                live.kept_queue = queue;
             }
         }
+        true
     }
 
     fn memory(&self) -> MutexGuard<'_, Memory> {
@@ -900,16 +926,13 @@ impl Hub {
     /// `if_empty`, only if it is empty (see [`empty`]) and no window is
     /// on it: what is left when the last window leaves. True if it ended.
     fn end(&self, session_id: &str, if_empty: bool) -> bool {
-        let Some(keeping) = self.keeping(session_id) else {
-            return false;
-        };
-        let reading = keeping.read().unwrap_or_else(|p| p.into_inner());
         let _opening = self.opening.lock().unwrap_or_else(|p| p.into_inner());
         // Its status now, read outside the hub's lock: a message may have
         // just been sent.
         let Some(now) = self.session(session_id).map(|s| s.snapshot()) else {
             return false;
         };
+        self.keep_queue(session_id, &now);
         let mut state = self.state();
         let Some(live) = state.sessions.get_mut(session_id) else {
             return false;
@@ -932,7 +955,6 @@ impl Hub {
         state.removed.push(session_id.into());
         state.attached.retain(|_, on| on != session_id);
         drop(state);
-        drop(reading);
         self.news.wake();
         live.seq += 1;
         for conn in live.clients.values() {
@@ -993,8 +1015,6 @@ impl Hub {
     pub fn attach(self: &Arc<Self>, conn: &Conn, target: Target, id: u64) -> Result<(), Failure> {
         let session_id = self.resolve(target)?;
         let not_found = || (ErrorCode::NotFound, format!("no session {session_id}"));
-        let keeping = self.keeping(&session_id).ok_or_else(not_found)?;
-        let reading = keeping.read().unwrap_or_else(|p| p.into_inner());
         let session = self.session(&session_id).ok_or_else(not_found)?;
         let transition = session.transition();
         if let Err(e) = transition.wake() {
@@ -1002,6 +1022,7 @@ impl Hub {
         }
         self.reload(&session_id);
         let now = session.snapshot();
+        self.keep_queue(&session_id, &now);
         let mut state = self.state();
         if !state.sessions.contains_key(&session_id) {
             return Err(not_found());
@@ -1052,7 +1073,6 @@ impl Hub {
         }
         drop(state);
         drop(transition);
-        drop(reading);
         self.left(left);
         let cwd = session.status().cwd;
         self.plugins.told(&session_id, session, "attached");
@@ -1228,16 +1248,22 @@ impl Hub {
     }
 
     /// The server stops because a client asked: every client hears it,
-    /// and no other request is served (see [`Hub::is_stopping`]). Every
-    /// queue is held first (see [`Hub::hold_queues`]): nothing queued
+    /// and no other request is served (see [`Hub::is_stopping`]). Then
+    /// every queue is held (see [`Hub::hold_queues`]): nothing queued
     /// starts once the stop is answered.
     pub fn stopping(&self) {
-        self.stopping.store(true, Ordering::SeqCst);
-        self.hold_queues();
-        let state = self.state();
-        for conn in state.conns.values() {
-            conn.send(ServerMessage::ServerStopping {});
+        // Heard before the queues are held, which can wait (a relaunch
+        // holds a thread for seconds): a window whose request is dropped
+        // meanwhile (see [`Hub::is_stopping`]) knows why, and waits for
+        // a server rather than start one.
+        {
+            let state = self.state();
+            self.stopping.store(true, Ordering::SeqCst);
+            for conn in state.conns.values() {
+                conn.send(ServerMessage::ServerStopping {});
+            }
         }
+        self.hold_queues();
     }
 
     /// The server is stopping: a request now would meet threads being
@@ -1327,14 +1353,11 @@ impl Hub {
     }
 
     fn read_status(&self, session_id: &str) {
-        let Some(keeping) = self.keeping(session_id) else {
-            return;
-        };
-        let _reading = keeping.read().unwrap_or_else(|p| p.into_inner());
         let Some(session) = self.session(session_id) else {
             return;
         };
         let snapshot = session.snapshot();
+        self.keep_queue(session_id, &snapshot);
         let new_id = {
             let mut state = self.state();
             let Some(live) = state.sessions.get_mut(session_id) else {
@@ -1440,14 +1463,20 @@ impl Hub {
         state.sessions.get(session_id).map(|l| l.session.clone())
     }
 
-    /// Session `session_id`'s keeping lock: a queue change holds it
-    /// (written) from the change until [`Hub::save`] kept it, and its
-    /// status is read into its record only under it (read), so no window
-    /// is told of the change before it is kept. Taken before the
-    /// session's transition and the hub's locks, never while holding them.
-    pub fn keeping(&self, session_id: &str) -> Option<Arc<RwLock<()>>> {
-        let state = self.state();
-        (state.sessions.get(session_id)).map(|l| Arc::clone(&l.keeping))
+    /// Keeps the threads (see [`Hub::save`]) if thread `session_id`'s
+    /// queue in `snapshot` is not the one last kept: called with each
+    /// status read into its record (and before a message goes out), so
+    /// no window hears of a queued id or rev, or of a queued message
+    /// sent, that the next server might not have. Whoever changed the
+    /// queue (a request, a plugin's send, a timer, a turn's end), nothing
+    /// is published first. An unchanged queue costs no write. A write
+    /// that fails is tried once more; then the change stands (logged).
+    pub fn keep_queue(&self, session_id: &str, snapshot: &Snapshot) {
+        let kept =
+            (self.state().sessions.get(session_id)).is_none_or(|live| live.kept_queue.is(snapshot));
+        if !kept && !self.save() {
+            self.save();
+        }
     }
 
     /// A thread by its id, or by its chat's id (or one the chat had).
@@ -1969,13 +1998,16 @@ impl Hub {
     ) {
         let mut blocks = Blocks::default();
         for update in updates {
-            // A message went to Claude (one from the queue, say): kept
-            // now, before any window hears of it, not a moment later, so
-            // a crash meanwhile does not bring it back to send again.
-            if let Update::Event(h7_core::Event::UserMessage { .. }) = &update {
-                self.save();
-            }
             let session = self.session(session_id);
+            // A message went to Claude: if it was a queued one not kept
+            // as sent yet (a turn's end usually kept it already), kept
+            // now, before any window hears of it, so a crash meanwhile
+            // does not bring it back to send again.
+            if let (Update::Event(h7_core::Event::UserMessage { .. }), Some(session)) =
+                (&update, &session)
+            {
+                self.keep_queue(session_id, &session.snapshot());
+            }
             let mut out: Vec<Event> = match update {
                 // A hook call Claude made (H7 answered it already): only
                 // for scripts that listen for its `claude.*` kind.
@@ -2282,13 +2314,19 @@ const QUEUED_LINE_BUDGET: usize = 8 * 1024 * 1024;
 
 /// Lists every queued message of `sessions` with no text, if all their
 /// queues take more than [`QUEUED_LINE_BUDGET`] as JSON: records that go
-/// to a client in one line.
+/// to a client in one line. If they still take more (thousands of
+/// threads with full queues: each item keeps its id and rev), the queues
+/// past the budget are left out of these records, logged: a window on
+/// one of those threads still gets its own record whole.
 pub fn fit_queues(sessions: &mut [SessionInfo]) {
-    let json: usize = (sessions.iter())
+    let json = |info: &SessionInfo| {
+        serde_json::to_string(&info.queued).map_or(usize::MAX, |line| line.len())
+    };
+    let total: usize = (sessions.iter())
         .filter(|info| !info.queued.is_empty())
-        .map(|info| serde_json::to_string(&info.queued).map_or(usize::MAX, |line| line.len()))
+        .map(json)
         .fold(0, usize::saturating_add);
-    if json <= QUEUED_LINE_BUDGET {
+    if total <= QUEUED_LINE_BUDGET {
         return;
     }
     for queued in sessions.iter_mut().flat_map(|info| &mut info.queued) {
@@ -2296,6 +2334,20 @@ pub fn fit_queues(sessions: &mut [SessionInfo]) {
             queued.text.clear();
             queued.cut = true;
         }
+    }
+    let mut used = 0usize;
+    let mut left_out = 0;
+    for info in sessions.iter_mut().filter(|info| !info.queued.is_empty()) {
+        used = used.saturating_add(json(info));
+        if used > QUEUED_LINE_BUDGET {
+            info.queued.clear();
+            left_out += 1;
+        }
+    }
+    if left_out > 0 {
+        log::write(format!(
+            "the queues of {left_out} threads were left out of a thread list: too many to send"
+        ));
     }
 }
 
@@ -2782,6 +2834,38 @@ mod tests {
         let before = under.clone();
         fit_queues(&mut under);
         assert_eq!(under, before);
+    }
+
+    // Cut to no text, each queued message still took its id and rev:
+    // thousands of full queues made a line too long to send.
+    #[test]
+    fn records_of_thousands_of_full_queues_still_fit_in_a_line() {
+        let mut queue = h7_core::queue::Queue::default();
+        for _ in 0..h7_core::queue::MAX_QUEUED {
+            queue.push("x", &[]);
+        }
+        let mut cut = queued_records(&queue.items(), &[]);
+        for queued in &mut cut {
+            queued.text.clear();
+            queued.cut = true;
+        }
+        let json = serde_json::to_string(&cut).map_or(usize::MAX, |l| l.len());
+        let threads = QUEUED_LINE_BUDGET / json * 2;
+        let mut sessions = vec![
+            SessionInfo {
+                queued: queued_records(&queue.items(), &[]),
+                ..SessionInfo::default()
+            };
+            threads
+        ];
+        fit_queues(&mut sessions);
+        let total: usize = (sessions.iter())
+            .map(|s| serde_json::to_string(&s.queued).map_or(usize::MAX, |l| l.len()))
+            .sum();
+        assert!(total <= QUEUED_LINE_BUDGET + 2 * threads, "{total}");
+        // The first ones are listed, cut; the rest have none.
+        assert_eq!(sessions[0].queued.len(), h7_core::queue::MAX_QUEUED);
+        assert!(sessions[threads - 1].queued.is_empty());
     }
 
     // A plugin's session added while the server stopped (after every

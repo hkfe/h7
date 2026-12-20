@@ -4,7 +4,7 @@
 import { createServer, type Server as NetServer, type Socket } from "node:net"
 
 import { encode, LineReader } from "../src/connection/lines"
-import { type Attachment, type Chat, type ClientMessage, type Command, type Event, MIN_PROTOCOL, PROTOCOL, type Queued, type ServerMessage, type SessionInfo, type UiPiece } from "../src/protocol"
+import { type Attachment, type Chat, type ClientMessage, type Command, type ErrorCode, type Event, MIN_PROTOCOL, PROTOCOL, type Queued, type ServerMessage, type SessionInfo, type UiPiece } from "../src/protocol"
 
 export type Step = { delay: number } | { event: Event; denied?: Step[] }
 
@@ -98,7 +98,26 @@ interface Session {
 }
 
 /** The capabilities the mock grants, as h7-server's `caps::ALL`. */
-const CAPS = ["ui.screen", "ui.keys", "ui.list", "images", "lanes"]
+const CAPS = ["ui.screen", "ui.keys", "ui.list", "images", "errors.v2", "lanes"]
+
+/** What a client without `errors.v2` is sent instead of a newer code, as the server's `ErrorCode::older`. */
+function older(code: ErrorCode): ErrorCode {
+  switch (code) {
+    case "overloaded":
+    case "deadline_exceeded":
+    case "unavailable":
+      return "busy"
+    case "unauthorized":
+    case "forbidden":
+    case "cancelled":
+    case "too_large":
+      return "bad_request"
+    case "unknown":
+      return "internal"
+    default:
+      return code
+  }
+}
 
 interface Connection {
   socket: Socket
@@ -230,8 +249,9 @@ export class MockServer {
     this.write(c, { type: "ok", id, result })
   }
 
-  private error(c: Connection, id: number, code: Extract<ServerMessage, { type: "error" }>["code"], message: string) {
-    this.write(c, { type: "error", id, code, message })
+  private error(c: Connection, id: number, code: ErrorCode, message: string) {
+    // As the server does: a client without errors.v2 gets a code it knows.
+    this.write(c, { type: "error", id, code: c.caps?.includes("errors.v2") ? code : older(code), message })
   }
 
   /** Changes the session's record and sends it whole, with a higher rev: to its clients, and to every client as news. */
@@ -348,6 +368,9 @@ export class MockServer {
       case "session.close": {
         if (!needSession()) return
         const s = session!
+        // Its turn ends with it: nothing more of it is sent, and nothing queued starts.
+        s.turn++
+        s.queued = []
         this.sessions.delete(m.session_id)
         for (const x of this.connections) if (x.on === m.session_id) x.on = undefined
         this.ok(c, m.id)

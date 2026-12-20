@@ -799,3 +799,60 @@ test("the mock refuses a queued message or edit too large to read back, as the s
     await server.close()
   }
 })
+
+// The mock sent too_large to every client; the server sends it only to
+// one with errors.v2, and bad_request to any other.
+test("the mock sends a client without errors.v2 a code it knows, as the server does", async () => {
+  const { address, server } = await mock()
+  const client = await Client.connect(address, 6)
+  let record: SessionInfo | undefined
+  client.onEvent((m) => {
+    if (m.event.kind === "session_updated") record = m.event.session
+  })
+  try {
+    const { session } = await client.request({ type: "session.open", cwd: "/work/demo" })
+    const id = session.session_id
+    await client.request({ type: "session.send", session_id: id, text: "slow" })
+    await waitFor(() => record?.busy === true, "the turn to start")
+    const send = await client.request({ type: "session.send", session_id: id, text: "x".repeat(16 * 1024 * 1024 - 32 * 1024) }).catch((e) => e)
+    expect((send as ServerError).code).toBe("bad_request")
+  } finally {
+    client.close()
+    await server.close()
+  }
+})
+
+// A closed thread's turn went on in the mock: its end sent the closed
+// thread's record again and started its next queued message.
+test("the mock ends a closed thread's turn with it", async () => {
+  const { address, server } = await mock()
+  const client = await Client.connect(address)
+  let record: SessionInfo | undefined
+  let closed = false
+  const after: string[] = []
+  client.onEvent((m) => {
+    if (m.event.kind === "session_updated") record = m.event.session
+    if (closed) after.push(m.event.kind)
+  })
+  client.onSessions((m) => {
+    if (closed && m.sessions.some((s) => s.session_id === record?.session_id)) after.push("sessions_changed")
+  })
+  try {
+    const { session } = await client.request({ type: "session.open", cwd: "/work/demo" })
+    const id = session.session_id
+    await client.request({ type: "session.send", session_id: id, text: "slow" })
+    await waitFor(() => record?.busy === true, "the turn to start")
+    await client.request({ type: "session.send", session_id: id, text: "slow again" })
+    await waitFor(() => record?.queued !== undefined, "the queued record")
+    await client.request({ type: "session.close", session_id: id })
+    closed = true
+    // Past the end of the slow turn.
+    await new Promise((done) => setTimeout(done, 3000))
+    expect(after).toEqual([])
+    const { sessions } = await client.request({ type: "sessions.list" })
+    expect(sessions.some((s) => s.session_id === id)).toBe(false)
+  } finally {
+    client.close()
+    await server.close()
+  }
+}, 10_000)

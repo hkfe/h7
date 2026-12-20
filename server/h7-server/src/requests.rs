@@ -355,10 +355,10 @@ fn settled(
 }
 
 /// [`settled`] for a change to thread `session_id`'s queue (`run`, true
-/// with its result if it changed it), kept for the next server first:
-/// before the reply, and before any window hears of it (see
-/// [`Hub::keeping`]). So a queue change a window was told of survives a
-/// crash: a message withdrawn does not come back, an id or rev told is
+/// with its result if it changed it), kept for the next server before
+/// the reply (see [`Hub::keep_queue`], which also keeps it before any
+/// window hears of it). So a queue change a window was told of survives
+/// a crash: a message withdrawn does not come back, an id or rev told is
 /// not given again. A write that fails is tried once more; if that fails
 /// too, the change stands (it was made) and is answered, logged as not
 /// kept.
@@ -367,15 +367,10 @@ fn kept(
     session_id: &str,
     run: impl FnOnce() -> (Result<serde_json::Value, Failure>, bool),
 ) -> Result<serde_json::Value, Failure> {
-    let result = {
-        let keeping = hub.keeping(session_id);
-        let _alone = (keeping.as_deref()).map(|k| k.write().unwrap_or_else(|p| p.into_inner()));
-        let (result, changed) = run();
-        if changed && !hub.save() {
-            hub.save();
-        }
-        result
-    };
+    let (result, changed) = run();
+    if changed && let Some(session) = hub.session(session_id) {
+        hub.keep_queue(session_id, &session.snapshot());
+    }
     hub.settle();
     result
 }

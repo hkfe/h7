@@ -113,21 +113,39 @@ mod queued {
 
     use super::Queued;
 
+    /// [`Queued`] as written: borrowed, so a write copies no text or
+    /// image (a full queue holds up to some 1 GiB).
+    #[derive(Serialize)]
+    struct Written<'a> {
+        id: &'a str,
+        rev: u64,
+        text: &'a str,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        images: Vec<WrittenImage<'a>>,
+    }
+
+    /// An [`Attachment::Image`], borrowed.
+    #[derive(Serialize)]
+    #[serde(tag = "kind", rename = "image")]
+    struct WrittenImage<'a> {
+        media_type: &'a str,
+        data: &'a str,
+    }
+
     pub fn serialize<S: Serializer>(items: &[Arc<QueuedItem>], to: S) -> Result<S::Ok, S::Error> {
-        let file: Vec<Queued> = (items.iter())
-            .map(|item| Queued {
-                id: item.id.clone(),
+        to.collect_seq(items.iter().map(|item| {
+            Written {
+                id: &item.id,
                 rev: item.rev,
-                text: item.text.clone(),
+                text: &item.text,
                 images: (item.images.iter())
-                    .map(|image| Attachment::Image {
-                        media_type: image.media_type.clone(),
-                        data: image.data.clone(),
+                    .map(|image| WrittenImage {
+                        media_type: &image.media_type,
+                        data: &image.data,
                     })
                     .collect(),
-            })
-            .collect();
-        file.serialize(to)
+            }
+        }))
     }
 
     pub fn deserialize<'de, D: Deserializer<'de>>(
@@ -637,6 +655,46 @@ mod tests {
             assert_eq!(old.rules.len(), 4);
             assert!(old.background.is_some_and(|b| b.ended && b.tools == 2));
         }
+    }
+
+    // Queued messages are written borrowed, as they were written copied:
+    // the file reads the same.
+    #[test]
+    fn queued_messages_are_written_as_before() {
+        let item = QueuedItem {
+            id: "q2".into(),
+            rev: 3,
+            text: "see \"this\"".into(),
+            images: vec![h7_core::Image {
+                media_type: "image/png".into(),
+                data: "AAAA".into(),
+            }],
+        };
+        let plain = QueuedItem {
+            images: Vec::new(),
+            ..item.clone()
+        };
+        let items = [Arc::new(item.clone()), Arc::new(plain.clone())];
+        let mut written = serde_json::Serializer::new(Vec::new());
+        queued::serialize(&items, &mut written).unwrap();
+        let copied: Vec<Queued> = [item, plain]
+            .into_iter()
+            .map(|item| Queued {
+                id: item.id,
+                rev: item.rev,
+                text: item.text,
+                images: (item.images.into_iter())
+                    .map(|image| Attachment::Image {
+                        media_type: image.media_type,
+                        data: image.data,
+                    })
+                    .collect(),
+            })
+            .collect();
+        assert_eq!(
+            String::from_utf8(written.into_inner()).unwrap(),
+            serde_json::to_string(&copied).unwrap()
+        );
     }
 
     // A thread whose folder could not be reached at start (a network or
