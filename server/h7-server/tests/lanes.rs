@@ -203,6 +203,62 @@ async fn a_claude_name_and_an_interrupt_do_not_wait_for_a_slow_script() {
     assert_eq!(message["id"], 100, "{message}");
 }
 
+// A folder runtime that loads as the command lists are brought up to
+// date: a `/claude:` send in another folder does not wait for it.
+#[tokio::test]
+async fn a_claude_name_does_not_wait_for_a_folder_runtime_to_load() {
+    let server = Server::start_with(&[("H7_PLUGIN_BUDGET_MS", "30000")]);
+    let mut client = connect(&server, &["lanes", "commands.claude"]).await;
+    let other = server.folder("other", "text.jsonl");
+    let own = other.join(".h7").join("scripts");
+    fs::create_dir_all(&own).unwrap();
+    fs::write(own.join("quick.luau"), "").unwrap();
+    let loaded = client
+        .request(json!({"type":"ui.load","cwd":other}))
+        .await
+        .unwrap();
+    let pick = (loaded["pieces"].as_array().unwrap().iter())
+        .find(|p| p["piece"]["kind"] == "pick")
+        .cloned()
+        .expect("asked to trust the folder");
+    let trust = json!({"type":"ui.reply","ui_id":pick["ui_id"],"value":0});
+    client.request(trust).await.unwrap();
+    let dir = server.folder("chat", "text.jsonl");
+    let mut sessions = Vec::new();
+    for cwd in [&other, &dir] {
+        let opened = client
+            .request(json!({"type":"session.open","cwd":cwd}))
+            .await
+            .unwrap();
+        let session = opened["session"]["session_id"].clone();
+        client
+            .request(json!({"type":"commands.list","cwd":cwd,"session_id":session}))
+            .await
+            .unwrap();
+        sessions.push(session);
+    }
+    // The folder's runtime goes with its scripts; a slow one comes back,
+    // loaded once the lists are brought up to date.
+    fs::remove_dir_all(&own).unwrap();
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    fs::create_dir_all(&own).unwrap();
+    let slow = "local t = os.clock()\nwhile os.clock() - t < 8 do end\n";
+    fs::write(own.join("slow.luau"), slow).unwrap();
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+
+    let started = Instant::now();
+    client
+        .request(json!({"type":"session.send","session_id":sessions[1],
+                        "text":"/claude:compact now"}))
+        .await
+        .unwrap();
+    assert!(
+        started.elapsed() < Duration::from_secs(4),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
 /// With the UI lane full, a read is refused at once. The UI requests
 /// finish in order when released and the same read then succeeds.
 async fn at_limit(client: &mut Client, dir: &Path, count: u64) {

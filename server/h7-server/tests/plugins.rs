@@ -236,8 +236,8 @@ async fn a_claude_name_follows_the_scripts_as_they_reload() {
 
     // No `commands.list` after this: it would ask the plugins again.
     fs::remove_file(server.home.join("scripts").join("mine.luau")).unwrap();
+    // The list is current by the time the notice goes out.
     notices_until(&mut client, |t| t == "scripts reloaded").await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
     client
         .request(json!({"type":"session.send","session_id":id,"text":"/claude:deploy again"}))
         .await

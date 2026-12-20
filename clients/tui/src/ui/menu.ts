@@ -36,16 +36,26 @@ export const sourceColor = (source: Command["source"]) => `src_${source}`
 export function grouped(entries: Command[], typed = ""): Command[] {
   const q = typed.toLowerCase()
   const rank = (c: Command) => (q && !c.name.toLowerCase().startsWith(q) ? GROUPS.length : 0) + GROUPS.indexOf(c.source)
-  const exact = (c: Command) => (q && c.name.toLowerCase() === q ? 0 : 1)
+  const exact = (c: Command) => (!q ? 2 : c.name === typed ? 0 : c.name.toLowerCase() === q ? 1 : 2)
   return [...entries].sort((a, b) => rank(a) - rank(b) || exact(a) - exact(b))
+}
+
+/**
+ * The command named what is typed, or -1: one named it in the same case
+ * first (the server tells `claude:Review` from `claude:review`), else in
+ * any case.
+ */
+function named(entries: Command[], typed: string): number {
+  const at = entries.findIndex((c) => c.name === typed)
+  if (at >= 0) return at
+  const q = typed.toLowerCase()
+  return entries.findIndex((c) => c.name.toLowerCase() === q)
 }
 
 /** Where the menu's highlight starts: on the command named exactly what is typed, else the first. */
 export function exactAt(entries: Command[] | undefined, typed: string | undefined): number {
   if (!entries || typed === undefined) return 0
-  const q = typed.toLowerCase()
-  const at = entries.findIndex((c) => c.name.toLowerCase() === q)
-  return at < 0 ? 0 : at
+  return Math.max(0, named(entries, typed))
 }
 
 /** `full` in `room` columns: when too wide, its last part (`sends /x`, `runs`), cut to fit. */
@@ -58,8 +68,7 @@ export function fitTag(full: string, room: number): string {
 
 /** The command named exactly what is typed, or -1: none is highlighted. */
 export function exactOnly(entries: Command[], typed: string | undefined): number {
-  const q = typed?.toLowerCase()
-  return entries.findIndex((c) => c.name.toLowerCase() === q)
+  return typed === undefined ? -1 : named(entries, typed)
 }
 
 /** `name` with the typed part underlined in the accent. */

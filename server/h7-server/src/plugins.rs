@@ -2097,19 +2097,45 @@ impl Host {
     /// with no runtime is looked at again after each reload check, as a
     /// `commands.list` would (it may have been trusted or got scripts).
     fn note_listed(&mut self) {
-        let listed = Arc::clone(&self.listed);
-        let mut listed = listed.lock().unwrap_or_else(|e| e.into_inner());
-        for (cwd, commands) in listed.iter_mut() {
-            let folder = folder_of(cwd);
+        self.relist(None, true);
+    }
+
+    /// Rebuilds the last command lists: all of them, or with `only` those
+    /// of the folders that runtime's commands reach. With `load`, a folder
+    /// not yet looked at gets its runtime if it should have one; without,
+    /// its list waits. The lock is not held while lists are built: a
+    /// runtime may load, and a `/claude:` send must not wait for it.
+    fn relist(&mut self, only: Option<&RuntimeKey>, load: bool) {
+        let cwds: Vec<PathBuf> = {
+            let listed = self.listed.lock().unwrap_or_else(|e| e.into_inner());
+            listed.keys().cloned().collect()
+        };
+        let mut lists = Vec::new();
+        for cwd in cwds {
+            let folder = folder_of(&cwd);
+            if let Some(RuntimeKey::Folder(only)) = only
+                && *only != folder
+            {
+                continue;
+            }
             let runtime = if self.folders.contains_key(&folder) {
                 Some(RuntimeKey::Folder(folder))
             } else if self.bare.contains(&folder) {
                 None
+            } else if load {
+                self.at(Some(&cwd));
+                self.folder_runtime(&cwd, true)
             } else {
-                self.at(Some(cwd));
-                self.folder_runtime(cwd, true)
+                continue;
             };
-            *commands = self.merged_commands(runtime.as_ref());
+            lists.push((cwd, self.merged_commands(runtime.as_ref())));
+        }
+        let mut listed = self.listed.lock().unwrap_or_else(|e| e.into_inner());
+        for (cwd, commands) in lists {
+            // One dropped meanwhile stays dropped.
+            if let Some(last) = listed.get_mut(&cwd) {
+                *last = commands;
+            }
         }
     }
 
@@ -2688,6 +2714,8 @@ impl Host {
             // before it loaded, and again for what it did as it loaded).
             self.defaults.clear();
             log::write(format!("scripts reloaded ({key:?})"));
+            // A `/claude:` send after the notice reads the new commands.
+            self.relist(Some(&key), false);
             let threads = Host::threads_of(&hub, &key);
             if threads.is_empty() {
                 // Nobody to show it to: what the scripts showed (a question
@@ -2773,12 +2801,29 @@ impl Host {
             })
             .map(|(folder, _)| folder.clone())
             .collect();
+        // A list goes with its runtime; one with no runtime when no thread
+        // is in its folder (a bare or untrusted one, or one a window only
+        // looked at). A later `commands.list` notes it again.
+        let cwds: Vec<PathBuf> = {
+            let listed = self.listed.lock().unwrap_or_else(|e| e.into_inner());
+            listed.keys().cloned().collect()
+        };
+        let stale: Vec<PathBuf> = (cwds.into_iter())
+            .filter(|cwd| {
+                let folder = folder_of(cwd);
+                gone.contains(&folder)
+                    || (!self.folders.contains_key(&folder)
+                        && hub.sessions_in_folder(&folder).is_empty())
+            })
+            .collect();
+        let mut listed = self.listed.lock().unwrap_or_else(|e| e.into_inner());
+        for cwd in &stale {
+            listed.remove(cwd);
+        }
+        drop(listed);
         if gone.is_empty() {
             return;
         }
-        let mut listed = self.listed.lock().unwrap_or_else(|e| e.into_inner());
-        listed.retain(|cwd, _| !gone.contains(&folder_of(cwd)));
-        drop(listed);
         for folder in gone {
             self.folders.remove(&folder);
             let runtime = RuntimeKey::Folder(folder.clone());

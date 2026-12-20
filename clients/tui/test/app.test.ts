@@ -1300,6 +1300,7 @@ test("a row picked while reconnecting stays highlighted by name, not by its old 
   type(w.app, "/claude:stat")
   expect(w.app.menu()!.map((c) => c.name)).toEqual(["claude:status-all", "claude:status"])
   press(w.app, "down")
+  press(w.app, "down")
   Object.assign(w.app, { reconnecting: true })
   press(w.app, "enter")
   expect(w.app.composer.text()).toBe("/claude:status")
@@ -1500,6 +1501,7 @@ test("in a narrow window a long tag gives way: the highlighted name stays", asyn
   })
   await waitFor(() => w.app.commands.length > 0, "the commands")
   type(w.app, "/claude:sec")
+  press(w.app, "down")
   const rows = frameText(screen(w.app, 40, 24))
   const row = rows.find((r) => r.includes("▌"))
   expect(row).toContain("/claude:security-review")
@@ -1526,6 +1528,40 @@ test("a claude: name typed in full highlights no longer row: Enter sends it as t
   expect(sent(w, "session.send")[0]).toMatchObject({ text: "/claude:review" })
 })
 
+// Before the CLI reports /review, /claude:review has no row and
+// /claude:review-all has one: typed in full, Enter still sends it as typed.
+test("a claude: name the CLI has not reported yet highlights no longer row", async () => {
+  w = await world({
+    ...demo,
+    commands: [{ name: "claude:review-all", description: "Review all", source: "project", runs: true, sends: "review-all" }] as Command[],
+  })
+  await waitFor(() => w.app.commands.length > 0, "the commands")
+  type(w.app, "/claude:review")
+  expect(w.app.menuSelected).toBe(-1)
+  press(w.app, "enter")
+  await waitFor(() => sent(w, "session.send").length === 1, "the send")
+  expect(sent(w, "session.send")[0]).toMatchObject({ text: "/claude:review" })
+})
+
+// A script's claude:Review and Claude's renamed claude:review: the server
+// tells them apart by case, and so does the highlight.
+test("a name typed in the same case as a row is highlighted over one in another case", async () => {
+  w = await world({
+    ...demo,
+    commands: [
+      { name: "claude:Review", description: "Mine", source: "script", detail: "mine.luau", runs: true },
+      { name: "claude:review", description: "Review", source: "project", runs: true, sends: "review" },
+    ] as Command[],
+  })
+  await waitFor(() => w.app.commands.length > 0, "the commands")
+  type(w.app, "/claude:review")
+  expect(w.app.menu()![w.app.menuSelected]).toMatchObject({ name: "claude:review", source: "project" })
+  press(w.app, "enter")
+  await waitFor(() => sent(w, "session.send").length === 1, "the send")
+  expect(sent(w, "session.send")[0]).toMatchObject({ text: "/claude:review" })
+  expect(sent(w, "command.run")).toEqual([])
+})
+
 // Picked as Claude's on an older server, "/status now" is reconnected to
 // a newer one: it takes the claude: name, not the plugin's /status.
 test("a Claude pick from an older server takes its claude: name on a newer one", async () => {
@@ -1547,6 +1583,30 @@ test("a Claude pick from an older server takes its claude: name on a newer one",
   press(w.app, "enter")
   await waitFor(() => sent(w, "session.send").length === 1, "the send")
   expect(sent(w, "session.send")[0]).toMatchObject({ text: "/claude:status now" })
+  expect(sent(w, "command.run")).toEqual([])
+})
+
+// "/status", Claude's row picked, waits while an approval's input is
+// edited: back in the input its menu is open, and Enter still sends it to
+// Claude rather than running the first row.
+test("editing an approval keeps a bare Claude pick highlighted", async () => {
+  w = await world(olderServer)
+  await waitFor(() => w.app.commands.length > 0, "the commands")
+  await approval(w)
+  w.app.composer.set("/status")
+  Object.assign(w.app, { pickedForClaude: "status" })
+  press(w.app, { name: "char", char: "e" })
+  expect(w.app.editing).toBe("r1")
+  type(w.app, " ")
+  w.advance(GUARD_MS)
+  press(w.app, "enter")
+  expect(w.app.composer.text()).toBe("/status")
+  expect(w.app.menu()![w.app.menuSelected]!.source).toBe("claude")
+  await waitFor(idle(w), "the turn")
+  w.advance(GUARD_MS)
+  press(w.app, "enter")
+  await waitFor(() => sent(w, "session.send").length === 2, "the send")
+  expect(sent(w, "session.send")[1]).toMatchObject({ text: "/status" })
   expect(sent(w, "command.run")).toEqual([])
 })
 

@@ -4,7 +4,7 @@ import { join } from "node:path"
 
 import { BUILTINS, claudeText } from "../mock/server"
 import { filter, parseCommand, query, tag, toClaude } from "../src/state/menu"
-import { exactAt, fitTag, grouped } from "../src/ui/menu"
+import { exactAt, exactOnly, fitTag, grouped } from "../src/ui/menu"
 import type { Command } from "../src/protocol"
 
 const command = (name: string, source: Command["source"], extra: Partial<Command> = {}): Command => ({
@@ -116,6 +116,11 @@ test("a name typed in full is highlighted first, even after a longer one or in a
   expect(foo.map((c) => c.name)).toEqual(["foo-bar", "foo"])
   expect(exactAt(foo, "FOO")).toBe(1)
   expect(exactAt(foo, "fo")).toBe(0)
+  // The same case first: the server tells these apart.
+  const both = [command("claude:Review", "plugin"), command("claude:review", "skill")]
+  expect(exactAt(both, "claude:review")).toBe(1)
+  expect(exactOnly(both, "claude:review")).toBe(1)
+  expect(exactOnly(both, "claude:REVIEW")).toBe(0)
 })
 
 test("a tag too wide for the row gives way to the name", () => {

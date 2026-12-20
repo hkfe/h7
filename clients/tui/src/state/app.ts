@@ -1459,6 +1459,11 @@ export class App {
   /** The `/` menu entries for what is typed, if the menu is open. */
   menu(): Command[] | undefined {
     if (this.editing !== undefined || this.cards.length > 0) return undefined
+    return this.menuEntries()
+  }
+
+  /** The `/` menu entries for what is typed, as they show once no card or edit is in the way. */
+  private menuEntries(): Command[] | undefined {
     // A recalled `/command` opens no menu: Up and Down keep going through history.
     if (this.composer.recalling()) return undefined
     const q = query(this.composer.text())
@@ -1918,18 +1923,18 @@ export class App {
    * none rather than the first.
    */
   private menuStart(exact = false): number {
-    const entries = this.menu()
+    const entries = this.menuEntries()
     const picked = this.pickedForClaude
     const isPicked = (c: Command) => c.name === picked && toClaude(c, this.commands, this.claudePicks())
     const at = picked === undefined || !entries ? -1 : entries.findIndex(isPicked)
     if (at >= 0) return at
     const typed = query(this.composer.text())
     // `/claude:review` typed for a Claude command the list shows as
-    // `/review` (no plugin shadows it) has no row of its own: it is sent
-    // as typed, not as a longer row (`/claude:review-all`).
-    const alias = typed?.toLowerCase().match(/^claude:(.+)$/)?.[1]
-    const known = alias !== undefined && this.commands.some((c) => c.name.toLowerCase() === alias)
-    return (exact || known) && entries ? exactOnly(entries, typed) : exactAt(entries, typed)
+    // `/review` (no plugin shadows it), or one the CLI has not reported
+    // yet, has no row of its own: it is sent as typed, not as a longer row
+    // (`/claude:review-all`). Down highlights one.
+    const alias = typed !== undefined && /^claude:./i.test(typed)
+    return (exact || alias) && entries ? exactOnly(entries, typed) : exactAt(entries, typed)
   }
 
   /** Keys of the open `/` menu. False when the key is not the menu's. */
@@ -2028,6 +2033,9 @@ export class App {
     this.pickedForClaude = this.editDraft ? this.editPick : undefined
     this.editDraft = undefined
     this.editPick = undefined
+    // Back in the input, a `/` draft's menu highlights its Claude pick,
+    // not the first row: Enter sends it to Claude as before.
+    this.menuSelected = this.menuStart()
   }
 
   private approve(requestId: string, answer: { decision: Decision; input?: unknown; reason?: string; scope?: ApproveScope }) {
