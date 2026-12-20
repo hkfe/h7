@@ -34,9 +34,9 @@ struct Plugin {
 /// What one lock call site did (`h7 debug --kind lock` records).
 #[derive(Debug, Default, PartialEq)]
 struct LockSite {
-    /// Microseconds each caller waited for the lock.
+    /// Nanoseconds each caller waited for the lock.
     waits: Vec<u64>,
-    /// Microseconds each caller held it.
+    /// Nanoseconds each caller held it.
     holds: Vec<u64>,
 }
 
@@ -426,10 +426,11 @@ fn ms(us: u64) -> f64 {
     (us as f64 / 100.0).round() / 10.0
 }
 
-/// Whether stats counts `record`. A recording holds only the kinds it
-/// was made with, so an opt-in kind (plugin, lock, Claude's lines) counts
-/// unless the filter names other kinds: `stats FILE` alone sums all.
-fn keeps(filter: &TapFilter, record: &TapRecord) -> bool {
+/// Whether a reader of a recording (`view`, `stats`, `chrome`) keeps
+/// `record`. A recording holds only the kinds it was made with, so an
+/// opt-in kind (plugin, lock, Claude's lines) is kept unless the filter
+/// names other kinds: `view FILE` alone shows all.
+pub(crate) fn keeps(filter: &TapFilter, record: &TapRecord) -> bool {
     if filter.kinds.is_empty() && record.kind.opt_in() {
         let named = TapFilter {
             kinds: vec![record.kind],

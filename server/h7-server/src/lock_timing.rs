@@ -233,10 +233,13 @@ mod tests {
     #[test]
     fn untimed_it_records_nothing() {
         let _one = ONE.lock().unwrap_or_else(|p| p.into_inner());
+        READS.store(0, Ordering::SeqCst);
         let mutex = TimedMutex::new("test.off", 0u32);
-        *mutex.lock_into(Location::caller(), None, Instant::now) += 1;
-        assert_eq!(*mutex.lock_into(Location::caller(), None, Instant::now), 1);
+        *mutex.lock_into(Location::caller(), None, test_clock) += 1;
+        assert_eq!(*mutex.lock_into(Location::caller(), None, test_clock), 1);
         assert!(seen("test.off").is_empty());
+        // Untimed, a lock does not even read the clock.
+        assert_eq!(READS.load(Ordering::SeqCst), 0);
         // `lock` itself, tapped and not: see `tap`'s tests.
     }
 

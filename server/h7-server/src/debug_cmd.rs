@@ -252,7 +252,7 @@ fn view(path: &Path, options: &Options) -> Result<(), String> {
         }
         let record: TapRecord = serde_json::from_str(&line)
             .map_err(|e| format!("{}:{}: not a tap record: {e}", path.display(), n + 1))?;
-        if options.filter.matches(&record, None) && !printer.show(record)? {
+        if crate::debug_stats::keeps(&options.filter, &record) && !printer.show(record)? {
             break;
         }
     }
@@ -925,6 +925,39 @@ mod tests {
         };
         assert!(view(&path, &options).unwrap_err().contains("write over"));
         assert!(path.exists());
+    }
+
+    #[test]
+    fn view_file_alone_keeps_opt_in_kinds() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.jsonl");
+        let held = record(
+            TapKind::Lock,
+            json!({"type": "lock.held", "lock": "hub.state", "site": "hub.rs:7",
+                   "wait_ns": 0, "hold_ns": 10}),
+        );
+        let log = record(TapKind::Log, json!({"msg": "x"}));
+        let lines = [&held, &log].map(|r| serde_json::to_string(r).unwrap());
+        std::fs::write(&path, lines.join("\n")).unwrap();
+        let read_back = |kinds: Vec<TapKind>| {
+            let out = dir.path().join("out.jsonl");
+            let options = Options {
+                out: Some(out.clone()),
+                filter: TapFilter {
+                    kinds,
+                    ..TapFilter::default()
+                },
+                ..Options::default()
+            };
+            view(&path, &options).unwrap();
+            let text = std::fs::read_to_string(out).unwrap();
+            text.lines()
+                .map(|l| serde_json::from_str::<TapRecord>(l).unwrap().kind)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(read_back(vec![]), [TapKind::Lock, TapKind::Log]);
+        // Naming other kinds still leaves them out.
+        assert_eq!(read_back(vec![TapKind::Log]), [TapKind::Log]);
     }
 
     #[test]

@@ -64,7 +64,7 @@ pub enum TapKind {
     /// failed (`plugin.error`) or overran its budget (`plugin.overrun`).
     Plugin,
     /// A lock was taken and let go (`body.type` `lock.held`, with `lock`,
-    /// `site` (`file:line`), `wait_us` and `hold_us`).
+    /// `site` (`file:line`), `wait_ns` and `hold_ns`).
     Lock,
     /// A kind this build does not know.
     #[serde(other)]
