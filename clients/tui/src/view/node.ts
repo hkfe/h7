@@ -27,9 +27,10 @@ export const MAX_VIEW_ROWS = 1000
 /**
  * The most cells one render draws, over all nodes and levels. Layers of a
  * Stack overlap, so they cannot share rows; this bounds them (and deep
- * trees) instead. Once used, the nodes left draw no rows.
+ * trees) instead. Once used, the nodes left draw no rows. About two and a
+ * half full views at 200 columns by `MAX_VIEW_ROWS`.
  */
-export const MAX_VIEW_CELLS = 4_000_000
+export const MAX_VIEW_CELLS = 500_000
 
 export interface RenderOptions {
   /** Exactly this many rows: cut or padded. Without it, as many as the view needs. */
@@ -396,7 +397,8 @@ function place(into: Drawn, child: Drawn, x: number, y: number): void {
 }
 
 // Side by side, a Row's children share its columns, so each may take all
-// of `max`: the cells stay within `w` by `max` (and `MAX_VIEW_CELLS`).
+// of its rows (`h`, else `max`): the cells stay within `w` by `max` (and
+// `MAX_VIEW_CELLS`).
 function drawRow(node: ViewNode, path: number[], w: number, h: number | undefined, ctx: Ctx, max: number): Drawn {
   const p = props(node)
   const kids = shown(node)
@@ -409,7 +411,7 @@ function drawRow(node: ViewNode, path: number[], w: number, h: number | undefine
   const drawn = kids.map((c, i) => {
     const ch = length(props(c.node).height)
     const rows = typeof ch === "number" ? capRows(ch, h, max) : ch === "fill" ? h : undefined
-    return draw(c.node, [...path, c.index], widths[i]!, rows, ctx, max)
+    return draw(c.node, [...path, c.index], widths[i]!, rows, ctx, Math.min(h ?? max, max))
   })
   const height = h ?? Math.max(0, ...drawn.map((d) => d.g.rows.length))
   const out: Drawn = { g: grid(w, height), hits: [] }
@@ -473,14 +475,14 @@ function stackRows(kids: Child[], path: number[], w: number, h: number | undefin
   return out
 }
 
-/** Layers over each other, each within `max`; `MAX_VIEW_CELLS` bounds how many are drawn. */
+/** Layers over each other, each within its rows (`h`, else `max`); `MAX_VIEW_CELLS` bounds how many are drawn. */
 function drawStack(node: ViewNode, path: number[], w: number, h: number | undefined, ctx: Ctx, max: number): Drawn {
   const how = alignOf(props(node).align)
   const drawn = shown(node).map((c) => {
     const cw = crossWidth(c.node, w, how, ctx)
     const size = length(props(c.node).height)
     const rows = typeof size === "number" ? capRows(size, h, max) : size === "fill" ? h : undefined
-    return { d: draw(c.node, [...path, c.index], cw, rows, ctx, max), cw }
+    return { d: draw(c.node, [...path, c.index], cw, rows, ctx, Math.min(h ?? max, max)), cw }
   })
   const height = h ?? Math.max(0, ...drawn.map(({ d }) => d.g.rows.length))
   const out: Drawn = { g: grid(w, height), hits: [] }

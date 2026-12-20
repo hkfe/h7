@@ -252,6 +252,27 @@ test("a Box's borders come out of the row budget: it never draws more than MAX_V
   expect(lines.at(-1)).toBe("╰────╯")
 })
 
+test("in a one-row view, a Box in a Row or Stack keeps its content, not its top border", () => {
+  expect(draw(n("Row", {}, [txt("main "), n("Box", { width: "fit" }, [txt("3")])]), 12, 1)).toEqual(["main  3     "])
+  expect(draw(n("Stack", {}, [n("Box", {}, [txt("3")])]), 12, 1)).toEqual([" 3          "])
+  const start = performance.now()
+  expect(draw(n("Stack", {}, Array.from({ length: 400 }, () => txt("x\n".repeat(2000)))), 80, 1).length).toBe(1)
+  expect(performance.now() - start).toBeLessThan(100)
+})
+
+test("the cell budget bounds a view with no rows, even with a background on every cell", () => {
+  const layers = (make: () => ViewNode) => n("Stack", {}, Array.from({ length: 400 }, make))
+  for (const tree of [layers(() => txt("x", { bg: "head_bg", height: 1e6 })), layers(() => n("Box", { bg: "head_bg" }, [txt("x\n".repeat(2000))]))]) {
+    Bun.gc(true)
+    const heap = process.memoryUsage().heapUsed
+    const start = performance.now()
+    const view = renderView(tree, 200)
+    expect(performance.now() - start).toBeLessThan(250)
+    expect(process.memoryUsage().heapUsed - heap).toBeLessThan(150e6)
+    expect(view.lines.length).toBe(MAX_VIEW_ROWS)
+  }
+})
+
 test("a malformed tree draws what it can and never throws", () => {
   const bad = { t: "Row", p: { gap: "wide", align: 7 }, c: [{ t: "Text", p: null }, { t: 5 }, txt("ok")] } as unknown as ViewNode
   expect(draw(bad, 4)).toEqual(["ok  "])
