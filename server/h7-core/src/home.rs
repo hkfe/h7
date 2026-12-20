@@ -63,13 +63,16 @@ pub fn setting(home: &Path, key: &str) -> Option<toml::Value> {
 fn config_table(home: &Path) -> Option<toml::Table> {
     static LAST: Mutex<BTreeMap<PathBuf, toml::Table>> = Mutex::new(BTreeMap::new());
     let read = fs::read_to_string(home.join("config.toml"));
+    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
     if read
         .as_ref()
         .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
     {
+        // Forgotten, so a file made again that does not parse brings
+        // nothing back.
+        last.remove(home);
         return None;
     }
-    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
     match read.ok().map(|text| toml::from_str::<toml::Table>(&text)) {
         Some(Ok(table)) => {
             last.insert(home.to_path_buf(), table.clone());
@@ -1226,6 +1229,9 @@ mod tests {
         assert_eq!(model().as_deref(), Some("haiku"));
         // Gone: no settings.
         fs::remove_file(&config).unwrap();
+        assert_eq!(model(), None);
+        // Made again, unreadable: the old settings do not come back.
+        fs::write(&config, b"\xff\xfe").unwrap();
         assert_eq!(model(), None);
     }
 

@@ -268,7 +268,10 @@ fn backends(hub: &Hub) -> BackendsListResult {
         table.as_ref(),
     );
     for warning in warnings {
-        log::write(format!("config.toml [backends]: {warning}"));
+        // `claude_program` warns of that one, once.
+        if !warning.starts_with("[backends.claude]") {
+            log::write(format!("config.toml [backends]: {warning}"));
+        }
     }
     let backends = (backends.list().into_iter())
         .map(|b| BackendEntry {

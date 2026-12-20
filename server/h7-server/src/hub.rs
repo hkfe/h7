@@ -763,10 +763,12 @@ impl Hub {
         };
         let status = parent.status();
         let chat = status.session_id.clone().ok_or(ForkError::NoChat)?;
+        // Read once: the fork runs the `claude` that was checked.
+        let program = self.core.claude_program();
         if spec.at_entry.is_some() {
             // Asked when the server started, or for a `claude` set since
             // in the background; never waited for here.
-            match self.probe_forks_at(self.core.claude_program()) {
+            match self.probe_forks_at(program.clone()) {
                 Probe::Known(true) => {}
                 Probe::Known(false) => return Err(ForkError::AtUnsupported),
                 Probe::Asking | Probe::Ask => {
@@ -777,7 +779,7 @@ impl Hub {
             }
         }
         let fork = (self.core)
-            .fork(&chat, spec.at_entry)
+            .fork(&chat, spec.at_entry, program)
             .map_err(|e| ForkError::Failed(e.to_string()))?;
         // Approvals turned off are not copied.
         let mode = if status.mode == BYPASS {

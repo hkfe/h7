@@ -57,6 +57,8 @@ pub struct Core {
     claude_dir: PathBuf,
     config: Config,
     backends: Arc<dyn BackendFactory>,
+    /// The last `[backends.claude]` warning given, so each is given once.
+    warned: std::sync::Mutex<Option<String>>,
 }
 
 impl Core {
@@ -73,6 +75,7 @@ impl Core {
             claude_dir,
             config,
             backends,
+            warned: std::sync::Mutex::default(),
         })
     }
 
@@ -153,9 +156,20 @@ impl Core {
     }
 
     /// The `claude` executable: `[backends.claude].program`, read now,
-    /// else the top-level `claude`, else the one on the PATH.
+    /// else the top-level `claude`, else the one on the PATH. Why
+    /// `[backends.claude]` cannot be used is warned once until it changes.
     pub fn claude_program(&self) -> PathBuf {
-        backends_claude(&self.h7_home, |why| self.backends.warn(why))
+        let mut why = None;
+        let program = backends_claude(&self.h7_home, |w| why = Some(w.to_string()));
+        let mut warned = (self.warned.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(why) = &why
+            && warned.as_ref() != Some(why)
+        {
+            self.backends.warn(why);
+        }
+        *warned = why;
+        drop(warned);
+        program
             .or_else(|| self.config.claude.clone())
             .unwrap_or_else(default_claude)
     }
@@ -204,7 +218,12 @@ impl Core {
 
     /// Opens a session. Nothing runs until its first message.
     pub fn open(&self, open: Open) -> io::Result<Session> {
-        let backend = self.backends.default_backend(self.claude_program());
+        self.open_on(open, self.claude_program())
+    }
+
+    /// [`Core::open`], running `claude` program `program`.
+    fn open_on(&self, open: Open, program: PathBuf) -> io::Result<Session> {
+        let backend = self.backends.default_backend(program);
         let model = self.config.model.clone();
         let mode = self.config.permission_mode.clone();
         match open {
@@ -248,9 +267,10 @@ impl Core {
     /// A new thread that forks stored chat `chat_id`, ending at message
     /// `at` if given: its transcript is the chat's, and its first `claude`
     /// starts a new chat from it (`--fork-session`), leaving the chat as it
-    /// was. Plan mode is kept; approvals turned off are not.
-    pub fn fork(&self, chat_id: &str, at: Option<String>) -> io::Result<Session> {
-        let session = self.open(Open::Chat(chat_id.into()))?;
+    /// was. Plan mode is kept; approvals turned off are not. It runs
+    /// `program`, the [`Core::claude_program`] its caller checked.
+    pub fn fork(&self, chat_id: &str, at: Option<String>, program: PathBuf) -> io::Result<Session> {
+        let session = self.open_on(Open::Chat(chat_id.into()), program)?;
         if session.status().mode == "bypassPermissions" {
             session.set_mode("default")?;
         }
@@ -583,12 +603,49 @@ mod tests {
         let config = "claude = \"/top/claude\"\n[backends.claude]\nprogram = \" \"\n";
         std::fs::write(home.join("config.toml"), config).unwrap();
         let factory = Arc::new(Recording::default());
-        let core = Core::new(home, dir.path().join("claude"), factory.clone()).unwrap();
+        let core = Core::new(home.clone(), dir.path().join("claude"), factory.clone()).unwrap();
         // No backends.list first: opening a session is enough.
         drop(core.open(Open::New(dir.path().to_path_buf())).unwrap());
         assert_eq!(*factory.0.lock().unwrap(), [PathBuf::from("/top/claude")]);
-        let warnings = factory.1.lock().unwrap();
+        // Each open, dormant open and fork asks again: told once.
+        drop(core.dormant("chat", dir.path().to_path_buf()));
+        core.claude_program();
+        let warnings = factory.1.lock().unwrap().clone();
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert!(warnings[0].contains("program is empty"), "{warnings:?}");
+        // Told again once it changes.
+        let config = "[backends.claude]\nprogram = \"/opt/claude\"\nkind = \"acp\"\n";
+        std::fs::write(home.join("config.toml"), config).unwrap();
+        core.claude_program();
+        core.claude_program();
+        let warnings = factory.1.lock().unwrap().clone();
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert!(warnings[1].contains("built in"), "{warnings:?}");
+    }
+
+    #[test]
+    fn a_fork_runs_the_claude_it_was_given_not_one_read_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("h7");
+        let claude_dir = dir.path().join("claude");
+        let cwd = dir.path().join("work");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let key: String = (cwd.to_string_lossy().chars())
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        let project = claude_dir.join("projects").join(key);
+        std::fs::create_dir_all(&project).unwrap();
+        let user = serde_json::json!({"type": "user", "cwd": cwd, "sessionId": "chat-1",
+            "message": {"role": "user", "content": "hi"}});
+        std::fs::write(project.join("chat-1.jsonl"), format!("{user}\n")).unwrap();
+        // Saved after the caller checked its claude.
+        let config = "[backends.claude]\nprogram = \"/saved/since\"\n";
+        std::fs::write(home.join("config.toml"), config).unwrap();
+        let factory = Arc::new(Recording::default());
+        let core = Core::new(home, claude_dir, factory.clone()).unwrap();
+        let checked = PathBuf::from("/checked/claude");
+        drop(core.fork("chat-1", None, checked.clone()).unwrap());
+        assert_eq!(*factory.0.lock().unwrap(), [checked]);
     }
 }
