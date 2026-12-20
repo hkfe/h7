@@ -5,7 +5,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { forgetDev } from "../snap/clean_env"
-import { GIT_CONFIG, GOLDEN, checkScenario, checkSize, coverage, goldenWorld, inside, needsTestkit, scenarioIds, scenarioInputs, sceneIds, sceneInputs, toml } from "../snap/golden"
+import { GIT_CONFIG, GOLDEN, checkScenario, checkSize, coverage, goldenWorld, inside, needsTestkit, orphans, scenarioIds, scenarioInputs, sceneIds, sceneInputs, toml } from "../snap/golden"
 import { answers, asked } from "../snap/golden/approve"
 import { LABEL, STAGE_ENV, TESTKIT_ENV, TUNING_ENV, inherited } from "../snap/stage"
 
@@ -209,6 +209,12 @@ describe("golden coverage", () => {
       "scenarios/a/y.toml: no golden scene plays it (snap/golden/a/y.scene.ts)",
       "snap/golden/b/z.scene.ts: no scenario qa/golden/scenarios/b/z.toml",
     ])
+  })
+
+  test("a scene that failed has no orphan baselines; one nobody draws does", () => {
+    const snaps = ["chats/fork.snap", "chats/fork.2.snap", "chats/fork.pending.snap", "chats/forked.snap", "chats/old.snap", "chats/reopened.snap"]
+    // chats/fork threw before it drew a frame; chats/reopened drew its one.
+    expect(orphans(snaps, new Set(["chats/reopened.snap"]), ["chats/fork"])).toEqual(["chats/forked.snap", "chats/old.snap"])
   })
 
   test("every golden scenario has its scene, and every scene its scenario", () => {
