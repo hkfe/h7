@@ -599,9 +599,9 @@ Plugins reach the registry by pull request to this repo:
    min_h7 = "0.2.0"            # the oldest H7 it works with
    permissions = ["model"]     # optional (model, presence, run, agents, bypass, sessions,
                                # notify, history, manage, guard); must match
-                               # init.luau's `--! permissions:` line
+                               # the `--! permissions:` lines of its .luau files
    run = ["gh"]                # with the run permission: the programs, as in
-                               # init.luau's `--! run:` line
+                               # the `--! run:` lines of its .luau files
    ```
 
    H7's own plugins also say `default = true`: `h7-server` embeds them
