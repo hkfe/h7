@@ -195,9 +195,13 @@ fn init(name: &str, f: Features) -> String {
         );
     }
     s.push_str("end\n\n");
+    // One field per line: on one line a long name goes past StyLua's 120
+    // columns, and StyLua keeps a table broken over lines as it is.
     s.push_str(&format!(
-        "Input:Command({{ Name = \"{name}\", Description = \"Says hello\", Args = \"[name]\", Run = hello }})\n\
-         Input:Map({{ Action = \"greet\", Keys = \"<leader>h\", Desc = \"Says hello\", Run = hello }})\n"
+        "Input:Command({{\n\tName = \"{name}\",\n\tDescription = \"Says hello\",\n\
+         \tArgs = \"[name]\",\n\tRun = hello,\n}})\n\
+         Input:Map({{\n\tAction = \"greet\",\n\tKeys = \"<leader>h\",\n\
+         \tDesc = \"Says hello\",\n\tRun = hello,\n}})\n"
     ));
     if f.ui {
         s.push_str(

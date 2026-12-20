@@ -13,7 +13,9 @@
 //!   is.
 //!
 //! The tools and configs are those `h7 plugin tools` installs into
-//! `<home>/tools`. A tool not installed there is skipped with a warning.
+//! `<home>/tools`: [`CHECK_TOOLS`]. A tool or config not installed there
+//! skips its stage with a warning for now, and with an error once the check
+//! installs the tools itself ([`Toolbox::missing_is_error`]).
 
 use std::ffi::OsString;
 use std::io;
@@ -21,6 +23,11 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use h7_manifest::{Level, Problem};
+
+/// The tools the check runs; the toolchain (M2.4) must install all of
+/// them. luau-lsp is one: types needs `--definitions`, which luau-analyze
+/// does not take.
+pub(crate) const CHECK_TOOLS: [&str; 3] = ["luau-lsp", "stylua", "selene"];
 
 /// Most lines of one tool's output kept as problems.
 const MAX_LINES: usize = 200;
@@ -32,6 +39,9 @@ pub(crate) trait Toolbox {
     /// Runs `program` in `cwd`: whether it succeeded, and its output
     /// (stdout, then stderr).
     fn run(&self, program: &Path, args: &[OsString], cwd: &Path) -> io::Result<(bool, String)>;
+    /// Whether a missing tool or config fails the check. True once `find`
+    /// installs what is missing, so only a failed install is left.
+    fn missing_is_error(&self) -> bool;
 }
 
 /// The tools `h7 plugin tools` installs into `<home>/tools`.
@@ -71,6 +81,12 @@ impl Toolbox for Installed {
         text.push_str(&String::from_utf8_lossy(&done.stderr));
         Ok((done.status.success(), text))
     }
+
+    /// False until `find` calls M2.4's `ensure` (#709): until then a home
+    /// without `h7 plugin tools` would fail every check.
+    fn missing_is_error(&self) -> bool {
+        false
+    }
 }
 
 /// What one plugin folder's check found.
@@ -103,11 +119,9 @@ pub(crate) fn check(dir: &Path, home: &Path, tools: &dyn Toolbox, fix: bool) -> 
         luau.types();
         luau.style();
         luau.lint();
-        // A warning `--fix` already gave (StyLua or its config missing)
-        // is said once.
-        problems.extend(
-            (luau.out.into_iter()).filter(|p| p.level != Level::Warn || !formatted.contains(p)),
-        );
+        // What `--fix` already said (StyLua or its config missing) is
+        // said once.
+        problems.extend((luau.out.into_iter()).filter(|p| !formatted.contains(p)));
     }
     Checked { problems }
 }
@@ -144,11 +158,22 @@ impl<'a> Luau<'a> {
             .push(Problem::core(self.name, code, message).with_level(Level::Warn));
     }
 
-    /// The tool's binary, or a warning that `stage` was skipped.
+    /// A tool or config is missing: a warning, or an error when the
+    /// toolbox says so.
+    fn missing(&mut self, code: &str, message: String) {
+        if self.tools.missing_is_error() {
+            self.error(code, message);
+        } else {
+            self.warn(code, message);
+        }
+    }
+
+    /// The tool's binary, or a problem saying its stage was skipped.
     fn tool(&mut self, code: &str, tool: &str) -> Option<PathBuf> {
+        debug_assert!(CHECK_TOOLS.contains(&tool), "{tool} is not in CHECK_TOOLS");
         let found = self.tools.find(tool);
         if found.is_none() {
-            self.warn(
+            self.missing(
                 code,
                 format!(
                     "skipped: {tool} is not installed in {}; `h7 plugin tools` installs it",
@@ -159,13 +184,13 @@ impl<'a> Luau<'a> {
         found
     }
 
-    /// One of H7's configs in `<home>/tools`, or a warning.
+    /// One of H7's configs in `<home>/tools`, or a problem.
     fn config(&mut self, code: &str, file: &str) -> Option<PathBuf> {
         let path = self.home.join("tools").join(file);
         if path.is_file() {
             return Some(path);
         }
-        self.warn(
+        self.missing(
             code,
             format!(
                 "skipped: {} is missing; `h7 plugin tools` writes it",
@@ -183,7 +208,10 @@ impl<'a> Luau<'a> {
                 let lines: Vec<String> = output
                     .lines()
                     .map(|l| self.shorten(l.trim_end()))
+                    // luau-lsp's log lines (`[INFO] Loading ...`) are not
+                    // problems; its `[ERROR]` lines are.
                     .filter(|l| !l.trim().is_empty())
+                    .filter(|l| !l.starts_with("[INFO]") && !l.starts_with("[WARN]"))
                     .collect();
                 if lines.is_empty() {
                     self.error(code, format!("{tool} failed and said nothing"));

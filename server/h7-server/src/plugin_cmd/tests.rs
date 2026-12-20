@@ -20,10 +20,12 @@ struct Ran {
 }
 
 /// Tools that are all installed (unless `missing` names them), pass
-/// unless `fails` gives their output, and record each run.
+/// unless `fails` gives their output, and record each run. `strict`: a
+/// missing tool is an error, as once the check installs its tools.
 #[derive(Default)]
 struct Fake {
     missing: Vec<&'static str>,
+    strict: bool,
     fails: Vec<(&'static str, String)>,
     ran: RefCell<Vec<Ran>>,
 }
@@ -47,6 +49,10 @@ impl Toolbox for Fake {
             Some((_, output)) => Ok((false, output.clone())),
             None => Ok((true, String::new())),
         }
+    }
+
+    fn missing_is_error(&self) -> bool {
+        self.strict
     }
 }
 
@@ -169,7 +175,7 @@ fn a_failing_tool_is_an_error_per_line_with_short_paths() {
     let dir = new::create("demo", root.path(), Features::default(), &home).unwrap();
     let init = dir.join("src").join("init.luau");
     let output = format!(
-        "{}(3,7): TypeError: Unknown global 'nope'\n\n",
+        "[INFO] Loading definitions file: @h7\n{}(3,7): TypeError: Unknown global 'nope'\n\n",
         init.display()
     );
     let fake = Fake {
@@ -190,6 +196,8 @@ fn a_failing_tool_is_an_error_per_line_with_short_paths() {
         shown.contains(&"error h7/lint: selene failed and said nothing".to_string()),
         "{shown:#?}"
     );
+    // luau-lsp's log line is left out.
+    assert!(!shown.iter().any(|l| l.contains("[INFO]")), "{shown:#?}");
 }
 
 #[test]
@@ -229,6 +237,86 @@ fn a_tool_not_installed_is_skipped_with_a_warning() {
     );
     // Types still ran for src/.
     assert_eq!(fake.ran.borrow().len(), 1);
+}
+
+#[test]
+fn a_new_plugin_with_the_longest_name_fits_stylua_columns() {
+    // StyLua's limit is 120 columns, a tab counting 4; a longer line
+    // fails h7/style.
+    let name = format!("a{}c", "-b".repeat(19));
+    assert!(h7_manifest::valid_name(&name) && name.len() == 40);
+    let root = tempfile::tempdir().unwrap();
+    let home = home(root.path());
+    let all = Features {
+        ui: true,
+        tools: true,
+        storage: true,
+    };
+    let dir = new::create(&name, root.path(), all, &home).unwrap();
+    for file in ["src/init.luau", "src/greet.luau"]
+        .map(String::from)
+        .into_iter()
+        .chain([format!("tests/{name}.spec.luau")])
+    {
+        let text = fs::read_to_string(dir.join(&file)).unwrap();
+        for line in text.lines().filter(|l| !l.trim_start().starts_with("--")) {
+            let width = line.replace('\t', "    ").chars().count();
+            assert!(width <= 120, "{file}: {width} columns: {line}");
+        }
+    }
+}
+
+#[test]
+fn the_check_runs_exactly_the_check_tools() {
+    // M2.4's toolchain must install every tool the check runs, luau-lsp
+    // included.
+    let root = tempfile::tempdir().unwrap();
+    let home = home(root.path());
+    let dir = new::create("demo", root.path(), Features::default(), &home).unwrap();
+    let fake = Fake::default();
+    check::check(&dir, &home, &fake, false);
+    let mut ran: Vec<String> = fake.ran.borrow().iter().map(|r| r.tool.clone()).collect();
+    ran.sort();
+    ran.dedup();
+    let mut want = check::CHECK_TOOLS.to_vec();
+    want.sort();
+    assert_eq!(ran, want);
+}
+
+#[test]
+fn a_missing_tool_or_config_fails_once_the_tools_are_installed_by_the_check() {
+    for tool in check::CHECK_TOOLS {
+        let root = tempfile::tempdir().unwrap();
+        let home = home(root.path());
+        let dir = new::create("demo", root.path(), Features::default(), &home).unwrap();
+        let fake = Fake {
+            missing: vec![tool],
+            strict: true,
+            ..Fake::default()
+        };
+        let checked = check::check(&dir, &home, &fake, true);
+        assert!(checked.failed(), "{tool}");
+        let errors: Vec<String> = (checked.problems.iter())
+            .filter(|p| p.level == Level::Error)
+            .map(|p| p.to_string())
+            .collect();
+        // Said once, with `--fix` too.
+        assert_eq!(errors.len(), 1, "{tool}: {errors:#?}");
+        assert!(
+            errors[0].contains(&format!("{tool} is not installed")),
+            "{errors:#?}"
+        );
+    }
+    let root = tempfile::tempdir().unwrap();
+    let home = home(root.path());
+    let dir = new::create("demo", root.path(), Features::default(), &home).unwrap();
+    fs::remove_file(home.join("tools").join("selene.toml")).unwrap();
+    let fake = Fake {
+        strict: true,
+        ..Fake::default()
+    };
+    let checked = check::check(&dir, &home, &fake, false);
+    assert!(checked.failed());
 }
 
 #[test]

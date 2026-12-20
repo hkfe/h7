@@ -177,11 +177,15 @@ fn copy_tree(from: &Path, to: &Path) {
 /// plugin tools` filled), each tool fixture fails its own stage and no
 /// other: so each tool runs, takes H7's arguments and catches its case.
 /// Skipped when `H7_TEST_TOOLS` is not set.
-#[test]
-fn each_tool_fixture_fails_its_stage_with_the_real_tools() {
+/// A home whose `tools` is a copy of `H7_TEST_TOOLS`, with the server's
+/// type bundle; `None` (the test is skipped) when it is not set. luau-lsp
+/// cannot load the server's v1 bundle, so until the v2 bundles are
+/// installed (M1.3) set `H7_TEST_TYPES` to a folder holding them
+/// (`h7.d.luau`, `h7-test.d.luau`, as M1.1's apigen writes them).
+fn real_tools_home() -> Option<tempfile::TempDir> {
     let Some(tools) = std::env::var_os("H7_TEST_TOOLS").map(PathBuf::from) else {
         eprintln!("skipped: set H7_TEST_TOOLS to a folder `h7 plugin tools` filled");
-        return;
+        return None;
     };
     let home = tempfile::tempdir().unwrap();
     copy_tree(&tools, &home.path().join("tools"));
@@ -192,6 +196,19 @@ fn each_tool_fixture_fails_its_stage_with_the_real_tools() {
     // The test bundle is not installed yet (M1.3); the fixtures' specs
     // use nothing from it.
     fs::write(types.join("h7-test.d.luau"), "").unwrap();
+    if let Some(v2) = std::env::var_os("H7_TEST_TYPES").map(PathBuf::from) {
+        for bundle in ["h7.d.luau", "h7-test.d.luau"] {
+            fs::copy(v2.join(bundle), types.join(bundle)).unwrap();
+        }
+    }
+    Some(home)
+}
+
+#[test]
+fn each_tool_fixture_fails_its_stage_with_the_real_tools() {
+    let Some(home) = real_tools_home() else {
+        return;
+    };
     for (case, stage) in TOOL_FIXTURES {
         let done = check_with_home(&fixtures("plugin-tools").join(case), home.path());
         let out = text(&done);
@@ -201,5 +218,33 @@ fn each_tool_fixture_fails_its_stage_with_the_real_tools() {
             let failed = out.contains(&format!("error {other}"));
             assert_eq!(failed, other == stage, "{case}: {other}: {out}");
         }
+    }
+}
+
+/// With the real tools, a new plugin with the longest name and every
+/// feature passes style and lint, and no stage is skipped. Types may still
+/// fail: the server's bundle is v1 (M1.3), a store's record type comes from
+/// M2.3, and luau-lsp reads `require("./greet")` in `src/init.luau` as the
+/// plugin folder's `greet` (Luau's rule for init files).
+#[test]
+fn a_new_plugin_passes_the_real_tools() {
+    let Some(home) = real_tools_home() else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let name = format!("a{}c", "-b".repeat(19));
+    assert_eq!(name.len(), 40);
+    let made = Command::new(env!("CARGO_BIN_EXE_h7-server"))
+        .args(["plugin", "new", &name, "--with", "ui,tools,storage"])
+        .current_dir(dir.path())
+        .env("H7_HOME", home.path())
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{}", text(&made));
+    let done = check_with_home(&dir.path().join(&name), home.path());
+    let out = text(&done);
+    assert!(!out.contains("skipped"), "a stage was skipped: {out}");
+    for line in out.lines().filter(|l| l.contains("error ")) {
+        assert!(line.contains("error h7/types"), "{line}\n{out}");
     }
 }
