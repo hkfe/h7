@@ -126,13 +126,18 @@ class System:
         self.env = dict(os.environ) if env is None else env
 
     def run(
-        self, argv: list[str], cwd: Optional[Path] = None, timeout: Optional[float] = None
+        self,
+        argv: list[str],
+        cwd: Optional[Path] = None,
+        timeout: Optional[float] = None,
+        env: Optional[dict[str, str]] = None,
     ) -> subprocess.CompletedProcess:
-        """Runs a program and returns its output (text, both streams)."""
+        """Runs a program and returns its output (text, both streams).
+        ``env`` replaces ``self.env`` for the program (not to find it)."""
         return subprocess.run(
             [find_program(argv[0], self.env), *argv[1:]],
             cwd=cwd,
-            env=self.env,
+            env=self.env if env is None else env,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -185,53 +190,78 @@ class System:
     def listening(self, home: Path) -> bool:
         return listening(home)
 
-    def self_test(self, server: list[str], timeout: float) -> tuple[bool, str]:
-        """Runs ``server --self-test <tmp>`` with ``H7_HOME`` set to a new
-        temporary home in ``tmp``. It starts a server in a home of its own,
-        made in ``tmp``, which must listen, stops it and prints ``self-test
-        ok``. An older h7-server, which does not know ``--self-test``,
-        serves that temporary home instead: it passes once it listens there,
-        and is then stopped. That home's ``config.toml`` names a ``claude``
-        that does not exist and ``CLAUDE_CONFIG_DIR`` is an empty folder in
-        ``tmp``, so it neither runs ``claude`` nor lists the user's chats. ``tmp`` is deleted after, with whatever a
-        server that was killed left in it. Returns whether it passed, and
-        what it said or what went wrong."""
-        # A socket path must be short: a macOS TMPDIR is too long for one.
-        tmp = Path(tempfile.mkdtemp(prefix="h7up-", dir=None if WINDOWS else "/tmp"))
-        try:
-            home, claude = tmp / "home", tmp / "claude"
-            home.mkdir()
-            claude.mkdir()
-            # An older server lists Claude's chats and asks `claude --help`:
-            # it gets an empty Claude folder and a claude that is not there.
-            missing = json.dumps(str(tmp / "no-claude" / ("claude" + EXE)), ensure_ascii=False)
-            (home / "config.toml").write_text(f"claude = {missing}\n", encoding="utf-8")
-            with open(tmp / "out.txt", "w+b") as out:
-                proc = subprocess.Popen(
-                    [find_program(server[0], self.env), *server[1:], "--self-test", str(tmp)],
-                    env={**self.env, "H7_HOME": str(home), "CLAUDE_CONFIG_DIR": str(claude)},
-                    stdin=subprocess.DEVNULL,
-                    stdout=out,
-                    stderr=subprocess.STDOUT,
-                    creationflags=_no_window(),
-                )
-                deadline = time.monotonic() + timeout
-                listened = timed_out = False
-                try:
-                    while proc.poll() is None and not listened and not timed_out:
-                        listened = self.listening(home)
-                        timed_out = time.monotonic() >= deadline
-                        if not (listened or timed_out):
-                            time.sleep(0.1)
-                finally:
-                    if proc.poll() is None:
-                        proc.kill()
-                        proc.wait()
-                out.seek(0)
-                said = out.read().decode("utf-8", "replace").strip()
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
-        if listened:
+    def scratch(self, home: Path) -> Path:
+        """Makes a new temporary folder for a self-test: ``home`` (a new H7
+        home) and ``claude`` (an empty Claude folder) in it, and a
+        ``config.toml`` in that home naming a ``claude`` that does not
+        exist. It is made in the temp folder (``/tmp`` on Unix: a socket
+        path must be short, and a macOS ``TMPDIR`` is too long for one),
+        else in ``home`` (the H7 home). Raises ``OSError`` when it can be
+        made in neither."""
+        error: Optional[OSError] = None
+        for where, prefix in ((None if WINDOWS else "/tmp", "h7up-"), (str(home), ".self-test-")):
+            tmp = None
+            try:
+                tmp = Path(tempfile.mkdtemp(prefix=prefix, dir=where))
+                (tmp / "home").mkdir()
+                (tmp / "claude").mkdir()
+                # An older server lists Claude's chats and asks `claude
+                # --help`: it gets an empty Claude folder and a claude
+                # that is not there.
+                missing = json.dumps(str(tmp / "no-claude" / ("claude" + EXE)), ensure_ascii=False)
+                (tmp / "home" / "config.toml").write_text(f"claude = {missing}\n", encoding="utf-8")
+                return tmp
+            except OSError as e:
+                error = e
+                if tmp is not None:
+                    shutil.rmtree(tmp, ignore_errors=True)
+        assert error is not None
+        raise error
+
+    def scratch_env(self, tmp: Path) -> dict[str, str]:
+        """The environment a build is tried in: ``H7_HOME`` and
+        ``CLAUDE_CONFIG_DIR`` in ``tmp`` (see ``scratch``), never the
+        user's."""
+        return {**self.env, "H7_HOME": str(tmp / "home"), "CLAUDE_CONFIG_DIR": str(tmp / "claude")}
+
+    def self_test(self, server: list[str], timeout: float, tmp: Path) -> tuple[bool, str]:
+        """Runs ``server --self-test <tmp>`` in ``scratch_env(tmp)``. It
+        starts a server in a home of its own, made in ``tmp``, which must
+        listen, stops it and prints ``self-test ok``. An older h7-server,
+        which does not know ``--self-test``, serves ``tmp/home`` instead:
+        it passes once it listens there and is still running when it is
+        stopped. It neither runs ``claude`` nor lists the user's chats (see
+        ``scratch``). The caller deletes ``tmp``, with whatever a server
+        that was killed left in it. Returns whether it passed, and what it
+        said or what went wrong."""
+        home = tmp / "home"
+        with open(tmp / "out.txt", "w+b") as out:
+            proc = subprocess.Popen(
+                [find_program(server[0], self.env), *server[1:], "--self-test", str(tmp)],
+                env=self.scratch_env(tmp),
+                stdin=subprocess.DEVNULL,
+                stdout=out,
+                stderr=subprocess.STDOUT,
+                creationflags=_no_window(),
+            )
+            deadline = time.monotonic() + timeout
+            listened = timed_out = killed = False
+            try:
+                while proc.poll() is None and not listened and not timed_out:
+                    listened = self.listening(home)
+                    timed_out = time.monotonic() >= deadline
+                    if not (listened or timed_out):
+                        time.sleep(0.1)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    killed = True
+                    proc.wait()
+            out.seek(0)
+            said = out.read().decode("utf-8", "replace").strip()
+        # It listened, and was still serving when it was stopped: one that
+        # exited by itself (a crash) fails.
+        if listened and killed:
             return True, "an h7-server without --self-test listened in a temporary home"
         if proc.returncode == 0 and "self-test ok" in said:
             return True, said.splitlines()[-1]
@@ -581,6 +611,20 @@ class Home:
         if path.is_symlink() or not path.is_file() or path.read_bytes() != text.encode("utf-8"):
             _write_atomic(path, text, 0o755)
 
+    def discard(self, name: str) -> None:
+        """Deletes ``versions/<name>``. It is first moved out of the way
+        (``prune`` deletes what is left of it): a file Windows will not
+        delete yet (an antivirus scan) must not leave a part of it that
+        would be taken for that version. One that cannot be moved is left
+        whole."""
+        folder = self.folder(name)
+        gone = self.versions / f".discarded-{uuid.uuid4().hex[:8]}"
+        try:
+            os.rename(folder, gone)
+        except OSError:
+            return
+        shutil.rmtree(gone, ignore_errors=True)
+
     def prune(self, keep: set[str]) -> list[str]:
         """Deletes every other version folder (and leftover staging
         folders); returns what could not be deleted."""
@@ -657,29 +701,40 @@ def self_test(
     previous one) and the switch refused: the server and ``bin/`` are left
     as they are."""
     server = system.tool(home.folder(name), "h7-server")
+    old = home.in_use() or state.current or replacing
     say(f"self-testing {name}")
+    # Not the build's fault: it is kept, and tried again next time.
+    try:
+        tmp = system.scratch(home.path)
+    except OSError as e:
+        raise Failure(
+            f"cannot make a folder to self-test {name} in: {e}. Nothing was switched: H7 stays on {old}."
+        ) from e
     passed = False
     try:
-        done = system.run(server + ["--version"], timeout=SELF_TEST_TIMEOUT)
+        # In the temporary home too: a build that does not know --version
+        # starts a server, which must not start in the user's home.
+        done = system.run(server + ["--version"], timeout=SELF_TEST_TIMEOUT, env=system.scratch_env(tmp))
         printed = (done.stdout or "").strip()
         if done.returncode != 0 or not printed.startswith("h7-server "):
             said = (done.stderr or "").strip() or printed or f"exit code {done.returncode}"
             detail = f"`h7-server --version` failed: {said}"
         else:
-            passed, detail = system.self_test(server, SELF_TEST_TIMEOUT)
+            passed, detail = system.self_test(server, SELF_TEST_TIMEOUT, tmp)
     except subprocess.TimeoutExpired:
         detail = f"`h7-server --version` did not answer within {SELF_TEST_TIMEOUT:g} seconds"
     except OSError as e:
         detail = f"cannot run h7-server: {e}"
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
     if passed:
         say(f"self-test passed: {detail}")
         return
-    old = home.in_use() or state.current or replacing
     # By folder, not by name: where case is ignored (Windows, macOS),
     # 0.5.0-RC and 0.5.0-rc are one folder.
     kept = [home.folder(v) for v in (old, *state.previous) if v]
     if not any(_same_folder(home.folder(name), folder) for folder in kept):
-        shutil.rmtree(home.folder(name), ignore_errors=True)
+        home.discard(name)
     raise Failure(f"{name} failed its self-test ({detail}). Nothing was switched: H7 stays on {old}.")
 
 

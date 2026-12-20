@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 import unittest
 import unittest.mock
 from pathlib import Path
@@ -64,7 +65,9 @@ FAKE_H7 = textwrap.dedent(
 )
 # The self-test (--version, --self-test) goes by the marker the build wrote
 # into h7-server: "noversion" fails --version, "deaf" fails --self-test,
-# "hang" never ends, and "old" is an older h7-server that does not know
+# "hang" never ends, "noflag" ignores --version and starts serving its
+# H7_HOME (written to "version-saw.txt"), "olddies" is an older server that
+# listens and then exits by itself, and "old" is an older h7-server that does not know
 # --self-test and serves its H7_HOME (what it would take Claude's folder and
 # program from is written to "old-saw.json"). It is not logged. --self-test takes
 # the folder to make its home in: it is written to "self-test-dir" next to
@@ -78,6 +81,9 @@ FAKE_SERVER = textwrap.dedent(
     if args == ["--version"]:
         if "noversion" in marker:
             sys.exit("h7-server: broken")
+        if "noflag" in marker:
+            Path(os.environ["FAKE_SERVER"]).with_name("version-saw.txt").write_text(os.environ["H7_HOME"])
+            time.sleep(60)
         print("h7-server " + marker)
         sys.exit(0)
     if args[:1] == ["--self-test"]:
@@ -86,9 +92,12 @@ FAKE_SERVER = textwrap.dedent(
         (scratch / "h7st-home").mkdir()
         if "deaf" in marker:
             sys.exit("h7-server: cannot listen")
+        if "olddies" in marker:
+            (Path(os.environ["H7_HOME"]) / "fake-listening").write_text("")
+            sys.exit("h7-server: crashed")
         if "old" in marker:
             home = Path(os.environ["H7_HOME"])
-            saw = {"CLAUDE_CONFIG_DIR": os.environ.get("CLAUDE_CONFIG_DIR"), "config": (home / "config.toml").read_text()}
+            saw = {"CLAUDE_CONFIG_DIR": os.environ.get("CLAUDE_CONFIG_DIR"), "config": (home / "config.toml").read_text(encoding="utf-8")}
             Path(os.environ["FAKE_SERVER"]).with_name("old-saw.json").write_text(json.dumps(saw))
             (home / "fake-listening").write_text("")
         if "old" in marker or "hang" in marker:
@@ -128,6 +137,9 @@ class FakeSystem(core.System):
     def __init__(self, env, stubs: Path, registry: FakeRegistry):
         super().__init__(env)
         self.stubs, self.fake_registry, self.clock = stubs, registry, 0.0
+        # Seconds listening() waits before it looks (a server that dies
+        # right after it listens is then gone when it is seen listening).
+        self.listen_delay = 0.0
 
     def tool(self, folder, name):
         return [sys.executable, str(self.stubs / f"{name}.py"), str(folder)]
@@ -137,6 +149,7 @@ class FakeSystem(core.System):
         return "listening" if state in ("listening", "stuck") else "gone"
 
     def listening(self, home):
+        time.sleep(self.listen_delay)
         return (home / "fake-listening").exists()
 
     def sleep(self, seconds):
@@ -470,6 +483,92 @@ class UpdateTest(Case):
         # What the killed server left in its temporary folder is deleted.
         scratch = Path(w.server.with_name("self-test-dir").read_text())
         self.assertFalse(scratch.exists(), scratch)
+
+    def test_a_build_that_ignores_version_never_starts_in_the_users_home(self):
+        w = self.w
+        w.push("noflag")
+        before = sorted(p.name for p in w.home.iterdir())
+        with unittest.mock.patch.object(core, "SELF_TEST_TIMEOUT", 1.0):
+            self.assertEqual(w.run("update"), 1, w.text())
+        self.assertIn("did not answer within 1 seconds", w.text())
+        self.assertEqual(w.in_use(), self.first)
+        # It started in a temporary home, which is deleted, not in the H7 home.
+        saw = Path(w.server.with_name("version-saw.txt").read_text())
+        self.assertNotEqual(saw, w.home)
+        self.assertFalse(saw.exists(), saw)
+        self.assertEqual(sorted(p.name for p in w.home.iterdir()), before)
+
+    def test_an_older_server_that_exits_by_itself_after_it_listens_is_refused(self):
+        w = self.w
+        w.push("olddies")
+        w.system.listen_delay = 1.0
+        self.assertEqual(w.run("update"), 1, w.text())
+        self.assertIn("h7-server: crashed", w.text())
+        self.assertEqual(w.in_use(), self.first)
+
+    def test_a_failed_build_is_never_left_in_part(self):
+        # Windows may not delete a file of it yet: what is left must not be
+        # taken for that version.
+        w = self.w
+        new = w.push("deaf")
+        name = f"0.2.0-{new[:7]}"
+        real = shutil.rmtree
+
+        def partly(path, ignore_errors=False):
+            # A version folder loses all but its (locked) executables.
+            path = Path(path)
+            if path.parent == w.home / "versions" and not path.name.startswith(".staging-"):
+                (path / "build.json").unlink()
+                real(path / "h7up")
+                return
+            real(path, ignore_errors=ignore_errors)
+
+        with unittest.mock.patch.object(core.shutil, "rmtree", partly):
+            self.assertEqual(w.run("update"), 1, w.text())
+        self.assertFalse(w.h7home.folder(name).exists())
+        self.assertFalse(w.h7home.complete(name))
+        # The next update deletes what is left.
+        w.push("two")
+        self.assertEqual(w.run("update"), 0, w.text())
+        self.assertFalse(any(v.startswith(".discarded-") for v in w.versions()), w.versions())
+
+    def test_without_a_temp_folder_the_self_test_runs_in_the_h7_home(self):
+        w = self.w
+        w.push("two")
+        real, made = tempfile.mkdtemp, []
+
+        def no_temp(prefix=None, dir=None, **kwargs):
+            if dir is None or Path(dir) != w.home:
+                raise OSError(28, "No space left on device")
+            made.append(real(prefix=prefix, dir=dir, **kwargs))
+            return made[-1]
+
+        with unittest.mock.patch.object(core.tempfile, "mkdtemp", no_temp):
+            self.assertEqual(w.run("update"), 0, w.text())
+        self.assertIn("self-test passed", w.text())
+        self.assertEqual(len(made), 1)
+        self.assertEqual(Path(made[0]).parent, w.home)
+        self.assertFalse(Path(made[0]).exists())
+
+    def test_no_folder_to_self_test_in_keeps_the_build_and_switches_nothing(self):
+        w = self.w
+        new = w.push("two")
+        name = f"0.2.0-{new[:7]}"
+
+        def nowhere(*args, **kwargs):
+            raise OSError(28, "No space left on device")
+
+        with unittest.mock.patch.object(core.tempfile, "mkdtemp", nowhere):
+            self.assertEqual(w.run("update"), 1, w.text())
+        self.assertIn(f"cannot make a folder to self-test {name}", w.text())
+        self.assertNotIn("failed its self-test", w.text())
+        self.assertEqual(w.in_use(), self.first)
+        self.assertTrue(w.h7home.complete(name))
+        # Next time it is tried again, not built again.
+        w.log.write_text("")
+        self.assertEqual(w.run("update"), 0, w.text())
+        self.assertEqual(w.in_use(), name)
+        self.assertNotIn("build two", w.log_lines())
 
     def test_keeps_current_and_previous_only(self):
         w = self.w

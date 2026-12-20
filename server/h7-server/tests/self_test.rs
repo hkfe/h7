@@ -107,3 +107,86 @@ fn a_folder_whose_name_is_not_unicode_is_used() {
     self_test(temp.path(), Some(&given), &tmp);
     assert!(is_empty(&given));
 }
+
+// Unix only: a socket path longer than the system allows cannot be bound.
+// On Windows the pipe's name does not depend on the folder's length.
+#[cfg(unix)]
+#[test]
+fn a_server_that_cannot_listen_fails_and_leaves_nothing() {
+    let temp = short_tempdir();
+    let given = temp
+        .path()
+        .join("a-folder-too-long-for-a-socket-".repeat(5));
+    let home = temp.path().join("home");
+    fs::create_dir(&given).unwrap();
+    fs::create_dir(&home).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_h7-server"))
+        .arg("--self-test")
+        .arg(&given)
+        .env("H7_HOME", &home)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "stdout: {stdout}\nstderr: {stderr}");
+    assert!(!stdout.contains("self-test ok"), "{stdout}");
+    assert!(stderr.contains("cannot listen"), "{stderr}");
+    assert!(is_empty(&given));
+    assert!(is_empty(&home));
+}
+
+/// The updater's own self-test (`tools/h7up`, as `h7 update` runs it) on
+/// this h7-server, copied into a version folder of an H7 home: it passes,
+/// and the H7 home it runs with (`H7_HOME`) is left as it was.
+#[test]
+fn h7_update_self_tests_this_server() {
+    // On Windows `python3` can be the Store's stand-in, which opens a window.
+    let names: &[&str] = if cfg!(windows) {
+        &["python"]
+    } else {
+        &["python3", "python"]
+    };
+    let Some(python) = names.iter().copied().find(|name| {
+        Command::new(name)
+            .arg("--version")
+            .output()
+            .is_ok_and(|out| out.status.success())
+    }) else {
+        eprintln!("no Python: skipped");
+        return;
+    };
+    let temp = short_tempdir();
+    let install = temp.path().join("install");
+    let live = temp.path().join("live");
+    let suffix = std::env::consts::EXE_SUFFIX;
+    let version = install.join("versions").join("new");
+    fs::create_dir_all(&version).unwrap();
+    fs::create_dir(&live).unwrap();
+    fs::copy(
+        env!("CARGO_BIN_EXE_h7-server"),
+        version.join(format!("h7-server{suffix}")),
+    )
+    .unwrap();
+    let tools = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools");
+    let script = "import sys\n\
+        from pathlib import Path\n\
+        sys.path.insert(0, sys.argv[1])\n\
+        from h7up import core\n\
+        home = core.Home(Path(sys.argv[2]))\n\
+        core.self_test(home, core.State(current='old'), 'new', core.System(), print)\n";
+    let out = Command::new(python)
+        .arg("-c")
+        .arg(script)
+        .arg(&tools)
+        .arg(&install)
+        .env("H7_HOME", &live)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout: {stdout}\nstderr: {stderr}");
+    assert!(stdout.contains("self-test passed"), "{stdout}");
+    assert!(stdout.contains("self-test ok"), "{stdout}");
+    assert!(is_empty(&live));
+    assert!(version.join(format!("h7-server{suffix}")).is_file());
+}

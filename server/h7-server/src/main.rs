@@ -279,7 +279,15 @@ async fn serve(home: &Path, core: Core, key: Arc<str>, self_test: bool) -> ExitC
     let reopening = Arc::clone(&hub);
     // A self-test never runs `claude` (to ask what it can do).
     let probe = !self_test;
-    let _ = tokio::task::spawn_blocking(move || reopening.reopen(held.threads, probe)).await;
+    // A panic there fails a self-test: the build is broken. A real server
+    // logs it and serves what it has.
+    let reopened = tokio::task::spawn_blocking(move || reopening.reopen(held.threads, probe)).await;
+    if let Err(e) = reopened {
+        if self_test {
+            return fail(format!("reopening the last threads failed: {e}"));
+        }
+        log::write(format!("reopening the last threads failed: {e}"));
+    }
     let stop = Arc::new(Notify::new());
     // A self-test has seen all it needed: the server is ready to serve.
     if self_test {
@@ -316,10 +324,13 @@ async fn serve(home: &Path, core: Core, key: Arc<str>, self_test: bool) -> ExitC
     }
     log::write("stopping");
     let bound = listener.close();
-    let _ = tokio::task::spawn_blocking(move || hub.shutdown()).await;
+    let shut = tokio::task::spawn_blocking(move || hub.shutdown()).await;
     let saved = writer.drain();
     bound.cleanup();
     crash::stopped(home);
+    if let Err(e) = shut {
+        return fail(format!("stopping failed: {e}"));
+    }
     // Some plugin data did not reach the disk.
     if !saved {
         return ExitCode::FAILURE;
