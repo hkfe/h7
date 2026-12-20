@@ -18,8 +18,12 @@
 //! [`write_configs`] writes H7's StyLua and selene configs into
 //! `<home>/tools/`: selene's `h7` standard library (`h7.yml`) and its
 //! config for plugin code, and for tests (`selene-tests.toml`) the test
-//! harness's globals on top (`h7test.yml`). selene finds the `.yml` files
-//! in its working folder.
+//! harness's globals on top (`h7test.yml`). selene 0.33 looks for a
+//! standard library first in its working folder, then in the folder of
+//! its `--config`. So it must run with `<home>/tools` as its working
+//! folder and get absolute paths to the files it checks: run from a
+//! plugin's folder, the plugin's own `h7.yml` or `h7.toml` would replace
+//! H7's.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -231,7 +235,10 @@ impl Toolchain {
             }
             done.installed.push((tool.clone(), path));
         }
-        if missing.iter().any(|(tool, _)| CHECK_TOOLS.contains(tool)) {
+        // Once it fails, every missing archive is named, the editor-only
+        // ones too.
+        let check_missing = missing.iter().any(|(tool, _)| CHECK_TOOLS.contains(tool));
+        if !missing.is_empty() && (check_missing || !errors.is_empty()) {
             let files: Vec<&str> = missing.iter().map(|(_, file)| *file).collect();
             errors.insert(0, format!("{} lacks {}", dir.display(), files.join(", ")));
         }
@@ -368,8 +375,7 @@ fn start_once(mut command: Command, timeout: Duration) -> Result<Ran, String> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     no_window(&mut command);
-    no_error_dialogs();
-    let mut child = command.spawn().map_err(|e| e.to_string())?;
+    let mut child = without_error_dialogs(|| command.spawn()).map_err(|e| e.to_string())?;
     let stdout = drain(child.stdout.take());
     let stderr = drain(child.stderr.take());
     let start = Instant::now();
@@ -472,23 +478,43 @@ fn no_window(command: &mut Command) {
 #[cfg(not(windows))]
 fn no_window(_: &mut Command) {}
 
-/// Keeps Windows from showing a dialog for a child that cannot start (a
-/// missing DLL) or that crashes (the fault box): the child inherits this
-/// process's error mode, and fails with an exit code instead.
-/// `CREATE_NO_WINDOW` does not hide these.
+/// Runs `spawn` with Windows' error dialogs off, so that a child that
+/// cannot start (a missing DLL) or that crashes (the fault box) fails with
+/// an exit code instead: the child inherits this process's error mode.
+/// `CREATE_NO_WINDOW` does not hide these. The mode is process-wide, so it
+/// is set back after the spawn, and one spawn at a time changes it.
 #[cfg(windows)]
-fn no_error_dialogs() {
-    use windows_sys::Win32::System::Diagnostics::Debug::{
-        GetErrorMode, SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SetErrorMode,
-    };
-    // SAFETY: both only read and set this process's error mode.
-    unsafe {
-        SetErrorMode(GetErrorMode() | SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
-    }
+fn without_error_dialogs<T>(spawn: impl FnOnce() -> T) -> T {
+    let _only = ERROR_MODE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    dialogs_off_while(spawn)
 }
 
 #[cfg(not(windows))]
-fn no_error_dialogs() {}
+fn without_error_dialogs<T>(spawn: impl FnOnce() -> T) -> T {
+    spawn()
+}
+
+/// Held while this process's error mode is changed.
+#[cfg(windows)]
+static ERROR_MODE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// [`without_error_dialogs`] without its lock.
+#[cfg(windows)]
+fn dialogs_off_while<T>(spawn: impl FnOnce() -> T) -> T {
+    use windows_sys::Win32::System::Diagnostics::Debug::{
+        GetErrorMode, SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SetErrorMode,
+    };
+    // SAFETY: these only read and set this process's error mode.
+    let old = unsafe { GetErrorMode() };
+    // SAFETY: as above.
+    unsafe { SetErrorMode(old | SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX) };
+    let result = spawn();
+    // SAFETY: as above.
+    unsafe { SetErrorMode(old) };
+    result
+}
 
 /// An archive on disk, refused over [`MAX_BYTES`] as a download is.
 fn read_archive(path: &Path) -> io::Result<Vec<u8>> {

@@ -52,6 +52,8 @@ EXTRA = {
     "tools/h7pkg/*": ["h7-server"],
     # The pinned Luau toolchain and its configs (toolchain.rs embeds them).
     "tools/plugin-toolchain*": ["h7-server"],
+    # toolchain.rs's tests check that Luau files are checked out with LF.
+    ".gitattributes": ["h7-server"],
     # The shared manifest and semver cases (h7-manifest's tests read them,
     # and every registry plugin's manifest).
     "qa/fixtures/*": ["h7-manifest"],

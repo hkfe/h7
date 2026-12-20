@@ -61,12 +61,14 @@ RUST_INPUTS = [
 GROUPS = {
     # Plugins are tested from Rust (h7-lua, h7-server's registry test), the
     # server reads tools/h7pkg (pkg.rs) and embeds tools/plugin-toolchain*
-    # (toolchain.rs), and h7-protocol checks the TUI's generated protocol.ts.
+    # (toolchain.rs) and its tests read .gitattributes, and h7-protocol
+    # checks the TUI's generated protocol.ts.
     "rust": RUST_INPUTS
     + [
         "plugin-registry/*",
         "tools/h7pkg/*",
         "tools/plugin-toolchain*",
+        ".gitattributes",
         "clients/tui/src/protocol.ts",
         "qa/fixtures/*",
     ],
@@ -159,7 +161,6 @@ NO_JOB = [
     "HomebrewFormula/*",
     "LICENSE",
     ".gitignore",
-    ".gitattributes",
     "scripts/check-site-links.sh",
     "scripts/site-build.sh",
     "scripts/pr-label.sh",

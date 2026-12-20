@@ -583,6 +583,27 @@ fn offline_refuses_a_mismatch() {
 }
 
 #[test]
+fn a_refused_check_tool_archive_still_names_the_missing_ones() {
+    let chain = offline_chain(&["luau-lsp", "selene"]);
+    let home = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("selene.zip"), b"tampered").unwrap();
+
+    // selene's archive is refused and luau-lsp's is missing: both are said.
+    let error = chain.install_offline(home.path(), dir.path()).unwrap_err();
+    let lines: Vec<&str> = error.lines().collect();
+    assert_eq!(
+        lines[0],
+        format!("{} lacks luau-lsp.zip", dir.path().display())
+    );
+    assert!(
+        lines[1].contains("refused selene") && lines[1].contains("SHA-256"),
+        "{error}"
+    );
+    assert_eq!(lines.len(), 2, "{error}");
+}
+
+#[test]
 fn a_tampered_luau_lsp_archive_offline_is_a_line_and_the_configs_are_written() {
     let chain = offline_chain(&["luau-analyze", "luau-lsp", "selene", "stylua"]);
     let home = tempfile::tempdir().unwrap();
@@ -815,21 +836,34 @@ fn a_probe_that_does_not_finish_fails_and_is_killed() {
         "{:?}",
         start.elapsed()
     );
+}
 
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::System::Diagnostics::Debug::{
-            GetErrorMode, SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX,
-        };
-        // SAFETY: reads this process's error mode.
-        let mode = unsafe { GetErrorMode() };
-        assert_ne!(
-            mode & SEM_FAILCRITICALERRORS,
-            0,
-            "the loader may show a dialog"
-        );
-        assert_ne!(mode & SEM_NOGPFAULTERRORBOX, 0, "a crash may show a dialog");
-    }
+#[cfg(windows)]
+#[test]
+fn error_dialogs_are_off_only_while_a_tool_is_started() {
+    use windows_sys::Win32::System::Diagnostics::Debug::{
+        GetErrorMode, SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX,
+    };
+    let _only = ERROR_MODE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // SAFETY: reads this process's error mode.
+    let before = unsafe { GetErrorMode() };
+    // SAFETY: as above.
+    let during = dialogs_off_while(|| unsafe { GetErrorMode() });
+    // SAFETY: as above.
+    let after = unsafe { GetErrorMode() };
+    assert_ne!(
+        during & SEM_FAILCRITICALERRORS,
+        0,
+        "the loader may show a dialog"
+    );
+    assert_ne!(
+        during & SEM_NOGPFAULTERRORBOX,
+        0,
+        "a crash may show a dialog"
+    );
+    assert_eq!(after, before, "the process keeps its own error mode");
 }
 
 #[test]
