@@ -192,6 +192,9 @@ struct State {
     relaunch_told: bool,
     /// The mode the running `claude` was launched in.
     launched_mode: Option<String>,
+    /// A launch looks for its program, off the lock (see
+    /// [`Session::start`]); `Some(true)` once the user stopped it then.
+    starting: Option<bool>,
     /// The mode was chosen (config, user, plugin) or Claude reported it:
     /// every launch passes it. Until then Claude starts in its own
     /// settings' mode.
@@ -287,6 +290,7 @@ impl Session {
             relaunch: false,
             relaunch_told: false,
             launched_mode: None,
+            starting: None,
             mode_known: mode.is_some(),
             version: 0,
             life: Life::Awake,
@@ -826,7 +830,14 @@ impl Session {
         let mut state = self.state();
         match state.claude.as_mut() {
             Some(claude) => claude.interrupt(),
-            None => Ok(()),
+            // A launch still looking for its program: it stops there, and
+            // its message is not sent.
+            None => {
+                if state.starting.is_some() {
+                    state.starting = Some(true);
+                }
+                Ok(())
+            }
         }
     }
 
@@ -905,31 +916,25 @@ impl Session {
     /// reads the disk (the folder's file and trust, Volta's project, the
     /// program on PATH) runs off the session's lock, so a slow drive never
     /// holds its events or the snapshots other threads take of it.
-    fn start<'a>(&'a self, state: MutexGuard<'a, State>) -> io::Result<MutexGuard<'a, State>> {
+    fn start<'a>(&'a self, mut state: MutexGuard<'a, State>) -> io::Result<MutexGuard<'a, State>> {
         let inputs = state.env_inputs();
         let trust = state.trust.clone();
+        state.starting = Some(false);
         drop(state);
-        let cwd = inputs.cwd.clone();
-        let folder = inputs.folder();
-        let env = inputs.launch(&folder);
-        let mut launch = Launch {
-            project_settings: trust.as_ref().is_none_or(|(h7_home, claude_dir)| {
-                crate::home::trusted(h7_home, &cwd)
-                    || !crate::home::brings_claude_config(claude_dir, &cwd)
-            }),
-            hooks: (trust.as_ref()).is_some_and(|(h7_home, _)| crate::home::hooks_enabled(h7_home)),
-            env: env.clone(),
-            cwd,
-            ..Launch::default()
-        };
-        // Not found: the error says why, and the spawn is not tried (it
-        // would look again, with the session's lock held).
-        launch.program = self.inner.backend.program_for(&launch)?;
+        let found = self.find_program(inputs, trust);
         let mut state = self.state();
+        let stopped = state.starting.take() == Some(true);
+        let (mut launch, env, folder) = found?;
         if state.life == Life::Closed {
             return Err(io::Error::new(
                 io::ErrorKind::NotConnected,
                 "the session is closed",
+            ));
+        }
+        if stopped {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "stopped before Claude started: the message was not sent",
             ));
         }
         launch.resume = (state.fork.as_ref().map(|(chat, _)| chat.clone()))
@@ -955,6 +960,34 @@ impl Session {
         let inner = Arc::downgrade(&self.inner);
         thread::spawn(move || pump(inner, generation, events));
         Ok(state)
+    }
+
+    /// What a launch needs from the disk (see [`Session::start`]): its
+    /// launch with its program, its environment and its folder's file.
+    fn find_program(
+        &self,
+        inputs: EnvInputs,
+        trust: Option<(PathBuf, PathBuf)>,
+    ) -> io::Result<(Launch, crate::env::Changes, crate::env::Folder)> {
+        let cwd = inputs.cwd.clone();
+        let folder = inputs.folder();
+        let env = inputs.launch(&folder);
+        let mut launch = Launch {
+            project_settings: trust.as_ref().is_none_or(|(h7_home, claude_dir)| {
+                crate::home::trusted(h7_home, &cwd)
+                    || !crate::home::brings_claude_config(claude_dir, &cwd)
+            }),
+            hooks: (trust.as_ref()).is_some_and(|(h7_home, _)| crate::home::hooks_enabled(h7_home)),
+            env: env.clone(),
+            cwd,
+            ..Launch::default()
+        };
+        // A PATH folder on a drive that does not answer (chaos tests).
+        crate::testkit::fault("launch.lookup")?;
+        // Not found: the error says why, and the spawn is not tried (it
+        // would look again, with the session's lock held).
+        launch.program = self.inner.backend.program_for(&launch)?;
+        Ok((launch, env, folder))
     }
 
     fn state(&self) -> MutexGuard<'_, State> {

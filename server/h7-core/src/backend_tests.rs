@@ -368,6 +368,49 @@ fn a_slow_program_lookup_never_holds_the_session() {
     );
 }
 
+#[test]
+fn a_stop_while_the_program_is_looked_up_stops_the_launch() {
+    let fake = FakeBackend::new("fake").with_reply(Reply::Echo);
+    let (entered, looking) = std::sync::mpsc::channel();
+    let (release, gate) = std::sync::mpsc::channel();
+    let backend = SlowLookup {
+        fake: fake.clone(),
+        entered: std::sync::Mutex::new(entered),
+        gate: std::sync::Mutex::new(gate),
+    };
+    let session = Session::on(
+        Arc::new(backend),
+        PathBuf::from("."),
+        None,
+        None,
+        None,
+        Vec::new(),
+        0,
+    );
+    let sending = {
+        let session = session.clone();
+        std::thread::spawn(move || session.send("hi"))
+    };
+    looking
+        .recv_timeout(Duration::from_secs(5))
+        .expect("it looks");
+    session.interrupt().unwrap();
+    release.send(()).unwrap();
+    let sent = sending.join().unwrap();
+    assert_eq!(
+        sent.map_err(|e| e.kind()),
+        Err(std::io::ErrorKind::Interrupted)
+    );
+    assert!(fake.handles().is_empty(), "no claude started");
+    assert!(!session.status().busy);
+    // The next message launches as usual.
+    release.send(()).unwrap();
+    let events = session.subscribe();
+    session.send("again").unwrap();
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    assert_eq!(fake.handles().len(), 1);
+}
+
 /// A fake whose program is not on the launch's PATH.
 struct NoProgram(FakeBackend);
 

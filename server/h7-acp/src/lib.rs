@@ -11,7 +11,7 @@ pub mod map;
 
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader, Read};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
@@ -50,27 +50,29 @@ enum Args {
 }
 
 /// The Gemini CLI's flag, read once from each install's `--help` in each
-/// environment (threads from different shells may run different ones, and
-/// a shim may pick a version by its environment).
+/// environment and folder (threads from different shells may run
+/// different ones, and a shim may pick a version by its environment or
+/// its folder).
 #[derive(Debug, Default)]
 struct Flags {
-    /// By install (its file, links resolved) and environment.
-    probed: Mutex<BTreeMap<(PathBuf, Env), Vec<String>>>,
-    /// By the program a launch found ([`Backend::program_for`]) and its
-    /// environment: what the spawn reads, with no disk access or probe
-    /// under the session's lock.
-    found: Mutex<BTreeMap<(PathBuf, Env), Vec<String>>>,
+    /// By install (its file, links resolved), environment and the folder
+    /// `--help` ran in.
+    probed: Mutex<BTreeMap<(PathBuf, Env, PathBuf), Vec<String>>>,
+    /// By the program a launch found ([`Backend::program_for`]), its
+    /// environment and its folder: what the spawn reads, with no disk
+    /// access or probe under the session's lock.
+    found: Mutex<BTreeMap<(PathBuf, Env, PathBuf), Vec<String>>>,
 }
 
 impl Flags {
-    /// The flag install `file` (`program`) answers with in `env`: asked
-    /// once.
-    fn of(&self, file: PathBuf, program: &std::path::Path, env: &Env) -> Vec<String> {
-        let key = (file, env.clone());
+    /// The flag install `file` (`program`) answers with in `env`, run in
+    /// folder `dir`: asked once.
+    fn of(&self, file: PathBuf, program: &std::path::Path, env: &Env, dir: &Path) -> Vec<String> {
+        let key = (file, env.clone(), dir.to_path_buf());
         if let Some(args) = self.probed.lock().ok().and_then(|c| c.get(&key).cloned()) {
             return args;
         }
-        let help = help(program, env).unwrap_or_default();
+        let help = help(program, env, dir).unwrap_or_default();
         let args = vec![gemini_flag(&help).to_string()];
         if let Ok(mut probed) = self.probed.lock() {
             probed.insert(key, args.clone());
@@ -139,14 +141,19 @@ impl AcpBackend {
             // Not found: the launch fails before it needs any.
             return vec![gemini_flag("").to_string()];
         };
-        flags.of(self.file_in(env), &program, &self.with_own(env))
+        let dir = std::env::temp_dir();
+        flags.of(self.file_in(env), &program, &self.with_own(env), &dir)
     }
 
     /// The arguments for `launch`: those [`Backend::program_for`] read for
     /// the program it found, else (no lookup ran) read now.
     fn launch_args(&self, launch: &Launch) -> Vec<String> {
         if let (Args::Gemini(flags), Some(program)) = (&self.args, &launch.program) {
-            let key = (program.clone(), self.with_own(&launch.env));
+            let key = (
+                program.clone(),
+                self.with_own(&launch.env),
+                help_folder(launch),
+            );
             if let Some(args) = flags.found.lock().ok().and_then(|f| f.get(&key).cloned()) {
                 return args;
             }
@@ -238,15 +245,27 @@ fn gemini_flag(help: &str) -> &'static str {
     }
 }
 
-/// What `program --help` prints in a launch's environment `env`, or
-/// `None` if it cannot be run or does not answer in time.
-fn help(program: &std::path::Path, env: &Env) -> Option<String> {
+/// Where a launch asks `--help`: its folder, where a shim (asdf, mise)
+/// picks a version by it, only when the agent may run there at all (see
+/// [`Backend::spawn`]); else the temp folder, so an untrusted folder's
+/// files never run.
+fn help_folder(launch: &Launch) -> PathBuf {
+    match launch.project_settings {
+        true => launch.cwd.clone(),
+        false => std::env::temp_dir(),
+    }
+}
+
+/// What `program --help` prints in a launch's environment `env`, run in
+/// folder `dir`, or `None` if it cannot be run or does not answer in
+/// time.
+fn help(program: &std::path::Path, env: &Env, dir: &Path) -> Option<String> {
     let mut command = Command::new(program);
     h7_backend::proc::set_env(&mut command, env);
     command
         .arg("--help")
         .env("BROWSER", "none")
-        .current_dir(std::env::temp_dir())
+        .current_dir(dir)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -303,7 +322,10 @@ impl Backend for AcpBackend {
 
     fn probe(&self) -> Probe {
         let program = self.program_in(&Env::new());
-        match program.ok().and_then(|p| help(&p, &Env::new())) {
+        match program
+            .ok()
+            .and_then(|p| help(&p, &Env::new(), &std::env::temp_dir()))
+        {
             Some(_) => Probe {
                 available: true,
                 version: None,
@@ -327,9 +349,10 @@ impl Backend for AcpBackend {
         let program = h7_backend::proc::program_on(&self.program, &env, &launch.cwd)?;
         if let Args::Gemini(flags) = &self.args {
             let file = std::fs::canonicalize(&program).unwrap_or_else(|_| program.clone());
-            let args = flags.of(file, &program, &env);
+            let dir = help_folder(launch);
+            let args = flags.of(file, &program, &env, &dir);
             if let Ok(mut found) = flags.found.lock() {
-                found.insert((program.clone(), env), args);
+                found.insert((program.clone(), env, dir), args);
             }
         }
         Ok(Some(program))
@@ -600,6 +623,46 @@ mod tests {
         assert_eq!(gemini.launch_args(&launch), ["--experimental-acp"]);
         let command = gemini.command(&launch.env, launch.program.as_deref());
         assert_eq!(command.unwrap().get_program(), file.as_os_str());
+    }
+
+    #[test]
+    fn one_gemini_shim_is_asked_again_in_another_trusted_folder() {
+        // A shim that picks a version by its folder (asdf, mise).
+        let dir = std::env::temp_dir().join(format!("h7-acp-folders-{}", std::process::id()));
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        if cfg!(windows) {
+            std::fs::write(bin.join("gemini.cmd"), "@type flag.txt\r\n").unwrap();
+        } else {
+            let file = bin.join("gemini");
+            std::fs::write(&file, "#!/bin/sh\ncat flag.txt\n").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+        let (old, new) = (dir.join("old"), dir.join("new"));
+        for (d, flag) in [(&old, "--experimental-acp"), (&new, "--acp")] {
+            std::fs::create_dir_all(d).unwrap();
+            std::fs::write(d.join("flag.txt"), flag).unwrap();
+        }
+        let gemini = AcpBackend::gemini(None);
+        let launch_in = |cwd: &Path, trusted: bool| {
+            let mut launch = Launch {
+                cwd: cwd.to_path_buf(),
+                project_settings: trusted,
+                env: Env::from([("PATH".to_string(), Some(bin.to_string_lossy().into_owned()))]),
+                ..Launch::default()
+            };
+            launch.program = gemini.program_for(&launch).unwrap();
+            gemini.launch_args(&launch)
+        };
+        assert_eq!(launch_in(&old, true), ["--experimental-acp"]);
+        assert_eq!(launch_in(&new, true), ["--acp"]);
+        // An untrusted folder: `--help` runs elsewhere, never in it.
+        assert_eq!(launch_in(&old, false), ["--acp"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

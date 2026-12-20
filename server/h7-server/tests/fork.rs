@@ -249,6 +249,8 @@ async fn whether_claude_forks_at_a_message_is_asked_in_each_folder() {
     let old = server.folder("old", "resume.jsonl");
     let new = server.folder("new", "resume.jsonl");
     fs::write(new.join("fake-claude.fork-at"), "").unwrap();
+    // `--help` runs in a folder only once it is trusted.
+    trust(&server, &[&old, &new]);
     let other = "11111111-1111-1111-1111-111111111111";
     stored_chat(&server, &old, CHAT);
     stored_chat(&server, &new, other);
@@ -269,6 +271,68 @@ async fn whether_claude_forks_at_a_message_is_asked_in_each_folder() {
     let second = opened["session"]["session_id"].clone();
     let forked = fork_at(&mut a, &second, &new).await;
     assert!(forked.starts_with('s'), "{forked}");
+}
+
+/// Trusts folders `dirs`.
+fn trust(server: &Server, dirs: &[&Path]) {
+    let folders: Vec<String> = dirs.iter().map(|d| h7_core::folder_key(d)).collect();
+    let trusted = json!({"version": 1, "folders": folders});
+    fs::write(server.home.join("trusted.json"), trusted.to_string()).unwrap();
+}
+
+#[tokio::test]
+async fn claude_help_never_runs_in_an_untrusted_folder() {
+    // The folder's own file would make this claude fork at a message: in
+    // a folder not trusted, `--help` runs elsewhere, so it is not read.
+    let server = Server::start();
+    let scripts = server.home.join("scripts");
+    fs::create_dir_all(&scripts).unwrap();
+    fs::write(scripts.join("forker.luau"), FORKER).unwrap();
+    let dir = server.folder("chat", "resume.jsonl");
+    fs::write(dir.join("fake-claude.fork-at"), "").unwrap();
+    stored_chat(&server, &dir, CHAT);
+    let mut a = server.client().await;
+    until_loaded(&mut a, &dir).await;
+    let opened = a
+        .request(json!({"type":"session.open","chat_id":CHAT,"cwd":dir}))
+        .await
+        .unwrap();
+    let parent = opened["session"]["session_id"].clone();
+    let refused = fork_at(&mut a, &parent, &dir).await;
+    assert!(refused.contains("cannot fork at a message"), "{refused}");
+}
+
+#[tokio::test]
+async fn what_claude_can_do_is_asked_again_once_its_folder_changes() {
+    // The same claude file, environment and folder: a shim whose project
+    // file changes picks another version.
+    let server = Server::start();
+    let scripts = server.home.join("scripts");
+    fs::create_dir_all(&scripts).unwrap();
+    fs::write(scripts.join("forker.luau"), FORKER).unwrap();
+    let dir = server.folder("chat", "resume.jsonl");
+    trust(&server, &[&dir]);
+    stored_chat(&server, &dir, CHAT);
+    let mut a = server.client().await;
+    until_loaded(&mut a, &dir).await;
+    let opened = a
+        .request(json!({"type":"session.open","chat_id":CHAT,"cwd":dir}))
+        .await
+        .unwrap();
+    let parent = opened["session"]["session_id"].clone();
+    let refused = fork_at(&mut a, &parent, &dir).await;
+    assert!(refused.contains("cannot fork at a message"), "{refused}");
+    fs::write(dir.join("fake-claude.fork-at"), "").unwrap();
+    // Each refusal asks again, off the plugin's thread.
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let forked = fork_at(&mut a, &parent, &dir).await;
+        if forked.starts_with('s') {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{forked}");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
 }
 
 #[tokio::test]

@@ -619,6 +619,10 @@ pub fn help_has_in(
 ) -> bool {
     let mut command = Command::new(program);
     h7_backend::proc::set_env(&mut command, env);
+    // A `.cmd` shim's `cmd` never runs a `node` from the folder itself.
+    if cfg!(windows) {
+        command.env("NoDefaultCurrentDirectoryInExePath", "1");
+    }
     command
         .arg("--help")
         .current_dir(cwd)

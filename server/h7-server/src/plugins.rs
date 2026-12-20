@@ -779,6 +779,10 @@ fn history_access(grants: &Grants, core: &Arc<Core>, hub: &Weak<Hub>, at: &At) -
     }
 }
 
+/// How long `h7.agents.start` waits for its session's launch before it
+/// answers: a launch past it goes on off the plugins' thread.
+const LAUNCH_WAIT: Duration = Duration::from_secs(2);
+
 /// How plugins of a runtime start background sessions
 /// (`h7.agents.start`): once the user let the plugin (`agents` under
 /// `[plugins.allowed]`; H7's defaults may). The session opens in its
@@ -838,13 +842,36 @@ fn agents_access(grants: &Grants, hub: &Weak<Hub>, at: &At) -> AgentsAccess {
             log::write(format!(
                 "session {id}: started in the background by {plugin}"
             ));
-            // It never started: no row is left behind for it.
-            if let Err(e) = session.send(&start.prompt) {
-                log::write(format!("session {id}: could not start ({e}), closed"));
-                hub.close(&id);
-                return Err(e.to_string());
+            // Its launch looks for `claude` on its PATH (a folder on a drive
+            // that does not answer can take long) off the plugins' thread,
+            // which waits for it at most `LAUNCH_WAIT`. It never started:
+            // no row is left behind for it.
+            let (tx, rx) = std::sync::mpsc::channel();
+            let (prompt, launching) = (start.prompt.clone(), id.clone());
+            let weak = Arc::downgrade(&hub);
+            let spawned = thread::Builder::new()
+                .name("h7-agent-start".into())
+                .spawn(move || {
+                    let sent = session.send(&prompt).map_err(|e| e.to_string());
+                    if let Err(e) = &sent {
+                        log::write(format!(
+                            "session {launching}: could not start ({e}), closed"
+                        ));
+                        if let Some(hub) = weak.upgrade() {
+                            hub.close(&launching);
+                        }
+                    }
+                    let _ = tx.send(sent);
+                });
+            if let Err(e) = spawned {
+                return Err(format!("cannot start a session: {e}"));
             }
-            Ok(id)
+            match rx.recv_timeout(LAUNCH_WAIT) {
+                Ok(Err(e)) => Err(e),
+                // Started, or still starting: a launch that fails later
+                // closes it, and the plugin hears `background_ended`.
+                Ok(Ok(())) | Err(_) => Ok(id),
+            }
         }
     };
     AgentsAccess {

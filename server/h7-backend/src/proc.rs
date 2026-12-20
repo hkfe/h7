@@ -80,8 +80,8 @@ pub fn program_on(
     };
     let path = path_of(env).unwrap_or_default();
     let cwd = std::path::absolute(cwd).unwrap_or_else(|_| cwd.to_path_buf());
-    let path = from_folder(&path, &cwd);
-    find(name, cfg!(windows), &path).ok_or_else(|| {
+    let dirs = from_folder(&path, &cwd);
+    find_in(name, cfg!(windows), dirs).ok_or_else(|| {
         std::io::Error::new(
             std::io::ErrorKind::NotFound,
             format!(
@@ -92,20 +92,21 @@ pub fn program_on(
     })
 }
 
-/// `path` with its relative folders made absolute from `cwd`, the folder
-/// a program runs in, as the system's own lookup takes them (on Unix an
-/// empty one is `cwd` itself; Windows skips it). For [`find`], which
-/// skips relative folders.
-pub fn from_folder(path: &std::ffi::OsStr, cwd: &std::path::Path) -> OsString {
-    let dirs = (std::env::split_paths(path))
+/// The folders of `path`, its relative ones made absolute from `cwd`, the
+/// folder a program runs in, as the system's own lookup takes them (on
+/// Unix an empty one is `cwd` itself; Windows skips it). For [`find_in`],
+/// which skips relative folders. A list, not a PATH: `cwd` may hold the
+/// PATH separator (`:` in a Unix folder name).
+pub fn from_folder(path: &std::ffi::OsStr, cwd: &std::path::Path) -> Vec<PathBuf> {
+    (std::env::split_paths(path))
         .filter(|d| !(cfg!(windows) && d.as_os_str().is_empty()))
         .map(|d| match (d.as_os_str().is_empty(), d.is_absolute()) {
             // `cwd.join("")` would add a trailing separator.
             (true, _) => cwd.to_path_buf(),
             (false, true) => d,
             (false, false) => cwd.join(d),
-        });
-    std::env::join_paths(dirs).unwrap_or_else(|_| path.to_os_string())
+        })
+        .collect()
 }
 
 /// Where `name` is on `path`, walked in order, as the system would run
@@ -115,6 +116,15 @@ pub fn from_folder(path: &std::ffi::OsStr, cwd: &std::path::Path) -> OsString {
 /// (`claude.exe`); elsewhere the first with an executable `name`. Only
 /// absolute folders count (see [`from_folder`]).
 pub fn find(name: &str, windows: bool, path: &std::ffi::OsStr) -> Option<PathBuf> {
+    find_in(name, windows, std::env::split_paths(path))
+}
+
+/// [`find`], in folders `dirs`.
+pub fn find_in(
+    name: &str,
+    windows: bool,
+    dirs: impl IntoIterator<Item = PathBuf>,
+) -> Option<PathBuf> {
     let names: Vec<String> = if windows && std::path::Path::new(name).extension().is_some() {
         vec![name.to_string()]
     } else if windows {
@@ -122,7 +132,7 @@ pub fn find(name: &str, windows: bool, path: &std::ffi::OsStr) -> Option<PathBuf
     } else {
         vec![name.to_string()]
     };
-    (std::env::split_paths(path))
+    (dirs.into_iter())
         .filter(|d| d.is_absolute())
         .flat_map(|d| names.iter().map(move |n| d.join(n)).collect::<Vec<_>>())
         .find(|file| file.is_file() && (windows || executable(file)))
@@ -219,18 +229,35 @@ mod tests {
         let cwd = std::path::absolute("work").unwrap();
         let usr = std::path::absolute("/usr/bin").unwrap();
         let path = std::env::join_paths([PathBuf::from("node_modules/.bin"), usr.clone()]).unwrap();
-        let want = std::env::join_paths([cwd.join("node_modules/.bin"), usr.clone()]).unwrap();
+        let want = vec![cwd.join("node_modules/.bin"), usr.clone()];
         assert_eq!(from_folder(&path, &cwd), want);
         // An empty folder: the launch folder on Unix; Windows skips it.
         let path = std::env::join_paths([PathBuf::new(), usr.clone()]).unwrap();
         let want = match cfg!(windows) {
-            true => std::env::join_paths([usr]).unwrap(),
-            false => std::env::join_paths([cwd, usr]).unwrap(),
+            true => vec![usr],
+            false => vec![cwd, usr],
         };
         assert_eq!(
             from_folder(&path, &std::path::absolute("work").unwrap()),
             want
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_relative_path_folder_is_found_from_a_folder_with_a_colon() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("h7-colon-{}", std::process::id()));
+        let cwd = dir.join("a:b");
+        let bin = cwd.join("node_modules/.bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("claude"), "").unwrap();
+        std::fs::set_permissions(bin.join("claude"), std::fs::Permissions::from_mode(0o755))
+            .unwrap();
+        let env = BTreeMap::from([("PATH".to_string(), Some("node_modules/.bin".to_string()))]);
+        let found = program_on(std::path::Path::new("claude"), &env, &cwd).unwrap();
+        assert_eq!(found, bin.join("claude"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]
