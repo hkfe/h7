@@ -274,10 +274,10 @@ impl std::io::Write for SizeLimit {
 }
 
 /// Whether `schema` uses the 2020-12 keywords correctly, at every depth.
-/// Keywords not in 2020-12 or older drafts are left alone. Each `$ref` and
-/// `$dynamicRef` must point at a part of the schema that was checked as a
-/// schema (see [`Walk::resolve`]), and following refs must always move
-/// into the instance: see [`acyclic`].
+/// Keywords not in 2020-12 or older drafts are left alone. Each `$ref`,
+/// `$dynamicRef` and `$recursiveRef` must point at a part of the schema
+/// that was checked as a schema (see [`Walk::resolve`]), and following refs
+/// must always move into the instance: see [`acyclic`].
 fn schema_ok(schema: &Value) -> bool {
     let mut walk = Walk::default();
     if !walk.schema(schema, "", 0) {
@@ -302,7 +302,7 @@ struct Walk {
     schemas: HashSet<String>,
     /// Anchor name to the pointer of the schema that declares it.
     anchors: HashMap<String, String>,
-    /// `(where, ref)` for each `$ref` and `$dynamicRef`.
+    /// `(where, ref)` for each `$ref`, `$dynamicRef` and `$recursiveRef`.
     refs: Vec<(String, String)>,
     /// `(from, to)`: `from` applies `to` to the same instance, through
     /// `allOf`, `anyOf`, `oneOf`, `not`, `if`, `then`, `else`,
@@ -376,7 +376,9 @@ impl Walk {
                     })
                 }),
                 "enum" => value.is_array(),
-                "$ref" | "$dynamicRef" => value.as_str().is_some_and(|r| {
+                // `$recursiveRef` (2019-09) resolves like `$ref`: with no
+                // nested `$id` there is one resource, so it lands on `#`.
+                "$ref" | "$dynamicRef" | "$recursiveRef" => value.as_str().is_some_and(|r| {
                     self.refs.push((at.to_owned(), r.to_owned()));
                     true
                 }),
@@ -400,7 +402,7 @@ impl Walk {
                 }
                 "title" | "description" | "pattern" | "format" | "$schema" | "$comment"
                 | "contentEncoding" | "contentMediaType" => value.is_string(),
-                "readOnly" | "writeOnly" | "deprecated" => value.is_boolean(),
+                "readOnly" | "writeOnly" | "deprecated" | "$recursiveAnchor" => value.is_boolean(),
                 "examples" => value.is_array(),
                 "$vocabulary" => value
                     .as_object()
@@ -727,6 +729,8 @@ mod tests {
             json!({"type": "object", "$defs": {"a": {"not": {"$ref": "#/$defs/a"}}}}),
             json!({"type": "object", "$defs": {"a": {"$anchor": "a", "if": {"$ref": "#a"}}}}),
             json!({"type": "object", "dependentSchemas": {"x": {"$ref": "#"}}}),
+            json!({"type": "object", "$schema": "https://json-schema.org/draft/2019-09/schema", "$recursiveRef": "#"}),
+            json!({"type": "object", "$recursiveAnchor": "yes"}),
             // Identifiers 2020-12 refuses.
             json!({"type": "object", "$defs": {"a": {"$anchor": ""}}}),
             json!({"type": "object", "$defs": {"a": {"$anchor": "a/b"}}}),
@@ -763,6 +767,7 @@ mod tests {
                 "q": {"$ref": "#/$defs/a%20b"},
                 "r": {"$ref": "#name"},
                 "self": {"$ref": "#"},
+                "rec": {"$recursiveRef": "#", "$recursiveAnchor": true},
                 "any": {"$ref": "#/properties/p"},
                 "tree": {"$ref": "#/$defs/tree"},
             },
