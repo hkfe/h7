@@ -24,10 +24,17 @@ export const PICKER_ROWS = 8
 const DIM: Style = { fg: "dim" }
 const ACCENT: Style = { fg: "accent" }
 
-/** One folder however it is spelled: `C:/repo/` is `C:\repo`. */
-export function sameFolder(a: string, b: string): boolean {
-  const spell = (folder: string) => folder.replace(/[\\/]+/g, "/").replace(/\/$/, "").toLowerCase()
-  return spell(a) === spell(b)
+/**
+ * One folder however it is spelled: on Windows `C:/repo/` is `C:\repo`; on
+ * Unix only `/` separates and case counts. No folder is none.
+ */
+export function sameFolder(a: string, b: string, windows = process.platform === "win32"): boolean {
+  const spell = (folder: string) => {
+    const slashed = windows ? folder.replace(/[\\/]+/g, "/").toLowerCase() : folder.replace(/\/+/g, "/")
+    // A root keeps its separator: `/` is not no folder.
+    return /^([a-z]:)?\/$/i.test(slashed) ? slashed : slashed.replace(/\/$/, "")
+  }
+  return a !== "" && b !== "" && spell(a) === spell(b)
 }
 
 /** The picker box, `columns` wide, showing at most `rows` entries. */

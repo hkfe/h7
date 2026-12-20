@@ -132,6 +132,68 @@ async fn a_folder_with_dot_dot_is_spelled_as_the_folder_itself() {
     );
 }
 
+const HERE_STARTER: &str = r#"--! permissions: agents
+h7.command("bg", "Start", function(args, ctx)
+  h7.agents.start({ prompt = "fix it", name = "dispatch #9" },
+    function(result, ctx)
+      ctx.notify(result.session_id or ("no: " .. result.error))
+    end)
+end)"#;
+
+// With no `cwd`, the folder was the chat's joined with "", which ends in a
+// separator on Windows: its project key had a trailing `-`, so the folder's
+// stored chats were not found from the background session.
+#[tokio::test]
+async fn a_background_session_with_no_cwd_finds_its_folders_chats() {
+    let server = Server::start();
+    let (mut client, _) = with_starter(&server, HERE_STARTER).await;
+    let here = server.folder("here", "tool.jsonl");
+    let project = server
+        .claude_dir()
+        .join("projects")
+        .join(support::project_key(&here));
+    fs::create_dir_all(&project).unwrap();
+    let user = json!({"type":"user","message":{"role":"user","content":"earlier question"},
+                      "cwd":here,"sessionId":"chat-1"});
+    fs::write(project.join("chat-1.jsonl"), format!("{user}\n")).unwrap();
+    let opened = client
+        .request(json!({"type":"session.open","cwd":here}))
+        .await
+        .unwrap();
+    let chat = opened["session"]["session_id"].clone();
+    let run = json!({"type":"command.run","session_id":chat,"cwd":here,"name":"bg","args":""});
+    client.request(run).await.unwrap();
+    let id = notice(&mut client).await;
+    assert!(id.starts_with('s'), "{id}");
+    let list = client
+        .request(json!({"type":"sessions.list"}))
+        .await
+        .unwrap();
+    let cwd = list["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["session_id"] == id.as_str())
+        .map(|s| s["cwd"].clone())
+        .expect("the background session is listed");
+    assert_eq!(
+        cwd, opened["session"]["cwd"],
+        "spelled as the chat's folder"
+    );
+    // The lists a window shows for that session look its folder up as given.
+    let chats = client
+        .request(json!({"type":"chats.list","cwd":cwd,"scope":"here"}))
+        .await
+        .unwrap();
+    let ids: Vec<&Value> = chats["chats"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| &c["id"])
+        .collect();
+    assert!(ids.contains(&&json!("chat-1")), "{chats}");
+}
+
 /// A path without a trailing separator, for comparing.
 fn dunce(value: &Value) -> String {
     value

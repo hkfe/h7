@@ -862,10 +862,12 @@ fn folder_at(path: &Path) -> Result<PathBuf, String> {
 
 /// `path` without `.` and `..` parts, naming the same folder as the
 /// filesystem resolves it. Windows takes `..` off the part before it
-/// whatever that part is, and resolves a drive-relative `C:..`.
+/// whatever that part is, and resolves a drive-relative `C:..`. A trailing
+/// separator goes too: `C:\repo\` would be another project key.
 #[cfg(windows)]
 fn tidy(path: &Path) -> PathBuf {
-    std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
+    let full = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    full.components().collect()
 }
 
 /// `path` without `.` and `..` parts, naming the same folder as the
@@ -2907,6 +2909,9 @@ mod tests {
             folder_at(&a.join("repo").join(".")).unwrap(),
             a.join("repo")
         );
+        // `repo` joined with an empty `cwd` ends in a separator.
+        let trailing = folder_at(&a.join("repo").join("")).unwrap();
+        assert_eq!(trailing.as_os_str(), a.join("repo").as_os_str());
         // A missing folder before `..` is no folder (Windows drops it unseen).
         #[cfg(unix)]
         assert_eq!(folder_at(&a.join("x").join("..").join("repo")).ok(), None);

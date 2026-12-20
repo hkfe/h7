@@ -269,6 +269,8 @@ export class App {
   private typedAt = Number.NEGATIVE_INFINITY
   /** When the composer came back in front after a card or a popup. */
   private inputFrom = Number.NEGATIVE_INFINITY
+  /** Chat lists asked for by Ctrl+R that have not come back yet. */
+  private chatsAsked = 0
   /** The key being handled came while the guard held. */
   private held = false
   /** A clipboard image is being read; messages taken from the input so far. */
@@ -971,13 +973,19 @@ export class App {
     const rejoin = before?.session_id === session.session_id
     const kept = new Map<string, Card>(rejoin ? this.cards.map((card) => [cardId(card), card] as const) : [])
     this.session = session
-    // The chat picker was ranked and labelled for the chat left; a
-    // plugin's pick waiting behind it still opens, titled for the chat now
-    // shown. The composer is shared: Enter waits before it sends there.
-    if (!rejoin && this.picker?.kind === "chats") {
-      this.closePicker()
+    // The chat picker was ranked and labelled for the chat left, open or
+    // still on its way; a plugin's pick waiting behind it still opens,
+    // titled for the chat now shown. The composer is shared: keys held for
+    // the picker are dropped, and Enter waits before it sends there.
+    if (!rejoin && (this.picker?.kind === "chats" || this.chatsAsked > 0)) {
+      if (this.picker?.kind === "chats") {
+        this.closePicker()
+        this.burst.flush()
+      }
       this.inputFrom = this.now()
     }
+    // A pick shown for the chat left is named for it.
+    if (!rejoin && this.picker?.kind === "pick") this.picker = this.titled(this.picker)
     this.gone.delete(session.session_id)
     this.keepRecord(session)
     this.cards = []
@@ -1035,7 +1043,8 @@ export class App {
       this.recentSelected = undefined
       this.changed()
     } catch {
-      // No list: the home screen shows none.
+      // No list: the home screen shows none. A failure after a switch is
+      // the chat left's, and says nothing either.
     }
   }
 
@@ -1361,6 +1370,7 @@ export class App {
 
   async openChatPicker() {
     const sessionId = this.session?.session_id
+    this.chatsAsked++
     try {
       const { chats } = await this.server.request({ type: "chats.list", cwd: this.here(), scope: "all" })
       // A reply after a switch is ranked for the folder left.
@@ -1369,7 +1379,11 @@ export class App {
       if (this.picker?.kind === "pick") this.picks.unshift(this.picker)
       this.picker = { kind: "chats", picker: chatPicker(chats) }
     } catch (error) {
+      // A failure after a switch is the chat left's: the one shown gets no notice.
+      if (this.session?.session_id !== sessionId) return
       this.fail("could not list chats", error)
+    } finally {
+      this.chatsAsked--
     }
     this.changed()
   }

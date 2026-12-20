@@ -5,7 +5,7 @@ import { Picker, ago, chatPicker } from "../src/state/picker"
 import { Questions } from "../src/state/questions"
 import { box } from "../src/ui/box"
 import { questionBox } from "../src/ui/cards"
-import { pickerBox } from "../src/ui/picker"
+import { pickerBox, sameFolder } from "../src/ui/picker"
 import { plain, span, width } from "../src/view/text"
 
 const chat = (id: string, title: string): Chat => ({ id, title, cwd: "/work/demo", updated_at: Date.now(), pinned: false })
@@ -108,13 +108,25 @@ test("a consent question too wide for the border is shown in full at 80 columns"
   expect(body.indexOf(title)).toBeLessThan(body.indexOf("1. Allow"))
 })
 
-test("a chat in the shown folder is `here`, however its folder is spelled", () => {
+test.if(process.platform === "win32")("a chat in the shown folder is `here`, however its folder is spelled", () => {
   const at = (cwd: string): Chat => ({ id: cwd, title: cwd, cwd, updated_at: 0, pinned: false })
   const chats = [at("C:\\code\\repo.worktrees\\feat-x"), at("C:\\code\\repo.worktrees\\feat-x\\"), at("C:\\code\\feat-y")]
   const state = { kind: "chats" as const, picker: chatPicker(chats) }
   const rows = pickerBox(state, "C:/code/repo.worktrees/feat-x", 80, 0).map((row) => plain(row))
   const folders = rows.slice(1, 4).map((row) => row.slice(2, -2).trimEnd().split(/\s{2,}/).at(-2))
   expect(folders).toEqual(["here", "here", "feat-y"])
+})
+
+test("folders are the same as each system spells them", () => {
+  expect(sameFolder("C:\\code\\repo\\", "c:/code/repo", true)).toBe(true)
+  expect(sameFolder("C:\\", "c:/", true)).toBe(true)
+  expect(sameFolder("/work/a/", "/work/a", false)).toBe(true)
+  // On Unix a backslash is part of a name, case counts, and `/` is a folder.
+  expect(sameFolder("/work/a\\b", "/work/a/b", false)).toBe(false)
+  expect(sameFolder("/Work/a", "/work/a", false)).toBe(false)
+  expect(sameFolder("/", "", false)).toBe(false)
+  expect(sameFolder("/", "/", false)).toBe(true)
+  expect(sameFolder("", "", false)).toBe(false)
 })
 
 test("a box title wider than the border is cut, not dropped", () => {
