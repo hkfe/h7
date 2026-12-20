@@ -15,9 +15,10 @@ Dispatch, GitHub Actions and dependency updaters; GitHub's Copilot agent
 is one) counts as an agent's too, and so does one with a commit whose
 GitHub author is such a bot account, or whose git author has a known
 agent's address (codex@openai.com). Dispatch pull requests are left
-alone. Commits already on staging, master or v2 (checked on their own
-pull requests) and commits by those non-agent bots (the release commit)
-are not checked. Release (release/vX.Y.Z into master), back-merge
+alone, and so is the Dispatch agent's fallback from a fork (by its
+branch, title and run markers). Commits already on staging, master or
+v2 (checked on their own pull requests) and commits by those non-agent
+bots (the release commit) are not checked. Release (release/vX.Y.Z into master), back-merge
 (back-merge/vX.Y.Z into staging) and sync pull requests (from staging, master
 or v2) are checked on their other commits only, not their description.
 Branch names count only on branches of this repo, not a fork's.
@@ -104,6 +105,9 @@ QUOTE = re.compile(r"(?: {0,3}>[ \t]?)*")
 THEMATIC = re.compile(r"^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$")
 INDENTED = re.compile(r"^( {4}|\t)")
 HEADING = re.compile(r"^ {0,3}#{1,6}([ \t]|$)")
+# A Setext heading's underline (after a paragraph line; "---" is a
+# thematic break otherwise).
+SETEXT = re.compile(r"^ {0,3}(=+|-+)[ \t]*$")
 # A closing fence: at most 3 spaces of indent (past a list item's), then only the fence.
 CLOSING = re.compile(r"^( *)(`{3,}|~{3,})[ \t]*$")
 # Git drops a commit message from this line on (`git commit -v`).
@@ -125,6 +129,8 @@ LONG_LIVED = ("staging", "master", "v2")
 SPACE = " \t\n\r"
 # A Dispatch branch (.github/scripts/dispatch_bot.py).
 DISPATCH = re.compile(r"\Adispatch/([0-9]{1,9})\Z")
+# The run markers of a Dispatch pull request's body (plugin-registry/dispatch/prompt.luau).
+DISPATCH_RUN = ("<!-- h7-dispatch-run -->", "<!-- /h7-dispatch-run -->")
 
 
 def is_trailer(line: str) -> bool:
@@ -287,8 +293,9 @@ def visible(text: str) -> str:
     lines of a paragraph too. In a list item, indents count from the item's
     content. In a blockquote, fences and `<pre>` blocks count, and a
     comment, fence or `<pre>` block opened there ends with it; a lazy line
-    of a quoted paragraph is shown quoted. An escaped tag ("\\<pre>") opens
-    nothing. Each line of
+    of a quoted paragraph (in a list item too) is shown quoted. An escaped
+    tag ("\\<pre>") and a tag in inline code open nothing, nor does one
+    inside a line whose end tag never comes. Each line of
     `text` stays a line (blank when hidden)."""
     kept: list[str] = []
     fence = ""
@@ -299,17 +306,27 @@ def visible(text: str) -> str:
     list_indent = 0
     code = False
     opens_code = True
+    # Whether the last line was a paragraph's (a Setext underline may follow).
+    paragraph = False
     comment = False
     # The blockquote depth each open block started at.
     comment_depth = raw_depth = fence_depth = 0
     # The blockquote depth of the quoted paragraph the last line went on
-    # (0: none): a line that only goes on with it is quoted too (lazy).
-    quoted = 0
+    # (0: none), and the column its first ">" is at: a line that only goes
+    # on with it is quoted too (lazy).
+    quoted = quoted_at = 0
     lines = (text or "").replace("\r\n", "\n").split("\n")
+    # The lines with their inline code (over lines of a paragraph too) as
+    # x's: tags are read there, so a tag in code opens nothing.
+    masked_lines = masked_paragraphs(lines)
     for index, line in enumerate(lines):
+        mline = masked_lines[index]
         if quoted and lazy(line, quoted) and not (comment or raw_count or fence):
-            line = "> " * quoted + line
+            at = min(quoted_at, len(line) - len(line.lstrip(" ")))
+            line = line[:at] + "> " * quoted + line[at:]
+            mline = mline[:at] + "> " * quoted + mline[at:]
         quoted = 0
+        after_paragraph, paragraph = paragraph, False
         indent = len(line) - len(line.lstrip(" "))
         markers = QUOTE.match(line).group(0)
         depth, inner = markers.count(">"), line[len(markers) :]
@@ -351,10 +368,10 @@ def visible(text: str) -> str:
                 list_indent = 0
             if depth:
                 # A blockquote's own lists and indented code are not followed.
-                base, rest = 0, inner
+                base, rest, mrest = 0, inner, mline[len(markers) :]
             else:
                 base = list_indent if line.strip() else 0
-                rest = line[base:]
+                rest, mrest = line[base:], mline[base:]
                 item = LIST_ITEM.match(rest)
                 if item and not THEMATIC.match(rest):
                     list_indent = base + item.end()
@@ -371,9 +388,10 @@ def visible(text: str) -> str:
                 opens_code = False
                 kept.append("")
                 continue
-            opened = RAW_HTML.match(escapes_masked(rest))
+            opened = RAW_HTML.match(escapes_masked(mrest))
+            # (Such a block runs to its end tag or the end of the text.)
             if opened:
-                raw_tag, raw_count = raw_state(rest[opened.start(1) - 1 :], "", 0)
+                raw_tag, raw_count = raw_state(mrest[opened.start(1) - 1 :], "", 0)
                 raw_depth = depth
                 opens_code = True
                 kept.append("")
@@ -383,19 +401,35 @@ def visible(text: str) -> str:
         # Inline code quotes text: it attributes nothing.
         line = CODE_SPAN.sub(mask_code, line)
         # A quoting tag inside a line ("Example: <pre>") hides the line and
-        # what follows up to its end tag; a comment opened in it is its text.
-        opened = next((m for m in RAW_TAG.finditer(escapes_masked(line)) if not m.group(1)), None)
+        # what follows up to its end tag; a comment opened in it is its
+        # text. With no end tag after it, it is text ("Escape <script> tags").
+        tags = CODE_SPAN.sub(mask_code, uncommented(mline, paragraph_after(masked_lines, index))[0])
+        opened = next((
+            m for m in RAW_TAG.finditer(escapes_masked(tags))
+            if not m.group(1) and raw_closes(tags[m.start() :], lines[index + 1 :], depth)
+        ), None)
         if opened:
-            raw_tag, raw_count = raw_state(line[opened.start() :], "", 0)
+            raw_tag, raw_count = raw_state(tags[opened.start() :], "", 0)
             raw_depth = depth
             comment = False
             opens_code = True
             kept.append("")
             continue
         kept.append(line)
-        opens_code = not line.strip() or bool(HEADING.match(line))
+        # Indented code may start after a blank line, a heading or a thematic break.
+        opens_code = (
+            not line.strip() or bool(HEADING.match(line)) or bool(THEMATIC.match(line))
+            or (after_paragraph and bool(SETEXT.match(line)))
+        )
+        paragraph = not opens_code
         if depth and inner.strip() and not HEADING.match(inner):
-            quoted = depth
+            quoted, quoted_at = depth, indent
+        elif not depth and list_indent and line.strip():
+            # A blockquote in a list item ("- > quoted").
+            content = line[list_indent:]
+            nested = QUOTE.match(content).group(0)
+            if nested.count(">") and content[len(nested) :].strip() and not HEADING.match(content[len(nested) :]):
+                quoted, quoted_at = nested.count(">"), list_indent
     return "\n".join(masked_paragraphs(kept))
 
 
@@ -429,6 +463,20 @@ def raw_state(text: str, tag: str, count: int) -> tuple[str, int]:
         elif name == tag:
             count += -1 if m.group(1) else 1
     return tag, count
+
+
+def raw_closes(text: str, following: list[str], depth: int) -> bool:
+    """Whether the quoting tag that opens `text` ends: at its end tag in
+    `text` or in the lines `following` it (read as `visible` reads them),
+    or with the blockquote `depth` deep it is in."""
+    tag, count = raw_state(text, "", 0)
+    for line in following:
+        if not count:
+            break
+        if QUOTE.match(line).group(0).count(">") < depth:
+            return True
+        tag, count = raw_state(line, tag, count)
+    return not count
 
 
 def paragraph_after(lines: list[str], index: int) -> list[str]:
@@ -573,7 +621,19 @@ def same_repo(pr: dict) -> bool:
 
 
 def is_dispatch(pr: dict) -> bool:
-    return (same_repo(pr) and bool(DISPATCH.match(pr["head"]["ref"]))) or pr["user"]["login"] == "h7-dispatch[bot]"
+    """A pull request the Dispatch bot opened, one on a dispatch/<n> branch
+    of this repo, or the Dispatch agent's fallback from a fork: on
+    dispatch/<n>, titled "[Dispatch #<n>]", with the run markers."""
+    if pr["user"]["login"] == "h7-dispatch[bot]":
+        return True
+    branch = DISPATCH.match(pr["head"]["ref"])
+    if not branch:
+        return False
+    if same_repo(pr):
+        return True
+    body = pr.get("body") or ""
+    title = pr.get("title") or ""
+    return title.startswith(f"[Dispatch #{branch.group(1)}]") and all(marker in body for marker in DISPATCH_RUN)
 
 
 def is_release(pr: dict) -> bool:
@@ -608,6 +668,8 @@ def warnings(
         found.append(f"Only {len(commits)} of {total} commits could be read; the rest are not checked.")
     # A sync or release description is not an agent's.
     body = "" if is_integration(pr) else visible(pr.get("body") or "")
+    # Read like a commit message: a folded co-author line counts.
+    body_text, body_fold = unfolded(body), folded_lines(body)
     own = [
         c for c in commits
         if len(c.get("parents", [])) <= 1 and c.get("sha") not in inherited and not is_not_agent_bot(c)
@@ -617,8 +679,11 @@ def warnings(
     # folded into another trailer is still shown, though git sees none.
     texts = [unfolded(m) for m in messages]
     folds = [folded_lines(m) for m in messages]
+    # A line quoted in a commit's code block ("```") marks nothing.
+    shown = [visible(m) for m in messages]
+    marks = [body_text, body_fold, *(unfolded(m) for m in shown), *(folded_lines(m) for m in shown)]
     bot_commit = any(is_agent_user(c.get("author")) or is_agent_email(c) for c in own)
-    if not is_agent_account(pr) and not bot_commit and not any(is_agent_text(t) for t in [body, *texts, *folds]):
+    if not is_agent_account(pr) and not bot_commit and not any(is_agent_text(t) for t in marks):
         return found
     for c, message, text, fold in zip(own, messages, texts, folds):
         name = f"Commit {c['sha'][:7]} ({message.splitlines()[0] if message else ''})"
@@ -637,11 +702,11 @@ def warnings(
         return found
     if not body_has_trailer(body):
         found.append(f"The pull request description has no h7-agent trailer. End it with: {TRAILER}")
-    for line in malformed(body):
+    for line in dict.fromkeys(malformed(body_text) + malformed(body_fold)):
         found.append(f"The pull request description has a malformed h7-agent line: {line}. Use exactly: {TRAILER}")
-    if has_other_attribution(body):
+    if has_other_attribution(body_text) or has_other_attribution(body_fold):
         found.append("The pull request description carries another assistant's attribution. Remove it: the h7-agent line is the only one.")
-    for line in other_co_authors(body):
+    for line in dict.fromkeys(other_co_authors(body_text) + other_co_authors(body_fold)):
         found.append(f"The pull request description has another co-author line: {line}. It carries only the h7-agent line.")
     return found
 

@@ -231,6 +231,24 @@ class ChangelogFromLabelsTest(unittest.TestCase):
         lazy = "Summary.\n\n> Example footer:\n" + trailer + "\n\n## Changelog\n- Real change"
         self.assertEqual(release.changelog_lines(lazy), ["Real change"])
 
+    def test_tags_in_prose_or_code_hide_no_changelog_text(self):
+        trailer = "Co-authored-by: h7-agent[bot] <371237253+h7-agent[bot]@users.noreply.github.com>"
+        # A tag with no end tag after it, or in inline code, is text: the
+        # next heading ends the section and the trailer is seen.
+        for bullet in (
+            "Escape <script> tags in output.",
+            "<kbd>Enter</kbd> inserts `<pre>`.",
+            "Typing `a\n  <pre>` works.",
+        ):
+            body = "## Changelog\n\n- " + bullet + "\n\n## Tests\n\nran\n\n" + trailer + "\n\n- Bot note\n"
+            self.assertEqual(release.changelog_lines(body), [bullet.replace("\n  ", " ")], bullet)
+
+    def test_a_quoted_trailer_before_the_section_ends_nothing(self):
+        trailer = "Co-authored-by: h7-agent[bot] <371237253+h7-agent[bot]@users.noreply.github.com>"
+        # Indented code after a Setext heading, and a lazy line of a quote in a list item.
+        for quote in ("Example\n=======\n    " + trailer, "- > quoted\n  " + trailer):
+            self.assertEqual(release.changelog_lines(quote + "\n\n## Changelog\n\nNone.\n"), [], quote)
+
     def test_the_trailer_matches_the_co_author_check(self):
         text = (ROOT / ".github" / "scripts" / "coauthor_check.py").read_text(encoding="utf-8")
         self.assertIn(f'TRAILER = "{release.TRAILER}"', text)

@@ -445,6 +445,38 @@ class TrailerTest(unittest.TestCase):
         # Closed on its own line, it hides nothing after it.
         self.assertTrue(check.body_has_trailer("<details><pre>x</pre></details>\n\n" + TRAILER))
 
+    def test_a_tag_in_prose_without_an_end_tag_hides_nothing(self):
+        for body in ("- Escape <script> tags in output.\n\n## Tests\n\nran\n\n" + TRAILER,
+                     "Fix <textarea> focus.\n" + TRAILER):
+            self.assertTrue(check.body_has_trailer(body), body)
+            self.assertEqual(check.warnings(pr(body), [commit("One\n\n" + TRAILER)]), [])
+        # A later tag on the line that ends still hides.
+        self.assertFalse(check.body_has_trailer("Escape <script> and <pre>\n" + TRAILER + "\n</pre>\n"))
+
+    def test_a_tag_in_inline_code_hides_nothing(self):
+        for body in ("- <kbd>Enter</kbd> inserts `<pre>`.\n\n## Tests\n\nran\n\n" + TRAILER,
+                     "- Typing `a\n  <pre>` works.\n\n" + TRAILER,
+                     "Use `x\n<script>` here.\n" + TRAILER + "\n</script>\n"):
+            self.assertTrue(check.body_has_trailer(body), body)
+            self.assertEqual(check.warnings(pr(body), [commit("One\n\n" + TRAILER)]), [])
+
+    def test_indented_code_after_a_setext_heading_is_not_visible(self):
+        for underline in ("=======", "-------"):
+            body = "Example\n" + underline + "\n    " + TRAILER
+            self.assertFalse(check.body_has_trailer(body), underline)
+            found = check.warnings(pr(body), [commit("One\n\n" + TRAILER)])
+            self.assertEqual(len(found), 1, found)
+            self.assertIn("description has no h7-agent trailer", found[0])
+        # After a blank line, "===" is a paragraph: an indented line goes on with it.
+        self.assertTrue(check.body_has_trailer("Intro\n\n===\n    " + TRAILER))
+
+    def test_a_lazy_quote_line_in_a_list_item_is_quoted(self):
+        for body in ("- > quoted\n  " + TRAILER, "- > quoted\n" + TRAILER, "1. > > quoted\n   " + TRAILER):
+            self.assertFalse(check.body_has_trailer(body), body)
+            self.assertEqual(len(check.warnings(pr(body), [commit("One\n\n" + TRAILER)])), 1, body)
+        # After a blank line, it is the item's own text.
+        self.assertTrue(check.body_has_trailer("- > quoted\n\n  " + TRAILER))
+
 
 class WarningsTest(unittest.TestCase):
     def test_a_human_pr_gets_no_warning(self):
@@ -545,6 +577,18 @@ class WarningsTest(unittest.TestCase):
             self.assertIn("description has no h7-agent trailer", found[0])
             # The same branch in this repo is an integration one.
             self.assertEqual(check.warnings(pr("Body", branch=branch, base=base), signed), [], branch)
+
+    def test_the_dispatch_fork_fallback_is_not_checked(self):
+        # The Dispatch agent opens its pull request from a fork when it may not push here.
+        body = "Fixes #5\n\n## Debug\n\n<!-- h7-dispatch-run -->\nrun\n<!-- /h7-dispatch-run -->\n"
+        codex = [commit("[Dispatch #5] Fix\n\n" + body, email="codex@openai.com")]
+        fork = dict(pr(body, branch="dispatch/5", author="someone", repo="someone/h7"), title="[Dispatch #5] Fix")
+        self.assertEqual(check.warnings(fork, codex), [])
+        # Its title, its branch and both markers must say so.
+        for changed in (dict(fork, title="[Dispatch #6] Fix"), dict(fork, title="Fix"),
+                        dict(fork, body=body.replace("<!-- /h7-dispatch-run -->", "")),
+                        dict(fork, head={"ref": "dispatch/x", "repo": {"full_name": "someone/h7"}})):
+            self.assertEqual(len(check.warnings(changed, codex)), 2, changed)
 
     def test_only_issue_branches_are_dispatch(self):
         commits = [commit("Fix\n\nCo-Authored-By: Claude <noreply@anthropic.com>")]
@@ -677,6 +721,26 @@ class WarningsTest(unittest.TestCase):
         found = check.warnings(pr("Body\n\n" + TRAILER), [commit("One\n\nSigned-off-by: x\n  " + bob + "\n" + TRAILER)])
         self.assertEqual(len(found), 1, found)
         self.assertIn("another co-author line: " + bob, found[0])
+
+    def test_a_folded_co_author_line_in_the_description_marks_and_warns(self):
+        folded = "Body\n\nCo-authored-by:\n  h7-agent[bot] <371237253+h7-agent[bot]@users.noreply.github.com>\n"
+        for body in (folded, folded.replace("\n", "\r\n")):
+            found = check.warnings(pr(body), [commit("Fix")])
+            self.assertEqual(len(found), 2, found)
+            self.assertIn("has no h7-agent trailer", found[0])
+            self.assertIn("description has no h7-agent trailer", found[1])
+        claude = "Body\n\nCo-authored-by:\n  Claude <noreply@anthropic.com>\n\n" + TRAILER
+        found = check.warnings(pr(claude), [commit("Fix\n\n" + TRAILER)])
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("description carries another assistant's attribution", found[0])
+
+    def test_a_fenced_trailer_in_a_human_commit_does_not_mark(self):
+        documented = "Document the trailer\n\nAgents end with:\n\n```\n" + TRAILER + "\n```\n"
+        self.assertEqual(check.warnings(pr("Body"), [commit(documented)]), [])
+        claude = "Document it\n\n```\nCo-Authored-By: Claude <noreply@anthropic.com>\n```\n"
+        self.assertEqual(check.warnings(pr("Body"), [commit(claude)]), [])
+        # Outside the fence it marks.
+        self.assertNotEqual(check.warnings(pr("Body"), [commit("Fix\n\n" + TRAILER + "\n\nMore")]), [])
 
     def test_a_folded_trailer_gets_no_warning(self):
         folded = "One\n\nCo-authored-by:\n  h7-agent[bot] <371237253+h7-agent[bot]@users.noreply.github.com>"
@@ -860,6 +924,40 @@ class MainTest(unittest.TestCase):
         # A compare that fails leaves the cut list, and says so.
         code, out, _ = self.run_main([(0, json.dumps(data)), (0, json.dumps([listed])), (1, "")])
         self.assertIn("Only 1 of 2 commits", out)
+
+    def test_every_compare_page_is_read(self):
+        head = "4" * 40
+        data = dict(pr("Body\n\n" + TRAILER), commits=4)
+        data["head"]["sha"] = head
+        signed, new = commit("One\n\n" + TRAILER, "1" * 40), commit("Two, no line", "2" * 40)
+        inherited, last = commit("Three, no line", "3" * 40), commit("Four\n\n" + TRAILER, head)
+        # The commits endpoint is cut; the compare comes in two pages.
+        full = [{"ahead_by": 4, "commits": [signed, new]}, {"ahead_by": 4, "commits": [inherited, last]}]
+        # Master has the third commit: it is missing from the second page of that compare.
+        master = [{"ahead_by": 3, "commits": [signed]}, {"ahead_by": 3, "commits": [new, last]}]
+        code, out, calls = self.run_main([
+            (0, json.dumps(data)), (0, json.dumps([[signed]])), (0, json.dumps(full)),
+            (0, json.dumps(master)), (1, ""),
+        ])
+        self.assertEqual([c[0][-1].split("...")[0] for c in calls[2:]], [
+            "repos/hkfe/h7/compare/staging", "repos/hkfe/h7/compare/master", "repos/hkfe/h7/compare/v2",
+        ])
+        self.assertIn("2222222", out)
+        self.assertNotIn("3333333", out)
+        self.assertNotIn("Only", out)
+        self.assertEqual(out.count("::warning"), 1, out)
+        # Pages that together hold fewer commits than ahead_by: that compare is not used.
+        short = [{"ahead_by": 4, "commits": [signed]}, {"ahead_by": 4, "commits": [new, last]}]
+        code, out, _ = self.run_main([(0, json.dumps(data)), (0, json.dumps([[signed]])), (0, json.dumps(short))])
+        self.assertIn("Only 1 of 4 commits", out)
+        master_short = [{"ahead_by": 4, "commits": [signed]}, {"ahead_by": 4, "commits": [new, last]}]
+        code, out, _ = self.run_main([
+            (0, json.dumps(data)), (0, json.dumps([[signed]])), (0, json.dumps(full)),
+            (0, json.dumps(master_short)), (1, ""),
+        ])
+        # Nothing is exempted: the third commit is warned on too.
+        self.assertIn("2222222", out)
+        self.assertIn("3333333", out)
 
     def test_empty_output_is_a_warning_not_a_crash(self):
         code, out, _ = self.run_main([(0, "")])
