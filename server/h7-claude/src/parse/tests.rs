@@ -821,16 +821,69 @@ fn a_rejection_without_its_window_uses_the_one_rejected_window() {
     let seen = limits(parser.line(&rate_limit_with("rejected", info)));
     assert!(seen[0].limited);
     assert_eq!(seen[0].resets_at_ms, Some(1_797_000_000_000));
-    // Two rejected windows: which one binds is not clear.
+    // Two rejected windows: both must reset, so the later reset counts,
+    // never the top-level one.
     let mut parser = Parser::new();
-    let both = json!({"resetsAt": null, "rateLimitType": null, "overageStatus": "rejected",
-    "unifiedWindows": {
-        "five_hour": {"utilization": 1.0, "resetsAt": 1796593800, "status": "rejected"},
-        "seven_day": {"utilization": 1.0, "resetsAt": 1797000000, "status": "rejected"},
+    let both = json!({"resetsAt": LATER - 7200, "rateLimitType": null,
+    "overageStatus": "rejected", "unifiedWindows": {
+        "five_hour": {"utilization": 1.0, "resetsAt": LATER - 3600, "status": "rejected"},
+        "seven_day": {"utilization": 1.0, "resetsAt": LATER, "status": "rejected"},
     }});
     let seen = limits(parser.line(&rate_limit_with("rejected", both)));
     assert!(seen[0].limited);
+    assert_eq!(seen[0].resets_at_ms, Some(LATER * 1000));
+}
+
+#[test]
+fn a_late_overage_rejection_brings_its_reset() {
+    let mut parser = Parser::new();
+    let rejected = json!({"overageStatus": "rejected", "rateLimitType": null});
+    let seen = limits(parser.line(&bare(rejected)));
     assert_eq!(seen[0].resets_at_ms, None);
+    // No status; extra usage is the window, shown rejected by its own status.
+    let update = json!({"type": "rate_limit_event", "rate_limit_info": {
+        "rateLimitType": "overage", "overageStatus": "rejected", "overageResetsAt": LATER}});
+    let seen = limits(parser.line(&update.to_string()));
+    assert!(seen[0].limited);
+    assert_eq!(seen[0].resets_at_ms, Some(LATER * 1000));
+}
+
+#[test]
+fn a_late_rejected_window_counts_whatever_window_is_named() {
+    let mut parser = Parser::new();
+    let rejected = json!({"overageStatus": "rejected", "rateLimitType": null});
+    let seen = limits(parser.line(&bare(rejected)));
+    assert_eq!(seen[0].resets_at_ms, None);
+    // No status; the named five-hour window is allowed, the weekly rejected.
+    let update = json!({"type": "rate_limit_event", "rate_limit_info": {
+        "rateLimitType": "five_hour", "resetsAt": LATER - 3600, "unifiedWindows": {
+            "five_hour": {"status": "allowed", "resetsAt": LATER - 3600},
+            "seven_day": {"status": "rejected", "resetsAt": LATER}}}});
+    let seen = limits(parser.line(&update.to_string()));
+    assert!(seen[0].limited);
+    assert_eq!(seen[0].resets_at_ms, Some(LATER * 1000));
+}
+
+#[test]
+fn a_use_from_before_the_window_rolled_over_is_cleared() {
+    let mut parser = Parser::new();
+    // The five-hour window is full; its reset has passed.
+    let full = json!({"resetsAt": 1, "unifiedWindows": {
+        "five_hour": {"utilization": 1.0, "resetsAt": 1, "status": "allowed"}}});
+    let seen = limits(parser.line(&rate_limit_with("allowed", full)));
+    assert_eq!(seen[0].session, Some(1.0));
+    // A new reset, no use: the old use is stale.
+    let next = json!({"resetsAt": LATER, "unifiedWindows": null});
+    let seen = limits(parser.line(&rate_limit_with("allowed", next)));
+    assert_eq!(seen[0].session, None);
+    // A reset still ahead keeps the use.
+    let mut parser = Parser::new();
+    let full = json!({"resetsAt": LATER, "unifiedWindows": {
+        "five_hour": {"utilization": 1.0, "resetsAt": LATER, "status": "allowed"}}});
+    parser.line(&rate_limit_with("allowed", full));
+    let next = json!({"resetsAt": LATER, "unifiedWindows": {"seven_day": {"utilization": 0.5}}});
+    let seen = limits(parser.line(&rate_limit_with("allowed", next)));
+    assert_eq!((seen[0].session, seen[0].weekly), (Some(1.0), Some(0.5)));
 }
 
 #[test]
