@@ -324,3 +324,60 @@ fn the_editor_settings_point_luau_lsp_at_the_homes_types() {
     let luaurc: serde_json::Value = serde_json::from_slice(luaurc).unwrap();
     assert_eq!(luaurc["languageMode"], "strict");
 }
+
+#[test]
+fn fix_with_stylua_missing_warns_once() {
+    let root = tempfile::tempdir().unwrap();
+    let home = home(root.path());
+    let dir = new::create("demo", root.path(), Features::default(), &home).unwrap();
+    let fake = Fake {
+        missing: vec!["stylua"],
+        ..Fake::default()
+    };
+    let checked = check::check(&dir, &home, &fake, true);
+    let style: Vec<String> = (checked.problems.iter())
+        .filter(|p| p.code.as_str() == "h7/style")
+        .map(|p| p.to_string())
+        .collect();
+    assert_eq!(style.len(), 1, "{style:#?}");
+
+    // The same for a missing stylua.toml.
+    fs::remove_file(home.join("tools").join("stylua.toml")).unwrap();
+    let checked = check::check(&dir, &home, &Fake::default(), true);
+    let style = (checked.problems.iter())
+        .filter(|p| p.code.as_str() == "h7/style")
+        .count();
+    assert_eq!(style, 1);
+}
+
+#[test]
+fn the_newest_installed_version_wins_by_number() {
+    assert_eq!(
+        check::folder_version("stylua", "stylua-0.20.0-windows-x86_64-ab12"),
+        Some(vec![0, 20, 0])
+    );
+    assert_eq!(
+        check::folder_version("luau", "luau-lsp-1.71.0-linux-x86_64-ab"),
+        None
+    );
+    assert_eq!(check::folder_version("stylua", "stylua.toml"), None);
+
+    let root = tempfile::tempdir().unwrap();
+    let tools = root.path().join("tools");
+    let exe = format!("stylua{}", std::env::consts::EXE_SUFFIX);
+    for folder in [
+        "stylua-0.9.0-x-aa",
+        "stylua-0.20.0-x-bb",
+        "stylua-0.10.0-x-cc",
+    ] {
+        fs::create_dir_all(tools.join(folder)).unwrap();
+        fs::write(tools.join(folder).join(&exe), "").unwrap();
+    }
+    let installed = check::Installed {
+        home: root.path().to_path_buf(),
+    };
+    assert_eq!(
+        installed.find("stylua"),
+        Some(tools.join("stylua-0.20.0-x-bb").join(&exe))
+    );
+}

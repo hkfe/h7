@@ -1,0 +1,141 @@
+//! Strict mode (spec §13.2): every `src/*.luau` and `tests/*.spec.luau`
+//! starts with `--!strict`, no file turns it off later with `--!nonstrict`
+//! or `--!nocheck`, and a `.luaurc` sets no other `languageMode`. The
+//! plugin does not choose how strictly its types are checked.
+
+use std::path::Path;
+use std::sync::OnceLock;
+
+use regex_lite::Regex;
+
+use super::layout;
+use crate::Manifest;
+use crate::problem::Problem;
+
+/// Every strict-mode problem of the plugin folder `dir`.
+pub(crate) fn check(dir: &Path, m: &Manifest) -> Vec<Problem> {
+    let mut out = Vec::new();
+    let mut files = luau(dir, "src", |n| layout::module_name(n));
+    files.extend(luau(dir, "tests", |n| n.ends_with(".spec.luau")));
+    for (rel, path) in files {
+        // A file that is not UTF-8 is reported by the layout check (src/)
+        // or the tools (tests/).
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        out.extend(file(&m.name, &rel, &text));
+    }
+    if let Some(p) = luaurc(&m.name, dir) {
+        out.push(p);
+    }
+    out
+}
+
+/// The problems of one file's text; `rel` names it.
+fn file(plugin: &str, rel: &str, text: &str) -> Vec<Problem> {
+    let mut out = Vec::new();
+    let first = text
+        .trim_start_matches('\u{feff}')
+        .lines()
+        .next()
+        .unwrap_or("");
+    if first.trim_end() != "--!strict" {
+        out.push(at(
+            plugin,
+            rel,
+            1,
+            format!("{rel} does not start with --!strict; every plugin file is strict"),
+        ));
+    }
+    for (i, line) in text.lines().enumerate() {
+        let line = line.trim_start_matches('\u{feff}').trim_end();
+        if let Some(mode) = ["--!nonstrict", "--!nocheck"]
+            .into_iter()
+            .find(|m| line.starts_with(m))
+        {
+            out.push(at(
+                plugin,
+                rel,
+                i + 1,
+                format!("{mode} turns strict mode off; every plugin file is strict"),
+            ));
+        }
+    }
+    out
+}
+
+fn at(plugin: &str, rel: &str, line: usize, message: String) -> Problem {
+    let mut p = Problem::core(plugin, "types", message);
+    p.at = Some((rel.to_string(), u32::try_from(line).unwrap_or(u32::MAX), 1));
+    p
+}
+
+/// A problem when `.luaurc` sets a `languageMode` other than `strict`.
+fn luaurc(plugin: &str, dir: &Path) -> Option<Problem> {
+    static MODE: OnceLock<Option<Regex>> = OnceLock::new();
+    let path = dir.join(".luaurc");
+    if !std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
+        return None;
+    }
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    let mode = MODE
+        .get_or_init(|| Regex::new(r#""languageMode"\s*:\s*"([^"]*)""#).ok())
+        .as_ref()?;
+    let bad: Vec<&str> = mode
+        .captures_iter(&text)
+        .filter_map(|c| c.get(1))
+        .map(|g| g.as_str())
+        .filter(|v| *v != "strict")
+        .collect();
+    let first = bad.first()?;
+    Some(
+        Problem::core(
+            plugin,
+            "types",
+            format!(".luaurc sets languageMode \"{first}\"; a plugin's languageMode is \"strict\""),
+        )
+        .with_key(vec![".luaurc".into(), "languageMode".into()]),
+    )
+}
+
+/// The plain files in `dir/<sub>` whose names `keep` accepts, up to the
+/// largest source size, sorted: `(relative path, path)`.
+fn luau(dir: &Path, sub: &str, keep: impl Fn(&str) -> bool) -> Vec<(String, std::path::PathBuf)> {
+    let folder = dir.join(sub);
+    // A linked folder is a layout problem; never read through it.
+    if !std::fs::symlink_metadata(&folder).is_ok_and(|m| m.is_dir()) {
+        return Vec::new();
+    }
+    let Ok(entries) = std::fs::read_dir(&folder) else {
+        return Vec::new();
+    };
+    let mut out: Vec<_> = entries
+        .flatten()
+        .filter(|e| {
+            std::fs::symlink_metadata(e.path())
+                .is_ok_and(|m| m.is_file() && m.len() <= layout::MAX_SOURCE)
+        })
+        .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
+        .filter(|(name, _)| keep(name))
+        .map(|(name, path)| (format!("{sub}/{name}"), path))
+        .collect();
+    out.sort();
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::file;
+
+    #[test]
+    fn a_file_is_strict_only_from_its_first_line_on() {
+        assert!(file("p", "src/a.luau", "--!strict\nlocal x = 1\n").is_empty());
+        assert!(file("p", "src/a.luau", "\u{feff}--!strict\r\n").is_empty());
+        for text in ["", "local x = 1\n", "-- hi\n--!strict\n", "--!nocheck\n"] {
+            assert!(!file("p", "src/a.luau", text).is_empty(), "{text:?}");
+        }
+        let later = file("p", "src/a.luau", "--!strict\n--!nonstrict\n");
+        assert_eq!(later.len(), 1);
+        assert_eq!(later[0].at.as_ref().map(|a| a.1), Some(2));
+    }
+}

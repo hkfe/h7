@@ -9,7 +9,7 @@ import json
 import os
 import sys
 
-from . import core, scaffold, templates
+from . import core, scaffold
 
 USAGE = """\
 h7 plugin <command> [options]
@@ -52,9 +52,9 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--ref")
     p.add_argument("--force", action="store_true")
     p.add_argument("--purge", action="store_true")
-    p.add_argument("--template", choices=templates.TEMPLATES, default="minimal")
-    p.add_argument("--dir", default=".")
-    p.add_argument("--editor", choices=["vscode"])
+    p.add_argument("--with", dest="features")
+    p.add_argument("--dir")
+    p.add_argument("--fix", action="store_true")
     p.add_argument("--dev", action="store_true")
     p.add_argument("-h", "--help", action="store_true")
     return p
@@ -94,25 +94,30 @@ def commands(args, env: dict[str, str]) -> tuple[int, list[str]]:
     """Runs one command; what the registry has to say (such as which ref it
     read) comes first."""
     # Local projects don't depend on the installed plugins or their lockfile.
+    server = env.get("H7_SERVER")
     if args.command == "new":
-        if len(args.names) != 1:
-            return 2, [
-                "usage: h7 plugin new <name> [--template minimal|ui|hook] [--dir PATH] [--editor vscode]"
-            ]
-        folder = scaffold.new(args.names[0], args.dir, args.template, args.editor)
-        return 0, [f"created {folder}"]
+        if len(args.names) != 1 or args.fix:
+            return 2, ["usage: h7 plugin new <name> [--with ui,tools,storage] [--dir PATH]"]
+        forward = ["plugin", "new", *args.names]
+        if args.features is not None:
+            forward += ["--with", args.features]
+        if args.dir is not None:
+            forward += ["--dir", args.dir]
+        return scaffold.run_server(server, "new", forward)
     if args.command == "check":
-        options = args.dir != "." or args.editor or args.template != "minimal"
-        if options:
-            return 2, ["usage: h7 plugin check [path...]"]
-        return scaffold.run_server(env.get("H7_SERVER"), "check", args.names or ["."])
+        if args.dir is not None or args.features is not None:
+            return 2, ["usage: h7 plugin check [--fix] [path...]"]
+        paths = scaffold.as_paths(args.names or ["."])
+        if args.fix:
+            return scaffold.run_server(server, "check", ["plugin", "check", "--fix", *paths])
+        return scaffold.run_server(server, "check", ["plugin-check", *paths])
     if args.command in ("test", "types"):
-        options = args.dir != "." or args.editor or args.template != "minimal"
+        options = args.dir is not None or args.features is not None or args.fix
         if len(args.names) > 1 or options:
             return 2, [f"usage: h7 plugin {args.command} [path]"]
         path = args.names[0] if args.names else "."
         if args.command == "test":
-            return scaffold.run_tests(env.get("H7_SERVER"), path)
+            return scaffold.run_tests(server, path)
         target = scaffold.copy_types(core.h7_home(env), path)
         return 0, [f"copied {target}"]
 

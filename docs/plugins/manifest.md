@@ -14,9 +14,11 @@ It reads the manifest, the folder's name and a lazy plugin's `init.luau`,
 and never runs the plugin's code. It prints `ok <folder>` for a clean one
 and exits 1 if any folder has an error.
 
-For a schema-3 plugin it also checks the fixed layout, the H7 lints and
-the docs (the README names every command, action and setting; the
-CHANGELOG has a heading for the version), then runs the Luau tools from
+For a schema-3 plugin it also checks the fixed layout, the H7 lints,
+strict mode (every `src/*.luau` and `tests/*.spec.luau` starts with
+`--!strict`, none turns it off, and a `.luaurc` sets no other
+`languageMode`) and the docs (the README names every command, action and
+setting; the CHANGELOG has a heading for the version), then runs the Luau tools from
 `<home>/tools`: types (`luau-lsp analyze` with H7's type bundle), style
 (StyLua) and lint (selene). A tool that is not installed is skipped with
 a warning. `--fix` formats the code with StyLua first.

@@ -1523,14 +1523,6 @@ class RegistrySchema2Test(Base):
             code = registry_script.main(["check"], self.w.root)
         return code, err.getvalue()
 
-    def test_scaffolded_plugins_pass_the_manifest_and_registry_checks(self):
-        self.w.build()
-        for template in ("minimal", "ui", "hook"):
-            self.ok("new", f"my-{template}", "--template", template, "--dir", str(self.w.registry),
-                    "--editor", "vscode")
-        self.w.build()
-        self.assertEqual(self.check(), (0, ""))
-
     def test_a_mixed_tree_builds_and_index_json_is_unchanged(self):
         self.w.plugin("sparkle", requires=["motion"])
         self.w.build()

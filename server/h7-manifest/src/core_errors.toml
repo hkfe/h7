@@ -184,8 +184,8 @@ help = "Name each command, action and setting in README.md, and add a `## <versi
 
 [types]
 level = "error"
-message = "The plugin's Luau does not type-check against H7's type bundle (luau-lsp analyze)."
-help = "Fix the type errors the problem names; editors with luau-lsp show them as you type."
+message = "The plugin's Luau is not strict (--!strict on every file), or does not type-check against H7's type bundle (luau-lsp analyze)."
+help = "Start every file with --!strict and fix the type errors the problem names; editors with luau-lsp show them as you type."
 
 [style]
 level = "error"

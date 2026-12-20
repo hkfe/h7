@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import io
-import json
 import os
 import sys
 import tempfile
@@ -12,11 +11,6 @@ from contextlib import redirect_stderr
 from pathlib import Path
 
 from h7pkg import cli
-
-try:
-    import tomllib
-except ImportError:  # Python 3.9 and 3.10
-    tomllib = None
 
 
 class ScaffoldTest(unittest.TestCase):
@@ -38,86 +32,12 @@ class ScaffoldTest(unittest.TestCase):
         self.assertEqual(code, 1, lines)
         return "\n".join(lines)
 
-    def test_templates(self):
-        parent = self.root / "my plugins"
-        for template, features in {
-            "minimal": ["ctx.notify("],
-            "ui": ["ctx.list("],
-            "hook": ["h7.approvals.on_request(", "return nil", 'h7.on("tool_call",'],
-        }.items():
-            with self.subTest(template=template):
-                name = f"my-{template}2"
-                self.ok("new", name, "--template", template, "--dir", str(parent), "--editor", "vscode")
-                folder = parent / name
-                files = {
-                    p.relative_to(folder).as_posix(): p.read_text(encoding="utf-8")
-                    for p in folder.rglob("*") if p.is_file()
-                }
-                self.assertEqual(set(files), {
-                    "plugin.toml", "init.luau", "tests/init.spec.luau", ".luaurc",
-                    ".gitignore", "README.md", "CHANGELOG.md", ".vscode/settings.json",
-                })
-                if tomllib is not None:
-                    manifest = tomllib.loads(files["plugin.toml"])
-                    self.assertEqual(manifest["schema"], 2)
-                    self.assertEqual(manifest["name"], name)
-                    self.assertEqual(manifest["version"], "0.1.0")
-                    self.assertTrue(manifest["description"])
-                    self.assertEqual(manifest["h7"]["api"], "^1.0")
-                    self.assertIn(name, manifest["commands"])
-                    self.assertFalse(manifest.get("permissions"))
-                init = files["init.luau"]
-                self.assertTrue(init.startswith("--!strict\n"))
-                self.assertIn(f'h7.command("{name}",', init)
-                for feature in features:
-                    self.assertIn(feature, init)
-                spec = files["tests/init.spec.luau"]
-                self.assertIn("h7test.describe(", spec)
-                self.assertIn("h7test.it(", spec)
-                self.assertIn(f'h7test.command("{name}", "")', spec)
-                self.assertIn("h7test.expect(", spec)
-                self.assertIn(":to_equal(", spec)
-                self.assertIn("h7test", json.loads(files[".luaurc"])["globals"])
-                settings = json.loads(files[".vscode/settings.json"])
-                self.assertEqual(settings["luau-lsp.types.definitionFiles"]["h7"], ".h7-types/h7.d.luau")
-                self.assertIn(".h7-types/", files[".gitignore"].splitlines())
-                self.assertIn(name, files["README.md"])
-                self.assertIn("## 0.1.0", files["CHANGELOG.md"])
-        self.assertFalse(self.home.exists())
-
-    def test_default_is_minimal_in_cwd_without_editor_settings(self):
-        self.ok("new", "a")
-        self.assertIn("ctx.notify(", Path("a/init.luau").read_text(encoding="utf-8"))
-        self.assertFalse(Path("a/.vscode").exists())
-
-    def test_only_empty_folders_are_reused(self):
-        name = "a" * 40
-        folder = Path(name)
-        folder.mkdir()
-        self.ok("new", name)
-        (folder / "init.luau").write_text("-- mine")
-        self.assertIn("not empty", self.fails("new", name, "--force"))
-        self.assertEqual((folder / "init.luau").read_text(), "-- mine")
-
-    def test_bad_and_reserved_names_are_refused_before_creating_anything(self):
-        for name in ("", "Hello", "1a", "a_b", "a.b", "a/b", "..", "a\n", "a" * 41, "café"):
-            with self.subTest(name=name):
-                self.assertIn("invalid plugin name", self.fails("new", name))
-        for name in ("allowed", "disabled", "dev", "h7", "core", "plugins", "registry",
-                     "settings", "lock", "builtin", "channel", "manager-core", "claude"):
-            with self.subTest(name=name):
-                self.assertIn("reserved", self.fails("new", name))
-        for name in ("con", "prn", "aux", "nul", "com1", "lpt9"):
-            with self.subTest(name=name):
-                self.assertIn("Windows device name", self.fails("new", name))
-        self.assertEqual(list(self.root.iterdir()), [])
-
     def test_bad_arguments(self):
         for args in (["new"], ["new", "a", "b"], ["test", "a", "b"], ["types", "a", "b"],
-                     ["new", "a", "--template", "http"], ["new", "a", "--editor", "unknown"],
-                     # Options of new only: test and types take a path.
-                     ["types", "--dir", "elsewhere"], ["test", "--editor", "vscode"],
-                     ["types", "--template", "ui"]):
+                     ["new", "a", "--template", "ui"], ["new", "a", "--fix"],
+                     # Options of new only: test, types and check take paths.
+                     ["types", "--dir", "elsewhere"], ["test", "--with", "ui"],
+                     ["check", "--dir", "x"], ["check", "--with", "ui"], ["test", "--fix"]):
             with self.subTest(args=args), redirect_stderr(io.StringIO()):
                 self.assertEqual(cli.run(args, self.env)[0], 2)
         self.assertEqual(list(self.root.iterdir()), [])
@@ -159,6 +79,18 @@ class ScaffoldTest(unittest.TestCase):
         )
         with redirect_stderr(io.StringIO()):
             self.assertEqual(cli.run(["check", "--editor", "vscode"], self.env)[0], 2)
+
+    def test_check_fix_and_new_run_the_server_with_their_options(self):
+        # With Python as H7_SERVER, `plugin` names the script it runs.
+        self.env["H7_SERVER"] = sys.executable
+        Path("plugin").write_text("import sys\nprint(sys.argv[1:], flush=True)\n", encoding="utf-8")
+        self.assertEqual(cli.run(["check", "--fix", "a"], self.env), (0, [repr(["check", "--fix", "a"])]))
+        self.assertEqual(cli.run(["new", "demo"], self.env), (0, [repr(["new", "demo"])]))
+        self.assertEqual(
+            cli.run(["new", "demo", "--with", "ui,tools", "--dir", "my plugins"], self.env),
+            (0, [repr(["new", "demo", "--with", "ui,tools", "--dir", "my plugins"])]),
+        )
+        self.assertIn("H7_SERVER", cli.run(["new", "demo"], {"H7_HOME": str(self.home)})[1][0])
 
     def test_runner_passes_path_output_and_exit_code_through(self):
         # With Python as H7_SERVER, its first argument names the script to run.

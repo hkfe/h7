@@ -41,20 +41,22 @@ pub(crate) struct Installed {
 
 impl Toolbox for Installed {
     /// `<home>/tools/<tool>-<version>-<platform>-<hash>/<tool>[.exe]`, the
-    /// newest folder by name when there are several.
+    /// newest version when there are several. A stand-in until M2.4's
+    /// `toolchain::pinned().ensure`, which also checks the pinned hash.
     fn find(&self, tool: &str) -> Option<PathBuf> {
         let dir = self.home.join("tools");
         let exe = format!("{tool}{}", std::env::consts::EXE_SUFFIX);
-        let prefix = format!("{tool}-");
-        let mut found: Vec<PathBuf> = std::fs::read_dir(dir)
+        let mut found: Vec<(Vec<u64>, PathBuf)> = std::fs::read_dir(dir)
             .ok()?
             .flatten()
-            .filter(|e| e.file_name().to_string_lossy().starts_with(&prefix))
-            .map(|e| e.path().join(&exe))
-            .filter(|p| p.is_file())
+            .filter_map(|e| {
+                let version = folder_version(tool, &e.file_name().to_string_lossy())?;
+                Some((version, e.path().join(&exe)))
+            })
+            .filter(|(_, p)| p.is_file())
             .collect();
         found.sort();
-        found.pop()
+        found.pop().map(|(_, p)| p)
     }
 
     fn run(&self, program: &Path, args: &[OsString], cwd: &Path) -> io::Result<(bool, String)> {
@@ -88,10 +90,12 @@ pub(crate) fn check(dir: &Path, home: &Path, tools: &dyn Toolbox, fix: bool) -> 
     let manifest = h7_manifest::parse_dir(dir).ok();
     let mut problems = Vec::new();
     // Formatting first, so the checks see the result.
+    let mut formatted = Vec::new();
     if let Some(m) = manifest.as_ref().filter(|m| fix && m.schema >= 3) {
         let mut luau = Luau::new(dir, home, tools, &m.name);
         luau.format();
-        problems.extend(luau.out);
+        formatted = luau.out;
+        problems.extend(formatted.iter().cloned());
     }
     problems.extend(h7_manifest::check_dir(dir));
     if let Some(m) = manifest.as_ref().filter(|m| m.schema >= 3) {
@@ -99,7 +103,11 @@ pub(crate) fn check(dir: &Path, home: &Path, tools: &dyn Toolbox, fix: bool) -> 
         luau.types();
         luau.style();
         luau.lint();
-        problems.extend(luau.out);
+        // A warning `--fix` already gave (StyLua or its config missing)
+        // is said once.
+        problems.extend(
+            (luau.out.into_iter()).filter(|p| p.level != Level::Warn || !formatted.contains(p)),
+        );
     }
     Checked { problems }
 }
@@ -296,6 +304,14 @@ impl<'a> Luau<'a> {
             .map(|p| p.clone().into_os_string())
             .collect()
     }
+}
+
+/// The version in a tool folder's name, `<tool>-<version>-...`, as numbers
+/// (`0.20.0` is newer than `0.9.0`); `None` for another tool's folder.
+pub(crate) fn folder_version(tool: &str, folder: &str) -> Option<Vec<u64>> {
+    let rest = folder.strip_prefix(tool)?.strip_prefix('-')?;
+    let version = rest.split('-').next()?;
+    version.split('.').map(|n| n.parse().ok()).collect()
 }
 
 /// `--definitions=@<name>=<path>`.

@@ -1,6 +1,7 @@
 //! `h7-server plugin new` and `h7-server plugin check` (`h7 plugin new`,
-//! `h7 plugin check`), end to end: a new plugin passes the check, and each
-//! check fixture fails exactly when it has an error.
+//! `h7 plugin check`), end to end: a new plugin passes the check, each
+//! check fixture fails exactly when it has an error, and each Luau tool
+//! fixture fails its own stage when the real tools are there.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -59,19 +60,21 @@ fn new_then_check_passes() {
     }
 }
 
-fn fixtures() -> PathBuf {
+fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .find(|p| p.join("qa").join("fixtures").is_dir())
         .expect("the repo root")
-        .join("qa")
-        .join("fixtures")
-        .join("plugin-check")
+        .to_path_buf()
+}
+
+fn fixtures(set: &str) -> PathBuf {
+    repo().join("qa").join("fixtures").join(set)
 }
 
 #[test]
 fn each_check_fixture_fails_when_it_has_an_error() {
-    let root = fixtures();
+    let root = fixtures("plugin-check");
     let mut cases = 0;
     for entry in fs::read_dir(&root).unwrap() {
         let path = entry.unwrap().path();
@@ -126,5 +129,77 @@ fn bad_arguments_are_usage_errors() {
     ] {
         let done = server(dir.path(), args);
         assert_eq!(done.status.code(), Some(2), "{args:?}: {}", text(&done));
+    }
+}
+
+const TOOL_FIXTURES: [(&str, &str); 3] = [
+    ("bad-types", "h7/types"),
+    ("bad-style", "h7/style"),
+    ("bad-lint", "h7/lint"),
+];
+
+fn check_with_home(dir: &Path, home: &Path) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_h7-server"))
+        .args(["plugin", "check"])
+        .arg(dir)
+        .env("H7_HOME", home)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn each_tool_fixture_passes_without_the_tools() {
+    // Only the Luau tools can fail these: everything else passes.
+    let home = tempfile::tempdir().unwrap();
+    for (case, _) in TOOL_FIXTURES {
+        let done = check_with_home(&fixtures("plugin-tools").join(case), home.path());
+        let out = text(&done);
+        assert_eq!(done.status.code(), Some(0), "{case}: {out}");
+        assert!(!out.contains("error"), "{case}: {out}");
+    }
+}
+
+/// Copies `from` into `to`, linking files where it can.
+fn copy_tree(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else if fs::hard_link(entry.path(), &target).is_err() {
+            fs::copy(entry.path(), &target).unwrap();
+        }
+    }
+}
+
+/// With the real tools (`H7_TEST_TOOLS` names a `<home>/tools` that `h7
+/// plugin tools` filled), each tool fixture fails its own stage and no
+/// other: so each tool runs, takes H7's arguments and catches its case.
+/// Skipped when `H7_TEST_TOOLS` is not set.
+#[test]
+fn each_tool_fixture_fails_its_stage_with_the_real_tools() {
+    let Some(tools) = std::env::var_os("H7_TEST_TOOLS").map(PathBuf::from) else {
+        eprintln!("skipped: set H7_TEST_TOOLS to a folder `h7 plugin tools` filled");
+        return;
+    };
+    let home = tempfile::tempdir().unwrap();
+    copy_tree(&tools, &home.path().join("tools"));
+    let types = home.path().join("types");
+    fs::create_dir_all(&types).unwrap();
+    let bundle = repo().join("server").join("h7-lua").join("types");
+    fs::copy(bundle.join("h7.d.luau"), types.join("h7.d.luau")).unwrap();
+    // The test bundle is not installed yet (M1.3); the fixtures' specs
+    // use nothing from it.
+    fs::write(types.join("h7-test.d.luau"), "").unwrap();
+    for (case, stage) in TOOL_FIXTURES {
+        let done = check_with_home(&fixtures("plugin-tools").join(case), home.path());
+        let out = text(&done);
+        assert_eq!(done.status.code(), Some(1), "{case}: {out}");
+        assert!(!out.contains("skipped"), "{case}: a tool is missing: {out}");
+        for (_, other) in TOOL_FIXTURES {
+            let failed = out.contains(&format!("error {other}"));
+            assert_eq!(failed, other == stage, "{case}: {other}: {out}");
+        }
     }
 }

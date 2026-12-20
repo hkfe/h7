@@ -1,6 +1,6 @@
 //! `h7 plugin check` for a schema-3 plugin folder, past its manifest: the
-//! fixed layout (spec §13.1), the H7 lints and the docs check (spec
-//! §13.2). Types, style and lint by the Luau tools run in h7-server
+//! fixed layout (spec §13.1), the H7 lints, strict mode and the docs
+//! check (spec §13.2). Types, style and lint by the Luau tools run in h7-server
 //! (`plugin_cmd.rs`).
 
 mod api;
@@ -8,6 +8,7 @@ mod code;
 mod docs;
 mod layout;
 mod lex;
+mod strict;
 
 use std::path::Path;
 
@@ -20,6 +21,7 @@ use crate::problem::Problem;
 pub(crate) fn check_plugin(dir: &Path, m: &Manifest) -> Vec<Problem> {
     let mut out = layout::check(dir, m);
     out.extend(docs::check(dir, m));
+    out.extend(strict::check(dir, m));
     let mut lints = code::Lints::new(m);
     for (rel, path) in sources(dir) {
         match std::fs::read_to_string(&path) {
