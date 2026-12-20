@@ -20,8 +20,9 @@ client declares (`protocol/rust/src/caps.rs`).
   refused (`bad_request`) and the connection closes.
 - A protocol-6 hello is served exactly as before (the legacy profile):
   every UI piece, no new fields in `hello_ok` or errors. A new optional
-  field in a record (`SessionInfo.interrupted`) is sent to every client:
-  one that does not know it ignores it.
+  field in a record or an event (`SessionInfo.interrupted`,
+  `user.send_id`) is sent to every client: one that does not know it
+  ignores it.
 - `hello_ok` gains, on a protocol-7 connection, `conn` (the connection's
   number), `caps` (those granted: the declared ones the server knows) and
   `limits` (`max_line`, `backlog`, `max_backlog`).
@@ -119,7 +120,8 @@ client declares (`protocol/rust/src/caps.rs`).
   is then an error).
 - The `user` event of a message sent with a `send_id` carries it
   (`send_id`), so the window that sent it knows which message's turn
-  started. Scripts never see it.
+  started. Every client gets it, protocol 6 included; scripts never see
+  it.
 - `SessionInfo.interrupted`: the thread was held again after the server
   stopped mid-turn, and no turn ran since. Sending `continue` goes on.
   Every client gets it, protocol 6 included.

@@ -126,7 +126,8 @@ function held(now = () => 1_000_000) {
   const replies: ((result: SessionResult) => void)[] = []
   const requests: Record<string, unknown>[] = []
   const answers: Record<string, unknown> = { "ui.load": { pieces: [] }, "commands.list": { commands: [] }, "chats.list": { chats: [] } }
-  const server: Server = {
+  const server: Server & { epoch: number } = {
+    epoch: 1,
     request: ((r: { type: string }, attached?: Attached) => {
       requests.push(r)
       if (r.type === "session.open") {
@@ -152,7 +153,7 @@ function held(now = () => 1_000_000) {
     while (replies.length === 0) await Bun.sleep(1)
     replies.shift()!({ session: info(id, change), transcript, more: false, seq })
   }
-  return { app, event, piece, reply, requests, answers, info }
+  return { app, event, piece, reply, requests, answers, info, server }
 }
 
 const user = (text: string): Event => ({ kind: "user", text })
@@ -173,6 +174,27 @@ test("a rejoin of the same id after a restart shows the new transcript and the e
   h.event("s1", 2, user("next"))
   expect(texts(h.app)).toEqual(["one", "next"])
   expect(h.app.reconnecting).toBe(false)
+})
+
+// R5 round 3 (minor): after a crash the restarted server no longer has a
+// message queued, so its `user` event never came and it stayed hidden.
+test("a message queued before a restart comes back on a rejoin of the busy thread", async () => {
+  const h = held()
+  h.answers["session.send"] = { state: "queued" }
+  const first = h.app.open("c-s1")
+  await h.reply("s1", [user("one")], 1)
+  await first
+  type(h.app, "hello there")
+  press(h.app, "enter")
+  await waitFor(() => h.requests.some((r) => r.type === "session.send"), "the send")
+  await Bun.sleep(10)
+  expect(h.app.composer.isEmpty()).toBe(true)
+  h.app.lost()
+  h.server.epoch = 2
+  const back = h.app.reconnected()
+  await h.reply("s1", [user("one")], 1)
+  await back
+  expect(h.app.composer.text()).toBe("hello there")
 })
 
 // F5-3: a switch overtaken by a later one showed its thread for a moment,

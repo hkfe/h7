@@ -76,6 +76,8 @@ export interface Server {
   onChats?(handler: (message: ChatsChangedMessage) => void): void
   /** Every session the server holds, as they come, change and go. */
   onSessions?(handler: (message: SessionsChangedMessage) => void): void
+  /** The server's epoch (`hello_ok`): a new one after a restart; 0 while down. Fakes may not have it. */
+  readonly epoch?: number
 }
 
 /** `at` is when the card came. */
@@ -344,6 +346,8 @@ export class App {
   reconnecting = false
   /** It dropped because the server was stopped on purpose (`h7 stop`): the window waits for one to appear. */
   serverStopped = false
+  /** The server's epoch when the shown thread was last opened: a rejoin on another one is on a restarted server. */
+  private shownEpoch: number | undefined
   /** Sessions the server said are gone: a late record of one does not bring it back. */
   private gone = new Set<string>()
   /** How many times the connection dropped. */
@@ -1037,6 +1041,7 @@ export class App {
     this.recentSelected = undefined
     for (const event of transcript) this.follow(event, false)
     if (rejoin) this.reconcile(transcript, session.busy)
+    this.shownEpoch = this.server.epoch
     if (!session.busy) {
       // A subagent may still ask after the main turn ends, as on
       // `turn_ended`: its cards stay, and all of them while the server
@@ -2305,13 +2310,16 @@ export class App {
    * in it) comes back now, with its id: sent again, the server says what
    * became of it. One with no reply yet: the reply says (see `send`). One
    * queued on a thread still busy on the same server stays followed: its
-   * `user` event comes when its turn starts.
+   * `user` event comes when its turn starts. A server that stopped or
+   * restarted (a new epoch) no longer has it queued: it comes back.
    */
   private reconcile(transcript: Event[], busy: boolean) {
+    const epoch = this.server.epoch
+    const restarted = this.serverStopped || (epoch !== undefined && this.shownEpoch !== undefined && epoch !== this.shownEpoch)
     for (const u of [...this.unconfirmed]) {
       const at = transcript.findIndex((e) => e.kind === "user" && e.send_id === u.sendId)
       if (at < 0) {
-        const waits = u.state === "queued" && busy && !this.serverStopped
+        const waits = u.state === "queued" && busy && !restarted
         if (u.state !== "pending" && !waits) {
           this.unfollow(u.sendId)
           this.giveBack({ session: u.session, draft: u.draft, sendId: u.sendId })
