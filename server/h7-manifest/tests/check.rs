@@ -236,6 +236,20 @@ fn a_git_file_at_the_root_is_allowed() {
 }
 
 #[test]
+fn os_metadata_files_are_skipped_everywhere() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = plugin(root.path(), "");
+    std::fs::create_dir_all(dir.join("tests").join("snapshots")).unwrap();
+    for sub in ["", "src", "tests", "tests/snapshots", "assets"] {
+        for junk in [".DS_Store", "Thumbs.db", "desktop.ini"] {
+            std::fs::write(dir.join(sub).join(junk), "x").unwrap();
+        }
+    }
+    let messages = layout_messages(&dir);
+    assert!(messages.is_empty(), "{messages:?}");
+}
+
+#[test]
 fn colour_props_are_table_fields_in_a_ui_plugin() {
     let root = tempfile::tempdir().unwrap();
     let dir = plugin(root.path(), "");

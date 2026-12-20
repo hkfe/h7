@@ -7,7 +7,8 @@
 //! assets/*.png|*.gif
 //! ```
 //!
-//! plus the tool dotfiles that are never packaged. Anything else is refused.
+//! plus the tool dotfiles and the OS metadata files that are never packaged.
+//! Anything else is refused.
 
 use std::path::Path;
 
@@ -29,6 +30,9 @@ const TOOL_FILES: &[&str] = &[".luaurc", ".gitignore", ".stylua.toml", "selene.t
 const TOOL_DIRS: &[&str] = &[".vscode", ".git"];
 /// Empty-folder markers git needs: allowed in `assets/`, never packaged.
 const MARKERS: &[&str] = &[".gitkeep", ".keep"];
+/// Files Finder and Explorer write on their own: skipped in every folder,
+/// never packaged.
+const OS_JUNK: &[&str] = &[".DS_Store", "Thumbs.db", "desktop.ini"];
 
 /// One entry of a folder.
 struct Entry {
@@ -42,8 +46,12 @@ fn entries(dir: &Path) -> Option<Vec<Entry>> {
     let mut out: Vec<Entry> = (std::fs::read_dir(dir).ok()?.flatten())
         .filter_map(|e| {
             let meta = std::fs::symlink_metadata(e.path()).ok()?;
+            let name = e.file_name().to_string_lossy().into_owned();
+            if meta.is_file() && OS_JUNK.iter().any(|j| j.eq_ignore_ascii_case(&name)) {
+                return None;
+            }
             Some(Entry {
-                name: e.file_name().to_string_lossy().into_owned(),
+                name,
                 dir: meta.is_dir(),
                 link: meta.file_type().is_symlink(),
                 size: meta.len(),

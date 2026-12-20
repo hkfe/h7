@@ -364,6 +364,14 @@ impl<'a> Lints<'a> {
             ("Input", "Command") if call => self.binding(f, i, Binding::Command, "Name"),
             ("Input", "Map") if call => self.binding(f, i, Binding::Key, "Action"),
             ("Tools", "Register") if call => self.binding(f, i, Binding::Tool, "Name"),
+            // Starting an agent with approvals off also needs Sessions bypass.
+            ("Agents", "Start")
+                if call
+                    && f.op(i + 3, "{")
+                    && f.field(i + 3, "Mode") == Some(Some(BYPASS_MODE.into())) =>
+            {
+                self.scope(f, i + 1, "sessions", "Agents:Start", "bypass", Level::Error);
+            }
             ("Theme", "Register") if call => {
                 let end = f.close(i + 2);
                 f.palettes.push((i + 2, end));

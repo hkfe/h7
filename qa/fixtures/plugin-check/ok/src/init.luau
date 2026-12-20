@@ -6,6 +6,7 @@ local Input = h7:GetService("Input")
 local Tools = h7:GetService("Tools")
 local Sessions = h7:GetService("Sessions")
 local Chat = h7:GetService("Chat")
+local Agents = h7:GetService("Agents")
 local Util = require("./util")
 
 local flag = Settings:Bool("flag")
@@ -35,3 +36,4 @@ Tools:Register({ Name = "status", Input = {}, Handler = function()
 	return { Text = Util.say(`#{count:Get()}`) }
 end })
 Sessions.TurnEnded:Connect(function() end)
+Agents:Start({ Cwd = "/tmp", Prompt = "p", Name = "n", Mode = "bypassPermissions" })
