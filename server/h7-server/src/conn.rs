@@ -323,9 +323,10 @@ impl Conn {
     /// ([`view::Mounted::patch`]): the view at its next `rev`, to keep in
     /// its place. Refused, with nothing sent, when an op does not fit, or
     /// when the view it leaves could not be mounted again on
-    /// `view.resync` ([`view_fits`]), or when the new surface is
-    /// [`view::Surface::Other`], so `rev` only moves to what a
-    /// client can read. A client without `view` gets nothing, as from
+    /// `view.resync` ([`view_fits`]), or when that view or the new
+    /// surface is not for this client (another window, or
+    /// [`view::Surface::Other`]), so `rev` only moves to what a client
+    /// can read. A client without `view` gets nothing, as from
     /// `send_view`, and the view still moves to its next `rev`.
     // No plugin patches a view until M5.2.
     #[cfg_attr(not(test), allow(dead_code))]
@@ -338,6 +339,7 @@ impl Conn {
         let (next, patch) = view.patch(ops, surface).map_err(ViewRefused::Op)?;
         let mount = next.mount();
         view_fits(&mount, &encode(&mount)).map_err(ViewRefused::TooLarge)?;
+        self.view_valid(&mount).map_err(ViewRefused::Invalid)?;
         self.send_view(patch)?;
         Ok(next)
     }
@@ -2535,6 +2537,26 @@ mod view_tests {
         let refused = conn
             .patch_view(&view, vec![], Some(Surface::Other))
             .unwrap_err();
+        assert!(matches!(refused, ViewRefused::Invalid(_)), "{refused}");
+        assert!(sent(&mut queue).is_empty());
+    }
+
+    #[test]
+    fn a_patch_that_keeps_another_window_or_an_unknown_surface_is_refused() {
+        let (conn, mut queue) = viewer(&["view"]);
+        // The patch has no window and no surface, but the view it leaves
+        // could not be mounted again on `view.resync`.
+        let view = view::Mounted {
+            window: 2,
+            ..mounted_by(mount_of(1000))
+        };
+        let refused = conn.patch_view(&view, vec![], None).unwrap_err();
+        assert!(matches!(refused, ViewRefused::Invalid(_)), "{refused}");
+        let view = view::Mounted {
+            surface: Surface::Other,
+            ..mounted_by(mount_of(1000))
+        };
+        let refused = conn.patch_view(&view, vec![], None).unwrap_err();
         assert!(matches!(refused, ViewRefused::Invalid(_)), "{refused}");
         assert!(sent(&mut queue).is_empty());
     }
