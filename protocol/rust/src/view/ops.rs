@@ -73,7 +73,8 @@ impl std::error::Error for OpError {}
 impl Op {
     /// Whether this op may change which node `path` names: it inserts or
     /// removes a node at or before a step of `path`, moves one across a
-    /// step, or replaces a node on it. A `set` never does.
+    /// step, or replaces a node on it. A `set` never does, nor a move of
+    /// a child to where it is.
     pub fn moves(&self, path: &[u32]) -> bool {
         // Whether `path` goes through a child of the node at `parent`
         // whose index is in `low..=high`.
@@ -97,7 +98,7 @@ impl Op {
                 path: parent,
                 from,
                 to,
-            } => through(parent, *from.min(to), *from.max(to)),
+            } => from != to && through(parent, *from.min(to), *from.max(to)),
             Op::Replace { path: replaced, .. } => path.starts_with(replaced),
         }
     }

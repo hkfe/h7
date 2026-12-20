@@ -1,7 +1,7 @@
 # A protocol-7 hello needs a declaration within its limits; one without,
 # or out of them, is refused and the connection closes.
 name = "declaration-limits"
-clients = ["none", "long", "caps", "instance", "shape", "view", "view_control", "view_shape"]
+clients = ["none", "long", "caps", "instance", "shape", "view", "view_control", "view_shape", "view_list"]
 
 [client.none]
 no_hello = true
@@ -18,6 +18,8 @@ no_hello = true
 [client.view_control]
 no_hello = true
 [client.view_shape]
+no_hello = true
+[client.view_list]
 no_hello = true
 
 [[step]]
@@ -67,5 +69,12 @@ expect_closed = true
 [[step]]
 client = "view_shape"
 send = { type = "hello", protocol = 8, min_protocol = 8, client = "h7-qa", version = "0.5.0", declaration = { kind = "qa", name = "h7-qa", version = "0.5.0", caps = ["view"], instance = "0123456789abcdef", view = { components = "Text" } } }
+expect = { type = "error", code = "bad_request" }
+expect_closed = true
+
+# A list is not a `view`, though serde would read one as a struct's fields.
+[[step]]
+client = "view_list"
+send = { type = "hello", protocol = 8, min_protocol = 8, client = "h7-qa", version = "0.5.0", declaration = { kind = "qa", name = "h7-qa", version = "0.5.0", caps = ["view"], instance = "0123456789abcdef", view = [] } }
 expect = { type = "error", code = "bad_request" }
 expect_closed = true

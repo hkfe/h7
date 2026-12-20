@@ -27,6 +27,13 @@ pub const MAX_MOUNT_BYTES: usize = 256 * 1024;
 /// for props.
 pub const MAX_NESTING: usize = 100;
 
+/// The deepest a tree's own JSON nests ([`Node::nesting`]): a mount of a
+/// deeper one is not sent. A patch wraps a node three levels deeper than
+/// its own (the message, `ops`, the op), a mount one, so a tree that
+/// mounts also fits in any op that carries it. A tree of nodes with flat
+/// props is two levels a node: 48 nodes deep fit.
+pub const MAX_TREE_NESTING: usize = MAX_NESTING - 3;
+
 /// How deep `json` nests: its deepest object or array, counting from 1.
 pub fn nesting(json: &str) -> usize {
     let (mut depth, mut deepest) = (0usize, 0usize);
@@ -166,6 +173,24 @@ impl Node {
     pub fn child(mut self, node: Node) -> Node {
         self.c.push(node);
         self
+    }
+
+    /// How deep this node's JSON nests, counting from 1: its props and
+    /// children with it (as [`nesting`] counts the encoded node).
+    pub fn nesting(&self) -> usize {
+        fn value(v: &Value) -> usize {
+            match v {
+                Value::Array(items) => 1 + items.iter().map(value).max().unwrap_or(0),
+                Value::Object(fields) => 1 + fields.values().map(value).max().unwrap_or(0),
+                _ => 0,
+            }
+        }
+        let props = 1 + self.p.values().map(value).max().unwrap_or(0);
+        let children = match self.c.iter().map(Node::nesting).max() {
+            Some(deepest) => 1 + deepest,
+            None => 0,
+        };
+        1 + props.max(children)
     }
 
     /// The node at `path` (child indices from this node, as in an op or a
@@ -593,6 +618,9 @@ mod tests {
         assert!(mv(0, 2).moves(&[1]));
         assert!(mv(3, 1).moves(&[1]));
         assert!(!mv(2, 3).moves(&[1]));
+        // A move to where it is changes nothing.
+        assert!(!mv(1, 1).moves(&[1]));
+        assert!(!mv(0, 0).moves(&[0, 2]));
         let replace = |path: Vec<u32>| Op::Replace {
             path,
             node: Node::new("Text"),
@@ -633,6 +661,63 @@ mod tests {
         assert!(nesting(&line) > 128);
         let error = serde_json::from_str::<Value>(&line).unwrap_err();
         assert!(error.to_string().contains("recursion limit"), "{error}");
+    }
+
+    #[test]
+    fn a_node_nests_as_its_json_does() {
+        let trees = [
+            Node::new("Text"),
+            Node::new("Text").prop("text", json!("hi")),
+            Node::new("Row").prop("style", json!({"fg":[1,{"a":[]}]})),
+            Node::new("Column")
+                .child(Node::new("Text"))
+                .child(Node::new("Row").child(Node::new("Text").prop("x", json!([[]])))),
+        ];
+        for tree in trees {
+            let json = serde_json::to_string(&tree).unwrap();
+            assert_eq!(tree.nesting(), nesting(&json), "{json}");
+        }
+    }
+
+    #[test]
+    fn a_tree_that_mounts_fits_every_op() {
+        // The deepest tree that mounts, its props as deep as they may be.
+        let leaf = (0..MAX_TREE_NESTING - 2).fold(json!(1), |inner, _| json!([inner]));
+        let tree = Node::new("Text").prop("deep", leaf);
+        assert_eq!(tree.nesting(), MAX_TREE_NESTING);
+        use crate::framing::encode;
+        let mount = crate::ServerMessage::ViewMount {
+            view: "v".into(),
+            window: 1,
+            surface: Surface::Screen { title: None },
+            rev: 1,
+            tree: tree.clone(),
+        };
+        let patch = |op: Op| crate::ServerMessage::ViewPatch {
+            view: "v".into(),
+            rev: 2,
+            ops: vec![op],
+        };
+        let lines = [
+            encode(&mount),
+            encode(&patch(Op::Replace {
+                path: vec![],
+                node: tree.clone(),
+            })),
+            encode(&patch(Op::Insert {
+                path: vec![0, 1],
+                index: 0,
+                node: tree.clone(),
+            })),
+            encode(&patch(Op::Set {
+                path: vec![],
+                props: tree.p.clone(),
+            })),
+        ];
+        for line in lines {
+            assert!(nesting(&line) <= MAX_NESTING, "{line}");
+            assert!(serde_json::from_str::<crate::ServerMessage>(&line).is_ok());
+        }
     }
 
     #[test]

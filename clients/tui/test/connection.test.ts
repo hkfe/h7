@@ -677,6 +677,8 @@ describe("the mock's protocol 8", () => {
       { components: Array(257).fill("Text") }, { surfaces: [""] }, { components: ["x".repeat(33)] }, { surfaces: ["a\u0007"] },
       // Of the wrong shape: h7-server cannot read these either.
       { components: "Text" }, { components: [5] }, { surfaces: [null] }, { anim: "yes" }, { color: 256 }, { min_columns: -1 }, "Text",
+      // A list is not an object, though serde would read one as a struct's fields.
+      [], [["Text"]],
       // serde's `default` reads an absent list as empty, but not `null`.
       { components: null }, { surfaces: null }, { anim: null },
     ]) {

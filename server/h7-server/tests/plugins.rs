@@ -329,10 +329,7 @@ async fn version_names_this_window() {
     assert!(run(&mut tui, &Value::Null, &dir, "version").await);
     let ui = next_ui(&mut tui).await;
     let text = ui["piece"]["text"].as_str().unwrap();
-    let line = format!(
-        "this window: tui h7-tui 0.3.0 on windows/x86_64 (windows-terminal), protocol {}",
-        h7_protocol::PROTOCOL
-    );
+    let line = "this window: tui h7-tui 0.3.0 on windows/x86_64 (windows-terminal), protocol 7";
     assert!(text.lines().any(|l| l == line), "{text}");
 
     // The other window has no platform to report.

@@ -29,9 +29,28 @@ pub struct ClientDeclaration {
     pub label: Option<String>,
     /// Protocol 8, with `view` in `caps`: what views it draws. (Here, not
     /// in a `caps.view` object as the 0.5.0 design first had it: `caps`
-    /// stays a list of names.)
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// stays a list of names.) An object: not a list, though serde would
+    /// read one as the struct's fields.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "view_object"
+    )]
     pub view: Option<crate::view::ViewCaps>,
+}
+
+/// A declaration's `view`, read only from an object (or `null`).
+fn view_object<'de, D>(deserializer: D) -> Result<Option<crate::view::ViewCaps>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde_json::{Map, Value};
+    match Option::<Map<String, Value>>::deserialize(deserializer)? {
+        None => Ok(None),
+        Some(fields) => serde_json::from_value(Value::Object(fields))
+            .map(Some)
+            .map_err(serde::de::Error::custom),
+    }
 }
 
 /// What kind of program a client is.

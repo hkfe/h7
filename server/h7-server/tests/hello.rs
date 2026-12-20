@@ -57,7 +57,7 @@ async fn a_v7_hello_gets_conn_caps_and_limits() {
     let mut client = connect(&server).await;
     let decl = declaration("qa", "0123456789abcdef", &["ui.list", "teleport"]);
     let hello = client.hello_v7(decl).await.unwrap();
-    assert_eq!(hello["protocol"], h7_protocol::PROTOCOL);
+    assert_eq!(hello["protocol"], 7);
     assert!(hello["conn"].as_u64().is_some(), "{hello}");
     assert_eq!(
         hello["caps"],
@@ -139,8 +139,7 @@ async fn the_log_names_each_client_and_its_reconnects() {
     log_has(
         &server,
         &format!(
-            "client {conn} hello: tui h7-tui 0.3.0 linux/x86_64 rust inst 7f3a9c1e protocol {p} caps ui.keys",
-            p = h7_protocol::PROTOCOL
+            "client {conn} hello: tui h7-tui 0.3.0 linux/x86_64 rust inst 7f3a9c1e protocol 7 caps ui.keys"
         ),
     );
     drop(first);
@@ -153,8 +152,7 @@ async fn the_log_names_each_client_and_its_reconnects() {
     log_has(
         &server,
         &format!(
-            "client {next} hello: tui h7-tui 0.3.0 linux/x86_64 rust inst 7f3a9c1e protocol {p} caps ui.keys (instance 7f3a9c1e was client {conn})",
-            p = h7_protocol::PROTOCOL
+            "client {next} hello: tui h7-tui 0.3.0 linux/x86_64 rust inst 7f3a9c1e protocol 7 caps ui.keys (instance 7f3a9c1e was client {conn})"
         ),
     );
 }
@@ -233,6 +231,17 @@ async fn loaded_kinds(client: &mut Client, dir: &std::path::Path) -> Vec<String>
 
 #[tokio::test]
 async fn a_v7_client_gets_only_the_pieces_it_declared() {
+    pieces_go_by_caps(7).await;
+}
+
+#[tokio::test]
+async fn a_v8_client_gets_only_the_pieces_it_declared() {
+    pieces_go_by_caps(8).await;
+}
+
+/// A client speaking `protocol` gets the UI pieces it asked for, and no
+/// others.
+async fn pieces_go_by_caps(protocol: u32) {
     let server = Server::start();
     let dir = server.home.join("scripts");
     fs::create_dir_all(&dir).unwrap();
@@ -247,9 +256,14 @@ async fn a_v7_client_gets_only_the_pieces_it_declared() {
     );
 
     let mut with = connect(&server).await;
-    with.hello_v7(declaration("qa", "cccccccccccccccc", &["ui.keys"]))
+    let hello = with
+        .hello_at(
+            protocol,
+            declaration("qa", "cccccccccccccccc", &["ui.keys"]),
+        )
         .await
         .unwrap();
+    assert_eq!(hello["protocol"], protocol);
     assert!(
         loaded_kinds(&mut with, &work)
             .await
@@ -258,7 +272,7 @@ async fn a_v7_client_gets_only_the_pieces_it_declared() {
 
     let mut without = connect(&server).await;
     without
-        .hello_v7(declaration("qa", "dddddddddddddddd", &[]))
+        .hello_at(protocol, declaration("qa", "dddddddddddddddd", &[]))
         .await
         .unwrap();
     assert!(

@@ -384,8 +384,8 @@ pub enum ServerMessage {
     /// Protocol 8, `view`: view `view` (unique on the connection) is
     /// drawn in window `window` (the connection's `hello_ok.conn`), on
     /// `surface`, as `tree`, at `rev`. One over
-    /// [`crate::view::MAX_MOUNT_BYTES`], or nesting past
-    /// [`crate::view::MAX_NESTING`], is not sent. A mount
+    /// [`crate::view::MAX_MOUNT_BYTES`], or with a tree nesting past
+    /// [`crate::view::MAX_TREE_NESTING`], is not sent. A mount
     /// of a view already there replaces it (after `view.resync`).
     #[serde(rename = "view.mount")]
     ViewMount {

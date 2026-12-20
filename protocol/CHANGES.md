@@ -27,8 +27,8 @@ client declares (`protocol/rust/src/caps.rs`).
 - Stale events: an event is stale when a patch after its `rev`
   inserted, removed, moved or replaced a node on its path (the path may
   name another node now), when its `rev` is older than the patches the
-  server keeps, or not made yet. A `set` does not make an event stale,
-  so a field's edits sent before the echo of the one before all count
+  server keeps, or not made yet. A `set` does not make an event stale
+  (nor does a `move` of a child to where it is), so a field's edits sent before the echo of the one before all count
   (last writer wins). A stale event is dropped and answered `ok` with
   `stale: true`; a fresh one is answered `ok` with no `stale`. On
   `stale` a client does nothing more: the patches it had not seen are
@@ -47,7 +47,7 @@ client declares (`protocol/rust/src/caps.rs`).
 - Capability `view`, granted only on a protocol-8 connection whose
   declaration has a `view`, saying what the client draws: `components`,
   `surfaces`, `anim`, `color` (`none`, `16`, `256`, `truecolor`) and
-  `min_columns`. A `view` out of its limits (at most 256 components and
+  `min_columns`. A `view` that is not an object, or out of its limits (at most 256 components and
   32 surfaces, names of 1 to 32 characters without control characters)
   refuses the hello. The 0.5.0 design (§6.6) had these in an object
   `hello.caps.view`; here `caps` stays a list of names, as every other
@@ -57,8 +57,10 @@ client declares (`protocol/rust/src/caps.rs`).
   `not_found` (the error repeats at most 64 characters of its id).
 - `view.*` messages go only to a client granted `view`. A mount larger
   than 256 KiB of JSON is not sent, nor is a view message nesting more
-  than 100 levels of JSON (clients read up to 128; a tree level is two,
-  so about 48 tree levels fit).
+  than 100 levels of JSON (clients read up to 128), nor a mount whose
+  tree nests more than 97 (a tree level is two, so 48 tree levels fit):
+  a patch carries a node at most three levels deeper, so a tree that
+  mounts fits in any patch too.
 
 ## 7
 

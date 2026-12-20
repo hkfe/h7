@@ -1400,15 +1400,20 @@ fn stall_from(ms: Option<String>) -> Duration {
 }
 
 /// Whether view message `message`, encoded as `line`, may go out: a
-/// mount of at most [`view::MAX_MOUNT_BYTES`] of JSON, and any view
-/// message nesting at most [`view::MAX_NESTING`] deep (a client's JSON
-/// reader refuses deeper). Why not, if not.
+/// mount of at most [`view::MAX_MOUNT_BYTES`] of JSON whose tree nests at
+/// most [`view::MAX_TREE_NESTING`] deep (so any patch carrying it fits
+/// too), and any view message nesting at most [`view::MAX_NESTING`] deep
+/// (a client's JSON reader refuses deeper). Why not, if not.
 fn view_fits(message: &ServerMessage, line: &str) -> Result<(), String> {
     let json = line.trim_end_matches('\n');
-    if let ServerMessage::ViewMount { view: id, .. } = message
-        && json.len() > view::MAX_MOUNT_BYTES
-    {
-        return Err(format!("view {id}'s mount is {} bytes", json.len()));
+    if let ServerMessage::ViewMount { view: id, tree, .. } = message {
+        if json.len() > view::MAX_MOUNT_BYTES {
+            return Err(format!("view {id}'s mount is {} bytes", json.len()));
+        }
+        let deep = tree.nesting();
+        if deep > view::MAX_TREE_NESTING {
+            return Err(format!("view {id}'s tree nests {deep} deep"));
+        }
     }
     let deep = view::nesting(json);
     if deep > view::MAX_NESTING {
@@ -2031,7 +2036,7 @@ mod props {
 
 #[cfg(test)]
 mod view_tests {
-    use h7_protocol::view::{MAX_MOUNT_BYTES, MAX_NESTING, Node, Surface};
+    use h7_protocol::view::{MAX_MOUNT_BYTES, MAX_NESTING, MAX_TREE_NESTING, Node, Surface};
     use h7_protocol::{ClientDeclaration, ServerMessage};
 
     use super::*;
@@ -2131,8 +2136,8 @@ mod view_tests {
 
     #[test]
     fn a_mount_too_deep_to_read_is_not_sent() {
-        // Two levels of JSON a node, one for the message.
-        let deepest = (MAX_NESTING - 1) / 2;
+        // Two levels of JSON a node.
+        let deepest = MAX_TREE_NESTING / 2;
         let (conn, mut queue) = viewer(&["view"]);
         conn.send(deep(deepest));
         let lines = sent(&mut queue);
@@ -2143,5 +2148,28 @@ mod view_tests {
         assert!(serde_json::from_value::<ServerMessage>(read).is_ok());
         conn.send(deep(deepest + 1));
         assert!(sent(&mut queue).is_empty());
+    }
+
+    #[test]
+    fn a_tree_that_mounts_is_also_sent_in_a_patch() {
+        let (conn, mut queue) = viewer(&["view"]);
+        for levels in [MAX_TREE_NESTING / 2, MAX_TREE_NESTING / 2 + 1] {
+            let ServerMessage::ViewMount { tree, .. } = deep(levels) else {
+                unreachable!()
+            };
+            conn.send(mount(tree.clone()));
+            let mounted = sent(&mut queue).len();
+            conn.send(ServerMessage::ViewPatch {
+                view: "v".into(),
+                rev: 2,
+                ops: vec![view::Op::Replace {
+                    path: vec![],
+                    node: tree,
+                }],
+            });
+            let patched = sent(&mut queue).len();
+            assert!(mounted <= patched, "{levels} levels: mounted, not patched");
+            assert_eq!(mounted, usize::from(levels == MAX_TREE_NESTING / 2));
+        }
     }
 }

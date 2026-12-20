@@ -1433,4 +1433,19 @@ fn view_caps() {
         "kind":"tui","name":"h7-tui","version":"0.4.0","instance":"7f3a9c1e7f3a9c1e"}))
     .unwrap();
     assert_eq!(older.view, None);
+    // `view` is an object: a list (which serde reads as a struct's fields)
+    // or a string is not one; `null` is no view.
+    let with_view = |view: Value| {
+        serde_json::from_value::<ClientDeclaration>(json!({
+            "kind":"tui","name":"h7-tui","version":"0.5.0","instance":"7f3a9c1e7f3a9c1e",
+            "view":view}))
+    };
+    for view in [json!([]), json!([["Text"]]), json!("Text")] {
+        assert!(with_view(view.clone()).is_err(), "{view}");
+    }
+    assert_eq!(with_view(Value::Null).unwrap().view, None);
+    assert_eq!(
+        with_view(json!({})).unwrap().view,
+        Some(ViewCaps::default())
+    );
 }

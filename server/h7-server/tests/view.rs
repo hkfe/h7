@@ -33,7 +33,7 @@ fn longest(mut request: Value, id: u64) -> String {
 async fn a_view_id_at_the_line_limit_still_gets_its_error() {
     let server = Server::start();
     let mut client = Client::connect(&server.endpoint).await;
-    client.hello_v7(declaration(&["view"])).await.unwrap();
+    client.hello_v8(declaration(&["view"])).await.unwrap();
     // The requests fit a line; an error that repeated the whole id would
     // not, and would never be sent.
     let requests = [
@@ -62,7 +62,7 @@ async fn a_view_id_at_the_line_limit_still_gets_its_error() {
 async fn view_size_names_the_window_by_its_conn_and_needs_the_capability() {
     let server = Server::start();
     let mut viewer = Client::connect(&server.endpoint).await;
-    let hello = viewer.hello_v7(declaration(&["view"])).await.unwrap();
+    let hello = viewer.hello_v8(declaration(&["view"])).await.unwrap();
     // Its window is its connection: sized once after hello_ok, before
     // any mount.
     let window = hello["conn"].as_u64().expect("hello_ok.conn");
@@ -72,7 +72,7 @@ async fn view_size_names_the_window_by_its_conn_and_needs_the_capability() {
     assert_eq!(error["code"], "not_found", "{error}");
 
     let mut other = Client::connect(&server.endpoint).await;
-    let hello = other.hello_v7(declaration(&[])).await.unwrap();
+    let hello = other.hello_v8(declaration(&[])).await.unwrap();
     let error = other
         .request(size(hello["conn"].as_u64().unwrap()))
         .await
@@ -86,7 +86,7 @@ async fn view_is_granted_only_to_a_client_that_says_what_it_draws() {
     let mut silent = Client::connect(&server.endpoint).await;
     let mut asked = declaration(&["view", "lanes"]);
     asked.as_object_mut().unwrap().remove("view");
-    let hello = silent.hello_v7(asked).await.unwrap();
+    let hello = silent.hello_v8(asked).await.unwrap();
     assert_eq!(hello["caps"], json!(["lanes"]), "{hello}");
     let error = silent
         .request(json!({"type":"view.resync","view":"v"}))
@@ -108,7 +108,7 @@ async fn a_view_out_of_its_limits_is_refused_at_hello() {
         let mut client = Client::connect(&server.endpoint).await;
         let mut asked = declaration(&["view"]);
         asked["view"] = view.clone();
-        let error = client.hello_v7(asked).await.unwrap_err();
+        let error = client.hello_v8(asked).await.unwrap_err();
         assert_eq!(error["code"], "bad_request", "{view}: {error}");
     }
 }

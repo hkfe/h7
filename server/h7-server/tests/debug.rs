@@ -102,7 +102,7 @@ async fn a_tapper_sees_clients_come_say_hello_and_go() {
     );
     assert_eq!(hello["kind"], "life");
     assert_eq!(hello["client_kind"], "qa");
-    assert_eq!(hello["body"]["protocol"], h7_protocol::PROTOCOL);
+    assert_eq!(hello["body"]["protocol"], 7);
     assert_eq!(hello["body"]["declaration"]["name"], "h7-qa");
     assert_eq!(hello["body"]["caps"], json!(["ui.list"]));
     drop(qa);
