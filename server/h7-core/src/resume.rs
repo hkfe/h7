@@ -13,6 +13,9 @@
 //! A wait that starts while the turn still runs ends quietly if that turn
 //! then finishes fine. Closing the session ends a wait quietly too.
 //!
+//! Once it gives up or the user presses Esc, it holds: it starts no new
+//! wait, even when the turn ends refused, until the user sends a message.
+//!
 //! [`Resume`] is pure: it reads the time only as the `now` (Unix ms) it is
 //! given, and only says what to do ([`Action`]). The session sends, shows
 //! the notices and calls [`Resume::tick`] at [`Resume::due`].
@@ -87,6 +90,9 @@ pub struct Resume {
     limit: Option<Option<u64>>,
     /// The wait started while its turn still ran.
     from_turn: bool,
+    /// It gave up or Esc stopped it: no new wait until the user sends a
+    /// message.
+    held: bool,
 }
 
 impl Default for Resume {
@@ -106,6 +112,7 @@ impl Resume {
             failures: 0,
             limit: None,
             from_turn: false,
+            held: false,
         }
     }
 
@@ -146,6 +153,7 @@ impl Resume {
                 }
                 self.in_turn = true;
                 self.cut = false;
+                self.held = false;
                 Vec::new()
             }
             Event::TextDelta { .. }
@@ -186,10 +194,12 @@ impl Resume {
                     }
                     // Refused while still limited: the plan tells no new
                     // limit when it is the same as the last one.
-                    State::Idle if *is_error && ran => match self.still_limited(now) {
-                        Some(reset) => self.limited(reset, now),
-                        None => Vec::new(),
-                    },
+                    State::Idle if *is_error && ran && !self.held => {
+                        match self.still_limited(now) {
+                            Some(reset) => self.limited(reset, now),
+                            None => Vec::new(),
+                        }
+                    }
                     _ => Vec::new(),
                 }
             }
@@ -222,10 +232,11 @@ impl Resume {
     }
 
     /// Esc: cancels the wait, or makes a resumed run that is stopped not
-    /// count as failed.
+    /// count as failed. The end of the stopped turn starts no new wait.
     pub fn cancel(&mut self) -> Vec<Action> {
         let was = self.state;
         self.reset();
+        self.held = true;
         match was {
             State::Waiting { .. } => vec![Action::Cancelled],
             _ => Vec::new(),
@@ -262,7 +273,7 @@ impl Resume {
                 _ => Vec::new(),
             },
             // Only a turn the limit cut has something to continue.
-            State::Idle if self.enabled && (self.in_turn || self.cut) => {
+            State::Idle if self.enabled && !self.held && (self.in_turn || self.cut) => {
                 let at = match reset {
                     Some(ms) => ms.saturating_add(GRACE_MS).max(now),
                     None => now.saturating_add(BACKOFF_MS),
@@ -282,6 +293,7 @@ impl Resume {
         self.from_turn = false;
         if self.failures >= MAX_FAILURES {
             self.reset();
+            self.held = true;
             return vec![Action::GaveUp];
         }
         let backoff = BACKOFF_MS.saturating_mul(1 << (self.failures - 1));
@@ -444,6 +456,32 @@ mod tests {
     }
 
     #[test]
+    fn esc_during_a_mid_turn_wait_holds_when_the_turn_ends() {
+        let mut resume = Resume::default();
+        resume.event(&user("fix it"), T0);
+        resume.event(&text(), T0);
+        resume.event(&limited(Some(T0 + 5 * MIN)), T0);
+        assert_eq!(resume.cancel(), [Action::Cancelled]);
+        // The turn the limit cut ends refused.
+        assert!(resume.event(&ended(true), T0).is_empty());
+        assert_eq!(resume.due(), None);
+    }
+
+    #[test]
+    fn esc_during_a_resumed_run_with_an_unknown_reset_holds() {
+        let mut resume = Resume::default();
+        resume.event(&user("fix it"), T0);
+        resume.event(&limited(None), T0);
+        resume.event(&ended(true), T0);
+        let at = resume.due().unwrap();
+        resume.tick(at);
+        resume.event(&user(CONTINUE), at);
+        assert!(resume.cancel().is_empty());
+        assert!(resume.event(&ended(true), at).is_empty());
+        assert_eq!(resume.due(), None);
+    }
+
+    #[test]
     fn a_message_the_user_sends_while_waiting_takes_over() {
         let mut resume = hit();
         assert!(resume.event(&user("something else"), T0 + MIN).is_empty());
@@ -487,6 +525,25 @@ mod tests {
                 at_ms: reset + GRACE_MS
             }]
         );
+    }
+
+    #[test]
+    fn a_third_run_limited_again_gives_up_for_good() {
+        for reset in [Some(T0 + 60 * MIN), None] {
+            let mut resume = hit();
+            resume_run(&mut resume, false);
+            resume_run(&mut resume, false);
+            let at = resume.due().unwrap();
+            resume.tick(at);
+            resume.event(&user(CONTINUE), at);
+            assert_eq!(resume.event(&limited(reset), at), [Action::GaveUp]);
+            // The refused run's end starts no new wait.
+            assert!(resume.event(&ended(true), at).is_empty());
+            assert_eq!(resume.due(), None);
+            // Nor a limit told again.
+            assert!(resume.event(&limited(reset), at + 1).is_empty());
+            assert_eq!(resume.due(), None);
+        }
     }
 
     #[test]
