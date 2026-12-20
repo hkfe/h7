@@ -650,6 +650,21 @@ class InstallTest(Base):
         self.assertEqual((own / "src" / "init.luau").read_text(), "-- my own\n")
         self.assertNotIn("celebrate", self.w.lock().get("plugins", {}))
 
+    def test_a_forced_schema_3_folder_is_replaced_whatever_the_order(self):
+        for order in (("celebrate", "sparkle"), ("sparkle", "celebrate")):
+            with self.subTest(order=order):
+                own = core.plugins_dir(self.w.home) / "sparkle"
+                (own / "src").mkdir(parents=True)
+                (own / "plugin.toml").write_text('schema = 3\nname = "sparkle"\n')
+                (own / "src" / "init.luau").write_text("-- my own\n")
+                lines = self.ok("install", *order, "--force")
+                self.assertIn("installed sparkle 0.1.0", lines)
+                self.assertIn("installed celebrate 0.1.0", lines)
+                self.assertLess(lines.index("installed sparkle 0.1.0"), lines.index("installed celebrate 0.1.0"))
+                self.assertTrue((own / "init.luau").is_file())
+                self.ok("remove", "celebrate", "sparkle", "--force")
+                shutil.rmtree(own, ignore_errors=True)
+
 
 class LockTest(Base):
     def test_one_command_at_a_time_changes_a_home(self):

@@ -204,3 +204,21 @@ fn the_registry_index_takes_schemas_1_and_2_only() {
     let two = "schema = 2\nname = \"demo\"\nversion = \"0.1.0\"\ndescription = \"d\"\n[h7]\napi = \"^1\"\n";
     assert!(index_entry(&parse(two, "plugin.toml").unwrap()).is_ok());
 }
+
+#[test]
+fn a_plugin_name_cannot_start_with_x() {
+    // `x-` keys in [dependencies] and [conflicts] are free and declare
+    // nothing, so a provider named x-groups could never be depended on.
+    let provider = HEAD.replace("\"demo\"", "\"x-groups\"");
+    let problems = parse(&provider, "plugin.toml").unwrap_err();
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.key == ["name"] && p.message.contains("cannot start with x-")),
+        "{problems:?}"
+    );
+    let consumer =
+        read("[dependencies]\nx-groups = \"^1\"\n[conflicts]\nx-other = \"*\"\n").unwrap();
+    assert!(consumer.dependencies.is_empty());
+    assert!(consumer.conflicts.is_empty());
+}

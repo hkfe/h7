@@ -695,9 +695,12 @@ def resolve(names: list[str], registry: Registry, home: Home, h7_version: str | 
     installed = home.installed()
     plan: list[Step] = []
     planned: set[str] = set()
+    # A dependency the user named too is wanted, whatever the order.
+    requested = set(names)
 
     def visit(name: str, stack: list[str], wanted: bool) -> None:
         safe_name(name)
+        wanted = wanted or name in requested
         if name in stack:
             raise Failure("plugins need each other in a cycle: " + " -> ".join(stack + [name]))
         if name in planned:

@@ -128,7 +128,16 @@ pub(super) fn v3(ck: &mut Ck<'_>) -> Option<Manifest> {
             ck.bad(path![*key], *why);
         }
     }
-    let name = check_name(ck, false);
+    let mut name = check_name(ck, false);
+    // `x-` keys are free in [dependencies] and [conflicts], so a plugin
+    // with such a name could never be depended on or conflicted with.
+    if name.as_deref().is_some_and(|n| n.starts_with("x-")) {
+        ck.bad(
+            path!["name"],
+            "a schema 3 name cannot start with x-: those keys are free and declare nothing",
+        );
+        name = None;
+    }
     let mut m = blank(name.clone().unwrap_or_default());
     m.schema = 3;
     m.h7.api = semver::VersionReq::parse("^2").unwrap_or(semver::VersionReq::STAR);
