@@ -1613,9 +1613,11 @@ impl Hub {
                 Event::User { .. } | Event::TurnEnded { .. } | Event::Ended { .. } => {
                     live.action = None;
                     live.action_id = None;
+                    // A turn started: the one a crash cut short is behind it.
+                    if matches!(event, Event::User { .. }) {
+                        live.interrupted = false;
+                    }
                 }
-                // A turn started: the one a crash cut short is behind it.
-                Event::UserMessage { .. } => live.interrupted = false,
                 _ => {}
             }
             match event {
