@@ -97,6 +97,28 @@ test("a WebFetch approval shows all of a long URL, not the cut target", () => {
   expect(rows.at(-1)).not.toContain("see all")
 })
 
+// An ACP edit has no file_path: it drew an empty path, +0 −0 and no diff.
+test("an ACP edit with raw input shows the input, not an empty diff", () => {
+  const input = { path: "/w/cfg.toml", title: "Edit the config" }
+  const card = { kind: "approval", requestId: "r", tool: "Edit", input, view: viewOf("Edit", input) } as Approval
+  const rows = approvalBox(card, 0, 70, "", 30).map(plain)
+  expect(rows.join("\n")).toContain('"path": "/w/cfg.toml"')
+  expect(rows.some((r) => r.includes("Do you want to make this edit?"))).toBe(true)
+  expect(rows.some((r) => r.includes("+0"))).toBe(false)
+  // Too long for the box: the hint says how to see all of it.
+  const big = { path: "/w/cfg.toml", title: "Edit", lines: Array.from({ length: 40 }, (_, i) => `l${i}`) }
+  const tall = { kind: "approval", requestId: "r", tool: "Edit", input: big, view: viewOf("Edit", big) } as Approval
+  expect(approvalBox(tall, 0, 70, "", 24).map(plain).at(-1)).toContain("e see all, edit")
+})
+
+// A target that wraps past the room was cut with no hint.
+test("a plain target cut by the room says how to see all of it", () => {
+  const input = { url: `https://example.com/${"a".repeat(400)}` }
+  const card = { kind: "approval", requestId: "r", tool: "WebFetch", input, view: viewOf("WebFetch", input) } as Approval
+  expect(approvalBox(card, 0, 70, "", 12).map(plain).at(-1)).toContain("e see all, edit")
+  expect(approvalBox(card, 0, 70, "", 40).map(plain).at(-1)).not.toContain("see all")
+})
+
 // An ACP search has no pattern: it read `Search ''`.
 test("an ACP search with no pattern shows its title, not ''", () => {
   const input = { title: "Find todos" }

@@ -189,6 +189,14 @@ export function approvalBox(
     body = cap(rows, room - 1)
     const description = str(input, "description")
     if (description) body.push(...wrap([span(`  ${description}`, T3)], inner).slice(0, 1))
+  } else if ((tool === "Edit" || tool === "MultiEdit") && !str(input, "file_path")) {
+    // No file_path (an ACP agent's raw input, such as `path` and `title`):
+    // all of the input, not an empty path and diff.
+    title = "Edit file"
+    question = "Do you want to make this edit?"
+    const rows = jsonRows(input, inner)
+    hidden = rows.length > room
+    body = cap(rows, room)
   } else if (tool === "Edit" || tool === "MultiEdit") {
     title = "Edit file"
     const name = path.split(/[\\/]/).pop() || path
@@ -294,7 +302,11 @@ export function approvalBox(
       const rows = jsonRows(input, inner)
       hidden = rows.length > room
       body = cap(rows, room)
-    } else body = cap(wrap([span(`  ${t.target || tool}`, T0B)], inner), room)
+    } else {
+      const rows = wrap([span(`  ${t.target || tool}`, T0B)], inner)
+      hidden = rows.length > room
+      body = cap(rows, room)
+    }
   }
   const content: Line[] = [
     [],
