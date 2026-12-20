@@ -473,3 +473,7 @@ export type ViewCaps = {
 };
 
 export type ViewColor = "none" | "16" | "256" | "truecolor";
+
+export type ViewEventResult = {
+  stale?: boolean,
+};

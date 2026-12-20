@@ -89,6 +89,7 @@ fn generate() -> String {
         view::EventKind::decl(&cfg),
         view::ViewCaps::decl(&cfg),
         view::Color::decl(&cfg),
+        view::EventResult::decl(&cfg),
     ];
     let mut out = format!(
         "{HEADER}\nexport const PROTOCOL = {PROTOCOL}\nexport const MIN_PROTOCOL = {MIN_PROTOCOL}\n"

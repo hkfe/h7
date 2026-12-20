@@ -9,7 +9,7 @@ import { KEY_FILE, serverKey, serverProof } from "../src/connection/address"
 import { Client, type EventMessage, ServerError } from "../src/connection/client"
 import { CAPS, clip, terminal } from "../src/connection/declare"
 import { encode, LineReader } from "../src/connection/lines"
-import { MIN_PROTOCOL, PROTOCOL } from "../src/protocol"
+import { MIN_PROTOCOL, PROTOCOL, type ViewEventResult } from "../src/protocol"
 import { connectError, connectOrStart, START_TIMEOUT_MS, startDetached } from "../src/connection/start"
 import { stopServer } from "../src/connection/stop"
 import { demo, freshAddress, waitFor } from "./helpers"
@@ -677,6 +677,8 @@ describe("the mock's protocol 8", () => {
       { components: Array(257).fill("Text") }, { surfaces: [""] }, { components: ["x".repeat(33)] }, { surfaces: ["a\u0007"] },
       // Of the wrong shape: h7-server cannot read these either.
       { components: "Text" }, { components: [5] }, { surfaces: [null] }, { anim: "yes" }, { color: 256 }, { min_columns: -1 }, "Text",
+      // serde's `default` reads an absent list as empty, but not `null`.
+      { components: null }, { surfaces: null }, { anim: null },
     ]) {
       const [refused] = await exchange([{ type: "hello", protocol: 8, min_protocol: 8, client: "t", version: "0", declaration: declaration(["view"], view) }])
       expect(refused).toMatchObject({ type: "error", code: "bad_request" })
@@ -714,4 +716,53 @@ describe("the mock's protocol 8", () => {
     ])
     expect(refused[1]).toMatchObject({ type: "error", code: "bad_request" })
   })
+
+  test("a hello refused for its declaration closes the connection, as h7-server does", async () => {
+    const { address, server } = await mock()
+    const socket = createConnection(address)
+    const reader = new LineReader()
+    const replies: Record<string, unknown>[] = []
+    let closed = false
+    socket.on("data", (chunk) => {
+      for (const line of reader.push(chunk as Buffer)) replies.push(JSON.parse(line))
+    })
+    socket.on("close", () => {
+      closed = true
+    })
+    try {
+      const view = { components: null }
+      socket.write(encode({ type: "hello", id: 1, protocol: 8, min_protocol: 8, client: "t", version: "0", declaration: declaration(["view"], view) }))
+      await waitFor(() => closed, "the connection to close")
+      expect(replies).toHaveLength(1)
+      expect(replies[0]).toMatchObject({ type: "error", code: "bad_request" })
+    } finally {
+      socket.destroy()
+      await server.close()
+    }
+  })
+})
+
+test("a stale view.event's reply says so", async () => {
+  const address = freshAddress()
+  const server = createServer((socket) => {
+    const reader = new LineReader()
+    socket.on("data", (chunk) => {
+      for (const line of reader.push(chunk as Buffer)) {
+        const m = JSON.parse(line)
+        if (m.type === "hello") socket.write(encode({ type: "hello_ok", id: m.id, protocol: 8, server_version: "x", epoch: 1, conn: 1, caps: ["view"] }))
+        else if (m.type === "view.event") socket.write(encode({ type: "ok", id: m.id, result: m.rev === 1 ? { stale: true } : {} }))
+      }
+    })
+  })
+  await new Promise<void>((r) => server.listen(address, () => r()))
+  const client = await Client.connect(address)
+  try {
+    const stale: ViewEventResult = await client.request({ type: "view.event", view: "v", node: [0], event: "change", value: "ab", rev: 1 })
+    expect(stale.stale).toBe(true)
+    const fresh = await client.request({ type: "view.event", view: "v", node: [0], event: "change", value: "abc", rev: 2 })
+    expect(fresh.stale).toBeUndefined()
+  } finally {
+    client.close()
+    server.close()
+  }
 })

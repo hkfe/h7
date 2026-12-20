@@ -71,8 +71,9 @@ export function viewCapsError(view: unknown): string | undefined {
   if (columns !== undefined && columns !== null && !(Number.isInteger(columns) && (columns as number) >= 0 && (columns as number) < 2 ** 32))
     return "declaration.view.min_columns: not a whole number"
   const lists: [string, unknown, number][] = [
-    ["components", caps.components ?? [], 256],
-    ["surfaces", caps.surfaces ?? [], 32],
+    // Absent is an empty list; `null` is not a list (serde's `default` reads only absent).
+    ["components", caps.components === undefined ? [] : caps.components, 256],
+    ["surfaces", caps.surfaces === undefined ? [] : caps.surfaces, 32],
   ]
   for (const [field, names, most] of lists) {
     if (!Array.isArray(names) || !names.every((name) => typeof name === "string"))
@@ -249,9 +250,15 @@ export class MockServer {
       if (spoken < MIN_PROTOCOL || spoken < (m.min_protocol ?? m.protocol))
         return this.error(c, m.id, "protocol_mismatch", `the server speaks protocol ${MIN_PROTOCOL} to ${PROTOCOL}, not ${m.protocol}`)
       if (c.helloDone) return this.error(c, m.id, "bad_request", "already said hello")
-      if (spoken >= 7 && !m.declaration) return this.error(c, m.id, "bad_request", `a protocol-${spoken} hello needs a declaration`)
-      const why = m.declaration?.view !== undefined && m.declaration?.view !== null ? viewCapsError(m.declaration.view) : undefined
-      if (why) return this.error(c, m.id, "bad_request", why)
+      // As h7-server: a hello refused for its declaration closes the connection.
+      const why = spoken >= 7 && !m.declaration
+        ? `a protocol-${spoken} hello needs a declaration`
+        : m.declaration?.view !== undefined && m.declaration?.view !== null ? viewCapsError(m.declaration.view) : undefined
+      if (why) {
+        this.error(c, m.id, "bad_request", why)
+        c.socket.end()
+        return
+      }
       c.helloDone = true
       c.protocol = spoken
       // Views are protocol 8, for a client that says what it draws.

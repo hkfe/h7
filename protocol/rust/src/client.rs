@@ -27,7 +27,9 @@ pub struct ClientDeclaration {
     /// A label: a QA client's name in its scenario, `dev main@1a2b3c4`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
-    /// Protocol 8, with the `view` capability: what views it draws.
+    /// Protocol 8, with `view` in `caps`: what views it draws. (Here, not
+    /// in a `caps.view` object as the 0.5.0 design first had it: `caps`
+    /// stays a list of names.)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub view: Option<crate::view::ViewCaps>,
 }

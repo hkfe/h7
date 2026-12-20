@@ -21,6 +21,7 @@ import {
   type SessionsListResult,
   type UiKeyResult,
   type UiLoadResult,
+  type ViewEventResult,
 } from "../protocol"
 import { serverProof } from "./address"
 import { declaration } from "./declare"
@@ -70,7 +71,7 @@ export interface Results {
   "debug.tap": Record<string, never>
   "debug.untap": { tapping: boolean }
   "debug.state": Record<string, unknown>
-  "view.event": Record<string, never>
+  "view.event": ViewEventResult
   "view.resync": Record<string, never>
   "view.size": Record<string, never>
 }

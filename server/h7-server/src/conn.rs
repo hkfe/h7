@@ -1399,8 +1399,6 @@ fn stall_from(ms: Option<String>) -> Duration {
         .unwrap_or(STALL)
 }
 
-/// `message` as a line, to send with [`Conn::send_line`]: encoded once
-/// for every client it goes to.
 /// Whether view message `message`, encoded as `line`, may go out: a
 /// mount of at most [`view::MAX_MOUNT_BYTES`] of JSON, and any view
 /// message nesting at most [`view::MAX_NESTING`] deep (a client's JSON
@@ -1419,6 +1417,8 @@ fn view_fits(message: &ServerMessage, line: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// `message` as a line, to send with [`Conn::send_line`]: encoded once
+/// for every client it goes to.
 pub fn line(message: &ServerMessage) -> Arc<str> {
     fitting(message).into()
 }

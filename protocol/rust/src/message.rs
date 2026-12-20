@@ -206,13 +206,15 @@ pub enum ClientMessage {
     DebugState { id: u64 },
     /// Protocol 8, `view`: the user acted on node `node` of view `view`,
     /// as of `rev`. `node` is a path of child indices from the root, as an
-    /// op's `path` is: with `rev` it names one node. An event whose `rev`
-    /// is not the view's latest is stale (a patch may have moved the
-    /// nodes, so the path may name another): the server drops it and
-    /// answers `ok` with `stale: true` (see [`crate::view::event_target`]).
-    /// `value` absent and `null` are the same: no value (a `change`
-    /// without one clears the field). Two-way fields are last writer wins:
-    /// the server answers with the value it keeps in a patch.
+    /// op's `path` is: with `rev` it names one node. An event is stale
+    /// when a patch after `rev` inserted, removed, moved or replaced a
+    /// node on its path (the path may name another node now); a `set`
+    /// does not make it stale. The server drops a stale event and answers
+    /// `ok` with `stale: true` ([`crate::view::EventResult`]; see
+    /// [`crate::view::event_target`]). `value` absent and `null` are the
+    /// same: no value (a `change` without one clears the field). Two-way
+    /// fields are last writer wins: the server answers with the value it
+    /// keeps in a patch.
     #[serde(rename = "view.event")]
     ViewEvent {
         id: u64,

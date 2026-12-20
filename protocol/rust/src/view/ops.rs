@@ -70,6 +70,39 @@ impl fmt::Display for OpError {
 
 impl std::error::Error for OpError {}
 
+impl Op {
+    /// Whether this op may change which node `path` names: it inserts or
+    /// removes a node at or before a step of `path`, moves one across a
+    /// step, or replaces a node on it. A `set` never does.
+    pub fn moves(&self, path: &[u32]) -> bool {
+        // Whether `path` goes through a child of the node at `parent`
+        // whose index is in `low..=high`.
+        let through = |parent: &[u32], low: u32, high: u32| {
+            path.len() > parent.len()
+                && path.starts_with(parent)
+                && (low..=high).contains(&path[parent.len()])
+        };
+        match self {
+            Op::Set { .. } => false,
+            Op::Insert {
+                path: parent,
+                index,
+                ..
+            } => through(parent, *index, u32::MAX),
+            Op::Remove { path: removed } => match removed.split_last() {
+                Some((last, parent)) => through(parent, *last, u32::MAX),
+                None => true,
+            },
+            Op::Move {
+                path: parent,
+                from,
+                to,
+            } => through(parent, *from.min(to), *from.max(to)),
+            Op::Replace { path: replaced, .. } => path.starts_with(replaced),
+        }
+    }
+}
+
 fn node_at<'a>(tree: &'a mut Node, path: &[u32]) -> Result<&'a mut Node, OpError> {
     let mut node = tree;
     for &i in path {

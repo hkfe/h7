@@ -1,6 +1,7 @@
 # Protocol 8: a client that declares `view` (and what it draws) is
 # granted it; one that does not say what it draws is not, nor is one on a
-# protocol-7 connection, and a view request there is refused.
+# protocol-7 connection even with a valid `view`, and a view request there
+# is refused.
 name = "view-hello"
 clients = ["a", "b", "c"]
 
@@ -20,7 +21,7 @@ expect = { type = "hello_ok", protocol = 8, caps = ["view"] }
 
 [[step]]
 client = "b"
-send = { type = "hello", protocol = 7, min_protocol = 7, client = "h7-qa", version = "0.4.0", declaration = { kind = "qa", name = "h7-qa", version = "0.4.0", caps = ["view", "lanes"], instance = "0123456789abcdee" } }
+send = { type = "hello", protocol = 7, min_protocol = 7, client = "h7-qa", version = "0.4.0", declaration = { kind = "qa", name = "h7-qa", version = "0.4.0", caps = ["view", "lanes"], instance = "0123456789abcdee", view = { components = ["Text"], surfaces = ["segment"] } } }
 expect = { type = "hello_ok", protocol = 7, caps = ["lanes"] }
 expect_absent = ["caps.1"]
 

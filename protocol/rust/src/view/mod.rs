@@ -54,20 +54,73 @@ pub fn nesting(json: &str) -> usize {
     deepest
 }
 
-/// The node a `view.event` names, by the rule for stale events: `node` is
-/// read against the tree at `event_rev` only. An event sent before a patch
-/// the server has since made (`event_rev` is not `rev`, the tree's) is
-/// dropped, as its path may now name another node.
+/// What a `view.event`'s `node` names in the tree as it is now.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum EventTarget<'a> {
+    /// The node the user acted on.
+    Node(&'a Node),
+    /// A patch the client had not seen when it sent the event inserted,
+    /// removed, moved or replaced a node on its path, so the path may now
+    /// name another node. The event is dropped, answered `ok` with
+    /// `stale: true` ([`EventResult`]).
+    Stale,
+    /// No node at the path, though no patch since moved it: the client
+    /// sent a wrong path (`not_found`).
+    Missing,
+}
+
+/// The node a `view.event` names, by the rule for stale events. `tree` is
+/// at `rev`; `patches` are the latest patches, oldest first, each the rev
+/// it made and its ops. An event sent at `event_rev` is read against the
+/// ops after it: a `set` does not make it stale, as it moves no node (so
+/// a field's edits, each sent before the echo of the one before, all
+/// count, last writer wins). An insert, remove, move or replace on its
+/// path does. So does an event older than the patches kept, or from a rev
+/// not made yet.
 pub fn event_target<'a>(
     tree: &'a Node,
     rev: u64,
+    patches: &[(u64, Vec<Op>)],
     node: &[u32],
     event_rev: u64,
-) -> Option<&'a Node> {
-    if event_rev != rev {
-        return None;
+) -> EventTarget<'a> {
+    if event_rev > rev {
+        return EventTarget::Stale;
     }
-    tree.get(node)
+    if event_rev < rev {
+        let since: Vec<&(u64, Vec<Op>)> = patches.iter().filter(|(r, _)| *r > event_rev).collect();
+        // Every rev from `event_rev + 1` to `rev`, or the history is gone.
+        let whole = since.len() as u64 == rev - event_rev
+            && since
+                .iter()
+                .zip(event_rev + 1..)
+                .all(|((r, _), want)| *r == want);
+        if !whole
+            || since
+                .iter()
+                .flat_map(|(_, ops)| ops)
+                .any(|op| op.moves(node))
+        {
+            return EventTarget::Stale;
+        }
+    }
+    match tree.get(node) {
+        Some(found) => EventTarget::Node(found),
+        None => EventTarget::Missing,
+    }
+}
+
+/// `result` of `view.event`: `stale` when the event was dropped (see
+/// [`EventTarget::Stale`]). A client does nothing more on it: the patches
+/// it had not seen are on their way, and the user acts again on what they
+/// show.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(rename = "ViewEventResult"))]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventResult {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(test, ts(as = "Option<bool>", optional))]
+    pub stale: bool,
 }
 
 /// One node of a view: a component (`t`), its key among its siblings
@@ -410,31 +463,144 @@ mod tests {
         );
     }
 
-    #[test]
-    fn an_event_sent_before_a_reorder_is_dropped() {
-        // At rev 1 the user activates `a`, the first child.
-        let mut tree = Node::new("List")
+    fn key(target: EventTarget<'_>) -> Option<String> {
+        match target {
+            EventTarget::Node(n) => n.k.clone(),
+            _ => None,
+        }
+    }
+
+    fn list() -> Node {
+        Node::new("List")
             .child(Node::new("Text").key("a"))
-            .child(Node::new("Text").key("b"));
-        let key = |n: Option<&Node>| n.and_then(|n| n.k.clone());
-        assert_eq!(key(event_target(&tree, 1, &[0], 1)).as_deref(), Some("a"));
+            .child(Node::new("Text").key("b"))
+    }
+
+    #[test]
+    fn an_event_sent_before_a_reorder_is_stale() {
+        // At rev 1 the user activates `a`, the first child.
+        let mut tree = list();
+        assert_eq!(
+            key(event_target(&tree, 1, &[], &[0], 1)).as_deref(),
+            Some("a")
+        );
         // Before the event arrives, the server moves `b` first (rev 2).
-        apply(
-            &mut tree,
-            &Op::Move {
-                path: vec![],
-                from: 1,
-                to: 0,
-            },
-        )
-        .unwrap();
+        let reorder = Op::Move {
+            path: vec![],
+            from: 1,
+            to: 0,
+        };
+        apply(&mut tree, &reorder).unwrap();
+        let patches = [(2, vec![reorder])];
         // The event still says [0] at rev 1: that is `b` now, so it is
-        // dropped rather than sent to the wrong node.
-        assert_eq!(event_target(&tree, 2, &[0], 1), None);
+        // stale rather than sent to the wrong node.
+        assert_eq!(
+            event_target(&tree, 2, &patches, &[0], 1),
+            EventTarget::Stale
+        );
         // One sent at rev 2 names the node the user saw.
-        assert_eq!(key(event_target(&tree, 2, &[1], 2)).as_deref(), Some("a"));
-        // An event from a rev not yet made is dropped too.
-        assert_eq!(event_target(&tree, 2, &[1], 3), None);
+        assert_eq!(
+            key(event_target(&tree, 2, &patches, &[1], 2)).as_deref(),
+            Some("a")
+        );
+        // An event from a rev not yet made is stale, as is one older than
+        // the patches kept.
+        assert_eq!(
+            event_target(&tree, 2, &patches, &[1], 3),
+            EventTarget::Stale
+        );
+        assert_eq!(event_target(&tree, 2, &[], &[1], 1), EventTarget::Stale);
+        // A path with no node, at the latest rev, is not stale: it is wrong.
+        assert_eq!(
+            event_target(&tree, 2, &patches, &[5], 2),
+            EventTarget::Missing
+        );
+    }
+
+    #[test]
+    fn a_set_does_not_make_an_event_stale() {
+        // A field at [1]: the user types `a`, then `ab`, both at rev 1.
+        // The server echoes `a` (rev 2) before `ab` arrives.
+        let mut tree = list();
+        let echo = |rev: u64, text: &str| {
+            (
+                rev,
+                vec![Op::Set {
+                    path: vec![1],
+                    props: [("value".to_string(), json!(text))].into(),
+                }],
+            )
+        };
+        let mut patches = vec![echo(2, "a")];
+        apply(&mut tree, &patches[0].1[0]).unwrap();
+        assert_eq!(
+            key(event_target(&tree, 2, &patches, &[1], 1)).as_deref(),
+            Some("b")
+        );
+        // So `ab` counts, and its echo (rev 3) does not drop a third edit
+        // sent at rev 1 or 2 either: last writer wins.
+        patches.push(echo(3, "ab"));
+        apply(&mut tree, &patches[1].1[0]).unwrap();
+        for sent in [1, 2, 3] {
+            assert_eq!(
+                key(event_target(&tree, 3, &patches, &[1], sent)).as_deref(),
+                Some("b")
+            );
+        }
+    }
+
+    #[test]
+    fn an_event_result_says_stale_only_when_it_is() {
+        let fresh = EventResult::default();
+        assert_eq!(serde_json::to_value(fresh).unwrap(), json!({}));
+        let stale = EventResult { stale: true };
+        assert_eq!(serde_json::to_value(stale).unwrap(), json!({"stale": true}));
+        let read: EventResult = serde_json::from_value(json!({})).unwrap();
+        assert_eq!(read, fresh);
+    }
+
+    #[test]
+    fn only_ops_on_the_path_make_an_event_stale() {
+        let set = Op::Set {
+            path: vec![0],
+            props: BTreeMap::new(),
+        };
+        assert!(!set.moves(&[0]));
+        let insert = |path: Vec<u32>, index| Op::Insert {
+            path,
+            index,
+            node: Node::new("Text"),
+        };
+        // Inserting at or before a step shifts it; after it, or under a
+        // sibling, does not.
+        assert!(insert(vec![], 1).moves(&[1, 0]));
+        assert!(insert(vec![], 0).moves(&[1, 0]));
+        assert!(!insert(vec![], 2).moves(&[1, 0]));
+        assert!(!insert(vec![0], 0).moves(&[1, 0]));
+        assert!(insert(vec![1], 0).moves(&[1, 0]));
+        // Inserting under the node itself names no other node.
+        assert!(!insert(vec![1, 0], 0).moves(&[1, 0]));
+        let remove = |path: Vec<u32>| Op::Remove { path };
+        assert!(remove(vec![1]).moves(&[1, 0]));
+        assert!(remove(vec![0]).moves(&[1, 0]));
+        assert!(!remove(vec![2]).moves(&[1, 0]));
+        assert!(!remove(vec![1, 0, 3]).moves(&[1, 0]));
+        let mv = |from, to| Op::Move {
+            path: vec![],
+            from,
+            to,
+        };
+        assert!(mv(0, 2).moves(&[1]));
+        assert!(mv(3, 1).moves(&[1]));
+        assert!(!mv(2, 3).moves(&[1]));
+        let replace = |path: Vec<u32>| Op::Replace {
+            path,
+            node: Node::new("Text"),
+        };
+        assert!(replace(vec![]).moves(&[1]));
+        assert!(replace(vec![1]).moves(&[1, 0]));
+        assert!(!replace(vec![0]).moves(&[1, 0]));
+        assert!(!replace(vec![1, 0, 0]).moves(&[1, 0]));
     }
 
     /// A `view.mount` line of a tree `levels` deep, as the server writes it.
