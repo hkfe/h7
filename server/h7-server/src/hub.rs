@@ -837,6 +837,7 @@ impl Hub {
                 "chats.json",
                 "chat names, pins or plugin data",
             ));
+            self.read_naming_again();
         }
         if lost.is_empty() {
             return;
@@ -859,6 +860,27 @@ impl Hub {
         // Not under the lock: no file I/O there.
         for text in lost {
             log::write(text);
+        }
+    }
+
+    /// chats.json is read again (a change kept in memory was dropped): the
+    /// sessions whose chat's name or pin is no longer what they hold are
+    /// told, as for a rename.
+    fn read_naming_again(&self) {
+        let extras = self.core.chat_extras();
+        let stale: std::collections::BTreeSet<String> = {
+            let state = self.state();
+            (state.sessions.values())
+                .filter_map(|live| {
+                    let id = live.naming.chat_id.as_ref()?;
+                    let extra = extras.get(id).cloned().unwrap_or_default();
+                    (extra.name != live.naming.name || extra.pinned != live.naming.pinned)
+                        .then(|| id.clone())
+                })
+                .collect()
+        };
+        for id in stale {
+            self.chat_changed(&id);
         }
     }
 

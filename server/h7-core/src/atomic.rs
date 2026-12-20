@@ -143,6 +143,22 @@ pub fn note<T>(path: &Path, result: &io::Result<T>) {
     }
 }
 
+/// A write kept in memory for lack of room is still not written, its
+/// retry having failed (for want of room, or of a lock): the disk still
+/// counts as full for it, so [`expire`] does not forget it.
+pub fn still_waiting(path: &Path) {
+    note(
+        path,
+        &Err::<(), _>(io::Error::from(io::ErrorKind::StorageFull)),
+    );
+}
+
+/// When `path` last failed for lack of room, if it still waits.
+#[cfg(test)]
+pub(crate) fn failing_since(path: &Path) -> Option<Instant> {
+    health().failing.get(path).copied()
+}
+
 static HEALTH: Mutex<Health> = Mutex::new(Health::new());
 type Hear = Box<dyn Fn() + Send + Sync>;
 static HEAR: OnceLock<Hear> = OnceLock::new();

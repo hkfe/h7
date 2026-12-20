@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -832,14 +832,23 @@ fn settle(
             Ok(())
         }
         Err(e) if keep && crate::atomic::is_disk_full(&e) => {
-            let mut waiting = unwritten();
             // What is on disk: the file read, unless a change still waits.
-            let on = match waiting.remove(&path) {
-                Some(before) => before.on,
-                None => on_disk(&path).ok().flatten(),
-            };
+            // Read without UNWRITTEN held: a slow disk must not hold up
+            // the server's stop (see [`write_unwritten_held`]).
+            let before = unwritten().get(&path).map(|w| w.on.clone());
+            let on = before.unwrap_or_else(|| on_disk_steady(&path));
+            let mut waiting = unwritten();
+            let on = waiting.get(&path).map_or(on, |w| w.on.clone());
             let extras = extras.clone();
-            waiting.insert(path, Unwritten { on, extras });
+            let generation = NEXT_KEPT.fetch_add(1, Ordering::Relaxed);
+            waiting.insert(
+                path,
+                Unwritten {
+                    on,
+                    extras,
+                    generation,
+                },
+            );
             drop(waiting);
             // Tried again soon, even if the disk was full already.
             crate::atomic::nudge();
@@ -862,13 +871,23 @@ pub fn write_unwritten_extras(home: &Path) -> io::Result<()> {
     write_unwritten_held(home, &EXTRAS)
 }
 
-/// [`write_unwritten_extras`], with `lock` held as [`EXTRAS`].
+/// [`write_unwritten_extras`], with `lock` held as [`EXTRAS`]. A try
+/// that leaves the change waiting says so, so the disk is not reported
+/// to have room meanwhile.
 fn write_unwritten_held(home: &Path, lock: &Mutex<()>) -> io::Result<()> {
     let path = extras_path(home);
     // Most of the time nothing waits: the lock is not even taken.
     if !unwritten().contains_key(&path) {
         return Ok(());
     }
+    let written = write_kept(&path, lock);
+    if written.is_err() && unwritten().contains_key(&path) {
+        crate::atomic::still_waiting(&path);
+    }
+    written
+}
+
+fn write_kept(path: &Path, lock: &Mutex<()>) -> io::Result<()> {
     // Bounded: a plugin stuck inside a write of chats.json holds it, and
     // the server's stop must not wait for it for ever.
     let Some(_held) = held_within(lock, EXTRAS_WAIT) else {
@@ -878,13 +897,25 @@ fn write_unwritten_held(home: &Path, lock: &Mutex<()>) -> io::Result<()> {
         ));
     };
     // Changed on disk meanwhile (by hand): that change wins.
-    let Some(extras) = kept_extras(&path) else {
+    let Some(kept) = kept(path) else {
         return Ok(());
     };
-    let text = serde_json::to_string_pretty(&extras).map_err(io::Error::other)?;
-    write_extras(&path, text.as_bytes())?;
-    unwritten().remove(&path);
+    let text = serde_json::to_string_pretty(&kept.extras).map_err(io::Error::other)?;
+    write_extras(path, text.as_bytes())?;
+    remove_if_same(path, kept.generation);
     Ok(())
+}
+
+/// Forgets the change to `path` kept in memory, if it is still the one
+/// numbered `generation`: a newer one waits on.
+fn remove_if_same(path: &Path, generation: u64) {
+    let mut waiting = unwritten();
+    if waiting
+        .get(path)
+        .is_some_and(|w| w.generation == generation)
+    {
+        waiting.remove(path);
+    }
 }
 
 /// [`write_replacing`] for chats.json: a fault at `chats.write` fails it.
@@ -897,13 +928,21 @@ fn write_extras(path: &Path, bytes: &[u8]) -> io::Result<()> {
 
 static KEEP_UNWRITTEN: AtomicBool = AtomicBool::new(false);
 
-/// A chats.json changed while the disk was full: what it holds now, and
-/// the bytes on disk it replaces (none: no file, or none readable).
+/// A chats.json changed while the disk was full: what it holds now, the
+/// file on disk it replaces, and which change it is.
 #[derive(Clone)]
 struct Unwritten {
-    on: Option<Vec<u8>>,
+    /// The bytes on disk it replaces (`Some(None)`: no file), or `None`
+    /// when they could not be read: then the next good read is taken
+    /// for them.
+    on: Option<Option<Vec<u8>>>,
     extras: AllExtras,
+    /// Numbers each change kept, so a reader that saw an older one never
+    /// forgets a newer one.
+    generation: u64,
 }
+
+static NEXT_KEPT: AtomicU64 = AtomicU64::new(0);
 
 /// chats.json files changed while the disk was full, by path.
 static UNWRITTEN: Mutex<BTreeMap<PathBuf, Unwritten>> = Mutex::new(BTreeMap::new());
@@ -922,25 +961,86 @@ fn on_disk(path: &Path) -> io::Result<Option<Vec<u8>>> {
     }
 }
 
-/// What chats.json at `path` holds in memory, if a change waits for room
-/// and the file on disk is still the one it replaces. One the file
-/// changed under (by hand) is dropped: that change wins, and the server
-/// tells the windows (see [`take_dropped_extras`]).
-fn kept_extras(path: &Path) -> Option<AllExtras> {
-    let waiting = unwritten().get(path)?.clone();
-    // Unreadable for a moment: not known to have changed.
-    if !on_disk(path).is_ok_and(|bytes| bytes != waiting.on) {
-        return Some(waiting.extras);
+/// [`on_disk`], tried again a few times when the file cannot be read
+/// (shared for a moment on Windows): `None` if it still cannot.
+fn on_disk_steady(path: &Path) -> Option<Option<Vec<u8>>> {
+    for _ in 0..3 {
+        if let Ok(bytes) = on_disk(path) {
+            return Some(bytes);
+        }
+        std::thread::sleep(Duration::from_millis(10));
     }
-    unwritten().remove(path);
-    DROPPED
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .insert(path.to_path_buf());
+    None
+}
+
+/// What chats.json at `path` holds in memory (see [`kept`]).
+fn kept_extras(path: &Path) -> Option<AllExtras> {
+    kept(path).map(|kept| kept.extras)
+}
+
+/// The change to chats.json at `path` kept in memory, if one waits for
+/// room and the file on disk is still the one it replaces. One the file
+/// changed under (by hand) is dropped: that change wins, and the server
+/// tells the windows (see [`take_dropped_extras`]). Called without
+/// [`EXTRAS`] held too (a list), so a retry or a newer change may come
+/// while the disk is read.
+fn kept(path: &Path) -> Option<Unwritten> {
+    for _ in 0..3 {
+        let waiting = unwritten().get(path)?.clone();
+        match judge(path, &waiting, on_disk(path)) {
+            Judged::Kept(kept) => return Some(kept),
+            Judged::Gone => return None,
+            Judged::Newer => continue,
+        }
+    }
+    // Changed again and again while read: the newest is what holds.
+    unwritten().get(path).cloned()
+}
+
+/// What [`kept`] makes of `waiting`, with `path` read as `read`.
+enum Judged {
+    Kept(Unwritten),
+    /// Written or dropped: the file on disk holds.
+    Gone,
+    /// A newer change came while the disk was read: judge that one.
+    Newer,
+}
+
+fn judge(path: &Path, waiting: &Unwritten, read: io::Result<Option<Vec<u8>>>) -> Judged {
+    // Unreadable for a moment: not known to have changed.
+    let Ok(now) = read else {
+        return Judged::Kept(waiting.clone());
+    };
+    let mut all = unwritten();
+    match all.get_mut(path) {
+        None => return Judged::Gone,
+        Some(entry) if entry.generation != waiting.generation => return Judged::Newer,
+        Some(entry) => match &entry.on {
+            // What it replaces could not be read: this is it.
+            None => {
+                entry.on = Some(now);
+                return Judged::Kept(entry.clone());
+            }
+            Some(on) if *on == now => return Judged::Kept(entry.clone()),
+            Some(_) => {}
+        },
+    }
+    // The file changed. To this very change (the retry wrote it): it no
+    // longer waits, and nothing was lost.
+    let own = serde_json::to_string_pretty(&waiting.extras).ok();
+    let written = own.is_some_and(|text| now.as_deref() == Some(text.as_bytes()));
+    all.remove(path);
+    drop(all);
+    if !written {
+        DROPPED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(path.to_path_buf());
+    }
     // No longer waits for room.
     crate::atomic::note(path, &Ok(()));
     crate::atomic::nudge();
-    None
+    Judged::Gone
 }
 
 /// Whether the change to `home`'s chats.json kept in memory was dropped
@@ -1032,6 +1132,62 @@ mod tests {
     }
 
     #[test]
+    fn a_reader_racing_the_retry_neither_loses_a_newer_change_nor_cries_drop() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let path = extras_path(home);
+        fs::write(&path, r#"{"c1": {"name": "old"}}"#).unwrap();
+        let full = || Err(io::Error::from(io::ErrorKind::StorageFull));
+        let mut extras = read_extras(home).unwrap();
+        extras.get_mut("c1").unwrap().name = Some("a".into());
+        settle(path.clone(), &extras, full(), true).unwrap();
+        // The retry has written the kept change, not yet forgotten it: a
+        // reader sees its own text, which is no drop.
+        let a = serde_json::to_string_pretty(&extras).unwrap();
+        fs::write(&path, &a).unwrap();
+        assert_eq!(load_extras(home)["c1"].name.as_deref(), Some("a"));
+        assert!(!unwritten().contains_key(&path));
+        assert!(!take_dropped_extras(home));
+        // A reader saw change A; meanwhile the retry wrote A and a newer
+        // change B was kept over it. The stale reader leaves B alone.
+        settle(path.clone(), &extras, full(), true).unwrap();
+        let stale = unwritten()[&path].clone();
+        extras.get_mut("c1").unwrap().pinned = true;
+        settle(path.clone(), &extras, full(), true).unwrap();
+        let read = Ok(Some(b"{\"c1\": {\"name\": \"b\"}}".to_vec()));
+        assert!(matches!(judge(&path, &stale, read), Judged::Newer));
+        assert!(read_extras(home).unwrap()["c1"].pinned);
+        assert!(!take_dropped_extras(home));
+        write_unwritten_extras(home).unwrap();
+        assert!(read_extras(home).unwrap()["c1"].pinned);
+    }
+
+    #[test]
+    fn a_file_unreadable_when_the_change_was_kept_is_no_drop() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let path = extras_path(home);
+        // A folder in its place: it cannot be read, nor is it missing.
+        fs::create_dir(&path).unwrap();
+        let mut extras = AllExtras::new();
+        extras.entry("c1".into()).or_default().name = Some("kept".into());
+        let full = || Err(io::Error::from(io::ErrorKind::StorageFull));
+        settle(path.clone(), &extras, full(), true).unwrap();
+        assert!(unwritten()[&path].on.is_none());
+        // Readable again: what it holds is what the change replaces.
+        fs::remove_dir(&path).unwrap();
+        fs::write(&path, r#"{"c1": {"name": "old"}}"#).unwrap();
+        assert_eq!(
+            read_extras(home).unwrap()["c1"].name.as_deref(),
+            Some("kept")
+        );
+        assert!(!take_dropped_extras(home));
+        write_unwritten_extras(home).unwrap();
+        assert!(fs::read_to_string(&path).unwrap().contains("kept"));
+        assert!(!take_dropped_extras(home));
+    }
+
+    #[test]
     fn chats_kept_in_memory_never_wait_for_ever_on_a_stuck_writer() {
         let home = tempfile::tempdir().unwrap();
         let home = home.path();
@@ -1051,8 +1207,15 @@ mod tests {
         write_unwritten_held(home, &LOCK).unwrap();
         // Something waits: given up on in time, still kept.
         let extras = AllExtras::new();
-        let on = on_disk(&path).unwrap();
-        unwritten().insert(path.clone(), Unwritten { on, extras });
+        let on = Some(on_disk(&path).unwrap());
+        unwritten().insert(
+            path.clone(),
+            Unwritten {
+                on,
+                extras,
+                generation: NEXT_KEPT.fetch_add(1, Ordering::Relaxed),
+            },
+        );
         let started = Instant::now();
         let error = write_unwritten_held(home, &LOCK).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);

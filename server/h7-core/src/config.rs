@@ -390,24 +390,53 @@ pub fn keep_unwritten() {
 /// change wins: the edit is dropped, and the error is [`ConfigError::Stale`].
 /// Any other error: it still waits.
 pub fn write_unwritten(home: &Path) -> Result<(), ConfigError> {
+    write_unwritten_with(home, lock_file)
+}
+
+/// [`write_unwritten`], the lock file taken with `lock`. Each try that
+/// leaves the edit waiting says so ([`crate::atomic::still_waiting`]):
+/// the disk is not reported to have room while it waits.
+fn write_unwritten_with(
+    home: &Path,
+    lock: impl FnOnce(&Path) -> Result<fs::File, ConfigError>,
+) -> Result<(), ConfigError> {
     let path = path(home);
     if !unwritten().contains_key(&path) {
         return Ok(());
     }
+    let written = write_waiting(home, &path, lock);
+    if written.is_err() && unwritten().contains_key(&path) {
+        crate::atomic::still_waiting(&path);
+    }
+    written
+}
+
+fn write_waiting(
+    home: &Path,
+    path: &Path,
+    lock: impl FnOnce(&Path) -> Result<fs::File, ConfigError>,
+) -> Result<(), ConfigError> {
+    let stale = || -> Result<(), ConfigError> {
+        if drop_stale(home)? {
+            return Err(ConfigError::Stale {
+                current: Rev::of(&read_disk(home)?),
+            });
+        }
+        Ok(())
+    };
     // Bounded, as the lock file is: a writer stuck in this process must
     // not hold up the server's stop.
     let _one = writing_within(LOCK_WAIT)?;
-    let _guard = lock_file(home)?;
-    if drop_stale(home)? {
-        return Err(ConfigError::Stale {
-            current: Rev::of(&read_disk(home)?),
-        });
-    }
-    let Some(waiting) = unwritten().get(&path).cloned() else {
+    // Before the lock file too: a change on disk is seen even while there
+    // is no room to make that file.
+    stale()?;
+    let _guard = lock(home)?;
+    stale()?;
+    let Some(waiting) = unwritten().get(path).cloned() else {
         return Ok(());
     };
-    crate::home::write_replacing(&path, &waiting.bytes).map_err(ConfigError::Io)?;
-    unwritten().remove(&path);
+    crate::home::write_replacing(path, &waiting.bytes).map_err(ConfigError::Io)?;
+    unwritten().remove(path);
     Ok(())
 }
 
@@ -863,6 +892,54 @@ mod tests {
         );
         write_unwritten(home.path()).unwrap();
         assert_eq!(text(&home), "model = \"sonnet\"\n");
+    }
+
+    #[test]
+    fn a_retry_that_cannot_make_the_lock_file_still_counts_the_disk_full() {
+        let home = home("model = \"opus\"\n");
+        let path = path(home.path());
+        let no_room = |_: &Path| Err(ConfigError::Io(io::ErrorKind::StorageFull.into()));
+        let sonnet = |doc: &mut DocumentMut| {
+            doc["model"] = toml_edit::value("sonnet");
+            Ok(())
+        };
+        edit_with(home.path(), None, sonnet, true, no_room).unwrap();
+        let first = crate::atomic::failing_since(&path).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        // Each failed retry is noted again, so the disk is not said to
+        // have room once the first failure is old.
+        let retried = write_unwritten_with(home.path(), no_room);
+        assert!(matches!(retried, Err(ConfigError::Io(_))), "{retried:?}");
+        assert!(crate::atomic::failing_since(&path).unwrap() > first);
+        assert!(unwritten().contains_key(&path));
+        write_unwritten(home.path()).unwrap();
+        assert!(crate::atomic::failing_since(&path).is_none());
+    }
+
+    #[test]
+    fn a_change_by_hand_is_seen_while_the_lock_file_cannot_be_made() {
+        let home = home("[plugins.allowed]\nsaver = [\"model\"]\n");
+        let no_room = |_: &Path| Err(ConfigError::Io(io::ErrorKind::StorageFull.into()));
+        let grant = |doc: &mut DocumentMut| {
+            doc["plugins"]["allowed"]["saver"] =
+                toml_edit::value(toml_edit::Array::from_iter(["model", "shell"]));
+            Ok(())
+        };
+        edit_with(home.path(), None, grant, true, no_room).unwrap();
+        // The user takes the permission away by hand: the retry sees it,
+        // though it still cannot make the lock file.
+        fs::write(path(home.path()), "[plugins.allowed]\n").unwrap();
+        let retried = write_unwritten_with(home.path(), no_room);
+        assert!(
+            matches!(retried, Err(ConfigError::Stale { .. })),
+            "{retried:?}"
+        );
+        assert!(take_dropped(home.path()));
+        assert!(
+            get(home.path(), &["plugins", "allowed", "saver"])
+                .unwrap()
+                .is_none()
+        );
     }
 
     fn home(text: &str) -> tempfile::TempDir {

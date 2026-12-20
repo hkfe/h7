@@ -565,14 +565,7 @@ impl StoreBook {
         let opening = self.opening(&dir);
         let mut renames = opening.lock().unwrap_or_else(|e| e.into_inner());
         if let Err(e) = self.check_purge(&dir, false, &mut renames) {
-            // Keep a failed purge visible to flush and shutdown, including
-            // a failure after the marker moved to the retired directory.
-            if let Some(store) = self.book().stores.get_mut(&dir)
-                && store.dirty.is_none()
-                && store.writing.is_none()
-            {
-                store.retry = true;
-            }
+            self.purge_failed(&dir, &e);
             return Err(e);
         }
         let mut book = self.book();
@@ -589,6 +582,28 @@ impl StoreBook {
         let mut book = self.book();
         let draining = book.writer != WriterState::Running;
         f(book.stores.entry(dir).or_insert(loaded), draining)
+    }
+
+    /// Keep a failed purge visible to flush and shutdown, including a
+    /// failure after the marker moved to the retired directory. One that
+    /// found the disk full is tried again on its own, as a write is.
+    fn purge_failed(&self, dir: &Path, error: &io::Error) {
+        let mut book = self.book();
+        let Some(store) = book.stores.get_mut(dir) else {
+            return;
+        };
+        if store.dirty.is_some() || store.writing.is_some() {
+            return;
+        }
+        store.retry = true;
+        if h7_core::atomic::is_disk_full(error) {
+            store.short_of_room = true;
+        }
+        if store.short_of_room {
+            store.retry_at = Some(Instant::now() + FULL_RETRY);
+            drop(book);
+            self.0.wake.notify_one();
+        }
     }
 
     /// Measure the new value outside the lock. Only the first change can
@@ -1394,6 +1409,35 @@ mod tests {
                 assert!(!dir.exists());
             }
         }
+    }
+
+    #[test]
+    fn a_read_triggered_purge_that_found_the_disk_full_is_tried_again_on_its_own() {
+        let home = tempfile::tempdir().unwrap();
+        let book = StoreBook::new(home.path());
+        let p = plugin("p");
+        let dir = book.directory(&p);
+        assert!(book.edit(&p, None, "old".into(), Some(Json::Null)).unwrap());
+        assert!(book.write_next(Duration::ZERO, Duration::ZERO, |_, _| {
+            Ok(StoreWrite::Written)
+        }));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(".purge"), "remove").unwrap();
+        fs::write(purging(&dir), "blocks the rename").unwrap();
+        assert!(book.with(&p, |_, _| Ok(())).is_err());
+        // The purge failed for lack of room (the rename above stands in).
+        book.purge_failed(&dir, &io::ErrorKind::StorageFull.into());
+        {
+            let book = book.book();
+            let store = &book.stores[&dir];
+            assert!(store.retry && store.short_of_room && store.retry_at.is_some());
+        }
+        // Tried again with no access, no flush and no stop.
+        fs::remove_file(purging(&dir)).unwrap();
+        assert!(book.write_next(Duration::ZERO, Duration::ZERO, |_, _| {
+            Ok(StoreWrite::Written)
+        }));
+        assert!(!dir.exists());
     }
 
     #[test]

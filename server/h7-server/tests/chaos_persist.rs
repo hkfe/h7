@@ -183,7 +183,10 @@ async fn more_disk_notices(client: &mut Client, limit: Duration) -> Vec<String> 
 // once each, and its status line says so meanwhile.
 #[tokio::test]
 async fn a_full_disk_clears_on_its_own_and_the_window_hears_it() {
-    let server = Server::start_with(&[("H7_CHAOS", "kept.write=enospc:2-3")]);
+    let server = Server::start_with(&[
+        ("H7_CHAOS", "kept.write=enospc:2-3"),
+        ("H7_TEST_MEMORY", "normal"),
+    ]);
     let mut client = server.client().await;
     // Its write fails; nothing else changes after it.
     let id = kept_thread(&server, &mut client).await;
@@ -216,7 +219,10 @@ async fn a_full_disk_clears_on_its_own_and_the_window_hears_it() {
 // through at once. The window hears both, in order, and nothing is lost.
 #[tokio::test]
 async fn a_chats_write_that_fails_once_is_news_and_so_is_the_room_after_it() {
-    let server = Server::start_with(&[("H7_CHAOS", "chats.write=enospc:1-1")]);
+    let server = Server::start_with(&[
+        ("H7_CHAOS", "chats.write=enospc:1-1"),
+        ("H7_TEST_MEMORY", "normal"),
+    ]);
     let dir = server.folder("chat", "text.jsonl");
     let project = server.claude_dir().join("projects").join(project_key(&dir));
     fs::create_dir_all(&project).unwrap();
@@ -259,7 +265,10 @@ async fn a_chats_write_that_fails_once_is_news_and_so_is_the_room_after_it() {
 // (the window clears its status line then).
 #[tokio::test]
 async fn the_status_line_says_the_disk_is_full_on_every_window() {
-    let server = Server::start_with(&[("H7_CHAOS", "kept.write=enospc:2-100000")]);
+    let server = Server::start_with(&[
+        ("H7_CHAOS", "kept.write=enospc:2-100000"),
+        ("H7_TEST_MEMORY", "normal"),
+    ]);
     let mut first = server.client().await;
     let id = kept_thread(&server, &mut first).await;
     assert!(health_status(&mut first).await.contains("disk full"));
@@ -285,6 +294,68 @@ async fn the_status_line_says_the_disk_is_full_on_every_window() {
         .unwrap();
     assert!(health_status(&mut later).await.contains("disk full"));
     file_is_whole(&server.home);
+}
+
+// Case 9e: a pin kept in memory for lack of room is dropped, chats.json
+// having changed by hand meanwhile. The window is told, and the session
+// no longer says the chat is pinned.
+#[tokio::test]
+async fn a_dropped_pin_leaves_the_session_too() {
+    let server = Server::start_with(&[
+        ("H7_CHAOS", "chats.write=enospc:1-100000"),
+        ("H7_TEST_MEMORY", "normal"),
+    ]);
+    let scripts = server.home.join("scripts");
+    fs::create_dir_all(&scripts).unwrap();
+    fs::write(
+        scripts.join("pin.luau"),
+        r#"h7.command("pin", "Pin", function(_, ctx)
+    h7.pin_chat(ctx.session:status().session_id, true)
+end)"#,
+    )
+    .unwrap();
+    let mut client = server.client().await;
+    let id = kept_thread(&server, &mut client).await;
+    let dir = server.temp.path().join("chat");
+    let pinned = |list: &Value| {
+        list["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["session_id"] == id && s["pinned"] == true)
+    };
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let run = json!({"type":"command.run","session_id":id,"cwd":dir,"name":"pin","args":""});
+        let _ = client.request(run).await;
+        let list = client
+            .request(json!({"type":"sessions.list"}))
+            .await
+            .unwrap();
+        if pinned(&list) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "never pinned: {list}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    // Kept in memory only; then chats.json is changed by hand.
+    fs::write(
+        server.home.join("chats.json"),
+        r#"{"other": {"name": "x"}}"#,
+    )
+    .unwrap();
+    loop {
+        let message = client.next().await.expect("connection closed");
+        let text = message["piece"]["text"].as_str().unwrap_or_default();
+        if text.starts_with("chats.json changed on disk") {
+            break;
+        }
+    }
+    let list = client
+        .request(json!({"type":"sessions.list"}))
+        .await
+        .unwrap();
+    assert!(!pinned(&list), "{list}");
 }
 
 // Case 10: a full disk for the log. Nothing else fails.
