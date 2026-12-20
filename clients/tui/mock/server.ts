@@ -93,6 +93,17 @@ const isU32 = (n: unknown) => Number.isInteger(n) && (n as number) >= 0 && (n as
 // anything above about 2^64 - 2048 to 2^64, so this bound is only about 2^64.
 const isU64 = (n: unknown) => Number.isInteger(n) && (n as number) >= 0 && (n as number) < 2 ** 64
 
+/** As h7-protocol's `ClientDeclaration::check` of `caps`: why they are refused, if they are. */
+export function capsError(caps: unknown): string | undefined {
+  if (!Array.isArray(caps) || !caps.every((cap) => typeof cap === "string")) return "declaration.caps: not a list of names"
+  if (caps.length > 64) return "declaration.caps: at most 64"
+  const bad = caps.findIndex((cap) => !/^[a-z0-9._-]{1,32}$/.test(cap))
+  return bad >= 0 ? `declaration.caps[${bad}]: not 1 to 32 of a-z 0-9 . _ -` : undefined
+}
+
+/** A declaration's `view`, as h7-server reads it: `null` is absent. */
+const viewError = (view: unknown) => (view === undefined || view === null ? undefined : viewCapsError(view))
+
 /** As h7-server reads a `view.*` request: why it cannot, if it cannot. */
 export function viewRequestError(m: Record<string, unknown>): string | undefined {
   if (!isU64(m.id)) return `${m.type}.id: not a whole number`
@@ -240,8 +251,9 @@ export class MockServer {
     this.write(c, { type: "ok", id, result })
   }
 
-  private error(c: Connection, id: number, code: Extract<ServerMessage, { type: "error" }>["code"], message: string) {
-    this.write(c, { type: "error", id, code, message })
+  /** As h7-server: an id that is not a whole number is not repeated (it reads an id only as a u64). */
+  private error(c: Connection, id: unknown, code: Extract<ServerMessage, { type: "error" }>["code"], message: string) {
+    this.write(c, { type: "error", ...(isU64(id) ? { id: id as number } : {}), code, message })
   }
 
   /** Changes the session's record and sends it whole, with a higher rev: to its clients, and to every client as news. */
@@ -269,6 +281,9 @@ export class MockServer {
 
   private async handle(c: Connection, m: ClientMessage) {
     this.received.push(m)
+    // As h7-server: a line without a `type` it knows is not a request.
+    if (typeof m !== "object" || m === null || typeof (m as { type?: unknown }).type !== "string")
+      return this.error(c, (m as { id?: unknown } | null)?.id, "bad_request", "not a request: no type")
     const late = this.slow.get(m.type)
     if (late) await sleep(late)
     if (m.type === "hello") {
@@ -277,12 +292,12 @@ export class MockServer {
       if (spoken < MIN_PROTOCOL || spoken < (m.min_protocol ?? m.protocol))
         return this.error(c, m.id, "protocol_mismatch", `the server speaks protocol ${MIN_PROTOCOL} to ${PROTOCOL}, not ${m.protocol}`)
       if (c.helloDone) return this.error(c, m.id, "bad_request", "already said hello")
+      // As h7-server: protocol 6 ignores the declaration (the legacy profile).
+      const declared = spoken >= 7 ? m.declaration : undefined
       // As h7-server: a hello refused for its declaration closes the connection.
-      const why = spoken >= 7 && !m.declaration
+      const why = spoken >= 7 && !declared
         ? `a protocol-${spoken} hello needs a declaration`
-        : m.declaration?.caps !== undefined && !(Array.isArray(m.declaration.caps) && m.declaration.caps.every((cap: unknown) => typeof cap === "string"))
-          ? "declaration.caps: not a list of names"
-        : m.declaration?.view !== undefined && m.declaration?.view !== null ? viewCapsError(m.declaration.view) : undefined
+        : (declared?.caps !== undefined ? capsError(declared.caps) : undefined) ?? viewError(declared?.view)
       if (why) {
         this.error(c, m.id, "bad_request", why)
         c.socket.end()
@@ -291,10 +306,10 @@ export class MockServer {
       c.helloDone = true
       c.protocol = spoken
       // Views are protocol 8, for a client that says what it draws; a debug client is read-only, so it gets none.
-      const draws = spoken >= 8 && m.declaration?.view != null && m.declaration.kind !== "debug"
-      const caps = spoken >= 7 ? CAPS.filter((cap) => (m.declaration?.caps ?? []).includes(cap) && (cap !== "view" || draws)) : []
+      const draws = spoken >= 8 && declared?.view != null && declared.kind !== "debug"
+      const caps = spoken >= 7 ? CAPS.filter((cap) => (declared?.caps ?? []).includes(cap) && (cap !== "view" || draws)) : []
       c.caps = caps
-      c.debug = m.declaration?.kind === "debug"
+      c.debug = declared?.kind === "debug"
       const limits = {
         max_line: 16 << 20, backlog: 4 << 20, max_backlog: 64 << 20,
         ...(caps.includes("lanes") ? { in_flight: 64, in_flight_bytes: 32 << 20 } : {}),

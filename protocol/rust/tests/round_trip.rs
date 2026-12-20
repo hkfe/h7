@@ -1230,6 +1230,7 @@ fn view_messages() {
                     node: node.clone(),
                 },
             ],
+            surface: None,
         },
         json!({"type":"view.patch","view":"git/branch#w3","rev":2,"ops":[
             {"op":"set","path":[0,2],"props":{"text":"main ●3"}},
@@ -1237,6 +1238,19 @@ fn view_messages() {
             {"op":"remove","path":[1,4]},
             {"op":"move","path":[1],"from":2,"to":0},
             {"op":"replace","path":[0],"node":{"t":"Badge","p":{"text":"3"}}}]}),
+    );
+    // A new surface alone: a float's title changed, no node moved.
+    check(
+        ServerMessage::ViewPatch {
+            view: "git/log#w3".into(),
+            rev: 3,
+            ops: vec![],
+            surface: Some(Surface::Screen {
+                title: Some("Log (2)".into()),
+            }),
+        },
+        json!({"type":"view.patch","view":"git/log#w3","rev":3,"ops":[],
+               "surface":{"kind":"screen","title":"Log (2)"}}),
     );
     check(
         ServerMessage::ViewUnmount {

@@ -130,6 +130,59 @@ pub struct EventResult {
     pub stale: bool,
 }
 
+/// A view as the server keeps it in a window: what its `view.mount`
+/// sends, at `rev` (and sends again on `view.resync`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Mounted {
+    pub view: String,
+    pub window: u64,
+    pub surface: Surface,
+    pub rev: u64,
+    pub tree: Node,
+}
+
+impl Mounted {
+    /// Its `view.mount`.
+    pub fn mount(&self) -> crate::ServerMessage {
+        crate::ServerMessage::ViewMount {
+            view: self.view.clone(),
+            window: self.window,
+            surface: self.surface.clone(),
+            rev: self.rev,
+            tree: self.tree.clone(),
+        }
+    }
+
+    /// This view after `ops` and, if there is one, a new `surface`, at
+    /// the next `rev`; and the `view.patch` that makes it. A view whose
+    /// surface alone changes (a float's title) is patched with no ops,
+    /// so events sent before it stay fresh ([`event_target`]).
+    pub fn patch(
+        &self,
+        ops: Vec<Op>,
+        surface: Option<Surface>,
+    ) -> Result<(Mounted, crate::ServerMessage), OpError> {
+        let mut tree = self.tree.clone();
+        for op in &ops {
+            apply(&mut tree, op)?;
+        }
+        let next = Mounted {
+            view: self.view.clone(),
+            window: self.window,
+            surface: surface.clone().unwrap_or_else(|| self.surface.clone()),
+            rev: self.rev + 1,
+            tree,
+        };
+        let patch = crate::ServerMessage::ViewPatch {
+            view: self.view.clone(),
+            rev: next.rev,
+            ops,
+            surface,
+        };
+        Ok((next, patch))
+    }
+}
+
 /// One node of a view: a component (`t`), its key among its siblings
 /// (`k`), its props (`p`) and its children (`c`).
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -209,8 +262,12 @@ impl Node {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Surface {
     /// A segment of a bar: `top`, `status`, `composer.left`,
-    /// `composer.right` or `winbar`. A narrow bar drops the highest
-    /// `order` first.
+    /// `composer.right` or `winbar`. Segments are drawn by `order`, low
+    /// first; equal ones by view id, which starts with the plugin's name
+    /// (`<plugin>/<name>#w<window>`, as `git/branch#w3`), so ties sort by
+    /// plugin name. A narrow bar drops the highest `order` first. A
+    /// plugin's `Order` is a number: the server rounds it to the nearest
+    /// whole number (a half away from zero) and clamps it to `i32`.
     Segment { bar: String, order: i32 },
     /// On a transcript row (`row`, an entry id) of thread `session_id`:
     /// `place` is `replace`, `below`, `label` or `gutter`.
@@ -596,6 +653,48 @@ mod tests {
     }
 
     #[test]
+    fn a_new_title_leaves_events_fresh() {
+        let float = |title: &str| Surface::Float {
+            anchor: None,
+            width: None,
+            height: None,
+            title: Some(title.into()),
+            right: None,
+            footer: None,
+            focus: true,
+        };
+        let view = Mounted {
+            view: "git/log#w1".into(),
+            window: 1,
+            surface: float("Log"),
+            rev: 1,
+            tree: list(),
+        };
+        // The title changes (rev 2) before an event sent at rev 1 arrives.
+        let (next, patch) = view.patch(vec![], Some(float("Log (2)"))).unwrap();
+        assert_eq!(next.rev, 2);
+        assert_eq!(next.surface, float("Log (2)"));
+        assert_eq!(next.tree, view.tree);
+        let crate::ServerMessage::ViewPatch {
+            rev, ops, surface, ..
+        } = patch
+        else {
+            panic!("not a patch: {patch:?}");
+        };
+        assert_eq!((rev, surface), (2, Some(float("Log (2)"))));
+        let patches = [(rev, ops)];
+        assert_eq!(
+            key(event_target(&next.tree, next.rev, &patches, &[0], 1)).as_deref(),
+            Some("a")
+        );
+        // A patch with no new surface keeps the old one; one whose op does
+        // not fit makes nothing.
+        let (same, _) = next.patch(vec![], None).unwrap();
+        assert_eq!(same.surface, next.surface);
+        assert!(next.patch(vec![Op::Remove { path: vec![] }], None).is_err());
+    }
+
+    #[test]
     fn a_set_does_not_make_an_event_stale() {
         // A field at [1]: the user types `a`, then `ab`, both at rev 1.
         // The server echoes `a` (rev 2) before `ab` arrives.
@@ -750,6 +849,7 @@ mod tests {
             view: "v".into(),
             rev: 2,
             ops: vec![op],
+            surface: None,
         };
         let lines = [
             encode(&mount),

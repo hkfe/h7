@@ -192,6 +192,34 @@ impl ClientInfo {
 }
 
 /// A handle to send to one client. Clones share the connection.
+/// Why a view message was not sent ([`Conn::send_view`],
+/// [`Conn::patch_view`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ViewRefused {
+    /// Too big or too deep for a client to read, or a patch that leaves
+    /// such a view: the plugin gets problem [`ViewRefused::TOO_LARGE`].
+    TooLarge(String),
+    /// An op of a patch does not fit the view's tree.
+    // No plugin patches a view until M5.2.
+    #[cfg_attr(not(test), allow(dead_code))]
+    Op(view::OpError),
+}
+
+impl ViewRefused {
+    /// The problem a plugin gets for a view too large to send (design
+    /// §6.5).
+    pub const TOO_LARGE: &'static str = "h7/view_too_large";
+}
+
+impl std::fmt::Display for ViewRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ViewRefused::TooLarge(why) => write!(f, "{}: {why}", ViewRefused::TOO_LARGE),
+            ViewRefused::Op(why) => write!(f, "a patch op does not fit: {why}"),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Conn {
     pub id: u64,
@@ -202,27 +230,60 @@ pub struct Conn {
 
 impl Conn {
     /// Sends `message`; a UI piece the client did not ask for (see
-    /// [`Conn::wants`]) is left out, and so is a view message to a client
-    /// without `view`, or one too big or deep to read ([`view_fits`]).
+    /// [`Conn::wants`]) is left out. A view message goes as
+    /// [`Conn::send_view`] sends it, a refusal only logged.
     pub fn send(&self, message: ServerMessage) {
-        match &message {
-            ServerMessage::Ui { piece, .. } if !self.wants(piece) => return,
+        if matches!(
+            message,
             ServerMessage::ViewMount { .. }
-            | ServerMessage::ViewPatch { .. }
-            | ServerMessage::ViewUnmount { .. } => {
-                if !self.has(caps::VIEW) {
-                    return;
-                }
-                let line = line(&message);
-                if let Err(why) = view_fits(&message, &line) {
-                    log::write(format!("client {}: {why}: not sent", self.id));
-                    return;
-                }
-                return self.send_line(line);
+                | ServerMessage::ViewPatch { .. }
+                | ServerMessage::ViewUnmount { .. }
+        ) {
+            if let Err(why) = self.send_view(message) {
+                log::write(format!("client {}: {why}: not sent", self.id));
             }
-            _ => {}
+            return;
+        }
+        if let ServerMessage::Ui { piece, .. } = &message
+            && !self.wants(piece)
+        {
+            return;
         }
         self.send_line(line(&self.for_client(message)));
+    }
+
+    /// Sends view message `message`, to a client granted `view` (another
+    /// gets nothing, and that is no error). One too big or deep for a
+    /// client to read ([`view_fits`]) is refused and not sent.
+    pub fn send_view(&self, message: ServerMessage) -> Result<(), ViewRefused> {
+        if !self.has(caps::VIEW) {
+            return Ok(());
+        }
+        let line = line(&message);
+        view_fits(&message, &line).map_err(ViewRefused::TooLarge)?;
+        self.send_line(line);
+        Ok(())
+    }
+
+    /// Patches `view` with `ops` and, if there is one, a new `surface`
+    /// ([`view::Mounted::patch`]): the view at its next `rev`, to keep in
+    /// its place. Refused, with nothing sent, when an op does not fit, or
+    /// when the view it leaves could not be mounted again on
+    /// `view.resync` ([`view_fits`]), so `rev` only moves to what a
+    /// client can read.
+    // No plugin patches a view until M5.2.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn patch_view(
+        &self,
+        view: &view::Mounted,
+        ops: Vec<view::Op>,
+        surface: Option<view::Surface>,
+    ) -> Result<view::Mounted, ViewRefused> {
+        let (next, patch) = view.patch(ops, surface).map_err(ViewRefused::Op)?;
+        let mount = next.mount();
+        view_fits(&mount, &line(&mount)).map_err(ViewRefused::TooLarge)?;
+        self.send_view(patch)?;
+        Ok(next)
     }
 
     /// An error as this client reads it: without `errors.v2`, a code it
@@ -2139,14 +2200,22 @@ mod view_tests {
     #[test]
     fn view_messages_go_only_to_a_client_with_view() {
         let unmount = || ServerMessage::ViewUnmount { view: "v".into() };
+        let patch = || ServerMessage::ViewPatch {
+            view: "v".into(),
+            rev: 2,
+            ops: vec![],
+            surface: None,
+        };
         let (conn, mut queue) = viewer(&["lanes"]);
         conn.send(mount_of(1000));
+        conn.send(patch());
         conn.send(unmount());
         assert!(sent(&mut queue).is_empty());
         let (conn, mut queue) = viewer(&["view"]);
         conn.send(mount_of(1000));
+        conn.send(patch());
         conn.send(unmount());
-        assert_eq!(sent(&mut queue).len(), 2);
+        assert_eq!(sent(&mut queue).len(), 3);
     }
 
     #[test]
@@ -2187,19 +2256,93 @@ mod view_tests {
             let ServerMessage::ViewMount { tree, .. } = deep(levels) else {
                 unreachable!()
             };
+            let fits = levels == MAX_TREE_NESTING / 2;
             conn.send(mount(tree.clone()));
-            let mounted = sent(&mut queue).len();
-            conn.send(ServerMessage::ViewPatch {
+            assert_eq!(sent(&mut queue).len(), usize::from(fits), "{levels}: mount");
+            let patch = conn.send_view(ServerMessage::ViewPatch {
                 view: "v".into(),
                 rev: 2,
                 ops: vec![view::Op::Replace {
                     path: vec![],
                     node: tree,
                 }],
+                surface: None,
             });
-            let patched = sent(&mut queue).len();
-            assert!(mounted <= patched, "{levels} levels: mounted, not patched");
-            assert_eq!(mounted, usize::from(levels == MAX_TREE_NESTING / 2));
+            assert_eq!(sent(&mut queue).len(), usize::from(fits), "{levels}: patch");
+            assert_eq!(patch.is_ok(), fits, "{levels}: {patch:?}");
+            if let Err(why) = patch {
+                assert!(matches!(why, ViewRefused::TooLarge(_)), "{why}");
+                assert!(why.to_string().starts_with("h7/view_too_large: "));
+            }
         }
+    }
+
+    /// The view `deep(levels)` mounts, at rev 1.
+    fn mounted(levels: usize) -> view::Mounted {
+        let ServerMessage::ViewMount { tree, .. } = deep(levels) else {
+            unreachable!()
+        };
+        view::Mounted {
+            view: "v".into(),
+            window: 1,
+            surface: Surface::Screen { title: None },
+            rev: 1,
+            tree,
+        }
+    }
+
+    #[test]
+    fn a_patch_that_leaves_a_view_too_deep_to_mount_is_refused() {
+        let deepest = MAX_TREE_NESTING / 2;
+        let (conn, mut queue) = viewer(&["view"]);
+        let view = mounted(deepest);
+        // A shallow insert under the deepest node: the patch itself is
+        // small, but the tree it leaves could not be mounted on resync.
+        let insert = view::Op::Insert {
+            path: vec![0; deepest - 1],
+            index: 0,
+            node: Node::new("Text"),
+        };
+        let refused = conn.patch_view(&view, vec![insert], None).unwrap_err();
+        assert!(matches!(refused, ViewRefused::TooLarge(_)), "{refused}");
+        assert!(sent(&mut queue).is_empty());
+        // One that leaves it as deep goes, and the view moves to rev 2.
+        let set = view::Op::Set {
+            path: vec![0; deepest - 1],
+            props: [("text".to_string(), json!("x"))].into(),
+        };
+        let next = conn.patch_view(&view, vec![set], None).unwrap();
+        assert_eq!(next.rev, 2);
+        assert_eq!(sent(&mut queue).len(), 1);
+        // An op that does not fit is refused too, and nothing is sent.
+        let remove = view::Op::Remove { path: vec![] };
+        let refused = conn.patch_view(&next, vec![remove], None).unwrap_err();
+        assert!(matches!(refused, ViewRefused::Op(_)), "{refused}");
+        assert!(sent(&mut queue).is_empty());
+    }
+
+    #[test]
+    fn a_patch_that_leaves_a_view_over_256_kib_is_refused() {
+        let (conn, mut queue) = viewer(&["view"]);
+        let view = view::Mounted {
+            view: "v".into(),
+            window: 1,
+            surface: Surface::Screen { title: None },
+            rev: 1,
+            tree: Node::new("Column"),
+        };
+        let text = |n: usize| view::Op::Insert {
+            path: vec![],
+            index: 0,
+            node: Node::new("Text").prop("text", json!("x".repeat(n))),
+        };
+        let next = conn.patch_view(&view, vec![text(MAX_MOUNT_BYTES / 2)], None);
+        assert!(next.is_ok());
+        let refused = conn.patch_view(&next.unwrap(), vec![text(MAX_MOUNT_BYTES / 2)], None);
+        assert!(
+            matches!(refused, Err(ViewRefused::TooLarge(_))),
+            "{refused:?}"
+        );
+        assert_eq!(sent(&mut queue).len(), 1);
     }
 }

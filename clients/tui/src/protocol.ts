@@ -47,7 +47,7 @@ export type ServerMessage =
   | { "type": "transcript", id: number, session_id: string, events: Array<Event>, last: boolean }
   | { "type": "tap", record: TapRecord }
   | { "type": "view.mount", view: string, window: number, surface: ViewSurface, rev: number, tree: ViewNode }
-  | { "type": "view.patch", view: string, rev: number, ops: Array<ViewOp> }
+  | { "type": "view.patch", view: string, rev: number, ops: Array<ViewOp>, surface?: ViewSurface }
   | { "type": "view.unmount", view: string }
 
 export type Event =

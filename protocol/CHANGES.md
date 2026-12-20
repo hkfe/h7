@@ -9,10 +9,15 @@ behaviour within a protocol is gated by a capability a client declares
 
 - Plugin views. The server mounts a tree of nodes in a window
   (`view.mount`: `view`, `window`, `surface`, `rev`, `tree`), changes it
-  (`view.patch`: `rev` and `ops`) and takes it down (`view.unmount`).
-  A view's `rev` only grows on a connection: a new mount of an id that
-  was unmounted takes the next `rev`, so an event from the old mount is
-  stale.
+  (`view.patch`: `rev`, `ops` and maybe `surface`) and takes it down
+  (`view.unmount`). A view id is `<plugin>/<name>#w<window>`, as
+  `git/branch#w3`. A view's `rev` only grows on a connection: a new
+  mount of an id that was unmounted takes the next `rev`, so an event
+  from the old mount is stale.
+- A patch's `surface`, when there is one, replaces the view's (a
+  float's new `title`, `right` or `footer`). It is not an op and moves
+  no node, so it leaves events fresh; a patch may have only a
+  `surface` and no `ops`.
   A node is `{t, k?, p, c?}`: its component, key, props and children.
   The wire has this one node type, so a new component or prop is not a
   protocol change.
@@ -43,6 +48,10 @@ behaviour within a protocol is gated by a capability a client declares
   as `view.mount`'s `window` is. A client sends `view.size` once after
   `hello_ok`, before any mount, and again on each resize; another
   window is `not_found`.
+- Segments in a bar are drawn by `order`, low first, and equal ones by
+  view id, so by plugin name. A plugin's `Order` is a number: the server
+  rounds it to the nearest whole number (a half away from zero) and
+  clamps it to the `i32` of `order`.
 - Surfaces: `segment`, `decoration`, `row`, `split` (`side`, `size` in
   cells or below 1 a fraction, `min_columns`, `title`), `float`
   (`anchor`, `width`, `height`, `title`, `right`, `footer`, `focus`) and
@@ -68,7 +77,10 @@ behaviour within a protocol is gated by a capability a client declares
   than 100 levels of JSON (clients read up to 128), nor a mount whose
   tree nests more than 97 (a tree level is two, so 48 tree levels fit):
   a patch carries a node at most three levels deeper, so a tree that
-  mounts fits in any patch too.
+  mounts fits in any patch too. A patch that would leave a tree that
+  could not be mounted (on `view.resync`) is not sent either, and the
+  view's `rev` does not move. The plugin gets problem
+  `h7/view_too_large`.
 
 ## 7
 

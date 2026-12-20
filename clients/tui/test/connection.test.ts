@@ -775,6 +775,64 @@ describe("the mock's protocol 8", () => {
     expect(viewRequestError(size)).toBe("view.size.id: not a whole number")
   })
 
+  /** Writes `lines` as they are (ids and all) on a fresh connection to the mock; the first `count` messages back. */
+  async function raw(lines: unknown[], count: number): Promise<Reply[]> {
+    const { address, server } = await mock()
+    const got: Reply[] = []
+    const socket = createConnection(address)
+    const reader = new LineReader()
+    socket.on("data", (chunk) => {
+      for (const line of reader.push(chunk as Buffer)) got.push(JSON.parse(line))
+    })
+    try {
+      for (const line of lines) socket.write(encode(line as never))
+      await waitFor(() => got.length >= count, `${count} messages`)
+      return got.slice(0, count)
+    } finally {
+      socket.destroy()
+      await server.close()
+    }
+  }
+
+  test("a line whose type is not a string is bad_request, and an id that is not a whole number is not repeated", async () => {
+    const before = await raw([{ type: 5, id: 1 }, { id: 2 }, { type: "view.resync", id: "x", view: "v" }], 3)
+    expect(before.map((m) => [m.type, m.code, m.id])).toEqual([
+      ["error", "bad_request", 1],
+      ["error", "bad_request", 2],
+      ["error", "bad_request", undefined],
+    ])
+    const hello = { type: "hello", id: 1, protocol: 8, min_protocol: 8, client: "t", version: "0", declaration: declaration(["view"], { components: ["Text"] }) }
+    const after = await raw([hello, { type: "view.size", id: "x", window: 1, columns: 80, rows: 24 }], 3)
+    const refused = after.find((m) => m.type === "error")
+    expect(refused).toMatchObject({ code: "bad_request", message: "view.size.id: not a whole number" })
+    expect("id" in (refused ?? {})).toBe(false)
+  })
+
+  test("declaration.caps is checked as h7-server checks it", async () => {
+    for (const [caps, message] of [
+      [["view", "BadCap"], "declaration.caps[1]: not 1 to 32 of a-z 0-9 . _ -"],
+      [["x".repeat(33)], "declaration.caps[0]: not 1 to 32 of a-z 0-9 . _ -"],
+      [[""], "declaration.caps[0]: not 1 to 32 of a-z 0-9 . _ -"],
+      [Array.from({ length: 65 }, (_, i) => `c${i}`), "declaration.caps: at most 64"],
+    ] as const) {
+      const [refused] = await exchange([{ type: "hello", protocol: 8, min_protocol: 8, client: "t", version: "0", declaration: declaration([...caps], { components: ["Text"] }) }])
+      expect(refused).toMatchObject({ type: "error", code: "bad_request", message })
+    }
+    const [granted] = await exchange([{ type: "hello", protocol: 8, min_protocol: 8, client: "t", version: "0", declaration: declaration(["view", "x.y_z-1"], { components: ["Text"] }) }])
+    expect(granted).toMatchObject({ type: "hello_ok", caps: ["view"] })
+  })
+
+  test("a protocol-6 hello's declaration is ignored, as h7-server serves the legacy profile", async () => {
+    const debug = { ...declaration(["view", "BadCap"], { components: null }), kind: "debug" }
+    const replies = await exchange([
+      { type: "hello", protocol: 6, client: "t", version: "0", declaration: debug },
+      { type: "ui.load", cwd: "/x" },
+    ])
+    expect(replies[0]).toMatchObject({ type: "hello_ok", protocol: 6 })
+    expect(replies[0]?.caps).toBeUndefined()
+    expect(replies[1]).toMatchObject({ type: "ok" })
+  })
+
   test("a hello refused for its declaration closes the connection, as h7-server does", async () => {
     const { address, server } = await mock()
     const socket = createConnection(address)

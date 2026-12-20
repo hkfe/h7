@@ -381,7 +381,8 @@ pub enum ServerMessage {
     },
     /// Protocol 7, after `debug.tap`: one thing the server did.
     Tap { record: TapRecord },
-    /// Protocol 8, `view`: view `view` (unique on the connection) is
+    /// Protocol 8, `view`: view `view` (unique on the connection:
+    /// `<plugin>/<name>#w<window>`, as `git/branch#w3`) is
     /// drawn in window `window` (the connection's `hello_ok.conn`), on
     /// `surface`, as `tree`, at `rev`. One over
     /// [`crate::view::MAX_MOUNT_BYTES`], or with a tree nesting past
@@ -398,14 +399,19 @@ pub enum ServerMessage {
         rev: u64,
         tree: crate::view::Node,
     },
-    /// Protocol 8, `view`: `ops` change view `view`, in order, to `rev`.
-    /// A client that did not see `rev - 1`, or whose tree an op does not
+    /// Protocol 8, `view`: `ops` change view `view`, in order, to `rev`,
+    /// and `surface`, when there is one, takes the place of the view's
+    /// (a float's new title, say). A new surface is not an op: it moves
+    /// no node, so it leaves events fresh, as a remount would not. A
+    /// client that did not see `rev - 1`, or whose tree an op does not
     /// fit, sends `view.resync`.
     #[serde(rename = "view.patch")]
     ViewPatch {
         view: String,
         rev: u64,
         ops: Vec<crate::view::Op>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        surface: Option<crate::view::Surface>,
     },
     /// Protocol 8, `view`: view `view` is gone.
     #[serde(rename = "view.unmount")]
