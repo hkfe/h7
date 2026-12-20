@@ -199,9 +199,9 @@ jobs:
           if python3 -c "" > /dev/null 2>&1; then py=python3; else py=python; fi
           # One argument a line (macOS has bash 3: no mapfile).
           shard=()
-          while IFS= read -r arg; do shard+=("${arg%$'\r'}"); done \
-            < <("$py" .github/scripts/shards.py args --plan "$RUNNER_TEMP/tests/shards.json" --shard "$SHARD")
-          [ "${#shard[@]}" -eq 2 ] || { echo "::error::no arguments for shard $SHARD"; exit 1; }
+          while IFS= read -r arg; do shard+=("$arg"); done \
+            < <("$py" .github/scripts/shards.py args --plan "$RUNNER_TEMP/tests/shards.json" --shard "$SHARD" | tr -d '\r')
+          [ "${#shard[@]}" -eq 2 ] && [ -n "${shard[1]}" ] || { echo "::error::no arguments for shard $SHARD"; exit 1; }
           echo "Shard $SHARD: ${shard[*]}"
           # Into the checkout, where the build had its target/.
           cargo-nextest nextest run --archive-file "$RUNNER_TEMP/tests/tests.tar.zst" \
