@@ -935,11 +935,8 @@ fn follow(inner: &Arc<Inner>, generation: u64, mut event: Event) -> bool {
     if let Event::TurnEnded { cost_usd, .. } = &mut event {
         *cost_usd += state.cost_base;
     }
-    state.fold(&event);
-    let changes = state.agents.fold(&event, now_ms());
     let turn_ended = matches!(event, Event::TurnEnded { .. });
-    state.broadcast(event);
-    state.tell(changes);
+    state.show(event);
     if turn_ended {
         state.send_queued();
     }
@@ -1020,10 +1017,7 @@ fn gated(inner: &Weak<Inner>, request_id: &str, attempt: u64, verdicts: Option<V
             if offer != held.offer {
                 state.offers.insert(request_id.to_string(), offer);
             }
-            state.fold(&held.event);
-            let changes = state.agents.fold(&held.event, now_ms());
-            state.broadcast(held.event);
-            state.tell(changes);
+            state.show(held.event);
         }
         Final::Deny { by, reason } => {
             let text = format!("denied by {by}: {reason}");
@@ -1506,6 +1500,37 @@ impl State {
         }
     }
 
+    /// Folds one event and passes it on, with what it changed. An
+    /// approval or question whose agent failed already is never shown:
+    /// `claude` gets a deny, in case it still waits for one.
+    fn show(&mut self, event: Event) {
+        self.fold(&event);
+        let changes = self.agents.fold(&event, now_ms());
+        let asked = match &event {
+            Event::ApprovalNeeded { request_id, .. } | Event::Question { request_id, .. } => {
+                Some(request_id)
+            }
+            _ => None,
+        };
+        let withdrawn = asked
+            .filter(|id| (changes.iter()).any(|c| matches!(c, Change::Withdrawn(w) if w == *id)));
+        if let Some(request_id) = withdrawn.cloned() {
+            let asked = self.pending.get(&request_id).cloned();
+            let cancelled = Event::ApprovalCancelled {
+                request_id: request_id.clone(),
+            };
+            self.fold(&cancelled);
+            if let Some((tool, input)) = asked {
+                let denied = Approval::Deny("its agent failed".into());
+                // A `claude` that went meanwhile has nothing to answer.
+                let _ = self.approve(&request_id, &tool, &input, denied);
+            }
+            return;
+        }
+        self.broadcast(event);
+        self.tell(changes);
+    }
+
     fn broadcast(&mut self, event: Event) {
         self.version += 1;
         self.subscribers.retain(|s| s.send(event.clone()).is_ok());
@@ -1869,7 +1894,8 @@ mod tests {
     }
 
     // The same, with the child's approval still held for the hooks when
-    // the parent fails: once the hooks answer, it is withdrawn too.
+    // the parent fails: once the hooks answer, it is withdrawn too, and
+    // never shown.
     #[test]
     fn a_failed_childs_held_request_is_withdrawn() {
         let (session, _stub, updates) = gated_session(None);
@@ -1900,10 +1926,7 @@ mod tests {
         heard(&updates);
         // The hooks' deadline passes after the parent failed.
         gated(&Arc::downgrade(&session.inner), "r1", 1, None);
-        let cancelled = heard(&updates)
-            .into_iter()
-            .any(|e| matches!(e, Event::ApprovalCancelled { request_id } if request_id == "r1"));
-        assert!(cancelled);
+        assert!(heard(&updates).is_empty());
         assert_eq!(session.agent_for_request("r1"), None);
         assert!(!session.waiting());
         assert_ne!(session.phase(), Phase::Waiting);

@@ -218,3 +218,66 @@ fn dont_ask_again_from_a_window_without_scopes_allows_once_where_session_is_not_
     assert!(session.rules().is_empty());
     assert!(!home.path().join("h7").join("rules.json").exists());
 }
+
+// A child's approval that comes after its parent failed it is never
+// shown: the driver gets a deny instead.
+#[test]
+fn a_request_of_a_failed_child_is_denied_unseen() {
+    let fake = FakeBackend::new("fake");
+    let session = on(&fake, None);
+    let events = session.subscribe();
+    session.send("go").unwrap();
+    let handle = fake.handles()[0].clone();
+    let nested = |parent: &str, event: Event| Event::Nested {
+        parent: parent.into(),
+        event: Box::new(event),
+    };
+    let task = |id: &str| Event::ToolCall {
+        id: id.into(),
+        name: "Task".into(),
+        input: json!({"description": id}),
+    };
+    handle.emit(task("outer"));
+    handle.emit(nested("outer", task("inner")));
+    let bash = Event::ToolCall {
+        id: "bash-1".into(),
+        name: "Bash".into(),
+        input: json!({"command": "ls"}),
+    };
+    handle.emit(nested("inner", bash));
+    handle.emit(Event::ToolResult {
+        id: "outer".into(),
+        output: "Interrupted.".into(),
+        is_error: true,
+    });
+    handle.emit(Event::ApprovalNeeded {
+        request_id: "r1".into(),
+        tool: "Bash".into(),
+        input: json!({"command": "ls"}),
+        tool_use_id: Some("bash-1".into()),
+    });
+    handle.emit(Event::Text {
+        text: "after".into(),
+    });
+    let mut seen = Vec::new();
+    loop {
+        let event = until(&events, |_| true);
+        if matches!(event, Event::Text { .. }) {
+            break;
+        }
+        seen.push(event);
+    }
+    assert!(!seen.iter().any(|e| matches!(
+        e,
+        Event::ApprovalNeeded { .. } | Event::ApprovalCancelled { .. }
+    )));
+    assert!(!session.waiting());
+    assert_eq!(
+        handle.calls().last(),
+        Some(&Call::Approve {
+            request_id: "r1".into(),
+            approval: Approval::Deny("its agent failed".into()),
+            then_mode: None,
+        })
+    );
+}
