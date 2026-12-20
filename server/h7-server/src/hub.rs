@@ -244,6 +244,9 @@ struct Live {
     /// that differs is kept before its record is made (see
     /// [`Hub::keep_queue`]).
     kept_queue: KeptQueue,
+    /// A write of threads.json is under way that may keep another queue
+    /// than `kept_queue`: until it ends, no queue counts as kept.
+    keeping: bool,
     /// The snapshot version its record was last made from: one installed
     /// but not listed yet (its naming read meanwhile) is still news to
     /// [`Hub::settle`].
@@ -478,6 +481,7 @@ impl Hub {
         let live = Live {
             // New, or held again from the file: as kept.
             kept_queue: KeptQueue::of(&snapshot),
+            keeping: false,
             shown: 0,
             session,
             snapshot,
@@ -765,18 +769,27 @@ impl Hub {
         if !memory.serving {
             return true;
         }
-        let sessions: Vec<(String, Session)> = (self.state().sessions.iter())
-            .map(|(id, live)| (id.clone(), live.session.clone()))
+        // Each queue counts as not kept until its snapshot is read: one
+        // that then differs from the one kept stays so until the write
+        // ends (see [`Hub::keep_queue`]).
+        let sessions: Vec<(String, Session)> = (self.state().sessions.iter_mut())
+            .map(|(id, live)| {
+                live.keeping = true;
+                (id.clone(), live.session.clone())
+            })
             .collect();
         let now: BTreeMap<String, Snapshot> = (sessions.into_iter())
             .map(|(id, session)| (id, session.snapshot()))
             .collect();
         let mut queues: Vec<(String, KeptQueue)> = Vec::new();
-        let threads: Vec<Kept> = (self.state().sessions.iter())
+        let threads: Vec<Kept> = (self.state().sessions.iter_mut())
             .filter_map(|(id, live)| {
                 let snapshot = (now.get(id))
                     .filter(|now| now.version >= live.snapshot.version)
                     .unwrap_or(&live.snapshot);
+                if live.kept_queue.is(snapshot) {
+                    live.keeping = false;
+                }
                 queues.push((id.clone(), KeptQueue::of(snapshot)));
                 kept_of(id, live, snapshot)
             })
@@ -787,6 +800,10 @@ impl Hub {
             if let Err(e) = kept::write(self.core.h7_home(), self.epoch, &threads) {
                 log::write(format!("cannot keep the threads: {e}"));
                 memory.failed = true;
+                // The file still has each queue kept before.
+                for live in self.state().sessions.values_mut() {
+                    live.keeping = false;
+                }
                 return false;
             }
             memory.written = threads;
@@ -796,6 +813,7 @@ impl Hub {
         for (id, queue) in queues {
             if let Some(live) = state.sessions.get_mut(&id) {
                 live.kept_queue = queue;
+                live.keeping = false;
             }
         }
         true
@@ -1482,18 +1500,25 @@ impl Hub {
     /// no window hears of a queued id or rev, or of a queued message
     /// sent, that the next server might not have. Whoever changed the
     /// queue (a request, a plugin's send, a timer, a turn's end), nothing
-    /// is published first. An unchanged queue costs no write. Compared
-    /// with the memory held, so in turn with the writes under way: a
-    /// change back to the queue a write is keeping is written after it.
+    /// is published first. An unchanged queue costs no write, and does
+    /// not wait for a write under way that keeps it unchanged. Any other
+    /// is compared again with the memory held, so in turn with the writes
+    /// under way: a change back to the queue kept before a write that is
+    /// keeping another is written after it.
     ///
     /// `tries`: how often a write is tried (a request tries twice; a
     /// thread's events once, and not at all after a write failed: the news
     /// thread tries again). Then the change stands (logged).
     pub fn keep_queue(&self, session_id: &str, snapshot: &Snapshot, tries: u32) {
+        let kept = || {
+            (self.state().sessions.get(session_id))
+                .is_none_or(|live| !live.keeping && live.kept_queue.is(snapshot))
+        };
+        if kept() {
+            return;
+        }
         let mut memory = self.memory();
-        let kept =
-            (self.state().sessions.get(session_id)).is_none_or(|live| live.kept_queue.is(snapshot));
-        if kept {
+        if kept() {
             return;
         }
         let tries = match memory.failed && tries < 2 {
@@ -2719,6 +2744,10 @@ mod tests {
     /// that sets it holds a write midway.
     static BEFORE_WRITE: Mutex<Option<Box<dyn FnMut() + Send>>> = Mutex::new(None);
 
+    /// Held by each test that sets [`BEFORE_WRITE`], so one test's hook
+    /// is not run by another's write.
+    static HOOKED: Mutex<()> = Mutex::new(());
+
     pub(super) fn before_write() {
         let hook = BEFORE_WRITE.lock().unwrap().take();
         if let Some(mut hook) = hook {
@@ -2944,6 +2973,7 @@ mod tests {
     // write of its own. A crash then brought back the first's order.
     #[test]
     fn a_move_back_during_a_write_is_kept_after_it() {
+        let _hooked = HOOKED.lock().unwrap_or_else(|p| p.into_inner());
         let home = tempfile::tempdir().unwrap();
         let h7 = home.path().join("h7");
         std::fs::create_dir_all(&h7).unwrap();
@@ -2993,5 +3023,59 @@ mod tests {
             .collect();
         assert_eq!(ids, ["q1", "q2"]);
         session.close();
+    }
+
+    // Every event a thread reads into its record checks its queue: one
+    // unchanged must not wait while another thread's change is written.
+    #[test]
+    fn an_unchanged_queue_does_not_wait_for_a_write() {
+        let _hooked = HOOKED.lock().unwrap_or_else(|p| p.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        let h7 = home.path().join("h7");
+        std::fs::create_dir_all(&h7).unwrap();
+        let core = Core::new(h7.clone(), home.path().join("claude")).unwrap();
+        let held = kept::Held {
+            epoch: 0,
+            threads: Vec::new(),
+        };
+        let hub = Hub::new(core, &held, h7_lua::StoreBook::new(&h7));
+        hub.memory().serving = true;
+        let open = || {
+            (hub.core)
+                .open(h7_core::Open::New(home.path().to_path_buf()))
+                .unwrap()
+        };
+        let (quiet, busy) = (open(), open());
+        let quiet_id = hub.add(quiet.clone());
+        hub.add(busy.clone());
+        assert!(hub.save());
+        let item = h7_core::QueuedItem {
+            id: "q1".into(),
+            rev: 1,
+            text: "q1".into(),
+            images: Vec::new(),
+        };
+        busy.set_queue(vec![item], 2);
+        let (reached, at_write) = std::sync::mpsc::channel();
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        *BEFORE_WRITE.lock().unwrap() = Some(Box::new(move || {
+            let _ = reached.send(());
+            let _ = wait.recv();
+        }));
+        let (done, checked) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let write = scope.spawn(|| hub.save());
+            at_write.recv().unwrap();
+            scope.spawn(|| {
+                hub.keep_queue(&quiet_id, &quiet.snapshot(), 1);
+                let _ = done.send(());
+            });
+            let waited = checked.recv_timeout(Duration::from_secs(5));
+            drop(go);
+            assert!(waited.is_ok(), "the check waited for the write");
+            assert!(write.join().unwrap());
+        });
+        quiet.close();
+        busy.close();
     }
 }
