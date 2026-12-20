@@ -92,6 +92,29 @@ pub fn program_on(
     })
 }
 
+/// [`program_on`] for a folder not trusted: a bare name is looked up in
+/// the launch PATH's absolute folders only, so a file the folder brings
+/// (a relative PATH folder such as `node_modules/.bin`, or an empty one)
+/// never runs. An error if they have none.
+pub fn program_off_folder(
+    program: &std::path::Path,
+    env: &BTreeMap<String, Option<String>>,
+) -> std::io::Result<PathBuf> {
+    let Some(name) = (program.components().count() == 1)
+        .then(|| program.to_str())
+        .flatten()
+    else {
+        return Ok(program.to_path_buf());
+    };
+    let path = path_of(env).unwrap_or_default();
+    find(name, cfg!(windows), &path).ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("{name} is not in an absolute folder of this thread's PATH (/info shows it)"),
+        )
+    })
+}
+
 /// The folders of `path`, its relative ones made absolute from `cwd`, the
 /// folder a program runs in, as the system's own lookup takes them (on
 /// Unix an empty one is `cwd` itself; Windows skips it). For [`find_in`],

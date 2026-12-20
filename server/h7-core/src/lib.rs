@@ -159,6 +159,13 @@ impl Core {
         h7_claude::program_on(&self.session_program(), env, cwd)
     }
 
+    /// [`Core::claude_program_in`] for a folder not trusted: never a
+    /// `claude` from a relative PATH folder, which the folder may bring
+    /// (see [`h7_backend::proc::program_off_folder`]).
+    pub fn claude_program_off_folder(&self, env: &env::Changes) -> io::Result<PathBuf> {
+        h7_backend::proc::program_off_folder(&self.session_program(), env)
+    }
+
     /// What a session runs: config.toml's `claude`, else a bare `claude`
     /// each launch finds on its own PATH.
     fn session_program(&self) -> PathBuf {

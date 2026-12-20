@@ -865,8 +865,8 @@ impl Hub {
     /// [`ForkProbes`]). Asked again for each `claude` file, environment
     /// and folder once its answer is old or either changed. `--help` runs
     /// in `cwd` only when it is trusted (a shim there may pick another
-    /// `claude`), else in the temp folder: an untrusted folder's files
-    /// never run. It reads the disk and may wait for `claude --help`:
+    /// `claude`), else in the temp folder, with a `claude` from the PATH's
+    /// absolute folders only: an untrusted folder's files never run. It reads the disk and may wait for `claude --help`:
     /// never on a thread that serves anyone. `hub` is held only while it
     /// is read or written.
     fn probe_forks_at(
@@ -878,10 +878,11 @@ impl Hub {
         let Some(core) = hub.upgrade().map(|hub| Arc::clone(&hub.core)) else {
             return;
         };
-        let program = core.claude_program_in(&env, &cwd);
-        let dir = match core.folder_trusted(&cwd) {
-            true => cwd.clone(),
-            false => std::env::temp_dir(),
+        // An untrusted folder's files never run: neither a `claude` on a
+        // relative PATH folder (`node_modules/.bin`) nor a shim it reads.
+        let (program, dir) = match core.folder_trusted(&cwd) {
+            true => (core.claude_program_in(&env, &cwd), cwd.clone()),
+            false => (core.claude_program_off_folder(&env), std::env::temp_dir()),
         };
         drop(core);
         let answer = program.map_err(|e| e.to_string()).map(|program| {
@@ -911,8 +912,12 @@ impl Hub {
         };
         // Only the threads still held, and the server's own.
         let here = std::env::current_dir().unwrap_or_default();
-        let mut held: Vec<ThreadKey> = (hub.state().sessions.values())
-            .map(|live| (live.session.env(), live.session.status().cwd))
+        // A session's lock is never taken under the hub's.
+        let sessions: Vec<Session> = (hub.state().sessions.values())
+            .map(|live| live.session.clone())
+            .collect();
+        let mut held: Vec<ThreadKey> = (sessions.iter())
+            .map(|session| (session.env(), session.status().cwd))
             .collect();
         held.push((None, here));
         let key = (kept, cwd);

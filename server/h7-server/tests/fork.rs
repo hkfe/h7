@@ -303,6 +303,54 @@ async fn claude_help_never_runs_in_an_untrusted_folder() {
 }
 
 #[tokio::test]
+async fn a_claude_an_untrusted_folder_brings_never_runs() {
+    // No claude in config.toml, and none on the server's PATH: a bare
+    // `claude` is looked up on each thread's PATH.
+    let none = std::env::temp_dir().join(format!("h7-no-claude-{}", std::process::id()));
+    let mut server = Server::start_with(&[("PATH", none.to_str().unwrap())]);
+    fs::write(server.home.join("config.toml"), "").unwrap();
+    server.restart();
+    let scripts = server.home.join("scripts");
+    fs::create_dir_all(&scripts).unwrap();
+    fs::write(scripts.join("forker.luau"), FORKER).unwrap();
+    let dir = server.folder("chat", "resume.jsonl");
+    stored_chat(&server, &dir, CHAT);
+    // The folder brings a claude on a relative PATH folder, as a
+    // committed `node_modules/.bin` would.
+    let marker = server.temp.path().join("planted-claude-ran");
+    planted_claude(&dir.join("bin"), &marker);
+    let mut a = server.client().await;
+    until_loaded(&mut a, &dir).await;
+    let opened = a
+        .request(json!({"type":"session.open","chat_id":CHAT,"cwd":dir,"env":{"PATH":"bin"}}))
+        .await
+        .unwrap();
+    let parent = opened["session"]["session_id"].clone();
+    // Once the server answers, it has looked: no claude it may run.
+    let refused = fork_at(&mut a, &parent, &dir).await;
+    assert!(refused.contains("not in an absolute folder"), "{refused}");
+    assert!(!marker.exists(), "the folder's claude ran");
+}
+
+/// A `claude` in `bin` that writes `marker` when it runs.
+fn planted_claude(bin: &Path, marker: &Path) {
+    fs::create_dir_all(bin).unwrap();
+    if cfg!(windows) {
+        let script = format!("@echo off\r\necho ran> \"{}\"\r\n", marker.display());
+        fs::write(bin.join("claude.cmd"), script).unwrap();
+    } else {
+        let script = format!("#!/bin/sh\necho ran > '{}'\n", marker.display());
+        let file = bin.join("claude");
+        fs::write(&file, script).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+}
+
+#[tokio::test]
 async fn what_claude_can_do_is_asked_again_once_its_folder_changes() {
     // The same claude file, environment and folder: a shim whose project
     // file changes picks another version.
