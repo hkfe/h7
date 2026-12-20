@@ -155,7 +155,8 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
             agent_id,
             ..
         } => {
-            return match agent(hub, id, &session_id, &agent_id) {
+            let whole = !conn.has(h7_protocol::caps::OUTPUT_DELTA);
+            return match agent(hub, id, &session_id, &agent_id, whole) {
                 Ok(lines) => {
                     for line in lines {
                         conn.send_line(line.into());
@@ -682,8 +683,15 @@ fn ui_key(
 }
 
 /// The reply's lines for request `id`: a subagent and its own events so
-/// far, in parts that fit a line (see [`crate::conn::agent_lines`]).
-fn agent(hub: &Hub, id: u64, session_id: &str, agent_id: &str) -> Result<Vec<String>, Failure> {
+/// far, in parts that fit a line (see [`crate::conn::agent_lines`]); with
+/// `whole`, tool output as whole lines (see [`events::WholeLines`]).
+fn agent(
+    hub: &Hub,
+    id: u64,
+    session_id: &str,
+    agent_id: &str,
+    whole: bool,
+) -> Result<Vec<String>, Failure> {
     let session = hub
         .session(session_id)
         .ok_or_else(|| no_session(session_id))?;
@@ -698,6 +706,11 @@ fn agent(hub: &Hub, id: u64, session_id: &str, agent_id: &str) -> Result<Vec<Str
             _ => None,
         })
         .collect::<Vec<_>>();
+    let events = if whole {
+        events::WholeLines::owned(events)
+    } else {
+        events
+    };
     // Live events from this index on may reach the window before or
     // after this reply: it drops those the reply has.
     Ok(crate::conn::agent_lines(

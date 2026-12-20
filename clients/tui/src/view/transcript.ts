@@ -20,7 +20,7 @@
 
 import type { Event } from "../protocol"
 import { markdownLines } from "./markdown"
-import { type Line, type Style, append, clip, fill, span, wrap, wrapHanging } from "./text"
+import { type Line, type Style, clip, fill, span, wrap, wrapHanging } from "./text"
 import { type Tool, dur, editStarts, outcome, running, serverCut, toolLine, toolRows } from "./tools"
 
 export type Item =
@@ -114,8 +114,15 @@ export class Transcript {
   /** Counts what came: events, notices, records. Unfolding or a resize does not count. */
   changes = 0
 
-  /** `cwd`: the folder paths are shown relative to. */
-  constructor(public cwd = "") {}
+  /**
+   * `cwd`: the folder paths are shown relative to. `delta`: the server
+   * sends tool output as what it adds, which may end mid-line
+   * (`output.delta`); else each event is whole lines, as before.
+   */
+  constructor(
+    public cwd = "",
+    private delta: () => boolean = () => true,
+  ) {}
 
   /** Applies a server event; `now` when it comes live, to time tools and thoughts. */
   apply(event: Event, now?: number) {
@@ -164,21 +171,23 @@ export class Transcript {
       case "tool_output": {
         const tool = this.tool(event.id)
         if (tool) {
-          // A delta may end mid-line: the next goes on with that line.
-          const text = event.text.replace(/\r/g, "")
+          // A delta may end mid-line: the next goes on with that line. An
+          // older server's event is whole lines.
+          const delta = this.delta()
+          const raw = event.text.replace(/\r/g, "")
+          const text = delta || raw.endsWith("\n") ? raw : `${raw}\n`
           const parts = text.split("\n")
           const open = parts[parts.length - 1] !== ""
           if (!open) parts.pop()
           const live = [...(tool.live ?? [])]
-          if (tool.liveOpen && live.length > 0 && parts.length > 0) {
-            const first = parts.shift()!
-            // A line that never ends is ended at 64K, as each line kept is
-            // bounded: what comes after goes on a new line, and the newline
-            // that ends it, sent apart, adds none.
-            if (live[live.length - 1]!.length < LINE_MAX) live[live.length - 1] += first
-            else if (first !== "") live.push(first)
+          if (delta && tool.liveOpen && live.length > 0 && parts.length > 0) parts[0] = live.pop()! + parts[0]!
+          // A line that never ends is ended at each 64K, as each line kept
+          // is bounded, however the output came in parts: what comes after
+          // goes on a new line, and the newline that ends it adds none.
+          for (const part of parts) {
+            for (let at = 0; at < part.length; at += LINE_MAX) live.push(part.slice(at, at + LINE_MAX))
+            if (part === "") live.push("")
           }
-          append(live, parts)
           // The server cut this delta: its last line is the server's note, a line of its own.
           const cut = serverCut(event.text)
           const notes = tool.liveNotes || cut ? [...(tool.liveNotes ?? [])] : undefined
@@ -197,12 +206,17 @@ export class Transcript {
       case "approval_needed": {
         // Codex revises a patch before it asks, with no event of its own:
         // the tool shows what was asked, not its first draft. Only its own
-        // keys, and not from an input cut to send.
-        const tool = event.tool_use_id && !event.cut && !event.agent_id ? this.tool(event.tool_use_id) : undefined
+        // keys. An input cut to send is not what the tool was given: the
+        // tool says its input may be an earlier draft instead.
+        const tool = event.tool_use_id && !event.agent_id ? this.tool(event.tool_use_id) : undefined
         const asked = event.input
         if (tool && !tool.result && tool.name === event.tool && isRecord(tool.input) && isRecord(asked)) {
           const input = tool.input
-          tool.input = Object.fromEntries(Object.entries(input).map(([k, v]) => [k, k in asked ? asked[k] : v]))
+          if (event.cut) tool.draft = true
+          else {
+            tool.input = Object.fromEntries(Object.entries(input).map(([k, v]) => [k, k in asked ? asked[k] : v]))
+            tool.draft = undefined
+          }
         }
         break
       }

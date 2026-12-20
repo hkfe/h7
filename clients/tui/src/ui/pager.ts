@@ -63,6 +63,13 @@ const escapeOf = (c: string) =>
 
 const ESCAPE: Style = { fg: "t3" }
 
+/**
+ * What an approval's page draws as an escape: what draws as nothing, or
+ * as something else, and each space that ends a row (`<U+0020>`), which
+ * would look like no space at all.
+ */
+const REVEALED = new RegExp(`${UNSEEN.source}| (?= *$)`, "gu")
+
 
 /** `text` without the server's note when it cut it: what is left of the text itself. */
 const uncut = (text: string) => (serverCut(text) ? text.slice(0, text.search(CUT_NOTE)) : text)
@@ -138,7 +145,7 @@ function fold(text: string): { lower: string; start: number[]; end: number[] } {
  */
 function findShown(text: string, q: string, reveal: boolean): [number, number][] {
   // What draws other than itself, as `piece` finds it.
-  const unseen = [...text.matchAll(reveal ? UNSEEN : /\t/g)]
+  const unseen = [...text.matchAll(reveal ? REVEALED : /\t/g)]
   if (unseen.length === 0) return find(text, q)
   // The drawn text, and for each of its code units the part of `text` it draws.
   let drawn = ""
@@ -329,9 +336,10 @@ export class Pager {
     this.scrollTo(this.top + by)
   }
 
-  /** Pasted text: into the search being typed, as one line; else nothing. */
+  /** Pasted text: into the search being typed, as one line, a tab as the page draws it; else nothing. */
   paste(text: string) {
-    if (this.typing !== undefined) this.typing += text.replace(/\r\n?|\n/g, " ").replace(/\p{Cc}/gu, "")
+    if (this.typing === undefined) return
+    this.typing += clean(text.replace(/\r\n?|\n/g, " ")).replace(/\t/g, this.reveal ? "\\t" : "    ")
   }
 
   /** To the next (or previous) hit, round the end. */
@@ -423,30 +431,33 @@ export class Pager {
     const style = row.mark ? (row.mark === "h7" ? ACC : T2) : (row.style ?? T2)
     const out: Line = []
     // The escapes are found in the whole row: a joiner or selector next to a hit is still an emoji's.
-    const unseen = this.reveal ? [...row.text.matchAll(UNSEEN)] : []
+    const unseen = this.reveal ? [...row.text.matchAll(REVEALED)] : []
+    // The pieces go left to right: the next escape is looked for from where the last one was.
+    const next = { i: 0 }
     let from = 0
     for (const [at, to] of found) {
-      if (at > from) this.piece(out, row.text, from, at, unseen, style)
+      if (at > from) this.piece(out, row.text, from, at, unseen, next, style)
       const hit = { ...HIT }
       lit.push(hit)
-      this.piece(out, row.text, at, to, unseen, hit, hit)
+      this.piece(out, row.text, at, to, unseen, next, hit, hit)
       from = to
     }
-    if (from < row.text.length) this.piece(out, row.text, from, row.text.length, unseen, style)
+    if (from < row.text.length) this.piece(out, row.text, from, row.text.length, unseen, next, style)
     return out
   }
 
   /**
    * `text` from `from` to `to` drawn in `style` onto `out`. On an approval's
    * page what draws as nothing, or as something else (`unseen`, found in
-   * all of `text`), is drawn as an escape (in `escape`); on any other a tab
-   * is four spaces.
+   * all of `text`, in order; `next` is the first not yet passed), is drawn
+   * as an escape (in `escape`); on any other a tab is four spaces.
    */
-  private piece(out: Line, text: string, from: number, to: number, unseen: RegExpExecArray[], style: Style, escape: Style = ESCAPE) {
+  private piece(out: Line, text: string, from: number, to: number, unseen: RegExpExecArray[], next: { i: number }, style: Style, escape: Style = ESCAPE) {
     if (!this.reveal) return void out.push(span(text.slice(from, to).replace(/\t/g, "    "), style))
     let at = from
-    for (const m of unseen) {
-      if (m.index < from || m.index >= to) continue
+    while (next.i < unseen.length && unseen[next.i]!.index < from) next.i++
+    for (; next.i < unseen.length && unseen[next.i]!.index < to; next.i++) {
+      const m = unseen[next.i]!
       if (m.index > at) out.push(span(text.slice(at, m.index), style))
       out.push(span(escapeOf(m[0]), escape))
       at = m.index + m[0].length
@@ -591,7 +602,8 @@ function endings(whole: string, wholeFresh: string): PageRow[] {
   if (old !== whole || fresh !== wholeFresh) return out
   if (!a !== !b) out.push(note(a ? "the final newline is removed" : "a final newline is added"))
   else if (a && b && a !== b && from === to) out.push(note(`the final newline changes from ${a} to ${b}`))
-  else if (a && a === b) out.push(note("both end in a final newline"))
+  // Endings that change say nothing of the final newline: say both keep one.
+  else if (a && b) out.push(note("both end in a final newline"))
   return out
 }
 
@@ -611,9 +623,10 @@ function crlfLines(text: string): string {
 
 /**
  * What a whole text's lines do not show: CRLF or mixed line endings
- * (which lines end in CRLF), and with `final` no newline at the end.
+ * (which lines end in CRLF), and as `final` says, no newline at the
+ * end ("absent") or one there ("present": a cell's source seldom has one).
  */
-function textNotes(whole: string, what = "", final = true): PageRow[] {
+function textNotes(whole: string, what = "", final: "absent" | "present" | false = "absent"): PageRow[] {
   const out: PageRow[] = []
   const text = uncut(whole)
   const kind = endingOf(text)
@@ -621,7 +634,8 @@ function textNotes(whole: string, what = "", final = true): PageRow[] {
   if (kind === MIXED) out.push(note(`${of}line endings: ${kind}; CRLF ends its ${crlfLines(text)}`))
   else if (kind && kind !== "LF") out.push(note(`${of}line endings: ${kind}`))
   // Where the server cut it, its end is not known.
-  if (final && text && text === whole && !text.endsWith("\n")) out.push(note(`${of}no newline at the end`))
+  if (final === "absent" && text && text === whole && !text.endsWith("\n")) out.push(note(`${of}no newline at the end`))
+  if (final === "present" && text === whole && text.endsWith("\n")) out.push(note(`${of}ends in a newline`))
   return out
 }
 
@@ -705,7 +719,7 @@ function inputRows(tool: string, input: unknown, cwd: string, starts: number[] |
     }
     case "NotebookEdit":
       kinds = { notebook_path: "string", new_source: "string" }
-      rows = [{ text: str(given, "notebook_path"), style: T1 }, ...textNotes(str(given, "new_source"), "the new source", false), { text: "" }, ...text("new_source")]
+      rows = [{ text: str(given, "notebook_path"), style: T1 }, ...textNotes(str(given, "new_source"), "the new source", "present"), { text: "" }, ...text("new_source")]
       break
     case "ExitPlanMode":
       kinds = { plan: "string" }
@@ -735,11 +749,11 @@ export function approvalPage(card: Approval, cwd: string): Pager {
   const input = inputRows(card.tool, card.input, cwd, "file", card.cut ? { notes: true, stub: true } : NO_MARKS)
   // What draws as nothing, or as something else, is drawn as an escape: a row first says how many.
   let unseen = 0
-  for (const row of input) unseen += row.text.match(UNSEEN)?.length ?? 0
+  for (const row of input) unseen += row.text.match(REVEALED)?.length ?? 0
   const what =
     unseen === 1
-      ? "1 character that does not show (a tab, control, bidi, zero-width or other invisible character) is"
-      : `${unseen} characters that do not show (tabs, controls, bidi, zero-width or other invisible characters) are`
+      ? "1 character that does not show (a tab, a space at a line's end, control, bidi, zero-width or other invisible character) is"
+      : `${unseen} characters that do not show (tabs, spaces at a line's end, controls, bidi, zero-width or other invisible characters) are`
   const told: PageRow[] = unseen > 0 ? [note(`${what} drawn as escapes like \\t, \\r, <U+202E>`), { text: "" }] : []
   const pager = new Pager(titleOf(card.tool, card.input, cwd), [...head, ...told, ...input])
   pager.reveal = true
@@ -768,6 +782,7 @@ export function toolPage(tool: Tool, cwd: string, steps = false): Pager {
     : []
   const rows: PageRow[] = [
     { text: "input", style: HEAD },
+    ...(tool.draft ? [{ text: "this may be an earlier draft: the input it was asked about was too large to send whole", mark: "h7" as const }] : []),
     // The input is the agent's: only the server's own note, at the end of a string it cut, is marked.
     ...inputRows(tool.name, tool.input, cwd, starts, { notes: true, stub: false }),
     { text: "" },

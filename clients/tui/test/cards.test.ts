@@ -238,5 +238,22 @@ test("an edit whose old and new rows draw the same offers ctrl+o", () => {
   expect(box("a\tb", "a    b")).toContain("ctrl+o see all")
   expect(box("ab", "ab\n")).toContain("ctrl+o see all")
   expect(box("a ", "a")).toContain("ctrl+o see all")
+  // One line of two: its tab became spaces while its text changed too.
+  expect(box("x\n\ty = 1", "x\n    y = 2")).toContain("ctrl+o see all")
+  expect(box("x\ny = 1 ", "x\ny = 2")).toContain("ctrl+o see all")
+  // Tabs kept as they were: the rows show the change.
+  expect(box("x\n\ty = 1", "x\n\ty = 2")).not.toContain("see all")
   expect(box("a", "b")).not.toContain("ctrl+o")
+})
+
+test("typing allow in a small box, each scope still shows", () => {
+  const card = { kind: "approval", requestId: "r", tool: "Bash", input: { command: "x\n".repeat(30) }, cut: true, always: "make", scopes: ["session", "folder", "global"] } as Approval
+  const scopes = ["session", "folder", "global"] as const
+  const box = (scope: (typeof scopes)[number], columns: number, rows: number) =>
+    approvalBox({ ...card, confirm: { typed: "", answer: "always", scope } }, 0, columns, "", rows).map(plain).join("\n")
+  for (const [columns, rows] of [[40, 10], [40, 6], [30, 5], [30, 4]] as const) expect(new Set(scopes.map((s) => box(s, columns, rows))).size).toBe(3)
+  // Too few rows for the whole answer: where the rule is kept comes first.
+  expect(box("session", 30, 6)).toContain("This session: yes")
+  expect(box("folder", 30, 6)).toContain("In this folder: yes")
+  expect(box("global", 30, 6)).toContain("Everywhere: yes")
 })

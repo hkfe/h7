@@ -48,7 +48,8 @@ pub enum Event {
         output_tokens: u64,
     },
     /// Output of a running tool, when the CLI reports it: what it adds to
-    /// the output before it, which may end mid-line.
+    /// the output before it, which may end mid-line. A client without
+    /// [`crate::caps::OUTPUT_DELTA`] gets whole lines instead.
     ToolOutput {
         id: String,
         text: String,

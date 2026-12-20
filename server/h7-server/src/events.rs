@@ -1,5 +1,7 @@
 //! Core events as protocol events.
 
+use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Instant;
 
 use h7_core::Event as Core;
@@ -19,6 +21,118 @@ pub const MAX_ASK: usize = 8 * 1024 * 1024;
 pub const TOO_LARGE: &str = "This question is too large to show.";
 
 const KEEP: usize = 64 * 1024;
+
+/// The longest open line [`WholeLines`] keeps, as a client keeps a
+/// running tool's line: past it, the line is taken as ended.
+const LINE_MAX: usize = 64 * 1024;
+
+/// `tool_output` events as a client without `output.delta` takes them:
+/// each whole lines. A delta that goes on with a line still open is sent
+/// with that line again, whole, so the client shows the line as it is now
+/// on a line of its own, as servers did before; one that only ends it is
+/// not sent again.
+#[derive(Debug, Default)]
+pub struct WholeLines {
+    /// Each running tool's open line, by agent id (empty for the main
+    /// agent) and tool id.
+    open: HashMap<(String, String), String>,
+}
+
+/// What a client without `output.delta` gets for an event.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Whole {
+    /// The event as it is.
+    Same,
+    /// This event instead.
+    As(Box<Event>),
+    /// Nothing: it only ends a line the client has whole.
+    Skip,
+}
+
+impl WholeLines {
+    /// What such a client gets for `event`.
+    pub fn event(&mut self, event: &Event) -> Whole {
+        self.nested("", event)
+    }
+
+    fn nested(&mut self, agent: &str, event: &Event) -> Whole {
+        match event {
+            Event::ToolOutput { id, text } => {
+                let key = (agent.to_owned(), id.clone());
+                let before = self.open.remove(&key).unwrap_or_default();
+                let tail = match text.rsplit_once('\n') {
+                    Some((_, tail)) => tail.to_owned(),
+                    None => format!("{before}{text}"),
+                };
+                // The server's cut note is a line of its own, never gone on with.
+                let cut = tail.starts_with('[') && tail.ends_with(" more bytes cut]");
+                if !tail.is_empty() && !cut && tail.len() <= LINE_MAX {
+                    self.open.insert(key, tail);
+                }
+                if before.is_empty() {
+                    return Whole::Same;
+                }
+                // The open line was sent whole: what ends it adds nothing.
+                let text = match text
+                    .strip_prefix("\r\n")
+                    .or_else(|| text.strip_prefix('\n'))
+                {
+                    Some(rest) => rest.to_owned(),
+                    None => format!("{before}{text}"),
+                };
+                if text.is_empty() {
+                    Whole::Skip
+                } else {
+                    Whole::As(Box::new(Event::ToolOutput {
+                        id: id.clone(),
+                        text,
+                    }))
+                }
+            }
+            Event::ToolResult { id, .. } => {
+                self.open.remove(&(agent.to_owned(), id.clone()));
+                Whole::Same
+            }
+            Event::AgentEvent {
+                agent_id,
+                index,
+                event,
+            } => match self.nested(agent_id, event) {
+                Whole::As(event) => Whole::As(Box::new(Event::AgentEvent {
+                    agent_id: agent_id.clone(),
+                    index: *index,
+                    event,
+                })),
+                other => other,
+            },
+            _ => Whole::Same,
+        }
+    }
+
+    /// A transcript, from its first event, as such a client gets it.
+    pub fn shared(events: &[Arc<Event>]) -> Vec<Arc<Event>> {
+        let mut whole = WholeLines::default();
+        (events.iter())
+            .filter_map(|e| match whole.event(e) {
+                Whole::Same => Some(Arc::clone(e)),
+                Whole::As(event) => Some(Arc::new(*event)),
+                Whole::Skip => None,
+            })
+            .collect()
+    }
+
+    /// Events, from the first, as such a client gets them.
+    pub fn owned(events: Vec<Event>) -> Vec<Event> {
+        let mut whole = WholeLines::default();
+        (events.into_iter())
+            .filter_map(|e| match whole.event(&e) {
+                Whole::Same => Some(e),
+                Whole::As(event) => Some(*event),
+                Whole::Skip => None,
+            })
+            .collect()
+    }
+}
 
 /// The protocol event for a core event, if clients see it, cut to fit (see
 /// [`fit`]). Model and mode changes show as `status` events instead (see
@@ -425,6 +539,80 @@ impl Status {
 
 #[cfg(test)]
 mod tests {
+
+    fn output(id: &str, text: &str) -> Event {
+        Event::ToolOutput {
+            id: id.into(),
+            text: text.into(),
+        }
+    }
+
+    // A client without `output.delta` (an older TUI) takes each event as
+    // whole lines: a line still open is sent again, whole.
+    #[test]
+    fn whole_lines_for_a_client_without_output_delta() {
+        let mut whole = WholeLines::default();
+        let as_ = |id: &str, text: &str| Whole::As(Box::new(output(id, text)));
+        assert_eq!(whole.event(&output("t", "working")), Whole::Same);
+        assert_eq!(whole.event(&output("t", " 50%")), as_("t", "working 50%"));
+        assert_eq!(
+            whole.event(&output("t", " done\nnext")),
+            as_("t", "working 50% done\nnext")
+        );
+        // What only ends the line it has whole is not sent; what follows it is.
+        assert_eq!(whole.event(&output("t", "\n")), Whole::Skip);
+        assert_eq!(whole.event(&output("t", "more")), Whole::Same);
+        assert_eq!(whole.event(&output("t", "\nlast\n")), as_("t", "last\n"));
+        // Each tool its own line, and its result ends it.
+        assert_eq!(whole.event(&output("t", "half")), Whole::Same);
+        assert_eq!(whole.event(&output("u", "other")), Whole::Same);
+        let result = Event::ToolResult {
+            id: "t".into(),
+            output: "half".into(),
+            is_error: false,
+        };
+        assert_eq!(whole.event(&result), Whole::Same);
+        assert_eq!(whole.event(&output("t", "again")), Whole::Same);
+        assert_eq!(whole.event(&output("u", "!")), as_("u", "other!"));
+        // The server's cut note is never gone on with.
+        assert_eq!(
+            whole.event(&output("v", "a\n[300 more bytes cut]")),
+            Whole::Same
+        );
+        assert_eq!(whole.event(&output("v", "b")), Whole::Same);
+        // A subagent's tool has its own line.
+        let nested = |text: &str| Event::AgentEvent {
+            agent_id: "a1".into(),
+            index: 0,
+            event: Box::new(output("t", text)),
+        };
+        assert_eq!(whole.event(&nested("x")), Whole::Same);
+        assert_eq!(whole.event(&nested("y")), Whole::As(Box::new(nested("xy"))));
+    }
+
+    // A window that attaches mid-line gets the transcript as it would
+    // have live: the same whole lines.
+    #[test]
+    fn a_transcript_as_whole_lines() {
+        let log: Vec<Arc<Event>> = (["working", " 50%", "\n", "next\n"].iter())
+            .map(|t| Arc::new(output("t", t)))
+            .collect();
+        let whole = WholeLines::shared(&log);
+        let texts: Vec<Event> = whole.iter().map(|e| (**e).clone()).collect();
+        assert_eq!(
+            texts,
+            [
+                output("t", "working"),
+                output("t", "working 50%"),
+                output("t", "next\n")
+            ]
+        );
+        // What it does not change is the log's own.
+        assert!(Arc::ptr_eq(&whole[0], &log[0]));
+        let owned = WholeLines::owned(vec![output("t", "a"), output("t", "b\n")]);
+        assert_eq!(owned, [output("t", "a"), output("t", "ab\n")]);
+    }
+
     use super::*;
 
     #[test]

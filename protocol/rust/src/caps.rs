@@ -26,9 +26,22 @@ pub const LANES: &str = "lanes";
 /// kind `debug` is read-only besides.
 pub const DEBUG: &str = "debug";
 
+/// `tool_output` events are what a tool adds to its output, which may end
+/// mid-line: the next goes on with that line. Without it, each is whole
+/// lines, as before (a line still open is sent again, whole).
+pub const OUTPUT_DELTA: &str = "output.delta";
+
 /// Every capability this build can grant.
 pub const ALL: &[&str] = &[
-    UI_SCREEN, UI_KEYS, UI_LIST, IMAGES, ERRORS_V2, LANES, DEBUG, UI_FORM,
+    UI_SCREEN,
+    UI_KEYS,
+    UI_LIST,
+    IMAGES,
+    ERRORS_V2,
+    LANES,
+    DEBUG,
+    UI_FORM,
+    OUTPUT_DELTA,
 ];
 
 /// A set of capabilities from [`ALL`], one bit each.

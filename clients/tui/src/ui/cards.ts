@@ -75,6 +75,14 @@ function confirmLabel(card: Approval, confirm: NonNullable<Approval["confirm"]>)
   return option?.label ?? `Yes, and don't ask again ${WHERE[confirm.scope ?? "session"]}`
 }
 
+const FIRST: Record<ApproveScope, string> = { session: "This session", folder: "In this folder", global: "Everywhere" }
+
+/** The answer where rows are few and may be clipped: where a rule is kept comes first. */
+function confirmShort(card: Approval, confirm: NonNullable<Approval["confirm"]>): string {
+  if (confirm.answer === "yes") return "Yes, this once"
+  return `${FIRST[confirm.scope ?? "session"]}: yes, don't ask again${card.always ? ` for ${card.always}` : ""}`
+}
+
 /** `from agent 2 · audit the auth module`, for what an agent asks. */
 function fromAgent(agent: Agent | undefined): Line {
   if (!agent) return []
@@ -273,7 +281,8 @@ export function approvalBox(
     for (const edit of edits) {
       const old = str(edit, "old_string")
       const fresh = str(edit, "new_string")
-      if (old !== fresh && drawn(old) === drawn(fresh)) drawnSame = true
+      // Rows that hide what changes: the same rows, or a tab, CR or space at a line's end that comes or goes.
+      if (old !== fresh && (drawn(old) === drawn(fresh) || hiddenOf(old) !== hiddenOf(fresh))) drawnSame = true
       added += fresh ? fresh.replace(/\n$/, "").split("\n").length : 0
       removed += old ? old.replace(/\n$/, "").split("\n").length : 0
       const diffColumns = Math.max(8, columns - 7)
@@ -379,12 +388,16 @@ export function approvalBox(
   const short = confirm ? [span("enter", T2), span(" allow", T3)] : seeAll ? [span("ctrl+o", T2), span(" see all", T3)] : []
   // Too short for the options and the cut note even with no input shown: those come first.
   const keep = Math.max(1, rows - 2)
-  const shown = content.length - keep > 1 + body.length ? compact(cutNote, asked, choice, keep, inner, answer) : content
+  const brief = confirm ? [span("  "), span(confirmShort(card, confirm), T0B)] : undefined
+  const shown = content.length - keep > 1 + body.length ? compact(cutNote, asked, choice, keep, inner, brief) : content
   return emberBox([span(title, ACCB)], right, hint, shown, columns, rows, queue, short)
 }
 
 /** Text as a diff's rows draw it: tabs as spaces, no carriage returns, trailing spaces or final newline. */
 const drawn = (text: string) => text.replace(/\t/g, "    ").replace(/\r/g, "").replace(/ +$/gm, "").replace(/\n+$/, "")
+
+/** How many tabs, carriage returns and spaces at a line's end `text` has: what a diff's rows do not show. */
+const hiddenOf = (text: string) => [/\t/g, /\r/g, / (?= *\r?$)/gm].map((r) => text.match(r)?.length ?? 0).join(" ")
 
 /** Every string in `value`, however deep. */
 function strings(value: unknown, out: string[] = []): string[] {
@@ -397,7 +410,8 @@ function strings(value: unknown, out: string[] = []): string[] {
 /**
  * The approval box's rows in `keep`, when even with no input shown they
  * do not fit: no blank rows, the cut note and the options first, the
- * question if there is room. Typing `allow` (`answer` is what it gives),
+ * question if there is room. Typing `allow` (`answer` is what it gives,
+ * where a rule is kept first: clipped, the scope still shows),
  * its own rows say the input is not whole: the cut note goes, and what to
  * type comes before the answer.
  */

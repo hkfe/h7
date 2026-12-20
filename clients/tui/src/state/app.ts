@@ -78,6 +78,8 @@ export interface Server {
   onChats?(handler: (message: ChatsChangedMessage) => void): void
   /** Every session the server holds, as they come, change and go. */
   onSessions?(handler: (message: SessionsChangedMessage) => void): void
+  /** The capabilities the server granted; none from an older or fake server. */
+  readonly caps?: string[]
 }
 
 /** `at` is when the card came. */
@@ -370,7 +372,7 @@ export class App {
     this.home = options.home ?? ""
     this.now = options.now ?? Date.now
     this.clipboard = options.clipboard ?? clipboardImage
-    this.transcript = new Transcript(this.cwd)
+    this.transcript = this.newTranscript(this.cwd)
     server.onEvent((message) => this.event(message))
     server.onUi((message) => this.ui(message))
     server.onChats?.((message) => this.chatChanged(message.chat))
@@ -406,7 +408,7 @@ export class App {
     if (screen !== undefined) return `screen:${screen}`
     const popup = this.popupOnTop()
     if (popup !== undefined) return `popup:${popup}`
-    if (this.viewing !== undefined) return "view"
+    if (this.agentShown() !== undefined) return "view"
     if (this.picker) return this.picker.kind === "pick" ? `pick:${this.picker.uiId}` : "picker"
     if (this.editing !== undefined) return "edit"
     const card = this.cards[0]
@@ -712,11 +714,16 @@ export class App {
     return id === undefined ? undefined : this.agents.get(id)
   }
 
+  /** A transcript: tool output as deltas only from a server that grants `output.delta`, asked on each event (a reconnect may reach another server). */
+  private newTranscript(cwd: string): Transcript {
+    return new Transcript(cwd, () => this.server.caps?.includes("output.delta") ?? false)
+  }
+
   /** Subagent `id`'s own transcript. */
   agentTranscript(id: string): Transcript {
     let transcript = this.agentTranscripts.get(id)
     if (!transcript) {
-      transcript = new Transcript(this.transcript.cwd)
+      transcript = this.newTranscript(this.transcript.cwd)
       this.agentTranscripts.set(id, transcript)
     }
     return transcript
@@ -786,7 +793,7 @@ export class App {
       .then((result) => {
         // A reply after a switch belongs to the chat left.
         if (this.session?.session_id !== session.session_id) return
-        const transcript = new Transcript(this.transcript.cwd)
+        const transcript = this.newTranscript(this.transcript.cwd)
         for (const event of result.events) transcript.apply(event)
         this.agentTranscripts.set(id, transcript)
         this.agentNext.set(id, result.next)
@@ -1045,7 +1052,7 @@ export class App {
     this.agentNext.clear()
     this.agentHeld.clear()
     this.viewing = undefined
-    this.transcript = new Transcript(session.cwd || this.cwd)
+    this.transcript = this.newTranscript(session.cwd || this.cwd)
     this.recent = []
     this.recentSelected = undefined
     for (const event of transcript) this.follow(event, false)
@@ -1765,7 +1772,7 @@ export class App {
    */
   popupOnTop(): string | undefined {
     const key = [...this.popups.keys()].pop()
-    if (key === undefined || this.viewing !== undefined || this.picker || this.cards.length > 0 || this.shortcuts) return undefined
+    if (key === undefined || this.agentShown() !== undefined || this.picker || this.cards.length > 0 || this.shortcuts) return undefined
     if (this.menu() || this.mentions()) return undefined
     return key
   }

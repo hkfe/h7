@@ -56,7 +56,8 @@ export function markOf(line: string): Mark | undefined {
   // TUI's own rows carry their mark; nothing else can pose as H7's.
   if (/^\[\d+ more bytes cut\]$/.test(t)) return "h7"
   if (/^\(Results are truncated\b/.test(t)) return "upstream"
-  if (/\[\d+ (?:more )?(?:lines?|characters?|chars|bytes) truncated\]/i.test(t)) return "upstream"
+  // The whole row, as the CLI writes it (`... [123 lines truncated] ...`): not a line that quotes it.
+  if (/^(?:\.\.\.\s*)?\[\d+ (?:more )?(?:lines?|characters?|chars|bytes) truncated\](?:\s*\.\.\.)?$/i.test(t)) return "upstream"
   if (/^<response clipped>/.test(t) || /^\[?Output (?:was )?truncated\b/i.test(t)) return "upstream"
   return undefined
 }
@@ -89,6 +90,8 @@ export interface Tool {
   liveNotes?: boolean[]
   /** The last line of `live` has not ended yet: more of it may come. */
   liveOpen?: boolean
+  /** An ask about it came cut, so its revised input is not known here: `input` may be an earlier draft. */
+  draft?: boolean
   /** An Edit's or MultiEdit's first line, per edit: found once, when its result came. */
   starts?: number[]
 }

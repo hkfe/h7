@@ -310,7 +310,11 @@ impl Conn {
 
     /// Replies with a session's record and transcript: the transcript is
     /// turned into lines by the connection's writer, not by the caller.
-    pub fn attach(&self, attach: Attach) {
+    /// Without `output.delta`, its tool output comes as whole lines.
+    pub fn attach(&self, mut attach: Attach) {
+        if !self.has(caps::OUTPUT_DELTA) {
+            attach.transcript = crate::events::WholeLines::shared(&attach.transcript);
+        }
         self.queue(Outgoing::Attach(Box::new(attach)));
     }
 

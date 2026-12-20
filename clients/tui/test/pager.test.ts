@@ -60,6 +60,11 @@ test("H7's cuts and the CLI's are marked apart", () => {
   expect(markOf("echo [1200 more bytes cut]")).toBeUndefined()
   expect(markOf("(Results are truncated. Consider using a more specific path or pattern.)")).toBe("upstream")
   expect(markOf("... [123 lines truncated] ...")).toBe("upstream")
+  expect(markOf("[5 more lines truncated]")).toBe("upstream")
+  // Source that quotes the notice is not one.
+  expect(markOf('expect(out).toContain("... [123 lines truncated] ...")')).toBeUndefined()
+  expect(markOf("// see [3 lines truncated] below")).toBeUndefined()
+  expect(view(toolPage(bash('a\nexpect(x).toBe("[3 lines truncated]")\n'), ""), 100, 14).join("\n")).not.toContain("[cut upstream]")
   expect(markOf("an ordinary line about truncation")).toBeUndefined()
   const p = toolPage(bash(serverCutOf("a\n(Results are truncated. Consider using a more specific path or pattern.)\nb\n")), "")
   const rows = view(p, 100, 14)
@@ -453,6 +458,11 @@ test("line endings a diff or a file does not show are said", () => {
   const notebook = (new_source: string) => approvalPage({ kind: "approval", requestId: "r", tool: "NotebookEdit", input: { notebook_path: "a.ipynb", new_source } }, "").text()
   expect(notebook("a\r\nb")).toContain("the new source: line endings: CRLF")
   expect(notebook("a\r\nb")).not.toBe(notebook("a\nb"))
+  expect(notebook("a\nb\n")).toContain("the new source: ends in a newline")
+  expect(notebook("a\nb\n")).not.toBe(notebook("a\nb"))
+  // Endings that change still say whether both keep a final newline.
+  expect(edit("a\r\nb\r\n", "a\nb\n")).toContain("both end in a final newline")
+  expect(edit("a\r\nb\r\n", "a\nb\n")).not.toBe(edit("a\r\nb", "a\nb"))
 })
 
 test("a running tool's page says what it does not keep, and is made again when the result comes", async () => {
@@ -734,7 +744,7 @@ test("in a short window the typed allow shows over the next ask's line", async (
   type(w.app, "allow")
   const shown = frameText(screen(w.app, 80, 10)).join("\n")
   expect(shown).toContain("❯ allow")
-  expect(shown).toContain("everywhere")
+  expect(shown).toContain("Everywhere: yes")
   // The top edge still says another waits.
   expect(shown).toContain("1 of 2")
 })
@@ -926,6 +936,11 @@ test("a tool's page shows the patch Codex asked about, not its first draft", () 
   // A cut input is not what the tool was given.
   t.apply({ kind: "approval_needed", request_id: "codex-n3", tool: "Patch", tool_use_id: "p", input: { changes: "[cut]" }, cut: true })
   expect(tool.input).toEqual({ changes: [{ path: "notes", diff: "revised\n" }] })
+  // Its page says the input may be an earlier draft.
+  expect(toolPage(tool, "").text()).toContain("this may be an earlier draft")
+  // A whole ask after it: the input is what was asked again.
+  t.apply({ kind: "approval_needed", request_id: "codex-n4", tool: "Patch", tool_use_id: "p", input: { changes: [{ path: "notes", diff: "third\n" }] } })
+  expect(toolPage(tool, "").text()).not.toContain("earlier draft")
 })
 
 test("an open tool page shows the patch Codex revised when it asks", async () => {
@@ -1039,6 +1054,18 @@ test("in a window too small for a subagent's view, keys go to the main chat it d
   expect(w.app.pager?.text()).toContain("echo asked")
 })
 
+test("in a window too small for a subagent's view, a main approval waits out the guard", async () => {
+  w = await world()
+  serverSays(w, { kind: "agent", agent: { id: "a1", n: 1, name: "helper", kind: "task", state: "running", started_at: 0, tools: 0, tokens: 0, todos: [] } })
+  ;(w.app as unknown as { viewing: string }).viewing = "a1"
+  screen(w.app, 15, 6)
+  serverSays(w, { kind: "approval_needed", request_id: "p1", tool: "Bash", input: { command: "echo asked" } })
+  expect(w.app.guardLeft()).toBeGreaterThan(0)
+  // A reflex Enter does not answer it.
+  press(w.app, key("enter"))
+  expect(w.app.cards.length).toBe(1)
+})
+
 test("a drag in the pager leaves the chat following", async () => {
   w = await world()
   serverSays(w, { kind: "tool_call", id: "t1", name: "Bash", input: { command: "echo" } })
@@ -1054,4 +1081,57 @@ test("a drag in the pager leaves the chat following", async () => {
   press(w.app, key("escape"))
   w.app.dragged()
   expect(held).toBe(true)
+})
+
+test("an approval page shows a space that ends a line", () => {
+  const edit = (old_string: string, new_string: string) => approvalPage({ kind: "approval", requestId: "r", tool: "Edit", input: { file_path: "a.txt", old_string, new_string } }, "")
+  const p = edit("x ", "x")
+  expect(view(p, 80, 12).join("\n")).toContain("x<U+0020>")
+  expect(p.text()).toContain("1 character that does not show")
+  expect(view(p, 80, 12)).not.toEqual(view(edit("x", "x"), 80, 12))
+  // A space inside a line draws as itself.
+  expect(view(edit("a b", "a  b"), 80, 12).join("\n")).not.toContain("<U+0020>")
+})
+
+test("search on a line of many tabs takes time in step with its length", () => {
+  const p = approvalPage({ kind: "approval", requestId: "r", tool: "Bash", input: { command: "\t".repeat(60000) } }, "")
+  p.query = "t"
+  const started = performance.now()
+  view(p, 80, 12)
+  expect(p.hits().length).toBeGreaterThanOrEqual(60000)
+  expect(performance.now() - started).toBeLessThan(3000)
+})
+
+test("a pasted tab searches for the tab as the page draws it", () => {
+  const p = approvalPage({ kind: "approval", requestId: "r", tool: "Bash", input: { command: "echo one\ttwo" } }, "")
+  view(p, 80, 12)
+  p.key(char("/"), 10)
+  p.paste("one\ttwo")
+  p.key(key("enter"), 10)
+  expect(p.hits()).toHaveLength(1)
+  const tool = toolPage({ id: "t", name: "Bash", input: { command: "x" }, result: { output: "one\ttwo", isError: false }, ended: true }, "")
+  view(tool, 80, 12)
+  tool.key(char("/"), 10)
+  tool.paste("one\ttwo")
+  tool.key(key("enter"), 10)
+  expect(tool.hits()).toHaveLength(1)
+})
+
+test("tool output is joined mid-line only when the server grants output.delta", async () => {
+  const one = await world()
+  w = one
+  expect(one.client.caps).toContain("output.delta")
+  const live = () => {
+    const item = one.app.transcript.items.find((i) => i.kind === "tool")
+    return item?.kind === "tool" ? item.tool.live : undefined
+  }
+  serverSays(one, { kind: "tool_call", id: "t1", name: "Bash", input: { command: "make" } })
+  for (const text of ["working", " 50%"]) serverSays(one, { kind: "tool_output", id: "t1", text })
+  expect(live()).toEqual(["working 50%"])
+  // An older server grants none: each event is whole lines.
+  one.client.caps = []
+  serverSays(one, { kind: "tool_call", id: "t2", name: "Bash", input: { command: "make" } })
+  for (const text of ["working", "working 50%"]) serverSays(one, { kind: "tool_output", id: "t2", text })
+  const item = one.app.transcript.items.findLast((i) => i.kind === "tool")
+  expect(item?.kind === "tool" ? item.tool.live : undefined).toEqual(["working", "working 50%"])
 })

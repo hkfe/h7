@@ -161,6 +161,35 @@ describe("transcript", () => {
     expect(other.live).toEqual([long, "tail"])
   })
 
+  test("a line past 64K breaks at the same places however its parts came", () => {
+    const live = (chunks: string[]) => {
+      const t = new Transcript()
+      t.apply(bash("1", "cat big"), 1000)
+      for (const text of chunks) t.apply({ kind: "tool_output", id: "1", text }, 1200)
+      return (t.items.find((i) => i.kind === "tool") as Extract<(typeof t.items)[number], { kind: "tool" }>).tool.live
+    }
+    const whole = "y".repeat(64 * 1024 + 4)
+    const one = live([whole])
+    expect(one).toEqual(["y".repeat(64 * 1024), "yyyy"])
+    expect(live([whole.slice(0, 64 * 1024), whole.slice(64 * 1024)])).toEqual(one)
+    expect(live([whole.slice(0, 10), whole.slice(10)])).toEqual(one)
+    expect(live([`${whole}\nnext`])).toEqual([...one!, "next"])
+  })
+
+  test("from a server without output.delta, each tool_output is whole lines", () => {
+    // A new client and an older server: the ACP server sent the whole content each time.
+    const t = new Transcript("", () => false)
+    t.apply(bash("1", "build"), 1000)
+    for (const text of ["working", "working 50%", "a\nb\n"]) t.apply({ kind: "tool_output", id: "1", text }, 1200)
+    const tool = (t.items.find((i) => i.kind === "tool") as Extract<(typeof t.items)[number], { kind: "tool" }>).tool
+    expect(tool.live).toEqual(["working", "working 50%", "a", "b"])
+    // With it, the second goes on with the first.
+    const d = new Transcript("", () => true)
+    d.apply(bash("1", "build"), 1000)
+    for (const text of ["working", " 50%"]) d.apply({ kind: "tool_output", id: "1", text }, 1200)
+    expect((d.items.find((i) => i.kind === "tool") as Extract<(typeof d.items)[number], { kind: "tool" }>).tool.live).toEqual(["working 50%"])
+  })
+
   test("a running tool: a spinner in its kind's colour, how long it has run, and the last three lines it printed", () => {
     const t = new Transcript()
     t.apply(bash("1", "cargo test"), 1000)

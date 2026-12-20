@@ -62,7 +62,7 @@ interface Session {
 }
 
 /** The capabilities the mock grants, as h7-server's `caps::ALL`. */
-const CAPS = ["ui.screen", "ui.keys", "ui.list", "images", "lanes"]
+const CAPS = ["ui.screen", "ui.keys", "ui.list", "images", "lanes", "output.delta"]
 
 interface Connection {
   socket: Socket
