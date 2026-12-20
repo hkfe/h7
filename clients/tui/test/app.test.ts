@@ -179,6 +179,57 @@ test("a message sent again after it failed keeps its send_id; a new one gets its
   expect(third.send_id).not.toBe(first!.send_id)
 })
 
+// R5 round 2: one slot held the last unsent message, so a second lost
+// send took the first one's id, and its draft was never given back.
+test("two messages lost on the way each come back, and each keeps its send_id", async () => {
+  w = await world()
+  w.server.refuseSends = 2
+  type(w.app, "Reply with exactly: pong")
+  press(w.app, "enter")
+  type(w.app, "second message")
+  press(w.app, "enter")
+  await waitFor(() => w.app.composer.text() === "Reply with exactly: pong", "the first message back in the input")
+  await waitFor(() => w.app.toastText()?.includes("comes back") === true, "the second one waits")
+  press(w.app, "enter")
+  // The input was emptied: the second message comes back.
+  expect(w.app.composer.text()).toBe("second message")
+  press(w.app, "enter")
+  await waitFor(() => sent(w, "session.send").length === 4, "both sent again")
+  const ids = sent(w, "session.send").map((m) => (m as Extract<ClientMessage, { type: "session.send" }>).send_id)
+  expect(ids[0]).not.toBe(ids[1])
+  expect(ids[2]).toBe(ids[0])
+  expect(ids[3]).toBe(ids[1])
+})
+
+test("a message the server may not have had comes back to the input, and goes with a new send_id", async () => {
+  w = await world()
+  w.server.refuseSends = 1
+  type(w.app, "Reply with exactly: pong")
+  press(w.app, "enter")
+  await waitFor(() => w.app.composer.text() === "Reply with exactly: pong", "the message back in the input")
+  const first = sent(w, "session.send")[0] as Extract<ClientMessage, { type: "session.send" }>
+  // A restart since left its receipt unknown.
+  w.server.receipt(w.app.session!.session_id, first.send_id!, "unknown")
+  press(w.app, "enter")
+  await waitFor(() => w.app.composer.text() === "Reply with exactly: pong", "the message back again")
+  expect(w.app.toastText()).toContain("may not have reached Claude")
+  press(w.app, "enter")
+  await waitFor(() => sent(w, "session.send").length === 3, "the third send")
+  const third = sent(w, "session.send")[2] as Extract<ClientMessage, { type: "session.send" }>
+  expect(third.send_id).not.toBe(first.send_id)
+})
+
+test("a second Enter before the turn shows sends no second continue", async () => {
+  w = await world()
+  w.server.record(w.app.session!.session_id, { interrupted: true })
+  await waitFor(() => w.app.session?.interrupted === true, "the interrupted record")
+  press(w.app, "enter")
+  press(w.app, "enter")
+  await waitFor(() => idle(w)(), "the turn")
+  expect(sent(w, "session.send")).toHaveLength(1)
+  expect(w.app.session?.interrupted).not.toBe(true)
+})
+
 test("Enter on an empty input goes on with a turn a server crash cut short", async () => {
   w = await world()
   w.server.record(w.app.session!.session_id, { interrupted: true })

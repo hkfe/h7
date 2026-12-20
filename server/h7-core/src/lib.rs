@@ -185,6 +185,11 @@ impl Core {
         h7_history::chat_ids(&self.claude_dir)
     }
 
+    /// The effort a session starts with, if the config sets one.
+    pub fn default_effort(&self) -> Option<String> {
+        self.config.effort.clone()
+    }
+
     /// The permission mode a session starts in: config's, else `default`.
     pub fn default_mode(&self) -> String {
         (self.config.permission_mode.clone()).unwrap_or_else(|| "default".into())

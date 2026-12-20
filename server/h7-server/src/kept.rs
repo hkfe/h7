@@ -205,11 +205,13 @@ pub fn told(sends: &mut Vec<Receipt>, fates: Vec<Fate>) {
 }
 
 /// Drops the oldest receipts past [`RECEIPTS`], but never one still on its
-/// way (`sending`, `queued`): its id would be sent again.
-pub fn evict(sends: &mut Vec<Receipt>) {
+/// way (`sending`, `queued`) or the one whose turn runs (`turn`): its id
+/// would be sent again.
+pub fn evict(sends: &mut Vec<Receipt>, turn: Option<&str>) {
     let mut over = sends.len().saturating_sub(RECEIPTS);
     sends.retain(|r| {
-        let going = matches!(r.state, SendState::Sending | SendState::Queued);
+        let going = matches!(r.state, SendState::Sending | SendState::Queued)
+            || Some(r.id.as_str()) == turn;
         if over > 0 && !going {
             over -= 1;
             return false;
@@ -801,18 +803,25 @@ mod tests {
     #[test]
     fn a_receipt_on_its_way_is_never_dropped() {
         use SendState::*;
-        let mut sends = vec![receipt("going", Sending), receipt("waits", Queued)];
+        let mut sends = vec![
+            receipt("going", Sending),
+            receipt("waits", Queued),
+            receipt("runs", Accepted),
+        ];
         for n in 0..RECEIPTS {
             sends.push(receipt(&format!("r{n}"), Accepted));
         }
-        evict(&mut sends);
+        // The turn of "runs" has not ended: 32 messages queued behind it
+        // must not push it out.
+        evict(&mut sends, Some("runs"));
         assert_eq!(sends.len(), RECEIPTS);
         assert_eq!(sends[0], receipt("going", Sending));
         assert_eq!(sends[1], receipt("waits", Queued));
-        assert_eq!(sends[2], receipt("r2", Accepted));
+        assert_eq!(sends[2], receipt("runs", Accepted));
+        assert_eq!(sends[3], receipt("r3", Accepted));
         // Under the cap, nothing goes.
         let mut few = vec![receipt("a", Accepted)];
-        evict(&mut few);
+        evict(&mut few, None);
         assert_eq!(few.len(), 1);
     }
 

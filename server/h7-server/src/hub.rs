@@ -52,6 +52,10 @@ const BYPASS: &str = "bypassPermissions";
 /// in one `sessions_changed`.
 pub const COALESCE: Duration = Duration::from_millis(50);
 
+/// How long a step of `chats.json` that failed waits before it is tried
+/// again (see [`Hub::settle_pending`]).
+const SETTLE_RETRY: Duration = Duration::from_secs(5);
+
 pub struct Hub {
     pub core: Arc<Core>,
     pub plugins: Plugins,
@@ -74,6 +78,10 @@ pub struct Hub {
     stopping: AtomicBool,
     /// Whether `claude` can fork at a message, once asked.
     forks_at: OnceLock<bool>,
+    /// Held while `chats.json` follows new chat ids (see
+    /// [`Hub::settle_pending`]), so a chat's move and its fork's
+    /// inheritance never run side by side.
+    settling: Mutex<()>,
 }
 
 /// What a fork is (see [`Hub::fork`]).
@@ -200,6 +208,8 @@ struct Live {
     /// `chats.json` does not follow the chat's new id yet (see
     /// [`Hub::read_status`]), or a step of it failed.
     settle: Option<Settle>,
+    /// When a step of `settle` last failed: tried again a while after.
+    settle_failed: Option<Instant>,
     /// Held again after a crash cut its last turn short, and no turn ran
     /// since: still kept (and listed) as interrupted.
     interrupted: bool,
@@ -321,6 +331,7 @@ impl Hub {
                 epoch: held.epoch,
                 stopping: AtomicBool::new(false),
                 forks_at: OnceLock::new(),
+                settling: Mutex::default(),
             }
         })
     }
@@ -470,6 +481,7 @@ impl Hub {
             fork_at,
             sends: Vec::new(),
             settle: None,
+            settle_failed: None,
             interrupted: false,
             background,
             origin: None,
@@ -548,22 +560,34 @@ impl Hub {
                 .find(|(aliases, _)| aliases.iter().any(|a| a == chat))
                 .map_or_else(|| chat.to_string(), |(_, id)| id.clone())
         };
-        // A chat's move first: a fork of it then inherits from its new id.
-        threads.sort_by_key(|t| t.settle.as_ref().is_some_and(|s| s.fork));
-        for thread in &mut threads {
-            if let Some(settle) = &thread.settle {
-                let id = thread.id.as_deref().unwrap_or("kept");
-                log::write(format!(
-                    "session {id}: finishing {} -> {} after a restart",
-                    settle.from, thread.chat_id
-                ));
-                let parent = current(&settle.from);
-                // One that fails again is kept, for the next start.
-                if self.settle_chat(id, &thread.chat_id, settle, &parent) {
-                    thread.settle = None;
-                }
+        let finish = |thread: &mut Kept| {
+            let Some(settle) = &thread.settle else {
+                return;
+            };
+            let id = thread.id.as_deref().unwrap_or("kept");
+            log::write(format!(
+                "session {id}: finishing {} -> {} after a restart",
+                settle.from, thread.chat_id
+            ));
+            let parent = current(&settle.from);
+            // One that fails again is kept, and tried again later.
+            if self.settle_chat(id, &thread.chat_id, settle, &parent) {
+                thread.settle = None;
             }
-        }
+        };
+        // A chat's move first: a fork of it then inherits from its new id.
+        let moves = |t: &&mut Kept| t.settle.as_ref().is_some_and(|s| !s.fork);
+        threads.iter_mut().filter(moves).for_each(finish);
+        // A fork of a chat with a step left waits (see `settle_pending`):
+        // that chat's extras are not where its id says yet.
+        let unsettled: Vec<String> = (threads.iter())
+            .filter(|t| t.settle.is_some())
+            .flat_map(|t| std::iter::once(t.chat_id.clone()).chain(t.aliases.clone()))
+            .collect();
+        let forks = |t: &&mut Kept| {
+            (t.settle.as_ref()).is_some_and(|s| s.fork && !unsettled.contains(&s.from))
+        };
+        threads.iter_mut().filter(forks).for_each(finish);
         let extras = self.core.chat_extras();
         // Rules the user wrote that allow nothing: the first window hears
         // why, as it does of threads that could not be reopened.
@@ -575,7 +599,23 @@ impl Hub {
         if let Err(e) = self.core.kept_rules() {
             self.state().unopened.push(e.to_string());
         }
-        for thread in threads {
+        for mut thread in threads {
+            // Its chat id was kept before Claude wrote the chat, and the
+            // server stopped first: Claude never had it. With receipts, it
+            // is held again as a new thread, which says so.
+            let lost = (thread.fork.is_none() && !thread.chat_id.is_empty())
+                && stored
+                    .as_ref()
+                    .is_some_and(|ids| !ids.contains(&thread.chat_id));
+            if lost && !thread.sends.is_empty() {
+                log::write(format!(
+                    "chat {}: Claude never wrote it, held again as a new thread",
+                    thread.chat_id
+                ));
+                thread.chat_id.clear();
+                thread.aliases.clear();
+                thread.settle = None;
+            }
             let chat = thread.chat();
             // A new thread a message was sent to before Claude named its
             // chat: held again, so its receipts are too.
@@ -683,28 +723,57 @@ impl Hub {
             thread.id.clone(),
             since_ms,
         );
+        // A new thread, or a fork not started yet, has no chat of its own:
+        // a turn the server cut short left nothing to go on with, and its
+        // first message must be sent again. Its receipts go, so the same
+        // id may.
+        let chatless = thread.fork.is_some() || thread.chat_id.is_empty();
+        let lost = chatless && (thread.interrupted || !thread.sends.is_empty());
+        // Messages on their way or queued when the server stopped.
+        let unsure = (thread.sends.iter())
+            .filter(|r| matches!(r.state, SendState::Sending | SendState::Queued))
+            .count();
         if let Some(live) = self.state().sessions.get_mut(&id) {
             live.plugin_bypass = bypass;
             live.aliases = thread.aliases.clone();
-            live.sends = kept::after_restart(&thread.sends);
+            if !chatless {
+                live.sends = kept::after_restart(&thread.sends);
+                live.interrupted = thread.interrupted;
+            }
             live.settle = thread.settle.clone();
-            live.interrupted = thread.interrupted;
         }
         // Listed with what was just set.
         self.refresh(&id);
+        let warn = |text: &str| {
+            let level = h7_protocol::Level::Warn;
+            let notice = Event::Notice {
+                text: text.into(),
+                level,
+            };
+            self.publish(&id, vec![notice]);
+        };
+        if lost {
+            warn(
+                "H7's server stopped before Claude saved this thread's first message: \
+                 nothing of it was kept. Send that message again.",
+            );
+            return Ok(id);
+        }
+        if unsure > 0 {
+            warn(&format!(
+                "H7's server stopped while {unsure} message(s) were being sent or \
+                 waited in the queue: they may not have reached Claude. Check the \
+                 transcript, and send again what is missing."
+            ));
+        }
         if thread.interrupted {
             // Its transcript, read once it is opened, ends with a turn that
             // never finished: the window says why.
-            let text = "H7's server stopped while this thread was working or waiting \
-                        for an answer: that turn was cut short (interrupted). Send a \
-                        message, such as \"continue\", to go on (in the TUI, Enter on \
-                        an empty input sends it).";
-            self.publish(
-                &id,
-                vec![Event::Notice {
-                    text: text.into(),
-                    level: h7_protocol::Level::Warn,
-                }],
+            warn(
+                "H7's server stopped while this thread was working or waiting \
+                 for an answer: that turn was cut short (interrupted). Send a \
+                 message, such as \"continue\", to go on (in the TUI, Enter on \
+                 an empty input sends it).",
             );
         }
         Ok(id)
@@ -762,12 +831,13 @@ impl Hub {
         let now: BTreeMap<String, Snapshot> = (sessions.into_iter())
             .map(|(id, session)| (id, session.snapshot()))
             .collect();
+        let configured = self.core.default_effort().is_some();
         let threads: Vec<Kept> = (self.state().sessions.iter())
             .filter_map(|(id, live)| {
                 let snapshot = (now.get(id))
                     .filter(|now| now.version >= live.snapshot.version)
                     .unwrap_or(&live.snapshot);
-                kept_of(id, live, snapshot)
+                kept_of(id, live, snapshot, configured)
             })
             .collect();
         if threads == memory.written {
@@ -1379,22 +1449,23 @@ impl Hub {
                 }),
                 _ => None,
             };
-            live.settle = settle.clone();
-            (new, settle)
+            if settle.is_some() {
+                live.settle = settle.clone();
+                live.settle_failed = None;
+            }
+            (new, settle.is_some())
         };
-        if let (Some(new), Some(settle)) = &new_id {
+        if let (Some(_), true) = &new_id {
             // Crash ordering: threads.json names the new id (and what is
             // left to do) first, then chats.json follows it. A server that
-            // stops in between finishes it at its next start, as it does a
-            // step that failed (kept until then).
-            let _ = self.save();
-            // The chat forked may have a new id by now.
-            let parent = self.current_chat(&settle.from);
-            if self.settle_chat(session_id, new, settle, &parent)
-                && let Some(live) = self.state().sessions.get_mut(session_id)
-                && live.settle.as_ref() == Some(settle)
-            {
-                live.settle = None;
+            // stops in between finishes it at its next start. Not kept,
+            // chats.json waits: the news thread keeps it and tries again.
+            match self.save() {
+                Ok(()) => self.settle_pending(false),
+                Err(e) => log::write(format!(
+                    "session {session_id}: its new chat id is not kept yet ({e}): \
+                     chats.json follows it once it is"
+                )),
             }
             // Kept as done.
             self.news.wake();
@@ -1464,6 +1535,9 @@ impl Hub {
                 return Some(sent.map(|_| result(SendState::Unknown, false)));
             }
         };
+        // The running turn's message, read outside the hub's lock: its
+        // receipt is not evicted.
+        let turn = session.snapshot().send;
         if let Some(live) = self.state().sessions.get_mut(session_id) {
             // The queue may have sent it already (see `kept::told`).
             if let Some(receipt) = (live.sends.iter_mut()).find(|r| r.id == send_id)
@@ -1471,13 +1545,80 @@ impl Hub {
             {
                 receipt.state = state;
             }
-            kept::evict(&mut live.sends);
+            kept::evict(&mut live.sends, turn.as_deref());
         }
         // Kept before the reply, with its turn: a crash once the window
         // has heard `accepted` finds it interrupted, not unknown.
         let _ = self.save();
         self.news.wake();
         Some(Ok(result(state, false)))
+    }
+
+    /// Writes thread `session_id`'s receipts as its session is now, with
+    /// what became of its queued messages (see [`kept::told`]), before
+    /// its clients hear a turn started or ended. Its record follows the
+    /// events, as ever (see [`Hub::refresh`]).
+    fn keep_turn(&self, session_id: &str) {
+        let Some(session) = self.session(session_id) else {
+            return;
+        };
+        let fates = session.take_fates();
+        if let Some(live) = self.state().sessions.get_mut(session_id) {
+            kept::told(&mut live.sends, fates);
+        }
+        let _ = self.save();
+    }
+
+    /// Makes `chats.json` follow the new chat ids `threads.json` already
+    /// names (see [`Settle`]): a chat's move first, and a fork only once
+    /// the chat it forks has nothing left to do, as it inherits from where
+    /// that chat's extras are then. Call it only once `threads.json` was
+    /// written. One that fails is tried again (the news thread calls this
+    /// after each write) a while later; `later` says the news thread
+    /// calls, so a thread done now tells its clients its name.
+    fn settle_pending(&self, later: bool) {
+        let _one = self.settling.lock().unwrap_or_else(|p| p.into_inner());
+        let mut pending: Vec<(String, String, Settle)> = (self.state().sessions.iter())
+            .filter(|(_, live)| (live.settle_failed).is_none_or(|at| at.elapsed() >= SETTLE_RETRY))
+            .filter_map(|(id, live)| {
+                let chat = live.naming.chat_id.clone()?;
+                Some((id.clone(), chat, live.settle.clone()?))
+            })
+            .collect();
+        pending.sort_by_key(|(_, _, settle)| settle.fork);
+        let mut done_any = false;
+        for (id, chat, settle) in pending {
+            if settle.fork && self.unsettled(&settle.from) {
+                continue;
+            }
+            // The chat forked may have a new id by now.
+            let parent = self.current_chat(&settle.from);
+            let done = self.settle_chat(&id, &chat, &settle, &parent);
+            if let Some(live) = self.state().sessions.get_mut(&id)
+                && live.settle.as_ref() == Some(&settle)
+            {
+                live.settle = (!done).then_some(settle);
+                live.settle_failed = (!done).then(Instant::now);
+            }
+            done_any |= done;
+            if done && later {
+                self.chat_changed(&chat);
+            }
+        }
+        if done_any && later {
+            // Kept as done.
+            self.news.wake();
+        }
+    }
+
+    /// Whether the thread that holds chat `chat_id` (or had that id) still
+    /// has a step of `chats.json` to do.
+    fn unsettled(&self, chat_id: &str) -> bool {
+        (self.state().sessions.values()).any(|live| {
+            live.settle.is_some()
+                && (live.naming.chat_id.as_deref() == Some(chat_id)
+                    || live.aliases.iter().any(|a| a == chat_id))
+        })
     }
 
     /// Makes `chats.json` follow chat `chat_id`'s new id (see [`Settle`]):
@@ -1999,10 +2140,11 @@ impl Hub {
             // A background one goes only once its `claude` ended: until
             // then it may still give its chat.
             let working = |live: &Live| (live.background.as_ref()).is_some_and(|b| !b.ended);
+            // One with receipts stays: they keep a retry from going twice.
             if state
                 .sessions
                 .get(&id)
-                .is_some_and(|l| idle(l, &snapshot) && !working(l))
+                .is_some_and(|l| idle(l, &snapshot) && !working(l) && l.sends.is_empty())
                 && let Some(live) = state.sessions.remove(&id)
             {
                 state.removed.push(id.clone());
@@ -2148,6 +2290,16 @@ impl Hub {
                     }
                 }
             }
+            // A turn of a thread with receipts starts or ends: kept before
+            // any window hears of it, so a crash right after never finds a
+            // turn the window saw end still running (interrupted), nor a
+            // queued message that went still queued (unknown).
+            let turn = |e: &Event| matches!(e, Event::User { .. } | Event::TurnEnded { .. });
+            if out.iter().any(turn)
+                && (self.state().sessions.get(session_id)).is_some_and(|l| !l.sends.is_empty())
+            {
+                self.keep_turn(session_id);
+            }
             self.publish(session_id, out.clone());
             // Text as it streams changes nothing in the session's record.
             if out.iter().any(|e| !streams(e)) {
@@ -2214,8 +2366,11 @@ fn tell(hub: Weak<Hub>, woken: Receiver<()>) {
         let Some(hub) = hub.upgrade() else {
             return;
         };
-        // Kept first: what a window has heard of survives a crash.
-        let _ = hub.save();
+        // Kept first: what a window has heard of survives a crash. Then
+        // chats.json follows the new chat ids it names.
+        if hub.save().is_ok() {
+            hub.settle_pending(true);
+        }
         hub.tell();
     }
 }
@@ -2290,8 +2445,8 @@ fn approve_scope(scope: h7_core::gate::RuleScope) -> Option<h7_protocol::Approve
 
 /// What is kept of a session for the next server, with its status as
 /// `snapshot` says: nothing before it has a chat, unless it is a fork not
-/// started yet.
-fn kept_of(id: &str, live: &Live, snapshot: &Snapshot) -> Option<Kept> {
+/// started yet. `configured`: the config sets an effort.
+fn kept_of(id: &str, live: &Live, snapshot: &Snapshot, configured: bool) -> Option<Kept> {
     let status = &snapshot.status;
     let fork = (live.fork_of.as_ref()).map(|of| KeptFork {
         of: of.clone(),
@@ -2308,7 +2463,7 @@ fn kept_of(id: &str, live: &Live, snapshot: &Snapshot) -> Option<Kept> {
         cwd: status.cwd.clone(),
         model: status.model.clone(),
         mode,
-        effort: status.effort.clone(),
+        effort: kept_effort(status.effort.as_ref(), configured),
         background: live.background.as_ref().map(kept::background),
         title: (live.naming.claude_title.clone()).or_else(|| live.first_user.clone()),
         plugin_bypass: live.plugin_bypass,
@@ -2321,6 +2476,13 @@ fn kept_of(id: &str, live: &Live, snapshot: &Snapshot) -> Option<Kept> {
         sends: kept::to_keep(&live.sends, snapshot.send.as_deref(), running),
         settle: live.settle.clone(),
     })
+}
+
+/// The effort a thread is kept with. None is Claude's default; when the
+/// config sets an effort, that is kept as `default`, or the next server
+/// would give the thread the config's (as it does a new one).
+fn kept_effort(effort: Option<&String>, configured: bool) -> Option<String> {
+    (effort.cloned()).or_else(|| configured.then(|| "default".into()))
 }
 
 /// The chat a thread is kept with: the id the hub settled (see
@@ -2647,6 +2809,17 @@ mod tests {
         // A new thread is kept before it has a chat only for its receipts.
         assert_eq!(kept_chat(None, None, false), None);
         assert_eq!(kept_chat(None, None, true), Some((String::new(), None)));
+    }
+
+    // A fork of a chat with no effort is set to Claude's default: with an
+    // effort in the config, the next server gave it the config's.
+    #[test]
+    fn an_effort_reset_to_default_is_kept_as_default() {
+        let high = "high".to_string();
+        assert_eq!(kept_effort(Some(&high), true), Some(high.clone()));
+        assert_eq!(kept_effort(None, true).as_deref(), Some("default"));
+        // Nothing to tell apart: Claude's default is what it starts with.
+        assert_eq!(kept_effort(None, false), None);
     }
 
     #[test]

@@ -56,7 +56,7 @@ interface Session {
   /** Approvals and questions waiting for a reply. */
   waiting: Map<string, (reply: ClientMessage) => void>
   /** Messages sent during a turn, each run as a turn of its own after it. */
-  queued: string[]
+  queued: { text: string; sendId?: string }[]
   /** What became of each message sent with a `send_id`. */
   sends: Map<string, SendState>
   /** The latest status and panel pieces, by kind and key, replayed on attach. */
@@ -146,6 +146,11 @@ export class MockServer {
   record(sessionId: string, change: Partial<SessionInfo>) {
     const s = this.sessions.get(sessionId)
     if (s) this.update(s, change)
+  }
+
+  /** Sets what became of a message sent with `sendId`, as a restart of the server leaves it. */
+  receipt(sessionId: string, sendId: string, state: SendState) {
+    this.sessions.get(sessionId)?.sends.set(sendId, state)
   }
 
   /** Tells every client a chat changed, open or not. */
@@ -324,7 +329,7 @@ export class MockServer {
         this.ok(c, m.id, sendId === undefined ? {} : { send_id: sendId, state })
         // As the server does: a message sent during a turn waits for it to end.
         if (session!.info.busy) {
-          session!.queued.push(m.text)
+          session!.queued.push({ text: m.text, ...(sendId !== undefined ? { sendId } : {}) })
           this.emit(session!, { kind: "notice", text: "Queued: this message is sent when the current turn ends.", level: "info" })
           return
         }
@@ -536,6 +541,8 @@ export class MockServer {
     const turn = ++s.turn
     s.info.busy = true
     this.emit(s, { kind: "user", text })
+    // As the server does: a turn ran, so the one a crash cut short is behind it.
+    if (s.info.interrupted) this.update(s, { interrupted: undefined })
     // As the server does: before a name, the first message is the title.
     if (!s.info.title) this.update(s, { title: text.split("\n").find((l) => l.trim())?.trim() ?? "" })
     this.status(s)
@@ -604,7 +611,10 @@ export class MockServer {
     this.status(s)
     // The next queued message, as the server sends it once a turn ends.
     const next = s.queued.shift()
-    if (next !== undefined) void this.runTurn(s, next)
+    if (next === undefined) return
+    // As the server does: a queued message the queue sends is accepted.
+    if (next.sendId !== undefined && s.sends.has(next.sendId)) s.sends.set(next.sendId, "accepted")
+    void this.runTurn(s, next.text)
   }
 }
 

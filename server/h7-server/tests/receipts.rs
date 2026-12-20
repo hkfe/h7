@@ -267,8 +267,66 @@ async fn a_new_thread_keeps_its_first_receipt_before_it_has_a_chat() {
     server.kill();
     server.restart();
     let mut b = server.client().await;
+    // It has no chat to go on with: not interrupted, and "continue"
+    // would start a blank chat. The window is asked for the message
+    // again, and the same id goes (Claude never had it).
+    let listed = sessions(&mut b).await;
+    let thread = listed.iter().find(|s| s["session_id"] == id).unwrap();
+    assert!(thread.get("interrupted").is_none(), "{thread}");
+    first_message_asked_again(&mut b, &id).await;
     let again = send(&mut b, &id, "hi", "n1").await;
-    assert_eq!(again["duplicate"], true, "{again}");
+    assert_eq!(again["state"], "accepted", "{again}");
+    assert!(again.get("duplicate").is_none(), "{again}");
+}
+
+/// The thread's transcript ends with a notice that asks for its first
+/// message again.
+async fn first_message_asked_again(client: &mut Client, id: &Value) {
+    let attached = client
+        .request(json!({"type":"session.open","session_id":id,"cwd":""}))
+        .await
+        .unwrap();
+    let last = attached["transcript"].as_array().unwrap().last().unwrap();
+    assert_eq!(last["kind"], "notice", "{attached}");
+    assert!(
+        last["text"].as_str().unwrap().contains("first message"),
+        "{last}"
+    );
+}
+
+// Claude named a new thread's chat, and the server kept that id before
+// Claude wrote the chat: at restart, "Claude no longer has it" dropped the
+// thread and its receipts.
+#[tokio::test]
+async fn a_first_chat_id_claude_never_wrote_keeps_the_thread() {
+    let mut server = Server::start();
+    let dir = server.folder("chat", "text.jsonl");
+    // Claude's chats can be listed: another one is stored.
+    stored_chat(&server, &dir, CHAT);
+    Client::connect(&server.endpoint).await.hello().await;
+    server.kill();
+    fs::write(
+        server.home.join("threads.json"),
+        json!({"epoch": 1, "threads": [
+            {"id": "s1-4", "chat_id": "44444444-4444-4444-4444-444444444444",
+             "cwd": dir, "interrupted": true,
+             "sends": [{"id": "n2", "state": "interrupted"}]},
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    server.restart();
+    let mut b = server.client().await;
+    let id = json!("s1-4");
+    let listed = sessions(&mut b).await;
+    let thread = listed.iter().find(|s| s["session_id"] == id);
+    let thread = thread.unwrap_or_else(|| panic!("{listed:?}"));
+    assert!(thread.get("interrupted").is_none(), "{thread}");
+    first_message_asked_again(&mut b, &id).await;
+    let again = send(&mut b, &id, "hi", "n2").await;
+    assert_eq!(again["state"], "accepted", "{again}");
+    b.events_until("turn_ended").await;
+    assert_eq!(users(&dir).len(), 1, "{:?}", users(&dir));
 }
 
 // A crash between writing threads.json and chats.json lost a chat's name
@@ -374,4 +432,25 @@ async fn a_fork_on_a_drive_not_mounted_is_held_again() {
         tokio::time::sleep(Duration::from_millis(500)).await;
         server.kill();
     }
+}
+
+// threads.json was written only a moment after the window heard a turn
+// end: a crash in between restarted it as interrupted.
+#[tokio::test]
+async fn a_turn_the_window_saw_end_is_kept_as_ended() {
+    let server = Server::start();
+    let dir = server.folder("chat", "text.jsonl");
+    let mut a = server.client().await;
+    let opened = a
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].clone();
+    let went = send(&mut a, &id, "hi", "e1").await;
+    assert_eq!(went["state"], "accepted", "{went}");
+    a.events_until("turn_ended").await;
+    // No wait: kept before the window heard it.
+    let kept = threads(&server);
+    assert!(kept.contains("e1"), "{kept}");
+    assert!(!kept.contains("\"interrupted\""), "{kept}");
 }
