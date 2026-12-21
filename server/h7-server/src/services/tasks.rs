@@ -6,15 +6,20 @@
 //! parks the task until the future has a result. Nothing runs inside the
 //! call that asked for it: timers, spawns and resumed tasks wait for
 //! [`TasksService::pump`], which the VM runtime calls when an entry
-//! returns and when the next timer is due. The runtime also owns the
-//! budgets and the parked-task wall cap (M3.1).
+//! returns and when the next timer or wall cap is due. The runtime owns
+//! the per-slice budgets (M3.1).
+//!
+//! A parked task lives in the VM's book, not in the future it waits on
+//! (the future only holds its id), so the book can count it, cap it
+//! ([`MAX_PARKED`]) and drop it past its wall cap ([`WALL_MS`]) or when
+//! its future is cancelled.
 //!
 //! The state lives in the VM (its app data), so dropping the VM drops
 //! every timer and task of the plugin. The host itself only holds the
 //! clock.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -38,12 +43,19 @@ pub const MAX_TIMERS: usize = 64;
 pub const MAX_SLEEPS: usize = 256;
 /// Spawned tasks one plugin has at once, queued or parked.
 pub const MAX_TASKS: usize = 32;
+/// Tasks one plugin has parked at once; one more ends with
+/// [`TOO_MANY`].
+pub const MAX_PARKED: usize = 256;
+/// How long a task may live from its start, parked or not, before it is
+/// dropped with [`DEADLINE_EXCEEDED`] (h7-lua's `task.rs` WALL).
+pub const WALL_MS: u64 = 60_000;
 /// Jobs one pump runs at most, so a `Then` chain cannot spin forever.
 const MAX_JOBS: usize = 10_000;
 
 pub const TOO_MANY: &str = "h7/too_many";
 pub const CANCELLED: &str = "h7/cancelled";
 pub const NOT_ASYNC: &str = "h7/not_async";
+pub const DEADLINE_EXCEEDED: &str = "h7/deadline_exceeded";
 /// A task's error that did not start with a code.
 pub const TASK_FAILED: &str = "h7/task_failed";
 
@@ -54,11 +66,19 @@ struct FutState {
     /// `(value, error)` once done.
     result: Option<(Value, Value)>,
     cancelled: bool,
-    waiters: Vec<Task>,
+    /// The ids of the parked tasks that wait on it, in order.
+    waiters: Vec<u64>,
     then: Vec<Function>,
+    /// The `Sleep` timer that resolves it, for `Cancel`.
+    timer: Option<u64>,
+    /// The spawned task that resolves it, for `Cancel`.
+    task: Option<u64>,
 }
 
 struct Task {
+    id: u64,
+    /// When it started, in server milliseconds (for [`WALL_MS`]).
+    started_ms: u64,
     thread: Thread,
     /// The future its result goes to (a spawned task's).
     future: Option<Fut>,
@@ -68,10 +88,11 @@ struct Task {
 
 enum Job {
     Start {
+        /// Set for a spawned task (its id is known from `Spawn` on).
+        id: Option<u64>,
         function: Function,
         args: Vec<Value>,
         future: Option<Fut>,
-        spawned: bool,
     },
     Resume {
         task: Task,
@@ -97,7 +118,11 @@ struct Book {
     next: u64,
     timers: BTreeMap<u64, Timer>,
     ready: VecDeque<Job>,
-    spawned: usize,
+    /// The spawned tasks not yet ended or cancelled (queued, running or
+    /// parked); each counts against [`MAX_TASKS`] once.
+    spawned: BTreeSet<u64>,
+    /// The tasks waiting on a future, by id.
+    parked: BTreeMap<u64, Task>,
     /// The task being resumed: the only one that may `Await`.
     running: Option<Thread>,
 }
@@ -111,9 +136,20 @@ impl Book {
     }
 
     fn add(&mut self, due: u64, every: Option<u64>, action: Action) -> u64 {
+        let id = self.id();
+        self.timers.insert(id, Timer { due, every, action });
+        id
+    }
+
+    fn id(&mut self) -> u64 {
         self.next += 1;
-        self.timers.insert(self.next, Timer { due, every, action });
         self.next
+    }
+
+    /// Ends spawned task `id` for good; whether it was still live.
+    fn end(&mut self, id: u64) -> bool {
+        self.parked.remove(&id);
+        self.spawned.remove(&id)
     }
 }
 
@@ -134,16 +170,20 @@ fn resolve(book: &mut Book, fut: &Fut, value: Value, error: Value) {
         return;
     }
     s.result = Some((value.clone(), error.clone()));
-    for task in std::mem::take(&mut s.waiters) {
+    for id in std::mem::take(&mut s.waiters) {
+        // A waiter dropped meanwhile (cancelled, past its wall) is gone.
+        let Some(task) = book.parked.remove(&id) else {
+            continue;
+        };
         let (value, error) = (value.clone(), error.clone());
         book.ready.push_back(Job::Resume { task, value, error });
     }
     for function in std::mem::take(&mut s.then) {
         book.ready.push_back(Job::Start {
+            id: None,
             function,
             args: vec![value.clone(), error.clone()],
             future: None,
-            spawned: false,
         });
     }
 }
@@ -242,12 +282,27 @@ impl UserData for FutureHandle {
             })
         });
         methods.add_method("Cancel", |lua, this, ()| {
-            if this.0.borrow().result.is_some() {
-                return Ok(());
-            }
-            this.0.borrow_mut().cancelled = true;
+            let (timer, task) = {
+                let mut s = this.0.borrow_mut();
+                if s.result.is_some() {
+                    return Ok(());
+                }
+                s.cancelled = true;
+                (s.timer.take(), s.task.take())
+            };
             let error = error_value(lua, CANCELLED, "the future was cancelled", None)?;
-            resolve(&mut book(lua).borrow_mut(), &this.0, Value::Nil, error);
+            let book = book(lua);
+            let mut b = book.borrow_mut();
+            // The sleep's timer and the spawned task go too, freeing
+            // their places. A task cancelled while it runs stops at its
+            // next Await.
+            if let Some(timer) = timer {
+                b.timers.remove(&timer);
+            }
+            if let Some(task) = task {
+                b.end(task);
+            }
+            resolve(&mut b, &this.0, Value::Nil, error);
             Ok(())
         });
         methods.add_function(
@@ -257,10 +312,10 @@ impl UserData for FutureHandle {
                 let done = fut.borrow().result.clone();
                 match done {
                     Some((value, error)) => book(lua).borrow_mut().ready.push_back(Job::Start {
+                        id: None,
                         function,
                         args: vec![value, error],
                         future: None,
-                        spawned: false,
                     }),
                     None => fut.borrow_mut().then.push(function),
                 }
@@ -287,9 +342,11 @@ impl UserData for TimerHandle {
 pub struct Pump {
     /// Task slices run.
     pub ran: usize,
-    /// The errors tasks ended with, for the runtime's fault book and log.
+    /// The errors tasks ended with, for the runtime's fault book and log;
+    /// a task dropped past its wall cap ends with [`DEADLINE_EXCEEDED`].
     pub failed: Vec<mlua::Error>,
-    /// When the next timer is due, in server milliseconds.
+    /// When to pump next, in server milliseconds: the next timer or wall
+    /// cap, or now when jobs are left over (past [`MAX_JOBS`]).
     pub next_due_ms: Option<u64>,
 }
 
@@ -303,11 +360,30 @@ impl TasksService {
         Self { clock }
     }
 
-    /// Fires the timers due now, then runs every queued task slice
-    /// (including those the slices queue) up to a limit.
+    /// Drops the parked tasks past their wall cap, fires the timers due
+    /// now, then runs every queued task slice (including those the slices
+    /// queue) up to a limit.
     pub fn pump(&self, lua: &Lua) -> mlua::Result<Pump> {
         let book = book(lua);
         let now = self.clock.now_ms();
+        let mut pump = Pump::default();
+        let late: Vec<Task> = {
+            let mut b = book.borrow_mut();
+            let ids: Vec<u64> = (b.parked.values())
+                .filter(|t| t.started_ms.saturating_add(WALL_MS) <= now)
+                .map(|t| t.id)
+                .collect();
+            ids.iter().filter_map(|id| b.parked.remove(id)).collect()
+        };
+        for task in late {
+            let failure = thrown(
+                DEADLINE_EXCEEDED,
+                format!("a task waited past its {} s wall cap", WALL_MS / 1_000),
+            );
+            let error = error_value(lua, DEADLINE_EXCEEDED, &failure.to_string(), None)?;
+            finish(&book, &task, Value::Nil, error);
+            pump.failed.push(failure);
+        }
         {
             let mut b = book.borrow_mut();
             let mut due: Vec<(u64, u64)> = (b.timers.iter())
@@ -319,34 +395,43 @@ impl TasksService {
                 fire(&mut b, id, now);
             }
         }
-        let mut pump = Pump::default();
         while pump.ran < MAX_JOBS {
             let Some(job) = book.borrow_mut().ready.pop_front() else {
                 break;
             };
-            pump.ran += 1;
             let (task, args) = match job {
                 Job::Start {
+                    id,
                     function,
                     args,
                     future,
-                    spawned,
                 } => {
                     let thread = lua.create_thread(function)?;
                     let task = Task {
+                        id: id.unwrap_or_else(|| book.borrow_mut().id()),
+                        started_ms: now,
                         thread,
                         future,
-                        spawned,
+                        spawned: id.is_some(),
                     };
                     (task, MultiValue::from_iter(args))
                 }
                 Job::Resume { task, value, error } => (task, MultiValue::from_iter([value, error])),
             };
+            // A spawned task cancelled before it ran (or resumed) is gone.
+            if task.spawned && !book.borrow().spawned.contains(&task.id) {
+                continue;
+            }
+            pump.ran += 1;
             if let Err(err) = step(lua, &book, task, args)? {
                 pump.failed.push(err);
             }
         }
-        pump.next_due_ms = book.borrow().timers.values().map(|t| t.due).min();
+        let b = book.borrow();
+        let timers = b.timers.values().map(|t| t.due);
+        let walls = (b.parked.values()).map(|t| t.started_ms.saturating_add(WALL_MS));
+        let left = (!b.ready.is_empty()).then_some(now);
+        pump.next_due_ms = timers.chain(walls).chain(left).min();
         Ok(pump)
     }
 }
@@ -374,10 +459,10 @@ fn fire(book: &mut Book, id: u64, now: u64) {
     }
     match action {
         Action::Call(function) => book.ready.push_back(Job::Start {
+            id: None,
             function,
             args: Vec::new(),
             future: None,
-            spawned: false,
         }),
         Action::Resolve(fut) => resolve(book, &fut, Value::Nil, Value::Nil),
     }
@@ -404,9 +489,17 @@ fn step(
                 }
                 _ => None,
             };
+            let mut b = book.borrow_mut();
             match awaited {
+                // Cancelled while it ran: it stops here.
+                Some(_) if task.spawned && !b.spawned.contains(&task.id) => return Ok(Ok(())),
+                Some(_) if b.parked.len() >= MAX_PARKED => thrown(
+                    TOO_MANY,
+                    format!("a plugin has at most {MAX_PARKED} tasks waiting at once"),
+                ),
                 Some(fut) => {
-                    fut.borrow_mut().waiters.push(task);
+                    fut.borrow_mut().waiters.push(task.id);
+                    b.parked.insert(task.id, task);
                     return Ok(Ok(()));
                 }
                 None => thrown(
@@ -434,7 +527,7 @@ fn step(
 fn finish(book: &Rc<RefCell<Book>>, task: &Task, value: Value, error: Value) {
     let mut b = book.borrow_mut();
     if task.spawned {
-        b.spawned = b.spawned.saturating_sub(1);
+        b.end(task.id);
     }
     if let Some(fut) = &task.future {
         resolve(&mut b, fut, value, error);
@@ -480,19 +573,21 @@ impl TasksHost for TasksService {
     fn spawn(&self, lua: &Lua, _: &Grant, fn_: Function) -> mlua::Result<Value> {
         let book = book(lua);
         let mut b = book.borrow_mut();
-        if b.spawned >= MAX_TASKS {
+        if b.spawned.len() >= MAX_TASKS {
             return Err(thrown(
                 TOO_MANY,
                 format!("Tasks:Spawn: a plugin runs at most {MAX_TASKS} tasks at once"),
             ));
         }
-        b.spawned += 1;
+        let id = b.id();
+        b.spawned.insert(id);
         let fut = Fut::default();
+        fut.borrow_mut().task = Some(id);
         b.ready.push_back(Job::Start {
+            id: Some(id),
             function: fn_,
             args: Vec::new(),
             future: Some(Rc::clone(&fut)),
-            spawned: true,
         });
         drop(b);
         Ok(Value::UserData(lua.create_userdata(FutureHandle(fut))?))
@@ -509,11 +604,12 @@ impl TasksHost for TasksService {
             ));
         }
         let fut = Fut::default();
-        b.add(
+        let timer = b.add(
             self.clock.now_ms() + ms,
             None,
             Action::Resolve(Rc::clone(&fut)),
         );
+        fut.borrow_mut().timer = Some(timer);
         drop(b);
         Ok(Value::UserData(lua.create_userdata(FutureHandle(fut))?))
     }
@@ -705,7 +801,8 @@ mod tests {
         assert_eq!(out::<String>(&lua, "f:State()"), "cancelled");
         host.pump(&lua).unwrap();
         assert_eq!(out::<String>(&lua, "out.code"), CANCELLED);
-        // What already started may finish; its result is dropped.
+        // The cancelled task is dropped; its sleep ending later is a no-op.
+        assert!(book(&lua).borrow().parked.is_empty());
         clock.advance(1_000);
         assert!(host.pump(&lua).unwrap().failed.is_empty());
         assert_eq!(out::<String>(&lua, "f:State()"), "cancelled");
@@ -770,5 +867,113 @@ mod tests {
         assert!(err.to_string().contains(TOO_MANY), "{err}");
         let err = lua.load("Tasks:Sleep(0/0)").exec().unwrap_err();
         assert!(err.to_string().contains("h7/bad_argument"), "{err}");
+    }
+
+    #[test]
+    fn parked_tasks_are_capped() {
+        let (lua, host, _) = vm();
+        run(
+            &lua,
+            &format!(
+                "pending = Tasks:Sleep(100000)
+                 done = Tasks:Spawn(function() end)
+                 for i = 1, {} do done:Then(function() pending:Await() end) end",
+                MAX_PARKED + 1
+            ),
+        );
+        let pump = host.pump(&lua).unwrap();
+        assert_eq!(pump.failed.len(), 1);
+        assert!(pump.failed[0].to_string().contains(TOO_MANY), "{pump:?}");
+        assert_eq!(book(&lua).borrow().parked.len(), MAX_PARKED);
+    }
+
+    #[test]
+    fn a_task_past_its_wall_cap_is_dropped() {
+        let (lua, host, clock) = vm();
+        run(
+            &lua,
+            "f = Tasks:Spawn(function() Tasks:Sleep(86400000):Await() end)",
+        );
+        assert_eq!(host.pump(&lua).unwrap().next_due_ms, Some(1_000 + WALL_MS));
+        clock.advance(WALL_MS - 1);
+        assert!(host.pump(&lua).unwrap().failed.is_empty());
+        clock.advance(1);
+        let pump = host.pump(&lua).unwrap();
+        assert!(
+            pump.failed[0].to_string().contains(DEADLINE_EXCEEDED),
+            "{pump:?}"
+        );
+        assert_eq!(out::<String>(&lua, "f:State()"), "failed");
+        let code: String = lua
+            .load("local _, e = f:Await(); return e.code")
+            .eval()
+            .unwrap();
+        assert_eq!(code, DEADLINE_EXCEEDED);
+        let b = book(&lua);
+        assert!(b.borrow().parked.is_empty() && b.borrow().spawned.is_empty());
+    }
+
+    #[test]
+    fn cancel_frees_the_sleep_timer() {
+        let (lua, _, _) = vm();
+        run(
+            &lua,
+            &format!(
+                "for i = 1, {} do Tasks:Sleep(1000):Cancel() end",
+                MAX_SLEEPS + 1
+            ),
+        );
+        assert!(book(&lua).borrow().timers.is_empty());
+    }
+
+    #[test]
+    fn cancel_frees_the_spawn_slot_once() {
+        let (lua, host, _) = vm();
+        run(
+            &lua,
+            &format!(
+                "fs = {{}}
+                 for i = 1, {MAX_TASKS} do fs[i] = Tasks:Spawn(function() Tasks:Sleep(1000):Await() end) end"
+            ),
+        );
+        host.pump(&lua).unwrap();
+        run(&lua, "for _, f in fs do f:Cancel() end");
+        assert!(book(&lua).borrow().spawned.is_empty());
+        assert!(book(&lua).borrow().parked.is_empty());
+        // A queued task cancelled before it runs never runs.
+        run(
+            &lua,
+            "g = Tasks:Spawn(function() out.ran = true end); g:Cancel()",
+        );
+        // One cancelled while it runs stops at its next Await, and ending
+        // does not free its place twice.
+        run(
+            &lua,
+            "h = Tasks:Spawn(function() h:Cancel(); out.after = true; Tasks:Sleep(1):Await(); out.woke = true end)
+             k = Tasks:Spawn(function() Tasks:Sleep(1000):Await() end)",
+        );
+        host.pump(&lua).unwrap();
+        assert!(out::<Option<bool>>(&lua, "out.ran").is_none());
+        assert!(out::<bool>(&lua, "out.after"));
+        assert!(out::<Option<bool>>(&lua, "out.woke").is_none());
+        assert_eq!(book(&lua).borrow().spawned.len(), 1);
+    }
+
+    #[test]
+    fn jobs_left_over_ask_for_a_pump_now() {
+        let (lua, host, _) = vm();
+        run(
+            &lua,
+            &format!(
+                "done = Tasks:Spawn(function() end)
+                 for i = 1, {MAX_JOBS} do done:Then(function() end) end"
+            ),
+        );
+        let pump = host.pump(&lua).unwrap();
+        assert_eq!(pump.ran, MAX_JOBS);
+        assert_eq!(pump.next_due_ms, Some(1_000));
+        let pump = host.pump(&lua).unwrap();
+        assert_eq!(pump.ran, 1);
+        assert_eq!(pump.next_due_ms, None);
     }
 }

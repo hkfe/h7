@@ -10,8 +10,11 @@
 //!   `Fail` does the same, then raises it.
 //! - Notices share one rate limit per plugin: [`SHOWN`] in [`WINDOW_MS`].
 //!   The rest are only recorded.
-//! - A code the manifest does not declare still shows, as a warning. In a
-//!   development build its author is also told, once, to declare it.
+//! - A code the manifest does not declare still shows, as a warning. While
+//!   the plugin is being written (a development build, or a folder's
+//!   plugin) its author is also told, once, to declare it.
+//! - A problem's message and help are one line each, cut to
+//!   [`TEXT_CHARS`], in the notice, the record and the error value.
 //!
 //! The log is kept across reloads, like the stats it replaces.
 
@@ -34,6 +37,8 @@ pub const LOG_LINES: usize = 200;
 pub const LINE_CHARS: usize = 200;
 /// Characters kept of a line's fields, as JSON.
 pub const FIELDS_CHARS: usize = 500;
+/// Characters kept of a problem's message, and of its help.
+pub const TEXT_CHARS: usize = 300;
 /// Problems shown per plugin in [`WINDOW_MS`].
 pub const SHOWN: usize = 5;
 pub const WINDOW_MS: u64 = 10_000;
@@ -58,6 +63,10 @@ pub struct LogLine {
 pub trait Errors: Send + Sync {
     /// Plugin `plugin`'s `[errors.<code>]`.
     fn doc(&self, plugin: &str, code: &str) -> Option<ErrorDoc>;
+
+    /// Whether plugin `plugin` is being written, so undeclared codes are
+    /// pointed out: a development build, or a plugin loaded from a folder.
+    fn developing(&self, plugin: &str) -> bool;
 }
 
 /// Where problems show: the hub's notices.
@@ -93,12 +102,9 @@ impl PluginLog {
         true
     }
 
-    fn first_undeclared(&mut self, code: &str) -> bool {
-        if self.undeclared.iter().any(|c| c == code) || self.undeclared.len() >= UNDECLARED_KEPT {
-            return false;
-        }
-        self.undeclared.push(code.to_string());
-        true
+    /// Whether the author may still be told about undeclared `code`.
+    fn untold(&self, code: &str) -> bool {
+        self.undeclared.len() < UNDECLARED_KEPT && !self.undeclared.iter().any(|c| c == code)
     }
 }
 
@@ -107,8 +113,6 @@ pub struct LogService {
     clock: Arc<dyn Clock>,
     errors: Arc<dyn Errors>,
     notices: Arc<dyn Notices>,
-    /// Undeclared codes are pointed out (a development build).
-    developing: bool,
     book: Mutex<BTreeMap<String, PluginLog>>,
 }
 
@@ -118,7 +122,6 @@ impl LogService {
             clock,
             errors,
             notices,
-            developing: cfg!(debug_assertions),
             book: Mutex::default(),
         }
     }
@@ -187,19 +190,23 @@ impl LogService {
         let doc = self.errors.doc(plugin, own);
         let message = match (map.get("message"), &doc) {
             // The plugin's own words for this time win over the manifest's.
-            (Some(Json::String(message)), _) => message.clone(),
-            (_, Some(doc)) if !doc.message.is_empty() => fill(&doc.message, &map),
+            (Some(Json::String(message)), _) => one_line(message),
+            (_, Some(doc)) if !doc.message.is_empty() => one_line(&fill(&doc.message, &map)),
             _ => full.clone(),
         };
         let help = (doc.as_ref())
             .filter(|d| !d.help.is_empty())
-            .map(|d| fill(&d.help, &map));
+            .map(|d| one_line(&fill(&d.help, &map)));
         let level = doc.as_ref().map_or(Level::Warn, |d| level(d.level));
         let now = self.clock.now_ms();
+        let developing = doc.is_none() && self.errors.developing(plugin);
         let (shown, undeclared) = self.with(plugin, |log| {
             let shown = log.admit(now);
-            let undeclared =
-                doc.is_none() && self.developing && log.first_undeclared(own) && log.admit(now);
+            // Said once, when it can show: a full window keeps it for later.
+            let undeclared = developing && log.untold(own) && log.admit(now);
+            if undeclared {
+                log.undeclared.push(own.to_string());
+            }
             (shown, undeclared)
         });
         if shown {
@@ -282,6 +289,13 @@ fn vars_map(lua: &Lua, vars: Option<&Value>) -> mlua::Result<Map<String, Json>> 
             other.type_name()
         ))),
     }
+}
+
+/// `text` on one line (line breaks and tabs become spaces), at most
+/// [`TEXT_CHARS`] characters.
+fn one_line(text: &str) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    line.chars().take(TEXT_CHARS).collect()
 }
 
 /// `template` with each `{name}` replaced by `vars.name` when that is a
@@ -408,6 +422,10 @@ mod tests {
                 message: "no repository in {path}".into(),
                 help: "Run git init.".into(),
             })
+        }
+
+        fn developing(&self, plugin: &str) -> bool {
+            plugin == "demo"
         }
     }
 
@@ -616,5 +634,53 @@ mod tests {
         let vars: Map<String, Json> =
             serde_json::from_str(r#"{"a": "x", "n": 3, "t": {"k": 1}}"#).unwrap();
         assert_eq!(fill("{a} {n} {t} {b} {", &vars), "x 3 {t} {b} {");
+    }
+
+    #[test]
+    fn only_a_plugin_being_written_hears_of_undeclared_codes() {
+        let vm = vm();
+        vm.host
+            .raise(&vm.lua, &Grant::new("shipped"), "oops", None)
+            .unwrap();
+        assert_eq!(
+            vm.seen.take(),
+            [("shipped/oops: shipped/oops".to_string(), Level::Warn)]
+        );
+    }
+
+    #[test]
+    fn the_undeclared_hint_waits_for_a_free_window() {
+        let vm = vm();
+        run(
+            &vm,
+            &format!("for i = 1, {SHOWN} do Log:Problem('no_repo') end"),
+        );
+        vm.seen.take();
+        run(&vm, "Log:Problem('oops')");
+        assert!(vm.seen.take().is_empty());
+        vm.clock.advance(WINDOW_MS);
+        run(&vm, "Log:Problem('oops')");
+        let seen = vm.seen.take();
+        assert_eq!(seen.len(), 2, "{seen:?}");
+        assert!(seen[1].0.starts_with(UNDECLARED_CODE), "{seen:?}");
+    }
+
+    #[test]
+    fn problem_text_is_one_line_cut_to_size() {
+        let vm = vm();
+        let message: String = (vm.lua.load(
+            "return Log:Problem('no_repo', {path = 'a\\nb' .. string.rep('x', 1000)}).message",
+        ))
+        .eval()
+        .unwrap();
+        assert_eq!(message.chars().count(), TEXT_CHARS);
+        assert!(message.starts_with("no repository in a b"), "{message}");
+        let (text, _) = vm.seen.take().pop().unwrap();
+        assert!(!text.contains('\n'));
+        assert!(text.len() < 2 * TEXT_CHARS, "{}", text.len());
+        let problem = vm.host.problems("demo").pop().unwrap();
+        assert_eq!(problem.message, message);
+        run(&vm, "Log:Problem('oops', {message = 'two\\r\\nlines'})");
+        assert_eq!(vm.host.problems("demo").pop().unwrap().message, "two lines");
     }
 }
