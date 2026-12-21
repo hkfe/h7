@@ -814,8 +814,16 @@ impl Hub {
         if thread.transcript.is_empty()
             && let Some(name) = &thread.transcript_file
         {
-            thread.transcript = kept::load_transcript(self.core.h7_home(), name)
-                .map_err(|e| std::io::Error::other(format!("cannot read its transcript: {e}")))?;
+            // The backend keeps the chat itself: one whose snapshot is gone
+            // (an older server's save removes snapshots it does not know)
+            // still reopens, without H7's copy of what was said.
+            match kept::load_transcript(self.core.h7_home(), name) {
+                Ok(events) => thread.transcript = events,
+                Err(e) => log::write(format!(
+                    "closed {} chat {}: cannot read its transcript {name}: {e}: reopened without it",
+                    thread.backend, thread.chat_id
+                )),
+            }
         }
         let extra = (self.core.chat_extras())
             .get(&thread.chat_id)

@@ -810,3 +810,84 @@ async fn a_closed_claude_thread_is_not_kept_in_the_closed_index() {
     assert!(server.wait_exit().success());
     assert!(!server.home.join("closed-threads.json").exists());
 }
+
+// A closed Codex thread whose transcript snapshot is gone (an older
+// server's save removes snapshots it does not know) still reopens on
+// Codex, which keeps the chat itself.
+#[tokio::test]
+async fn a_closed_codex_thread_reopens_without_its_lost_snapshot() {
+    let mut server = Server::start();
+    configure(&server, "codex", true);
+    let dir = server.folder("codex", "text.jsonl");
+    let mut client = server.client().await;
+    let opened = open(&mut client, &dir).await;
+    let id = opened["session"]["session_id"].clone();
+    send(&mut client, &id, "before close").await;
+    let listed_session = client
+        .request(json!({"type":"sessions.list"}))
+        .await
+        .unwrap();
+    let chat_id = listed_session["sessions"][0]["chat_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    client
+        .request(json!({"type":"session.close", "session_id":id}))
+        .await
+        .unwrap();
+    client.request(json!({"type":"server.stop"})).await.unwrap();
+    drop(client);
+    assert!(server.wait_exit().success());
+    let index: Value =
+        serde_json::from_str(&fs::read_to_string(server.home.join("closed-threads.json")).unwrap())
+            .unwrap();
+    let snapshot = index["threads"][0]["transcript_file"].as_str().unwrap();
+    fs::remove_file(server.home.join(snapshot)).unwrap();
+    server.restart();
+
+    let mut client = server.client().await;
+    let reopened = client
+        .request(json!({"type":"session.open", "chat_id":chat_id, "cwd":dir}))
+        .await
+        .unwrap();
+    assert_eq!(reopened["session"]["chat_id"], chat_id.as_str());
+    let new_id = reopened["session"]["session_id"].clone();
+    let events = send(&mut client, &new_id, "after reopen").await;
+    assert!(has_text(&json!(events), "Codex echo: after reopen"));
+}
+
+// A Codex thread closed before anything was said in it is not kept: there
+// is no chat to list or reopen.
+#[tokio::test]
+async fn a_codex_thread_closed_unused_is_not_listed() {
+    let mut server = Server::start();
+    configure(&server, "codex", true);
+    let dir = server.folder("codex", "text.jsonl");
+    let mut client = server.client().await;
+    let opened = open(&mut client, &dir).await;
+    let id = opened["session"]["session_id"].clone();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline {
+        let listed = client
+            .request(json!({"type":"sessions.list"}))
+            .await
+            .unwrap();
+        if !listed["sessions"][0]["chat_id"].is_null() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    client
+        .request(json!({"type":"session.close", "session_id":id}))
+        .await
+        .unwrap();
+    let chats = client
+        .request(json!({"type":"chats.list", "cwd":dir, "scope":"all"}))
+        .await
+        .unwrap();
+    assert!(chats["chats"].as_array().unwrap().is_empty(), "{chats}");
+    client.request(json!({"type":"server.stop"})).await.unwrap();
+    drop(client);
+    assert!(server.wait_exit().success());
+    assert!(!server.home.join("closed-threads.json").exists());
+}
