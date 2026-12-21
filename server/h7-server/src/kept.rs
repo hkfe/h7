@@ -79,6 +79,10 @@ pub struct Kept {
     /// A damaged transcript keeps its metadata and file untouched.
     #[serde(skip)]
     pub recovery_error: Option<String>,
+    /// What the user is told in the thread when it is held again: something
+    /// of it could not be kept. Set while reading, never written.
+    #[serde(skip)]
+    pub notice: Option<String>,
     /// Preserve newer metadata when this version cannot restore a backend.
     #[serde(flatten)]
     pub extra: std::collections::BTreeMap<String, serde_json::Value>,
@@ -113,6 +117,8 @@ pub struct Kept {
     /// The ids the chat had before Claude resumed it under a new one: a
     /// window that opens one of them after a restart finds this thread,
     /// not a stale copy of the chat.
+    /// For a thread that changed agent also every other chat it had, on any
+    /// agent: those in `swap.earlier`, and new ones that were given up.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub aliases: Vec<String>,
     /// What the chat has cost so far: the next `claude` counts from 0.
@@ -180,6 +186,21 @@ impl Kept {
                 started: None,
             }),
         })
+    }
+
+    /// The chat its next process would resume, on the agent it runs on
+    /// ([`Kept::runs_on`]). None while a swap is pending to an agent that
+    /// had no chat here: it starts a new one.
+    pub fn resumes(&self) -> Option<&str> {
+        match &self.swap {
+            Some(swap) if swap.pending.is_some() => {
+                let (backend, ..) = self.runs_on();
+                (swap.earlier.iter())
+                    .find(|e| e.backend == backend)
+                    .map(|e| e.chat_id.as_str())
+            }
+            _ => Some(&self.chat_id),
+        }
     }
 
     /// The agent the thread runs on no longer has the chat it would
@@ -1114,6 +1135,34 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_swapped_thread_resumes_the_chat_of_the_agent_it_is_on() {
+        let kept = |swap: serde_json::Value| -> Kept {
+            serde_json::from_value(serde_json::json!({
+                "chat_id": "A", "cwd": "/work", "swap": swap
+            }))
+            .unwrap()
+        };
+        let earlier = serde_json::json!([{"backend": "codex", "chat_id": "B", "seen": 2}]);
+        let settled = kept(serde_json::json!({"earlier": earlier}));
+        assert_eq!(settled.resumes(), Some("A"));
+        let back = kept(serde_json::json!({
+            "earlier": earlier, "pending": {"backend": "codex"}
+        }));
+        assert_eq!(back.resumes(), Some("B"));
+        // Never the chat of the agent it was swapped from.
+        let mut first = kept(serde_json::json!({"pending": {"backend": "codex"}}));
+        assert_eq!(first.resumes(), None);
+        // A chat that is gone is not resumed; the record still names it.
+        for mut gone in [settled, back] {
+            gone.chat_gone();
+            assert_eq!(gone.resumes(), None, "{gone:?}");
+            assert_eq!(gone.chat_id, "A");
+        }
+        first.swap = None;
+        assert_eq!(first.resumes(), Some("A"));
+    }
+
     /// A codex thread whose transcript is `text`.
     fn codex(chat_id: &str, text: &str) -> Kept {
         let mut thread: Kept = serde_json::from_value(serde_json::json!({
@@ -1695,6 +1744,7 @@ mod tests {
             transcript_file: None,
             legacy_transcript: Vec::new(),
             recovery_error: None,
+            notice: None,
             extra: Default::default(),
             id: Some("t1".into()),
             chat_id: "chat".into(),
@@ -1775,6 +1825,7 @@ mod tests {
                 transcript_file: None,
                 legacy_transcript: Vec::new(),
                 recovery_error: None,
+                notice: None,
                 extra: Default::default(),
                 id: Some("s3-1".into()),
                 chat_id: "c1".into(),
@@ -1807,6 +1858,7 @@ mod tests {
                 transcript_file: None,
                 legacy_transcript: Vec::new(),
                 recovery_error: None,
+                notice: None,
                 extra: Default::default(),
                 id: None,
                 chat_id: "c2".into(),
@@ -1904,6 +1956,7 @@ mod tests {
             transcript_file: None,
             legacy_transcript: Vec::new(),
             recovery_error: None,
+            notice: None,
             extra: Default::default(),
             id: Some(id.into()),
             chat_id: "c".into(),
@@ -2163,6 +2216,7 @@ mod tests {
             transcript_file: None,
             legacy_transcript: Vec::new(),
             recovery_error: None,
+            notice: None,
             extra: Default::default(),
             id: None,
             chat_id: format!("c{n}"),

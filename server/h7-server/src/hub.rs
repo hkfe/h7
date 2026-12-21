@@ -2509,6 +2509,7 @@ fn kept_of(id: &str, live: &Live, snapshot: &Snapshot) -> Option<Kept> {
         swap: None,
         legacy_transcript: Vec::new(),
         recovery_error: None,
+        notice: None,
         extra: Default::default(),
         transcript: if caps.history {
             Vec::new()

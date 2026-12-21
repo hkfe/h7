@@ -430,10 +430,12 @@ impl Session {
         swapped || !backend.caps().history
     }
 
-    /// Replaces the texts a pending swap puts before the next message, once
-    /// more was said without settling it (a first turn that failed), or for
-    /// a thread restored with one. False, and nothing changes, if no swap
-    /// is pending.
+    /// Replaces the texts a pending swap puts before the next message: after
+    /// every turn or process that ended without settling it, whether it
+    /// failed or not, and for a thread restored with one. Then sends the
+    /// next queued message, if no turn runs: while a swap is pending the
+    /// queue waits for this, so that it goes with the new texts. False, and
+    /// nothing changes, if no swap is pending.
     // STUB: the session builder fills it.
     pub fn renew_handoff(&self, texts: HandoffTexts) -> bool {
         let _ = texts;
@@ -620,6 +622,11 @@ impl Session {
     /// Ends the session for good: `claude` stops (this waits for it, up to
     /// a moment before it is killed), listeners hear `Ended`, and later
     /// messages are refused. Handles kept elsewhere cannot start it again.
+    /// A relaunch or a change of agent in progress is waited for too: once
+    /// this returns, no process of the thread writes its chat any more, so
+    /// another thread may resume it.
+    ///
+    /// Never call it with a [`Transition`] of the session held.
     pub fn close(&self) {
         let claude = {
             let mut state = self.state();
@@ -642,6 +649,9 @@ impl Session {
         if let Some(claude) = claude {
             claude.stop();
         }
+        // An old process that is being replaced belongs to whoever holds
+        // the launch lock, not to the state any more.
+        drop(self.transition());
     }
 
     /// Slash commands the CLI reported when it started.
@@ -1316,6 +1326,7 @@ impl Transition<'_> {
     /// transcript of the listener that keeps it ([`Update::Fence`]). The
     /// session's version when the fence was sent: every event up to it is
     /// in. An error if the listener does not get there within `timeout`.
+    /// With no listener nobody keeps a transcript: nothing is waited for.
     ///
     /// Call it with none of the listener's locks held.
     pub fn fence(&self, timeout: Duration) -> io::Result<u64> {
@@ -1324,6 +1335,9 @@ impl Transition<'_> {
             let mut state = self.session.state();
             let update = Update::Fence(fence.clone());
             state.listeners.retain(|s| s.send(update.clone()).is_ok());
+            if state.listeners.is_empty() {
+                return Ok(state.version);
+            }
             state.version
         };
         if fence.wait(timeout) {
@@ -1738,6 +1752,65 @@ mod tests {
     // A turn H7 did not send (Claude starts one after a background task,
     // or one follows another) still makes the session busy: Esc stops it,
     // and neither a new effort nor sleep kills it.
+    fn on_fake() -> Session {
+        let backend = Arc::new(h7_backend::fake::FakeBackend::new("codex"));
+        Session::on(backend, PathBuf::from("."), None, None, None, Vec::new(), 0)
+    }
+
+    #[test]
+    fn a_fence_is_passed_once_the_listener_took_in_what_came_before() {
+        let session = on_fake();
+        let transition = session.transition();
+        // Nobody keeps a transcript.
+        assert!(transition.fence(Duration::ZERO).is_ok());
+        let updates = session.listen();
+        let late = transition.fence(Duration::from_millis(10)).unwrap_err();
+        assert_eq!(late.kind(), io::ErrorKind::TimedOut);
+        session.state().broadcast(Event::ThinkingStarted);
+        let version = session.snapshot().version;
+        let listening = thread::spawn(move || {
+            let mut heard = Vec::new();
+            for update in updates {
+                match update {
+                    Update::Fence(fence) => {
+                        fence.reach();
+                        if !heard.is_empty() {
+                            return heard;
+                        }
+                    }
+                    update => heard.push(update),
+                }
+            }
+            heard
+        });
+        let fenced = transition.fence(Duration::from_secs(10)).unwrap();
+        assert_eq!(fenced, version);
+        let heard = listening.join().unwrap();
+        assert_eq!(heard, [Update::Event(Event::ThinkingStarted)]);
+    }
+
+    #[test]
+    fn closing_waits_for_a_process_that_is_being_replaced() {
+        let session = on_fake();
+        let replacing = session.transition();
+        let (done, closed) = mpsc::channel();
+        let closing = {
+            let session = session.clone();
+            thread::spawn(move || {
+                session.close();
+                let _ = done.send(());
+            })
+        };
+        // It is closed at once, so whoever replaces it starts nothing new.
+        while session.phase() != Phase::Closed {
+            thread::yield_now();
+        }
+        assert!(closed.recv_timeout(Duration::from_millis(50)).is_err());
+        drop(replacing);
+        closed.recv_timeout(Duration::from_secs(10)).unwrap();
+        closing.join().unwrap();
+    }
+
     #[test]
     fn a_turn_claude_starts_itself_is_busy_until_it_ends() {
         let session = Session::new(

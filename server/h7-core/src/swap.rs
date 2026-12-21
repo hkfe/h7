@@ -40,7 +40,8 @@ pub struct EarlierAgent {
 }
 
 /// The chat a thread last settled on, and what its agent ran with: what a
-/// kept thread names while a swap is pending.
+/// kept thread names while a swap is pending. For a thread that had no chat
+/// at all when it was swapped, the first one a new agent gave.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentChat {
     pub backend: String,
@@ -52,11 +53,15 @@ pub struct AgentChat {
 /// A swap that has not settled.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PendingSwap {
-    /// The agent the thread last settled on; none if it never had a chat.
-    /// A second swap before the first settles keeps it.
+    /// The agent the thread last settled on. None if it never had a chat,
+    /// and then only until the new agent gives one (`Started`): a thread
+    /// with a chat is kept, sleeps and closes as any other. A second swap
+    /// before the first settles keeps it.
     pub from: Option<AgentChat>,
     /// The chat id the new agent's running process gave (`Started`). Not
     /// kept: a new chat whose first turn never succeeded is not resumed.
+    /// The hub makes it an alias of the thread, so that the chat still
+    /// finds the thread and is not listed beside it.
     pub started: Option<String>,
 }
 
@@ -210,8 +215,8 @@ pub enum SwapError {
     /// Something happened in the thread while the swap was made ready:
     /// try again.
     Moved,
-    /// The thread's own conversation cannot be read, so it cannot be
-    /// handed over (why).
+    /// The thread has a chat, but its conversation cannot be read or is
+    /// not there, so it cannot be handed over (why).
     Unreadable(String),
 }
 
