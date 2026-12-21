@@ -703,3 +703,89 @@ fn a_mirror_keeps_its_value_while_the_provider_is_gone_and_follows_a_reload() {
     world.settle(&c, "return m.Count:Get() == 9");
     assert_eq!(eval::<i64>(&c, "return doubled:Get()"), 18);
 }
+
+#[test]
+fn a_reload_in_a_new_major_version_leaves_old_mirrors_frozen() {
+    let mut world = World::new();
+    let p = world.plugin("p", Some("1.0.0"), &[]);
+    exec(
+        &p,
+        "count = h7.Root:Value(1) Plugins:Export({ Count = count })",
+    )
+    .unwrap();
+    let c = world.plugin("c", None, &[("p", "^1")]);
+    exec(
+        &c,
+        r#"
+        m = Plugins:Get("p")
+        doubled = h7.Root:Computed(function(use) return use(m.Count) * 2 end)
+        seen = 0
+        m.Count.Changed:Connect(function() seen += 1 end)
+        "#,
+    )
+    .unwrap();
+    world.pool.remove(&p);
+    world.exports.remove("p");
+    world.vms.retain(|vm| vm.name() != "p");
+    let p = world.plugin("p", Some("2.0.0"), &[]);
+    exec(
+        &p,
+        "count = h7.Root:Value(7) Plugins:Export({ Count = count })",
+    )
+    .unwrap();
+    exec(&p, "count:Set(9)").unwrap();
+    // A consumer of 2.x sees the new value.
+    let d = world.plugin("d", None, &[("p", "^2")]);
+    exec(&d, r#"m = Plugins:Get("p")"#).unwrap();
+    world.settle(&d, "return m.Count:Get() == 9");
+    // The consumer pinned to ^1 keeps 1.0.0's last value.
+    assert_eq!(eval::<i64>(&c, "return m.Count:Get()"), 1);
+    assert_eq!(eval::<i64>(&c, "return doubled:Get()"), 2);
+    assert_eq!(eval::<i64>(&c, "return seen"), 0);
+}
+
+#[test]
+fn a_failed_export_leaves_no_watcher_behind() {
+    let mut world = World::new();
+    let p = world.plugin("p", Some("1.0.0"), &[]);
+    exec(
+        &p,
+        "count = h7.Root:Value(1) Plugins:Export({ Count = count })",
+    )
+    .unwrap();
+    let c = world.plugin("c", None, &[("p", "^1")]);
+    exec(&c, r#"m = Plugins:Get("p")"#).unwrap();
+    world.pool.remove(&p);
+    world.exports.remove("p");
+    world.vms.retain(|vm| vm.name() != "p");
+    // The reload's first Export fails on a later key; the retry works.
+    let p = world.plugin("p", Some("1.0.0"), &[]);
+    exec(
+        &p,
+        r#"
+        stale = h7.Root:Value(2)
+        local api = { Count = stale, Bad = { f = function() end } }
+        -- Count must come first, so the old code would have watched it.
+        local first = next(api)
+        if first ~= "Count" then
+            api = { Bad = api.Bad, Count = stale }
+            first = next(api)
+        end
+        count_first = first == "Count"
+        local ok = pcall(function() Plugins:Export(api) end)
+        failed = not ok
+        count = h7.Root:Value(3)
+        Plugins:Export({ Count = count })
+        "#,
+    )
+    .unwrap();
+    assert!(eval::<bool>(&p, "return failed"));
+    assert!(eval::<bool>(&p, "return count_first"));
+    world.settle(&c, "return m.Count:Get() == 3");
+    // The value from the failed Export no longer reaches the mirror.
+    exec(&p, "stale:Set(50)").unwrap();
+    world.settle(&c, "return true");
+    assert_eq!(eval::<i64>(&c, "return m.Count:Get()"), 3);
+    exec(&p, "count:Set(4)").unwrap();
+    world.settle(&c, "return m.Count:Get() == 4");
+}

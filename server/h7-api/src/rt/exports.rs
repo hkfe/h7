@@ -104,7 +104,13 @@ struct Provider {
 /// An exported value, and the VMs that hold a proxy of it.
 struct Mirror {
     core: CoreValue,
+    /// The provider version that made the mirror. A reload takes it over
+    /// only in a compatible version.
+    version: Version,
     watchers: Vec<VmHandle>,
+    /// The values of mirrors that an incompatible reload replaced, kept
+    /// so the consumers pinned to the old range keep their last value.
+    frozen: Vec<CoreValue>,
 }
 
 /// Every provider's exports, by plugin name. Shared by the workers.
@@ -118,8 +124,10 @@ struct Registry {
     providers: HashMap<String, Provider>,
     /// The mirrors of exported values, by provider and key. They outlive
     /// the provider: consumers keep the last value while it is gone, and
-    /// a reload that exports the key again takes the mirror over, so the
-    /// consumers' proxies follow the new value.
+    /// a reload that exports the key again in a compatible version takes
+    /// the mirror over, so the consumers' proxies follow the new value. A
+    /// reload in an incompatible version gets a new mirror, and the old
+    /// consumers keep the last value.
     mirrors: HashMap<String, BTreeMap<String, Mirror>>,
 }
 
@@ -323,9 +331,8 @@ fn export(lua: &Lua, api: Table) -> mlua::Result<()> {
             Value::UserData(value) if value.is::<ReadValue>() => {
                 let now = copy_of(&value.call_method::<Value>("Get", ())?)
                     .map_err(|err| bad_argument(format!("{key}: {err}")))?;
-                watch(lua, &link, &key, &value)?;
                 provider.values.insert(key.clone());
-                values.push((key, now));
+                values.push((key, value, now));
             }
             value => {
                 let data = copy_of(&value).map_err(|err| bad_argument(format!("{key}: {err}")))?;
@@ -333,25 +340,44 @@ fn export(lua: &Lua, api: Table) -> mlua::Result<()> {
             }
         }
     }
+    // Watched only once every key copied: a failed Export leaves no
+    // handler behind.
+    for (key, value, _) in &values {
+        watch(lua, &link, key, value)?;
+    }
     link.exported.set(true);
     *link.functions.borrow_mut() = functions;
     let mut watchers = Vec::new();
     {
         let mut registry = link.exports.lock();
+        let version = provider.version.clone();
         registry.providers.insert(link.name.clone(), provider);
         let mirrors = registry.mirrors.entry(link.name.clone()).or_default();
-        for (key, now) in values {
-            match mirrors.get(&key) {
+        for (key, _, now) in values {
+            match mirrors.get_mut(&key) {
                 // A reload: the consumers' proxies follow the new value.
-                Some(mirror) => {
+                Some(mirror) if compatible(&mirror.version, &version) => {
+                    mirror.version = version.clone();
                     if mirror.core.set(now) {
                         watchers.extend(mirror.watchers.iter().cloned());
                     }
                 }
-                None => {
+                // A first export, or a reload in an incompatible version,
+                // whose values the old consumers must not see.
+                old => {
+                    let frozen = match old {
+                        Some(old) => {
+                            let mut frozen = std::mem::take(&mut old.frozen);
+                            frozen.push(old.core.clone());
+                            frozen
+                        }
+                        None => Vec::new(),
+                    };
                     let mirror = Mirror {
                         core: CoreValue::new(now),
+                        version: version.clone(),
                         watchers: Vec::new(),
+                        frozen,
                     };
                     mirrors.insert(key, mirror);
                 }
@@ -362,6 +388,16 @@ fn export(lua: &Lua, api: Table) -> mlua::Result<()> {
     watchers.dedup_by(|a, b| a.same(b));
     update(watchers);
     Ok(())
+}
+
+/// Whether a consumer of `old` can take `new`: the same major version,
+/// or for 0.x the same minor (for 0.0.x the same patch), as `^old` reads.
+fn compatible(old: &Version, new: &Version) -> bool {
+    match (old.major, old.minor) {
+        (0, 0) => new.major == 0 && new.minor == 0 && new.patch == old.patch,
+        (0, minor) => new.major == 0 && new.minor == minor,
+        (major, _) => new.major == major,
+    }
 }
 
 /// Copies the exported `value` into its mirror whenever it changes.
