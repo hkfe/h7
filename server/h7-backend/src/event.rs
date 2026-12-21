@@ -40,7 +40,8 @@ pub enum Event {
     Usage {
         output_tokens: u64,
     },
-    /// Output of a running tool, if the CLI reports any (`tool_progress`).
+    /// Output of a running tool, if the CLI reports any (`tool_progress`):
+    /// what it adds to the output before it, which may end mid-line.
     ToolOutput {
         id: String,
         text: String,

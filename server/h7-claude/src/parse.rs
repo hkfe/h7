@@ -494,7 +494,9 @@ fn message_usage(event: &Value) -> Vec<Event> {
 
 /// A `tool_progress` line. The CLI sends them for long tools; when one
 /// carries output text (`output` or `content`), it becomes
-/// [`Event::ToolOutput`]. Lines with only a timer are skipped.
+/// [`Event::ToolOutput`]. Lines with only a timer are skipped. Each is a
+/// whole status line, so it ends with a newline: the next is not joined
+/// to it.
 fn tool_progress(value: &Value) -> Vec<Event> {
     let text = [
         &value["output"],
@@ -505,10 +507,15 @@ fn tool_progress(value: &Value) -> Vec<Event> {
     .map(content_text)
     .find(|t| !t.is_empty());
     match (value["tool_use_id"].as_str(), text) {
-        (Some(id), Some(text)) => vec![Event::ToolOutput {
-            id: id.into(),
-            text,
-        }],
+        (Some(id), Some(mut text)) => {
+            if !text.ends_with('\n') {
+                text.push('\n');
+            }
+            vec![Event::ToolOutput {
+                id: id.into(),
+                text,
+            }]
+        }
         _ => Vec::new(),
     }
 }

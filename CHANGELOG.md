@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Ctrl+O opens the newest tool whole, in the pager; Alt+O unfolds
+  tools.** Left and Right in the pager step through the tools. Alt+O is
+  no longer kept from plugins.
+- **A plugin's `tool_output` event is what the tool added.** Its `text`
+  is the output since the last event, which may end mid-line; the next
+  event goes on with that line. For an ACP agent it was the whole output
+  so far, and each of Claude's progress lines now ends with a newline.
 - **Homebrew and Scoop install from hkfe/h7.** The formula is
   `HomebrewFormula/h7.rb` and the Scoop manifest
   `packaging/scoop/h7.json`, next to the winget manifests in

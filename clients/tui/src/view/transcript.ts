@@ -21,7 +21,7 @@
 import type { Event } from "../protocol"
 import { markdownLines } from "./markdown"
 import { type Line, type Style, clip, fill, span, wrap, wrapHanging } from "./text"
-import { type Tool, dur, editStarts, outcome, running, toolLine, toolRows } from "./tools"
+import { type Tool, dur, editStarts, outcome, running, serverCut, toolLine, toolRows } from "./tools"
 
 export type Item =
   | { kind: "user"; text: string }
@@ -92,6 +92,10 @@ const T1: Style = { fg: "t1" }
 const T2: Style = { fg: "t2" }
 const T3: Style = { fg: "t3" }
 const T4: Style = { fg: "t4" }
+const isRecord = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value)
+
+/** The longest a running tool's line grows: past it, more output starts a new line. */
+const LINE_MAX = 64 * 1024
 
 /** A script's few words for a thought, and their look. */
 export interface Label {
@@ -134,8 +138,15 @@ export class Transcript {
   /** Items the window added (notices, help, records), not the server's: a replay of the chat lacks them. */
   private own = new WeakSet<Item>()
 
-  /** `cwd`: the folder paths are shown relative to. */
-  constructor(public cwd = "") {}
+  /**
+   * `cwd`: the folder paths are shown relative to. `delta`: the server
+   * sends tool output as what it adds, which may end mid-line
+   * (`output.delta`); else each event is whole lines, as before.
+   */
+  constructor(
+    public cwd = "",
+    private delta: () => boolean = () => true,
+  ) {}
 
   /** Applies a server event; `now` when it comes live, to time tools and thoughts. */
   apply(event: Event, now?: number) {
@@ -185,8 +196,80 @@ export class Transcript {
       case "tool_output": {
         const tool = this.tool(event.id)
         if (tool) {
-          tool.live = [...(tool.live ?? []), ...event.text.replace(/\r/g, "").replace(/\n$/, "").split("\n")].slice(-20)
+          // A delta may end mid-line: the next goes on with that line. An
+          // older server's event is whole lines.
+          const delta = this.delta()
+          const raw = event.text.replace(delta ? /\r\n/g : /\r/g, delta ? "\n" : "")
+          const text = delta || raw.endsWith("\n") ? raw : `${raw}\n`
+          const parts = text.split("\n")
+          const open = parts[parts.length - 1] !== ""
+          if (!open) parts.pop()
+          // A lone \r goes back to the start of the line, as progress output
+          // does: what comes after it takes the line's place. One at the end
+          // waits for the text that takes its place.
+          let anew = false
+          let back = false
+          if (delta) {
+            parts.forEach((part, i) => {
+              const runs = part.split("\r")
+              let k = runs.length - 1
+              while (k > 0 && runs[k] === "") k--
+              parts[i] = runs[k]!
+              if (i === 0) anew = k > 0 || (tool.liveBack === true && runs[0] !== "")
+              if (i === parts.length - 1 && open) back = runs.length > 1 && runs[runs.length - 1] === ""
+            })
+          }
+          const live = [...(tool.live ?? [])]
+          if (delta && tool.liveOpen && live.length > 0 && parts.length > 0) {
+            const before = live.pop()!
+            if (!anew) parts[0] = before + parts[0]!
+          }
+          // A line that never ends is ended at each 64K, as each line kept
+          // is bounded, however the output came in parts: what comes after
+          // goes on a new line, and the newline that ends it adds none.
+          for (const part of parts) {
+            for (let at = 0; at < part.length; ) {
+              // Not between the two halves of a character.
+              let to = Math.min(at + LINE_MAX, part.length)
+              if (to < part.length && /[\uD800-\uDBFF]/.test(part[to - 1]!)) to--
+              live.push(part.slice(at, to))
+              at = to
+            }
+            if (part === "") live.push("")
+          }
+          // The server cut this delta: its last line is the server's note, a line of its own.
+          const cut = serverCut(event.text)
+          const notes = tool.liveNotes || cut ? [...(tool.liveNotes ?? [])] : undefined
+          if (notes) {
+            while (notes.length < live.length) notes.push(false)
+            if (cut) notes[live.length - 1] = true
+          }
+          if (text) {
+            tool.liveOpen = !cut && open
+            tool.liveBack = !cut && back ? true : undefined
+          }
+          // Only the last 20 lines are kept while it runs: the pager says how many went.
+          if (live.length > 20) tool.liveCut = (tool.liveCut ?? 0) + live.length - 20
+          tool.live = live.slice(-20)
+          tool.liveNotes = notes?.slice(-20)
           tool.outputs = (tool.outputs ?? 0) + 1
+        }
+        break
+      }
+      case "approval_needed": {
+        // Codex revises a patch before it asks, with no event of its own:
+        // the tool shows what was asked, not its first draft. Only its own
+        // keys. An input cut to send is not what the tool was given: the
+        // tool says its input may be an earlier draft instead.
+        const tool = event.tool_use_id && !event.agent_id ? this.tool(event.tool_use_id) : undefined
+        const asked = event.input
+        if (tool && !tool.result && tool.name === event.tool && isRecord(tool.input) && isRecord(asked)) {
+          const input = tool.input
+          if (event.cut) tool.draft = true
+          else {
+            tool.input = Object.fromEntries(Object.entries(input).map(([k, v]) => [k, k in asked ? asked[k] : v]))
+            tool.draft = undefined
+          }
         }
         break
       }
@@ -371,7 +454,7 @@ export class Transcript {
     return true
   }
 
-  /** The keys of the folded batches, for Ctrl+O. */
+  /** The keys of the folded batches, for Alt+O. */
   foldedBatches(): number[] {
     return this.blocks().flatMap((b) => (b.kind === "batch" && this.folded(b) ? [batchKey(b.first)] : []))
   }

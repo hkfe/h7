@@ -4,7 +4,7 @@
 // the right says for how long, and the command's last three lines of
 // output scroll under it. A failure is one red line. A small edit shows
 // its diff under it; anything else it showed opens with a click or
-// Ctrl+O (`▸` says it opens, `−` that it is open).
+// Alt+O (`▸` says it opens, `−` that it is open).
 //
 //  ● Read hello.py ……………………………………………………………………………………………… 6 lines  ▸
 //  ● Edit hello.py ……………………………………………………………………………………………… +2 −1
@@ -17,10 +17,55 @@
 import { readFileSync } from "node:fs"
 import { isAbsolute, join } from "node:path"
 
-import { type Line, type Style, clip, cut, cutTo, fill, plain, span, width, wrap } from "./text"
+import { type Line, type Style, append, clip, cut, cutTo, fill, plain, span, width, wrap } from "./text"
 
-/** The most lines an open tool shows. */
+/** The most lines an open tool shows; the pager shows all of them. */
 const OPEN_LINES = 200
+/** What the row under a cut tool says opens the pager. */
+export const SEE_ALL = "click to see all"
+/** The style of that row's spans: a click on any of its screen rows, however wrapped, opens the pager. */
+const SEE_ALL_STYLE: Style = { fg: "t2", action: "see-all" }
+/** True for a screen row of the row under a cut tool. */
+export const seesAll = (row: Line) => row.some((s) => s.style?.action === "see-all")
+
+/** Who cut the text a row stands for: H7, or the CLI before it. */
+export type Mark = "h7" | "upstream"
+
+/** The sizes, in bytes, the server cuts a long text to: its `KEEP`, then harder (events.rs). */
+const KEEPS = [64 * 1024, 4 * 1024, 256]
+export const CUT_NOTE = /\n\[(\d+) more bytes cut\]$/
+
+/**
+ * True when `text` is a string the server cut: its start, cut where the
+ * server cuts (back to a character's start), then its note. Text that only
+ * ends in a note like it is not.
+ */
+export function serverCut(text: unknown): boolean {
+  if (typeof text !== "string") return false
+  const note = CUT_NOTE.exec(text)
+  if (!note || Number(note[1]) === 0) return false
+  const kept = new TextEncoder().encode(text.slice(0, note.index)).length
+  // Cut back to a character's start, and only where the whole was longer.
+  return KEEPS.some((keep) => kept <= keep && kept > keep - 4 && kept + Number(note[1]) > keep)
+}
+
+/** A row that says text was cut, and by whom; undefined for any other row. */
+export function markOf(line: string): Mark | undefined {
+  const t = line.trim()
+  // The server's cut: the whole row, as it ends a string it cut. The
+  // TUI's own rows carry their mark; nothing else can pose as H7's.
+  if (/^\[\d+ more bytes cut\]$/.test(t)) return "h7"
+  if (/^\(Results are truncated\b/.test(t)) return "upstream"
+  // The whole row, as the CLI writes it (`... [123 lines truncated] ...`): not a line that quotes it.
+  if (/^(?:\.\.\.\s*)?\[\d+ (?:more )?(?:lines?|characters?|chars|bytes) truncated\](?:\s*\.\.\.)?$/i.test(t)) return "upstream"
+  if (/^<response clipped>/.test(t) || /^\[?Output (?:was )?truncated\b/i.test(t)) return "upstream"
+  return undefined
+}
+
+/** A row of output, `[cut upstream]` first where the CLI says it cut it. */
+function outputRow(text: string, style: Style = T2): Line {
+  return markOf(text) === "upstream" ? [span("[cut upstream] ", { fg: "t2", bold: true }), span(text, T3)] : [span(text, style)]
+}
 /** Diffs up to this many lines show under an edit without opening it. */
 export const INLINE_DIFF = 8
 /** Lines of a running command's output that show under it. */
@@ -37,11 +82,22 @@ export interface Tool {
   /** When it started and finished, when seen live. */
   started?: number
   finished?: number
-  /** Output while it runs, line by line (the last 20), and how many times it came. */
+  /** Output while it runs, line by line: the last 20 lines. */
   live?: string[]
+  /** How many times output came. */
   outputs?: number
+  /** How many earlier lines of `live` were not kept. */
+  liveCut?: number
+  /** Which lines of `live` are the server's note that it cut the output there. */
+  liveNotes?: boolean[]
+  /** The last line of `live` has not ended yet: more of it may come. */
+  liveOpen?: boolean
+  /** The open line ended on a lone \r: the next text takes its place. */
+  liveBack?: boolean
+  /** An ask about it came cut, so its revised input is not known here: `input` may be an earlier draft. */
+  draft?: boolean
   /** An Edit's or MultiEdit's first line, per edit: found once, when its result came. */
-  starts?: number[]
+  starts?: (number | undefined)[]
 }
 
 type Input = Record<string, unknown>
@@ -168,7 +224,7 @@ function testCount(output: string): Line | undefined {
     passed = all(/(\d+) passed/g, output).pop()?.toString()
     const fails = all(/(\d+) failed/g, output)
     const last = fails[fails.length - 1]
-    failed = last !== undefined && last > 0 ? String(last) : fails.some((n) => n > 0) ? String(Math.max(...fails)) : last?.toString()
+    failed = last !== undefined && last > 0 ? String(last) : fails.some((n) => n > 0) ? String(fails.reduce((a, b) => Math.max(a, b), 0)) : last?.toString()
   }
   if (failed && Number(failed) > 0) return [span(`${failed} failed${passed ? `, ${passed} passed` : ""}`, ERR)]
   if (passed) return [span(`${passed} passed`, { fg: "ok" })]
@@ -179,11 +235,12 @@ function testCount(output: string): Line | undefined {
  * A Read or Grep result without what the CLI adds to it: its
  * `<system-reminder>` blocks, Grep's `Found N files` header and count
  * footer, and its `(Results are truncated…)` line. `found` is the CLI's
- * own count, when it said one.
+ * own count, when it said one; `cut` the line that says the CLI cut it.
  */
-export function cliOutput(output: string): { lines: string[]; found?: number } {
+export function cliOutput(output: string): { lines: string[]; found?: number; cut?: string } {
   const text = output.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, "").replace(/^\n+/, "").trimEnd()
   let found: number | undefined
+  let cut: string | undefined
   const lines = (text ? text.split("\n") : []).filter((line, i) => {
     // Only the first line is the CLI's header: a later one is a hit.
     const header = i === 0 ? /^Found (\d+) (?:files?|lines?|matches?)\b/.exec(line.trim()) : null
@@ -191,11 +248,30 @@ export function cliOutput(output: string): { lines: string[]; found?: number } {
       found ??= Number(header[1])
       return false
     }
-    return !/^Found \d+ total occurrences? across \d+ files?\.?$/.test(line.trim()) && !/^\(Results are truncated/.test(line.trim())
+    if (/^\(Results are truncated/.test(line.trim())) {
+      cut ??= line.trim()
+      return false
+    }
+    return !/^Found \d+ total occurrences? across \d+ files?\.?$/.test(line.trim())
   })
   while (lines.length > 0 && lines[lines.length - 1]!.trim() === "") lines.pop()
-  return { lines, found }
+  return cut === undefined ? { lines, found } : { lines, found, cut }
 }
+
+/**
+ * At most `OPEN_LINES` of `items` drawn, from the start (or the end), and
+ * a row that says how many more H7 left out and how to see them. Only
+ * what shows is drawn: a 300,000-line output draws 200.
+ */
+function capped<T>(items: T[], draw: (item: T, i: number) => Line, fromEnd = false): Line[] {
+  if (items.length <= OPEN_LINES) return items.map(draw)
+  const more: Line = [span("[h7 cut] ", { ...SEE_ALL_STYLE, fg: "accent", bold: true }), span(`${items.length - OPEN_LINES} more lines · `, { ...SEE_ALL_STYLE, fg: "t3" }), span(SEE_ALL, SEE_ALL_STYLE)]
+  const skip = items.length - OPEN_LINES
+  return fromEnd ? [more, ...items.slice(skip).map((item, i) => draw(item, skip + i))] : [...items.slice(0, OPEN_LINES).map(draw), more]
+}
+
+/** The CLI's own note that it cut a result, as a marked row. */
+const upstreamRow = (cut: string | undefined): Line[] => (cut ? [outputRow(cut)] : [])
 
 /** What came of a finished tool. */
 export function outcome(tool: Tool, cwd: string, columns: number): Outcome {
@@ -206,7 +282,7 @@ export function outcome(tool: Tool, cwd: string, columns: number): Outcome {
   if (!result) return { right: [span("interrupted", T3)], shown: [], open: [] }
   const output = stripAnsi(result.output).replace(/\r/g, "").trimEnd()
   const outLines = output ? output.split("\n") : []
-  const text = (rows: string[]) => rows.slice(0, OPEN_LINES).map((l): Line => [span(l, T2)])
+  const text = (rows: string[]) => capped(rows, (l) => outputRow(l))
   if (result.isError) {
     const code = /exit code (\d+)/i.exec(output)?.[1]
     const count = testCount(output)
@@ -214,7 +290,7 @@ export function outcome(tool: Tool, cwd: string, columns: number): Outcome {
     const right: Line = code
       ? [span(`exit ${code}`, ERR), ...(count ? [span(" · ", ERR), span(plain(count), ERR)] : [])]
       : [span(cutTo(first.trim(), 48), ERR)]
-    return { right, shown: [], open: text(outLines.slice(-OPEN_LINES)) }
+    return { right, shown: [], open: capped(outLines, (l) => outputRow(l), true) }
   }
   switch (name) {
     case "Edit":
@@ -228,30 +304,30 @@ export function outcome(tool: Tool, cwd: string, columns: number): Outcome {
         removed += lines(edit.old_string).length
         // Never a file read while drawing: the start found when the result came, else the output's.
         const start = tool.starts?.[i] ?? startLine("", field(edit, "new_string"), output)
-        diff.push(...diffRows(edit.old_string, edit.new_string, start, columns))
+        append(diff, diffRows(edit.old_string, edit.new_string, start, columns))
       }
       const right: Line = [span(`+${added}`, { fg: "add_fg" }), span(" ", T1), span(`−${removed}`, { fg: "del_fg" })]
       if (name === "Edit" && input.replace_all === true) right.push(span(" · ", T4), span("replace all", T2))
-      return diff.length <= INLINE_DIFF ? { right, shown: diff, open: [] } : { right, shown: [], open: diff.slice(0, OPEN_LINES) }
+      return diff.length <= INLINE_DIFF ? { right, shown: diff, open: [] } : { right, shown: [], open: capped(diff, (l) => l) }
     }
     case "Write": {
       const content = lines(input.content)
       return { right: [span(plural(content.length, "line"), T2)], shown: [], open: numbered(content) }
     }
     case "Read": {
-      const read = cliOutput(output).lines
+      const { lines: read, cut } = cliOutput(output)
       return {
         right: [span(plural(read.length, "line"), T2)],
         shown: [],
-        open: fileRows(read),
+        open: [...fileRows(read), ...upstreamRow(cut)],
       }
     }
     case "Grep":
     case "Glob": {
-      const { lines: hits, found } = cliOutput(output)
+      const { lines: hits, found, cut } = cliOutput(output)
       if (hits.length === 0 || /^no (files|matches) found/i.test(output.trim())) return { right: [span("0 hits", T2)], shown: [], open: [] }
       const files = name === "Glob" || field(input, "output_mode") !== "content"
-      return { right: [span(plural(found ?? hits.length, files ? "file" : "hit"), T2)], shown: [], open: text(hits) }
+      return { right: [span(plural(found ?? hits.length, files ? "file" : "hit"), T2)], shown: [], open: [...text(hits), ...upstreamRow(cut)] }
     }
     case "TodoWrite":
       return { right: [], shown: [], open: [] }
@@ -284,20 +360,22 @@ export function outcome(tool: Tool, cwd: string, columns: number): Outcome {
  * without one follows on from the row before.
  */
 function fileRows(rows: string[]): Line[] {
+  // Only the rows that show are parsed: a number follows from the rows before it.
   let n = 0
+  let w = 1
   const parsed = rows.slice(0, OPEN_LINES).map((l) => {
     const m = /^\s*(\d+)[\t→]/.exec(l)
     n = m ? Number(m[1]) : n + 1
+    w = Math.max(w, String(n).length)
     return { n, text: m ? l.slice(m[0].length) : l }
   })
-  const w = Math.max(1, ...parsed.map((r) => String(r.n).length))
-  return parsed.map((r) => [span(`${String(r.n).padStart(w)}  `, { fg: "lnum" }), span(r.text, T2)])
+  return capped(rows, (_, i) => [span(`${String(parsed[i]!.n).padStart(w)}  `, { fg: "lnum" }), span(parsed[i]!.text, T2)])
 }
 
 /** Rows numbered from 1, the numbers dim. */
 function numbered(rows: string[]): Line[] {
   const w = String(rows.length).length
-  return rows.slice(0, OPEN_LINES).map((l, i) => [span(`${String(i + 1).padStart(w)}  `, { fg: "lnum" }), span(l, T2)])
+  return capped(rows, (l, i) => [span(`${String(i + 1).padStart(w)}  `, { fg: "lnum" }), span(l, T2)])
 }
 
 /**
@@ -361,6 +439,12 @@ function railed(row: Line, columns: number): Line[] {
  *    4 -  print('hello')
  *    4 +  print(f'hello, {name}')
  */
+/** The columns of a diff row before its line: the line number (three wide, or as wide as the last one), the sign and spaces. */
+export function diffGutter(oldText: unknown, newText: unknown, start: number): number {
+  const last = start + Math.max(lines(oldText).length, lines(newText).length, 1) - 1
+  return Math.max(3, String(last).length) + 4
+}
+
 export function diffRows(oldText: unknown, newText: unknown, start: number, columns: number): Line[] {
   const removed = lines(oldText)
   const added = lines(newText)
@@ -383,7 +467,7 @@ export function diffRows(oldText: unknown, newText: unknown, start: number, colu
   return [...removed.map((l, i) => row(start + i, "-", l, "del_bg")), ...added.map((l, i) => row(start + i, "+", l, "add_bg"))]
 }
 
-const starts = new Map<string, number>()
+const starts = new Map<string, number | undefined>()
 const counts = new Map<string, number>()
 
 /** How many times `text` is in the file at `path`, or undefined when it cannot be read. */
@@ -410,13 +494,13 @@ export function occurrences(path: string, text: string): number | undefined {
  * edit was just made, so the file as it is now may be looked in; a stored
  * chat's file has changed since, so only the output's numbers are used.
  */
-export function editStarts(tool: Tool, cwd: string, live: boolean): number[] | undefined {
+export function editStarts(tool: Tool, cwd: string, live: boolean): (number | undefined)[] | undefined {
   if (tool.name !== "Edit" && tool.name !== "MultiEdit") return undefined
   const input = (tool.input ?? {}) as Input
   const edits = tool.name === "Edit" ? [input] : Array.isArray(input.edits) ? (input.edits as Input[]) : []
   const output = stripAnsi(tool.result?.output ?? "").replace(/\r/g, "")
   const path = live ? absolute(field(input, "file_path"), cwd) : ""
-  return edits.map((edit) => startLine(path, field(edit, "new_string"), output))
+  return edits.map((edit) => knownStart(path, field(edit, "new_string"), output))
 }
 
 /**
@@ -424,6 +508,11 @@ export function editStarts(tool: Tool, cwd: string, live: boolean): number[] | u
  * after an edit, else where the new text is in the file now, else 1.
  */
 export function startLine(path: string, newText: string, output = ""): number {
+  return knownStart(path, newText, output) ?? 1
+}
+
+/** `startLine`, but undefined where it is not known, for a page that says so. */
+export function knownStart(path: string, newText: string, output = ""): number | undefined {
   const first = newText.replace(/\r/g, "").split("\n")[0] ?? ""
   if (first.trim()) {
     for (const row of output.split("\n")) {
@@ -431,17 +520,16 @@ export function startLine(path: string, newText: string, output = ""): number {
       if (m && m[2] === first) return Number(m[1])
     }
   }
-  if (!path || !newText) return 1
+  if (!path || !newText) return undefined
   const key = `${path}\0${newText}`
-  const known = starts.get(key)
-  if (known !== undefined) return known
-  let n = 1
+  if (starts.has(key)) return starts.get(key)
+  let n: number | undefined
   try {
     const content = readFileSync(path, "utf8").replace(/\r/g, "")
     const at = content.indexOf(newText.replace(/\r/g, ""))
     if (at >= 0) n = content.slice(0, at).split("\n").length
   } catch {
-    // No file to look in: start at 1.
+    // No file to look in: not known.
   }
   if (starts.size > 200) starts.clear()
   starts.set(key, n)

@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 
 use h7_core::{Change, Core, Phase, Session, Snapshot, Update};
 use h7_lua::{ClientView, StoreBook, Ui, UiPiece};
-use h7_protocol::{Background, Chat, ErrorCode, Event, ServerMessage, SessionInfo, Slot};
+use h7_protocol::{Background, Chat, ErrorCode, Event, ServerMessage, SessionInfo, Slot, caps};
 
 use crate::conn::{self, Attach, ClientInfo, Conn};
 use crate::events::{self, Blocks, Status};
@@ -207,6 +207,8 @@ struct Live {
     asks: Vec<(String, String)>,
     /// Open approvals whose input was cut to send: they cannot be edited.
     cut: BTreeSet<String>,
+    /// Tool output as a client without `output.delta` takes it.
+    whole: events::WholeLines,
     /// Its record changed since every client last heard.
     announce: bool,
     news: News,
@@ -459,6 +461,7 @@ impl Hub {
             action_id: None,
             asks: Vec::new(),
             cut: BTreeSet::new(),
+            whole: events::WholeLines::default(),
             announce: false,
             news: self.news.clone(),
         };
@@ -856,7 +859,7 @@ impl Hub {
         for conn in live.clients.values() {
             conn.send(ServerMessage::Event {
                 session_id: session_id.into(),
-                seq: live.seq,
+                seq: seq_for(&live, conn),
                 event: Event::Ended {
                     reason: "the thread was closed".into(),
                 },
@@ -957,7 +960,7 @@ impl Hub {
                 session_id: session_id.clone(),
                 session: update(&session_id, live, Some(conn.id)),
                 transcript: Vec::new(),
-                seq: live.seq,
+                seq: seq_for(live, conn),
             });
             return Ok(());
         }
@@ -971,7 +974,7 @@ impl Hub {
             session_id: session_id.clone(),
             session: update(&session_id, live, Some(conn.id)),
             transcript: live.log.events().clone(),
-            seq: live.seq,
+            seq: seq_for(live, conn),
         });
         for ui in live.ui.values() {
             conn.send(ui_message(&session_id, ui));
@@ -1390,14 +1393,28 @@ impl Hub {
     /// subagent's own events are sent but not logged (`session.agent`
     /// returns them); an `agent` or `todos` event replaces the one before it.
     pub fn publish(&self, session_id: &str, events: Vec<Event>) {
-        // Every event the log keeps fits a line, cut outside the lock.
-        let events: Vec<Event> = events.into_iter().map(events::fit).collect();
+        // Every event the log keeps fits a line, cut outside the lock. An
+        // ask cut to send keeps its whole input for the tool call it revises.
+        let events: Vec<(Event, Option<Event>)> = (events.into_iter())
+            .map(|event| match event {
+                Event::ApprovalNeeded {
+                    tool_use_id: Some(_),
+                    agent_id: None,
+                    ..
+                } => {
+                    let fitted = events::fit(event.clone());
+                    let cut = matches!(fitted, Event::ApprovalNeeded { cut: true, .. });
+                    (fitted, cut.then_some(event))
+                }
+                event => (events::fit(event), None),
+            })
+            .collect();
         let mut state = self.state();
         let Some(live) = state.sessions.get_mut(session_id) else {
             return;
         };
         live.active = Instant::now();
-        for event in &events {
+        for (event, _) in &events {
             match event {
                 Event::ToolCall { id, name, input } => {
                     let cwd = &live.snapshot.status.cwd;
@@ -1424,7 +1441,7 @@ impl Hub {
                 } => {
                     let cwd = &live.snapshot.status.cwd;
                     let what = h7_core::one_line(&h7_core::agents::action(tool, input, cwd));
-                    live.asks.push((request_id.clone(), what));
+                    put_ask(&mut live.asks, request_id, what);
                 }
                 Event::Question {
                     request_id,
@@ -1433,7 +1450,7 @@ impl Hub {
                 } => {
                     let first = questions.first().map(|q| q.question.as_str());
                     let what = h7_core::one_line(first.unwrap_or("a question"));
-                    live.asks.push((request_id.clone(), what));
+                    put_ask(&mut live.asks, request_id, what);
                 }
                 Event::ApprovalResolved { request_id }
                 | Event::ApprovalCancelled { request_id } => {
@@ -1445,7 +1462,7 @@ impl Hub {
         }
         if let Some(background) = &mut live.background {
             let cwd = live.snapshot.status.cwd.clone();
-            for event in &events {
+            for (event, _) in &events {
                 match event {
                     Event::ToolCall { name, input, .. } => {
                         background.action = Some(h7_core::agents::action(name, input, &cwd));
@@ -1457,7 +1474,7 @@ impl Hub {
                 }
             }
         }
-        for event in events {
+        for (event, uncut) in events {
             live.seq += 1;
             let log = live.log.events_mut();
             if live.deltas && finishes_block(&event) {
@@ -1477,17 +1494,20 @@ impl Hub {
                     log.retain(|e| !asks(e, request_id));
                     live.cut.remove(request_id);
                 }
+                // An ask sent again with its id replaces the one before:
+                // it is cut, or not, as it is now.
                 Event::ApprovalNeeded {
-                    request_id,
-                    cut: true,
-                    ..
+                    request_id, cut, ..
                 }
                 | Event::Question {
-                    request_id,
-                    cut: true,
-                    ..
+                    request_id, cut, ..
                 } => {
-                    live.cut.insert(request_id.clone());
+                    if *cut {
+                        live.cut.insert(request_id.clone());
+                    } else {
+                        live.cut.remove(request_id);
+                    }
+                    revise_tool_call(log, uncut.as_ref().unwrap_or(&event));
                     log.push(Arc::new(event.clone()));
                 }
                 Event::Agent { agent } => {
@@ -1500,17 +1520,48 @@ impl Hub {
                 }
                 _ => log.push(Arc::new(event.clone())),
             }
+            // Followed with no client on it too: one may attach mid-line.
+            let whole = live.whole.event(&event);
             if live.clients.is_empty() {
                 continue;
             }
-            // Encoded once, under the lock, for every client on it.
+            // Encoded once, under the lock, for every client on it; tool
+            // output once more, as whole lines, for a client without
+            // `output.delta`, numbered as it has events (see
+            // [`events::WholeLines::seq`]).
+            let whole_seq = live.whole.seq(live.seq);
+            let shared = whole == events::Whole::Same && whole_seq == live.seq;
+            let legacy = live.clients.values().any(|c| !c.has(caps::OUTPUT_DELTA));
+            let other = match whole {
+                _ if !legacy => None,
+                events::Whole::As(event) => Some(*event),
+                events::Whole::Same if !shared => Some(event.clone()),
+                _ => None,
+            };
             let line = conn::line(&ServerMessage::Event {
                 session_id: session_id.into(),
                 seq: live.seq,
                 event,
             });
+            let whole = match shared {
+                true => Some(Arc::clone(&line)),
+                false => other.map(|event| {
+                    conn::line(&ServerMessage::Event {
+                        session_id: session_id.into(),
+                        seq: whole_seq,
+                        event,
+                    })
+                }),
+            };
             for conn in live.clients.values() {
-                conn.send_line(Arc::clone(&line));
+                let line = if conn.has(caps::OUTPUT_DELTA) {
+                    Some(&line)
+                } else {
+                    whole.as_ref()
+                };
+                if let Some(line) = line {
+                    conn.send_line(Arc::clone(line));
+                }
             }
         }
     }
@@ -1864,8 +1915,10 @@ impl Hub {
                     }
                     continue;
                 }
+                // An approval whole: publish cuts it, and keeps its whole
+                // input for the tool call it revises.
                 Update::Event(event) => [
-                    events::convert(&event),
+                    events::convert_keep_ask(&event),
                     blocks.follow(&event),
                     events::after(&event),
                     status.follow(&event),
@@ -1972,6 +2025,11 @@ impl Hub {
                 .collect();
             if let Some(session) = session {
                 for event in out {
+                    // Scripts get an approval cut as clients do.
+                    let event = match event {
+                        Event::ApprovalNeeded { .. } => events::fit(event),
+                        event => event,
+                    };
                     let more = facts.follow(session_id, &event);
                     self.plugins
                         .event_with(session_id, session.clone(), event, more);
@@ -2170,21 +2228,21 @@ fn update(session_id: &str, live: &mut Live, except: Option<u64>) -> SessionInfo
     live.news.wake();
     // It takes no seq of its own: the transcript's events stay numbered
     // one after another, and `rev` orders records.
-    let to: Vec<&Conn> = (live.clients.iter())
-        .filter(|(id, _)| Some(**id) != except)
-        .map(|(_, conn)| conn)
-        .collect();
-    if !to.is_empty() {
-        let line = conn::line(&ServerMessage::Event {
-            session_id: session_id.into(),
-            seq: live.seq,
-            event: Event::SessionUpdated {
-                session: live.sent.clone(),
-            },
+    // Numbered as each client has events (see [`seq_for`]).
+    let mut lines: [Option<Arc<str>>; 2] = [None, None];
+    let to = (live.clients.iter()).filter(|(id, _)| Some(**id) != except);
+    for (_, conn) in to {
+        let seq = seq_for(live, conn);
+        let line = lines[usize::from(seq != live.seq)].get_or_insert_with(|| {
+            conn::line(&ServerMessage::Event {
+                session_id: session_id.into(),
+                seq,
+                event: Event::SessionUpdated {
+                    session: live.sent.clone(),
+                },
+            })
         });
-        for conn in to {
-            conn.send_line(Arc::clone(&line));
-        }
+        conn.send_line(Arc::clone(line));
     }
     live.sent.clone()
 }
@@ -2300,6 +2358,83 @@ fn streams(event: &Event) -> bool {
     )
 }
 
+/// The `seq` of the session's newest event as `conn` has it: a client
+/// without `output.delta` is not sent every event (see
+/// [`events::WholeLines::seq`]).
+fn seq_for(live: &Live, conn: &Conn) -> u64 {
+    match conn.has(caps::OUTPUT_DELTA) {
+        true => live.seq,
+        false => live.whole.seq(live.seq),
+    }
+}
+
+/// Adds an ask to the session's list. Sent again with its id, it replaces
+/// the one before where that one was: the first still describes the card
+/// a window shows on top.
+fn put_ask(asks: &mut Vec<(String, String)>, request_id: &str, what: String) {
+    match asks.iter_mut().find(|(id, _)| id == request_id) {
+        Some(ask) => ask.1 = what,
+        None => asks.push((request_id.to_owned(), what)),
+    }
+}
+
+/// Codex revises a patch before it asks, with no event of its own: the
+/// logged tool call takes what was asked, as a window shows it live, so a
+/// window that attaches later, after the ask is gone, shows the same. Only
+/// the call's own keys, and not once the tool has its result. `ask` is the
+/// whole ask: one cut to send is not what the tool was given, so the
+/// caller passes the ask before it was cut, and the call is cut as any is.
+fn revise_tool_call(log: &mut [Arc<Event>], ask: &Event) {
+    let Event::ApprovalNeeded {
+        tool,
+        input: serde_json::Value::Object(asked),
+        agent_id: None,
+        tool_use_id: Some(use_id),
+        cut: false,
+        ..
+    } = ask
+    else {
+        return;
+    };
+    // The latest call with that id: a result of an earlier call that used it does not count.
+    let Some(at) = log
+        .iter()
+        .rposition(|e| matches!(&**e, Event::ToolCall { id, .. } if id == use_id))
+    else {
+        return;
+    };
+    if log[at + 1..]
+        .iter()
+        .any(|e| matches!(&**e, Event::ToolResult { id, .. } if id == use_id))
+    {
+        return;
+    }
+    let call = &mut log[at];
+    let Event::ToolCall {
+        id,
+        name,
+        input: serde_json::Value::Object(first),
+    } = &**call
+    else {
+        return;
+    };
+    if name != tool {
+        return;
+    }
+    let input = (first.iter())
+        .map(|(k, v)| (k.clone(), asked.get(k).unwrap_or(v).clone()))
+        .collect();
+    let revised = events::fit(Event::ToolCall {
+        id: id.clone(),
+        name: name.clone(),
+        input: serde_json::Value::Object(input),
+    });
+    // One too large to show even cut stays as it was, not a notice.
+    if matches!(revised, Event::ToolCall { .. }) {
+        *call = Arc::new(revised);
+    }
+}
+
 fn is_delta(event: &Event) -> bool {
     matches!(event, Event::TextDelta { .. } | Event::ThinkingDelta { .. })
 }
@@ -2388,6 +2523,84 @@ mod tests {
             },
         );
         assert_eq!(texts(&log), [(*notice).clone()]);
+    }
+
+    #[test]
+    fn the_logged_tool_call_takes_the_patch_codex_asked_about() {
+        let call = |diff: &str| Event::ToolCall {
+            id: "p".into(),
+            name: "Patch".into(),
+            input: serde_json::json!({"changes": [{"path": "notes", "diff": diff}]}),
+        };
+        let ask = |input: serde_json::Value, cut: bool| Event::ApprovalNeeded {
+            request_id: "codex-n2".into(),
+            tool: "Patch".into(),
+            input,
+            always: None,
+            always_scopes: None,
+            agent_id: None,
+            tool_use_id: Some("p".into()),
+            cut,
+        };
+        let mut log = vec![Arc::new(call("first\n"))];
+        let revised = serde_json::json!({"changes": [{"path": "notes", "diff": "revised\n"}], "reason": "Add notes"});
+        revise_tool_call(&mut log, &ask(revised, false));
+        assert_eq!(texts(&log), [call("revised\n")]);
+        // A cut input is not what the tool was given.
+        revise_tool_call(
+            &mut log,
+            &ask(serde_json::json!({"changes": "[cut]"}), true),
+        );
+        assert_eq!(texts(&log), [call("revised\n")]);
+        // An id used before, by a call that has its result: the latest call is still revised.
+        let result = Event::ToolResult {
+            id: "p".into(),
+            output: "done".into(),
+            is_error: false,
+        };
+        let mut log = vec![
+            Arc::new(call("old\n")),
+            Arc::new(result.clone()),
+            Arc::new(call("first\n")),
+        ];
+        let revised = serde_json::json!({"changes": [{"path": "notes", "diff": "revised\n"}]});
+        revise_tool_call(&mut log, &ask(revised, false));
+        assert_eq!(texts(&log), [call("old\n"), result, call("revised\n")]);
+        // The whole ask of one cut to send: the call takes it, cut as any call is.
+        let mut log = vec![Arc::new(call("first\n"))];
+        let big = format!("revised\n{}", "x".repeat(2 * events::MAX_EVENT));
+        revise_tool_call(
+            &mut log,
+            &ask(
+                serde_json::json!({"changes": [{"path": "notes", "diff": big}]}),
+                false,
+            ),
+        );
+        let Event::ToolCall { input, .. } = &*log[0] else {
+            panic!("not a tool call: {:?}", log[0]);
+        };
+        let diff = input["changes"][0]["diff"].as_str().unwrap();
+        assert!(
+            diff.starts_with("revised\n") && diff.ends_with("more bytes cut]"),
+            "{}",
+            &diff[..20]
+        );
+        assert!(events::size(&*log[0]) <= events::MAX_EVENT);
+    }
+
+    #[test]
+    fn an_ask_sent_again_keeps_its_place() {
+        let mut asks = Vec::new();
+        put_ask(&mut asks, "a", "run ls".into());
+        put_ask(&mut asks, "b", "run pwd".into());
+        put_ask(&mut asks, "a", "run ls -la".into());
+        assert_eq!(
+            asks,
+            [
+                ("a".to_owned(), "run ls -la".to_owned()),
+                ("b".to_owned(), "run pwd".to_owned())
+            ]
+        );
     }
 
     #[test]

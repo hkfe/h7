@@ -12,14 +12,15 @@ import { Scroll, type ScrollSpot } from "../ui/scroll"
 import { FALLBACK, type Palette, themeColors } from "../ui/theme"
 import { Animator, FALLBACK_MOTION, type Motion, motionFrom, spinAt } from "../ui/motion"
 import { Blends } from "../ui/blend"
-import { type Line, type Style, pluginStyle, span } from "../view/text"
+import { type Line, type Style, graphemes, pluginStyle, span } from "../view/text"
 import { type ListView, adopt, move as moveList } from "../ui/list"
 import { type FormView, adoptForm, formKey, formPaste } from "../ui/form"
-import { running, toolVerb } from "../view/tools"
+import { type Tool, running, toolVerb } from "../view/tools"
 import { folds, type Item, markKind, Transcript } from "../view/transcript"
 import { GROUPS, filter, origin, parseCommand, query, toClaude } from "./menu"
 import { Picker, chatPicker } from "./picker"
 import { type ApprovalAnswer, approvalOptions } from "../ui/cards"
+import { type Pager, approvalPage, toolPage } from "../ui/pager"
 import { exactAt, grouped } from "../ui/menu"
 import { Questions, type Step } from "./questions"
 
@@ -35,7 +36,8 @@ const HELP: [string, string][] = [
   ["ctrl+r", "open another chat"],
   ["/", "commands"],
   ["pgup, pgdn, ctrl+up, ctrl+down, wheel", "scroll the chat (ctrl+end: back to the bottom)"],
-  ["ctrl+o, click", "unfold tools and thoughts"],
+  ["ctrl+o", "the newest tool's whole input and output (an approval's, when one waits); left, right: the tools before and after"],
+  ["alt+o, click", "unfold tools and thoughts"],
   ["drag", "select chat text and copy it (shift+drag: the terminal's own selection)"],
   ["up, down (empty chat)", "pick a recent chat; enter opens it"],
   ["? (empty input)", "show the shortcuts"],
@@ -76,11 +78,26 @@ export interface Server {
   onChats?(handler: (message: ChatsChangedMessage) => void): void
   /** Every session the server holds, as they come, change and go. */
   onSessions?(handler: (message: SessionsChangedMessage) => void): void
+  /** The capabilities the server granted; none from an older or fake server. */
+  readonly caps?: string[]
 }
 
 /** `at` is when the card came. */
 export type Card =
-  | { kind: "approval"; requestId: string; tool: string; input: unknown; always?: string; scopes?: ApproveScope[]; agentId?: string; toolUseId?: string; cut?: boolean; at?: number }
+  | {
+      kind: "approval"
+      requestId: string
+      tool: string
+      input: unknown
+      always?: string
+      scopes?: ApproveScope[]
+      agentId?: string
+      toolUseId?: string
+      cut?: boolean
+      at?: number
+      /** Allowing a cut input waits on `allow` being typed: what is typed so far, and the answer it gives. */
+      confirm?: { typed: string; answer: "yes" | "always"; scope?: ApproveScope }
+    }
   | { kind: "questions"; questions: Questions; agentId?: string; toolUseId?: string; at?: number }
 
 /** A thread's input and view while another thread is shown. */
@@ -114,6 +131,22 @@ const byPin = (chats: Chat[]) => [...chats].sort((a, b) => Number(b.pinned) - Nu
 
 /** The request a card answers. */
 const cardId = (card: Card) => (card.kind === "approval" ? card.requestId : card.questions.requestId)
+
+/**
+ * Each card's own number: a card that replaces another with the same
+ * request id, or another thread's card with it, is another card, and
+ * comes into sight as one.
+ */
+const serials = new WeakMap<Card, number>()
+let serial = 0
+const cardKey = (card: Card) => {
+  let n = serials.get(card)
+  if (n === undefined) serials.set(card, (n = ++serial))
+  return `${cardId(card)}#${n}`
+}
+
+/** What each card asks, as the server sent it: a request sent again with the same id may ask another thing. */
+const asked = new WeakMap<Card, string>()
 
 /** A card, a popup or a script's pick-list in front waits out the guard before it takes its keys. */
 const guardedFront = (front: string) => front.startsWith("card:") || front.startsWith("popup:") || front.startsWith("pick:")
@@ -188,6 +221,9 @@ const TUI_KEYS = new Set([
   "home", "end", "pageup", "pagedown", "backspace", "delete",
 ])
 
+/** What of a tool its page shows that may change while it is open: the page is made again when one does. */
+const pagedOf = (tool: Tool) => ({ input: tool.input, result: tool.result, live: tool.live, ended: tool.ended, draft: tool.draft })
+
 /** True for a key H7 uses itself, which goes to no script's binding. */
 export const keyReserved = (name: string) => CORE_KEYS.has(name) || TUI_KEYS.has(name) || [...name].length === 1
 
@@ -255,6 +291,15 @@ export class App {
   toast: { text: string; until: number } | undefined
   /** The mouse selection, once a window is drawn. */
   selection: Selection | undefined
+  /** The pager, over the whole window while it is open. */
+  pager: Pager | undefined
+  /**
+   * The tool the pager shows, by id and which of the tools with that id
+   * (a CLI may use one twice): left and right step from it.
+   */
+  private pagerTool: { id: string; nth: number; agent: string | undefined } | undefined
+  /** What the tool's page was made from: when its output grows or its result comes, the page is made again. */
+  private pagerFrom: ReturnType<typeof pagedOf> | undefined
   /** Until when a second Ctrl+C quits. */
   private quitArmed: number | undefined
   /** This folder's latest chats, for the home screen, newest first. */
@@ -293,6 +338,7 @@ export class App {
   quit = false
   /** What takes the keys (see `front`), and the card on top, as last seen. */
   private frontKey = ""
+  /** The card on top, by `cardKey`. */
   private topCard: string | undefined
   /** When the card or popup in front was drawn; when the user last typed. */
   private guardFrom = 0
@@ -453,11 +499,21 @@ export class App {
     this.home = options.home ?? ""
     this.now = options.now ?? Date.now
     this.clipboard = options.clipboard ?? clipboardImage
-    this.transcript = new Transcript(this.cwd)
+    this.transcript = this.newTranscript(this.cwd)
     server.onEvent((message) => this.event(message))
     server.onUi((message) => this.ui(message))
     server.onChats?.((message) => this.chatChanged(message.chat))
     server.onSessions?.((message) => this.sessionsChanged(message))
+  }
+
+  /**
+   * The window's size as the screen lays it out. What is in front may
+   * change with it (a subagent's view needs room): a card it shows again
+   * waits out its guard.
+   */
+  laidOut(columns: number, rows: number) {
+    this.size = { columns, rows }
+    this.noteFront()
   }
 
   /** Called after every change. */
@@ -466,6 +522,14 @@ export class App {
   }
 
   changed() {
+    // An approval's page whose card is gone, answered elsewhere or withdrawn, says so.
+    // A card that replaced it with the same request id is another card.
+    const pager = this.pager
+    if (pager?.card !== undefined && !this.cards.includes(pager.card)) {
+      pager.card = undefined
+      pager.tag = "no longer waiting"
+    }
+    this.followTool()
     this.noteFront()
     this.listeners.forEach((listener) => listener())
   }
@@ -476,20 +540,16 @@ export class App {
    * the composer editing an approval, the card on top, or the composer.
    */
   private front(): string {
+    if (this.pager) return "pager"
     const screen = [...this.screens.keys()].pop()
     if (screen !== undefined) return `screen:${screen}`
     const popup = this.popupOnTop()
     if (popup !== undefined) return `popup:${popup}`
-    if (this.viewing !== undefined) return "view"
+    if (this.agentShown() !== undefined) return "view"
     if (this.picker) return this.picker.kind === "pick" ? `pick:${this.picker.uiId}` : "picker"
     if (this.editing !== undefined) return "edit"
     const card = this.cards[0]
-    return card ? `card:${this.cardKey(card)}` : "input"
-  }
-
-  /** A card's thread and request: request ids repeat across threads (each agent process counts its own). */
-  private cardKey(card: Card): string {
-    return `${this.session?.session_id ?? ""}/${cardId(card)}`
+    return card ? `card:${this.session?.session_id ?? ""}:${cardKey(card)}` : "input"
   }
 
   /**
@@ -501,7 +561,7 @@ export class App {
    */
   private noteFront() {
     const top = this.cards[0]
-    const id = top ? this.cardKey(top) : undefined
+    const id = top ? cardKey(top) : undefined
     if (id !== this.topCard) {
       this.topCard = id
       this.cardChoice = 0
@@ -511,7 +571,8 @@ export class App {
     const before = this.frontKey
     this.frontKey = front
     if (guardedFront(front)) this.guardFrom = this.now()
-    else if ((front === "input" || front === "edit") && (guardedFront(before) || before === "edit")) this.inputFrom = this.now()
+    // Closing the pager too: it may have shown a card answered while it was open.
+    else if ((front === "input" || front === "edit") && (guardedFront(before) || before === "edit" || before === "pager")) this.inputFrom = this.now()
     // A draft put back while something else was in front (the picker, a
     // view, a screen) is first seen now: its guard starts now.
     if (front === "input" && this.restoredFrom !== Number.NEGATIVE_INFINITY) this.restoredFrom = this.now()
@@ -606,7 +667,7 @@ export class App {
 
   /** Folds or unfolds one tool or thought, or a folded batch (`batchKey`). */
   toggle(index: number) {
-    if (this.viewing !== undefined) {
+    if (this.agentShown() !== undefined) {
       if (!this.agentExpanded.delete(index)) this.agentExpanded.add(index)
       return this.changed()
     }
@@ -615,10 +676,10 @@ export class App {
     this.changed()
   }
 
-  /** Ctrl+O: unfolds every tool and thought, or folds them all if all are open. */
+  /** Alt+O: unfolds every tool and thought, or folds them all if all are open. */
   toggleAll() {
     // In a subagent's view: its transcript, not the main chat hidden under it.
-    const agent = this.viewing
+    const agent = this.agentShown()
     const transcript = agent !== undefined ? this.agentTranscript(agent) : this.transcript
     const expanded = agent !== undefined ? this.agentExpanded : this.expanded
     const foldable = [...transcript.foldedBatches(), ...transcript.items.flatMap((item, i) => (folds(item) ? [i] : []))]
@@ -633,7 +694,12 @@ export class App {
     // Reading with the wheel is not idle.
     this.lastInput = this.now()
     this.idleSent.clear()
-    ;(this.viewing !== undefined ? this.agentScroll : this.scroll).ease(direction === "up" ? -3 : 3)
+    // The pager covers the chat: the wheel scrolls it.
+    if (this.pager) {
+      this.pager.scroll(direction === "up" ? -3 : 3)
+      return this.changed()
+    }
+    ;(this.agentShown() !== undefined ? this.agentScroll : this.scroll).ease(direction === "up" ? -3 : 3)
     this.changed()
   }
 
@@ -851,11 +917,16 @@ export class App {
     return id === undefined ? undefined : this.agents.get(id)
   }
 
+  /** A transcript: tool output as deltas only from a server that grants `output.delta`, asked on each event (a reconnect may reach another server). */
+  private newTranscript(cwd: string): Transcript {
+    return new Transcript(cwd, () => this.server.caps?.includes("output.delta") ?? false)
+  }
+
   /** Subagent `id`'s own transcript. */
   agentTranscript(id: string): Transcript {
     let transcript = this.agentTranscripts.get(id)
     if (!transcript) {
-      transcript = new Transcript(this.transcript.cwd)
+      transcript = this.newTranscript(this.transcript.cwd)
       this.agentTranscripts.set(id, transcript)
     }
     return transcript
@@ -925,7 +996,7 @@ export class App {
       .then((result) => {
         // A reply after a switch belongs to the chat left.
         if (this.session?.session_id !== session.session_id) return
-        const transcript = new Transcript(this.transcript.cwd)
+        const transcript = this.newTranscript(this.transcript.cwd)
         for (const event of result.events) transcript.apply(event)
         this.agentTranscripts.set(id, transcript)
         this.agentNext.set(id, result.next)
@@ -1412,6 +1483,14 @@ export class App {
         this.cutHead = { id: session.session_id, text: input.paste, ...this.putFor(input.paste) }
       }
     }
+    // The pager shows the chat it was opened on: another thread's card or tool is not the one it shows.
+    // Back in the same thread, a subagent's tool closes too: the subagent's chat is loaded again, and its view is closed.
+    if (!rejoin || this.pagerTool?.agent !== undefined) {
+      this.pager = undefined
+      this.pagerTool = undefined
+    }
+    // A card with the same request id in another thread is another card: it starts on its first option.
+    if (!rejoin) this.topCard = undefined
     // The server replays the session's status, panel and label pieces after
     // the reply (a new transcript holds no labels).
     this.segments.clear()
@@ -1428,7 +1507,7 @@ export class App {
     this.agentNext.clear()
     this.agentHeld.clear()
     this.viewing = undefined
-    this.transcript = new Transcript(session.cwd || this.cwd)
+    this.transcript = this.newTranscript(session.cwd || this.cwd)
     this.recent = []
     this.recentSelected = undefined
     for (const event of transcript) this.follow(event, false)
@@ -1461,9 +1540,18 @@ export class App {
       if (!session.waiting) this.cards = this.cards.filter((card) => card.agentId !== undefined)
       this.transcript.close()
     }
-    this.cards = this.cards.map((card) => kept.get(cardId(card)) ?? card)
-    // The approval being edited is gone: the composer gets its draft back.
-    if (this.editing !== undefined && !this.cards.some((card) => cardId(card) === this.editing)) this.endEdit()
+    // Only a card that still asks the same: a request sent again with its id but asking another thing is a new card.
+    this.cards = this.cards.map((card) => {
+      const old = kept.get(cardId(card))
+      if (!old || asked.get(old) !== asked.get(card)) return card
+      // A cut input is its start and its size: two requests may send the
+      // same. An allow typed for the one before is not kept for this one.
+      if (old.kind === "approval" && old.cut) old.confirm = undefined
+      return old
+    })
+    // The approval being edited is gone, or asks another thing: the composer gets its draft back.
+    const editing = this.editing
+    if (editing !== undefined && !this.cards.some((card) => card === kept.get(editing))) this.endEdit()
     // Another thread's turn has its own clock: a busy one starts a fresh one.
     if (before?.session_id !== session.session_id) {
       this.turnStarted = undefined
@@ -1789,40 +1877,64 @@ export class App {
     this.changed()
   }
 
+  /**
+   * A card for a request. One with the id of a card still waiting
+   * replaces it, as the server replaced the request: in its place, but a
+   * new card, with nothing of the old one's answer, edit or page.
+   */
+  private addCard(card: Card, event: Event, live: boolean) {
+    const { kind: _, ...request } = event as Record<string, unknown>
+    asked.set(card, JSON.stringify(request))
+    const id = cardId(card)
+    const at = this.cards.findIndex((c) => cardId(c) === id)
+    if (at < 0) return void this.cards.push(card)
+    this.cards[at] = card
+    // On a replay the edit waits for the last request: `show` then ends it if that asks another thing.
+    if (live && this.editing === id) this.endEdit()
+  }
+
   private follow(event: Event, live = true) {
     const session = this.session
     switch (event.kind) {
       case "approval_needed":
         if (live) this.closeIdleScreen()
-        this.cards.push({
-          kind: "approval",
-          at: this.now(),
-          requestId: event.request_id,
-          tool: event.tool,
-          input: event.input,
-          always: event.always,
-          scopes: event.always_scopes,
-          agentId: event.agent_id,
-          toolUseId: event.tool_use_id,
-          cut: event.cut,
-        })
+        this.addCard(
+          {
+            kind: "approval",
+            at: this.now(),
+            requestId: event.request_id,
+            tool: event.tool,
+            input: event.input,
+            always: event.always,
+            scopes: event.always_scopes,
+            agentId: event.agent_id,
+            toolUseId: event.tool_use_id,
+            cut: event.cut,
+          },
+          event,
+          live,
+        )
         break
       case "question":
         if (live) this.closeIdleScreen()
-        this.cards.push({
-          kind: "questions",
-          at: this.now(),
-          questions: new Questions(event.request_id, event.questions, event.cut === true),
-          agentId: event.agent_id,
-          toolUseId: event.tool_use_id,
-        })
+        this.addCard(
+          {
+            kind: "questions",
+            at: this.now(),
+            questions: new Questions(event.request_id, event.questions, event.cut === true),
+            agentId: event.agent_id,
+            toolUseId: event.tool_use_id,
+          },
+          event,
+          live,
+        )
         break
       // Withdrawn by Claude, or answered (here or in another window).
       case "approval_cancelled":
       case "approval_resolved":
         this.cards = this.cards.filter((c) => cardId(c) !== event.request_id)
         this.answering.delete(event.request_id)
-        if (this.editing === event.request_id) this.endEdit()
+        if (live && this.editing === event.request_id) this.endEdit()
         break
       case "usage":
         this.turnTokens = event.output_tokens
@@ -1842,15 +1954,16 @@ export class App {
         this.cards = this.cards.filter((card) => card.agentId !== undefined)
         // Answers still on their way: a refused one must not bring a dead card back.
         for (const [id, card] of this.answering) if (card.agentId === undefined) this.answering.delete(id)
-        // An edit of a subagent's card that still waits goes on.
-        if (this.editing !== undefined && !this.cards.some((c) => cardId(c) === this.editing)) this.endEdit()
+        // An edit of a subagent's card that still waits goes on. On a replay
+        // `show` ends the edit once it knows which cards still wait.
+        if (live && this.editing !== undefined && !this.cards.some((c) => cardId(c) === this.editing)) this.endEdit()
         this.context = { used: event.context_used, window: event.context_window }
         this.cost = event.cost_usd
         break
       case "ended":
         this.cards = []
         this.answering.clear()
-        this.endEdit()
+        if (live) this.endEdit()
         this.setBusy(false)
         break
       case "status":
@@ -2311,13 +2424,18 @@ export class App {
 
   /** `at`: when the paste's first key came, for one held back by paste detection. */
   paste(text: string, at = this.now()) {
+    // The pager takes it, into a search being typed, over whatever it covers.
+    if (this.pager) {
+      this.pager.paste(text)
+      return this.changed()
+    }
     // A paste goes where keys go. A script's screen or popup and a
     // subagent's view have no text field: it is dropped.
     // A settings form takes it into the field being typed in.
     const top = this.pluginOnTop()
     const form = top === undefined ? undefined : this.screens.get(top)?.form
     if (form && formPaste(form, text)) return this.changed()
-    if (top !== undefined || this.viewing !== undefined) return
+    if (top !== undefined || this.agentShown() !== undefined) return
     // Fast typing comes as a paste: a pick-list in its guard when it began, or held while
     // a chosen chat opens, takes none of it, as with keys.
     if (this.picker?.kind === "pick" && (this.guardLeft(at) > 0 || this.chatChosen)) return this.typed()
@@ -2329,18 +2447,24 @@ export class App {
       for (const c of text) if (!/\p{Cc}/u.test(c)) this.picker.picker.typeChar(c)
       return
     }
-    this.typed()
+    // A card hides the composer: a paste goes into an `Other` answer or
+    // `allow` being typed, as one line, and is dropped otherwise. Fast
+    // typing comes as one: the `allow` field keeps what a key would.
+    const card = this.cards[0]
+    // A paste is typing, and holds a card's guard; but not into a field the
+    // card has open, as characters typed into it do not.
+    const field = this.editing === undefined && card && (card.kind === "questions" ? card.questions.typing !== undefined : card.confirm !== undefined)
+    if (!field) this.typed()
     // An approval's input being edited is not the draft the pick goes with.
     if (this.editing === undefined && this.composer.isEmpty()) this.pickedForClaude = undefined
-    // A card hides the composer: a paste goes into an `Other` answer being
-    // typed, as one line, and is dropped otherwise.
-    const card = this.cards[0]
     // While the thread asked for opens, a paste is for its input, not a card of the thread shown,
     // and not the thread shown's own draft hidden under the card.
     if (this.editing === undefined && card && this.switching() && !this.forAsked()) return
     if (this.editing === undefined && card && !this.switching()) {
       if (card.kind === "questions" && card.questions.typing !== undefined) {
         card.questions.typing += text.replace(/\r\n?|\n/g, " ").replace(/\p{Cc}/gu, "")
+      } else if (card.kind === "approval" && card.confirm) {
+        card.confirm.typed = (card.confirm.typed + text.replace(/\r\n?|\n/g, " ").replace(/\p{Cc}/gu, "")).slice(0, 20)
       }
       return
     }
@@ -2449,6 +2573,8 @@ export class App {
     const shown = this.pluginOnTop()
     const ctrlC = key.ctrl && key.name === "char" && key.char === "c"
     if (!ctrlC) this.quitArmed = undefined
+    // The pager takes every key over whatever it covers; ctrl+c closes it.
+    if (this.pager) return this.pagerKey(key, ctrlC === true)
     if (shown) {
       const form = this.screens.get(shown)?.form
       if (form) return this.formKey(key, shown, form, ctrlC === true)
@@ -2467,7 +2593,8 @@ export class App {
     // Ctrl+C with chat text selected copies it, and does nothing else.
     if (ctrlC && this.copySelection()) return
     // In a subagent's view: its scroll and fold keys once, the rest are the view's.
-    if (this.viewing !== undefined) {
+    // A window too small for the view draws the main chat: the keys are the main chat's.
+    if (this.agentShown() !== undefined) {
       if (!this.scrollKey(key)) this.viewKey(key)
       return
     }
@@ -2486,6 +2613,11 @@ export class App {
       return
     }
     if (key.ctrl && key.name === "char" && key.char === "c") return this.cancel()
+    // Ctrl+O on an approval: its whole input, in the pager.
+    const top = this.cards[0]
+    if (key.ctrl && key.name === "char" && key.char === "o" && top?.kind === "approval" && !this.picker && this.editing === undefined) {
+      return this.openPager(approvalPage(top, this.transcript.cwd))
+    }
     if (this.scrollKey(key)) return
     if (this.picker?.kind === "pick") {
       // A pick-list just come into sight, or one the user is typing at, takes no Enter, Esc or characters yet:
@@ -2514,13 +2646,15 @@ export class App {
       return
     }
     if (this.editing === undefined && card) {
-      const typing = card.kind === "questions" && card.questions.typing !== undefined
+      const typing = card.kind === "questions" ? card.questions.typing !== undefined : card.confirm !== undefined
       // A character the card does not answer to, or a backspace, is the user typing: it holds the guard.
       // An answer key it swallowed does not, so pressing one again answers once the guard ends.
       const editKey = key.name === "backspace" || key.name === "delete"
       if (!typing && ((plainChar && !answers(card, key.char ?? "")) || editKey)) this.typed()
       // Enter, Esc and characters wait out the guard; the arrows only move.
       if (this.held && !typing && (key.name === "enter" || key.name === "escape" || key.name === "char")) return
+      // Typing (`allow`, or an `Other` answer) goes on under the guard, but its Enter waits it out: the card may have just come back.
+      if (this.held && typing && key.name === "enter") return
       return card.kind === "approval" ? this.approvalKey(key, card) : this.questionKey(key, card.questions)
     }
     // Just back after a card or a popup: Enter waits here too, so the `/`
@@ -2612,7 +2746,7 @@ export class App {
    */
   popupOnTop(): string | undefined {
     const key = [...this.popups.keys()].pop()
-    if (key === undefined || this.viewing !== undefined || this.picker || this.cards.length > 0 || this.shortcuts) return undefined
+    if (key === undefined || this.agentShown() !== undefined || this.picker || this.cards.length > 0 || this.shortcuts) return undefined
     if (this.menu() || this.mentions()) return undefined
     return key
   }
@@ -2706,14 +2840,15 @@ export class App {
   /** Keys that scroll the chat or unfold tools, whatever has the focus. False if not one. */
   private scrollKey(key: Key): boolean {
     const pickerOpen = this.picker !== undefined
-    const scroll = this.viewing !== undefined ? this.agentScroll : this.scroll
+    const scroll = this.agentShown() !== undefined ? this.agentScroll : this.scroll
     if (key.name === "pageup" && !pickerOpen) scroll.page(-1)
     else if (key.name === "pagedown" && !pickerOpen) scroll.page(1)
     else if (key.ctrl && key.name === "up") scroll.by(-3)
     else if (key.ctrl && key.name === "down") scroll.by(3)
     else if (key.ctrl && key.name === "home") scroll.by(-Number.MAX_SAFE_INTEGER)
     else if (key.ctrl && key.name === "end") scroll.toBottom()
-    else if (key.ctrl && key.name === "char" && key.char === "o") this.toggleAll()
+    else if (key.ctrl && key.name === "char" && key.char === "o") this.openTool()
+    else if (key.alt && !key.ctrl && key.name === "char" && key.char === "o") this.toggleAll()
     else return false
     return true
   }
@@ -2832,6 +2967,7 @@ export class App {
    * and the other subagents go on. e edits the input first.
    */
   private approvalKey(key: Key, card: Extract<Card, { kind: "approval" }>) {
+    if (card.confirm) return this.confirmKey(key, card)
     const options = approvalOptions(card)
     const last = options.length - 1
     let answer: ApprovalAnswer | "edit"
@@ -2851,6 +2987,31 @@ export class App {
     else return
     // Not while reconnecting: the answer could not go, so nothing is recorded and the card stays.
     if (answer !== "edit" && this.reconnecting) return this.showToast("Reconnecting to h7-server: answer once it is back")
+    // Part of the input is not shown: allowing it waits on `allow` typed.
+    if (card.cut && (answer === "yes" || answer === "always")) {
+      card.confirm = { typed: "", answer, ...(scope ? { scope } : {}) }
+      return
+    }
+    this.answerApproval(card, answer, scope)
+  }
+
+  /** Typing `allow` for a cut approval: Enter allows once it is typed, Esc goes back to the options. */
+  private confirmKey(key: Key, card: Extract<Card, { kind: "approval" }>) {
+    const confirm = card.confirm!
+    if (key.name === "escape") card.confirm = undefined
+    else if (key.name === "backspace") confirm.typed = graphemes(confirm.typed).slice(0, -1).join("")
+    else if (key.name === "char" && !key.ctrl && !key.alt && key.char) confirm.typed = (confirm.typed + key.char).slice(0, 20)
+    else if (key.name === "enter") {
+      if (confirm.typed.trim().toLowerCase() !== "allow") return this.showToast("Type allow to allow it, or esc to go back")
+      if (this.reconnecting) return this.showToast("Reconnecting to h7-server: answer once it is back")
+      card.confirm = undefined
+      this.answerApproval(card, confirm.answer, confirm.scope)
+    }
+  }
+
+  /** Sends the answer to an approval, or starts editing its input. */
+  private answerApproval(card: Extract<Card, { kind: "approval" }>, answer: ApprovalAnswer | "edit", scope: ApproveScope | undefined) {
+    const options = approvalOptions(card)
     this.cardChoice = 0
     const agent = this.agentOf(card.agentId)
     const transcript = this.transcript
@@ -3038,6 +3199,123 @@ export class App {
 
   private reply(uiId: string, value: number | null) {
     this.server.request({ type: "ui.reply", ui_id: uiId, value }).catch((error) => this.fail("could not answer", error))
+  }
+
+  /** Opens `pager` over the whole window. */
+  openPager(pager: Pager) {
+    this.pager = pager
+    this.pagerTool = undefined
+    this.changed()
+  }
+
+  /**
+   * Tool `index` (the newest when none is given) in the pager, whole;
+   * left and right then step to the tools before and after it. `agent`:
+   * the subagent whose chat it is in, the one the screen draws when none is given.
+   */
+  openTool(index?: number, agent = this.agentShown()) {
+    this.openToolIn(index, agent)
+  }
+
+  /** `openTool` in the chat of `agent`, the main one when it is undefined: not the one in view. */
+  private openToolIn(index: number | undefined, agent: string | undefined) {
+    const transcript = agent !== undefined ? this.agentTranscript(agent) : this.transcript
+    const at = index ?? transcript.items.findLastIndex((item) => item.kind === "tool")
+    const item = transcript.items[at]
+    if (item?.kind !== "tool") return this.showToast("No tool to show yet")
+    const id = item.tool.id
+    this.pager = toolPage(item.tool, transcript.cwd, true)
+    this.pagerTool = { id, nth: transcript.items.slice(0, at).filter((i) => i.kind === "tool" && i.tool.id === id).length, agent }
+    this.pagerFrom = pagedOf(item.tool)
+    this.changed()
+  }
+
+  /** The chat of the tool the pager shows: the subagent's it was opened in, or the main one. */
+  private pagerTranscript(): Transcript {
+    const agent = this.pagerTool?.agent
+    return agent !== undefined ? this.agentTranscript(agent) : this.transcript
+  }
+
+  /** The tool the pager shows, made again where it was when its output grew or its result came. */
+  private followTool() {
+    if (!this.pager || this.pagerTool === undefined) return
+    const transcript = this.pagerTranscript()
+    const item = transcript.items[this.pagerToolAt(transcript.items)]
+    const from = this.pagerFrom
+    const tool = item?.kind === "tool" ? item.tool : undefined
+    // Its input too: Codex revises a patch when it asks; and an ask too large to send whole marks it a draft.
+    const now = tool && pagedOf(tool)
+    if (!now || (from && (Object.keys(now) as (keyof typeof now)[]).every((k) => now[k] === from[k]))) return
+    const page = toolPage(tool!, transcript.cwd, true)
+    page.follow(this.pager)
+    this.pager = page
+    this.pagerFrom = now
+  }
+
+  /** Where in `items` the tool the pager shows is: the same one of those with its id, else the last; -1 if none. */
+  private pagerToolAt(items: Transcript["items"]): number {
+    const shown = this.pagerTool
+    if (shown === undefined) return -1
+    let last = -1
+    let n = 0
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i]!
+      if (item.kind !== "tool" || item.tool.id !== shown.id) continue
+      if (n++ === shown.nth) return i
+      last = i
+    }
+    return last
+  }
+
+  /** From the tool the pager shows to the one before (`step` -1) or after. */
+  private stepTool(step: 1 | -1) {
+    const items = this.pagerTranscript().items
+    // By id: the chat may have been loaded again since it opened.
+    const from = this.pagerToolAt(items)
+    if (from < 0) return this.showToast("That tool is no longer in the chat")
+    for (let i = from + step; i >= 0 && i < items.length; i += step) {
+      if (items[i]!.kind === "tool") return this.openToolIn(i, this.pagerTool?.agent)
+    }
+    this.showToast(step < 0 ? "This is the first tool" : "This is the newest tool")
+  }
+
+  /** A key in the pager: it closes, copies, or moves and searches itself. */
+  private pagerKey(key: Key, ctrlC: boolean) {
+    const pager = this.pager!
+    const did = ctrlC ? "close" : pager.key(key)
+    if (did === "close") this.pager = undefined
+    else if (did === "prev" || did === "next") return this.stepTool(did === "prev" ? -1 : 1)
+    else if (did === "copy") {
+      const copied = this.selection?.copy(pager.text()) ?? false
+      this.showToast(copied ? `Copied ${pager.rows.length} lines to the clipboard` : "Could not copy: no clipboard to copy to")
+    }
+    this.changed()
+  }
+
+  /**
+   * A click on a chat row of item `index`. `seeAll`: the row is (part of)
+   * the row under a tool H7 cut, which opens the tool in the pager; any
+   * other row folds or unfolds the item.
+   */
+  click(index: number, seeAll = false) {
+    // The chat the screen draws: a window too small for a subagent's view draws the main one.
+    const agent = this.agentShown()
+    const items = (agent !== undefined ? this.agentTranscript(agent) : this.transcript).items
+    if (seeAll && items[index]?.kind === "tool") return this.openToolIn(index, agent)
+    this.toggle(index)
+  }
+
+  /** The subagent whose chat the screen draws: none in a window too small for its view, which draws the main chat. */
+  agentShown(): string | undefined {
+    return this.agentOf(this.viewing) && this.size.columns >= 20 && this.size.rows >= 8 ? this.viewing : undefined
+  }
+
+  /**
+   * A drag over the chat's rows: while text is selected the chat stays put.
+   * A drag in the pager selects the pager's text: the chat goes on following.
+   */
+  dragged() {
+    if (!this.pager) this.scroll.hold()
   }
 
   /** Copies the mouse selection and clears it. False if nothing is selected. */

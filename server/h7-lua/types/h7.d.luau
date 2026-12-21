@@ -418,7 +418,8 @@ export type ToolOutputEvent = {
   --- Tool call id.
   --- @since 1.0
   id: string,
-  --- Output from the running tool.
+  --- What the running tool added to its output since the last event: it
+  --- may end mid-line, and the next event goes on with that line.
   --- @since 1.0
   text: string,
 }

@@ -28,7 +28,8 @@ Pasting or dropping an image file adds it as a chip; any other file goes in as `
 | Ctrl+R | the chat list |
 | PageUp, PageDown, Ctrl+Up, Ctrl+Down, the wheel | scroll |
 | Ctrl+End | back to the bottom |
-| Ctrl+O, a click | unfold tools |
+| Ctrl+O | the newest tool's whole input and output in the pager (an approval's, when one waits); Left and Right step through the tools |
+| Alt+O, a click | unfold tools |
 | drag | select and copy chat text (Shift+drag: the terminal's own selection) |
 | Ctrl+B | the threads list |
 | Ctrl+T | the plan |

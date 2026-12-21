@@ -71,11 +71,26 @@ export function screen(app: App, columns: number, rows: number, now = app.now())
 function layout(app: App, columns: number, rows: number, now: number): Screen {
   columns = Math.max(10, columns)
   rows = Math.max(3, rows)
-  app.size = { columns, rows }
+  app.laidOut(columns, rows)
+  // The pager covers everything, the chat's text selectable in it; a
+  // toast (copied, could not copy) shows under it while it lasts, and
+  // else a row while a card it does not show waits for an answer.
+  if (app.pager) {
+    const toast = rows > 3 ? app.toastText() : undefined
+    const shown = app.pager.card
+    const waiting = app.cards.filter((c) => c !== shown).length
+    const bottom: Line[] = toast
+      ? [statusLine(app, columns)]
+      : waiting > 0 && rows > 3
+        ? [clip([span("  "), span("◆", { fg: "accent", bold: true }), span(` ${waiting} waiting for you`, { fg: "t1" }), span(" · q closes this to answer", { fg: "t3" })], columns)]
+        : []
+    const chat = app.pager.view(columns, rows - bottom.length)
+    return { columns, rows, top: [], chat, chatTop: 0, owners: [], overlay: [], bottom, cursor: app.pager.cursor(rows - bottom.length) }
+  }
   const script = app.screenOnTop()
   if (script) return pluginScreen(app, script, columns, rows, now)
-  const viewing = app.agentOf(app.viewing)
-  if (viewing && columns >= 20 && rows >= 8) return agentScreen(app, viewing, columns, rows, now)
+  const viewing = app.agentOf(app.agentShown())
+  if (viewing) return agentScreen(app, viewing, columns, rows, now)
   // Boxes over the chat keep a column clear on each side, when there is room.
   const margin = columns >= 24 ? 1 : 0
   const bw = columns - 2 * margin
@@ -203,7 +218,7 @@ const SHORTCUTS: [string, string][] = [
   ["ctrl+r", "recent chats"],
   ["ctrl+n", "a thread that needs you"],
   ["↑ ↓", "history"],
-  ["ctrl+o", "expand tools"],
+  ["alt+o", "expand tools"],
   ["@", "a file"],
   [process.platform === "win32" ? "alt+v" : "ctrl+v", "paste an image"],
   ["esc", "stop the turn"],

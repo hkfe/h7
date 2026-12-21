@@ -668,6 +668,21 @@ test("a paste goes into a question's Other answer being typed, as one line", asy
   expect(w.app.composer.text()).toBe("draft")
 })
 
+test("a paste into a question's Other does not hold its Enter, as typed characters do not", async () => {
+  w = await world()
+  serverSays(w, {
+    kind: "question",
+    request_id: "q9",
+    questions: [{ question: "Which?", header: "Pick", multi_select: false, options: [{ label: "A", description: "" }] }],
+  })
+  w.advance(GUARD_MS)
+  press(w.app, "down")
+  press(w.app, "enter")
+  w.app.pasted("deep blue")
+  press(w.app, "enter")
+  await waitFor(() => w.app.cards.length === 0, "the answer")
+})
+
 // An approval answered in another window stayed open in this one.
 test("an approval answered elsewhere leaves this window", async () => {
   w = await world()
@@ -1010,7 +1025,7 @@ test("no to a subagent's approval denies it without stopping the turn", async ()
 })
 
 // A cut input (too large to send whole) edited and allowed gave Claude the cut text.
-test("e does not edit an approval whose input was cut; y still allows it", async () => {
+test("e does not edit an approval whose input was cut; y then allow typed allows it", async () => {
   w = await world()
   serverSays(w, { kind: "approval_needed", request_id: "big", tool: "Write", input: { file_path: "x", content: "abc\n[9 more bytes cut]" }, cut: true })
   w.advance(5 * GUARD_MS)
@@ -1020,6 +1035,8 @@ test("e does not edit an approval whose input was cut; y still allows it", async
   expect(w.app.toastText()).toContain("too large to edit")
   expect(w.app.cards).toHaveLength(1)
   press(w.app, char("y"))
+  type(w.app, "allow")
+  press(w.app, key("enter"))
   await waitFor(() => sent(w, "session.approve").length > 0, "the answer")
   expect(sent(w, "session.approve")[0]).toMatchObject({ request_id: "big", decision: "allow" })
   expect((sent(w, "session.approve")[0] as { input?: unknown }).input).toBeUndefined()
@@ -1177,4 +1194,25 @@ test("when the scripts reload, the commands are listed again", async () => {
   // A reload sends the folder's theme, motion, keys and words again.
   w.server.ui({ kind: "keys", bindings: [] }, w.app.session!.session_id)
   await waitFor(() => w.app.commands.some((c) => c.name === "celebrate"), "the new command")
+})
+
+test("typing allow fast enough to come as a paste still fills the field", async () => {
+  w = await world()
+  let now = 0
+  Object.assign(w.app, { now: () => now })
+  const app = w.app as unknown as { event(m: { type: "event"; session_id: string; seq: number; event: unknown }): void }
+  app.event({ type: "event", session_id: w.app.session!.session_id, seq: 1, event: { kind: "approval_needed", request_id: "p1", tool: "Bash", input: { command: "x" }, cut: true, always: "x", always_scopes: ["session"] } })
+  now += 5 * GUARD_MS
+  w.app.input({ name: "char", char: "1" })
+  now += 200
+  w.app.tick()
+  const card = w.app.cards[0] as { confirm?: { typed: string } }
+  expect(card.confirm?.typed).toBe("")
+  for (const c of "allow") {
+    w.app.input({ name: "char", char: c })
+    now += 1
+  }
+  now += 200
+  w.app.tick()
+  expect(card.confirm?.typed).toBe("allow")
 })

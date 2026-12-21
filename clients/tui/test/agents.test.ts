@@ -1090,7 +1090,7 @@ test("a card hidden by a subagent's view waits out its guard once the view close
 })
 
 // Ctrl+O in an agent's view toggled the main chat hidden under it.
-test("ctrl+o in an agent's view unfolds the agent's tools, not the main chat's", async () => {
+test("alt+o in an agent's view unfolds the agent's tools, not the main chat's", async () => {
   w = await agents()
   press(w.app, { name: "char", char: "1" })
   await waitFor(() => w!.app.transcript.items.some((i) => i.kind === "assistant"), "the turn's end")
@@ -1101,10 +1101,10 @@ test("ctrl+o in an agent's view unfolds the agent's tools, not the main chat's",
   const index = t.items.findIndex((i) => i.kind === "tool" && i.tool.id === "t-ctrl-o")
   const mainOpen = () => w!.app.transcript.items.map((_, i) => w!.app.isExpanded(i))
   const before = mainOpen()
-  press(w.app, { name: "char", char: "o", ctrl: true })
+  press(w.app, { name: "char", char: "o", alt: true })
   expect(w.app.agentExpanded.has(index)).toBe(true)
   expect(mainOpen()).toEqual(before)
-  press(w.app, { name: "char", char: "o", ctrl: true })
+  press(w.app, { name: "char", char: "o", alt: true })
   expect(w.app.agentExpanded.has(index)).toBe(false)
 })
 

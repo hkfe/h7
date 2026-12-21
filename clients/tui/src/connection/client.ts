@@ -144,6 +144,8 @@ export class Client {
   protocol = 0
   /** Protocol 7: the connection's number in the server's log. */
   conn: number | undefined
+  /** The capabilities the server granted, as `hello_ok` says: none from an older server. */
+  caps: string[] = []
   /** The server said it stops on purpose (`h7 stop`), not because it failed. */
   stopping = false
 
@@ -268,7 +270,7 @@ export class Client {
       version: CLIENT_VERSION,
       ...(nonce === undefined ? {} : { nonce }),
       ...declared,
-    })) as { protocol?: number; server_version: string; epoch: number; proof?: string; conn?: number }
+    })) as { protocol?: number; server_version: string; epoch: number; proof?: string; conn?: number; caps?: string[] }
     if (key !== undefined && nonce !== undefined && reply.proof !== serverProof(key, nonce)) {
       throw new Error(
         "the program listening on the H7 pipe is not your h7-server (it does not know your H7 home's server-key); " +
@@ -283,6 +285,7 @@ export class Client {
     this.serverEpoch = reply.epoch
     this.protocol = spoken
     this.conn = reply.conn
+    this.caps = Array.isArray(reply.caps) ? reply.caps : []
   }
 
   /** Sends a request; `attached` takes a session reply in wire order (see `Attached`). */

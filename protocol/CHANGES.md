@@ -104,6 +104,11 @@ client declares (`protocol/rust/src/caps.rs`).
   client without it, protocol 6 included, never gets a form.
 - Start-up warnings go only to a window (`tui`, `web`, `desktop`,
   `mobile`, or a protocol-6 client), not to `qa`, `debug` or `cli`.
+- Capability `output.delta`: each `tool_output` event is what the tool
+  adds to its output, which may end mid-line; the next goes on with that
+  line. A client without it, protocol 6 included, gets whole lines, as
+  before: a delta that goes on with a line still open comes with that
+  line again, whole, and one that only ends it does not come.
 
 ## 6
 
