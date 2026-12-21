@@ -146,16 +146,23 @@ impl Server {
 
     fn open_response(request: &Value) -> Value {
         let (approval, sandbox) = match request["params"]["sandbox"].as_str() {
-            Some("danger-full-access") => ("never", "dangerFullAccess"),
-            Some("read-only") => ("on-request", "readOnly"),
-            _ => ("on-request", "workspaceWrite"),
+            Some("danger-full-access") => ("never", json!({"type":"dangerFullAccess"})),
+            Some("read-only") => (
+                "on-request",
+                json!({"type":"readOnly", "networkAccess":false}),
+            ),
+            _ => (
+                "on-request",
+                json!({"type":"workspaceWrite", "writableRoots":[], "networkAccess":false,
+                    "excludeTmpdirEnvVar":false, "excludeSlashTmp":false}),
+            ),
         };
         json!({"id":request["id"], "result":{
             "thread":{"id":"th", "sessionId":"session", "cwd":"/work", "modelProvider":"openai",
                 "cliVersion":"0.178.0", "createdAt":0, "updatedAt":0, "ephemeral":false,
                 "preview":"", "projectId":null, "source":"appServer", "status":{"type":"idle"}, "turns":[]},
             "model":"current", "modelProvider":"openai", "cwd":"/work", "approvalPolicy":approval,
-            "approvalsReviewer":"user", "sandbox":{"type":sandbox}
+            "approvalsReviewer":"user", "sandbox":sandbox
         }})
     }
 
@@ -631,6 +638,94 @@ fn a_different_policy_or_reviewer_ends_the_session_before_sending() {
                 if text.contains(field) && text.contains(actual)));
             assert!(matches!(next(&events), Event::Ended { .. }));
             assert_eq!(server.input.read_line(&mut String::new()).unwrap(), 0);
+        }
+    }
+}
+
+/// Opens a thread in `mode`, with `sandbox` as the one Codex reports.
+fn open_with_sandbox(
+    method: &str,
+    mode: &str,
+    sandbox: &Value,
+) -> (CodexDriver, Receiver<Event>, Server) {
+    let (mut driver, events, mut server) = start(&Launch {
+        resume: (method == "thread/resume").then(|| "th".into()),
+        mode: Some(mode.into()),
+        ..Launch::default()
+    });
+    driver.send("queued", &[]).unwrap();
+    server.initialize();
+    let open = server.request(method);
+    let mut response = Server::open_response(&open);
+    response["result"]["sandbox"] = sandbox.clone();
+    server.send(response);
+    (driver, events, server)
+}
+
+#[test]
+fn a_missing_or_wider_sandbox_ends_the_session_before_sending() {
+    let read_only = json!({"type":"readOnly", "networkAccess":false});
+    let read_only_online = json!({"type":"readOnly", "networkAccess":true});
+    let workspace =
+        json!({"type":"workspaceWrite", "writableRoots":["/home/me"], "networkAccess":false});
+    let external = json!({"type":"externalSandbox", "networkAccess":"restricted"});
+    let full = json!({"type":"dangerFullAccess"});
+    for method in ["thread/start", "thread/resume"] {
+        for (mode, sandbox) in [
+            ("default", &Value::Null),
+            ("default", &json!({})),
+            ("default", &json!("read-only")),
+            ("default", &workspace),
+            ("default", &external),
+            ("default", &full),
+            ("default", &read_only_online),
+            ("plan", &workspace),
+            ("plan", &read_only_online),
+            ("acceptEdits", &Value::Null),
+            ("acceptEdits", &external),
+            ("acceptEdits", &full),
+            ("acceptEdits", &read_only_online),
+            ("bypassPermissions", &Value::Null),
+            ("bypassPermissions", &read_only),
+        ] {
+            let (_driver, events, mut server) = open_with_sandbox(method, mode, sandbox);
+            let event = next(&events);
+            assert!(
+                matches!(&event, Event::Notice { text }
+                if text.contains("ending session: expected sandbox")
+                    && text.contains(&format!("got {} ", sandbox["type"]))
+                    && !text.contains("/home/me")),
+                "{method} {mode} {sandbox}: {event:?}"
+            );
+            assert!(matches!(next(&events), Event::Ended { .. }));
+            // Stdin is closed and the queued message was never sent.
+            assert_eq!(server.input.read_line(&mut String::new()).unwrap(), 0);
+        }
+    }
+}
+
+#[test]
+fn a_sandbox_as_strict_as_the_mode_opens_the_thread() {
+    let read_only = json!({"type":"readOnly", "networkAccess":false});
+    // The roots and network of a workspace are the user's Codex config.
+    let workspace = json!({"type":"workspaceWrite", "writableRoots":["/shared"],
+        "networkAccess":true, "excludeTmpdirEnvVar":false, "excludeSlashTmp":false});
+    for method in ["thread/start", "thread/resume"] {
+        for (mode, sandbox) in [
+            ("default", &read_only),
+            ("plan", &read_only),
+            ("acceptEdits", &workspace),
+            // Codex on Windows with its sandbox off, or a managed policy.
+            ("acceptEdits", &read_only),
+            ("bypassPermissions", &json!({"type":"dangerFullAccess"})),
+        ] {
+            let (_driver, events, mut server) = open_with_sandbox(method, mode, sandbox);
+            let event = next(&events);
+            assert!(
+                matches!(&event, Event::Started { permission_mode, .. } if permission_mode == mode),
+                "{method} {mode} {sandbox}: {event:?}"
+            );
+            assert_eq!(server.turn()["params"]["input"][0]["text"], "queued");
         }
     }
 }

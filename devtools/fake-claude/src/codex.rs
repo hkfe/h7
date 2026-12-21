@@ -46,10 +46,19 @@ pub fn run() -> io::Result<()> {
         match message["method"].as_str() {
             Some("initialize") => emit(json!({"id":id, "result":{}}))?,
             Some("thread/start" | "thread/resume") => {
+                let sandbox = match params["sandbox"].as_str() {
+                    Some("read-only") => json!({"type":"readOnly", "networkAccess":false}),
+                    Some("workspace-write") => json!({
+                        "type":"workspaceWrite", "writableRoots":[], "networkAccess":false,
+                        "excludeTmpdirEnvVar":false, "excludeSlashTmp":false
+                    }),
+                    Some("danger-full-access") => json!({"type":"dangerFullAccess"}),
+                    _ => Value::Null,
+                };
                 emit(json!({"id":id, "result":{
                     "thread":{"id":"fake-codex-thread"}, "model":"fake-codex-model",
                     "cwd":params["cwd"], "approvalPolicy":params["approvalPolicy"],
-                    "approvalsReviewer":"user"
+                    "approvalsReviewer":"user", "sandbox":sandbox
                 }}))?;
             }
             Some("turn/start") => {

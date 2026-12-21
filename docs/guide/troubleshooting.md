@@ -27,6 +27,7 @@ Codex is experimental and used only for new threads when `default_backend = "cod
 - **Turns fail at once or ask you to sign in.** Run `codex login`, then `codex` on its own in that folder.
 - **"Always" is not offered for a Codex approval, or offers no "everywhere".** A Codex file change can be remembered only for this thread or its folder, and not at all when it touches `.git`, `.claude` or `.h7`. A permissions escalation is asked each time. A whole-tool rule saved by an earlier build is dropped.
 - **A mode is refused.** Codex has no `auto` mode; use `default`, `acceptEdits`, `plan` or `bypassPermissions`.
+- **"ending session: expected sandbox".** Codex started with a wider sandbox than the thread's mode allows, so H7 ended the thread before sending anything. A policy your organisation sets for Codex can cause this in `default` and `plan`; `acceptEdits` may work.
 - **"Codex threads cannot be forked yet".** Forking is Claude-only for now.
 
 To go back to Claude, remove `default_backend` or set it to `"claude"`. Existing Codex threads keep their backend.

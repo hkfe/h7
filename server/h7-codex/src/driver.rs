@@ -277,6 +277,20 @@ fn policy(mode: &str) -> Option<(&'static str, &'static str, &'static str)> {
     })
 }
 
+/// Whether the SandboxPolicy Codex reports is as strict as the `expected`
+/// type. Read-only is also fine for a workspace-write thread, as more is
+/// asked: Codex falls back to it on Windows when its sandbox is off there.
+/// A workspace's extra roots and network come from the user's own Codex
+/// config; a read-only sandbox has no network.
+fn sandbox_holds(expected: &str, actual: &Value) -> bool {
+    match actual["type"].as_str() {
+        Some("readOnly") => {
+            matches!(expected, "readOnly" | "workspaceWrite") && actual["networkAccess"] != true
+        }
+        kind => kind == Some(expected),
+    }
+}
+
 /// The mode to launch in: the one asked for, or `default` if Codex has no
 /// such mode.
 fn launch_mode(launch: &Launch) -> &'static str {
@@ -312,7 +326,7 @@ fn handshake(watch: &Watch, launch: &Launch, mode: &str) -> io::Result<Event> {
         }),
     )?;
     peer.notify("initialized", json!({}))?;
-    let (approval, sandbox, _) = policy(mode).ok_or_else(|| unknown_mode(mode))?;
+    let (approval, sandbox, expected) = policy(mode).ok_or_else(|| unknown_mode(mode))?;
     let mut params = json!({
         "cwd": launch.cwd.to_string_lossy(),
         "approvalPolicy": approval,
@@ -342,6 +356,17 @@ fn handshake(watch: &Watch, launch: &Launch, mode: &str) -> io::Result<Event> {
                 ),
             ));
         }
+    }
+    let actual = &result["sandbox"];
+    if !sandbox_holds(expected, actual) {
+        // Not the whole policy: its writable roots are the user's folders.
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "ending session: expected sandbox {expected}, got {} (network access: {})",
+                actual["type"], actual["networkAccess"]
+            ),
+        ));
     }
     let id = result["thread"]["id"]
         .as_str()
