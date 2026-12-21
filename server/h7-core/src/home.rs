@@ -498,11 +498,13 @@ fn install_rule_holds(
 /// The tools `plugin`'s installed manifest declares `read_only = true`
 /// (`[tools.<name>]`); none if it is not installed (no `scripts/<plugin>`
 /// folder); None if the folder is there but its manifest cannot be read
-/// or parsed.
+/// or parsed, or the folder cannot be checked (a dangling link, denied).
 fn read_only_tools(home: &Path, plugin: &str) -> Option<Vec<String>> {
     let dir = home.join("scripts").join(plugin);
-    if !dir.exists() {
-        return Some(Vec::new());
+    match fs::symlink_metadata(&dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(Vec::new()),
+        Err(_) => return None,
+        Ok(_) => {}
     }
     let text = fs::read_to_string(dir.join("plugin.toml")).ok()?;
     let manifest = toml::from_str::<toml::Table>(&text).ok()?;
@@ -2054,6 +2056,36 @@ mod tests {
         assert!(stale_install_rules(home).is_empty());
         // Fixed: the rule allows again.
         manifest(home, "git", "[tools.status]\nread_only = true\n");
+        let status = Rule::Tool("mcp__h7__git_status".into());
+        assert_eq!(config_allow(home).0, vec![status]);
+    }
+
+    // A plugin folder linked elsewhere whose target is briefly missing
+    // allows nothing, but its rule is kept.
+    #[test]
+    fn a_dangling_plugin_link_keeps_its_install_rules() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        fs::write(
+            home.join("config.toml"),
+            "[approvals]\nallow = [{ rule = \"mcp__h7__git_status\", by = \"install:git\" }]\n",
+        )
+        .unwrap();
+        fs::create_dir_all(home.join("scripts")).unwrap();
+        let link = home.join("scripts").join("git");
+        let target = home.join("elsewhere");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        #[cfg(windows)]
+        if std::os::windows::fs::symlink_dir(&target, &link).is_err() {
+            return; // No symlink privilege on this machine.
+        }
+        assert_eq!(config_allow(home), (vec![], vec![]));
+        assert!(stale_install_rules(home).is_empty());
+        // The target is back: the rule allows again.
+        fs::create_dir_all(&target).unwrap();
+        let text = "schema = 2\nname = \"git\"\n[tools.status]\nread_only = true\n";
+        fs::write(target.join("plugin.toml"), text).unwrap();
         let status = Rule::Tool("mcp__h7__git_status".into());
         assert_eq!(config_allow(home).0, vec![status]);
     }
