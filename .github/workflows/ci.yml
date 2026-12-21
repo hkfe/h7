@@ -684,7 +684,12 @@ jobs:
     env:
       PYTHONDONTWRITEBYTECODE: "1"
     steps:
+      # Depth 2: the checked-out merge commit's first parent is the base it
+      # was built on, so a re-run compares against that base, not the
+      # branch's current tip.
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -692,13 +697,7 @@ jobs:
         run: python devtools/apigen/gen.py --check
       - name: Per-service semver against the base branch
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
-        env:
-          BASE: ${{ github.event_name == 'pull_request' && github.base_ref || github.event.merge_group.base_ref }}
-        run: |
-          set -euo pipefail
-          base="${BASE#refs/heads/}"
-          git fetch --no-tags --depth=1 origin "+refs/heads/$base:refs/remotes/origin/$base"
-          python devtools/apigen/gen.py semver --base "origin/$base"
+        run: python devtools/apigen/gen.py semver --base HEAD^1
 
   # The release archives for every target (build.yml): on pull requests only
   # when a build input changed or it is labelled `build` or `preview`

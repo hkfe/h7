@@ -62,11 +62,11 @@ GROUPS = {
     # Plugins are tested from Rust (h7-lua, h7-server's registry test), the
     # server reads tools/h7pkg (pkg.rs), and h7-protocol checks the TUI's
     # generated protocol.ts.
-    # apis/: h7-api's method-set test reads it (APIS_FEEDS).
+    # apis/: h7-api's method-set test reads it (design spec 12.4).
     "rust": RUST_INPUTS + ["plugin-registry/*", "tools/h7pkg/*", "clients/tui/src/protocol.ts", "qa/fixtures/*", "apis/*"],
     # The TUI, and the protocol it is generated from (ts-rs).
     # The snapshot corpus: the TUI's `.snap` writer must read and write it.
-    # apis/ui: the generated components.ts (APIS_FEEDS).
+    # apis/ui: the generated components.ts (design spec 12.4).
     "tui": ["clients/tui/*", "protocol/rust/*", "tui/*", "devtools/h7-snap/tests/corpus/*", "apis/*"],
     # The TUI against the real server: any server or TUI code. The server is
     # every crate (they are all its dependencies or fake-claude), and it
@@ -139,7 +139,7 @@ GROUPS = {
     # fake-claude, the scenarios, and the default plugins the server seeds.
     "qa": RUST_INPUTS + ["plugin-registry/*"],
     # registry.py checks schema-2 manifests with h7-manifest and reads the plugin API version.
-    # apis/: the manifest's service list is generated from it (APIS_FEEDS).
+    # apis/: the manifest's service list is generated from it (design spec 12.4).
     "index": [
         "plugin-registry/*", "scripts/registry.py", "tools/h7pkg/*",
         "server/h7-manifest/*", "server/h7-lua/src/api_version.rs", "apis/*",

@@ -108,9 +108,12 @@ class ZoneTest(unittest.TestCase):
         self.assertEqual(check.zone_of("apis/tasks/Tasks.d.luau"), "apis")
 
     def test_an_apis_crate_is_refused(self):
-        # apis/ is data: no zone may depend on it, and it uses nothing.
+        # apis/ is data: it uses nothing, and rule A1 refuses a crate in it.
         self.assertEqual(check.MAY_USE["apis"], ())
-        self.assertNotIn("apis", [z for allowed in check.MAY_USE.values() if allowed for z in allowed])
+        with tempfile.TemporaryDirectory() as root:
+            problems = check.apis_problems(Path(root), ["apis/x/Cargo.toml"])
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn(": A1:", problems[0])
 
     def test_the_apis_root_is_a_public_path(self):
         # `h7 plugin check` and the registry read it.
