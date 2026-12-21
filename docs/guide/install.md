@@ -1,7 +1,7 @@
 ---
 title: Install
 order: 1
-description: Install H7 from a release or from source, on Linux, macOS or Windows.
+description: Install H7 with the install script, a package manager, a release archive or from source, on Linux, macOS or Windows.
 ---
 
 H7 needs Claude Code (`claude`) installed and signed in: it runs the real CLI underneath. Installing and updating also need Python 3.9 or newer.
@@ -50,6 +50,22 @@ On Windows, pass them like this:
 With no terminal to ask on, the script takes the defaults; `NO_COLOR` turns the colors off. [Read the scripts](https://github.com/hkfe/h7/tree/staging/packaging/install).
 
 The uninstall asks first (not with `--yes`), then stops `h7-server`, removes the folder, chats, settings and plugins included, and takes its `bin` off your `PATH`. It removes only a folder that holds an H7 install.
+
+## With a package manager
+
+| Where | Command |
+| --- | --- |
+| Homebrew (macOS, Linux) | `brew tap hkfe/h7 https://github.com/hkfe/h7`, then `brew install hkfe/h7/h7` |
+| Scoop (Windows) | `scoop install https://raw.githubusercontent.com/hkfe/h7/staging/packaging/scoop/h7.json` |
+| winget (Windows) | `winget install hkfe.H7` |
+| Debian, Ubuntu | `sudo apt install ./h7_<version>_amd64.deb` |
+| Docker (server only) | `docker pull ghcr.io/hkfe/h7-server` |
+
+- **winget** works once [the first manifest](https://github.com/microsoft/winget-pkgs/pull/511578) is merged into microsoft/winget-pkgs.
+- **.deb**: download `h7_<version>_amd64.deb` (or `_arm64.deb`) from the [latest release](https://github.com/hkfe/h7/releases/latest) first.
+- **Docker**: the image runs `h7-server` alone, with no TUI; see [docs/docker.md](https://github.com/hkfe/h7/blob/staging/docs/docker.md).
+
+A packaged H7 updates with its package manager: `h7 update` names the command to run. Where each recipe lives and how releases publish them: [docs/packages.md](https://github.com/hkfe/h7/blob/staging/docs/packages.md).
 
 ## From a release archive
 

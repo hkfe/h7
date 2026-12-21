@@ -73,7 +73,7 @@
         <p>Underneath, H7 starts the <code>claude</code> CLI you have installed and signed in. Your settings,
           <code>CLAUDE.md</code>, MCP servers, slash commands and skills apply. A folder that brings its own <code>.claude/settings.json</code>,
           <code>.claude/settings.local.json</code> or <code>.mcp.json</code> gets only your user settings, and no MCP servers, until you trust it.</p>
-        <p>It keeps no copy of your chats. It lists Claude Code&rsquo;s own sessions, so <code>h7 --resume</code> opens
+        <p>It keeps no copy of your chats, unless you let <code>/search</code> index them (<code>/search purge</code> deletes the index). It lists Claude Code&rsquo;s own sessions, so <code>h7 --resume</code> opens
           any Claude Code chat, and Claude Code&rsquo;s <code>/resume</code> sees H7&rsquo;s. There is nothing to migrate,
           and nothing to undo if you stop using it.</p>
         <dl class="commands">

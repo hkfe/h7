@@ -32,6 +32,15 @@ H7's own look and its everyday tools are seventeen plugins, marked `default = tr
 
 H7 never overwrites your edits: a new H7 updates only the defaults you have not changed. `h7 plugin remove saver` removes one for good; `h7 plugin reset-defaults [name...]` brings removed or outdated ones back (`--force` replaces your edits too).
 
+## Search and its index
+
+`/search <words>` finds any Claude chat on this computer, in any folder: all words must match, the last as a prefix, and enter opens the chat. To do that it needs an index, so this is the one default plugin that keeps a copy of your chats:
+
+- The first `/search` asks whether it may read your chats (the `history` permission below). Until you allow it, nothing is indexed.
+- Once allowed, it builds a full-text index of every Claude Code chat in `<h7-home>/index/chats.sqlite` (`~/.h7/index/` by default), keeping up to 16 KB of each message's text. Nothing is sent anywhere.
+- It keeps the index up to date in the background, every five minutes (`every_s` under `[plugins.search]` in `config.toml`).
+- `/search purge` deletes the index and stops keeping it. The next `/search` builds it again.
+
 ## The registry
 
 More plugins live in [`plugin-registry/`](https://github.com/hkfe/h7/tree/staging/plugin-registry). Install them from the shell, or from inside H7 with `/plugin`:
