@@ -141,6 +141,7 @@ pub(crate) struct Trip {
 impl Gate {
     /// Installs the interrupt on `lua`.
     pub fn install(gate: &Rc<Gate>, lua: &mlua::Lua) {
+        lua.set_app_data(Rc::clone(gate));
         let gate = Rc::clone(gate);
         lua.set_interrupt(move |lua| {
             gate.check(lua)?;
@@ -163,6 +164,17 @@ impl Gate {
             "took longer than {} ms",
             self.budget.get().as_millis()
         )))
+    }
+
+    /// Whether the entry in progress ran past its deadline.
+    pub fn tripped(&self) -> bool {
+        self.tripped.get()
+    }
+
+    /// Whether the entry in progress on `lua` ran past its deadline.
+    pub fn tripped_on(lua: &mlua::Lua) -> bool {
+        lua.app_data_ref::<Rc<Gate>>()
+            .is_some_and(|gate| gate.tripped())
     }
 
     /// Starts an entry with `budget`. An entry inside another keeps the

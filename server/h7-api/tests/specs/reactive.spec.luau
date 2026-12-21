@@ -161,6 +161,33 @@ describe("Computed", function()
 		expect(cleaned).toEqual({ 1, 2 })
 	end)
 
+	it("lets a cleanup set a value when another Computed pulled it up to date", function()
+		local scope = h7.Root:Inner()
+		local a = scope:Value(1)
+		local log = scope:Value(0)
+		local inner
+		-- outer is older, so the flush runs it first and its use() runs inner.
+		local outer = scope:Computed(function(use)
+			local x = use(a)
+			if inner then
+				x += use(inner)
+			end
+			return x
+		end)
+		inner = scope:Computed(function(use, s)
+			local x = use(a)
+			s:Cleanup(function()
+				log:Set(x)
+			end)
+			return x
+		end)
+		a:Set(2)
+		idle()
+		expect(outer:Get()).toBe(4)
+		expect(log:Get()).toBe(1)
+		scope:Destroy()
+	end)
+
 	it("keeps its last value when it errors", function()
 		local scope = h7.Root:Inner()
 		local a = scope:Value(1)

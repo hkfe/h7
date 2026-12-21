@@ -237,7 +237,9 @@ impl Vm {
         let oom = Rc::clone(&self.oom);
         let result = catch_unwind(AssertUnwindSafe(|| {
             let out = Vm::checked(lua, reactive::begin(lua)).and_then(|()| f(lua));
-            if oom.get() || matches!(&out, Err(err) if out_of_memory(err)) {
+            // After an overrun every run would fail: the marks stay for
+            // the next entry's flush.
+            if oom.get() || gate.tripped() || matches!(&out, Err(err) if out_of_memory(err)) {
                 return out;
             }
             let flushed = Vm::checked(lua, reactive::flush(lua));

@@ -88,6 +88,51 @@ fn an_error_while_flushing_is_the_entry_fault() {
 }
 
 #[test]
+fn an_overrun_before_the_flush_leaves_the_marks_for_the_next_entry() {
+    let mut vm = vm();
+    exec(
+        &mut vm,
+        r#"
+        a = h7.Root:Value(1)
+        c = h7.Root:Computed(function(use) return use(a) * 2 end)
+        "#,
+    )
+    .unwrap();
+    let fault = exec(&mut vm, "a:Set(2) while true do end").unwrap_err();
+    assert!(matches!(fault, Fault::Timeout { .. }), "{fault:?}");
+    assert_eq!(eval::<i64>(&mut vm, "return c:Get()"), 4);
+}
+
+#[test]
+fn an_overrun_while_flushing_leaves_no_value_stale() {
+    let mut vm = vm();
+    exec(
+        &mut vm,
+        r#"
+        spin = false
+        fired = 0
+        a = h7.Root:Value(1)
+        slow = h7.Root:Computed(function(use)
+            local x = use(a)
+            while spin do end
+            return x
+        end)
+        after = h7.Root:Computed(function(use) return use(a) * 10 end)
+        after.Changed:Connect(function() fired += 1 end)
+        "#,
+    )
+    .unwrap();
+    let fault = exec(&mut vm, "spin = true a:Set(2)").unwrap_err();
+    assert!(matches!(fault, Fault::Timeout { .. }), "{fault:?}");
+    // The next entry's flush brings both up to date and fires Changed.
+    exec(&mut vm, "spin = false").unwrap();
+    assert!(vm.deliver().is_empty());
+    assert_eq!(eval::<i64>(&mut vm, "return slow:Get()"), 2);
+    assert_eq!(eval::<i64>(&mut vm, "return after:Get()"), 20);
+    assert_eq!(eval::<i64>(&mut vm, "return fired"), 1);
+}
+
+#[test]
 fn a_core_value_is_shared_by_every_vm_through_a_proxy() {
     let core = CoreValue::new(json!({"state": "idle", "n": 1}));
     let mut vms = [vm(), vm()];
