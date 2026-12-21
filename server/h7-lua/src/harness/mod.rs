@@ -29,10 +29,9 @@ const SPEC: &str = include_str!("spec.luau");
 const FAKE: &str = include_str!("fake.luau");
 const RENDER: &str = include_str!("render.luau");
 
-/// The whole run's limit, as registry CI applies it (spec §14.2).
-const RUN_LIMIT: Duration = Duration::from_secs(120);
 const MEMORY_LIMIT: usize = 512 * 1024 * 1024;
 const TIME_LIMIT: &str = "test exceeded the time limit";
+const RUN_TIME_LIMIT: &str = "the run exceeded its time limit";
 
 /// How `h7 plugin test` runs.
 #[derive(Debug, Clone)]
@@ -43,6 +42,9 @@ pub struct Options {
     pub filter: Option<String>,
     /// One case's limit, in milliseconds (loading a spec has the same).
     pub case_ms: u64,
+    /// The whole run's limit, in milliseconds: 120 s, as registry CI
+    /// applies it (spec §14.2). No case or spec load runs past it.
+    pub run_ms: u64,
 }
 
 impl Default for Options {
@@ -51,6 +53,7 @@ impl Default for Options {
             update: false,
             filter: None,
             case_ms: 10_000,
+            run_ms: 120_000,
         }
     }
 }
@@ -78,29 +81,74 @@ pub fn run(dir: &Path, options: &Options) -> Result<Vec<TestResult>, String> {
     let manifest: toml::Table = text
         .parse()
         .map_err(|e| format!("{}: {e}", manifest_path.display()))?;
-    let specs = spec_files(&dir.join("tests"))?;
+    let root = fs::canonicalize(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let specs = spec_files(&root)?;
     if specs.is_empty() {
         return Err(format!(
             "no *.spec.luau files in {}",
             dir.join("tests").display()
         ));
     }
-    let started = Instant::now();
+    let run_end = Instant::now() + Duration::from_millis(options.run_ms);
     let mut results = Vec::new();
     for spec in specs {
-        let mut file = Spec::new(dir, &spec, &manifest, options)?;
-        results.extend(file.run(started)?);
+        if Instant::now() >= run_end {
+            results.push(not_run(spec, options));
+            continue;
+        }
+        let ran = Spec::new(&root, &spec, &manifest, options, run_end).and_then(|mut f| f.run());
+        match ran {
+            Ok(ran) => results.extend(ran),
+            // A load the run limit cut short is not the spec's fault.
+            Err(_) if Instant::now() >= run_end => results.push(not_run(spec, options)),
+            Err(e) => return Err(e),
+        }
     }
     Ok(results)
 }
 
-fn spec_files(dir: &Path) -> Result<Vec<String>, String> {
+fn not_run(name: String, options: &Options) -> TestResult {
+    TestResult {
+        name,
+        ok: false,
+        message: Some(format!(
+            "not run: the run exceeded {} s",
+            options.run_ms as f64 / 1000.0
+        )),
+    }
+}
+
+/// `path` with links resolved, if it is inside the plugin folder `root`
+/// (itself canonical).
+fn inside(root: &Path, path: &Path) -> Result<PathBuf, String> {
+    let real = fs::canonicalize(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if real.starts_with(root) {
+        Ok(real)
+    } else {
+        Err(format!("{} is outside the plugin folder", path.display()))
+    }
+}
+
+/// The time limit a case or load gets now: its own, cut short by the run's.
+fn limit(case_ms: u64, run_end: Instant) -> (Instant, &'static str) {
+    let case_end = Instant::now() + Duration::from_millis(case_ms);
+    if case_end < run_end {
+        (case_end, TIME_LIMIT)
+    } else {
+        (run_end, RUN_TIME_LIMIT)
+    }
+}
+
+fn spec_files(root: &Path) -> Result<Vec<String>, String> {
+    let dir = inside(root, &root.join("tests"))?;
     let read_error = |e| format!("{}: {e}", dir.display());
     let mut specs = Vec::new();
-    for entry in fs::read_dir(dir).map_err(read_error)? {
+    for entry in fs::read_dir(&dir).map_err(read_error)? {
         let entry = entry.map_err(read_error)?;
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name.ends_with(".spec.luau") && entry.path().is_file() {
+        if name.ends_with(".spec.luau")
+            && inside(root, &entry.path()).is_ok_and(|path| path.is_file())
+        {
             specs.push(name);
         }
     }
@@ -113,7 +161,8 @@ struct Spec<'a> {
     lua: Lua,
     name: &'a str,
     options: &'a Options,
-    deadline: Rc<Cell<Option<Instant>>>,
+    run_end: Instant,
+    deadline: Rc<Cell<Option<(Instant, &'static str)>>>,
     runner: Table,
 }
 
@@ -123,44 +172,54 @@ impl<'a> Spec<'a> {
         name: &'a str,
         manifest: &toml::Table,
         options: &'a Options,
+        run_end: Instant,
     ) -> Result<Self, String> {
         let fail = |e: mlua::Error| format!("{name}: {}", first_line(&e));
         let lua = Lua::new();
         lua.set_memory_limit(MEMORY_LIMIT).map_err(fail)?;
         let globals = crate::env::sandbox(&lua).map_err(fail)?;
-        let deadline: Rc<Cell<Option<Instant>>> = Rc::new(Cell::new(None));
+        let deadline: Rc<Cell<Option<(Instant, &'static str)>>> = Rc::new(Cell::new(None));
         let due = Rc::clone(&deadline);
-        lua.set_interrupt(move |_| {
-            if due.get().is_some_and(|d| Instant::now() >= d) {
-                return Err(mlua::Error::runtime(TIME_LIMIT));
-            }
-            Ok(VmState::Continue)
+        lua.set_interrupt(move |_| match due.get() {
+            Some((at, why)) if Instant::now() >= at => Err(mlua::Error::runtime(why)),
+            _ => Ok(VmState::Continue),
         });
-        let native = native(&lua, root, name, options).map_err(fail)?;
-        let manifest = lua.to_value(manifest).map_err(fail)?;
-        let render: Table = chunk(&lua, RENDER, "render", &globals)
-            .and_then(|f| f.call(()))
-            .map_err(fail)?;
-        let fake: Table = chunk(&lua, FAKE, "fake", &globals)
-            .and_then(|f| f.call((native.clone(), manifest, render, globals.clone())))
-            .map_err(fail)?;
-        let runner: Table = chunk(&lua, SPEC, "spec", &globals)
-            .and_then(|f| f.call((native, fake, globals, name)))
-            .map_err(fail)?;
+        // Building the fake runs Luau too, so it is under the limit.
+        deadline.set(Some(limit(options.case_ms, run_end)));
+        let built = Self::build(&lua, root, name, manifest, options, &globals);
+        deadline.set(None);
+        let runner = built.map_err(fail)?;
         Ok(Spec {
             lua,
             name,
             options,
+            run_end,
             deadline,
             runner,
         })
     }
 
-    fn run(&mut self, started: Instant) -> Result<Vec<TestResult>, String> {
+    fn build(
+        lua: &Lua,
+        root: &Path,
+        name: &str,
+        manifest: &toml::Table,
+        options: &Options,
+        globals: &Table,
+    ) -> mlua::Result<Table> {
+        let native = native(lua, root, name, options)?;
+        let manifest = lua.to_value(manifest)?;
+        let render: Table = chunk(lua, RENDER, "render", globals)?.call(())?;
+        let fake: Table =
+            chunk(lua, FAKE, "fake", globals)?.call((native.clone(), manifest, render, globals))?;
+        chunk(lua, SPEC, "spec", globals)?.call((native, fake, globals, name))
+    }
+
+    fn run(&mut self) -> Result<Vec<TestResult>, String> {
         let name = self.name;
-        let limit = Duration::from_millis(self.options.case_ms);
+        let case_ms = self.options.case_ms;
         let load: Function = self.runner.get("load").map_err(|e| first_line(&e))?;
-        self.deadline.set(Some(Instant::now() + limit));
+        self.deadline.set(Some(limit(case_ms, self.run_end)));
         let loaded = load.call::<()>(());
         self.deadline.set(None);
         loaded.map_err(|e| format!("{name}: {}", first_line(&e)))?;
@@ -173,18 +232,11 @@ impl<'a> Spec<'a> {
         let mut results = Vec::new();
         for (i, case) in cases.into_iter().enumerate() {
             let full = format!("{name} > {case}");
-            if started.elapsed() >= RUN_LIMIT {
-                results.push(TestResult {
-                    name: full,
-                    ok: false,
-                    message: Some(format!(
-                        "not run: the run exceeded {} s",
-                        RUN_LIMIT.as_secs()
-                    )),
-                });
+            if Instant::now() >= self.run_end {
+                results.push(not_run(full, self.options));
                 continue;
             }
-            self.deadline.set(Some(Instant::now() + limit));
+            self.deadline.set(Some(limit(case_ms, self.run_end)));
             let outcome = run_case.call::<Option<String>>(i + 1);
             self.deadline.set(None);
             let message = match outcome {
@@ -214,6 +266,9 @@ fn chunk(lua: &Lua, code: &str, name: &str, globals: &Table) -> mlua::Result<Fun
 fn native(lua: &Lua, root: &Path, spec: &str, options: &Options) -> mlua::Result<Table> {
     let native = lua.create_table()?;
     let base = root.to_path_buf();
+    let outside = |request: &str, path: &str, e: String| {
+        mlua::Error::runtime(format!("cannot require {request:?} ({path}): {e}"))
+    };
     native.set(
         "load",
         lua.create_function(move |lua, (from, request, env): (String, String, Table)| {
@@ -222,10 +277,9 @@ fn native(lua: &Lua, root: &Path, spec: &str, options: &Options) -> mlua::Result
                     "cannot require {request:?}: a module must be a .luau file inside the plugin"
                 ))
             })?;
-            let file = base.join(&path);
-            let code = fs::read_to_string(&file).map_err(|e| {
-                mlua::Error::runtime(format!("cannot require {request:?} ({path}): {e}"))
-            })?;
+            let file = inside(&base, &base.join(&path)).map_err(|e| outside(&request, &path, e))?;
+            let code =
+                fs::read_to_string(&file).map_err(|e| outside(&request, &path, e.to_string()))?;
             let code = code.strip_prefix('\u{feff}').unwrap_or(&code).to_string();
             let f = lua
                 .load(code)
@@ -243,7 +297,7 @@ fn native(lua: &Lua, root: &Path, spec: &str, options: &Options) -> mlua::Result
             lua.to_value(&value)
         })?,
     )?;
-    let snapshots = root.join("tests").join("snapshots");
+    let snapshots = root.to_path_buf();
     let stem = spec.strip_suffix(".spec.luau").unwrap_or(spec).to_string();
     let update = options.update;
     native.set(
@@ -279,21 +333,38 @@ fn resolve(from: &str, request: &str) -> Option<String> {
     Some(parts.join("/"))
 }
 
-/// Compare `text` with `<stem>.<name>.txt`, or write it with `update`.
-fn snapshot(dir: &Path, stem: &str, name: &str, text: &str, update: bool) -> Result<(), String> {
+/// Compare `text` with `tests/snapshots/<stem>.<name>.txt` of the plugin
+/// at `root`, or write it with `update`.
+fn snapshot(root: &Path, stem: &str, name: &str, text: &str, update: bool) -> Result<(), String> {
     let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ' ');
     if name.is_empty() || name.starts_with('.') || !name.chars().all(plain) {
         return Err(format!(
             "snapshot name {name:?}: use letters, digits, spaces, '-', '_' and '.'"
         ));
     }
+    let dir = root.join("tests").join("snapshots");
     let file: PathBuf = dir.join(format!("{stem}.{name}.txt"));
     let want = format!("{}\n", text.trim_end_matches('\n'));
-    if update {
-        fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        return fs::write(&file, want).map_err(|e| format!("{}: {e}", file.display()));
-    }
     let shown = format!("tests/snapshots/{stem}.{name}.txt");
+    if update {
+        fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let dir = inside(root, &dir)?;
+        let file = dir.join(format!("{stem}.{name}.txt"));
+        // A link, even a broken one, could point out of the plugin.
+        if fs::symlink_metadata(&file).is_ok() {
+            inside(root, &file)?;
+        }
+        return fs::write(&file, want).map_err(|e| format!("{shown}: {e}"));
+    }
+    let file = match inside(root, &file) {
+        Ok(file) => file,
+        Err(_) if fs::symlink_metadata(&file).is_err() => {
+            return Err(format!(
+                "no snapshot {shown}: run h7 plugin test --update to write it"
+            ));
+        }
+        Err(e) => return Err(e),
+    };
     let have = match fs::read_to_string(&file) {
         Ok(have) => have.replace("\r\n", "\n"),
         Err(_) => {

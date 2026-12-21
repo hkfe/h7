@@ -128,7 +128,7 @@ end
 -- The scheduler: tasks are coroutines; timers run on the fake clock.
 
 local function newScheduler()
-	local s = { ready = {}, timers = {}, now = 0, seq = 0, errors = {} }
+	local s = { ready = {}, timers = {}, now = 0, seq = 0, errors = {}, failures = {} }
 
 	function s.spawn(fn, ...)
 		local co = coroutine.create(fn)
@@ -159,9 +159,17 @@ local function newScheduler()
 		end
 	end
 
-	--- Drain, then raise the first error a task hit.
+	--- Drain, then raise the first error a task hit. A failed Spawn counts
+	--- only if nothing awaited it or took it with Then.
 	function s.settle()
 		s.drain()
+		for _, f in s.failures do
+			if not f._observed then
+				local err = f._err
+				table.insert(s.errors, tostring(err.code) .. ": " .. tostring(err.message))
+			end
+		end
+		s.failures = {}
 		if #s.errors > 0 then
 			local first = s.errors[1]
 			s.errors = {}
@@ -179,15 +187,25 @@ local function newScheduler()
 	function s.advance(ms: number)
 		assert(type(ms) == "number" and ms >= 0, "Advance needs a number of milliseconds")
 		local target = s.now + ms
-		for _ = 1, 1000000 do
+		local fired = 0
+		while true do
 			local best
+			local live = {}
 			for _, t in s.timers do
-				if t.live and t.due <= target and (not best or t.due < best.due or (t.due == best.due and t.seq < best.seq)) then
-					best = t
+				if t.live then
+					table.insert(live, t)
+					if t.due <= target and (not best or t.due < best.due or (t.due == best.due and t.seq < best.seq)) then
+						best = t
+					end
 				end
 			end
+			s.timers = live
 			if not best then
 				break
+			end
+			fired += 1
+			if fired > 100000 then
+				error("Advance fired 100000 timers and is not done: does a timer re-arm itself at 0 ms?", 3)
 			end
 			s.now = best.due
 			if best.every then
@@ -201,13 +219,6 @@ local function newScheduler()
 			s.drain()
 		end
 		s.now = target
-		local live = {}
-		for _, t in s.timers do
-			if t.live then
-				table.insert(live, t)
-			end
-		end
-		s.timers = live
 		s.settle()
 	end
 
@@ -260,6 +271,7 @@ function Future:_settle(value, err, state: string?)
 end
 
 function Future:Await()
+	self._observed = true
 	if self._state == "pending" then
 		if not coroutine.isyieldable() then
 			error("h7/not_in_task: Await yields, so call it in a handler, a command or Tasks:Spawn", 2)
@@ -271,6 +283,7 @@ function Future:Await()
 end
 
 function Future:Then(fn)
+	self._observed = true
 	if self._state == "pending" then
 		table.insert(self._thens, fn)
 	else
@@ -551,6 +564,68 @@ local function recordKey(decl, target): string
 	return chatKey(target)
 end
 
+--- Why `value` does not match a store schema (spec 8.2), or nil. A type
+--- is "string", "number", "boolean", "any", "<type>[]", "<type>?" or a
+--- table of fields. A store with no schema takes anything.
+local function schemaProblem(schema, value, where: string): string?
+	if schema == nil then
+		return nil
+	end
+	if type(schema) == "table" then
+		if type(value) ~= "table" then
+			return where .. " should be a table, got " .. typeof(value)
+		end
+		for field, t in schema do
+			local problem = schemaProblem(t, value[field], where .. "." .. tostring(field))
+			if problem then
+				return problem
+			end
+		end
+		for field in value do
+			if schema[field] == nil then
+				return where .. "." .. tostring(field) .. " is not in the schema"
+			end
+		end
+		return nil
+	end
+	local t = tostring(schema)
+	if string.sub(t, -1) == "?" then
+		return if value == nil then nil else schemaProblem(string.sub(t, 1, -2), value, where)
+	end
+	if value == nil then
+		return where .. " is missing (" .. t .. ")"
+	end
+	if string.sub(t, -2) == "[]" then
+		if type(value) ~= "table" then
+			return where .. " should be a list, got " .. typeof(value)
+		end
+		local n = 0
+		for _ in value do
+			n += 1
+		end
+		if n ~= #value then
+			return where .. " should be a list"
+		end
+		for i, item in value do
+			local problem = schemaProblem(string.sub(t, 1, -3), item, where .. "[" .. i .. "]")
+			if problem then
+				return problem
+			end
+		end
+		return nil
+	end
+	if t == "any" then
+		return nil
+	end
+	if t ~= "string" and t ~= "number" and t ~= "boolean" then
+		return where .. " has an unknown schema type " .. t
+	end
+	if type(value) ~= t then
+		return where .. " should be a " .. t .. ", got " .. typeof(value)
+	end
+	return nil
+end
+
 -- One loaded plugin: its services, handlers, timers and registrations.
 local function newInstance(h)
 	local sched = h._sched
@@ -735,62 +810,102 @@ local function newInstance(h)
 	end
 
 	function build.Storage()
-		local function keyed(name, record)
+		-- A store's data: key -> value, or for a folder or thread store
+		-- target -> key -> value. A record keeps target -> value.
+		local function keyed(name, record, target)
 			local decl = storeDecl(name)
-			local function key(target)
-				return if record then recordKey(decl, target) else tostring(target)
+			local scoped = decl.scope == "folder" or decl.scope == "thread"
+			local function data(write: boolean?)
+				local all = h:_store(name).data
+				if record or not scoped then
+					return all
+				end
+				if target == nil then
+					error("h7/store_scope: store " .. name .. " is a " .. decl.scope .. " store: narrow it with For first", 3)
+				end
+				if write and all[target] == nil then
+					all[target] = {}
+				end
+				return all[target] or {}
+			end
+			local function key(k)
+				return if record then recordKey(decl, k) else tostring(k)
 			end
 			local s = {}
-			function s.Get(_self, target)
-				return copy(h:_store(name).data[key(target)])
+			function s.Get(_self, k)
+				return copy(data()[key(k)])
 			end
-			function s.Set(_self, target, value)
-				h:_store(name).data[key(target)] = copy(value)
-				return true
-			end
-			function s.Update(self, target, fn)
-				local new = fn(self:Get(target))
-				if new == nil then
-					self:Remove(target)
-				else
-					self:Set(target, new)
+			function s.Set(_self, k, value)
+				local where = data(true)
+				local problem = schemaProblem(decl.schema, value, "value")
+				if problem then
+					return false, h7error("h7/store_schema", "store " .. name .. ": " .. problem)
 				end
+				where[key(k)] = copy(value)
 				return true
 			end
-			function s.Remove(_self, target)
-				h:_store(name).data[key(target)] = nil
+			function s.Update(self, k, fn)
+				local new = fn(self:Get(k))
+				if new == nil then
+					self:Remove(k)
+					return true
+				end
+				return self:Set(k, new)
 			end
-			function s.Watch(self, target)
+			function s.Remove(_self, k)
+				local where = data()
+				where[key(k)] = nil
+				if not record and scoped and next(where) == nil then
+					h:_store(name).data[target] = nil
+				end
+			end
+			function s.Watch(self, k)
 				return derived(sched, function()
-					return self:Get(target)
+					return self:Get(k)
 				end)
 			end
-			function s.Keys(_self, prefix)
-				local keys = {}
-				for k in h:_store(name).data do
-					if not prefix or string.sub(k, 1, #prefix) == prefix then
-						table.insert(keys, k)
+			if not record then
+				function s.Keys(_self, prefix)
+					local keys = {}
+					for k in data() do
+						if not prefix or string.sub(k, 1, #prefix) == prefix then
+							table.insert(keys, k)
+						end
 					end
+					table.sort(keys)
+					return keys
 				end
-				table.sort(keys)
-				return keys
+				function s.For(_self, to)
+					if not scoped then
+						error("h7/bad_argument: store " .. name .. " is global; For is for folder and thread stores", 2)
+					end
+					return keyed(name, false, recordKey(decl, to))
+				end
 			end
 			return s
 		end
 		return setmetatable({
 			GetStore = function(_self, name)
-				return keyed(name, false)
+				return keyed(name, false, nil)
 			end,
 			GetRecord = function(_self, name)
-				return keyed(name, true)
+				return keyed(name, true, nil)
 			end,
 			Migrate = function(_self, name, from, fn)
 				local store = h:_store(name)
 				if store.version ~= from then
 					return
 				end
+				local decl = storeDecl(name)
+				local nested = not decl.record and (decl.scope == "folder" or decl.scope == "thread")
 				for k, v in store.data do
-					store.data[k] = copy(fn(copy(v)))
+					if nested then
+						for inner, x in v do
+							v[inner] = copy(fn(copy(x)))
+						end
+					else
+						store.data[k] = copy(fn(copy(v)))
+					end
 				end
 				store.version = from + 1
 			end,
@@ -835,8 +950,9 @@ local function newInstance(h)
 					if ok then
 						f:_settle(value, nil)
 					else
-						f:_settle(nil, h7error("h7/task_failed", tostring(value)))
-						error(value, 0)
+						local err = if type(value) == "table" and value.code then value else h7error("h7/task_failed", tostring(value))
+						f:_settle(nil, err)
+						table.insert(sched.failures, f)
 					end
 				end)
 				return f
@@ -905,8 +1021,7 @@ local function newInstance(h)
 				return problem(code, vars)
 			end,
 			Fail = function(_self, code, vars)
-				local err = problem(code, vars)
-				error(err.code .. ": " .. err.message, 2)
+				error(problem(code, vars))
 			end,
 		}, {
 			__index = function(_, key)

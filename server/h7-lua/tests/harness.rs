@@ -314,3 +314,205 @@ end)
     );
     all_pass(&run(dir.path()));
 }
+
+fn append_manifest(dir: &Path, text: &str) {
+    let path = dir.join("plugin.toml");
+    let old = fs::read_to_string(&path).unwrap();
+    fs::write(&path, format!("{old}\n{text}")).unwrap();
+}
+
+#[test]
+fn the_run_limit_cuts_a_case_and_skips_the_rest() {
+    let dir = plugin(
+        "tasks = \"^2.0\"",
+        "",
+        r#"
+it("spins", function() while true do end end)
+it("after", function() end)
+"#,
+    );
+    fs::write(
+        dir.path().join("tests/z.spec.luau"),
+        "it(\"later\", function() end)\n",
+    )
+    .unwrap();
+    let short = Options {
+        run_ms: 300,
+        ..Options::default()
+    };
+    let started = std::time::Instant::now();
+    let tests = harness::run(dir.path(), &short).unwrap();
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    let got: Vec<_> = tests.iter().map(|t| (t.name.as_str(), t.ok)).collect();
+    assert_eq!(
+        got,
+        [
+            ("probe.spec.luau > spins", false),
+            ("probe.spec.luau > after", false),
+            ("z.spec.luau", false),
+        ]
+    );
+    let message = |i: usize| tests[i].message.as_deref().unwrap();
+    assert!(
+        message(0).contains("the run exceeded its time limit"),
+        "{}",
+        message(0)
+    );
+    assert_eq!(message(1), "not run: the run exceeded 0.3 s");
+    assert_eq!(message(2), "not run: the run exceeded 0.3 s");
+}
+
+#[test]
+fn stores_narrow_by_scope_and_check_their_schema() {
+    let dir = plugin(
+        "storage = \"^2.0\"\nlog = \"^2.0\"",
+        r#"
+local Storage = h7:GetService("Storage")
+local Log = h7:GetService("Log")
+local notes = Storage:GetStore("notes")
+local ok, err = pcall(function() return notes:Get("a") end)
+Log:Info(tostring(ok) .. " " .. tostring(err))
+local mine = notes:For("c1")
+local set = mine:Set("a", { text = "hi", tags = { "x" } })
+local bad, why = mine:Set("b", { text = 1, tags = {} })
+local extra = mine:Set("c", { text = "t", tags = {}, nope = true })
+local list = mine:Set("d", { text = "t", tags = { 1 } })
+Log:Info(table.concat({ tostring(set), tostring(bad), why.code, tostring(extra), tostring(list) }, " "))
+Log:Info(table.concat(mine:Keys(), ","))
+local glob = Storage:GetStore("glob")
+glob:Set("k", 5)
+Log:Info(tostring((pcall(function() return glob:For("c1") end))))
+"#,
+        r#"
+it("narrows, scopes and checks", function()
+    local h = H7Test.new()
+    h:Start()
+    expect(h.Logs[1]):toContain("false")
+    expect(h.Logs[1]):toContain("h7/store_scope")
+    expect(h.Logs[2]):toBe("info: true false h7/store_schema false false")
+    expect(h.Logs[3]):toBe("info: a")
+    expect(h.Logs[4]):toBe("info: false")
+    expect(h:Store("notes")):toEqual({ c1 = { a = { text = "hi", tags = { "x" } } } })
+    expect(h:Store("glob")):toEqual({ k = 5 })
+end)
+"#,
+    );
+    append_manifest(
+        dir.path(),
+        "[storage.stores.notes]\nscope = \"thread\"\nversion = 1\n\
+         schema = { text = \"string\", tags = \"string[]\", n = \"number?\" }\n\n\
+         [storage.stores.glob]\nscope = \"global\"\nversion = 1\n",
+    );
+    all_pass(&run(dir.path()));
+}
+
+#[test]
+fn a_failed_spawn_fails_the_test_once_and_only_if_unhandled() {
+    let dir = plugin(
+        "tasks = \"^2.0\"\nlog = \"^2.0\"\nsessions = \"^2.0\"",
+        r#"
+local Tasks = h7:GetService("Tasks")
+local Log = h7:GetService("Log")
+local Sessions = h7:GetService("Sessions")
+local _, err = Tasks:Spawn(function() error("bad") end):Await()
+Log:Info("handled " .. err.code)
+Sessions.UserSent:Connect(function()
+    Tasks:Spawn(function() error("lost") end)
+end)
+"#,
+        r#"
+it("passes when the plugin handles it", function()
+    local h = H7Test.new()
+    h:Start()
+    expect(h.Logs):toEqual({ "info: handled h7/task_failed" })
+end)
+it("fails when nothing does", function()
+    local h = H7Test.new()
+    local s = h:Session({ Cwd = "/w" })
+    h:Start()
+    expect(function()
+        h:Fire("Sessions.UserSent", s, { Text = "x", From = "user", Attachments = 0 })
+    end):toThrow("h7/task_failed")
+end)
+"#,
+    );
+    all_pass(&run(dir.path()));
+}
+
+#[test]
+fn a_runaway_clock_and_log_fail_raise_errors() {
+    let dir = plugin(
+        "tasks = \"^2.0\"\nlog = \"^2.0\"",
+        r#"
+local Tasks = h7:GetService("Tasks")
+local Log = h7:GetService("Log")
+local function again() Tasks:Delay(0, again) end
+Tasks:Delay(0, again)
+local _, err = pcall(function() Log:Fail("empty", { who = "x" }) end)
+Log:Info(err.code .. " | " .. err.message)
+"#,
+        r#"
+it("stops a timer that re-arms itself", function()
+    local h = H7Test.new()
+    h:Start()
+    expect(h.Logs[1]):toBe("info: probe/empty | nothing for x")
+    expect(function() h.Clock:Advance(1) end):toThrow("100000 timers")
+end)
+"#,
+    );
+    all_pass(&run(dir.path()));
+}
+
+/// A link at `link` to the file `target`, or false where links need rights
+/// the test does not have (Windows without developer mode).
+fn link(target: &Path, link: &Path) -> bool {
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(target, link);
+    #[cfg(windows)]
+    let made = std::os::windows::fs::symlink_file(target, link);
+    made.is_ok()
+}
+
+#[test]
+fn links_out_of_the_plugin_are_refused() {
+    let outside = tempfile::tempdir().unwrap();
+    let secret = outside.path().join("secret.luau");
+    fs::write(&secret, "return 1\n").unwrap();
+    let dir = plugin(
+        "tasks = \"^2.0\"",
+        "",
+        r#"
+it("refuses a linked module", function()
+    expect(function() require("../src/linked") end):toThrow("outside the plugin folder")
+end)
+it("refuses a linked snapshot", function()
+    expect("x"):toMatchSnapshot("s")
+end)
+"#,
+    );
+    if !link(&secret, &dir.path().join("src/linked.luau")) {
+        return;
+    }
+    fs::create_dir_all(dir.path().join("tests/snapshots")).unwrap();
+    let snap = dir.path().join("tests/snapshots/probe.s.txt");
+    assert!(link(&secret, &snap));
+    let tests = run(dir.path());
+    assert!(tests[0].ok, "{:?}", tests[0].message);
+    assert!(!tests[1].ok);
+    assert!(
+        tests[1]
+            .message
+            .as_deref()
+            .unwrap()
+            .contains("outside the plugin folder"),
+        "{:?}",
+        tests[1].message
+    );
+    let update = Options {
+        update: true,
+        ..Options::default()
+    };
+    let tests = harness::run(dir.path(), &update).unwrap();
+    assert!(!tests[1].ok);
+    assert_eq!(fs::read_to_string(&secret).unwrap(), "return 1\n");
+}
