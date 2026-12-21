@@ -10,6 +10,7 @@
     "build": "vite build"
   },
   "dependencies": {
+    "marked": "^18.4.2",
     "solid-js": "^1.9.21"
   },
   "devDependencies": {
