@@ -33,6 +33,7 @@ const DEFAULTS: &[&str] = &[
     "groups",
     "notifications",
     "search",
+    "backend",
 ];
 
 /// Turns H7's bundled plugins off, for tests of scripts alone.

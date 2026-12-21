@@ -1,7 +1,7 @@
 {
   "api": "1.0.0",
   "format": 2,
-  "generated_from": "54d061e75036ca2b960d82191374ce0de56ad67a",
+  "generated_from": "ea14c16171afde659d06cb6247b27d00feb738ec",
   "plugins": {
     "agents": {
       "authors": [
@@ -343,6 +343,48 @@
           "permissions": {
             "model": true
           },
+          "settings": 0,
+          "yanked": null
+        }
+      }
+    },
+    "backend": {
+      "authors": [
+        "h7"
+      ],
+      "default": true,
+      "description": "/backend [id]: carry on in this folder with another coding agent",
+      "keywords": [],
+      "latest": "0.4.0",
+      "license": null,
+      "repository": null,
+      "versions": {
+        "0.4.0": {
+          "builds": [
+            {
+              "commit": null,
+              "files": [
+                "init.luau",
+                "plugin.toml"
+              ],
+              "hash": "01fa3e50c82b9f486b575d5de2ff03691342a1c3714c0672a2f8163ffe25b33b"
+            }
+          ],
+          "conflicts": {},
+          "dependencies": {},
+          "errors": 0,
+          "files": [
+            "init.luau",
+            "plugin.toml"
+          ],
+          "h7": {
+            "api": "^1",
+            "min": "0.4.0"
+          },
+          "lazy": null,
+          "notes": "See H7's changelog.",
+          "optional": {},
+          "permissions": {},
           "settings": 0,
           "yanked": null
         }
