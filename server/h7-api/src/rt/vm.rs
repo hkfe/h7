@@ -125,6 +125,10 @@ impl VmConfig {
 pub enum Fault {
     /// The plugin raised an error; the VM goes on.
     Error(String),
+    /// A task serving another plugin's export call raised an error: the
+    /// call fails and the VM goes on. The caller's input may cause it, so
+    /// it is logged but not counted against the plugin.
+    CallError(String),
     /// The entry ran past its budget; the VM goes on.
     Timeout {
         budget: Duration,
@@ -142,7 +146,7 @@ pub enum Fault {
 impl fmt::Display for Fault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Fault::Error(text) => write!(f, "{text}"),
+            Fault::Error(text) | Fault::CallError(text) => write!(f, "{text}"),
             Fault::Timeout { budget, file } => {
                 write!(f, "took longer than {} ms", budget.as_millis())?;
                 match file {
@@ -159,6 +163,18 @@ impl fmt::Display for Fault {
 
 impl std::error::Error for Fault {}
 
+impl Fault {
+    /// Whether the fault counts against the plugin in its fault book:
+    /// not a failed export call, and not a VM that was already dead.
+    pub fn counts(&self) -> bool {
+        !matches!(self, Fault::CallError(_) | Fault::Dead)
+    }
+}
+
+/// The VM's mark that a call task's slice failed, kept in its app data
+/// for [`Vm::excuse`].
+struct CallMark(Rc<Cell<bool>>);
+
 /// The VM's out-of-memory mark, kept in its app data for [`Vm::checked`].
 struct OomMark(Rc<Cell<bool>>);
 
@@ -169,6 +185,8 @@ pub struct Vm {
     gate: Rc<Gate>,
     /// Set when a guard or [`Vm::checked`] saw an out-of-memory.
     oom: Rc<Cell<bool>>,
+    /// Set by [`Vm::excuse`] in the entry now running.
+    excused: Rc<Cell<bool>>,
     /// `None` once dead.
     lua: Option<Lua>,
     /// Faults of leftover cleanups, for [`Vm::deliver`].
@@ -191,6 +209,8 @@ impl Vm {
         signal::install(&lua).map_err(|err| format!("{name}: {err}"))?;
         Gate::install(&gate, &lua);
         lua.set_app_data(OomMark(Rc::clone(&oom)));
+        let excused = Rc::new(Cell::new(false));
+        lua.set_app_data(CallMark(Rc::clone(&excused)));
         lua.set_memory_limit(heap)
             .map_err(|err| format!("{name}: {err}"))?;
         Ok(Vm {
@@ -198,6 +218,7 @@ impl Vm {
             budgets: config.budgets,
             gate,
             oom,
+            excused,
             lua: Some(lua),
             stray: Vec::new(),
         })
@@ -279,6 +300,8 @@ impl Vm {
             }
         }));
         let trip = armed.and_then(|armed| armed.end());
+        // Only a call entry runs a call task's slices.
+        let excused = self.excused.replace(false) && entry == Entry::Call;
         let fault = match (result, trip) {
             (Err(panic), _) => {
                 let text = (panic.downcast_ref::<&str>().map(|s| s.to_string()))
@@ -294,6 +317,7 @@ impl Vm {
                 budget: trip.budget,
                 file: trip.file,
             },
+            (Ok(Err(err)), None) if excused => Fault::CallError(err.to_string()),
             (Ok(Err(err)), None) => Fault::Error(err.to_string()),
             (Ok(Ok(value)), None) => return Ok(value),
         };
@@ -315,6 +339,15 @@ impl Vm {
             Vm::note(lua, err);
         }
         result
+    }
+
+    /// The mark of the VM that owns `lua`, for a task that serves an
+    /// export call. The task sets it when a slice fails; a call entry
+    /// that then ends with a plain error gives a [`Fault::CallError`].
+    /// Overruns, out-of-memory and panics still count.
+    pub(crate) fn excuse(lua: &Lua) -> Option<Rc<Cell<bool>>> {
+        lua.app_data_ref::<CallMark>()
+            .map(|mark| Rc::clone(&mark.0))
     }
 
     /// Marks the VM that owns `lua` for death if `err` is an

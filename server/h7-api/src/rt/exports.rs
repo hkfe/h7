@@ -42,7 +42,7 @@ use semver::{Version, VersionReq};
 use super::budget::Entry;
 use super::reactive::{self, CoreValue, ReadValue};
 use super::signal::{self, OnError, Signal};
-use super::vm::Vm;
+use super::vm::{Fault, Vm};
 use super::worker::VmHandle;
 use crate::error::{
     CALL_FAILED, CANCELLED, DEP_MISSING, DEP_VERSION, EXPORT_CYCLE, bad_argument, thrown,
@@ -481,8 +481,12 @@ fn serve(
             format!("{provider}.{function}: {fault}"),
         )));
     }
-    // It counts against the provider, as a fault in a later slice does.
-    vm.keep(fault);
+    // An overrun counts against the provider, as in a later slice; a
+    // plain error is the call's (bad input from the caller may cause it).
+    vm.keep(match fault {
+        Fault::Error(text) => Fault::CallError(text),
+        fault => fault,
+    });
 }
 
 fn start(
@@ -515,7 +519,11 @@ fn start(
         })?
     };
     // A slice of the task failed: an error, an overrun, a bad yield.
+    let excuse = Vm::excuse(lua);
     let on_error: OnError = Box::new(move |err| {
+        if let Some(excuse) = &excuse {
+            excuse.set(true);
+        }
         if let Some(reply) = reply.borrow_mut().take() {
             reply.send(Err((CALL_FAILED, format!("{name}: {err}"))));
         }

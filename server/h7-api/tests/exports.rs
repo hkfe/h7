@@ -305,12 +305,13 @@ fn an_error_in_the_provider_fails_the_future() {
     let mut world = World::new();
     let (p, c) = pair(&mut world);
     exec(&c, "p.Boom():Then(function(v, err) failed = err end)").unwrap();
-    // It counts against the provider, as an error after a wait does.
+    // It is the call's error: logged, not counted against the provider.
     let faults = p.deliver().recv_timeout(WAIT).unwrap();
     assert!(
-        matches!(faults.as_slice(), [Fault::Error(e)] if e.contains("it broke")),
+        matches!(faults.as_slice(), [Fault::CallError(e)] if e.contains("it broke")),
         "{faults:?}"
     );
+    assert!(!faults[0].counts());
     world.settle(&c, "return failed ~= nil");
     assert_eq!(text(&c, "return failed.code"), "h7/call_failed");
     assert!(text(&c, "return failed.message").contains("it broke"));
@@ -329,6 +330,7 @@ fn a_call_has_the_call_budget() {
         matches!(faults.as_slice(), [Fault::Timeout { .. }]),
         "{faults:?}"
     );
+    assert!(faults[0].counts());
     world.settle(&c, "return failed ~= nil");
     assert_eq!(text(&c, "return failed.code"), "h7/call_failed");
     assert!(text(&c, "return failed.message").contains("took longer"));
@@ -370,9 +372,38 @@ fn an_error_after_a_wait_counts_as_one_before_it() {
     exec(&p, r#"later("Go")"#).unwrap();
     let faults = p.deliver().recv_timeout(WAIT).unwrap();
     let errors: Vec<bool> = (faults.iter())
-        .map(|fault| matches!(fault, Fault::Error(_)))
+        .map(|fault| matches!(fault, Fault::CallError(_)) && !fault.counts())
         .collect();
     assert_eq!(errors, [true, true], "{faults:?}");
+}
+
+#[test]
+fn failing_calls_do_not_count_against_the_provider() {
+    let mut world = World::new();
+    let (p, c) = pair(&mut world);
+    // Five calls with input the provider throws on, the fault book's limit.
+    exec(
+        &c,
+        r#"
+        failed = 0
+        for _ = 1, 5 do
+            p.Boom():Then(function(v, err) failed += 1 end)
+            p.Double("x"):Then(function(v, err) failed += 1 end)
+        end
+        "#,
+    )
+    .unwrap();
+    let faults = p.deliver().recv_timeout(WAIT).unwrap();
+    assert_eq!(faults.len(), 10, "{faults:?}");
+    let counted: Vec<&Fault> = faults.iter().filter(|fault| fault.counts()).collect();
+    assert!(counted.is_empty(), "{counted:?}");
+    world.settle(&c, "return failed == 10");
+    // An error of the provider's own still counts.
+    let fault = exec(&p, r#"error("its own")"#).unwrap_err();
+    assert!(
+        matches!(&fault, Fault::Error(_)) && fault.counts(),
+        "{fault:?}"
+    );
 }
 
 #[test]
