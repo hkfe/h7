@@ -63,9 +63,16 @@ fn request(tool: &str, input: Value) -> GateRequest {
 }
 
 fn ask(scripts: &mut Scripts, tool: &str, input: Value) -> Verdicts {
+    ask_in(scripts, tool, input, ".")
+}
+
+/// [`ask`] for a thread working in folder `cwd`.
+fn ask_in(scripts: &mut Scripts, tool: &str, input: Value, cwd: &str) -> Verdicts {
     let mut verdicts = Verdicts::default();
     let until = Instant::now() + Duration::from_secs(2);
-    scripts.approvals(&request(tool, input), None, until, &mut verdicts);
+    let mut req = request(tool, input);
+    req.cwd = PathBuf::from(cwd);
+    scripts.approvals(&req, None, until, &mut verdicts);
     verdicts
 }
 
@@ -319,5 +326,68 @@ fn a_bare_file_tool_pattern_matches_every_codex_patch() {
     // A Read pattern does not stop a change.
     let (_temp, mut scripts) = load("[plugins.approvals]\ndeny = [\"Read(**)\"]\n");
     let v = ask(&mut scripts, "Patch", patch(&["/repo/notes"]));
+    assert_eq!(v.answers[0].1, Narrow::Pass);
+}
+
+#[test]
+fn a_codex_patch_path_is_also_matched_from_the_threads_folder() {
+    let (_temp, mut scripts) = load(
+        r#"
+[plugins.approvals]
+deny = ["Edit(/repo/secrets/*)"]
+ask = ["Write(/repo/*.toml)"]
+"#,
+    );
+    let deny = |v: &Verdicts| matches!(v.answers[0].1, Narrow::Deny { .. });
+    // The recorded change's own relative path passes in another folder.
+    let v = ask_in(&mut scripts, "Patch", patch(&["notes"]), "/repo");
+    assert_eq!(v.answers[0].1, Narrow::Pass);
+    // A relative path is read from the thread's folder.
+    let v = ask_in(&mut scripts, "Patch", patch(&["secrets/key"]), "/repo");
+    assert!(deny(&v));
+    let v = ask_in(&mut scripts, "Patch", patch(&["./Cargo.toml"]), "/repo");
+    assert_eq!(v.answers[0].1, Narrow::Ask);
+    // `.` and `..` do not hide a path, relative or full.
+    let v = ask_in(
+        &mut scripts,
+        "Patch",
+        patch(&["src/../secrets/key"]),
+        "/repo",
+    );
+    assert!(deny(&v));
+    let v = ask_in(
+        &mut scripts,
+        "Patch",
+        patch(&["../repo/secrets/key"]),
+        "/repo",
+    );
+    assert!(deny(&v));
+    let v = ask(
+        &mut scripts,
+        "Patch",
+        patch(&["/repo/src/./../secrets//key"]),
+    );
+    assert!(deny(&v));
+    // Backslashes in both the folder and the path.
+    let v = ask_in(&mut scripts, "Patch", patch(&["secrets\\key"]), "C:\\x");
+    assert_eq!(v.answers[0].1, Narrow::Pass);
+    let (_temp, mut scripts) = load("[plugins.approvals]\ndeny = [\"Edit(C:/repo/secrets/*)\"]\n");
+    let v = ask_in(&mut scripts, "Patch", patch(&["secrets\\key"]), "C:\\repo");
+    assert!(deny(&v));
+}
+
+#[test]
+fn a_codex_patch_whose_files_are_unknown_is_asked_about() {
+    let (_temp, mut scripts) = load("[plugins.approvals]\ndeny = [\"Edit(**/.env)\"]\n");
+    let v = ask(&mut scripts, "Patch", json!({"changes": []}));
+    assert_eq!(v.answers[0].1, Narrow::Ask);
+    let v = ask(&mut scripts, "Patch", json!({}));
+    assert_eq!(v.answers[0].1, Narrow::Ask);
+    // Known files that match nothing still pass.
+    let v = ask(&mut scripts, "Patch", patch(&["/repo/notes"]));
+    assert_eq!(v.answers[0].1, Narrow::Pass);
+    // Patterns for other tools leave it alone.
+    let (_temp, mut scripts) = load("[plugins.approvals]\ndeny = [\"Read(**)\"]\n");
+    let v = ask(&mut scripts, "Patch", json!({"changes": []}));
     assert_eq!(v.answers[0].1, Narrow::Pass);
 }

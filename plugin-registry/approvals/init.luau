@@ -18,8 +18,11 @@
 -- NotebookEdit; `\` read as `/` in both, any case on Windows) or the
 -- URL's host (WebFetch, any case). A Codex file change (`Patch`) is
 -- checked against Patch, Edit, MultiEdit and Write patterns, with each
--- file it changes (and any file it moves one to) as a path: it is denied
--- or asked about when any one of them matches. `*` is any run of characters (in a
+-- file it changes (and any file it moves one to) as a path, both as given
+-- and as a full path from the thread's folder with `.` and `..` worked
+-- out: it is denied or asked about when any one of them matches. A change
+-- whose files are not known is asked about when a Patch, Edit, MultiEdit
+-- or Write pattern with a glob is set. `*` is any run of characters (in a
 -- path, within one folder), `**` any run across folders, `?` one
 -- character. A compound command is split at `;`, `&`, `|` and line
 -- breaks even inside quotes: a part may match that is only quoted text,
@@ -128,9 +131,44 @@ local function as_path(file: string): string
   return if windows then string.lower(file) else file
 end
 
+-- `file` (as_path'd) as a full path from `cwd`, with `.`, `..` and
+-- doubled `/` worked out. Nil when it is already that.
+local function resolved(file: string, cwd: any): string?
+  local root, rest = string.match(file, "^(/+)(.*)$")
+  if root == nil then
+    root, rest = string.match(file, "^(%a:/+)(.*)$")
+  end
+  if root == nil then
+    if type(cwd) ~= "string" or cwd == "" then
+      return nil
+    end
+    local base = as_path(cwd)
+    root, rest = string.match(base, "^(/+)(.*)$")
+    if root == nil then
+      root, rest = string.match(base, "^(%a:/+)(.*)$")
+    end
+    if root == nil then
+      return nil
+    end
+    rest = rest .. "/" .. file
+  end
+  local parts = {}
+  for part in string.gmatch(rest, "[^/]+") do
+    if part == ".." then
+      if #parts > 0 then
+        table.remove(parts)
+      end
+    elseif part ~= "." then
+      table.insert(parts, part)
+    end
+  end
+  local full = string.gsub(root, "/+$", "/") .. table.concat(parts, "/")
+  return if full ~= file then full else nil
+end
+
 -- What a call's glob is matched against: commands (a compound one also
 -- part by part), a path, or a host. Empty for any other tool.
-local function subjects(tool: string, input: any): ({ string }, boolean)
+local function subjects(tool: string, input: any, cwd: any): ({ string }, boolean)
   if type(input) ~= "table" then
     return {}, false
   end
@@ -159,7 +197,12 @@ local function subjects(tool: string, input: any): ({ string }, boolean)
           local kind = if type(change.kind) == "table" then change.kind else {}
           for _, file in { change.path or false, kind.move_path or false, kind.movePath or false } do
             if type(file) == "string" then
-              table.insert(all, as_path(file))
+              file = as_path(file)
+              table.insert(all, file)
+              local full = resolved(file, cwd)
+              if full then
+                table.insert(all, full)
+              end
             end
           end
         end
@@ -191,12 +234,15 @@ local function names(want: string, tool: string): boolean
   return glob(want, tool, false)
 end
 
--- The first pattern of `list` the call matches, if any.
-local function matching(list: any, tool: string, input: any): string?
+-- The first pattern of `list` the call matches, if any; else, for a
+-- Codex change whose files are not known, the first glob pattern that
+-- could have matched one of them, as the second value.
+local function matching(list: any, tool: string, input: any, cwd: any): (string?, string?)
   if type(list) ~= "table" then
-    return nil
+    return nil, nil
   end
-  local texts, path = subjects(tool, input)
+  local texts, path = subjects(tool, input, cwd)
+  local unsure = nil
   for _, spec in list do
     if type(spec) == "string" then
       local want, pat = parse(spec)
@@ -214,13 +260,16 @@ local function matching(list: any, tool: string, input: any): string?
         end
         for _, text in texts do
           if glob(pat, text, path) then
-            return spec
+            return spec, nil
           end
+        end
+        if tool == "Patch" and #texts == 0 and unsure == nil then
+          unsure = spec
         end
       end
     end
   end
-  return nil
+  return nil, unsure
 end
 
 -- `offer_scopes`, if set: the known scope names it lists.
@@ -238,13 +287,14 @@ local function scopes(value: any): { string }?
 end
 
 local function decide(req)
-  local denied = matching(h7.config("plugins.approvals.deny"), req.tool, req.input)
+  local denied, unsure = matching(h7.config("plugins.approvals.deny"), req.tool, req.input, req.cwd)
   if denied then
     return { verdict = "deny", reason = "matches " .. denied }
   end
   local offer_scopes = scopes(h7.config("plugins.approvals.offer_scopes"))
   local offer = if offer_scopes then { scopes = offer_scopes } else nil
-  if matching(h7.config("plugins.approvals.ask"), req.tool, req.input) then
+  local asked, unsure_ask = matching(h7.config("plugins.approvals.ask"), req.tool, req.input, req.cwd)
+  if asked or unsure or unsure_ask then
     return { verdict = "ask", offer = offer }
   end
   if offer then
