@@ -6,7 +6,7 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use h7_api::rt::reactive::ReadValue;
 use h7_api::rt::{Budgets, CoreValue, Entry, Fault, Vm, VmConfig, reactive, signal};
@@ -488,7 +488,11 @@ fn the_luau_spec_passes() {
 // its nodes with it. After each step, every live node must read what a
 // plain recomputation of the model gives, no Computed may have run more
 // than once in one entry, and an entry fails exactly when it made a
-// Computed fail.
+// Computed fail and no pcall'd Get in the entry got the error first. A
+// batch of sets may end with such a Get of a random node, so a reader
+// may bring a failing Computed up to date before the flush does. Such a
+// Get may run a Computed again when a cleanup sets what it uses, so the
+// once-per-entry check skips those entries.
 
 #[derive(Clone, Debug)]
 enum Def {
@@ -513,7 +517,10 @@ enum Def {
 
 impl Def {
     fn is_num(&self) -> bool {
-        matches!(self, Def::Num(_) | Def::Sum(..) | Def::Echo(_))
+        matches!(
+            self,
+            Def::Num(_) | Def::Sum(..) | Def::Echo(_) | Def::Cond { .. }
+        )
     }
 }
 
@@ -544,6 +551,8 @@ struct Model {
     alive: Vec<bool>,
     /// The Values the last step changed.
     touched: Vec<usize>,
+    /// The node the last step read with a pcall'd Get after its sets.
+    probe: Option<usize>,
 }
 
 impl Model {
@@ -554,6 +563,7 @@ impl Model {
             parents: vec![None],
             alive: vec![true],
             touched: Vec::new(),
+            probe: None,
         }
     }
 
@@ -566,16 +576,39 @@ impl Model {
         (x >= 0).then_some(x)
     }
 
-    /// Whether the last step made a live Cond run and fail.
+    /// Whether the last step made a live Cond run and fail, with the error
+    /// left for the end of the entry: a Cond the probe uses, maybe through
+    /// others, gives its error to the probe's pcall instead.
     fn fails(&self) -> bool {
+        let caught = self.probe.map(|p| self.uses(p)).unwrap_or_default();
         (0..self.defs.len()).any(|n| match self.defs[n] {
             Def::Cond { gate, x, .. } => {
                 self.node_alive(n)
+                    && !caught.contains(&n)
                     && (self.touched.contains(&gate) || self.touched.contains(&x))
                     && self.cond(gate, x).is_none()
             }
             _ => false,
         })
+    }
+
+    /// `node` and what it uses, maybe through others.
+    fn uses(&self, node: usize) -> HashSet<usize> {
+        let mut seen = HashSet::new();
+        let mut stack = vec![node];
+        while let Some(n) = stack.pop() {
+            if !seen.insert(n) {
+                continue;
+            }
+            match &self.defs[n] {
+                Def::Sum(_, deps) => stack.extend(deps),
+                Def::Map(list, by) => stack.extend([*list, *by]),
+                Def::Cond { gate, x, .. } => stack.extend([*gate, *x]),
+                // An echo uses the mirror, a Value.
+                _ => {}
+            }
+        }
+        seen
     }
 
     /// After a step: each Cond that succeeds keeps its new value.
@@ -676,6 +709,7 @@ fn plan(model: &mut Model, (kind, a, b, k, list): &Step) -> Option<String> {
     let scope = scopes[a % scopes.len()];
     let id = model.defs.len();
     model.touched.clear();
+    model.probe = None;
     match kind % 11 {
         0 => {
             model.defs.push(Def::Num(*k));
@@ -749,6 +783,14 @@ fn plan(model: &mut Model, (kind, a, b, k, list): &Step) -> Option<String> {
                 }
                 model.defs[node] = Def::Num(value);
                 lua.push_str(&format!("nodes[{node}]:Set({value}) "));
+            }
+            if b % 2 == 0 {
+                let readable: Vec<usize> = (0..model.defs.len())
+                    .filter(|&n| model.node_alive(n) && !matches!(model.defs[n], Def::Watch(_)))
+                    .collect();
+                let probe = readable[(b / 101) % readable.len()];
+                model.probe = Some(probe);
+                lua.push_str(&format!("pcall(nodes[{probe}].Get, nodes[{probe}])"));
             }
             Some(lua)
         }
@@ -888,6 +930,9 @@ proptest! {
             for (node, n) in &after {
                 let was = before.get(node).copied().unwrap_or(0);
                 let new = creates && *node == created;
+                if model.probe.is_some() {
+                    continue;
+                }
                 if matches!(model.defs[*node], Def::Sum(..)) {
                     prop_assert!(n - was <= 1, "node {} ran {} times in one entry: {}", node, n - was, lua);
                 } else if !new {

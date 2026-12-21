@@ -19,6 +19,14 @@ fn quick() -> VmConfig {
     VmConfig::new(budgets)
 }
 
+/// [`quick`] with a 2 s budget, for tests that fill the heap: on a slow
+/// runner 100 ms can run out before 16 MiB does.
+fn roomy() -> VmConfig {
+    let mut budgets = Budgets::scaled(2000);
+    budgets.heap = 16 << 20;
+    VmConfig::new(budgets)
+}
+
 fn exec(vm: &VmHandle, source: &str) -> Result<(), Fault> {
     vm.exec(Entry::Event, "init.luau", source)
         .recv_timeout(Duration::from_secs(20))
@@ -68,7 +76,7 @@ fn pcall_cannot_swallow_an_overrun() {
 #[test]
 fn out_of_memory_in_a_kills_only_a() {
     let pool = Pool::new(1);
-    let a = pool.spawn("a", quick()).unwrap();
+    let a = pool.spawn("a", roomy()).unwrap();
     let b = pool.spawn("b", quick()).unwrap();
     exec(&b, "kept = {} for i = 1, 1000 do kept[i] = i end").unwrap();
 
@@ -89,7 +97,7 @@ fn out_of_memory_in_a_kills_only_a() {
 #[test]
 fn out_of_memory_caught_by_pcall_still_kills_the_vm() {
     let pool = Pool::new(1);
-    let a = pool.spawn("a", quick()).unwrap();
+    let a = pool.spawn("a", roomy()).unwrap();
     let fault = exec(
         &a,
         "pcall(function() local t = {} for i = 1, 1e9 do t[i] = string.rep('x', 1024) .. i end end)",
@@ -102,7 +110,7 @@ fn out_of_memory_caught_by_pcall_still_kills_the_vm() {
 #[test]
 fn out_of_memory_through_coroutine_wrap_still_kills_the_vm() {
     let pool = Pool::new(1);
-    let a = pool.spawn("a", quick()).unwrap();
+    let a = pool.spawn("a", roomy()).unwrap();
     // One allocation over the heap: it fails and leaves room to go on,
     // so only the guard can stop the entry.
     let fault = exec(
@@ -118,7 +126,7 @@ fn out_of_memory_through_coroutine_wrap_still_kills_the_vm() {
 #[test]
 fn uncaught_out_of_memory_in_coroutine_wrap_kills_the_vm() {
     let pool = Pool::new(1);
-    let a = pool.spawn("a", quick()).unwrap();
+    let a = pool.spawn("a", roomy()).unwrap();
     let fault = exec(
         &a,
         "coroutine.wrap(function() return string.rep('x', 64 * 1024 * 1024) end)()",
@@ -131,7 +139,7 @@ fn uncaught_out_of_memory_in_coroutine_wrap_kills_the_vm() {
 #[test]
 fn out_of_memory_in_an_xpcall_handler_kills_the_vm() {
     let pool = Pool::new(1);
-    let a = pool.spawn("a", quick()).unwrap();
+    let a = pool.spawn("a", roomy()).unwrap();
     // A plain error, then the handler runs out of memory.
     let fault = exec(
         &a,
@@ -145,7 +153,7 @@ fn out_of_memory_in_an_xpcall_handler_kills_the_vm() {
 #[test]
 fn out_of_memory_kills_the_vm_when_the_host_drops_the_error() {
     let pool = Pool::new(1);
-    let a = pool.spawn("a", quick()).unwrap();
+    let a = pool.spawn("a", roomy()).unwrap();
     let result = a
         .run(Entry::Call, |lua| {
             let _ = lua.load("pcall(string.rep, 'x', 64 * 1024 * 1024)").exec();
@@ -160,7 +168,7 @@ fn out_of_memory_kills_the_vm_when_the_host_drops_the_error() {
 #[test]
 fn out_of_memory_kills_the_vm_when_checked_host_code_drops_it() {
     let pool = Pool::new(1);
-    let a = pool.spawn("a", quick()).unwrap();
+    let a = pool.spawn("a", roomy()).unwrap();
     let result = a
         .run(Entry::Call, |lua| {
             let direct = lua.load("string.rep('x', 64 * 1024 * 1024)").exec();

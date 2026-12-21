@@ -20,7 +20,9 @@
 //! fails, the node keeps its last value and its old inner scope, depends
 //! on what the failed run read as well as on its old dependencies, and the
 //! error goes to whoever asked (the reader, or the entry whose flush ran
-//! it). Cleanups run only once the outermost update has ended, when every
+//! it). A node that `use`s it gets that last value and runs on, so it
+//! comes out the same whether the failing node or the reader ran first;
+//! the error still goes to whoever asked. Cleanups run only once the outermost update has ended, when every
 //! node it ran has its new value, so a cleanup may set values wherever the
 //! cleaning started, and what it marks is brought up to date before the
 //! read or the flush returns. When the entry
@@ -170,6 +172,9 @@ struct Inner {
     /// What a run replaced or dropped, cleaned once no update is in
     /// progress, so a cleanup sees the same rules wherever it runs.
     doomed: VecDeque<Owned>,
+    /// The first error a dependency's run raised while a reader used its
+    /// last value; the outermost update returns it.
+    fault: Option<mlua::Error>,
     /// Each core value's proxy, by the core value's address.
     proxies: HashMap<usize, (NodeId, AnyUserData)>,
     root: ScopeId,
@@ -197,7 +202,11 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
         let Some((graph, id)) = live(lua, &value)? else {
             return Ok(value);
         };
-        read(lua, &graph, id, true)
+        if graph.inner.borrow().frames.is_empty() {
+            return read(lua, &graph, id, true);
+        }
+        update_dep(lua, &graph, id)?;
+        value_of(&graph, id, true)
     })?;
     let cleanup_fn: Function = lua.load(CLEANUP).set_name("=h7").eval()?;
     let root = ScopeState {
@@ -325,6 +334,7 @@ pub fn unload(lua: &Lua) {
         inner.frames.clear();
         inner.depth = 0;
         inner.doomed.clear();
+        inner.fault = None;
         (
             std::mem::take(&mut inner.nodes),
             std::mem::take(&mut inner.scopes),
@@ -447,6 +457,19 @@ fn sync(lua: &Lua, graph: &Rc<Graph>) -> mlua::Result<()> {
 
 // ---- the graph ----------------------------------------------------------
 
+/// A run read its own node, maybe through others. It fails every run on
+/// the way, unlike other errors a reader gets past.
+#[derive(Debug)]
+struct Cycle;
+
+impl std::fmt::Display for Cycle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a Computed depends on itself")
+    }
+}
+
+impl std::error::Error for Cycle {}
+
 fn destroyed() -> mlua::Error {
     mlua::Error::runtime("this value was destroyed with its scope")
 }
@@ -510,6 +533,12 @@ fn scope_gone() -> mlua::Error {
 /// dependency of the run in progress.
 fn read(lua: &Lua, graph: &Rc<Graph>, id: NodeId, track: bool) -> mlua::Result<Value> {
     update(lua, graph, id)?;
+    value_of(graph, id, track)
+}
+
+/// The node's value as it is; `track` records it as a dependency of the
+/// run in progress.
+fn value_of(graph: &Graph, id: NodeId, track: bool) -> mlua::Result<Value> {
     let inner = &mut *graph.inner.borrow_mut();
     let node = inner.nodes.get(&id).ok_or_else(destroyed)?;
     if track
@@ -519,6 +548,25 @@ fn read(lua: &Lua, graph: &Rc<Graph>, id: NodeId, track: bool) -> mlua::Result<V
         frame.push(id);
     }
     Ok(node.value.clone())
+}
+
+/// Brings a dependency up to date for a run in progress. If the
+/// dependency's own run fails it keeps its last value, which the reader
+/// then uses, and the error goes to whoever asked for the outermost
+/// update. So the reader comes out the same whichever of the two ran
+/// first. An overrun or a cycle still fails the reader.
+fn update_dep(lua: &Lua, graph: &Rc<Graph>, id: NodeId) -> mlua::Result<()> {
+    match update(lua, graph, id) {
+        Err(err)
+            if !Gate::tripped_on(lua)
+                && exists(graph, id)
+                && err.downcast_ref::<Cycle>().is_none() =>
+        {
+            graph.inner.borrow_mut().fault.get_or_insert(err);
+            Ok(())
+        }
+        out => out,
+    }
 }
 
 /// Sets a Value or a proxy: marks what depends on it if it changed.
@@ -558,7 +606,8 @@ fn set(graph: &Graph, id: NodeId, value: Value) -> mlua::Result<()> {
 
 /// Brings a node up to date (see [`refresh`]). The outermost update
 /// then cleans what the runs left to clean, and if a cleanup marked the
-/// node again, brings it up to date again.
+/// node again, brings it up to date again. It also returns the error of
+/// a dependency a reader got past (see [`update_dep`]).
 fn update(lua: &Lua, graph: &Rc<Graph>, id: NodeId) -> mlua::Result<()> {
     let mut out = step(lua, graph, id);
     if graph.inner.borrow().depth > 0 {
@@ -569,10 +618,15 @@ fn update(lua: &Lua, graph: &Rc<Graph>, id: NodeId) -> mlua::Result<()> {
         out = out.and(cleaned);
         let marked = (graph.inner.borrow().nodes.get(&id)).is_some_and(|n| n.state != State::Clean);
         if out.is_err() || !marked {
-            return out;
+            let fault = graph.inner.borrow_mut().fault.take();
+            return match fault {
+                Some(fault) if out.is_ok() => Err(fault),
+                _ => out,
+            };
         }
         out = step(lua, graph, id);
     }
+    graph.inner.borrow_mut().fault = None;
     Err(mlua::Error::runtime(format!(
         "values still changing after {MAX_ROUNDS} rounds of cleanups"
     )))
@@ -639,7 +693,7 @@ fn refresh(lua: &Lua, graph: &Rc<Graph>, id: NodeId) -> mlua::Result<()> {
         let inner = graph.inner.borrow();
         let node = inner.nodes.get(&id).ok_or_else(destroyed)?;
         if node.running {
-            return Err(mlua::Error::runtime("a Computed depends on itself"));
+            return Err(mlua::Error::external(Cycle));
         }
         (node.state, node.deps.clone(), node.ran_at)
     };
@@ -652,7 +706,7 @@ fn refresh(lua: &Lua, graph: &Rc<Graph>, id: NodeId) -> mlua::Result<()> {
                 if !exists(graph, dep) {
                     continue;
                 }
-                update(lua, graph, dep)?;
+                update_dep(lua, graph, dep)?;
                 let inner = graph.inner.borrow();
                 if inner.nodes.get(&dep).is_some_and(|d| d.changed_at > ran_at) {
                     dirty = true;
@@ -928,7 +982,10 @@ fn run_for(lua: &Lua, graph: &Rc<Graph>, id: NodeId) -> mlua::Result<()> {
     };
     let (list, input_dep) = match input {
         Input::Const(value) => (value, None),
-        Input::Live(node) => (read(lua, graph, node, false)?, Some(node)),
+        Input::Live(node) => {
+            update_dep(lua, graph, node)?;
+            (value_of(graph, node, false)?, Some(node))
+        }
     };
     let entries = entries(&list, pairs)?;
 
