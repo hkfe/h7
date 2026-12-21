@@ -1188,14 +1188,16 @@ fn run_for(lua: &Lua, graph: &Rc<Graph>, id: NodeId) -> mlua::Result<()> {
     if Gate::tripped_on(lua) {
         return Err(first.unwrap_or_else(|| mlua::Error::runtime("ran past its deadline")));
     }
-    if let Some(err) = cut {
-        return Err(err);
-    }
-
     let deps: Vec<NodeId> = input_dep
         .into_iter()
         .chain(slots.iter().map(|s| s.node))
         .collect();
+    if let Some(err) = cut {
+        // Link to the new items too, so the For runs again once the cut
+        // goes away.
+        link_more(&mut graph.inner.borrow_mut(), id, deps);
+        return Err(err);
+    }
     let out = match collect(lua, graph, &slots, pairs) {
         Ok(out) => out,
         Err(err) => {

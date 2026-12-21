@@ -545,6 +545,32 @@ fn a_for_values_item_cut_off_by_the_depth_leaves_no_output_stale() {
     }
 }
 
+/// A ForValues cut off by a cycle in a new item links to that item, so
+/// it runs again once the cycle goes away.
+#[test]
+fn a_for_values_cut_off_by_a_cycle_in_a_new_item_runs_again_when_it_goes_away() {
+    let mut vm = vm();
+    exec(
+        &mut vm,
+        r#"
+        flag = h7.Root:Value(true)
+        list = h7.Root:Value({ 1 })
+        f = h7.Root:ForValues(list, function(use, _, v)
+            if v == 2 and use(flag) then use(f) end
+            return v
+        end)
+        "#,
+    )
+    .unwrap();
+    assert_eq!(eval::<i64>(&mut vm, "return #f:Get()"), 1);
+    let _ = exec(
+        &mut vm,
+        "list:Set({ 1, 2 }) pcall(function() return f:Get() end)",
+    );
+    exec(&mut vm, "flag:Set(false)").unwrap();
+    assert_eq!(eval::<i64>(&mut vm, "return #f:Get()"), 2);
+}
+
 #[test]
 fn reactive_values_count_against_the_heap() {
     let mut budgets = Budgets::scaled(100);
