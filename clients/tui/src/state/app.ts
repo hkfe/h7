@@ -2997,13 +2997,12 @@ export class App {
    * A paste for the plugin surface with the focus: typed into it a
    * character at a time, as one line, so a line break never submits a
    * Form. A screen or float just come into sight, or being typed at,
-   * drops it; it is typing, so it holds that guard.
+   * drops it and holds that guard. A paste that goes in leaves the guard
+   * alone, so keys typed right after it go in too.
    */
   private surfacePaste(view: string, text: string, at: number) {
     const covers = this.views.get(view)?.surface.kind !== "split"
-    const guarded = covers && this.guardLeft(at) > 0
-    this.typed()
-    if (guarded) return
+    if (covers && this.guardLeft(at) > 0) return this.typed()
     for (const c of text.replace(/\r\n?|\n/g, " ")) if (!/\p{Cc}/u.test(c)) this.surfaceTake(view, c)
   }
 

@@ -608,6 +608,22 @@ test("a paste at a float just come into sight is dropped, and holds its guard", 
   }
 })
 
+test("keys typed right after a paste into a float go in too", async () => {
+  const w = await world()
+  try {
+    mount(w, "prefs/name#w1", FLOAT({ title: "name" }), nameForm())
+    await waitFor(() => w.app.views.size === 1, "the mount")
+    w.app.guardLeft()
+    w.advance(GUARD_MS)
+    w.app.pasted("Ada")
+    w.advance(50)
+    type(w.app, " L")
+    expect(nameOf(w, "prefs/name#w1")).toBe("Ada L")
+  } finally {
+    await w.close()
+  }
+})
+
 test("keys come too fast for typing (a Windows paste) at a focused split: they go into its field", async () => {
   const w = await world()
   try {
