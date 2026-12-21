@@ -45,8 +45,8 @@ export interface Env {
   child(index: number, w: number, h: number | undefined, max: number): Drawn | undefined
   /** Child `index` drawn in one row `w` wide. */
   cell(index: number, w: number): Drawn | undefined
-  /** The columns child `index` wants. */
-  natural(index: number): number
+  /** The columns child `index` wants when it has at most `rows` rows. */
+  natural(index: number, rows: number): number
   /** Draws `child` into `into` at `x`, `y`, with its hits. */
   place(into: Drawn, child: Drawn, x: number, y: number): void
   /** A client without colour. */
@@ -279,7 +279,7 @@ interface Col {
 type CellWidth = (c: Cell | undefined) => number
 
 function cellWidthOf(env: Env): CellWidth {
-  return (c) => (c === undefined ? 0 : typeof c === "string" ? width(c) : env.natural(c.node))
+  return (c) => (c === undefined ? 0 : typeof c === "string" ? width(c) : env.natural(c.node, 1))
 }
 
 /**
@@ -503,18 +503,19 @@ export function drawCollection(t: string, p: Props, w: number, h: number | undef
   }
 }
 
-/** The columns collection `t` wants. */
-export function measureCollection(t: string, p: Props, env: Env): number {
+/** The columns collection `t` wants when it has at most `rows` rows. */
+export function measureCollection(t: string, p: Props, rows: number, env: Env): number {
   switch (t) {
     case "List":
-      return Math.max(0, ...itemsOf(p.items).map((i) => LEAD + 2 * i.depth + env.natural(i.index)))
+      return Math.max(0, ...itemsOf(p.items).map((i) => LEAD + 2 * i.depth + env.natural(i.index, 1)))
     case "Tree":
-      return Math.max(0, ...itemsOf(p.items).map((i) => LEAD + 2 * i.depth + 2 + env.natural(i.index)))
+      return Math.max(0, ...itemsOf(p.items).map((i) => LEAD + 2 * i.depth + 2 + env.natural(i.index, 1)))
     case "Table":
       return measureTable(p, env)
     default: {
+      // The content gets the rows under the titles and the rule (`drawTabs`).
       const tabs = tabsOf(p.tabs)
-      return Math.max(width(plain(tabLine(tabs, selectedTab(tabs, p.selected), env.mono))), env.natural(CONTENT))
+      return Math.max(width(plain(tabLine(tabs, selectedTab(tabs, p.selected), env.mono))), env.natural(CONTENT, Math.max(0, rows - 2)))
     }
   }
 }
@@ -556,8 +557,13 @@ function drawnKids(t: string, p: Props, count: number): number[] {
       return itemsOf(p.items).map((i) => i.index)
     case "Tree":
       return shownTree(p).items.map((i) => i.index)
-    case "Table":
-      return rowsOf(p.rows).flatMap((r) => [...Object.values(r.cells), r.glyph, r.mark].flatMap((c) => (c !== undefined && typeof c !== "string" ? [c.node] : [])))
+    case "Table": {
+      // Only the cells of declared columns are drawn (`tableRow`).
+      const keys = Array.isArray(p.columns) ? p.columns.flatMap((x) => (isObj(x) && typeof x.key === "string" ? [x.key] : [])) : []
+      return rowsOf(p.rows).flatMap((r) =>
+        [...keys.map((k) => r.cells[k]), r.glyph, r.mark].flatMap((c) => (c !== undefined && typeof c !== "string" ? [c.node] : [])),
+      )
+    }
     case "Tabs":
       return [CONTENT]
     default:

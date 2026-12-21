@@ -459,7 +459,7 @@ function natural(node: ViewNode, ctx: Ctx, rows: number): number {
     case "Table":
     case "Tree":
     case "Tabs":
-      return measureCollection(kind(node, ctx), p, envOf(node, [], ctx, rows))
+      return measureCollection(kind(node, ctx), p, rows, envOf(node, [], ctx, rows))
     case "Row": {
       const widths = kids.map((c) => natural(c, ctx, rows))
       return widths.reduce((a, b) => a + b, 0) + cells(p.gap) * Math.max(0, kids.length - 1)
@@ -587,9 +587,9 @@ function envOf(node: ViewNode, path: number[], ctx: Ctx, rows: number): Env {
     mono: ctx.mono,
     child,
     cell: (i, w) => child(i, w, 1, 1),
-    natural: (i) => {
+    natural: (i, n) => {
       const c = shownAt(i)
-      return c ? natural(c, ctx, 1) : 0
+      return c ? natural(c, ctx, Math.max(0, Math.min(n, rows))) : 0
     },
     place,
   }

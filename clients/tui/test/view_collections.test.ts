@@ -381,6 +381,15 @@ test("Tabs: without rows given, the content is as high as it needs", () => {
   expect(draw(tree, 12).slice(2)).toEqual(["one         ", "two         "])
 })
 
+test("Tabs: measures its content in the rows under the titles, so a Box keeps its title", () => {
+  const box = n("Box", { title: "A long box title here" }, [txt("x")])
+  const tb = n("Tabs", { tabs: [{ id: "a", title: "A" }], selected: "a" }, [box])
+  expect(measure(tb)).toBe(measure(box))
+  expect(measure(tb)).toBeGreaterThan(20)
+  // With the titles and rule taking two of four rows, the Box has two: still a border.
+  expect(measure(tb, { rows: 4 })).toBe(measure(box, { rows: 2 }))
+})
+
 test("Tabs keys: tab and shift+tab move between tabs, round", () => {
   const { tree: after, events } = press(tabs(), ["tab", "tab", "tab", "shift+tab"])
   expect(events.map((e) => (e as { value: unknown }).value)).toEqual(["browse", "logs", "installed", "logs"])
@@ -423,6 +432,10 @@ test("keys go only to collections that are drawn", () => {
   expect(viewKey(nested({}), "down")).toEqual({ path: [] })
   expect(collectionPaths(nested({ top: true }))).toEqual([[], [1]])
   expect(viewKey(nested({ top: true }), "down")?.path).toEqual([1])
+  // A Table draws only the cells of its declared columns.
+  const table = n("Table", { columns: [{ key: "name" }], rows: [{ id: "r", cells: { name: "r", other: { node: 0 } } }] }, [list(["x", "y"])])
+  expect(collectionPaths(table)).toEqual([[]])
+  expect(viewKey(table, "down")).toEqual({ path: [] })
   // A node drawn as its fallback draws no children as nodes.
   expect(collectionPaths(n("Gizmo", { fallback: "?" }, [list(["x"])]))).toEqual([])
   // A List scrolled out of sight, by the last draw's hits.
