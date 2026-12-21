@@ -628,6 +628,8 @@ impl SessionsService {
                 t.set("DurationMs", *took)?;
             }
             Fired::Notice(_, text) => {
+                // Event::Notice has no level yet, so every notice is "info",
+                // including failed-turn and failed-interrupt notices.
                 t.set("Level", "info")?;
                 t.set("Text", text.as_str())?;
             }
