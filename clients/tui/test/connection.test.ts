@@ -6,7 +6,7 @@ import { join } from "node:path"
 
 import { MockServer, viewRequestError } from "../mock/server"
 import { KEY_FILE, serverKey, serverProof } from "../src/connection/address"
-import { Client, type EventMessage, ServerError } from "../src/connection/client"
+import { Client, type EventMessage, IN_FLIGHT, ServerError } from "../src/connection/client"
 import { CAPS, clip, terminal } from "../src/connection/declare"
 import { encode, LineReader } from "../src/connection/lines"
 import { MIN_PROTOCOL, PROTOCOL, type ViewEventResult } from "../src/protocol"
@@ -641,6 +641,100 @@ test("an error with no id ends the one request waiting", async () => {
     client.close()
     server.close()
   }
+})
+
+/** A server that greets, then hands each other request to `answer` with a way to reply. */
+async function rawServer(answer: (message: { type: string; id: number; text?: string }, reply: (line: object) => void) => void) {
+  const address = freshAddress()
+  const server = createServer((socket) => {
+    let buffer = ""
+    socket.on("data", (chunk) => {
+      buffer += chunk.toString()
+      const lines = buffer.split("\n")
+      buffer = lines.pop() ?? ""
+      for (const line of lines) {
+        const message = JSON.parse(line)
+        if (message.type === "hello") socket.write(encode({ type: "hello_ok", id: message.id, protocol: message.protocol, server_version: "x", epoch: 1 }))
+        else answer(message, (reply) => socket.write(encode(reply)))
+      }
+    })
+  })
+  await new Promise<void>((r) => server.listen(address, () => r()))
+  return { address, server }
+}
+
+describe("a full server queue", () => {
+  test("an overloaded request goes again after after_ms, and later ones wait behind it", async () => {
+    const seen: string[] = []
+    const ran: string[] = []
+    let refusals = 0
+    const { address, server } = await rawServer((message, reply) => {
+      seen.push(message.text ?? "")
+      // The first two lines find the queue full.
+      if (refusals < 2) {
+        refusals++
+        return reply({ type: "error", id: message.id, code: "overloaded", message: "too many requests in flight", retry: true, after_ms: 20 })
+      }
+      ran.push(message.text ?? "")
+      reply({ type: "ok", id: message.id, result: {} })
+    })
+    const client = await Client.connect(address)
+    try {
+      const send = (text: string) => client.request({ type: "session.send", session_id: "s", text })
+      const first = [send("a"), send("b")]
+      await waitFor(() => refusals === 2, "both to be refused")
+      const third = send("c")
+      await Promise.all([...first, third])
+      expect(ran).toEqual(["a", "b", "c"])
+      // "c" was held until "a" and "b" had their replies.
+      expect(seen).toEqual(["a", "b", "a", "b", "c"])
+    } finally {
+      client.close()
+      server.close()
+    }
+  })
+
+  test("a request refused too often fails with overloaded", async () => {
+    const { address, server } = await rawServer((message, reply) =>
+      reply({ type: "error", id: message.id, code: "overloaded", message: "full", retry: true, after_ms: 1 }),
+    )
+    const client = await Client.connect(address)
+    try {
+      const error = await client.request({ type: "session.interrupt", session_id: "s" }).catch((e) => e)
+      expect(error).toBeInstanceOf(ServerError)
+      expect((error as ServerError).code).toBe("overloaded")
+    } finally {
+      client.close()
+      server.close()
+    }
+  })
+
+  test("no more than the queue holds is written ahead of the replies", async () => {
+    const waiting: (() => void)[] = []
+    const seen: string[] = []
+    let open = false
+    const { address, server } = await rawServer((message, reply) => {
+      seen.push(message.text ?? "")
+      const answer = () => reply({ type: "ok", id: message.id, result: {} })
+      if (open) answer()
+      else waiting.push(answer)
+    })
+    const client = await Client.connect(address)
+    try {
+      const texts = Array.from({ length: IN_FLIGHT + 6 }, (_, i) => String(i))
+      const replies = texts.map((text) => client.request({ type: "session.send", session_id: "s", text }))
+      await waitFor(() => seen.length === IN_FLIGHT, "the queue to fill")
+      await new Promise((r) => setTimeout(r, 50))
+      expect(seen.length).toBe(IN_FLIGHT)
+      open = true
+      waiting.splice(0).forEach((answer) => answer())
+      await Promise.all(replies)
+      expect(seen).toEqual(texts)
+    } finally {
+      client.close()
+      server.close()
+    }
+  })
 })
 
 describe("starting the server", () => {
