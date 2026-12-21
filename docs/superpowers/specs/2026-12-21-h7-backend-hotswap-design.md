@@ -244,7 +244,9 @@ Plugins hear the ordinary `status` and `notice`; nobody hears `ended`,
 **Testing without a plugin API.** Tests reach the engine only through the
 socket. With the `testkit` feature only, the integrator adds a command to
 `requests::run_command`: name `testkit-swap`, `args` the backend. It answers
-`handled: true`, or the `Failure`. A normal build must not have it. Tests
+`handled: true`, or the `Failure`. A normal build must not have it. Two fault
+points (`H7_CHAOS`) stop a swap that settles: `hub.settled`, before the record
+is saved, and `hub.move_chat`, after that, before the name moves. Tests
 that use it are named `testkit_...`, as the CI job for that feature expects.
 
 ## Lock order
@@ -314,6 +316,11 @@ Without its transcript a thread counts from 0 (`Kept::transcript_lost`).
 - Fill order: intro; first user message (cut at 10,000); the latest turn;
   then turns from new to old. The text itself is in the order things
   happened. For `Returning` there is no special first message.
+- A conversation that fits in `MAX_CHARS` goes whole. The limits of 10,000
+  and 20,000 hold only for one that does not.
+- The last answered turn before an unanswered message is part of the latest
+  exchange: if it does not fit it is shortened to its message and its end,
+  not dropped.
 - In the latest turn the user's message comes first (cut at 20,000), then
   its texts and tool lines from the end backwards. An unanswered message is
   simply a latest turn with nothing after it.
@@ -421,8 +428,11 @@ upgrade (point 3).
 ## Names, pins, aliases and titles
 
 The thread's name, pin and plugin meta do not move while a swap is pending.
-Only the aliases grow: when `read_status` sees a `pending.started` that is
-neither the thread's chat nor an alias, it becomes an alias. If that chat is
+Only the aliases grow: when `forward` hands on a `started` event of a thread
+that changed agent, its chat becomes an alias, unless it is the thread's chat
+(`note_chat`). The id is taken from the event, as the snapshot may have lost
+it already if the process died at once. `kept_of` adds `pending.started` too,
+for a save that comes before that. If that chat is
 given up, it still finds the thread and is not listed beside it, also after a
 restart. When the swap settles, `read_status` sees `A -> B`, and A becomes an
 alias. What changes there:

@@ -19,8 +19,6 @@ mod debug_chrome;
 mod debug_cmd;
 mod debug_stats;
 mod events;
-// The integrator calls it, and then removes this.
-#[allow(dead_code)]
 mod handoff;
 mod hub;
 mod job;

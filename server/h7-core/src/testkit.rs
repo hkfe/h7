@@ -15,7 +15,10 @@
 //! - `H7_TEST_SEED`: a number; [`seed_for`] mixes it with a name.
 //!
 //! Points: `kept.write`, `kept.rename`, `home.write`, `log.write`, `request.panic`,
-//! `conn.write`.
+//! `conn.write`, `hub.carry_mode` (a mode carried to another agent),
+//! `hub.settled` (a thread that changed agent is on its new chat, before its
+//! record is saved) and `hub.move_chat` (after that, before its name and pin
+//! move to the chat).
 
 use std::collections::HashMap;
 use std::io;

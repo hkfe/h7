@@ -619,7 +619,13 @@ pub fn notice(to: &str, returning: bool, handed: bool, left_out: LeftOut) -> Str
         ));
     }
     if cut > 0 {
-        missing.push(format!("the middle of {}", count(cut, "long message")));
+        // Both a message and a turn can lack its middle.
+        let what = if cut == 1 {
+            "message or turn"
+        } else {
+            "messages or turns"
+        };
+        missing.push(format!("the middle of {cut} long {what}"));
     }
     if handed && !missing.is_empty() {
         out.push_str(&format!(
@@ -1056,7 +1062,7 @@ mod tests {
             notice("Codex", false, true, all),
             "This thread is on Codex now. Your next message also sends the conversation so far \
              to Codex's provider. It is too long to send whole. Left out: 12 older turns, the \
-             tool calls of 1 turn, the middle of 2 long messages."
+             tool calls of 1 turn, the middle of 2 long messages or turns."
         );
         assert_eq!(
             notice("Claude", true, true, LeftOut::default()),

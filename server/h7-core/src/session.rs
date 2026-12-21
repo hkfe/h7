@@ -707,7 +707,7 @@ impl Session {
                 state.relaunch = false;
                 state.relaunch_told = false;
                 state.broadcast(Event::Notice {
-                    text: "Restarting Claude for the new setting…".into(),
+                    text: format!("Restarting {} for the new setting…", self.backend().name()),
                 });
                 state.status.running = false;
                 // Its last events (its exit) are not passed on.
@@ -1669,7 +1669,7 @@ impl State {
                 if !self.queued.is_empty() {
                     self.queued.clear();
                     self.broadcast(Event::Notice {
-                        text: "Claude stopped: the queued messages were not sent.".into(),
+                        text: "The agent stopped: the queued messages were not sent.".into(),
                     });
                 }
                 self.process_over();
@@ -1748,9 +1748,6 @@ mod tests {
         assert_eq!(asked_as(&asked, "Unknown".into()), "Unknown");
     }
 
-    // A turn H7 did not send (Claude starts one after a background task,
-    // or one follows another) still makes the session busy: Esc stops it,
-    // and neither a new effort nor sleep kills it.
     fn on_fake() -> Session {
         let backend = Arc::new(h7_backend::fake::FakeBackend::new("codex"));
         Session::on(backend, PathBuf::from("."), None, None, None, Vec::new(), 0)
@@ -1810,6 +1807,9 @@ mod tests {
         closing.join().unwrap();
     }
 
+    // A turn H7 did not send (Claude starts one after a background task,
+    // or one follows another) still makes the session busy: Esc stops it,
+    // and neither a new effort nor sleep kills it.
     #[test]
     fn a_turn_claude_starts_itself_is_busy_until_it_ends() {
         let session = Session::new(

@@ -62,7 +62,7 @@ const RETAINED: &str = "transcripts.bad";
 
 /// The [`Kept::notice`] of a thread that changed agent and whose transcript
 /// is not there any more.
-const LOST: &str = "The record of this thread's earlier conversation is missing: it is not shown, and cannot be handed over to another agent.";
+pub const LOST: &str = "The record of this thread's earlier conversation is missing: it is not shown, and cannot be handed over to another agent.";
 
 /// The [`Kept::notice`] of a thread that changed agent and whose Claude chat
 /// an older version of H7 held as a thread too.
@@ -171,8 +171,6 @@ pub struct KeptPending {
     pub effort: Option<String>,
 }
 
-// The integrator calls these, and then removes this.
-#[allow(dead_code)]
 impl Kept {
     /// The agent the thread runs on: a pending swap's target, else the one
     /// the record names. Its backend, model and effort.
