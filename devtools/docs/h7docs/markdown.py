@@ -64,6 +64,21 @@ def slugify(text: str) -> str:
     return text or "section"
 
 
+def breakable(escaped: str) -> str:
+    """Escaped code with a line-break chance after each `/` and `::`, so a
+    long path, URL or PowerShell call wraps between its parts and never
+    inside a word."""
+    return escaped.replace("/", "/<wbr>").replace("::", "::<wbr>")
+
+
+def wrapped_pre(lines: List[str], cls: str = "") -> str:
+    """A block of commands that wraps instead of scrolling: one `span.ln` a
+    line (so each wrapped line hangs under its own start), breaking only at
+    spaces and after `/`. The newlines stay in the text, for copying."""
+    body = "\n".join('<span class="ln">' + breakable(html.escape(line)) + "</span>" for line in lines)
+    return f'<pre class="shell"><code{cls}>' + body + "</code></pre>"
+
+
 def inline(text: str, link: Optional[LinkFn] = None) -> str:
     """One line of inline Markdown to HTML; the text is escaped first."""
     link = link or (lambda url: url)
@@ -74,7 +89,7 @@ def inline(text: str, link: Optional[LinkFn] = None) -> str:
         if c == "`":
             end = text.find("`", i + 1)
             if end != -1:
-                out.append("<code>" + html.escape(text[i + 1 : end]) + "</code>")
+                out.append("<code>" + breakable(html.escape(text[i + 1 : end])) + "</code>")
                 i = end + 1
                 continue
         if c == "\\" and i + 1 < len(text) and text[i + 1] in "\\`*_[]()<>#|":
@@ -210,9 +225,12 @@ def render(
                 out.append(commands(body))
                 continue
             cls = f' class="lang-{html.escape(lang, quote=True)}"' if lang else ""
-            # One line (a command): it wraps instead of scrolling.
-            pre = '<pre class="one">' if len(body) == 1 else "<pre>"
-            out.append(f"{pre}<code{cls}>" + html.escape("\n".join(body)) + "</code></pre>")
+            # One line, or a block of shell commands (no language): it wraps
+            # instead of scrolling. Code in a language keeps its layout.
+            if len(body) == 1 or not lang:
+                out.append(wrapped_pre(body, cls))
+            else:
+                out.append(f"<pre><code{cls}>" + html.escape("\n".join(body)) + "</code></pre>")
             continue
         if not stripped:
             flush()

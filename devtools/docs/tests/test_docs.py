@@ -38,7 +38,21 @@ class MarkdownTest(unittest.TestCase):
     def test_code_blocks_are_escaped_and_kept_verbatim(self):
         out = self.html("```toml\na = \"<b>\"  # **not bold**\n```")
         # One line (a command) is marked to wrap rather than scroll.
-        self.assertEqual(out, '<pre class="one"><code class="lang-toml">a = &quot;&lt;b&gt;&quot;  # **not bold**</code></pre>')
+        self.assertEqual(
+            out,
+            '<pre class="shell"><code class="lang-toml"><span class="ln">a = &quot;&lt;b&gt;&quot;  # **not bold**</span></code></pre>',
+        )
+
+    def test_shell_blocks_wrap_at_spaces_and_slashes(self):
+        out = self.html("```\ngit clone https://e/h7.git\ncd h7\n```\n\nrun `~/.h7/bin`")
+        self.assertIn(
+            '<pre class="shell"><code><span class="ln">git clone https:/<wbr>/<wbr>e/<wbr>h7.git</span>\n'
+            '<span class="ln">cd h7</span></code></pre>',
+            out,
+        )
+        self.assertIn("<code>~/<wbr>.h7/<wbr>bin</code>", out)
+        # Code in a language keeps its layout and scrolls.
+        self.assertIn("<pre><code class=\"lang-toml\">a = 1\nb = 2</code></pre>", self.html("```toml\na = 1\nb = 2\n```"))
 
     def test_a_commands_block_is_a_list_of_commands(self):
         out = self.html("```commands\nh7 stop     stop the <server>\nh7 --resume <id>   continue it\nh7\n```")

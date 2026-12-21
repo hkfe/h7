@@ -47,7 +47,6 @@
 .prose em { color: var(--t0); }
 /* Code in a heading or a contents list reads as part of the title. */
 .doc :is(h1, h2, h3, h4) code, .toc code, .toc-inline code { color: inherit; background: none; padding: 0; }
-.prose li > code, .prose p > code, .prose td > code { overflow-wrap: anywhere; }
 
 .prose blockquote {
   border-left: 2px solid var(--t4);
@@ -70,15 +69,17 @@
 /* A code block with its copy button (docs.js adds both the wrapper and
    the button; without it the block is a plain `pre`). The button has its
    own column, so it never covers the code, and stays put when the code
-   scrolls sideways. A one-line block (a command) wraps instead. */
+   scrolls sideways. A block of commands wraps instead. */
 .code {
   display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start;
   background: var(--raised); border: 1px solid var(--hair); border-radius: var(--radius);
 }
 .code pre { border: 0; border-radius: 0; background: none; padding-right: var(--s3); }
-.prose pre.one { white-space: pre-wrap; overflow-wrap: anywhere; }
-/* A wrapped command hangs its second line, so it reads as one command. */
-.prose pre.one code { display: block; padding-left: 2ch; text-indent: -2ch; }
+/* A block of commands wraps: only at spaces and after a `/` (the
+   generator puts a <wbr> there), never inside a word. Each line is a
+   `span.ln` whose wrapped part hangs under it, so it reads as one command. */
+.prose pre.shell code { display: block; white-space: normal; }
+.prose pre.shell .ln { display: block; white-space: pre-wrap; padding-left: 2ch; text-indent: -2ch; }
 .code .copy {
   margin: var(--s4) var(--s3) 0 0;
   font-family: var(--sans); font-size: var(--fs-xs); line-height: 1;
