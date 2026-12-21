@@ -208,6 +208,13 @@ class PlaceTest(unittest.TestCase):
         self.assertEqual(self.init.read_bytes(), b"-- one\n")
 
 
+class UsageTest(unittest.TestCase):
+    def test_the_usage_lists_tools(self):
+        # h7 runs `tools` through h7-server, but `h7 plugin help` lists it.
+        self.assertIn("tools [--offline DIR]", cli.USAGE)
+        self.assertIn("h7 plugin tools --help", cli.USAGE)
+
+
 class HashTest(unittest.TestCase):
     def test_the_hash_matches_seed_rs(self):
         # The same vector is in server/h7-server/src/seed.rs.

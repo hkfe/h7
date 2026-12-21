@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 
-import { parseArgs } from "../src/args"
+import { parseArgs, USAGE } from "../src/args"
 
 test("the command line", () => {
   expect(parseArgs([])).toEqual({ kind: "run", pick: false, continueNewest: false, resume: undefined })
@@ -21,4 +21,8 @@ test("the command line", () => {
   expect(parseArgs(["update"])).toEqual({ kind: "update", argv: [] })
   expect(parseArgs(["update", "--check"])).toEqual({ kind: "update", argv: ["--check"] })
   expect(() => parseArgs(["--nope"])).toThrow("unknown argument")
+})
+
+test("the usage lists every h7 plugin command h7-server runs", () => {
+  expect(USAGE).toContain("h7 plugin <search|info|install|update|remove|list|reset-defaults|tools> ...")
 })

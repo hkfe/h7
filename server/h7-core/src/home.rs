@@ -1873,4 +1873,28 @@ mod tests {
             serde_json::json!({"name": "A", "pinned": true, "colour": "red", "tags": [1, 2]})
         );
     }
+
+    /// A scanner that holds the file for a moment, sharing nothing (the
+    /// rename then fails with access denied or a sharing violation): the
+    /// write waits for it instead of failing.
+    #[cfg(windows)]
+    #[test]
+    fn a_write_waits_out_a_sharing_violation() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("digest");
+        fs::write(&path, "old").unwrap();
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            drop(held);
+        });
+        write_replacing(&path, b"new").unwrap();
+        release.join().unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "new");
+    }
 }
