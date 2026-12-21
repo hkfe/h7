@@ -42,7 +42,11 @@ jobs:
       - name: Open the pull request "Merge staging into v2"
         run: |
           set -euo pipefail
-          if ! gh api "repos/$GH_REPO/branches/v2" --silent 2>/dev/null; then
+          if ! error=$(gh api "repos/$GH_REPO/branches/v2" --silent 2>&1); then
+            if [[ "$error" != *"HTTP 404"* ]]; then
+              echo "::error::Could not check the v2 branch: $error"
+              exit 1
+            fi
             echo "::notice::There is no v2 branch: nothing to sync."
             exit 0
           fi

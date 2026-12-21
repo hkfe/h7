@@ -154,8 +154,8 @@ notes cover it.
 
 ## Nightly builds and pull request previews
 
-Rolling pre-releases sit next to the tagged releases. Neither touches
-`Cargo.toml` or `CHANGELOG.md`, and neither is ever *Latest*.
+Rolling pre-releases sit next to the tagged releases. None of them touches
+`Cargo.toml` or `CHANGELOG.md`, and none is ever *Latest*.
 
 - **`nightly`** (`.github/workflows/nightly.yml`): every night at 03:41
   UTC, a build of `staging` for every target, published as the
