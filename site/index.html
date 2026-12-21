@@ -97,8 +97,8 @@
     </div>
     <figure class="shot">
       <picture>
-        <source media="(max-width: 719px)" srcset="/img/landing/approval-phone.webp" type="image/webp" width="474" height="271">
-        <source media="(max-width: 719px)" srcset="/img/landing/approval-phone.png" width="474" height="271">
+        <source media="(max-width: 719px)" srcset="/img/landing/approval-phone.webp" type="image/webp" width="564" height="271">
+        <source media="(max-width: 719px)" srcset="/img/landing/approval-phone.png" width="564" height="271">
         <source srcset="/img/landing/approval.webp" type="image/webp">
         <img src="/img/landing/approval.png" width="1176" height="480" loading="lazy"
           alt="Claude has split a task across three agents. Agent 2, audit sessions, asks to run bun test. An ember box titled Bash command takes the input's place, shows the command and its description, and lists five answers: Yes; Yes, and don't ask again for bun test this session, in this folder, or everywhere; and No, and tell it what to do differently. The status line counts 1 running and 1 waiting.">
@@ -109,23 +109,26 @@
   </section>
 
   <section class="point wrap" aria-labelledby="p-server">
-    <p class="label">h7-server</p>
-    <h2 id="p-server">One server per machine</h2>
+    <div class="prose">
+      <p class="label">h7-server</p>
+      <h2 id="p-server">One server per machine</h2>
+      <p>Close the terminal in the middle of a turn and the turn keeps going. The first <code>h7</code>
+        starts <code>h7-server</code>, and it owns every chat on the machine. Open the chat again, from one window
+        or several, and it is live in all of them.</p>
+    </div>
     <figure class="shot threads-shot">
       <picture>
         <source media="(max-width: 719px)" srcset="/img/landing/threads-phone.png" width="474" height="138">
         <img src="/img/landing/threads.png" width="1176" height="138" loading="lazy"
           alt="The threads list. The chat Refuse tokens at exp is marked here and asks to run Bash bun test. Under it, its subagents: audit sessions asks for the same command, audit webhooks is reading src/webhooks.ts, and 1 done.">
       </picture>
-      <figcaption><kbd>ctrl+b</kbd> in the middle of the approval above: the chat and the agent asking come first,
-        with what they ask; the agents sit under their chat.</figcaption>
+      <figcaption><kbd>ctrl+b</kbd> in the middle of the approval above: this window&rsquo;s chat is first,
+        its agents under it, each with what it asks or is doing.</figcaption>
     </figure>
-    <div class="grid server-text">
-      <p class="span-6">Close the terminal in the middle of a turn and the turn keeps going. The first <code>h7</code>
-        starts <code>h7-server</code>, and it owns every chat on the machine. Open the chat again, from one window
-        or several, and it is live in all of them.</p>
-      <p class="span-6">The list holds every thread on the server, open in a window or not. <kbd>Enter</kbd> opens
-        a thread, or a subagent&rsquo;s transcript. The server runs until <code>h7 stop</code>.</p>
+    <div class="prose server-text">
+      <p>The list holds every thread on the server, open in a window or not: this window&rsquo;s first, then the
+        ones waiting for an answer that no window shows, the longest wait first, then the rest by last activity.
+        <kbd>Enter</kbd> opens a thread, or a subagent&rsquo;s transcript. The server runs until <code>h7 stop</code>.</p>
     </div>
   </section>
 

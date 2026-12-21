@@ -112,6 +112,10 @@
 
 @media (max-width: 719px) {
   .prose .commands { grid-template-columns: minmax(0, 1fr); }
+  /* The phone frame runs to the screen's edges, as on the landing page,
+     so the TUI's text is as large as the width allows. */
+  .prose .shot a { margin-inline: calc(-1 * var(--edge)); }
+  .prose .shot img { border-inline: 0; border-radius: 0; }
   .prose .commands dt code { white-space: pre-wrap; overflow-wrap: anywhere; }
   /* Under the 27px title, sections step down: 21px, then 17px. */
   .docs-main h2 { font-size: var(--fs-md); }

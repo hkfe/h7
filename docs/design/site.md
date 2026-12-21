@@ -136,6 +136,9 @@ of shell commands wraps the same way instead of scrolling.
   Draw the same moment again at 50 columns (about 0.8 scale at 390 wide) and serve it with
   `<source media="(max-width: 719px)">` (with its own `width` and
   `height`), so the frame fits the screen and nothing scrolls sideways.
+  When 50 columns would cut text the caption or the reader needs, draw
+  that frame wider, up to 60 columns (about 0.7 scale at 390 wide), so
+  the text shows whole.
 - New frames: headless only (`render-readme-images.tsx`, which needs a
   cargo build of h7-server and fake-claude). Do not recapture from a real
   desktop. Never show the test harness's "Fake answer" title: a
@@ -143,11 +146,11 @@ of shell commands wraps the same way instead of scrolling.
   folder names the chat. The landing's frames in `site/img/landing` are
   that world at 128x42 cells, drawn to PNG with `h7-snap render` and
   cropped to what the caption is about. On phones a frame is never the
-  whole window: each is 50 columns, the chat cut after the first edit's
-  diff, the approval the `Bash command` box alone (answers 2 to 5 are cut
-  at the right edge; the caption names them), the threads list as it is.
-  There they run to the screen's edges, so the text is as large as the
-  width allows.
+  whole window: the chat is 50 columns, cut after the first edit's diff;
+  the approval is 60 columns, the `Bash command` box alone, so all five
+  answers show whole; the threads list is 50 columns, as it is. There
+  they run to the screen's edges, on the landing page and in the docs,
+  so the text is as large as the width allows.
 
 ### Voice
 

@@ -57,7 +57,7 @@
 .commands dt code { color: var(--t0); white-space: nowrap; }
 .commands dd { margin: 0; color: var(--t1); }
 
-/* The server: the threads frame between the heading and two short columns. */
+/* The server: the claim, the threads frame, then what the list holds. */
 .server-text { margin-top: var(--s5); }
 .server-text p { max-width: var(--measure); }
 
@@ -82,7 +82,6 @@
   .shot figcaption .wide-only { display: none; }
   .point { margin-top: var(--s8); }
   .point > .shot { margin-top: var(--s5); }
-  .server-text { row-gap: var(--s4); }
   .commands > div { grid-template-columns: minmax(0, 1fr); gap: 0; }
   /* The copy button sits at the top of the wrapped command. */
   .install .cmd { display: flex; align-items: flex-start; }

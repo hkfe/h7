@@ -43,6 +43,6 @@ Questions use the same box: the options by number, `Other` to type your own answ
 
 ## Every thread
 
-`ctrl+b` lists every thread on the server: this window's, other windows', dormant ones and background ones. The ones that need you come first, with what they ask, and each thread's subagents sit under it. Enter opens a thread, or a subagent's transcript; Esc comes back. When threads no window shows wait for you, the status line says `◆ 2 need you` and `ctrl+n` opens the one that has waited longest. `ctrl+t` shows the plan.
+`ctrl+b` lists every thread on the server: this window's, other windows', dormant ones and background ones. This window's thread comes first, then the ones waiting for an answer that no window shows, the longest wait first, then the rest by last activity; dormant ones come last, dimmed. Each thread's subagents sit under it, with what they ask or are doing. Enter opens a thread, or a subagent's transcript; Esc comes back. When threads no window shows wait for you, the status line says `◆ 2 need you` and `ctrl+n` opens the one that has waited longest. `ctrl+t` shows the plan.
 
-![The threads list. The chat Refuse tokens at exp, open here, asks to run Bash bun test. Under it, its subagents: audit sessions asks for the same command, audit webhooks is reading src/webhooks.ts, and 1 done](../images/guide/threads.png "The threads list: the chat that needs you comes first, with its subagents under it.")
+![The threads list. The chat Refuse tokens at exp, open here, asks to run Bash bun test. Under it, its subagents: audit sessions asks for the same command, audit webhooks is reading src/webhooks.ts, and 1 done](../images/guide/threads.png "The threads list: this window's chat is first, with its subagents under it.")
