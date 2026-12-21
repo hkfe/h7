@@ -10,5 +10,5 @@ mod worker;
 
 pub use budget::{Budgets, DEFAULT_HEAP, Entry, MAX_HEAP, check_heap, parse_memory};
 pub use signal::{MAX_DELIVERIES, Signal};
-pub use vm::{Fault, Vm, VmConfig};
+pub use vm::{DELIVER_BUDGETS, Fault, Vm, VmConfig};
 pub use worker::{DEFAULT_WORKERS, MAX_WORKERS, Pool, VmHandle};

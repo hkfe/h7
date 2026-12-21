@@ -10,7 +10,9 @@
 //! A task is a Luau thread. It yields only by waiting (`:Wait()`), which
 //! parks it on the signal until the next firing; any other yield is an
 //! error. `:Wait()` outside a task, or inside a coroutine the task made,
-//! fails with `h7/not_async`.
+//! fails with `h7/not_async`. Only the scheduler resumes a parked task:
+//! the checks are on the Rust side, so a plugin cannot get past them with
+//! `pcall` or by resuming the task itself.
 //!
 //! Each VM has one [`Scheduler`] in its app data. [`unload`] disconnects
 //! every connection and drops every queued or parked task; dropping a
@@ -18,6 +20,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
+use std::ffi::c_void;
 use std::rc::{Rc, Weak};
 
 use mlua::{
@@ -29,31 +32,34 @@ use crate::error::{NOT_ASYNC, thrown};
 use mlua::thread::ThreadStatus;
 
 /// The most task slices one [`Vm::deliver`](super::Vm::deliver) runs; the
-/// rest stay queued, so a handler that fires its own signal cannot hold
-/// the worker.
+/// rest stay queued. `deliver` also stops after a total time (see there).
 pub const MAX_DELIVERIES: usize = 1024;
 
-/// `:Wait()`. `park` checks it runs in the current task and parks it;
-/// the scheduler resumes it with `mark` first, so a plugin that resumes
-/// its own parked task cannot fake a firing.
+/// `:Wait()`. `park` checks it runs in the current task and hands back a
+/// ticket the task yields; only a yield of that ticket parks the task.
+/// `unpark` fails unless the scheduler is the one resuming it.
 const WAIT: &str = r#"
-local park, yield, mark = ...
-local error, rawequal = error, rawequal
-local function back(m, ...)
-    if not rawequal(m, mark) then
-        error("h7/not_async: only H7 resumes a waiting task", 0)
-    end
-    return ...
-end
+local park, yield, unpark = ...
 return function(signal)
-    park(signal)
-    return back(yield(mark))
+    return unpark(yield(park(signal)))
 end
 "#;
 
+/// What `park` hands to `:Wait()` for its yield: the signal and the task.
+/// Only `:Wait()` ever holds one.
+struct Ticket {
+    signal: Weak<SignalState>,
+    task: *const c_void,
+    used: Cell<bool>,
+}
+
+impl UserData for Ticket {}
+
 /// One connection: the handler, and whether it still runs.
 struct ConnState {
-    function: Function,
+    /// Taken when it can no longer run, so a handler that holds its own
+    /// connection does not keep itself alive.
+    function: RefCell<Option<Function>>,
     /// False once disconnected.
     connected: Cell<bool>,
     once: bool,
@@ -65,19 +71,25 @@ impl ConnState {
     fn live(&self) -> bool {
         self.connected.get() && !self.fired.get()
     }
+
+    fn disconnect(&self) {
+        self.connected.set(false);
+        self.function.borrow_mut().take();
+    }
 }
 
 #[derive(Default)]
 struct SignalState {
     conns: RefCell<Vec<Rc<ConnState>>>,
-    /// Parked tasks, in the order they started waiting.
-    waiters: RefCell<Vec<Thread>>,
+    /// Parked tasks, in the order they started waiting, each with its
+    /// park number.
+    waiters: RefCell<Vec<(Thread, u64)>>,
 }
 
 impl SignalState {
     fn drop_all(&self) {
         for conn in self.conns.borrow_mut().drain(..) {
-            conn.connected.set(false);
+            conn.disconnect();
         }
         self.waiters.borrow_mut().clear();
     }
@@ -86,9 +98,9 @@ impl SignalState {
 /// What a firing queued.
 enum Delivery {
     /// A handler's first slice, unless it was disconnected since.
-    Start(Rc<ConnState>, Vec<Value>),
-    /// A parked task, with the firing's arguments.
-    Resume(Thread, Vec<Value>),
+    Start(Rc<ConnState>, Function, Vec<Value>),
+    /// A parked task, its park number and the firing's arguments.
+    Resume(Thread, u64, Vec<Value>),
 }
 
 /// One VM's signals: the queue, the named host signals and the task that
@@ -100,40 +112,61 @@ pub(crate) struct Scheduler {
     named: RefCell<HashMap<String, Signal>>,
     /// The task whose slice runs now.
     current: RefCell<Option<Thread>>,
-    mark: Table,
+    /// Parked tasks, by thread, with the number of their park. Only a
+    /// task in here is resumed, and only for that park.
+    parked: RefCell<HashMap<*const c_void, u64>>,
+    next_park: Cell<u64>,
+    /// Set by `step` just before it resumes a parked task; `unpark`
+    /// takes it.
+    resuming: Cell<bool>,
     wait: Function,
     closed: Cell<bool>,
 }
 
 /// Puts the scheduler in `lua`'s app data. [`super::Vm::new`] calls it.
 pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
-    let mark = lua.create_table()?;
     let park = lua.create_function(|lua, signal: UserDataRef<Signal>| {
         let scheduler = scheduler(lua)?;
         let current = scheduler.current.borrow().clone();
         match current {
-            Some(task) if task == lua.current_thread() => {
-                signal.state.waiters.borrow_mut().push(task);
-                Ok(())
-            }
+            Some(task) if task == lua.current_thread() => Ok(Ticket {
+                signal: Rc::downgrade(&signal.state),
+                task: task.to_pointer(),
+                used: Cell::new(false),
+            }),
             _ => Err(thrown(
                 NOT_ASYNC,
                 "Wait works only inside a task (a handler, a command or Tasks:Spawn)",
             )),
         }
     })?;
+    let unpark = lua.create_function(|lua, args: MultiValue| {
+        let scheduler = scheduler(lua)?;
+        let task = lua.current_thread();
+        let ours =
+            scheduler.resuming.replace(false) && scheduler.current.borrow().as_ref() == Some(&task);
+        if !ours {
+            // Someone else resumed it: it is no longer parked, and no
+            // firing resumes it.
+            scheduler.parked.borrow_mut().remove(&task.to_pointer());
+            return Err(thrown(NOT_ASYNC, "only H7 resumes a waiting task"));
+        }
+        Ok(args)
+    })?;
     let coroutine: Table = lua.globals().get("coroutine")?;
     let yield_fn: Function = coroutine.get("yield")?;
     let wait: Function = lua
         .load(WAIT)
         .set_name("=h7")
-        .call((park, yield_fn, mark.clone()))?;
+        .call((park, yield_fn, unpark))?;
     lua.set_app_data(Rc::new(Scheduler {
         queue: RefCell::default(),
         signals: RefCell::default(),
         named: RefCell::default(),
         current: RefCell::default(),
-        mark,
+        parked: RefCell::default(),
+        next_park: Cell::new(0),
+        resuming: Cell::new(false),
         wait,
         closed: Cell::new(false),
     }));
@@ -190,14 +223,19 @@ impl Signal {
         let mut conns = self.state.conns.borrow_mut();
         conns.retain(|conn| conn.live());
         for conn in conns.iter() {
-            if conn.once {
+            let function = if conn.once {
                 conn.fired.set(true);
+                conn.function.borrow_mut().take()
+            } else {
+                conn.function.borrow().clone()
+            };
+            if let Some(function) = function {
+                queue.push_back(Delivery::Start(Rc::clone(conn), function, args.clone()));
             }
-            queue.push_back(Delivery::Start(Rc::clone(conn), args.clone()));
         }
         conns.retain(|conn| conn.live());
-        for task in self.state.waiters.borrow_mut().drain(..) {
-            queue.push_back(Delivery::Resume(task, args.clone()));
+        for (task, park) in self.state.waiters.borrow_mut().drain(..) {
+            queue.push_back(Delivery::Resume(task, park, args.clone()));
         }
         Ok(())
     }
@@ -211,7 +249,7 @@ impl Signal {
 
     fn connect(&self, lua: &Lua, function: Function, once: bool) -> mlua::Result<Connection> {
         let conn = Rc::new(ConnState {
-            function,
+            function: RefCell::new(Some(function)),
             connected: Cell::new(false),
             once,
             fired: Cell::new(false),
@@ -260,7 +298,7 @@ impl UserData for Connection {
 
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
         methods.add_method("Disconnect", |_, this, ()| {
-            this.conn.connected.set(false);
+            this.conn.disconnect();
             if let Some(signal) = this.signal.upgrade() {
                 signal.conns.borrow_mut().retain(|conn| conn.live());
             }
@@ -282,35 +320,66 @@ pub(crate) fn step(lua: &Lua) -> mlua::Result<bool> {
     let Some(delivery) = scheduler.queue.borrow_mut().pop_front() else {
         return Ok(false);
     };
-    let (task, args) = match delivery {
-        Delivery::Start(conn, args) => {
+    let (task, resuming, args) = match delivery {
+        Delivery::Start(conn, function, args) => {
             if !conn.connected.get() {
                 return Ok(true);
             }
-            (lua.create_thread(conn.function.clone())?, args)
+            (lua.create_thread(function)?, false, args)
         }
-        Delivery::Resume(task, mut args) => {
-            // The plugin may have resumed it itself, which ended it.
-            if task.status() != ThreadStatus::Resumable {
+        Delivery::Resume(task, park, args) => {
+            // Skip it unless it is still parked for this firing: the
+            // plugin may have resumed or closed it since.
+            let ptr = task.to_pointer();
+            if scheduler.parked.borrow().get(&ptr) != Some(&park)
+                || task.status() != ThreadStatus::Resumable
+            {
                 return Ok(true);
             }
-            args.insert(0, Value::Table(scheduler.mark.clone()));
-            (task, args)
+            scheduler.parked.borrow_mut().remove(&ptr);
+            (task, true, args)
         }
     };
     let outer = scheduler.current.replace(Some(task.clone()));
+    scheduler.resuming.set(resuming);
     let out = task.resume::<MultiValue>(MultiValue::from_vec(args));
+    scheduler.resuming.set(false);
     *scheduler.current.borrow_mut() = outer;
     let out = out?;
-    if task.status() == ThreadStatus::Resumable
-        && !matches!(out.front(), Some(Value::Table(mark)) if *mark == scheduler.mark)
-    {
+    if task.status() == ThreadStatus::Resumable && !park(&scheduler, &task, &out) {
         return Err(thrown(
             NOT_ASYNC,
             "a task may yield only by waiting (Signal:Wait or a Future)",
         ));
     }
     Ok(true)
+}
+
+/// Parks `task` if it yielded `out`, its own unused [`Ticket`], and only
+/// that; false otherwise.
+fn park(scheduler: &Scheduler, task: &Thread, out: &MultiValue) -> bool {
+    let (1, Some(Value::UserData(ticket))) = (out.len(), out.front()) else {
+        return false;
+    };
+    let Ok(ticket) = ticket.borrow::<Ticket>() else {
+        return false;
+    };
+    if ticket.task != task.to_pointer() || ticket.used.replace(true) {
+        return false;
+    }
+    let Some(signal) = ticket.signal.upgrade() else {
+        // The signal is gone, so it never fires: drop the task.
+        return true;
+    };
+    let park = scheduler.next_park.get() + 1;
+    scheduler.next_park.set(park);
+    (scheduler.parked.borrow_mut()).insert(task.to_pointer(), park);
+    let parked = scheduler.parked.borrow();
+    let mut waiters = signal.waiters.borrow_mut();
+    // Drop the tasks that are no longer parked here.
+    waiters.retain(|(t, p)| parked.get(&t.to_pointer()) == Some(p));
+    waiters.push((task.clone(), park));
+    true
 }
 
 /// Runs queued task slices, and the ones they queue, until none is left,
@@ -336,6 +405,7 @@ pub fn unload(lua: &Lua) {
     scheduler.closed.set(true);
     scheduler.queue.borrow_mut().clear();
     scheduler.named.borrow_mut().clear();
+    scheduler.parked.borrow_mut().clear();
     for signal in scheduler.signals.borrow_mut().drain(..) {
         if let Some(signal) = signal.upgrade() {
             signal.drop_all();

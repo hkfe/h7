@@ -8,7 +8,7 @@ use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use mlua::{Function, Lua, LuaOptions, StdLib, Table, Value};
 
@@ -27,6 +27,9 @@ const REMOVED: [&str; 6] = [
     "require",
     "debug",
 ];
+
+/// How many event budgets one [`Vm::deliver`] may take in all.
+pub const DELIVER_BUDGETS: u32 = 5;
 
 /// The error Luau raises when an allocation fails.
 const NO_MEMORY: &str = "not enough memory";
@@ -266,13 +269,16 @@ impl Vm {
     }
 
     /// Runs the signal handlers and waiting tasks that firings queued,
-    /// each slice as its own event entry, at most [`MAX_DELIVERIES`]; the
-    /// rest stay queued. The faults of the slices that failed, in order;
-    /// it stops early if the VM dies.
+    /// each slice as its own event entry. It stops after
+    /// [`MAX_DELIVERIES`] slices, or once [`DELIVER_BUDGETS`] event
+    /// budgets have passed, so a handler that keeps firing its own signal
+    /// cannot hold the worker; the rest stay queued. The faults of the
+    /// slices that failed, in order; it stops early if the VM dies.
     pub fn deliver(&mut self) -> Vec<Fault> {
         let mut faults = Vec::new();
+        let deadline = Instant::now() + self.budgets.of(Entry::Event) * DELIVER_BUDGETS;
         for _ in 0..MAX_DELIVERIES {
-            if !self.alive() {
+            if !self.alive() || Instant::now() >= deadline {
                 break;
             }
             match self.run(Entry::Event, signal::step) {

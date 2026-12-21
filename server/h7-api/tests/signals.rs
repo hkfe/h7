@@ -6,7 +6,9 @@
 
 use std::time::Duration;
 
-use h7_api::rt::{Budgets, Entry, Fault, MAX_DELIVERIES, Signal, Vm, VmConfig, signal};
+use h7_api::rt::{
+    Budgets, DELIVER_BUDGETS, Entry, Fault, MAX_DELIVERIES, Signal, Vm, VmConfig, signal,
+};
 use mlua::{Function, Lua, MultiValue, Value};
 
 /// Budgets short enough for a test: every entry 100 ms.
@@ -199,6 +201,121 @@ fn only_h7_resumes_a_waiting_task() {
     exec(&mut vm, r#"later("B")"#).unwrap();
     vm.deliver();
     assert_eq!(eval::<Value>(&mut vm, "return woke"), Value::Nil);
+}
+
+#[test]
+fn a_pcall_around_wait_does_not_get_past_the_check() {
+    let mut vm = vm();
+    hosted(&mut vm);
+    exec(
+        &mut vm,
+        r#"
+        signal("A"):Connect(function()
+            parked = coroutine.running()
+            caught = select(2, pcall(function() signal("B"):Wait() end))
+            stolen = coroutine.yield("plain")
+            woke = true
+        end)
+        signal("C"):Connect(function()
+            coroutine.resume(parked, "fake")
+        end)
+        later("A")
+        "#,
+    )
+    .unwrap();
+    assert!(vm.deliver().is_empty());
+    // Another task resumes the parked one: its Wait fails inside its own
+    // pcall, and it is no longer parked.
+    exec(&mut vm, r#"later("C")"#).unwrap();
+    assert!(vm.deliver().is_empty());
+    let caught: String = eval(&mut vm, "return tostring(caught)");
+    assert!(caught.contains("h7/not_async"), "{caught}");
+    // A firing of B does not resume it at its bare yield.
+    exec(&mut vm, r#"later("B", "real")"#).unwrap();
+    assert!(vm.deliver().is_empty());
+    assert_eq!(eval::<Value>(&mut vm, "return stolen"), Value::Nil);
+    assert_eq!(eval::<Value>(&mut vm, "return woke"), Value::Nil);
+}
+
+#[test]
+fn a_handler_that_holds_its_own_connection_is_freed_after_disconnect() {
+    // Budgets that a debug build stays within.
+    let mut budgets = Budgets::scaled(10_000);
+    budgets.heap = 64 << 20;
+    let mut vm = Vm::new("p", VmConfig::new(budgets)).unwrap();
+    hosted(&mut vm);
+    let grow = |vm: &mut Vm, capture: bool| -> usize {
+        let (body, once) = if capture {
+            ("c:Disconnect() local _ = t", "local _ = t o = o")
+        } else {
+            ("local _ = t", "local _ = t")
+        };
+        let source = format!(
+            r#"
+            for i = 1, 4000 do
+                local t = table.create(10, i)
+                local c
+                c = signal("A"):Connect(function() {body} end)
+                c:Disconnect()
+                if i % 8 == 0 then
+                    local o
+                    o = signal("A"):Once(function() {once} end)
+                end
+            end
+            later("A")
+            "#
+        );
+        let collect = |vm: &mut Vm| {
+            vm.run(Entry::Call, |lua| {
+                lua.gc_collect().and_then(|()| lua.gc_collect())
+            })
+            .unwrap();
+        };
+        collect(vm);
+        let before = vm.heap();
+        exec(vm, &source).unwrap();
+        assert!(vm.deliver().is_empty());
+        assert_eq!(vm.pending(), 0);
+        collect(vm);
+        vm.heap().saturating_sub(before)
+    };
+    let plain = grow(&mut vm, false);
+    let captured = grow(&mut vm, true);
+    assert!(
+        captured < plain + (256 << 10),
+        "capturing grew the heap by {captured} bytes, not capturing by {plain}"
+    );
+}
+
+#[test]
+fn one_delivery_stops_after_a_total_time() {
+    let mut vm = vm();
+    hosted(&mut vm);
+    exec(
+        &mut vm,
+        r#"
+        count = 0
+        signal("A"):Connect(function()
+            count += 1
+            local start = os.clock()
+            while os.clock() - start < 0.03 do end
+            later("A")
+        end)
+        later("A")
+        "#,
+    )
+    .unwrap();
+    let start = std::time::Instant::now();
+    assert!(vm.deliver().is_empty());
+    let took = start.elapsed();
+    // Five event budgets of 100 ms, and the slice that ran past them.
+    assert!(
+        took < Duration::from_millis(100 * DELIVER_BUDGETS as u64 + 400),
+        "{took:?}"
+    );
+    let count: i64 = eval(&mut vm, "return count");
+    assert!(count < MAX_DELIVERIES as i64, "{count}");
+    assert_eq!(vm.pending(), 1);
 }
 
 #[test]
