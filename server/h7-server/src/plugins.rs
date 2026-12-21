@@ -529,9 +529,8 @@ fn sessions_access(grants: &Grants) -> SessionsAccess {
 /// may; others once the user said so (`[plugins.allowed]` in config.toml).
 /// A call runs the user's `claude` headless on its own thread, in the
 /// thread's folder (else the window's, else the H7 home), and its answer
-/// comes back to the plugin thread as a job. It needs nothing of the
-/// thread, so a thread on another backend (Codex) asks Claude too; the
-/// call fails only if `claude` cannot start.
+/// comes back to the plugin thread as a job. A call about a thread on
+/// another backend (Codex) is refused: its text is not sent to Claude.
 fn model_access(grants: &Grants, core: &Arc<Core>, hub: &Weak<Hub>, at: &At) -> ModelAccess {
     let (a, b) = (grants.clone(), grants.clone());
     let allowed = move |id: &PluginId| a.allowed(id, "model");
@@ -540,6 +539,16 @@ fn model_access(grants: &Grants, core: &Arc<Core>, hub: &Weak<Hub>, at: &At) -> 
         let (core, hub, at) = (Arc::clone(core), hub.clone(), at.clone());
         move |id: u64, completion: Completion, session: Option<&Session>| {
             let session_id = session.and_then(|s| hub.upgrade().and_then(|hub| hub.id_of(s)));
+            if session.is_some_and(|s| s.backend_id() != h7_core::backends::DEFAULT) {
+                let _ = at.jobs.send(Job::Completed {
+                    runtime: at.key.clone(),
+                    here: at.now(),
+                    session_id,
+                    id,
+                    result: Err("Plugin model calls are unavailable for this backend".into()),
+                });
+                return;
+            }
             let folder = base(session, &at.here).unwrap_or_else(|| core.h7_home().to_path_buf());
             let (program, jobs, runtime) = (core.claude_program(), at.jobs.clone(), at.key.clone());
             let here = at.now();

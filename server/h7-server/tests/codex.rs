@@ -23,18 +23,42 @@ fn configure(server: &Server, selected: &str, enabled: bool) {
     )).unwrap();
 }
 
-/// Turns the autotitle plugin off and restarts `server`: its model call
-/// after a first exchange runs Claude and renames the chat, at a time of
-/// its own.
-fn without_autotitle(server: &mut Server) {
+/// Adds the `model-check` plugin, allowed to ask a model: its command says
+/// what a model call from the thread it is run in answered.
+fn add_model_check(server: &Server) {
     let config = server.home.join("config.toml");
-    let text = fs::read_to_string(&config).unwrap();
-    fs::write(
-        &config,
-        format!("{text}[plugins]\ndisabled = [\"autotitle\"]\n"),
-    )
-    .unwrap();
-    server.restart();
+    let mut text = fs::read_to_string(&config).unwrap();
+    text.push_str("[plugins.allowed]\nmodel-check = ['model']\n");
+    fs::write(&config, text).unwrap();
+    let scripts = server.home.join("scripts");
+    fs::create_dir_all(&scripts).unwrap();
+    fs::write(scripts.join("model-check.luau"), "--! permissions: model\nh7.command('model-check', '', function(_, ctx) h7.complete({model='haiku', prompt='title', max_tokens=10}, function(answer) ctx.notify(answer.text or ('no: ' .. answer.error)) end) end)").unwrap();
+}
+
+/// Runs `model-check` in thread `id`: what it says.
+async fn model_check(client: &mut Client, dir: &Path, id: &Value) -> String {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let result = client
+            .request(json!({"type":"command.run", "cwd":dir, "session_id":id,
+            "name":"model-check", "args":""}))
+            .await
+            .unwrap();
+        if result["handled"] == true {
+            break;
+        }
+        assert!(Instant::now() < deadline, "test plugin did not load");
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    loop {
+        let message = client
+            .next_within(deadline.saturating_duration_since(Instant::now()))
+            .await
+            .unwrap();
+        if message["type"] == "ui" && message["piece"]["kind"] == "notice" {
+            return message["piece"]["text"].as_str().unwrap().into();
+        }
+    }
 }
 
 async fn open(client: &mut Client, cwd: &Path) -> Value {
@@ -258,10 +282,8 @@ async fn a_default_backend_that_cannot_start_opens_claude_with_a_notice() {
 
 #[tokio::test]
 async fn a_codex_fork_is_rejected_without_creating_a_claude_session() {
-    let mut server = Server::start();
+    let server = Server::start();
     configure(&server, "codex", true);
-    // Autotitle's model call runs Claude after the first exchange.
-    without_autotitle(&mut server);
     let dir = server.trusted_folder("codex", "text.jsonl");
     let scripts = server.home.join("scripts");
     fs::create_dir_all(&scripts).unwrap();
@@ -405,14 +427,8 @@ async fn codex_works_with_claude_missing_even_when_a_plugin_requests_a_model() {
         .to_string_lossy()
         .replace('\\', "\\\\");
     let rest = before.lines().skip(1).collect::<Vec<_>>().join("\n");
-    fs::write(
-        &config,
-        format!("claude = \"{missing}\"\n{rest}\n[plugins.allowed]\nmodel-check = ['model']\n"),
-    )
-    .unwrap();
-    let scripts = server.home.join("scripts");
-    fs::create_dir_all(&scripts).unwrap();
-    fs::write(scripts.join("model-check.luau"), "--! permissions: model\nh7.command('model-check', '', function(_, ctx) h7.complete({model='haiku', prompt='title', max_tokens=10}, function(answer) ctx.notify(answer.error or 'unexpected model response') end) end)").unwrap();
+    fs::write(&config, format!("claude = \"{missing}\"\n{rest}\n")).unwrap();
+    add_model_check(&server);
     let dir = server.trusted_folder("codex-missing-claude", "text.jsonl");
     server.restart();
     let mut client = server.client().await;
@@ -420,88 +436,68 @@ async fn codex_works_with_claude_missing_even_when_a_plugin_requests_a_model() {
     let id = opened["session"]["session_id"].clone();
     let events = send(&mut client, &id, "hello").await;
     assert!(has_text(&json!(events), "Codex echo: hello"));
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        let result = client
-            .request(json!({"type":"command.run", "cwd":dir, "session_id":id,
-            "name":"model-check", "args":""}))
-            .await
-            .unwrap();
-        if result["handled"] == true {
-            break;
-        }
-        assert!(Instant::now() < deadline);
-        tokio::time::sleep(Duration::from_millis(30)).await;
-    }
-    loop {
-        let message = client
-            .next_within(deadline.saturating_duration_since(Instant::now()))
-            .await
-            .unwrap();
-        if message["type"] == "ui" && message["piece"]["kind"] == "notice" {
-            // The call goes to Claude, which cannot start: it says so.
-            let text = message["piece"]["text"].as_str().unwrap();
-            assert!(text.contains("could not start"), "{text}");
-            assert!(text.contains("missing-claude"), "{text}");
-            break;
-        }
-    }
+    // Refused before Claude is looked for.
+    assert_eq!(
+        model_check(&mut client, &dir, &id).await,
+        "no: Plugin model calls are unavailable for this backend"
+    );
+    let events = send(&mut client, &id, "again").await;
+    assert!(has_text(&json!(events), "Codex echo: again"));
     assert!(!dir.join("fake-claude.log").exists());
 }
 
-// A plugin's model call (autotitle's, say) about a Codex thread runs
-// through Claude, which needs nothing of the thread.
+// Plugin model calls run on Claude, so one about a Codex thread is refused:
+// neither a plugin's own nor autotitle's (on here) sends it the chat.
 #[tokio::test]
-async fn a_plugin_model_call_on_a_codex_thread_asks_claude() {
+async fn a_plugin_model_call_on_a_codex_thread_never_asks_claude() {
     let mut server = Server::start();
     configure(&server, "codex", true);
-    let config = server.home.join("config.toml");
-    let mut text = fs::read_to_string(&config).unwrap();
-    text.push_str("[plugins.allowed]\nmodel-check = ['model']\n");
-    fs::write(&config, text).unwrap();
-    let scripts = server.home.join("scripts");
-    fs::create_dir_all(&scripts).unwrap();
-    fs::write(scripts.join("model-check.luau"), "--! permissions: model\nh7.command('model-check', '', function(_, ctx) h7.complete({model='haiku', prompt='title', max_tokens=10}, function(answer) ctx.notify(answer.text or ('no: ' .. answer.error)) end) end)").unwrap();
+    add_model_check(&server);
     let dir = server.trusted_folder("codex-titled", "text.jsonl");
     fs::write(
         dir.join("fake-claude.control.json"),
-        r#"{"complete":"A Codex title"}"#,
+        r#"{"complete":"A Claude title"}"#,
     )
     .unwrap();
     server.restart();
     let mut client = server.client().await;
     let opened = open(&mut client, &dir).await;
     let id = opened["session"]["session_id"].clone();
-    let events = send(&mut client, &id, "hello").await;
-    assert!(has_text(&json!(events), "Codex echo: hello"));
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        let result = client
-            .request(json!({"type":"command.run", "cwd":dir, "session_id":id,
-            "name":"model-check", "args":""}))
-            .await
-            .unwrap();
-        if result["handled"] == true {
-            break;
-        }
-        assert!(Instant::now() < deadline);
-        tokio::time::sleep(Duration::from_millis(30)).await;
+    // Autotitle asks after each of these turns, before the command runs.
+    for text in ["hello", "again"] {
+        let events = send(&mut client, &id, text).await;
+        assert!(has_text(&json!(events), &format!("Codex echo: {text}")));
     }
-    loop {
-        let message = client
-            .next_within(deadline.saturating_duration_since(Instant::now()))
-            .await
-            .unwrap();
-        if message["type"] == "ui" && message["piece"]["kind"] == "notice" {
-            assert_eq!(message["piece"]["text"], "A Codex title");
-            break;
-        }
-    }
-    // Claude answered, headless; Codex saw only the thread's own turn.
-    let log = fs::read_to_string(dir.join("fake-claude.log")).unwrap();
-    assert!(log.contains(r#""prompt":"title""#), "{log}");
+    let answer = model_check(&mut client, &dir, &id).await;
+    let log = fs::read_to_string(dir.join("fake-claude.log")).unwrap_or_default();
+    assert!(log.is_empty(), "Claude was asked: {log}");
+    assert_eq!(
+        answer,
+        "no: Plugin model calls are unavailable for this backend"
+    );
     let codex = fs::read_to_string(dir.join("fake-codex.log")).unwrap();
     assert!(!codex.contains(r#""text":"title""#), "{codex}");
+}
+
+// With Codex on, a Claude thread's plugins still ask Claude.
+#[tokio::test]
+async fn a_plugin_model_call_on_a_claude_thread_still_asks_claude() {
+    let mut server = Server::start();
+    configure(&server, "claude", true);
+    add_model_check(&server);
+    let dir = server.trusted_folder("claude-titled", "text.jsonl");
+    fs::write(
+        dir.join("fake-claude.control.json"),
+        r#"{"complete":"A Claude title"}"#,
+    )
+    .unwrap();
+    server.restart();
+    let mut client = server.client().await;
+    let id = open(&mut client, &dir).await["session"]["session_id"].clone();
+    send(&mut client, &id, "hello").await;
+    assert_eq!(model_check(&mut client, &dir, &id).await, "A Claude title");
+    let log = fs::read_to_string(dir.join("fake-claude.log")).unwrap();
+    assert!(log.contains(r#""prompt":"title""#), "{log}");
 }
 
 // A backend that cannot resume a chat (an ACP agent) is never held again
@@ -728,8 +724,6 @@ fn listed(chats: &Value, id: &str) -> Vec<Value> {
 async fn a_closed_codex_thread_is_listed_and_reopens_on_codex_after_a_restart() {
     let mut server = Server::start();
     configure(&server, "codex", true);
-    // The title checked is the first message's, not autotitle's.
-    without_autotitle(&mut server);
     let dir = server.trusted_folder("codex", "text.jsonl");
     let mut client = server.client().await;
     let opened = open(&mut client, &dir).await;
@@ -939,9 +933,8 @@ async fn patch_approval(client: &mut Client, id: &Value, paths: &[std::path::Pat
 // in, never everywhere, and none at all when one of them is protected.
 #[tokio::test]
 async fn a_codex_file_change_offers_a_folder_rule_and_none_for_a_protected_file() {
-    let mut server = Server::start();
+    let server = Server::start();
     configure(&server, "codex", true);
-    without_autotitle(&mut server);
     let dir = server.trusted_folder("codex", "text.jsonl");
     let mut client = server.client().await;
     let id = open(&mut client, &dir).await["session"]["session_id"].clone();

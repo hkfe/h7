@@ -45,9 +45,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   an earlier build is dropped. The `approvals` plugin's `Edit`, `Write`,
   `MultiEdit` and `Patch` path patterns now cover every path of a Codex
   file change.
-- **Plugin model calls on Codex threads run on Claude.** `h7.complete`
-  and automatic titles on a Codex thread use your `claude`, and a Codex
-  thread's effort is checked against Codex's own levels.
+- **Plugin model calls are refused on threads that are not on Claude.**
+  From an event or command of such a thread, `h7.complete` returns an
+  error, and automatic titles are skipped. A Codex thread's effort is
+  checked against Codex's own levels.
 - **`/backend` switches coding agents.** `/backend` lists Claude Code,
   Codex, Gemini, OpenCode and your ACP agents; `/backend <id>` opens a
   new thread on that agent in the same folder and switches the window to

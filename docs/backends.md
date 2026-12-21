@@ -74,7 +74,7 @@ A protocol-7 window asks `backends.list` and gets every backend with `id`, `name
 - The default `approvals` plugin checks a Codex file change against its `Edit`, `Write`, `MultiEdit` and `Patch` path patterns: every changed path and move target, read both as given and from the thread's folder. A deny or ask match on any one path applies to the whole change, and a change whose files are unknown is asked about when a file pattern is set.
 - An approval with edited input is refused for Codex and ACP agents: they would run the original.
 - Codex approvals H7 cannot show faithfully (terminal input, network access, a whole-folder grant) are declined with a notice.
-- A Codex thread that answers with another approval policy than H7 asked for is ended.
+- A Codex thread that answers with another approval policy than H7 asked for, or a wider sandbox than its mode allows, is ended when it starts or resumes. `acceptEdits` also takes a read-only sandbox, which Codex uses on Windows when its own sandbox is off.
 
 ## Codex limitations
 
@@ -96,7 +96,8 @@ What differs from Claude, and may never match:
 | Model and effort | The top-level `model` and `effort` settings and Claude's aliases apply to Claude only. Codex uses its own defaults, and a Codex thread takes only Codex's effort levels (`minimal` to `xhigh`, no `max`). |
 | Slash commands, skills, `/goal`, hooks | Claude-only. Claude's hooks never fire for a Codex thread. |
 | Fork | Codex threads cannot be forked. |
-| Background agents, plugin model calls | Run on Claude, including a plugin model call tied to a Codex thread. |
+| Background agents | Run on Claude. |
+| Plugin model calls | Refused when made from an event or command of a thread that is not on Claude, Gemini, OpenCode and other ACP threads included, so there are no automatic titles. A plugin you allowed to use the model can still send text it saved from such a thread later, from a timer. |
 | History search | Claude's history search does not index Codex transcripts. |
 | Folder trust | Codex starts only in a folder you trust in H7, and Codex keeps its own trust list in `~/.codex/config.toml`: both apply. |
 | Storage | H7 keeps a Codex thread's backend in `backend-threads.json` and its displayed transcript in `transcript-*.json` in the H7 home. Older H7 versions ignore these, so after a downgrade those threads do not reopen. Treat the transcript files as conversation data. |

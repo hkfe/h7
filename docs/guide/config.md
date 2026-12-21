@@ -118,8 +118,9 @@ remembered rules differ from Claude's: a file-change approval can be
 remembered only for the thread or the folder holding the changed files
 (never everywhere, and not at all for `.git`, `.claude` or `.h7`), and a
 permissions escalation is never remembered. Forking Codex threads is not
-supported. Plugin-created background agents still use Claude, and so do plugin
-model calls on a Codex thread. Claude history search does not index Codex transcripts.
+supported. Plugin-created background agents still use Claude. Plugin model calls
+made from an event or command of a Codex thread are refused, so it gets no
+automatic title. Claude history search does not index Codex transcripts.
 The full list is under [Codex limitations](https://github.com/hkfe/h7/blob/staging/docs/backends.md#codex-limitations).
 
 `default_backend` also accepts enabled Gemini, OpenCode, and custom ACP
