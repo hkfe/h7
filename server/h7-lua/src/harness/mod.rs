@@ -366,10 +366,13 @@ fn resolve(from: &str, request: &str) -> Option<String> {
 /// Compare `text` with `tests/snapshots/<stem>.<name>.txt` of the plugin
 /// at `root`, or write it with `update`.
 fn snapshot(root: &Path, stem: &str, name: &str, text: &str, update: bool) -> Result<(), String> {
-    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ' ');
+    // Lowercase only: "Bar" and "bar" would share one file on Windows and macOS.
+    let plain = |c: char| {
+        c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_' | '.' | ' ')
+    };
     if name.is_empty() || name.starts_with('.') || !name.chars().all(plain) {
         return Err(format!(
-            "snapshot name {name:?}: use letters, digits, spaces, '-', '_' and '.'"
+            "snapshot name {name:?}: use lowercase letters, digits, spaces, '-', '_' and '.'"
         ));
     }
     let dir = root.join("tests").join("snapshots");

@@ -880,9 +880,12 @@ local function newInstance(h)
 			local store = h:_store(name)
 			local decl = storeDecl(name)
 			local nested = not decl.record and (decl.scope == "folder" or decl.scope == "thread")
+			-- Only the last step must reach the current schema. Earlier
+			-- steps produce the shape of their own version.
+			local last = from + 1 == decl.version
 			local function one(old, where: string)
 				local new = fn(copy(old))
-				local problem = if new == nil then nil else schemaProblem(decl.schema, new, where)
+				local problem = if new == nil or not last then nil else schemaProblem(decl.schema, new, where)
 				if problem then
 					error(problem, 0)
 				end
@@ -1870,8 +1873,20 @@ function H7TestHarness:Window(spec)
 		error("no row " .. tostring(rowId) .. " in this window's transcript", 2)
 	end
 
+	-- The focused row, or nil once it left the transcript (removed through
+	-- its handle, dropped by Restart, or the window moved to another session).
+	local function focused()
+		local row = w._focus
+		local session = w.Session:Get()
+		if row and not (session and table.find(session._rows, row)) then
+			w._focus = nil
+			return nil
+		end
+		return row
+	end
+
 	local function invocation(args)
-		return { Window = w, Session = w.Session:Get(), Args = args or "", Row = w._focus }
+		return { Window = w, Session = w.Session:Get(), Args = args or "", Row = focused() }
 	end
 
 	function w.Press(_self, key)
@@ -1882,10 +1897,11 @@ function H7TestHarness:Window(spec)
 			sched.settle()
 			return
 		end
-		if key == "enter" and w._focus and inst then
-			for _, deco in decorationsFor(w._focus) do
+		local row = focused()
+		if key == "enter" and row and inst then
+			for _, deco in decorationsFor(row) do
 				if deco.OnActivate then
-					sched.spawn(deco.OnActivate, w._focus, w)
+					sched.spawn(deco.OnActivate, row, w)
 					sched.settle()
 					return
 				end

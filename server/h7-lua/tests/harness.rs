@@ -822,3 +822,152 @@ end)
     );
     all_pass(&run(dir.path()));
 }
+
+#[test]
+fn only_the_last_migration_step_meets_the_schema() {
+    let dir = plugin(
+        "storage = \"^2.0\"",
+        r#"
+local Storage = h7:GetService("Storage")
+Storage:Migrate("steps", 1, function(old) return { mid = tostring(old.count) } end)
+Storage:Migrate("steps", 2, function(old) return { n = tonumber(old.mid) * 2 } end)
+"#,
+        r#"
+it("lets the v2 shape differ from the v3 schema", function()
+    local h = H7Test.new()
+    h:SetStore("steps", 1, { a = { count = 4 } })
+    h:Start()
+    expect(h.Problems):toEqual({})
+    expect(h:Store("steps")):toEqual({ a = { n = 8 } })
+end)
+"#,
+    );
+    append_manifest(
+        dir.path(),
+        "[storage.stores.steps]\nscope = \"global\"\nversion = 3\nschema = { n = \"number\" }\n",
+    );
+    all_pass(&run(dir.path()));
+}
+
+#[test]
+fn snapshot_names_are_lowercase() {
+    let dir = plugin(
+        "tasks = \"^2.0\"",
+        "",
+        r#"
+it("refuses Bar", function()
+    expect(function() expect("x"):toMatchSnapshot("Bar") end):toThrow("lowercase")
+end)
+"#,
+    );
+    let update = Options {
+        update: true,
+        ..Options::default()
+    };
+    all_pass(&harness::run(dir.path(), &update).unwrap());
+    assert!(!dir.path().join("tests/snapshots/probe.Bar.txt").exists());
+}
+
+#[test]
+fn a_removed_row_loses_the_window_focus() {
+    let dir = plugin(
+        "ui = \"^2.0\"\ninput = \"^2.0\"\nsessions = \"^2.0\"\nlog = \"^2.0\"",
+        r#"
+local UI = h7:GetService("UI")
+local Input = h7:GetService("Input")
+local Sessions = h7:GetService("Sessions")
+local Log = h7:GetService("Log")
+local rows = {}
+for _, s in Sessions.All:Get() do
+    table.insert(rows, UI:InsertRow(s, { Id = "mine", Render = function() return UI.Text({ Text = "row" }) end }))
+end
+UI:Decorate({
+    Id = "d",
+    Rows = "custom",
+    Render = function() return UI.Text({ Text = "*" }) end,
+    OnActivate = function(row) Log:Info("activate " .. row.Id) end,
+})
+Input:Map({ Action = "drop", Keys = "<leader>d", Desc = "drop", Run = function(inv)
+    Log:Info("row " .. tostring(inv.Row and inv.Row.Id))
+    for _, row in rows do row:Remove() end
+end })
+"#,
+        r#"
+it("after Restart", function()
+    local h = H7Test.new()
+    local s = h:Session({ Cwd = "/w" })
+    local win = h:Window({ Session = s })
+    h:Start()
+    win:FocusRow("mine")
+    h:Restart()
+    expect(function() win:Press("enter") end):toThrow("nothing handles enter")
+    expect(h.Logs):toEqual({})
+end)
+it("after its handle removes it", function()
+    local h = H7Test.new()
+    local s = h:Session({ Cwd = "/w" })
+    local win = h:Window({ Session = s })
+    h:Start()
+    win:FocusRow("mine")
+    win:Press("ctrl+space d")
+    win:Press("ctrl+space d")
+    expect(function() win:Press("enter") end):toThrow("nothing handles enter")
+    expect(h.Logs):toEqual({ "info: row mine", "info: row nil" })
+end)
+"#,
+    );
+    all_pass(&run(dir.path()));
+}
+
+#[test]
+fn a_failed_spawn_at_spec_load_fails_the_load() {
+    let dir = plugin(
+        "tasks = \"^2.0\"\nsessions = \"^2.0\"",
+        r#"
+local Tasks = h7:GetService("Tasks")
+local Sessions = h7:GetService("Sessions")
+Sessions.UserSent:Connect(function()
+    Tasks:Spawn(function() error("lost at load") end)
+end)
+"#,
+        r#"
+local h = H7Test.new()
+local s = h:Session({ Cwd = "/w" })
+h:Start()
+h:Fire("Sessions.UserSent", s, { Text = "x", From = "user", Attachments = 0 })
+it("never runs", function() end)
+"#,
+    );
+    let err = harness::run(dir.path(), &Options::default()).unwrap_err();
+    assert!(err.contains("lost at load"), "{err}");
+}
+
+#[test]
+fn a_case_checks_every_harness_before_it_fails() {
+    let dir = plugin(
+        "tasks = \"^2.0\"\nsessions = \"^2.0\"",
+        r#"
+local Tasks = h7:GetService("Tasks")
+local Sessions = h7:GetService("Sessions")
+Sessions.UserSent:Connect(function(_, m)
+    Tasks:Spawn(function() error("lost " .. m.Text) end)
+end)
+"#,
+        r#"
+it("fails once for both", function()
+    for _, text in { "one", "two" } do
+        local h = H7Test.new()
+        local s = h:Session({ Cwd = "/w" })
+        h:Start()
+        h:Fire("Sessions.UserSent", s, { Text = text, From = "user", Attachments = 0 })
+    end
+end)
+it("starts clean", function() end)
+"#,
+    );
+    let tests = run(dir.path());
+    let got: Vec<_> = tests.iter().map(|t| t.ok).collect();
+    assert_eq!(got, [false, true], "{tests:?}");
+    let message = tests[0].message.as_deref().unwrap();
+    assert!(message.contains("lost one"), "{message}");
+}
