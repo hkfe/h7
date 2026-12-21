@@ -84,6 +84,9 @@ struct PluginLog {
     /// When the shown problems showed, on the monotonic clock.
     shown: VecDeque<u64>,
     undeclared: Vec<String>,
+    /// What the last `Fail` raised, `"<code>: <message>"`, until
+    /// [`LogService::was_failing`] takes it.
+    failing: Option<String>,
 }
 
 impl PluginLog {
@@ -147,6 +150,15 @@ impl LogService {
         self.with(plugin, |log| {
             log.lines.iter().map(|(_, l)| l.clone()).collect()
         })
+    }
+
+    /// Whether `error`, the error a call of `plugin` ended with, is the
+    /// problem its last `Fail` raised and showed already. The runtime
+    /// (M3.1) asks before it shows a fault, so an uncaught `Fail` shows
+    /// once. Takes the saved text either way.
+    pub fn was_failing(&self, plugin: &str, error: &str) -> bool {
+        self.with(plugin, |log| log.failing.take())
+            .is_some_and(|text| error.contains(&text))
     }
 
     /// Plugin `plugin`'s last problems, oldest first.
@@ -425,6 +437,9 @@ impl LogHost for LogService {
         vars: Option<Value>,
     ) -> mlua::Result<std::convert::Infallible> {
         let (code, message, _) = self.raise(lua, grant, &code, vars)?;
+        // The same text `thrown` raises.
+        let text = format!("{code}: {message}");
+        self.with(grant.plugin(), |log| log.failing = Some(text));
         Err(thrown(&code, message))
     }
 }
@@ -649,6 +664,20 @@ mod tests {
         );
         assert_eq!(vm.host.problems("demo").len(), 1);
         assert_eq!(vm.seen.take().len(), 1);
+    }
+
+    #[test]
+    fn an_uncaught_fail_was_shown_already() {
+        let vm = vm();
+        let err = (vm.lua.load(r#"Log:Fail("no_repo", {path = "/y"})"#))
+            .exec()
+            .unwrap_err()
+            .to_string();
+        assert!(vm.host.was_failing("demo", &err), "{err}");
+        assert!(!vm.host.was_failing("demo", &err));
+        let _ = vm.lua.load(r#"Log:Fail("no_repo", {path = "/y"})"#).exec();
+        assert!(!vm.host.was_failing("demo", "demo/other: something else"));
+        assert!(!vm.host.was_failing("other", &err));
     }
 
     #[test]

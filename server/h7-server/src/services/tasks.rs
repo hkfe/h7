@@ -35,7 +35,9 @@ use super::{Clock, error_value, leading_code};
 
 /// The shortest `Every`.
 pub const MIN_EVERY_MS: u64 = 250;
-/// The longest wait (a day).
+/// The longest wait (a day). A task still ends at [`WALL_MS`], so a
+/// longer `Sleep` can only be awaited by `Then`; waits past the wall cap
+/// belong in `Every` or `Delay`.
 pub const MAX_DELAY_MS: u64 = 86_400_000;
 /// Timers one plugin holds at once (`Delay`, `Every`, a pending `Debounce`).
 pub const MAX_TIMERS: usize = 64;
@@ -453,7 +455,10 @@ impl TasksService {
         for task in late {
             let failure = thrown(
                 DEADLINE_EXCEEDED,
-                format!("a task waited past its {} s wall cap", WALL_MS / 1_000),
+                format!(
+                    "a task waited past its {} s wall cap; for longer waits use Tasks:Every or Tasks:Delay",
+                    WALL_MS / 1_000
+                ),
             );
             let error = error_value(lua, DEADLINE_EXCEEDED, &failure.to_string(), None)?;
             finish(&book, &task, Value::Nil, error);
@@ -1149,6 +1154,26 @@ end)"#,
             .len();
         assert_eq!(waiters, 1);
         assert_eq!(book(&lua).borrow().parked.len(), 1);
+    }
+
+    #[test]
+    fn a_sleep_past_the_wall_cap_names_every_and_delay() {
+        let (lua, host, clock) = vm();
+        run(
+            &lua,
+            "f = Tasks:Spawn(function() Tasks:Sleep(120000):Await() end)",
+        );
+        host.pump(&lua).unwrap();
+        clock.advance(WALL_MS);
+        let pump = host.pump(&lua).unwrap();
+        assert_eq!(pump.failed.len(), 1, "{pump:?}");
+        let text = pump.failed[0].to_string();
+        assert!(text.contains(DEADLINE_EXCEEDED), "{text}");
+        assert!(
+            text.contains("Tasks:Every") && text.contains("Tasks:Delay"),
+            "{text}"
+        );
+        assert_eq!(out::<String>(&lua, "f:State()"), "failed");
     }
 
     #[test]

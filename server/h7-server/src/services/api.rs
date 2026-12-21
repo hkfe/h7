@@ -74,7 +74,8 @@ pub trait TasksHost: Send + Sync {
         fn_: mlua::Function,
     ) -> mlua::Result<mlua::Value>;
 
-    /// Resolves after ms.
+    /// Resolves after ms. A task that awaits it still ends 60 s after it
+    /// started; longer waits belong in `Every` or `Delay`.
     fn sleep(&self, lua: &mlua::Lua, grant: &Grant, ms: f64) -> mlua::Result<mlua::Value>;
 
     /// A function that calls fn once, ms after the last of a burst of calls.
