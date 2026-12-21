@@ -220,6 +220,9 @@ struct State {
     /// Windows that heard the notice of the disk filling, until it has
     /// room again: each hears it once an outage.
     disk_heard: BTreeSet<u64>,
+    /// Clients the scripts heard join (`client_joined`): only they are
+    /// heard to leave.
+    joined: BTreeSet<u64>,
     /// Each client instance's last connection (protocol 7), oldest
     /// first: a reconnect names the connection it had.
     instances: VecDeque<(String, u64)>,
@@ -1497,11 +1500,16 @@ impl Hub {
         drop(state);
         self.surfaces.attach(conn);
         // It ended meanwhile: `disconnect` may have detached it before
-        // the window was there.
-        if conn.gone() {
+        // the window was there. Joined is decided under the lock that
+        // `disconnect` takes, so `client_left` follows only a
+        // `client_joined`, and comes after it.
+        let mut state = self.state();
+        if conn.gone() || !state.conns.contains_key(&conn.id) {
+            drop(state);
             self.surfaces.detach(conn.id);
             return;
         }
+        state.joined.insert(conn.id);
         self.plugins.client_event("client_joined", conn, None);
     }
 
@@ -1590,13 +1598,16 @@ impl Hub {
         state.loaded.remove(&conn_id);
         state.unheard.remove(&conn_id);
         state.disk_heard.remove(&conn_id);
+        let joined = state.joined.remove(&conn_id);
         let session = state.attached.remove(&conn_id);
         let left = session
             .as_deref()
             .and_then(|on| leave(&mut state, on, conn_id));
         drop(state);
         self.surfaces.detach(conn_id);
-        self.plugins.client_event("client_left", &conn, session);
+        if joined {
+            self.plugins.client_event("client_left", &conn, session);
+        }
         self.left(left);
     }
 
@@ -3207,5 +3218,52 @@ mod tests {
             idle_timeout_from(Some("300".into())),
             Duration::from_millis(300)
         );
+    }
+
+    /// A hub in a temporary home, with one segment in the top bar.
+    fn segment_hub(home: &Path) -> Arc<Hub> {
+        let h7 = home.join("h7");
+        std::fs::create_dir_all(&h7).unwrap();
+        let core = Core::new(
+            h7.clone(),
+            home.join("claude"),
+            Arc::new(crate::backends::Drivers),
+        )
+        .unwrap();
+        let hub = Hub::new(core, &kept::Held::default(), StoreBook::new(&h7));
+        let tree = h7_protocol::view::Node::new("Text").prop("text", serde_json::json!("x"));
+        let segment = crate::surfaces::Segment {
+            plugin: "p".into(),
+            id: "s".into(),
+            bar: "top".into(),
+            order: 0,
+            render: Arc::new(move |_| Some(tree.clone())),
+        };
+        hub.surfaces.set(segment).unwrap();
+        hub
+    }
+
+    #[test]
+    fn a_greeting_after_the_connection_ended_leaves_nothing_behind() {
+        let home = tempfile::tempdir().unwrap();
+        let hub = segment_hub(home.path());
+        let view = serde_json::json!({"components":["Text"],"surfaces":["segment"]});
+        let (stays, _) = crate::conn::testing::window(1, &["view"], view.clone());
+        hub.greet(&stays);
+        assert_eq!(hub.surfaces.views(1).len(), 1, "a window gets the segment");
+        // The connection ended before its greeting ran.
+        let (gone, _) = crate::conn::testing::window(2, &["view"], view);
+        gone.leave();
+        hub.disconnect(gone.id);
+        hub.greet(&gone);
+        assert!(hub.surfaces.views(2).is_empty());
+        assert!(!hub.state().conns.contains_key(&2));
+        assert!(!hub.state().joined.contains(&2));
+        hub.disconnect(gone.id);
+        stays.leave();
+        hub.disconnect(stays.id);
+        assert!(hub.surfaces.views(1).is_empty());
+        let events = hub.plugins.client_events.lock().unwrap().clone();
+        assert_eq!(events, ["client_joined 1", "client_left 1"]);
     }
 }

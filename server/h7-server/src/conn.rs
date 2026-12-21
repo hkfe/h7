@@ -200,8 +200,6 @@ pub enum ViewRefused {
     /// such a view: the plugin gets problem [`ViewRefused::TOO_LARGE`].
     TooLarge(String),
     /// An op of a patch does not fit the view's tree.
-    // No plugin patches a view until M5.2.
-    #[cfg_attr(not(test), allow(dead_code))]
     Op(view::OpError),
     /// A mount for another window than this client's, or a surface this
     /// build does not know ([`view::Surface::Other`]), which no client
@@ -316,8 +314,6 @@ impl Conn {
     /// problem [`ViewRefused::TOO_LARGE`]; with [`ViewRefused::Invalid`]
     /// when it is for another window or its surface is
     /// [`view::Surface::Other`].
-    // No plugin mounts a view until M5.2.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn mount_view(&self, view: &view::Mounted) -> Result<(), ViewRefused> {
         self.send_view(view.mount())
     }
@@ -2258,6 +2254,15 @@ pub(crate) mod testing {
     /// Connection `id`, a protocol-8 client granted `caps` whose
     /// declaration's `view` is `view`, and what is queued for it.
     pub(crate) fn viewer(id: u64, caps: &[&str], view: Value) -> (Conn, Lines) {
+        client(id, "qa", caps, view)
+    }
+
+    /// [`viewer`], but a `tui` client: a window.
+    pub(crate) fn window(id: u64, caps: &[&str], view: Value) -> (Conn, Lines) {
+        client(id, "tui", caps, view)
+    }
+
+    fn client(id: u64, kind: &str, caps: &[&str], view: Value) -> (Conn, Lines) {
         let (outbox, queue) = mpsc::unbounded_channel();
         let conn = Conn {
             id,
@@ -2273,7 +2278,7 @@ pub(crate) mod testing {
             gone: Arc::default(),
         };
         let declaration: Result<ClientDeclaration, _> = serde_json::from_value(json!({
-            "kind":"qa","name":"h7-qa","version":"0.5.0","caps":caps,
+            "kind":kind,"name":"h7-qa","version":"0.5.0","caps":caps,
             "instance":"0123456789abcdef","view":view}));
         let info = ClientInfo {
             conn: id,

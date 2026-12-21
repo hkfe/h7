@@ -1133,6 +1133,9 @@ pub struct Plugins {
     /// not wait on the plugin thread.
     listed: Listed,
     wanted: Arc<Wanted>,
+    /// Each window client event sent, as `kind conn`, for tests.
+    #[cfg(test)]
+    pub(crate) client_events: Mutex<Vec<String>>,
 }
 
 impl Plugins {
@@ -1195,6 +1198,8 @@ impl Plugins {
             loaded: Mutex::default(),
             listed,
             wanted,
+            #[cfg(test)]
+            client_events: Mutex::default(),
         }
     }
 
@@ -1429,6 +1434,9 @@ impl Plugins {
         if let Some(client) = client_view(conn, session)
             && client.window
         {
+            #[cfg(test)]
+            (self.client_events.lock().unwrap_or_else(|e| e.into_inner()))
+                .push(format!("{kind} {}", conn.id));
             let event = serde_json::json!({"kind": kind, "client": client});
             self.about(RuntimeKey::Global, None, None, event);
         }

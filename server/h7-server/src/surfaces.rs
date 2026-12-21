@@ -288,7 +288,7 @@ impl Surfaces {
 
     /// The views window `conn_id` has, by id: for tests and `h7 debug`.
     #[cfg(test)]
-    fn views(&self, conn_id: u64) -> Vec<String> {
+    pub(crate) fn views(&self, conn_id: u64) -> Vec<String> {
         (self.inner().windows.get(&conn_id))
             .map(|w| w.views.keys().cloned().collect())
             .unwrap_or_default()
