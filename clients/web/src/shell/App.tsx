@@ -163,7 +163,12 @@ export function App(props: { core: Core }) {
   narrow?.addEventListener?.("change", onWidth)
   onCleanup(() => narrow?.removeEventListener?.("change", onWidth))
   const onKey = (e: KeyboardEvent) => {
-    if (e.key === "Escape" && sideOpen()) setSideOpen(false)
+    // Taken here, so the Escape that closes the sidebar is not also an
+    // answer to the approval card behind it (cards.tsx skips handled keys).
+    if (e.key === "Escape" && sideOpen()) {
+      e.preventDefault()
+      setSideOpen(false)
+    }
   }
   return (
     <CoreContext.Provider value={props.core}>

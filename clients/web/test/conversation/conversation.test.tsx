@@ -5,6 +5,7 @@
 import { render } from "solid-js/web"
 import { afterEach, expect, it } from "vitest"
 
+import { MAX_IMAGES, overMessage } from "../../src/conversation/Composer"
 import { Markdown } from "../../src/conversation/Markdown"
 import { Connection } from "../../src/core/connection"
 import { createCore, type Core } from "../../src/core/store"
@@ -191,6 +192,54 @@ it("starts a new chat with the first message", async () => {
   expect(open.session_id).toBeUndefined()
   expect(open.cwd).toBe(CWD)
   expect(core.thread()?.session.session_id).toBe(sent(mock, "session.send")[0]!.session_id)
+})
+
+function drop(target: Element, files: File[]) {
+  const event = new Event("drop", { bubbles: true, cancelable: true })
+  Object.defineProperty(event, "dataTransfer", { value: { files } })
+  target.dispatchEvent(event)
+}
+
+const png = (name: string, size: number) => new File([new Uint8Array(size)], name, { type: "image/png" })
+
+it("keeps a message's images under the gateway's 16 MiB line, and says why", async () => {
+  const { root, mock } = await app({ cwd: CWD })
+  const form = root.querySelector<HTMLFormElement>(".conv-composer")!
+  const shown = () => [...root.querySelectorAll(".conv-image-name")].map((n) => n.textContent)
+  // Three 5 MB images would be about 20 MiB of base64: the third is refused, by name, with the reason.
+  drop(form, [png("a.png", 5 * 1024 * 1024), png("b.png", 5 * 1024 * 1024), png("c.png", 5 * 1024 * 1024)])
+  await until(() => root.querySelector(".conv-error") !== null)
+  expect(shown()).toEqual(["a.png", "b.png"])
+  expect(root.querySelector(".conv-error")!.textContent).toContain("c.png was not added")
+  expect(root.querySelector(".conv-error")!.textContent).toContain("together")
+  // What is kept goes, whole, in one message the gateway takes.
+  form.requestSubmit()
+  await until(() => sent(mock, "session.send").length === 1)
+  const message = sent(mock, "session.send")[0]!
+  expect(message.attachments).toHaveLength(2)
+  expect(new TextEncoder().encode(JSON.stringify(message)).length).toBeLessThan(16 * 1024 * 1024)
+})
+
+it("caps the number of images on a message", async () => {
+  const { root } = await app({ cwd: CWD })
+  const form = root.querySelector<HTMLFormElement>(".conv-composer")!
+  drop(form, Array.from({ length: MAX_IMAGES + 2 }, (_, i) => png(`${i}.png`, 64)))
+  await until(() => root.querySelectorAll(".conv-image-name").length === MAX_IMAGES && root.querySelector(".conv-error") !== null)
+  expect(root.querySelector(".conv-error")!.textContent).toContain(`at most ${MAX_IMAGES} images`)
+})
+
+it("refuses to send a message over the line, and keeps it", async () => {
+  const { root, mock } = await app({ cwd: CWD })
+  const area = root.querySelector<HTMLTextAreaElement>(".conv-composer textarea")!
+  const text = "x".repeat(16 * 1024 * 1024)
+  expect(overMessage(text, [])).toContain("too large")
+  expect(overMessage("hello", [])).toBeUndefined()
+  type(area, text)
+  root.querySelector<HTMLFormElement>(".conv-composer")!.requestSubmit()
+  await until(() => root.querySelector(".conv-error") !== null)
+  expect(root.querySelector(".conv-error")!.textContent).toContain("too large to send")
+  expect(area.value.length).toBe(text.length)
+  expect(sent(mock, "session.send")).toEqual([])
 })
 
 it("queues a message while a turn runs and stops the turn with Esc", async () => {

@@ -110,8 +110,8 @@ let carryFocus = false
 
 /**
  * The guard of a card: calls `handler` for keys the card may take (not while
- * typing, not under a dialog, not in the guard time), and returns `ready`,
- * false in the guard time, for the card's buttons. Gives the card the focus
+ * typing, not under a dialog or the open sidebar, not in the guard time),
+ * and returns `ready`, false in the guard time, for the card's buttons. Gives the card the focus
  * when the card before it had it.
  */
 function useCardGuard(controls: Controls, card: () => HTMLElement | undefined, handler: (e: KeyboardEvent) => boolean) {
@@ -121,6 +121,8 @@ function useCardGuard(controls: Controls, card: () => HTMLElement | undefined, h
     // A held key repeats: the repeats are for the card it was pressed on, not the ones after it.
     if (e.repeat || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return
     if (editable(document.activeElement) || controls.settingsOpen() || controls.pick()) return
+    // Not while the card is behind the open sidebar (its column is inert then).
+    if (card()?.closest("[inert]")) return
     if (!ready()) return
     if (handler(e)) e.preventDefault()
   }

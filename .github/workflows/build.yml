@@ -212,6 +212,15 @@ jobs:
             echo "::error::h7 --version printed '$client', expected 'h7 $BASE'."
             exit 1
           fi
+          # The shipped path of `h7 web`: the compiled h7 loads web/gateway.js
+          # beside it at run time (clients/tui/src/web.ts). --help returns
+          # before the gateway listens, so this starts no server.
+          web="$(env -u H7_WEB "dist/h7$exe" web --help | tr -d '\r')"
+          echo "$web"
+          if ! printf '%s\n' "$web" | grep -q '^Usage: h7 web'; then
+            echo "::error::h7 web --help did not print its usage: the compiled h7 could not load web/gateway.js."
+            exit 1
+          fi
 
       - name: Package
         env:

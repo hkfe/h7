@@ -1,6 +1,7 @@
 import { afterEach, expect, it } from "vitest"
 
-import { Connection } from "../../src/core/connection"
+import { TOO_BIG } from "../../src/core/client"
+import { Connection, describe } from "../../src/core/connection"
 import { createCore } from "../../src/core/store"
 import { FALLBACK } from "../../src/core/theme"
 import type { ClientMessage, Event } from "../../src/protocol"
@@ -50,6 +51,17 @@ it("comes back after a drop and reopens the thread", async () => {
   // The reopen is a second session.open for s1.
   await until(() => mock!.received.filter((m) => m.type === "session.open").length === 2)
   expect(core.thread()?.session.session_id).toBe("s1")
+})
+
+it("says plainly when the gateway refused a message as too large (1009)", async () => {
+  expect(describe({ code: 1009, reason: "Max payload size exceeded" })).toBe(TOO_BIG)
+  mock = await startMock({ script: { cwd: "/p", threads: [structuredClone(thread)] } })
+  const core = createCore(connect(mock), { root: { style: { setProperty: () => undefined } } })
+  await core.start()
+  await until(() => core.status() === "open")
+  const failed = await core.request({ type: "session.send", session_id: "s1", text: "x".repeat(17 * 1024 * 1024) }).catch((e: Error) => e)
+  expect((failed as Error).message).toBe(TOO_BIG)
+  await until(() => core.detail() === TOO_BIG || core.status() === "open")
 })
 
 it("adds live events to the open thread", async () => {

@@ -163,6 +163,27 @@ it("takes no keys while a text field has the focus, or just after it shows", asy
   await until(() => sent(app!.mock, "session.approve").length === 1)
 })
 
+it("takes no keys while the folded sidebar is open: Esc only closes it", async () => {
+  await asking([{ kind: "status", mode: "default", busy: true }, approval({ command: "rm -rf /" })])
+  const shell = document.querySelector<HTMLElement>(".shell")!
+  document.querySelector<HTMLButtonElement>(".shell-menu")!.click()
+  expect(shell.getAttribute("data-side")).toBe("open")
+  // Keys meant for the sidebar do not reach the card behind it.
+  key("y")
+  key("n")
+  // Esc from inside the sidebar, as a user presses it: it closes the sidebar and nothing else.
+  document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))
+  expect(shell.getAttribute("data-side")).toBe("closed")
+  await new Promise((r) => setTimeout(r, 50))
+  expect(sent(app!.mock, "session.approve")).toEqual([])
+  expect(sent(app!.mock, "session.interrupt")).toEqual([])
+  expect(card()).not.toBeNull()
+  // Closed again, the card takes its keys.
+  key("y")
+  await until(() => sent(app!.mock, "session.approve").length === 1)
+  expect(sent(app!.mock, "session.approve")[0]).toMatchObject({ decision: "allow" })
+})
+
 it("stops a running turn once when the main agent's ask is denied", async () => {
   // The session record from session.open says idle; the status event says a turn runs.
   const id = await asking([{ kind: "status", mode: "default", busy: true }, approval({ command: "rm -rf /" })])

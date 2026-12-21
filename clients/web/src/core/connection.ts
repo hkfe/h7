@@ -14,6 +14,7 @@ import {
   type Results,
   type SessionsChangedMessage,
   type SocketFactory,
+  TOO_BIG,
   type UiMessage,
 } from "./client"
 
@@ -229,6 +230,7 @@ function isClosed(why: unknown): why is Closed {
 /** A close or error, said for the status line. */
 export function describe(why: unknown): string {
   if (isClosed(why)) {
+    if (why.code === CLOSE.tooBig) return TOO_BIG
     if (why.reason) return why.reason
     if (why.code === CLOSE.serverClosed) return "h7-server closed the connection"
     if (why.code === CLOSE.unreachable) return "the gateway cannot reach h7-server"

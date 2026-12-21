@@ -16,6 +16,32 @@ export const STEER = false
 
 /** The largest image sent, bytes (the server's line limit is 16 MiB for everything). */
 export const MAX_IMAGE = 5 * 1024 * 1024
+/** The most images on one message. */
+export const MAX_IMAGES = 10
+/**
+ * The most base64 all of a message's images may take together: two 5 MB
+ * images fit, and the rest of the 16 MiB line (MAX_LINE) is left for the
+ * text and the JSON around it. Over the line the gateway drops the socket
+ * (1009) and the message is lost, so the composer refuses first.
+ */
+export const MAX_IMAGES_ENCODED = 14 * 1024 * 1024
+/** The most a whole message may take, bytes of JSON: MAX_LINE less room for the envelope. */
+export const MAX_MESSAGE = 16 * 1024 * 1024 - 64 * 1024
+
+/** Why `image` cannot join `images`, or undefined when it can. */
+export function overImages(images: readonly Image[], image: Image): string | undefined {
+  if (images.length >= MAX_IMAGES) return `${image.name} was not added: a message takes at most ${MAX_IMAGES} images`
+  const total = images.reduce((n, i) => n + i.data.length, image.data.length)
+  if (total > MAX_IMAGES_ENCODED) return `${image.name} was not added: the images on one message must come to under about 10 MB together`
+  return undefined
+}
+
+/** Why a message cannot be sent whole (the gateway's 16 MiB line), or undefined when it can. */
+export function overMessage(text: string, images: readonly Image[]): string | undefined {
+  const size = new TextEncoder().encode(JSON.stringify(text)).length + images.reduce((n, i) => n + i.data.length + 128, 0)
+  if (size > MAX_MESSAGE) return "This message is too large to send (the limit is 16 MB): shorten the text or remove an image"
+  return undefined
+}
 const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"])
 
 /** An image file as an attachment, or why not. */
@@ -86,6 +112,8 @@ export function Composer() {
     if (!canSend()) return
     const message = text().trimEnd()
     const sent = images()
+    const tooLarge = overMessage(message, sent)
+    if (tooLarge) return lane.setError(tooLarge)
     setSending(true)
     lane.setDraft("")
     setImages([])
@@ -134,7 +162,12 @@ export function Composer() {
   const addFiles = async (files: Iterable<File>) => {
     for (const file of files) {
       const got = await readImage(file)
-      if (typeof got === "string") lane.setError(got)
+      if (typeof got === "string") {
+        lane.setError(got)
+        continue
+      }
+      const over = overImages(images(), got)
+      if (over) lane.setError(over)
       else setImages((list) => [...list, got])
     }
   }

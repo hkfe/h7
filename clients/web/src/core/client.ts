@@ -41,7 +41,12 @@ export const CLOSE = {
   unreachable: 4500,
   /** The program on the pipe did not prove it is our h7-server. */
   proof: 4502,
+  /** A message was over the gateway's 16 MiB limit (the WebSocket "message too big"). */
+  tooBig: 1009,
 } as const
+
+/** Said when the gateway refused a message as too large. */
+export const TOO_BIG = "a message was too large to send (over 16 MB); it was not sent"
 
 /** What this client understands (the hello's declaration). Not ui.screen, ui.keys or ui.list: those are the TUI's. */
 export const CAPS = ["errors.v2", "ui.form", "images"]
@@ -376,7 +381,7 @@ export class Client {
   private shut(closed: Closed) {
     if (this.closed) return
     this.closed = closed
-    const reason = new Error(closed.reason || `the connection closed (${closed.code})`)
+    const reason = new Error(closed.code === CLOSE.tooBig ? TOO_BIG : closed.reason || `the connection closed (${closed.code})`)
     for (const pending of this.pending.values()) pending.reject(reason)
     this.pending.clear()
     this.assembling.clear()
