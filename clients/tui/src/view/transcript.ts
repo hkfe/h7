@@ -45,11 +45,12 @@ export type Item =
 
 /**
  * The chat's rows, and the item each row belongs to: a folded batch's row
- * belongs to `batchKey(first)`, a custom row's to none (`NaN`).
+ * belongs to `batchKey(first)`, a custom row's to its view id, and the
+ * blank row before a custom row to none (`NaN`).
  */
 export interface Rows {
   lines: Line[]
-  owners: number[]
+  owners: (number | string)[]
   /** The first row of the target `focus` named, if it is drawn. */
   focusAt?: number
 }
@@ -586,13 +587,13 @@ export class Transcript {
     const expanded = options.expanded ?? (() => false)
     const inner = Math.max(8, columns - 1)
     const lines: Line[] = []
-    const owners: number[] = []
+    const owners: (number | string)[] = []
     let focusAt: number | undefined
     const focus = options.focus
     const ids = options.decor ? this.entryIds() : undefined
     const after = this.customAfter(options.custom ?? [])
     // The cursor's mark, else the gutter: in place of the row's first cell.
-    const push = (rows: Line[], owner: number, indent = TEXT_COLUMN, mark?: Span) => {
+    const push = (rows: Line[], owner: number | string, indent = TEXT_COLUMN, mark?: Span) => {
       rows.forEach((row, n) => {
         let line = row.length > 0 && indent > 0 ? [span(" ".repeat(indent)), ...row] : row
         if (n === 0 && mark) line = markFirst(line, mark)
@@ -630,7 +631,7 @@ export class Transcript {
         }
         const on = focus !== undefined && "custom" in focus && focus.custom === row.view
         if (on) focusAt = lines.length
-        push(drawn, Number.NaN, TEXT_COLUMN, on ? CURSOR : undefined)
+        push(drawn, row.view, TEXT_COLUMN, on ? CURSOR : undefined)
       }
     }
     const isRecord = (b: Block | undefined) => b?.kind === "item" && this.items[b.index]!.kind === "record"

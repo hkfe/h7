@@ -3498,10 +3498,16 @@ export class App {
   /**
    * A click on a chat row of item `index`. `seeAll`: the row is (part of)
    * the row under a tool H7 cut, which opens the tool in the pager; any
-   * other row folds or unfolds the item.
+   * other row folds or unfolds the item. A custom row's view id: the
+   * row hears it (`OnActivate`), as Enter on it does.
    */
-  click(index: number, seeAll = false) {
-    // A plugin's own row: nothing of H7's to fold.
+  click(index: number | string, seeAll = false) {
+    if (typeof index === "string") {
+      const view = this.views.get(index)
+      if (view) this.activateView(view)
+      return
+    }
+    // The blank row before a custom row: nothing of H7's to fold.
     if (Number.isNaN(index)) return
     // The chat the screen draws: a window too small for a subagent's view draws the main one.
     const agent = this.agentShown()
@@ -3566,6 +3572,8 @@ export class App {
     else if (key.name === "end" || c === "G") at = targets.length - 1
     else if (key.name === "escape") {
       this.cursor = undefined
+      // A turn started while the mode was on: Esc stops it, as it does outside the mode.
+      if (this.session?.busy) this.interrupt()
       this.changed()
       return true
     } else if (key.name === "enter" && !key.shift && !key.alt) {

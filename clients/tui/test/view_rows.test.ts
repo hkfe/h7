@@ -245,6 +245,43 @@ test("a click on a replaced row activates it instead of folding it", async () =>
   }
 })
 
+test("a click on a custom row activates its view, as Enter on it does", async () => {
+  const w = await world()
+  try {
+    const id = await chat(w)
+    mount(w, "todo/list#w1#r", { kind: "row", session_id: id, after: "t1" }, text("3 todos left"))
+    await waitFor(() => w.app.views.size === 1, "the mount")
+    const frame = screen(w.app, 80, 30)
+    const row = frameText(frame).findIndex((r) => r.includes("3 todos left"))
+    const owner = frame.owners[row - frame.chatTop]
+    expect(owner).toBe("todo/list#w1#r")
+    w.app.click(owner!)
+    await waitFor(() => w.server.received.some((m) => m.type === "view.event"), "the activate")
+    expect(w.server.received.find((m) => m.type === "view.event")).toMatchObject({ view: "todo/list#w1#r", event: "activate" })
+  } finally {
+    await w.close()
+  }
+})
+
+test("in transcript mode, Esc stops a turn that started after the mode began", async () => {
+  const w = await world()
+  try {
+    await chat(w)
+    press(w.app, "escape")
+    expect(w.app.cursor).toBeDefined()
+    const interrupts = () => w.server.received.filter((m) => m.type === "session.interrupt").length
+    // Idle, the Esc that entered the mode also asked the server to cancel a resume wait.
+    await waitFor(() => interrupts() === 1, "the first interrupt")
+    // A turn starts elsewhere while the mode is on.
+    w.app.session!.busy = true
+    press(w.app, "escape")
+    expect(w.app.cursor).toBeUndefined()
+    await waitFor(() => interrupts() === 2, "the interrupt")
+  } finally {
+    await w.close()
+  }
+})
+
 test("entry ids count the server's items; targets skip what draws nothing and fold a batch into one", () => {
   const t = new Transcript()
   const events: Event[] = [

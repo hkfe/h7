@@ -44,8 +44,8 @@ export interface Screen {
   chat: Line[]
   /** The first row of the chat. */
   chatTop: number
-  /** The transcript item each chat row shows, if any. */
-  owners: (number | undefined)[]
+  /** The transcript item each chat row shows, or the custom row's view id, if any. */
+  owners: (number | string | undefined)[]
   /** A box over the bottom of the chat: the menu, a picker, an approval, a question, the shortcuts. */
   overlay: Line[]
   /** The rows under the chat: panels, the spinner line, the input and its hint line. */
@@ -248,7 +248,7 @@ function shortcuts(w: number): Line[] {
   return box(rows, w, { title: [span("shortcuts", { bold: true })], footer: [span("? or esc close", DIM)] })
 }
 
-function chatRows(app: App, w: number, height: number, now: number): { chat: Line[]; owners: (number | undefined)[] } {
+function chatRows(app: App, w: number, height: number, now: number): { chat: Line[]; owners: (number | string | undefined)[] } {
   if (app.isHome()) return { chat: homeScreen(app, w, height, now), owners: [] }
   // The tool calls an approval is about; with questions, the ones a replace skips (the server marks them pending).
   const waiting = app.pendingCalls()
@@ -267,7 +267,7 @@ function chatRows(app: App, w: number, height: number, now: number): { chat: Lin
   })
   // A row to spare under the last line, so it never touches the input.
   const lines: Line[] = [[], ...all.lines, []]
-  const owners: (number | undefined)[] = [undefined, ...all.owners, undefined]
+  const owners: (number | string | undefined)[] = [undefined, ...all.owners, undefined]
   let top = app.scroll.window(lines.length, height, app.transcript.changes, w)
   // The cursor just moved: its row comes into view.
   if (app.revealCursor && all.focusAt !== undefined) {
@@ -278,7 +278,7 @@ function chatRows(app: App, w: number, height: number, now: number): { chat: Lin
     top = app.scroll.window(lines.length, height, app.transcript.changes, w)
   }
   const chat: Line[] = []
-  const shown: (number | undefined)[] = []
+  const shown: (number | string | undefined)[] = []
   for (let i = 0; i < height; i++) {
     chat.push(lines[top + i] ?? [])
     shown.push(owners[top + i])
