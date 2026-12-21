@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Type and parts · H7 site</title>
+<meta name="robots" content="noindex">
+<meta name="description" content="The h7.dev base stylesheet: its type scale, palette, spacing and shared parts, for people building the site.">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0c0c0c">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/img/apple-touch-icon.png">
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/design/specimen.css">
+</head>
+<body>
+<!-- site-header -->
+<a class="skip" href="#content">Skip to the content</a>
+<header class="site-header">
+<div class="wrap site-header-row">
+<a class="brand" href="/" aria-label="H7, home"><img src="/img/h7-mark.svg" alt="" width="34" height="22"></a>
+<nav aria-label="Site"><a href="/docs">Docs</a><a href="/docs/guide/install">Install</a><a href="https://github.com/hkfe/h7/blob/staging/CHANGELOG.md" class="wide">Changelog</a><a href="https://github.com/hkfe/h7">GitHub</a></nav>
+</div>
+</header>
+<!-- /site-header -->
+<main id="content" class="wrap specimen">
+
+<p class="label">site/style.css · docs/design/site.md</p>
+<h1>Type and parts</h1>
+<p class="lede">Every token and shared part of h7.dev on one page. The landing page and the docs build on these; this page is for the people building them.</p>
+
+<section aria-labelledby="scale">
+<h2 id="scale">Type scale</h2>
+<p class="muted">System fonts only: San Francisco on macOS, Segoe UI on Windows, the desktop's UI font on Linux. Code and anything you type is monospace. A major third from 17px.</p>
+<dl class="scale">
+  <div><dt class="label">2xl · 34-54 · display</dt><dd class="s-2xl">Chats outlive the window</dd></div>
+  <div><dt class="label">xl · 27-34 · h1</dt><dd><span class="s-xl">Your first thread</span></dd></div>
+  <div><dt class="label">lg · 27 · h2</dt><dd class="s-lg">Approvals in the chat</dd></div>
+  <div><dt class="label">md · 21 · h3, lede</dt><dd class="s-md">One server per machine owns every chat.</dd></div>
+  <div><dt class="label">base · 17 · body</dt><dd>Close the terminal and the turn keeps going; open the chat again, from one window or several, and it is still live.</dd></div>
+  <div><dt class="label">sm · 15 · captions, code, nav</dt><dd class="s-sm">A subagent asks to run a command; the approval box takes the input's place.</dd></div>
+  <div><dt class="label">xs · 13 · labels</dt><dd class="s-xs label">h7 v0.4.0 · MIT</dd></div>
+</dl>
+</section>
+
+<section aria-labelledby="prose">
+<h2 id="prose">Prose</h2>
+<div class="prose">
+<p>H7 runs the real <code>claude</code> CLI underneath, so your settings, <code>CLAUDE.md</code>, MCP servers, commands and skills work as they are. <a href="/docs/guide/first-thread">Your first thread</a> walks through a chat.</p>
+<h3>The input</h3>
+<p>Enter sends, Esc stops the turn, <kbd>/</kbd> opens the command menu, <kbd>ctrl+b</kbd> lists every thread and <kbd>?</kbd> shows the rest of the keys.</p>
+<ul>
+  <li><kbd>1</kbd> allows the tool call.</li>
+  <li><kbd>2</kbd> allows it for the rest of the session.</li>
+  <li><kbd>n</kbd> or <kbd>Esc</kbd> says no.</li>
+</ul>
+<pre><code>h7                 a new chat in this folder
+h7 --resume        pick an earlier chat, Claude Code's or H7's
+h7 update          update to the latest release
+h7 stop            stop the server</code></pre>
+<p>Tables keep to the small size and hairlines:</p>
+<div class="table-scroll">
+<table>
+  <thead><tr><th>Where</th><th>Command</th></tr></thead>
+  <tbody>
+    <tr><td>Homebrew</td><td><code>brew install hkfe/h7/h7</code></td></tr>
+    <tr><td>Docker (server only)</td><td><code>docker pull ghcr.io/hkfe/h7-server</code></td></tr>
+  </tbody>
+</table>
+</div>
+</div>
+</section>
+
+<section aria-labelledby="parts">
+<h2 id="parts">Commands and buttons</h2>
+<div class="cmd"><code><span class="prompt" aria-hidden="true">$ </span>curl -fsSL https://h7.dev/install.sh | sh</code><button type="button" class="button">Copy</button></div>
+<p class="row"><a class="button primary" href="/docs/guide/install">Install H7</a> <a class="button" href="https://github.com/hkfe/h7">Source on GitHub</a></p>
+</section>
+
+<section aria-labelledby="shots">
+<h2 id="shots">Screenshots</h2>
+<p class="muted">Real frames of the TUI, as they are: a hairline, the page's radius, a caption that says what is on screen. <code>.shot.scroll</code> keeps a frame readable on a phone by letting it scroll sideways.</p>
+<figure class="shot">
+  <picture>
+    <source srcset="/img/shots/chat.webp" type="image/webp">
+    <img src="/img/shots/chat.png" width="1284" height="784" loading="lazy" decoding="async" alt="An H7 chat: Claude searches for payload.exp, reads src/auth/token.ts, edits the expiry check from greater-than to greater-or-equal, adds a test and runs bun test; 14 tests pass.">
+  </picture>
+  <figcaption>A chat. Each tool call is one line: what it did, on which file, and what came of it.</figcaption>
+</figure>
+<figure class="shot scroll">
+  <picture tabindex="0">
+    <source srcset="/img/shots/threads.webp" type="image/webp">
+    <img src="/img/shots/threads.png" width="1284" height="140" loading="lazy" decoding="async" alt="The threads list: one thread waiting on a Bash approval, with its subagents under it: one waiting, one running, one done.">
+  </picture>
+  <figcaption><kbd>ctrl+b</kbd> lists every thread, the ones waiting on you first.</figcaption>
+</figure>
+</section>
+
+<section aria-labelledby="palette">
+<h2 id="palette">Palette</h2>
+<p class="muted">The TUI's ember palette (<code>clients/tui/src/ui/theme.ts</code>). Contrast is against <code>--bg</code>.</p>
+<ul class="swatches">
+  <li><span class="chip c-bg"></span><code>--bg</code> #0c0c0c <span>the page</span></li>
+  <li><span class="chip c-raised"></span><code>--raised</code> #141414 <span>code, commands</span></li>
+  <li><span class="chip c-faint"></span><code>--faint</code> #1f1f1f <span>hover, kbd</span></li>
+  <li><span class="chip c-hair"></span><code>--hair</code> #262626 <span>rules, borders</span></li>
+  <li><span class="chip c-t0"></span><code>--t0</code> #ececec <span>headings · 16.6:1</span></li>
+  <li><span class="chip c-t1"></span><code>--t1</code> #cccccc <span>body · 12.2:1</span></li>
+  <li><span class="chip c-t2"></span><code>--t2</code> #8c8c8c <span>secondary · 5.8:1</span></li>
+  <li><span class="chip c-t3"></span><code>--t3</code> #5f5f5f <span>never text</span></li>
+  <li><span class="chip c-accent"></span><code>--accent</code> #ff8f40 <span>focus, current, one action · 8.6:1</span></li>
+  <li><span class="chip c-accent-dim"></span><code>--accent-dim</code> #a8602e <span>link underlines</span></li>
+  <li><span class="chip c-code"></span><code>--code</code> #ffb27a <span>inline code · 11.1:1</span></li>
+</ul>
+</section>
+
+<section aria-labelledby="space">
+<h2 id="space">Spacing</h2>
+<p class="muted">A 4px base. Between blocks of prose 16; before a heading 48; between page sections 96 (64 on phones).</p>
+<ul class="space">
+  <li><span class="bar b1"></span>s1 · 4</li>
+  <li><span class="bar b2"></span>s2 · 8</li>
+  <li><span class="bar b3"></span>s3 · 12</li>
+  <li><span class="bar b4"></span>s4 · 16</li>
+  <li><span class="bar b5"></span>s5 · 24</li>
+  <li><span class="bar b6"></span>s6 · 32</li>
+  <li><span class="bar b7"></span>s7 · 48</li>
+  <li><span class="bar b8"></span>s8 · 64</li>
+  <li><span class="bar b9"></span>s9 · 96</li>
+  <li><span class="bar b10"></span>s10 · 128</li>
+</ul>
+</section>
+
+</main>
+<!-- site-footer -->
+<footer class="site-footer">
+<div class="wrap site-footer-row">
+<nav aria-label="Footer"><a href="/docs">Docs</a><a href="https://github.com/hkfe/h7/releases/latest">Latest release</a><a href="https://github.com/hkfe/h7/blob/staging/CHANGELOG.md">Changelog</a><a href="https://github.com/hkfe/h7">GitHub</a><a href="https://github.com/hkfe/h7/blob/staging/LICENSE">MIT license</a></nav>
+<p>H7 is preview software. Expect changes, including to the plugin API.</p>
+</div>
+</footer>
+<!-- /site-footer -->
+</body>
+</html>

@@ -1,0 +1,35 @@
+/* The specimen page only (site/design/specimen.html). */
+
+.specimen { padding-top: var(--s8); }
+.specimen > h1 { margin-top: var(--s2); }
+.specimen > .lede { margin-top: var(--s4); }
+.specimen section { margin-top: var(--s9); }
+.specimen section > h2 { padding-top: var(--s4); border-top: 1px solid var(--hair); }
+.specimen section > h2 + * { margin-top: var(--s3); }
+.specimen section > * + * { margin-top: var(--s5); }
+
+.scale div { display: grid; gap: var(--s1); padding: var(--s4) 0; border-bottom: 1px solid var(--hair); }
+.scale dd { margin: 0; color: var(--t0); }
+@media (min-width: 720px) { .scale div { grid-template-columns: 220px 1fr; gap: var(--s5); align-items: baseline; } }
+.s-2xl { font-family: var(--display); font-size: var(--fs-2xl); line-height: var(--lh-tight); letter-spacing: -0.025em; font-weight: 600; }
+.s-xl { font-family: var(--display); font-size: var(--fs-xl); line-height: var(--lh-tight); letter-spacing: -0.02em; font-weight: 600; }
+.s-lg { font-family: var(--display); font-size: var(--fs-lg); line-height: var(--lh-snug); letter-spacing: -0.015em; font-weight: 600; }
+.s-md { font-size: var(--fs-md); line-height: 1.45; }
+.s-sm { font-size: var(--fs-sm); color: var(--t2) !important; }
+.s-xs { font-size: var(--fs-xs); }
+
+.row { display: flex; flex-wrap: wrap; gap: var(--s3); }
+
+.swatches, .space { list-style: none; padding: 0; display: grid; gap: var(--s2); font-size: var(--fs-sm); }
+.swatches li { display: flex; align-items: center; gap: var(--s3); flex-wrap: wrap; }
+.swatches span:not(.chip) { color: var(--t2); }
+.chip { width: 40px; height: 24px; border: 1px solid var(--t4); border-radius: 4px; flex: none; }
+.c-bg { background: var(--bg); } .c-raised { background: var(--raised); } .c-faint { background: var(--faint); }
+.c-hair { background: var(--hair); } .c-t0 { background: var(--t0); } .c-t1 { background: var(--t1); }
+.c-t2 { background: var(--t2); } .c-t3 { background: var(--t3); } .c-accent { background: var(--accent); }
+.c-accent-dim { background: var(--accent-dim); } .c-code { background: var(--code); }
+
+.space li { display: flex; align-items: center; gap: var(--s3); font-family: var(--mono); color: var(--t2); }
+.bar { height: 12px; background: var(--accent-dim); border-radius: 2px; flex: none; }
+.b1 { width: 4px; } .b2 { width: 8px; } .b3 { width: 12px; } .b4 { width: 16px; } .b5 { width: 24px; }
+.b6 { width: 32px; } .b7 { width: 48px; } .b8 { width: 64px; } .b9 { width: 96px; } .b10 { width: 128px; }
