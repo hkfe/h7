@@ -262,11 +262,9 @@ button { font: inherit; color: inherit; }
 .shot img { width: 100%; border: 1px solid var(--hair); border-radius: var(--radius); background: var(--bg); }
 .shot figcaption { margin-top: var(--s3); font-size: var(--fs-sm); color: var(--t2); max-width: var(--measure); }
 /* On a phone a 128-column frame is too small to read at the screen's
-   width: `.shot.scroll` keeps it at 640px and lets it scroll sideways. */
-@media (max-width: 719px) {
-  .shot.scroll picture, .shot.scroll > img { overflow-x: auto; }
-  .shot.scroll img { width: 640px; max-width: none; }
-}
+   width. Give it a frame of its own, drawn at 50 to 60 columns, with
+   `<source media="(max-width: 719px)">`: it fits the screen, nothing
+   scrolls sideways. */
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }

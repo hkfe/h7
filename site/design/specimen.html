@@ -47,7 +47,7 @@
 <section aria-labelledby="prose">
 <h2 id="prose">Prose</h2>
 <div class="prose">
-<p>H7 runs the real <code>claude</code> CLI underneath, so your settings, <code>CLAUDE.md</code>, MCP servers, commands and skills work as they are. <a href="/docs/guide/first-thread">Your first thread</a> walks through a chat.</p>
+<p>H7 runs the real <code>claude</code> CLI underneath. Your settings, <code>CLAUDE.md</code>, MCP servers, slash commands and skills apply. A folder that brings its own <code>.claude/settings.json</code> or <code>.mcp.json</code> gets only your user settings, and no MCP servers, until you trust it. <a href="/docs/guide/first-thread">Your first thread</a> walks through a chat.</p>
 <h3>The input</h3>
 <p>Enter sends, Esc stops the turn, <kbd>/</kbd> opens the command menu, <kbd>ctrl+b</kbd> lists every thread and <kbd>?</kbd> shows the rest of the keys.</p>
 <ul>
@@ -64,7 +64,7 @@ h7 stop            stop the server</code></pre>
 <table>
   <thead><tr><th>Where</th><th>Command</th></tr></thead>
   <tbody>
-    <tr><td>Homebrew</td><td><code>brew install hkfe/h7/h7</code></td></tr>
+    <tr><td>Homebrew</td><td><code class="long">brew tap hkfe/h7 https://github.com/hkfe/h7</code>, then <code>brew install hkfe/h7/h7</code></td></tr>
     <tr><td>Docker (server only)</td><td><code class="long">docker pull ghcr.io/hkfe/h7-server</code></td></tr>
   </tbody>
 </table>
@@ -74,25 +74,36 @@ h7 stop            stop the server</code></pre>
 
 <section aria-labelledby="parts">
 <h2 id="parts">Commands and buttons</h2>
-<div class="cmd" data-copy="curl -fsSL https://h7.dev/install.sh | sh"><code tabindex="0"><span class="prompt" aria-hidden="true">$ </span>curl -fsSL https://h7.dev/install.sh | sh</code></div>
+<div class="cmd" data-copy="curl -fsSL https://raw.githubusercontent.com/hkfe/h7/staging/packaging/install/install.sh | sh"><code tabindex="0"><span class="prompt" aria-hidden="true">$ </span>curl -fsSL https://raw.githubusercontent.com/hkfe/h7/staging/packaging/install/install.sh | sh</code></div>
 <p class="sr-only" role="status" id="copy-status"></p>
 <p class="row"><a class="button primary" href="/docs/guide/install">Install H7</a> <a class="button" href="https://github.com/hkfe/h7">Source on GitHub</a></p>
 </section>
 
 <section aria-labelledby="shots">
 <h2 id="shots">Screenshots</h2>
-<p class="muted">Real frames of the TUI, as they are: a hairline, the page's radius, a caption that says what is on screen. <code>.shot.scroll</code> keeps a frame readable on a phone by letting it scroll sideways. The frames' title row is cropped off until they are rendered again with a real thread title.</p>
+<p class="muted">Real frames of the TUI, as they are: a hairline, the page's radius, a caption that says what is on screen. On a phone a frame drawn at 50 to 60 columns takes the wide one's place (<code class="long">&lt;source media="(max-width: 719px)"&gt;</code>), so nothing scrolls sideways.</p>
 <figure class="shot">
   <picture>
-    <source srcset="/img/shots/chat.webp" type="image/webp">
-    <img src="/img/shots/chat.png" width="1284" height="765" loading="lazy" decoding="async" alt="An H7 chat: Claude searches for payload.exp, reads src/auth/token.ts, edits the expiry check from greater-than to greater-or-equal, adds a test and runs bun test; 14 tests pass.">
+    <source media="(max-width: 719px)" srcset="/img/landing/chat-phone.webp" type="image/webp" width="474" height="385">
+    <source media="(max-width: 719px)" srcset="/img/landing/chat-phone.png" width="474" height="385">
+    <source srcset="/img/landing/chat.webp" type="image/webp">
+    <img src="/img/landing/chat.png" width="1176" height="822" loading="lazy" decoding="async" alt="An H7 chat: Claude searches for payload.exp, reads src/auth/token.ts, edits the expiry check from greater-than to greater-or-equal, adds a test and runs bun test; 14 tests pass.">
   </picture>
   <figcaption>A chat. Each tool call is one line: what it did, on which file, and what came of it.</figcaption>
 </figure>
-<figure class="shot scroll">
-  <picture tabindex="0">
-    <source srcset="/img/shots/approval.webp" type="image/webp">
-    <img src="/img/shots/approval.png" width="1284" height="480" loading="lazy" decoding="async" alt="An H7 chat with three subagents auditing billing, sessions and webhooks. Agent 2 asks to run bun test test/sessions; the approval box takes the input's place and offers Yes, yes for this session, folder or everywhere, or no.">
+<figure class="shot">
+  <picture>
+    <source media="(max-width: 719px)" srcset="/img/landing/threads-phone.png" width="528" height="138">
+    <img src="/img/landing/threads.png" width="1176" height="138" loading="lazy" decoding="async" alt="The threads list: one thread waiting on a Bash approval, with its subagents under it: one waiting, one running, one done.">
+  </picture>
+  <figcaption><kbd>ctrl+b</kbd> lists every thread, the ones waiting on you first.</figcaption>
+</figure>
+<figure class="shot">
+  <picture>
+    <source media="(max-width: 719px)" srcset="/img/landing/approval-phone.webp" type="image/webp" width="564" height="271">
+    <source media="(max-width: 719px)" srcset="/img/landing/approval-phone.png" width="564" height="271">
+    <source srcset="/img/landing/approval.webp" type="image/webp">
+    <img src="/img/landing/approval.png" width="1176" height="480" loading="lazy" decoding="async" alt="Claude has split a task across three agents. Agent 2, audit sessions, asks to run bun test. An ember box titled Bash command takes the input's place, shows the command and its description, and lists five answers: Yes; Yes, and don't ask again for bun test this session, in this folder, or everywhere; and No, and tell it what to do differently.">
   </picture>
   <figcaption>A subagent asks to run a command; the approval box takes the input's place and says which agent is asking.</figcaption>
 </figure>
