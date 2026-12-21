@@ -253,11 +253,17 @@ impl FaultBook {
 
     /// Records `problem` at `now`, its message and help cut to
     /// [`PROBLEM_CHARS`]. The notice text when it may show, or `None` when
-    /// the rate limit holds it back.
+    /// the rate limit holds it back or the plugin is off (its off notice is
+    /// the one notice).
     pub fn problem(&mut self, mut problem: Problem, now: Instant) -> Option<String> {
         cut(&mut problem.message, PROBLEM_CHARS);
         if let Some(help) = problem.help.as_mut() {
             cut(help, PROBLEM_CHARS);
+        }
+        if self.is_off() {
+            problem.shown = false;
+            self.keep(problem);
+            return None;
         }
         while (self.shown.front()).is_some_and(|&at| now.duration_since(at) >= PROBLEMS_WINDOW) {
             self.shown.pop_front();
@@ -267,11 +273,15 @@ impl FaultBook {
         if problem.shown {
             self.shown.push_back(now);
         }
+        self.keep(problem);
+        notice
+    }
+
+    fn keep(&mut self, problem: Problem) {
         if self.problems.len() >= PROBLEMS_KEPT {
             self.problems.pop_front();
         }
         self.problems.push_back(problem);
-        notice
     }
 
     /// The last [`PROBLEMS_KEPT`] problems, oldest first.

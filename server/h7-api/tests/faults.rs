@@ -257,6 +257,21 @@ fn a_problem_notice_carries_its_help() {
 }
 
 #[test]
+fn a_problem_after_the_plugin_is_off_is_kept_but_not_shown() {
+    let mut book = FaultBook::new("git");
+    let start = Instant::now();
+    for _ in 0..ERROR_LIMIT {
+        book.record(&error("boom"), || stamps(1), start);
+    }
+    assert!(book.is_off());
+    assert_eq!(book.problem(problem("git/no_repo"), start), None);
+    let kept = book.problems();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].code, "git/no_repo");
+    assert!(!kept[0].shown);
+}
+
+#[test]
 fn the_log_ring_keeps_the_last_lines_cut_short() {
     let mut book = FaultBook::new("git");
     for n in 0..LOG_LINES + 2 {
