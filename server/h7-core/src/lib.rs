@@ -258,18 +258,35 @@ impl Core {
             .clone()
     }
 
-    /// A new interactive session on the configured backend. Plugin-created
-    /// sessions and stored Claude chats keep using `open`.
-    pub fn new_thread(&self, cwd: PathBuf) -> io::Result<Session> {
-        Ok(self.start_thread(cwd).session)
+    /// A new interactive session on `backend`, or on the configured
+    /// `default_backend` if `None`. Plugin-created sessions and stored
+    /// Claude chats keep using `open`. An `InvalidInput` error for an
+    /// explicit backend that is unknown, disabled or misconfigured.
+    pub fn new_thread(&self, cwd: PathBuf, backend: Option<&str>) -> io::Result<Session> {
+        Ok(self.start_thread(cwd, backend)?.session)
     }
 
     /// [`Core::new_thread`], with why it is on Claude Code if
-    /// `default_backend` names a backend it cannot start on.
-    pub fn start_thread(&self, cwd: PathBuf) -> NewThread {
+    /// `default_backend` names a backend it cannot start on. A backend
+    /// named here is never replaced: one that cannot start is an error.
+    pub fn start_thread(&self, cwd: PathBuf, backend: Option<&str>) -> io::Result<NewThread> {
         let resolved = self.backends();
         let log = self.backend_warnings_to_log(&resolved.warnings);
-        let backend = resolved.default;
+        let (backend, notice) = match backend {
+            None => (resolved.default, resolved.fallback),
+            Some(selected) => {
+                let backend = resolved.registry.get(selected).ok_or_else(|| {
+                    let known = (resolved.registry.list().iter()).any(|entry| entry.id == selected);
+                    let why = if known {
+                        format!("Backend '{selected}' is disabled or misconfigured. Check [backends.{selected}] and set enabled = true")
+                    } else {
+                        format!("Unknown backend '{selected}'")
+                    };
+                    io::Error::new(io::ErrorKind::InvalidInput, why)
+                })?;
+                (backend, None)
+            }
+        };
         let session = if backend.id() == backends::DEFAULT {
             Session::on(
                 backend,
@@ -295,11 +312,11 @@ impl Core {
             )
             .with_trust(self.h7_home.clone(), self.claude_dir.clone())
         };
-        NewThread {
+        Ok(NewThread {
             session,
-            notice: resolved.fallback,
+            notice,
             log,
-        }
+        })
     }
 
     /// Restore the backend saved with a thread, regardless of the default

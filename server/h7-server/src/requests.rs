@@ -9,10 +9,9 @@ use std::time::UNIX_EPOCH;
 use h7_core::{Approval, Image, Scope as CoreScope, Session};
 use h7_lua::{Check, Level, Ui, UiPiece, next_ui_id};
 use h7_protocol::{
-    ApproveScope, Attachment, BackendEntry, BackendsListResult, Chat, ChatsListResult,
-    ClientMessage, Command, CommandRunResult, CommandsListResult, Decision, ErrorCode,
-    MAX_IMAGE_BYTES, MAX_IMAGES, Scope, SessionsListResult, Source, UiItem, UiKeyResult,
-    UiLoadResult,
+    ApproveScope, Attachment, BackendsListResult, Chat, ChatsListResult, ClientMessage, Command,
+    CommandRunResult, CommandsListResult, Decision, ErrorCode, MAX_IMAGE_BYTES, MAX_IMAGES, Scope,
+    SessionsListResult, Source, UiItem, UiKeyResult, UiLoadResult,
 };
 use serde_json::json;
 
@@ -264,24 +263,11 @@ fn reply(conn: &Conn, id: u64, result: Result<serde_json::Value, Failure>) -> Fl
     Flow::Continue
 }
 
-/// The backends `config.toml` names, read each time: a change needs no
-/// restart. While the file cannot be read, those of the last valid one, as
-/// new threads use.
+/// The backends `config.toml` names (see [`Hub::backends`]).
 fn backends(hub: &Hub) -> BackendsListResult {
-    let resolved = hub.core.backends();
-    for warning in hub.core.backend_warnings_to_log(&resolved.warnings) {
-        log::write(warning);
+    BackendsListResult {
+        backends: hub.backends(),
     }
-    let backends = (resolved.registry.list().into_iter())
-        .map(|b| BackendEntry {
-            id: b.id,
-            name: b.name,
-            enabled: b.enabled,
-            experimental: b.experimental,
-            why: b.why,
-        })
-        .collect();
-    BackendsListResult { backends }
 }
 
 fn chats(hub: &Hub, cwd: String, scope: Scope) -> ChatsListResult {

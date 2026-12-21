@@ -21,9 +21,11 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use h7_core::{Change, Core, Phase, Session, Snapshot, Update};
+use h7_core::{Change, Core, NewThread, Phase, Session, Snapshot, Update};
 use h7_lua::{ClientView, StoreBook, Ui, UiPiece};
-use h7_protocol::{Background, Chat, ErrorCode, Event, ServerMessage, SessionInfo, Slot};
+use h7_protocol::{
+    BackendEntry, Background, Chat, ErrorCode, Event, ServerMessage, SessionInfo, Slot,
+};
 
 use crate::conn::{self, Attach, ClientInfo, Conn};
 use crate::events::{self, Blocks, Status};
@@ -45,6 +47,26 @@ pub const MIN_OVERRIDE: Duration = Duration::from_millis(100);
 
 /// The permission mode that turns every approval off.
 const BYPASS: &str = "bypassPermissions";
+
+/// The backends whose threads name permission modes as Claude Code does:
+/// Claude Code itself, and Codex, whose driver maps those names onto its
+/// approval policy and sandbox.
+const CLAUDE_MODES: [&str; 2] = ["claude", "codex"];
+
+/// The permission modes a thread switched to another backend may keep:
+/// ones both Claude Code and Codex know. Approvals off is never carried.
+const PORTABLE_MODES: [&str; 3] = ["default", "acceptEdits", "plan"];
+
+/// The permission mode a thread on backend `to` switched from a thread on
+/// backend `from` in `mode` starts in, if any: `mode` itself when both
+/// backends name modes as Claude Code does and it is a portable one.
+/// Otherwise none, and the new thread starts in its backend's default: an
+/// ACP agent names its own modes (opencode's `build`, say), so a Claude
+/// mode would be refused by it, and its mode by Claude Code.
+fn carried_mode<'a>(from: &str, to: &str, mode: &'a str) -> Option<&'a str> {
+    let claude_like = |id: &str| CLAUDE_MODES.contains(&id);
+    (claude_like(from) && claude_like(to) && PORTABLE_MODES.contains(&mode)).then_some(mode)
+}
 
 /// How long changes to sessions gather before every client hears of them
 /// in one `sessions_changed`.
@@ -1117,22 +1139,104 @@ impl Hub {
                 _ => (ErrorCode::Internal, e.to_string()),
             });
         }
-        if !target.cwd.is_dir() {
-            let why = format!("{} is not a folder", target.cwd.display());
-            return Err((ErrorCode::BadRequest, why));
-        }
+        self.new_thread(target.cwd, None, None)
+    }
+
+    /// A new, empty thread in folder `cwd` on `backend`, or on the
+    /// configured `default_backend` if `None`, named `name` if given. Its
+    /// id. A `BadRequest` for a folder that is not one, or a backend that
+    /// is unknown, disabled or misconfigured.
+    pub fn new_thread(
+        self: &Arc<Self>,
+        cwd: PathBuf,
+        backend: Option<&str>,
+        name: Option<String>,
+    ) -> Result<String, Failure> {
+        let new = self.thread_on(cwd, backend)?;
+        let id = self.add_named(new.session, name);
         // A default_backend that cannot start leaves the thread on Claude
         // Code: the log and the thread say why.
-        let new = self.core.start_thread(target.cwd);
-        for warning in new.log {
-            log::write(warning);
-        }
-        let id = self.add(new.session);
         if let Some(text) = new.notice {
             let level = h7_protocol::Level::Warn;
             self.publish(&id, vec![Event::Notice { text, level }]);
         }
         Ok(id)
+    }
+
+    /// A new, empty thread on `backend` in the folder of thread
+    /// `session_id`, named `name` if given: what switching a window to
+    /// another coding agent opens. The thread switched from is left as it
+    /// was. Its permission mode (plan mode included) is copied when the
+    /// new backend understands it (see [`carried_mode`]), never when
+    /// approvals are off; the model and effort are not, as they belong to
+    /// a backend. No transcript is carried over. Its id.
+    pub fn switch_backend(
+        self: &Arc<Self>,
+        session_id: &str,
+        backend: &str,
+        name: Option<String>,
+    ) -> Result<String, Failure> {
+        let source = (self.session(session_id))
+            .ok_or_else(|| (ErrorCode::NotFound, format!("no session {session_id}")))?;
+        let status = source.status();
+        let session = self.thread_on(status.cwd, Some(backend))?.session;
+        if let Some(mode) = carried_mode(source.backend_id(), session.backend_id(), &status.mode) {
+            let _ = session.set_mode(mode);
+        }
+        Ok(self.add_named(session, name))
+    }
+
+    /// A new session in folder `cwd` on `backend` (see
+    /// [`h7_core::Core::start_thread`]), its backend warnings logged.
+    fn thread_on(&self, cwd: PathBuf, backend: Option<&str>) -> Result<NewThread, Failure> {
+        if !cwd.is_dir() {
+            let why = format!("{} is not a folder", cwd.display());
+            return Err((ErrorCode::BadRequest, why));
+        }
+        let new = (self.core.start_thread(cwd, backend)).map_err(|e| {
+            let code = if e.kind() == std::io::ErrorKind::InvalidInput {
+                ErrorCode::BadRequest
+            } else {
+                ErrorCode::Internal
+            };
+            (code, e.to_string())
+        })?;
+        for warning in &new.log {
+            log::write(warning.clone());
+        }
+        Ok(new)
+    }
+
+    /// Takes in a new session, named `name` (cleaned) if given. Its id.
+    fn add_named(self: &Arc<Self>, session: Session, name: Option<String>) -> String {
+        let name = name.as_deref().and_then(h7_core::clean_name);
+        if name.is_none() {
+            return self.add(session);
+        }
+        let naming = Naming {
+            name,
+            ..Naming::default()
+        };
+        self.add_with(session, None, Some(naming), None, None)
+    }
+
+    /// The backends `config.toml` names, read each time: a change needs no
+    /// restart. While the file cannot be read, those of the last valid one,
+    /// as new threads use. What `backends.list` answers and plugins read.
+    pub fn backends(&self) -> Vec<BackendEntry> {
+        let resolved = self.core.backends();
+        for warning in self.core.backend_warnings_to_log(&resolved.warnings) {
+            log::write(warning);
+        }
+        (resolved.registry.list().into_iter())
+            .map(|b| BackendEntry {
+                id: b.id,
+                name: b.name,
+                enabled: b.enabled,
+                experimental: b.experimental,
+                why: b.why,
+            })
+            .collect()
     }
 
     /// Puts window `conn` on the thread `target` names, and replies to
@@ -2615,6 +2719,27 @@ fn finishes_block(event: &Event) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_switch_keeps_only_a_mode_the_new_backend_understands() {
+        // Claude Code and Codex share mode names.
+        assert_eq!(carried_mode("claude", "codex", "plan"), Some("plan"));
+        assert_eq!(
+            carried_mode("codex", "claude", "acceptEdits"),
+            Some("acceptEdits")
+        );
+        assert_eq!(carried_mode("claude", "claude", "default"), Some("default"));
+        // Approvals off, or a mode not known to both, is never carried.
+        assert_eq!(carried_mode("claude", "codex", BYPASS), None);
+        assert_eq!(carried_mode("claude", "codex", "dontAsk"), None);
+        // An ACP agent names its own modes: none crosses to or from one.
+        assert_eq!(carried_mode("claude", "opencode", "plan"), None);
+        assert_eq!(carried_mode("claude", "gemini", "default"), None);
+        assert_eq!(carried_mode("opencode", "claude", "build"), None);
+        assert_eq!(carried_mode("opencode", "claude", "plan"), None);
+        assert_eq!(carried_mode("my-acp", "codex", "plan"), None);
+        assert_eq!(carried_mode("gemini", "opencode", "plan"), None);
+    }
 
     fn texts(log: &[Arc<Event>]) -> Vec<Event> {
         log.iter().map(|e| (**e).clone()).collect()

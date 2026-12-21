@@ -46,6 +46,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Plugin model calls on Codex threads run on Claude.** `h7.complete`
   and automatic titles on a Codex thread use your `claude`, and a Codex
   thread's effort is checked against Codex's own levels.
+- **`/backend` switches coding agents.** `/backend` lists Claude Code,
+  Codex, Gemini, OpenCode and your ACP agents; `/backend <id>` opens a
+  new thread on that agent in the same folder and switches the window to
+  it. The previous thread stays in the threads list. Plugins get
+  `session:new_thread({ backend, name })` and `h7.backends()`.
 
 ### Changed
 

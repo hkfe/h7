@@ -17,7 +17,9 @@ fn interactive_defaults_and_plugin_sessions_remain_claude() {
     let temp = tempfile::tempdir().unwrap();
     let core = crate::Core::new(temp.path().into(), temp.path().join("claude")).unwrap();
     assert_eq!(
-        core.new_thread(temp.path().into()).unwrap().backend_id(),
+        core.new_thread(temp.path().into(), None)
+            .unwrap()
+            .backend_id(),
         "claude"
     );
     std::fs::write(
@@ -26,7 +28,9 @@ fn interactive_defaults_and_plugin_sessions_remain_claude() {
     )
     .unwrap();
     assert_eq!(
-        core.new_thread(temp.path().into()).unwrap().backend_id(),
+        core.new_thread(temp.path().into(), None)
+            .unwrap()
+            .backend_id(),
         "codex"
     );
     assert_eq!(
@@ -64,23 +68,25 @@ fn a_default_backend_that_cannot_start_opens_claude_with_a_notice() {
         ("default_backend = true\n", "must be a string"),
     ] {
         std::fs::write(&config, text).unwrap();
-        let new = core.start_thread(temp.path().into());
+        let new = core.start_thread(temp.path().into(), None).unwrap();
         assert_eq!(new.session.backend_id(), "claude", "{text}");
         let notice = new.notice.clone().unwrap_or_default();
         assert!(notice.contains(why), "{text}: {notice}");
         assert!(notice.contains("Claude Code"), "{notice}");
         assert!(new.log.contains(&notice), "{text}: {:?}", new.log);
         // Logged once per configuration, shown on every new thread.
-        let again = core.start_thread(temp.path().into());
+        let again = core.start_thread(temp.path().into(), None).unwrap();
         assert_eq!(again.notice, new.notice);
         assert!(again.log.is_empty(), "{:?}", again.log);
         assert_eq!(
-            core.new_thread(temp.path().into()).unwrap().backend_id(),
+            core.new_thread(temp.path().into(), None)
+                .unwrap()
+                .backend_id(),
             "claude"
         );
     }
     std::fs::write(&config, "default_backend = 'claude'\n").unwrap();
-    let new = core.start_thread(temp.path().into());
+    let new = core.start_thread(temp.path().into(), None).unwrap();
     assert!(new.notice.is_none() && new.log.is_empty());
 }
 
@@ -101,7 +107,10 @@ fn listing_and_new_threads_agree_while_the_config_is_broken() {
         "{listed:?}"
     );
     assert_eq!(
-        core.start_thread(temp.path().into()).session.backend_id(),
+        core.start_thread(temp.path().into(), None)
+            .unwrap()
+            .session
+            .backend_id(),
         "codex"
     );
     assert!(core.backend_config_warning().is_some());
@@ -113,7 +122,7 @@ fn codex_does_not_inherit_claude_model_aliases() {
     std::fs::write(temp.path().join("config.toml"),
         "default_backend = 'codex'\nmodel = 'sonnet'\neffort = 'high'\n[backends.codex]\nenabled = true\n").unwrap();
     let core = crate::Core::new(temp.path().into(), temp.path().join("claude")).unwrap();
-    let session = core.new_thread(temp.path().into()).unwrap();
+    let session = core.new_thread(temp.path().into(), None).unwrap();
     assert_eq!(session.status().model, None);
     assert_eq!(session.status().effort, None);
 }
@@ -139,7 +148,7 @@ fn missing_codex_reports_the_program_and_configuration_key() {
     )
     .unwrap();
     let core = crate::Core::new(temp.path().into(), temp.path().join("claude")).unwrap();
-    let session = core.new_thread(temp.path().into()).unwrap();
+    let session = core.new_thread(temp.path().into(), None).unwrap();
     let error = session.send("hello").unwrap_err();
     assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
     assert!(error.to_string().contains("missing-codex"));
@@ -169,7 +178,9 @@ fn interactive_sessions_resolve_all_registered_backends() {
         std::fs::write(temp.path().join("config.toml"), format!(
             "default_backend = '{id}'\n[backends.gemini]\nenabled = true\n[backends.custom]\nkind = 'acp'\ncommand = ['test-agent']\nenabled = true\n")).unwrap();
         assert_eq!(
-            core.new_thread(temp.path().into()).unwrap().backend_id(),
+            core.new_thread(temp.path().into(), None)
+                .unwrap()
+                .backend_id(),
             id
         );
         assert_eq!(
@@ -188,7 +199,9 @@ fn broken_edits_keep_last_valid_backend_configuration() {
     let core = crate::Core::new(home.path().into(), home.path().join("claude")).unwrap();
     std::fs::write(&config, "[").unwrap();
     assert_eq!(
-        core.new_thread(home.path().into()).unwrap().backend_id(),
+        core.new_thread(home.path().into(), None)
+            .unwrap()
+            .backend_id(),
         "claude"
     );
     std::fs::write(
@@ -196,11 +209,13 @@ fn broken_edits_keep_last_valid_backend_configuration() {
         "default_backend='codex'\n[backends.codex]\nenabled=true",
     )
     .unwrap();
-    let session = core.new_thread(home.path().into()).unwrap();
+    let session = core.new_thread(home.path().into(), None).unwrap();
     assert_eq!(session.backend_id(), "codex");
     std::fs::write(&config, "[").unwrap();
     assert_eq!(
-        core.new_thread(home.path().into()).unwrap().backend_id(),
+        core.new_thread(home.path().into(), None)
+            .unwrap()
+            .backend_id(),
         "codex"
     );
     assert!(core.check_backend_enabled(&session).is_ok());
@@ -214,10 +229,69 @@ fn broken_edits_keep_last_valid_backend_configuration() {
     )
     .unwrap();
     assert_eq!(
-        core.new_thread(home.path().into()).unwrap().backend_id(),
+        core.new_thread(home.path().into(), None)
+            .unwrap()
+            .backend_id(),
         "claude"
     );
     assert!(core.check_backend_enabled(&session).is_err());
+}
+
+#[test]
+fn an_explicit_backend_overrides_the_default() {
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        temp.path().join("config.toml"),
+        "default_backend = 'codex'\n[backends.codex]\nenabled = true\n[backends.gemini]\nenabled = true\n",
+    )
+    .unwrap();
+    let core = crate::Core::new(temp.path().into(), temp.path().join("claude")).unwrap();
+    let on = |backend| {
+        core.new_thread(temp.path().into(), backend)
+            .unwrap()
+            .backend_id()
+            .to_string()
+    };
+    assert_eq!(on(None), "codex");
+    assert_eq!(on(Some("gemini")), "gemini");
+    assert_eq!(on(Some("claude")), "claude");
+}
+
+/// Why `core` cannot start a new thread on `backend` in `cwd`.
+fn refused(core: &crate::Core, cwd: &std::path::Path, backend: Option<&str>) -> std::io::Error {
+    match core.new_thread(cwd.into(), backend) {
+        Ok(session) => panic!("started on {}", session.backend_id()),
+        Err(error) => error,
+    }
+}
+
+#[test]
+fn an_explicit_disabled_backend_is_refused_with_how_to_enable_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let core = crate::Core::new(temp.path().into(), temp.path().join("claude")).unwrap();
+    let error = refused(&core, temp.path(), Some("codex"));
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+    assert!(error.to_string().contains("[backends.codex]"), "{error}");
+    assert!(error.to_string().contains("enabled = true"), "{error}");
+}
+
+#[test]
+fn an_explicit_unknown_backend_is_refused_by_name() {
+    let temp = tempfile::tempdir().unwrap();
+    let core = crate::Core::new(temp.path().into(), temp.path().join("claude")).unwrap();
+    let error = refused(&core, temp.path(), Some("nonesuch"));
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+    assert_eq!(error.to_string(), "Unknown backend 'nonesuch'");
+    // Named only by default_backend, it falls back to Claude Code instead
+    // (see a_default_backend_that_cannot_start_opens_claude_with_a_notice).
+    std::fs::write(
+        temp.path().join("config.toml"),
+        "default_backend = 'nonesuch'\n",
+    )
+    .unwrap();
+    let new = core.start_thread(temp.path().into(), None).unwrap();
+    assert_eq!(new.session.backend_id(), "claude");
+    assert!(new.notice.is_some());
 }
 
 fn on(fake: &FakeBackend, mode: Option<&str>) -> Session {

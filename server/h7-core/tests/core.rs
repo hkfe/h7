@@ -946,7 +946,7 @@ fn backends_claude_program_runs_every_claude_session() {
     let old = world.folder("old", "resume.jsonl");
     world.stored_chat(&old, "chat-1");
     let sessions = [
-        ("new thread", core.new_thread(new.clone()).unwrap()),
+        ("new thread", core.new_thread(new.clone(), None).unwrap()),
         ("open new", core.open(Open::New(new.clone())).unwrap()),
         ("open chat", core.open(Open::Chat("chat-1".into())).unwrap()),
         ("dormant", core.dormant("chat-1", old.clone())),

@@ -978,6 +978,9 @@ export type SessionStatus = {
   --- Whether a turn is running.
   --- @since 1.0
   busy: boolean,
+  --- The coding agent it runs on, an id from h7.backends().
+  --- @since 1.1
+  backend: string,
 }
 
 --- A session started in the background by a plugin.
@@ -1140,6 +1143,12 @@ export type Session = {
   --- starts a chat of its own. Another plugin's thread needs sessions.
   --- @since 1.0
   fork: (self: Session, opts: ForkOptions?) -> ForkResult,
+  --- Open a new, empty thread on another coding agent in this thread's
+  --- folder. Nothing of this thread's chat is carried over; it is left as
+  --- it was. Its permission mode is copied unless approvals are off.
+  --- Another plugin's thread needs sessions.
+  --- @since 1.1
+  new_thread: (self: Session, opts: NewThreadOptions) -> NewThreadResult,
 }
 
 --- How set_meta keeps a key.
@@ -1163,6 +1172,38 @@ export type ForkOptions = {
 export type ForkResult = {
   session_id: string?,
   error: string?,
+}
+
+--- What session:new_thread makes.
+--- @since 1.1
+export type NewThreadOptions = {
+  --- The coding agent's id, as h7.backends() lists it.
+  backend: string,
+  --- The new thread's name, if any.
+  name: string?,
+}
+
+--- The new thread's id, or why there is none (such as a backend that is
+--- unknown or turned off).
+--- @since 1.1
+export type NewThreadResult = {
+  session_id: string?,
+  error: string?,
+}
+
+--- A coding agent a thread may run on, from config.toml's [backends].
+--- @since 1.1
+export type Backend = {
+  --- "claude", "codex", "gemini", "opencode", or a config.toml name.
+  id: string,
+  --- The name to show.
+  name: string,
+  --- Whether a thread may run on it.
+  enabled: boolean,
+  --- Its driver is not proven against the real CLI yet.
+  experimental: boolean,
+  --- Why it is off, if it is.
+  why: string?,
 }
 
 --- Metadata H7 keeps for a chat.
@@ -2230,6 +2271,9 @@ declare h7: {
   --- List all sessions the server holds, including dormant ones.
   --- @since 1.0
   sessions: () -> {SessionInfo},
+  --- List the coding agents a thread may run on, those turned off too.
+  --- @since 1.1
+  backends: () -> {Backend},
   --- List the connected clients that said hello.
   --- @since 1.0
   clients: () -> {H7Client},
