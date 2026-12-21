@@ -6,13 +6,12 @@
 // Runs under Node (type stripping: erasable TypeScript only, `.ts` in
 // relative imports) and Bun alike.
 
-import { createReadStream, existsSync, statSync } from "node:fs"
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http"
-import { extname, join, normalize, sep } from "node:path"
 import { randomBytes } from "node:crypto"
 
 import type { WebSocket } from "ws"
 
+import { allowedHosts, allowedOrigins, offeredToken, sameToken, SECURITY_HEADERS, serveFile as serveRoot } from "../gateway/http.ts"
 import { WebSocketServer } from "./ws.ts"
 import type { ClientMessage, Event, ServerMessage, SessionInfo, UiPiece } from "../src/protocol.ts"
 
@@ -62,51 +61,8 @@ export interface Mock {
   close(): Promise<void>
 }
 
-const TYPES: Record<string, string> = {
-  ".html": "text/html; charset=utf-8",
-  ".js": "text/javascript; charset=utf-8",
-  ".css": "text/css; charset=utf-8",
-  ".svg": "image/svg+xml",
-  ".png": "image/png",
-  ".ico": "image/x-icon",
-  ".json": "application/json",
-  ".woff2": "font/woff2",
-}
-
-/** What the built app is served with: nothing from elsewhere, no framing. */
-export const SECURITY_HEADERS: Record<string, string> = {
-  "content-security-policy":
-    "default-src 'self'; connect-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
-  "x-content-type-options": "nosniff",
-  "referrer-policy": "no-referrer",
-  "x-frame-options": "DENY",
-  "cache-control": "no-store",
-}
-
-/** The Host values the gateway on `port` answers to. */
-export function allowedHosts(port: number): string[] {
-  return [`127.0.0.1:${port}`, `localhost:${port}`]
-}
-
-/** The Origin values its WebSocket accepts. */
-export function allowedOrigins(port: number): string[] {
-  return allowedHosts(port).map((host) => `http://${host}`)
-}
-
-/** The token from a WebSocket's offered subprotocols, `h7.v1, h7.token.<t>`. */
-export function offeredToken(header: string | undefined): { v1: boolean; token?: string } {
-  const offered = (header ?? "").split(",").map((p) => p.trim())
-  const token = offered.find((p) => p.startsWith("h7.token."))?.slice("h7.token.".length)
-  return { v1: offered.includes("h7.v1"), token }
-}
-
-/** Equal strings in time that does not depend on where they differ. */
-export function sameToken(a: string | undefined, b: string): boolean {
-  if (a === undefined || a.length !== b.length) return false
-  let diff = 0
-  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i)
-  return diff === 0
-}
+// The HTTP rules are the real gateway's (gateway/http.ts).
+export { allowedHosts, allowedOrigins, offeredToken, sameToken, SECURITY_HEADERS }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -145,25 +101,8 @@ export async function startMock(options: MockOptions = {}): Promise<Mock> {
 
   const serveFile = (req: IncomingMessage, res: ServerResponse) => {
     if (options.fallback) return options.fallback(req, res)
-    const root = options.root
-    if (!root || (req.method !== "GET" && req.method !== "HEAD")) {
-      res.writeHead(404).end()
-      return
-    }
-    const path = decodeURIComponent(new URL(req.url ?? "/", "http://x").pathname)
-    let file = normalize(join(root, path))
-    if (!file.startsWith(normalize(root + sep)) && file !== normalize(root)) {
-      res.writeHead(403).end()
-      return
-    }
-    if (!existsSync(file) || statSync(file).isDirectory()) file = join(root, "index.html")
-    if (!existsSync(file)) {
-      res.writeHead(404).end()
-      return
-    }
-    res.writeHead(200, { "content-type": TYPES[extname(file)] ?? "application/octet-stream", ...SECURITY_HEADERS })
-    if (req.method === "HEAD") return void res.end()
-    createReadStream(file).pipe(res)
+    if (!options.root) return void res.writeHead(404).end()
+    serveRoot(options.root, req, res)
   }
 
   const server = createServer((req, res) => {
