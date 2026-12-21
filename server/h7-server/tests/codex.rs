@@ -311,6 +311,57 @@ async fn codex_approvals_use_the_existing_session_api() {
     );
 }
 
+fn logged(dir: &Path, method: &str) -> Vec<Value> {
+    fs::read_to_string(dir.join("fake-codex.log"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|message| message["method"] == method)
+        .collect()
+}
+
+// Codex's sandbox enforces the mode: default is read-only, so every write
+// goes through an approval, and only acceptEdits writes in the workspace.
+#[tokio::test]
+async fn codex_default_mode_asks_before_writing_and_auto_is_refused() {
+    let server = Server::start();
+    configure(&server, "codex", true);
+    let dir = server.folder("codex", "text.jsonl");
+    let mut client = server.client().await;
+    let opened = open(&mut client, &dir).await;
+    let id = opened["session"]["session_id"].clone();
+    client
+        .request(json!({"type":"session.send", "session_id":id, "text":"approve"}))
+        .await
+        .unwrap();
+    let events = client.events_until("approval_needed").await;
+    let approval = &events.last().unwrap()["event"];
+    let start = &logged(&dir, "thread/start")[0];
+    assert_eq!(start["params"]["approvalPolicy"], "on-request");
+    assert_eq!(start["params"]["sandbox"], "read-only");
+    client
+        .request(json!({"type":"session.approve", "session_id":id,
+        "request_id":approval["request_id"], "decision":"deny"}))
+        .await
+        .unwrap();
+    client.events_until("turn_ended").await;
+
+    let error = client
+        .request(json!({"type":"session.set_mode","session_id":id,"mode":"auto"}))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("auto"), "{error}");
+    client
+        .request(json!({"type":"session.set_mode","session_id":id,"mode":"acceptEdits"}))
+        .await
+        .unwrap();
+    send(&mut client, &id, "edit").await;
+    let turns = logged(&dir, "turn/start");
+    let turn = &turns.last().unwrap()["params"];
+    assert_eq!(turn["approvalPolicy"], "on-request");
+    assert_eq!(turn["sandboxPolicy"]["type"], "workspaceWrite");
+}
+
 #[tokio::test]
 async fn codex_works_with_claude_missing_even_when_a_plugin_requests_a_model() {
     let mut server = Server::start();

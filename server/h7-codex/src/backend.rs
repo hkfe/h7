@@ -175,11 +175,15 @@ fn catalog() -> Catalog {
     };
     Catalog {
         modes: vec![
+            // No Auto: Codex has nothing that classifies each action.
             mode(
                 H7Mode::Default,
-                "Use workspace access and ask for approval as needed",
+                "Read-only sandbox: ask before edits and commands that write",
             ),
-            mode(H7Mode::AcceptEdits, "Allow edits in the workspace"),
+            mode(
+                H7Mode::AcceptEdits,
+                "Edit in the workspace without asking; ask before anything beyond it",
+            ),
             mode(H7Mode::Plan, "Read and plan in a read-only sandbox"),
             mode(H7Mode::BypassPermissions, "Full access without approvals"),
         ],
@@ -220,5 +224,6 @@ mod tests {
         for id in modes {
             assert_eq!(catalog.bypasses(&id), id == "bypassPermissions");
         }
+        assert!(!catalog.modes.iter().any(|m| m.h7 == Some(H7Mode::Auto)));
     }
 }
