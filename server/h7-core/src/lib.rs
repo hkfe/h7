@@ -221,13 +221,16 @@ impl Core {
             .clone()
     }
 
-    /// A new interactive session on the configured backend. Plugin-created
-    /// sessions and stored Claude chats keep using `open`.
-    pub fn new_thread(&self, cwd: PathBuf) -> io::Result<Session> {
+    /// A new interactive session on `backend`, or on the configured
+    /// `default_backend` if `None`. Plugin-created sessions and stored
+    /// Claude chats keep using `open`. An `InvalidInput` error for a
+    /// backend that is unknown, disabled or misconfigured.
+    pub fn new_thread(&self, cwd: PathBuf, backend: Option<&str>) -> io::Result<Session> {
         let settings = self.backend_settings();
-        let selected = match settings.get("default_backend") {
-            None => backends::DEFAULT,
-            Some(value) => value.as_str().ok_or_else(|| {
+        let selected = match (backend, settings.get("default_backend")) {
+            (Some(backend), _) => backend,
+            (None, None) => backends::DEFAULT,
+            (None, Some(value)) => value.as_str().ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::InvalidInput,
                     "default_backend must be a string",
@@ -240,6 +243,8 @@ impl Core {
             let known = registry.list().iter().any(|entry| entry.id == selected);
             let why = if known {
                 format!("Backend '{selected}' is disabled or misconfigured. Check [backends.{selected}] and set enabled = true")
+            } else if backend.is_some() {
+                format!("Unknown backend '{selected}'")
             } else {
                 format!("Unknown default_backend '{selected}'")
             };

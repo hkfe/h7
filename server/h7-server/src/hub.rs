@@ -23,7 +23,9 @@ use std::time::{Duration, Instant};
 
 use h7_core::{Change, Core, Phase, Session, Snapshot, Update};
 use h7_lua::{ClientView, StoreBook, Ui, UiPiece};
-use h7_protocol::{Background, Chat, ErrorCode, Event, ServerMessage, SessionInfo, Slot};
+use h7_protocol::{
+    BackendEntry, Background, Chat, ErrorCode, Event, ServerMessage, SessionInfo, Slot,
+};
 
 use crate::conn::{self, Attach, ClientInfo, Conn};
 use crate::events::{self, Blocks, Status};
@@ -942,19 +944,94 @@ impl Hub {
                 _ => (ErrorCode::Internal, e.to_string()),
             });
         }
-        if !target.cwd.is_dir() {
-            let why = format!("{} is not a folder", target.cwd.display());
+        self.new_thread(target.cwd, None, None)
+    }
+
+    /// A new, empty thread in folder `cwd` on `backend`, or on the
+    /// configured `default_backend` if `None`, named `name` if given. Its
+    /// id. A `BadRequest` for a folder that is not one, or a backend that
+    /// is unknown, disabled or misconfigured.
+    pub fn new_thread(
+        self: &Arc<Self>,
+        cwd: PathBuf,
+        backend: Option<&str>,
+        name: Option<String>,
+    ) -> Result<String, Failure> {
+        let session = self.thread_on(cwd, backend)?;
+        Ok(self.add_named(session, name))
+    }
+
+    /// A new, empty thread on `backend` in the folder of thread
+    /// `session_id`, named `name` if given: what switching a window to
+    /// another coding agent opens. The thread switched from is left as it
+    /// was. Its permission mode (plan mode included) is copied, unless
+    /// approvals are off; the model and effort are not, as they belong to
+    /// a backend. No transcript is carried over. Its id.
+    #[expect(dead_code, reason = "session:new_thread, for plugins, calls it next")]
+    pub fn switch_backend(
+        self: &Arc<Self>,
+        session_id: &str,
+        backend: &str,
+        name: Option<String>,
+    ) -> Result<String, Failure> {
+        let source = (self.session(session_id))
+            .ok_or_else(|| (ErrorCode::NotFound, format!("no session {session_id}")))?;
+        let status = source.status();
+        let session = self.thread_on(status.cwd, Some(backend))?;
+        if status.mode != BYPASS {
+            let _ = session.set_mode(&status.mode);
+        }
+        Ok(self.add_named(session, name))
+    }
+
+    /// A new session in folder `cwd` on `backend` (see [`Core::new_thread`]).
+    fn thread_on(&self, cwd: PathBuf, backend: Option<&str>) -> Result<Session, Failure> {
+        if !cwd.is_dir() {
+            let why = format!("{} is not a folder", cwd.display());
             return Err((ErrorCode::BadRequest, why));
         }
-        let session = (self.core.new_thread(target.cwd)).map_err(|e| {
+        (self.core.new_thread(cwd, backend)).map_err(|e| {
             let code = if e.kind() == std::io::ErrorKind::InvalidInput {
                 ErrorCode::BadRequest
             } else {
                 ErrorCode::Internal
             };
             (code, e.to_string())
-        })?;
-        Ok(self.add(session))
+        })
+    }
+
+    /// Takes in a new session, named `name` (cleaned) if given. Its id.
+    fn add_named(self: &Arc<Self>, session: Session, name: Option<String>) -> String {
+        let name = name.as_deref().and_then(h7_core::clean_name);
+        if name.is_none() {
+            return self.add(session);
+        }
+        let naming = Naming {
+            name,
+            ..Naming::default()
+        };
+        self.add_with(session, None, Some(naming), None, None)
+    }
+
+    /// The backends `config.toml` names, read each time: a change needs no
+    /// restart. A broken table lists Claude Code alone. What
+    /// `backends.list` answers and plugins read.
+    pub fn backends(&self) -> Vec<BackendEntry> {
+        let table = h7_core::config::get(self.core.h7_home(), &["backends"]).unwrap_or_default();
+        let (backends, warnings) =
+            h7_core::backends::Backends::from_table(&self.core.claude_program(), table.as_ref());
+        for warning in warnings {
+            log::write(format!("config.toml [backends]: {warning}"));
+        }
+        (backends.list().into_iter())
+            .map(|b| BackendEntry {
+                id: b.id,
+                name: b.name,
+                enabled: b.enabled,
+                experimental: b.experimental,
+                why: b.why,
+            })
+            .collect()
     }
 
     /// Puts window `conn` on the thread `target` names, and replies to
