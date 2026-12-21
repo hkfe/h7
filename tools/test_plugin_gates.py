@@ -1,0 +1,365 @@
+"""The plugin publish gates, devtools/registry/gates.py (spec 14.2).
+
+Dry runs on a good fixture plugin and on bad ones: each bad fixture breaks
+one gate. No git, no network, no H7 build (the check and test gates that
+need one run in plugins.yml).
+"""
+
+from __future__ import annotations
+
+import contextlib
+import importlib.util
+import io
+import json
+import sys
+import tempfile
+import textwrap
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SCRIPT = ROOT / "devtools" / "registry" / "gates.py"
+
+spec = importlib.util.spec_from_file_location("gates", SCRIPT)
+gates = importlib.util.module_from_spec(spec)
+sys.modules["gates"] = gates  # dataclasses look the module up
+spec.loader.exec_module(gates)
+
+GOOD_MANIFEST = """\
+schema = 3
+name = "{name}"
+version = "{version}"
+description = "A good plugin"
+
+[services]
+ui = "^2.0"
+{services}
+
+[settings.show_title]
+type = "bool"
+default = false
+
+[keys.open]
+default = "ctrl+o"
+"""
+
+GOOD_README = """\
+# {name}
+
+Press `open` to open it. The `show_title` setting shows the title.
+"""
+
+GOOD_CHANGELOG = """\
+# Changelog
+
+## {version}
+
+- A change.
+"""
+
+
+class Tree:
+    """A repo root holding plugins/ and .github/CODEOWNERS."""
+
+    def __init__(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        (self.root / "plugins").mkdir()
+        (self.root / ".github").mkdir()
+        self.codeowners("/plugins/ @hkfe\n")
+        self.registry("")
+
+    def close(self):
+        self.temp.cleanup()
+
+    def codeowners(self, text):
+        (self.root / ".github" / "CODEOWNERS").write_text(text, encoding="utf-8")
+
+    def registry(self, text):
+        (self.root / "plugins" / "registry.toml").write_text(textwrap.dedent(text), encoding="utf-8")
+
+    def write(self, rel, data):
+        path = self.root / "plugins" / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if isinstance(data, bytes):
+            path.write_bytes(data)
+        else:
+            path.write_text(data, encoding="utf-8")
+
+    def good(self, name, version="1.0.0", services=""):
+        self.write(f"{name}/plugin.toml", GOOD_MANIFEST.format(name=name, version=version, services=services))
+        self.write(f"{name}/src/init.luau", "--!strict\nreturn {}\n")
+        self.write(f"{name}/tests/main.spec.luau", "--!strict\n")
+        self.write(f"{name}/README.md", GOOD_README.format(name=name))
+        self.write(f"{name}/CHANGELOG.md", GOOD_CHANGELOG.format(version=version))
+        self.write(f"{name}/assets/shot.png", b"\x89PNG")
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.head = Tree()
+        self.base = Tree()
+        self.addCleanup(self.head.close)
+        self.addCleanup(self.base.close)
+
+    def result(self, name):
+        return gates.gate(name, self.head.root, self.base.root)
+
+    def problems(self, name):
+        return self.result(name).problems
+
+
+class ChangedTest(unittest.TestCase):
+    def test_plugin_folders_only(self):
+        files = [
+            "plugins/discord/init.luau",
+            "plugins/discord/README.md",
+            "plugins/git/plugin.toml",
+            "plugins/registry.toml",
+            "plugins/README.md",
+            "server/h7-core/src/lib.rs",
+            "plugin-registry/discord/init.luau",
+        ]
+        self.assertEqual(gates.changed(files), ["discord", "git"])
+
+
+class GoodTest(Base):
+    def test_a_good_first_publish_passes_but_needs_review(self):
+        self.head.good("hello")
+        result = self.result("hello")
+        self.assertEqual(result.problems, [])
+        self.assertEqual(result.review, ["first publish"])
+
+    def test_a_good_update_passes_without_review(self):
+        self.base.good("hello", "1.0.0")
+        self.head.good("hello", "1.0.1")
+        result = self.result("hello")
+        self.assertEqual(result.problems, [])
+        self.assertEqual(result.review, [])
+
+    def test_a_removed_plugin_has_nothing_to_gate(self):
+        self.base.good("hello")
+        result = self.result("hello")
+        self.assertEqual((result.problems, result.review), ([], []))
+
+
+class DocsTest(Base):
+    def test_no_readme(self):
+        self.head.good("hello")
+        (self.head.root / "plugins/hello/README.md").unlink()
+        self.assertEqual(self.problems("hello"), ["hello: docs: no README.md"])
+
+    def test_readme_must_mention_settings_and_actions(self):
+        self.head.good("hello")
+        self.head.write("hello/README.md", "# hello\n")
+        self.assertEqual(
+            self.problems("hello"),
+            [
+                "hello: docs: README.md does not mention the setting show_title",
+                "hello: docs: README.md does not mention the action open",
+            ],
+        )
+
+    def test_a_ui_plugin_needs_a_screenshot(self):
+        self.head.good("hello")
+        (self.head.root / "plugins/hello/assets/shot.png").unlink()
+        self.assertEqual(
+            self.problems("hello"),
+            ["hello: screenshots: a plugin with the UI service needs a .png or .gif in assets/"],
+        )
+
+    def test_screenshot_size_limits(self):
+        self.head.good("hello")
+        self.head.write("hello/assets/big.gif", b"x" * (2 * 1024 * 1024 + 1))
+        self.assertEqual(self.problems("hello"), ["hello: screenshots: assets/big.gif is over 2 MiB"])
+        for i in range(5):
+            self.head.write(f"hello/assets/{i}.png", b"x" * (2 * 1024 * 1024))
+        (self.head.root / "plugins/hello/assets/big.gif").unlink()
+        self.assertEqual(self.problems("hello"), ["hello: screenshots: assets/ is over 8 MiB"])
+
+
+class TestsGateTest(Base):
+    def test_at_least_one_spec(self):
+        self.head.good("hello")
+        (self.head.root / "plugins/hello/tests/main.spec.luau").unlink()
+        self.assertEqual(self.problems("hello"), ["hello: tests: no tests/*.spec.luau"])
+
+
+class SemverTest(Base):
+    def test_the_version_must_go_up(self):
+        self.base.good("hello", "1.0.0")
+        self.head.good("hello", "1.0.0")
+        self.assertEqual(self.problems("hello"), ["hello: semver: version 1.0.0 is not above 1.0.0"])
+        self.head.good("hello", "0.9.0")
+        self.assertEqual(self.problems("hello"), ["hello: semver: version 0.9.0 is not above 1.0.0"])
+
+    def test_a_bad_version(self):
+        self.head.good("hello", "one")
+        self.assertIn("hello: semver: version one is not semver", self.problems("hello")[0])
+
+    def test_the_changelog_needs_the_version(self):
+        self.base.good("hello", "1.0.0")
+        self.head.good("hello", "1.0.1")
+        self.head.write("hello/CHANGELOG.md", GOOD_CHANGELOG.format(version="1.0.0"))
+        self.assertEqual(self.problems("hello"), ["hello: changelog: CHANGELOG.md has no entry for 1.0.1"])
+
+    def test_a_service_change_needs_a_minor_bump(self):
+        self.base.good("hello", "1.0.0")
+        self.head.good("hello", "1.0.1", 'net = { version = "^2.0", hosts = ["api.github.com"] }')
+        self.assertEqual(
+            self.problems("hello"),
+            ["hello: semver: services, scopes or parameters changed: 1.0.1 needs at least 1.1.0"],
+        )
+        self.head.good("hello", "1.1.0", 'net = { version = "^2.0", hosts = ["api.github.com"] }')
+        self.assertEqual(self.problems("hello"), [])
+
+    def test_a_why_or_range_change_is_not_a_service_change(self):
+        self.base.good("hello", "1.0.0", 'git = { version = "^2.0", scopes = ["read"], why = "a" }')
+        self.head.good("hello", "1.0.1", 'git = { version = "^2.1", scopes = ["read"], why = "b" }')
+        self.assertEqual(self.problems("hello"), [])
+
+    def test_a_new_powerful_service_needs_a_major_bump(self):
+        self.base.good("hello", "1.2.0")
+        self.head.good("hello", "1.3.0", 'exec = { version = "^2.0", programs = ["gh"] }')
+        self.assertEqual(
+            self.problems("hello"),
+            ["hello: semver: new powerful service exec: 1.3.0 needs at least 2.0.0"],
+        )
+        self.head.good("hello", "2.0.0", 'exec = { version = "^2.0", programs = ["gh"] }')
+        self.assertEqual(self.problems("hello"), [])
+
+    def test_below_1_0_the_breaking_bump_is_the_minor(self):
+        # Cargo's rule, as service ranges use: ^0.3 does not take 0.4.
+        self.base.good("hello", "0.3.1")
+        self.head.good("hello", "0.4.0", 'exec = { version = "^2.0", programs = ["gh"] }')
+        self.assertEqual(self.problems("hello"), [])
+
+    def test_powerful_comes_from_apis_when_present(self):
+        svc = self.head.root / "apis" / "net"
+        svc.mkdir(parents=True)
+        (svc / "service.toml").write_text('key = "net"\nsensitivity = "powerful"\n', encoding="utf-8")
+        self.base.good("hello", "1.0.0")
+        self.head.good("hello", "1.1.0", 'net = { version = "^2.0", hosts = ["a.example"] }')
+        self.assertEqual(
+            self.problems("hello"),
+            ["hello: semver: new powerful service net: 1.1.0 needs at least 2.0.0"],
+        )
+
+    def test_schema_1_and_2_permissions_count_as_services(self):
+        self.base.write("old/plugin.toml", 'name = "old"\nversion = "0.1.0"\npermissions = ["run"]\nrun = ["git"]\n')
+        self.head.write("old/plugin.toml", 'name = "old"\nversion = "0.1.1"\npermissions = ["run"]\nrun = ["git", "gh"]\n')
+        self.assertEqual(gates.services({"permissions": ["run"], "run": ["git"]}), {"run": {"programs": ["git"]}})
+        result = self.result("old")
+        self.assertIn("old: semver: services, scopes or parameters changed: 0.1.1 needs at least 0.2.0", result.problems)
+        self.assertEqual(result.review, ["new run.programs: gh"])
+
+
+class ReviewTest(Base):
+    def test_a_new_service_or_scope_needs_review(self):
+        self.base.good("hello", "1.0.0", 'git = { version = "^2.0", scopes = ["read"] }')
+        self.head.good(
+            "hello",
+            "1.1.0",
+            'git = { version = "^2.0", scopes = ["read", "write"] }\nnet = { version = "^2.0", hosts = ["a.example"] }',
+        )
+        result = self.result("hello")
+        self.assertEqual(result.problems, [])
+        self.assertEqual(result.review, ["new scope git.write", "new service net"])
+
+    def test_dropping_a_scope_needs_no_review(self):
+        self.base.good("hello", "1.0.0", 'git = { version = "^2.0", scopes = ["read", "write"] }')
+        self.head.good("hello", "1.1.0", 'git = { version = "^2.0", scopes = ["read"] }')
+        self.assertEqual(self.result("hello").review, [])
+
+
+class CodeownersTest(Base):
+    def test_a_community_plugin_needs_its_owner_line(self):
+        self.head.good("hello")
+        self.head.registry('[plugins.hello]\ntier = "community"\n')
+        self.assertEqual(
+            self.problems("hello"),
+            ["hello: codeowners: .github/CODEOWNERS has no /plugins/hello/ line for its author"],
+        )
+        self.head.codeowners("/plugins/ @hkfe\n/plugins/hello/ @someone\n")
+        self.assertEqual(self.problems("hello"), [])
+
+    def test_maintainers_own_plugins(self):
+        self.head.codeowners("# x\n/plugins/ @hkfe @Other\n/plugins/hello/ @someone\n")
+        self.assertEqual(gates.maintainers(self.head.root), {"hkfe", "other"})
+
+
+class ApprovedTest(unittest.TestCase):
+    def review(self, user, state, commit="abc"):
+        return {"user": {"login": user}, "state": state, "commit_id": commit}
+
+    def test_a_maintainer_approved_the_head(self):
+        self.assertTrue(gates.approved([self.review("hkfe", "APPROVED")], "abc", {"hkfe"}))
+
+    def test_others_and_old_commits_do_not_count(self):
+        self.assertFalse(gates.approved([self.review("someone", "APPROVED")], "abc", {"hkfe"}))
+        self.assertFalse(gates.approved([self.review("hkfe", "APPROVED", "old")], "abc", {"hkfe"}))
+
+    def test_a_later_change_request_wins(self):
+        reviews = [self.review("hkfe", "APPROVED"), self.review("hkfe", "COMMENTED"), self.review("hkfe", "CHANGES_REQUESTED")]
+        self.assertFalse(gates.approved(reviews, "abc", {"hkfe"}))
+        self.assertTrue(gates.approved(reviews + [self.review("HKFE", "APPROVED")], "abc", {"hkfe"}))
+
+
+class MainTest(Base):
+    def run_main(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = gates.main(list(argv))
+        return code, out.getvalue(), err.getvalue()
+
+    def test_dry_run_on_good_and_bad_plugins(self):
+        self.head.good("good")
+        self.head.good("bad")
+        (self.head.root / "plugins/bad/README.md").unlink()
+        outputs = self.head.root / "outputs"
+        summary = self.head.root / "summary.md"
+        code, out, _ = self.run_main(
+            "check", "--root", str(self.head.root), "--base", str(self.base.root),
+            "--outputs", str(outputs), "--summary", str(summary), "good", "bad",
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("bad: docs: no README.md", out)
+        self.assertEqual([l for l in out.splitlines() if l.startswith("good: ") and "needs review" not in l], [])
+        self.assertIn("ok good", out)
+        lines = outputs.read_text(encoding="utf-8")
+        self.assertIn("needs_review=true\n", lines)
+        text = summary.read_text(encoding="utf-8")
+        self.assertIn("| good | passed | first publish |", text)
+        self.assertIn("| bad | failed | first publish |", text)
+
+    def test_only_good_plugins_pass(self):
+        self.base.good("good", "1.0.0")
+        self.head.good("good", "1.0.1")
+        outputs = self.head.root / "outputs"
+        code, out, _ = self.run_main(
+            "check", "--root", str(self.head.root), "--base", str(self.base.root), "--outputs", str(outputs), "good",
+        )
+        self.assertEqual(code, 0, out)
+        self.assertIn("needs_review=false\n", outputs.read_text(encoding="utf-8"))
+
+    def test_changed_prints_names(self):
+        files = self.head.root / "files"
+        files.write_text("plugins/a/x.luau\nplugins/registry.toml\nplugins/b/plugin.toml\n", encoding="utf-8")
+        code, out, _ = self.run_main("changed", "--files", str(files))
+        self.assertEqual((code, out), (0, "a\nb\n"))
+
+    def test_approved_exit_codes(self):
+        reviews = self.head.root / "reviews.json"
+        reviews.write_text(json.dumps([{"user": {"login": "hkfe"}, "state": "APPROVED", "commit_id": "abc"}]), encoding="utf-8")
+        code, _, _ = self.run_main("approved", "--root", str(self.head.root), "--reviews", str(reviews), "--head", "abc")
+        self.assertEqual(code, 0)
+        code, out, _ = self.run_main("approved", "--root", str(self.head.root), "--reviews", str(reviews), "--head", "def")
+        self.assertEqual(code, 1)
+        self.assertIn("@hkfe", out)
+
+    def test_the_repo_codeowners_names_the_maintainers(self):
+        self.assertIn("hkfe", gates.maintainers(ROOT))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -50,6 +50,7 @@ jobs:
       python: ${{ steps.plan.outputs.python }}
       index: ${{ steps.plan.outputs.index }}
       luau: ${{ steps.plan.outputs.luau }}
+      plugins: ${{ steps.plan.outputs.plugins }}
       actionlint: ${{ steps.plan.outputs.actionlint }}
       build: ${{ steps.plan.outputs.build }}
       upload: ${{ steps.plan.outputs.upload }}
@@ -636,7 +637,8 @@ jobs:
         run: python -m unittest discover -s tools -v
 
   # Every registry Luau file loads in the server's test harness, and each
-  # plugin's specs pass.
+  # plugin's specs pass: on server changes (a plugin's own change runs its
+  # specs in `plugins`).
   luau:
     needs: changes
     if: needs.changes.outputs.luau == 'true'
@@ -681,6 +683,17 @@ jobs:
             target/debug/h7-server plugin-test "$dir"
             echo "::endgroup::"
           done
+
+  # The publish gates for each changed plugins/<name>/ (plugins.yml): a
+  # pull request that touches only plugins/ runs these and `index`.
+  plugins:
+    needs: changes
+    if: needs.changes.outputs.plugins == 'true'
+    uses: ./.github/workflows/plugins.yml
+    permissions:
+      contents: read
+      # The review job labels the pull request `needs-review`.
+      pull-requests: write
 
   # The release archives for every target (build.yml): on pull requests only
   # when a build input changed or it is labelled `build` or `preview`
@@ -789,7 +802,7 @@ jobs:
   # a cancelled one fails.
   ci:
     name: ci
-    needs: [changes, rust, tui, e2e, qa, snap, python, actionlint, index, luau, build, coverage, report]
+    needs: [changes, rust, tui, e2e, qa, snap, python, actionlint, index, luau, plugins, build, coverage, report]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

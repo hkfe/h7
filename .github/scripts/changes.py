@@ -3,8 +3,8 @@
 
     changes.py plan --event EVENT [--files FILE] [--labels FILE] [--ref REF]
         Print `key=true|false` lines for $GITHUB_OUTPUT: one per job group
-        (rust, tui, e2e, qa, snap, python, index, luau, actionlint, build,
-        upload, coverage) and `full`. FILE holds the changed paths (or the labels),
+        (rust, tui, e2e, qa, snap, python, index, luau, plugins, actionlint,
+        build, upload, coverage) and `full`. FILE holds the changed paths (or the labels),
         one per line. A Markdown table of the plan goes to $GITHUB_STEP_SUMMARY
         when that is set.
     changes.py gate NEEDS_JSON
@@ -18,6 +18,11 @@ the merge queue (merge_group), workflow_dispatch and schedule run
 everything, and so does a pull request labelled `ci:full`. A pull request
 builds the release archives only when a build input changed or it is
 labelled `build` or `preview`; `preview` also uploads them.
+
+A change to `plugins/` alone runs the publish gates (`plugins`, from
+.github/workflows/plugins.yml) and the registry checks (`index`), not the
+Rust, TUI and e2e jobs (spec 14.1). The gates run only for the plugins a
+pull request changes, so a full run without a list of files has none.
 
 The rules are below (GROUPS); CONTRIBUTING.md ("CI") has the same table
 for people.
@@ -59,13 +64,12 @@ RUST_INPUTS = [
 ]
 
 GROUPS = {
-    # Plugins are tested from Rust (h7-lua, h7-server's registry test), the
-    # server reads tools/h7pkg (pkg.rs) and embeds tools/plugin-toolchain*
-    # (toolchain.rs) and its tests read .gitattributes, and h7-protocol
-    # checks the TUI's generated protocol.ts.
+    # The server reads tools/h7pkg (pkg.rs) and embeds
+    # tools/plugin-toolchain* (toolchain.rs) and its tests read
+    # .gitattributes, and h7-protocol checks the TUI's generated
+    # protocol.ts. Plugins are not here: their gates are `plugins`.
     "rust": RUST_INPUTS
     + [
-        "plugins/*",
         "tools/h7pkg/*",
         "tools/plugin-toolchain*",
         ".gitattributes",
@@ -76,13 +80,12 @@ GROUPS = {
     # The snapshot corpus: the TUI's `.snap` writer must read and write it.
     "tui": ["clients/tui/*", "protocol/rust/*", "tui/*", "devtools/h7-snap/tests/corpus/*"],
     # The TUI against the real server: any server or TUI code. The server is
-    # every crate (they are all its dependencies or fake-claude), and it
-    # seeds the default plugins.
-    "e2e": RUST_INPUTS + ["plugins/*", "clients/tui/*", "tui/*"],
+    # every crate (they are all its dependencies or fake-claude).
+    "e2e": RUST_INPUTS + ["clients/tui/*", "tui/*"],
     # The snapshot scenes (clients/tui/snap): whatever can change a frame
-    # (the TUI, the server and its plugins, fake-claude) or how frames are
-    # compared and drawn (h7-snap, which RUST_INPUTS has).
-    "snap": RUST_INPUTS + ["plugins/*", "clients/tui/*"],
+    # (the TUI, the server, fake-claude) or how frames are compared and
+    # drawn (h7-snap, which RUST_INPUTS has).
+    "snap": RUST_INPUTS + ["clients/tui/*"],
     # install.py, tools/ (h7up, h7pkg, the tests of .github/scripts) and what
     # those tests read.
     "python": [
@@ -94,8 +97,11 @@ GROUPS = {
         "server/h7-claude/tests/fixtures/shape.json",
         ".github/scripts/*",
         "scripts/registry.py",
-        # plugins/registry.toml and the index (tools/test_registry_index.py).
+        # plugins/registry.toml and the index (tools/test_registry_index.py),
+        # and the publish gates (tools/test_plugin_gates.py, which reads the
+        # maintainers from CODEOWNERS).
         "devtools/registry/*",
+        ".github/CODEOWNERS",
         # registry.py reads the schema-1 permissions from it.
         "server/h7-manifest/src/services.rs",
         ".github/workflows/dispatch-bot.yml",
@@ -127,21 +133,24 @@ GROUPS = {
         ".github/workflows/parity.yml",
     ],
     # h7-qa's scenarios against the real server: any server code, h7-qa,
-    # fake-claude, the scenarios, and the default plugins the server seeds.
-    "qa": RUST_INPUTS + ["plugins/*"],
+    # fake-claude and the scenarios.
+    "qa": RUST_INPUTS,
     # registry.py checks schema-2 manifests with h7-manifest and reads the plugin API version;
     # build_index.py checks plugins/registry.toml; plugin-registry/ keeps the frozen v1 indexes.
     "index": [
         "plugins/*", "plugin-registry/*", "scripts/registry.py", "devtools/registry/*", "tools/h7pkg/*",
         "server/h7-manifest/*", "server/h7-lua/src/api_version.rs",
     ],
-    # The registry test and the plugin specs run the plugins on the server
-    # and its Luau runtime (h7-lua, h7-server's plugin-test): the server's
-    # crates and how they build, not the dev tools and scenarios.
+    # The registry test and every plugin's specs on the server and its Luau
+    # runtime (h7-lua, h7-server's plugin-test): the server's crates and how
+    # they build, not the dev tools and scenarios. A changed plugin's own
+    # specs run in `plugins`.
     "luau": [
-        "plugins/*", "server/*", "protocol/*", "crates/*",
+        "server/*", "protocol/*", "crates/*",
         "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rust-toolchain", ".cargo/*",
     ],
+    # The publish gates for each changed plugins/<name>/ (plugins.yml).
+    "plugins": ["plugins/*"],
     "actionlint": [".github/workflows/*", ".github/actions/*"],
     # Release archives (build.yml): what changes how they are built.
     "build": [
@@ -212,7 +221,7 @@ FULL_EVENTS = {"push", "merge_group", "workflow_dispatch", "schedule"}
 # The pulls/N/files API lists at most 3000 files: more may be missing.
 MAX_FILES = 3000
 
-KEYS = ["rust", "tui", "e2e", "qa", "snap", "python", "index", "luau", "actionlint", "build", "upload", "coverage"]
+KEYS = ["rust", "tui", "e2e", "qa", "snap", "python", "index", "luau", "plugins", "actionlint", "build", "upload", "coverage"]
 
 # Gate: which plan key says each job must run. Jobs not listed here
 # (changes, report) must always succeed or be skipped.
@@ -225,6 +234,7 @@ JOB_KEYS = {
     "python": "python",
     "index": "index",
     "luau": "luau",
+    "plugins": "plugins",
     "actionlint": "actionlint",
     "build": "build",
     "coverage": "coverage",
@@ -242,6 +252,8 @@ def plan(event, files, labels, ref=""):
     result = {}
     for key in ["rust", "tui", "e2e", "qa", "snap", "python", "index", "luau", "actionlint"]:
         result[key] = full or any(matches(f, CI_ITSELF) or matches(f, GROUPS[key]) for f in files)
+    # Per changed plugin: nothing to gate without a changed plugin path.
+    result["plugins"] = any(matches(f, GROUPS["plugins"]) for f in files)
     # A staging push builds only when a build input changed: the pull request
     # already ran the tests, the nightly builds staging anyway, and four
     # release builds per merge starved the pull requests' runners.

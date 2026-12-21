@@ -272,9 +272,10 @@ cancelled one fails it.
 | `devtools/h7-fuzz-targets/`, `devtools/fuzz/regressions/` | rust, e2e, qa, snap |
 | `protocol/rust/` | rust, e2e, qa, snap, tui |
 | `clients/tui/` | tui, e2e, snap (`clients/tui/src/protocol.ts`: rust too) |
-| `plugins/` | rust, e2e, qa, snap, index, luau |
+| `plugins/` | plugins (the publish gates, `plugins.yml`, for each changed plugin), index |
 | `plugin-registry/` (the frozen v1 indexes) | index |
 | `devtools/registry/` | python, index |
+| `.github/CODEOWNERS` (the gates read the maintainers from it) | python |
 | `tools/h7pkg/` | python, index, rust |
 | `tools/`, `install.py`, `.github/scripts/`, `scripts/registry.py`, `devtools/dev/`, `scripts/dev*` | python |
 | `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`, the pull request template, `pr-hygiene.yml` (the co-author check's tests read them) | python |
@@ -645,6 +646,21 @@ Plugins reach the registry by pull request to this repo:
    `cargo test -p h7-server --test registry` (every Luau file loads next
    to the defaults, its commands run, and the server seeds exactly the
    `default = true` plugins). CI runs all three.
+
+CI runs the publish gates on every pull request that changes
+`plugins/<name>/` (`.github/workflows/plugins.yml`, spec 14.2), for each
+changed plugin: at least one `tests/*.spec.luau`, a README that mentions
+every setting, action, command and tool, a screenshot in `assets/` for a
+plugin with the UI service (2 MiB each, 8 MiB in all), a version above
+the base's with a CHANGELOG entry (a minor bump for a change to services,
+scopes or parameters, a breaking one for a new powerful service), then
+`h7 plugin check` and `h7 plugin test` (120 s). Run the first part
+locally with `python devtools/registry/gates.py check --base <a copy of
+the base's tree> <name>`. A first publish, a new service and a new scope
+are labelled `needs-review`: the review job fails until a maintainer
+(the `/plugins/` owners in `.github/CODEOWNERS`) approves the latest
+commit, and is then re-run. A community plugin's first pull request adds
+a `/plugins/<name>/ @<author>` line to `.github/CODEOWNERS`.
 
 `python devtools/registry/build_index.py build` writes `plugins/index.json`,
 the index H7 0.5 reads; it is generated, never committed or edited by

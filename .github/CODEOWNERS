@@ -1,0 +1,16 @@
+# Who reviews changes to the plugin library (spec 14.1 and 14.2). The last
+# matching line wins.
+#
+# Maintainers own plugins/. devtools/registry/gates.py reads the owners
+# of the /plugins/ line as the maintainers: on a first publish and on a
+# new service or scope, one of them must approve.
+/plugins/ @hkfe
+
+# Community plugins: one line per plugin, its author first, added by the
+# plugin's first pull request (the gates check it). For example:
+# /plugins/<name>/ @<author>
+
+# Only a maintainer sets tier, verified, default and yanks, and edits
+# this file.
+/plugins/registry.toml @hkfe
+/.github/CODEOWNERS @hkfe
