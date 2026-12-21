@@ -3,8 +3,9 @@
 //!
 //! - **Declared first.** A plugin's tools come from its manifest
 //!   ([`ToolsService::declare`]), so `tools/list` shows them before the
-//!   plugin loads. `Tools:Register` serves one of them; its `Input`
-//!   replaces the declared schema, checked as [`Registry`] checks it.
+//!   plugin loads. `Tools:Register` serves one of them. The declared
+//!   schema is what the agent sees; a `Register` `Input` must match it,
+//!   since a client that listed earlier is never told of a change.
 //! - **Lazy.** The first call of a tool loads its plugin with the trigger
 //!   `tool:<name>` ([`Runtime::load`]).
 //! - **Budget.** A handler runs as a task of the plugin's VM, so it may
@@ -33,7 +34,7 @@ use crate::mcp::registry::{DeclareError, Registry, ToolDecl};
 use crate::mcp::shim::{CallError, CallOutput, Tool, ToolHost};
 
 use super::api::{Grant, ToolsHost, bad_argument};
-use super::tasks::{self, DEADLINE_EXCEEDED, Started, TASK_FAILED};
+use super::tasks::{self, Started, TASK_FAILED};
 
 /// A handler's budget unless `[tools.<name>] timeout_ms` says otherwise.
 pub const DEFAULT_TIMEOUT_MS: u64 = 30_000;
@@ -95,7 +96,7 @@ pub struct Call {
 /// The VM runtime (M3.1), as the hub's side of a call needs it.
 pub trait Runtime: Send + Sync {
     /// Loads `plugin` unless it is loaded; `trigger` is `tool:<name>`. An
-    /// error is the text the agent sees.
+    /// error is for the plugin's log; the agent sees a fixed sentence.
     fn load(&self, plugin: &str, trigger: &str) -> Result<(), String>;
     /// Runs `call` in its plugin's VM ([`ToolsService::start_call`], then
     /// pumps) and waits for the answer.
@@ -188,7 +189,12 @@ impl ToolsService {
                 call.plugin, call.tool
             ))));
         };
-        let input = lua.to_value(&call.input)?;
+        // A JSON null is nil, as h7-lua's `to_lua` gives it, not mlua's
+        // NULL userdata.
+        let options = mlua::serde::SerializeOptions::new()
+            .serialize_none_to_null(false)
+            .serialize_unit_to_null(false);
+        let input = lua.to_value_with(&call.input, options)?;
         let cx = context(lua, &call.cx)?;
         let started = tasks::start(lua, handler, vec![input, cx], call.timeout_ms);
         Ok(PendingCall {
@@ -269,23 +275,25 @@ impl PendingCall {
         let (value, error) = started.result()?;
         Some(match error {
             Value::Nil => output(lua, value, plugin, tool),
-            error => CallOutput::Error(failure(&error, plugin, tool, timeout_ms)),
+            // Only the handler's own budget: a task it spawned and awaited
+            // has its own wall, and its error is the handler's to report.
+            _ if started.timed_out() => CallOutput::Error(format!(
+                "{plugin}: the tool {tool} did not answer within {} s",
+                timeout_ms.div_ceil(1_000)
+            )),
+            error => CallOutput::Error(failure(&error, plugin, tool)),
         })
     }
 }
 
 /// What the agent sees of a handler's error: a coded error's first line,
 /// or a plain sentence. Never a trace or a file and line.
-fn failure(error: &Value, plugin: &str, tool: &str, timeout_ms: u64) -> String {
+fn failure(error: &Value, plugin: &str, tool: &str) -> String {
     let field = |key: &str| match error {
         Value::Table(t) => t.raw_get::<Option<String>>(key).ok().flatten(),
         _ => None,
     };
     match field("code").as_deref() {
-        Some(DEADLINE_EXCEEDED) => format!(
-            "{plugin}: the tool {tool} did not answer within {} s",
-            timeout_ms.div_ceil(1_000)
-        ),
         None | Some(TASK_FAILED) => {
             format!("{plugin}: the tool {tool} failed; the plugin's log has the detail")
         }
@@ -321,6 +329,27 @@ fn output(lua: &Lua, value: Value, plugin: &str, tool: &str) -> CallOutput {
             )),
         },
         _ => bad(),
+    }
+}
+
+/// Whether two JSON values say the same, as a Luau table and a TOML
+/// manifest give them: `1` and `1.0` match, and so do `{}` and `[]` (an
+/// empty Luau table is either).
+fn same_json(a: &Json, b: &Json) -> bool {
+    match (a, b) {
+        (Json::Number(x), Json::Number(y)) => x == y || x.as_f64() == y.as_f64(),
+        (Json::Array(x), Json::Array(y)) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(x, y)| same_json(x, y))
+        }
+        (Json::Object(x), Json::Object(y)) => {
+            x.len() == y.len()
+                && x.iter()
+                    .all(|(k, v)| y.get(k).is_some_and(|w| same_json(v, w)))
+        }
+        (Json::Array(x), Json::Object(y)) | (Json::Object(y), Json::Array(x)) => {
+            x.is_empty() && y.is_empty()
+        }
+        _ => a == b,
     }
 }
 
@@ -462,9 +491,13 @@ impl ToolsHost for ToolsService {
             .ok_or_else(|| bad_argument("Tools:Register: Name is a string"))?;
         let function: Function = (spec.get::<Option<Function>>("Handler").ok().flatten())
             .ok_or_else(|| bad_argument("Tools:Register: Handler is a function"))?;
-        let schema: Json = lua
-            .from_value(spec.get::<Value>("Input")?)
-            .map_err(|_| bad_argument("Tools:Register: Input is a JSON Schema table"))?;
+        let schema: Option<Json> = match spec.get::<Value>("Input")? {
+            Value::Nil => None,
+            input => Some(
+                (lua.from_value(input))
+                    .map_err(|_| bad_argument("Tools:Register: Input is a JSON Schema table"))?,
+            ),
+        };
         let plugin = grant.plugin();
         let book = book(lua);
         if book.borrow().handlers.contains_key(&name) {
@@ -473,18 +506,19 @@ impl ToolsHost for ToolsService {
             )));
         }
         {
-            let mut shared = self.shared();
-            let mut tools = shared.declared.get(plugin).cloned().unwrap_or_default();
-            let Some(tool) = tools.iter_mut().find(|t| t.decl.name == name) else {
+            let shared = self.shared();
+            let declared = (shared.declared.get(plugin))
+                .and_then(|tools| tools.iter().find(|t| t.decl.name == name));
+            let Some(tool) = declared else {
                 return Err(bad_argument(format!(
                     "Tools:Register: {name:?} is not declared; add [tools.{name}] to plugin.toml"
                 )));
             };
-            tool.decl.input_schema = schema;
-            let decls = tools.iter().map(|t| t.decl.clone()).collect();
-            (shared.registry.declare(plugin, decls))
-                .map_err(|e| bad_argument(format!("Tools:Register: {e}")))?;
-            shared.declared.insert(plugin.to_owned(), tools);
+            if schema.is_some_and(|s| !same_json(&s, &tool.decl.input_schema)) {
+                return Err(bad_argument(format!(
+                    "Tools:Register: Input differs from the schema [tools.{name}] declares in plugin.toml; the agent sees that one, so change it there or leave Input out"
+                )));
+            }
         }
         let mut b = book.borrow_mut();
         let id = b.id();
@@ -536,7 +570,14 @@ impl<R: Runtime> ToolHost for ThreadTools<R> {
             .filter(|route| (self.enabled)(&route.plugin))
             .ok_or(CallError::UnknownTool)?;
         let trigger = format!("tool:{}", route.tool);
-        (self.runtime.load(&route.plugin, &trigger)).map_err(CallError::Failed)?;
+        // The load error (a chunk and line, say) is for the plugin's log
+        // (M3.1 writes it there); the agent sees a fixed sentence.
+        if self.runtime.load(&route.plugin, &trigger).is_err() {
+            return Err(CallError::Failed(format!(
+                "{}: the plugin could not load; the plugin's log has the detail",
+                route.plugin
+            )));
+        }
         Ok(self.runtime.call(Call {
             plugin: route.plugin,
             tool: route.tool,

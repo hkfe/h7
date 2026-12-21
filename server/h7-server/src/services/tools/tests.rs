@@ -66,6 +66,11 @@ fn bind(lua: &Lua, plugin: &str, tools: &Arc<ToolsService>, tasks: &Arc<TasksSer
         .create_function(move |lua, (_this, ms): (Value, f64)| h.sleep(lua, &g, ms))
         .unwrap();
     t.set("Sleep", sleep).unwrap();
+    let (h, g) = (Arc::clone(tasks), Arc::clone(&grant));
+    let spawn = lua
+        .create_function(move |lua, (_this, f): (Value, Function)| h.spawn(lua, &g, f))
+        .unwrap();
+    t.set("Spawn", spawn).unwrap();
     lua.globals().set("Tasks", t).unwrap();
     lua.load("out = {}").exec().unwrap();
 }
@@ -216,26 +221,85 @@ first:Remove()"#,
 }
 
 #[test]
-fn register_input_replaces_the_listed_schema_once_checked() {
-    let vm = vm(vec![tool("find", None)]);
-    let listed = |vm: &Vm| vm.tools.list(&|_| true)[0].input_schema.clone();
-    assert_eq!(listed(&vm), json!({"type": "object"}));
-    let err = fails(
-        &vm.lua,
+fn register_input_must_match_the_declared_schema() {
+    // A client that listed before the plugin loaded is never told of a
+    // change, so the declared schema stays what every thread sees.
+    let declared = json!({
+        "type": "object",
+        "properties": {"q": {"type": "string"}, "n": {"type": "integer", "minimum": 1}},
+        "required": ["q"],
+    });
+    let mut find = tool("find", None);
+    find.decl.input_schema = declared.clone();
+    let vm = vm(vec![find, tool("bare", None)]);
+    let listed = |vm: &Vm| vm.tools.list(&|_| true)[1].input_schema.clone();
+    assert_eq!(listed(&vm), declared);
+    for bad in [
         r#"Tools:Register{Name = "find", Input = {type = "string"}, Handler = print}"#,
-    );
-    assert!(err.contains("must be an object"), "{err}");
-    assert_eq!(listed(&vm), json!({"type": "object"}));
+        r#"Tools:Register{Name = "find", Handler = print, Input = {
+  type = "object", properties = {q = {type = "number"}}, required = {"q"},
+}}"#,
+    ] {
+        let err = fails(&vm.lua, bad);
+        assert!(err.contains("h7/bad_argument"), "{err}");
+        assert!(
+            err.contains("Input differs from the schema [tools.find]"),
+            "{err}"
+        );
+    }
+    assert_eq!(listed(&vm), declared);
+    // The same schema as Luau writes it (numbers are floats) is fine, and
+    // so is no Input at all.
     run(
         &vm.lua,
-        r#"Tools:Register{Name = "find", Handler = print, Input = {
-  type = "object", properties = {q = {type = "string"}}, required = {"q"},
-}}"#,
+        r#"Tools:Register{Name = "find", Handler = function() return {Text = "found"} end, Input = {
+  type = "object", required = {"q"},
+  properties = {q = {type = "string"}, n = {type = "integer", minimum = 1}},
+}}
+Tools:Register{Name = "bare", Handler = function() return {Text = "bare"} end}"#,
+    );
+    assert_eq!(listed(&vm), declared);
+    assert_eq!(
+        call(&vm, "find", json!({"q": "x"})),
+        CallOutput::Text("found".into())
     );
     assert_eq!(
-        listed(&vm),
-        json!({"type": "object", "properties": {"q": {"type": "string"}}, "required": ["q"]})
+        call(&vm, "bare", json!({})),
+        CallOutput::Text("bare".into())
     );
+    assert!(same_json(&json!({"a": []}), &json!({"a": {}})));
+    assert!(!same_json(&json!({"a": [1]}), &json!({"a": {}})));
+}
+
+#[test]
+fn json_null_in_the_input_is_nil() {
+    let vm = vm(vec![tool("null", None)]);
+    run(
+        &vm.lua,
+        r#"Tools:Register{Name = "null", Input = {type = "object"}, Handler = function(input)
+  return {Text = type(input.a) .. " " .. type(input.b.c)}
+end}"#,
+    );
+    assert_eq!(
+        call(&vm, "null", json!({"a": null, "b": {"c": null}})),
+        CallOutput::Text("nil nil".into())
+    );
+}
+
+#[test]
+fn a_spawned_task_past_its_wall_is_not_the_tools_timeout() {
+    let vm = vm(vec![tool("long", Some(120_000))]);
+    run(
+        &vm.lua,
+        r#"Tools:Register{Name = "long", Input = {type = "object"}, Handler = function()
+  local _, err = Tasks:Spawn(function() Tasks:Sleep(90000):Await() end):Await()
+  error(err)
+end}"#,
+    );
+    let text = error_of(call(&vm, "long", json!({})));
+    assert!(!text.contains("did not answer"), "{text}");
+    assert!(text.starts_with("h7/deadline_exceeded"), "{text}");
+    assert!(text.contains("60 s wall cap"), "{text}");
 }
 
 #[test]
@@ -477,7 +541,9 @@ impl OneVm {
                 match ask {
                     Ask::Load(plugin, trigger, reply) => {
                         if plugin != "git" {
-                            let _ = reply.send(Err(format!("{plugin} could not load")));
+                            let _ = reply.send(Err(format!(
+                                "[string \"{plugin}/src/init.luau\"]:3: Expected 'end'"
+                            )));
                             continue;
                         }
                         if !loaded {
@@ -592,7 +658,8 @@ end}"#,
     assert_eq!(broken["result"]["isError"], json!(true));
     assert_eq!(
         broken["result"]["content"][0]["text"],
-        json!("broken could not load")
+        json!("broken: the plugin could not load; the plugin's log has the detail"),
+        "the load error's chunk and line stay in the log"
     );
 
     let off = rpc(

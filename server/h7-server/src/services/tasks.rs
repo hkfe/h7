@@ -75,6 +75,8 @@ struct FutState {
     timer: Option<u64>,
     /// The spawned task that resolves it, for `Cancel`.
     task: Option<u64>,
+    /// The task that resolves it was ended by its own wall cap.
+    walled: bool,
 }
 
 struct Task {
@@ -461,6 +463,9 @@ impl TasksService {
         for task in late {
             let failure = thrown(DEADLINE_EXCEEDED, past_wall(task.wall_ms));
             let error = error_value(lua, DEADLINE_EXCEEDED, &failure.to_string(), None)?;
+            if let Some(fut) = &task.future {
+                fut.borrow_mut().walled = true;
+            }
             finish(&book, &task, Value::Nil, error);
             pump.failed.push(failure);
         }
@@ -547,6 +552,12 @@ impl Started {
     /// table or nil.
     pub fn result(&self) -> Option<(Value, Value)> {
         self.0.borrow().result.clone()
+    }
+
+    /// The task itself ran past its wall cap. A task it awaited that hit
+    /// its own cap does not count.
+    pub fn timed_out(&self) -> bool {
+        self.0.borrow().walled
     }
 }
 
