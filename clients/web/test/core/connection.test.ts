@@ -172,6 +172,23 @@ it("says denied once `h7 web` is started again with a new token", async () => {
   expect(other.received).toEqual([])
 })
 
+it("stays lost and keeps trying while /api/info answers but the upgrade keeps closing with 4500", async () => {
+  mock = await startMock({ closeWith: 4500 })
+  const core = createCore(connect(mock), quiet)
+  const seen: string[] = []
+  core.connection.onStatus((s) => seen.push(s))
+  await core.start()
+  // The page reads /api/info again (200) before each new attempt.
+  let infos = 0
+  core.connection.onInfo(() => infos++)
+  await until(() => infos >= 3)
+  expect(core.status()).toBe("lost")
+  expect(seen).toContain("lost")
+  expect(seen).not.toContain("denied")
+  expect(seen).not.toContain("open")
+  expect(mock.received).toEqual([])
+})
+
 it("keeps asking for /api/info while the gateway is down, then connects", async () => {
   const probe = await startMock()
   const port = probe.port

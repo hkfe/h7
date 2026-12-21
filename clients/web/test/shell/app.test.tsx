@@ -34,7 +34,12 @@ it("draws the empty shell, themed, once connected", async () => {
   expect(root.textContent).toContain("/home/you/project")
   expect(root.textContent).toContain("Connected")
   expect(root.querySelector('[role="status"]')?.textContent).toBe("Connected")
-  expect(root.querySelector("textarea")).not.toBeNull()
+  expect(root.querySelector("textarea")?.placeholder).toBe("Message")
+  // The thread title is the page's one h1; lane headings sit under it.
+  expect([...root.querySelectorAll("h1")].map((h) => h.className)).toEqual(["shell-title"])
+  expect(root.querySelector(".conv-start h2")?.textContent).toBe("Start a chat")
+  expect(root.textContent).toContain("New chats start in")
+  expect(root.textContent).not.toContain("Claude")
   expect(document.documentElement.style.getPropertyValue("--h7-accent")).toBe(FALLBACK.accent)
   connection.close()
 })

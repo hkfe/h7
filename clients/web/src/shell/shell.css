@@ -67,36 +67,12 @@
   flex: none;
 }
 
-.shell-conn[data-status="open"] .shell-conn-text {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.shell-conn-detail {
-  font-size: 12px;
-  color: var(--h7-t3);
-  overflow-wrap: anywhere;
-}
-
-.shell-dot {
+.shell-conn[data-status="open"] .shell-dot {
   background: var(--h7-ok);
 }
 
 .shell-conn[data-status="lost"] .shell-dot,
-.shell-conn[data-status="denied"] .shell-conn-text {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.shell-conn-detail {
-  font-size: 12px;
-  color: var(--h7-t3);
-  overflow-wrap: anywhere;
-}
-
-.shell-dot {
+.shell-conn[data-status="denied"] .shell-dot {
   background: var(--h7-err);
 }
 

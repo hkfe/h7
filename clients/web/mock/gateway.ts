@@ -47,6 +47,8 @@ export interface MockOptions {
   stepMs?: number
   /** Tests: called with each client message; it is answered once this settles (later ones may be answered first). */
   hold?: (message: ClientMessage) => Promise<void> | void
+  /** Tests: accept each upgrade, then close it at once with this code (4500: h7-server could not be reached). */
+  closeWith?: number
 }
 
 export interface Mock {
@@ -335,6 +337,7 @@ export async function startMock(options: MockOptions = {}): Promise<Mock> {
   }
 
   const connected = (ws: WebSocket) => {
+    if (options.closeWith !== undefined) return ws.close(options.closeWith, "could not reach h7-server")
     sockets.add(ws)
     let hello = false
     ws.on("close", () => sockets.delete(ws))

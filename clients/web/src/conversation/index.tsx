@@ -24,9 +24,9 @@ export function Transcript() {
   return (
     <div class="conv-transcript">
       <div class="conv-start">
-        <h1>Start a chat</h1>
+        <h2>Start a chat</h2>
         <p>
-          Claude Code works in <code>{core.info()?.cwd ?? "this folder"}</code>.
+          New chats start in <code>{core.info()?.cwd ?? "this folder"}</code>.
         </p>
       </div>
     </div>
@@ -37,7 +37,7 @@ export function Transcript() {
 export function Composer() {
   return (
     <form class="conv-composer" onSubmit={(e) => e.preventDefault()}>
-      <textarea rows="1" placeholder="Message Claude" aria-label="Message" disabled />
+      <textarea rows="1" placeholder="Message" aria-label="Message" disabled />
       <button type="submit" disabled>
         Send
       </button>

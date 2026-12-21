@@ -60,7 +60,7 @@ function Main(props: { sideOpen: Accessor<boolean>; toggleSide: () => void }) {
             <path d="M2 4h12M2 8h12M2 12h12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
           </svg>
         </button>
-        <h2 class="shell-title">{core.thread()?.session.name ?? core.thread()?.session.title ?? "New chat"}</h2>
+        <h1 class="shell-title">{core.thread()?.session.name ?? core.thread()?.session.title ?? "New chat"}</h1>
       </header>
       <section class="shell-transcript" aria-label="Conversation">
         <Transcript />
