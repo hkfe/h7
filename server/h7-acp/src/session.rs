@@ -11,6 +11,13 @@ use serde_json::{Value, json};
 /// The name of H7's server for the agent.
 pub const SERVER_NAME: &str = "h7";
 
+/// Whether the agent's calls to H7's MCP tools reach H7's approval gate
+/// (spec §10.1, "Backends caps Mcp"). Not yet: a call is gated only when
+/// the agent chooses to send `session/request_permission`, and nothing
+/// confirms an agent does so for MCP tools. Until a recording shows it,
+/// the driver drops `Launch.mcp`.
+pub const MCP_GATED: bool = false;
+
 /// The `mcpServers` of a session: H7's server, if the launch has one.
 /// ACP wants an absolute command; the server gives its own path, which
 /// is. The server makes sure its paths are UTF-8, so the lossy form never

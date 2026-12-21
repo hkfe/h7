@@ -460,7 +460,9 @@ impl Pump {
         }
         let can_load = init["agentCapabilities"]["loadSession"].as_bool() == Some(true);
         let cwd = launch.cwd.display().to_string();
-        let mcp_servers = crate::session::mcp_servers(launch.mcp.as_ref());
+        // H7's server only while its tool calls reach the gate (MCP_GATED).
+        let mcp = launch.mcp.as_ref().filter(|_| crate::session::MCP_GATED);
+        let mcp_servers = crate::session::mcp_servers(mcp);
         let (session_id, result) = match &launch.resume {
             Some(id) if can_load && !launch.fork => {
                 // The replayed chat is not shown: H7 holds it already.

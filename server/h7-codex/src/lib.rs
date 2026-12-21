@@ -12,4 +12,5 @@ mod map;
 
 pub use backend::CodexBackend;
 pub use driver::CodexDriver;
+pub use launch::MCP_GATED;
 pub use map::Mapper;

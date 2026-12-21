@@ -24,6 +24,7 @@ use h7_backend::{
 };
 
 pub use driver::AcpDriver;
+pub use session::MCP_GATED;
 
 /// ACP agents are not offered to users yet.
 pub const EXPERIMENTAL: bool = true;

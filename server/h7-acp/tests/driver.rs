@@ -475,19 +475,24 @@ fn updates_of_another_session_are_ignored() {
 }
 
 #[test]
-fn h7s_mcp_server_goes_in_session_new_and_session_load() {
+fn h7s_mcp_server_goes_in_session_new_and_session_load_only_once_gated() {
     let h7 = McpServer {
         command: "/opt/h7/h7-server".into(),
         args: vec!["mcp".into(), "--thread".into(), "t1".into()],
         env: [("H7_MCP_TOKEN".to_owned(), "secret".to_owned())].into(),
         config_file: None,
     };
-    let expected = json!([{
-        "name": "h7",
-        "command": "/opt/h7/h7-server",
-        "args": ["mcp", "--thread", "t1"],
-        "env": [{"name": "H7_MCP_TOKEN", "value": "secret"}],
-    }]);
+    // Its tool calls would skip H7's gate, so it stays off until gated.
+    let expected = if h7_acp::MCP_GATED {
+        json!([{
+            "name": "h7",
+            "command": "/opt/h7/h7-server",
+            "args": ["mcp", "--thread", "t1"],
+            "env": [{"name": "H7_MCP_TOKEN", "value": "secret"}],
+        }])
+    } else {
+        json!([])
+    };
     for (resume, method) in [(None, "session/new"), (Some("s1"), "session/load")] {
         let mut with = launch();
         with.resume = resume.map(String::from);

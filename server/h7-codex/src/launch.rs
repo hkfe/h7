@@ -12,6 +12,13 @@ use serde_json::{Value, json};
 /// The name of H7's server in Codex's config.
 pub const SERVER_NAME: &str = "h7";
 
+/// Whether Codex's calls to H7's MCP tools reach H7's approval gate
+/// (spec §10.1, "Backends caps Mcp"). Not yet: the driver answers only
+/// command and file approvals and refuses every other request, so an MCP
+/// tool approval never reaches the gate or its card. Until a recording
+/// shows the calls are gated, the driver drops `Launch.mcp`.
+pub const MCP_GATED: bool = false;
+
 /// The `config` overrides that add `server`, or `None` without one. The
 /// server makes sure its paths are UTF-8, so the lossy form never changes
 /// one.

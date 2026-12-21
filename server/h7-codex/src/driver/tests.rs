@@ -696,12 +696,17 @@ fn h7_server() -> McpServer {
 }
 
 #[test]
-fn h7s_mcp_server_goes_in_the_thread_config_on_start_and_resume() {
-    let h7 = json!({"mcp_servers.h7": {
-        "command": "/opt/h7/h7-server",
-        "args": ["mcp", "--thread", "t1"],
-        "env": {"H7_MCP_TOKEN": "secret"},
-    }});
+fn h7s_mcp_server_goes_in_the_thread_config_on_start_and_resume_only_once_gated() {
+    // Its tool calls would skip H7's gate, so it stays off until gated.
+    let h7 = if crate::MCP_GATED {
+        json!({"mcp_servers.h7": {
+            "command": "/opt/h7/h7-server",
+            "args": ["mcp", "--thread", "t1"],
+            "env": {"H7_MCP_TOKEN": "secret"},
+        }})
+    } else {
+        Value::Null
+    };
     for (resume, method) in [(None, "thread/start"), (Some("th"), "thread/resume")] {
         let (_driver, events, mut server) = start(&Launch {
             resume: resume.map(String::from),
