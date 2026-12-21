@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::{Fake, grant_all, registry};
-use h7_api::rt::{Budgets, Entry, Fault, Pool, VmConfig, VmHandle};
+use h7_api::rt::{Budgets, Entry, Fault, Pool, Vm, VmConfig, VmHandle};
 
 /// Budgets short enough for a test: every entry 100 ms, a 16 MiB heap.
 fn quick() -> VmConfig {
@@ -149,6 +149,22 @@ fn out_of_memory_kills_the_vm_when_the_host_drops_the_error() {
     let result = a
         .run(Entry::Call, |lua| {
             let _ = lua.load("pcall(string.rep, 'x', 64 * 1024 * 1024)").exec();
+            Ok(1)
+        })
+        .recv_timeout(Duration::from_secs(20))
+        .unwrap();
+    assert_eq!(result.unwrap_err(), Fault::OutOfMemory);
+    assert!(!a.alive().recv().unwrap());
+}
+
+#[test]
+fn out_of_memory_kills_the_vm_when_checked_host_code_drops_it() {
+    let pool = Pool::new(1);
+    let a = pool.spawn("a", quick()).unwrap();
+    let result = a
+        .run(Entry::Call, |lua| {
+            let direct = lua.load("string.rep('x', 64 * 1024 * 1024)").exec();
+            let _ = Vm::checked(lua, direct);
             Ok(1)
         })
         .recv_timeout(Duration::from_secs(20))

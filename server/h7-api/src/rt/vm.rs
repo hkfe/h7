@@ -15,7 +15,7 @@ use mlua::{Function, Lua, LuaOptions, StdLib, Table, Value};
 use super::budget::{Budgets, Entry, Gate, check_heap};
 use crate::{Grant, ServiceRegistry};
 
-// Globals a plugin must not have: they read or replace another
+/// Globals a plugin must not have: they read or replace another
 /// function's environment, load code outside the plugin loader, or (`debug`)
 /// reach the raw `pcall` under the guards.
 const REMOVED: [&str; 6] = [
@@ -154,12 +154,15 @@ impl fmt::Display for Fault {
 
 impl std::error::Error for Fault {}
 
+/// The VM's out-of-memory mark, kept in its app data for [`Vm::checked`].
+struct OomMark(Rc<Cell<bool>>);
+
 /// One plugin's Luau state. It is not `Send`: it lives on one worker.
 pub struct Vm {
     name: String,
     budgets: Budgets,
     gate: Rc<Gate>,
-    /// Set when a guard caught an out-of-memory.
+    /// Set when a guard or [`Vm::checked`] saw an out-of-memory.
     oom: Rc<Cell<bool>>,
     /// `None` once dead.
     lua: Option<Lua>,
@@ -178,6 +181,7 @@ impl Vm {
             Lua::new_with(StdLib::ALL_SAFE, options).map_err(|err| format!("{name}: {err}"))?;
         base(&lua, &gate, &oom, config.services).map_err(|err| format!("{name}: {err}"))?;
         Gate::install(&gate, &lua);
+        lua.set_app_data(OomMark(Rc::clone(&oom)));
         lua.set_memory_limit(heap)
             .map_err(|err| format!("{name}: {err}"))?;
         Ok(Vm {
@@ -205,6 +209,11 @@ impl Vm {
     }
 
     /// Runs `f` as one `entry`, within the entry's budget.
+    ///
+    /// An out-of-memory kills the VM when `f` returns it, or when a guard
+    /// (`pcall` and the like) caught it. Host code in `f` that calls into
+    /// Lua and does not return the error must pass the result through
+    /// [`Vm::checked`], or the VM goes on after it.
     pub fn run<R>(
         &mut self,
         entry: Entry,
@@ -224,7 +233,8 @@ impl Vm {
                     .unwrap_or_else(|| "a panic".into());
                 Fault::Panic(text)
             }
-            // A caught out-of-memory kills the VM even when the host drops the error.
+            // An out-of-memory a guard or `checked` saw kills the VM even
+            // when the host drops the error.
             (Ok(_), _) if self.oom.get() => Fault::OutOfMemory,
             (Ok(Err(err)), _) if out_of_memory(&err) => Fault::OutOfMemory,
             (_, Some(trip)) => Fault::Timeout {
@@ -240,6 +250,19 @@ impl Vm {
         Err(fault)
     }
 
+    /// Marks the VM that owns `lua` for death if `result` is an
+    /// out-of-memory, then hands `result` back. For host code in
+    /// [`Vm::run`] that may drop a Lua error.
+    pub fn checked<R>(lua: &Lua, result: mlua::Result<R>) -> mlua::Result<R> {
+        if let Err(err) = &result
+            && out_of_memory(err)
+            && let Some(mark) = lua.app_data_ref::<OomMark>()
+        {
+            mark.0.set(true);
+        }
+        result
+    }
+
     /// Runs the chunk `source`, named `file` (`init.luau`), as one `entry`.
     pub fn exec(&mut self, entry: Entry, file: &str, source: &str) -> Result<(), Fault> {
         self.run(entry, |lua| {
@@ -251,6 +274,11 @@ impl Vm {
 /// Builds the base environment, then freezes it with Luau's sandbox: the
 /// globals, the libraries and `h7` become read-only, and the plugin's own
 /// globals go in a writable table that reads through to them.
+///
+/// Each VM builds its own base, and compiles [`GUARDS`] again, where spec
+/// 7.1 says one base built once and shared read-only: Luau's heap limit
+/// is per state, so a per-VM heap needs a separate state, and a table
+/// cannot be shared across states.
 fn base(
     lua: &Lua,
     gate: &Rc<Gate>,
