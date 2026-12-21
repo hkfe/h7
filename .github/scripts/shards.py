@@ -82,8 +82,10 @@ def plan(ids, timings, count, tests=None):
     known = {i: float(timings[i]) for i in ids if i in timings}
     if not known:
         return {"count": count, "source": "hash", "shards": [{"binaries": [], "seconds": 0.0} for _ in range(count)]}
-    counted = sum(tests.get(i, 0) for i in known)
-    per_test = sum(known.values()) / counted if tests and counted else None
+    # Seconds a test, from the measured binaries that still have tests.
+    still = [i for i in known if tests.get(i, 0) > 0]
+    counted = sum(tests[i] for i in still)
+    per_test = sum(known[i] for i in still) / counted if tests and counted else None
     guess = median(known.values())
 
     def weight(i):

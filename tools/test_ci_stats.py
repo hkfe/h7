@@ -130,6 +130,15 @@ class TimingsTest(unittest.TestCase):
         found = {os: [a["id"] for a in group] for os, group in stats.timing_artifacts(artifacts).items()}
         self.assertEqual(found, {"windows-latest": [1, 2], "macos-latest": [4]})
 
+    def test_a_rerun_artifact_counts_once(self):
+        artifacts = [
+            {"name": "junit-rust-windows-latest-2", "id": 10},
+            {"name": "junit-rust-windows-latest-1", "id": 11},
+            {"name": "junit-rust-windows-latest-2", "id": 20},
+        ]
+        found = {os: [a["id"] for a in group] for os, group in stats.timing_artifacts(artifacts).items()}
+        self.assertEqual(found, {"windows-latest": [11, 20]})
+
     def test_refresh_writes_each_runner(self):
         import contextlib
         import io

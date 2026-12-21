@@ -77,9 +77,16 @@ JUNIT_FILE = re.compile(r"(^|/)rust-(unit|integration|shard-\d+)\.xml$")
 
 
 def timing_artifacts(artifacts):
-    """{os: [artifact]} of the Rust test JUnit artifacts of a run."""
-    by_os = {}
+    """{os: [artifact]} of the Rust test JUnit artifacts of a run. A
+    re-run job uploads its artifact again under the same name: the newest
+    (highest id) only, or its tests would count twice."""
+    newest = {}
     for artifact in artifacts:
+        name = artifact.get("name") or ""
+        if name not in newest or artifact.get("id", 0) > newest[name].get("id", 0):
+            newest[name] = artifact
+    by_os = {}
+    for artifact in sorted(newest.values(), key=lambda a: a.get("id", 0)):
         name = artifact.get("name") or ""
         if artifact.get("expired") or name.endswith("-testkit"):
             continue

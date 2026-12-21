@@ -84,6 +84,13 @@ class TestCountsTest(unittest.TestCase):
         self.assertEqual(plan["shards"][0]["seconds"], 12.0)
 
 
+class PerTestTest(unittest.TestCase):
+    def test_a_binary_with_no_tests_left_does_not_skew_the_mean(self):
+        # a: 2 tests in 4 s; gone: 100 s, no tests now; new: 3 tests -> 6 s.
+        plan = shards.plan(["a", "gone", "new"], {"a": 4.0, "gone": 100.0}, 1, {"a": 2, "gone": 0, "new": 3})
+        self.assertEqual(plan["shards"][0]["seconds"], 10.0)
+
+
 class ArgsTest(unittest.TestCase):
     def test_a_filterset_of_the_shards_binaries(self):
         plan = shards.plan(["h7-server::bin/h7-server", "h7-lua", "h7-server::lanes"], {"h7-lua": 1, "h7-server::lanes": 5, "h7-server::bin/h7-server": 3}, 2)
