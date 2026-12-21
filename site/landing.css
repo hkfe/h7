@@ -17,8 +17,10 @@
 /* The install command, the Windows line under it, then the frame. */
 .install { margin-top: var(--s6); }
 .install .cmd { display: inline-flex; max-width: 100%; }
-/* The URL is long: it wraps (anywhere, on a phone) rather than scroll out of sight. */
-.install .cmd code { white-space: pre-wrap; overflow-wrap: anywhere; }
+/* The URL is long: it wraps rather than scroll out of sight, only after a
+   slash (<wbr>), and the file name stays with `| sh`. */
+.install .cmd code { white-space: pre-wrap; overflow-wrap: break-word; }
+.install .nowrap { white-space: nowrap; }
 .install .copy { flex: none; padding: var(--s1) var(--s3); line-height: var(--lh-body); }
 .install .copy[hidden] { display: none; }
 .install .note { margin-top: var(--s3); font-size: var(--fs-sm); color: var(--t2); }
@@ -63,6 +65,12 @@
 
 @media (max-width: 719px) {
   .hero { padding-top: var(--s7); }
+  .hero .lede { font-size: var(--fs-base); }
+  /* A phone's frame is cropped to what its caption is about and runs to the
+     screen's edges, so its text is as large as the width allows. */
+  .shot picture { margin-inline: calc(-1 * var(--edge)); }
+  .shot img { border-inline: 0; border-radius: 0; }
+  .shot figcaption .wide-only { display: none; }
   .point { margin-top: var(--s8); }
   .point > .shot { margin-top: var(--s5); }
   .server-text { row-gap: var(--s4); }
@@ -76,4 +84,4 @@
 /* Inline commands and paths stay on one line; they are short. */
 .point p code, .install .note code { white-space: nowrap; }
 /* Except the PowerShell line, whose URL is longer than a phone. */
-.install .note code.url { display: block; margin: var(--s1) 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.install .note code.url { display: block; margin: var(--s1) 0; white-space: pre-wrap; overflow-wrap: break-word; }

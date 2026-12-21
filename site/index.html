@@ -26,7 +26,7 @@
 <main id="content">
 
   <section class="hero wrap" aria-labelledby="title">
-    <p class="label">Preview · MIT licence · Linux, macOS, Windows</p>
+    <p class="label">Preview · MIT · Linux,&nbsp;macOS,&nbsp;Windows</p>
     <h1 id="title">A full-screen terminal app for Claude Code.</h1>
     <p class="lede">H7 runs the <code>claude</code> CLI you already have, behind one server per machine.
       Chats keep going when you close the window, every thread is in one list,
@@ -35,25 +35,25 @@
     <div class="install" aria-labelledby="install-title">
       <h2 id="install-title" class="sr-only">Install</h2>
       <div class="cmd">
-        <code><span class="prompt" aria-hidden="true">$ </span>curl -fsSL https://raw.githubusercontent.com/hkfe/h7/master/packaging/install/install.sh | sh</code>
+        <code><span class="prompt" aria-hidden="true">$ </span>curl -fsSL https://<wbr>raw.githubusercontent.com/<wbr>hkfe/<wbr>h7/<wbr>master/<wbr>packaging/<wbr>install/<wbr><span class="nowrap">install.sh | sh</span></code>
         <button type="button" class="copy button" data-copy="curl -fsSL https://raw.githubusercontent.com/hkfe/h7/master/packaging/install/install.sh | sh" aria-label="Copy the install command for Linux and macOS" hidden>Copy</button>
       </div>
-      <p class="note">On Windows, in PowerShell: <code class="url">irm https://raw.githubusercontent.com/hkfe/h7/master/packaging/install/install.ps1 | iex</code>
+      <p class="note">On Windows, in PowerShell: <code class="url">irm https://<wbr>raw.githubusercontent.com/<wbr>hkfe/<wbr>h7/<wbr>master/<wbr>packaging/<wbr>install/<wbr><span class="nowrap">install.ps1 | iex</span></code>
         Needs Claude Code, signed in, and Python 3.9 or newer. <a href="/docs/guide/install">Other ways to install</a></p>
       <p class="status" role="status" aria-live="polite"></p>
     </div>
 
     <figure class="shot hero-shot">
       <picture>
-        <source media="(max-width: 719px)" srcset="/img/landing/chat-phone.webp" type="image/webp" width="528" height="936">
-        <source media="(max-width: 719px)" srcset="/img/landing/chat-phone.png" width="528" height="936">
+        <source media="(max-width: 719px)" srcset="/img/landing/chat-phone.webp" type="image/webp" width="474" height="385">
+        <source media="(max-width: 719px)" srcset="/img/landing/chat-phone.png" width="474" height="385">
         <source srcset="/img/landing/chat.webp" type="image/webp">
         <img src="/img/landing/chat.png" width="1176" height="822" fetchpriority="high"
           alt="The H7 window after one turn. The top bar shows h7.dev, the chat's title, Refuse tokens at exp, and the git branch fix/token-expiry. Below it, the request: tokens that expire at exactly exp are still accepted, fix it and add a test. Claude searches for payload.exp, reads src/auth/token.ts, edits the check from greater-than to greater-or-equal with a red and green diff, adds a test, and runs bun test test/auth: 14 tests pass. At the bottom, the bordered input and a status line with accept edits, opus 5.5, 25% context and $0.38.">
       </picture>
-      <figcaption>The whole window after one turn: the chat&rsquo;s title and git branch at the top, your message,
+      <figcaption>After one turn: the chat&rsquo;s title and git branch at the top, your message,
         each tool call on one line with its result on the right, and every edit&rsquo;s diff.
-        The status line keeps the permission mode, the model, the context used and the cost in view.</figcaption>
+        <span class="wide-only">The status line keeps the permission mode, the model, the context used and the cost in view.</span></figcaption>
     </figure>
   </section>
 
@@ -90,8 +90,8 @@
     </div>
     <figure class="shot">
       <picture>
-        <source media="(max-width: 719px)" srcset="/img/landing/approval-phone.webp" type="image/webp" width="564" height="347">
-        <source media="(max-width: 719px)" srcset="/img/landing/approval-phone.png" width="564" height="347">
+        <source media="(max-width: 719px)" srcset="/img/landing/approval-phone.webp" type="image/webp" width="564" height="271">
+        <source media="(max-width: 719px)" srcset="/img/landing/approval-phone.png" width="564" height="271">
         <source srcset="/img/landing/approval.webp" type="image/webp">
         <img src="/img/landing/approval.png" width="1176" height="480" loading="lazy"
           alt="Claude has split a task across three agents. Agent 2, audit sessions, asks to run bun test. An ember box titled Bash command takes the input's place, shows the command and its description, and lists five answers: Yes; Yes, and don't ask again for bun test this session, in this folder, or everywhere; and No, and tell it what to do differently. The status line counts 1 running and 1 waiting.">

@@ -131,9 +131,12 @@ section backgrounds, no gradients, no glows, no shadows.
   desktop. Never show the test harness's "Fake answer" title: a
   `fake-claude.control.json` with `{"complete": "..."}` in the project
   folder names the chat. The landing's frames in `site/img/landing` are
-  that world at 128x42 cells, and 56x48 (60x48 for the approval) on phones,
-  drawn to PNG with `h7-snap render` and cropped to what the caption is about.
-  Narrower, a tool row's result covers part of its label.
+  that world at 128x42 cells, drawn to PNG with `h7-snap render` and
+  cropped to what the caption is about. On phones a frame is never the
+  whole window: the chat is 50 columns, cut after the first edit's diff;
+  the approval is the `Bash command` box alone at 60 (the narrowest width
+  whose answers are not cut); the threads list is 56. There they run to
+  the screen's edges, so the text is as large as the width allows.
 
 ### Voice
 
