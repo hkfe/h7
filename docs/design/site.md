@@ -105,7 +105,9 @@ Contrast against `--bg`; `devtools/docs/tests` checks the text tokens.
 | `--t3`, `--t4` | `#5f5f5f`, `#363636` | never text: ornaments, borders |
 | `--accent` | `#ff8f40` | focus ring, the current page, one primary action per view (8.6:1) |
 | `--accent-dim` | `#a8602e` | link underlines |
-| `--code` | `#ffb27a` | inline code (11.1:1) |
+
+Inline code takes the colour of the text around it, on `--raised`, not a
+colour of its own: an orange `code` on every line would drown the accent.
 
 The accent is a signal, not a fill: no orange headings, no orange
 section backgrounds, no gradients, no glows, no shadows.

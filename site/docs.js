@@ -1,5 +1,5 @@
 // h7.dev/docs. The pages work without it; it adds:
-//   - a Copy button on every code block;
+//   - a Copy button on every code block (not on the API reference's signatures);
 //   - search over every page (titles, headings, text: /docs/search.json,
 //     fetched the first time the box is used); / focuses it;
 //   - [ and ] for the previous and the next page;
@@ -25,7 +25,7 @@
     });
   }
 
-  Array.prototype.forEach.call(document.querySelectorAll(".doc pre"), function (pre) {
+  Array.prototype.forEach.call(document.querySelectorAll(".doc pre:not(.sig)"), function (pre) {
     var wrap = document.createElement("div");
     wrap.className = "code";
     pre.parentNode.insertBefore(wrap, pre);

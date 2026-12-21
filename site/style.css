@@ -18,7 +18,6 @@
   --accent: #ff8f40;      /* focus, the current page, one action per view */
   --accent-dim: #a8602e;  /* link underlines */
   --accent-deep: #5a3018; /* text selection */
-  --code: #ffb27a;        /* inline code */
   --ok: #a3cf8a;
   --err: #ef7a68;
 
@@ -117,7 +116,9 @@ a:hover { color: var(--accent); text-decoration-color: var(--accent); }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 2px; }
 
 code, kbd, samp, pre { font-family: var(--mono); font-size: 0.9em; font-variant-ligatures: none; }
-code { color: var(--code); }
+/* Inline code: the colour of the text around it, on a faint ground, so the
+   accent keeps meaning "here" and "act". */
+code { color: inherit; background: var(--raised); border-radius: 3px; padding: 0.05em 0.25em; }
 kbd {
   color: var(--t0);
   background: var(--faint);
@@ -138,7 +139,7 @@ pre {
   font-size: var(--fs-sm);
   tab-size: 4;
 }
-pre code { color: var(--t0); font-size: inherit; }
+pre code { color: var(--t0); font-size: inherit; background: none; padding: 0; border-radius: 0; }
 
 hr { border: 0; border-top: 1px solid var(--hair); margin: var(--s7) 0; }
 
@@ -221,7 +222,7 @@ button { font: inherit; color: inherit; }
   background: var(--raised); border: 1px solid var(--hair); border-radius: var(--radius);
   padding: var(--s3) var(--s3) var(--s3) var(--s4);
 }
-.cmd code { flex: 1; min-width: 0; overflow-x: auto; white-space: pre; color: var(--t0); font-size: var(--fs-sm); }
+.cmd code { background: none; padding: 0; flex: 1; min-width: 0; overflow-x: auto; white-space: pre; color: var(--t0); font-size: var(--fs-sm); }
 .cmd .prompt { color: var(--t2); user-select: none; }
 
 .button {

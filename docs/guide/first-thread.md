@@ -14,6 +14,8 @@ h7 --resume <id>   continue that chat
 h7 stop            stop the server
 ```
 
+![A chat in H7: Claude searches for where a token's expiry is checked, edits src/auth/token.ts and its test, runs the tests, and says what it fixed](../images/readme/chat.png "A chat: each tool call is one line, and edits show as diffs.")
+
 ## One server, many windows
 
 The first `h7` starts `h7-server`. It owns every chat and keeps running after windows close, until `h7 stop`. Close the terminal and the turn keeps going; open the chat again, from any number of windows at once, and you see it live.
@@ -35,8 +37,12 @@ When Claude asks to run a tool, a box takes the input's place:
 - the last option (or `n`, or Esc) says no and stops the turn, so you can say what to do instead;
 - `e` edits the input first.
 
+![Agent 2 asks to run bun test test/sessions. The approval box, in the input's place, offers Yes; Yes and don't ask again for bun test this session, in this folder, or everywhere; and No, and tell it what to do differently](../images/readme/approval.png "A subagent asks: the box names the agent, and the last option, or Esc, says no.")
+
 Questions use the same box: the options by number, `Other` to type your own answer, Tab and Shift+Tab between questions, then a review.
 
 ## Every thread
 
 `ctrl+b` lists every thread on the server: this window's, other windows', dormant ones and background ones. The ones that need you come first, with what they ask, and each thread's subagents sit under it. Enter opens a thread, or a subagent's transcript; Esc comes back. When threads no window shows wait for you, the status line says `◆ 2 need you` and `ctrl+n` opens the one that has waited longest. `ctrl+t` shows the plan.
+
+![The threads list: a thread waiting on an approval for a Bash command, with its subagents under it: one waiting on the same command, one running, one done](../images/readme/threads.png "The threads list: the thread that needs you is first, with its subagents under it.")

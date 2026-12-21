@@ -50,6 +50,8 @@ class Page:
     nav_title: str = ""
     #: The file to edit on GitHub, relative to the repo (`docs/guide/x.md`).
     edit: str = ""
+    #: The deepest heading level in the page's contents (2 or 3).
+    toc_depth: int = 3
     #: Filled in by the renderer: the headings, for the page's table of contents.
     headings: List = field(default_factory=list)
 
@@ -186,6 +188,8 @@ def load_api_page(path: Path) -> Page:
         description=description,
         nav_title=label,
         edit=edit,
+        # The reference has hundreds of entries: its contents are the groups.
+        toc_depth=2 if slug == "reference" else 3,
     )
 
 

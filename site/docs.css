@@ -12,8 +12,8 @@
   grid-template-columns: minmax(0, 1fr);
 }
 
-/* The header lines up with the docs' wider layout. */
-.docs .site-header .wrap { width: min(100% - 2 * var(--edge), 1280px); }
+/* The header and the footer line up with the docs' wider layout. */
+.docs :is(.site-header, .site-footer) .wrap { width: min(100% - 2 * var(--edge), 1280px); }
 
 .docs-main { min-width: 0; padding-top: var(--s5); }
 .jump { font-size: var(--fs-sm); margin-bottom: var(--s6); }
@@ -21,7 +21,14 @@
 
 /* --- The page ------------------------------------------------------------ */
 
-.doc { max-width: var(--measure); }
+/* Text keeps to the measure; a screenshot takes the column's full width,
+   so a terminal frame stays as readable as it can. --text is the measure
+   as a length, worked out once at the page's text size (a registered
+   property computes it there), so a heading's `ch` does not widen it. */
+@property --text { syntax: "<length>"; inherits: true; initial-value: 620px; }
+.doc { --text: var(--measure); }
+.doc > *, .docs .prose > :not(.shot) { max-width: var(--text); }
+.doc > .prose { max-width: none; }
 .doc-head h1 { margin-top: var(--s2); }
 .doc-head .lede { margin-top: var(--s3); color: var(--t1); }
 
@@ -38,7 +45,7 @@
 .prose .anchor:hover { color: var(--accent); }
 .prose em { color: var(--t0); }
 /* Code in a heading or a contents list reads as part of the title. */
-.doc :is(h1, h2, h3, h4) code, .toc code, .toc-inline code { color: inherit; }
+.doc :is(h1, h2, h3, h4) code, .toc code, .toc-inline code { color: inherit; background: none; padding: 0; }
 .prose li > code, .prose p > code, .prose td > code { overflow-wrap: anywhere; }
 
 .prose blockquote {
@@ -60,17 +67,53 @@
 .prose td:first-child, .prose th:first-child { padding-left: 0; }
 
 /* A code block with its copy button (docs.js adds both the wrapper and
-   the button; without it the block is a plain `pre`). */
-.code { position: relative; }
-.code pre { padding-right: var(--s8); }
+   the button; without it the block is a plain `pre`). The button has its
+   own column, so it never covers the code, and stays put when the code
+   scrolls sideways. A one-line block (a command) wraps instead. */
+.code {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start;
+  background: var(--raised); border: 1px solid var(--hair); border-radius: var(--radius);
+}
+.code pre { border: 0; border-radius: 0; background: none; padding-right: var(--s3); }
+.prose pre.one { white-space: pre-wrap; overflow-wrap: anywhere; }
 .code .copy {
-  position: absolute; top: var(--s2); right: var(--s2);
+  margin: var(--s4) var(--s3) 0 0;
   font-family: var(--sans); font-size: var(--fs-xs); line-height: 1;
   color: var(--t2); background: var(--raised); cursor: pointer;
   border: 1px solid var(--t4); border-radius: 4px; padding: var(--s1) var(--s2);
 }
 .code .copy:hover { color: var(--t0); border-color: var(--accent-dim); }
 .code .copy[data-done] { color: var(--ok); }
+
+/* Screenshots in a guide page: the frame links to its full size. */
+.prose .shot { margin-top: var(--s5); margin-bottom: var(--s2); }
+.prose .shot a { display: block; }
+.prose .shot a:hover img { border-color: var(--t4); }
+
+/* The API reference (h7docs/reference.py): an entry is a small heading,
+   its signature as plain text, its description; a table type its fields. */
+.ref > * + * { margin-top: var(--s4); }
+.ref > h2 { margin-top: var(--s8); }
+.ref > h2 + * { margin-top: var(--s3); }
+.def { margin-top: var(--s5); }
+.def > * + * { margin-top: var(--s2); }
+.def h3 { font-family: var(--mono); font-size: var(--fs-base); font-weight: 600; letter-spacing: 0; scroll-margin-top: var(--s5); }
+.def h3 code { background: none; padding: 0; font-size: inherit; }
+.since { font-family: var(--mono); letter-spacing: 0; font-size: var(--fs-xs); font-weight: 400; color: var(--t2); margin-left: var(--s2); }
+.prose pre.sig {
+  background: none; border: 0; border-radius: 0; padding: 0;
+  white-space: pre-wrap; overflow-wrap: anywhere; color: var(--t1);
+}
+.prose pre.sig code { color: var(--t1); }
+.fields { margin: var(--s3) 0 0; border-top: 1px solid var(--hair); font-size: var(--fs-sm); }
+.fields > div { padding: var(--s1) 0; border-bottom: 1px solid var(--hair); }
+.fields dt code { background: none; padding: 0; color: var(--t0); }
+.fields dt .ty { color: var(--t2); margin-left: var(--s2); overflow-wrap: anywhere; }
+.fields dd { margin: 0; color: var(--t1); }
+@media (min-width: 720px) {
+  /* Name and type beside what it is: one line per field, mostly. */
+  .fields > div { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); column-gap: var(--s4); }
+}
 
 /* The page's contents, folded above the text below 1240px. */
 .toc-inline {
@@ -139,7 +182,7 @@
 
 @media (max-width: 899px) {
   /* On a phone the nav is in two columns, to keep it short. */
-  .side ul { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); column-gap: var(--s5); }
+  .side > ul { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); column-gap: var(--s5); }
 }
 
 @media (min-width: 900px) {

@@ -12,11 +12,13 @@ the rules; site/docs.css the look.
 import html
 import json
 import re
+import shutil
+import struct
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from . import chrome, markdown
-from .model import Page, Section
+from . import chrome, markdown, reference
+from .model import DocsError, Page, Section
 
 GITHUB = "https://github.com/hkfe/h7"
 ROOT = Path(__file__).resolve().parents[3]
@@ -65,14 +67,58 @@ def link_for(page: Page, by_source: Dict[Path, Page], root: Path = ROOT):
     return fix
 
 
-def page_body(page: Page, by_source: Dict[Path, Page]) -> str:
+def image_size(path: Path):
+    """(width, height) of a PNG, or of an SVG from its `width` and `height`."""
+    data = path.read_bytes()
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return struct.unpack(">II", data[16:24])
+    m = re.search(rb"<svg\b[^>]*?\swidth=\"(\d+)\"[^>]*?\sheight=\"(\d+)\"", data[:2000])
+    if m:
+        return int(m.group(1)), int(m.group(2))
+    raise ValueError("not a PNG, or an SVG with a width and a height")
+
+
+def image_for(page: Page, assets: Dict[str, Path], root: Path = ROOT):
+    """Resolves `![alt](path)` in a page: a PNG or SVG under docs/images.
+    It is served from /docs/images/ (write_site copies the files in
+    `assets`), unless site/img/shots has the same PNG: then from there,
+    with its WebP (docs/design/site.md, "Screenshots")."""
+
+    def resolve(src: str):
+        images = (root / "docs" / "images").resolve()
+        target = (page.source.parent / src).resolve() if page.source is not None else None
+        try:
+            rel = target.relative_to(images).as_posix() if target is not None else None
+        except ValueError:
+            rel = None
+        if rel is None or not target.is_file() or target.suffix.lower() not in (".png", ".svg"):
+            raise DocsError(page.source, 1, f"an image is a .png or .svg file under docs/images, not {src!r}")
+        width, height = image_size(target)
+        shots = root / "site" / "img" / "shots"
+        png = shots / target.name
+        if png.is_file() and png.read_bytes() == target.read_bytes():
+            webp = shots / (target.stem + ".webp")
+            return f"/img/shots/{png.name}", width, height, (f"/img/shots/{webp.name}" if webp.is_file() else "")
+        assets[rel] = target
+        return f"/docs/images/{rel}", width, height, ""
+
+    return resolve
+
+
+def page_body(page: Page, by_source: Dict[Path, Page], assets: Optional[Dict[str, Path]] = None) -> str:
     if page.html:
         page.headings = [
             (int(level), hid, re.sub(r"<[^>]+>", "", text))
             for level, hid, text in re.findall(r'<h([2-4]) id="([^"]+)">(.*?)</h[2-4]>', page.body)
         ]
         return page.body
-    body, headings = markdown.render(page.body, link_for(page, by_source))
+    link = link_for(page, by_source)
+    if page.section == "api" and page.slug == "reference":
+        found = reference.render(page.body, link)
+        if found is not None:
+            body, page.headings = found
+            return f'<div class="ref">{body}</div>'
+    body, headings = markdown.render(page.body, link, image_for(page, {} if assets is None else assets))
     page.headings = headings
     return body
 
@@ -104,7 +150,7 @@ def nav(sections: List[Section], current: Optional[Page]) -> str:
 
 
 def toc_items(page: Page) -> List[tuple]:
-    return [(level, hid, text) for level, hid, text in page.headings if level in (2, 3)]
+    return [(level, hid, text) for level, hid, text in page.headings if 2 <= level <= page.toc_depth]
 
 
 def toc_list(items: List[tuple]) -> str:
@@ -221,8 +267,15 @@ def document(
 """
 
 
-def render_page(page: Page, section: Section, sections: List[Section], by_source: Dict[Path, Page], version: str) -> str:
-    body = page_body(page, by_source)
+def render_page(
+    page: Page,
+    section: Section,
+    sections: List[Section],
+    by_source: Dict[Path, Page],
+    version: str,
+    assets: Optional[Dict[str, Path]] = None,
+) -> str:
+    body = page_body(page, by_source, assets)
     head = f'<header class="doc-head"><p class="label">{esc(section.title)}</p><h1>{markdown.inline(page.title)}</h1>'
     if page.description:
         head += f'<p class="lede">{markdown.inline(page.description)}</p>'
@@ -299,14 +352,19 @@ def write_site(out: Path, sections: List[Section], version: str) -> List[Path]:
             if page.source is not None:
                 by_source[page.source.resolve()] = page
     written = []
+    assets: Dict[str, Path] = {}
     out.mkdir(parents=True, exist_ok=True)
     for section in sections:
         folder = out / section.key
         folder.mkdir(parents=True, exist_ok=True)
         for page in section.pages:
             path = folder / f"{page.slug}.html"
-            _write(path, render_page(page, section, sections, by_source, version))
+            _write(path, render_page(page, section, sections, by_source, version, assets))
             written.append(path)
+    for rel, source in sorted(assets.items()):
+        target = out / "images" / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
     index = out / "index.html"
     _write(index, render_index(sections, version))
     written.insert(0, index)

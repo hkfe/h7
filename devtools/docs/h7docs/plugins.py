@@ -2,7 +2,7 @@
 from `plugin-registry/index.json` and each plugin's `plugin.toml` alone.
 Standard library only (Python 3.9: no tomllib, so plugin.toml is read with
 a small reader for its top-level `key = "text"` and `key = ["a", "b"]`
-lines; nothing else in it is needed here).
+lines and its `[permissions]` table; nothing else in it is needed here).
 
 index.json format 1: `plugins` is an object keyed by name; a missing
 `default` means false. When a newer manifest also puts `settings`,
@@ -27,6 +27,9 @@ PERMISSIONS = {
     "run": "runs programs, only those it names",
     "agents": "starts Claude sessions in the background",
     "bypass": "may turn every approval off (bypassPermissions): Claude then runs any tool without asking",
+    "history": "reads and searches the Claude chats on this computer",
+    "notify": "shows OS notifications",
+    "manage": "lists, checks and turns other plugins on and off; never asked for in the app (H7's own plugins have it)",
 }
 
 
@@ -34,21 +37,48 @@ def esc(value) -> str:
     return html.escape(str(value), quote=True)
 
 
+def _strings(value: str) -> List[str]:
+    return re.findall(r'"((?:[^"\\]|\\.)*)"', value)
+
+
 def read_manifest(path: Path) -> Dict[str, object]:
-    """The top-level string and string-array keys of a plugin.toml."""
+    """The top-level string and string-array keys of a plugin.toml, and its
+    `[permissions]` table (schema 2): `permissions` lists the names,
+    `reasons` maps a name to the plugin's own reason, `run` the programs."""
     found: Dict[str, object] = {}
     if not path.is_file():
         return found
+    table = ""
     for line in path.read_text(encoding="utf-8").splitlines():
         line = line.strip()
         if line.startswith("["):
-            break  # a table: the top level is over
+            table = line.strip("[]").strip()
+            continue
         m = re.match(r'^([A-Za-z_][\w-]*)\s*=\s*(.+?)\s*(?:#.*)?$', line)
         if not m:
             continue
         key, value = m.group(1), m.group(2)
+        if table == "permissions":
+            # `name = "reason"`, `name = true`, or `run = { programs = [...], why = "..." }`
+            found.setdefault("permissions", [])
+            reasons = found.setdefault("reasons", {})
+            if value == "false":
+                continue
+            found["permissions"].append(key)
+            if value.startswith('"'):
+                reasons[key] = _strings(value)[0] if _strings(value) else ""
+            elif value.startswith("{"):
+                why = re.search(r'\bwhy\s*=\s*"((?:[^"\\]|\\.)*)"', value)
+                if why:
+                    reasons[key] = why.group(1)
+                listed = re.search(r'\b(?:programs|hosts)\s*=\s*\[([^\]]*)\]', value)
+                if key == "run" and listed:
+                    found["run"] = _strings(listed.group(1))
+            continue
+        if table:
+            continue
         if value.startswith("["):
-            found[key] = re.findall(r'"((?:[^"\\]|\\.)*)"', value)
+            found[key] = _strings(value)
         elif value.startswith('"'):
             s = re.match(r'"((?:[^"\\]|\\.)*)"', value)
             if s:
@@ -135,9 +165,18 @@ def plugin_body(name: str, entry: dict, manifest: Dict[str, object], names: set)
         )
     permissions = entry.get("permissions") or manifest.get("permissions") or []
     if permissions:
-        parts.append('<h2 id="permissions">Permissions</h2><p>H7 asks you once before the plugin may:</p>')
-        rows = [[f"<code>{esc(p)}</code>", esc(PERMISSIONS.get(p, ""))] for p in permissions]
-        parts.append(_table(["permission", "what it allows"], rows))
+        ask = "H7 asks you once before the plugin may:"
+        if "manage" in permissions:
+            ask = "H7 asks you once before the plugin may do each of these, except <code>manage</code>:"
+        parts.append(f'<h2 id="permissions">Permissions</h2><p>{ask}</p>')
+        reasons = manifest.get("reasons") or {}
+        rows = [
+            [f"<code>{esc(p)}</code>", esc(PERMISSIONS.get(p, "")), esc(reasons.get(p, ""))] for p in permissions
+        ]
+        if any(r[2] for r in rows):
+            parts.append(_table(["permission", "what it allows", "the plugin's reason"], rows))
+        else:
+            parts.append(_table(["permission", "what it allows"], [r[:2] for r in rows]))
         run = manifest.get("run") or []
         if run:
             parts.append("<p>Programs it may run: " + ", ".join(f"<code>{esc(r)}</code>" for r in run) + ".</p>")

@@ -27,7 +27,7 @@
 .c-bg { background: var(--bg); } .c-raised { background: var(--raised); } .c-faint { background: var(--faint); }
 .c-hair { background: var(--hair); } .c-t0 { background: var(--t0); } .c-t1 { background: var(--t1); }
 .c-t2 { background: var(--t2); } .c-t3 { background: var(--t3); } .c-accent { background: var(--accent); }
-.c-accent-dim { background: var(--accent-dim); } .c-code { background: var(--code); }
+.c-accent-dim { background: var(--accent-dim); }
 
 .space li { display: flex; align-items: center; gap: var(--s3); font-family: var(--mono); color: var(--t2); }
 .bar { height: 12px; background: var(--accent-dim); border-radius: 2px; flex: none; }

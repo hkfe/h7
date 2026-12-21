@@ -13,7 +13,7 @@ DOCS = Path(__file__).resolve().parents[1]
 ROOT = DOCS.parents[1]
 sys.path.insert(0, str(DOCS))
 
-from h7docs import chrome, markdown, model, render  # noqa: E402
+from h7docs import chrome, markdown, model, plugins, render  # noqa: E402
 
 
 class MarkdownTest(unittest.TestCase):
@@ -37,7 +37,8 @@ class MarkdownTest(unittest.TestCase):
 
     def test_code_blocks_are_escaped_and_kept_verbatim(self):
         out = self.html("```toml\na = \"<b>\"  # **not bold**\n```")
-        self.assertEqual(out, '<pre><code class="lang-toml">a = &quot;&lt;b&gt;&quot;  # **not bold**</code></pre>')
+        # One line (a command) is marked to wrap rather than scroll.
+        self.assertEqual(out, '<pre class="one"><code class="lang-toml">a = &quot;&lt;b&gt;&quot;  # **not bold**</code></pre>')
 
     def test_lists(self):
         self.assertEqual(self.html("- a\n- b\n  more"), "<ul><li>a</li><li>b more</li></ul>")
@@ -139,6 +140,31 @@ class SiteTest(unittest.TestCase):
         index = (self.out / "index.html").read_text(encoding="utf-8")
         self.assertIn("H7 docs · v9.9.9", index)
 
+    def test_the_api_reference_is_grouped_and_compact(self):
+        text = (self.out / "api" / "reference.html").read_text(encoding="utf-8")
+        page = next(p for p in self.sections[1].pages if p.slug == "reference")
+        # The contents list the groups: h7, each namespace, Types, Events.
+        groups = [hid for level, hid, _ in page.headings if level == 2]
+        self.assertEqual(groups[0], "h7")
+        self.assertIn("h7-fs", groups)
+        self.assertEqual(groups[-2:], ["types", "events"])
+        toc = text[text.index('<nav class="toc"') :]
+        toc = toc[: toc.index("</nav>")]
+        self.assertEqual(toc.count("<li"), len(groups))
+        self.assertLess(len(groups), 30)
+        # Entries keep their anchors; signatures are plain (no Copy button).
+        self.assertIn('<h3 id="h7-fs-read">', text)
+        self.assertNotRegex(text, r"<pre>")
+        self.assertIn('<pre class="sig">', text)
+        self.assertIn('<dl class="fields">', text)
+        self.assertNotIn("@since", text)
+
+    def test_a_guide_page_shows_screenshots(self):
+        text = (self.out / "guide" / "first-thread.html").read_text(encoding="utf-8")
+        self.assertEqual(text.count('<figure class="shot scroll">'), 3)
+        self.assertIn('<source srcset="/img/shots/approval.webp" type="image/webp">', text)
+        self.assertRegex(text, r'<img src="/img/shots/threads.png" alt="[^"]+" width="1284" height="140"')
+
     def test_the_plugin_api_pages(self):
         api = self.sections[1]
         self.assertEqual([p.slug for p in api.pages], ["core-and-plugins", "manifest", "reference", "contract"])
@@ -205,6 +231,36 @@ class SiteTest(unittest.TestCase):
             self.assertIsNone(re.search("[\u2500-\u257f]", text), path)
 
 
+class PluginsTest(unittest.TestCase):
+    def manifest(self, text):
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder)
+        path = folder / "plugin.toml"
+        path.write_text(text, encoding="utf-8")
+        return plugins.read_manifest(path)
+
+    def test_schema_2_permissions_table(self):
+        found = self.manifest(
+            'schema = 2\nname = "x"\n[h7]\nmin = "0.3.0"\n[permissions]\n'
+            'presence = "shows what you do"\nmodel = true\nbypass = false\n'
+            'run = { programs = ["gh", "git"], why = "reads the branch" }\n[settings.a]\ntype = "bool"\n'
+        )
+        self.assertEqual(found["name"], "x")
+        self.assertEqual(found["permissions"], ["presence", "model", "run"])
+        self.assertEqual(found["reasons"], {"presence": "shows what you do", "run": "reads the branch"})
+        self.assertEqual(found["run"], ["gh", "git"])
+        self.assertNotIn("min", found)
+
+    def test_every_registry_plugin_with_permissions_shows_them(self):
+        section = plugins.load_plugins(ROOT)
+        for page in section.pages[1:]:
+            manifest = plugins.read_manifest(ROOT / "plugin-registry" / page.slug / "plugin.toml")
+            if manifest.get("permissions"):
+                self.assertIn('id="permissions"', page.body, page.slug)
+                for name in manifest["permissions"]:
+                    self.assertIn(f"<code>{name}</code>", page.body, page.slug)
+
+
 class ChromeTest(unittest.TestCase):
     """The shared header and footer (h7docs/chrome.py, docs/design/site.md)."""
 
@@ -258,13 +314,13 @@ class ContrastTest(unittest.TestCase):
     def test_text_tokens_are_readable(self):
         css = (ROOT / "site" / "style.css").read_text(encoding="utf-8")
         tokens = dict(re.findall(r"--([\w-]+):\s*(#[0-9a-fA-F]{6})", css))
-        for text in ["t0", "t1", "t2", "code", "accent"]:
-            for ground in ["bg", "faint"]:
+        for text in ["t0", "t1", "t2", "accent"]:
+            for ground in ["bg", "faint", "raised"]:
                 ratio = contrast(tokens[text], tokens[ground])
                 self.assertGreaterEqual(ratio, 4.5, f"--{text} on --{ground}: {ratio:.2f}:1")
 
     def test_footer_and_docs_text_use_readable_tokens(self):
-        readable = {"t0", "t1", "t2", "code", "accent"}
+        readable = {"t0", "t1", "t2", "accent"}
         for name in ["style.css", "docs.css"]:
             css = (ROOT / "site" / name).read_text(encoding="utf-8")
             for rule in re.findall(r"(footer[^{]*|\.docs[^{]*|\.content[^{]*|\.side[^{]*|\.titlebar[^{]*)\{([^}]*)\}", css):

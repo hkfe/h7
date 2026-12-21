@@ -7,6 +7,8 @@ after a blank line), unordered (- or *) and ordered (1.) lists one level
 deep, block quotes, pipe tables and rules (---). A line that is only an
 HTML comment is dropped.
 Inline: `code`, **bold**, *italics*, [text](url) and <https://autolinks>.
+A paragraph that is only `![alt](path "caption")` is a figure, when the
+caller resolves the path (`image`); otherwise it is dropped.
 
 Everything else is text: all of it is HTML-escaped, so a page can never
 inject markup. Unknown constructs come out as plain paragraphs.
@@ -18,6 +20,9 @@ from typing import Callable, Dict, List, Optional, Tuple
 
 #: Rewrites a link target (another guide page, say); identity by default.
 LinkFn = Callable[[str], str]
+#: Resolves an image's path to (URL, width, height, WebP URL or ""), or
+#: None to drop it.
+ImageFn = Callable[[str], Optional[Tuple[str, int, int, str]]]
 
 _HEADING = re.compile(r"^(#{1,4})\s+(.+?)\s*#*\s*$")
 _FENCE = re.compile(r"^```\s*([\w+-]*)\s*$")
@@ -25,6 +30,7 @@ _ULIST = re.compile(r"^[-*]\s+(.*)$")
 _OLIST = re.compile(r"^\d+[.)]\s+(.*)$")
 _RULE = re.compile(r"^(?:-{3,}|\*{3,})\s*$")
 _COMMENT = re.compile(r"^<!--.*-->$")
+_IMAGE = re.compile(r'^!\[([^\]]*)\]\(([^)\s]+)(?:\s+"([^"]*)")?\)$')
 _TABLE_SEP = re.compile(r"^\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$")
 
 
@@ -106,7 +112,28 @@ def _cells(row: str) -> List[str]:
     return cells
 
 
-def render(text: str, link: Optional[LinkFn] = None) -> Tuple[str, List[Tuple[int, str, str]]]:
+def figure(alt: str, src: str, caption: str, image: Optional[ImageFn], link: Optional[LinkFn] = None) -> str:
+    """A screenshot: the image (a link to its full size) and its caption."""
+    found = image(src) if image is not None else None
+    if found is None:
+        return ""
+    url, width, height, webp = found
+    u = html.escape(url, quote=True)
+    img = (
+        f'<img src="{u}" alt="{html.escape(alt, quote=True)}" '
+        f'width="{width}" height="{height}" loading="lazy" decoding="async">'
+    )
+    if webp:
+        img = f'<picture><source srcset="{html.escape(webp, quote=True)}" type="image/webp">{img}</picture>'
+    img = f'<a href="{u}">{img}</a>'
+    cap = f"<figcaption>{inline(caption, link)}</figcaption>" if caption else ""
+    # .scroll: on a phone the frame keeps a readable width and scrolls sideways.
+    return f'<figure class="shot scroll">{img}{cap}</figure>'
+
+
+def render(
+    text: str, link: Optional[LinkFn] = None, image: Optional[ImageFn] = None
+) -> Tuple[str, List[Tuple[int, str, str]]]:
     """Markdown to HTML, and the headings as (level, id, text)."""
     lines = text.replace("\r\n", "\n").split("\n")
     out: List[str] = []
@@ -134,7 +161,9 @@ def render(text: str, link: Optional[LinkFn] = None) -> Tuple[str, List[Tuple[in
                 i += 1
             i += 1  # the closing fence (or the end)
             cls = f' class="lang-{html.escape(lang, quote=True)}"' if lang else ""
-            out.append(f"<pre><code{cls}>" + html.escape("\n".join(body)) + "</code></pre>")
+            # One line (a command): it wraps instead of scrolling.
+            pre = '<pre class="one">' if len(body) == 1 else "<pre>"
+            out.append(f"{pre}<code{cls}>" + html.escape("\n".join(body)) + "</code></pre>")
             continue
         if not stripped:
             flush()
@@ -167,6 +196,11 @@ def render(text: str, link: Optional[LinkFn] = None) -> Tuple[str, List[Tuple[in
                 f'<h{level} id="{hid}"><a class="anchor" href="#{hid}" aria-hidden="true" tabindex="-1">#</a>'
                 f"{inline(title, link)}</h{level}>"
             )
+            i += 1
+            continue
+        pic = _IMAGE.match(stripped)
+        if pic and not para:
+            out.append(figure(pic.group(1), pic.group(2), pic.group(3) or "", image, link))
             i += 1
             continue
         if _RULE.match(stripped):
