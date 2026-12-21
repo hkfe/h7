@@ -259,13 +259,15 @@ node_modules\.bin\bun scripts\render-readme-images.tsx
 queue, and on pushes to `staging` and `master`. Its first job,
 `changes`, reads the pull request's changed paths
 (`.github/scripts/changes.py`) and the other jobs run only when the
-change needs them. Its last job, **`ci`**, is the one required check: it
-passes when every job that had to run passed. A job skipped as
-irrelevant counts as passed; a failed or cancelled one fails it.
+change needs them. Its last job, **`ci`**, is one of the two required
+checks (the other is `parity`, below): it passes when every job that had
+to run passed. A job skipped as irrelevant counts as passed; a failed or
+cancelled one fails it.
 
 | Change | Jobs that run |
 | --- | --- |
 | `protocol/`, `server/`, `devtools/fake-claude/`, `devtools/h7-qa/`, `devtools/h7-snap/`, `qa/scenarios/`, `qa/fixtures/*.jsonl`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `.cargo/`, `clippy.toml`, `.config/nextest.toml` | rust, e2e, qa, snap |
+| `protocol/`, `server/`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `.cargo/` (the server and Luau runtime the plugins run on) | luau too |
 | `devtools/h7-fuzz-targets/`, `devtools/fuzz/regressions/` | rust, e2e, qa, snap |
 | `protocol/rust/` | rust, e2e, qa, snap, tui |
 | `clients/tui/` | tui, e2e, snap (`clients/tui/src/protocol.ts`: rust too) |
@@ -274,6 +276,7 @@ irrelevant counts as passed; a failed or cancelled one fails it.
 | `tools/`, `install.py`, `.github/scripts/`, `scripts/registry.py`, `devtools/dev/`, `scripts/dev*` | python |
 | `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`, the pull request template, `pr-hygiene.yml` (the co-author check's tests read them) | python |
 | `qa/fixtures/` (shared cases: h7-manifest's tests, the Python ones) | python, rust |
+| `qa/parity/` (the parity ledger and its gate) | python |
 | `server/h7-manifest/`, `server/h7-lua/src/api_version.rs` | rust, e2e, qa, snap, index |
 | `.github/workflows/` | actionlint |
 | `Cargo.lock`, `build.rs`, `scripts/build*`, `.cargo/`, `rust-toolchain.toml`, `clients/tui/package.json`, `clients/tui/package-lock.json`, `clients/tui/scripts/`, the build and release workflows and `release.py` | build (the 4 release targets), besides the jobs above |
@@ -300,6 +303,16 @@ requests that change `scripts/build*`, `tools/h7up/`, `install.py`,
 `.gitignore`, `Cargo.toml` or the TUI's `package.json`, and from
 *Run workflow* with another `from` tag. It is not required and not part
 of `ci`: if your change touches those paths, check that it is green.
+
+*Parity* (`.github/workflows/parity.yml`) runs on every change, and its
+`parity` check is required next to `ci` on branches that hold it
+(`RELEASING.md` says when). It checks the parity ledger
+(`qa/parity/`): the rows a pull request ticks with `Parity:` lines in its
+description must be done in the ledger, with a test and the pull
+request's number, every row it marks done must be ticked, and v1 plugin
+code may be deleted (or renamed away) only once its area's rows are
+done. Editing the description starts a new Parity run (seconds), not a
+new CI run. `qa/parity/README.md` has the details.
 
 Reports:
 

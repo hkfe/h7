@@ -107,6 +107,11 @@ GROUPS = {
         "CONTRIBUTING.md",
         ".github/pull_request_template.md",
         ".github/workflows/pr-hygiene.yml",
+        # The parity ledger and its gate (tools/test_parity.py, which runs
+        # parity.yml's step). The `parity` check (parity.yml) runs on every
+        # change, so it is not planned.
+        "qa/parity/*",
+        ".github/workflows/parity.yml",
     ],
     # h7-qa's scenarios against the real server: any server code, h7-qa,
     # fake-claude, the scenarios, and the default plugins the server seeds.
@@ -116,7 +121,13 @@ GROUPS = {
         "plugin-registry/*", "scripts/registry.py", "tools/h7pkg/*",
         "server/h7-manifest/*", "server/h7-lua/src/api_version.rs",
     ],
-    "luau": ["plugin-registry/*"],
+    # The registry test and the plugin specs run the plugins on the server
+    # and its Luau runtime (h7-lua, h7-server's plugin-test): the server's
+    # crates and how they build, not the dev tools and scenarios.
+    "luau": [
+        "plugin-registry/*", "server/*", "protocol/*", "crates/*",
+        "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rust-toolchain", ".cargo/*",
+    ],
     "actionlint": [".github/workflows/*", ".github/actions/*"],
     # Release archives (build.yml): what changes how they are built.
     "build": [
