@@ -540,7 +540,18 @@ impl Hub {
                 ));
                 continue;
             }
-            if thread.backend == h7_core::backends::DEFAULT
+            // Unknown when its backend is not configured: reopening it then
+            // fails and keeps it as it was.
+            let caps = self.core.backend_caps(&thread.backend);
+            if caps.as_ref().is_some_and(|caps| !caps.resume) {
+                log::write(format!(
+                    "chat {}: {} cannot resume a chat, not held again",
+                    thread.chat_id, thread.backend
+                ));
+                continue;
+            }
+            // Only a backend whose chats H7 reads back can say one is gone.
+            if caps.as_ref().is_some_and(|caps| caps.history)
                 && stored
                     .as_ref()
                     .is_some_and(|ids| !ids.contains(&thread.chat_id))
@@ -619,7 +630,7 @@ impl Hub {
         if let Some(live) = self.state().sessions.get_mut(&id) {
             live.plugin_bypass = bypass;
             live.aliases = thread.aliases.clone();
-            if thread.backend != h7_core::backends::DEFAULT {
+            if !live.session.caps().history {
                 // Requests belong to the old process and cannot be answered.
                 let mut transcript: Vec<Arc<Event>> = thread
                     .transcript
@@ -775,7 +786,7 @@ impl Hub {
                 .or_else(|| live.first_user.clone());
             (live.session.clone(), title)
         };
-        if parent.backend_id() != h7_core::backends::DEFAULT {
+        if !parent.caps().fork {
             return Err(ForkError::Failed(format!(
                 "{} threads cannot be forked yet",
                 parent.backend_id()
@@ -1809,16 +1820,22 @@ impl Hub {
     }
 
     /// Puts one session to sleep if it is still idle with nobody on it,
-    /// and lets its log go. Its phase is held throughout, so no window
+    /// and lets its log go. Never one whose backend cannot resume: it
+    /// would lose its context. Its phase is held throughout, so no window
     /// attaches and no message wakes it in between. True if it slept.
     fn sleep_one(&self, session_id: &str, session: &Session, timeout: Duration) -> bool {
+        // Its next process could not continue the chat: it stays awake.
+        if !session.caps().resume {
+            return false;
+        }
         let transition = session.transition();
         let still = (self.state().sessions.get(session_id))
             .is_some_and(|live| live.clients.is_empty() && live.active.elapsed() >= timeout);
         if !still || !transition.sleep() {
             return false;
         }
-        if session.backend_id() == h7_core::backends::DEFAULT
+        // Its chat is read back when it wakes: the log can go.
+        if session.caps().history
             && let Some(live) = self.state().sessions.get_mut(session_id)
         {
             live.log = Log::Unread { since: Vec::new() };
@@ -2133,18 +2150,24 @@ fn kept_of(id: &str, live: &Live, snapshot: &Snapshot) -> Option<Kept> {
     let status = &snapshot.status;
     // Approvals come back off only for a thread a plugin started so.
     let mode = Some(status.mode.clone()).filter(|m| m != BYPASS || live.plugin_bypass);
+    let caps = live.session.caps();
+    // A chat no new process can continue is not worth holding again.
+    if !caps.resume {
+        return None;
+    }
+    // A chat H7 cannot read back keeps H7's own transcript of it.
     Some(Kept {
         backend: live.session.backend_id().into(),
         legacy_transcript: Vec::new(),
         recovery_error: None,
         extra: Default::default(),
-        transcript: if live.session.backend_id() == h7_core::backends::DEFAULT {
+        transcript: if caps.history {
             Vec::new()
         } else {
             live.log.events().iter().map(Arc::clone).collect()
         },
         id: Some(id.into()),
-        transcript_file: (live.session.backend_id() != h7_core::backends::DEFAULT).then(|| {
+        transcript_file: (!caps.history).then(|| {
             use sha2::{Digest, Sha256};
             format!("transcript-{:x}.json", Sha256::digest(id.as_bytes()))
         }),
