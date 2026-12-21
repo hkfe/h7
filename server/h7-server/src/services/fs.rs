@@ -143,6 +143,10 @@ impl FsHost {
         path: &str,
     ) -> Result<Option<String>, H7Error> {
         let target = self.check(caller, params, path, Access::Read)?;
+        // Checked before opening: opening a FIFO waits for a writer.
+        if !std::fs::metadata(&target).is_ok_and(|m| m.is_file()) {
+            return Ok(None);
+        }
         let Ok(file) = std::fs::File::open(&target) else {
             return Ok(None);
         };
@@ -726,6 +730,20 @@ mod tests {
             let got = w.host.read(&me(), &p, &text(&w.work.join(name))).unwrap();
             assert_eq!(got.is_some(), some, "{name}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_gives_none_for_a_fifo_without_waiting() {
+        let w = world();
+        let p = params(&["$workspace"], &[]);
+        let fifo = w.work.join("pipe");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        assert_eq!(w.host.read(&me(), &p, &text(&fifo)).unwrap(), None);
     }
 
     #[cfg(unix)]

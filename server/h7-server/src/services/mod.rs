@@ -113,5 +113,33 @@ pub fn time_limit(
             "TimeoutMs is a number of milliseconds above 0, not {ms}"
         )));
     }
-    Ok(std::time::Duration::from_secs_f64(ms / 1000.0).min(max))
+    // Clamped before the conversion: `from_secs_f64` panics on a huge value.
+    Ok(std::time::Duration::from_secs_f64(
+        (ms / 1000.0).min(max.as_secs_f64()),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn time_limit_clamps_huge_values_without_panicking() {
+        let (default, max) = (Duration::from_secs(30), Duration::from_secs(600));
+        for ms in [1e300, f64::MAX, 1e19 * 1000.0] {
+            assert_eq!(time_limit(Some(ms), default, max).unwrap(), max, "{ms}");
+        }
+        assert_eq!(time_limit(None, default, max).unwrap(), default);
+        assert_eq!(
+            time_limit(Some(1500.0), default, max).unwrap(),
+            Duration::from_millis(1500)
+        );
+        for ms in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert!(time_limit(Some(ms), default, max).is_err(), "{ms}");
+        }
+    }
 }
