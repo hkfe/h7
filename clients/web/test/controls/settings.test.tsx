@@ -326,3 +326,59 @@ it("frees the page and gives the focus back when a server's pick closes", async 
   expect(main.hasAttribute("inert")).toBe(false)
   expect(document.activeElement).toBe(back)
 })
+
+it("with two dialogs open, only the top one takes Tab and Esc", async () => {
+  app = await mount()
+  const dialogs = () => [...document.querySelectorAll<HTMLElement>("[role=dialog]")]
+  const pick: UiPiece = { kind: "pick", title: "Switch model", options: [{ label: "haiku" }, { label: "opus" }] }
+
+  // A pick arriving while the settings are open goes on top of them.
+  settings()
+  await until(() => dialogs().length === 1)
+  const below = dialogs()[0]!
+  app.mock.push({ type: "ui", ui_id: "p1", piece: pick })
+  await until(() => dialogs().length === 2)
+  const top = dialogs().find((d) => d !== below)!
+  expect(below.closest(".ctl-overlay")!.hasAttribute("inert")).toBe(true)
+  expect(top.closest(".ctl-overlay")!.hasAttribute("inert")).toBe(false)
+  // The notices only speak: they stay out of the inert set.
+  app.mock.push({ type: "ui", ui_id: "n1", piece: { kind: "notice", text: "Hello", level: "info" } })
+  await until(() => document.querySelector(".ctl-notices") !== null)
+  expect(document.querySelector(".ctl-notices")!.closest("[inert]")).toBeNull()
+
+  const all = [...top.querySelectorAll<HTMLElement>("button:not([disabled])")]
+  all[all.length - 1]!.focus()
+  key("Tab")
+  expect(document.activeElement).toBe(all[0])
+  key("Tab", { shiftKey: true })
+  expect(document.activeElement).toBe(all[all.length - 1])
+
+  // One Esc closes the pick alone.
+  key("Escape")
+  await until(() => dialogs().length === 1)
+  expect(dialogs()[0]).toBe(below)
+  await until(() => sent(app!.mock, "ui.reply").length === 1)
+  expect(sent(app.mock, "ui.reply")[0]).toMatchObject({ ui_id: "p1", value: null })
+  expect(below.closest(".ctl-overlay")!.hasAttribute("inert")).toBe(false)
+  expect(document.querySelector(".shell")!.hasAttribute("inert")).toBe(true)
+  expect(below.contains(document.activeElement)).toBe(true)
+  key("Escape")
+  await until(() => dialogs().length === 0)
+  expect(document.querySelector(".shell")!.hasAttribute("inert")).toBe(false)
+
+  // The other way round: a form opening the settings over a pick.
+  app.mock.push({ type: "ui", ui_id: "p2", piece: pick })
+  await until(() => dialogs().length === 1)
+  app.mock.push({ type: "ui", ui_id: "f1", piece: themeForm("ember") })
+  await until(() => dialogs().length === 2 && document.querySelector("form.ctl-form") !== null)
+  key("Escape")
+  await until(() => sent(app!.mock, "ui.form.reply").length === 1)
+  expect(sent(app.mock, "ui.form.reply")[0]).toMatchObject({ op: { kind: "cancel" } })
+  await until(() => dialogs().length === 1)
+  expect(dialogs()[0]!.textContent).toContain("Switch model")
+  expect(sent(app.mock, "ui.reply")).toHaveLength(1)
+  key("Escape")
+  await until(() => sent(app!.mock, "ui.reply").length === 2)
+  expect(sent(app.mock, "ui.reply")[1]).toMatchObject({ ui_id: "p2", value: null })
+  await until(() => dialogs().length === 0)
+})

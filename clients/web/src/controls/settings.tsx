@@ -32,21 +32,44 @@ export const MODELS = ["haiku", "sonnet", "opus"]
 
 const TABBABLE = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
 
+/** The open dialogs, the topmost last. */
+const stack: HTMLElement[] = []
+/** What the dialogs made inert, so it is freed when the last one goes. */
+const madeInert = new Set<Element>()
+
+/**
+ * Makes everything beside the topmost dialog's overlay inert (a dialog
+ * under it among them), but not the notices, which only speak; frees what
+ * no longer has to be. Called whenever a dialog opens or closes.
+ */
+function syncInert() {
+  for (const el of madeInert) el.removeAttribute("inert")
+  madeInert.clear()
+  const top = stack[stack.length - 1]
+  if (!top) return
+  for (const el of top.parentElement?.children ?? []) {
+    if (el === top || el.hasAttribute("inert") || el.classList.contains("ctl-notices")) continue
+    el.setAttribute("inert", "")
+    madeInert.add(el)
+  }
+}
+
 /**
  * An overlay with a panel: Esc or a click outside closes it. It is modal:
  * while it is open everything beside it on the page (the sidebar, the
- * conversation, the approval card's buttons, the notices) is inert, Tab
- * and Shift+Tab go round its own controls, and closing it gives the focus
- * back to what had it before (WCAG 2.4.3).
+ * conversation, the approval card's buttons, another dialog under it) is
+ * inert, Tab and Shift+Tab go round its own controls, and closing it gives
+ * the focus back to what had it before (WCAG 2.4.3). Two can be open at
+ * once (a pick arriving while settings are open): only the topmost one
+ * answers keys.
  */
 function Dialog(props: { label: string; onClose: () => void; children: JSX.Element; wide?: boolean }) {
   let overlay: HTMLDivElement | undefined
   let panel: HTMLDivElement | undefined
   // Read now, before anything inside takes the focus.
   const opener = document.activeElement instanceof HTMLElement ? document.activeElement : undefined
-  /** What this dialog made inert, so closing it frees those and no others. */
-  const made: Element[] = []
   const key = (e: KeyboardEvent) => {
+    if (!overlay || stack[stack.length - 1] !== overlay) return
     if (e.key === "Tab" && panel) {
       const all = [...panel.querySelectorAll<HTMLElement>(TABBABLE)]
       if (all.length === 0) {
@@ -69,22 +92,25 @@ function Dialog(props: { label: string; onClose: () => void; children: JSX.Eleme
     }
     if (e.key !== "Escape") return
     e.preventDefault()
-    e.stopPropagation()
+    // Not the dialog under this one too: its listener is on the same node.
+    e.stopImmediatePropagation()
     props.onClose()
   }
   onMount(() => {
-    for (const el of overlay?.parentElement?.children ?? []) {
-      if (el === overlay || el.hasAttribute("inert")) continue
-      el.setAttribute("inert", "")
-      made.push(el)
-    }
+    if (overlay) stack.push(overlay)
+    syncInert()
     document.addEventListener("keydown", key, true)
     ;(panel?.querySelector<HTMLElement>(TABBABLE) ?? panel)?.focus()
   })
   onCleanup(() => {
     document.removeEventListener("keydown", key, true)
-    for (const el of made) el.removeAttribute("inert")
-    if (opener?.isConnected) opener.focus()
+    const at = overlay ? stack.indexOf(overlay) : -1
+    const wasTop = at >= 0 && at === stack.length - 1
+    if (at >= 0) stack.splice(at, 1)
+    // Inert goes before the focus moves back: an inert control cannot take it.
+    syncInert()
+    // A dialog closing under another leaves the focus in the one on top.
+    if (wasTop && opener?.isConnected) opener.focus()
   })
   return (
     <div ref={overlay} class="ctl-overlay" onMouseDown={(e) => e.target === e.currentTarget && props.onClose()}>
