@@ -1,7 +1,8 @@
 @echo off
 rem Builds h7-server (release) and the TUI, and puts h7.exe,
-rem h7-server.exe, the plugin install handler (h7pkg\) and the updater
-rem (h7up\) in dist\. The cmd.exe twin of scripts/build.
+rem h7-server.exe, the plugin install handler (h7pkg\), the updater
+rem (h7up\) and the web client (web\, h7 web) in dist\. The cmd.exe twin
+rem of scripts/build.
 rem
 rem   scripts\build.cmd
 rem
@@ -33,6 +34,12 @@ call node_modules\.bin\bun --version >nul 2>&1 || goto no_bun
 call node_modules\.bin\bun run build || goto fail_tui
 popd
 
+rem The web client: its gateway (web\gateway.js) and the app (web\app\).
+pushd clients\web || goto fail
+call npm ci --include=dev --no-audit --no-fund || goto fail_tui
+call npm run build || goto fail_tui
+popd
+
 if defined H7_DIST (set "DIST=%H7_DIST%") else (set "DIST=dist")
 if not exist "%DIST%" mkdir "%DIST%" || goto fail
 if exist "%DIST%\h7-server.exe" del /f /q "%DIST%\h7-server.exe" || goto fail
@@ -44,7 +51,9 @@ for %%T in (h7pkg h7up) do (
     mkdir "%DIST%\%%T" || goto fail
     copy /y tools\%%T\*.py "%DIST%\%%T\" >nul || goto fail
 )
-echo built %DIST%\h7.exe, %DIST%\h7-server.exe, %DIST%\h7pkg and %DIST%\h7up
+if exist "%DIST%\web" rmdir /s /q "%DIST%\web"
+xcopy /e /i /q /y clients\web\dist "%DIST%\web" >nul || goto fail
+echo built %DIST%\h7.exe, %DIST%\h7-server.exe, %DIST%\h7pkg, %DIST%\h7up and %DIST%\web
 popd
 exit /b 0
 

@@ -22,9 +22,9 @@ import {
   type UiKeyResult,
   type UiLoadResult,
 } from "../protocol"
-import { serverProof } from "./address"
+import { serverProof } from "../../../../protocol/ts/address"
 import { declaration } from "./declare"
-import { encode, LineReader } from "./lines"
+import { encode, LineReader } from "../../../../protocol/ts/lines"
 
 /**
  * The H7 version. scripts/build.ts sets it from the workspace Cargo.toml;

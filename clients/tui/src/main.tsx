@@ -7,7 +7,7 @@ import { join } from "node:path"
 
 import { type Args, parseArgs, USAGE } from "./args"
 import { runBug, runServer } from "./bug"
-import { h7Home, serverAddress, serverKey } from "./connection/address"
+import { h7Home, serverAddress, serverKey } from "../../../protocol/ts/address"
 import { CLIENT_VERSION, Client } from "./connection/client"
 import { Link } from "./connection/link"
 import { connectOrStart } from "./connection/start"
@@ -17,6 +17,7 @@ import { runDev } from "./dev"
 import { rememberChat, rememberedChat } from "./dev_window"
 import { runPlugin } from "./plugin"
 import { runUpdate } from "./update"
+import { runWeb } from "./web"
 import { SYSTEM_CLIPBOARD } from "./input/clipboard"
 import { fromTerminal } from "./input/terminal"
 import { App } from "./state/app"
@@ -143,6 +144,8 @@ async function main() {
       return process.exit(runServer("debug", args.argv))
     case "dev":
       return process.exit(runDev(args.argv))
+    case "web":
+      return process.exit(await runWeb(args.argv))
     case "run":
       return run(args)
   }

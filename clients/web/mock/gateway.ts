@@ -6,13 +6,12 @@
 // Runs under Node (type stripping: erasable TypeScript only, `.ts` in
 // relative imports) and Bun alike.
 
-import { createReadStream, statSync } from "node:fs"
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http"
-import { extname, join, normalize, sep } from "node:path"
 import { randomBytes } from "node:crypto"
 
 import type { WebSocket } from "ws"
 
+import { allowedHosts, allowedOrigins, offeredToken, requestPath, sameToken, SECURITY_HEADERS, sendFile, serveFile as serveRoot } from "../gateway/http.ts"
 import { WebSocketServer } from "./ws.ts"
 import { forwarded } from "../src/core/allowed.ts"
 import type { ClientMessage, Event, ServerMessage, SessionInfo, UiPiece } from "../src/protocol.ts"
@@ -67,103 +66,8 @@ export interface Mock {
   close(): Promise<void>
 }
 
-const TYPES: Record<string, string> = {
-  ".html": "text/html; charset=utf-8",
-  ".js": "text/javascript; charset=utf-8",
-  ".css": "text/css; charset=utf-8",
-  ".svg": "image/svg+xml",
-  ".png": "image/png",
-  ".ico": "image/x-icon",
-  ".json": "application/json",
-  ".woff2": "font/woff2",
-}
-
-/** What the built app is served with: nothing from elsewhere, no framing. */
-export const SECURITY_HEADERS: Record<string, string> = {
-  "content-security-policy":
-    "default-src 'self'; connect-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
-  "x-content-type-options": "nosniff",
-  "referrer-policy": "no-referrer",
-  "x-frame-options": "DENY",
-  "cache-control": "no-store",
-}
-
-/** The Host values the gateway on `port` answers to. */
-export function allowedHosts(port: number): string[] {
-  return [`127.0.0.1:${port}`, `localhost:${port}`]
-}
-
-/** The Origin values its WebSocket accepts. */
-export function allowedOrigins(port: number): string[] {
-  return allowedHosts(port).map((host) => `http://${host}`)
-}
-
-/** The token from a WebSocket's offered subprotocols, `h7.v1, h7.token.<t>`. */
-export function offeredToken(header: string | undefined): { v1: boolean; token?: string } {
-  const offered = (header ?? "").split(",").map((p) => p.trim())
-  const token = offered.find((p) => p.startsWith("h7.token."))?.slice("h7.token.".length)
-  return { v1: offered.includes("h7.v1"), token }
-}
-
-/** Equal strings in time that does not depend on where they differ. */
-export function sameToken(a: string | undefined, b: string): boolean {
-  if (a === undefined || a.length !== b.length) return false
-  let diff = 0
-  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i)
-  return diff === 0
-}
-
-/**
- * The decoded path of a request URL, or `undefined` when it cannot be parsed
- * or decoded (`/%E0`, `//[`): such a request gets 400. A throw here would
- * be uncaught in the request listener and end the process, and any web page
- * can make the browser send one (`<img src=http://127.0.0.1:<port>/%E0>`).
- */
-/** Whether `path` is a file now; never throws (a path that vanishes or is locked is not). */
-function isFile(path: string): boolean {
-  try {
-    return statSync(path).isFile()
-  } catch {
-    return false
-  }
-}
-
-/**
- * Sends one built file. The 200 head goes out only once the file has opened;
- * a file that cannot be opened (gone, as when `npm run build` empties the
- * folder, or locked) answers 404 or 500, and an error after the head ends the
- * response. Never throws, so no request can stop the gateway.
- */
-export function sendFile(file: string, req: IncomingMessage, res: ServerResponse): void {
-  const stream = createReadStream(file)
-  stream.on("error", (err: NodeJS.ErrnoException) => {
-    if (res.headersSent) {
-      res.destroy()
-      return
-    }
-    const status = err.code === "ENOENT" || err.code === "ENOTDIR" || err.code === "EISDIR" ? 404 : 500
-    res.writeHead(status, { "content-type": "text/plain", ...SECURITY_HEADERS }).end()
-  })
-  stream.on("open", () => {
-    res.writeHead(200, { "content-type": TYPES[extname(file)] ?? "application/octet-stream", ...SECURITY_HEADERS })
-    if (req.method === "HEAD") {
-      stream.destroy()
-      res.end()
-      return
-    }
-    stream.pipe(res)
-  })
-  // A client that goes away early: close the file.
-  res.on("close", () => stream.destroy())
-}
-
-export function requestPath(url: string | undefined): string | undefined {
-  try {
-    return decodeURIComponent(new URL(url ?? "/", "http://x").pathname)
-  } catch {
-    return undefined
-  }
-}
+// The HTTP rules are the real gateway's (gateway/http.ts).
+export { allowedHosts, allowedOrigins, offeredToken, requestPath, sameToken, SECURITY_HEADERS, sendFile }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -231,23 +135,8 @@ export async function startMock(options: MockOptions = {}): Promise<Mock> {
 
   const serveFile = (req: IncomingMessage, res: ServerResponse) => {
     if (options.fallback) return options.fallback(req, res)
-    const root = options.root
-    if (!root || (req.method !== "GET" && req.method !== "HEAD")) {
-      res.writeHead(404).end()
-      return
-    }
-    const path = requestPath(req.url)
-    if (path === undefined) {
-      res.writeHead(400).end()
-      return
-    }
-    let file = normalize(join(root, path))
-    if (!file.startsWith(normalize(root + sep)) && file !== normalize(root)) {
-      res.writeHead(403).end()
-      return
-    }
-    if (!isFile(file)) file = join(root, "index.html")
-    sendFile(file, req, res)
+    if (!options.root) return void res.writeHead(404).end()
+    serveRoot(options.root, req, res)
   }
 
   const server = createServer((req, res) => {

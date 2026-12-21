@@ -5,7 +5,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { MockServer, type Script } from "../mock/server"
-import { serverAddress } from "../src/connection/address"
+import { serverAddress } from "../../../protocol/ts/address"
 import { Client } from "../src/connection/client"
 import { char, type Key, key } from "../src/input/key"
 import { App, type AppOptions } from "../src/state/app"

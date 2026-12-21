@@ -8,7 +8,7 @@ import { spawnSync } from "node:child_process"
 import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 
-import { h7Home } from "./connection/address"
+import { h7Home } from "../../../protocol/ts/address"
 import { findPython, repoTool } from "./plugin"
 
 const SCRIPT = join("devtools", "dev", "dev.py")

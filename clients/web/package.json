@@ -7,7 +7,7 @@
     "dev": "node mock/dev.ts",
     "typecheck": "tsc --noEmit -p .",
     "test": "vitest run",
-    "build": "vite build"
+    "build": "vite build && vite build -c gateway/vite.config.ts"
   },
   "dependencies": {
     "solid-js": "^1.9.21"

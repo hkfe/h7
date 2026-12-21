@@ -1,6 +1,6 @@
 // The command line: `h7`, `h7 --resume [id]`, `h7 --continue`, `h7 stop`,
 // `h7 plugin <command>`, `h7 update [--check | --rollback]`, `h7 bug ...`,
-// `h7 debug ...`.
+// `h7 debug ...`, `h7 web ...`.
 
 export type Args =
   | { kind: "run"; resume?: string; pick: boolean; continueNewest: boolean }
@@ -10,6 +10,7 @@ export type Args =
   | { kind: "bug"; argv: string[] }
   | { kind: "debug"; argv: string[] }
   | { kind: "dev"; argv: string[] }
+  | { kind: "web"; argv: string[] }
   | { kind: "version" }
   | { kind: "help" }
 
@@ -22,6 +23,7 @@ Usage: h7 [--resume [ID] | --continue]
        h7 bug [--list] [--crash ID] [--with-log] [--out FILE] [--issue]
        h7 debug [state | clients | view FILE] [filters] [--out FILE]
        h7 dev [stop | status | logs | restart] [--name N] [--no-tui] [--no-watch]
+       h7 web [--port N] [--open]
 
   --resume [ID]   Continue a chat by its id; without an id, pick one
   -c, --continue  Continue the newest chat in this folder
@@ -31,6 +33,7 @@ Usage: h7 [--resume [ID] | --continue]
   bug             Write a scrubbed bug report to a file you can read; nothing is sent
   debug           Watch what the H7 server does, live (h7 debug --help)
   dev             Run your h7 checkout in a dev home, reloading it as you edit
+  web             Use H7 in your browser: serves the web client on 127.0.0.1
   -V, --version   Print the version`
 
 export function parseArgs(argv: string[]): Args {
@@ -39,6 +42,7 @@ export function parseArgs(argv: string[]): Args {
   if (argv[0] === "bug") return { kind: "bug", argv: argv.slice(1) }
   if (argv[0] === "debug") return { kind: "debug", argv: argv.slice(1) }
   if (argv[0] === "dev") return { kind: "dev", argv: argv.slice(1) }
+  if (argv[0] === "web") return { kind: "web", argv: argv.slice(1) }
   const run = { kind: "run" as const, pick: false, continueNewest: false, resume: undefined as string | undefined }
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!

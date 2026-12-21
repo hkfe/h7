@@ -5,7 +5,7 @@
 
 import { describe, expect, test } from "bun:test"
 
-import { encode, LineReader } from "../src/connection/lines"
+import { encode, LineReader } from "../../../protocol/ts/lines"
 
 const RUNS = 300
 

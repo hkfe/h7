@@ -148,7 +148,9 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: clients/tui/package-lock.json
+          cache-dependency-path: |
+            clients/tui/package-lock.json
+            clients/web/package-lock.json
 
       - name: cargo zigbuild
         if: matrix.glibc
@@ -224,6 +226,7 @@ jobs:
           cp "dist/h7$exe" "dist/h7-server$exe" "$out/$name/"
           cp -R dist/h7pkg "$out/$name/h7pkg"
           cp -R dist/h7up "$out/$name/h7up"
+          cp -R dist/web "$out/$name/web"
           cp LICENSE "$out/$name/"
           if [ -f CHANGELOG.md ]; then cp CHANGELOG.md "$out/$name/"; fi
           cat > "$out/$name/README.txt" <<EOF
@@ -234,6 +237,7 @@ jobs:
                       next to itself, or at H7_SERVER
           h7pkg/      the plugin install handler (needs Python 3.9+)
           h7up/       the updater behind h7 update (Python 3.9+)
+          web/        the web client: h7 web serves it on 127.0.0.1
 
           Keep these together, and put this folder on your PATH.
 

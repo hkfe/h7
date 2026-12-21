@@ -4,7 +4,7 @@ import { mkdtempSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { serverAddress } from "../src/connection/address"
+import { serverAddress } from "../../../protocol/ts/address"
 import { MockServer, type Script } from "./server"
 
 const file = process.argv[2] ?? join(import.meta.dir, "sessions", "demo.json")

@@ -7,7 +7,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync,
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 
-import { canonicalHome, serverAddress } from "../src/connection/address"
+import { canonicalHome, serverAddress } from "../../../protocol/ts/address"
 import { Client } from "../src/connection/client"
 import { Link } from "../src/connection/link"
 import { connectOrStart } from "../src/connection/start"

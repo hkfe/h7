@@ -10,7 +10,7 @@ import { dirname, join, resolve } from "node:path"
 import type { TestRendererSetup } from "@opentui/core/testing"
 import { testRender } from "@opentui/solid"
 
-import { serverAddress } from "../src/connection/address"
+import { serverAddress } from "../../../protocol/ts/address"
 import type { Client } from "../src/connection/client"
 import { connectOrStart } from "../src/connection/start"
 import { char, key } from "../src/input/key"

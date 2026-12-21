@@ -18,6 +18,8 @@ test("the command line", () => {
   expect(parseArgs(["debug"])).toEqual({ kind: "debug", argv: [] })
   expect(parseArgs(["debug", "--session", "s1-2", "--out", "t.jsonl"])).toEqual({ kind: "debug", argv: ["--session", "s1-2", "--out", "t.jsonl"] })
   expect(parseArgs(["dev", "--name", "x"])).toEqual({ kind: "dev", argv: ["--name", "x"] })
+  expect(parseArgs(["web"])).toEqual({ kind: "web", argv: [] })
+  expect(parseArgs(["web", "--port", "7800", "--open"])).toEqual({ kind: "web", argv: ["--port", "7800", "--open"] })
   expect(parseArgs(["update"])).toEqual({ kind: "update", argv: [] })
   expect(parseArgs(["update", "--check"])).toEqual({ kind: "update", argv: ["--check"] })
   expect(() => parseArgs(["--nope"])).toThrow("unknown argument")
