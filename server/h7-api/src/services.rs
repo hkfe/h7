@@ -47,9 +47,11 @@ impl ServiceRegistry {
         }
     }
 
-    /// `h7:GetService` for one plugin: call it with a colon.
+    /// `h7:GetService` for one plugin: call it with a colon. Each service's
+    /// table is made once per VM, so two calls return the same table.
     pub fn get_service(self: &Arc<Self>, lua: &Lua, grant: Arc<Grant>) -> mlua::Result<Function> {
         let registry = Arc::clone(self);
+        let made = lua.create_table()?;
         lua.create_function(move |lua, (h7, name): (Value, Value)| {
             // h7 is the host's table, not known here: any table passes.
             if !h7.is_table() {
@@ -60,7 +62,13 @@ impl ServiceRegistry {
                     "h7:GetService takes a service name: h7:GetService(\"Tasks\")",
                 ));
             };
-            registry.handle(lua, &grant, &name.to_str()?)
+            let name = name.to_str()?.to_string();
+            if let Some(table) = made.raw_get::<Option<Table>>(name.as_str())? {
+                return Ok(table);
+            }
+            let table = registry.handle(lua, &grant, &name)?;
+            made.raw_set(name, &table)?;
+            Ok(table)
         })
     }
 }

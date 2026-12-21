@@ -114,6 +114,20 @@ fn every_host_names_its_service() {
 }
 
 #[test]
+fn get_service_returns_the_same_table_each_time() {
+    let fake = Arc::new(Fake::default());
+    let lua = vm(&registry(&fake), grant_all("probe"));
+    lua.load(
+        r#"
+        assert(h7:GetService("Tasks") == h7:GetService("Tasks"))
+        assert(h7:GetService("Log") ~= h7:GetService("Tasks"))
+        "#,
+    )
+    .exec()
+    .unwrap();
+}
+
+#[test]
 fn calls_reach_the_host_with_typed_arguments() {
     let fake = Arc::new(Fake::default());
     let lua = vm(&registry(&fake), grant_all("probe"));

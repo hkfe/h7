@@ -423,7 +423,11 @@ def apis_problems(root: Path, files: list[str]) -> list[str]:
         text=True,
     ) if (root / APIGEN).is_file() else None
     if run is None or run.returncode != 0:
-        why = "it is missing" if run is None else (run.stdout + run.stderr).strip().splitlines()[-1:]
+        if run is None:
+            why = "it is missing"
+        else:
+            lines = (run.stdout + run.stderr).strip().splitlines()
+            why = lines[-1] if lines else f"exit {run.returncode}"
         problems.append(
             f"check-deps: {generated[0]} and {len(generated) - 1} more carry apigen's header: A2: "
             f"but {APIGEN} --list failed ({why}). Fix apigen or apis/."
