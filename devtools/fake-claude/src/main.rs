@@ -60,7 +60,8 @@
 //! `FAKE_CLAUDE_HELP_DELAY_MS=<n>` its `--help` waits that long before it
 //! answers, and with `FAKE_CLAUDE_HELP_FAILS=1` it prints its help and
 //! then exits with status 1. With `FAKE_CLAUDE_HELP_LOG=<file>` each
-//! `--help` adds a line to that file once it has answered.
+//! `--help` adds a line to that file once it has answered: the name it
+//! runs as (`old-claude` for a copy by that name).
 //!
 //! With `--mcp-config <file>` it reads the file as the real CLI does: one
 //! that is missing, or not JSON with an `mcpServers` object, exits 1 with
@@ -379,17 +380,6 @@ fn main() {
         if let Some(ms) = delay.and_then(|ms| ms.parse().ok()) {
             std::thread::sleep(std::time::Duration::from_millis(ms));
         }
-        if let (Some(log), Ok(exe)) = (
-            std::env::var_os("FAKE_CLAUDE_HELP_LOG"),
-            std::env::current_exe(),
-        ) {
-            let name = exe.file_stem().unwrap_or_default().to_string_lossy();
-            let _ = OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(log)
-                .and_then(|mut file| writeln!(file, "{name}"));
-        }
         let at = forks_at();
         let exe = std::env::current_exe().ok();
         let no_mcp = exe
@@ -416,12 +406,18 @@ fn main() {
             println!("  --env-{name}");
         }
         let _ = std::io::stdout().flush();
+        // One line per answer: the name this copy runs as.
         if let Some(file) = std::env::var_os("FAKE_CLAUDE_HELP_LOG") {
+            let name = (exe.as_ref())
+                .and_then(|exe| exe.file_stem())
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
             let _ = OpenOptions::new()
                 .create(true)
                 .append(true)
                 .open(file)
-                .and_then(|mut file| file.write_all(b"--help\n"));
+                .and_then(|mut file| writeln!(file, "{name}"));
         }
         if std::env::var_os("FAKE_CLAUDE_HELP_FAILS").is_some_and(|v| v == "1") {
             std::process::exit(1);
