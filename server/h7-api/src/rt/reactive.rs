@@ -982,6 +982,13 @@ fn run_for(lua: &Lua, graph: &Rc<Graph>, id: NodeId) -> mlua::Result<()> {
             first.get_or_insert(err);
         }
     }
+    // An overrun left some items unrun: stay Dirty so the next flush
+    // finishes them instead of committing a partial output.
+    if Gate::tripped_on(lua)
+        && let Some(err) = first
+    {
+        return Err(err);
+    }
 
     let deps: Vec<NodeId> = input_dep
         .into_iter()

@@ -133,6 +133,56 @@ fn an_overrun_while_flushing_leaves_no_value_stale() {
 }
 
 #[test]
+fn an_overrun_in_a_for_values_item_leaves_no_output_stale() {
+    let mut vm = vm();
+    exec(
+        &mut vm,
+        r#"
+        spin = false
+        fired = 0
+        list = h7.Root:Value({ 1, 2 })
+        f = h7.Root:ForValues(list, function(_, _, x)
+            while spin and x == 3 do end
+            return x
+        end)
+        f.Changed:Connect(function() fired += 1 end)
+        "#,
+    )
+    .unwrap();
+    let fault = exec(&mut vm, "spin = true list:Set({ 1, 2, 3 })").unwrap_err();
+    assert!(matches!(fault, Fault::Timeout { .. }), "{fault:?}");
+    exec(&mut vm, "spin = false").unwrap();
+    assert!(vm.deliver().is_empty());
+    assert_eq!(eval::<Vec<i64>>(&mut vm, "return f:Get()"), vec![1, 2, 3]);
+    assert_eq!(eval::<i64>(&mut vm, "return fired"), 1);
+}
+
+#[test]
+fn an_overrun_in_a_for_pairs_item_leaves_no_output_stale() {
+    let mut vm = vm();
+    exec(
+        &mut vm,
+        r#"
+        spin = false
+        fired = 0
+        map = h7.Root:Value({ a = 1 })
+        f = h7.Root:ForPairs(map, function(_, _, k, v)
+            while spin and k == "b" do end
+            return k, v * 10
+        end)
+        f.Changed:Connect(function() fired += 1 end)
+        "#,
+    )
+    .unwrap();
+    let fault = exec(&mut vm, "spin = true map:Set({ a = 1, b = 2 })").unwrap_err();
+    assert!(matches!(fault, Fault::Timeout { .. }), "{fault:?}");
+    exec(&mut vm, "spin = false").unwrap();
+    assert!(vm.deliver().is_empty());
+    assert_eq!(eval::<i64>(&mut vm, "return f:Get().b"), 20);
+    assert_eq!(eval::<i64>(&mut vm, "return fired"), 1);
+}
+
+#[test]
 fn a_core_value_is_shared_by_every_vm_through_a_proxy() {
     let core = CoreValue::new(json!({"state": "idle", "n": 1}));
     let mut vms = [vm(), vm()];
