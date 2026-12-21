@@ -9,7 +9,7 @@ import { WebSocketServer, type WebSocket } from "ws"
 import { MAX_LINE } from "../../../protocol/ts/lines.ts"
 import { START_TIMEOUT_MS, startDetached, type Started, type StartOptions } from "../../../protocol/ts/start.ts"
 import { bridge, CLOSE } from "./bridge.ts"
-import { allowedOrigins, bearer, hostOk, offeredToken, refuseUpgrade, sameToken, SECURITY_HEADERS, serveFile, SUBPROTOCOL } from "./http.ts"
+import { allowedOrigins, bearer, hostOk, offeredToken, refuseUpgrade, requestPath, sameToken, SECURITY_HEADERS, serveFile, SUBPROTOCOL } from "./http.ts"
 
 /** The ports tried without `--port`: 7700, then 7701 to 7709, then one the system picks (0). */
 export const PORTS = [7700, 7701, 7702, 7703, 7704, 7705, 7706, 7707, 7708, 7709, 0]
@@ -92,8 +92,13 @@ export async function startGateway(options: GatewayOptions): Promise<Gateway> {
       res.writeHead(421, { "content-type": "text/plain", ...SECURITY_HEADERS }).end("wrong Host")
       return
     }
-    const path = new URL(req.url ?? "/", "http://x").pathname
-    if (path.startsWith("/api/")) {
+    const path = requestPath(req.url)
+    // A path that cannot be parsed or decoded (`//[`, `/%E0`): 400, never a throw.
+    if (path === undefined) {
+      res.writeHead(400, { "content-type": "text/plain", ...SECURITY_HEADERS }).end("bad request path")
+      return
+    }
+    if (path === "/api" || path.startsWith("/api/")) {
       const origin = req.headers.origin
       if (origin !== undefined && !allowedOrigins(port).includes(origin)) {
         res.writeHead(403, { "content-type": "text/plain", ...SECURITY_HEADERS }).end("wrong Origin")
@@ -119,7 +124,12 @@ export async function startGateway(options: GatewayOptions): Promise<Gateway> {
   })
 
   server.on("upgrade", (req, socket, head) => {
-    const url = new URL(req.url ?? "/", "http://x")
+    let url: URL
+    try {
+      url = new URL(req.url ?? "/", "http://x")
+    } catch {
+      return refuseUpgrade(socket, "400 Bad Request")
+    }
     if (url.pathname !== "/ws") return refuseUpgrade(socket, "404 Not Found")
     if (!hostOk(req, port)) return refuseUpgrade(socket, "421 Misdirected Request")
     if (!allowedOrigins(port).includes(req.headers.origin ?? "")) return refuseUpgrade(socket, "403 Forbidden")

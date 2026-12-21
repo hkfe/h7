@@ -11,6 +11,7 @@ import type { WebSocket } from "ws"
 import { serverProof } from "../../../protocol/ts/address.ts"
 import { encode, LineReader } from "../../../protocol/ts/lines.ts"
 import { reachOrStart, START_TIMEOUT_MS, type StartOptions } from "../../../protocol/ts/start.ts"
+import { forwarded } from "../src/core/allowed.ts"
 
 /** Close codes (`CLOSE` in src/core/client.ts). */
 export const CLOSE = {
@@ -55,22 +56,54 @@ export function clipReason(reason: string): string {
   return out
 }
 
-/** Requests a page may not make: stopping the server, and its debugging taps. */
+/**
+ * Requests a page may not make: everything outside the v1 allowlist
+ * (`V1_REQUESTS` in src/core/allowed.ts), so `server.stop`, `debug.*`,
+ * `session.close`, and any request type added to the protocol later.
+ */
 export function refused(type: string): boolean {
-  return type === "server.stop" || type.startsWith("debug.")
+  return !forwarded(type)
+}
+
+/**
+ * The hello as forwarded: the gateway's nonce, and `declaration.kind` set
+ * to "web" whatever the page sent, so a page cannot pass itself off as
+ * another kind of client.
+ */
+export function webHello(m: Message, nonce: string): Message {
+  const sent = m.declaration
+  const declaration =
+    typeof sent === "object" && sent !== null && !Array.isArray(sent)
+      ? { ...(sent as Record<string, unknown>), kind: "web" }
+      : {
+          kind: "web",
+          name: "h7-web",
+          version: "unknown",
+          platform: { os: "unknown", arch: "unknown", runtime: "browser" },
+          caps: [],
+          instance: randomBytes(8).toString("hex"),
+        }
+  return { ...m, nonce, declaration }
 }
 
 type Message = { type: string; id?: unknown; [key: string]: unknown }
 
-function asMessage(text: string): Message | undefined {
+/** A protocol message, or why not: not one JSON object (`bad`), or an object with no string type (`untyped`, with its id). */
+function parse(text: string): { m: Message } | { bad: true; id?: unknown } {
   let value: unknown
   try {
     value = JSON.parse(text)
   } catch {
-    return undefined
+    return { bad: true }
   }
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined
-  return typeof (value as Message).type === "string" ? (value as Message) : undefined
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return { bad: true }
+  const m = value as Message
+  return typeof m.type === "string" ? { m } : { bad: true, id: m.id }
+}
+
+function asMessage(text: string): Message | undefined {
+  const parsed = parse(text)
+  return "m" in parsed ? parsed.m : undefined
 }
 
 export function bridge(ws: WebSocket, options: BridgeOptions) {
@@ -132,13 +165,17 @@ export function bridge(ws: WebSocket, options: BridgeOptions) {
     if (done) return
     if (binary) return close(CLOSE.binary, "text messages only")
     const text = (Array.isArray(data) ? Buffer.concat(data) : Buffer.isBuffer(data) ? data : Buffer.from(data)).toString("utf8")
-    const m = asMessage(text)
-    if (!m) return toPage({ type: "error", code: "bad_request", message: "not a protocol message (one JSON object with a type)" })
+    const parsed = parse(text)
+    if (!("m" in parsed)) {
+      const id = parsed.id === undefined ? {} : { id: parsed.id }
+      return toPage({ type: "error", ...id, code: "bad_request", message: "not a protocol message (one JSON object with a type)" })
+    }
+    const m = parsed.m
     if (state === "hello") {
       if (m.type !== "hello") return close(CLOSE.notHello, "the first message must be hello")
       // A fresh nonce, whatever the page sent: the gateway checks the proof.
       const nonce = randomBytes(16).toString("hex")
-      hello = { id: m.id, nonce, line: encode({ ...m, nonce }), sent: false }
+      hello = { id: m.id, nonce, line: encode(webHello(m, nonce)), sent: false }
       state = "proving"
       return flush()
     }

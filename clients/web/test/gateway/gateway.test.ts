@@ -192,6 +192,25 @@ describe("checks on every request", () => {
       if (out.status === 200) expect(out.body).toBe("<!doctype html>app")
     }
   })
+
+  it("answers paths that cannot be parsed or decoded with 400 and keeps running", async () => {
+    const { gateway } = await start()
+    // Any web page can make the browser send these (<img src=...>); a throw would stop h7 web.
+    expect((await get(gateway.port, "/%E0")).status).toBe(400)
+    expect((await get(gateway.port, "//[")).status).toBe(400)
+    expect((await get(gateway.port, "/api/%E0", { authorization: `Bearer ${gateway.token}` })).status).toBe(400)
+    await expect(openPage(gateway, { path: "//[" })).rejects.toThrow("status 400")
+    expect((await get(gateway.port, "/")).status).toBe(200)
+  })
+
+  it("wants the token on /api itself too, and answers a built file that is gone with 404", async () => {
+    const { gateway } = await start({ root: mkdtempSync(join(tmpdir(), "h7-web-empty-")) })
+    expect((await get(gateway.port, "/api")).status).toBe(401)
+    const missing = await get(gateway.port, "/")
+    expect(missing.status).toBe(404)
+    expect(missing.body).toContain("npm run build")
+    expect((await get(gateway.port, "/")).status).toBe(404)
+  })
 })
 
 describe("the bridge", () => {
@@ -275,6 +294,36 @@ describe("the bridge", () => {
     expect(refused("session.send")).toBe(false)
   })
 
+  it("forwards only the v1 allowlist: protocol requests outside it are forbidden too", async () => {
+    const { gateway, fake } = await start()
+    const ws = await openPage(gateway)
+    const box = inbox(ws)
+    ws.send(JSON.stringify(HELLO))
+    ws.send(JSON.stringify({ type: "session.close", id: 2, session_id: "s1" }))
+    ws.send(JSON.stringify({ type: "ui.key", id: 3 }))
+    ws.send(JSON.stringify({ type: "some.future_request", id: 4 }))
+    ws.send(JSON.stringify({ type: "session.send", id: 5, session_id: "s1", text: "hi" }))
+    await until(() => box.messages.some((m) => m.id === 5))
+    expect(box.messages.filter((m) => m.type === "error").map((m) => [m.id, m.code])).toEqual([
+      [2, "forbidden"],
+      [3, "forbidden"],
+      [4, "forbidden"],
+    ])
+    expect(fake.received.map((m) => m.type)).toEqual(["hello", "session.send"])
+    expect(refused("session.close")).toBe(true)
+  })
+
+  it("forwards the hello as a web client, whatever kind the page claims", async () => {
+    const { gateway, fake } = await start()
+    const claims = await openPage(gateway)
+    claims.send(JSON.stringify({ ...HELLO, declaration: { kind: "tui", name: "x", version: "1", platform: { os: "x", arch: "x" }, caps: ["a"], instance: "i" } }))
+    const silent = await openPage(gateway)
+    silent.send(JSON.stringify(HELLO))
+    await until(() => fake.received.length === 2)
+    for (const hello of fake.received as { declaration: { kind: string; caps: unknown } }[]) expect(hello.declaration.kind).toBe("web")
+    expect(fake.received.map((m) => (m as { declaration: { caps: unknown } }).declaration.caps)).toContainEqual(["a"])
+  })
+
   it("answers bad input: not JSON, binary (1003), too large (1009)", async () => {
     const { gateway, fake } = await start()
     const ws = await openPage(gateway)
@@ -282,11 +331,12 @@ describe("the bridge", () => {
     ws.send(JSON.stringify(HELLO))
     ws.send("{not json")
     ws.send("[1,2]")
-    await until(() => box.messages.filter((m) => m.type === "error").length === 2)
-    for (const m of box.messages.filter((m) => m.type === "error")) {
-      expect(m.code).toBe("bad_request")
-      expect(m.id).toBeUndefined()
-    }
+    ws.send(JSON.stringify({ id: 7, text: "no type" }))
+    await until(() => box.messages.filter((m) => m.type === "error").length === 3)
+    const errors = box.messages.filter((m) => m.type === "error")
+    for (const m of errors) expect(m.code).toBe("bad_request")
+    // Not JSON or not an object: no id. An object with no string type: its id.
+    expect(errors.map((m) => m.id)).toEqual([undefined, undefined, 7])
     expect(fake.received.map((m) => m.type)).toEqual(["hello"])
     ws.send(Buffer.from([1, 2, 3]), { binary: true })
     expect((await box.closed).code).toBe(1003)
