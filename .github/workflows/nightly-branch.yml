@@ -134,6 +134,9 @@ jobs:
       # nightly.yml builds every branch in one run, and artifacts are
       # per run: the tag keeps each branch's archives apart.
       artifact-prefix: ${{ inputs.tag }}-
+      # A scheduled run's ref is staging for every branch: only staging's
+      # build may save into staging's cache.
+      save-cache: ${{ inputs.branch == 'staging' }}
     permissions:
       contents: read
 

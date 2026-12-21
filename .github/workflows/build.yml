@@ -53,6 +53,11 @@ on:
         type: string
         required: false
         default: ""
+      save-cache:
+        description: "Save the build caches (from staging only). nightly-branch.yml turns it off for other branches: a scheduled run's ref is staging whatever it builds."
+        type: boolean
+        required: false
+        default: true
     outputs:
       version:
         description: "The version in the archive names, e.g. 0.2.0"
@@ -146,8 +151,10 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: build-${{ matrix.target }}
-          # Saved only from staging (see ci.yml's rust job).
-          save-if: ${{ github.ref == 'refs/heads/staging' }}
+          # Saved only from staging (see ci.yml's rust job), and not when
+          # a caller builds another branch from a staging run (save-cache).
+          # format(): a run by hand has no inputs, and null == false.
+          save-if: ${{ github.ref == 'refs/heads/staging' && format('{0}', inputs.save-cache) != 'false' }}
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
