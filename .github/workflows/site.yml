@@ -17,6 +17,7 @@ on:
       - "scripts/site-build.sh"
       - "devtools/docs/**"
       - "docs/guide/**"
+      - "docs/plugins/**"
       - "plugin-registry/index.json"
       - "plugin-registry/*/plugin.toml"
   push:
@@ -30,6 +31,7 @@ on:
       - "scripts/site-build.sh"
       - "devtools/docs/**"
       - "docs/guide/**"
+      - "docs/plugins/**"
       - "plugin-registry/index.json"
       - "plugin-registry/*/plugin.toml"
   workflow_dispatch:
