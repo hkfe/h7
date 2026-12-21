@@ -174,6 +174,7 @@ pub fn catalog() -> Catalog {
             ),
         ],
         default_model: None,
+        efforts,
     }
 }
 
@@ -334,5 +335,6 @@ mod tests {
                 .iter()
                 .all(|m| m.efforts.len() == EFFORTS.len())
         );
+        assert_eq!(catalog.all_efforts(), EFFORTS);
     }
 }
