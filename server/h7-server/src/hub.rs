@@ -499,10 +499,13 @@ impl Hub {
     /// gone is not held again (one that cannot be reached now is).
     pub fn reopen(self: &Arc<Self>, threads: Vec<Kept>) {
         // Asked now, off every other thread: a plugin's fork at a message
-        // then never waits for `claude --help`.
+        // then never waits for `claude --help`, and chats get the flags
+        // this `claude` lists. Finding `claude` (a PATH search on Windows)
+        // is on that thread too: clients are not served until this returns.
         let prober = Arc::downgrade(self);
         thread::spawn(move || {
             if let Some(hub) = prober.upgrade() {
+                hub.core.start_claude_probe();
                 hub.probe_forks_at();
             }
         });
@@ -1876,6 +1879,8 @@ impl Hub {
                 Update::Agent(Change::Todos(todos)) => vec![Event::Todos {
                     todos: events::todos(&todos),
                 }],
+                // The session sends it on as `ApprovalCancelled`.
+                Update::Agent(Change::Withdrawn(_)) => continue,
                 // A subagent's own event: its clients get it, and scripts
                 // that listen for `agent_event` (not `*`).
                 Update::Agent(Change::Event {

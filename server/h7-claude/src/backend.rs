@@ -21,12 +21,45 @@ pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 #[derive(Debug, Clone)]
 pub struct ClaudeBackend {
     program: PathBuf,
+    /// Whether launches may ask for subagents' text.
+    forward_subagent_text: bool,
 }
 
+/// The flag that asks for subagents' text.
+const FORWARD_SUBAGENT_TEXT: &str = "--forward-subagent-text";
+
 impl ClaudeBackend {
+    /// Asks for subagents' text only with `H7_CLAUDE_FORWARD_SUBAGENT_TEXT=1`:
+    /// it stays opt-in until a recording of the real CLI shows what the
+    /// flag adds.
     pub fn new(program: impl Into<PathBuf>) -> ClaudeBackend {
+        ClaudeBackend::forwarding_subagent_text(program, ClaudeBackend::subagent_text_on())
+    }
+
+    /// Whether `H7_CLAUDE_FORWARD_SUBAGENT_TEXT=1` switches subagents'
+    /// text on. It reads only the environment.
+    pub fn subagent_text_on() -> bool {
+        std::env::var_os("H7_CLAUDE_FORWARD_SUBAGENT_TEXT").is_some_and(|v| v == "1")
+    }
+
+    /// A backend that asks for subagents' text (when `on` and this
+    /// `claude --help` lists the flag) whatever the environment says.
+    /// Building one runs nothing: see [`ClaudeBackend::start_probe`].
+    pub fn forwarding_subagent_text(program: impl Into<PathBuf>, on: bool) -> ClaudeBackend {
         ClaudeBackend {
             program: program.into(),
+            forward_subagent_text: on,
+        }
+    }
+
+    /// When on, starts the `--help` probe for the flag on a thread of its
+    /// own, which asks again every five minutes while launches read it
+    /// (it stops a day after the last), so that chats started after its
+    /// answer get it. The server
+    /// calls this once at startup; off, `--help` never runs.
+    pub fn start_probe(&self) {
+        if self.forward_subagent_text {
+            let _ = crate::process::help_has_later(&self.program, FORWARD_SUBAGENT_TEXT);
         }
     }
 
@@ -48,7 +81,19 @@ impl ClaudeBackend {
             fork_session: launch.fork,
             resume_at: launch.fork_at.clone(),
             hooks: launch.hooks,
+            forward_subagent_text: self.forwards_subagent_text(),
         }
+    }
+
+    /// Whether a launch now passes `--forward-subagent-text`: only when on
+    /// and this `claude --help` lists it. It never waits for `--help` (a
+    /// launch can run under a session's lock): the probe runs on a thread
+    /// of its own, started by [`ClaudeBackend::start_probe`] or else by the
+    /// first launch, that keeps the answer fresh; launches only read it.
+    /// A launch before it has answered goes without the flag.
+    fn forwards_subagent_text(&self) -> bool {
+        self.forward_subagent_text
+            && crate::process::help_has_later(&self.program, FORWARD_SUBAGENT_TEXT) == Some(true)
     }
 }
 
@@ -246,7 +291,7 @@ mod tests {
     // The trait's launch gives exactly today's arguments.
     #[test]
     fn an_h7_launch_gives_the_same_arguments() {
-        let backend = ClaudeBackend::new("claude");
+        let backend = ClaudeBackend::forwarding_subagent_text("claude", false);
         let cases: Vec<(h7_backend::Launch, Launch)> = vec![
             (h7(|_| {}), Launch::new("claude", "/w")),
             (h7(|l| l.resume = Some("c1".into())), {
@@ -305,7 +350,7 @@ mod tests {
 
     #[test]
     fn claude_caps_say_reads_are_not_asked_about() {
-        let caps = ClaudeBackend::new("claude").caps();
+        let caps = ClaudeBackend::forwarding_subagent_text("claude", false).caps();
         assert!(!caps.gate.asks.contains(&AskKind::Reads));
         assert!(caps.gate.asks.contains(&AskKind::Commands));
         assert_eq!(

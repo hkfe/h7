@@ -366,6 +366,14 @@ impl Session {
         drop(old);
     }
 
+    /// How long the hooks get from now on, in place of
+    /// [`gate::GATE_DEADLINE`]: tests that answer for the hooks themselves
+    /// use a long one, so the real deadline never comes first.
+    #[cfg(test)]
+    pub(crate) fn set_deadline(&self, deadline: Duration) {
+        self.state().deadline = deadline;
+    }
+
     /// The "don't ask again" label clients show for an open request, when
     /// plugin hooks changed it from core's: `Some(None)` if they removed
     /// the offer. `None` when core's own ([`Rule::for_request`]) stands.
@@ -915,6 +923,12 @@ fn follow(inner: &Arc<Inner>, generation: u64, mut event: Event) -> bool {
     {
         return true;
     }
+    // An ask of a subagent that failed already is withdrawn: no hook or
+    // rule answers it.
+    if state.agents.asks_for_failed(&event) {
+        state.show(event);
+        return true;
+    }
     // Never ask the hooks with the lock held: the user answers other
     // requests meanwhile.
     if let Some((policy, ask, attempt)) = state.hold(&event) {
@@ -935,11 +949,8 @@ fn follow(inner: &Arc<Inner>, generation: u64, mut event: Event) -> bool {
     if let Event::TurnEnded { cost_usd, .. } = &mut event {
         *cost_usd += state.cost_base;
     }
-    state.fold(&event);
-    let changes = state.agents.fold(&event, now_ms());
     let turn_ended = matches!(event, Event::TurnEnded { .. });
-    state.broadcast(event);
-    state.tell(changes);
+    state.show(event);
     if turn_ended {
         state.send_queued();
     }
@@ -1009,6 +1020,10 @@ fn gated(inner: &Weak<Inner>, request_id: &str, attempt: u64, verdicts: Option<V
         .cloned()
         .collect();
     match gate::compose(&eligible, held.offer.clone(), verdicts.as_ref()) {
+        // Its agent failed while the hooks decided: withdrawn, not allowed.
+        Final::Allow { .. } if state.agents.asks_for_failed(&held.event) => {
+            state.show(held.event);
+        }
         Final::Allow { .. } => {
             // A `claude` that went meanwhile has nothing to answer.
             let _ = state.approve(request_id, &held.tool, &held.input, Approval::Allow);
@@ -1020,10 +1035,7 @@ fn gated(inner: &Weak<Inner>, request_id: &str, attempt: u64, verdicts: Option<V
             if offer != held.offer {
                 state.offers.insert(request_id.to_string(), offer);
             }
-            state.fold(&held.event);
-            let changes = state.agents.fold(&held.event, now_ms());
-            state.broadcast(held.event);
-            state.tell(changes);
+            state.show(held.event);
         }
         Final::Deny { by, reason } => {
             let text = format!("denied by {by}: {reason}");
@@ -1506,6 +1518,46 @@ impl State {
         }
     }
 
+    /// Folds one event and passes it on, with what it changed. An
+    /// approval or question whose agent ended already is never shown:
+    /// `claude` gets a deny, in case it still waits for one.
+    fn show(&mut self, event: Event) {
+        self.fold(&event);
+        let changes = self.agents.fold(&event, now_ms());
+        let asked = match &event {
+            Event::ApprovalNeeded { request_id, .. } | Event::Question { request_id, .. } => {
+                Some(request_id)
+            }
+            _ => None,
+        };
+        let withdrawn = asked
+            .filter(|id| (changes.iter()).any(|c| matches!(c, Change::Withdrawn(w) if w == *id)));
+        if let Some(request_id) = withdrawn.cloned() {
+            self.withdraw(&request_id);
+            return;
+        }
+        self.broadcast(event);
+        self.tell(changes);
+    }
+
+    /// Withdraws an approval or question whose agent ended (failed, or done
+    /// with it still open, as a forked skill is): it is no longer open, and
+    /// `claude` gets a deny if it was, in case it still waits for one. The
+    /// cancel event, for the caller to pass on or not.
+    fn withdraw(&mut self, request_id: &str) -> Event {
+        let asked = self.pending.get(request_id).cloned();
+        let cancelled = Event::ApprovalCancelled {
+            request_id: request_id.to_string(),
+        };
+        self.fold(&cancelled);
+        if let Some((tool, input)) = asked {
+            let denied = Approval::Deny("its agent ended".into());
+            // A `claude` that went meanwhile has nothing to answer.
+            let _ = self.approve(request_id, &tool, &input, denied);
+        }
+        cancelled
+    }
+
     fn broadcast(&mut self, event: Event) {
         self.version += 1;
         self.subscribers.retain(|s| s.send(event.clone()).is_ok());
@@ -1515,6 +1567,13 @@ impl State {
 
     fn tell(&mut self, changes: Vec<Change>) {
         for change in changes {
+            // Clients drop the card, and a window that attaches later
+            // never shows it.
+            if let Change::Withdrawn(request_id) = change {
+                let cancelled = self.withdraw(&request_id);
+                self.broadcast(cancelled);
+                continue;
+            }
             let update = Update::Agent(change);
             self.listeners.retain(|s| s.send(update.clone()).is_ok());
         }
@@ -1807,6 +1866,98 @@ mod tests {
         // A late answer changes nothing.
         gated(&Arc::downgrade(&session.inner), "r1", 1, None);
         assert!(heard(&updates).is_empty());
+    }
+
+    // An interrupted parent fails the child it waited on. The child's open
+    // approval can no longer be answered: clients drop its card, and the
+    // turn's end does not leave it to a window that attaches later.
+    #[test]
+    fn a_failed_childs_request_is_withdrawn() {
+        let session = Session::new(
+            PathBuf::from("claude"),
+            PathBuf::from("."),
+            None,
+            None,
+            None,
+            Vec::new(),
+            0,
+        );
+        let updates = session.listen();
+        let nested = |parent: &str, event: Event| Event::Nested {
+            parent: parent.into(),
+            event: Box::new(event),
+        };
+        follow(&session.inner, 0, task("outer", "survey"));
+        follow(&session.inner, 0, nested("outer", task("inner", "audit")));
+        let bash = Event::ToolCall {
+            id: "bash-1".into(),
+            name: "Bash".into(),
+            input: serde_json::json!({"command": "ls"}),
+        };
+        follow(&session.inner, 0, nested("inner", bash));
+        let mut from_child = asks("r1", "ls");
+        if let Event::ApprovalNeeded { tool_use_id, .. } = &mut from_child {
+            *tool_use_id = Some("bash-1".into());
+        }
+        follow(&session.inner, 0, from_child);
+        assert_eq!(session.agent_for_request("r1").as_deref(), Some("inner"));
+        assert!(session.waiting());
+        heard(&updates);
+        let interrupted = Event::ToolResult {
+            id: "outer".into(),
+            output: "Interrupted.".into(),
+            is_error: true,
+        };
+        follow(&session.inner, 0, interrupted);
+        let cancelled = heard(&updates)
+            .into_iter()
+            .any(|e| matches!(e, Event::ApprovalCancelled { request_id } if request_id == "r1"));
+        assert!(cancelled);
+        assert!(!session.waiting());
+        assert_ne!(session.phase(), Phase::Waiting);
+        let late = session.approve("r1", Approval::Allow).unwrap_err();
+        assert_eq!(late.kind(), io::ErrorKind::NotFound);
+    }
+
+    // The same, with the child's approval still held for the hooks when
+    // the parent fails: once the hooks answer, it is withdrawn too, and
+    // never shown.
+    #[test]
+    fn a_failed_childs_held_request_is_withdrawn() {
+        let (session, _stub, updates) = gated_session(None);
+        let nested = |parent: &str, event: Event| Event::Nested {
+            parent: parent.into(),
+            event: Box::new(event),
+        };
+        follow(&session.inner, 0, task("outer", "survey"));
+        follow(&session.inner, 0, nested("outer", task("inner", "audit")));
+        let bash = Event::ToolCall {
+            id: "bash-1".into(),
+            name: "Bash".into(),
+            input: serde_json::json!({"command": "ls"}),
+        };
+        follow(&session.inner, 0, nested("inner", bash));
+        let mut from_child = asks("r1", "ls");
+        if let Event::ApprovalNeeded { tool_use_id, .. } = &mut from_child {
+            *tool_use_id = Some("bash-1".into());
+        }
+        follow(&session.inner, 0, from_child);
+        assert!(!session.state().gating.is_empty());
+        let interrupted = Event::ToolResult {
+            id: "outer".into(),
+            output: "Interrupted.".into(),
+            is_error: true,
+        };
+        follow(&session.inner, 0, interrupted);
+        heard(&updates);
+        // The hooks' deadline passes after the parent failed.
+        gated(&Arc::downgrade(&session.inner), "r1", 1, None);
+        assert!(heard(&updates).is_empty());
+        assert_eq!(session.agent_for_request("r1"), None);
+        assert!(!session.waiting());
+        assert_ne!(session.phase(), Phase::Waiting);
+        let late = session.approve("r1", Approval::Allow).unwrap_err();
+        assert_eq!(late.kind(), io::ErrorKind::NotFound);
     }
 
     #[test]

@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use crate::process::{hide_console, start_error};
+use crate::process::{hide_console, scrub_env, start_error};
 use h7_backend::tree::{self, Tree};
 
 /// What a plugin asks.
@@ -110,6 +110,7 @@ pub fn complete(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
+    scrub_env(&mut command, std::env::vars_os().map(|(key, _)| key));
     hide_console(&mut command);
     tree::own_group(&mut command);
     let child = (command.spawn()).map_err(|e| start_error(program, e).to_string())?;
