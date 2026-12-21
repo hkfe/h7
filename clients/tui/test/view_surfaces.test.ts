@@ -102,6 +102,50 @@ test("splits sit left, right and below the chat; a split narrower than its min_c
   }
 })
 
+test("two bottom splits: the first opened is the outermost, the lowest", async () => {
+  const w = await world()
+  try {
+    mount(w, "logs/first#w1", SPLIT("bottom", { size: 5, title: "first" }), text("FIRSTBOTTOM"))
+    mount(w, "logs/second#w1", SPLIT("bottom", { size: 5, title: "second" }), text("SECONDBOTTOM"))
+    await waitFor(() => w.app.views.size === 2, "the mounts")
+    const rows = rowsOf(w, 100, 30)
+    const first = rows.findIndex((r) => r.includes("FIRSTBOTTOM"))
+    const second = rows.findIndex((r) => r.includes("SECONDBOTTOM"))
+    expect(second).toBeGreaterThan(-1)
+    expect(first).toBeGreaterThan(second)
+  } finally {
+    await w.close()
+  }
+})
+
+test("a split's focus path goes with a new mount, and a lost connection drops the paths and the split focus", async () => {
+  const toggle = (label: string): ViewNode => ({ t: "Toggle", p: { label, value: false } })
+  const form = (): ViewNode => ({ t: "Form", p: { submit_label: "Save" }, c: [toggle("one"), toggle("two")] })
+  const w = await world()
+  try {
+    mount(w, "prefs/edit#w1", SPLIT("left", { size: 30 }), form())
+    await waitFor(() => w.app.views.size === 1, "the mount")
+    press(w.app, ctrl("w"))
+    expect(w.app.surfaceFocus()).toBe("prefs/edit#w1")
+    press(w.app, "tab")
+    expect(w.app.surfaceFocusPath("prefs/edit#w1")).toEqual([1])
+    // The plugin mounts it again (no resync): a new tree, so no old path.
+    mount(w, "prefs/edit#w1", SPLIT("left", { size: 30 }), form())
+    await waitFor(() => w.app.surfaceFocusPath("prefs/edit#w1") === undefined, "the path to go")
+    expect(w.app.surfaceFocus()).toBe("prefs/edit#w1")
+    press(w.app, "tab")
+    expect(w.app.surfaceFocusPath("prefs/edit#w1")).toEqual([1])
+    w.app.lost()
+    expect(w.app.surfaceFocusPath("prefs/edit#w1")).toBeUndefined()
+    // The same split mounted on the next connection does not take the keys on its own.
+    mount(w, "prefs/edit#w1", SPLIT("left", { size: 30 }), form())
+    await waitFor(() => w.app.views.size === 1, "the mount again")
+    expect(w.app.surfaceFocus()).toBeUndefined()
+  } finally {
+    await w.close()
+  }
+})
+
 test("floats stack, the newest on top; a passive float takes no keys", async () => {
   const w = await world()
   try {

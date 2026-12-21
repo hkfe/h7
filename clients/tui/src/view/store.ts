@@ -188,6 +188,11 @@ export class Views {
     }
   }
 
+  /** Whether a resync of `view` was asked for and its mount has not come yet. */
+  awaitsResync(view: string): boolean {
+    return this.resyncing.has(view)
+  }
+
   /** The resync of `view` failed: its next patch that does not fit asks again. */
   resyncFailed(view: string) {
     this.resyncing.delete(view)

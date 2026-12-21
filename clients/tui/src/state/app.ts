@@ -583,6 +583,8 @@ export class App {
 
   /** A plugin view mounted, patched or unmounted; one a patch did not fit is asked for again. */
   private view(message: ViewMessage) {
+    // A mount that is no resync is a new tree: the old focus path may not fit it.
+    if (message.type === "view.mount" && !this.views.awaitsResync(message.view)) this.surfaceFocusPaths.delete(message.view)
     if (message.type === "view.unmount") {
       this.surfaceFocusPaths.delete(message.view)
       if (this.splitFocus === message.view) this.splitFocus = undefined
@@ -1387,6 +1389,8 @@ export class App {
     this.serverStopped = stopped
     // The views were the connection's: the next one mounts its own.
     this.views.clear()
+    this.surfaceFocusPaths.clear()
+    this.splitFocus = undefined
     // The server that waited for the update is gone; the next one says its own.
     this.updateReady = undefined
     this.on = undefined

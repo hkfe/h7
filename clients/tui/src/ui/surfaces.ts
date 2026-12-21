@@ -117,7 +117,8 @@ export function withSplits(
   while (middle.length < h) middle.push(fill([], w))
   const owners = inner.owners.slice(0, h)
   while (owners.length < h) owners.push(undefined)
-  for (const b of bottom) {
+  // The first opened is the outermost: below, the lowest.
+  for (const b of [...bottom].reverse()) {
     middle.push(...framed(app, b.view, w, b.h, now, titled(app, b.view)))
     for (let i = 0; i < b.h; i++) owners.push(undefined)
   }
