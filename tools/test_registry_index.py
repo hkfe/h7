@@ -319,39 +319,159 @@ class IndexTest(Base):
             """
         )
 
+    def latest(self, name, index=None):
+        plugin = (index or build_index.build(self.t.root))["plugins"][name]
+        return plugin["versions"][plugin["latest"]]
+
     def test_the_index_has_each_plugin_with_its_registry_data_and_hash(self):
         index = build_index.build(self.t.root)
         self.assertEqual(index["format"], build_index.FORMAT)
         self.assertIsNone(index["signature"])
         self.assertEqual(sorted(index["plugins"]), ["agents", "git", "lazy", "motion"])
-        agents = index["plugins"]["agents"]
-        self.assertEqual(agents["tier"], "official")
-        self.assertTrue(agents["default"])
+        plugin = index["plugins"]["agents"]
+        self.assertEqual(plugin["tier"], "official")
+        self.assertTrue(plugin["default"])
+        self.assertEqual(plugin["yanked"], {})
+        self.assertEqual(plugin["latest"], "0.4.0")
+        self.assertEqual(list(plugin["versions"]), ["0.4.0"])
+        agents = plugin["versions"]["0.4.0"]
         self.assertEqual(agents["version"], "0.4.0")
         self.assertEqual(agents["description"], "agents plugin")
         self.assertEqual(agents["authors"], ["h7"])
         self.assertEqual(agents["dependencies"], {"motion": "*"})
         self.assertEqual(agents["h7"], {"min": "0.4.0"})
+        # Schema 1's own keys are shown in their schema-2 form only.
+        for key in ("author", "requires", "min_h7", "name", "default"):
+            self.assertNotIn(key, agents)
         # Clutter (the scaffold's .luaurc) is not published.
         self.assertEqual(agents["files"], ["init.luau", "lib/util.luau", "plugin.toml"])
         files = core.read_dir(self.t.plugins / "agents")
         self.assertEqual(agents["hash"], core.hash_files(files))
         self.assertIsNone(agents["signature"])
-        self.assertEqual(agents["yanked"], {})
+        # A default without a changelog section points at H7's.
+        self.assertEqual(agents["notes"], "See H7's changelog.")
 
     def test_schema_2_fields_come_from_the_manifest(self):
-        git = build_index.build(self.t.root)["plugins"]["git"]
+        git = self.latest("git")
         self.assertEqual(git["authors"], ["h7"])
         self.assertEqual(git["keywords"], ["git"])
         self.assertEqual(git["license"], "MIT")
         self.assertEqual(git["dependencies"], {"motion": "^0.4"})
         self.assertEqual(git["h7"], {"api": "^1.0", "min": "0.3.0"})
+        self.assertEqual(git["schema"], 2)
+
+    def test_every_manifest_key_is_in_the_index(self):
+        # What the approval prompt, categories and the update diff read.
+        top = manifest_v2("git", default=True).replace("\n[h7]", 'categories = ["vcs"]\n\n[h7]', 1)
+        text = top + textwrap.dedent(
+            """\
+            [dependencies]
+            motion = "^0.4"
+            sparkle = { version = "^0.3", optional = true }
+
+            [conflicts]
+            other = { version = "*", reason = "Same command" }
+
+            [permissions]
+            run = { programs = ["git"], why = "reads the branch" }
+            notify = true
+
+            [load]
+            lazy = true
+            events = ["thinking"]
+
+            [settings.every_s]
+            type = "int"
+            default = 5
+            title = "Every"
+
+            [services.branch]
+            version = "1.0.0"
+            """
+        )
+        self.t.plugin("git", text)
+        git = self.latest("git")
+        self.assertEqual(git["categories"], ["vcs"])
+        self.assertEqual(git["dependencies"], {"motion": "^0.4"})
+        self.assertEqual(git["optional"], {"sparkle": "^0.3"})
+        self.assertEqual(git["conflicts"], {"other": {"version": "*", "reason": "Same command"}})
+        self.assertEqual(
+            git["permissions"],
+            {"run": {"programs": ["git"], "why": "reads the branch"}, "notify": True},
+        )
+        self.assertEqual(git["load"], {"lazy": True, "events": ["thinking"]})
+        self.assertEqual(git["settings"], {"every_s": {"type": "int", "default": 5, "title": "Every"}})
+        self.assertEqual(git["services"], {"branch": {"version": "1.0.0"}})
+
+    def test_schema_1_permissions_take_schema_2_form(self):
+        self.t.plugin(
+            "lazy",
+            manifest_v1("lazy", version="1.2.0") + 'permissions = ["model", "run"]\nrun = ["gh"]\n',
+        )
+        lazy = self.latest("lazy")
+        self.assertEqual(lazy["permissions"], {"model": True, "run": {"programs": ["gh"]}})
+        self.assertNotIn("run", lazy)
+        self.assertEqual((lazy["optional"], lazy["conflicts"]), ({}, {}))
+
+    def test_release_notes_come_from_the_changelog(self):
+        self.t.plugin(
+            "lazy",
+            manifest_v1("lazy", version="1.2.0"),
+            files={"CHANGELOG.md": "# lazy\n\n## 1.2.0\n\n- Faster.\n\n## 1.1.0\n\n- Old.\n"},
+        )
+        self.assertEqual(self.latest("lazy")["notes"], "- Faster.")
+        self.t.plugin("lazy", manifest_v1("lazy", version="1.3.0"))
+        self.assertIsNone(self.latest("lazy")["notes"])
 
     def test_verified_community_plugins_show_as_verified_with_their_yanks(self):
         lazy = build_index.build(self.t.root)["plugins"]["lazy"]
         self.assertEqual(lazy["tier"], "verified")
         self.assertFalse(lazy["default"])
         self.assertEqual(lazy["yanked"], {"1.1.0": "deletes the wrong file"})
+
+    def test_the_previous_index_keeps_older_versions(self):
+        old = build_index.build(self.t.root)
+        self.t.plugin("lazy", manifest_v1("lazy", version="1.3.0"))
+        self.assertEqual(build_index.previous_problems(self.t.root, old), [])
+        index = build_index.build(self.t.root, old)
+        lazy = index["plugins"]["lazy"]
+        self.assertEqual(lazy["latest"], "1.3.0")
+        self.assertEqual(sorted(lazy["versions"]), ["1.2.0", "1.3.0"])
+        self.assertEqual(lazy["versions"]["1.2.0"], old["plugins"]["lazy"]["versions"]["1.2.0"])
+        # Without one, only the folder's version is listed.
+        self.assertEqual(list(build_index.build(self.t.root)["plugins"]["lazy"]["versions"]), ["1.3.0"])
+
+    def test_the_previous_index_holds_published_versions_fixed(self):
+        old = build_index.build(self.t.root)
+        self.t.plugin("lazy", manifest_v1("lazy", version="1.2.0"), files={"more.luau": "return 2\n"})
+        self.t.plugin("motion", manifest_v1("motion", version="0.3.0", default=True))
+        self.assertEqual(
+            build_index.previous_problems(self.t.root, old),
+            [
+                "plugins/lazy: 1.2.0 is published with other files; raise its version",
+                "plugins/motion: 0.3.0 is below the published 0.4.0",
+            ],
+        )
+        self.assertEqual(
+            build_index.previous_problems(self.t.root, {"format": 2, "plugins": {}}),
+            ["the previous index has format 2, not 3"],
+        )
+
+    def test_build_previous_reads_the_published_index(self):
+        previous = self.t.root / "published.json"
+        previous.write_text(build_index.render(build_index.build(self.t.root)), encoding="utf-8")
+        self.t.plugin("lazy", manifest_v1("lazy", version="1.3.0"))
+        out = self.t.root / "out.json"
+        code, _, err = self.run_main("build", "--previous", str(previous), "--out", str(out))
+        self.assertEqual((code, err), (0, ""))
+        lazy = json.loads(out.read_text(encoding="utf-8"))["plugins"]["lazy"]
+        self.assertEqual(sorted(lazy["versions"]), ["1.2.0", "1.3.0"])
+        self.t.plugin("lazy", manifest_v1("lazy", version="1.0.0"))
+        code, _, err = self.run_main("build", "--previous", str(previous), "--out", str(out))
+        self.assertEqual(code, 1)
+        self.assertIn("plugins/lazy: 1.0.0 is below the published 1.2.0", err)
+        previous.write_text("not json", encoding="utf-8")
+        self.assertEqual(self.run_main("build", "--previous", str(previous))[0], 1)
 
     def test_build_writes_the_index_and_check_reads_it(self):
         out = self.t.root / "out" / "index.json"
@@ -378,9 +498,10 @@ class IndexTest(Base):
         self.assertEqual(self.run_main("check")[0], 1)
 
     def test_usage(self):
-        code, _, err = self.run_main("publish")
-        self.assertEqual(code, 2)
-        self.assertIn("usage:", err)
+        for argv in (["publish"], ["build", "--out"], ["build", "--size", "x"], ["build", "--out", "a", "--out", "b"]):
+            code, _, err = self.run_main(*argv)
+            self.assertEqual(code, 2, argv)
+            self.assertIn("usage:", err)
 
 
 class RepoTest(unittest.TestCase):

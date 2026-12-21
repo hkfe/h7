@@ -22,11 +22,19 @@ disagrees with the registry's (manifests still carry it), or when a default
 requires a plugin that is not a default.
 
 ``build`` checks, then writes the index (``plugins/index.json`` unless
-``--out`` names another path): each plugin's version, manifest fields,
-tier (``verified`` for a verified community plugin), default, yanked
-versions, files and content hash (the hash ``h7-server`` seeds with). The
-signature fields stay null until publishing signs them (M9.3). The index
-is generated, never edited by hand.
+``--out`` names another path). Each plugin has its tier (``verified`` for
+a verified community plugin), default, yanked versions, ``latest`` (the
+folder's version) and ``versions``: one entry per version with every key
+its author's ``plugin.toml`` sets (schema 1's keys in their schema-2
+form), the release notes from its changelog, its files and content hash
+(the hash ``h7-server`` seeds with). The signature fields stay null until
+publishing signs them (M9.3). The index is generated, never edited by
+hand.
+
+``build --previous PATH`` keeps the versions of the last published index
+that the folders no longer hold, so older builds stay listed and a yank
+can name one. It fails when a folder's version is below the published
+latest, or equals a published version with other files.
 
 The frozen v1 indexes (``plugin-registry/index.json`` and
 ``index.v2.json``) are left alone: 0.4 clients read them until 0.6.0.
@@ -37,6 +45,7 @@ Standard library only (Python 3.11+, for ``tomllib``).
 from __future__ import annotations
 
 import json
+import re
 import sys
 import tomllib
 from pathlib import Path
@@ -44,7 +53,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 
-from h7pkg import core  # noqa: E402
+from h7pkg import core, semver  # noqa: E402
 
 PLUGINS = "plugins"
 REGISTRY = f"{PLUGINS}/registry.toml"
@@ -52,6 +61,12 @@ REGISTRY = f"{PLUGINS}/registry.toml"
 FORMAT = 3
 TIERS = ("official", "community")
 KEYS = {"tier", "default", "verified", "yanked"}
+#: Manifest keys the index does not copy: the name is the index's key and
+#: registry.toml owns default. Schema 1's other keys become schema 2's.
+NOT_COPIED = {"name", "default"}
+SCHEMA_1 = {"author", "requires", "min_h7", "run"}
+#: Release notes kept per version, as scripts/registry.py keeps them.
+NOTES_BYTES = 4096
 
 
 def read_registry(root: Path) -> tuple[dict, set[str], list[str]]:
@@ -168,69 +183,187 @@ def problems(root: Path) -> list[str]:
     return sorted(found)
 
 
-def entry(folder: Path, manifest: dict, registry: dict) -> dict:
+def permissions(manifest: dict) -> dict:
+    """Schema 2's ``[permissions]`` table; schema 1's list becomes
+    ``{name: true}`` with ``run`` as ``{"programs": [...]}``."""
+    found = manifest.get("permissions")
+    if isinstance(found, dict):
+        return dict(found)
+    table: dict = {name: True for name in found or [] if isinstance(name, str)}
+    if "run" in table:
+        table["run"] = {"programs": list(manifest.get("run", []))}
+    return table
+
+
+def optional(manifest: dict) -> dict[str, str]:
+    """{name: version range} of the optional entries of ``[dependencies]``."""
+    found = {}
+    for name, spec in (manifest.get("dependencies") or {}).items():
+        if isinstance(spec, dict) and spec.get("optional") is True:
+            version = spec.get("version", "*")
+            found[name] = version if isinstance(version, str) else "*"
+    return found
+
+
+def release_notes(folder: Path, manifest: dict) -> str | None:
+    """The changelog section for the manifest's version, up to 4 KiB."""
+    path = folder / str(manifest.get("changelog") or "CHANGELOG.md")
+    if not path.is_file():
+        return None
+    text = path.read_text(encoding="utf-8").replace("\r\n", "\n")
+    version = re.escape(str(manifest.get("version")))
+    heading = re.search(rf"^(#+)[ \t]*\[?v?{version}\]?(?:[ \t].*)?$", text, re.MULTILINE)
+    if not heading:
+        return None
+    rest = text[heading.end():]
+    end = re.search(rf"^#{{1,{len(heading[1])}}}(?:[ \t]|$)", rest, re.MULTILINE)
+    body = rest[: end.start()] if end else rest
+    return body.strip().encode("utf-8")[:NOTES_BYTES].decode("utf-8", errors="ignore")
+
+
+def version_entry(folder: Path, manifest: dict, default: bool = False) -> dict:
+    """Every key the author sets, so a key the index does not know yet
+    (services, categories) is kept too; then the normalized ones."""
     files = core.read_dir(folder)
-    if manifest.get("schema", 1) == 1:
-        authors = [manifest["author"]] if isinstance(manifest.get("author"), str) else []
-        h7 = {"min": manifest.get("min_h7")}
+    notes = release_notes(folder, manifest)
+    if notes is None and default:
+        notes = "See H7's changelog."  # a default's notes are H7's
+    schema_1 = manifest.get("schema", 1) == 1
+    skipped = NOT_COPIED | SCHEMA_1 if schema_1 else NOT_COPIED
+    found = {key: value for key, value in manifest.items() if key not in skipped}
+    if schema_1:
+        found["authors"] = [manifest["author"]] if isinstance(manifest.get("author"), str) else []
+        found["h7"] = {"min": manifest.get("min_h7")}
     else:
-        authors = manifest.get("authors", [])
-        h7 = dict(manifest.get("h7") or {})
+        found["h7"] = dict(manifest.get("h7") or {})
+    found.update(
+        {
+            "description": manifest.get("description", ""),
+            "authors": found.get("authors", []),
+            "keywords": manifest.get("keywords", []),
+            "license": manifest.get("license"),
+            "repository": manifest.get("repository"),
+            "dependencies": dependencies(manifest),
+            "optional": optional(manifest),
+            "conflicts": dict(manifest.get("conflicts") or {}),
+            "permissions": permissions(manifest),
+            "notes": notes,
+            "files": sorted(files),
+            "hash": core.hash_files(files),
+            "signature": None,
+        }
+    )
+    return found
+
+
+def entry(folder: Path, manifest: dict, registry: dict) -> dict:
     tier = registry["tier"]
     if tier == "community" and registry.get("verified"):
         tier = "verified"
+    version = manifest.get("version")
+    default = registry.get("default", False)
     return {
-        "version": manifest.get("version"),
-        "description": manifest.get("description", ""),
-        "authors": authors,
-        "keywords": manifest.get("keywords", []),
-        "license": manifest.get("license"),
-        "repository": manifest.get("repository"),
-        "h7": h7,
-        "dependencies": dependencies(manifest),
         "tier": tier,
-        "default": registry.get("default", False),
+        "default": default,
         "yanked": dict(registry.get("yanked", {})),
-        "files": sorted(files),
-        "hash": core.hash_files(files),
-        "signature": None,
+        "latest": version,
+        "versions": {version: version_entry(folder, manifest, default)},
     }
 
 
-def build(root: Path) -> dict:
-    """The index; call :func:`problems` first."""
+def build(root: Path, previous: dict | None = None) -> dict:
+    """The index, with the older versions of ``previous`` (the last
+    published index) kept; call :func:`problems` and
+    :func:`previous_problems` first."""
     entries, _, _ = read_registry(root)
     manifests, _ = read_manifests(root)
-    plugins = {
-        name: entry(root / PLUGINS / name, manifests[name], entries[name])
-        for name in sorted(entries)
-        if name in manifests
-    }
+    old = (previous or {}).get("plugins", {})
+    plugins = {}
+    for name in sorted(entries):
+        if name not in manifests:
+            continue
+        plugin = entry(root / PLUGINS / name, manifests[name], entries[name])
+        kept = old.get(name) if isinstance(old.get(name), dict) else {}
+        kept = kept.get("versions") if isinstance(kept.get("versions"), dict) else {}
+        plugin["versions"] = {**kept, **plugin["versions"]}
+        plugins[name] = plugin
     return {"format": FORMAT, "plugins": plugins, "signature": None}
 
 
+def below(version: str, latest) -> bool:
+    try:
+        return semver.parse_version(version) < semver.parse_version(latest)
+    except (semver.SemverError, TypeError):
+        return False
+
+
+def previous_problems(root: Path, previous: dict) -> list[str]:
+    """What the folders change in a published index: a version below the
+    published latest, or a published version with other files."""
+    if previous.get("format") != FORMAT:
+        return [f"the previous index has format {previous.get('format')!r}, not {FORMAT}"]
+    if not isinstance(previous.get("plugins"), dict):
+        return ["the previous index has no plugins table"]
+    found = []
+    built = build(root)["plugins"]
+    for name, plugin in sorted(built.items()):
+        old = previous.get("plugins", {}).get(name)
+        if not isinstance(old, dict):
+            continue
+        version = plugin["latest"]
+        published = old.get("versions") if isinstance(old.get("versions"), dict) else {}
+        same = published.get(version)
+        if isinstance(same, dict) and same.get("hash") != plugin["versions"][version]["hash"]:
+            found.append(f"{PLUGINS}/{name}: {version} is published with other files; raise its version")
+        latest = old.get("latest")
+        if below(version, latest):
+            found.append(f"{PLUGINS}/{name}: {version} is below the published {latest}")
+    return found
+
+
 def render(index: dict) -> str:
-    return json.dumps(index, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+    # default=str: a TOML date or time in a manifest becomes its text.
+    return json.dumps(index, indent=2, sort_keys=True, ensure_ascii=False, default=str) + "\n"
 
 
-USAGE = "usage: python devtools/registry/build_index.py check | build [--out PATH]"
+USAGE = "usage: python devtools/registry/build_index.py check | build [--out PATH] [--previous PATH]"
+
+
+def parse(argv: list[str], root: Path) -> tuple[str, Path | None, Path | None] | None:
+    if argv == ["check"]:
+        return "check", None, None
+    if not argv or argv[0] != "build" or len(argv) % 2 == 0:
+        return None
+    options = dict(zip(argv[1::2], argv[2::2]))
+    if len(options) * 2 != len(argv) - 1 or set(options) - {"--out", "--previous"}:
+        return None
+    out = Path(options["--out"]) if "--out" in options else root / PLUGINS / "index.json"
+    previous = Path(options["--previous"]) if "--previous" in options else None
+    return "build", out, previous
 
 
 def main(argv: list[str], root: Path = ROOT) -> int:
-    if argv == ["check"]:
-        command, out = "check", None
-    elif argv == ["build"]:
-        command, out = "build", root / PLUGINS / "index.json"
-    elif len(argv) == 3 and argv[:2] == ["build", "--out"]:
-        command, out = "build", Path(argv[2])
-    else:
+    parsed = parse(argv, root)
+    if parsed is None:
         print(USAGE, file=sys.stderr)
         return 2
+    command, out, previous_path = parsed
     found = problems(root)
+    previous = None
+    if not found and previous_path is not None:
+        try:
+            previous = json.loads(previous_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            found = [f"{previous_path}: {e}"]
+        else:
+            if not isinstance(previous, dict):
+                found = [f"{previous_path}: not a JSON object"]
+            else:
+                found = previous_problems(root, previous)
     if found:
         print("\n".join(found), file=sys.stderr)
         return 1
-    index = build(root)
+    index = build(root, previous)
     if command == "build":
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(render(index), encoding="utf-8", newline="\n")

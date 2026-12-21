@@ -648,7 +648,9 @@ Plugins reach the registry by pull request to this repo:
 
 `python devtools/registry/build_index.py build` writes `plugins/index.json`,
 the index H7 0.5 reads; it is generated, never committed or edited by
-hand. The v1 indexes in `plugin-registry/` stay frozen for 0.4 clients
+hand. Publishing passes `--previous <last published index.json>` so older
+versions stay listed; it then fails if a plugin's version went down, or
+kept its number with other files. The v1 indexes in `plugin-registry/` stay frozen for 0.4 clients
 until 0.6.0: do not rebuild them.
 
 To try a plugin before it is merged, copy its folder into

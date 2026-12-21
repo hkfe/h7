@@ -221,9 +221,11 @@ fn the_built_index_has_the_seeded_hash_of_every_default() {
     for name in &defaults {
         let seeded = lock["plugins"][name]["hash"].as_str();
         assert!(seeded.is_some(), "{name}: no hash in lock.json");
+        let plugin = &index["plugins"][name];
+        let latest = plugin["latest"].as_str().unwrap_or_default();
         assert_eq!(
             seeded,
-            index["plugins"][name]["hash"].as_str(),
+            plugin["versions"][latest]["hash"].as_str(),
             "{name}: seeded vs built index"
         );
     }
