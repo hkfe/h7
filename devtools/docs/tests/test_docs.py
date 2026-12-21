@@ -181,6 +181,10 @@ class SiteTest(unittest.TestCase):
         self.assertRegex(text, r'<img src="/img/landing/threads.png" alt="[^"]+" width="1176" height="138"')
         self.assertNotIn("Fake answer", text)
         self.assertIn('<dl class="commands">', text)
+        # No contents column for the frames to pass over: they fold above.
+        self.assertIn('<div class="docs-layout framed">', text)
+        self.assertNotIn('<nav class="toc"', text)
+        self.assertIn('<details class="toc-inline">', text)
 
     def test_the_plugin_api_pages(self):
         api = self.sections[1]

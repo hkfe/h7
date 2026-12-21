@@ -143,6 +143,39 @@ def _table(head: List[str], rows: List[List[str]]) -> str:
     return f'<div class="table"><table><thead><tr>{th}</tr></thead><tbody>{body}</tbody></table></div>'
 
 
+def permission_note(permissions: List[str], default: bool) -> str:
+    """When H7 asks for these, as server/h7-server/src/plugins.rs
+    (`Grants::allowed`) decides: H7's unedited default plugins have their
+    permissions without asking, except `history`; `index` is never asked
+    for by a plugin in the H7 home; `manage` is never asked for in the app."""
+    code = lambda p: f"<code>{p}</code>"  # noqa: E731
+    asked = [p for p in permissions if p not in ("index", "manage")]
+    notes = []
+    if default:
+        trusted = [p for p in asked if p != "history"]
+        if trusted:
+            notes.append(
+                "H7's own copy of this plugin, as it ships, has these without asking. "
+                "If you edit it, or install a different plugin with the same name, "
+                "H7 asks you once before that copy may use each one."
+            )
+        if "history" in asked:
+            notes.append(f"H7 asks you once before even its own copy may use {code('history')}.")
+    elif asked:
+        notes.append("H7 asks you once before the plugin may use each of these.")
+    if "index" in permissions:
+        notes.append(f"{code('index')} is never asked for: it reaches only the plugin's own database, and every plugin in your H7 home has it.")
+    if "manage" in permissions:
+        if default:
+            notes.append(
+                f"{code('manage')} is never asked for in the app: H7's own copy has it, "
+                "and an edited copy only once you allow it from a shell."
+            )
+        else:
+            notes.append(f"{code('manage')} is never asked for in the app: allow it from a shell.")
+    return " ".join(notes)
+
+
 def plugin_body(name: str, entry: dict, manifest: Dict[str, object], names: set) -> str:
     parts = []
     facts = [
@@ -165,10 +198,7 @@ def plugin_body(name: str, entry: dict, manifest: Dict[str, object], names: set)
         )
     permissions = entry.get("permissions") or manifest.get("permissions") or []
     if permissions:
-        ask = "H7 asks you once before the plugin may:"
-        if "manage" in permissions:
-            ask = "H7 asks you once before the plugin may do each of these, except <code>manage</code>:"
-        parts.append(f'<h2 id="permissions">Permissions</h2><p>{ask}</p>')
+        parts.append(f'<h2 id="permissions">Permissions</h2><p>{permission_note(permissions, entry.get("default"))}</p>')
         reasons = manifest.get("reasons") or {}
         rows = [
             [f"<code>{esc(p)}</code>", esc(PERMISSIONS.get(p, "")), esc(reasons.get(p, ""))] for p in permissions

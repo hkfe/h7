@@ -32,9 +32,9 @@ H7 runs Claude non-interactively, which skips Claude Code's own "Do you trust th
 
 When Claude asks to run a tool, a box takes the input's place:
 
-- `1` (or `y`) allows;
-- `2` allows and stops asking for the rest of the session, when Claude offers it;
-- the last option (or `n`, or Esc) says no and stops the turn, so you can say what to do instead;
+- `1` (or `y`) allows, this once;
+- when Claude offers it, the next options allow and stop asking for that command: for this session, in this folder, or everywhere;
+- the last option (or `n`, or Esc) says no. For the main agent's own request it stops the turn, so you can say what to do instead; a subagent's no stops nothing else, and the turn and the other subagents go on;
 - `e` edits the input first.
 
 ![Claude has split a task across three agents. Agent 2, audit sessions, asks to run bun test. A box titled Bash command takes the input's place and offers five answers: Yes; Yes, and don't ask again for bun test this session, in this folder, or everywhere; and No, and tell it what to do differently. The status line counts 1 running and 1 waiting](../images/guide/approval.png "A subagent asks: the box names the agent, and the last answer, or Esc, says no.")

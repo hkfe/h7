@@ -110,6 +110,18 @@ class PluginsTest(unittest.TestCase):
         self.assertIn("turns between checks", page.body)
         self.assertIn("E_NO_GH", page.body)
 
+    def test_permission_note_follows_the_server(self):
+        note = plugins.permission_note
+        self.assertIn("without asking", note(["model", "notify"], True))
+        self.assertIn("same name", note(["model"], True))
+        self.assertNotIn("without asking", note(["model"], False))
+        self.assertIn("asks you once before the plugin", note(["model"], False))
+        self.assertIn("even its own copy may use <code>history</code>", note(["history"], True))
+        self.assertNotIn("without asking", note(["history"], True))
+        self.assertIn("<code>index</code> is never asked for", note(["index"], False))
+        self.assertNotIn("asks you once", note(["index"], False))
+        self.assertIn("<code>manage</code> is never asked for in the app", note(["manage"], True))
+
     def test_registry_text_is_escaped(self):
         evil = '<script>alert(1)</script>" onmouseover="x'
         f = self.fixture({"format": 1, "plugins": {"p": {"version": evil, "description": evil, "author": evil}}})

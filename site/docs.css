@@ -3,7 +3,8 @@
 
    Phones: the page, then the docs nav (a link at the top jumps to it); the
    page's contents fold above the text. From 900px the nav is a column on
-   the left; from 1240px the contents are a column on the right. */
+   the left; from 1240px the contents are a column on the right, but for
+   a page with screenshots, which keeps them folded above the text. */
 
 .docs-layout {
   width: min(100% - 2 * var(--edge), 1280px);
@@ -140,7 +141,8 @@
   .fields > div { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); column-gap: var(--s4); }
 }
 
-/* The page's contents, folded above the text below 1240px. */
+/* The page's contents, folded above the text below 1240px, and on a
+   page with screenshots at every width. */
 .toc-inline {
   margin-top: var(--s6);
   border: 1px solid var(--hair); border-radius: var(--radius);
@@ -223,11 +225,12 @@
 
 @media (min-width: 1240px) {
   .docs-layout { grid-template-columns: 200px minmax(0, 1fr) 220px; }
-  /* A frame spans the page's column and the contents column, so the TUI's
-     text stays readable; it passes over the contents as you scroll. The
-     caption keeps to the measure. */
-  .prose .shot { position: relative; z-index: 1; width: calc(100% + var(--s7) + 220px); }
-  .toc-inline { display: none; }
+  /* A page with screenshots (render.py's `framed`) keeps two columns: its
+     frames take the contents column's room, so the TUI's text stays
+     readable (1032px at 1440), and its contents stay folded above the
+     text, so nothing passes over them. The caption keeps to the measure. */
+  .docs-layout.framed { grid-template-columns: 200px minmax(0, 1fr); }
+  .docs-layout:not(.framed) .toc-inline { display: none; }
   .toc {
     display: block; grid-column: 3; grid-row: 1; align-self: start;
     position: sticky; top: 0; max-height: 100vh; overflow-y: auto;

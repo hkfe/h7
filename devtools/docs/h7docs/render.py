@@ -251,7 +251,11 @@ def document(
     current: Optional[Page],
     article: str,
     description: str = "",
+    framed: bool = False,
 ) -> str:
+    """A docs page. A `framed` page (one with screenshots) has no contents
+    column: its frames take that room, and its contents fold above the text
+    at every width (docs.css), so no frame passes over them."""
     desc = esc(plain(description) or "H7's documentation: install, use, configure and extend H7.")
     here = "install" if current is not None and current.url == "/docs/guide/install" else "docs"
     return f"""<!DOCTYPE html>
@@ -271,7 +275,7 @@ def document(
 </head>
 <body class="docs">
 {chrome.header(here)}
-<div class="docs-layout">
+<div class="docs-layout{' framed' if framed else ''}">
 <main id="content" class="docs-main">
 <p class="jump"><a href="#docs-nav">All docs pages and search</a></p>
 <article class="doc">
@@ -279,7 +283,7 @@ def document(
 </article>
 </main>
 {nav(sections, current)}
-{toc(current)}
+{"" if framed else toc(current)}
 </div>
 {chrome.footer()}
 </body>
@@ -301,7 +305,8 @@ def render_page(
         head += f'<p class="lede">{markdown.inline(page.description)}</p>'
     head += "</header>"
     article = "\n".join([head, toc_inline(page), f'<div class="prose">{body}</div>', page_foot(sections, page)])
-    return document(f"{plain(page.title)} · H7 docs", sections, page, article, page.description)
+    framed = '<figure class="shot"' in body
+    return document(f"{plain(page.title)} · H7 docs", sections, page, article, page.description, framed)
 
 
 def render_index(sections: List[Section], version: str) -> str:
