@@ -1,0 +1,90 @@
+/* Lane W2's styles. Colours only as var(--h7-...). */
+
+.conv-empty {
+  margin: 0;
+  padding: 8px 12px;
+  color: var(--h7-t3);
+  font-size: 13px;
+}
+
+.conv-threads {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.conv-transcript {
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.conv-start {
+  margin: auto;
+  max-width: 34rem;
+  padding: 24px;
+  text-align: center;
+}
+
+.conv-start h1 {
+  margin: 0 0 8px;
+  font-size: 22px;
+  font-weight: 600;
+  color: var(--h7-t0);
+  letter-spacing: -0.01em;
+}
+
+.conv-start p {
+  margin: 0;
+  color: var(--h7-t2);
+}
+
+.conv-composer {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  padding: 10px 10px 10px 14px;
+  border: 1px solid var(--h7-line);
+  border-radius: 14px;
+  background: var(--h7-surface);
+}
+
+.conv-composer:focus-within {
+  border-color: var(--h7-accent-dim);
+}
+
+.conv-composer textarea {
+  flex: 1;
+  resize: none;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--h7-t0);
+  font: inherit;
+  line-height: 1.5;
+  padding: 4px 0;
+  max-height: 40vh;
+}
+
+.conv-composer textarea::placeholder {
+  color: var(--h7-t3);
+}
+
+.conv-composer button {
+  border: 0;
+  border-radius: 9px;
+  padding: 6px 14px;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  background: var(--h7-accent);
+  color: var(--h7-badge-fg);
+  cursor: pointer;
+}
+
+.conv-composer button:disabled {
+  background: var(--h7-t4);
+  color: var(--h7-t2);
+  cursor: default;
+}

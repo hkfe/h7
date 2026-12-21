@@ -41,7 +41,13 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(runs(["clients/tui/src/view/app.tsx"]), {"tui", "e2e", "snap"})
 
     def test_generated_protocol_is_checked_from_rust(self):
-        self.assertEqual(runs(["clients/tui/src/protocol.ts"]), {"tui", "e2e", "snap", "rust"})
+        self.assertEqual(runs(["clients/tui/src/protocol.ts"]), {"tui", "e2e", "snap", "rust", "web"})
+
+    def test_web_client(self):
+        self.assertEqual(runs(["clients/web/src/shell/App.tsx"]), {"web"})
+        self.assertEqual(runs(["clients/web/package-lock.json"]), {"web"})
+        # Its tests compare these with its own copies.
+        self.assertEqual(runs(["clients/tui/src/ui/theme.ts"]), {"tui", "e2e", "snap", "web"})
 
     def test_plugin_registry(self):
         self.assertEqual(runs(["plugin-registry/motion/init.luau"]), {"rust", "e2e", "qa", "snap", "index", "luau"})
@@ -73,7 +79,7 @@ class PlanTest(unittest.TestCase):
     def test_ci_itself_runs_every_test_job_but_not_the_build(self):
         self.assertEqual(
             runs([".github/workflows/ci.yml"]),
-            {"rust", "tui", "e2e", "qa", "snap", "python", "index", "luau", "actionlint"},
+            {"rust", "tui", "web", "e2e", "qa", "snap", "python", "index", "luau", "actionlint"},
         )
 
     def test_build_inputs(self):

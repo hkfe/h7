@@ -1,0 +1,31 @@
+/* Lane W3's styles. Colours only as var(--h7-...). */
+
+.ctl-notices {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.ctl-settings {
+  border: 0;
+  background: transparent;
+  color: var(--h7-t2);
+  font: inherit;
+  font-size: 13px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.ctl-settings:hover:not(:disabled) {
+  background: var(--h7-sel-bg);
+  color: var(--h7-t0);
+}
+
+.ctl-settings:disabled {
+  cursor: default;
+}

@@ -1,0 +1,135 @@
+/* The shell's layout. Colours only as var(--h7-...). */
+
+.shell {
+  display: grid;
+  grid-template-columns: 272px minmax(0, 1fr);
+  height: 100%;
+}
+
+.shell-side {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--h7-surface);
+  border-right: 1px solid var(--h7-line);
+}
+
+.shell-brand {
+  padding: 18px 20px 14px;
+  font-weight: 700;
+  font-size: 15px;
+  letter-spacing: 0.02em;
+  color: var(--h7-accent);
+}
+
+.shell-threads {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 4px 8px;
+}
+
+.shell-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px 12px 20px;
+  border-top: 1px solid var(--h7-line);
+}
+
+.shell-conn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--h7-t2);
+  min-width: 0;
+}
+
+.shell-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--h7-t3);
+  flex: none;
+}
+
+.shell-conn[data-status="open"] .shell-dot {
+  background: var(--h7-ok);
+}
+
+.shell-conn[data-status="lost"] .shell-dot,
+.shell-conn[data-status="denied"] .shell-dot {
+  background: var(--h7-err);
+}
+
+.shell-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.shell-head {
+  display: flex;
+  align-items: center;
+  height: 52px;
+  padding: 0 24px;
+  border-bottom: 1px solid var(--h7-line);
+}
+
+.shell-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--h7-t0);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.shell-transcript {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* The readable column the transcript and composer share. */
+.shell-bottom {
+  width: 100%;
+  max-width: 48rem;
+  margin: 0 auto;
+  padding: 0 24px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.shell-gate {
+  max-width: 30rem;
+  margin: 18vh auto 0;
+  padding: 24px;
+}
+
+.shell-gate h1 {
+  margin: 0 0 8px;
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--h7-t0);
+}
+
+.shell-gate p {
+  margin: 0;
+  color: var(--h7-t2);
+}
+
+@media (max-width: 720px) {
+  .shell {
+    grid-template-columns: 1fr;
+  }
+  .shell-side {
+    display: none;
+  }
+}

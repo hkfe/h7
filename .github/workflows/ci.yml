@@ -44,6 +44,7 @@ jobs:
       full: ${{ steps.plan.outputs.full }}
       rust: ${{ steps.plan.outputs.rust }}
       tui: ${{ steps.plan.outputs.tui }}
+      web: ${{ steps.plan.outputs.web }}
       e2e: ${{ steps.plan.outputs.e2e }}
       qa: ${{ steps.plan.outputs.qa }}
       snap: ${{ steps.plan.outputs.snap }}
@@ -256,6 +257,29 @@ jobs:
           path: ${{ runner.temp }}/junit/
           if-no-files-found: ignore
           retention-days: 14
+
+  # The web client (clients/web): typecheck, tests and the static build.
+  # npm installs from the lockfile; Bun runs the scripts, as it does in
+  # `h7 web`. The tests use the mock gateway, never a server.
+  web:
+    needs: changes
+    if: needs.changes.outputs.web == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+        working-directory: clients/web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: oven-sh/setup-bun@v2
+      - run: npm ci
+      - run: bun run typecheck
+      - run: bun run test
+      - run: bun run build
 
   # The TUI against the real h7-server (clients/tui/test/*.e2e.test.ts), with
   # fake-claude as `claude`. The tests start the server hidden, each with its
@@ -755,7 +779,7 @@ jobs:
   # a job skipped as irrelevant counts as passed, a cancelled one fails.
   ci:
     name: ci
-    needs: [changes, rust, tui, e2e, qa, snap, python, actionlint, index, luau, build, coverage, report]
+    needs: [changes, rust, tui, web, e2e, qa, snap, python, actionlint, index, luau, build, coverage, report]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

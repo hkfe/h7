@@ -1,0 +1,206 @@
+// The page's connection to the gateway, kept up: a dropped WebSocket is
+// opened again with a growing delay (RETRY_MS), and whoever listens is
+// told when it is back so it can read the server's state again (the
+// sessions, the open thread). Handlers are registered once here and
+// outlive each WebSocket.
+
+import {
+  type ChatsChangedMessage,
+  Client,
+  CLOSE,
+  type Closed,
+  type EventMessage,
+  type Request,
+  type Results,
+  type SessionsChangedMessage,
+  type SocketFactory,
+  type UiMessage,
+} from "./client"
+
+/** The delays between attempts; the last repeats. */
+export const RETRY_MS = [250, 500, 1000, 2000, 5000]
+
+export type Status =
+  /** The first attempt, before any hello. */
+  | "connecting"
+  | "open"
+  /** It dropped; trying again. `detail` says why. */
+  | "lost"
+  /** The gateway refused the token (`h7 web` was started again): only a new URL helps. */
+  | "denied"
+  /** `close()` was called. */
+  | "closed"
+
+export interface ConnectionOptions {
+  /** The gateway's origin, `http://127.0.0.1:7700`; the page's own by default. */
+  origin?: string
+  token: string
+  socket?: SocketFactory
+  fetch?: typeof fetch
+  retryMs?: number[]
+}
+
+/** What the gateway says of itself: GET /api/info. */
+export interface Info {
+  /** The folder `h7 web` was started in: new chats start there. */
+  cwd: string
+  /** The H7 version of the gateway. */
+  version: string
+}
+
+export class Connection {
+  client: Client | undefined
+  status: Status = "connecting"
+  detail = ""
+  private attempt = 0
+  private timer: ReturnType<typeof setTimeout> | undefined
+  /** After `server_stopping` the gateway is asked to wait for a server, not start one. */
+  private start = true
+  private statusHandlers: ((status: Status, detail: string) => void)[] = []
+  private openHandlers: ((client: Client, first: boolean) => void)[] = []
+  private eventHandlers: ((message: EventMessage) => void)[] = []
+  private uiHandlers: ((message: UiMessage) => void)[] = []
+  private chatsHandlers: ((message: ChatsChangedMessage) => void)[] = []
+  private sessionsHandlers: ((message: SessionsChangedMessage) => void)[] = []
+  private opened = false
+
+  constructor(private options: ConnectionOptions) {}
+
+  private get origin(): string {
+    return this.options.origin ?? globalThis.location.origin
+  }
+
+  /** The WebSocket URL: ws(s) of the origin, `/ws`, `?start=0` to not start a server. */
+  url(): string {
+    const base = this.origin.replace(/^http/, "ws")
+    return `${base}/ws${this.start ? "" : "?start=0"}`
+  }
+
+  /** GET /api/info with the token; `undefined` and status `denied` when the token is refused. */
+  async info(): Promise<Info | undefined> {
+    const get = this.options.fetch ?? globalThis.fetch.bind(globalThis)
+    const response = await get(`${this.origin}/api/info`, { headers: { authorization: `Bearer ${this.options.token}` } })
+    if (response.status === 401 || response.status === 403) {
+      this.set("denied", "this page's token is not the gateway's: open the URL `h7 web` printed")
+      return undefined
+    }
+    if (!response.ok) throw new Error(`GET /api/info: ${response.status}`)
+    return (await response.json()) as Info
+  }
+
+  /** Connects, and keeps connecting until `close()`. */
+  connect(): void {
+    if (this.status === "closed" || this.status === "denied") return
+    clearTimeout(this.timer)
+    Client.connect({ url: this.url(), token: this.options.token, socket: this.options.socket }).then(
+      (client) => this.up(client),
+      (error: unknown) => this.retry(error),
+    )
+  }
+
+  close(): void {
+    clearTimeout(this.timer)
+    this.set("closed", "")
+    this.client?.close()
+    this.client = undefined
+  }
+
+  /** A request on the current WebSocket; rejects when there is none. */
+  request<R extends Request>(request: R): Promise<Results[R["type"]]> {
+    if (!this.client || this.client.isClosed) return Promise.reject(new Error("not connected to h7"))
+    return this.client.request(request)
+  }
+
+  onStatus(handler: (status: Status, detail: string) => void) {
+    this.statusHandlers.push(handler)
+  }
+
+  /** Each successful hello; `first` is false for a reconnect (state may have changed meanwhile). */
+  onOpen(handler: (client: Client, first: boolean) => void) {
+    this.openHandlers.push(handler)
+  }
+
+  onEvent(handler: (message: EventMessage) => void) {
+    this.eventHandlers.push(handler)
+  }
+
+  onUi(handler: (message: UiMessage) => void) {
+    this.uiHandlers.push(handler)
+  }
+
+  onChats(handler: (message: ChatsChangedMessage) => void) {
+    this.chatsHandlers.push(handler)
+  }
+
+  onSessions(handler: (message: SessionsChangedMessage) => void) {
+    this.sessionsHandlers.push(handler)
+  }
+
+  private up(client: Client) {
+    if (this.status === "closed") return client.close()
+    this.client = client
+    this.attempt = 0
+    this.start = true
+    client.onEvent((m) => this.eventHandlers.forEach((h) => h(m)))
+    client.onUi((m) => this.uiHandlers.forEach((h) => h(m)))
+    client.onChats((m) => this.chatsHandlers.forEach((h) => h(m)))
+    client.onSessions((m) => this.sessionsHandlers.forEach((h) => h(m)))
+    client.onClose((closed) => {
+      if (this.client !== client) return
+      this.client = undefined
+      // After `h7 stop` the page waits for a server instead of starting one.
+      if (client.stopping) this.start = false
+      this.retry(closed)
+    })
+    const first = !this.opened
+    this.opened = true
+    this.set("open", "")
+    this.openHandlers.forEach((h) => h(client, first))
+  }
+
+  private retry(why: unknown) {
+    if (this.status === "closed" || this.status === "denied") return
+    const delays = this.options.retryMs ?? RETRY_MS
+    const delay = delays[Math.min(this.attempt, delays.length - 1)] ?? 1000
+    this.attempt++
+    this.set(this.opened || this.attempt > 1 ? "lost" : "connecting", describe(why))
+    this.timer = setTimeout(() => this.connect(), delay)
+  }
+
+  private set(status: Status, detail: string) {
+    this.status = status
+    this.detail = detail
+    this.statusHandlers.forEach((h) => h(status, detail))
+  }
+}
+
+function isClosed(why: unknown): why is Closed {
+  return typeof why === "object" && why !== null && "code" in why && typeof (why as Closed).code === "number"
+}
+
+/** A close or error, said for the status line. */
+export function describe(why: unknown): string {
+  if (isClosed(why)) {
+    if (why.reason) return why.reason
+    if (why.code === CLOSE.serverClosed) return "h7-server closed the connection"
+    if (why.code === CLOSE.unreachable) return "the gateway cannot reach h7-server"
+    if (why.code === CLOSE.proof) return "the program on the H7 pipe is not your h7-server"
+    return `the gateway closed the connection (${why.code})`
+  }
+  return why instanceof Error ? why.message : String(why)
+}
+
+/**
+ * The token: from the URL's `#token=` (the link `h7 web` prints), kept in
+ * sessionStorage so a reload works, and taken out of the address bar so it
+ * is not bookmarked or shared by accident.
+ */
+export function takeToken(win: Pick<Window, "location" | "history" | "sessionStorage"> = window): string | undefined {
+  const found = /(?:^#|&)token=([0-9a-zA-Z_-]+)/.exec(win.location.hash)?.[1]
+  if (found) {
+    win.sessionStorage.setItem("h7.token", found)
+    win.history.replaceState(null, "", win.location.pathname + win.location.search)
+    return found
+  }
+  return win.sessionStorage.getItem("h7.token") ?? undefined
+}

@@ -3,8 +3,8 @@
 
     changes.py plan --event EVENT [--files FILE] [--labels FILE] [--ref REF]
         Print `key=true|false` lines for $GITHUB_OUTPUT: one per job group
-        (rust, tui, e2e, qa, snap, python, index, luau, actionlint, build,
-        upload, coverage) and `full`. FILE holds the changed paths (or the labels),
+        (rust, tui, web, e2e, qa, snap, python, index, luau, actionlint,
+        build, upload, coverage) and `full`. FILE holds the changed paths (or the labels),
         one per line. A Markdown table of the plan goes to $GITHUB_STEP_SUMMARY
         when that is set.
     changes.py gate NEEDS_JSON
@@ -66,6 +66,9 @@ GROUPS = {
     # The TUI, and the protocol it is generated from (ts-rs).
     # The snapshot corpus: the TUI's `.snap` writer must read and write it.
     "tui": ["clients/tui/*", "protocol/rust/*", "tui/*", "devtools/h7-snap/tests/corpus/*"],
+    # The web client (typecheck, tests, build), and the TUI files its tests
+    # keep it equal to: the generated protocol.ts and the ember palette.
+    "web": ["clients/web/*", "clients/tui/src/protocol.ts", "clients/tui/src/ui/theme.ts"],
     # The TUI against the real server: any server or TUI code. The server is
     # every crate (they are all its dependencies or fake-claude), and it
     # seeds the default plugins.
@@ -157,6 +160,8 @@ NO_JOB = [
     "scripts/site-build.sh",
     "scripts/pr-label.sh",
     ".github/pull_request_template.md",
+    # Review owners: read by GitHub, no job runs it.
+    ".github/CODEOWNERS",
     ".github/ISSUE_TEMPLATE/*",
 ]
 
@@ -182,13 +187,14 @@ FULL_EVENTS = {"push", "merge_group", "workflow_dispatch", "schedule"}
 # The pulls/N/files API lists at most 3000 files: more may be missing.
 MAX_FILES = 3000
 
-KEYS = ["rust", "tui", "e2e", "qa", "snap", "python", "index", "luau", "actionlint", "build", "upload", "coverage"]
+KEYS = ["rust", "tui", "web", "e2e", "qa", "snap", "python", "index", "luau", "actionlint", "build", "upload", "coverage"]
 
 # Gate: which plan key says each job must run. Jobs not listed here
 # (changes, report) must always succeed or be skipped.
 JOB_KEYS = {
     "rust": "rust",
     "tui": "tui",
+    "web": "web",
     "e2e": "e2e",
     "qa": "qa",
     "snap": "snap",
@@ -210,7 +216,7 @@ def plan(event, files, labels, ref=""):
     labels = set(labels)
     full = event in FULL_EVENTS or "ci:full" in labels or len(files) >= MAX_FILES
     result = {}
-    for key in ["rust", "tui", "e2e", "qa", "snap", "python", "index", "luau", "actionlint"]:
+    for key in ["rust", "tui", "web", "e2e", "qa", "snap", "python", "index", "luau", "actionlint"]:
         result[key] = full or any(matches(f, CI_ITSELF) or matches(f, GROUPS[key]) for f in files)
     # A staging push builds only when a build input changed: the pull request
     # already ran the tests, the nightly builds staging anyway, and four
