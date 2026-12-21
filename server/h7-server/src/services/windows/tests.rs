@@ -2,12 +2,18 @@
 
 use super::*;
 use crate::services::FakeClock;
-use crate::services::sessions::tests::{FakePort as FakeSessions, snap};
+use crate::services::sessions::tests::{
+    FakePort as FakeSessions, fresh_read, race, snap, wait_for_fresh,
+};
 
 #[derive(Default)]
 struct FakePort {
     list: Mutex<Vec<WindowSnap>>,
     calls: Mutex<Vec<String>>,
+    /// Set: the next list answers this old list, but only after another
+    /// list read the current one (or 300 ms passed).
+    stale: Mutex<Option<Vec<WindowSnap>>>,
+    fresh_reads: (Mutex<u32>, std::sync::Condvar),
 }
 
 impl FakePort {
@@ -27,7 +33,14 @@ impl FakePort {
 
 impl WindowPort for FakePort {
     fn list(&self) -> Vec<WindowSnap> {
-        self.list.lock().unwrap().clone()
+        let stale = self.stale.lock().unwrap().take();
+        if let Some(old) = stale {
+            wait_for_fresh(&self.fresh_reads);
+            return old;
+        }
+        let list = self.list.lock().unwrap().clone();
+        fresh_read(&self.fresh_reads);
+        list
     }
 
     fn open_session(&self, window: u64, session: &str) -> Result<(), String> {
@@ -324,4 +337,15 @@ fn a_session_argument_must_be_a_real_handle() {
         );
     }
     assert!(k.port.calls().is_empty());
+}
+
+#[test]
+fn an_older_list_never_lands_after_a_newer_one() {
+    let k = kit(Grant::new("demo"));
+    k.port.set(vec![win(1, None, 0)]);
+    *k.port.stale.lock().unwrap() = Some(Vec::new());
+    let svc = k.svc.clone();
+    race(&k.port.stale, move || svc.refresh());
+    assert_eq!(k.svc.state().open.keys().copied().collect::<Vec<_>>(), [1]);
+    assert!(k.svc.state().closed.is_empty());
 }

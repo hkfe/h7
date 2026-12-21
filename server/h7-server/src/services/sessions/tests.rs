@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex};
+use std::time::Duration;
 
 use serde_json::json;
 
@@ -18,6 +19,10 @@ pub struct FakePort {
     pub bypass: Mutex<Option<Vec<String>>>,
     /// Run once inside the next drive call, before it answers.
     pub during: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// Set: the next list answers this old list, but only after another
+    /// list read the current one (or 300 ms passed).
+    pub stale: Mutex<Option<Vec<Snapshot>>>,
+    pub fresh_reads: (Mutex<u32>, Condvar),
 }
 
 impl FakePort {
@@ -44,7 +49,14 @@ impl FakePort {
 
 impl SessionPort for FakePort {
     fn list(&self) -> Vec<Snapshot> {
-        self.list.lock().unwrap().clone()
+        let stale = self.stale.lock().unwrap().take();
+        if let Some(old) = stale {
+            wait_for_fresh(&self.fresh_reads);
+            return old;
+        }
+        let list = self.list.lock().unwrap().clone();
+        fresh_read(&self.fresh_reads);
+        list
     }
 
     fn send(&self, id: &str, text: &str, from: &str) -> Result<(), String> {
@@ -77,6 +89,34 @@ impl SessionPort for FakePort {
             None => mode == "bypassPermissions",
         }
     }
+}
+
+pub fn fresh_read(reads: &(Mutex<u32>, Condvar)) {
+    *reads.0.lock().unwrap() += 1;
+    reads.1.notify_all();
+}
+
+pub fn wait_for_fresh(reads: &(Mutex<u32>, Condvar)) {
+    let count = reads.0.lock().unwrap();
+    let wait = Duration::from_millis(300);
+    let _ = reads
+        .1
+        .wait_timeout_while(count, wait, |n| *n == 0)
+        .unwrap();
+}
+
+/// Runs `refresh` on a thread whose list is the port's stale one, then
+/// `refresh` here while that list is still in flight.
+pub fn race(stale: &Mutex<Option<Vec<impl Sized>>>, refresh: impl Fn() + Clone + Send + 'static) {
+    let slow = std::thread::spawn({
+        let refresh = refresh.clone();
+        move || refresh()
+    });
+    while stale.lock().unwrap().is_some() {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    refresh();
+    slow.join().unwrap();
 }
 
 pub fn snap(id: &str, rev: u64) -> Snapshot {
@@ -774,4 +814,73 @@ fn calls_with_no_result_go_at_turn_end_and_ended() {
     };
     k.svc.event("s1", &ended);
     assert_eq!(count(), 0);
+}
+
+#[test]
+fn an_older_list_never_lands_after_a_newer_one() {
+    let k = kit(&["read"]);
+    k.expose();
+    k.run(
+        "seen = {}
+         Sessions.Opened:Connect(function(s) table.insert(seen, 'open ' .. s.Id) end)
+         Sessions.Closed:Connect(function(s) table.insert(seen, 'close ' .. s.Id) end)",
+    );
+    k.port.set(vec![snap("s1", 1)]);
+    *k.port.stale.lock().unwrap() = Some(Vec::new());
+    let svc = k.svc.clone();
+    race(&k.port.stale, move || svc.refresh());
+    k.pump();
+    assert!(k.svc.is_open("s1"));
+    assert_eq!(k.eval::<Vec<String>>("return seen"), ["open s1"]);
+}
+
+#[test]
+fn turn_cost_is_what_the_total_grew_by() {
+    let k = kit(&["read"]);
+    k.port.set(vec![snap("s1", 1)]);
+    k.svc.refresh();
+    k.expose();
+    k.run("seen = {} Sessions.TurnEnded:Connect(function(_, r) table.insert(seen, r.CostUsd or -1) end)");
+    for total in [0.25, 0.75, 0.5] {
+        k.svc.event("s1", &Event::UserMessage { text: "a".into() });
+        let end = Event::TurnEnded {
+            usage: json!({}),
+            context_tokens: 0,
+            context_window: 0,
+            cost_usd: total,
+            duration_ms: 1,
+            is_error: false,
+        };
+        k.svc.event("s1", &end);
+    }
+    k.pump();
+    assert_eq!(k.eval::<Vec<f64>>("return seen"), [-1.0, 0.5, 0.0]);
+    assert_eq!(
+        k.eval::<f64>("return Sessions:Get('s1').CostUsd:Get()"),
+        0.5
+    );
+}
+
+#[test]
+fn a_turn_the_cli_starts_itself_fires_turn_started() {
+    let k = kit(&["drive"]);
+    k.port.set(vec![snap("s1", 1)]);
+    k.svc.refresh();
+    k.expose();
+    k.run(
+        "seen = {}
+         Sessions.TurnStarted:Connect(function() table.insert(seen, 'start') end)
+         Sessions.TurnEnded:Connect(function(_, r) table.insert(seen, 'end ' .. tostring(r.Interrupted)) end)",
+    );
+    k.svc.event(
+        "s1",
+        &Event::Text {
+            text: "agent done".into(),
+        },
+    );
+    k.run("Sessions:Get('s1'):Interrupt()");
+    k.svc.event("s1", &Event::Usage { output_tokens: 2 });
+    k.svc.event("s1", &turn_ended());
+    k.pump();
+    assert_eq!(k.eval::<Vec<String>>("return seen"), ["start", "end true"]);
 }

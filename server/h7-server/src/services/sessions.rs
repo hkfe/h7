@@ -203,7 +203,8 @@ struct Live {
     closed: bool,
     ended: bool,
     context: (u64, u64),
-    cost: f64,
+    /// The chat's total cost at the last `TurnEnded`; none before one.
+    cost: Option<f64>,
     todos: Vec<Todo>,
     limits: Option<Limits>,
     calls: BTreeMap<String, Call>,
@@ -221,7 +222,7 @@ impl Live {
             closed: false,
             ended: false,
             context: (0, 0),
-            cost: 0.0,
+            cost: None,
             todos: Vec::new(),
             limits: None,
             calls: BTreeMap::new(),
@@ -306,6 +307,9 @@ impl State {
 #[derive(Clone)]
 pub struct SessionsService {
     state: Arc<Mutex<State>>,
+    /// Held across a refresh's list and apply, so an older list never
+    /// lands after a newer one.
+    refreshing: Arc<Mutex<()>>,
     port: Arc<dyn SessionPort>,
     clock: Arc<dyn Clock>,
 }
@@ -373,6 +377,7 @@ impl SessionsService {
     pub fn new(port: Arc<dyn SessionPort>, clock: Arc<dyn Clock>) -> Self {
         Self {
             state: Arc::default(),
+            refreshing: Arc::default(),
             port,
             clock,
         }
@@ -386,6 +391,7 @@ impl SessionsService {
     /// fields; new ids fire `Opened` (then any events that came before
     /// them), ids gone fire `Closed`.
     pub fn refresh(&self) {
+        let _one = self.refreshing.lock().unwrap_or_else(|e| e.into_inner());
         let list = self.port.list();
         let mut st = self.state();
         let mut order = Vec::with_capacity(list.len());
@@ -466,6 +472,19 @@ impl SessionsService {
             return;
         };
         let mut fired = Vec::new();
+        // The CLI starts some turns itself (a background agent's
+        // `<task-notification>`), with no `UserMessage`: their first
+        // event starts them.
+        if matches!(
+            event,
+            Event::Text { .. }
+                | Event::ThinkingStarted
+                | Event::Thinking { .. }
+                | Event::ToolCall { .. }
+                | Event::Usage { .. }
+        ) {
+            fired.extend(start_turn(live, id));
+        }
         match event {
             Event::Started { .. } => live.ended = false,
             Event::UserMessage { text } => {
@@ -475,13 +494,7 @@ impl SessionsService {
                     .and_then(|i| live.sent_by.remove(i))
                     .map_or_else(|| "user".to_string(), |(_, from)| from);
                 fired.push(Fired::UserSent(id.into(), text.clone(), from));
-                if !live.turn.running {
-                    live.turn = Turn {
-                        running: true,
-                        ..Turn::default()
-                    };
-                    fired.push(Fired::TurnStarted(id.into()));
-                }
+                fired.extend(start_turn(live, id));
             }
             Event::Text { text } => {
                 live.turn.last_text = Some(cut(text, OUTPUT_CAP));
@@ -517,7 +530,10 @@ impl SessionsService {
                 ..
             } => {
                 live.context = (*context_tokens, *context_window);
-                live.cost = *cost_usd;
+                // The backend reports the chat's total; the turn's share
+                // is what it grew by. Unknown for the first turn seen.
+                let turn_cost = live.cost.map(|before| (cost_usd - before).max(0.0));
+                live.cost = Some(*cost_usd);
                 let turn = std::mem::take(&mut live.turn);
                 // A top-level call with no result by now never gets one.
                 live.calls.retain(|_, c| c.agent_id.is_some());
@@ -527,7 +543,7 @@ impl SessionsService {
                         is_error: *is_error,
                         interrupted: turn.interrupted,
                         duration_ms: Some(*duration_ms),
-                        cost_usd: Some(*cost_usd),
+                        cost_usd: turn_cost,
                         output_tokens: Some(turn.output_tokens),
                         last_text: turn.last_text,
                     },
@@ -786,7 +802,7 @@ impl SessionsService {
                 t.set("Window", live.context.1)?;
                 Value::Table(t)
             }
-            Field::CostUsd => Value::Number(live.cost),
+            Field::CostUsd => Value::Number(live.cost.unwrap_or(0.0)),
             Field::Todos => {
                 let list = lua.create_table()?;
                 for todo in &live.todos {
@@ -914,6 +930,18 @@ impl SessionsHost for SessionsService {
         grant.require(SERVICE, "read")?;
         Ok(Value::Table(self.signal_table(lua, grant, &name)?))
     }
+}
+
+/// Starts a turn unless one is running; `TurnStarted` if it did.
+fn start_turn(live: &mut Live, id: &str) -> Option<Fired> {
+    if live.turn.running {
+        return None;
+    }
+    live.turn = Turn {
+        running: true,
+        ..Turn::default()
+    };
+    Some(Fired::TurnStarted(id.into()))
 }
 
 fn is_delta(event: &Event) -> bool {

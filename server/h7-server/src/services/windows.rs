@@ -98,6 +98,9 @@ struct State {
 #[derive(Clone)]
 pub struct WindowsService {
     state: Arc<Mutex<State>>,
+    /// Held across a refresh's list and apply, so an older list never
+    /// lands after a newer one.
+    refreshing: Arc<Mutex<()>>,
     port: Arc<dyn WindowPort>,
     clock: Arc<dyn Clock>,
     sessions: SessionsService,
@@ -127,6 +130,7 @@ impl WindowsService {
     ) -> Self {
         Self {
             state: Arc::default(),
+            refreshing: Arc::default(),
             port,
             clock,
             sessions,
@@ -140,6 +144,7 @@ impl WindowsService {
     /// The windows changed: read them. New ids fire `Opened`, ids gone
     /// fire `Closed`.
     pub fn refresh(&self) {
+        let _one = self.refreshing.lock().unwrap_or_else(|e| e.into_inner());
         let list = self.port.list();
         let mut st = self.state();
         let mut now = BTreeMap::new();
