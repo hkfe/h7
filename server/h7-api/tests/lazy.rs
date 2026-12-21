@@ -46,7 +46,11 @@ fn loads_once(on: &str, happening: Happening<'_>, other: Happening<'_>) {
 
 #[test]
 fn a_command_trigger_loads_on_its_command() {
-    loads_once("command:wt", Happening::Command("wt"), Happening::Command("w"));
+    loads_once(
+        "command:wt",
+        Happening::Command("wt"),
+        Happening::Command("w"),
+    );
 }
 
 #[test]
@@ -123,7 +127,11 @@ fn a_row_trigger_loads_on_its_row_kind() {
 
 #[test]
 fn a_tool_trigger_loads_on_its_first_call() {
-    loads_once("tool:status", Happening::Tool("status"), Happening::Tool("stat"));
+    loads_once(
+        "tool:status",
+        Happening::Tool("status"),
+        Happening::Tool("stat"),
+    );
 }
 
 #[test]
@@ -215,12 +223,7 @@ fn a_plugin_with_no_trigger_is_a_library_that_get_loads() {
     assert!(l.start().is_empty());
     assert!(l.fire(&Happening::Command("lib")).is_empty());
     assert!(l.get("lib", "user"));
-    assert_eq!(
-        l.cause("lib"),
-        Some(&Cause::Get {
-            by: "user".into()
-        })
-    );
+    assert_eq!(l.cause("lib"), Some(&Cause::Get { by: "user".into() }));
     assert!(!l.get("lib", "user"), "already loading");
     l.done("lib");
     assert!(!l.get("lib", "other"), "already loaded");
@@ -283,7 +286,10 @@ fn lasting_calls_are_refused_while_a_lazy_plugin_loads() {
     for name in ["lazy", "lib"] {
         let err = l.lasting(name, "Theme:Register").unwrap_err().to_string();
         assert!(err.contains("h7/lazy_lasting"), "{err}");
-        assert!(err.contains(name) && err.contains("Theme:Register"), "{err}");
+        assert!(
+            err.contains(name) && err.contains("Theme:Register"),
+            "{err}"
+        );
         assert!(err.contains("eager = true"), "{err}");
     }
     // Not lasting: always fine.
