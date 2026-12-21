@@ -191,7 +191,9 @@ export function statusLine(app: App, columns: number, own?: Line): Line {
     ? [span("  "), span(app.serverStopped ? "h7-server stopped, waiting for it to start again…" : "reconnecting to h7-server…", T2)]
     : toast
       ? [span("  "), span(toast, T1)]
-      : [span("  "), ...(own ?? [span(modeName(app.session?.mode), ACCB)])]
+      : app.cursor
+        ? [span("  "), span("transcript", ACCB), span("  j k move · enter open · ? who drew it · esc back", T3)]
+        : [span("  "), ...(own ?? [span(modeName(app.session?.mode), ACCB)])]
   const keyed = [...app.segments.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
   const segments = keyed.filter(([k]) => !k.startsWith("~")).map(([, s]) => s.spans)
   const waiting = app.needYou()

@@ -25,6 +25,24 @@ export interface SegmentView extends View {
   surface: Extract<ViewSurface, { kind: "segment" }>
 }
 
+/** A decoration on a transcript row: its thread, row and place. */
+export interface DecorationView extends View {
+  surface: Extract<ViewSurface, { kind: "decoration" }>
+}
+
+/** A plugin's own row in a thread's transcript. */
+export interface RowView extends View {
+  surface: Extract<ViewSurface, { kind: "row" }>
+}
+
+/** What decorates one row: at most one `replace`, then the rest by place, each in view id order. */
+export interface RowDecorations {
+  replace?: DecorationView
+  below: DecorationView[]
+  label: DecorationView[]
+  gutter: DecorationView[]
+}
+
 /** The bars a segment can be in. */
 export const BARS = ["top", "status", "composer.left", "composer.right", "winbar"] as const
 export type Bar = (typeof BARS)[number]
@@ -162,6 +180,29 @@ export class Views {
 
   get size(): number {
     return this.views.size
+  }
+
+  /** The decorations on the rows of thread `sessionId`, by row id. A second `replace` on a row (the server sends one) draws below it. */
+  decorations(sessionId: string): Map<string, RowDecorations> {
+    const rows = new Map<string, RowDecorations>()
+    const found = [...this.views.values()].filter((v): v is DecorationView => v.surface.kind === "decoration" && v.surface.session_id === sessionId)
+    found.sort((a, b) => (a.view < b.view ? -1 : a.view > b.view ? 1 : 0))
+    for (const v of found) {
+      let row = rows.get(v.surface.row)
+      if (!row) rows.set(v.surface.row, (row = { below: [], label: [], gutter: [] }))
+      const place = v.surface.place
+      if (place === "replace" && !row.replace) row.replace = v
+      else if (place === "replace" || place === "below") row.below.push(v)
+      else if (place === "label") row.label.push(v)
+      else if (place === "gutter") row.gutter.push(v)
+    }
+    return rows
+  }
+
+  /** The custom rows of thread `sessionId`, in view id order. */
+  customRows(sessionId: string): RowView[] {
+    const found = [...this.views.values()].filter((v): v is RowView => v.surface.kind === "row" && v.surface.session_id === sessionId)
+    return found.sort((a, b) => (a.view < b.view ? -1 : a.view > b.view ? 1 : 0))
   }
 
   /** The segments in `bar`, in the order they are drawn. */

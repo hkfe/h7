@@ -16,8 +16,10 @@ import { type Line, type Style, graphemes, pluginStyle, span } from "../view/tex
 import { type ListView, adopt, move as moveList } from "../ui/list"
 import { type FormView, adoptForm, formKey, formPaste } from "../ui/form"
 import { type Tool, running, toolVerb } from "../view/tools"
-import { folds, type Item, markKind, Transcript } from "../view/transcript"
-import { Views } from "../view/store"
+import { folds, type Item, markKind, type Target, Transcript } from "../view/transcript"
+import { type View, Views } from "../view/store"
+import { customOf, viewsOn } from "../view/decorations"
+import { viewEvent } from "../view/node"
 import { GROUPS, filter, origin, parseCommand, query, renamed, toClaude } from "./menu"
 import { Picker, chatPicker } from "./picker"
 import { type ApprovalAnswer, approvalOptions } from "../ui/cards"
@@ -33,6 +35,7 @@ const HELP: [string, string][] = [
   ["shift+enter, ctrl+j", "new line"],
   ["up, down", "recall sent messages"],
   ["esc", "stop the turn"],
+  ["esc (idle, empty input)", "transcript mode: j, k move a cursor over the rows; enter opens the row (a plugin's card); ? says who drew it; esc leaves"],
   ["ctrl+c", "copy the selection, stop the turn, clear the input, or quit (twice)"],
   ["ctrl+r", "open another chat"],
   ["/", "commands"],
@@ -296,8 +299,16 @@ export class App {
   segments = new Map<string, Segment>()
   /** Segments for the top line's right end (`slot: "top"`), by key. */
   corner = new Map<string, Segment>()
-  /** Plugin views (protocol 8): the segments in the bars. */
+  /** Plugin views (protocol 8): the segments in the bars, the decorations and custom rows in the transcript. */
   views = new Views()
+  /**
+   * Transcript mode (Esc in an empty input, idle): the row the cursor is
+   * on. j/k or the arrows move it, Enter activates the row's decorations
+   * (or folds it), `?` says who drew it, ctrl+o opens its tool, Esc leaves.
+   */
+  cursor: Target | undefined
+  /** The cursor moved: the next frame scrolls it into view. */
+  revealCursor = false
   /** Panels from plugins, by key. */
   panels = new Map<string, Panel>()
   context = { used: 0, window: 0 }
@@ -1548,6 +1559,7 @@ export class App {
     this.agentNext.clear()
     this.agentHeld.clear()
     this.viewing = undefined
+    this.cursor = undefined
     this.transcript = this.newTranscript(session.cwd || this.cwd)
     this.recent = []
     this.recentSelected = undefined
@@ -2749,6 +2761,7 @@ export class App {
       if (this.held && typing && key.name === "enter") return
       return card.kind === "approval" ? this.approvalKey(key, card) : this.questionKey(key, card.questions)
     }
+    if (this.cursor && this.editing === undefined && this.transcriptKey(key)) return
     // Just back after a card or a popup: Enter waits here too, so the `/`
     // or `@` list or a recent chat does not take a second press.
     if (this.held && key.name === "enter" && !key.shift && !key.alt) return
@@ -2998,7 +3011,11 @@ export class App {
     } else if (key.name === "escape" && this.editing !== undefined) this.endEdit()
     // Idle, Esc still goes to the server: it cancels a wait to resume
     // after a usage limit ("esc cancels"), which the TUI cannot see.
-    else if (key.name === "escape" && this.session) this.interrupt()
+    else if (key.name === "escape" && this.session) {
+      this.interrupt()
+      // Idle with nothing typed: transcript mode.
+      if (!this.session.busy && this.composer.isEmpty()) this.enterTranscript()
+    }
     else if (c !== undefined && !key.ctrl && !key.alt) {
       this.composer.insert(c)
       this.typed()
@@ -3373,7 +3390,9 @@ export class App {
   /** `openTool` in the chat of `agent`, the main one when it is undefined: not the one in view. */
   private openToolIn(index: number | undefined, agent: string | undefined) {
     const transcript = agent !== undefined ? this.agentTranscript(agent) : this.transcript
-    const at = index ?? transcript.items.findLastIndex((item) => item.kind === "tool")
+    // In transcript mode, the row under the cursor: the real one, whatever a plugin drew over it.
+    const focused = agent === undefined && this.cursor && "item" in this.cursor && this.cursor.item >= 0 ? this.cursor.item : undefined
+    const at = index ?? focused ?? transcript.items.findLastIndex((item) => item.kind === "tool")
     const item = transcript.items[at]
     if (item?.kind !== "tool") return this.showToast("No tool to show yet")
     const id = item.tool.id
@@ -3451,11 +3470,101 @@ export class App {
    * other row folds or unfolds the item.
    */
   click(index: number, seeAll = false) {
+    // A plugin's own row: nothing of H7's to fold.
+    if (Number.isNaN(index)) return
     // The chat the screen draws: a window too small for a subagent's view draws the main one.
     const agent = this.agentShown()
     const items = (agent !== undefined ? this.agentTranscript(agent) : this.transcript).items
     if (seeAll && items[index]?.kind === "tool") return this.openToolIn(index, agent)
+    // A decorated row: its decorations hear it; a replaced one has nothing of H7's to fold.
+    if (agent === undefined && index >= 0) {
+      const views = this.rowViews(index)
+      for (const view of views) this.activateView(view)
+      const first = views[0]?.surface
+      if (first?.kind === "decoration" && first.place === "replace") return
+    }
     this.toggle(index)
+  }
+
+  /** The decoration views on item `index` of the main chat: the replace first. */
+  rowViews(index: number): View[] {
+    return viewsOn(this.views, this.session?.session_id, this.transcript.entryIds()[index])
+  }
+
+  /** What transcript mode's cursor can be on now. */
+  targets(): Target[] {
+    return this.transcript.targets(customOf(this.views, this.session?.session_id), (i) => this.isExpanded(i))
+  }
+
+  /** Esc in an empty input, idle: transcript mode, the cursor on the last row. */
+  private enterTranscript() {
+    const targets = this.targets()
+    if (targets.length === 0) return
+    this.cursor = targets[targets.length - 1]
+    this.revealCursor = true
+    this.changed()
+  }
+
+  /** A key in transcript mode. False if it is not one: the mode ends, and the key goes on as usual (typing types). */
+  private transcriptKey(key: Key): boolean {
+    const targets = this.targets()
+    const cursor = this.cursor
+    if (!cursor || targets.length === 0) {
+      this.cursor = undefined
+      return false
+    }
+    const same = (t: Target) => ("item" in t && "item" in cursor ? t.item === cursor.item : "custom" in t && "custom" in cursor && t.custom === cursor.custom)
+    let at = targets.findIndex(same)
+    if (at < 0) at = targets.length - 1
+    const c = key.name === "char" && !key.ctrl && !key.alt ? key.char : undefined
+    if (key.name === "up" || c === "k") at = Math.max(0, at - 1)
+    else if (key.name === "down" || c === "j") at = Math.min(targets.length - 1, at + 1)
+    else if (key.name === "home" || c === "g") at = 0
+    else if (key.name === "end" || c === "G") at = targets.length - 1
+    else if (key.name === "escape") {
+      this.cursor = undefined
+      this.changed()
+      return true
+    } else if (key.name === "enter" && !key.shift && !key.alt) {
+      this.activateTarget(targets[at]!)
+      return true
+    } else if (c === "?") {
+      this.whoDrew(targets[at]!)
+      return true
+    } else {
+      this.cursor = undefined
+      this.changed()
+      return false
+    }
+    this.cursor = targets[at]
+    this.revealCursor = true
+    this.changed()
+    return true
+  }
+
+  /** Enter in transcript mode: the row's decorations hear it (`OnActivate`); a row with none folds or unfolds. */
+  private activateTarget(target: Target) {
+    if ("custom" in target) {
+      const view = this.views.get(target.custom)
+      if (view) this.activateView(view)
+      return
+    }
+    const views = target.item >= 0 ? this.rowViews(target.item) : []
+    if (views.length === 0) return this.toggle(target.item)
+    for (const view of views) this.activateView(view)
+  }
+
+  private activateView(view: View) {
+    this.server.request(viewEvent(view.view, view.rev, [], "activate")).catch(() => {})
+  }
+
+  /** `?` in transcript mode: which plugin drew the row, if one replaced it. */
+  private whoDrew(target: Target) {
+    const plugin = (view: string) => view.slice(0, Math.max(0, view.indexOf("/")))
+    if ("custom" in target) return this.showToast(`A row of the ${plugin(target.custom)} plugin`)
+    const replace = target.item >= 0 ? this.rowViews(target.item).find((v) => v.surface.kind === "decoration" && v.surface.place === "replace") : undefined
+    if (!replace) return this.showToast("H7 drew this row")
+    this.showToast(`Drawn by the ${plugin(replace.view)} plugin; ctrl+o shows the real row`)
   }
 
   /** The subagent whose chat the screen draws: none in a window too small for its view, which draws the main chat. */

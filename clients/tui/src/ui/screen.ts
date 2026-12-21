@@ -33,6 +33,7 @@ import { homeScreen } from "./home"
 import { MENU_ROWS, mentionRows, menuRows } from "./menu"
 import { pickerBox } from "./picker"
 import { toolVerb } from "../view/tools"
+import { customOf, decorOf } from "../view/decorations"
 
 export interface Screen {
   columns: number
@@ -256,11 +257,23 @@ function chatRows(app: App, w: number, height: number, now: number): { chat: Lin
     now,
     // The tool call an approval is about; by name only when the CLI did not say which.
     waiting: (tool) => app.cards.some((card) => card.kind === "approval" && (card.toolUseId ? card.toolUseId === tool.id : card.tool === tool.name)),
+    // Plugin views on the rows (protocol 8), and transcript mode's cursor.
+    decor: decorOf(app.views, app.session?.session_id, { now, presets: app.motion.presets }),
+    custom: customOf(app.views, app.session?.session_id, { now, presets: app.motion.presets }),
+    ...(app.cursor ? { focus: app.cursor, hints: true } : {}),
   })
   // A row to spare under the last line, so it never touches the input.
   const lines: Line[] = [[], ...all.lines, []]
   const owners: (number | undefined)[] = [undefined, ...all.owners, undefined]
-  const top = app.scroll.window(lines.length, height, app.transcript.changes, w)
+  let top = app.scroll.window(lines.length, height, app.transcript.changes, w)
+  // The cursor just moved: its row comes into view.
+  if (app.revealCursor && all.focusAt !== undefined) {
+    app.revealCursor = false
+    const at = all.focusAt + 1
+    if (at < top) app.scroll.by(at - top)
+    else if (at >= top + height) app.scroll.by(at - top - height + 1)
+    top = app.scroll.window(lines.length, height, app.transcript.changes, w)
+  }
   const chat: Line[] = []
   const shown: (number | undefined)[] = []
   for (let i = 0; i < height; i++) {
