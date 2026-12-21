@@ -197,6 +197,15 @@ class SemverTest(Base):
         self.head.good("hello", "one")
         self.assertIn("hello: semver: version one is not semver", self.problems("hello")[0])
 
+    def test_an_unparsable_base_version_fails_closed(self):
+        # Without a base the bump rules (a new powerful service needs a
+        # major bump) cannot be checked, so the gate does not pass.
+        self.base.good("hello", "old")
+        self.head.good("hello", "1.0.1", 'exec = { version = "^1.0" }')
+        problems = self.problems("hello")
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("hello: semver: the base version old is not semver", problems[0])
+
     def test_the_changelog_needs_the_version(self):
         self.base.good("hello", "1.0.0")
         self.head.good("hello", "1.0.1")

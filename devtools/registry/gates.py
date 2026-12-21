@@ -233,8 +233,9 @@ def semver_problems(manifest: dict, before: dict | None, strong: set[str]) -> li
         return []
     try:
         base = semver.Version.parse(str(before.get("version", "")))
-    except semver.SemverError:
-        return []
+    except semver.SemverError as e:
+        # Fail closed: without a base the bump rules cannot be checked.
+        return [f"semver: the base version {before.get('version')} is not semver ({e}), so the bump cannot be checked"]
     if head.precedence(base) <= 0:
         return [f"semver: version {text} is not above {before.get('version')}"]
     old, new = services(before), services(manifest)

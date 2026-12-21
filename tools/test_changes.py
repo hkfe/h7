@@ -13,8 +13,8 @@ changes = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(changes)
 
 
-def runs(files, event="pull_request", labels=(), ref="", defaults=()):
-    result = changes.plan(event, files, labels, ref, defaults)
+def runs(files, event="pull_request", labels=(), ref="", defaults=(), read_by_rust=()):
+    result = changes.plan(event, files, labels, ref, defaults, read_by_rust)
     return {key for key in changes.KEYS if result[key]}
 
 
@@ -54,7 +54,7 @@ class PlanTest(unittest.TestCase):
     def test_a_plugin_only_change_runs_only_the_publish_gates(self):
         # Spec 14.1: plugins/** is gated by plugins.yml (and the registry
         # checks), not by the Rust, TUI and e2e jobs.
-        only = runs(["plugins/discord/init.luau", "plugins/discord/README.md"], defaults=["chats"])
+        only = runs(["plugins/celebrate/init.luau", "plugins/celebrate/README.md"], defaults=["chats"], read_by_rust=["discord"])
         self.assertEqual(only, {"plugins", "index"})
         for key in ("rust", "tui", "e2e", "qa", "snap", "luau"):
             self.assertNotIn(key, only, key)
@@ -65,10 +65,27 @@ class PlanTest(unittest.TestCase):
 
     def test_what_the_server_embeds_runs_the_registry_test_snap_and_qa(self):
         # build.rs embeds registry.toml's default plugins: a change to one,
-        # or to the list, changes the server (not Rust, TUI or e2e).
+        # or to the list, changes the server and its Rust tests (not TUI or e2e).
         for path in ("plugins/registry.toml", "plugins/chats/init.luau"):
-            self.assertEqual(runs([path], defaults=["chats"]), {"plugins", "index", "luau", "snap", "qa"}, path)
+            self.assertEqual(runs([path], defaults=["chats"]), {"plugins", "index", "rust", "luau", "snap", "qa"}, path)
         self.assertEqual(runs(["plugins/celebrate/init.luau"], defaults=["chats"]), {"plugins", "index"})
+
+    def test_a_plugin_rust_tests_read_runs_rust(self):
+        # h7-lua's isolation.rs include_str!s plugins/discord; h7-server's
+        # tests/dispatch.rs loads plugins/dispatch.
+        for name in ("discord", "dispatch", "models"):
+            got = runs([f"plugins/{name}/init.luau"], read_by_rust=["discord", "dispatch", "models"])
+            self.assertEqual(got, {"plugins", "index", "rust"}, name)
+        self.assertNotIn("rust", runs(["plugins/celebrate/init.luau"], read_by_rust=["discord"]))
+
+    def test_the_repo_lists_the_plugins_rust_tests_read(self):
+        read = changes.rust_plugins(ROOT)
+        for name in ("discord", "dispatch", "models"):
+            self.assertIn(name, read)
+        # docs/plugins/contract.md is not a plugin.
+        self.assertNotIn("contract", read)
+        self.assertNotIn("celebrate", read)
+        self.assertEqual(changes.rust_plugins(ROOT / "no-such-dir"), [])
 
     def test_the_repo_lists_its_default_plugins(self):
         defaults = changes.default_plugins(ROOT)

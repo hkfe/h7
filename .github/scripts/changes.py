@@ -26,7 +26,10 @@ pull request changes, so a full run without a list of files has none; a
 change to the gates themselves runs them on their fixture plugin. The
 server embeds the default plugins (`default = true` in
 plugins/registry.toml, read with --root), so a change to one, or to
-registry.toml, also runs `luau`, `snap` and `qa`.
+registry.toml, also runs `luau`, `snap` and `qa`. The Rust tests build the
+server and read some plugins' files (include_str!, plugin folders), so a
+change to a default plugin, to registry.toml or to a plugin a Rust file
+under server/ names (`plugins/<name>`) also runs `rust`.
 
 The rules are below (GROUPS); CONTRIBUTING.md ("CI") has the same table
 for people.
@@ -35,6 +38,7 @@ for people.
 import argparse
 import json
 import os
+import re
 import sys
 import tomllib
 from fnmatch import fnmatchcase
@@ -75,7 +79,8 @@ GROUPS = {
     # The server reads tools/h7pkg (pkg.rs) and embeds
     # tools/plugin-toolchain* (toolchain.rs) and its tests read
     # .gitattributes, and h7-protocol checks the TUI's generated
-    # protocol.ts. Plugins are not here: their gates are `plugins`.
+    # protocol.ts. Plugins are not here: their gates are `plugins`, and
+    # plan() adds the ones the server embeds or its tests read.
     "rust": RUST_INPUTS
     + [
         "tools/h7pkg/*",
@@ -269,15 +274,34 @@ def default_plugins(root):
     return sorted(name for name, entry in entries.items() if isinstance(entry, dict) and entry.get("default") is True)
 
 
-def plan(event, files, labels, ref="", defaults=()):
+PLUGIN_REF = re.compile(r"plugins/([A-Za-z0-9_-]+)")
+
+
+def rust_plugins(root):
+    """The plugins a Rust file under server/ in `root` names as
+    `plugins/<name>` (its tests read their files), that exist in plugins/."""
+    root = Path(root)
+    plugins = root / "plugins"
+    names = set()
+    for path in (root / "server").rglob("*.rs"):
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        names.update(PLUGIN_REF.findall(text))
+    return sorted(name for name in names if (plugins / name).is_dir())
+
+
+def plan(event, files, labels, ref="", defaults=(), read_by_rust=()):
     """The plan: {key: bool} for KEYS plus `full`. `defaults` are the
-    default plugins' names."""
+    default plugins' names; `read_by_rust` the plugins Rust tests read."""
     labels = set(labels)
     full = event in FULL_EVENTS or "ci:full" in labels or len(files) >= MAX_FILES
     seeded = ["plugins/registry.toml"] + [f"plugins/{name}/*" for name in defaults]
+    read = seeded + [f"plugins/{name}/*" for name in read_by_rust]
     result = {}
     for key in ["rust", "tui", "e2e", "qa", "snap", "python", "index", "luau", "actionlint"]:
-        paths = GROUPS[key] + (seeded if key in SEEDED_KEYS else [])
+        paths = GROUPS[key] + (seeded if key in SEEDED_KEYS else []) + (read if key == "rust" else [])
         result[key] = full or any(matches(f, CI_ITSELF) or matches(f, paths) for f in files)
     # Per changed plugin: nothing to gate without a changed plugin path.
     result["plugins"] = any(matches(f, GROUPS["plugins"]) for f in files)
@@ -351,7 +375,9 @@ def main(argv=None):
 
     if args.command == "plan":
         files = read_lines(args.files)
-        result = plan(args.event, files, read_lines(args.labels), args.ref, default_plugins(args.root))
+        result = plan(
+            args.event, files, read_lines(args.labels), args.ref, default_plugins(args.root), rust_plugins(args.root)
+        )
         for key in KEYS + ["full"]:
             print(f"{key}={'true' if result[key] else 'false'}")
         step_summary = os.environ.get("GITHUB_STEP_SUMMARY")

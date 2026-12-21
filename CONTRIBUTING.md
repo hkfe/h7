@@ -273,7 +273,8 @@ cancelled one fails it.
 | `protocol/rust/` | rust, e2e, qa, snap, tui |
 | `clients/tui/` | tui, e2e, snap (`clients/tui/src/protocol.ts`: rust too) |
 | `plugins/` | plugins (the publish gates, `plugins.yml`, for each changed plugin), index |
-| `plugins/registry.toml`, a default plugin's folder (the server embeds them) | luau, snap, qa too |
+| `plugins/registry.toml`, a default plugin's folder (the server embeds them) | rust, luau, snap, qa too |
+| a plugin's folder that a Rust file under `server/` names as `plugins/<name>` (its tests read it) | rust too |
 | `plugin-registry/` (the frozen v1 indexes) | index |
 | `devtools/registry/` | python, index |
 | `devtools/registry/gates.py`, `devtools/registry/fixture/`, `plugins.yml` | plugins too (on the fixture plugin) |
