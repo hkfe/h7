@@ -27,6 +27,10 @@ it("offers allow, always for each scope the server keeps, and deny", () => {
   const all = approvalOptions(ask("a", { always: "cargo test", always_scopes: ["global", "folder", "session"] }) as Extract<Event, { kind: "approval_needed" }>)
   expect(all.map((o) => o.scope ?? o.answer)).toEqual(["allow", "session", "folder", "global", "deny"])
   expect(all[2]!.label).toBe("Always allow cargo test in this folder")
+  expect(all[2]!).toMatchObject({ rule: "cargo test", where: "in this folder" })
+  const hidden = approvalOptions(ask("a", { always: "a\u202eb" }) as Extract<Event, { kind: "approval_needed" }>)
+  expect(hidden[1]!.label).toBe("Always allow a\\u202Eb for this chat")
+  expect(hidden[1]!.rule).toBe("a\u202eb")
 })
 
 it("lays out every field of the input, whole", () => {

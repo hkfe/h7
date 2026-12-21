@@ -26,6 +26,7 @@ import {
   pendingAsks,
   type QuestionEvent,
   questionAnswers,
+  shown,
   visible,
 } from "./asks"
 import { type Controls, TIMING } from "./state"
@@ -36,6 +37,15 @@ export function Visible(props: { text: string }) {
     <For each={visible(props.text)}>
       {(seg) => (seg.code ? <span class="ctl-esc" title="An invisible character, shown by its code">{seg.text}</span> : seg.text)}
     </For>
+  )
+}
+
+/** Text from the server in its own bidi run, invisible characters by their code: nothing in it reorders what is around it. */
+export function Isolated(props: { text: string }) {
+  return (
+    <bdi>
+      <Visible text={props.text} />
+    </bdi>
   )
 }
 
@@ -169,12 +179,16 @@ function ApprovalCard(props: { ask: ApprovalEvent; controls: Controls; place: st
   })
 
   return (
-    <section class="ctl-card" role="group" aria-label={`Approval: ${askTitle(props.ask.tool)}`} data-request={props.ask.request_id}>
+    <section class="ctl-card" role="group" aria-label={`Approval: ${shown(askTitle(props.ask.tool))}`} data-request={props.ask.request_id}>
       <header class="ctl-card-head">
         <div>
-          <h3 class="ctl-card-title">{askTitle(props.ask.tool)}</h3>
+          <h3 class="ctl-card-title">
+            <Isolated text={askTitle(props.ask.tool)} />
+          </h3>
           <div class="ctl-card-sub">
-            <code class="ctl-tool">{props.ask.tool}</code>
+            <code class="ctl-tool">
+              <Isolated text={props.ask.tool} />
+            </code>
             <Who agent={props.ask.agent_id} controls={controls} />
           </div>
         </div>
@@ -197,8 +211,17 @@ function ApprovalCard(props: { ask: ApprovalEvent; controls: Controls; place: st
               class="ctl-btn"
               classList={{ "ctl-primary": i === 0, "ctl-deny": option().answer === "deny" }}
               onClick={() => choose(option())}
+              aria-label={option().label}
             >
-              <span>{option().label}</span>
+              <Show when={option().rule !== undefined} fallback={<span>{option().label}</span>}>
+                <span>
+                  Always allow{" "}
+                  <code class="ctl-rule">
+                    <Isolated text={option().rule!} />
+                  </code>{" "}
+                  {option().where}
+                </span>
+              </Show>
               <kbd>{i + 1}</kbd>
             </button>
           )}

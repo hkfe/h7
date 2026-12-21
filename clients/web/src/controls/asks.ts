@@ -48,9 +48,13 @@ export function agentsOf(events: readonly Event[]): Map<string, Agent> {
 export type Answer = "allow" | "always" | "deny"
 
 export interface ApprovalOption {
+  /** The whole label as plain text, invisible characters by their code (safe for attributes). */
   label: string
   answer: Answer
   scope?: ApproveScope
+  /** For "always": the rule as the server sent it, and where it is kept. The button draws the rule through `visible`, isolated. */
+  rule?: string
+  where?: string
 }
 
 const WHERE: Record<ApproveScope, string> = { session: "for this chat", folder: "in this folder", global: "everywhere" }
@@ -65,7 +69,13 @@ export function approvalOptions(ask: ApprovalEvent): ApprovalOption[] {
   const always = ask.always
     ? (["session", "folder", "global"] as const)
         .filter((s) => scopes.includes(s))
-        .map((scope) => ({ label: `Always allow ${ask.always} ${WHERE[scope]}`, answer: "always" as const, scope }))
+        .map((scope) => ({
+          label: `Always allow ${shown(ask.always!)} ${WHERE[scope]}`,
+          answer: "always" as const,
+          scope,
+          rule: ask.always!,
+          where: WHERE[scope],
+        }))
     : []
   return [{ label: "Allow", answer: "allow" }, ...always, { label: "Deny", answer: "deny" }]
 }
@@ -146,6 +156,13 @@ export function visible(text: string): Segment[] {
   }
   if (run) out.push({ text: run })
   return out
+}
+
+/** `text` as plain text with every invisible character written as its code, for attributes and labels. */
+export function shown(text: string): string {
+  return visible(text)
+    .map((seg) => seg.text)
+    .join("")
 }
 
 /** The answers a question card sends: question text to the chosen labels (or what was typed). */

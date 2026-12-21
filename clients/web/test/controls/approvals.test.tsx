@@ -86,6 +86,26 @@ it("shows characters that draw as nothing by their code", async () => {
   expect(inputBox()!.querySelectorAll(".ctl-esc").length).toBe(2)
 })
 
+it("shows a bidi override in the always rule and the tool name by its code, isolated", async () => {
+  const rule = "rm -rf /\u202e*.txt"
+  await asking([approval({ command: "x" }, { tool: "Ba\u202esh", always: rule, always_scopes: ["global"] })])
+  const always = button(card()!, "Always allow")
+  // No raw override anywhere in the button: the rule is drawn through Visible inside a <bdi>.
+  expect(always.textContent).not.toContain("\u202e")
+  expect(always.textContent).toContain("\\u202E")
+  expect(always.textContent).toContain("everywhere")
+  expect(always.querySelectorAll("bdi .ctl-esc").length).toBe(1)
+  expect(always.getAttribute("aria-label")).toBe("Always allow rm -rf /\\u202E*.txt everywhere")
+  // The tool name and the title that uses it, likewise.
+  const tool = card()!.querySelector(".ctl-tool")!
+  expect(tool.textContent).not.toContain("\u202e")
+  expect(tool.querySelectorAll("bdi .ctl-esc").length).toBe(1)
+  const title = card()!.querySelector(".ctl-card-title")!
+  expect(title.textContent).toBe("Use Ba\\u202Esh")
+  expect(card()!.getAttribute("aria-label")).not.toContain("\u202e")
+  expect(card()!.textContent).not.toContain("\u202e")
+})
+
 it("says when the server had to shorten the input", async () => {
   await asking([approval({ command: "x".repeat(10) }, { cut: true })])
   expect(card()!.querySelector("[role=note]")!.textContent).toContain("too large")
