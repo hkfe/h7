@@ -24,6 +24,20 @@ export function pendingAsks(events: readonly Event[], answered: ReadonlySet<stri
   return [...open.values()].filter((ask) => !answered.has(ask.request_id))
 }
 
+/**
+ * Whether a turn runs: the last `status` event says, as the TUI reads it.
+ * The session record is only the snapshot from `session.open` (a live
+ * `session_updated` shares the seq of the event before it, so the store
+ * keeps the old record), so it is the answer only before any status.
+ */
+export function busyNow(events: readonly Event[], opened: boolean): boolean {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const event = events[i]!
+    if (event.kind === "status") return event.busy
+  }
+  return opened
+}
+
 /** The agents the thread has seen, by id (who asks, for a subagent's ask). */
 export function agentsOf(events: readonly Event[]): Map<string, Agent> {
   const agents = new Map<string, Agent>()
@@ -106,8 +120,14 @@ export function inputParts(input: unknown): InputPart[] {
   return [{ key: "", text: inputJson(input), raw: false }]
 }
 
-/** Characters that draw as nothing or reorder what follows: C0/C1 controls (not tab or newline), zero widths, bidi controls, BOM. */
-const INVISIBLE = /[\u0000-\u0008\u000b-\u000c\u000e-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb]/
+/**
+ * Characters that draw as nothing or reorder what follows: every control
+ * (Cc, carriage return included) but tab and newline, every format
+ * character (Cf: zero widths, bidi controls, BOM, tag characters) and
+ * every default-ignorable one (variation selectors, Hangul fillers,
+ * U+034F, U+17B4/5, ...).
+ */
+const INVISIBLE = /(?![\t\n])[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]/u
 
 /** A piece of text: as it is, or a character shown as its code (`\u202E`). */
 export type Segment = { text: string; code?: false } | { text: string; code: true }
@@ -120,7 +140,8 @@ export function visible(text: string): Segment[] {
     if (INVISIBLE.test(ch)) {
       if (run) out.push({ text: run })
       run = ""
-      out.push({ text: `\\u${ch.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}`, code: true })
+      const code = ch.codePointAt(0)!.toString(16).toUpperCase()
+      out.push({ text: code.length > 4 ? `\\u{${code}}` : `\\u${code.padStart(4, "0")}`, code: true })
     } else run += ch
   }
   if (run) out.push({ text: run })

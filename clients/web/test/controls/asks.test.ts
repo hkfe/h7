@@ -1,7 +1,7 @@
 import { expect, it } from "vitest"
 
 import type { Event } from "../../src/protocol"
-import { approvalOptions, inputJson, inputParts, pendingAsks, questionAnswers, visible } from "../../src/controls/asks"
+import { approvalOptions, busyNow, inputJson, inputParts, pendingAsks, questionAnswers, visible } from "../../src/controls/asks"
 
 const ask = (id: string, extra: object = {}): Event => ({ kind: "approval_needed", request_id: id, tool: "Bash", input: { command: "ls" }, ...extra })
 
@@ -57,6 +57,33 @@ it("shows invisible characters by their code", () => {
   ])
   // Nothing of the rest is lost.
   expect(segs.filter((s) => !s.code).map((s) => s.text).join("")).toBe("ls txt.exe\tend\n")
+})
+
+it("shows every control, format and default-ignorable character by its code", () => {
+  const hidden = [
+    0x0d, // carriage return: can redraw a line over itself
+    0x00, 0x1b, 0x7f, 0x85, // other controls
+    0x034f, 0x115f, 0x1160, 0x17b4, 0x17b5, 0x3164, 0xffa0, // ignorables that draw as nothing
+    0xfe0f, 0xe0100, // variation selectors
+    0xe0001, 0xe0041, 0xe007f, // tag characters
+    0x00ad, 0x061c, 0x180e, 0x200b, 0x200d, 0x2060, 0x2066, 0x202e, 0xfeff, 0xfff9, // format characters
+  ]
+  for (const cp of hidden) {
+    const ch = String.fromCodePoint(cp)
+    const segs = visible(`a${ch}b`)
+    const hex = cp.toString(16).toUpperCase()
+    expect(segs, `U+${hex}`).toEqual([{ text: "a" }, { text: hex.length > 4 ? `\\u{${hex}}` : `\\u${hex.padStart(4, "0")}`, code: true }, { text: "b" }])
+  }
+  // Tab, newline and ordinary text, accents and emoji stay as they are.
+  for (const text of ["a\tb\nc", "café", "日本語", "x \u00e9 y", "\u{1F600}"]) expect(visible(text)).toEqual([{ text }])
+})
+
+it("reads whether a turn runs from the last status event", () => {
+  const status = (busy: boolean) => ({ kind: "status", mode: "default", busy }) as const
+  expect(busyNow([], true)).toBe(true)
+  expect(busyNow([], false)).toBe(false)
+  expect(busyNow([status(true), { kind: "text", text: "x" }], false)).toBe(true)
+  expect(busyNow([status(true), status(false)], true)).toBe(false)
 })
 
 it("answers each question with its chosen labels, then what was typed", () => {

@@ -129,20 +129,40 @@
 
 /* The dock and its cards */
 
+/* The dock takes at most part of the window, so the transcript keeps room;
+   a long card scrolls its body, and its title and buttons stay in view. */
 .ctl-dock {
   display: flex;
   flex-direction: column;
+  max-height: min(60vh, 640px);
+  min-height: 0;
 }
 
 .ctl-card {
   display: flex;
   flex-direction: column;
+  flex: 0 1 auto;
+  min-height: 0;
   gap: 14px;
   margin: 0;
   padding: 16px 18px 18px;
   border: 1px solid var(--h7-accent-deep);
   border-radius: 12px;
   background: var(--h7-surface);
+}
+
+.ctl-card-head,
+.ctl-card > .ctl-actions {
+  flex: none;
+}
+
+.ctl-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
 }
 
 .ctl-card-head {

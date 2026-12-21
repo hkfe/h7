@@ -141,6 +141,33 @@ it("takes no keys while a text field has the focus, or just after it shows", asy
   await until(() => sent(app!.mock, "session.approve").length === 1)
 })
 
+it("stops a running turn once when the main agent's ask is denied", async () => {
+  // The session record from session.open says idle; the status event says a turn runs.
+  const id = await asking([{ kind: "status", mode: "default", busy: true }, approval({ command: "rm -rf /" })])
+  expect(app!.core.thread()!.session.busy).toBe(false)
+  key("n")
+  await until(() => sent(app!.mock, "session.interrupt").length === 1)
+  expect(sent(app!.mock, "session.approve")[0]).toMatchObject({ request_id: "r1", decision: "deny" })
+  expect(sent(app!.mock, "session.interrupt")[0]).toMatchObject({ session_id: id })
+  await new Promise((r) => setTimeout(r, 50))
+  expect(sent(app!.mock, "session.interrupt")).toHaveLength(1)
+})
+
+it("does not stop the turn when a subagent's ask is denied, or when no turn runs", async () => {
+  await asking([{ kind: "status", mode: "default", busy: true }, approval({ command: "a" }, { agent_id: "ag1" }), approval({ command: "b" }, { request_id: "r2" })])
+  key("n")
+  await until(() => sent(app!.mock, "session.approve").length === 1)
+  await until(() => card()?.getAttribute("data-request") === "r2")
+  expect(sent(app!.mock, "session.interrupt")).toHaveLength(0)
+  await app!.close()
+  app = undefined
+  await asking([{ kind: "status", mode: "default", busy: false }, approval({ command: "c" })])
+  key("n")
+  await until(() => sent(app!.mock, "session.approve").length === 1)
+  await new Promise((r) => setTimeout(r, 50))
+  expect(sent(app!.mock, "session.interrupt")).toHaveLength(0)
+})
+
 it("shows queued asks one at a time, with how many wait", async () => {
   await asking([approval({ command: "a" }), approval({ command: "b" }, { request_id: "r2" })])
   // The mock waits for the first answer before it plays the second.
@@ -186,6 +213,27 @@ it("asks a question and sends the answers", async () => {
   submit.click()
   await until(() => sent(app!.mock, "session.answer").length === 1)
   expect(sent(app!.mock, "session.answer")[0]).toMatchObject({ request_id: "q1", answers: { "Which database?": "SQLite", "Which extras?": "Auth, Billing" } })
+})
+
+it("keeps the buttons of a long card outside its scrolling body", async () => {
+  const many = Array.from({ length: 12 }, (_, i) => ({
+    question: `Question ${i}?`,
+    header: "",
+    multi_select: false,
+    options: [{ label: "Yes", description: "a long description ".repeat(20) }, { label: "No", description: "" }],
+  }))
+  await asking([{ kind: "question", request_id: "q1", questions: many }])
+  const form = card()!
+  const body = form.querySelector(":scope > .ctl-card-body")!
+  expect(body.querySelectorAll("fieldset")).toHaveLength(12)
+  expect(form.querySelector(":scope > .ctl-actions")!.textContent).toContain("Answer")
+  expect(body.querySelector(".ctl-actions")).toBeNull()
+  // The same for an approval card: its input in the body, its buttons below.
+  await app!.close()
+  app = undefined
+  await asking([approval({ command: "x" })])
+  expect(card()!.querySelector(":scope > .ctl-card-body [data-testid=tool-input]")).not.toBeNull()
+  expect(card()!.querySelector(":scope > .ctl-actions")!.textContent).toContain("Allow")
 })
 
 it("dismisses a question with Esc", async () => {

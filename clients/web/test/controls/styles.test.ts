@@ -61,3 +61,13 @@ it("scrolls a long input inside its box, and wraps its lines", () => {
   expect(text.body).toMatch(/white-space\s*:\s*pre-wrap/)
   expect(text.body).toMatch(/overflow-wrap\s*:\s*anywhere/)
 })
+
+it("caps the dock and scrolls a long card's body, its title and buttons kept in view", () => {
+  const find = (selector: string) => rules().filter((r) => r.selector.split(/\s*,\s*/).includes(selector)).map((r) => r.body).join("\n")
+  expect(find(".ctl-dock")).toMatch(/max-height\s*:/)
+  expect(find(".ctl-dock")).toMatch(/min-height\s*:\s*0/)
+  expect(find(".ctl-card")).toMatch(/min-height\s*:\s*0/)
+  expect(find(".ctl-card-body")).toMatch(/overflow\s*:\s*auto/)
+  expect(find(".ctl-card-body")).toMatch(/min-height\s*:\s*0/)
+  for (const fixed of [".ctl-card-head", ".ctl-card > .ctl-actions"]) expect(find(fixed)).toMatch(/flex\s*:\s*none/)
+})

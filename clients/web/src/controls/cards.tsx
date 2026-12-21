@@ -20,6 +20,7 @@ import {
   approvalOptions,
   type Ask,
   askTitle,
+  busyNow,
   inputJson,
   inputParts,
   pendingAsks,
@@ -127,7 +128,8 @@ function ApprovalCard(props: { ask: ApprovalEvent; controls: Controls; place: st
     const ask = props.ask
     const core = controls.core
     const decision: Decision = option.answer
-    const busy = core.thread()?.session.busy ?? false
+    const thread = core.thread()
+    const busy = thread ? busyNow(thread.events, thread.session.busy) : false
     void controls
       .answer(ask.request_id, (session_id) =>
         core.request({
@@ -178,13 +180,15 @@ function ApprovalCard(props: { ask: ApprovalEvent; controls: Controls; place: st
         </div>
         <span class="ctl-place">{props.place}</span>
       </header>
-      <Show when={props.ask.cut}>
-        <p class="ctl-cut" role="note">
-          This input was too large to send to the page whole, so it is shortened here. Claude gets the whole input if you allow
-          it.
-        </p>
-      </Show>
-      <InputView input={props.ask.input} />
+      <div class="ctl-card-body">
+        <Show when={props.ask.cut}>
+          <p class="ctl-cut" role="note">
+            This input was too large to send to the page whole, so it is shortened here. Claude gets the whole input if you allow
+            it.
+          </p>
+        </Show>
+        <InputView input={props.ask.input} />
+      </div>
       <div class="ctl-actions">
         <Index each={options()}>
           {(option, i) => (
@@ -270,50 +274,52 @@ function QuestionCard(props: { ask: QuestionEvent; controls: Controls; place: st
         </div>
         <span class="ctl-place">{props.place}</span>
       </header>
-      <Index each={questions()}>
-        {(q, qi) => (
-          <fieldset class="ctl-question">
-            <legend>
-              <Show when={q().header}>
-                <span class="ctl-chip">{q().header}</span>
+      <div class="ctl-card-body">
+        <Index each={questions()}>
+          {(q, qi) => (
+            <fieldset class="ctl-question">
+              <legend>
+                <Show when={q().header}>
+                  <span class="ctl-chip">{q().header}</span>
+                </Show>
+                <span class="ctl-q">{q().question}</span>
+              </legend>
+              <Index each={q().options}>
+                {(option, oi) => (
+                  <label class="ctl-option">
+                    <input
+                      type={q().multi_select ? "checkbox" : "radio"}
+                      name={`${props.ask.request_id}-${qi}`}
+                      checked={chosen()[qi]?.includes(oi) ?? false}
+                      onChange={() => pickOption(qi, oi, q().multi_select)}
+                    />
+                    <span>
+                      <span class="ctl-option-label">{option().label}</span>
+                      <Show when={option().description}>
+                        <span class="ctl-option-help">{option().description}</span>
+                      </Show>
+                    </span>
+                  </label>
+                )}
+              </Index>
+              <Show when={!props.ask.cut}>
+                <input
+                  class="ctl-text"
+                  type="text"
+                  placeholder="Or type an answer"
+                  aria-label={`Other answer to: ${q().question}`}
+                  value={typed()[qi] ?? ""}
+                  onInput={(e) => {
+                    const value = e.currentTarget.value
+                    setTyped((all) => all.map((t, i) => (i === qi ? value : t)))
+                    if (!q().multi_select && value.trim()) setChosen((all) => all.map((c, i) => (i === qi ? [] : c)))
+                  }}
+                />
               </Show>
-              <span class="ctl-q">{q().question}</span>
-            </legend>
-            <Index each={q().options}>
-              {(option, oi) => (
-                <label class="ctl-option">
-                  <input
-                    type={q().multi_select ? "checkbox" : "radio"}
-                    name={`${props.ask.request_id}-${qi}`}
-                    checked={chosen()[qi]?.includes(oi) ?? false}
-                    onChange={() => pickOption(qi, oi, q().multi_select)}
-                  />
-                  <span>
-                    <span class="ctl-option-label">{option().label}</span>
-                    <Show when={option().description}>
-                      <span class="ctl-option-help">{option().description}</span>
-                    </Show>
-                  </span>
-                </label>
-              )}
-            </Index>
-            <Show when={!props.ask.cut}>
-              <input
-                class="ctl-text"
-                type="text"
-                placeholder="Or type an answer"
-                aria-label={`Other answer to: ${q().question}`}
-                value={typed()[qi] ?? ""}
-                onInput={(e) => {
-                  const value = e.currentTarget.value
-                  setTyped((all) => all.map((t, i) => (i === qi ? value : t)))
-                  if (!q().multi_select && value.trim()) setChosen((all) => all.map((c, i) => (i === qi ? [] : c)))
-                }}
-              />
-            </Show>
-          </fieldset>
-        )}
-      </Index>
+            </fieldset>
+          )}
+        </Index>
+      </div>
       <div class="ctl-actions">
         <button type="submit" class="ctl-btn ctl-primary" disabled={!complete()}>
           Answer
