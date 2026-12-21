@@ -662,3 +662,44 @@ fn a_provider_reloaded_in_another_version_fails_old_calls() {
     world.settle(&c, "return after ~= nil");
     assert_eq!(text(&c, "return after.code"), "h7/dep_version");
 }
+
+#[test]
+fn a_mirror_keeps_its_value_while_the_provider_is_gone_and_follows_a_reload() {
+    let mut world = World::new();
+    let p = world.plugin("p", Some("1.0.0"), &[]);
+    exec(
+        &p,
+        "count = h7.Root:Value(1) Plugins:Export({ Count = count })",
+    )
+    .unwrap();
+    let c = world.plugin("c", None, &[("p", "^1")]);
+    exec(
+        &c,
+        r#"
+        m = Plugins:Get("p")
+        doubled = h7.Root:Computed(function(use) return use(m.Count) * 2 end)
+        "#,
+    )
+    .unwrap();
+    exec(&p, "count:Set(4)").unwrap();
+    world.settle(&c, "return m.Count:Get() == 4");
+    world.pool.remove(&p);
+    world.exports.remove("p");
+    world.vms.retain(|vm| vm.name() != "p");
+    // Entries in the consumer after the provider left keep the last value.
+    exec(&c, "after = m.Count:Get()").unwrap();
+    world.settle(&c, "return true");
+    assert_eq!(eval::<i64>(&c, "return after"), 4);
+    assert_eq!(eval::<i64>(&c, "return doubled:Get()"), 8);
+    // The reloaded provider's value reaches the table from the first Get.
+    let p = world.plugin("p", Some("1.0.0"), &[]);
+    exec(
+        &p,
+        "count = h7.Root:Value(7) Plugins:Export({ Count = count })",
+    )
+    .unwrap();
+    world.settle(&c, "return m.Count:Get() == 7");
+    exec(&p, "count:Set(9)").unwrap();
+    world.settle(&c, "return m.Count:Get() == 9");
+    assert_eq!(eval::<i64>(&c, "return doubled:Get()"), 18);
+}

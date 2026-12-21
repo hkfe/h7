@@ -97,7 +97,8 @@ struct Provider {
     vm: VmHandle,
     functions: BTreeSet<String>,
     data: BTreeMap<String, serde_json::Value>,
-    values: BTreeMap<String, Mirror>,
+    /// The exported values; their mirrors are in [`Registry::mirrors`].
+    values: BTreeSet<String>,
 }
 
 /// An exported value, and the VMs that hold a proxy of it.
@@ -109,7 +110,17 @@ struct Mirror {
 /// Every provider's exports, by plugin name. Shared by the workers.
 #[derive(Default)]
 pub struct Exports {
-    providers: Mutex<HashMap<String, Provider>>,
+    registry: Mutex<Registry>,
+}
+
+#[derive(Default)]
+struct Registry {
+    providers: HashMap<String, Provider>,
+    /// The mirrors of exported values, by provider and key. They outlive
+    /// the provider: consumers keep the last value while it is gone, and
+    /// a reload that exports the key again takes the mirror over, so the
+    /// consumers' proxies follow the new value.
+    mirrors: HashMap<String, BTreeMap<String, Mirror>>,
 }
 
 impl Exports {
@@ -117,10 +128,8 @@ impl Exports {
         Arc::new(Exports::default())
     }
 
-    fn lock(&self) -> MutexGuard<'_, HashMap<String, Provider>> {
-        self.providers
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+    fn lock(&self) -> MutexGuard<'_, Registry> {
+        self.registry.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Links the VM `me` (run this on its worker, as one entry): `version`
@@ -178,7 +187,7 @@ impl Exports {
         let mut names: Vec<&String> = deps.keys().collect();
         names.sort();
         for name in names {
-            let provider = providers.get(name.as_str());
+            let provider = providers.providers.get(name.as_str());
             if let Err((code, message)) = matches(name, &deps[name], provider) {
                 return Err(format!("{code}: {message}"));
             }
@@ -188,12 +197,12 @@ impl Exports {
 
     /// Drops `name`'s exports, when it unloads, and its place among the
     /// watchers of other plugins' values. Its mirrors keep their last
-    /// value in the plugins that hold them.
+    /// value in the plugins that hold them, until it exports them again.
     pub fn remove(&self, name: &str) {
-        let mut providers = self.lock();
-        providers.remove(name);
-        for provider in providers.values_mut() {
-            for mirror in provider.values.values_mut() {
+        let mut registry = self.lock();
+        registry.providers.remove(name);
+        for mirrors in registry.mirrors.values_mut() {
+            for mirror in mirrors.values_mut() {
                 mirror.watchers.retain(|vm| vm.name() != name);
             }
         }
@@ -203,8 +212,8 @@ impl Exports {
     /// consumer's proxy up to date with an empty entry.
     fn push(&self, provider: &str, key: &str, value: serde_json::Value) {
         let watchers = {
-            let mut providers = self.lock();
-            let Some(mirror) = (providers.get_mut(provider)).and_then(|p| p.values.get_mut(key))
+            let mut registry = self.lock();
+            let Some(mirror) = (registry.mirrors.get_mut(provider)).and_then(|m| m.get_mut(key))
             else {
                 return;
             };
@@ -213,15 +222,21 @@ impl Exports {
             }
             mirror.watchers.clone()
         };
-        for vm in watchers {
-            vm.post(|vm| {
-                if let Some(vm) = vm
-                    && let Err(fault) = vm.run(Entry::Event, |_| Ok(()))
-                {
-                    vm.keep(fault);
-                }
-            });
-        }
+        update(watchers);
+    }
+}
+
+/// Brings the proxies in `watchers` up to date, with an empty entry on
+/// each VM.
+fn update(watchers: Vec<VmHandle>) {
+    for vm in watchers {
+        vm.post(|vm| {
+            if let Some(vm) = vm
+                && let Err(fault) = vm.run(Entry::Event, |_| Ok(()))
+            {
+                vm.keep(fault);
+            }
+        });
     }
 }
 
@@ -290,8 +305,9 @@ fn export(lua: &Lua, api: Table) -> mlua::Result<()> {
         vm: link.me.clone(),
         functions: BTreeSet::new(),
         data: BTreeMap::new(),
-        values: BTreeMap::new(),
+        values: BTreeSet::new(),
     };
+    let mut values = Vec::new();
     let mut functions = HashMap::new();
     for pair in api.pairs::<Value, Value>() {
         let (key, value) = pair?;
@@ -308,11 +324,8 @@ fn export(lua: &Lua, api: Table) -> mlua::Result<()> {
                 let now = copy_of(&value.call_method::<Value>("Get", ())?)
                     .map_err(|err| bad_argument(format!("{key}: {err}")))?;
                 watch(lua, &link, &key, &value)?;
-                let mirror = Mirror {
-                    core: CoreValue::new(now),
-                    watchers: Vec::new(),
-                };
-                provider.values.insert(key, mirror);
+                provider.values.insert(key.clone());
+                values.push((key, now));
             }
             value => {
                 let data = copy_of(&value).map_err(|err| bad_argument(format!("{key}: {err}")))?;
@@ -322,7 +335,32 @@ fn export(lua: &Lua, api: Table) -> mlua::Result<()> {
     }
     link.exported.set(true);
     *link.functions.borrow_mut() = functions;
-    link.exports.lock().insert(link.name.clone(), provider);
+    let mut watchers = Vec::new();
+    {
+        let mut registry = link.exports.lock();
+        registry.providers.insert(link.name.clone(), provider);
+        let mirrors = registry.mirrors.entry(link.name.clone()).or_default();
+        for (key, now) in values {
+            match mirrors.get(&key) {
+                // A reload: the consumers' proxies follow the new value.
+                Some(mirror) => {
+                    if mirror.core.set(now) {
+                        watchers.extend(mirror.watchers.iter().cloned());
+                    }
+                }
+                None => {
+                    let mirror = Mirror {
+                        core: CoreValue::new(now),
+                        watchers: Vec::new(),
+                    };
+                    mirrors.insert(key, mirror);
+                }
+            }
+        }
+    }
+    watchers.sort_by(|a, b| a.name().cmp(b.name()));
+    watchers.dedup_by(|a, b| a.same(b));
+    update(watchers);
     Ok(())
 }
 
@@ -351,16 +389,21 @@ fn get(lua: &Lua, name: &str) -> mlua::Result<Table> {
         )));
     };
     let (functions, data, values) = {
-        let mut providers = link.exports.lock();
-        let provider = providers.get_mut(name);
-        if let Err((code, message)) = matches(name, req, provider.as_deref()) {
+        let mut registry = link.exports.lock();
+        let Registry { providers, mirrors } = &mut *registry;
+        let provider = providers.get(name);
+        if let Err((code, message)) = matches(name, req, provider) {
             return Err(thrown(code, message));
         }
         let Some(provider) = provider else {
             return Err(thrown(DEP_MISSING, name));
         };
+        let mirrors = mirrors.entry(name.to_string()).or_default();
         let mut values = Vec::new();
-        for (key, mirror) in &mut provider.values {
+        for key in &provider.values {
+            let Some(mirror) = mirrors.get_mut(key) else {
+                continue;
+            };
             // A plugin has one VM: a reloaded one takes the old one's place.
             if !mirror.watchers.iter().any(|vm| vm.same(&link.me)) {
                 mirror.watchers.retain(|vm| vm.name() != link.name);
@@ -423,8 +466,8 @@ fn call(lua: &Lua, provider: &str, function: &str, args: MultiValue) -> mlua::Re
     // Checked again on each call: the provider may have been reloaded in
     // another version since `Get`.
     let target = {
-        let providers = link.exports.lock();
-        let found = providers.get(provider);
+        let registry = link.exports.lock();
+        let found = registry.providers.get(provider);
         let checked = match link.deps.get(provider) {
             Some(req) => matches(provider, req, found),
             None => Ok(()),
@@ -849,7 +892,7 @@ mod tests {
     }
 
     fn watchers(exports: &Exports) -> Vec<VmHandle> {
-        exports.lock()["p"].values["Count"].watchers.clone()
+        exports.lock().mirrors["p"]["Count"].watchers.clone()
     }
 
     fn only(watchers: &[VmHandle], vm: &VmHandle) -> bool {
