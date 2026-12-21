@@ -489,8 +489,7 @@ end)
   `--! permissions: model` line may, and the first time H7 asks the user
   whether it can; the answer is kept under `[plugins.allowed]` in
   `config.toml` (`name = ["model"]`). H7's default plugins may without
-  asking: only H7's own copy in `<h7-home>/scripts`, never a same-named
-  plugin a folder's `.h7/scripts` brings, which asks like any other.
+  asking: only H7's own copy in `<h7-home>/scripts`.
 - `h7.presence.set{details, state, start, large_image, large_text,
   small_image, small_text, buttons}` shows an activity on the user's
   Discord profile (`start` is Unix time in seconds; `buttons` is at most
@@ -533,8 +532,7 @@ end)
   default plugins may). Without the line it is an error. The first time,
   `session:set_mode` asks the user and changes the mode once they allow
   it; after "Don't allow" it is an error until H7 restarts.
-- Three permissions reach past a thread, so a plugin a folder's
-  `.h7/scripts` brings never gets them: `notify` (OS notifications;
+- Three permissions reach past a thread: `notify` (OS notifications;
   H7's defaults have it), `history` (read every Claude Code chat on the
   computer; always asked, H7's defaults too) and `index` (a full-text
   index of the plugin's own, in H7's home; every home plugin has it).

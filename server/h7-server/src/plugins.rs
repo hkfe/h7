@@ -355,13 +355,13 @@ fn trusted_default(core: &Core, defaults: &DefaultCache, id: &PluginId) -> bool 
 }
 
 /// Whether the user let plugin `id` have `permission`: a home plugin under
-/// `[plugins.allowed]` in config.toml, by name; a folder's plugin in
-/// `trusted.json`, for that folder only.
+/// `[plugins.allowed]` in config.toml, by name. A folder's plugin no
+/// longer loads (0.5.0), so it never has one.
 fn allowed(core: &Core, id: &PluginId, permission: &str) -> bool {
     match &id.origin {
         Origin::Builtin => true,
         Origin::Home => core.plugin_allowed(&id.name, permission),
-        Origin::Folder(dir) => core.folder_plugin_allowed(dir, &id.name, permission),
+        Origin::Folder(_) => false,
     }
 }
 
@@ -370,7 +370,7 @@ fn allow(core: &Core, id: &PluginId, permission: &str) -> std::io::Result<()> {
     match &id.origin {
         Origin::Builtin => Ok(()),
         Origin::Home => core.allow_plugin(&id.name, permission),
-        Origin::Folder(dir) => core.allow_folder_plugin(dir, &id.name, permission),
+        Origin::Folder(_) => Ok(()),
     }
 }
 
@@ -1275,9 +1275,10 @@ impl Plugins {
         let mut loaded = self.loaded.lock().unwrap_or_else(|e| e.into_inner());
         match wait(&answer, "load") {
             Some(pieces) => {
-                // Only what lasts is kept: a question is asked once.
+                // Only what lasts is kept: a question or notice is shown
+                // once.
                 let lasting = (pieces.iter())
-                    .filter(|ui| !matches!(ui.piece, UiPiece::Pick { .. }))
+                    .filter(|ui| !matches!(ui.piece, UiPiece::Pick { .. } | UiPiece::Notice { .. }))
                     .cloned()
                     .collect();
                 loaded.insert(cwd, lasting);
@@ -1746,8 +1747,9 @@ impl Host {
         log::write(format!("plugins: not loading {}", scripts.display()));
         let text = format!(
             "{} no longer load: H7 0.5.0 runs only your own plugins. \
-             To keep one, make it a user plugin in ~/.h7/scripts.",
-            scripts.display()
+             To keep one, make it a user plugin in {}.",
+            scripts.display(),
+            self.core.h7_home().join("scripts").display()
         );
         Some(Ui {
             ui_id: next_ui_id(),
@@ -2291,21 +2293,19 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_plugin_never_gets_home_only_permissions() {
+    fn a_folder_plugin_never_gets_a_permission() {
         let temp = tempfile::tempdir().unwrap();
         let grants = grants(temp.path(), &[]);
         let dir = temp.path().join("repo");
         std::fs::create_dir_all(&dir).unwrap();
-        // Trusted: else a folder plugin gets nothing at all.
         grants.core.trust_folder(&dir).unwrap();
         let folder = id("notify", Origin::Folder(dir.clone()));
-        for permission in ["notify", "history", "index"] {
-            // Not even after an answer was recorded for it.
+        // Folder plugins no longer load: even a trusted folder's gets
+        // nothing, not even after an answer was recorded for it.
+        for permission in ["notify", "history", "index", "model"] {
             grants.allow(&folder, permission, permission);
             assert!(!grants.allowed(&folder, permission), "{permission}");
         }
-        grants.allow(&folder, "model", "model");
-        assert!(grants.allowed(&folder, "model"));
     }
 
     #[test]
