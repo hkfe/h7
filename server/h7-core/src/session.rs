@@ -628,6 +628,17 @@ impl Session {
     /// Answers an approval. An error if it is not open (answered already,
     /// from another window, or withdrawn).
     pub fn approve(&self, request_id: &str, approval: Approval) -> io::Result<()> {
+        // Refused before the request is resolved, so it stays open to be
+        // allowed as it was asked or denied.
+        if matches!(approval, Approval::AllowEdited(_)) && !self.inner.backend.caps().edit_input {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                format!(
+                    "{} cannot run a call with changed input",
+                    self.inner.backend.name()
+                ),
+            ));
+        }
         let mut state = self.state();
         let (tool, input) = state.resolve(request_id)?;
         state.approve(request_id, &tool, &input, approval)
@@ -1494,7 +1505,7 @@ impl State {
             Some(claude) => claude.send(&text, &images),
             None => Err(io::Error::new(
                 io::ErrorKind::NotConnected,
-                "claude is not running",
+                "the agent CLI is not running",
             )),
         };
         match sent {
@@ -1547,9 +1558,9 @@ impl State {
     }
 
     fn claude_mut(&mut self) -> io::Result<&mut Box<dyn Driver>> {
-        self.claude
-            .as_mut()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "claude is not running"))
+        self.claude.as_mut().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::NotConnected, "the agent CLI is not running")
+        })
     }
 }
 
