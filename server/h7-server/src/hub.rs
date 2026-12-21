@@ -27,6 +27,7 @@ use h7_protocol::{Background, Chat, ErrorCode, Event, ServerMessage, SessionInfo
 
 use crate::conn::{self, Attach, ClientInfo, Conn};
 use crate::events::{self, Blocks, Status};
+use crate::health;
 use crate::kept::{self, Kept};
 use crate::log;
 use crate::plugins::{Plugins, RuntimeKey, Shown, TurnFacts, client_view};
@@ -72,6 +73,14 @@ pub struct Hub {
     stopping: AtomicBool,
     /// Whether `claude` can fork at a message, once asked.
     forks_at: OnceLock<bool>,
+    /// What the windows were last told of H7's health (a full disk, low
+    /// memory): taken after the hub's lock, never before it.
+    health: Mutex<health::Told>,
+    /// Why chats.json, kept in memory for lack of room, could not be
+    /// written last time, if it could not: said once.
+    chats_failed: Mutex<Option<String>>,
+    /// The same for a settings edit (config.toml).
+    config_failed: Mutex<Option<String>>,
 }
 
 /// What a fork is (see [`Hub::fork`]).
@@ -122,6 +131,9 @@ struct Memory {
     /// Threads are written: the last server's are all held again, and
     /// this one does not stop.
     serving: bool,
+    /// Why the last write failed, if it did: it is tried again, and the
+    /// same error is logged once.
+    failed: Option<String>,
 }
 
 /// Wakes the news thread; wakes that come while it waits are one.
@@ -152,6 +164,12 @@ struct State {
     /// Kept threads that could not be held again: the first window to
     /// say hello is told.
     unopened: Vec<String>,
+    /// Warnings a window not yet on a thread has not heard (its first
+    /// thread's transcript would replace them): sent once it is on one.
+    unheard: BTreeMap<u64, Vec<String>>,
+    /// Windows that heard the notice of the disk filling, until it has
+    /// room again: each hears it once an outage.
+    disk_heard: BTreeSet<u64>,
     /// Each client instance's last connection (protocol 7), oldest
     /// first: a reconnect names the connection it had.
     instances: VecDeque<(String, u64)>,
@@ -212,6 +230,9 @@ struct Live {
     /// Its record changed since every client last heard.
     announce: bool,
     news: News,
+    /// The thread that passes the session's events on (see
+    /// [`Hub::forward`]): the server's stop waits for it.
+    forward: Option<thread::JoinHandle<()>>,
 }
 
 /// A session's transcript, as the hub holds it.
@@ -286,10 +307,9 @@ impl Hub {
         let memory = Memory {
             written: held.threads.clone(),
             serving: false,
+            failed: None,
         };
-        Arc::new_cyclic(|hub| {
-            let sweeper = hub.clone();
-            thread::spawn(move || sweep(sweeper, idle_timeout()));
+        let hub = Arc::new_cyclic(|hub| {
             let teller = hub.clone();
             thread::spawn(move || tell(teller, woken));
             let presence = crate::presence::start(&core);
@@ -309,8 +329,15 @@ impl Hub {
                 epoch: held.epoch,
                 stopping: AtomicBool::new(false),
                 forks_at: OnceLock::new(),
+                health: Mutex::default(),
+                chats_failed: Mutex::default(),
+                config_failed: Mutex::default(),
             }
-        })
+        });
+        // Once the hub is whole: the sweeper looks at it at once.
+        let sweeper = Arc::downgrade(&hub);
+        thread::spawn(move || sweep(sweeper, idle_timeout()));
+        hub
     }
 
     /// Takes in a session and starts passing its events on. Its id.
@@ -464,6 +491,7 @@ impl Hub {
             whole: events::WholeLines::default(),
             announce: false,
             news: self.news.clone(),
+            forward: None,
         };
         state.sessions.insert(id.clone(), live);
         drop(state);
@@ -488,7 +516,10 @@ impl Hub {
         }
         let (hub, session_id) = (Arc::clone(self), id.clone());
         let facts = TurnFacts::new(snapshot_cost, snapshot_model, snapshot_chat, self.epoch);
-        thread::spawn(move || hub.forward(&session_id, events, status, facts));
+        let forward = thread::spawn(move || hub.forward(&session_id, events, status, facts));
+        if let Some(live) = self.state().sessions.get_mut(&id) {
+            live.forward = Some(forward);
+        }
         id
     }
 
@@ -670,11 +701,12 @@ impl Hub {
     /// each as its session is now (its status read outside the hub's
     /// lock), so a change its events have not brought to the hub yet is
     /// kept too. Only the news thread calls it, after each change (see
-    /// [`tell`]), and [`Hub::shutdown`] once more.
-    fn save(&self) {
+    /// [`tell`]), and [`Hub::shutdown`] once more. False if the write
+    /// failed: the threads stay in memory, to be written again soon.
+    fn save(&self) -> bool {
         let mut memory = self.memory();
         if !memory.serving {
-            return;
+            return true;
         }
         let sessions: Vec<(String, Session)> = (self.state().sessions.iter())
             .map(|(id, live)| (id.clone(), live.session.clone()))
@@ -691,12 +723,251 @@ impl Hub {
             })
             .collect();
         if threads == memory.written {
-            return;
+            // Nothing left to write (a change undone, a thread closed):
+            // threads.json no longer waits for room.
+            if memory.failed.take().is_some() {
+                h7_core::atomic::note(&kept::path(self.core.h7_home()), &Ok(()));
+            }
+            return true;
         }
         match kept::write(self.core.h7_home(), self.epoch, &threads) {
-            Ok(()) => memory.written = threads,
-            Err(e) => log::write(format!("cannot keep the threads: {e}")),
+            Ok(()) => {
+                memory.written = threads;
+                memory.failed = None;
+                true
+            }
+            Err(e) => {
+                let why = e.to_string();
+                // Tried again soon: the same error is said once.
+                if memory.failed.as_ref() != Some(&why) {
+                    log::write(format!("cannot keep the threads: {why}"));
+                }
+                memory.failed = Some(why);
+                false
+            }
         }
+    }
+
+    /// H7's writes started failing for lack of room, or got through
+    /// again (see [`h7_core::atomic::take_changes`]): the news thread
+    /// tells the windows. Called on whichever thread wrote, so it takes
+    /// no lock.
+    pub fn disk_changed(&self) {
+        self.news.wake();
+    }
+
+    /// Tells every window of the disk's changes it has not heard, in
+    /// order, each once: a notice, and the status line. A window that
+    /// comes later hears what holds: the status line when it says hello
+    /// (see [`Hub::greet`]), the notice on its first thread.
+    fn tell_disk(&self) {
+        let news = {
+            // The hub's lock first, as [`Hub::greet`] takes them.
+            let mut state = self.state();
+            let mut told = self.health();
+            let news = health::news(told.disk_full, &h7_core::atomic::take_changes());
+            let Some(&now) = news.last() else {
+                return;
+            };
+            let State {
+                conns,
+                attached,
+                disk_heard,
+                ..
+            } = &mut *state;
+            let windows: Vec<&Conn> = conns.values().filter(|c| c.is_window()).collect();
+            // Not yet on a thread, a window would lose the notice with
+            // what it shows: it hears what holds then (see [`Hub::attach`]).
+            let on_thread = |conn: &&&Conn| attached.contains_key(&conn.id);
+            for &full in &news {
+                for conn in windows.iter().filter(on_thread) {
+                    conn.send(health::disk_notice(full));
+                }
+            }
+            // Room again: the next outage is news to every window.
+            if news.contains(&false) {
+                disk_heard.clear();
+            }
+            if now {
+                disk_heard.extend(windows.iter().filter(on_thread).map(|c| c.id));
+            }
+            told.disk_full = now;
+            for conn in &windows {
+                conn.send(told.status());
+            }
+            news
+        };
+        // Logged once the locks are let go: no file I/O under them.
+        for full in news {
+            log::write(health::disk_text(full).to_string());
+        }
+    }
+
+    /// Notes whether memory is low now; every window's status line says
+    /// so while it is.
+    fn check_memory(&self) {
+        let was = self.health().memory_low;
+        let Some(low) = health::memory_low(was) else {
+            return;
+        };
+        if was == low {
+            return;
+        }
+        {
+            let state = self.state();
+            let mut told = self.health();
+            if told.memory_low == low {
+                return;
+            }
+            told.memory_low = low;
+            for conn in state.conns.values().filter(|c| c.is_window()) {
+                conn.send(told.status());
+            }
+        }
+        // Not under the locks: no file I/O there.
+        log::write(health::memory_text(low).to_string());
+    }
+
+    /// Writes config.toml if a settings edit waits in memory for room.
+    /// False while one still waits. One the file changed under (by hand)
+    /// is dropped: the later change wins.
+    fn write_config(&self) -> bool {
+        let written = self.core.write_unwritten_config();
+        let mut failed = self.config_failed.lock().unwrap_or_else(|p| p.into_inner());
+        match written {
+            Ok(()) => {
+                *failed = None;
+                true
+            }
+            // The windows hear of it (see [`Hub::tell_dropped`]).
+            Err(h7_core::config::ConfigError::Stale { .. }) => {
+                *failed = None;
+                true
+            }
+            Err(e) => {
+                let why = e.to_string();
+                if failed.as_ref() != Some(&why) {
+                    log::write(format!("cannot keep a settings change: {why}"));
+                }
+                *failed = Some(why);
+                false
+            }
+        }
+    }
+
+    /// Tells every window, and the log, of a change kept in memory for
+    /// lack of room that was dropped because its file changed on disk
+    /// meanwhile (by hand, or `h7-server config`): that later change
+    /// holds, and the user may want to make theirs again.
+    fn tell_dropped(&self) {
+        let home = self.core.h7_home();
+        let mut lost = Vec::new();
+        if h7_core::config::take_dropped(home) {
+            lost.push(health::dropped_text("config.toml", "a settings change"));
+        }
+        if let Some(shown) = self.core.take_dropped_chats() {
+            lost.push(health::dropped_text(
+                "chats.json",
+                "chat names, pins or plugin data",
+            ));
+            self.read_naming_again(&shown);
+        }
+        if lost.is_empty() {
+            return;
+        }
+        {
+            let mut state = self.state();
+            let State {
+                conns,
+                attached,
+                unheard,
+                ..
+            } = &mut *state;
+            for conn in conns.values().filter(|c| c.is_window()) {
+                // Not yet on a thread, a window would lose the warning
+                // with what it shows: it hears it on its first thread.
+                if !attached.contains_key(&conn.id) {
+                    unheard.entry(conn.id).or_default().extend(lost.clone());
+                    continue;
+                }
+                for text in &lost {
+                    conn.send(warning(text));
+                }
+            }
+        }
+        // Not under the lock: no file I/O there.
+        for text in lost {
+            log::write(text);
+        }
+    }
+
+    /// chats.json is read again (the change kept in memory, `shown`, was
+    /// dropped): the chats whose name or pin is no longer what a session
+    /// holds or what was shown are told, as for a rename, open or not.
+    fn read_naming_again(&self, shown: &h7_core::AllExtras) {
+        let extras = self.core.chat_extras();
+        let differs = |id: &String, name: &Option<String>, pinned: bool| {
+            let extra = extras.get(id).cloned().unwrap_or_default();
+            extra.name != *name || extra.pinned != pinned
+        };
+        let mut stale: BTreeSet<String> = (shown.iter())
+            .chain(extras.iter())
+            .filter(|(id, _)| {
+                let was = shown.get(*id).cloned().unwrap_or_default();
+                differs(id, &was.name, was.pinned)
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        {
+            let state = self.state();
+            stale.extend((state.sessions.values()).filter_map(|live| {
+                let id = live.naming.chat_id.as_ref()?;
+                differs(id, &live.naming.name, live.naming.pinned).then(|| id.clone())
+            }));
+        }
+        for id in stale {
+            self.chat_changed(&id);
+        }
+    }
+
+    /// Writes chats.json if a change to it waits in memory for room.
+    /// False while one still waits. The `last` try, at stop, first waits
+    /// for a write still at work (a chat moved on a forward thread), which
+    /// may yet keep a change.
+    fn write_chats(&self, last: bool) -> bool {
+        let written = if last {
+            self.core.write_unwritten_chats_last()
+        } else {
+            self.core.write_unwritten_chats()
+        };
+        let mut failed = self.chats_failed.lock().unwrap_or_else(|p| p.into_inner());
+        match written {
+            Ok(()) => {
+                *failed = None;
+                true
+            }
+            Err(e) => {
+                let why = e.to_string();
+                if failed.as_ref() != Some(&why) {
+                    log::write(format!("cannot keep chats.json: {why}"));
+                }
+                *failed = Some(why);
+                false
+            }
+        }
+    }
+
+    /// Sends window `conn` the health status line segment, if there is
+    /// something to say. Called under the hub's lock.
+    fn send_health(&self, conn: &Conn) {
+        let told = *self.health();
+        if conn.is_window() && !told.well() {
+            conn.send(told.status());
+        }
+    }
+
+    fn health(&self) -> MutexGuard<'_, health::Told> {
+        self.health.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     fn memory(&self) -> MutexGuard<'_, Memory> {
@@ -962,6 +1233,7 @@ impl Hub {
                 transcript: Vec::new(),
                 seq: seq_for(live, conn),
             });
+            self.send_health(conn);
             return Ok(());
         }
         if !again {
@@ -979,6 +1251,22 @@ impl Hub {
         for ui in live.ui.values() {
             conn.send(ui_message(&session_id, ui));
         }
+        // A window on a thread, once the disk filled: it hears what the
+        // others heard, after the transcript that replaces what it shows
+        // (a notice sent before would be lost, so none was: see
+        // [`Hub::tell_disk`]). Once an outage: not again when it leaves
+        // a thread and comes back. A change they have not heard yet, it
+        // hears with them.
+        if conn.is_window() && self.health().disk_full && state.disk_heard.insert(conn.id) {
+            conn.send(health::disk_notice(true));
+        }
+        // So with a dropped change it was told of before (see
+        // [`Hub::tell_dropped`]).
+        for text in state.unheard.remove(&conn.id).unwrap_or_default() {
+            conn.send(warning(&text));
+        }
+        // The window cleared its status line for the thread.
+        self.send_health(conn);
         if again {
             // `full` on the thread it is on: all of it again, but scripts
             // hear of no new window.
@@ -1104,6 +1392,9 @@ impl Hub {
                 },
             });
         }
+        // The disk notice waits for the window's first thread (see
+        // [`Hub::attach`]): the thread's transcript replaces what it shows.
+        self.send_health(conn);
         drop(state);
         self.plugins.client_event("client_joined", conn, None);
     }
@@ -1177,6 +1468,8 @@ impl Hub {
             return;
         };
         state.loaded.remove(&conn_id);
+        state.unheard.remove(&conn_id);
+        state.disk_heard.remove(&conn_id);
         let session = state.attached.remove(&conn_id);
         let left = session
             .as_deref()
@@ -1289,6 +1582,8 @@ impl Hub {
                 // The chat forked may have a new id by now.
                 let parent = self.current_chat(parent);
                 let parent = &parent;
+                // A full disk keeps these in memory (see
+                // [`Core::keep_unwritten_chats`]).
                 if let Err(e) = self.core.copy_inheritable(parent, new) {
                     log::write(format!("session {session_id}: fork of {parent}: {e}"));
                 }
@@ -1756,24 +2051,63 @@ impl Hub {
 
     /// Ends every session (their `claude` processes stop). They stay kept:
     /// the next server holds them again.
-    pub fn shutdown(&self) {
+    /// False if the threads, or a change to chats.json, could not be
+    /// kept.
+    pub fn shutdown(&self) -> bool {
+        // A change a session has made but its events have not passed on
+        // yet (a chat moved to a new id) is read now, while the session
+        // is still listed: once taken out below, its queued events
+        // change nothing.
+        self.settle();
         // The list as it is now: a change the news thread has not kept
         // yet, or a write that failed (a file held open by another
         // program), is kept now.
-        self.save();
+        let mut kept = true;
+        if !self.save() {
+            log::write("the threads could not be kept at shutdown");
+            kept = false;
+        }
         self.memory().serving = false;
         let sessions = std::mem::take(&mut self.state().sessions);
         // Side by side: each may take a moment to exit.
         let closing: Vec<_> = (sessions.into_values())
-            .map(|live| thread::spawn(move || live.session.close()))
+            .map(|mut live| {
+                thread::spawn(move || {
+                    live.session.close();
+                    live.forward.take()
+                })
+            })
             .collect();
-        for closed in closing {
-            let _ = closed.join();
+        let forwards: Vec<_> = (closing.into_iter())
+            .filter_map(|closed| closed.join().ok().flatten())
+            .collect();
+        // An event already being passed on may yet change chats.json (a
+        // chat moved): it ends before the last write below.
+        if !forwards_end(forwards, FORWARDS_WAIT) {
+            log::write("a session's last events were still passed on at shutdown");
+            kept = false;
         }
         // Finish queued plugin jobs before the server drains their stores.
-        self.plugins.stop();
+        // One still at work (a write held up) may be lost.
+        if !self.plugins.stop() {
+            kept = false;
+        }
+        // After them: a plugin's last rename or meta waits in memory if
+        // the disk is full.
+        if !self.write_chats(true) {
+            log::write("a change to chats.json could not be kept at shutdown");
+            kept = false;
+        }
+        if !self.write_config() {
+            log::write("a settings change could not be kept at shutdown");
+            kept = false;
+        }
+        // A change dropped by that last try (its file changed on disk) is
+        // logged, as while serving.
+        self.tell_dropped();
         // What shows on Discord goes with H7.
         self.presence.stop(Duration::from_secs(2));
+        kept
     }
 
     /// Puts the sessions idle for `timeout` to sleep: their `claude`
@@ -2057,6 +2391,18 @@ impl Hub {
     }
 }
 
+/// A warning notice saying `text`, for a window.
+fn warning(text: &str) -> ServerMessage {
+    ServerMessage::Ui {
+        ui_id: h7_lua::next_ui_id(),
+        session_id: None,
+        piece: UiPiece::Notice {
+            text: text.to_string(),
+            level: h7_protocol::Level::Warn,
+        },
+    }
+}
+
 /// [`IDLE_TIMEOUT`], or the test override.
 fn idle_timeout() -> Duration {
     idle_timeout_from(std::env::var(IDLE_TIMEOUT_ENV).ok())
@@ -2074,17 +2420,70 @@ fn idle_timeout_from(ms: Option<String>) -> Duration {
 /// threads for the next server, at most once each [`COALESCE`], until the
 /// hub is gone: the one place threads.json is written while serving.
 fn tell(hub: Weak<Hub>, woken: Receiver<()>) {
+    let mut retry = false;
     // The hub holds the sender: once it is gone, this ends.
-    while woken.recv().is_ok() {
+    while woken_or_retry(&woken, retry) {
         thread::sleep(COALESCE);
         let Some(hub) = hub.upgrade() else {
             return;
         };
         // Kept first: what a window has heard of survives a crash.
-        hub.save();
+        retry = !hub.save();
+        retry |= !hub.write_chats(false);
+        retry |= !hub.write_config();
+        // A start that found the disk full: a later unclean exit still
+        // shows.
+        crate::crash::retry_running();
+        hub.tell_dropped();
+        // A one-shot write (a crash record, trusted.json) is not tried
+        // again: once given up on, it no longer keeps the disk full, even
+        // if no write follows. Looked at again soon while it does.
+        h7_core::atomic::expire();
+        retry |= h7_core::atomic::disk_full();
         hub.tell();
+        hub.tell_disk();
     }
 }
+
+/// Waits for news, or, after a failed write, at most [`RETRY`]: false
+/// once the hub is gone.
+fn woken_or_retry(woken: &Receiver<()>, retry: bool) -> bool {
+    if !retry {
+        return woken.recv().is_ok();
+    }
+    !matches!(
+        woken.recv_timeout(RETRY),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+    )
+}
+
+/// How long the server's stop waits for the sessions' events to be
+/// passed on.
+const FORWARDS_WAIT: Duration = Duration::from_secs(2);
+
+/// Waits for `forwards` to end, `wait` at most in all: false if one is
+/// still at work then.
+fn forwards_end(forwards: Vec<thread::JoinHandle<()>>, wait: Duration) -> bool {
+    let deadline = Instant::now() + wait;
+    let mut ended = true;
+    for forward in forwards {
+        while !forward.is_finished() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        match forward.is_finished() {
+            true => _ = forward.join(),
+            false => ended = false,
+        }
+    }
+    ended
+}
+
+/// How often threads that could not be kept are tried again.
+const RETRY: Duration = if cfg!(test) {
+    Duration::from_millis(50)
+} else {
+    Duration::from_secs(5)
+};
 
 /// True for a thread nobody used: no chat yet, no message, idle (no
 /// turn, no question), and not started in the background. A new model,
@@ -2179,14 +2578,30 @@ fn kept_of(id: &str, live: &Live, snapshot: &Snapshot) -> Option<Kept> {
 /// Drops idle sessions now and then, until the hub is gone.
 fn sweep(hub: Weak<Hub>, timeout: Duration) {
     let every = (timeout / 4).clamp(Duration::from_millis(10), Duration::from_secs(60));
+    let mut slept = Duration::ZERO;
+    // Memory first, at once: low from the start, it says so then.
+    let mut memory_at: Option<Instant> = None;
     loop {
-        thread::sleep(every);
-        match hub.upgrade() {
-            Some(hub) => hub.sleep_idle(timeout),
-            None => return,
+        let Some(hub) = hub.upgrade() else {
+            return;
+        };
+        if slept >= every {
+            hub.sleep_idle(timeout);
+            slept = Duration::ZERO;
         }
+        if memory_at.is_none_or(|at| at.elapsed() >= MEMORY_EVERY) {
+            hub.check_memory();
+            memory_at = Some(Instant::now());
+        }
+        drop(hub);
+        let nap = every.min(MEMORY_EVERY);
+        thread::sleep(nap);
+        slept += nap;
     }
 }
+
+/// How often the sweeper looks at how much memory is free.
+const MEMORY_EVERY: Duration = Duration::from_secs(30);
 
 /// The session's record now, from what the hub knows (it reads nothing):
 /// its `rev` raised and sent to its clients (all but `except`) as
@@ -2612,6 +3027,38 @@ mod tests {
                 ("b".to_owned(), "run pwd".to_owned())
             ]
         );
+    }
+
+    #[test]
+    fn the_stop_waits_for_forwards_a_bounded_time() {
+        let quick = || thread::spawn(|| thread::sleep(Duration::from_millis(50)));
+        assert!(forwards_end(
+            vec![quick(), quick()],
+            Duration::from_secs(10)
+        ));
+        let (done, stuck) = sync_channel::<()>(0);
+        let slow = thread::spawn(move || _ = stuck.recv());
+        let started = Instant::now();
+        assert!(!forwards_end(
+            vec![quick(), slow],
+            Duration::from_millis(200)
+        ));
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the wait is bounded"
+        );
+        drop(done);
+    }
+
+    #[test]
+    fn after_a_failed_write_the_news_thread_wakes_to_try_again() {
+        let (wake, woken) = sync_channel(1);
+        assert!(woken_or_retry(&woken, true), "a retry is due");
+        wake.send(()).unwrap();
+        assert!(woken_or_retry(&woken, false));
+        drop(wake);
+        assert!(!woken_or_retry(&woken, true), "the hub is gone");
+        assert!(!woken_or_retry(&woken, false));
     }
 
     #[test]

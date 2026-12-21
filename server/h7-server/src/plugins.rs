@@ -1207,14 +1207,16 @@ impl Plugins {
     }
 
     /// Let the plugin thread finish its last changes. If a plugin stalls,
-    /// still drain what made it into the book.
-    pub fn stop(&self) {
+    /// still drain what made it into the book. Whether the jobs finished:
+    /// not when one is still at work (a write the disk holds up, say).
+    pub fn stop(&self) -> bool {
         let (reply, stopped) = mpsc::channel();
-        if self.jobs.send(Job::Stop(reply)).is_ok()
-            && stopped.recv_timeout(Duration::from_secs(2)).is_err()
-        {
+        let finished = self.jobs.send(Job::Stop(reply)).is_ok()
+            && stopped.recv_timeout(Duration::from_secs(2)).is_ok();
+        if !finished {
             log::write("plugins: could not finish the last jobs before shutdown");
         }
+        finished
     }
 
     /// The approvals gate of a thread: `thread` is its id, set once known.
@@ -2927,18 +2929,12 @@ impl Host {
     }
 }
 
-/// `plugins.disabled` in config.toml (empty without the file or the key);
-/// `None` while the file cannot be read or parsed (being saved, a typo).
+/// `plugins.disabled` in config.toml (empty without the file or the key;
+/// an edit kept in memory for lack of room counts); `None` while the file
+/// cannot be read or parsed (being saved, a typo).
 fn disabled_plugins(core: &Core) -> Option<Vec<String>> {
-    let text = match std::fs::read_to_string(core.h7_home().join("config.toml")) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(Vec::new()),
-        Err(_) => return None,
-    };
-    let table: toml::Table = toml::from_str(&text).ok()?;
-    let listed = (table.get("plugins"))
-        .and_then(|p| p.get("disabled"))
-        .and_then(|d| d.as_array());
+    let listed = h7_core::config::get(core.h7_home(), &["plugins", "disabled"]).ok()?;
+    let listed = listed.as_ref().and_then(|d| d.as_array());
     Some(
         listed
             .into_iter()

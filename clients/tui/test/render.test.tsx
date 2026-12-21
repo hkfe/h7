@@ -9,6 +9,7 @@ import { frame, frameText, screen } from "../src/ui/screen"
 import { Scroll } from "../src/ui/scroll"
 import { Questions } from "../src/state/questions"
 import { GUARD_MS } from "../src/state/app"
+import type { SessionInfo } from "../src/protocol"
 import { fitParts, shortModel, workingLine } from "../src/ui/chrome"
 import { wordmark } from "../src/ui/home"
 import { spinnerFrame } from "../src/ui/spinner"
@@ -82,6 +83,23 @@ test("the window: the top line, the chat under it, the composer pinned at the bo
   expect(rows.indexOf(box[2]!)).toBe(22)
   expect(rows[23]).toBe("  default")
   expect(rows.join("\n")).not.toContain("claude-fable")
+})
+
+test("H7's health is the last to go from a short status line, after the need-you count", async () => {
+  w = await world()
+  w.app.segments.set("a.luau", { spans: [span("git main", { fg: "t2" })] })
+  w.app.segments.set("~h7.health", { spans: [span("! disk full", { fg: "err" })] })
+  w.app.threads.set("other", { session_id: "other", waiting: true, attached_clients: 0, since_ms: 1 } as SessionInfo)
+  expect(w.app.needYou()).toBe(1)
+  const wide = shown(w, 100, 20)[19]!
+  expect(wide).toEndWith("git main   │   ◆ 1 need you ctrl+n   │   ! disk full")
+  // Short: the script's segment goes, then the count; the health stays.
+  const short = shown(w, 60, 20)[19]!
+  expect(short).toEndWith("◆ 1 need you ctrl+n   │   ! disk full")
+  expect(short).not.toContain("git")
+  const shorter = shown(w, 30, 20)[19]!
+  expect(shorter).toEndWith("! disk full")
+  expect(shorter).not.toContain("need you")
 })
 
 test("script segments go on the right of the status line, in order of their keys, joined by a bar", async () => {

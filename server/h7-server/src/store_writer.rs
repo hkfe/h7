@@ -37,7 +37,7 @@ impl StoreWriter {
                         QUIET,
                         MAX_AGE,
                         |dir, bytes| write(home, dir, bytes),
-                        log::write,
+                        report,
                     ) {}
                 }
                 let _ = stop.send(());
@@ -87,6 +87,16 @@ impl StoreWriter {
     }
 }
 
+/// Logs a store that could not be written, unless for lack of room
+/// while the disk is known full: that is said once (see
+/// [`h7_core::atomic::on_change`]), and the store stays in memory and is
+/// tried again.
+fn report(error: &io::Error, message: String) {
+    if !(h7_core::atomic::is_disk_full(error) && h7_core::atomic::disk_full()) {
+        log::write(message);
+    }
+}
+
 /// A purge requested while H7 holds the home lock takes precedence over
 /// writing even if the change was already waiting to go to disk.
 fn write(_home: &Path, dir: &Path, bytes: &[u8]) -> io::Result<StoreWrite> {
@@ -95,14 +105,25 @@ fn write(_home: &Path, dir: &Path, bytes: &[u8]) -> io::Result<StoreWrite> {
     if dir.join(".purge").try_exists()? {
         return Ok(StoreWrite::Purged);
     }
-    fs::create_dir_all(dir)?;
+    // A full disk for the folder counts as for any file, until the whole
+    // write gets through.
+    let made = fs::create_dir_all(dir);
+    if made.is_err() {
+        h7_core::atomic::note(dir, &made);
+    }
+    made?;
     kept::write_synced(dir, "store.json", bytes)?;
     // Persist the rename and each directory entry create_dir_all may
     // have added, including plugin-data in the home.
     #[cfg(unix)]
     for parent in dir.ancestors().take_while(|p| p.starts_with(_home)) {
-        fs::File::open(parent)?.sync_all()?;
+        let synced = fs::File::open(parent).and_then(|d| d.sync_all());
+        if synced.is_err() {
+            h7_core::atomic::note(dir, &synced);
+        }
+        synced?;
     }
+    h7_core::atomic::note(dir, &Ok(()));
     Ok(StoreWrite::Written)
 }
 

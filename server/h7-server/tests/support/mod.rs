@@ -239,6 +239,9 @@ fn spawn(home: &Path, claude_dir: &Path, env: &[(String, String)]) -> Child {
         .env("H7_NOTIFY_SINK", claude_dir.with_file_name("notes.jsonl"))
         // Faults only when a test asks for them.
         .env_remove("H7_CHAOS")
+        // Memory is never low unless a test says so: a busy host would add
+        // a status line to what a test reads.
+        .env("H7_TEST_MEMORY", "normal")
         // In CI, every tap record goes to <temp>/traces, which a failed
         // test keeps (keep_evidence).
         .envs(

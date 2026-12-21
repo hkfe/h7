@@ -55,7 +55,7 @@ test.skipIf(!SERVER)(
       timeoutMs: 10_000,
       start: (path) => {
         child = Bun.spawn([path], {
-          env: { ...process.env, H7_HOME: home, CLAUDE_CONFIG_DIR: claudeDir, H7_LOCK_DIR: join(temp, "locks"), H7_NOTIFY_SINK: join(temp, "notes.jsonl") },
+          env: { ...process.env, H7_HOME: home, CLAUDE_CONFIG_DIR: claudeDir, H7_LOCK_DIR: join(temp, "locks"), H7_NOTIFY_SINK: join(temp, "notes.jsonl"), H7_TEST_MEMORY: "normal" },
           stdio: ["ignore", "ignore", "ignore"],
           windowsHide: true,
         })
@@ -299,7 +299,7 @@ test.skipIf(!SERVER)(
         start: (path) => {
           children.push(
             Bun.spawn([path], {
-              env: { ...process.env, H7_HOME: home, CLAUDE_CONFIG_DIR: claudeDir, H7_LOCK_DIR: join(temp, "locks"), H7_NOTIFY_SINK: join(temp, "notes.jsonl") },
+              env: { ...process.env, H7_HOME: home, CLAUDE_CONFIG_DIR: claudeDir, H7_LOCK_DIR: join(temp, "locks"), H7_NOTIFY_SINK: join(temp, "notes.jsonl"), H7_TEST_MEMORY: "normal" },
               stdio: ["ignore", "ignore", "ignore"],
               windowsHide: true,
             }),
@@ -387,7 +387,7 @@ test.skipIf(!SERVER)(
         timeoutMs: 10_000,
         start: (path) => {
           child = Bun.spawn([path], {
-            env: { ...process.env, H7_HOME: home, CLAUDE_CONFIG_DIR: claudeDir, H7_LOCK_DIR: join(temp, "locks"), H7_NOTIFY_SINK: join(temp, "notes.jsonl") },
+            env: { ...process.env, H7_HOME: home, CLAUDE_CONFIG_DIR: claudeDir, H7_LOCK_DIR: join(temp, "locks"), H7_NOTIFY_SINK: join(temp, "notes.jsonl"), H7_TEST_MEMORY: "normal" },
             stdio: ["ignore", "ignore", "ignore"],
             windowsHide: true,
           })

@@ -4,7 +4,7 @@
 // error is written (no messages, no transcript); it stays on this
 // machine, and `h7 bug` scrubs it before anyone sees it.
 
-import { closeSync, mkdirSync, openSync, readdirSync, unlinkSync, writeSync } from "node:fs"
+import { closeSync, fsyncSync, mkdirSync, openSync, readdirSync, renameSync, statSync, unlinkSync, writeSync } from "node:fs"
 import { join } from "node:path"
 
 import { CLIENT_VERSION } from "./connection/client"
@@ -125,26 +125,107 @@ function records(dir: string): string[] {
     .map((r) => r.name)
 }
 
-/** Writes `crash` as a new file only its owner reads (never over another), then keeps the newest {@link KEEP}. */
-export function writeCrash(home: string, crash: Crash): string {
+/** Whether `path` is an empty file (gone or unreadable: not known to be). */
+function empty(path: string): boolean {
+  try {
+    return statSync(path).size === 0
+  } catch {
+    return false
+  }
+}
+
+/** A temporary file of a TUI record, as the server names its own: `<record>.<pid>-<n>.tmp`. */
+const TEMP = /^tui-.+\.json\.\d+-\d+\.tmp$/
+
+/** How long a temporary record file must be left before it is taken for one a killed writer left. */
+const ABANDONED_MS = 60_000
+
+/**
+ * Writes `crash` as a new file only its owner reads (never over another), then keeps the newest {@link KEEP}.
+ * As the server does, the name is taken first, empty, then the record written whole to a temporary file and
+ * renamed over it: a writer killed or a disk full partway never leaves a broken record that counts toward
+ * KEEP. A failed write removes both. `write` and `rename` are the real ones, or a test's stand-ins.
+ */
+export function writeCrash(
+  home: string,
+  crash: Crash,
+  write: typeof writeSync = writeSync,
+  rename: (from: string, to: string) => void = renameHeld,
+): string {
   const dir = join(home, DIR)
   mkdirSync(dir, { recursive: true })
   const path = join(dir, `tui-${crash.id}.json`)
+  const temp = `${path}.${process.pid}-${next++}.tmp`
   // `encode` replaces half surrogate pairs: the server's JSON reader refuses them.
   const bytes = Buffer.from(encode(crash))
-  const fd = openSync(path, "wx", 0o600)
+  closeSync(openSync(path, "wx", 0o600))
+  let whole = false
   try {
-    for (let done = 0; done < bytes.length; ) done += writeSync(fd, bytes, done)
+    const fd = openSync(temp, "wx", 0o600)
+    try {
+      for (let done = 0; done < bytes.length; ) done += write(fd, bytes, done)
+      fsyncSync(fd)
+    } finally {
+      closeSync(fd)
+    }
+    rename(temp, path)
+    whole = true
   } finally {
-    closeSync(fd)
+    if (!whole) {
+      for (const left of [temp, path]) {
+        try {
+          unlinkSync(left)
+        } catch {}
+      }
+    }
   }
-  const all = records(dir)
+  prune(dir)
+  return path
+}
+
+/** Error codes of a rename on Windows that another program (an indexer, an antivirus) holds up for a moment. */
+const HELD = new Set(["EPERM", "EBUSY", "EACCES"])
+
+/**
+ * Renames `from` over `to`. On Windows a program that has the file open makes that fail for a moment: it is
+ * tried again a few times, as the server's `atomic::replace` does. `rename` is `renameSync`, or a test's stand-in.
+ */
+export function renameHeld(
+  from: string,
+  to: string,
+  rename: typeof renameSync = renameSync,
+  windows: boolean = process.platform === "win32",
+): void {
+  for (let tries = 0; ; tries++) {
+    try {
+      return rename(from, to)
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException)?.code
+      if (!windows || tries >= 10 || code === undefined || !HELD.has(code)) throw e
+      // A crashing window cannot wait for a timer: the wait blocks.
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20 * (tries + 1))
+    }
+  }
+}
+
+/**
+ * Keeps the newest {@link KEEP} records in `dir`. An empty record is a reservation (its writer may still be
+ * at work, or was killed): it does not count toward KEEP, as in the server's `prune`. A TUI temporary file
+ * left longer than {@link ABANDONED_MS} is one a killed writer left: it goes.
+ */
+function prune(dir: string): void {
+  const all = records(dir).filter((name) => !empty(join(dir, name)))
   for (const name of all.slice(0, Math.max(0, all.length - KEEP))) {
     try {
       unlinkSync(join(dir, name))
     } catch {}
   }
-  return path
+  for (const name of readdirSync(dir).filter((n) => TEMP.test(n))) {
+    try {
+      const path = join(dir, name)
+      if (Date.now() - statSync(path).mtimeMs >= ABANDONED_MS) unlinkSync(path)
+    } catch {}
+  }
 }
 
 export type Leaving = {

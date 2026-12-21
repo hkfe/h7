@@ -1717,12 +1717,11 @@ impl Scripts {
         (book, refused, order)
     }
 
-    /// `config.toml`'s change time, with a core.
+    /// `config.toml`'s change time, with a core: an edit kept in memory
+    /// for lack of room counts.
     fn config_time(&self) -> Option<SystemTime> {
         let core = self.setup.core.as_ref()?;
-        fs::metadata(core.h7_home().join("config.toml"))
-            .and_then(|m| m.modified())
-            .ok()
+        h7_core::config::changed_at(core.h7_home())
     }
 
     /// Takes over what `old`'s plugins raised (a runtime built again in

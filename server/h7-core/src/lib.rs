@@ -2,6 +2,7 @@
 //! they never run `claude` or read Claude's files themselves.
 
 pub mod agents;
+pub mod atomic;
 #[cfg(test)]
 mod backend_tests;
 pub mod backends;
@@ -367,6 +368,46 @@ impl Core {
     /// H7's extras of every chat that has some, by Claude's session id.
     pub fn chat_extras(&self) -> home::AllExtras {
         home::load_extras(&self.h7_home)
+    }
+
+    /// From now on, a change to chats.json that finds the disk full is
+    /// kept in memory, read from there, and written by
+    /// [`Core::write_unwritten_chats`]: for the server, which lives on.
+    pub fn keep_unwritten_chats(&self) {
+        home::keep_unwritten_extras();
+    }
+
+    /// Writes the chats.json kept in memory for lack of room, if any; an
+    /// error while it still cannot be.
+    pub fn write_unwritten_chats(&self) -> io::Result<()> {
+        home::write_unwritten_extras(&self.h7_home)
+    }
+
+    /// [`Core::write_unwritten_chats`] at the server's stop: a write of
+    /// chats.json still at work is waited for first (a bounded time), as
+    /// it may yet keep a change; an error if it is still at work then.
+    pub fn write_unwritten_chats_last(&self) -> io::Result<()> {
+        home::write_unwritten_extras_last(&self.h7_home)
+    }
+
+    /// The change to chats.json kept in memory for lack of room (what was
+    /// shown), if it was dropped since the last call, the file having
+    /// changed on disk meanwhile (that change wins).
+    pub fn take_dropped_chats(&self) -> Option<home::AllExtras> {
+        home::take_dropped_extras(&self.h7_home)
+    }
+
+    /// From now on, a settings edit that finds the disk full is kept in
+    /// memory, read from there, and written by
+    /// [`Core::write_unwritten_config`]: for the server, which lives on.
+    pub fn keep_unwritten_config(&self) {
+        config::keep_unwritten();
+    }
+
+    /// Writes the settings edit kept in memory for lack of room, if any
+    /// (see [`config::write_unwritten`]).
+    pub fn write_unwritten_config(&self) -> Result<(), config::ConfigError> {
+        config::write_unwritten(&self.h7_home)
     }
 
     fn update_extras(&self, id: &str, change: impl FnOnce(&mut ChatExtras)) -> io::Result<()> {
