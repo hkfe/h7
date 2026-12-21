@@ -238,8 +238,10 @@ def link_fixer(name: str, shots: List[str]):
     plugin's folder on GitHub."""
 
     def fix(url: str) -> str:
-        if SAFE.match(url):
-            return url
+        safe = SAFE.match(url)
+        if safe:
+            # The site's link check knows only lower-case schemes.
+            return url[: safe.end()].lower() + url[safe.end() :]
         if url.startswith("/") and not url.startswith("//"):
             return f"{GITHUB}/blob/staging{url}"
         path = url[2:] if url.startswith("./") else url
@@ -365,11 +367,17 @@ def card(name: str, plugin: dict) -> str:
 
 
 def by_category(plugins: Dict[str, dict]) -> Dict[str, List[str]]:
-    found: Dict[str, List[str]] = {}
+    """{category: plugin names}. Categories with the same slug (`C++` and
+    `c`) share one page, shown under the first name in sorted order."""
+    shown: Dict[str, str] = {}
+    found: Dict[str, set] = {}
     for name, plugin in plugins.items():
         for c in categories(latest(plugin)):
-            found.setdefault(c, []).append(name)
-    return {c: sorted(found[c]) for c in sorted(found, key=lambda c: (c == OTHER, c))}
+            key = slug(c)
+            shown[key] = min(shown.get(key, c), c)
+            found.setdefault(key, set()).add(name)
+    keys = sorted(found, key=lambda k: (k == OTHER, shown[k]))
+    return {shown[k]: sorted(found[k]) for k in keys}
 
 
 def order(plugins: Dict[str, dict]) -> List[str]:

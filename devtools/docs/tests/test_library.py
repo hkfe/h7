@@ -249,6 +249,29 @@ class LibraryTest(unittest.TestCase):
         self.assertIn('href="https://h7.dev/"', notes)
         self.assertIn('href="#versions"', notes)
 
+    def test_an_upper_case_scheme_is_kept_in_lower_case(self):
+        idx = index(p=plugin("1.0.0", {"1.0.0": version(notes="[a](HTTPS://h7.dev/X) [b](Mailto:a@b.c) [c](Http://h7.dev)")}))
+        self.f.folder("p", {"README.md": "[d](HTTPS://h7.dev/Y) [e](MAILTO:A@B.C)\n"})
+        self.build(idx)
+        page = self.f.page("p.html")
+        for href in ('href="https://h7.dev/X"', 'href="mailto:a@b.c"', 'href="http://h7.dev"', 'href="https://h7.dev/Y"', 'href="mailto:A@B.C"'):
+            self.assertIn(href, page)
+        for bad in ('href="HTTPS', 'href="Http', 'href="Mailto', 'href="MAILTO'):
+            self.assertNotIn(bad, page)
+
+    def test_categories_with_one_slug_share_one_page(self):
+        idx = index(
+            a=plugin("1.0.0", {"1.0.0": version(categories=["C++"])}),
+            b=plugin("1.0.0", {"1.0.0": version(categories=["c", "C"])}),
+        )
+        self.build(idx)
+        self.assertEqual(library.by_category(library.listed(idx)), {"C": ["a", "b"]})
+        self.assertEqual(sorted(p.name for p in (self.f.out / "category").iterdir()), ["c.html"])
+        page = self.f.page("category/c.html")
+        self.assertIn('href="/plugins/a"', page)
+        self.assertIn('href="/plugins/b"', page)
+        self.assertEqual(self.f.page("index.html").count('href="/plugins/category/c"'), 1)
+
     def test_library_page_names_are_reserved(self):
         for name in ("index", "category"):
             with self.subTest(name=name), self.assertRaises(library.LibraryError):
