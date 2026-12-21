@@ -550,8 +550,9 @@ impl Hub {
                 ));
                 continue;
             }
-            // Only a backend whose chats H7 reads back can say one is gone.
-            if caps.as_ref().is_some_and(|caps| caps.history)
+            // `stored` lists Claude's own chats: only a Claude thread can be
+            // found gone there, whatever another backend's caps say.
+            if thread.backend == h7_core::backends::DEFAULT
                 && stored
                     .as_ref()
                     .is_some_and(|ids| !ids.contains(&thread.chat_id))
