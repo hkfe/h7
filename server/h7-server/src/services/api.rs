@@ -1,5 +1,5 @@
 //! Stand-in for the parts of h7-api (M1.4) these hosts use: `Grant`, the
-//! Json types and the `TasksHost` and `LogHost` traits, with the same
+//! Json types and the `TasksHost`, `LogHost` and `ToolsHost` traits, with the same
 //! names and signatures as apigen writes them. Delete this file when
 //! h7-api lands, and import from `h7_api` instead.
 
@@ -135,4 +135,19 @@ pub trait LogHost: Send + Sync {
         code: String,
         vars: Option<mlua::Value>,
     ) -> mlua::Result<std::convert::Infallible>;
+}
+
+/// What H7 does for `h7:GetService("Tools")`.
+pub trait ToolsHost: Send + Sync {
+    /// Serve a tool declared in plugin.toml [tools.<name>].
+    fn register(
+        &self,
+        lua: &mlua::Lua,
+        grant: &Grant,
+        spec: mlua::Table,
+    ) -> mlua::Result<mlua::Value>;
+
+    /// The `Called` signal: fires for every call of this plugin's tools,
+    /// after the gate answered.
+    fn called(&self, lua: &mlua::Lua, grant: &Grant) -> mlua::Result<mlua::Value>;
 }
