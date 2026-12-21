@@ -162,7 +162,7 @@ hidden.
 | Supercharge your workflow with seamless multi-agent orchestration. | Close the terminal and the turn keeps going. Open the chat again, from one window or several, and it is still live. |
 | Enterprise-grade, secure approvals. | When Claude asks to run a tool, the input box turns into the question: `1` allows, `2` allows for the session, `n` says no. |
 | An infinitely extensible plugin ecosystem. | The right side of the status line, the threads list and the screensaver are Luau plugins. Edit them or turn them off. |
-| Get started in seconds! | `curl -fsSL https://raw.githubusercontent.com/hkfe/h7/master/packaging/install/install.sh \| sh` checks the download against `SHA256SUMS` and installs into `~/.h7`. |
+| Get started in seconds! | `curl -fsSL https://raw.githubusercontent.com/hkfe/h7/staging/packaging/install/install.sh \| sh` checks the download against `SHA256SUMS` and installs into `~/.h7`. |
 | Works with everything you already love. | It runs the real `claude` CLI, so your settings, `CLAUDE.md`, MCP servers, commands and skills apply. A folder that brings its own `.claude/settings.json` or `.mcp.json` gets only your user settings, and no MCP servers, until you trust it. |
 
 Banned words: supercharge, unleash, next-generation, seamless, effortless,
