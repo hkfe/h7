@@ -473,6 +473,30 @@ fn out_of_memory_in_a_cleanup_behind_an_earlier_error_kills_the_vm() {
 }
 
 #[test]
+fn out_of_memory_in_a_leftover_cleanup_is_the_next_entry_fault() {
+    let mut vm = vm();
+    exec(
+        &mut vm,
+        &format!(
+            r#"
+            spin = true
+            s = h7.Root:Inner()
+            s:Cleanup(function() {GROW} end)
+            -- Newest first: this one overruns and leaves the one above.
+            s:Cleanup(function() while spin do end end)
+            "#
+        ),
+    )
+    .unwrap();
+    let fault = exec(&mut vm, "s:Destroy()").unwrap_err();
+    assert!(matches!(fault, Fault::Timeout { .. }), "{fault:?}");
+    let out = vm.run(Entry::Call, |lua| lua.load("return 42").eval::<i64>());
+    assert_eq!(out, Err(Fault::OutOfMemory));
+    assert!(!vm.alive());
+    assert!(vm.deliver().is_empty());
+}
+
+#[test]
 fn a_core_value_is_shared_by_every_vm_through_a_proxy() {
     let core = CoreValue::new(json!({"state": "idle", "n": 1}));
     let mut vms = [vm(), vm()];

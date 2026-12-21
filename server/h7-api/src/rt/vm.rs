@@ -220,7 +220,8 @@ impl Vm {
 
     /// Runs `f` as one `entry`, within the entry's budget. Cleanups an
     /// overrun left run first, within an event budget of their own: their
-    /// fault goes to [`Vm::deliver`], not to `f`'s result; what they mark
+    /// fault goes to [`Vm::deliver`], not to `f`'s result, unless it
+    /// killed the VM, when it is the result; what they mark
     /// is flushed with `f`'s changes. Core proxies are brought up to date
     /// before `f`. When `f` returns, the entry's reactive
     /// changes are flushed, inside the same entry: Computeds re-run once
@@ -238,6 +239,10 @@ impl Vm {
         if self.lua.as_ref().is_some_and(reactive::leftover)
             && let Err(fault) = self.enter(Entry::Event, false, reactive::clean)
         {
+            // A fault that killed the VM is the caller's to see.
+            if !self.alive() {
+                return Err(fault);
+            }
             self.stray.push(fault);
         }
         self.enter(entry, true, f)

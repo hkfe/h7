@@ -465,6 +465,28 @@ describe("ForValues", function()
 		scope:Destroy()
 	end)
 
+	it("cleans a new For a Computed threw away once the Computed's run ends", function()
+		local scope = h7.Root:Inner()
+		local log = scope:Value(0)
+		local c = scope:Computed(function(_, s)
+			pcall(function()
+				s:ForValues({ 1, 2 }, function(_, inner, x)
+					if x == 2 then
+						error("item failed")
+					end
+					inner:Cleanup(function()
+						log:Set(x)
+					end)
+					return x
+				end)
+			end)
+			return 0
+		end)
+		expect(c:Get()).toBe(0)
+		expect(log:Get()).toBe(1)
+		scope:Destroy()
+	end)
+
 	it("re-runs an item whose own dependency changed", function()
 		local scope = h7.Root:Inner()
 		local factor = scope:Value(2)

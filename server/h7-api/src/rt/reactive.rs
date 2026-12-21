@@ -1679,7 +1679,8 @@ impl Scope {
                     .owned
                     .retain(|o| !matches!(o, Owned::Node(n) if *n == id));
             }
-            if let Err(err) = destroy_node(lua, graph, id) {
+            // Inside a run its cleanups wait until the run ends.
+            if let Err(err) = retire(lua, graph, Owned::Node(id)) {
                 Vm::note(lua, &err);
             }
             return Err(err);
