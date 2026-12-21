@@ -151,23 +151,50 @@ fn swap(staged: Option<&Path>, target: &Path, old: &Path, name: &str) -> io::Res
 
 /// Puts every folder the journal names back as it was, the last first.
 /// Each step reads the disk, so it is right wherever the change stopped.
+/// A `scripts/<name>` is deleted only when it is this change's build (or,
+/// for a removal, absent): one something else put there since (the Python
+/// installer does not read this journal) is left as is, with its old
+/// folder, and named in the error so the journal stays.
 fn undo(home: &Path, journal: &Journal) -> io::Result<()> {
+    let mut left = Vec::new();
     for plugin in journal.plugins.iter().rev() {
         let target = seed::plugins_dir(home).join(&plugin.name);
         let old = old_folder(home, &journal.work, &plugin.name);
+        let ours = |target: &Path| -> io::Result<bool> {
+            Ok(match &plugin.hash {
+                Some(hash) => seed::hash_dir(target)? == *hash,
+                None => false,
+            })
+        };
         if plugin.had {
             // No old folder: its swap had not begun.
             if old.exists() {
                 if target.exists() {
+                    if !ours(&target)? {
+                        left.push(format!(
+                            "{} (its old folder is {})",
+                            target.display(),
+                            old.display()
+                        ));
+                        continue;
+                    }
                     fs::remove_dir_all(&target)?;
                 }
                 seed::rename(&old, &target)?;
             }
-        } else if target.exists() {
+        } else if target.exists() && ours(&target)? {
             fs::remove_dir_all(&target)?;
         }
     }
-    Ok(())
+    if left.is_empty() {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!(
+            "changed since, so left as is: {}. Put back what you need, then delete {}",
+            left.join(", "),
+            journal_path(home).display()
+        )))
+    }
 }
 
 /// Removes the journal, then the old folders.

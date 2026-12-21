@@ -198,6 +198,25 @@ fn installs_a_plugin_and_its_dependency_and_reloads_them() {
     // Again: nothing to do.
     let lines = engine.install("app", &Job::new("app")).unwrap();
     assert_eq!(lines, ["app 1.0.0 is already installed"]);
+    // Asked for by name, the dependency is wanted for itself now.
+    let lines = engine.install("lib", &Job::new("lib")).unwrap();
+    assert_eq!(lines, ["lib 1.3.0 is already installed"]);
+    assert_eq!(fake.lock().plugins["lib"].other["explicit"], true);
+}
+
+#[test]
+fn a_plugin_whose_folder_is_gone_is_installed_again() {
+    let mut fake = Fake::new();
+    fake.add("a", "1.0.0", Tier::Community, &[]);
+    let engine = fake.engine();
+    engine.install("a", &Job::new("a")).unwrap();
+    fs::remove_dir_all(fake.folder("a")).unwrap();
+    let lines = engine.install("a", &Job::new("a")).unwrap();
+    assert_eq!(lines, ["installed a 1.0.0"]);
+    assert_eq!(
+        fake.lock().plugins["a"].hash,
+        seed::hash_dir(&fake.folder("a")).unwrap()
+    );
 }
 
 #[test]
@@ -828,6 +847,59 @@ fn a_change_killed_after_its_lockfile_was_written_is_kept() {
         seed::hash_dir(&fake.folder("a")).unwrap()
     );
     assert!(!fake.home.path().join(".installing").exists());
+}
+
+/// Writes over `name`'s folder and lock entry, as the Python installer
+/// does: it does not read the journal.
+fn replace_by_hand(fake: &Fake, name: &str, like: &seed::Entry) {
+    let folder = fake.folder(name);
+    fs::write(
+        folder.join("src/init.luau"),
+        "return { version = \"py\" }\n",
+    )
+    .unwrap();
+    let mut lock = fake.lock();
+    let mut entry = like.clone();
+    entry.hash = seed::hash_dir(&folder).unwrap();
+    lock.plugins.insert(name.into(), entry);
+    seed::write_lock(fake.home.path(), &lock).unwrap();
+}
+
+#[test]
+fn seeding_never_deletes_a_folder_put_there_since_the_change_stopped() {
+    let mut fake = Fake::new();
+    fake.add("a", "1.0.0", Tier::Community, &[]);
+    fake.add("b", "1.0.0", Tier::Community, &[]);
+    let engine = fake.engine();
+    engine.install("a", &Job::new("a")).unwrap();
+    let like = fake.lock().plugins["a"].clone();
+    // A new plugin: killed with its build in place, before the lockfile.
+    killed_at("<lock>", || engine.install("b", &Job::new("b")));
+    replace_by_hand(&fake, "b", &like);
+    let theirs = fake.lock().plugins["b"].clone();
+    seed::seed(fake.home.path()).unwrap();
+    assert_eq!(fake.lock().plugins["b"], theirs);
+    assert_eq!(seed::hash_dir(&fake.folder("b")).unwrap(), theirs.hash);
+    assert!(!journal(&fake).exists());
+    // An update: the old folder is kept and the journal stays.
+    fake.add("a", "1.1.0", Tier::Community, &[]);
+    let engine = fake.engine();
+    killed_at("<lock>", || engine.update("a", &Job::new("a")));
+    replace_by_hand(&fake, "a", &like);
+    let theirs = fake.lock().plugins["a"].clone();
+    let err = seed::seed(fake.home.path()).unwrap_err().to_string();
+    assert!(err.contains("changed since, so left as is"), "{err}");
+    assert_eq!(seed::hash_dir(&fake.folder("a")).unwrap(), theirs.hash);
+    assert!(journal(&fake).exists());
+    let work = fake
+        .home
+        .path()
+        .join(".installing")
+        .join(std::process::id().to_string());
+    assert_eq!(
+        seed::hash_dir(&work.join("old").join("a")).unwrap(),
+        like.hash
+    );
 }
 
 #[test]

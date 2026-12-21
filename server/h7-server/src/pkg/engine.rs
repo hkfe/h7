@@ -140,7 +140,7 @@ impl Engine {
     pub fn updates(&self) -> Result<Vec<(String, Version, Version)>, String> {
         let index = self.index()?;
         let lock = read_lock(&self.home)?;
-        let installed = installed(&lock);
+        let installed = installed(&self.home, &lock);
         let mut found = Vec::new();
         for (name, have) in &installed {
             if (lock.plugins.get(name)).is_none_or(|e| e.source != FROM_REGISTRY || e.pinned()) {
@@ -229,7 +229,7 @@ impl Engine {
         job.step(Step::Fetching);
         let index = self.index()?;
         let lock = read_lock(&self.home)?;
-        let have = installed(&lock);
+        let have = installed(&self.home, &lock);
         let picks: Vec<Pick> = resolve::plan(&index, &have, std::slice::from_ref(&want), &self.h7)?
             .into_iter()
             .filter(|p| have.get(&p.name).is_none_or(|h| h.version != p.version))
@@ -263,6 +263,7 @@ impl Engine {
                         .unwrap_or_else(|| format!("{} {version} is the newest", want.name)),
                 ]
             } else {
+                self.mark_explicit(&want.name)?;
                 vec![format!("{} {version} is already installed", want.name)]
             };
             return Ok(lines);
@@ -293,7 +294,7 @@ impl Engine {
             lines = recover(&self.home, &lock)?;
             // The plan was made from the lockfile as it was before the
             // downloads; another install may have changed it since.
-            if installed(&lock) != have {
+            if installed(&self.home, &lock) != have {
                 return Err(
                     "the installed plugins changed while this ran; nothing was changed, run it again"
                         .into(),
@@ -306,10 +307,12 @@ impl Engine {
                 let before = lock.plugins.get(&pick.name).map(|e| e.version.clone());
                 lock.record(pick.name.clone(), self.entry(&lock, pick, files));
                 lock.removed.retain(|r| r != &pick.name);
-                lines.push(match before {
-                    Some(old) => format!("updated {} {old} -> {}", pick.name, pick.version),
-                    None => format!("installed {} {}", pick.name, pick.version),
-                });
+                lines.push(
+                    match before.filter(|old| *old != pick.version.to_string()) {
+                        Some(old) => format!("updated {} {old} -> {}", pick.name, pick.version),
+                        None => format!("installed {} {}", pick.name, pick.version),
+                    },
+                );
             }
             let changes: Vec<Change> = (picks.iter().zip(&unpacked))
                 .map(|(p, f)| Change {
@@ -382,6 +385,23 @@ impl Engine {
                 failed.join("; ")
             ));
         }
+    }
+
+    /// Records `name`, asked for by name, as wanted for itself rather than
+    /// only as a dependency, so removing what needed it does not leave it
+    /// looking unused.
+    fn mark_explicit(&self, name: &str) -> Result<(), String> {
+        let _one =
+            h7_core::plugins_lock::exclusive(&self.home, LOCK_WAIT).map_err(|e| e.to_string())?;
+        let mut lock = read_lock(&self.home)?;
+        let Some(entry) = lock.plugins.get_mut(name) else {
+            return Ok(());
+        };
+        if entry.other.get("explicit").and_then(|v| v.as_bool()) == Some(true) {
+            return Ok(());
+        }
+        entry.other.insert("explicit".into(), true.into());
+        write_lock(&self.home, &lock)
     }
 
     /// Refuses to write over a folder of the user's own, or one they
@@ -463,13 +483,16 @@ fn write_lock(home: &Path, lock: &Lock) -> Result<(), String> {
 }
 
 /// The installed plugins, as the resolver sees them. Entries with a
-/// version that does not parse are left out.
-fn installed(lock: &Lock) -> BTreeMap<String, Installed> {
+/// version that does not parse, or whose folder is gone, are left out.
+fn installed(home: &Path, lock: &Lock) -> BTreeMap<String, Installed> {
     let mut found = BTreeMap::new();
     for (name, entry) in &lock.plugins {
         let Ok(version) = Version::parse(&entry.version) else {
             continue;
         };
+        if !seed::plugins_dir(home).join(name).is_dir() {
+            continue;
+        }
         let recorded = entry.other.get("dependencies").and_then(|d| d.as_object());
         let mut dependencies: BTreeMap<String, VersionReq> = (entry.requires.iter())
             .map(|r| (r.clone(), VersionReq::STAR))
@@ -535,7 +558,8 @@ pub fn verify(
 
 /// The build's `plugin.toml` names the plugin, version and dependencies
 /// the index does, and its `[h7]` table allows this H7 (the index's `h7`
-/// range is not signed, so the loader would block it otherwise).
+/// range is signed with the index but not with the build, and the loader
+/// reads `[h7]`, so a mismatch would install a plugin that never loads).
 fn check_manifest(pick: &Pick, files: &[(String, Vec<u8>)], h7: &Version) -> Result<(), String> {
     let what = format!("{} {}", pick.name, pick.version);
     let text = (files.iter())
