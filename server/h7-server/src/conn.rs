@@ -811,6 +811,11 @@ async fn read_requests(
                 }
                 _ => CapSet::grant(&declaration.caps),
             };
+            // Read-only, a debug client could not answer a clipboard request.
+            let granted = match declaration.kind {
+                ClientKind::Debug => granted.without(caps::CLIPBOARD),
+                _ => granted,
+            };
             let info = ClientInfo {
                 conn: conn.id,
                 declaration,
@@ -1083,6 +1088,8 @@ fn lane(message: &ClientMessage) -> Lane {
         | DebugTap { .. }
         | DebugUntap { .. }
         | DebugState { .. } => Lane::Read,
+        // Not the UI lane: a script call there may be what waits for it.
+        ClipboardReply { .. } => Lane::Read,
     }
 }
 

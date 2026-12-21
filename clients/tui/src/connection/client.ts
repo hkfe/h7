@@ -36,6 +36,18 @@ export const CLIENT_VERSION: string = process.env.H7_BUILD_VERSION ?? "dev"
 /** How long connecting and saying hello may take by default. */
 export const HANDSHAKE_MS = 15_000
 
+/** The server asks this window to copy or read its clipboard (capability `clipboard`). */
+export type ClipboardRequest = Extract<ServerMessage, { type: "clipboard.copy" | "clipboard.read" }>
+
+/** What the window answers: `ok` false when it could not; `text` is what a read found. */
+export interface ClipboardAnswer {
+  ok: boolean
+  text?: string
+}
+
+/** Copies or reads for the server; none answers `ok: false`. */
+export type ClipboardHandler = (request: ClipboardRequest) => ClipboardAnswer | Promise<ClipboardAnswer>
+
 type Omit_<T, K extends keyof T> = T extends unknown ? Omit<T, K> : never
 
 /** A request as the caller writes it: the client adds the `id`. */
@@ -75,6 +87,7 @@ export interface Results {
   "view.event": ViewEventResult
   "view.resync": Record<string, never>
   "view.size": Record<string, never>
+  "clipboard.reply": Record<string, never>
 }
 
 /** An `error` reply. */
@@ -140,6 +153,7 @@ export class Client {
   /** What was said of the sessions before anyone listened: the list comes right after hello. */
   private sessionsHeld: SessionsChangedMessage[] = []
   private updateHandlers: ((version: string | undefined) => void)[] = []
+  private clipboardHandler: ClipboardHandler | undefined
   private closeHandlers: ((error?: Error) => void)[] = []
   private closed = false
   /** Whether the connection has ended (closed here, or by the server). */
@@ -337,6 +351,11 @@ export class Client {
     this.closeHandlers.push(handler)
   }
 
+  /** Copies or reads the clipboard when the server asks (one handler; a later one replaces it). */
+  onClipboard(handler: ClipboardHandler) {
+    this.clipboardHandler = handler
+  }
+
   close() {
     this.socket.end()
     this.shut()
@@ -386,6 +405,9 @@ export class Client {
       case "update_ready":
         this.updateReady = message.version
         return this.updateHandlers.forEach((handler) => handler(message.version))
+      case "clipboard.copy":
+      case "clipboard.read":
+        return void this.answerClipboard(message)
       case "hello_ok":
         return this.settle(message.id, (p) => p.resolve(message))
       case "ok": {
@@ -422,6 +444,20 @@ export class Client {
         return
       }
     }
+  }
+
+  /** Answers `clipboard.reply`: what the handler did, or `ok: false` without one or when it fails. */
+  private async answerClipboard(request: ClipboardRequest) {
+    let answer: ClipboardAnswer = { ok: false }
+    try {
+      if (this.clipboardHandler) answer = await this.clipboardHandler(request)
+    } catch {
+      answer = { ok: false }
+    }
+    if (this.closed) return
+    const text = answer.ok && answer.text !== undefined ? { text: answer.text } : {}
+    // The server answers `ok`, or `not_found` once it stopped waiting: nothing to do either way.
+    this.send({ type: "clipboard.reply", id: this.nextId++, req: request.req, ok: answer.ok, ...text }).catch(() => undefined)
   }
 
   private settle(id: number, how: (pending: Pending) => void) {

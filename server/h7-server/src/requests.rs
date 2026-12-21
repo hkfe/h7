@@ -257,6 +257,18 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
         }
         // Nothing is laid out yet, so a new size changes nothing.
         ClientMessage::ViewSize { .. } => Ok(json!({})),
+        ClientMessage::ClipboardReply { .. } if !conn.has(caps::CLIPBOARD) => Err((
+            ErrorCode::BadRequest,
+            "needs the clipboard capability".into(),
+        )),
+        ClientMessage::ClipboardReply { req, ok, text, .. } => {
+            let reply = crate::services::clipboard::Reply { ok, text };
+            if crate::services::clipboard::answer(conn.id, req, reply) {
+                Ok(json!({}))
+            } else {
+                Err((ErrorCode::NotFound, format!("no clipboard request {req}")))
+            }
+        }
         // The connection answers these itself (it holds the tap).
         ClientMessage::DebugTap { .. }
         | ClientMessage::DebugUntap { .. }

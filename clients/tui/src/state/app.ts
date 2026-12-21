@@ -1,9 +1,20 @@
 // The TUI's state and what keys do. Everything it shows comes from the
 // server; it decides nothing but what to draw and which request to send.
 
-import type { Attached, ChatsChangedMessage, EventMessage, Request, Results, SessionsChangedMessage, UiMessage } from "../connection/client"
+import type {
+  Attached,
+  ChatsChangedMessage,
+  ClipboardAnswer,
+  ClipboardHandler,
+  ClipboardRequest,
+  EventMessage,
+  Request,
+  Results,
+  SessionsChangedMessage,
+  UiMessage,
+} from "../connection/client"
 import { Burst, type Input } from "../input/burst"
-import { clipboardImage, filesIn, fuzzy, imageOf, mention, mentionAt, messageTooBig, pastedPath, readImage } from "../input/attach"
+import { clipboardImage, clipboardText, filesIn, fuzzy, imageOf, mention, mentionAt, messageTooBig, pastedPath, readImage } from "../input/attach"
 import { Composer, type Draft, draftText, keptOf, unedited } from "../input/composer"
 import type { Key } from "../input/key"
 import type { Agent, ApproveScope, Chat, Command, Decision, Event, KeyBinding, SessionInfo, Transition, UiPiece } from "../protocol"
@@ -91,6 +102,8 @@ export interface Server {
   readonly caps?: string[]
   /** The version `h7 update` waits to switch to (none: no longer); older or fake servers may not have it. */
   onUpdate?(handler: (version: string | undefined) => void): void
+  /** A plugin copies or reads through this window (capability `clipboard`); fake servers may not have it. */
+  onClipboard?(handler: ClipboardHandler): void
 }
 
 /** `at` is when the card came. */
@@ -188,6 +201,8 @@ export interface AppOptions {
   now?: () => number
   /** The image on the clipboard, as bytes (tests give a fake). */
   clipboard?: () => Promise<Uint8Array | undefined>
+  /** The text on the clipboard, for a plugin's read (tests give a fake). */
+  clipboardText?: () => Promise<string | undefined>
 }
 
 /** A script's full-window screen. */
@@ -286,6 +301,7 @@ export class App {
   /** The text before the cursor when Esc closed the `@` list: it stays closed until that changes. */
   private mentionClosed: string | undefined
   private readonly clipboard: () => Promise<Uint8Array | undefined>
+  private readonly clipboardText: () => Promise<string | undefined>
   /** The first row the menu shows. */
   menuTop = 0
   commands: Command[] = []
@@ -516,6 +532,7 @@ export class App {
     this.home = options.home ?? ""
     this.now = options.now ?? Date.now
     this.clipboard = options.clipboard ?? clipboardImage
+    this.clipboardText = options.clipboardText ?? clipboardText
     this.transcript = this.newTranscript(this.cwd)
     server.onEvent((message) => this.event(message))
     server.onUi((message) => this.ui(message))
@@ -525,6 +542,17 @@ export class App {
       this.updateReady = version
       this.changed()
     })
+    server.onClipboard?.((request) => this.clipboardRequest(request))
+  }
+
+  /**
+   * A plugin's `Clipboard:Copy` or `:Read` through this window: a copy goes
+   * through the terminal (OSC 52) and the system clipboard, as Ctrl+C's does.
+   */
+  async clipboardRequest(request: ClipboardRequest): Promise<ClipboardAnswer> {
+    if (request.type === "clipboard.copy") return { ok: this.selection?.copy(request.text) ?? false }
+    const text = await this.clipboardText().catch(() => undefined)
+    return text === undefined ? { ok: false } : { ok: true, text }
   }
 
   /**

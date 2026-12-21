@@ -7,7 +7,7 @@ import { randomBytes } from "node:crypto"
 import type { ClientDeclaration, ClientKind, Platform } from "../protocol"
 
 /** What this client understands. Not lanes yet: the app relies on its requests running in the order it sent them (a mode change before a send). */
-export const CAPS = ["ui.screen", "ui.keys", "ui.list", "images", "errors.v2", "ui.form", "output.delta", "commands.claude", "update"]
+export const CAPS = ["ui.screen", "ui.keys", "ui.list", "images", "errors.v2", "ui.form", "output.delta", "commands.claude", "update", "clipboard"]
 
 /** The longest text field the server takes. */
 const MAX_TEXT = 64

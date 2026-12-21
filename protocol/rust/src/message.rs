@@ -254,6 +254,17 @@ pub enum ClientMessage {
         columns: u32,
         rows: u32,
     },
+    /// Capability `clipboard`: the answer to `clipboard.copy` or
+    /// `clipboard.read` number `req`. `ok` is false when the window could
+    /// not copy or read; `text` is what a read found.
+    #[serde(rename = "clipboard.reply")]
+    ClipboardReply {
+        id: u64,
+        req: u64,
+        ok: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+    },
 }
 
 impl ClientMessage {
@@ -286,7 +297,8 @@ impl ClientMessage {
             | ClientMessage::DebugState { id }
             | ClientMessage::ViewEvent { id, .. }
             | ClientMessage::ViewResync { id, .. }
-            | ClientMessage::ViewSize { id, .. } => *id,
+            | ClientMessage::ViewSize { id, .. }
+            | ClientMessage::ClipboardReply { id, .. } => *id,
         }
     }
 }
@@ -438,6 +450,16 @@ pub enum ServerMessage {
     /// Protocol 8, `view`: view `view` is gone.
     #[serde(rename = "view.unmount")]
     ViewUnmount { view: String },
+    /// Capability `clipboard`: put `text` on the clipboard where the
+    /// window runs (through the terminal, OSC 52, and the system's own),
+    /// then answer `clipboard.reply` with this `req`.
+    #[serde(rename = "clipboard.copy")]
+    ClipboardCopy { req: u64, text: String },
+    /// Capability `clipboard`: answer `clipboard.reply` with this `req`
+    /// and the clipboard's text. Sent only while a key or command the
+    /// user pressed runs.
+    #[serde(rename = "clipboard.read")]
+    ClipboardRead { req: u64 },
 }
 
 /// What one connection may cost the server (`hello_ok`, protocol 7).

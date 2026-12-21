@@ -76,6 +76,19 @@ test("Ctrl+C with text selected copies it, clears the selection and does not qui
   expect(fake.state.copied).toHaveLength(1)
 })
 
+test("a plugin copies and reads through the window when the server asks", async () => {
+  w = await world(demo, "/work/demo", { clipboardText: async () => "from the clipboard" })
+  const fake = fakeSelection("")
+  w.app.selection = fake.selection
+  w.server.clipboard("copied by a plugin")
+  await waitFor(() => sent(w, "clipboard.reply").length === 1, "the copy's answer")
+  expect(fake.state.copied).toEqual(["copied by a plugin"])
+  expect(sent(w, "clipboard.reply")[0]).toMatchObject({ ok: true })
+  w.server.clipboard()
+  await waitFor(() => sent(w, "clipboard.reply").length === 2, "the read's answer")
+  expect(sent(w, "clipboard.reply")[1]).toMatchObject({ ok: true, text: "from the clipboard" })
+})
+
 test("a second Ctrl+C after more than 1.5 s warns again instead of quitting", async () => {
   w = await world()
   let now = 1_000_000

@@ -447,7 +447,7 @@ describe("protocol 7", () => {
       const declared = hello.declaration
       expect(declared.kind).toBe("tui")
       expect(declared.name).toBe("h7-tui")
-      expect(declared.caps).toEqual(["ui.screen", "ui.keys", "ui.list", "images", "errors.v2", "ui.form", "output.delta", "commands.claude", "update"])
+      expect(declared.caps).toEqual(["ui.screen", "ui.keys", "ui.list", "images", "errors.v2", "ui.form", "output.delta", "commands.claude", "update", "clipboard"])
       expect(declared.instance).toMatch(/^[0-9a-f]{16}$/)
       expect(declared.pid).toBe(process.pid)
       expect((declared.platform as { os: string }).os).not.toBe("")
@@ -571,6 +571,31 @@ test("half a surrogate pair goes as U+FFFD, so the server can read the line", ()
   const line = encode({ type: "session.send", id: 1, text: "a\uD83D b \uDE00 c 😀" })
   expect(JSON.parse(line).text).toBe("a\uFFFD b \uFFFD c 😀")
   expect(line).not.toContain("\\ud")
+})
+
+test("the server's clipboard requests are answered, ok: false without a handler or when it fails", async () => {
+  const { address, server } = await mock()
+  const client = await Client.connect(address)
+  const replies = () => server.received.filter((m) => m.type === "clipboard.reply")
+  try {
+    const req = server.clipboard("x")
+    await waitFor(() => replies().length === 1, "the first answer")
+    expect(replies()[0]).toMatchObject({ req, ok: false })
+    client.onClipboard(() => {
+      throw new Error("no clipboard here")
+    })
+    server.clipboard()
+    await waitFor(() => replies().length === 2, "the second answer")
+    expect(replies()[1]).toMatchObject({ ok: false })
+    expect(replies()[1]).not.toHaveProperty("text")
+    client.onClipboard((request) => (request.type === "clipboard.read" ? { ok: true, text: "pasted" } : { ok: true }))
+    server.clipboard()
+    await waitFor(() => replies().length === 3, "the third answer")
+    expect(replies()[2]).toMatchObject({ ok: true, text: "pasted" })
+  } finally {
+    client.close()
+    await server.close()
+  }
 })
 
 test("an error with no id ends the one request waiting", async () => {

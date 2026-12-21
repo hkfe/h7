@@ -85,6 +85,14 @@ behaviour within a protocol is gated by a capability a client declares
   could not be mounted (on `view.resync`) is not sent either, and the
   view's `rev` does not move. The plugin gets problem
   `h7/view_too_large`.
+- Capability `clipboard`: the server asks a window to copy
+  (`clipboard.copy`: `req`, `text`) or to read its clipboard
+  (`clipboard.read`: `req`, only while a key or command the user pressed
+  runs). The window answers `clipboard.reply` (`req`, `ok`, and `text`
+  for a read), which gets `ok`; a `req` the server did not send to this
+  window is `not_found`. A client may answer `ok: false` to anything it
+  cannot or will not do. Without the capability the server sends
+  neither, and `clipboard.reply` is `bad_request`.
 
 ## 7
 
