@@ -83,9 +83,11 @@ pub struct Build {
     #[serde(default)]
     pub services: BTreeMap<String, String>,
     /// What it declares, for the install and update prompts
-    /// ([`super::prompt`]). Covered by the index's signature only.
+    /// ([`super::prompt`]). Covered by the index's signature only. None
+    /// when the index does not list it: that is not the same as asking
+    /// for nothing, so no prompt is made for it.
     #[serde(default)]
-    pub grants: Grants,
+    pub grants: Option<Grants>,
 }
 
 fn any() -> VersionReq {

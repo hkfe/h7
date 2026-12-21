@@ -112,27 +112,58 @@ function partRows(part: PromptPart, inner: number, column: number, allowReadOnly
   return out
 }
 
+/** The card as drawn: its lines, and whether the user has seen its last row. */
+export interface InstallView {
+  lines: Line[]
+  /** The last row shows: only then may enter install (spec §9.5). */
+  seenEnd: boolean
+  /** The first row shown, kept in range. */
+  top: number
+}
+
 /**
  * The card for `prompt`, `columns` wide and at most `max` rows;
- * `allowReadOnly` is the read-only tools offer's box.
+ * `allowReadOnly` is the read-only tools offer's box. A card taller than
+ * `max` scrolls from `top` and says how many rows are left below, and
+ * offers enter only once its last row has shown.
  */
-export function installCard(prompt: InstallPrompt, allowReadOnly: boolean, columns: number, max = 24): Line[] {
+export function installView(prompt: InstallPrompt, allowReadOnly: boolean, columns: number, max = 24, top = 0): InstallView {
   // A space before the right edge, as in the approval card.
   const inner = Math.max(8, columns - 4)
   const names = prompt.parts.flatMap((p) => p.lines.map((l) => width(l.service)))
   const column = Math.min(Math.max(0, ...names) + 3, Math.floor(inner / 3))
   const [first, ...rest] = prompt.parts
-  if (!first) return []
+  if (!first) return { lines: [], seenEnd: false, top: 0 }
   const rows = partRows(first, inner, column, allowReadOnly)
   for (const part of rest) {
     rows.push([], [span(partTitle(prompt.kind, part, false), ACCB), span("  ", T3), ...tierLabel(part.tier), span(`  for ${first.name}`, T3)])
     rows.push(...partRows(part, inner, column, allowReadOnly))
   }
+  // The box keeps `max - 2` rows between its edges; when they do not all
+  // fit, one of those says what is left out, never silently dropped.
+  const keep = Math.max(1, max - 2)
+  let body = rows
+  let seenEnd = true
+  if (rows.length > keep) {
+    const window = keep - 1
+    top = Math.max(0, Math.min(top, rows.length - Math.max(1, window)))
+    const below = Math.max(0, rows.length - top - window)
+    seenEnd = window > 0 && below === 0
+    const count = (n: number) => `${n} more ${n === 1 ? "row" : "rows"}`
+    const marker: Line = below > 0 ? [span(`${count(below)} below: press down to read on`, T3)] : [span(`${count(top)} above: press up to read them`, T3)]
+    body = [...rows.slice(top, top + Math.max(0, window)), marker]
+  } else top = 0
   const verb = prompt.kind === "install" ? "install" : "update"
   const offer = prompt.parts.some((p) => p.read_only.length > 0)
-  const hint: Line = [span("enter", T2), span(` ${verb} · `, T3)]
-  if (offer) hint.push(span("space", T2), span(" allow without asking · ", T3))
+  const hint: Line = seenEnd ? [span("enter", T2), span(` ${verb} · `, T3)] : [span("down", T2), span(" read on · ", T3)]
+  if (offer && seenEnd) hint.push(span("space", T2), span(" allow without asking · ", T3))
   hint.push(span("esc", T2), span(" cancel", T3))
-  const short: Line = [span("enter", T2), span(` ${verb}`, T3)]
-  return emberBox([span(partTitle(prompt.kind, first, true), ACCB)], tierLabel(first.tier), hint, rows, columns, max, {}, short)
+  const short: Line = seenEnd ? [span("enter", T2), span(` ${verb}`, T3)] : [span("down", T2), span(" read on", T3)]
+  const lines = emberBox([span(partTitle(prompt.kind, first, true), ACCB)], tierLabel(first.tier), hint, body, columns, max, {}, short)
+  return { lines, seenEnd, top }
+}
+
+/** The card's lines from `top` (see [`installView`]). */
+export function installCard(prompt: InstallPrompt, allowReadOnly: boolean, columns: number, max = 24, top = 0): Line[] {
+  return installView(prompt, allowReadOnly, columns, max, top).lines
 }

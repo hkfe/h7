@@ -3,7 +3,7 @@
 
 import { expect, test } from "bun:test"
 
-import { type InstallPrompt, type PromptLine, installCard } from "../src/ui/install"
+import { type InstallPrompt, type PromptLine, installCard, installView } from "../src/ui/install"
 import { plain, width } from "../src/view/text"
 
 const line = (service: string, rows: string[], more: Partial<PromptLine> = {}): PromptLine => ({
@@ -146,4 +146,52 @@ test("a service name wider than the name column is cut and never runs into its t
   const wide = installCard(card(long), false, 80).map(plain)
   for (const row of wide) expect(width(row)).toBeLessThanOrEqual(80)
   expect(wide.join("\n")).toContain(`│ ${long.slice(0, 23)}… Sees tool approvals`)
+})
+
+test("a card taller than the screen scrolls, says what is below, and offers enter only at its end", () => {
+  const hosts = Array.from({ length: 40 }, (_, i) => `api-${i + 1}.eu-west.internal.example.com`)
+  const prompt: InstallPrompt = {
+    kind: "install",
+    needed: true,
+    parts: [
+      {
+        name: "net",
+        version: "1.0.0",
+        from: null,
+        tier: "community",
+        explicit: true,
+        read_only: ["status"],
+        lines: [
+          line("Exec", ["Runs these programs on your computer: gh"], { sensitivity: "powerful" }),
+          line("Net", [`Connects to ${hosts.join(", ")}`]),
+        ],
+      },
+    ],
+  }
+  const text = (v: { lines: Parameters<typeof plain>[0][] }) => v.lines.map((l) => plain(l).trimEnd())
+  const start = installView(prompt, false, 72, 24)
+  expect(start.seenEnd).toBe(false)
+  const rows = text(start)
+  expect(rows.length).toBeLessThanOrEqual(24)
+  // The top rows, the powerful one first, are never the ones that go.
+  expect(rows[1]).toContain("Exec   Runs these programs on your computer: gh  powerful")
+  expect(rows.at(-2)).toMatch(/\d+ more rows below: press down to read on/)
+  expect(rows.at(-1)).not.toContain("enter")
+  expect(rows.at(-1)).toContain("down read on")
+  // Scrolled to the end: every host has shown, and enter is offered.
+  const seen = new Set(rows)
+  let view = start
+  while (!view.seenEnd) {
+    view = installView(prompt, false, 72, 24, view.top + 1)
+    for (const row of text(view)) seen.add(row)
+  }
+  const all = [...seen].join("\n")
+  for (const host of hosts) expect(all).toContain(host)
+  const end = text(view)
+  expect(end.length).toBeLessThanOrEqual(24)
+  expect(end.at(-1)).toContain("enter install")
+  expect(end.at(-1)).toContain("space allow without asking")
+  expect(all).toContain("Allow without asking: status [ ]")
+  // Past the end stays at the end.
+  expect(installView(prompt, false, 72, 24, 1000).top).toBe(view.top)
 })

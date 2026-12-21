@@ -462,6 +462,18 @@ pub struct Prompt {
     pub parts: Vec<Part>,
     /// The user must say yes: an install, or an update that adds anything.
     pub needed: bool,
+    /// The builds it asks about. An install made after it must install
+    /// exactly these (`Engine::install_asked`).
+    #[serde(skip)]
+    pub asked: Vec<Asked>,
+}
+
+/// A build a prompt asked about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Asked {
+    pub name: String,
+    pub version: Version,
+    pub sha256: String,
 }
 
 /// One plugin to prompt for: what it will be, and what it was.
@@ -490,6 +502,7 @@ pub fn prompt(kind: Kind, plans: &[Plan]) -> Prompt {
         kind,
         parts,
         needed,
+        asked: Vec::new(),
     }
 }
 

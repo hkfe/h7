@@ -496,8 +496,15 @@ fn update_and_install_never_move_a_plugin_to_an_older_version() {
     assert_eq!(fake.lock(), before);
     // An install whose dependency needs an older lib than installed.
     fake.add("app", "1.0.0", Tier::Community, &[("lib", "~1.4.0")]);
+    grant(&mut fake, "app", "1.0.0", json!({}));
     let engine = fake.engine();
     let err = engine.install("app", &Job::new("app")).unwrap_err();
+    assert!(
+        err.contains("H7 does not move a plugin to an older version"),
+        "{err}"
+    );
+    // The prompt never shows what the install would refuse.
+    let err = engine.install_prompt("app").unwrap_err();
     assert!(
         err.contains("H7 does not move a plugin to an older version"),
         "{err}"
@@ -1099,4 +1106,97 @@ fn a_prompt_needs_a_signed_index() {
     fs::write(fake.dir.path().join("index.json.sig"), "{}").unwrap();
     let err = engine.install_prompt("app").unwrap_err();
     assert!(err.starts_with("h7/signature:"), "{err}");
+}
+
+#[test]
+fn a_build_that_does_not_list_its_grants_is_not_prompted_for() {
+    let mut fake = Fake::new();
+    fake.add("app", "1.0.0", Tier::Official, &[]);
+    let engine = fake.engine();
+    let err = engine.install_prompt("app").unwrap_err();
+    assert_eq!(
+        err,
+        "app 1.0.0 does not list its permissions in the plugin index, \
+         so H7 cannot show what it may do; nothing was changed"
+    );
+    // An empty list is a build that asks for nothing.
+    grant(&mut fake, "app", "1.0.0", json!({}));
+    let p = fake.engine().install_prompt("app").unwrap().unwrap();
+    assert!(
+        p.text(false).contains("Asks for nothing"),
+        "{}",
+        p.text(false)
+    );
+    // An update to a build without the list is refused too, not shown as
+    // removing everything.
+    grant(
+        &mut fake,
+        "app",
+        "1.0.0",
+        json!({"services": {"model": {}}}),
+    );
+    fake.engine().install("app", &Job::new("app")).unwrap();
+    fake.add("app", "1.1.0", Tier::Official, &[]);
+    let err = fake.engine().update_prompt("app").unwrap_err();
+    assert!(
+        err.starts_with("app 1.1.0 does not list its permissions"),
+        "{err}"
+    );
+}
+
+#[test]
+fn an_update_of_a_local_copy_shows_every_grant_as_added() {
+    let mut fake = Fake::new();
+    fake.add("app", "1.0.0", Tier::Official, &[]);
+    let broad = json!({"services": {"model": {}, "net": {"params": {"hosts": ["a.dev"]}}}});
+    grant(&mut fake, "app", "1.0.0", broad.clone());
+    fake.engine().install("app", &Job::new("app")).unwrap();
+    // The installed 1.0.0 came from a folder of the user's, which may
+    // declare less than the registry's 1.0.0.
+    let mut lock = fake.lock();
+    lock.plugins.get_mut("app").unwrap().source = "local".into();
+    seed::write_lock(fake.home.path(), &lock).unwrap();
+    fake.add("app", "1.1.0", Tier::Official, &[]);
+    grant(&mut fake, "app", "1.1.0", broad);
+    let p = fake.engine().update_prompt("app").unwrap().unwrap();
+    assert!(p.needed);
+    let changes: Vec<prompt::Change> = p.parts[0].lines.iter().map(|l| l.change).collect();
+    assert_eq!(changes, [prompt::Change::Added, prompt::Change::Added]);
+}
+
+#[test]
+fn an_install_after_a_prompt_installs_what_it_showed() {
+    let mut fake = Fake::new();
+    fake.add("app", "1.0.0", Tier::Official, &[]);
+    grant(&mut fake, "app", "1.0.0", json!({}));
+    let asked = fake.engine().install_prompt("app").unwrap().unwrap();
+    // The index changes between the prompt and the install.
+    fake.add("app", "1.1.0", Tier::Official, &[]);
+    grant(
+        &mut fake,
+        "app",
+        "1.1.0",
+        json!({"services": {"model": {}}}),
+    );
+    let engine = fake.engine();
+    let err = (engine.install_asked("app", &asked, &Job::new("app"))).unwrap_err();
+    assert_eq!(
+        err,
+        "the plugin index changed since you were asked; nothing was changed, ask again"
+    );
+    assert!(fake.lock().plugins.is_empty());
+    let asked = engine.install_prompt("app").unwrap().unwrap();
+    let lines = (engine.install_asked("app", &asked, &Job::new("app"))).unwrap();
+    assert_eq!(lines, ["installed app 1.1.0"]);
+    // And the same for an update.
+    let asked = {
+        fake.add("app", "1.2.0", Tier::Official, &[]);
+        grant(&mut fake, "app", "1.2.0", json!({}));
+        fake.engine().update_prompt("app").unwrap().unwrap()
+    };
+    fake.add("app", "1.3.0", Tier::Official, &[]);
+    grant(&mut fake, "app", "1.3.0", json!({}));
+    let err = (fake.engine().update_asked("app", &asked, &Job::new("app"))).unwrap_err();
+    assert!(err.starts_with("the plugin index changed"), "{err}");
+    assert_eq!(fake.lock().plugins["app"].version, "1.1.0");
 }

@@ -20,7 +20,7 @@ use sha2::{Digest, Sha256};
 use super::index::{Build, Index};
 use super::job::{Job, Step};
 use super::keys::{self, Keys};
-use super::prompt::{self, Kind, Plan, Prompt};
+use super::prompt::{self, Asked, Kind, Plan, Prompt};
 use super::resolve::{self, Installed, Pick, Want};
 use super::tarball;
 use crate::seed::{self, Entry, Lock};
@@ -113,12 +113,50 @@ impl Engine {
             req: VersionReq::STAR,
             upgrade: false,
         };
-        self.finish(job, self.apply(want, job))
+        self.finish(job, self.apply(want, None, job))
+    }
+
+    /// [`Engine::install`] after the user said yes to `asked`, from
+    /// [`Engine::install_prompt`]: refused unless it would install the
+    /// very builds the prompt showed.
+    pub fn install_asked(
+        &self,
+        name: &str,
+        asked: &Prompt,
+        job: &Job,
+    ) -> Result<Vec<String>, String> {
+        let want = Want {
+            name: name.into(),
+            req: VersionReq::STAR,
+            upgrade: false,
+        };
+        self.finish(job, self.apply(want, Some(&asked.asked), job))
     }
 
     /// Updates `name` to its newest version this H7 and the other
     /// installed plugins allow.
     pub fn update(&self, name: &str, job: &Job) -> Result<Vec<String>, String> {
+        self.update_inner(name, None, job)
+    }
+
+    /// [`Engine::update`] after the user said yes to `asked`, from
+    /// [`Engine::update_prompt`]: refused unless it would install the
+    /// very builds the prompt showed.
+    pub fn update_asked(
+        &self,
+        name: &str,
+        asked: &Prompt,
+        job: &Job,
+    ) -> Result<Vec<String>, String> {
+        self.update_inner(name, Some(&asked.asked), job)
+    }
+
+    fn update_inner(
+        &self,
+        name: &str,
+        asked: Option<&[Asked]>,
+        job: &Job,
+    ) -> Result<Vec<String>, String> {
         let result = match seed::read_lock(&self.home) {
             Ok(lock) if !lock.plugins.contains_key(name) => Err(format!("{name} is not installed")),
             Ok(_) => self.apply(
@@ -127,6 +165,7 @@ impl Engine {
                     req: VersionReq::STAR,
                     upgrade: true,
                 },
+                asked,
                 job,
             ),
             Err(e) => Err(format!("cannot read the lockfile: {e}")),
@@ -161,34 +200,81 @@ impl Engine {
     }
 
     fn prompt(&self, want: Want, kind: Kind) -> Result<Option<Prompt>, String> {
-        let index = self.index()?;
-        let have = installed(&self.home, &read_lock(&self.home)?);
-        let picks: Vec<Pick> = resolve::plan(&index, &have, std::slice::from_ref(&want), &self.h7)?
-            .into_iter()
-            .filter(|p| have.get(&p.name).is_none_or(|h| h.version != p.version))
-            .collect();
+        let Planned {
+            index,
+            lock,
+            have,
+            picks,
+        } = self.plan(&want)?;
         if picks.is_empty() {
             return Ok(None);
         }
-        // The installed version's grants, if the index still has it.
+        // The installed version's grants: from the index only when the
+        // installed copy came from it (a local folder may declare less
+        // than the registry's build of the same version), and only if the
+        // index still has that version. Otherwise everything shows as
+        // added.
         let was = |p: &Pick| {
             let h = have.get(&p.name)?;
+            let from_index = (lock.plugins.get(&p.name))
+                .is_some_and(|e| e.source == FROM_REGISTRY || e.source == seed::FROM_DEFAULTS);
             let old = (index.plugins.get(&p.name))
+                .filter(|_| from_index)
                 .and_then(|i| i.versions.get(&h.version))
-                .map(|b| &b.grants);
+                .and_then(|b| b.grants.as_ref());
             Some((&h.version, old))
         };
-        let plans: Vec<Plan> = (picks.iter())
-            .map(|p| Plan {
+        let mut plans = Vec::new();
+        for p in &picks {
+            // A build that does not list what it may do cannot be asked
+            // about; showing it as asking for nothing would fail open.
+            let grants = p.build.grants.as_ref().ok_or_else(|| {
+                format!(
+                    "{} {} does not list its permissions in the plugin index, \
+                     so H7 cannot show what it may do; nothing was changed",
+                    p.name, p.version
+                )
+            })?;
+            plans.push(Plan {
                 name: &p.name,
                 version: &p.version,
                 tier: Some(p.build.tier),
-                grants: &p.build.grants,
+                grants,
                 explicit: p.explicit,
                 from: was(p),
-            })
+            });
+        }
+        let mut prompt = prompt::prompt(kind, &plans);
+        prompt.asked = picks.iter().map(asked).collect();
+        Ok(Some(prompt))
+    }
+
+    /// What `want` would change, as both [`Engine::prompt`] and
+    /// [`Engine::apply`] see it: the index, the lockfile, the installed
+    /// plugins, and the builds that differ from them.
+    fn plan(&self, want: &Want) -> Result<Planned, String> {
+        let index = self.index()?;
+        let lock = read_lock(&self.home)?;
+        let have = installed(&self.home, &lock);
+        let picks: Vec<Pick> = resolve::plan(&index, &have, std::slice::from_ref(want), &self.h7)?
+            .into_iter()
+            .filter(|p| have.get(&p.name).is_none_or(|h| h.version != p.version))
             .collect();
-        Ok(Some(prompt::prompt(kind, &plans)))
+        // The resolver never picks an older version; this keeps it so.
+        if let Some(p) =
+            (picks.iter()).find(|p| have.get(&p.name).is_some_and(|h| p.version < h.version))
+        {
+            return Err(format!(
+                "{} {} is older than the installed one; H7 does not move a plugin to an older version",
+                p.name, p.version
+            ));
+        }
+        Ok(Planned {
+            index,
+            lock,
+            have,
+            picks,
+        })
     }
 
     /// The registry plugins with a newer version allowed: (name, from,
@@ -283,23 +369,24 @@ impl Engine {
         result
     }
 
-    fn apply(&self, want: Want, job: &Job) -> Result<Vec<String>, String> {
+    fn apply(&self, want: Want, asked: Option<&[Asked]>, job: &Job) -> Result<Vec<String>, String> {
         job.step(Step::Fetching);
-        let index = self.index()?;
-        let lock = read_lock(&self.home)?;
-        let have = installed(&self.home, &lock);
-        let picks: Vec<Pick> = resolve::plan(&index, &have, std::slice::from_ref(&want), &self.h7)?
-            .into_iter()
-            .filter(|p| have.get(&p.name).is_none_or(|h| h.version != p.version))
-            .collect();
-        // The resolver never picks an older version; this keeps it so.
-        if let Some(p) =
-            (picks.iter()).find(|p| have.get(&p.name).is_some_and(|h| p.version < h.version))
-        {
-            return Err(format!(
-                "{} {} is older than the installed one; H7 does not move a plugin to an older version",
-                p.name, p.version
-            ));
+        let Planned {
+            index, have, picks, ..
+        } = self.plan(&want)?;
+        // What the user said yes to must be what is installed: the index
+        // may have changed since the prompt was made.
+        if let Some(asked) = asked {
+            let mut now: Vec<Asked> = picks.iter().map(self::asked).collect();
+            let mut was = asked.to_vec();
+            now.sort_by(|a, b| a.name.cmp(&b.name));
+            was.sort_by(|a, b| a.name.cmp(&b.name));
+            if now != was {
+                return Err(
+                    "the plugin index changed since you were asked; nothing was changed, ask again"
+                        .into(),
+                );
+            }
         }
         if picks.is_empty() {
             let version = have.get(&want.name).map(|h| h.version.clone());
@@ -514,6 +601,23 @@ impl Engine {
             requires: pick.build.dependencies.keys().cloned().collect(),
             other,
         }
+    }
+}
+
+/// What [`Engine::plan`] found.
+struct Planned {
+    index: Index,
+    lock: Lock,
+    have: BTreeMap<String, Installed>,
+    picks: Vec<Pick>,
+}
+
+/// The build `pick` installs, as a prompt records it.
+fn asked(pick: &Pick) -> Asked {
+    Asked {
+        name: pick.name.clone(),
+        version: pick.version.clone(),
+        sha256: pick.build.sha256.to_ascii_lowercase(),
     }
 }
 
