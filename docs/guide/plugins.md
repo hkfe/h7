@@ -8,7 +8,7 @@ Plugins are Luau scripts the server runs. They add commands, hear events, bind k
 
 ## The defaults
 
-H7's own look and its everyday tools are seventeen plugins, marked `default = true` in the registry. They ship inside `h7-server`, which installs them on first run into `~/.h7/scripts/<name>/`, where you can edit or remove them.
+H7's own look and its everyday tools are nineteen plugins, marked `default = true` in the registry. They ship inside `h7-server`, which installs them on first run into `~/.h7/scripts/<name>/`, where you can edit or remove them.
 
 | Plugin | What it does |
 | --- | --- |
@@ -20,6 +20,7 @@ H7's own look and its everyday tools are seventeen plugins, marked `default = tr
 | `git` | the folder's git branch at the top right |
 | `chats` | `/clear`, `/resume`, `/rename`, `/pin`, `/unpin` |
 | `models` | `/model` and `/mode` |
+| `backend` | `/backend`: start a thread on another coding agent in the same folder |
 | `working` | words on the working line while Claude thinks |
 | `saver` | the Game of Life screensaver after five idle minutes |
 | `autotitle` | names each chat from what it is about |

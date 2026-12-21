@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`/backend` switches coding agents.** `/backend` lists Claude Code,
+  Codex, Gemini, OpenCode and your ACP agents; `/backend <id>` opens a
+  new thread on that agent in the same folder and switches the window to
+  it. The previous thread stays in the threads list. Plugins get
+  `session:new_thread({ backend, name })` and `h7.backends()`.
+
 ### Changed
 
 - **Homebrew and Scoop install from hkfe/h7.** The formula is

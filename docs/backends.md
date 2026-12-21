@@ -1,6 +1,6 @@
 # Backends
 
-A backend is the agent CLI a thread runs on. Every thread runs on Claude Code today. The server can also drive other CLIs through the same interface, but nothing starts a thread on one yet: this page says what exists, so you can see where it is going.
+A backend is the agent CLI a thread runs on. Claude Code is the default. The server can also drive other CLIs through the same interface: turn one on below, then switch to it with `/backend`.
 
 | id | CLI | How H7 talks to it | Status |
 |---|---|---|---|
@@ -34,6 +34,16 @@ enabled = true
 - `claude` cannot be turned off; `program` under `[backends.claude]` points H7 at another `claude`.
 - A table H7 cannot use is left out whole, and the reason goes to `server.log`: an unknown key, `kind` or `command` on a built-in backend, an empty program, or an id that is not letters, digits, `-` and `_`.
 - The file is read each time a window asks, so a change needs no restart.
+
+## Switch backends
+
+`/backend` lists the backends, the current one marked and each one that is off with its reason. `/backend codex` switches straight to Codex.
+
+Switching opens a new thread on that backend in the same folder and shows it in the window. Between Claude Code and Codex it keeps the thread's permission mode (plan mode included, bypass not); Gemini, OpenCode and other ACP agents name their own modes, so a switch to or from one starts in that agent's default mode. It does not keep the model or effort, and it carries no transcript over. The previous thread is kept: it stays in the threads list (`ctrl+b`), and if it was working it goes on in the background.
+
+A thread keeps the backend it was started on, including after H7 restarts. `default_backend` in `config.toml` picks the backend for new chats.
+
+`/resume` lists Claude Code's own sessions only. Find a Codex, Gemini, OpenCode or other ACP thread in the threads list instead.
 
 ## What a window sees
 
