@@ -356,6 +356,7 @@ def _service(svc: Service) -> str:
         "/// checks its method's scopes, then calls the host.",
         f"pub fn handle(lua: &mlua::Lua, host: Arc<dyn {svc.name}Host>, grant: Arc<Grant>) -> mlua::Result<mlua::Table> {{",
         "    let methods = lua.create_table()?;",
+        "    let me = methods.to_pointer() as usize;",
     ]
     for i, m in enumerate(methods):
         rname = snake(m.name)
@@ -376,7 +377,7 @@ def _service(svc: Service) -> str:
             "    {",
             "        let (host, grant) = (Arc::clone(&host), Arc::clone(&grant));",
             f"        let f = lua.create_function(move |lua, {pattern}| {{",
-            f"            crate::glue::receiver(&this, SERVICE, {rust_str(m.name)})?;",
+            f"            crate::glue::receiver(&this, me, SERVICE, {rust_str(m.name)})?;",
             *[f"            grant.require(SERVICE, {rust_str(s)})?;" for s in m.scopes],
             *([f"            match {call} {{",
                "                Ok(never) => match never {},",

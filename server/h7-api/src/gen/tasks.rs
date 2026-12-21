@@ -39,10 +39,11 @@ pub trait TasksHost: Send + Sync {
 /// checks its method's scopes, then calls the host.
 pub fn handle(lua: &mlua::Lua, host: Arc<dyn TasksHost>, grant: Arc<Grant>) -> mlua::Result<mlua::Table> {
     let methods = lua.create_table()?;
+    let me = methods.to_pointer() as usize;
     {
         let (host, grant) = (Arc::clone(&host), Arc::clone(&grant));
         let f = lua.create_function(move |lua, (this, ms, fn_): (mlua::Value, f64, mlua::Function)| {
-            crate::glue::receiver(&this, SERVICE, "Delay")?;
+            crate::glue::receiver(&this, me, SERVICE, "Delay")?;
             host.delay(lua, &grant, ms, fn_)
         })?;
         methods.set("Delay", f)?;
@@ -50,7 +51,7 @@ pub fn handle(lua: &mlua::Lua, host: Arc<dyn TasksHost>, grant: Arc<Grant>) -> m
     {
         let (host, grant) = (Arc::clone(&host), Arc::clone(&grant));
         let f = lua.create_function(move |lua, (this, ms, fn_): (mlua::Value, f64, mlua::Function)| {
-            crate::glue::receiver(&this, SERVICE, "Every")?;
+            crate::glue::receiver(&this, me, SERVICE, "Every")?;
             host.every(lua, &grant, ms, fn_)
         })?;
         methods.set("Every", f)?;
@@ -58,7 +59,7 @@ pub fn handle(lua: &mlua::Lua, host: Arc<dyn TasksHost>, grant: Arc<Grant>) -> m
     {
         let (host, grant) = (Arc::clone(&host), Arc::clone(&grant));
         let f = lua.create_function(move |lua, (this, fn_): (mlua::Value, mlua::Function)| {
-            crate::glue::receiver(&this, SERVICE, "Spawn")?;
+            crate::glue::receiver(&this, me, SERVICE, "Spawn")?;
             host.spawn(lua, &grant, fn_)
         })?;
         methods.set("Spawn", f)?;
@@ -66,7 +67,7 @@ pub fn handle(lua: &mlua::Lua, host: Arc<dyn TasksHost>, grant: Arc<Grant>) -> m
     {
         let (host, grant) = (Arc::clone(&host), Arc::clone(&grant));
         let f = lua.create_function(move |lua, (this, ms): (mlua::Value, f64)| {
-            crate::glue::receiver(&this, SERVICE, "Sleep")?;
+            crate::glue::receiver(&this, me, SERVICE, "Sleep")?;
             host.sleep(lua, &grant, ms)
         })?;
         methods.set("Sleep", f)?;
@@ -74,7 +75,7 @@ pub fn handle(lua: &mlua::Lua, host: Arc<dyn TasksHost>, grant: Arc<Grant>) -> m
     {
         let (host, grant) = (Arc::clone(&host), Arc::clone(&grant));
         let f = lua.create_function(move |lua, (this, ms, fn_): (mlua::Value, f64, mlua::Function)| {
-            crate::glue::receiver(&this, SERVICE, "Debounce")?;
+            crate::glue::receiver(&this, me, SERVICE, "Debounce")?;
             host.debounce(lua, &grant, ms, fn_)
         })?;
         methods.set("Debounce", f)?;
@@ -82,7 +83,7 @@ pub fn handle(lua: &mlua::Lua, host: Arc<dyn TasksHost>, grant: Arc<Grant>) -> m
     {
         let (host, grant) = (Arc::clone(&host), Arc::clone(&grant));
         let f = lua.create_function(move |lua, this: mlua::Value| {
-            crate::glue::receiver(&this, SERVICE, "Now")?;
+            crate::glue::receiver(&this, me, SERVICE, "Now")?;
             host.now(lua, &grant)
         })?;
         methods.set("Now", f)?;

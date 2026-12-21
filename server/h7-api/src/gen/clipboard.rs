@@ -28,10 +28,11 @@ pub trait ClipboardHost: Send + Sync {
 /// checks its method's scopes, then calls the host.
 pub fn handle(lua: &mlua::Lua, host: Arc<dyn ClipboardHost>, grant: Arc<Grant>) -> mlua::Result<mlua::Table> {
     let methods = lua.create_table()?;
+    let me = methods.to_pointer() as usize;
     {
         let (host, grant) = (Arc::clone(&host), Arc::clone(&grant));
         let f = lua.create_function(move |lua, (this, text, win): (mlua::Value, String, Option<mlua::Value>)| {
-            crate::glue::receiver(&this, SERVICE, "Copy")?;
+            crate::glue::receiver(&this, me, SERVICE, "Copy")?;
             host.copy(lua, &grant, text, win)
         })?;
         methods.set("Copy", f)?;
@@ -39,7 +40,7 @@ pub fn handle(lua: &mlua::Lua, host: Arc<dyn ClipboardHost>, grant: Arc<Grant>) 
     {
         let (host, grant) = (Arc::clone(&host), Arc::clone(&grant));
         let f = lua.create_function(move |lua, (this, win): (mlua::Value, mlua::Value)| {
-            crate::glue::receiver(&this, SERVICE, "Read")?;
+            crate::glue::receiver(&this, me, SERVICE, "Read")?;
             grant.require(SERVICE, "read")?;
             host.read(lua, &grant, win)
         })?;

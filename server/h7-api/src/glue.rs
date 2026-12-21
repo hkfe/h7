@@ -5,15 +5,19 @@ use mlua::{FromLua, IntoLua, Lua, LuaSerdeExt, Table, Value};
 use crate::error::{BAD_ARGUMENT, bad_argument};
 
 /// Methods are called with a colon: `Tasks:Now()`, so the first argument
-/// is the service's table.
-pub fn receiver(this: &Value, service: &str, method: &str) -> mlua::Result<()> {
-    if this.is_table() {
+/// is the service's own table, `handle` (its `to_pointer`). Any other
+/// value, even another table, is a dot call.
+pub fn receiver(this: &Value, handle: usize, service: &str, method: &str) -> mlua::Result<()> {
+    if this.is_table() && this.to_pointer() as usize == handle {
         Ok(())
     } else {
-        Err(bad_argument(format!(
-            "call {service}:{method} with a colon"
-        )))
+        Err(colon(service, method))
     }
+}
+
+/// The error for a dot call: `call Tasks:Now with a colon`.
+pub fn colon(service: &str, method: &str) -> mlua::Error {
+    bad_argument(format!("call {service}:{method} with a colon"))
 }
 
 /// A record's field: a missing or wrongly typed one is an

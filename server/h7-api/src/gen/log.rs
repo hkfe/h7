@@ -33,10 +33,11 @@ pub trait LogHost: Send + Sync {
 /// checks its method's scopes, then calls the host.
 pub fn handle(lua: &mlua::Lua, host: Arc<dyn LogHost>, grant: Arc<Grant>) -> mlua::Result<mlua::Table> {
     let methods = lua.create_table()?;
+    let me = methods.to_pointer() as usize;
     {
         let (host, grant) = (Arc::clone(&host), Arc::clone(&grant));
         let f = lua.create_function(move |lua, (this, message, fields): (mlua::Value, String, Option<crate::glue::JsonObject>)| {
-            crate::glue::receiver(&this, SERVICE, "Info")?;
+            crate::glue::receiver(&this, me, SERVICE, "Info")?;
             host.info(lua, &grant, message, fields)
         })?;
         methods.set("Info", f)?;
@@ -44,7 +45,7 @@ pub fn handle(lua: &mlua::Lua, host: Arc<dyn LogHost>, grant: Arc<Grant>) -> mlu
     {
         let (host, grant) = (Arc::clone(&host), Arc::clone(&grant));
         let f = lua.create_function(move |lua, (this, message, fields): (mlua::Value, String, Option<crate::glue::JsonObject>)| {
-            crate::glue::receiver(&this, SERVICE, "Warn")?;
+            crate::glue::receiver(&this, me, SERVICE, "Warn")?;
             host.warn(lua, &grant, message, fields)
         })?;
         methods.set("Warn", f)?;
@@ -52,7 +53,7 @@ pub fn handle(lua: &mlua::Lua, host: Arc<dyn LogHost>, grant: Arc<Grant>) -> mlu
     {
         let (host, grant) = (Arc::clone(&host), Arc::clone(&grant));
         let f = lua.create_function(move |lua, (this, message, fields): (mlua::Value, String, Option<crate::glue::JsonObject>)| {
-            crate::glue::receiver(&this, SERVICE, "Error")?;
+            crate::glue::receiver(&this, me, SERVICE, "Error")?;
             host.error(lua, &grant, message, fields)
         })?;
         methods.set("Error", f)?;
@@ -60,7 +61,7 @@ pub fn handle(lua: &mlua::Lua, host: Arc<dyn LogHost>, grant: Arc<Grant>) -> mlu
     {
         let (host, grant) = (Arc::clone(&host), Arc::clone(&grant));
         let f = lua.create_function(move |lua, (this, code, vars): (mlua::Value, String, Option<mlua::Value>)| {
-            crate::glue::receiver(&this, SERVICE, "Problem")?;
+            crate::glue::receiver(&this, me, SERVICE, "Problem")?;
             host.problem(lua, &grant, code, vars)
         })?;
         methods.set("Problem", f)?;
@@ -68,7 +69,7 @@ pub fn handle(lua: &mlua::Lua, host: Arc<dyn LogHost>, grant: Arc<Grant>) -> mlu
     {
         let (host, grant) = (Arc::clone(&host), Arc::clone(&grant));
         let f = lua.create_function(move |lua, (this, code, vars): (mlua::Value, String, Option<mlua::Value>)| {
-            crate::glue::receiver(&this, SERVICE, "Fail")?;
+            crate::glue::receiver(&this, me, SERVICE, "Fail")?;
             match host.fail(lua, &grant, code, vars) {
                 Ok(never) => match never {},
                 Err(err) => Err::<(), mlua::Error>(err),

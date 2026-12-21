@@ -51,7 +51,10 @@ impl ServiceRegistry {
     pub fn get_service(self: &Arc<Self>, lua: &Lua, grant: Arc<Grant>) -> mlua::Result<Function> {
         let registry = Arc::clone(self);
         lua.create_function(move |lua, (h7, name): (Value, Value)| {
-            crate::glue::receiver(&h7, "h7", "GetService")?;
+            // h7 is the host's table, not known here: any table passes.
+            if !h7.is_table() {
+                return Err(crate::glue::colon("h7", "GetService"));
+            }
             let Value::String(name) = name else {
                 return Err(crate::error::bad_argument(
                     "h7:GetService takes a service name: h7:GetService(\"Tasks\")",

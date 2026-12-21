@@ -98,10 +98,11 @@ pub trait NotifyHost: Send + Sync {
 /// checks its method's scopes, then calls the host.
 pub fn handle(lua: &mlua::Lua, host: Arc<dyn NotifyHost>, grant: Arc<Grant>) -> mlua::Result<mlua::Table> {
     let methods = lua.create_table()?;
+    let me = methods.to_pointer() as usize;
     {
         let (host, grant) = (Arc::clone(&host), Arc::clone(&grant));
         let f = lua.create_function(move |lua, (this, note): (mlua::Value, Note)| {
-            crate::glue::receiver(&this, SERVICE, "Send")?;
+            crate::glue::receiver(&this, me, SERVICE, "Send")?;
             host.send(lua, &grant, note)
         })?;
         methods.set("Send", f)?;

@@ -52,6 +52,21 @@ fn a_scoped_method_checks_the_grant_before_the_host() {
 }
 
 #[test]
+fn a_dot_call_with_another_table_is_refused_before_the_host() {
+    let fake = Arc::new(Fake::default());
+    let registry = registry(&fake);
+    let mut grant = Grant::new("reader");
+    grant.declare("clipboard", "^2.0", &["read"]).unwrap();
+    let lua = vm(&registry, grant);
+    let err = fails(&lua, r#"h7:GetService("Clipboard").Read({})"#);
+    assert!(
+        err.contains("h7/bad_argument: call Clipboard:Read with a colon"),
+        "{err}"
+    );
+    assert!(fake.calls().is_empty(), "{:?}", fake.calls());
+}
+
+#[test]
 fn a_scope_grants_what_it_implies() {
     let mut grant = Grant::new("driver");
     grant.declare("sessions", "^2.0", &["bypass"]).unwrap();
