@@ -57,6 +57,10 @@ impl Persist for Mem {
             .insert(plugin.into(), bytes.to_vec());
         Ok(())
     }
+
+    fn plugins(&self) -> io::Result<Vec<String>> {
+        Ok(self.files.lock().unwrap().keys().cloned().collect())
+    }
 }
 
 #[derive(Default)]
@@ -643,7 +647,10 @@ fn the_disk_file_round_trips() {
     let home = tempfile::tempdir().unwrap();
     let disk = DiskPersist::new(home.path());
     assert!(disk.load("demo").unwrap().is_none());
+    assert!(disk.plugins().unwrap().is_empty());
     disk.save("demo", b"{}").unwrap();
+    std::fs::create_dir_all(home.path().join("plugin-data").join("v1-only")).unwrap();
+    assert_eq!(disk.plugins().unwrap(), ["demo"]);
     disk.save("demo", b"{\"a\":1}").unwrap();
     assert_eq!(disk.load("demo").unwrap().unwrap(), b"{\"a\":1}");
     let path = home
@@ -816,5 +823,158 @@ fn two_writes_of_one_plugin_land_in_order() {
     assert_eq!(
         vm.mem.json("demo").unwrap()["stores"]["seen"]["targets"][""]["runs"]["d"],
         json!(2)
+    );
+}
+
+#[test]
+fn a_closed_plugins_thread_stores_follow_moves_and_forks() {
+    let vm = vm();
+    vm.run(
+        r#"
+        Storage:GetRecord("titles"):Set(s, { title = "t" })
+        Storage:GetStore("marks"):For(s):Set("k", "v")
+        Storage:GetStore("seen"):Set("runs", 1)
+        "#,
+    );
+    vm.host.close("demo").unwrap();
+    // The file keeps what a closed plugin's moves need.
+    let file = vm.mem.json("demo").unwrap();
+    assert_eq!(file["quota"], json!(1 << 20));
+    assert_eq!(file["stores"]["titles"]["thread"], json!(true));
+    assert_eq!(file["stores"]["titles"]["inherit"], json!(true));
+    assert_eq!(file["stores"]["marks"]["inherit"], Json::Null);
+    assert_eq!(file["stores"]["seen"]["thread"], Json::Null);
+
+    vm.host.chat_moved("c1", "c5");
+    vm.host.forked("c5", "c9");
+    vm.host.open("demo", 1 << 20, stores());
+    vm.run(
+        r#"
+        local titles, marks = Storage:GetRecord("titles"), Storage:GetStore("marks")
+        assert(titles:Get("c1") == nil and marks:For("c1"):Get("k") == nil)
+        assert(titles:Get("c5").title == "t" and marks:For("c5"):Get("k") == "v")
+        assert(titles:Get("c9").title == "t" and marks:For("c9"):Get("k") == nil)
+        assert(Storage:GetStore("seen"):Get("runs") == 1)
+        "#,
+    );
+    let (bytes, counted) = vm.bytes();
+    assert_eq!(bytes, counted);
+}
+
+#[test]
+fn a_file_without_the_declarations_gets_them_on_open() {
+    let mem = Arc::new(Mem::default());
+    let old =
+        json!({"format": 2, "stores": {"marks": {"targets": {"c1": {"k": {"v": 1, "d": "v"}}}}}});
+    (mem.files.lock().unwrap()).insert("demo".into(), serde_json::to_vec(&old).unwrap());
+    let vm = vm_with(mem, stores(), 1 << 20, V1::default());
+    assert!(vm.host.write_due().is_empty());
+    let file = vm.mem.json("demo").unwrap();
+    assert_eq!(file["stores"]["marks"]["thread"], json!(true));
+}
+
+#[test]
+fn a_move_or_a_write_while_close_writes_the_file_is_kept() {
+    let vm = vm();
+    vm.run(r#"Storage:GetStore("marks"):For(s):Set("k", "v")"#);
+    let (entered, wait) = mpsc::channel();
+    let (go, hold) = mpsc::channel();
+    *vm.mem.hold.lock().unwrap() = Some((entered, hold));
+    let closing = {
+        let host = Arc::clone(&vm.host);
+        std::thread::spawn(move || host.close("demo"))
+    };
+    wait.recv().unwrap();
+    // Both land after close took the bytes and before it forgot the book.
+    vm.run(r#"Storage:GetStore("seen"):Set("runs", 2)"#);
+    let moving = {
+        let host = Arc::clone(&vm.host);
+        std::thread::spawn(move || host.chat_moved("c1", "c5"))
+    };
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    go.send(()).unwrap();
+    closing.join().unwrap().unwrap();
+    moving.join().unwrap();
+    vm.host.open("demo", 1 << 20, stores());
+    vm.run(
+        r#"
+        assert(Storage:GetStore("seen"):Get("runs") == 2)
+        local marks = Storage:GetStore("marks")
+        assert(marks:For("c5"):Get("k") == "v" and marks:For("c1"):Get("k") == nil)
+        "#,
+    );
+}
+
+#[test]
+fn a_stuck_write_of_one_plugin_does_not_hold_up_another() {
+    let vm = vm();
+    vm.host.open("other", 1 << 20, stores());
+    vm.run(r#"Storage:GetStore("seen"):Set("runs", 1)"#);
+    let (entered, wait) = mpsc::channel();
+    let (go, hold) = mpsc::channel();
+    *vm.mem.hold.lock().unwrap() = Some((entered, hold));
+    // demo's write stops inside its save.
+    let writing = {
+        let host = Arc::clone(&vm.host);
+        std::thread::spawn(move || host.write_due())
+    };
+    wait.recv().unwrap();
+    let (done, closed) = mpsc::channel();
+    {
+        let host = Arc::clone(&vm.host);
+        std::thread::spawn(move || done.send(host.close("other")).unwrap());
+    }
+    let closed = closed.recv_timeout(std::time::Duration::from_secs(5));
+    go.send(()).unwrap();
+    assert!(writing.join().unwrap().is_empty());
+    assert!(matches!(closed, Ok(Ok(()))), "{closed:?}");
+}
+
+#[test]
+fn a_chain_of_migrations_runs_in_order_and_a_missing_step_turns_the_store_off() {
+    let mut stores = stores();
+    stores.get_mut("notes").unwrap().version = 2;
+    let v1 = || V1 {
+        store: Map::from_iter([("runs".to_string(), json!(4))]),
+        ..V1::default()
+    };
+    let vm = vm_with(Arc::default(), stores.clone(), 1 << 20, v1());
+    vm.run(
+        r#"
+        order = {}
+        Storage:Migrate("notes", 0, function(old) table.insert(order, 0); return { v1 = old } end)
+        Storage:Migrate("notes", 1, function(old)
+            table.insert(order, 1)
+            old.v2 = old.v1 * 10
+            return old
+        end)
+        local notes = Storage:GetStore("notes")
+        assert(notes:Get("runs").v2 == 40)
+        assert(table.concat(order, ",") == "0,1")
+        -- Kept at version 2: no migration runs again.
+        assert(notes:Get("runs").v2 == 40)
+        assert(#order == 2)
+        "#,
+    );
+    vm.host.write_due();
+    let file = vm.mem.json("demo").unwrap();
+    assert_eq!(
+        file["stores"]["notes"]["targets"][""]["runs"],
+        json!({"v": 2, "d": {"v1": 4, "v2": 40}})
+    );
+
+    // No step from 1: the store is off and the v1 value is kept as it was.
+    let vm = vm_with(Arc::default(), stores, 1 << 20, v1());
+    vm.run(r#"Storage:Migrate("notes", 0, function(old) return { v1 = old } end)"#);
+    let err = vm.fails(r#"Storage:GetStore("notes"):Get("runs")"#);
+    assert!(
+        err.contains("h7/store_off") && err.contains("no migration from version 1"),
+        "{err}"
+    );
+    vm.host.write_due();
+    let file = vm.mem.json("demo").unwrap();
+    assert_eq!(
+        file["stores"]["notes"]["targets"][""]["runs"],
+        json!({"v": 0, "d": 4})
     );
 }

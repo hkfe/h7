@@ -9,7 +9,9 @@
 //! - A folder or thread store is narrowed with `For` first. A thread
 //!   store follows its chat: [`StorageService::chat_moved`] moves it when
 //!   the chat's id changes, and [`StorageService::forked`] copies it to a
-//!   fork when the store says `inherit = true`.
+//!   fork when the store says `inherit = true`. A plugin that is not
+//!   open is changed in its file, which keeps what it needs of the
+//!   declarations (each store's scope and `inherit`, the quota).
 //! - Values keep the version they were written at. Reading one from an
 //!   older version runs the plugin's `Storage:Migrate` functions, one
 //!   version at a time, and keeps the result. A migration that fails, is
@@ -28,7 +30,7 @@ pub mod book;
 mod schema;
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -51,9 +53,11 @@ pub const STORE_OFF: &str = "h7/store_off";
 #[derive(Clone)]
 pub struct StorageService {
     books: Arc<Mutex<BTreeMap<String, Book>>>,
-    /// Held from taking a book's bytes to marking them saved, so two
-    /// writes of one plugin never land out of order.
-    saving: Arc<Mutex<()>>,
+    /// One lock per plugin, held from taking a book's bytes to marking
+    /// them saved (so two writes of one plugin never land out of order),
+    /// across a close, and across opening or changing a closed plugin's
+    /// file. Taken before `books`, never while holding it.
+    saving: Arc<Mutex<BTreeMap<String, Arc<Mutex<()>>>>>,
     persist: Arc<dyn Persist>,
     v1: Arc<dyn V1Data>,
     targets: Arc<dyn Targets>,
@@ -106,6 +110,12 @@ impl StorageService {
         self.books.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Plugin `plugin`'s own lock.
+    fn saving(&self, plugin: &str) -> Arc<Mutex<()>> {
+        let mut locks = self.saving.lock().unwrap_or_else(|e| e.into_inner());
+        Arc::clone(locks.entry(plugin.to_string()).or_default())
+    }
+
     /// Plugin `plugin` loads, with `[storage] quota` and its declared
     /// stores. Its file is read now. A file that cannot be read is left
     /// alone, never written, and its stores are off.
@@ -113,6 +123,8 @@ impl StorageService {
     /// A book still open with changes not yet written (a close that
     /// failed) is kept: only its quota and stores are new.
     pub fn open(&self, plugin: &str, quota: u64, stores: BTreeMap<String, Store>) {
+        let lock = self.saving(plugin);
+        let _saving = lock.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(book) = (self.books().get_mut(plugin))
             .filter(|b| b.unreadable.is_none() && b.changes != b.saved)
         {
@@ -135,7 +147,15 @@ impl StorageService {
             Err(e) => Err(e.to_string()),
         };
         let book = match loaded {
-            Ok(file) => Book::new(quota, stores, file),
+            Ok(file) => {
+                let mut book = Book::new(quota, stores, file);
+                // A file from before the declarations were kept in it, or
+                // from older ones, is written with the new ones.
+                if book.stamp() {
+                    book.changes += 1;
+                }
+                book
+            }
             Err(why) => {
                 let why = format!("its storage.json cannot be read ({why})");
                 self.notices
@@ -149,11 +169,29 @@ impl StorageService {
     }
 
     /// The plugin unloaded. Its changes are written first if they can be;
-    /// a failure is returned and the book is kept for a later try.
+    /// a failure is returned and the book is kept for a later try. A
+    /// change made while the file is written is written too, before the
+    /// book goes.
     pub fn close(&self, plugin: &str) -> io::Result<()> {
-        self.write_one(plugin)?;
-        self.books().remove(plugin);
-        Ok(())
+        let lock = self.saving(plugin);
+        let _saving = lock.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            let (changes, bytes) = {
+                let mut books = self.books();
+                let Some(book) = books.get_mut(plugin) else {
+                    return Ok(());
+                };
+                let Some(due) = book.due() else {
+                    books.remove(plugin);
+                    return Ok(());
+                };
+                due
+            };
+            self.persist.save(plugin, &bytes?)?;
+            if let Some(book) = self.books().get_mut(plugin) {
+                book.saved = book.saved.max(changes);
+            }
+        }
     }
 
     /// Writes every plugin with changes. Each failure is returned, and its
@@ -170,8 +208,9 @@ impl StorageService {
     }
 
     fn write_one(&self, plugin: &str) -> io::Result<()> {
-        let _saving = self.saving.lock().unwrap_or_else(|e| e.into_inner());
-        let Some((changes, bytes)) = self.books().get(plugin).and_then(Book::due) else {
+        let lock = self.saving(plugin);
+        let _saving = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let Some((changes, bytes)) = self.books().get_mut(plugin).and_then(Book::due) else {
             return Ok(());
         };
         self.persist.save(plugin, &bytes?)?;
@@ -182,63 +221,81 @@ impl StorageService {
     }
 
     /// A chat's id changed (a rename that re-keys it, or an alias settled):
-    /// its thread stores move with it. A key `to` has already keeps its
-    /// value there, as it was written under the chat's current id.
+    /// its thread stores move with it, in every plugin that has them,
+    /// open or not. A key `to` has already keeps its value there, as it
+    /// was written under the chat's current id.
     pub fn chat_moved(&self, from: &str, to: &str) {
         if from == to {
             return;
         }
-        for book in self.books().values_mut() {
-            let mut moved = false;
-            for (name, store) in &book.stores {
-                if store.scope != "thread" {
+        self.each_book(|_, book| {
+            book.move_chat(from, to);
+        });
+    }
+
+    /// Chat `to` was forked from `from`: thread stores that say
+    /// `inherit = true` copy `from`'s values, in every plugin that has
+    /// them, open or not. A copy that does not fit the plugin's quota is
+    /// left out, with a notice.
+    pub fn forked(&self, from: &str, to: &str) {
+        self.each_book(|plugin, book| {
+            for store in book.fork_chat(from, to) {
+                self.notices.notice(
+                    format!("{plugin}: {STORE_QUOTA}: the fork did not get all of {store}"),
+                    Level::Warn,
+                );
+            }
+        });
+    }
+
+    /// Runs `change` on each plugin's book: the open one, or for a
+    /// plugin not open, one read from its file and written back. A file
+    /// that cannot be read is left alone; one that cannot be written
+    /// gives a notice.
+    fn each_book(&self, change: impl Fn(&str, &mut Book)) {
+        let mut plugins: BTreeSet<String> = self.books().keys().cloned().collect();
+        match self.persist.plugins() {
+            Ok(found) => plugins.extend(found),
+            Err(e) => self.notices.notice(
+                format!("storage: closed plugins' thread stores were not changed: {e}"),
+                Level::Error,
+            ),
+        }
+        for plugin in plugins {
+            let lock = self.saving(&plugin);
+            let _saving = lock.lock().unwrap_or_else(|e| e.into_inner());
+            {
+                let mut books = self.books();
+                if let Some(book) = books.get_mut(&plugin) {
+                    change(&plugin, book);
                     continue;
-                }
-                let Some(data) = book.file.stores.get_mut(name) else {
-                    continue;
-                };
-                if let Some(keys) = data.targets.remove(from) {
-                    let there = data.targets.entry(to.to_string()).or_default();
-                    for (key, entry) in keys {
-                        there.entry(key).or_insert(entry);
-                    }
-                    moved = true;
                 }
             }
-            if moved {
-                // The ids may differ in length, and dropped keys no longer
-                // count.
-                book.recount();
-                book.changes += 1;
+            if let Err(e) = self.change_closed(&plugin, &change) {
+                self.notices.notice(
+                    format!("{plugin}: its thread stores were not changed: {e}"),
+                    Level::Error,
+                );
             }
         }
     }
 
-    /// Chat `to` was forked from `from`: thread stores that say
-    /// `inherit = true` copy `from`'s values. A copy that does not fit the
-    /// plugin's quota is left out, with a notice.
-    pub fn forked(&self, from: &str, to: &str) {
-        let mut books = self.books();
-        for (plugin, book) in books.iter_mut() {
-            let inherit: Vec<String> = (book.stores.iter())
-                .filter(|(_, s)| s.scope == "thread" && s.inherit)
-                .map(|(name, _)| name.clone())
-                .collect();
-            for store in inherit {
-                let keys: Vec<(String, Entry)> = (book.file.stores.get(&store))
-                    .and_then(|d| d.targets.get(from))
-                    .map(|k| k.iter().map(|(k, e)| (k.clone(), e.clone())).collect())
-                    .unwrap_or_default();
-                for (key, entry) in keys {
-                    if !book.put(&store, to, &key, Some(entry)) {
-                        self.notices.notice(
-                            format!("{plugin}: {STORE_QUOTA}: the fork did not get all of {store}"),
-                            Level::Warn,
-                        );
-                        break;
-                    }
-                }
-            }
+    /// `change` on a closed plugin's file. The caller holds its lock.
+    fn change_closed(&self, plugin: &str, change: &impl Fn(&str, &mut Book)) -> io::Result<()> {
+        let Some(bytes) = self.persist.load(plugin)? else {
+            return Ok(());
+        };
+        let Ok(file) = serde_json::from_slice::<File>(&bytes) else {
+            return Ok(());
+        };
+        if file.format != FORMAT {
+            return Ok(());
+        }
+        let mut book = Book::closed(file);
+        change(plugin, &mut book);
+        match book.due() {
+            Some((_, bytes)) => self.persist.save(plugin, &bytes?),
+            None => Ok(()),
         }
     }
 

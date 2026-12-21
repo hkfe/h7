@@ -70,10 +70,14 @@ secret = true
 title = "Token"
 "#;
 
+/// A step run inside the next read, after the file is read.
+type Hook = Box<dyn FnOnce(&Files) + Send>;
+
 /// Folder files in memory, found by any spelling of the folder, as on
-/// disk.
+/// disk. The second field, if set, runs inside the next read, after
+/// the file is read.
 #[derive(Default)]
-struct Files(Mutex<BTreeMap<String, toml::Table>>);
+struct Files(Mutex<BTreeMap<String, toml::Table>>, Mutex<Option<Hook>>);
 
 impl Files {
     fn set(&self, folder: &str, text: &str) {
@@ -86,7 +90,12 @@ impl Files {
 impl FolderFiles for Files {
     fn read(&self, folder: &Path) -> Option<toml::Table> {
         let key = FakeTargets::default().folder_key(folder);
-        self.0.lock().unwrap().get(&key).cloned()
+        let file = self.0.lock().unwrap().get(&key).cloned();
+        let during = self.1.lock().unwrap().take();
+        if let Some(during) = during {
+            during(self);
+        }
+        file
     }
 }
 
@@ -367,4 +376,18 @@ fn a_change_to_a_folder_not_yet_read_fires_nothing() {
     vm.host.folder_changed(Path::new("/work/b"));
     vm.host.pump(&vm.lua, &vm.grant);
     vm.run(r#"assert(#seen == 0); assert(Settings:For("/work/b"):String("mode"):Get() == "b")"#);
+}
+
+#[test]
+fn a_change_while_a_folder_is_first_read_is_not_lost() {
+    let vm = vm("");
+    vm.files.set("/work/a", "[plugins.demo]\nmode = \"a\"\n");
+    // The file changes, and the change is told, between the first read
+    // and keeping what it read.
+    let host = Arc::clone(&vm.host);
+    *vm.files.1.lock().unwrap() = Some(Box::new(move |files: &Files| {
+        files.set("/work/a", "[plugins.demo]\nmode = \"b\"\n");
+        host.folder_changed(Path::new("/work/a"));
+    }));
+    vm.run(r#"assert(Settings:For("/work/a"):String("mode"):Get() == "b")"#);
 }

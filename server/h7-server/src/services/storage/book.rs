@@ -23,6 +23,10 @@ pub const FORMAT: u32 = 2;
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct File {
     pub format: u32,
+    /// The plugin's quota when last written, so a chat that moves or
+    /// forks while the plugin is closed keeps to it.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub quota: u64,
     pub stores: BTreeMap<String, StoreData>,
 }
 
@@ -33,8 +37,20 @@ pub struct StoreData {
     /// The v1 data was taken in (the version 0 migration).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub imported: bool,
+    /// The store's scope is `thread`, and it says `inherit = true`, as
+    /// declared when last written: a closed plugin's thread stores still
+    /// follow their chats.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub thread: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub inherit: bool,
     #[serde(default)]
     pub targets: BTreeMap<String, BTreeMap<String, Entry>>,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 /// A value and the store version it was written at.
@@ -79,6 +95,100 @@ impl Book {
         };
         book.recount();
         book
+    }
+
+    /// A closed plugin's book, to change its file while it is not open.
+    /// Its stores are known only by what the file says of them.
+    pub fn closed(file: File) -> Self {
+        let quota = if file.quota == 0 {
+            u64::MAX
+        } else {
+            file.quota
+        };
+        Self::new(quota, BTreeMap::new(), file)
+    }
+
+    /// Writes the declarations the file keeps (the quota, each store's
+    /// `thread` and `inherit`) into it. True when that changed the file
+    /// of a plugin that has data.
+    pub fn stamp(&mut self) -> bool {
+        if self.stores.is_empty() {
+            return false;
+        }
+        let mut changed = self.file.quota != self.quota;
+        self.file.quota = self.quota;
+        for (name, data) in &mut self.file.stores {
+            let Some(decl) = self.stores.get(name) else {
+                continue;
+            };
+            let (thread, inherit) = (decl.scope == "thread", decl.inherit);
+            changed |= data.thread != thread || data.inherit != inherit;
+            data.thread = thread;
+            data.inherit = inherit;
+        }
+        changed && !self.file.stores.is_empty()
+    }
+
+    /// The thread stores, with whether each says `inherit = true`: from
+    /// the declarations, or for a closed plugin from the file.
+    fn thread_stores(&self) -> Vec<(String, bool)> {
+        (self.file.stores.iter())
+            .filter_map(|(name, data)| match self.stores.get(name) {
+                Some(decl) => (decl.scope == "thread").then_some((name.clone(), decl.inherit)),
+                None if self.stores.is_empty() => {
+                    data.thread.then_some((name.clone(), data.inherit))
+                }
+                None => None,
+            })
+            .collect()
+    }
+
+    /// Chat `from` is now `to`: its thread stores move. A key `to` has
+    /// already keeps its value there. True when anything moved.
+    pub fn move_chat(&mut self, from: &str, to: &str) -> bool {
+        let mut moved = false;
+        for (name, _) in self.thread_stores() {
+            let Some(data) = self.file.stores.get_mut(&name) else {
+                continue;
+            };
+            if let Some(keys) = data.targets.remove(from) {
+                let there = data.targets.entry(to.to_string()).or_default();
+                for (key, entry) in keys {
+                    there.entry(key).or_insert(entry);
+                }
+                moved = true;
+            }
+        }
+        if moved {
+            // The ids may differ in length, and dropped keys no longer
+            // count.
+            self.recount();
+            self.changes += 1;
+        }
+        moved
+    }
+
+    /// Chat `to` was forked from `from`: thread stores that say
+    /// `inherit = true` copy `from`'s values. Returns the stores whose
+    /// copy did not all fit the quota.
+    pub fn fork_chat(&mut self, from: &str, to: &str) -> Vec<String> {
+        let mut cut = Vec::new();
+        for (store, inherit) in self.thread_stores() {
+            if !inherit {
+                continue;
+            }
+            let keys: Vec<(String, Entry)> = (self.file.stores.get(&store))
+                .and_then(|d| d.targets.get(from))
+                .map(|k| k.iter().map(|(k, e)| (k.clone(), e.clone())).collect())
+                .unwrap_or_default();
+            for (key, entry) in keys {
+                if !self.put(&store, to, &key, Some(entry)) {
+                    cut.push(store);
+                    break;
+                }
+            }
+        }
+        cut
     }
 
     /// Counts `bytes` again from the data, after a change that moved
@@ -147,10 +257,11 @@ impl Book {
     }
 
     /// The bytes to write, if there are changes since the last write.
-    pub fn due(&self) -> Option<(u64, io::Result<Vec<u8>>)> {
+    pub fn due(&mut self) -> Option<(u64, io::Result<Vec<u8>>)> {
         if self.unreadable.is_some() || self.changes == self.saved {
             return None;
         }
+        self.stamp();
         Some((
             self.changes,
             serde_json::to_vec(&self.file).map_err(io::Error::from),
@@ -166,6 +277,9 @@ pub trait Persist: Send + Sync {
     /// Writes the whole file. A failure (a full disk above all) must
     /// leave the old file as it was.
     fn save(&self, plugin: &str, bytes: &[u8]) -> io::Result<()>;
+
+    /// The plugins that have a file.
+    fn plugins(&self) -> io::Result<Vec<String>>;
 }
 
 /// The real files, below `<home>/plugin-data`.
@@ -204,6 +318,24 @@ impl Persist for DiskPersist {
             made?;
         }
         h7_core::atomic::write(&path, bytes)
+    }
+
+    fn plugins(&self) -> io::Result<Vec<String>> {
+        let dirs = match fs::read_dir(&self.root) {
+            Ok(dirs) => dirs,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
+        let mut plugins = Vec::new();
+        for dir in dirs {
+            let dir = dir?;
+            if dir.path().join("storage.json").is_file()
+                && let Some(name) = dir.file_name().to_str()
+            {
+                plugins.push(name.to_string());
+            }
+        }
+        Ok(plugins)
     }
 }
 

@@ -89,6 +89,15 @@ struct State {
     /// Each folder's file as last read, by Workspace's folder key, so
     /// every spelling of a folder shares one entry.
     folders: BTreeMap<String, Option<toml::Table>>,
+    /// How many times each folder's file changed, by folder key: a read
+    /// that a change overtook is not kept.
+    generations: BTreeMap<String, u64>,
+}
+
+impl State {
+    fn generation(&self, key: &str) -> u64 {
+        self.generations.get(key).copied().unwrap_or(0)
+    }
 }
 
 /// The Settings host. Clones share the state.
@@ -195,11 +204,22 @@ impl SettingsService {
             return;
         }
         let key = self.targets.folder_key(folder);
-        if !self.state().folders.contains_key(&key) {
-            return;
-        }
+        let generation = {
+            let mut state = self.state();
+            let generation = state.generations.entry(key.clone()).or_default();
+            *generation += 1;
+            let generation = *generation;
+            if !state.folders.contains_key(&key) {
+                return;
+            }
+            generation
+        };
         let file = self.files.read(folder);
         let mut state = self.state();
+        if state.generation(&key) != generation {
+            // A later change reads it again.
+            return;
+        }
         let old = state.folders.insert(key, file.clone());
         let old = old.flatten();
         for plugin in state.plugins.values_mut() {
@@ -228,14 +248,28 @@ impl SettingsService {
             .collect()
     }
 
-    /// The folder's file, read once and then kept until it changes.
+    /// The folder's file, read once and then kept until it changes. A
+    /// change that lands while it is read makes it read again.
     fn folder_file(&self, folder: &Path) -> Option<toml::Table> {
         let key = self.targets.folder_key(folder);
-        if let Some(file) = self.state().folders.get(&key) {
-            return file.clone();
+        loop {
+            let generation = {
+                let state = self.state();
+                if let Some(file) = state.folders.get(&key) {
+                    return file.clone();
+                }
+                state.generation(&key)
+            };
+            let file = self.files.read(folder);
+            let mut state = self.state();
+            if let Some(kept) = state.folders.get(&key) {
+                return kept.clone();
+            }
+            if state.generation(&key) == generation {
+                state.folders.insert(key, file.clone());
+                return file;
+            }
         }
-        let file = self.files.read(folder);
-        (self.state().folders).entry(key).or_insert(file).clone()
     }
 
     /// The value of `key` as the plugin (and `folder`, if given) sees it,
