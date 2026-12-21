@@ -246,10 +246,23 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
         {
             Err((ErrorCode::BadRequest, "needs the view capability".into()))
         }
-        // No plugin mounts a view yet: every view named is unknown. The id
-        // is cut, so the error fits a line however long the request was.
-        ClientMessage::ViewEvent { view, .. } | ClientMessage::ViewResync { view, .. } => {
-            Err((ErrorCode::NotFound, format!("no view {}", cut_id(&view))))
+        // The id is cut in an error, so it fits a line however long the
+        // request was.
+        ClientMessage::ViewEvent {
+            view, node, rev, ..
+        } => match hub.surfaces.event(conn.id, &view, &node, rev) {
+            Ok(result) => Ok(json!(result)),
+            Err(why) => Err(view_failure(&view, why)),
+        },
+        // The `ok`, then the fresh mount.
+        ClientMessage::ViewResync { view, .. } => {
+            match hub
+                .surfaces
+                .resync(conn.id, &view, || conn.ok(id, json!({})))
+            {
+                Ok(()) => return Flow::Continue,
+                Err(why) => Err(view_failure(&view, why)),
+            }
         }
         // A window is its connection: its id is `hello_ok.conn`.
         ClientMessage::ViewSize { window, .. } if window != conn.id => {
@@ -273,6 +286,18 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
         }
     };
     reply(conn, id, result)
+}
+
+/// A failed `view.event` or `view.resync` as its error.
+fn view_failure(view: &str, why: crate::surfaces::ViewError) -> Failure {
+    use crate::surfaces::ViewError;
+    match why {
+        ViewError::NoView => (ErrorCode::NotFound, format!("no view {}", cut_id(view))),
+        ViewError::NoNode => (
+            ErrorCode::NotFound,
+            format!("no such node in view {}", cut_id(view)),
+        ),
+    }
 }
 
 /// The longest version `server.update_ready` takes.

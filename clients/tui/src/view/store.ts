@@ -1,0 +1,157 @@
+// The plugin views this window has (protocol 8): what `view.mount` put
+// here, kept current by `view.patch` and dropped by `view.unmount`. A
+// patch that does not follow the view's rev, or an op that does not fit
+// its tree, leaves the view as it was and asks the server for a fresh
+// mount (`view.resync`).
+//
+// The ops are those of h7-protocol's `view::ops`: a path names a node by
+// child indices from the root, and the ops of one patch apply in order.
+
+import type { ServerMessage, ViewNode, ViewOp, ViewSurface } from "../protocol"
+
+export type ViewMessage = Extract<ServerMessage, { type: "view.mount" | "view.patch" | "view.unmount" }>
+
+/** A view as this window has it. */
+export interface View {
+  view: string
+  window: number
+  surface: ViewSurface
+  rev: number
+  tree: ViewNode
+}
+
+/** A segment of a bar: its view, bar and order. */
+export interface SegmentView extends View {
+  surface: Extract<ViewSurface, { kind: "segment" }>
+}
+
+/** The bars a segment can be in. */
+export const BARS = ["top", "status", "composer.left", "composer.right", "winbar"] as const
+export type Bar = (typeof BARS)[number]
+
+function nodeAt(tree: ViewNode, path: number[]): ViewNode | undefined {
+  let node: ViewNode | undefined = tree
+  for (const i of path) node = node?.c?.[i]
+  return node
+}
+
+/** `op` applied to a copy of `tree`, or `undefined` when it does not fit. */
+export function applyOp(tree: ViewNode, op: ViewOp): ViewNode | undefined {
+  const copy = structuredClone(tree)
+  const parentOf = (path: number[]) => nodeAt(copy, path)
+  switch (op.op) {
+    case "set": {
+      const node = nodeAt(copy, op.path)
+      if (!node) return undefined
+      const p = { ...node.p }
+      for (const [name, value] of Object.entries(op.props)) {
+        if (value === null) delete p[name]
+        else p[name] = value
+      }
+      node.p = p
+      return copy
+    }
+    case "insert": {
+      const parent = parentOf(op.path)
+      const kids = parent?.c ?? []
+      if (!parent || op.index < 0 || op.index > kids.length) return undefined
+      kids.splice(op.index, 0, op.node)
+      parent.c = kids
+      return copy
+    }
+    case "remove": {
+      if (op.path.length === 0) return undefined
+      const last = op.path[op.path.length - 1]!
+      const parent = parentOf(op.path.slice(0, -1))
+      if (!parent?.c || last < 0 || last >= parent.c.length) return undefined
+      parent.c.splice(last, 1)
+      return copy
+    }
+    case "move": {
+      const parent = parentOf(op.path)
+      const kids = parent?.c
+      if (!kids || op.from < 0 || op.from >= kids.length || op.to < 0 || op.to >= kids.length) return undefined
+      const [moved] = kids.splice(op.from, 1)
+      kids.splice(op.to, 0, moved!)
+      return copy
+    }
+    case "replace": {
+      if (op.path.length === 0) return structuredClone(op.node)
+      const last = op.path[op.path.length - 1]!
+      const parent = parentOf(op.path.slice(0, -1))
+      if (!parent?.c || last < 0 || last >= parent.c.length) return undefined
+      parent.c[last] = op.node
+      return copy
+    }
+  }
+}
+
+/** What segments are drawn by, lowest first: `order`, then the plugin name, then the rest of the view id (h7-protocol's `segment_key`). */
+export function segmentKey(order: number, view: string): [number, string, string] {
+  const at = view.indexOf("/")
+  return at < 0 ? [order, view, ""] : [order, view.slice(0, at), view.slice(at + 1)]
+}
+
+function byKey(a: SegmentView, b: SegmentView): number {
+  const [ao, ap, ar] = segmentKey(a.surface.order, a.view)
+  const [bo, bp, br] = segmentKey(b.surface.order, b.view)
+  if (ao !== bo) return ao - bo
+  if (ap !== bp) return ap < bp ? -1 : 1
+  return ar < br ? -1 : ar > br ? 1 : 0
+}
+
+export class Views {
+  private views = new Map<string, View>()
+
+  /**
+   * Takes in a view message. The id of a view to ask `view.resync` for,
+   * when a patch skipped a rev or did not fit (the view is kept as it was).
+   */
+  take(message: ViewMessage): string | undefined {
+    switch (message.type) {
+      case "view.mount": {
+        const { view, window, surface, rev, tree } = message
+        this.views.set(view, { view, window, surface, rev, tree })
+        return undefined
+      }
+      case "view.unmount":
+        this.views.delete(message.view)
+        return undefined
+      case "view.patch": {
+        const shown = this.views.get(message.view)
+        // A patch of a view not mounted here, or one that skips a rev.
+        if (!shown || message.rev !== shown.rev + 1) return message.view
+        let tree: ViewNode | undefined = shown.tree
+        for (const op of message.ops) {
+          tree = tree && applyOp(tree, op)
+          if (!tree) return message.view
+        }
+        if (message.surface && message.surface.kind !== shown.surface.kind) return message.view
+        this.views.set(message.view, { ...shown, rev: message.rev, tree, surface: message.surface ?? shown.surface })
+        return undefined
+      }
+    }
+  }
+
+  get(view: string): View | undefined {
+    return this.views.get(view)
+  }
+
+  /** Every view this window has: after a lost connection, none (the new one mounts them again). */
+  clear() {
+    this.views.clear()
+  }
+
+  get size(): number {
+    return this.views.size
+  }
+
+  /** The segments in `bar`, in the order they are drawn. */
+  segments(bar: Bar): SegmentView[] {
+    const found: SegmentView[] = []
+    for (const v of this.views.values()) {
+      if (v.surface.kind === "segment" && v.surface.bar === bar) found.push(v as SegmentView)
+    }
+    return found.sort(byKey)
+  }
+}

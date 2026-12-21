@@ -57,6 +57,8 @@ pub struct Hub {
     pub plugins: Plugins,
     /// Where plugins with the `presence` permission show what you do (Discord).
     pub presence: Arc<dyn crate::presence::PresenceProvider>,
+    /// Plugin views in each window: segments in the bars.
+    pub surfaces: crate::surfaces::Surfaces,
     state: TimedMutex<State>,
     /// Held while opening a stored chat, so two clients get one session,
     /// and while a session ends, so its chat never has two `claude`s: a
@@ -82,6 +84,18 @@ pub struct Hub {
     chats_failed: Mutex<Option<String>>,
     /// The same for a settings edit (config.toml).
     config_failed: Mutex<Option<String>>,
+}
+
+/// The surface manager, with the test plugin's segments in a test build
+/// ([`crate::surfaces::test_segments`]).
+fn test_surfaces() -> crate::surfaces::Surfaces {
+    let surfaces = crate::surfaces::Surfaces::new();
+    for segment in crate::surfaces::test_segments() {
+        if let Err(why) = surfaces.set(segment) {
+            log::write(format!("H7_TEST_SEGMENTS: {why}"));
+        }
+    }
+    surfaces
 }
 
 /// Whether each `claude` program can fork at a message
@@ -372,6 +386,7 @@ impl Hub {
                     stores,
                 ),
                 presence,
+                surfaces: test_surfaces(),
                 core,
                 state: TimedMutex::new("hub.state", State::default()),
                 opening: TimedMutex::new("hub.opening", ()),
@@ -1475,6 +1490,7 @@ impl Hub {
         // [`Hub::attach`]): the thread's transcript replaces what it shows.
         self.send_health(conn);
         drop(state);
+        self.surfaces.attach(conn);
         self.plugins.client_event("client_joined", conn, None);
     }
 
@@ -1568,6 +1584,7 @@ impl Hub {
             .as_deref()
             .and_then(|on| leave(&mut state, on, conn_id));
         drop(state);
+        self.surfaces.detach(conn_id);
         self.plugins.client_event("client_left", &conn, session);
         self.left(left);
     }

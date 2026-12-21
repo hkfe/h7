@@ -49,6 +49,7 @@ mod presence;
 mod requests;
 mod seed;
 mod store_writer;
+mod surfaces;
 mod tap;
 mod toolchain;
 

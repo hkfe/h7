@@ -27,7 +27,7 @@ import { agentScreen } from "./agent"
 import { agoNext, counts } from "./list"
 import { pluginScreen, popupBox } from "./plugin"
 import { type Queue, approvalBox, questionBox } from "./cards"
-import { statusLine, topLine, workingLine } from "./chrome"
+import { statusLine, topLine, winbarLine, workingLine } from "./chrome"
 import { inputBox, MAX_INPUT_ROWS } from "./composer"
 import { homeScreen } from "./home"
 import { MENU_ROWS, mentionRows, menuRows } from "./menu"
@@ -37,7 +37,7 @@ import { toolVerb } from "../view/tools"
 export interface Screen {
   columns: number
   rows: number
-  /** The top bar's rows (one, or none in a tiny window). */
+  /** The top bar's rows: the top line, then the plugins' winbar if there is one; none in a tiny window. */
   top: Line[]
   /** The chat's rows that show, from the row after the top bar. */
   chat: Line[]
@@ -96,7 +96,8 @@ function layout(app: App, columns: number, rows: number, now: number): Screen {
   const bw = columns - 2 * margin
   const indent = (lines: Line[]): Line[] => (margin ? lines.map((l) => [span(" ".repeat(margin)), ...l]) : lines)
 
-  const top = rows >= 8 ? [topLine(app, columns, now)] : []
+  const winbar = rows >= 10 ? winbarLine(app, columns) : undefined
+  const top = rows >= 8 ? [topLine(app, columns, now), ...(winbar ? [winbar] : [])] : []
   const card = app.editing === undefined ? app.cards[0] : undefined
   const entries = app.menu()
   const files = entries ? undefined : app.mentions()

@@ -1,7 +1,7 @@
 // The TUI's state and what keys do. Everything it shows comes from the
 // server; it decides nothing but what to draw and which request to send.
 
-import type { Attached, ChatsChangedMessage, EventMessage, Request, Results, SessionsChangedMessage, UiMessage } from "../connection/client"
+import type { Attached, ChatsChangedMessage, EventMessage, Request, Results, SessionsChangedMessage, UiMessage, ViewMessage } from "../connection/client"
 import { Burst, type Input } from "../input/burst"
 import { clipboardImage, filesIn, fuzzy, imageOf, mention, mentionAt, messageTooBig, pastedPath, readImage } from "../input/attach"
 import { Composer, type Draft, draftText, keptOf, unedited } from "../input/composer"
@@ -17,6 +17,7 @@ import { type ListView, adopt, move as moveList } from "../ui/list"
 import { type FormView, adoptForm, formKey, formPaste } from "../ui/form"
 import { type Tool, running, toolVerb } from "../view/tools"
 import { folds, type Item, markKind, Transcript } from "../view/transcript"
+import { Views } from "../view/store"
 import { GROUPS, filter, origin, parseCommand, query, renamed, toClaude } from "./menu"
 import { Picker, chatPicker } from "./picker"
 import { type ApprovalAnswer, approvalOptions } from "../ui/cards"
@@ -91,6 +92,8 @@ export interface Server {
   readonly caps?: string[]
   /** The version `h7 update` waits to switch to (none: no longer); older or fake servers may not have it. */
   onUpdate?(handler: (version: string | undefined) => void): void
+  /** Plugin views (protocol 8); older or fake servers send none. */
+  onView?(handler: (message: ViewMessage) => void): void
 }
 
 /** `at` is when the card came. */
@@ -293,6 +296,8 @@ export class App {
   segments = new Map<string, Segment>()
   /** Segments for the top line's right end (`slot: "top"`), by key. */
   corner = new Map<string, Segment>()
+  /** Plugin views (protocol 8): the segments in the bars. */
+  views = new Views()
   /** Panels from plugins, by key. */
   panels = new Map<string, Panel>()
   context = { used: 0, window: 0 }
@@ -525,6 +530,17 @@ export class App {
       this.updateReady = version
       this.changed()
     })
+    server.onView?.((message) => this.view(message))
+  }
+
+  /** A plugin view mounted, patched or unmounted; one a patch did not fit is asked for again. */
+  private view(message: ViewMessage) {
+    const resync = this.views.take(message)
+    if (resync !== undefined) {
+      // A failure leaves the view as it was: a later patch asks again.
+      this.server.request({ type: "view.resync", view: resync }).catch(() => undefined)
+    }
+    this.changed()
   }
 
   /**
@@ -1313,6 +1329,8 @@ export class App {
     this.drops++
     this.reconnecting = true
     this.serverStopped = stopped
+    // The views were the connection's: the next one mounts its own.
+    this.views.clear()
     // The server that waited for the update is gone; the next one says its own.
     this.updateReady = undefined
     this.on = undefined

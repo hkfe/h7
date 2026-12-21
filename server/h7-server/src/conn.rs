@@ -2219,18 +2219,33 @@ mod props {
     }
 }
 
+/// Connections for tests of what is sent to a client.
 #[cfg(test)]
-mod view_tests {
-    use h7_protocol::view::{MAX_MOUNT_BYTES, MAX_NESTING, MAX_TREE_NESTING, Node, Surface};
-    use h7_protocol::{ClientDeclaration, ServerMessage};
-
+pub(crate) mod testing {
     use super::*;
 
-    /// A protocol-8 connection granted `caps`, and what is queued for it.
-    fn viewer(caps: &[&str]) -> (Conn, mpsc::UnboundedReceiver<Outgoing>) {
+    /// What is queued for a test connection.
+    pub(crate) struct Lines(pub(super) mpsc::UnboundedReceiver<Outgoing>);
+
+    impl Lines {
+        /// The messages queued since the last take.
+        pub(crate) fn take(&mut self) -> Vec<Value> {
+            let mut lines = Vec::new();
+            while let Ok(outgoing) = self.0.try_recv() {
+                if let Outgoing::Line(line) = outgoing {
+                    lines.push(serde_json::from_str(line.trim_end()).unwrap_or(Value::Null));
+                }
+            }
+            lines
+        }
+    }
+
+    /// Connection `id`, a protocol-8 client granted `caps` whose
+    /// declaration's `view` is `view`, and what is queued for it.
+    pub(crate) fn viewer(id: u64, caps: &[&str], view: Value) -> (Conn, Lines) {
         let (outbox, queue) = mpsc::unbounded_channel();
         let conn = Conn {
-            id: 1,
+            id,
             outbox,
             backlog: Arc::new(Backlog {
                 waiting: AtomicUsize::new(0),
@@ -2241,19 +2256,32 @@ mod view_tests {
             }),
             info: Arc::default(),
         };
-        let declaration: ClientDeclaration = serde_json::from_value(json!({
+        let declaration: Result<ClientDeclaration, _> = serde_json::from_value(json!({
             "kind":"qa","name":"h7-qa","version":"0.5.0","caps":caps,
-            "instance":"0123456789abcdef","view":{"components":["Text"]}}))
-        .unwrap();
+            "instance":"0123456789abcdef","view":view}));
         let info = ClientInfo {
-            conn: 1,
-            declaration,
+            conn: id,
+            declaration: declaration.unwrap_or_else(|e| panic!("a test declaration: {e}")),
             protocol: 8,
             caps: CapSet::grant(caps),
             connected_ms: 0,
         };
         assert!(conn.info.set(info).is_ok());
-        (conn, queue)
+        (conn, Lines(queue))
+    }
+}
+
+#[cfg(test)]
+mod view_tests {
+    use h7_protocol::ServerMessage;
+    use h7_protocol::view::{MAX_MOUNT_BYTES, MAX_NESTING, MAX_TREE_NESTING, Node, Surface};
+
+    use super::*;
+
+    /// A protocol-8 connection granted `caps`, and what is queued for it.
+    fn viewer(caps: &[&str]) -> (Conn, mpsc::UnboundedReceiver<Outgoing>) {
+        let (conn, lines) = testing::viewer(1, caps, json!({"components":["Text"]}));
+        (conn, lines.0)
     }
 
     fn sent(queue: &mut mpsc::UnboundedReceiver<Outgoing>) -> Vec<String> {

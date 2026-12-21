@@ -1,5 +1,7 @@
-//! Protocol 8: `view.*` requests. No plugin mounts a view yet, so a view
-//! named is not found; without the `view` capability each is refused.
+//! Protocol 8: `view.*` requests. Without the `view` capability each is
+//! refused. A view no plugin mounted is not found. The test plugin's
+//! segments (`H7_TEST_SEGMENTS`) are mounted in every window that draws
+//! segments.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -140,4 +142,98 @@ async fn a_view_out_of_its_limits_is_refused_at_hello() {
         let error = client.hello_v8(asked).await.unwrap_err();
         assert_eq!(error["code"], "bad_request", "{view}: {error}");
     }
+}
+
+/// A server whose test plugin has a `top` segment (order 100) and a
+/// `status` one (order 1.5, so 2).
+fn with_segments() -> (Server, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("segments.json");
+    let text = |s: &str| json!({"t":"Text","p":{"text":s}});
+    let segments = json!([
+        {"plugin":"test","id":"branch","bar":"top","order":100,"tree":text("main")},
+        {"plugin":"test","id":"model","bar":"status","order":1.5,
+         "tree":{"t":"Row","c":[text("opus"),text("8%")]}},
+    ]);
+    std::fs::write(&path, segments.to_string()).unwrap();
+    let server = Server::start_with(&[("H7_TEST_SEGMENTS", path.to_str().unwrap())]);
+    (server, dir)
+}
+
+/// The next `view.*` message, skipping the rest.
+async fn next_view(client: &mut Client) -> Value {
+    loop {
+        let message = client.next().await.expect("a view message");
+        if message["type"]
+            .as_str()
+            .is_some_and(|t| t.starts_with("view."))
+        {
+            return message;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_view_window_gets_the_test_plugins_segments_mounted() {
+    let (server, _dir) = with_segments();
+    let mut viewer = Client::connect(&server.endpoint).await;
+    let hello = viewer.hello_v8(declaration(&["view"])).await.unwrap();
+    let window = hello["conn"].as_u64().unwrap();
+    let mut mounts = [next_view(&mut viewer).await, next_view(&mut viewer).await];
+    mounts.sort_by_key(|m| m["view"].as_str().unwrap().to_string());
+    assert_eq!(mounts[0]["type"], "view.mount");
+    assert_eq!(mounts[0]["view"], format!("test/branch#w{window}"));
+    assert_eq!(mounts[0]["window"], window);
+    assert_eq!(mounts[0]["rev"], 1);
+    assert_eq!(
+        mounts[0]["surface"],
+        json!({"kind":"segment","bar":"top","order":100})
+    );
+    assert_eq!(mounts[0]["tree"]["p"]["text"], "main");
+    assert_eq!(mounts[1]["view"], format!("test/model#w{window}"));
+    assert_eq!(
+        mounts[1]["surface"],
+        json!({"kind":"segment","bar":"status","order":2})
+    );
+
+    // A resync: the `ok`, then the same mount again.
+    let view = format!("test/model#w{window}");
+    let ok = viewer
+        .request(json!({"type":"view.resync","view":view}))
+        .await
+        .unwrap();
+    assert_eq!(ok, json!({}));
+    assert_eq!(next_view(&mut viewer).await, mounts[1]);
+
+    // An event on a node there is taken; on none, not found.
+    let event = |node: Value| json!({"type":"view.event","view":view,"node":node,"event":"activate","rev":1});
+    assert_eq!(viewer.request(event(json!([1]))).await.unwrap(), json!({}));
+    let error = viewer.request(event(json!([5]))).await.unwrap_err();
+    assert_eq!(error["code"], "not_found", "{error}");
+
+    // Another window's view is not this one's.
+    let mut other = Client::connect(&server.endpoint).await;
+    let hello = other.hello_v8(declaration(&["view"])).await.unwrap();
+    assert_ne!(hello["conn"].as_u64().unwrap(), window);
+    let error = other
+        .request(json!({"type":"view.resync","view":view}))
+        .await
+        .unwrap_err();
+    assert_eq!(error["code"], "not_found", "{error}");
+}
+
+#[tokio::test]
+async fn a_client_without_view_gets_no_segment_view() {
+    let (server, _dir) = with_segments();
+    let mut plain = Client::connect(&server.endpoint).await;
+    plain.hello_v8(declaration(&[])).await.unwrap();
+    // A request answered after hello: any mount would have come first.
+    plain
+        .request(json!({"type":"sessions.list"}))
+        .await
+        .unwrap();
+    let views: Vec<Value> = (plain.queued().into_iter())
+        .filter(|m| m["type"].as_str().is_some_and(|t| t.starts_with("view.")))
+        .collect();
+    assert!(views.is_empty(), "{views:?}");
 }
