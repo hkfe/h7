@@ -82,8 +82,10 @@ A missing executable produces an error identifying the program and the
 configuration setting to check.
 
 If `default_backend` names a backend H7 cannot use (a typo, an unknown id,
-a backend that is not enabled, or a value that is not a string), opening a
-new thread fails with an error that names the setting to fix.
+a backend that is not enabled, a `[backends.*]` table H7 cannot read, or a
+value that is not a string), new threads open on Claude Code instead. Each
+new thread shows a warning that names the setting to fix, and
+`server.log` records it once.
 
 Open a new thread after saving the configuration. Existing threads keep
 their backend, including after H7 restarts. Set `default_backend = "claude"`
@@ -98,7 +100,10 @@ records, so downgrading cannot resume their IDs through Claude. Treat the
 transcript files as conversation data. H7 resumes Codex using its saved thread ID.
 
 The existing approval interface works with Codex, but its modes and
-remembered rules differ from Claude's. Forking Codex threads is not
+remembered rules differ from Claude's: a file-change approval can be
+remembered only for the thread or the folder holding the changed files
+(never everywhere, and not at all for `.git`, `.claude` or `.h7`), and a
+permissions escalation is never remembered. Forking Codex threads is not
 supported. Plugin-created background agents still use Claude, and so do plugin
 model calls on a Codex thread. Claude history search does not index Codex transcripts.
 The full list is under [Codex limitations](https://github.com/hkfe/h7/blob/staging/docs/backends.md#codex-limitations).

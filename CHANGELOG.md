@@ -23,8 +23,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stays the default: with no `default_backend`, new threads start on
   Claude, and one H7 cannot use (a typo, an unknown or disabled backend,
   a broken `[backends.codex]` table) leaves new threads on Claude with a
-  warning naming it. Existing threads keep their backend, and plugin
-  sessions, background agents and forks of Claude threads stay on Claude. What Codex cannot do yet is listed under
+  warning naming it, logged once to `server.log`. Existing threads keep
+  their backend, and plugin sessions, background agents and forks of
+  Claude threads stay on Claude. What Codex cannot do yet is listed under
   [Codex limitations](docs/backends.md#codex-limitations); setup is in
   [Install](docs/guide/install.md#codex-experimental).
 - **Codex modes match Claude's meaning.** `default` asks on request in a
@@ -34,6 +35,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   switching a Codex thread to it is refused. A Codex app-server that stops
   reading its input or answering H7's requests is stopped and its thread
   ended, as a stuck Claude is.
+- **Codex approvals remember only what they can scope.** A Codex
+  file-change approval can be kept for the thread or for the folder that
+  holds every changed file, never everywhere, and a change touching
+  `.git`, `.claude` or `.h7` offers no rule. A permissions escalation is
+  never remembered. A whole-tool file-change or permissions rule saved by
+  an earlier build is dropped. The `approvals` plugin's `Edit`, `Write`,
+  `MultiEdit` and `Patch` path patterns now cover every path of a Codex
+  file change.
 - **Plugin model calls on Codex threads run on Claude.** `h7.complete`
   and automatic titles on a Codex thread use your `claude`, and a Codex
   thread's effort is checked against Codex's own levels.

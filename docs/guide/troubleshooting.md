@@ -25,6 +25,7 @@ Codex is experimental and used only for new threads when `default_backend = "cod
 - **"did not answer app-server --help".** That `codex` has no `app-server` command: update it (H7 was tested with 0.178.0).
 - **"To start Codex, trust the folder first."** Trust the folder when H7 asks. Codex also keeps its own trust list in `~/.codex/config.toml`, and both apply.
 - **Turns fail at once or ask you to sign in.** Run `codex login`, then `codex` on its own in that folder.
+- **"Always" is not offered for a Codex approval, or offers no "everywhere".** A Codex file change can be remembered only for this thread or its folder, and not at all when it touches `.git`, `.claude` or `.h7`. A permissions escalation is asked each time. A whole-tool rule saved by an earlier build is dropped.
 - **A mode is refused.** Codex has no `auto` mode; use `default`, `acceptEdits`, `plan` or `bypassPermissions`.
 - **"Codex threads cannot be forked yet".** Forking is Claude-only for now.
 

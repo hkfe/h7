@@ -61,6 +61,7 @@ A protocol-7 window asks `backends.list` and gets every backend with `id`, `name
 
 - An experimental backend runs only in a folder you trust: these CLIs read the folder's own configuration (MCP servers, settings) whatever H7 asks.
 - H7 answers an approval with the one-time option only. It never picks "always allow" in the agent's own memory; remembered rules stay in H7.
+- The default `approvals` plugin checks a Codex file change against its `Edit`, `Write`, `MultiEdit` and `Patch` path patterns: every changed path and move target, read both as given and from the thread's folder. A deny or ask match on any one path applies to the whole change, and a change whose files are unknown is asked about when a file pattern is set.
 - An approval with edited input is refused for Codex and ACP agents: they would run the original.
 - Codex approvals H7 cannot show faithfully (terminal input, network access, a whole-folder grant) are declined with a notice.
 - A Codex thread that answers with another approval policy than H7 asked for is ended.
@@ -76,7 +77,7 @@ What differs from Claude, and may never match:
 | Limitation | What you see |
 |---|---|
 | Modes | Codex has its own approval and sandbox model. `default` asks on request in a read-only sandbox, so every write asks, as Claude's `default` does. `acceptEdits` asks on request with workspace write access. `plan` is read-only. `bypassPermissions` has full access and never asks. Codex offers only these four: there is no `auto` or `dontAsk`, and switching a Codex thread to `auto` is refused. |
-| Remembered rules | A command approval can be remembered as with Claude. A remembered rule for a file-change or permissions approval covers every such approval, not one path, so allow those once rather than always. |
+| Remembered rules | A command approval can be remembered as with Claude. A file-change approval can be remembered for this thread or for the folder that holds every changed file (moves included), never everywhere; a later change is allowed only if all its files are in that folder. A change that touches `.git`, `.claude` or `.h7`, or a path with `..`, offers no remembered rule, as for Claude's Edit and Write. A permissions (sandbox escalation) approval is never remembered: it is asked each time. A whole-tool file-change or permissions rule saved by an earlier build is dropped and allows nothing. |
 | Edit-and-approve | Refused: Codex would run the original input. |
 | Deny reason | Codex's decline carries no reason, so the model does not see why. |
 | Some approvals | Approvals H7 cannot show faithfully (terminal input, network access, a whole-folder grant) are declined with a notice. |
