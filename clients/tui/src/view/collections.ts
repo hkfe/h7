@@ -560,7 +560,13 @@ export interface KeyResult {
 }
 
 export interface KeyOptions {
-  /** The path of the node with focus: the collections it is in take the key, the innermost first. Default: every collection, the innermost first. */
+  /**
+   * The path of the node with focus: the collections it is in take the key,
+   * the innermost first. Default: every collection, the innermost first, and
+   * a Form's first field. A field outside a Form takes keys only with the
+   * focus, and only a Form moves it (`KeyResult.focus`): an App with fields
+   * outside a Form sets the focus itself.
+   */
   focus?: number[]
   /** The rows page up and page down move. Default `PAGE`. */
   page?: number
@@ -599,6 +605,11 @@ function drawnKids(t: string, p: Props, count: number): number[] {
     default:
       return SCHEMA.components[t]?.children ? Array.from({ length: count }, (_, i) => i) : []
   }
+}
+
+/** A collection's drawn children, for a Form's stops: the ones it draws; anything else, none. */
+function into(t: string, node: ViewNode): readonly number[] | undefined {
+  return COLLECTIONS.includes(t) ? [...new Set(drawnKids(t, props(node), kids(node).length))] : undefined
 }
 
 /** What takes keys: the collections, Forms and fields. */
@@ -660,8 +671,9 @@ export function viewKey(tree: ViewNode, key: string, options: KeyOptions = {}): 
       return node ? formFields(node, f, known).map((s) => s.path.join(",")) : []
     }),
   )
+  // A field takes keys only with the focus, as only then is it drawn with it.
   const found = all
-    .filter((x) => !(FIELDS.includes(x.t) && stops.has(x.path.join(","))))
+    .filter((x) => !(FIELDS.includes(x.t) && (focus === undefined || stops.has(x.path.join(",")))))
     .filter((x) => focus === undefined || prefixOf(x.path, focus))
     .filter((x) => shown(x.path))
   // Innermost first; among equals, the first drawn. With no focus set, a
@@ -676,12 +688,18 @@ export function viewKey(tree: ViewNode, key: string, options: KeyOptions = {}): 
     const node = nodeAtPath(tree, path)
     if (!node) continue
     if (t === "Form") {
-      const fields = formFields(node, path, known).filter((f) => shown(f.path))
+      const fields = formFields(node, path, known, into).filter((f) => shown(f.path))
       const out = formKey(path, fields, focus, key)
       if (out) return out
       continue
     }
-    const out = FIELDS.includes(t) ? fieldKey(t, props(node), key) : collectionKey(t, props(node), key, options.page ?? PAGE)
+    // In a Form tab moves the focus, so a Tabs there switches with left and right.
+    let k: string | undefined = key
+    if (t === "Tabs" && forms.some((f) => f.length < path.length && prefixOf(f, path))) {
+      k = key === "right" ? "tab" : key === "left" ? "shift+tab" : undefined
+      if (k === undefined) continue
+    }
+    const out = FIELDS.includes(t) ? fieldKey(t, props(node), k) : collectionKey(t, props(node), k, options.page ?? PAGE)
     if (out) return { path, ...out }
   }
   return undefined

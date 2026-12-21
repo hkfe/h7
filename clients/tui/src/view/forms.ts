@@ -23,7 +23,9 @@
 // name the node that has it, and a key that moves it says where it went
 // (`KeyResult.focus`). In a Form, tab and shift+tab (and down and up) move
 // it through the fields and then the button, which is the Form itself;
-// with no focus set, the first field has it. ctrl+s sends
+// with no focus set, the first field has it. A Tabs, List, Table or Tree in
+// a Form is a stop too, and so are the fields it draws, after it; a Tabs
+// there switches with left and right, so tab moves on. ctrl+s sends
 // the Form's `submit` (its OnSubmit), as enter on the button does; esc
 // sends its `key` event with `esc` (its OnCancel). Enter in a one-line
 // field moves on.
@@ -92,7 +94,7 @@ function cursor(mono: boolean): Line {
 }
 
 /** A field's value, `room` cells at most, and the rows of text under its first (a multiline text's). */
-function valueOf(t: string, p: Props, room: number, look: Look): { first: Line; more: string[] } {
+function valueOf(t: string, p: Props, room: number, look: Look): { first: Line; more: Line[] } {
   const typing = look.focused ? cursor(look.mono) : []
   switch (t) {
     case "TextField": {
@@ -104,9 +106,9 @@ function valueOf(t: string, p: Props, room: number, look: Look): { first: Line; 
       }
       // While typed in, the end shows; the cursor is after the last line.
       const last = lines.length - 1
-      const shown = (l: string, i: number) => (look.focused && i === last ? tail(oneRow(l), room - 1) : cutTo(l, room))
-      const first: Line = [span(shown(lines[0]!, 0), VALUE), ...(last === 0 ? typing : [])]
-      return { first, more: lines.slice(1).map((l, i) => shown(l, i + 1)) }
+      const shown = (l: string, i: number): Line =>
+        look.focused && i === last ? [span(tail(oneRow(l), room - 1), VALUE), ...typing] : [span(cutTo(oneRow(l), room), VALUE)]
+      return { first: shown(lines[0]!, 0), more: lines.slice(1).map((l, i) => shown(l, i + 1)) }
     }
     case "NumberField": {
       const n = num(p.value)
@@ -140,8 +142,9 @@ export function fieldRows(t: string, p: Props, w: number, most: number, look: Lo
       ...first,
     ],
   ]
-  const under = (text: string, style?: Style): Line => [span(" ".repeat(MARK + label)), span(cutTo(text, room), style)]
-  for (const line of more) rows.push(under(line, VALUE))
+  const pad = span(" ".repeat(MARK + label))
+  const under = (text: string, style?: Style): Line => [pad, span(cutTo(text, room), style)]
+  for (const line of more) rows.push([pad, ...line])
   const error = oneRow(str(p.error))
   if (error) rows.push(under(error, { fg: "err" }))
   const help = oneRow(str(p.help))
@@ -154,7 +157,7 @@ export function measureField(t: string, p: Props, label?: number): number {
   const cells = label ?? labelWidth(p)
   const look: Look = { focused: false, label: cells, mono: false }
   const { first, more } = valueOf(t, p, Number.MAX_SAFE_INTEGER, look)
-  const extra = [...more, oneRow(str(p.error)), oneRow(str(p.help))].map((l) => width(l))
+  const extra = [...more.map(plain), oneRow(str(p.error)), oneRow(str(p.help))].map((l) => width(l))
   return MARK + cells + Math.max(width(plain(first)), ...extra)
 }
 
@@ -175,16 +178,32 @@ export interface Stop {
 const kidsOf = (node: ViewNode): ViewNode[] => (Array.isArray(node.c) ? node.c.filter(isObj) : []) as ViewNode[]
 const propsOf = (node: ViewNode): Props => (isObj(node.p) ? node.p : {})
 
-/** The fields of the Form at `path`, in order: its shown children and theirs, through layout nodes. */
-export function formFields(form: ViewNode, path: number[], known: ReadonlySet<string>): Stop[] {
+/**
+ * The fields of the Form at `path`, in order: its shown children and
+ * theirs, through layout nodes. With `into`, the stops of its keys: a node
+ * `into` gives the children it draws for (a collection) is a stop too, and
+ * those children are walked after it.
+ */
+export function formFields(
+  form: ViewNode,
+  path: number[],
+  known: ReadonlySet<string>,
+  into?: (t: string, node: ViewNode) => readonly number[] | undefined,
+): Stop[] {
   const out: Stop[] = []
-  const walk = (node: ViewNode, at: number[]) => {
+  const walk = (node: ViewNode, at: number[], only?: readonly number[]) => {
     kidsOf(node).forEach((c, i) => {
+      if (only && !only.includes(i)) return
       const p = propsOf(c)
       if (p.visible === false) return
       const t = drawnAs(typeof c.t === "string" ? c.t : "", p, known)
+      const inner = into?.(t, c)
       if (FIELDS.includes(t)) out.push({ path: [...at, i], node: c })
       else if (LAYOUT.has(t)) walk(c, [...at, i])
+      else if (inner) {
+        out.push({ path: [...at, i], node: c })
+        walk(c, [...at, i], inner)
+      }
     })
   }
   walk(form, path)
@@ -310,8 +329,8 @@ export function formKey(path: number[], fields: Stop[], focus: readonly number[]
       return { path, event: { event: "key", value: "esc" } }
   }
   // With no focus set the first field has it; with the focus inside the
-  // Form but on none of its stops (a field in its Tabs), tab moves to the
-  // first stop and shift+tab to the last, and no field takes a key.
+  // Form but on none of its stops, tab moves to the first stop and
+  // shift+tab to the last, and no field takes a key.
   const at = focus === undefined ? 0 : stops.findIndex((s) => same(s, focus))
   if (at < 0) {
     if (key === "tab") return { path, focus: stops[0]! }
