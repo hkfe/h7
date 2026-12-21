@@ -1,7 +1,7 @@
 {
   "api": "1.0.0",
   "format": 2,
-  "generated_from": "d2e496347c0e0092a88540b628eff6aafa363f6e",
+  "generated_from": "c8d5bb62223ff7066763f7d7ffc29cbb7e155476",
   "plugins": {
     "agents": {
       "authors": [
@@ -10,7 +10,7 @@
       "default": true,
       "description": "The threads list (ctrl+b) and the plan (ctrl+t)",
       "keywords": [],
-      "latest": "0.4.0",
+      "latest": "0.4.1",
       "license": null,
       "repository": null,
       "versions": {
@@ -110,7 +110,7 @@
         "0.4.0": {
           "builds": [
             {
-              "commit": null,
+              "commit": "9414f0431448a905f03fda4fd906ea69ee63d79f",
               "files": [
                 "init.luau",
                 "plugin.toml"
@@ -137,6 +137,37 @@
           "permissions": {},
           "settings": 0,
           "yanked": null
+        },
+        "0.4.1": {
+          "builds": [
+            {
+              "commit": null,
+              "files": [
+                "init.luau",
+                "plugin.toml"
+              ],
+              "hash": "778e6a8638c279ac5663d8d8605d6b3c1572cbae11699c528e773a398abe84de"
+            }
+          ],
+          "conflicts": {},
+          "dependencies": {
+            "motion": "*"
+          },
+          "errors": 0,
+          "files": [
+            "init.luau",
+            "plugin.toml"
+          ],
+          "h7": {
+            "api": "^1",
+            "min": "0.4.1"
+          },
+          "lazy": null,
+          "notes": "See H7's changelog.",
+          "optional": {},
+          "permissions": {},
+          "settings": 0,
+          "yanked": null
         }
       }
     },
@@ -147,7 +178,7 @@
       "default": true,
       "description": "Deny and ask lists for tool approvals, on top of H7's own rules",
       "keywords": [],
-      "latest": "0.4.0",
+      "latest": "0.4.1",
       "license": null,
       "repository": null,
       "versions": {
@@ -183,7 +214,7 @@
         "0.4.0": {
           "builds": [
             {
-              "commit": null,
+              "commit": "9414f0431448a905f03fda4fd906ea69ee63d79f",
               "files": [
                 "init.luau",
                 "plugin.toml"
@@ -208,6 +239,35 @@
           "permissions": {},
           "settings": 0,
           "yanked": null
+        },
+        "0.4.1": {
+          "builds": [
+            {
+              "commit": null,
+              "files": [
+                "init.luau",
+                "plugin.toml"
+              ],
+              "hash": "b5adfff7389f7034f7d84a57165b8a366e883e10ef5b6b79b6bd1d3ad910368b"
+            }
+          ],
+          "conflicts": {},
+          "dependencies": {},
+          "errors": 0,
+          "files": [
+            "init.luau",
+            "plugin.toml"
+          ],
+          "h7": {
+            "api": "^1",
+            "min": "0.4.1"
+          },
+          "lazy": null,
+          "notes": "See H7's changelog.",
+          "optional": {},
+          "permissions": {},
+          "settings": 0,
+          "yanked": null
         }
       }
     },
@@ -218,7 +278,7 @@
       "default": true,
       "description": "Names each chat from what it is about, with a small model",
       "keywords": [],
-      "latest": "0.4.0",
+      "latest": "0.4.1",
       "license": null,
       "repository": null,
       "versions": {
@@ -318,7 +378,7 @@
         "0.4.0": {
           "builds": [
             {
-              "commit": null,
+              "commit": "9414f0431448a905f03fda4fd906ea69ee63d79f",
               "files": [
                 "init.luau",
                 "plugin.toml"
@@ -336,6 +396,37 @@
           "h7": {
             "api": "^1",
             "min": "0.4.0"
+          },
+          "lazy": null,
+          "notes": "See H7's changelog.",
+          "optional": {},
+          "permissions": {
+            "model": true
+          },
+          "settings": 0,
+          "yanked": null
+        },
+        "0.4.1": {
+          "builds": [
+            {
+              "commit": null,
+              "files": [
+                "init.luau",
+                "plugin.toml"
+              ],
+              "hash": "f1f4c31af8011625bf5630b7ae7ac1493b94a260df28a2316d45eb1f74a88606"
+            }
+          ],
+          "conflicts": {},
+          "dependencies": {},
+          "errors": 0,
+          "files": [
+            "init.luau",
+            "plugin.toml"
+          ],
+          "h7": {
+            "api": "^1",
+            "min": "0.4.1"
           },
           "lazy": null,
           "notes": "See H7's changelog.",
@@ -400,7 +491,7 @@
       "default": true,
       "description": "The chat commands: /clear, /resume, /rename, /pin, /unpin",
       "keywords": [],
-      "latest": "0.4.0",
+      "latest": "0.4.1",
       "license": null,
       "repository": null,
       "versions": {
@@ -494,7 +585,7 @@
         "0.4.0": {
           "builds": [
             {
-              "commit": null,
+              "commit": "9414f0431448a905f03fda4fd906ea69ee63d79f",
               "files": [
                 "init.luau",
                 "plugin.toml"
@@ -512,6 +603,35 @@
           "h7": {
             "api": "^1",
             "min": "0.4.0"
+          },
+          "lazy": null,
+          "notes": "See H7's changelog.",
+          "optional": {},
+          "permissions": {},
+          "settings": 0,
+          "yanked": null
+        },
+        "0.4.1": {
+          "builds": [
+            {
+              "commit": null,
+              "files": [
+                "init.luau",
+                "plugin.toml"
+              ],
+              "hash": "1ff30414483073150c6133e84ac0290e3ad991b9722f4ccd46a7839c8b40937e"
+            }
+          ],
+          "conflicts": {},
+          "dependencies": {},
+          "errors": 0,
+          "files": [
+            "init.luau",
+            "plugin.toml"
+          ],
+          "h7": {
+            "api": "^1",
+            "min": "0.4.1"
           },
           "lazy": null,
           "notes": "See H7's changelog.",
@@ -825,7 +945,7 @@
       "default": true,
       "description": "/fork [name]: branch this thread into a new chat",
       "keywords": [],
-      "latest": "0.4.0",
+      "latest": "0.4.1",
       "license": null,
       "repository": null,
       "versions": {
@@ -861,7 +981,7 @@
         "0.4.0": {
           "builds": [
             {
-              "commit": null,
+              "commit": "9414f0431448a905f03fda4fd906ea69ee63d79f",
               "files": [
                 "init.luau",
                 "plugin.toml"
@@ -886,6 +1006,35 @@
           "permissions": {},
           "settings": 0,
           "yanked": null
+        },
+        "0.4.1": {
+          "builds": [
+            {
+              "commit": null,
+              "files": [
+                "init.luau",
+                "plugin.toml"
+              ],
+              "hash": "0e83f810d5d0774ad9769bdc7cab5a165342e6a6dcafac22ee17cd324978b109"
+            }
+          ],
+          "conflicts": {},
+          "dependencies": {},
+          "errors": 0,
+          "files": [
+            "init.luau",
+            "plugin.toml"
+          ],
+          "h7": {
+            "api": "^1",
+            "min": "0.4.1"
+          },
+          "lazy": null,
+          "notes": "See H7's changelog.",
+          "optional": {},
+          "permissions": {},
+          "settings": 0,
+          "yanked": null
         }
       }
     },
@@ -896,7 +1045,7 @@
       "default": true,
       "description": "The folder's git branch at the top right",
       "keywords": [],
-      "latest": "0.4.0",
+      "latest": "0.4.1",
       "license": "MIT",
       "repository": "https://github.com/hkfe/h7",
       "versions": {
@@ -990,13 +1139,44 @@
         "0.4.0": {
           "builds": [
             {
-              "commit": null,
+              "commit": "9414f0431448a905f03fda4fd906ea69ee63d79f",
               "files": [
                 "CHANGELOG.md",
                 "init.luau",
                 "plugin.toml"
               ],
               "hash": "f7400545052c65b6ccff26448e5054a0c6e128b21da55aa38c44d49f8e76584a"
+            }
+          ],
+          "conflicts": {},
+          "dependencies": {},
+          "errors": 0,
+          "files": [
+            "CHANGELOG.md",
+            "init.luau",
+            "plugin.toml"
+          ],
+          "h7": {
+            "api": "^1.0",
+            "min": "0.3.0"
+          },
+          "lazy": null,
+          "notes": "See H7's changelog.",
+          "optional": {},
+          "permissions": {},
+          "settings": 0,
+          "yanked": null
+        },
+        "0.4.1": {
+          "builds": [
+            {
+              "commit": null,
+              "files": [
+                "CHANGELOG.md",
+                "init.luau",
+                "plugin.toml"
+              ],
+              "hash": "702945a37f556da5a75cadd06993180580eda706f96ec7faeb08c587881be9a2"
             }
           ],
           "conflicts": {},
@@ -1027,14 +1207,14 @@
       "default": true,
       "description": "Threads grouped by repository, folder or tag: /group, /tag",
       "keywords": [],
-      "latest": "0.4.0",
+      "latest": "0.4.1",
       "license": null,
       "repository": null,
       "versions": {
         "0.4.0": {
           "builds": [
             {
-              "commit": null,
+              "commit": "9414f0431448a905f03fda4fd906ea69ee63d79f",
               "files": [
                 "init.luau",
                 "plugin.toml"
@@ -1059,6 +1239,35 @@
           "permissions": {},
           "settings": 0,
           "yanked": null
+        },
+        "0.4.1": {
+          "builds": [
+            {
+              "commit": null,
+              "files": [
+                "init.luau",
+                "plugin.toml"
+              ],
+              "hash": "3c0ae126683095618e5a5f86217e0de452029aea72904985882775e06284d8c2"
+            }
+          ],
+          "conflicts": {},
+          "dependencies": {},
+          "errors": 0,
+          "files": [
+            "init.luau",
+            "plugin.toml"
+          ],
+          "h7": {
+            "api": "^1",
+            "min": "0.4.1"
+          },
+          "lazy": null,
+          "notes": "See H7's changelog.",
+          "optional": {},
+          "permissions": {},
+          "settings": 0,
+          "yanked": null
         }
       }
     },
@@ -1069,14 +1278,14 @@
       "default": true,
       "description": "/plugins: every plugin, its state and costs, its log; turn plugins on or off",
       "keywords": [],
-      "latest": "0.4.0",
+      "latest": "0.4.1",
       "license": null,
       "repository": null,
       "versions": {
         "0.4.0": {
           "builds": [
             {
-              "commit": null,
+              "commit": "9414f0431448a905f03fda4fd906ea69ee63d79f",
               "files": [
                 "CHANGELOG.md",
                 "init.luau",
@@ -1105,6 +1314,39 @@
           },
           "settings": 0,
           "yanked": null
+        },
+        "0.4.1": {
+          "builds": [
+            {
+              "commit": null,
+              "files": [
+                "CHANGELOG.md",
+                "init.luau",
+                "plugin.toml"
+              ],
+              "hash": "45559f73c5e2dd5e6bd28e387b61cbf9bffabbcbc80a8e5d409e488465a2866c"
+            }
+          ],
+          "conflicts": {},
+          "dependencies": {},
+          "errors": 0,
+          "files": [
+            "CHANGELOG.md",
+            "init.luau",
+            "plugin.toml"
+          ],
+          "h7": {
+            "api": "^1",
+            "min": "0.4.1"
+          },
+          "lazy": null,
+          "notes": "See H7's changelog.",
+          "optional": {},
+          "permissions": {
+            "manage": true
+          },
+          "settings": 0,
+          "yanked": null
         }
       }
     },
@@ -1115,7 +1357,7 @@
       "default": true,
       "description": "/model and /mode, with lists to choose from",
       "keywords": [],
-      "latest": "0.4.0",
+      "latest": "0.4.1",
       "license": null,
       "repository": null,
       "versions": {
@@ -1215,7 +1457,7 @@
         "0.4.0": {
           "builds": [
             {
-              "commit": null,
+              "commit": "9414f0431448a905f03fda4fd906ea69ee63d79f",
               "files": [
                 "init.luau",
                 "plugin.toml"
@@ -1242,6 +1484,37 @@
           },
           "settings": 0,
           "yanked": null
+        },
+        "0.4.1": {
+          "builds": [
+            {
+              "commit": null,
+              "files": [
+                "init.luau",
+                "plugin.toml"
+              ],
+              "hash": "d24933a11ab9a78f275f895ada1744e65c9b7324438e47e295e822faaa67f574"
+            }
+          ],
+          "conflicts": {},
+          "dependencies": {},
+          "errors": 0,
+          "files": [
+            "init.luau",
+            "plugin.toml"
+          ],
+          "h7": {
+            "api": "^1",
+            "min": "0.4.1"
+          },
+          "lazy": null,
+          "notes": "See H7's changelog.",
+          "optional": {},
+          "permissions": {
+            "bypass": true
+          },
+          "settings": 0,
+          "yanked": null
         }
       }
     },
@@ -1252,7 +1525,7 @@
       "default": true,
       "description": "How H7 moves: timings, easings and named animations",
       "keywords": [],
-      "latest": "0.4.0",
+      "latest": "0.4.1",
       "license": null,
       "repository": null,
       "versions": {
@@ -1346,7 +1619,7 @@
         "0.4.0": {
           "builds": [
             {
-              "commit": null,
+              "commit": "9414f0431448a905f03fda4fd906ea69ee63d79f",
               "files": [
                 "init.luau",
                 "plugin.toml"
@@ -1371,6 +1644,35 @@
           "permissions": {},
           "settings": 0,
           "yanked": null
+        },
+        "0.4.1": {
+          "builds": [
+            {
+              "commit": null,
+              "files": [
+                "init.luau",
+                "plugin.toml"
+              ],
+              "hash": "3a56c34c139820a7edd7e7eef1ce155ca27877e38465ed6e36ab5c666a931cfa"
+            }
+          ],
+          "conflicts": {},
+          "dependencies": {},
+          "errors": 0,
+          "files": [
+            "init.luau",
+            "plugin.toml"
+          ],
+          "h7": {
+            "api": "^1",
+            "min": "0.4.1"
+          },
+          "lazy": null,
+          "notes": "See H7's changelog.",
+          "optional": {},
+          "permissions": {},
+          "settings": 0,
+          "yanked": null
         }
       }
     },
@@ -1381,14 +1683,14 @@
       "default": true,
       "description": "OS notifications when a thread needs you, finishes a long turn while you are away, or fails",
       "keywords": [],
-      "latest": "0.4.0",
+      "latest": "0.4.1",
       "license": null,
       "repository": null,
       "versions": {
         "0.4.0": {
           "builds": [
             {
-              "commit": null,
+              "commit": "9414f0431448a905f03fda4fd906ea69ee63d79f",
               "files": [
                 "init.luau",
                 "plugin.toml"
@@ -1415,6 +1717,37 @@
           },
           "settings": 0,
           "yanked": null
+        },
+        "0.4.1": {
+          "builds": [
+            {
+              "commit": null,
+              "files": [
+                "init.luau",
+                "plugin.toml"
+              ],
+              "hash": "3918e0ba79bf6c9a08bbacbf95209c85aec5824cc9c02925572941c3ccf8e676"
+            }
+          ],
+          "conflicts": {},
+          "dependencies": {},
+          "errors": 0,
+          "files": [
+            "init.luau",
+            "plugin.toml"
+          ],
+          "h7": {
+            "api": "^1",
+            "min": "0.4.1"
+          },
+          "lazy": null,
+          "notes": "See H7's changelog.",
+          "optional": {},
+          "permissions": {
+            "notify": true
+          },
+          "settings": 0,
+          "yanked": null
         }
       }
     },
@@ -1425,7 +1758,7 @@
       "default": true,
       "description": "The Game of Life screensaver",
       "keywords": [],
-      "latest": "0.4.0",
+      "latest": "0.4.1",
       "license": "MIT",
       "repository": "https://github.com/hkfe/h7",
       "versions": {
@@ -1525,13 +1858,46 @@
         "0.4.0": {
           "builds": [
             {
-              "commit": null,
+              "commit": "9414f0431448a905f03fda4fd906ea69ee63d79f",
               "files": [
                 "CHANGELOG.md",
                 "init.luau",
                 "plugin.toml"
               ],
               "hash": "01e5051693ffc66ce990d48ba5225f6703197179a1f1f1f71a1293c2dbb164f0"
+            }
+          ],
+          "conflicts": {},
+          "dependencies": {
+            "motion": "*"
+          },
+          "errors": 0,
+          "files": [
+            "CHANGELOG.md",
+            "init.luau",
+            "plugin.toml"
+          ],
+          "h7": {
+            "api": "^1.0",
+            "min": "0.3.0"
+          },
+          "lazy": null,
+          "notes": "See H7's changelog.",
+          "optional": {},
+          "permissions": {},
+          "settings": 0,
+          "yanked": null
+        },
+        "0.4.1": {
+          "builds": [
+            {
+              "commit": null,
+              "files": [
+                "CHANGELOG.md",
+                "init.luau",
+                "plugin.toml"
+              ],
+              "hash": "d6b48399b8f5e7db125e52e3589cf40fc413506020c58cb3649f12d37add4cf1"
             }
           ],
           "conflicts": {},
@@ -1564,14 +1930,14 @@
       "default": true,
       "description": "/search <words>: find any Claude chat on this computer, in any folder",
       "keywords": [],
-      "latest": "0.4.0",
+      "latest": "0.4.1",
       "license": null,
       "repository": null,
       "versions": {
         "0.4.0": {
           "builds": [
             {
-              "commit": null,
+              "commit": "9414f0431448a905f03fda4fd906ea69ee63d79f",
               "files": [
                 "init.luau",
                 "plugin.toml"
@@ -1589,6 +1955,37 @@
           "h7": {
             "api": "^1",
             "min": "0.4.0"
+          },
+          "lazy": null,
+          "notes": "See H7's changelog.",
+          "optional": {},
+          "permissions": {
+            "history": true
+          },
+          "settings": 0,
+          "yanked": null
+        },
+        "0.4.1": {
+          "builds": [
+            {
+              "commit": null,
+              "files": [
+                "init.luau",
+                "plugin.toml"
+              ],
+              "hash": "e8b8a690a0412db19d51fafcb7a84854a13cca36c625000c4a150cb1c63f8645"
+            }
+          ],
+          "conflicts": {},
+          "dependencies": {},
+          "errors": 0,
+          "files": [
+            "init.luau",
+            "plugin.toml"
+          ],
+          "h7": {
+            "api": "^1",
+            "min": "0.4.1"
           },
           "lazy": null,
           "notes": "See H7's changelog.",
@@ -1654,7 +2051,7 @@
       "default": true,
       "description": "The status line: model, context, cost, tasks and agents",
       "keywords": [],
-      "latest": "0.4.0",
+      "latest": "0.4.1",
       "license": "MIT",
       "repository": "https://github.com/hkfe/h7",
       "versions": {
@@ -1754,13 +2151,46 @@
         "0.4.0": {
           "builds": [
             {
-              "commit": null,
+              "commit": "9414f0431448a905f03fda4fd906ea69ee63d79f",
               "files": [
                 "CHANGELOG.md",
                 "init.luau",
                 "plugin.toml"
               ],
               "hash": "6bfa4062b3c467395d2c8cdd2a44885c22239074be627ad0ff806f29ed187b8d"
+            }
+          ],
+          "conflicts": {},
+          "dependencies": {
+            "motion": "*"
+          },
+          "errors": 0,
+          "files": [
+            "CHANGELOG.md",
+            "init.luau",
+            "plugin.toml"
+          ],
+          "h7": {
+            "api": "^1.0",
+            "min": "0.3.0"
+          },
+          "lazy": null,
+          "notes": "See H7's changelog.",
+          "optional": {},
+          "permissions": {},
+          "settings": 1,
+          "yanked": null
+        },
+        "0.4.1": {
+          "builds": [
+            {
+              "commit": null,
+              "files": [
+                "CHANGELOG.md",
+                "init.luau",
+                "plugin.toml"
+              ],
+              "hash": "85e9dde38be40deec1d9c89e9305c04e280b12849057696136a1434e31661af9"
             }
           ],
           "conflicts": {},
@@ -1793,7 +2223,7 @@
       "default": true,
       "description": "The ember palette",
       "keywords": [],
-      "latest": "0.4.0",
+      "latest": "0.4.1",
       "license": "MIT",
       "repository": "https://github.com/hkfe/h7",
       "versions": {
@@ -1887,13 +2317,44 @@
         "0.4.0": {
           "builds": [
             {
-              "commit": null,
+              "commit": "9414f0431448a905f03fda4fd906ea69ee63d79f",
               "files": [
                 "CHANGELOG.md",
                 "init.luau",
                 "plugin.toml"
               ],
               "hash": "cd2e529ca181bf92dac0a716afcbe9a5399ba7c908684fb91892720fe70f7234"
+            }
+          ],
+          "conflicts": {},
+          "dependencies": {},
+          "errors": 0,
+          "files": [
+            "CHANGELOG.md",
+            "init.luau",
+            "plugin.toml"
+          ],
+          "h7": {
+            "api": "^1.0",
+            "min": "0.3.0"
+          },
+          "lazy": null,
+          "notes": "See H7's changelog.",
+          "optional": {},
+          "permissions": {},
+          "settings": 0,
+          "yanked": null
+        },
+        "0.4.1": {
+          "builds": [
+            {
+              "commit": null,
+              "files": [
+                "CHANGELOG.md",
+                "init.luau",
+                "plugin.toml"
+              ],
+              "hash": "16f79f85f87e487360a9de5eeafd1993353fcce14146a90a7f8623d6037c5af2"
             }
           ],
           "conflicts": {},
@@ -1924,7 +2385,7 @@
       "default": true,
       "description": "A few words about each finished thinking block",
       "keywords": [],
-      "latest": "0.4.0",
+      "latest": "0.4.1",
       "license": null,
       "repository": null,
       "versions": {
@@ -2030,7 +2491,7 @@
         "0.4.0": {
           "builds": [
             {
-              "commit": null,
+              "commit": "9414f0431448a905f03fda4fd906ea69ee63d79f",
               "files": [
                 "init.luau",
                 "plugin.toml"
@@ -2050,6 +2511,39 @@
           "h7": {
             "api": "^1",
             "min": "0.4.0"
+          },
+          "lazy": null,
+          "notes": "See H7's changelog.",
+          "optional": {},
+          "permissions": {
+            "model": true
+          },
+          "settings": 0,
+          "yanked": null
+        },
+        "0.4.1": {
+          "builds": [
+            {
+              "commit": null,
+              "files": [
+                "init.luau",
+                "plugin.toml"
+              ],
+              "hash": "a065b3d8aa0bf09746d587a0683efacc9c8eadd6ad479b74d93b2b199f052158"
+            }
+          ],
+          "conflicts": {},
+          "dependencies": {
+            "motion": "*"
+          },
+          "errors": 0,
+          "files": [
+            "init.luau",
+            "plugin.toml"
+          ],
+          "h7": {
+            "api": "^1",
+            "min": "0.4.1"
           },
           "lazy": null,
           "notes": "See H7's changelog.",
@@ -2221,7 +2715,7 @@
       "default": true,
       "description": "Playful words on the working line while Claude thinks",
       "keywords": [],
-      "latest": "0.4.0",
+      "latest": "0.4.1",
       "license": "MIT",
       "repository": "https://github.com/hkfe/h7",
       "versions": {
@@ -2321,13 +2815,46 @@
         "0.4.0": {
           "builds": [
             {
-              "commit": null,
+              "commit": "9414f0431448a905f03fda4fd906ea69ee63d79f",
               "files": [
                 "CHANGELOG.md",
                 "init.luau",
                 "plugin.toml"
               ],
               "hash": "ccd623e36363273023fa1d0e8efe53a9d45aab03081428c25658862c7d196c6f"
+            }
+          ],
+          "conflicts": {},
+          "dependencies": {
+            "motion": "*"
+          },
+          "errors": 0,
+          "files": [
+            "CHANGELOG.md",
+            "init.luau",
+            "plugin.toml"
+          ],
+          "h7": {
+            "api": "^1.0",
+            "min": "0.3.0"
+          },
+          "lazy": null,
+          "notes": "See H7's changelog.",
+          "optional": {},
+          "permissions": {},
+          "settings": 3,
+          "yanked": null
+        },
+        "0.4.1": {
+          "builds": [
+            {
+              "commit": null,
+              "files": [
+                "CHANGELOG.md",
+                "init.luau",
+                "plugin.toml"
+              ],
+              "hash": "897305aa45eb0d61e65a32496fb701e6babcb9e443fbcb07d852b138b7fdbcb9"
             }
           ],
           "conflicts": {},
