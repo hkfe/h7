@@ -129,6 +129,20 @@ fn uncaught_out_of_memory_in_coroutine_wrap_kills_the_vm() {
 }
 
 #[test]
+fn out_of_memory_in_an_xpcall_handler_kills_the_vm() {
+    let pool = Pool::new(1);
+    let a = pool.spawn("a", quick()).unwrap();
+    // A plain error, then the handler runs out of memory.
+    let fault = exec(
+        &a,
+        "xpcall(function() error('x') end, function() return string.rep('x', 64 * 1024 * 1024) end)",
+    )
+    .unwrap_err();
+    assert_eq!(fault, Fault::OutOfMemory);
+    assert_eq!(exec(&a, "x = 1").unwrap_err(), Fault::Dead);
+}
+
+#[test]
 fn debug_info_cannot_reach_the_raw_pcall() {
     let pool = Pool::new(1);
     let a = pool.spawn("a", quick()).unwrap();

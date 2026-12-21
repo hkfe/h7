@@ -69,7 +69,16 @@ end, function(f, handler, ...)
         if no_memory(err) then
             return OOM
         end
-        return handler(err)
+        -- Luau turns a failing handler into "error in error handling",
+        -- which would hide an out-of-memory: catch it here first.
+        local ok, out = pcall(handler, err)
+        if ok then
+            return out
+        end
+        if no_memory(out) then
+            return OOM
+        end
+        error(out, 0)
     end, ...))
 end, guarded_resume, function(f)
     local co = create(f)
