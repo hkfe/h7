@@ -501,7 +501,6 @@ async fn open(endpoint: &Path) -> std::io::Result<Box<dyn Io>> {
     Ok(Box::new(tokio::net::UnixStream::connect(endpoint).await?))
 }
 
-/// The event kinds of a list of event messages.
 /// A registry folder as 0.4's installer (tools/h7pkg) reads one, made in
 /// `into`: the frozen v1 indexes (`plugin-registry/`) beside the plugin
 /// folders, which moved to `plugins/`.
@@ -533,6 +532,7 @@ pub fn v1_registry(into: &Path) -> PathBuf {
     registry
 }
 
+/// The event kinds of a list of event messages.
 pub fn kinds(events: &[Value]) -> Vec<String> {
     events
         .iter()

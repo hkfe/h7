@@ -5,7 +5,8 @@ any other files, and a `plugin.toml`, which the author owns.
 
 - **`registry.toml`** holds what the author does not set: each plugin's
   tier (`official` or `community`), `verified`, `default` and yanked
-  versions. A maintainer edits it.
+  versions. A new plugin's pull request adds its entry with only
+  `tier = "community"`; only a maintainer sets or changes the rest.
 - **`index.json`** is generated from the folders and `registry.toml` by
   `python devtools/registry/build_index.py build`. It is not committed.
 - **Defaults.** Plugins that `registry.toml` marks `default = true` ship

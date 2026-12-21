@@ -25,8 +25,11 @@ installers read: they would not check what such a plugin needs. A
 schema-2 plugin keeps a ``CHANGELOG.md`` with a section for its version.
 
 ``index.v2.json`` includes both schemas, from release tags (v*) and the
-working tree. Build and check need a full checkout. Checking always
-verifies history. ``--verify-history`` also reports how many builds it checked.
+working tree. Build and check need a full checkout. While the v1 indexes
+are frozen (below) neither is rebuilt, so there is no history to verify and
+``--verify-history`` only says so; with ``FROZEN`` empty, checking verifies
+history and ``--verify-history`` also reports how many builds it checked.
+The changelog rule is checked either way.
 
 ``check`` fails when the index is stale, a manifest is wrong, a name is
 taken, dependencies do not resolve or form a cycle, a default needs a
@@ -303,7 +306,9 @@ def load(root: Path) -> tuple[dict, dict, list[str]]:
                     "requires": sorted(canonical["dependencies"]),
                     "default": bool(canonical.get("default")),
                 }
-                current[folder.name] = (canonical, core.read_dir(folder), manifest.get("changelog"))
+                files = core.read_dir(folder)
+                problems += changelog_problems(canonical, files, manifest.get("changelog"), where)
+                current[folder.name] = (canonical, files, manifest.get("changelog"))
             continue
         for key in sorted(KEYS - set(manifest)):
             problems.append(f"{where}/plugin.toml: missing {key}")
@@ -359,6 +364,19 @@ def load(root: Path) -> tuple[dict, dict, list[str]]:
                     f" move {name} to schema 2 too"
                 )
     return {"format": core.INDEX_FORMAT, "plugins": plugins}, current, problems
+
+
+def changelog_path(changelog: str | None) -> str:
+    return PurePosixPath((changelog or "CHANGELOG.md").replace("\\", "/")).as_posix()
+
+
+def changelog_problems(entry: dict, files: dict[str, bytes], changelog: str | None, where: str) -> list[str]:
+    """A schema-2 plugin keeps a section for its version, unless it is a
+    default (H7's changelog covers those). Schema-1 plugins predate the rule."""
+    log = changelog_path(changelog)
+    if entry.get("default") or release_notes(files.get(log, b""), entry["version"]) is not None:
+        return []
+    return [f"{where}/{log}: no section for version {entry['version']} (## {entry['version']})"]
 
 
 def file_problems(folder: Path, where: str, default: bool) -> list[str]:
@@ -578,8 +596,7 @@ VERSION_FIELDS = ("h7", "dependencies", "optional", "conflicts", "permissions", 
 
 def add_build(plugins: dict, entry: dict, files: dict[str, bytes], changelog: str | None, commit: str | None) -> None:
     """Fold one snapshot into the index, oldest release first, working tree last."""
-    schema2 = entry.get("schema", 1) != 1
-    if not schema2:
+    if entry.get("schema", 1) == 1:
         entry = v1_entry(entry)
     name, version = entry["name"], entry["version"]
     plugin = plugins.setdefault(name, {"versions": {}})
@@ -595,14 +612,10 @@ def add_build(plugins: dict, entry: dict, files: dict[str, bytes], changelog: st
             break
     builds.append({"commit": commit, "hash": digest, "files": sorted(files)})
 
-    log = PurePosixPath((changelog or "CHANGELOG.md").replace("\\", "/")).as_posix()
-    notes = release_notes(files.get(log, b""), version)
+    notes = release_notes(files.get(changelog_path(changelog), b""), version)
     if notes is None and entry["default"]:
         notes = "See H7's changelog."
-    # Schema-1 plugins predate the changelog rule; every schema-2 one has
-    # a section for its version.
-    if notes is None and commit is None and schema2:
-        raise core.Failure(f"{REGISTRY}/{name}/{log}: no section for version {version} (## {version})")
+    # load() already failed a schema-2 plugin with no section (changelog_problems).
     plugin.update({key: entry[key] for key in PLUGIN_FIELDS})
     plugin["latest"] = version
     versions[version] = {
@@ -722,6 +735,8 @@ def run(command: str, root: Path, *, report_history: bool) -> int:
     if problems:
         raise core.Failure("\n".join(problems))
     if FROZEN:
+        if report_history:
+            print("no history to verify: the v1 indexes are frozen until 0.6.0")
         print(f"registry ok: {len(current)} plugins; the v1 indexes are frozen")
         return 0
     full = index_v2(root, current)

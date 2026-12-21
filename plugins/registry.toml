@@ -7,7 +7,9 @@
 #   verified  a maintainer checked the publisher. Community only.
 #   yanked    a table of "version" = "reason".
 #
-# A maintainer edits this file; a plugin's own pull request does not.
+# A new plugin's pull request adds its entry with only tier = "community"
+# (check fails for a folder without one). Only a maintainer sets or changes
+# tier, verified, default and yanked.
 
 [plugins.agents]
 tier = "official"

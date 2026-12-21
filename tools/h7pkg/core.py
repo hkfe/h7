@@ -32,6 +32,8 @@ from pathlib import Path, PurePosixPath
 #: Where the registry is: ``plugin-registry/`` of this repo, at a branch or
 #: tag. The ref defaults to the branch h7-server was built from
 #: (``H7_DEFAULT_REF``, else ``$H7_SERVER --registry-ref``), else this.
+#: Since 0.5 the plugin folders are in ``plugins/``: at staging or master
+#: (and later tags) ``plugin-registry/`` keeps only the frozen indexes.
 DEFAULT_REPO = "hkfe/h7"
 DEFAULT_REF = "master"
 REF = re.compile(r"^[A-Za-z0-9._/-]+$")

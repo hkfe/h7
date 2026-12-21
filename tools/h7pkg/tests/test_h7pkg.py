@@ -1333,13 +1333,17 @@ class RegistryScriptTest(Base):
         self.assertEqual(code, 0, err.getvalue())
         self.assertIn("the v1 indexes are frozen", out.getvalue())
 
+    def test_verify_history_says_there_is_none_while_the_v1_indexes_are_frozen(self):
+        self.w.build()
+        copy_frozen(self.w.root)
+        out = io.StringIO()
+        with mock.patch.object(registry_script, "FROZEN", REPO_FROZEN):
+            with redirect_stdout(out), redirect_stderr(io.StringIO()):
+                self.assertEqual(registry_script.main(["check", "--verify-history"], self.w.root), 0)
+        self.assertIn("no history to verify: the v1 indexes are frozen until 0.6.0", out.getvalue())
+
     def test_the_frozen_v1_indexes_stay_where_they_were_unchanged(self):
-        frozen = self.w.root / "plugin-registry"
-        frozen.mkdir()
-        for name in REPO_FROZEN:
-            # A CRLF checkout of the same text is the same file.
-            data = (REPO / "plugin-registry" / name).read_bytes().replace(b"\r\n", b"\n")
-            (frozen / name).write_bytes(data.replace(b"\n", b"\r\n"))
+        frozen = copy_frozen(self.w.root)
         with mock.patch.object(registry_script, "FROZEN", REPO_FROZEN):
             self.assertEqual(registry_script.frozen_problems(self.w.root), [])
             (frozen / "index.json").write_bytes(b"{}\n")
@@ -1355,6 +1359,16 @@ class RegistryScriptTest(Base):
             with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
                 self.assertEqual(registry_script.main(["build"], self.w.root), 1)
             self.assertFalse((self.w.registry / "index.json").exists())
+
+
+def copy_frozen(root):
+    """The repository's frozen v1 indexes, in a CRLF checkout of the same text."""
+    frozen = root / "plugin-registry"
+    frozen.mkdir()
+    for name in REPO_FROZEN:
+        data = (REPO / "plugin-registry" / name).read_bytes().replace(b"\r\n", b"\n")
+        (frozen / name).write_bytes(data.replace(b"\n", b"\r\n"))
+    return frozen
 
 
 def manifest_v2(name, version="0.1.0", extra="", default=False):
@@ -1487,6 +1501,16 @@ help = "Retry"
         self.newer("shiny", manifest_v2("shiny", version="0.2.0"), changelog="# Changelog\n\n## [0.2.0] - 2026-12-18\n")
         self.w.build()
         self.assertEqual(self.check(), (0, ""))
+
+    def test_the_changelog_rule_holds_while_the_v1_indexes_are_frozen(self):
+        copy_frozen(self.w.root)
+        self.newer("shiny", manifest_v2("shiny", version="0.2.0"))
+        with mock.patch.object(registry_script, "FROZEN", REPO_FROZEN):
+            code, err = self.check()
+            self.assertEqual(code, 1)
+            self.assertIn("plugins/shiny/CHANGELOG.md: no section for version 0.2.0", err)
+            self.newer("shiny", manifest_v2("shiny", version="0.2.0"), changelog="## 0.2.0\nNext.\n")
+            self.assertEqual(self.check(), (0, ""))
 
     def test_a_lazy_plugin_may_not_set_lasting_things_when_it_loads(self):
         text = manifest_v2("shiny", extra='[load]\nlazy = true\nevents = ["thinking"]\n')

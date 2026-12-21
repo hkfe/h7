@@ -625,7 +625,8 @@ Plugins reach the registry by pull request to this repo:
 
 2. Add it to `plugins/registry.toml` with `tier = "community"`. What the
    author does not set lives there: the tier (`official` or `community`),
-   `verified`, `default` and yanked versions. A maintainer sets those.
+   `verified`, `default` and yanked versions. Add only the `tier` line;
+   a maintainer sets or changes the rest.
 
    H7's own plugins are `default = true` there (and in their
    `plugin.toml`, until manifests drop the key): `h7-server` embeds them
