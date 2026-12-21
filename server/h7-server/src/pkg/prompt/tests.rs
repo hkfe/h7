@@ -94,6 +94,23 @@ fn powerful_services_are_marked_and_read_only_tools_are_offered() {
 }
 
 #[test]
+fn a_declared_tools_value_does_not_hide_a_tool_in_the_tools_table() {
+    let old = grants(json!({
+        "services": {"tools": {"params": {"tools": ["status"]}}},
+        "tools": {"status": {}}}));
+    let new = grants(json!({
+        "services": {"tools": {"params": {"tools": ["status"]}}},
+        "tools": {"status": {}, "wipe": {}}}));
+    let p = install("x", &v("1.0.0"), None, &new);
+    assert!(
+        p.text(true)
+            .contains("Gives the agent new tools: status, wipe")
+    );
+    let p = update("x", &v("1.0.0"), &old, &v("1.1.0"), &new);
+    assert!(p.text(true).contains("wipe"), "{}", p.text(true));
+}
+
+#[test]
 fn implied_scopes_show_and_bypass_marks_sessions_powerful() {
     let g = grants(json!({"services": {"sessions": {"scopes": ["bypass"]}}}));
     let p = install("autopilot", &v("1.0.0"), Some(Tier::Verified), &g);

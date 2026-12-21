@@ -14,13 +14,14 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use h7_manifest::printable;
 use semver::{Version, VersionReq};
 use sha2::{Digest, Sha256};
 
 use super::index::{Build, Index};
 use super::job::{Job, Step};
 use super::keys::{self, Keys};
-use super::prompt::{self, Asked, Kind, Plan, Prompt};
+use super::prompt::{self, Asked, Grants, Kind, Plan, Prompt};
 use super::resolve::{self, Installed, Pick, Want};
 use super::tarball;
 use crate::seed::{self, Entry, Lock};
@@ -242,6 +243,7 @@ impl Engine {
                     p.name, p.version
                 )
             })?;
+            agrees(p, grants)?;
             plans.push(Plan {
                 name: &p.name,
                 version: &p.version,
@@ -705,6 +707,29 @@ fn installed(home: &Path, lock: &Lock) -> BTreeMap<String, Installed> {
 }
 
 /// What a build's signature covers.
+/// Refuses a build whose index entry lists a service it uses
+/// (`services`) that its grants leave out, or tools without the Tools
+/// service: the prompt shows only the grants, so either would hide what
+/// the build may do. This catches an inconsistent index, not a hostile
+/// one (plan M2.1 checks the manifest).
+fn agrees(p: &Pick, grants: &Grants) -> Result<(), String> {
+    let has = |key: &str| (grants.services.keys()).any(|k| k.eq_ignore_ascii_case(key));
+    let missing = (p.build.services.keys())
+        .find(|k| !has(k))
+        .map(|k| k.as_str())
+        .or_else(|| (!grants.tools.is_empty() && !has("tools")).then_some("tools"));
+    match missing {
+        Some(key) => Err(format!(
+            "{} {} uses the {} service but its permissions in the plugin index \
+             leave it out, so H7 cannot show what it may do; nothing was changed",
+            p.name,
+            p.version,
+            printable(key)
+        )),
+        None => Ok(()),
+    }
+}
+
 pub fn build_message(name: &str, version: &Version, build: &Build, sha256: &str) -> String {
     format!(
         "h7-build\n{name}\n{version}\n{}\n{sha256}\n",

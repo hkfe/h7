@@ -561,7 +561,7 @@ fn effective(svc: Option<&Service>, declared: &[String]) -> BTreeSet<String> {
 }
 
 /// A declared service as the prompt sees it: effective scopes and
-/// parameters (Tools' `tools` from the declared tools).
+/// parameters (Tools' `tools` also holds every `[tools.*]` name).
 #[derive(Clone)]
 struct Seen<'a> {
     key: &'a str,
@@ -578,8 +578,10 @@ fn seen<'a>(grants: &'a Grants) -> Vec<Seen<'a>> {
             let mut params: BTreeMap<String, BTreeSet<String>> = (g.params.iter())
                 .map(|(k, v)| (k.clone(), v.iter().cloned().collect()))
                 .collect();
-            if svc.is_some_and(|s| s.key == "tools") && !params.contains_key("tools") {
-                params.insert("tools".into(), grants.tools.keys().cloned().collect());
+            // Every tool in `[tools.*]` shows, even when the build also
+            // declares a `tools` value that names fewer.
+            if svc.is_some_and(|s| s.key == "tools") {
+                (params.entry("tools".into()).or_default()).extend(grants.tools.keys().cloned());
             }
             Seen {
                 key,

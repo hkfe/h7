@@ -1145,6 +1145,50 @@ fn a_build_that_does_not_list_its_grants_is_not_prompted_for() {
 }
 
 #[test]
+fn a_service_the_index_lists_but_the_grants_leave_out_is_refused() {
+    let mut fake = Fake::new();
+    fake.add("app", "1.0.0", Tier::Official, &[]);
+    fake.index["plugins"]["app"]["versions"]["1.0.0"]["services"] =
+        json!({"Exec": "1", "notify": "1"});
+    grant(
+        &mut fake,
+        "app",
+        "1.0.0",
+        json!({"services": {"notify": {}}}),
+    );
+    let err = fake.engine().install_prompt("app").unwrap_err();
+    assert!(
+        err.starts_with("app 1.0.0 uses the Exec service but its permissions"),
+        "{err}"
+    );
+    // A key that differs only in case matches.
+    grant(
+        &mut fake,
+        "app",
+        "1.0.0",
+        json!({"services": {"exec": {"params": {"programs": ["gh"]}}, "notify": {}}}),
+    );
+    assert!(fake.engine().install_prompt("app").unwrap().is_some());
+}
+
+#[test]
+fn tools_without_the_tools_service_are_refused() {
+    let mut fake = Fake::new();
+    fake.add("app", "1.0.0", Tier::Official, &[]);
+    grant(
+        &mut fake,
+        "app",
+        "1.0.0",
+        json!({"services": {"notify": {}}, "tools": {"wipe": {}}}),
+    );
+    let err = fake.engine().install_prompt("app").unwrap_err();
+    assert!(
+        err.starts_with("app 1.0.0 uses the tools service but its permissions"),
+        "{err}"
+    );
+}
+
+#[test]
 fn an_update_of_a_local_copy_shows_every_grant_as_added() {
     let mut fake = Fake::new();
     fake.add("app", "1.0.0", Tier::Official, &[]);
