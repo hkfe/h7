@@ -272,7 +272,7 @@ irrelevant counts as passed; a failed or cancelled one fails it.
 | `plugin-registry/` | rust, e2e, qa, snap, index, luau (`approvals/init.luau`, `discord/plugin.toml`, `dispatch/init.luau`, `working/plugin.toml`, `worktrees/init.luau`: python too) |
 | `apis/` (plugin API v2) | apis, python, luau, rust, tui, index |
 | `.github/scripts/apis_bundle.py` | python, luau |
-| `devtools/apigen/` and what it writes (`gen.py --list`: `server/h7-api/src/gen/`, `server/h7-api/types/`, `server/h7-manifest/src/gen/`, the `components.json`/`.ts` pair, `docs/plugins/api/`) | apis (`gen.py --check`, and on pull requests the semver gate `gen.py semver --base <base>`), besides the jobs above |
+| `devtools/apigen/` and what it writes (`gen.py --list`: `server/h7-api/src/gen/`, `server/h7-api/types/`, `server/h7-manifest/src/gen/`, the `components.json`/`.ts` pair, `docs/plugins/api/`) | apis (`gen.py --check`, and on pull requests and in the merge queue the semver gate `gen.py semver --base HEAD^1`, the merge commit's base), besides the jobs above |
 | `tools/h7pkg/` | python, index, rust |
 | `tools/`, `install.py`, `.github/scripts/`, `scripts/registry.py`, `devtools/dev/`, `devtools/apigen/`, `scripts/dev*`, `CONTRIBUTING.md` | python (`devtools/apigen/`: apis too) |
 | `qa/fixtures/` (shared cases: h7-manifest's tests, the Python ones) | python, rust |
