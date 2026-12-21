@@ -1087,11 +1087,11 @@ local function newInstance(h)
 			end
 			local t = sched.timer(ms, fn, every, inst)
 			return {
-				Cancel = function(_self)
-					t.live = false
-				end,
 				Remove = function(_self)
 					t.live = false
+				end,
+				Next = function(_self)
+					return if t.live then t.due else nil
 				end,
 			}
 		end
@@ -1202,10 +1202,27 @@ local function newInstance(h)
 		})
 	end
 
+	-- The programs plugin.toml lists under [services] exec, and only those.
+	local function listed(service, field)
+		for key, decl in manifest.services or {} do
+			if string.lower(key) == service and type(decl) == "table" then
+				return decl[field] or {}
+			end
+		end
+		return {}
+	end
+
 	function build.Exec()
+		local programs = listed("exec", "programs")
+		local function allowed(program)
+			return table.find(programs, program) ~= nil
+		end
 		return setmetatable({
 			Run = function(_self, spec)
 				table.insert(h.Exec.Calls, copy(spec))
+				if not allowed(spec.Program) then
+					return failed(sched, "h7/exec_denied", tostring(spec.Program) .. " is not in plugin.toml's exec programs")
+				end
 				for i = #h.Exec._stubs, 1, -1 do
 					local stub = h.Exec._stubs[i]
 					if stub.program == spec.Program and (stub.args == nil or h._equal(stub.args, spec.Args or {})) then
@@ -1215,6 +1232,9 @@ local function newInstance(h)
 				return failed(sched, "h7/exec_unstubbed", "no Exec stub for " .. tostring(spec.Program))
 			end,
 			Has = function(_self, program)
+				if not allowed(program) then
+					return false
+				end
 				for _, stub in h.Exec._stubs do
 					if stub.program == program then
 						return true
@@ -1230,8 +1250,39 @@ local function newInstance(h)
 	end
 
 	function build.Net()
+		local hosts = listed("net", "hosts")
+		-- A bare host is https on 443, "*.example.com" any https subdomain,
+		-- and a full origin (scheme://host:port) only that origin.
+		local function allowed(url)
+			local scheme, host, port = string.match(tostring(url), "^(%a+)://([^/:?#]+):?(%d*)")
+			if not scheme then
+				return false
+			end
+			scheme, host = string.lower(scheme), string.lower(host)
+			local https = scheme == "https" and (port == "" or port == "443")
+			for _, entry in hosts do
+				entry = string.lower(entry)
+				if string.find(entry, "://", 1, true) then
+					local origin = scheme .. "://" .. host .. (if port == "" then "" else ":" .. port)
+					if entry == origin or entry == origin .. "/" then
+						return true
+					end
+				elseif string.sub(entry, 1, 2) == "*." then
+					local suffix = string.sub(entry, 2)
+					if https and #host > #suffix and string.sub(host, -#suffix) == suffix then
+						return true
+					end
+				elseif https and entry == host then
+					return true
+				end
+			end
+			return false
+		end
 		local function request(req)
 			table.insert(h.Net.Calls, copy(req))
+			if not allowed(req.Url) then
+				return failed(sched, "h7/net_host_denied", tostring(req.Url) .. " is not on a host plugin.toml's net hosts list")
+			end
 			local stub = h.Net._stubs[req.Url]
 			if not stub then
 				return failed(sched, "h7/net_unstubbed", "no Net stub for " .. tostring(req.Url))
@@ -1245,7 +1296,7 @@ local function newInstance(h)
 					if ok then
 						return value, nil
 					end
-					return nil, h7error("h7/bad_json", tostring(value))
+					return nil, h7error("h7/json", tostring(value))
 				end,
 			})
 		end

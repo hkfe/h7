@@ -1055,3 +1055,107 @@ it("starts clean", function() end)
     let message = tests[0].message.as_deref().unwrap();
     assert!(message.contains("lost one"), "{message}");
 }
+
+#[test]
+fn exec_runs_only_the_listed_programs() {
+    let dir = plugin(
+        "exec = { version = \"^2.0\", programs = [\"git\"], why = \"reads the branch\" }\nlog = \"^2.0\"",
+        r#"
+local Exec = h7:GetService("Exec")
+local Log = h7:GetService("Log")
+local r = Exec:Run({ Program = "git", Args = { "status" } }):Await()
+Log:Info("git " .. r.Code)
+local _, err = Exec:Run({ Program = "rm" }):Await()
+Log:Info("rm " .. err.code)
+Log:Info("has " .. tostring(Exec:Has("git")) .. " " .. tostring(Exec:Has("rm")))
+"#,
+        r#"
+it("refuses a program plugin.toml does not list, stub or not", function()
+    local h = H7Test.new()
+    h.Exec:Stub("git", nil, { Code = 0, Stdout = "", Stderr = "", Truncated = false, DurationMs = 1 })
+    h.Exec:Stub("rm", nil, { Code = 0, Stdout = "", Stderr = "", Truncated = false, DurationMs = 1 })
+    h:Start()
+    expect(h.Logs):toEqual({ "info: git 0", "info: rm h7/exec_denied", "info: has true false" })
+end)
+"#,
+    );
+    all_pass(&run(dir.path()));
+}
+
+#[test]
+fn net_reaches_only_the_listed_hosts() {
+    let dir = plugin(
+        "net = { version = \"^2.0\", hosts = [\"api.example.com\", \"*.cdn.example.com\", \"http://127.0.0.1:8080\"], why = \"fetches data\" }\nlog = \"^2.0\"",
+        r#"
+local Net = h7:GetService("Net")
+local Log = h7:GetService("Log")
+for _, url in {
+    "https://api.example.com/v1",
+    "https://a.cdn.example.com/x",
+    "http://127.0.0.1:8080/ok",
+    "https://evil.com/",
+    "http://api.example.com/v1",
+    "https://cdn.example.com/x",
+    "http://127.0.0.1:9090/",
+} do
+    local r, err = Net:Get(url):Await()
+    Log:Info(if r then url .. " " .. r.Status else url .. " " .. err.code)
+end
+local r = Net:Get("https://api.example.com/v1"):Await()
+local _, jerr = r:Json()
+Log:Info("json " .. jerr.code)
+"#,
+        r#"
+it("refuses a host plugin.toml does not list, stub or not", function()
+    local h = H7Test.new()
+    for _, url in { "https://api.example.com/v1", "https://a.cdn.example.com/x", "http://127.0.0.1:8080/ok",
+        "https://evil.com/", "http://api.example.com/v1", "https://cdn.example.com/x", "http://127.0.0.1:9090/" } do
+        h.Net:Stub(url, { Status = 200, Body = "not json" })
+    end
+    h:Start()
+    expect(h.Logs):toEqual({
+        "info: https://api.example.com/v1 200",
+        "info: https://a.cdn.example.com/x 200",
+        "info: http://127.0.0.1:8080/ok 200",
+        "info: https://evil.com/ h7/net_host_denied",
+        "info: http://api.example.com/v1 h7/net_host_denied",
+        "info: https://cdn.example.com/x h7/net_host_denied",
+        "info: http://127.0.0.1:9090/ h7/net_host_denied",
+        "info: json h7/json",
+    })
+end)
+"#,
+    );
+    all_pass(&run(dir.path()));
+}
+
+#[test]
+fn a_timer_tells_when_it_fires_next() {
+    let dir = plugin(
+        "tasks = \"^2.0\"\nlog = \"^2.0\"\nsessions = \"^2.0\"",
+        r#"
+local Tasks = h7:GetService("Tasks")
+local Log = h7:GetService("Log")
+local Sessions = h7:GetService("Sessions")
+local once = Tasks:Delay(100, function() end)
+local tick = Tasks:Every(300, function() end)
+Log:Info("next " .. once:Next() .. " " .. tick:Next())
+Sessions.UserSent:Connect(function()
+    Log:Info("later " .. tostring(once:Next()) .. " " .. tostring(tick:Next()) .. " " .. tostring(once.Cancel))
+    tick:Remove()
+    Log:Info("removed " .. tostring(tick:Next()))
+end)
+"#,
+        r#"
+it("gives the due time while live, then nil", function()
+    local h = H7Test.new()
+    local s = h:Session({ Cwd = "/w" })
+    h:Start()
+    h.Clock:Advance(300)
+    h:Fire("Sessions.UserSent", s, { Text = "x", From = "user", Attachments = 0 })
+    expect(h.Logs):toEqual({ "info: next 100 300", "info: later nil 600 nil", "info: removed nil" })
+end)
+"#,
+    );
+    all_pass(&run(dir.path()));
+}
