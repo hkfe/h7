@@ -20,6 +20,18 @@ The first `h7` starts `h7-server`. It owns every chat and keeps running after wi
 
 Open windows ride out a restart or crash: they reconnect, starting the server again if needed, and reopen their chats. A thread left with no window for 30 minutes goes dormant: its `claude` stops, it stays listed, and it resumes when used.
 
+## In a browser
+
+`h7 web` serves the web client on this machine and prints its link:
+
+```
+h7 web             prints H7 web: http://127.0.0.1:7700/#token=...
+h7 web --open      opens the link in your browser too
+h7 web --port N    listens on N (by default 7700, else the first free of 7701 to 7709)
+```
+
+The page is one more window on the same server: the same chats, live, in your H7 theme. New chats start in the folder you ran `h7 web` in. It listens on 127.0.0.1 only, and the token in the link is made for this run: anyone with the link can use your H7, so keep it to yourself. A new `h7 web` makes a new one. Ctrl+C stops it; the server and its chats keep running.
+
 ## Nothing to migrate
 
 H7 keeps no copy of your chats. It lists Claude Code's own sessions, so `h7 --resume` opens any Claude Code chat and Claude Code's `/resume` sees H7's. Your settings, `CLAUDE.md`, MCP servers, slash commands and skills apply.
