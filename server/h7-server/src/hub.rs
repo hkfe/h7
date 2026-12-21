@@ -622,6 +622,16 @@ impl Hub {
             log::write(format!("config.toml {notice}"));
             self.state().unopened.push(notice);
         }
+        // Install rules of plugins removed from a shell, or of tools an
+        // update made no longer read-only, are taken back.
+        match h7_core::config::prune_install_rules(self.core.h7_home()) {
+            Ok(gone) => (gone.iter()).for_each(|rule| {
+                log::write(format!(
+                    "config.toml [approvals] allow: {rule} taken back (its plugin is gone or the tool is not read-only)"
+                ));
+            }),
+            Err(e) => log::write(format!("install rules not pruned: {e}")),
+        }
         if let Err(e) = self.core.kept_rules() {
             self.state().unopened.push(e.to_string());
         }

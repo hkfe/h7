@@ -712,6 +712,7 @@ pub fn set_disabled(home: &Path, name: &str, off: bool) -> Result<Rev, ConfigErr
 /// `{ rule = "mcp__h7__<plugin>_<tool>", by = "install:<plugin>" }`. They
 /// are ordinary user rules, so narrowers still apply to them. An entry
 /// already there is not doubled; a name no rule can be refuses them all.
+/// A list written as `[[approvals.allow]]` tables gets a table each.
 pub fn allow_install_rules(home: &Path, plugin: &str, tools: &[&str]) -> Result<(), ConfigError> {
     let by = crate::home::install_by(plugin);
     let mut wanted = Vec::with_capacity(tools.len());
@@ -728,15 +729,27 @@ pub fn allow_install_rules(home: &Path, plugin: &str, tools: &[&str]) -> Result<
         let item = approvals
             .entry("allow")
             .or_insert(Item::Value(toml_edit::Array::new().into()));
-        let Some(list) = item.as_array_mut() else {
-            return Err(ConfigError::NotATable("approvals.allow".into()));
+        let has = |item: &Item, rule: &str| {
+            entries(item).any(|(b, r)| b == Some(by.as_str()) && r == Some(rule))
         };
         for rule in wanted {
-            if !list.iter().any(|v| install_entry(v, &by, Some(&rule))) {
-                let mut entry = toml_edit::InlineTable::new();
-                entry.insert("rule", rule.into());
-                entry.insert("by", by.as_str().into());
-                list.push(entry);
+            if has(item, &rule) {
+                continue;
+            }
+            match item {
+                Item::ArrayOfTables(tables) => {
+                    let mut entry = Table::new();
+                    entry.insert("rule", toml_edit::value(rule));
+                    entry.insert("by", toml_edit::value(by.as_str()));
+                    tables.push(entry);
+                }
+                Item::Value(toml_edit::Value::Array(list)) => {
+                    let mut entry = toml_edit::InlineTable::new();
+                    entry.insert("rule", rule.into());
+                    entry.insert("by", by.as_str().into());
+                    list.push(entry);
+                }
+                _ => return Err(ConfigError::NotATable("approvals.allow".into())),
             }
         }
         Ok(())
@@ -747,42 +760,96 @@ pub fn allow_install_rules(home: &Path, plugin: &str, tools: &[&str]) -> Result<
 /// Takes back the rules written for `plugin`'s install: all of them when
 /// the plugin is removed (`tool` None), or one tool's, from the plugin's
 /// Permissions. The user's own entries, even for the same tools, stay.
+/// Rules it finds but cannot take back are an error, never a quiet Ok.
 pub fn revoke_install_rules(
     home: &Path,
     plugin: &str,
     tool: Option<&str>,
 ) -> Result<(), ConfigError> {
-    let by = crate::home::install_by(plugin);
     let rule = tool.map(|t| format!("{}{plugin}_{t}", crate::rules::H7_TOOLS));
     let has = crate::home::install_rules(home, plugin);
-    if !has.iter().any(|t| rule.as_ref().is_none_or(|r| r == t)) {
+    let wanted = |p: &str, r: &str| p == plugin && rule.as_deref().is_none_or(|w| w == r);
+    if !has.iter().any(|r| wanted(plugin, r)) {
         return Ok(());
     }
+    drop_install_rules(home, wanted)
+}
+
+/// Takes back every install rule that no longer holds: its plugin is
+/// gone (removed from a shell, its folder deleted) or no longer declares
+/// the tool `read_only` (an update). Run at server start and around each
+/// `/plugin` command, so a later plugin of the same name starts with none.
+/// The rules taken back.
+pub fn prune_install_rules(home: &Path) -> Result<Vec<String>, ConfigError> {
+    let stale = crate::home::stale_install_rules(home);
+    if stale.is_empty() {
+        return Ok(Vec::new());
+    }
+    drop_install_rules(home, |p, r| stale.iter().any(|(sp, sr)| sp == p && sr == r))?;
+    Ok(stale.into_iter().map(|(_, rule)| rule).collect())
+}
+
+/// The tools whose rules `plugin`'s install wrote, as
+/// `mcp__h7__<plugin>_<tool>`, for its Permissions.
+pub fn install_rules(home: &Path, plugin: &str) -> Vec<String> {
+    crate::home::install_rules(home, plugin)
+}
+
+/// Removes the `[approvals] allow` entries tagged `install:<plugin>` for
+/// which `wanted(plugin, rule)`, written inline or as `[[approvals.allow]]`
+/// tables. Finding none to remove is an error: the file holds them in a
+/// form this cannot edit.
+fn drop_install_rules(home: &Path, wanted: impl Fn(&str, &str) -> bool) -> Result<(), ConfigError> {
+    let tagged = |by: Option<&str>, rule: Option<&str>| {
+        let plugin = by.and_then(|b| b.strip_prefix("install:"));
+        plugin.zip(rule).is_some_and(|(p, r)| wanted(p, r))
+    };
     edit(home, None, |doc| {
-        let list = (doc.get_mut("approvals"))
-            .and_then(|a| a.get_mut("allow"))
-            .and_then(Item::as_array_mut);
-        if let Some(list) = list {
-            list.retain(|v| !install_entry(v, &by, rule.as_deref()));
+        let item = (doc.get_mut("approvals")).and_then(|a| a.get_mut("allow"));
+        let removed = match item {
+            Some(Item::Value(toml_edit::Value::Array(list))) => {
+                let before = list.len();
+                list.retain(|v| !tagged(field(v, "by"), field(v, "rule")));
+                before - list.len()
+            }
+            Some(Item::ArrayOfTables(tables)) => {
+                let before = tables.len();
+                let get = |t: &Table, key| t.get(key).and_then(Item::as_str).map(str::to_owned);
+                tables.retain(|t| !tagged(get(t, "by").as_deref(), get(t, "rule").as_deref()));
+                before - tables.len()
+            }
+            _ => 0,
+        };
+        if removed == 0 {
+            return Err(ConfigError::Io(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "[approvals] allow holds install rules in a form H7 cannot edit; they still allow",
+            )));
         }
         Ok(())
     })
     .map(drop)
 }
 
-/// The tools `plugin`'s install allowed without asking, as
-/// `mcp__h7__<plugin>_<tool>`, for its Permissions.
-pub fn install_rules(home: &Path, plugin: &str) -> Vec<String> {
-    crate::home::install_rules(home, plugin)
+/// The `by` and `rule` of each table in `[approvals] allow`.
+fn entries(item: &Item) -> Box<dyn Iterator<Item = (Option<&str>, Option<&str>)> + '_> {
+    match item {
+        Item::Value(toml_edit::Value::Array(list)) => {
+            Box::new(list.iter().map(|v| (field(v, "by"), field(v, "rule"))))
+        }
+        Item::ArrayOfTables(tables) => Box::new(tables.iter().map(|t| {
+            let get = |key| t.get(key).and_then(Item::as_str);
+            (get("by"), get("rule"))
+        })),
+        _ => Box::new(std::iter::empty()),
+    }
 }
 
-/// True for an `[approvals] allow` entry tagged `by`, for `rule` if given.
-fn install_entry(value: &toml_edit::Value, by: &str, rule: Option<&str>) -> bool {
-    let Some(table) = value.as_inline_table() else {
-        return false;
-    };
-    let field = |key| table.get(key).and_then(toml_edit::Value::as_str);
-    field("by") == Some(by) && rule.is_none_or(|r| field("rule") == Some(r))
+/// Text `key` of an inline-table entry.
+fn field<'a>(value: &'a toml_edit::Value, key: &str) -> Option<&'a str> {
+    (value.as_inline_table())
+        .and_then(|t| t.get(key))
+        .and_then(toml_edit::Value::as_str)
 }
 
 /// One setting of a plugin to save: its key, the older names it was read
@@ -872,6 +939,7 @@ mod tests {
     #[test]
     fn read_only_tools_accepted_at_install_become_tagged_rules() {
         let h = home("# mine\n[approvals]\nallow = [\"Bash(cargo test)\"] # kept\n");
+        manifest(&h, "git", &["status", "diff_summary"]);
         allow_install_rules(h.path(), "git", &["status", "diff_summary"]).unwrap();
         // Again: nothing doubles.
         allow_install_rules(h.path(), "git", &["status"]).unwrap();
@@ -899,6 +967,8 @@ mod tests {
     #[test]
     fn removing_a_plugin_revokes_only_its_install_rules() {
         let h = home("[approvals]\nallow = [\"mcp__h7__git_status\", \"Bash(cargo test)\"]\n");
+        manifest(&h, "git", &["status", "diff"]);
+        manifest(&h, "gitx", &["status"]);
         allow_install_rules(h.path(), "git", &["status", "diff"]).unwrap();
         allow_install_rules(h.path(), "gitx", &["status"]).unwrap();
         // One tool, from the plugin's Permissions.
@@ -925,6 +995,68 @@ mod tests {
         let empty = tempfile::tempdir().unwrap();
         revoke_install_rules(empty.path(), "git", None).unwrap();
         assert!(!empty.path().join("config.toml").exists());
+    }
+
+    /// `plugin` installed in `h`, declaring `read_only` tools.
+    fn manifest(h: &tempfile::TempDir, plugin: &str, read_only: &[&str]) {
+        let dir = h.path().join("scripts").join(plugin);
+        fs::create_dir_all(&dir).unwrap();
+        let mut text = format!("schema = 2\nname = \"{plugin}\"\n");
+        for tool in read_only {
+            text.push_str(&format!("[tools.{tool}]\nread_only = true\n"));
+        }
+        fs::write(dir.join("plugin.toml"), text).unwrap();
+    }
+
+    // `[[approvals.allow]]` tables grant like the inline form, so they are
+    // written to and taken back the same way.
+    #[test]
+    fn install_rules_written_as_tables_are_kept_and_revoked() {
+        let h = home(
+            "[[approvals.allow]]\nrule = \"mcp__h7__git_status\"\nby = \"install:git\"\n\n\
+             [[approvals.allow]]\nrule = \"mcp__h7__git_status\"\n",
+        );
+        manifest(&h, "git", &["status", "diff"]);
+        allow_install_rules(h.path(), "git", &["status", "diff"]).unwrap();
+        assert_eq!(
+            install_rules(h.path(), "git"),
+            ["mcp__h7__git_status", "mcp__h7__git_diff"]
+        );
+        revoke_install_rules(h.path(), "git", None).unwrap();
+        assert!(install_rules(h.path(), "git").is_empty());
+        // The user's own entry for the same tool stays.
+        let (rules, errors) = crate::home::config_allow(h.path());
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(rules, vec![crate::Rule::Tool("mcp__h7__git_status".into())]);
+    }
+
+    #[test]
+    fn rules_whose_plugin_is_gone_or_no_longer_read_only_are_pruned() {
+        let h = home("[approvals]\nallow = [\"Bash(cargo test)\"]\n");
+        manifest(&h, "git", &["status", "diff"]);
+        manifest(&h, "gone", &["status"]);
+        allow_install_rules(h.path(), "git", &["status", "diff"]).unwrap();
+        allow_install_rules(h.path(), "gone", &["status"]).unwrap();
+        assert!(prune_install_rules(h.path()).unwrap().is_empty());
+        // Removed outside the server; git updated so diff now writes.
+        fs::remove_dir_all(h.path().join("scripts").join("gone")).unwrap();
+        manifest(&h, "git", &["status"]);
+        assert_eq!(
+            prune_install_rules(h.path()).unwrap(),
+            ["mcp__h7__git_diff", "mcp__h7__gone_status"]
+        );
+        assert_eq!(install_rules(h.path(), "git"), ["mcp__h7__git_status"]);
+        assert!(install_rules(h.path(), "gone").is_empty());
+        // A later plugin of that name starts with none.
+        manifest(&h, "gone", &["status"]);
+        let (rules, _) = crate::home::config_allow(h.path());
+        assert_eq!(
+            rules,
+            vec![
+                crate::Rule::parse_spec("Bash(cargo test)").unwrap(),
+                crate::Rule::Tool("mcp__h7__git_status".into()),
+            ]
+        );
     }
 
     #[test]

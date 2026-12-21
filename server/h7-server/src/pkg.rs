@@ -116,11 +116,17 @@ pub fn run_argv(home: &Path, words: &[String]) -> Output {
         command.env("H7_SERVER", exe);
     }
     let argv = serde_json::to_string(words).unwrap_or_else(|_| "[]".into());
+    // Before, so a plugin installed under a gone one's name starts with
+    // none of its rules; after, for what this command removed or updated.
+    let mut stale = Vec::new();
+    prune_install_rules(home, &mut stale);
     match exchange(command, &argv) {
         Ok(out) => {
             let mut out = read_result(&out);
-            if command_of(words) == Some("remove") {
-                revoke_removed(home, words, &mut out);
+            prune_install_rules(home, &mut stale);
+            if !stale.is_empty() {
+                out.lines.extend(stale);
+                out.failed = true;
             }
             out
         }
@@ -128,22 +134,16 @@ pub fn run_argv(home: &Path, words: &[String]) -> Output {
     }
 }
 
-/// After `/plugin remove`, takes back the rules written when the user
-/// allowed a removed plugin's read-only tools at install, so a later
-/// install asks again. A plugin whose folder is still there (the remove
-/// was refused) keeps them. A failure is said in `out`.
-fn revoke_removed(home: &Path, words: &[String], out: &mut Output) {
-    let names = reset_words(words);
-    for name in names.iter().filter(|w| !w.starts_with('-')) {
-        if home.join("scripts").join(name).exists() {
-            continue;
-        }
-        if let Err(e) = h7_core::config::revoke_install_rules(home, name, None) {
-            out.lines.push(format!(
-                "error: {name}'s tools are still allowed without asking: {e}"
-            ));
-            out.failed = true;
-        }
+/// Takes back the rules written when the user allowed a plugin's
+/// read-only tools at install, for a plugin that is gone (removed, here
+/// or from a shell) or a tool an update made no longer read-only, so a
+/// later install asks again. A plugin whose remove was refused keeps
+/// them. A failure is added to `errors`.
+fn prune_install_rules(home: &Path, errors: &mut Vec<String>) {
+    if let Err(e) = h7_core::config::prune_install_rules(home) {
+        errors.push(format!(
+            "error: install rules of removed or updated plugins could not be taken back: {e}"
+        ));
     }
 }
 
@@ -510,18 +510,18 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let home = home.path();
         touch(&home.join("scripts/kept/plugin.toml"));
+        fs::write(
+            home.join("scripts/kept/plugin.toml"),
+            "[tools.status]\nread_only = true\n",
+        )
+        .unwrap();
         for plugin in ["gone", "kept"] {
             h7_core::config::allow_install_rules(home, plugin, &["status"]).unwrap();
         }
-        let words: Vec<String> = ["remove", "--force", "gone", "kept"]
-            .map(String::from)
-            .to_vec();
-        let mut out = Output {
-            lines: vec![],
-            failed: false,
-        };
-        revoke_removed(home, &words, &mut out);
-        assert!(out.lines.is_empty(), "{:?}", out.lines);
+        // As the remove leaves it: one folder gone, the other refused.
+        let mut errors = vec![];
+        prune_install_rules(home, &mut errors);
+        assert!(errors.is_empty(), "{errors:?}");
         assert!(h7_core::config::install_rules(home, "gone").is_empty());
         assert_eq!(
             h7_core::config::install_rules(home, "kept"),
