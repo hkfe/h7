@@ -118,6 +118,12 @@ const MAX_MCP_NAME: usize = 64;
 /// True for one of H7's own tools: the prefix, then a name of letters,
 /// digits, `_` and `-`, as long as Claude takes. Any other MCP tool is
 /// another server's: no rule covers it.
+///
+/// This goes by name only. In an untrusted folder `--strict-mcp-config`
+/// leaves out every server but H7's; in a trusted one the user's or the
+/// project's own MCP servers stay, so one of them named `h7` (say when
+/// this `claude` takes no `--mcp-config` and H7's server is left out)
+/// would have its tools match H7's rules.
 pub fn h7_tool(tool: &str) -> bool {
     tool.strip_prefix(H7_TOOLS).is_some_and(|name| {
         !name.is_empty()

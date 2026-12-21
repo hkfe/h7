@@ -435,7 +435,7 @@ pub fn config_allow(home: &Path) -> (Vec<Rule>, Vec<String>) {
         match entry {
             Ok((rule, None)) => rules.push(rule),
             Ok((rule, Some(plugin))) => {
-                if install_rule_holds(home, &plugin, &rule, &mut read_only) {
+                if install_rule_holds(home, &plugin, &rule, &mut read_only) == Some(true) {
                     rules.push(rule);
                 }
             }
@@ -457,13 +457,15 @@ pub fn install_rules(home: &Path, plugin: &str) -> Vec<String> {
 }
 
 /// The install rules that no longer hold ([`install_rule_holds`]), as
-/// (plugin, rule), for [`crate::config::prune_install_rules`].
+/// (plugin, rule), for [`crate::config::prune_install_rules`]. A rule
+/// whose plugin folder is there but whose manifest cannot be read or
+/// parsed is not stale: a typo in plugin.toml must not lose it for good.
 pub(crate) fn stale_install_rules(home: &Path) -> Vec<(String, String)> {
     let mut read_only = BTreeMap::new();
     (config_entries(home, &mut Vec::new()).into_iter())
         .filter_map(|entry| match entry {
             Ok((rule, Some(plugin)))
-                if !install_rule_holds(home, &plugin, &rule, &mut read_only) =>
+                if install_rule_holds(home, &plugin, &rule, &mut read_only) == Some(false) =>
             {
                 Some((plugin, rule.tool().to_string()))
             }
@@ -474,38 +476,44 @@ pub(crate) fn stale_install_rules(home: &Path) -> Vec<(String, String)> {
 
 /// True while an install rule still means what the user agreed to: its
 /// plugin is installed (`scripts/<plugin>/plugin.toml`) and declares the
-/// tool `read_only = true`. `read_only` keeps each plugin's read-only
-/// tools once read.
+/// tool `read_only = true`. None while that cannot be told: the plugin
+/// folder is there but its manifest cannot be read or parsed (such a rule
+/// allows nothing, yet is kept). `read_only` keeps each plugin's
+/// read-only tools once read.
 fn install_rule_holds(
     home: &Path,
     plugin: &str,
     rule: &Rule,
-    read_only: &mut BTreeMap<String, Vec<String>>,
-) -> bool {
-    let tools =
-        (read_only.entry(plugin.to_string())).or_insert_with(|| read_only_tools(home, plugin));
+    read_only: &mut BTreeMap<String, Option<Vec<String>>>,
+) -> Option<bool> {
+    let tools = (read_only.entry(plugin.to_string()))
+        .or_insert_with(|| read_only_tools(home, plugin))
+        .as_ref()?;
     let tool = (rule.tool().strip_prefix(crate::rules::H7_TOOLS))
         .and_then(|name| name.strip_prefix(plugin))
         .and_then(|rest| rest.strip_prefix('_'));
-    tool.is_some_and(|tool| tools.iter().any(|t| t == tool))
+    Some(tool.is_some_and(|tool| tools.iter().any(|t| t == tool)))
 }
 
 /// The tools `plugin`'s installed manifest declares `read_only = true`
-/// (`[tools.<name>]`); none if it is not installed or does not parse.
-fn read_only_tools(home: &Path, plugin: &str) -> Vec<String> {
-    let path = home.join("scripts").join(plugin).join("plugin.toml");
-    let Some(manifest) =
-        (fs::read_to_string(path).ok()).and_then(|text| toml::from_str::<toml::Table>(&text).ok())
-    else {
-        return Vec::new();
-    };
+/// (`[tools.<name>]`); none if it is not installed (no `scripts/<plugin>`
+/// folder); None if the folder is there but its manifest cannot be read
+/// or parsed.
+fn read_only_tools(home: &Path, plugin: &str) -> Option<Vec<String>> {
+    let dir = home.join("scripts").join(plugin);
+    if !dir.exists() {
+        return Some(Vec::new());
+    }
+    let text = fs::read_to_string(dir.join("plugin.toml")).ok()?;
+    let manifest = toml::from_str::<toml::Table>(&text).ok()?;
     let Some(tools) = manifest.get("tools").and_then(toml::Value::as_table) else {
-        return Vec::new();
+        return Some(Vec::new());
     };
-    (tools.iter())
+    let read_only = (tools.iter())
         .filter(|(_, t)| t.get("read_only").and_then(toml::Value::as_bool) == Some(true))
         .map(|(name, _)| name.clone())
-        .collect()
+        .collect();
+    Some(read_only)
 }
 
 /// The `by` of a rule written for `plugin`'s install.
@@ -2028,6 +2036,26 @@ mod tests {
             manifest(home, "git", tools);
             assert_eq!(config_allow(home), (vec![], vec![]), "{tools}");
         }
+    }
+
+    // A typo in plugin.toml allows nothing, but the prune at server start
+    // or after /plugin must not lose the rule for good.
+    #[test]
+    fn a_broken_manifest_keeps_its_install_rules() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        fs::write(
+            home.join("config.toml"),
+            "[approvals]\nallow = [{ rule = \"mcp__h7__git_status\", by = \"install:git\" }]\n",
+        )
+        .unwrap();
+        manifest(home, "git", "[tools.status]\nread_only = true\n[");
+        assert_eq!(config_allow(home), (vec![], vec![]));
+        assert!(stale_install_rules(home).is_empty());
+        // Fixed: the rule allows again.
+        manifest(home, "git", "[tools.status]\nread_only = true\n");
+        let status = Rule::Tool("mcp__h7__git_status".into());
+        assert_eq!(config_allow(home).0, vec![status]);
     }
 
     #[test]
