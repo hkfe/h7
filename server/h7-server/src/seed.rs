@@ -446,7 +446,7 @@ impl Default {
 
 /// Renames `from` to `to`, trying again for a moment on Windows while
 /// another program (a scanner, an indexer) has a file open.
-fn rename(from: &Path, to: &Path) -> io::Result<()> {
+pub(crate) fn rename(from: &Path, to: &Path) -> io::Result<()> {
     let mut tries = 0;
     loop {
         match fs::rename(from, to) {
