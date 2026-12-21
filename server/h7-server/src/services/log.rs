@@ -1,0 +1,620 @@
+//! Log (apis/log, design spec 5.4 and 7.4): each plugin's log and its
+//! declared problems, from h7-lua's `stats.rs` log ring and `problems.rs`.
+//!
+//! - `Info`, `Warn` and `Error` only write the plugin's log, which
+//!   `/plugins` shows (`l`). They never show in the chat.
+//! - `Problem(code, vars)` shows a small notice, `<plugin>/<code>: ...`,
+//!   with the level, message and help of `[errors.<code>]` in the
+//!   plugin's manifest, `{name}` filled from `vars`. It records the
+//!   problem for the plugin's detail page and returns the error value.
+//!   `Fail` does the same, then raises it.
+//! - Notices share one rate limit per plugin: [`SHOWN`] in [`WINDOW_MS`].
+//!   The rest are only recorded.
+//! - A code the manifest does not declare still shows, as a warning. In a
+//!   development build its author is also told, once, to declare it.
+//!
+//! The log is kept across reloads, like the stats it replaces.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime};
+
+use h7_lua::Problem;
+use h7_manifest::ErrorDoc;
+use h7_protocol::Level;
+use mlua::{Lua, LuaSerdeExt, Value};
+use serde_json::{Map, Value as Json};
+
+use super::api::{Grant, JsonObject, LogHost, bad_argument, thrown};
+use super::{Clock, error_value};
+
+/// Lines kept per plugin.
+pub const LOG_LINES: usize = 200;
+/// Characters kept of a line's message.
+pub const LINE_CHARS: usize = 200;
+/// Characters kept of a line's fields, as JSON.
+pub const FIELDS_CHARS: usize = 500;
+/// Problems shown per plugin in [`WINDOW_MS`].
+pub const SHOWN: usize = 5;
+pub const WINDOW_MS: u64 = 10_000;
+/// Problems kept per plugin.
+pub const KEPT: usize = 50;
+/// Undeclared codes remembered per plugin (each is said once).
+const UNDECLARED_KEPT: usize = 64;
+
+pub const UNDECLARED_CODE: &str = "h7/undeclared_code";
+
+/// One line of a plugin's log.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LogLine {
+    pub at_ms: u64,
+    pub level: Level,
+    pub message: String,
+    /// The fields, as JSON.
+    pub fields: Option<String>,
+}
+
+/// The `[errors]` of each plugin's manifest.
+pub trait Errors: Send + Sync {
+    /// Plugin `plugin`'s `[errors.<code>]`.
+    fn doc(&self, plugin: &str, code: &str) -> Option<ErrorDoc>;
+}
+
+/// Where problems show: the hub's notices.
+pub trait Notices: Send + Sync {
+    fn notice(&self, text: String, level: Level);
+}
+
+#[derive(Default)]
+struct PluginLog {
+    lines: VecDeque<LogLine>,
+    problems: VecDeque<Problem>,
+    shown: VecDeque<u64>,
+    undeclared: Vec<String>,
+}
+
+impl PluginLog {
+    fn write(&mut self, line: LogLine) {
+        if self.lines.len() >= LOG_LINES {
+            self.lines.pop_front();
+        }
+        self.lines.push_back(line);
+    }
+
+    /// Whether one more problem may show now; counts it if so.
+    fn admit(&mut self, now: u64) -> bool {
+        while (self.shown.front()).is_some_and(|t| now.saturating_sub(*t) >= WINDOW_MS) {
+            self.shown.pop_front();
+        }
+        if self.shown.len() >= SHOWN {
+            return false;
+        }
+        self.shown.push_back(now);
+        true
+    }
+
+    fn first_undeclared(&mut self, code: &str) -> bool {
+        if self.undeclared.iter().any(|c| c == code) || self.undeclared.len() >= UNDECLARED_KEPT {
+            return false;
+        }
+        self.undeclared.push(code.to_string());
+        true
+    }
+}
+
+/// The Log host.
+pub struct LogService {
+    clock: Arc<dyn Clock>,
+    errors: Arc<dyn Errors>,
+    notices: Arc<dyn Notices>,
+    /// Undeclared codes are pointed out (a development build).
+    developing: bool,
+    book: Mutex<BTreeMap<String, PluginLog>>,
+}
+
+impl LogService {
+    pub fn new(clock: Arc<dyn Clock>, errors: Arc<dyn Errors>, notices: Arc<dyn Notices>) -> Self {
+        Self {
+            clock,
+            errors,
+            notices,
+            developing: cfg!(debug_assertions),
+            book: Mutex::default(),
+        }
+    }
+
+    fn with<T>(&self, plugin: &str, f: impl FnOnce(&mut PluginLog) -> T) -> T {
+        let mut book = match self.book.lock() {
+            Ok(book) => book,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        f(book.entry(plugin.to_string()).or_default())
+    }
+
+    /// Plugin `plugin`'s log, oldest first.
+    pub fn lines(&self, plugin: &str) -> Vec<LogLine> {
+        self.with(plugin, |log| log.lines.iter().cloned().collect())
+    }
+
+    /// Plugin `plugin`'s last problems, oldest first.
+    pub fn problems(&self, plugin: &str) -> Vec<Problem> {
+        self.with(plugin, |log| log.problems.iter().cloned().collect())
+    }
+
+    /// Every plugin's lines, newest first, at most `limit` (`/plugins`
+    /// Logs).
+    pub fn recent(&self, limit: usize) -> Vec<(String, LogLine)> {
+        let book = match self.book.lock() {
+            Ok(book) => book,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let mut all: Vec<(String, LogLine)> = (book.iter())
+            .flat_map(|(name, log)| log.lines.iter().map(|l| (name.clone(), l.clone())))
+            .collect();
+        // Stable: lines of one time keep their order, newest first.
+        all.reverse();
+        all.sort_by_key(|a| std::cmp::Reverse(a.1.at_ms));
+        all.truncate(limit);
+        all
+    }
+
+    fn write(&self, grant: &Grant, level: Level, message: &str, fields: Option<JsonObject>) {
+        let fields = fields
+            .and_then(|f| serde_json::to_string(&f.0).ok())
+            .map(|f| f.chars().take(FIELDS_CHARS).collect());
+        let line = LogLine {
+            at_ms: self.clock.now_ms(),
+            level,
+            message: message.chars().take(LINE_CHARS).collect(),
+            fields,
+        };
+        self.with(grant.plugin(), |log| log.write(line));
+    }
+
+    /// Shows and records problem `code` of the calling plugin. Returns its
+    /// full code and message, and its error value.
+    fn raise(
+        &self,
+        lua: &Lua,
+        grant: &Grant,
+        code: &str,
+        vars: Option<Value>,
+    ) -> mlua::Result<(String, String, Value)> {
+        let plugin = grant.plugin();
+        let own = own_code(plugin, code)?;
+        let full = format!("{plugin}/{own}");
+        let map = vars_map(lua, vars.as_ref())?;
+        let doc = self.errors.doc(plugin, own);
+        let message = match (map.get("message"), &doc) {
+            // The plugin's own words for this time win over the manifest's.
+            (Some(Json::String(message)), _) => message.clone(),
+            (_, Some(doc)) if !doc.message.is_empty() => fill(&doc.message, &map),
+            _ => full.clone(),
+        };
+        let help = (doc.as_ref())
+            .filter(|d| !d.help.is_empty())
+            .map(|d| fill(&d.help, &map));
+        let level = doc.as_ref().map_or(Level::Warn, |d| level(d.level));
+        let now = self.clock.now_ms();
+        let (shown, undeclared) = self.with(plugin, |log| {
+            let shown = log.admit(now);
+            let undeclared =
+                doc.is_none() && self.developing && log.first_undeclared(own) && log.admit(now);
+            (shown, undeclared)
+        });
+        if shown {
+            let text = match &help {
+                Some(help) => format!("{full}: {message} {help}"),
+                None => format!("{full}: {message}"),
+            };
+            self.notices.notice(text, level);
+        }
+        if undeclared {
+            self.notices.notice(
+                format!(
+                    "{UNDECLARED_CODE}: {plugin} raised {full}, which its plugin.toml does not declare (add [errors.{own}])"
+                ),
+                Level::Warn,
+            );
+        }
+        let problem = Problem {
+            code: full.clone(),
+            level,
+            message: message.clone(),
+            help,
+            declared: doc.is_some(),
+            shown,
+            at: SystemTime::UNIX_EPOCH + Duration::from_millis(now),
+        };
+        let line = LogLine {
+            at_ms: now,
+            level,
+            message: format!("{full}: {message}")
+                .chars()
+                .take(LINE_CHARS)
+                .collect(),
+            fields: None,
+        };
+        self.with(plugin, |log| {
+            if log.problems.len() >= KEPT {
+                log.problems.pop_front();
+            }
+            log.problems.push_back(problem);
+            log.write(line);
+        });
+        let value = error_value(lua, &full, &message, vars.filter(|v| !v.is_nil()))?;
+        Ok((full, message, value))
+    }
+}
+
+/// The part of `code` after `<plugin>/`: a plugin raises only its own.
+fn own_code<'a>(plugin: &str, code: &'a str) -> mlua::Result<&'a str> {
+    let own = match code.split_once('/') {
+        None => code,
+        Some((owner, rest)) if owner == plugin => rest,
+        Some(_) => {
+            return Err(bad_argument(format!(
+                "code {code:?} belongs to another plugin; use one of your own, such as \"not_found\""
+            )));
+        }
+    };
+    if !h7_manifest::valid_local_code(own) {
+        return Err(bad_argument(format!(
+            "code {code:?} must be lowercase letters, digits and _"
+        )));
+    }
+    Ok(own)
+}
+
+/// A problem's vars: nil or a table of JSON values.
+fn vars_map(lua: &Lua, vars: Option<&Value>) -> mlua::Result<Map<String, Json>> {
+    match vars {
+        None | Some(Value::Nil) => Ok(Map::new()),
+        Some(table @ Value::Table(_)) => match lua.from_value::<Json>(table.clone()) {
+            Ok(Json::Object(map)) => Ok(map),
+            // An empty table reads as an empty list.
+            Ok(Json::Array(list)) if list.is_empty() => Ok(Map::new()),
+            Ok(_) => Err(bad_argument("vars is a table of names to values")),
+            Err(err) => Err(bad_argument(format!("vars: {err}"))),
+        },
+        Some(other) => Err(bad_argument(format!(
+            "vars is a table, not a {}",
+            other.type_name()
+        ))),
+    }
+}
+
+/// `template` with each `{name}` replaced by `vars.name` when that is a
+/// string, number or boolean; anything else stays as written.
+fn fill(template: &str, vars: &Map<String, Json>) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        let after = &rest[open + 1..];
+        let Some(close) = after.find('}') else {
+            out.push_str(&rest[open..]);
+            return out;
+        };
+        let name = &after[..close];
+        match vars.get(name) {
+            Some(Json::String(s)) => out.push_str(s),
+            Some(v @ (Json::Number(_) | Json::Bool(_))) => out.push_str(&v.to_string()),
+            _ => {
+                out.push('{');
+                out.push_str(name);
+                out.push('}');
+            }
+        }
+        rest = &after[close + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn level(level: h7_manifest::Level) -> Level {
+    match level {
+        h7_manifest::Level::Info => Level::Info,
+        h7_manifest::Level::Warn => Level::Warn,
+        h7_manifest::Level::Error => Level::Error,
+    }
+}
+
+impl LogHost for LogService {
+    fn info(
+        &self,
+        _: &Lua,
+        grant: &Grant,
+        message: String,
+        fields: Option<JsonObject>,
+    ) -> mlua::Result<()> {
+        self.write(grant, Level::Info, &message, fields);
+        Ok(())
+    }
+
+    fn warn(
+        &self,
+        _: &Lua,
+        grant: &Grant,
+        message: String,
+        fields: Option<JsonObject>,
+    ) -> mlua::Result<()> {
+        self.write(grant, Level::Warn, &message, fields);
+        Ok(())
+    }
+
+    fn error(
+        &self,
+        _: &Lua,
+        grant: &Grant,
+        message: String,
+        fields: Option<JsonObject>,
+    ) -> mlua::Result<()> {
+        self.write(grant, Level::Error, &message, fields);
+        Ok(())
+    }
+
+    fn problem(
+        &self,
+        lua: &Lua,
+        grant: &Grant,
+        code: String,
+        vars: Option<Value>,
+    ) -> mlua::Result<Value> {
+        self.raise(lua, grant, &code, vars)
+            .map(|(_, _, value)| value)
+    }
+
+    fn fail(
+        &self,
+        lua: &Lua,
+        grant: &Grant,
+        code: String,
+        vars: Option<Value>,
+    ) -> mlua::Result<std::convert::Infallible> {
+        let (code, message, _) = self.raise(lua, grant, &code, vars)?;
+        Err(thrown(&code, message))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use crate::services::FakeClock;
+
+    #[derive(Default)]
+    struct Seen(Mutex<Vec<(String, Level)>>);
+
+    impl Notices for Seen {
+        fn notice(&self, text: String, level: Level) {
+            self.0.lock().unwrap().push((text, level));
+        }
+    }
+
+    impl Seen {
+        fn take(&self) -> Vec<(String, Level)> {
+            std::mem::take(&mut self.0.lock().unwrap())
+        }
+    }
+
+    struct Catalog;
+
+    impl Errors for Catalog {
+        fn doc(&self, plugin: &str, code: &str) -> Option<ErrorDoc> {
+            (plugin == "demo" && code == "no_repo").then(|| ErrorDoc {
+                level: h7_manifest::Level::Error,
+                message: "no repository in {path}".into(),
+                help: "Run git init.".into(),
+            })
+        }
+    }
+
+    struct Vm {
+        lua: Lua,
+        host: Arc<LogService>,
+        seen: Arc<Seen>,
+        clock: FakeClock,
+    }
+
+    /// A VM of plugin `demo` with `Log` as `h7:GetService("Log")` gives it.
+    fn vm() -> Vm {
+        let lua = Lua::new();
+        let clock = FakeClock::at(5_000);
+        let seen = Arc::new(Seen::default());
+        let host = Arc::new(LogService::new(
+            Arc::new(clock.clone()),
+            Arc::new(Catalog),
+            seen.clone(),
+        ));
+        let t = lua.create_table().unwrap();
+        let grant = Arc::new(Grant::new("demo"));
+        macro_rules! method {
+            ($name:literal, $args:ty, |$lua:ident, $h:ident, $g:ident, $a:pat_param| $body:expr) => {{
+                let ($h, $g) = (Arc::clone(&host), Arc::clone(&grant));
+                let f = lua
+                    .create_function(move |$lua, (_this, $a): (Value, $args)| $body)
+                    .unwrap();
+                t.set($name, f).unwrap();
+            }};
+        }
+        method!("Info", (String, Option<JsonObject>), |l, h, g, (m, f)| h
+            .info(l, &g, m, f));
+        method!("Warn", (String, Option<JsonObject>), |l, h, g, (m, f)| h
+            .warn(l, &g, m, f));
+        method!("Error", (String, Option<JsonObject>), |l, h, g, (m, f)| h
+            .error(l, &g, m, f));
+        method!("Problem", (String, Option<Value>), |l, h, g, (c, v)| h
+            .problem(l, &g, c, v));
+        method!(
+            "Fail",
+            (String, Option<Value>),
+            |l, h, g, (c, v)| match h.fail(l, &g, c, v) {
+                Ok(never) => match never {},
+                Err(err) => Err::<(), mlua::Error>(err),
+            }
+        );
+        lua.globals().set("Log", t).unwrap();
+        Vm {
+            lua,
+            host,
+            seen,
+            clock,
+        }
+    }
+
+    fn run(vm: &Vm, code: &str) {
+        vm.lua.load(code).exec().unwrap();
+    }
+
+    #[test]
+    fn info_warn_and_error_write_the_log_only() {
+        let vm = vm();
+        run(
+            &vm,
+            r#"Log:Info("started", {n = 2}); Log:Warn("slow"); Log:Error("gave up")"#,
+        );
+        let lines = vm.host.lines("demo");
+        let levels: Vec<Level> = lines.iter().map(|l| l.level).collect();
+        assert_eq!(levels, [Level::Info, Level::Warn, Level::Error]);
+        assert_eq!(lines[0].message, "started");
+        assert_eq!(lines[0].fields.as_deref(), Some(r#"{"n":2}"#));
+        assert_eq!(lines[0].at_ms, 5_000);
+        assert!(vm.seen.take().is_empty());
+        assert!(vm.host.lines("other").is_empty());
+    }
+
+    #[test]
+    fn the_log_keeps_the_last_lines_cut_to_size() {
+        let vm = vm();
+        run(
+            &vm,
+            &format!("for i = 1, {} do Log:Info('line ' .. i) end", LOG_LINES + 2),
+        );
+        run(
+            &vm,
+            "Log:Info(string.rep('x', 1000), {s = string.rep('y', 1000)})",
+        );
+        let lines = vm.host.lines("demo");
+        assert_eq!(lines.len(), LOG_LINES);
+        assert_eq!(lines[0].message, "line 4");
+        let last = lines.last().unwrap();
+        assert_eq!(last.message.len(), LINE_CHARS);
+        assert_eq!(last.fields.as_ref().unwrap().len(), FIELDS_CHARS);
+    }
+
+    #[test]
+    fn a_declared_problem_shows_its_filled_message_and_is_recorded() {
+        let vm = vm();
+        let (code, message, path): (String, String, String) = vm
+            .lua
+            .load(r#"local e = Log:Problem("no_repo", {path = "/x"}); return e.code, e.message, e.vars.path"#)
+            .eval()
+            .unwrap();
+        assert_eq!(code, "demo/no_repo");
+        assert_eq!(message, "no repository in /x");
+        assert_eq!(path, "/x");
+        assert_eq!(
+            vm.seen.take(),
+            [(
+                "demo/no_repo: no repository in /x Run git init.".to_string(),
+                Level::Error
+            )]
+        );
+        let problems = vm.host.problems("demo");
+        assert_eq!(problems.len(), 1);
+        assert!(problems[0].declared && problems[0].shown);
+        assert_eq!(problems[0].help.as_deref(), Some("Run git init."));
+        let line = vm.host.lines("demo").pop().unwrap();
+        assert_eq!(line.message, "demo/no_repo: no repository in /x");
+        assert_eq!(line.level, Level::Error);
+    }
+
+    #[test]
+    fn problems_are_rate_limited_per_plugin() {
+        let vm = vm();
+        run(
+            &vm,
+            &format!(
+                "for i = 1, {} do Log:Problem('demo/no_repo') end",
+                SHOWN + 1
+            ),
+        );
+        assert_eq!(vm.seen.take().len(), SHOWN);
+        let problems = vm.host.problems("demo");
+        assert_eq!(problems.len(), SHOWN + 1);
+        assert!(!problems.last().unwrap().shown);
+        vm.clock.advance(WINDOW_MS);
+        run(&vm, "Log:Problem('no_repo')");
+        assert_eq!(vm.seen.take().len(), 1);
+    }
+
+    #[test]
+    fn an_undeclared_code_is_a_warning_and_its_author_is_told_once() {
+        let vm = vm();
+        run(&vm, r#"Log:Problem("oops", {message = "it broke"})"#);
+        let seen = vm.seen.take();
+        assert_eq!(seen[0], ("demo/oops: it broke".to_string(), Level::Warn));
+        assert!(seen[1].0.starts_with(UNDECLARED_CODE), "{seen:?}");
+        assert!(seen[1].0.contains("[errors.oops]"));
+        run(&vm, r#"Log:Problem("oops")"#);
+        assert_eq!(
+            vm.seen.take(),
+            [("demo/oops: demo/oops".to_string(), Level::Warn)]
+        );
+        assert!(!vm.host.problems("demo")[0].declared);
+    }
+
+    #[test]
+    fn fail_records_the_problem_then_raises_it() {
+        let vm = vm();
+        let err = (vm.lua.load(r#"Log:Fail("no_repo", {path = "/y"})"#))
+            .exec()
+            .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("demo/no_repo: no repository in /y"),
+            "{err}"
+        );
+        assert_eq!(vm.host.problems("demo").len(), 1);
+        assert_eq!(vm.seen.take().len(), 1);
+    }
+
+    #[test]
+    fn only_own_well_formed_codes_are_accepted() {
+        let vm = vm();
+        for code in ["Bad", "other/x", "", "demo/", "a b"] {
+            let err = (vm.lua.load(format!("Log:Problem({code:?})")))
+                .exec()
+                .unwrap_err();
+            assert!(err.to_string().contains("h7/bad_argument"), "{code}: {err}");
+        }
+        let err = vm.lua.load("Log:Problem('no_repo', 3)").exec().unwrap_err();
+        assert!(err.to_string().contains("h7/bad_argument"), "{err}");
+        assert!(vm.host.problems("demo").is_empty());
+    }
+
+    #[test]
+    fn recent_interleaves_every_plugin_newest_first() {
+        let vm = vm();
+        let other = Grant::new("other");
+        run(&vm, "Log:Info('a1')");
+        vm.clock.advance(10);
+        vm.host.write(&other, Level::Info, "b1", None);
+        vm.clock.advance(10);
+        run(&vm, "Log:Info('a2')");
+        let recent: Vec<String> = (vm.host.recent(10).into_iter())
+            .map(|(plugin, line)| format!("{plugin}:{}", line.message))
+            .collect();
+        assert_eq!(recent, ["demo:a2", "other:b1", "demo:a1"]);
+        assert_eq!(vm.host.recent(1).len(), 1);
+    }
+
+    #[test]
+    fn fill_replaces_known_names_only() {
+        let vars: Map<String, Json> =
+            serde_json::from_str(r#"{"a": "x", "n": 3, "t": {"k": 1}}"#).unwrap();
+        assert_eq!(fill("{a} {n} {t} {b} {", &vars), "x 3 {t} {b} {");
+    }
+}
