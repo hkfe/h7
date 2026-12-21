@@ -409,16 +409,101 @@ async fn codex_works_with_claude_missing_even_when_a_plugin_requests_a_model() {
             .await
             .unwrap();
         if message["type"] == "ui" && message["piece"]["kind"] == "notice" {
-            assert!(
-                message["piece"]["text"]
-                    .as_str()
-                    .unwrap()
-                    .contains("unavailable for this backend")
-            );
+            // The call goes to Claude, which cannot start: it says so.
+            let text = message["piece"]["text"].as_str().unwrap();
+            assert!(text.contains("could not start"), "{text}");
+            assert!(text.contains("missing-claude"), "{text}");
             break;
         }
     }
     assert!(!dir.join("fake-claude.log").exists());
+}
+
+// A plugin's model call (autotitle's, say) about a Codex thread runs
+// through Claude, which needs nothing of the thread.
+#[tokio::test]
+async fn a_plugin_model_call_on_a_codex_thread_asks_claude() {
+    let mut server = Server::start();
+    configure(&server, "codex", true);
+    let config = server.home.join("config.toml");
+    let mut text = fs::read_to_string(&config).unwrap();
+    text.push_str("[plugins.allowed]\nmodel-check = ['model']\n");
+    fs::write(&config, text).unwrap();
+    let scripts = server.home.join("scripts");
+    fs::create_dir_all(&scripts).unwrap();
+    fs::write(scripts.join("model-check.luau"), "--! permissions: model\nh7.command('model-check', '', function(_, ctx) h7.complete({model='haiku', prompt='title', max_tokens=10}, function(answer) ctx.notify(answer.text or ('no: ' .. answer.error)) end) end)").unwrap();
+    let dir = server.folder("codex-titled", "text.jsonl");
+    fs::write(
+        dir.join("fake-claude.control.json"),
+        r#"{"complete":"A Codex title"}"#,
+    )
+    .unwrap();
+    server.restart();
+    let mut client = server.client().await;
+    let opened = open(&mut client, &dir).await;
+    let id = opened["session"]["session_id"].clone();
+    let events = send(&mut client, &id, "hello").await;
+    assert!(has_text(&json!(events), "Codex echo: hello"));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let result = client
+            .request(json!({"type":"command.run", "cwd":dir, "session_id":id,
+            "name":"model-check", "args":""}))
+            .await
+            .unwrap();
+        if result["handled"] == true {
+            break;
+        }
+        assert!(Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    loop {
+        let message = client
+            .next_within(deadline.saturating_duration_since(Instant::now()))
+            .await
+            .unwrap();
+        if message["type"] == "ui" && message["piece"]["kind"] == "notice" {
+            assert_eq!(message["piece"]["text"], "A Codex title");
+            break;
+        }
+    }
+    // Claude answered, headless; Codex saw only the thread's own turn.
+    let log = fs::read_to_string(dir.join("fake-claude.log")).unwrap();
+    assert!(log.contains(r#""prompt":"title""#), "{log}");
+    let codex = fs::read_to_string(dir.join("fake-codex.log")).unwrap();
+    assert!(!codex.contains(r#""text":"title""#), "{codex}");
+}
+
+// A backend that cannot resume a chat (an ACP agent) is never held again
+// across a restart: its next process could not continue the chat.
+#[tokio::test]
+async fn a_thread_on_a_backend_that_cannot_resume_is_not_held_again() {
+    let mut server = Server::start();
+    let dir = server.folder("stub", "text.jsonl");
+    let config = server.home.join("config.toml");
+    let mut text = fs::read_to_string(&config).unwrap();
+    text.push_str("[backends.stub]\nkind = 'acp'\ncommand = ['stub-agent']\nenabled = true\n");
+    fs::write(&config, text).unwrap();
+    let metadata = server.home.join("backend-threads.json");
+    let records = json!({"epoch":20, "threads":[
+        {"id":"s20-1", "backend":"stub", "chat_id":"stub-chat", "cwd":dir},
+        {"id":"s20-2", "backend":"future", "chat_id":"future", "cwd":dir}
+    ]});
+    fs::write(&metadata, serde_json::to_vec(&records).unwrap()).unwrap();
+    server.restart();
+    let mut client = server.client().await;
+    let listed = client
+        .request(json!({"type":"sessions.list"}))
+        .await
+        .unwrap();
+    assert!(!listed.to_string().contains("stub-chat"), "{listed}");
+    client.request(json!({"type":"server.stop"})).await.unwrap();
+    assert!(server.wait_exit().success());
+    let saved: Value = serde_json::from_slice(&fs::read(&metadata).unwrap()).unwrap();
+    let threads = saved["threads"].as_array().unwrap();
+    assert!(!threads.iter().any(|t| t["backend"] == "stub"), "{saved}");
+    // One whose backend is unknown is kept as it was.
+    assert!(threads.iter().any(|t| t["backend"] == "future"), "{saved}");
 }
 
 #[tokio::test]

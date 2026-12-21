@@ -7,7 +7,7 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use h7_backend::fake::{Call, FakeBackend, Reply};
-use h7_backend::{Approval, Event};
+use h7_backend::{Approval, Backend, Caps, Catalog, Event, ModelInfo};
 use serde_json::json;
 
 use crate::session::Session;
@@ -272,7 +272,12 @@ fn a_backend_that_cannot_start_fails_the_send() {
 
 #[test]
 fn a_new_effort_restarts_the_driver_with_it_on_the_next_message() {
-    let fake = FakeBackend::new("fake").with_reply(Reply::Echo);
+    let fake = FakeBackend::new("fake")
+        .with_reply(Reply::Echo)
+        .with_catalog(Catalog {
+            efforts: vec!["high".into()],
+            ..Catalog::default()
+        });
     let session = on(&fake, None);
     let events = session.subscribe();
     session.send("one").unwrap();
@@ -361,4 +366,101 @@ fn dont_ask_again_from_a_window_without_scopes_allows_once_where_session_is_not_
     );
     assert!(session.rules().is_empty());
     assert!(!home.path().join("h7").join("rules.json").exists());
+}
+
+#[test]
+fn an_effort_is_one_its_backend_lists() {
+    let model = |efforts: &[&str]| ModelInfo {
+        id: "m".into(),
+        efforts: efforts.iter().map(|e| e.to_string()).collect(),
+        ..ModelInfo::default()
+    };
+    let fake = FakeBackend::new("fake").with_catalog(Catalog {
+        efforts: vec!["low".into()],
+        models: vec![model(&["low", "turbo"])],
+        ..Catalog::default()
+    });
+    let session = on(&fake, None);
+    session.set_effort("turbo").unwrap();
+    assert_eq!(session.status().effort.as_deref(), Some("turbo"));
+    let wrong = session.set_effort("max").unwrap_err();
+    assert_eq!(wrong.kind(), std::io::ErrorKind::InvalidInput);
+    assert!(wrong.to_string().contains("low, turbo"), "{wrong}");
+    session.set_effort("default").unwrap();
+    assert_eq!(session.status().effort, None);
+
+    // A backend that lists none takes only `default`.
+    let session = on(&FakeBackend::new("bare"), None);
+    let wrong = session.set_effort("high").unwrap_err();
+    assert!(wrong.to_string().contains("takes no effort"), "{wrong}");
+    session.set_effort("default").unwrap();
+}
+
+#[test]
+fn codex_takes_its_own_efforts_not_claudes() {
+    let session = Session::on(
+        Arc::new(h7_codex::CodexBackend::new("codex")),
+        PathBuf::from("."),
+        None,
+        None,
+        None,
+        Vec::new(),
+        0,
+    );
+    session.set_effort("minimal").unwrap();
+    assert_eq!(session.status().effort.as_deref(), Some("minimal"));
+    let wrong = session.set_effort("max").unwrap_err();
+    assert!(wrong.to_string().contains("not max"), "{wrong}");
+    // And a configured effort it does not take is left out.
+    let session = Session::on(
+        Arc::new(h7_codex::CodexBackend::new("codex")),
+        PathBuf::from("."),
+        None,
+        None,
+        None,
+        Vec::new(),
+        0,
+    )
+    .with_effort(Some("max".into()));
+    assert_eq!(session.status().effort, None);
+}
+
+#[test]
+fn a_session_has_its_backends_caps() {
+    let caps = Caps {
+        fork: true,
+        history: true,
+        ..Caps::default()
+    };
+    let fake = FakeBackend::new("fake").with_caps(caps.clone());
+    assert_eq!(on(&fake, None).caps(), caps);
+    let claude = h7_claude::ClaudeBackend::new("claude");
+    let session = Session::on(
+        Arc::new(claude.clone()),
+        PathBuf::from("."),
+        None,
+        None,
+        None,
+        Vec::new(),
+        0,
+    );
+    assert_eq!(session.caps(), claude.caps());
+}
+
+#[test]
+fn caps_of_configured_backends() {
+    let temp = tempfile::tempdir().unwrap();
+    let core = crate::Core::new(temp.path().into(), temp.path().join("claude")).unwrap();
+    let claude = core.backend_caps("claude").unwrap();
+    assert!(claude.fork && claude.history && claude.resume);
+    // Codex is known even while disabled.
+    let codex = core.backend_caps("codex").unwrap();
+    assert!(!codex.fork && !codex.history && codex.resume);
+    assert_eq!(core.backend_caps("future"), None);
+    std::fs::write(
+        temp.path().join("config.toml"),
+        "[backends.stub]\nkind = 'acp'\ncommand = ['stub-agent']\nenabled = true\n",
+    )
+    .unwrap();
+    assert!(!core.backend_caps("stub").unwrap().resume);
 }

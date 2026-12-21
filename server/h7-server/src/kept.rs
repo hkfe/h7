@@ -378,10 +378,14 @@ pub fn write(home: &Path, epoch: u64, threads: &[Kept]) -> io::Result<()> {
     let mut other = Vec::new();
     for saved in threads {
         let mut thread = saved.clone();
+        // Claude's go where older servers, which know only Claude, read.
         if thread.backend == h7_core::backends::DEFAULT {
             claude.push(thread);
         } else {
-            if thread.recovery_error.is_none() {
+            // Only a thread whose chat H7 cannot read back carries a
+            // transcript of H7's own (see `kept_of`).
+            let own = thread.transcript_file.is_some() || !thread.transcript.is_empty();
+            if own && thread.recovery_error.is_none() {
                 // Shared references were captured under the hub lock. All
                 // text assembly, serialization and disk I/O happen here.
                 let mut events = thread.transcript.clone();
@@ -592,6 +596,29 @@ mod tests {
         let modern = fs::read_to_string(home.path().join("backend-threads.json")).unwrap();
         assert!(!modern.contains("saved response"));
         assert!(modern.contains(held.threads[0].transcript_file.as_ref().unwrap()));
+    }
+
+    // A backend whose chats H7 reads back (as Claude's) keeps no
+    // transcript of H7's own, whatever its id.
+    #[test]
+    fn a_thread_without_an_h7_transcript_writes_no_snapshot() {
+        let home = tempfile::tempdir().unwrap();
+        let thread: Kept = serde_json::from_value(serde_json::json!({
+            "id":"s3-1", "chat_id":"readable", "cwd":"/work", "backend":"other"
+        }))
+        .unwrap();
+        write(home.path(), 3, &[thread]).unwrap();
+        let snapshots = fs::read_dir(home.path())
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("transcript-"))
+            .count();
+        assert_eq!(snapshots, 0);
+        let held = read(home.path()).unwrap();
+        assert_eq!(held.threads.len(), 1);
+        assert_eq!(held.threads[0].backend, "other");
+        assert_eq!(held.threads[0].transcript_file, None);
+        assert_eq!(held.threads[0].recovery_error, None);
     }
 
     #[test]

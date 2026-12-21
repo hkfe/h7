@@ -33,7 +33,7 @@ pub use h7_history::{
 };
 pub use home::{AllExtras, ChatExtras, Config, RuleHome, RulesFile, folder_key, write_replacing};
 pub use rules::Rule;
-pub use session::{EFFORTS, Phase, Session, Snapshot, Status, Transition, Update};
+pub use session::{Phase, Session, Snapshot, Status, Transition, Update};
 
 use h7_history::Entry;
 
@@ -303,6 +303,19 @@ impl Core {
         .with_trust(self.h7_home.clone(), self.claude_dir.clone());
         session.doze();
         Ok(session)
+    }
+
+    /// What backend `id` can do, as configured (enabled or not); `None`
+    /// for one this server does not know.
+    pub fn backend_caps(&self, id: &str) -> Option<h7_backend::Caps> {
+        let settings = self.backend_settings();
+        let (registry, _) =
+            backends::Backends::from_table(&self.claude_program(), settings.get("backends"));
+        let backend = match id {
+            backends::DEFAULT => Some(registry.default_backend()),
+            _ => registry.configured(id),
+        };
+        backend.map(|backend| backend.caps())
     }
 
     /// Check current configuration before starting a session's next process.
