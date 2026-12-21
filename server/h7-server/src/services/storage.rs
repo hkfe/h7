@@ -61,15 +61,28 @@ pub struct StorageService {
     /// Moves and forks for a plugin whose file could not be read when
     /// they came, in order: done when it is read next (an open, or the
     /// next move or fork). Changed under the plugin's own lock.
-    pending: Arc<Mutex<BTreeMap<String, Vec<ChatChange>>>>,
+    pending: Arc<Mutex<BTreeMap<String, Waiting>>>,
     persist: Arc<dyn Persist>,
     v1: Arc<dyn V1Data>,
     targets: Arc<dyn Targets>,
     notices: Arc<dyn Notices>,
 }
 
+/// At most this many chat changes wait for one plugin's file.
+const MAX_WAITING: usize = 10_000;
+
+/// The chat changes waiting for one plugin's file to be read.
+#[derive(Default)]
+struct Waiting {
+    changes: Vec<ChatChange>,
+    /// The unreadable file was noticed: not again until it is read.
+    told: bool,
+    /// Changes were dropped over `MAX_WAITING`, with a notice.
+    dropped: bool,
+}
+
 /// A change to every plugin's thread stores.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 enum ChatChange {
     /// Chat `.0` is now `.1`.
     Moved(String, String),
@@ -128,7 +141,7 @@ impl StorageService {
         self.books.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn pending(&self) -> MutexGuard<'_, BTreeMap<String, Vec<ChatChange>>> {
+    fn pending(&self) -> MutexGuard<'_, BTreeMap<String, Waiting>> {
         self.pending.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -152,6 +165,7 @@ impl StorageService {
         {
             book.quota = quota;
             book.stores = stores;
+            book.recount();
             book.off.clear();
             book.closed = false;
             return;
@@ -178,7 +192,7 @@ impl StorageService {
                     book.changes += 1;
                 }
                 let pending = self.pending().remove(plugin).unwrap_or_default();
-                for change in &pending {
+                for change in &pending.changes {
                     self.apply(plugin, &mut book, change);
                 }
                 book
@@ -325,9 +339,7 @@ impl StorageService {
                 }
             };
             if unreadable {
-                (self.pending().entry(plugin))
-                    .or_default()
-                    .push(change.clone());
+                self.wait(&plugin, &change);
                 continue;
             }
             if let Err(why) = self.change_closed(&plugin, &change) {
@@ -337,11 +349,34 @@ impl StorageService {
         }
     }
 
+    /// Keeps `change` until the plugin's file is read. The same change
+    /// twice in a row is kept once; past `MAX_WAITING` changes are
+    /// dropped, with one notice. The caller holds the plugin's lock.
+    fn wait(&self, plugin: &str, change: &ChatChange) {
+        let mut pending = self.pending();
+        let waiting = pending.entry(plugin.to_string()).or_default();
+        if waiting.changes.last() == Some(change) {
+            return;
+        }
+        if waiting.changes.len() < MAX_WAITING {
+            waiting.changes.push(change.clone());
+            return;
+        }
+        if !std::mem::replace(&mut waiting.dropped, true) {
+            drop(pending);
+            self.notices.notice(
+                format!(
+                    "{plugin}: its storage.json cannot be read and {MAX_WAITING} chat changes wait: later ones are lost"
+                ),
+                Level::Error,
+            );
+        }
+    }
+
     /// `change`, after any pending ones, on a closed plugin's file. The
-    /// caller holds its lock.
+    /// caller holds its lock. A file that cannot be read keeps the
+    /// change waiting and is noticed once until it is read.
     fn change_closed(&self, plugin: &str, change: &ChatChange) -> Result<(), String> {
-        let mut changes = self.pending().remove(plugin).unwrap_or_default();
-        changes.push(change.clone());
         let loaded = match self.persist.load(plugin) {
             // No file: no thread stores to change.
             Ok(None) => return Ok(()),
@@ -356,12 +391,19 @@ impl StorageService {
         let file = match loaded {
             Ok(file) => file,
             Err(why) => {
-                self.pending().insert(plugin.to_string(), changes);
+                self.wait(plugin, change);
+                let told = (self.pending().get_mut(plugin))
+                    .is_some_and(|w| std::mem::replace(&mut w.told, true));
+                if told {
+                    return Ok(());
+                }
                 return Err(format!(
                     "its storage.json cannot be read ({why}): its thread stores change when it can"
                 ));
             }
         };
+        let mut changes = self.pending().remove(plugin).unwrap_or_default().changes;
+        changes.push(change.clone());
         let mut book = Book::closed(file);
         for change in &changes {
             self.apply(plugin, &mut book, change);

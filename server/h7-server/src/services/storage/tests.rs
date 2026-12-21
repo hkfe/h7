@@ -194,7 +194,7 @@ impl Vm {
         let books = self.host.books();
         let book = &books["demo"];
         let file = book.file.clone();
-        (book.bytes, Book::new(0, BTreeMap::new(), file).bytes)
+        (book.bytes, Book::new(0, book.stores.clone(), file).bytes)
     }
 }
 
@@ -1179,4 +1179,76 @@ fn v1_thread_data_lands_at_the_chats_id_now() {
     let books = vm.host.books();
     let titles = &books["demo"].file.stores["titles"].targets;
     assert!(!titles.contains_key("c1"), "{:?}", titles.keys());
+}
+
+#[test]
+fn a_closed_plugins_unreadable_file_is_noticed_once_until_it_is_read() {
+    let vm = vm();
+    vm.run(r#"Storage:GetStore("marks"):For(s):Set("k", "v")"#);
+    vm.host.close("demo").unwrap();
+    *vm.mem.broken.lock().unwrap() = true;
+    vm.host.chat_moved("c1", "c5");
+    vm.host.chat_moved("c5", "c6");
+    vm.host.chat_moved("c5", "c6");
+    let notices = vm.notices();
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert_eq!(vm.host.pending()["demo"].changes.len(), 2);
+    // Read again: both moves are done, and a new failure is told again.
+    *vm.mem.broken.lock().unwrap() = false;
+    vm.host.forked("c6", "c7");
+    assert!(vm.notices().is_empty());
+    assert!(!vm.host.pending().contains_key("demo"));
+    let file = vm.mem.json("demo").unwrap();
+    assert_eq!(
+        file["stores"]["marks"]["targets"]["c6"]["k"]["d"],
+        json!("v")
+    );
+    *vm.mem.broken.lock().unwrap() = true;
+    vm.host.chat_moved("c6", "c8");
+    assert_eq!(vm.notices().len(), 1);
+}
+
+#[test]
+fn a_store_no_longer_declared_does_not_count_against_the_quota() {
+    let vm = vm();
+    vm.run(r#"Storage:GetStore("notes"):Set("big", string.rep("x", 500))"#);
+    vm.host.close("demo").unwrap();
+    let mut kept = stores();
+    kept.remove("notes");
+    let vm = vm_with(Arc::clone(&vm.mem), kept, 100, V1::default());
+    vm.run(
+        r#"
+        local ok, err = Storage:GetStore("seen"):Set("b", 1234567890123)
+        assert(ok, err and err.message)
+        assert(Storage:Usage().Bytes == 30, Storage:Usage().Bytes)
+        "#,
+    );
+    let (bytes, counted) = vm.bytes();
+    assert_eq!(bytes, counted);
+    // The old data stays in the file.
+    vm.host.close("demo").unwrap();
+    let file = vm.mem.json("demo").unwrap();
+    assert_eq!(
+        file["stores"]["notes"]["targets"][""]["big"]["d"],
+        json!("x".repeat(500))
+    );
+}
+
+#[test]
+fn a_move_while_an_open_plugins_file_cannot_be_read_is_done_when_it_is_read() {
+    let vm = vm();
+    vm.run(r#"Storage:GetStore("marks"):For(s):Set("k", "v")"#);
+    vm.host.close("demo").unwrap();
+    *vm.mem.broken.lock().unwrap() = true;
+    vm.host.open("demo", 1 << 20, stores());
+    vm.host.chat_moved("c1", "c5");
+    vm.host.close("demo").unwrap();
+    *vm.mem.broken.lock().unwrap() = false;
+    vm.host.open("demo", 1 << 20, stores());
+    vm.run(
+        r#"
+        local marks = Storage:GetStore("marks")
+        assert(marks:For("c5"):Get("k") == "v" and marks:For("c1"):Get("k") == nil)
+        "#,
+    );
 }

@@ -198,9 +198,14 @@ impl Book {
     }
 
     /// Counts `bytes` again from the data, after a change that moved
-    /// entries rather than set them.
+    /// entries rather than set them. A store the plugin no longer
+    /// declares does not count: its data stays in the file, but the
+    /// plugin cannot remove it. A closed plugin's book, which knows no
+    /// declarations, counts every store.
     pub fn recount(&mut self) {
+        let stores = &self.stores;
         self.bytes = (self.file.stores.iter())
+            .filter(|(store, _)| stores.is_empty() || stores.contains_key(*store))
             .flat_map(|(store, data)| {
                 (data.targets.iter()).flat_map(move |(target, keys)| {
                     keys.iter()
