@@ -481,6 +481,16 @@ class MainTest(Base):
         self.assertEqual(code, 1)
         self.assertIn("@hkfe", out)
 
+    def test_approved_reads_the_maintainers_from_root(self):
+        # CI passes the base's CODEOWNERS as --root: an owner line only in
+        # the head does not make its author a maintainer.
+        self.head.codeowners("/plugins/ @hkfe @mallory\n")
+        reviews = self.head.root / "reviews.json"
+        reviews.write_text("[]", encoding="utf-8")
+        args = ["approved", "--reviews", str(reviews), "--head", "abc", "--author", "mallory"]
+        self.assertEqual(self.run_main(*args, "--root", str(self.base.root))[0], 1)
+        self.assertEqual(self.run_main(*args, "--root", str(self.head.root))[0], 0)
+
     def test_the_repo_codeowners_names_the_maintainers(self):
         self.assertIn("hkfe", gates.maintainers(ROOT))
 

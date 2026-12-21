@@ -63,11 +63,12 @@ class PlanTest(unittest.TestCase):
         both = runs(["plugins/discord/init.luau", "server/h7-core/src/lib.rs"])
         self.assertLessEqual({"plugins", "index", "rust", "e2e", "luau"}, both)
 
-    def test_what_the_server_embeds_runs_the_registry_test_snap_and_qa(self):
+    def test_what_the_server_embeds_runs_the_registry_test_snap_qa_and_e2e(self):
         # build.rs embeds registry.toml's default plugins: a change to one,
-        # or to the list, changes the server and its Rust tests (not TUI or e2e).
+        # or to the list, changes the server, its Rust tests and the e2e
+        # tests that drive their commands (not the TUI unit tests).
         for path in ("plugins/registry.toml", "plugins/chats/init.luau"):
-            self.assertEqual(runs([path], defaults=["chats"]), {"plugins", "index", "rust", "luau", "snap", "qa"}, path)
+            self.assertEqual(runs([path], defaults=["chats"]), {"plugins", "index", "rust", "luau", "snap", "qa", "e2e"}, path)
         self.assertEqual(runs(["plugins/celebrate/init.luau"], defaults=["chats"]), {"plugins", "index"})
 
     def test_a_plugin_rust_tests_read_runs_rust(self):

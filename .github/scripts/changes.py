@@ -216,8 +216,9 @@ NO_JOB = [
 ]
 
 # The jobs that run what h7-server embeds (server/h7-server/build.rs): the
-# default plugins, listed in plugins/registry.toml.
-SEEDED_KEYS = ("luau", "snap", "qa")
+# default plugins, listed in plugins/registry.toml. e2e drives their commands
+# and keys (clients/tui/test/server.e2e.test.ts).
+SEEDED_KEYS = ("luau", "snap", "qa", "e2e")
 
 # A change to CI itself runs every test job on its pull request (not the
 # release build, which has its own inputs above).

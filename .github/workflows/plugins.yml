@@ -154,6 +154,16 @@ jobs:
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
         run: gh pr edit "$PR" --repo "$REPO" --add-label needs-review
+      # The maintainers come from the base's CODEOWNERS: a pull request that
+      # adds itself to the /plugins/ line must not approve itself.
+      - name: The base's CODEOWNERS
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin "$BASE"
+          mkdir -p "$RUNNER_TEMP/base/.github"
+          git show "$BASE:.github/CODEOWNERS" > "$RUNNER_TEMP/base/.github/CODEOWNERS"
       - name: A maintainer approved this commit
         env:
           GH_TOKEN: ${{ github.token }}
@@ -166,4 +176,5 @@ jobs:
           gh api --paginate "repos/$REPO/pulls/$PR/reviews" --jq '.[]' | jq -s . > "$RUNNER_TEMP/reviews.json"
           gh api --paginate "repos/$REPO/issues/$PR/comments" --jq '.[]' | jq -s . > "$RUNNER_TEMP/comments.json"
           python3 devtools/registry/gates.py approved --reviews "$RUNNER_TEMP/reviews.json" \
-            --comments "$RUNNER_TEMP/comments.json" --author "$AUTHOR" --head "$HEAD"
+            --comments "$RUNNER_TEMP/comments.json" --author "$AUTHOR" --head "$HEAD" \
+            --root "$RUNNER_TEMP/base"
