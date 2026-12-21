@@ -27,6 +27,7 @@ export type ClientMessage =
   | { "type": "ui.load", id: number, cwd: string }
   | { "type": "ui.key", id: number, session_id?: string, cwd: string, key: string, view?: string, columns: number, rows: number, row?: string }
   | { "type": "server.stop", id: number }
+  | { "type": "server.update_ready", id: number, version: string }
   | { "type": "backends.list", id: number }
   | { "type": "debug.tap", id: number, filter?: TapFilter }
   | { "type": "debug.untap", id: number }
@@ -41,6 +42,7 @@ export type ServerMessage =
   | { "type": "chats_changed", chat: Chat }
   | { "type": "sessions_changed", sessions: Array<SessionInfo>, removed?: Array<string>, full?: boolean }
   | { "type": "server_stopping" }
+  | { "type": "update_ready", version?: string }
   | { "type": "transcript", id: number, session_id: string, events: Array<Event>, last: boolean }
   | { "type": "tap", record: TapRecord }
 

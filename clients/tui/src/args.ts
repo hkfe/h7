@@ -1,10 +1,10 @@
-// The command line: `h7`, `h7 --resume [id]`, `h7 --continue`, `h7 stop`,
+// The command line: `h7`, `h7 --resume [id]`, `h7 --continue`, `h7 stop [--when-idle]`,
 // `h7 plugin <command>`, `h7 update [--check | --rollback]`, `h7 bug ...`,
 // `h7 debug ...`.
 
 export type Args =
   | { kind: "run"; resume?: string; pick: boolean; continueNewest: boolean }
-  | { kind: "stop" }
+  | { kind: "stop"; whenIdle?: true; update?: string }
   | { kind: "plugin"; argv: string[] }
   | { kind: "update"; argv: string[] }
   | { kind: "bug"; argv: string[] }
@@ -16,7 +16,7 @@ export type Args =
 export const USAGE = `Chat with Claude Code in a terminal UI.
 
 Usage: h7 [--resume [ID] | --continue]
-       h7 stop
+       h7 stop [--when-idle]
        h7 plugin <search|info|install|update|remove|list|reset-defaults|tools> ...
        h7 update [--check | --rollback] [--channel NAME | --pr N] [--path]
        h7 bug [--list] [--crash ID] [--with-log] [--out FILE] [--issue]
@@ -25,7 +25,7 @@ Usage: h7 [--resume [ID] | --continue]
 
   --resume [ID]   Continue a chat by its id; without an id, pick one
   -c, --continue  Continue the newest chat in this folder
-  stop            Stop the H7 server
+  stop            Stop the H7 server; --when-idle: once no thread runs a turn or waits for you
   plugin          Find, install, update and remove plugins (h7 plugin help)
   update          Update H7 (from its clone, or from GitHub releases); h7 update -h
   bug             Write a scrubbed bug report to a file you can read; nothing is sent
@@ -39,6 +39,7 @@ export function parseArgs(argv: string[]): Args {
   if (argv[0] === "bug") return { kind: "bug", argv: argv.slice(1) }
   if (argv[0] === "debug") return { kind: "debug", argv: argv.slice(1) }
   if (argv[0] === "dev") return { kind: "dev", argv: argv.slice(1) }
+  if (argv[0] === "stop" && argv.length > 1) return parseStop(argv.slice(1))
   const run = { kind: "run" as const, pick: false, continueNewest: false, resume: undefined as string | undefined }
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!
@@ -60,4 +61,20 @@ export function parseArgs(argv: string[]): Args {
     run.pick = true
   }
   return run
+}
+
+/** `h7 stop --when-idle [--update VERSION]`: `h7 update` names the version it waits to switch to. */
+function parseStop(argv: string[]): Args {
+  const stop: { kind: "stop"; whenIdle?: true; update?: string } = { kind: "stop" }
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!
+    if (arg === "--when-idle") stop.whenIdle = true
+    else if (arg === "--update") {
+      const version = argv[++i]
+      if (version === undefined || version.startsWith("-")) throw new Error("--update takes a version")
+      stop.update = version
+    } else throw new Error(`unknown argument: ${arg}`)
+  }
+  if (stop.update !== undefined && !stop.whenIdle) throw new Error("--update goes with --when-idle")
+  return stop
 }

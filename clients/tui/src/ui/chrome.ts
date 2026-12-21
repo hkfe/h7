@@ -135,7 +135,8 @@ export function modeName(mode: string | undefined): string {
 /**
  * The status line: the permission mode (or a toast, or that the window
  * reconnects) on the left; the scripts' segments on the right, in order
- * of their keys, joined by `│`, then `◆ 2 need you ctrl+b` while threads
+ * of their keys, joined by `│`, then `update 0.5.1 ready, switches when
+ * idle` while `h7 update` waits, then `◆ 2 need you ctrl+b` while threads
  * no window shows wait for an answer, then H7's own (keys from `~`, such
  * as `~h7.health`). When room is short the scripts' go first, then the
  * count, and H7's own last.
@@ -153,6 +154,7 @@ export function statusLine(app: App, columns: number, own?: Line): Line {
   const segments = keyed.filter(([k]) => !k.startsWith("~")).map(([, s]) => s.spans)
   const waiting = app.needYou()
   const jump = app.bindings.find((b) => b.description === "threads" && b.after_ms === undefined)?.key ?? "ctrl+n"
+  if (app.updateReady) segments.push([span(`update ${app.updateReady} ready`, ACCB), span(", switches when idle", T2)])
   if (waiting > 0) segments.push([span("◆", ACCB), span(` ${waiting} need you`, T1), span(` ${jump}`, T3)])
   segments.push(...keyed.filter(([k]) => k.startsWith("~")).map(([, s]) => s.spans))
   const room = Math.max(0, columns - width(plain(left)) - 4)

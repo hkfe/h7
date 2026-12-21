@@ -209,6 +209,21 @@ struct State {
     /// Each client instance's last connection (protocol 7), oldest
     /// first: a reconnect names the connection it had.
     instances: VecDeque<(String, u64)>,
+    /// The version `h7 update` has ready, and its connection: it waits
+    /// for every thread to be idle (`server.update_ready`).
+    update: Option<(u64, String)>,
+}
+
+/// Tells every client that reads `update_ready` which version waits to
+/// be switched to (none: no update waits any more).
+fn update_ready(state: &State, version: Option<&str>) {
+    let message = ServerMessage::UpdateReady {
+        version: version.map(str::to_string),
+    };
+    let line = conn::line(&message);
+    for conn in state.conns.values().filter(|c| c.has(caps::UPDATE)) {
+        conn.send_line(Arc::clone(&line));
+    }
 }
 
 /// The most client instances [`Hub::note_instance`] remembers.
@@ -567,18 +582,22 @@ impl Hub {
     /// settings. Nothing of a chat is read here, so it takes a moment
     /// however many there are; a thread whose chat or folder is surely
     /// gone is not held again (one that cannot be reached now is).
-    pub fn reopen(self: &Arc<Self>, threads: Vec<Kept>) {
+    pub fn reopen(self: &Arc<Self>, threads: Vec<Kept>, probe: bool) {
         // Asked now, off every other thread: a plugin's fork at a message
         // then never waits for `claude --help`, and chats get the flags
         // this `claude` lists. Finding `claude` (a PATH search on Windows)
         // is on that thread too: clients are not served until this returns.
-        let prober = Arc::downgrade(self);
-        thread::spawn(move || {
-            if let Some(hub) = prober.upgrade() {
-                hub.core.start_claude_probe();
-                hub.probe_forks_at(hub.core.claude_program());
-            }
-        });
+        // Without `probe` (a self-test, which serves nobody) it is never
+        // asked.
+        if probe {
+            let prober = Arc::downgrade(self);
+            thread::spawn(move || {
+                if let Some(hub) = prober.upgrade() {
+                    hub.core.start_claude_probe();
+                    hub.probe_forks_at(hub.core.claude_program());
+                }
+            });
+        }
         // Claude's chats cannot be listed (its folder is missing or not
         // readable, or this server looks in another one): every thread is
         // held again, unchecked, rather than all dropped from threads.json.
@@ -1431,6 +1450,13 @@ impl Hub {
             removed: Vec::new(),
             full: true,
         });
+        if let Some((_, version)) = &state.update
+            && conn.has(caps::UPDATE)
+        {
+            conn.send(ServerMessage::UpdateReady {
+                version: Some(version.clone()),
+            });
+        }
         for text in warnings {
             conn.send(ServerMessage::Ui {
                 ui_id: h7_lua::next_ui_id(),
@@ -1502,6 +1528,15 @@ impl Hub {
         }
     }
 
+    /// `h7 update` on connection `conn_id` has `version` ready and waits
+    /// for every thread to be idle: every window that reads `update_ready`
+    /// hears it, now and when it says hello, until that connection closes.
+    pub fn update_ready(&self, conn_id: u64, version: String) {
+        let mut state = self.state();
+        update_ready(&state, Some(&version));
+        state.update = Some((conn_id, version));
+    }
+
     /// The server is stopping: a request now would meet threads being
     /// closed and look as if its thread was gone, so its connection ends
     /// instead (the window waits for a server, as after `h7 stop`).
@@ -1516,6 +1551,11 @@ impl Hub {
             // It never said hello.
             return;
         };
+        // The update that waited went away (stopped, or it was cancelled).
+        if state.update.as_ref().is_some_and(|(by, _)| *by == conn_id) {
+            state.update = None;
+            update_ready(&state, None);
+        }
         state.loaded.remove(&conn_id);
         state.unheard.remove(&conn_id);
         state.disk_heard.remove(&conn_id);

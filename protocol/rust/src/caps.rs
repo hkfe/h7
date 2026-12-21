@@ -43,6 +43,10 @@ pub const OUTPUT_DELTA: &str = "output.delta";
 /// A client not granted it may not name `lock` (`forbidden`).
 pub const DEBUG_LOCK: &str = "debug.lock";
 
+/// Protocol 7: `update_ready`, while `h7 update` waits for every thread
+/// to be idle before it switches.
+pub const UPDATE: &str = "update";
+
 /// Every capability this build can grant.
 pub const ALL: &[&str] = &[
     UI_SCREEN,
@@ -56,6 +60,7 @@ pub const ALL: &[&str] = &[
     OUTPUT_DELTA,
     COMMANDS_CLAUDE,
     DEBUG_LOCK,
+    UPDATE,
 ];
 
 /// A set of capabilities from [`ALL`], one bit each.
