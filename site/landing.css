@@ -14,10 +14,11 @@
 }
 .hero .lede { margin-top: var(--s5); }
 
-/* One short command, the Windows line under it, then the frame. */
-.install { margin-top: var(--s6); max-width: var(--measure); }
+/* The install command, the Windows line under it, then the frame. */
+.install { margin-top: var(--s6); }
 .install .cmd { display: inline-flex; max-width: 100%; }
-.install .cmd code { white-space: pre; }
+/* The URL is long: it wraps (anywhere, on a phone) rather than scroll out of sight. */
+.install .cmd code { white-space: pre-wrap; overflow-wrap: anywhere; }
 .install .copy { flex: none; padding: var(--s1) var(--s3); line-height: var(--lh-body); }
 .install .copy[hidden] { display: none; }
 .install .note { margin-top: var(--s3); font-size: var(--fs-sm); color: var(--t2); }
@@ -51,7 +52,8 @@
 .server-text p { max-width: var(--measure); }
 
 .code-figure { margin: 0; min-width: 0; }
-.code-figure pre { margin-top: 0; }
+/* Long lines wrap rather than scroll out of sight. */
+.code-figure pre { margin-top: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .code-figure figcaption { margin-top: var(--s3); font-size: var(--fs-sm); color: var(--t2); }
 
 .next { list-style: none; padding: 0 !important; border-top: 1px solid var(--hair); }
@@ -65,11 +67,13 @@
   .point > .shot { margin-top: var(--s5); }
   .server-text { row-gap: var(--s4); }
   .commands > div { grid-template-columns: minmax(0, 1fr); gap: 0; }
-  /* The command wraps at its spaces rather than scroll. */
+  /* The copy button sits at the top of the wrapped command. */
   .install .cmd { display: flex; align-items: flex-start; }
-  .install .cmd code { white-space: pre-wrap; }
   .install .cmd .prompt { display: none; }
+  .code-figure pre { padding: var(--s3) var(--s4); font-size: var(--fs-xs); }
 }
 
 /* Inline commands and paths stay on one line; they are short. */
 .point p code, .install .note code { white-space: nowrap; }
+/* Except the PowerShell line, whose URL is longer than a phone. */
+.install .note code.url { display: block; margin: var(--s1) 0; white-space: pre-wrap; overflow-wrap: anywhere; }

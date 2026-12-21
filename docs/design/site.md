@@ -123,7 +123,7 @@ section backgrounds, no gradients, no glows, no shadows.
   frame, not "screenshot of H7".
 - A `figcaption` in `--t2` says what to notice, in one sentence.
 - On phones a 128-column frame is too small to read at the screen width.
-  Draw the same moment again at about 48 columns and serve it with
+  Draw the same moment again at 56 to 60 columns and serve it with
   `<source media="(max-width: 719px)">` (with its own `width` and
   `height`), so the frame fits the screen and nothing scrolls sideways.
 - New frames: headless only (`render-readme-images.tsx`, which needs a
@@ -131,7 +131,9 @@ section backgrounds, no gradients, no glows, no shadows.
   desktop. Never show the test harness's "Fake answer" title: a
   `fake-claude.control.json` with `{"complete": "..."}` in the project
   folder names the chat. The landing's frames in `site/img/landing` are
-  that world at 128x42 and 48x48 cells, drawn to PNG with `h7-snap render`.
+  that world at 128x42 cells, and 56x48 (60x48 for the approval) on phones,
+  drawn to PNG with `h7-snap render` and cropped to what the caption is about.
+  Narrower, a tool row's result covers part of its label.
 
 ### Voice
 
@@ -147,7 +149,7 @@ hidden.
 | Supercharge your workflow with seamless multi-agent orchestration. | Close the terminal and the turn keeps going. Open the chat again, from one window or several, and it is still live. |
 | Enterprise-grade, secure approvals. | When Claude asks to run a tool, the input box turns into the question: `1` allows, `2` allows for the session, `n` says no. |
 | An infinitely extensible plugin ecosystem. | The status line, the threads list and the screensaver are Luau plugins. Edit them or turn them off. |
-| Get started in seconds! | `curl -fsSL https://h7.dev/install.sh \| sh` checks the download against `SHA256SUMS` and installs into `~/.h7`. |
+| Get started in seconds! | `curl -fsSL https://raw.githubusercontent.com/hkfe/h7/master/packaging/install/install.sh \| sh` checks the download against `SHA256SUMS` and installs into `~/.h7`. |
 | Works with everything you already love. | It runs the real `claude` CLI, so your settings, `CLAUDE.md`, MCP servers, commands and skills work as they are. |
 
 Banned words: supercharge, unleash, next-generation, seamless, effortless,

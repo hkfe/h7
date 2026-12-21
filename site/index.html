@@ -35,21 +35,21 @@
     <div class="install" aria-labelledby="install-title">
       <h2 id="install-title" class="sr-only">Install</h2>
       <div class="cmd">
-        <code><span class="prompt" aria-hidden="true">$ </span>curl -fsSL https://h7.dev/install.sh | sh</code>
-        <button type="button" class="copy button" data-copy="curl -fsSL https://h7.dev/install.sh | sh" aria-label="Copy the install command for Linux and macOS" hidden>Copy</button>
+        <code><span class="prompt" aria-hidden="true">$ </span>curl -fsSL https://raw.githubusercontent.com/hkfe/h7/master/packaging/install/install.sh | sh</code>
+        <button type="button" class="copy button" data-copy="curl -fsSL https://raw.githubusercontent.com/hkfe/h7/master/packaging/install/install.sh | sh" aria-label="Copy the install command for Linux and macOS" hidden>Copy</button>
       </div>
-      <p class="note">On Windows, in PowerShell: <code>irm https://h7.dev/install.ps1 | iex</code>.
+      <p class="note">On Windows, in PowerShell: <code class="url">irm https://raw.githubusercontent.com/hkfe/h7/master/packaging/install/install.ps1 | iex</code>
         Needs Claude Code, signed in, and Python 3.9 or newer. <a href="/docs/guide/install">Other ways to install</a></p>
       <p class="status" role="status" aria-live="polite"></p>
     </div>
 
     <figure class="shot hero-shot">
       <picture>
-        <source media="(max-width: 719px)" srcset="/img/landing/chat-phone.webp" type="image/webp" width="456" height="936">
-        <source media="(max-width: 719px)" srcset="/img/landing/chat-phone.png" width="456" height="936">
+        <source media="(max-width: 719px)" srcset="/img/landing/chat-phone.webp" type="image/webp" width="528" height="936">
+        <source media="(max-width: 719px)" srcset="/img/landing/chat-phone.png" width="528" height="936">
         <source srcset="/img/landing/chat.webp" type="image/webp">
         <img src="/img/landing/chat.png" width="1176" height="822" fetchpriority="high"
-          alt="The H7 window after one turn. The top bar shows h7.dev, the chat's title, Refuse tokens at their exp second, and the git branch fix/token-expiry. Below it, the request: tokens that expire at exactly exp are still accepted, fix it and add a test. Claude searches for payload.exp, reads src/auth/token.ts, edits the check from greater-than to greater-or-equal with a red and green diff, adds a test, and runs bun test test/auth: 14 tests pass. At the bottom, the bordered input and a status line with accept edits, opus 5.5, 25% context and $0.38.">
+          alt="The H7 window after one turn. The top bar shows h7.dev, the chat's title, Refuse tokens at exp, and the git branch fix/token-expiry. Below it, the request: tokens that expire at exactly exp are still accepted, fix it and add a test. Claude searches for payload.exp, reads src/auth/token.ts, edits the check from greater-than to greater-or-equal with a red and green diff, adds a test, and runs bun test test/auth: 14 tests pass. At the bottom, the bordered input and a status line with accept edits, opus 5.5, 25% context and $0.38.">
       </picture>
       <figcaption>The whole window after one turn: the chat&rsquo;s title and git branch at the top, your message,
         each tool call on one line with its result on the right, and every edit&rsquo;s diff.
@@ -90,13 +90,13 @@
     </div>
     <figure class="shot">
       <picture>
-        <source media="(max-width: 719px)" srcset="/img/landing/approval-phone.webp" type="image/webp" width="456" height="506">
-        <source media="(max-width: 719px)" srcset="/img/landing/approval-phone.png" width="456" height="506">
+        <source media="(max-width: 719px)" srcset="/img/landing/approval-phone.webp" type="image/webp" width="564" height="347">
+        <source media="(max-width: 719px)" srcset="/img/landing/approval-phone.png" width="564" height="347">
         <source srcset="/img/landing/approval.webp" type="image/webp">
-        <img src="/img/landing/approval.png" width="1176" height="487" loading="lazy"
-          alt="Claude has split a task across three agents. Agent 2, auditing session expiry, asks to run bun test test/sessions. An ember box titled Bash command takes the input's place, shows the command and its description, and lists five answers, from Yes to No, and tell it what to do differently. The status line counts 1 running and 1 waiting.">
+        <img src="/img/landing/approval.png" width="1176" height="480" loading="lazy"
+          alt="Claude has split a task across three agents. Agent 2, audit sessions, asks to run bun test. An ember box titled Bash command takes the input's place, shows the command and its description, and lists five answers: Yes; Yes, and don't ask again for bun test this session, in this folder, or everywhere; and No, and tell it what to do differently. The status line counts 1 running and 1 waiting.">
       </picture>
-      <figcaption>Agent 2 of three wants to run <code>bun test test/sessions</code>. Answers 2 to 4 stop asking for
+      <figcaption>Agent 2 of three wants to run <code>bun test</code>. Answers 2 to 4 stop asking for
         <code>bun test</code> for this session, in this folder, or everywhere.</figcaption>
     </figure>
   </section>
@@ -106,11 +106,11 @@
     <h2 id="p-server">One server per machine, as many windows as you like</h2>
     <figure class="shot threads-shot">
       <picture>
-        <source media="(max-width: 719px)" srcset="/img/landing/threads-phone.webp" type="image/webp" width="456" height="145">
-        <source media="(max-width: 719px)" srcset="/img/landing/threads-phone.png" width="456" height="145">
+        <source media="(max-width: 719px)" srcset="/img/landing/threads-phone.webp" type="image/webp" width="528" height="138">
+        <source media="(max-width: 719px)" srcset="/img/landing/threads-phone.png" width="528" height="138">
         <source srcset="/img/landing/threads.webp" type="image/webp">
-        <img src="/img/landing/threads.png" width="1176" height="145" loading="lazy"
-          alt="The threads list. The chat Refuse tokens at their exp second is marked here and asks to run Bash bun test test/sessions. Under it, its subagents: audit session expiry asks for the same command, audit webhook signatures is reading src/webhooks/verify.ts, and 1 done.">
+        <img src="/img/landing/threads.png" width="1176" height="138" loading="lazy"
+          alt="The threads list. The chat Refuse tokens at exp is marked here and asks to run Bash bun test. Under it, its subagents: audit sessions asks for the same command, audit webhooks is reading src/webhooks.ts, and 1 done.">
       </picture>
       <figcaption><kbd>ctrl+b</kbd> in the middle of the approval above: the chat and the agent asking come first,
         with what they ask; the agents sit under their chat.</figcaption>
@@ -139,35 +139,26 @@
         <p><a href="/docs/guide/plugins">The plugins guide</a></p>
       </div>
       <figure class="span-7 code-figure">
-<pre><code>local function show(ctx, event)
-  local session = ctx.session
-  if not session then
-    return
+<pre><code>local function branch(folder: string): string?
+  local dir: string? = folder
+  for _ = 1, 64 do
+    if not dir then
+      return nil
+    end
+    local git = h7.fs.join(dir, ".git")
+    local head = h7.fs.read(h7.fs.join(git, "HEAD"))
+    if head then
+      return from_head(head)
+    end
+    -- (worktree case: 9 lines)
+    dir = h7.fs.parent(dir)
   end
-  local id = session:status().cwd
-  local name = branch(id) or ""
-  if (shown[id] or "") == name and event.kind ~= "opened" then
-    return
-  end
-  if name == "" and shown[id] == nil then
-    return
-  end
-  shown[id] = name
-  ctx.status(
-    if name ~= "" then { { text = name, fg = "t2" } } else "",
-    nil,
-    { slot = "top" }
-  )
-end
-
-for _, kind in { "opened", "turn_ended" } do
-  h7.on(kind, function(event, ctx)
-    show(ctx, event)
-  end)
+  return nil
 end</code></pre>
-        <figcaption>The end of <code>git/init.luau</code>, the plugin that puts the branch at the top right: when a chat
-          opens or a turn ends, it reads <code>.git/HEAD</code> and sets the top status slot. The whole file is 88 lines;
-          here the <code>ctx.status</code> call is split over five lines to fit.</figcaption>
+        <figcaption><code>branch()</code> from <code>git/init.luau</code>, the plugin that puts the branch at the top right.
+          It walks up from the chat&rsquo;s folder to the nearest <code>.git</code> and reads <code>HEAD</code>; the rest of
+          the file sets the top status slot when a chat opens or a turn ends. The worktree case is left out here.
+          <a href="https://github.com/hkfe/h7/blob/staging/plugin-registry/git/init.luau">All 88 lines</a></figcaption>
       </figure>
     </div>
   </section>
