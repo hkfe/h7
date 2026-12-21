@@ -9,8 +9,8 @@
 <meta name="theme-color" content="#0c0c0c">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/img/apple-touch-icon.png">
-<link rel="stylesheet" href="/style.css?v=853c673c4f">
-<link rel="stylesheet" href="/landing.css?v=7f92cfef4c">
+<link rel="stylesheet" href="/style.css?v=ae6b5de0b6">
+<link rel="stylesheet" href="/landing.css?v=28981ae4f3">
 <script src="/site.js?v=2fc687fcd6" defer></script>
 </head>
 <body>
@@ -66,20 +66,20 @@
   <section class="point wrap" aria-labelledby="p-claude">
     <div class="grid">
       <div class="span-4">
-        <p class="label">claude</p>
+        <p class="label">~/.claude</p>
         <h2 id="p-claude">It runs the Claude Code you already have</h2>
       </div>
       <div class="span-8 prose">
         <p>Underneath, H7 starts the <code>claude</code> CLI you have installed and signed in. Your settings,
-          <code>CLAUDE.md</code>, MCP servers, slash commands and skills apply. A folder that brings its own <code>.claude/settings.json</code>
-          or <code>.mcp.json</code> gets only your user settings, and no MCP servers, until you trust it.</p>
+          <code>CLAUDE.md</code>, MCP servers, slash commands and skills apply. A folder that brings its own <code>.claude/settings.json</code>,
+          <code>.claude/settings.local.json</code> or <code>.mcp.json</code> gets only your user settings, and no MCP servers, until you trust it.</p>
         <p>It keeps no copy of your chats. It lists Claude Code&rsquo;s own sessions, so <code>h7 --resume</code> opens
           any Claude Code chat, and Claude Code&rsquo;s <code>/resume</code> sees H7&rsquo;s. There is nothing to migrate,
           and nothing to undo if you stop using it.</p>
         <dl class="commands">
           <div><dt><code>h7</code></dt><dd>a new chat in this folder</dd></div>
           <div><dt><code>h7 --resume</code></dt><dd>pick an earlier chat, Claude Code&rsquo;s or H7&rsquo;s</dd></div>
-          <div><dt><code>h7 update</code></dt><dd>update to the latest release</dd></div>
+          <div><dt><code>h7 update</code></dt><dd>update to the latest version</dd></div>
           <div><dt><code>h7 stop</code></dt><dd>stop the server</dd></div>
         </dl>
       </div>
@@ -113,8 +113,9 @@
       <p class="label">h7-server</p>
       <h2 id="p-server">One server per machine</h2>
       <p>Close the terminal in the middle of a turn and the turn keeps going. The first <code>h7</code>
-        starts <code>h7-server</code>, and it owns every chat on the machine. Open the chat again, from one window
-        or several, and it is live in all of them.</p>
+        starts <code>h7-server</code>, and it owns every chat on the machine until <code>h7 stop</code>. Open the chat
+        again, from one window or several, and it is live in all of them. <kbd>Enter</kbd> in the threads list opens
+        a thread, or a subagent&rsquo;s transcript.</p>
     </div>
     <figure class="shot threads-shot">
       <picture>
@@ -125,11 +126,6 @@
       <figcaption><kbd>ctrl+b</kbd> in the middle of the approval above: this window&rsquo;s chat is first,
         its agents under it, each with what it asks or is doing.</figcaption>
     </figure>
-    <div class="prose server-text">
-      <p>The list holds every thread on the server, open in a window or not: this window&rsquo;s first, then the
-        ones waiting for an answer that no window shows, the longest wait first, then the rest by last activity.
-        <kbd>Enter</kbd> opens a thread, or a subagent&rsquo;s transcript. The server runs until <code>h7 stop</code>.</p>
-    </div>
   </section>
 
   <section class="point wrap" aria-labelledby="p-plugins">
@@ -137,8 +133,8 @@
       <div class="span-5 prose">
         <p class="label">~/.h7/scripts</p>
         <h2 id="p-plugins">Plugins are Luau files you can read</h2>
-        <p>The right side of the status line, the threads list, the theme, the git branch at the top right and the screensaver are
-          plugins. They ship inside <code>h7-server</code>, which copies them to <code>~/.h7/scripts</code> on first run,
+        <p>Plugins draw the right side of the status line, the threads list, the git branch at the top right
+          and the screensaver, and set the theme. They ship inside <code>h7-server</code>, which copies them to <code>~/.h7/scripts</code> on first run,
           one folder each, for you to edit or delete. The server reloads a file when it changes; a script error shows
           in the chat and never stops H7.</p>
         <p>More are in the registry (<code>h7 plugin search</code>). A plugin that wants to run programs, ask a model
@@ -172,7 +168,7 @@ end</code></pre>
 
   <section class="point wrap" aria-labelledby="p-next">
     <div class="prose">
-      <p class="label">docs</p>
+      <p class="label">h7.dev/docs</p>
       <h2 id="p-next">Read next</h2>
       <ul class="next">
         <li><a href="/docs/guide/install">Install</a> <span>every way to get H7, and how to remove it</span></li>
@@ -180,7 +176,6 @@ end</code></pre>
         <li><a href="/docs/guide/keys">Keys</a> <span>the keys of the input and the chat</span></li>
         <li><a href="https://github.com/hkfe/h7/blob/staging/CHANGELOG.md">Changelog</a> <span>what changed in each release</span></li>
       </ul>
-      <p>A local web client is being built in the open, in <a href="https://github.com/hkfe/h7/pull/749">pull request #749</a>.</p>
     </div>
   </section>
 </main>

@@ -55,7 +55,7 @@ every = 6
 model = "haiku"
 
 [hooks]
-# Claude's hooks (see below)
+# passes Claude's hooks to plugins (below)
 enabled = false
 ```
 

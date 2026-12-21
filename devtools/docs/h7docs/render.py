@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[3]
 
 #: A section's line on the docs index.
 INTROS = {
-    "guide": "Install H7, start a chat, learn the keys, and set it up the way you work.",
+    "guide": "Install H7, start a chat, learn the keys, configure it.",
     "api": "For people writing plugins: what a plugin can do, how it declares itself, and every call it can make.",
     "plugins": "Every plugin in the registry, with what it needs and the permissions it needs.",
 }

@@ -57,10 +57,6 @@
 .commands dt code { color: var(--t0); white-space: nowrap; }
 .commands dd { margin: 0; color: var(--t1); }
 
-/* The server: the claim, the threads frame, then what the list holds. */
-.server-text { margin-top: var(--s5); }
-.server-text p { max-width: var(--measure); }
-
 .code-figure { margin: 0; min-width: 0; }
 /* Code keeps its indentation: on a phone a long line scrolls sideways
    inside the block (it takes focus, so the keyboard can scroll it too). */

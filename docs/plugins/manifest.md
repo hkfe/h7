@@ -28,17 +28,21 @@ The names shared with the plugin API and approvals are decided in
 
 ## Schema 2
 
+Every key, in one file. The strings are `discord`'s own where it has the
+key; the other tables show their shape.
+
 ```toml
 schema = 2
 # a-z, 0-9 and -, at most 40
 name = "discord"
 # semver, no +build
 version = "0.3.0"
-description = "Presence"
+description = "Discord Rich Presence: what you do in H7 on your Discord profile"
 authors = ["h7"]
 # optional
 license = "MIT"
-keywords = ["presence"]
+repository = "https://github.com/hkfe/h7"
+keywords = ["presence", "discord"]
 changelog = "CHANGELOG.md"
 # H7 ships and seeds it
 default = false
@@ -63,7 +67,7 @@ reason = "both set presence"
 # the reason when asking,
 # or true
 [permissions]
-presence = "shows what you do"
+presence = "shows what you do in H7 on your Discord profile"
 
 [permissions.run]
 programs = ["gh", "git"]
@@ -79,25 +83,25 @@ events = []
 files = []
 
 [commands.celebrate]
-description = "Confetti"
+description = "a small popup that sparkles"
 
 [keys."ctrl+b"]
-description = "agents"
+description = "the threads list"
 
 [settings.client_id]
 type = "string"
 optional = true
 pattern = "^[0-9]{0,20}$"
-title = "Discord app id"
-help = "Empty: H7's own app"
+title = "Discord application id"
+help = "Your own Discord app instead of h7.dev's. Leave empty for H7's."
 
 [errors.no_client]
 level = "warn"
-message = "Discord is closed."
-help = "Open Discord."
+message = "Discord is not running, so H7 is not on your profile."
+help = "Open Discord; H7 connects when it starts."
 ```
 
-`repository`, a URL, is optional too. Unknown keys are errors, except tables and keys starting with `x-`, which
+Unknown keys are errors, except tables and keys starting with `x-`, which
 are free for tools. `[exports]`, `[storage]` and `[events.<name>]` follow
 [`contract.md`](contract.md).
 

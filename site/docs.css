@@ -13,9 +13,6 @@
   grid-template-columns: minmax(0, 1fr);
 }
 
-/* The header and the footer line up with the docs' wider layout. */
-.docs :is(.site-header, .site-footer) .wrap { width: min(100% - 2 * var(--edge), 1280px); }
-
 .docs-main { min-width: 0; padding-top: var(--s5); }
 .jump { font-size: var(--fs-sm); margin-bottom: var(--s6); }
 .jump a { color: var(--t1); }
@@ -95,8 +92,15 @@
    landing's .commands; the columns line up across a list (subgrid). */
 .prose .commands {
   margin-top: var(--s4); border-top: 1px solid var(--hair); font-size: var(--fs-sm);
-  display: grid; grid-template-columns: max-content minmax(0, 1fr); column-gap: var(--s5);
+  display: grid; grid-template-columns: minmax(var(--cmd, 0), max-content) minmax(0, 1fr); column-gap: var(--s5);
 }
+/* Every list on a page gets the width of its longest command (markdown.py
+   adds the class, in steps of 4ch), so their second columns line up. */
+.prose .commands.w-12 { --cmd: 12ch; } .prose .commands.w-16 { --cmd: 16ch; }
+.prose .commands.w-20 { --cmd: 20ch; } .prose .commands.w-24 { --cmd: 24ch; }
+.prose .commands.w-28 { --cmd: 28ch; } .prose .commands.w-32 { --cmd: 32ch; }
+.prose .commands.w-36 { --cmd: 36ch; } .prose .commands.w-40 { --cmd: 40ch; }
+.prose .commands.w-44 { --cmd: 44ch; } .prose .commands.w-48 { --cmd: 48ch; }
 .prose .commands > div {
   grid-column: 1 / -1; display: grid; grid-template-columns: subgrid;
   padding: var(--s2) 0; border-bottom: 1px solid var(--hair);
@@ -116,6 +120,8 @@
      so the TUI's text is as large as the width allows. */
   .prose .shot a { margin-inline: calc(-1 * var(--edge)); }
   .prose .shot img { border-inline: 0; border-radius: 0; }
+  /* The frame's link meets the screen's edges: its focus ring goes inside. */
+  .prose .shot a:focus-visible { outline-offset: -2px; }
   .prose .commands dt code { white-space: pre-wrap; overflow-wrap: anywhere; }
   /* Under the 27px title, sections step down: 21px, then 17px. */
   .docs-main h2 { font-size: var(--fs-md); }
@@ -186,9 +192,12 @@
 .pages span { color: var(--t2); font-size: var(--fs-sm); }
 
 /* The plugin directory's pages (h7docs/plugins.py). */
+/* `default` always sits on its own line under the name, flush with it, so
+   every row of the directory has the same shape. */
 .docs .tag {
-  font-family: var(--mono); font-size: var(--fs-xs); color: var(--t2);
-  border: 1px solid var(--t4); border-radius: 4px; padding: 0 var(--s1); margin-left: var(--s2);
+  display: block; width: fit-content; margin-top: var(--s1);
+  font-family: var(--mono); font-size: var(--fs-xs); line-height: var(--lh-snug); color: var(--t2);
+  border: 1px solid var(--t4); border-radius: 4px; padding: 0 var(--s1);
 }
 .docs .hash code { white-space: normal; word-break: break-all; }
 

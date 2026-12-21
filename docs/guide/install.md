@@ -20,7 +20,13 @@ Windows (PowerShell):
 irm https://raw.githubusercontent.com/hkfe/h7/staging/packaging/install/install.ps1 | iex
 ```
 
-The script asks three things, each with its default shown: the channel (the latest stable release, the nightly build, or a build from source), the folder (`~/.h7`), and whether to put its `bin` on your `PATH`. It then downloads the archive for your machine, refuses it if its SHA-256 does not match `SHA256SUMS`, installs it, and ends with where H7 went and what to run next.
+The script asks three things, each with its default shown:
+
+- the channel: the latest stable release, the nightly build, or a build from source
+- the folder: `~/.h7`
+- whether to put its `bin` on your `PATH`
+
+Then it downloads the archive for your machine, refuses it if its SHA-256 does not match `SHA256SUMS`, installs it, and says where H7 went and what to run next.
 
 Options go after `sh -s --` (`... | sh -s -- --yes`). The PowerShell name follows each one:
 
@@ -41,7 +47,7 @@ On Windows, pass them like this:
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/hkfe/h7/staging/packaging/install/install.ps1))) -Yes
 ```
 
-With no terminal to ask on, the script takes the defaults; `NO_COLOR` turns the colours off. [Read the scripts](https://github.com/hkfe/h7/tree/staging/packaging/install).
+With no terminal to ask on, the script takes the defaults; `NO_COLOR` turns the colors off. [Read the scripts](https://github.com/hkfe/h7/tree/staging/packaging/install).
 
 The uninstall asks first (not with `--yes`), then stops `h7-server`, removes the folder, chats, settings and plugins included, and takes its `bin` off your `PATH`. It removes only a folder that holds an H7 install.
 
@@ -68,7 +74,7 @@ python install.py
 
 On Linux, macOS or Git Bash, use `python3 install.py`.
 
-It builds into `~/.h7/versions/<version>-<commit>/`, points `~/.h7/bin` at it and records the install in `~/.h7/install.json`. On Windows it asks before adding `bin` to your user `PATH` (`--yes` adds it, `--no-path` leaves it alone); open a new terminal afterwards. A program started before the install keeps the PATH it started with: VS Code's terminals find `h7` only once VS Code (every window) is restarted, and the same goes for app launchers. The installer checks the PATH a new terminal gets and says which `h7` it runs. Elsewhere it prints the line to add to your shell's startup file.
+It builds into `~/.h7/versions/<version>-<commit>/`, points `~/.h7/bin` at it and records the install in `~/.h7/install.json`. On Windows it asks before adding `bin` to your user `PATH` (`--yes` adds it, `--no-path` leaves it alone); open a new terminal afterwards, since a program started before the install keeps its old `PATH`. The installer checks the PATH a new terminal gets and says which `h7` it runs. Elsewhere it prints the line to add to your shell's startup file.
 
 - `--home PATH` installs into another home (or set `H7_HOME`).
 - `--clone PATH` builds another clone.

@@ -47,13 +47,13 @@ class MarkdownTest(unittest.TestCase):
         # One line (a command) is marked to wrap rather than scroll.
         self.assertEqual(
             out,
-            '<pre class="shell"><code class="lang-toml"><span class="ln">a = &quot;&lt;b&gt;&quot;  # **not bold**</span></code></pre>',
+            '<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-toml"><span class="ln">a = &quot;&lt;b&gt;&quot;  # **not bold**</span></code></pre>',
         )
 
     def test_shell_blocks_wrap_at_spaces_and_slashes(self):
         out = self.html("```\ngit clone https://github.com/hkfe/h7.git\ncd h7\n```\n\nrun `~/.h7/bin`")
         self.assertIn(
-            '<pre class="shell"><code><span class="ln">git clone https://<wbr>github.com/<wbr>hkfe/<wbr>h7.git</span>\n'
+            '<pre class="shell" tabindex="0" aria-label="Commands"><code><span class="ln">git clone https://<wbr>github.com/<wbr>hkfe/<wbr>h7.git</span>\n'
             '<span class="ln">cd h7</span></code></pre>',
             out,
         )
@@ -78,11 +78,30 @@ class MarkdownTest(unittest.TestCase):
             "<p><code class=\"long\">https://<wbr>a.com/<wbr>some/<wbr>long/<wbr>path/<wbr>x</code></p>",
         )
 
+    def test_a_long_host_and_a_file_name(self):
+        # A long host breaks after its dots; a file name never breaks at "-".
+        self.assertIn("https://<wbr>raw.<wbr>githubusercontent.<wbr>com/<wbr>x", self.html("```\ncurl https://raw.githubusercontent.com/x\n```"))
+        self.assertEqual(self.html("`h7-<version>-<target>.zip`"), '<p><code class="nw">h7-&lt;version&gt;-&lt;target&gt;.zip</code></p>')
+
+    def test_prose_quotes_are_curly_and_code_keeps_its_own(self):
+        self.assertEqual(
+            self.html("Claude Code's \"trust\" check, `a = 'b'`"),
+            "<p>Claude Code\u2019s \u201ctrust\u201d check, <code>a = &#x27;b&#x27;</code></p>",
+        )
+
+    def test_command_lists_on_a_page_share_one_width(self):
+        out = self.html("```commands\nh7  a\n```\n\n```commands\n--channel nightly, -Channel nightly  b\n```")
+        self.assertEqual(out.count('<dl class="commands w-36">'), 2)
+
+    def test_scrolling_tables_take_focus(self):
+        out = self.html("| a | `b` |\n| --- | --- |\n| 1 | 2 |")
+        self.assertIn('<div class="table" tabindex="0" role="region" aria-label="Table: a, b">', out)
+
     def test_a_commands_block_is_a_list_of_commands(self):
         out = self.html("```commands\nh7 stop     stop the <server>\nh7 --resume <id>   continue it\nh7\n```")
         self.assertEqual(
             out,
-            '<dl class="commands"><div><dt><code>h7 stop</code></dt><dd>stop the &lt;server&gt;</dd></div>'
+            '<dl class="commands w-16"><div><dt><code>h7 stop</code></dt><dd>stop the &lt;server&gt;</dd></div>'
             '<div><dt><code>h7 --resume &lt;id&gt;</code></dt><dd>continue it</dd></div>'
             "<div><dt><code>h7</code></dt><dd></dd></div></dl>",
         )
@@ -218,7 +237,7 @@ class SiteTest(unittest.TestCase):
         )
         self.assertRegex(text, r'<img src="/img/landing/threads.png" alt="[^"]+" width="1176" height="138"')
         self.assertNotIn("Fake answer", text)
-        self.assertIn('<dl class="commands">', text)
+        self.assertIn('<dl class="commands w-', text)
         # No contents column for the frames to pass over: they fold above.
         self.assertIn('<div class="docs-layout framed">', text)
         self.assertNotIn('<nav class="toc"', text)

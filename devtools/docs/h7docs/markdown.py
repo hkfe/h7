@@ -69,8 +69,14 @@ def slugify(text: str) -> str:
 #: reads wrong (`/` | `usage`, `--` | `resume`). Longer words are paths and
 #: URLs, which break after their inner `/`.
 SHORT = 24
+#: A file name this long still stays on one line (see `inline_code`).
+FILE = 40
+_FILE_NAME = re.compile(r"^[\w<>-]+(?:\.\w+)+$")
 
 _SLASH = re.compile(r"(?<=\S)/(?=[^\s/])")
+#: A long URL host: a break chance after each inner `.`, so
+#: `raw.githubusercontent.com` wraps on a 320px phone (a short one stays whole).
+_HOST = re.compile(r"(?<=://)[A-Za-z0-9.-]{17,}")
 _WORDS = re.compile(r"(\s+)")
 _BREAKS = re.compile(r"[-/]")
 
@@ -80,6 +86,7 @@ def breakable(escaped: str) -> str:
     long path, URL or PowerShell call wraps between its parts and never
     inside a word. Never after a leading `/` (`/usage`), nor between `//`
     (`https://`, which may break after its `//`)."""
+    escaped = _HOST.sub(lambda m: m.group(0).replace(".", ".<wbr>"), escaped)
     return _SLASH.sub("/<wbr>", escaped).replace("::", "::<wbr>")
 
 
@@ -102,8 +109,11 @@ def code_text(raw: str) -> str:
 def inline_code(raw: str) -> str:
     """One `code` span. Short code with no space is `code.nw` itself. Inline
     code never wraps (style.css) unless it is `.long`, longer than SHORT:
-    then it wraps at its spaces and inner `/`, and anywhere as a last resort."""
-    if len(raw) <= SHORT and _BREAKS.search(raw) and not re.search(r"\s", raw):
+    then it wraps at its spaces and inner `/`, and anywhere as a last resort.
+    A file name (`name.ext`, no `/`) up to FILE characters stays whole,
+    so `h7-<version>-<target>.zip` never breaks after `h7-`."""
+    one_word = not re.search(r"\s", raw)
+    if one_word and _BREAKS.search(raw) and (len(raw) <= SHORT or (len(raw) <= FILE and _FILE_NAME.match(raw))):
         return '<code class="nw">' + html.escape(raw) + "</code>"
     cls = ' class="long"' if len(raw) > SHORT else ""
     return f"<code{cls}>" + code_text(raw) + "</code>"
@@ -115,11 +125,33 @@ def wrapped_pre(lines: List[str], cls: str = "") -> str:
     spaces and inside long paths (`code_text`). The newlines stay in the
     text, for copying."""
     body = "\n".join('<span class="ln">' + code_text(line) + "</span>" for line in lines)
-    return f'<pre class="shell"><code{cls}>' + body + "</code></pre>"
+    # It can still scroll on a narrow phone, so it takes focus (and a name).
+    label = "Command" if len(lines) == 1 else "Commands"
+    return f'<pre class="shell" tabindex="0" aria-label="{label}"><code{cls}>' + body + "</code></pre>"
+
+
+#: After these (or at the start) a quote opens; after anything else it closes.
+_OPENS = " \t\n([{-\u2014\u2013/"
+
+
+def smart(c: str, before: str) -> str:
+    """A straight quote in prose as the curly one (code keeps its own)."""
+    opening = not before or before in _OPENS
+    if c == "'":
+        return "\u2018" if opening else "\u2019"
+    if c == '"':
+        return "\u201c" if opening else "\u201d"
+    return c
+
+
+def smarten(text: str) -> str:
+    """Plain text (a description, a reason) with curly quotes, for prose."""
+    return "".join(smart(c, text[i - 1] if i else "") for i, c in enumerate(text))
 
 
 def inline(text: str, link: Optional[LinkFn] = None) -> str:
-    """One line of inline Markdown to HTML; the text is escaped first."""
+    """One line of inline Markdown to HTML; the text is escaped first.
+    Quotes outside code become curly ones (`smart`)."""
     link = link or (lambda url: url)
     out: List[str] = []
     i = 0
@@ -161,6 +193,8 @@ def inline(text: str, link: Optional[LinkFn] = None) -> str:
                 out.append(f'<a href="{url}">{url}</a>')
                 i += m.end()
                 continue
+        if c in "'\"":
+            c = smart(c, text[i - 1] if i else "")
         out.append(html.escape(c))
         i += 1
     return "".join(out)
@@ -215,6 +249,13 @@ def figure(alt: str, src: str, caption: str, image: Optional[ImageFn], link: Opt
     return f'<figure class="shot">{img}{cap}</figure>'
 
 
+def table_open(head: List[str]) -> str:
+    """A table's scroll box: it can scroll sideways on a phone, so it takes
+    focus, and its name is its columns."""
+    names = ", ".join(re.sub(r"[`*]", "", h) for h in head if h.strip())
+    return f'<div class="table" tabindex="0" role="region" aria-label="{html.escape("Table: " + names, quote=True)}">'
+
+
 _COMMAND = re.compile(r"^(\S.*?)(?:\s{2,}(.*))?$")
 
 
@@ -227,8 +268,19 @@ def commands(body: List[str]) -> str:
         if not m:
             continue
         cmd, what = m.group(1), m.group(2) or ""
-        rows.append(f"<div><dt><code>{html.escape(cmd)}</code></dt><dd>{html.escape(what)}</dd></div>")
+        rows.append(f"<div><dt><code>{html.escape(cmd)}</code></dt><dd>{html.escape(smarten(what))}</dd></div>")
     return '<dl class="commands">' + "".join(rows) + "</dl>"
+
+
+def align_commands(out: str) -> str:
+    """Gives every commands list on a page one first-column width: that of
+    the page's longest command, in steps of 4ch (docs.css `.w-N`), so the
+    descriptions of two lists start at the same x."""
+    cmds = [len(html.unescape(c)) for c in re.findall(r"<dt><code>(.*?)</code></dt>", out)]
+    if not cmds:
+        return out
+    width = min(48, max(12, -(-max(cmds) // 4) * 4))
+    return out.replace('<dl class="commands">', f'<dl class="commands w-{width}">')
 
 
 def render(
@@ -326,7 +378,7 @@ def render(
             body_rows = "".join(
                 "<tr>" + "".join(f"<td>{inline(c, link)}</td>" for c in row) + "</tr>" for row in rows
             )
-            out.append(f'<div class="table"><table><thead><tr>{th}</tr></thead><tbody>{body_rows}</tbody></table></div>')
+            out.append(table_open(head) + f"<table><thead><tr>{th}</tr></thead><tbody>{body_rows}</tbody></table></div>")
             continue
         if stripped.startswith(">"):
             flush()
@@ -356,4 +408,4 @@ def render(
             para.append(line)
             i += 1
     flush()
-    return "\n".join(out), headings
+    return align_commands("\n".join(out)), headings

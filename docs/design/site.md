@@ -147,7 +147,8 @@ of shell commands wraps the same way instead of scrolling.
   that world at 128x42 cells, drawn to PNG with `h7-snap render` and
   cropped to what the caption is about. On phones a frame is never the
   whole window: the chat is 50 columns, cut after the first edit's diff;
-  the approval is 60 columns, the `Bash command` box alone, so all five
+  the approval is 60 columns, the "waiting for you" row and the
+  `Bash command` box under it, so all five
   answers show whole; the threads list is 50 columns, as it is. There
   they run to the screen's edges, on the landing page and in the docs,
   so the text is as large as the width allows.

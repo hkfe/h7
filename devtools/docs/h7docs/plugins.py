@@ -16,7 +16,7 @@ import re
 from pathlib import Path
 from typing import Dict, List
 
-from .markdown import wrapped_pre
+from .markdown import smarten, table_open, wrapped_pre
 from .model import Page, Section
 
 GITHUB = "https://github.com/hkfe/h7"
@@ -36,6 +36,12 @@ PERMISSIONS = {
 
 def esc(value) -> str:
     return html.escape(str(value), quote=True)
+
+
+def prose(value) -> str:
+    """A manifest's text (a description, a reason) in a sentence: escaped,
+    with curly quotes."""
+    return esc(smarten(str(value)))
 
 
 def _strings(value: str) -> List[str]:
@@ -141,7 +147,7 @@ def _list(items: List[str], render=esc) -> str:
 def _table(head: List[str], rows: List[List[str]]) -> str:
     th = "".join(f"<th>{esc(h)}</th>" for h in head)
     body = "".join("<tr>" + "".join(f"<td>{c}</td>" for c in row) + "</tr>" for row in rows)
-    return f'<div class="table"><table><thead><tr>{th}</tr></thead><tbody>{body}</tbody></table></div>'
+    return table_open(head) + f"<table><thead><tr>{th}</tr></thead><tbody>{body}</tbody></table></div>"
 
 
 def permission_note(permissions: List[str], default: bool) -> str:
@@ -202,7 +208,7 @@ def plugin_body(name: str, entry: dict, manifest: Dict[str, object], names: set)
         parts.append(f'<h2 id="permissions">Permissions</h2><p>{permission_note(permissions, entry.get("default"))}</p>')
         reasons = manifest.get("reasons") or {}
         rows = [
-            [f"<code>{esc(p)}</code>", esc(PERMISSIONS.get(p, "")), esc(reasons.get(p, ""))] for p in permissions
+            [f"<code>{esc(p)}</code>", prose(PERMISSIONS.get(p, "")), prose(reasons.get(p, ""))] for p in permissions
         ]
         if any(r[2] for r in rows):
             parts.append(_table(["permission", "what it allows", "the plugin's reason"], rows))
@@ -220,7 +226,7 @@ def plugin_body(name: str, entry: dict, manifest: Dict[str, object], names: set)
             rows = []
             for k, v in value.items():
                 desc = v.get("description", "") if isinstance(v, dict) else v
-                rows.append([f"<code>{esc(k)}</code>", esc(desc)])
+                rows.append([f"<code>{esc(k)}</code>", prose(desc)])
             parts.append(_table(["name", "description"], rows))
         elif isinstance(value, list):
             parts.append(_list([v if isinstance(v, str) else json.dumps(v) for v in value]))
@@ -268,7 +274,7 @@ def load_plugins(root: Path) -> Section:
         )
         mark = ' <span class="tag">default</span>' if entry["default"] else ""
         rows.append(
-            [f'<a href="/docs/plugins/{esc(name)}">{esc(name)}</a>{mark}', esc(entry.get("description", "")), f"<code>{esc(entry.get('version', ''))}</code>"]
+            [f'<a href="/docs/plugins/{esc(name)}">{esc(name)}</a>{mark}', prose(entry.get("description", "")), f"<code>{esc(entry.get('version', ''))}</code>"]
         )
     pages[0].body = (
         "<p>Install one with <code>h7 plugin install &lt;name&gt;</code>, or <code>/plugin install &lt;name&gt;</code> inside H7. "
