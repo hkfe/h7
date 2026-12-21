@@ -13,7 +13,7 @@ DOCS = Path(__file__).resolve().parents[1]
 ROOT = DOCS.parents[1]
 sys.path.insert(0, str(DOCS))
 
-from h7docs import markdown, model, render  # noqa: E402
+from h7docs import chrome, markdown, model, plugins, render  # noqa: E402
 
 
 class MarkdownTest(unittest.TestCase):
@@ -35,9 +35,99 @@ class MarkdownTest(unittest.TestCase):
             '<strong>bold</strong> <em>it</em> <code>a&lt;b</code> <a href="http://e/?a=1&amp;b=2">x</a>',
         )
 
+    def test_long_inline_code_may_wrap(self):
+        self.assertEqual(markdown.inline("`--no-path`"), "<code class=\"nw\">--no-path</code>")
+        self.assertEqual(
+            markdown.inline("`~/.h7/versions/<version>-<commit>/`"),
+            '<code class="long">~/<wbr>.h7/<wbr>versions/<wbr>&lt;version&gt;-&lt;commit&gt;/</code>',
+        )
+
     def test_code_blocks_are_escaped_and_kept_verbatim(self):
         out = self.html("```toml\na = \"<b>\"  # **not bold**\n```")
-        self.assertEqual(out, '<pre><code class="lang-toml">a = &quot;&lt;b&gt;&quot;  # **not bold**</code></pre>')
+        # One line (a command) is marked to wrap rather than scroll.
+        self.assertEqual(
+            out,
+            '<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-toml"><span class="ln">a = &quot;&lt;b&gt;&quot;  # **not bold**</span></code></pre>',
+        )
+
+    def test_shell_blocks_wrap_at_spaces_and_slashes(self):
+        out = self.html("```\ngit clone https://github.com/hkfe/h7.git\ncd h7\n```\n\nrun `~/.h7/bin`")
+        self.assertIn(
+            '<pre class="shell" tabindex="0" aria-label="Commands"><code><span class="ln">git clone https://<wbr>github.com/<wbr>hkfe/<wbr>h7.git</span>\n'
+            '<span class="ln">cd h7</span></code></pre>',
+            out,
+        )
+        self.assertIn('<code class="nw">~/.h7/bin</code>', out)
+        # Code in a language keeps its layout and scrolls.
+        self.assertIn("<pre tabindex=\"0\"><code class=\"lang-toml\">a = 1\nb = 2</code></pre>", self.html("```toml\na = 1\nb = 2\n```"))
+
+    def test_slash_commands_and_short_code_never_split(self):
+        # No break after a leading "/", nor inside "//".
+        self.assertEqual(self.html("`/usage`"), '<p><code class="nw">/usage</code></p>')
+        self.assertNotIn("<wbr>", self.html("type `/plugin install <name>` here"))
+        # Short code with no space stays on one line (no break at "-" either).
+        self.assertEqual(self.html("`--resume`"), '<p><code class="nw">--resume</code></p>')
+        self.assertEqual(self.html("`h7 --resume`"), '<p><code>h7 <span class="nw">--resume</span></code></p>')
+        self.assertIn(
+            '<span class="ln">h7 plugin <span class="nw">reset-defaults</span> x</span>',
+            self.html("```\nh7 plugin reset-defaults x\n```"),
+        )
+        # Long paths and URLs still break after each inner "/".
+        self.assertEqual(
+            self.html("`https://a.com/some/long/path/x`"),
+            "<p><code class=\"long\">https://<wbr>a.com/<wbr>some/<wbr>long/<wbr>path/<wbr>x</code></p>",
+        )
+
+    def test_a_long_host_and_a_file_name(self):
+        # A long host breaks after its dots; a file name never breaks at "-".
+        self.assertIn("https://<wbr>raw.<wbr>githubusercontent.<wbr>com/<wbr>x", self.html("```\ncurl https://raw.githubusercontent.com/x\n```"))
+        self.assertEqual(self.html("`h7-<version>-<target>.zip`"), '<p><code class="nw">h7-&lt;version&gt;-&lt;target&gt;.zip</code></p>')
+
+    def test_prose_quotes_are_curly_and_code_keeps_its_own(self):
+        self.assertEqual(
+            self.html("Claude Code's \"trust\" check, `a = 'b'`"),
+            "<p>Claude Code\u2019s \u201ctrust\u201d check, <code>a = &#x27;b&#x27;</code></p>",
+        )
+
+    def test_command_lists_on_a_page_share_one_width(self):
+        out = self.html("```commands\nh7  a\n```\n\n```commands\n--channel nightly, -Channel nightly  b\n```")
+        self.assertEqual(out.count('<dl class="commands w-36">'), 2)
+
+    def test_a_table_is_named_after_its_heading(self):
+        out = self.html("## The `[keys]` table\n\n| a | `b` |\n| --- | --- |\n| 1 | 2 |")
+        self.assertIn('<section class="table" data-label="The [keys] table"><table><thead>', out)
+        # docs.js names it and makes it focusable only when it scrolls.
+        self.assertNotIn("role=", out)
+        self.assertNotIn("tabindex", out.split("</h2>")[1])
+
+    def test_table_names_on_a_page_are_unique_and_never_empty(self):
+        row = "| a | b |\n| --- | --- |\n| 1 | 2 |\n\n"
+        out = self.html(row + "## Keys\n\n" + row + row + "## Other\n\n" + row + "## Keys\n\n" + row)
+        names = re.findall(r'<section class="table" data-label="([^"]*)">', out)
+        self.assertEqual(names, ["Table", "Keys", "Keys (2)", "Other", "Keys (3)"])
+
+    def test_every_built_page_has_unique_table_names(self):
+        sections = [model.load_guide(ROOT), plugins.load_plugins(ROOT)]
+        out = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, out)
+        render.write_site(out, sections, "1.0.0")
+        pages = list(out.rglob("*.html"))
+        self.assertTrue(pages)
+        for page in pages:
+            text = page.read_text(encoding="utf-8")
+            names = re.findall(r'class="table" data-label="([^"]*)"', text)
+            self.assertTrue(all(n.strip() for n in names), page)
+            self.assertEqual(len(names), len(set(names)), page)
+            self.assertNotIn('role="region"', text, page)
+
+    def test_a_commands_block_is_a_list_of_commands(self):
+        out = self.html("```commands\nh7 stop     stop the <server>\nh7 --resume <id>   continue it\nh7\n```")
+        self.assertEqual(
+            out,
+            '<dl class="commands w-16"><div><dt><code>h7 stop</code></dt><dd>stop the &lt;server&gt;</dd></div>'
+            '<div><dt><code>h7 --resume &lt;id&gt;</code></dt><dd>continue it</dd></div>'
+            "<div><dt><code>h7</code></dt><dd></dd></div></dl>",
+        )
 
     def test_lists(self):
         self.assertEqual(self.html("- a\n- b\n  more"), "<ul><li>a</li><li>b more</li></ul>")
@@ -56,6 +146,15 @@ class MarkdownTest(unittest.TestCase):
         self.assertNotIn("<script>", out)
         self.assertNotIn('"><b>', out)
         self.assertIn("&lt;script&gt;", out)
+
+    def test_indented_code_and_comments(self):
+        out = self.html("<!-- generated -->\nrun:\n\n    h7 plugin check   <dir>\n      more\n\nafter")
+        self.assertEqual(out, "<p>run:</p>\n<pre tabindex=\"0\"><code>h7 plugin check   &lt;dir&gt;\n  more</code></pre>\n<p>after</p>")
+        # A list item's continuation is not code.
+        self.assertEqual(self.html("- a\n    b"), "<ul><li>a b</li></ul>")
+
+    def test_heading_anchors_stay_out_of_the_tab_order(self):
+        self.assertIn('<a class="anchor" href="#x" aria-hidden="true" tabindex="-1">#</a>', self.html("## X"))
 
     def test_links_are_rewritten(self):
         out = markdown.render("[k](keys.md#the-chat)", lambda u: "/docs/guide/keys#the-chat")[0]
@@ -100,7 +199,7 @@ class SiteTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.out = Path(tempfile.mkdtemp())
-        cls.sections = [model.load_guide(ROOT)]
+        cls.sections = [model.load_guide(ROOT), model.load_api(ROOT)]
         cls.written = render.write_site(cls.out, cls.sections, "9.9.9")
 
     @classmethod
@@ -117,13 +216,96 @@ class SiteTest(unittest.TestCase):
         for page in self.sections[0].pages:
             self.assertTrue((self.out / "guide" / f"{page.slug}.html").is_file(), page.slug)
 
-    def test_a_page_has_the_window_the_nav_and_the_version(self):
+    def test_a_page_has_its_section_the_nav_and_the_contents(self):
         text = (self.out / "guide" / "keys.html").read_text(encoding="utf-8")
-        self.assertIn('<header class="titlebar">', text)
-        self.assertIn("docs</a> · Guide · Keys", text)
-        self.assertIn('<span class="ver">v9.9.9</span>', text)
+        self.assertIn('<p class="label">Guide</p><h1>Keys</h1>', text)
         self.assertIn('<a href="/docs/guide/keys" aria-current="page">Keys</a>', text)
-        self.assertIn('href="/docs.css"', text)
+        self.assertIn('<nav class="toc"', text)
+        self.assertIn('<details class="toc-inline">', text)
+        self.assertIn(f'href="/docs.css?v={chrome.version("/docs.css")}"', text)
+        # The page comes before the nav, so a phone shows it first.
+        self.assertLess(text.index('<main id="content"'), text.index('<nav class="side"'))
+        self.assertEqual(text.count("<h1>"), 1)
+        index = (self.out / "index.html").read_text(encoding="utf-8")
+        self.assertIn("H7 docs · v9.9.9", index)
+
+    def test_the_api_reference_is_grouped_and_compact(self):
+        text = (self.out / "api" / "reference.html").read_text(encoding="utf-8")
+        page = next(p for p in self.sections[1].pages if p.slug == "reference")
+        # The contents list the groups: h7, each namespace, Types, Events.
+        groups = [hid for level, hid, _ in page.headings if level == 2]
+        self.assertEqual(groups[0], "h7")
+        self.assertIn("h7-fs", groups)
+        self.assertEqual(groups[-2:], ["types", "events"])
+        toc = text[text.index('<nav class="toc"') :]
+        toc = toc[: toc.index("</nav>")]
+        self.assertEqual(toc.count("<li"), len(groups))
+        self.assertLess(len(groups), 30)
+        # Entries keep their anchors; signatures are plain (no Copy button).
+        self.assertIn('<h3 id="h7-fs-read">', text)
+        self.assertNotRegex(text, r"<pre>")
+        self.assertIn('<pre class="sig">', text)
+        self.assertIn('<dl class="fields">', text)
+        self.assertNotIn("@since", text)
+
+    def test_a_guide_page_shows_screenshots(self):
+        # The guide on master has no screenshots yet, so a page of its own
+        # shows the three that docs/images/guide shares with the landing.
+        body = (
+            "```commands\n"
+            "h7             a new chat in this folder\n"
+            "h7 --resume    pick a chat\n"
+            "```\n\n"
+            "## A chat\n\n"
+            '![A chat after one turn](../images/guide/chat.png "A chat.")\n\n'
+            "## An approval\n\n"
+            '![A subagent asks](../images/guide/approval.png "An approval.")\n\n'
+            "## Threads\n\n"
+            '![The threads list](../images/guide/threads.png "The threads list.")\n'
+        )
+        page = model.Page("guide", "shots", "Shots", 1, body, source=ROOT / "docs" / "guide" / "shots.md")
+        out = Path(tempfile.mkdtemp())
+        try:
+            render.write_site(out, [model.Section("guide", "Guide", [page])], "9.9.9")
+            text = (out / "guide" / "shots.html").read_text(encoding="utf-8")
+        finally:
+            shutil.rmtree(out)
+        self.assertEqual(text.count('<figure class="shot">'), 3)
+        self.assertNotIn("scroll", text)
+        # The landing's frames, with a narrower one of their own for phones.
+        self.assertIn('<source srcset="/img/landing/approval.webp" type="image/webp">', text)
+        self.assertIn(
+            '<source media="(max-width: 719px)" srcset="/img/landing/chat-phone.webp" type="image/webp" width="474" height="385">',
+            text,
+        )
+        self.assertRegex(text, r'<img src="/img/landing/threads.png" alt="[^"]+" width="1176" height="138"')
+        self.assertIn('<dl class="commands w-', text)
+        # No contents column for the frames to pass over: they fold above.
+        self.assertIn('<div class="docs-layout framed">', text)
+        self.assertNotIn('<nav class="toc"', text)
+        self.assertIn('<details class="toc-inline">', text)
+
+    def test_the_plugin_api_pages(self):
+        api = self.sections[1]
+        self.assertEqual([p.slug for p in api.pages], ["core-and-plugins", "manifest", "reference", "contract"])
+        manifest = (self.out / "api" / "manifest.html").read_text(encoding="utf-8")
+        self.assertIn("<h1>Plugin manifest (<code>plugin.toml</code>)</h1>", manifest)
+        self.assertIn('href="/docs/api/contract"', manifest)
+        self.assertIn('href="https://github.com/hkfe/h7/blob/staging/qa/fixtures/manifest/README.md"', manifest)
+        self.assertIn("h7 plugin check [folder...]", manifest)
+        reference = (self.out / "api" / "reference.html").read_text(encoding="utf-8")
+        self.assertNotIn("Generated by", reference)
+        self.assertIn("/edit/staging/server/h7-lua/types/h7.d.luau", reference)
+        self.assertIn("Edit the source on GitHub", reference)
+
+    def test_previous_next_and_edit_links(self):
+        text = (self.out / "guide" / "first-thread.html").read_text(encoding="utf-8")
+        self.assertIn('<a class="prev" href="/docs/guide/install" rel="prev">', text)
+        self.assertIn('<a class="next" href="/docs/guide/keys" rel="next">', text)
+        self.assertIn('href="https://github.com/hkfe/h7/edit/staging/docs/guide/first-thread.md">Edit this page on GitHub', text)
+        # The guide runs on into the plugin API.
+        last = (self.out / "guide" / "troubleshooting.html").read_text(encoding="utf-8")
+        self.assertIn('<link rel="next" href="/docs/api/core-and-plugins">', last)
 
     def test_links_between_pages_use_the_site_urls(self):
         text = (self.out / "guide" / "install.html").read_text(encoding="utf-8")
@@ -142,13 +324,14 @@ class SiteTest(unittest.TestCase):
         import json
 
         entries = json.loads((self.out / "search.json").read_text(encoding="utf-8"))
-        self.assertEqual(len(entries), len(self.sections[0].pages))
+        self.assertEqual(len(entries), sum(len(s.pages) for s in self.sections))
         for entry in entries:
             self.assertEqual(set(entry), {"t", "u", "s", "h", "x"})
             self.assertTrue(entry["u"].startswith("/docs/"))
             for pair in entry["h"]:
                 self.assertEqual(len(pair), 2)
-            self.assertNotRegex(entry["x"], r"<(?:a|p|h[1-4]|code|li|ul|pre|div|table|td|th)[ >]")
+            if entry["s"] == "Guide":  # the plugin API's text names `<code>` itself
+                self.assertNotRegex(entry["x"], r"<(?:a|p|h[1-4]|code|li|ul|pre|div|table|td|th)[ >]")
         keys = next(e for e in entries if e["u"] == "/docs/guide/keys")
         self.assertIn(["the-input", "The input"], keys["h"])
         self.assertIn("Shift+Enter", keys["x"])
@@ -160,12 +343,94 @@ class SiteTest(unittest.TestCase):
         self.assertIn('<link rel="next" href="/docs/guide/keys">', text)
         first = (self.out / "guide" / "install.html").read_text(encoding="utf-8")
         self.assertNotIn('rel="prev"', first)
-        self.assertIn('<script src="/docs.js" defer></script>', first)
+        self.assertIn(f'<script src="/docs.js?v={chrome.version("/docs.js")}" defer></script>', first)
 
     def test_no_box_drawing_glyphs(self):
         for path in self.written:
             text = path.read_text(encoding="utf-8")
             self.assertIsNone(re.search("[\u2500-\u257f]", text), path)
+
+
+class PluginsTest(unittest.TestCase):
+    def manifest(self, text):
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder)
+        path = folder / "plugin.toml"
+        path.write_text(text, encoding="utf-8")
+        return plugins.read_manifest(path)
+
+    def test_schema_2_permissions_table(self):
+        found = self.manifest(
+            'schema = 2\nname = "x"\n[h7]\nmin = "0.3.0"\n[permissions]\n'
+            'presence = "shows what you do"\nmodel = true\nbypass = false\n'
+            'run = { programs = ["gh", "git"], why = "reads the branch" }\n[settings.a]\ntype = "bool"\n'
+        )
+        self.assertEqual(found["name"], "x")
+        self.assertEqual(found["permissions"], ["presence", "model", "run"])
+        self.assertEqual(found["reasons"], {"presence": "shows what you do", "run": "reads the branch"})
+        self.assertEqual(found["run"], ["gh", "git"])
+        self.assertNotIn("min", found)
+
+    def test_every_registry_plugin_with_permissions_shows_them(self):
+        section = plugins.load_plugins(ROOT)
+        for page in section.pages[1:]:
+            manifest = plugins.read_manifest(ROOT / "plugin-registry" / page.slug / "plugin.toml")
+            if manifest.get("permissions"):
+                self.assertIn('id="permissions"', page.body, page.slug)
+                for name in manifest["permissions"]:
+                    self.assertIn(f"<code>{name}</code>", page.body, page.slug)
+
+
+class ChromeTest(unittest.TestCase):
+    """The shared header and footer (h7docs/chrome.py, docs/design/site.md)."""
+
+    STATIC = ["index.html", "design/specimen.html"]
+
+    def test_static_pages_hold_the_current_header_and_footer(self):
+        for name in self.STATIC:
+            text = (ROOT / "site" / name).read_text(encoding="utf-8")
+            self.assertEqual(len(chrome.BLOCK.findall(text)), 2, name)
+            self.assertEqual(chrome.fill(text), text, f"site/{name}: run python devtools/docs/h7docs/chrome.py site/{name}")
+
+    def test_filling_is_idempotent_and_marks_the_current_page(self):
+        page = "<!-- site-header current=docs -->\n<!-- /site-header -->\n<!-- site-footer -->\n<!-- /site-footer -->"
+        once = chrome.fill(page)
+        self.assertEqual(chrome.fill(once), once)
+        self.assertIn('<a href="/docs" aria-current="page">Docs</a>', once)
+        self.assertIn('<header class="site-header">', once)
+        self.assertIn('<footer class="site-footer">', once)
+
+    def test_docs_pages_use_it(self):
+        out = Path(tempfile.mkdtemp())
+        try:
+            render.write_site(out, [model.load_guide(ROOT)], "9.9.9")
+            text = (out / "guide" / "keys.html").read_text(encoding="utf-8")
+            self.assertIn(chrome.header("docs"), text)
+            self.assertIn("Edit this page on GitHub", text)
+            self.assertEqual(text.count('class="skip"'), 1)
+        finally:
+            shutil.rmtree(out)
+
+    def test_every_page_loads_the_base_stylesheet_first(self):
+        for name in self.STATIC:
+            text = (ROOT / "site" / name).read_text(encoding="utf-8")
+            sheets = re.findall(r'<link rel="stylesheet" href="([^"]+)"', text)
+            # A ?v= query (cache busting) is allowed.
+            self.assertEqual(sheets[0].split("?")[0], "/style.css", name)
+
+    def test_every_stylesheet_and_script_link_has_the_files_hash(self):
+        # vercel.json caches CSS and JS for a day, HTML not at all: a page
+        # must name the version of the files it was written against.
+        self.assertRegex(chrome.version("/style.css"), r"^[0-9a-f]{10}$")
+        for name in self.STATIC:
+            text = (ROOT / "site" / name).read_text(encoding="utf-8")
+            links = re.findall(r'(?:href|src)="(/[^"]+\.(?:css|js)[^"]*)"', text)
+            self.assertTrue(links, name)
+            for url in links:
+                path, _, query = url.partition("?")
+                self.assertEqual(query, f"v={chrome.version(path)}", f"site/{name}: {url}")
+        self.assertEqual(chrome.stamp('<link href="/style.css">'), f'<link href="/style.css?v={chrome.version("/style.css")}">')
+        self.assertEqual(chrome.stamp('<script src="/nope.js">'), '<script src="/nope.js">')
 
 
 def luminance(hex_colour):
@@ -184,13 +449,13 @@ class ContrastTest(unittest.TestCase):
     def test_text_tokens_are_readable(self):
         css = (ROOT / "site" / "style.css").read_text(encoding="utf-8")
         tokens = dict(re.findall(r"--([\w-]+):\s*(#[0-9a-fA-F]{6})", css))
-        for text in ["t0", "t1", "t2", "code", "accent"]:
-            for ground in ["bg", "faint"]:
+        for text in ["t0", "t1", "t2", "accent"]:
+            for ground in ["bg", "faint", "raised"]:
                 ratio = contrast(tokens[text], tokens[ground])
                 self.assertGreaterEqual(ratio, 4.5, f"--{text} on --{ground}: {ratio:.2f}:1")
 
     def test_footer_and_docs_text_use_readable_tokens(self):
-        readable = {"t0", "t1", "t2", "code", "accent"}
+        readable = {"t0", "t1", "t2", "accent"}
         for name in ["style.css", "docs.css"]:
             css = (ROOT / "site" / name).read_text(encoding="utf-8")
             for rule in re.findall(r"(footer[^{]*|\.docs[^{]*|\.content[^{]*|\.side[^{]*|\.titlebar[^{]*)\{([^}]*)\}", css):

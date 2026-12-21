@@ -1,0 +1,67 @@
+name: Site deploy
+
+# Deploys h7.adam.lol to Vercel production on every push to master that
+# changes the site (the paths site.yml watches), and on demand. The Vercel
+# project has no Git connection, so this is the only way master reaches
+# production. The `site` environment allows master only and holds
+# VERCEL_TOKEN, VERCEL_ORG_ID and VERCEL_PROJECT_ID (CONTRIBUTING.md,
+# "The docs site").
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - "site/**"
+      - "vercel.json"
+      - "scripts/check-site-links.sh"
+      - "packaging/install/install.*"
+      - ".github/workflows/site.yml"
+      - ".github/workflows/site-deploy.yml"
+      - "scripts/site-build.sh"
+      - "devtools/docs/**"
+      - "docs/guide/**"
+      - "docs/plugins/**"
+      - "plugin-registry/index.json"
+      - "plugin-registry/*/plugin.toml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: site-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: site
+    env:
+      VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+      VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+      VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+    steps:
+      - name: The secrets are set
+        run: |
+          missing=""
+          for name in VERCEL_TOKEN VERCEL_ORG_ID VERCEL_PROJECT_ID; do
+            if [ -z "${!name}" ]; then missing="$missing $name"; fi
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::The site environment is missing:$missing. Add them under Settings, Environments, site."
+            exit 1
+          fi
+      - uses: actions/checkout@v4
+      # The same Python as site.yml; Vercel's own build image has 3.9.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - name: Install the Vercel CLI
+        run: npm i -g vercel@68.0.0
+      - name: Pull the production settings
+        run: vercel pull --yes --environment=production --token "$VERCEL_TOKEN"
+      - name: Build
+        run: vercel build --prod --token "$VERCEL_TOKEN"
+      - name: Deploy to production
+        run: vercel deploy --prebuilt --prod --token "$VERCEL_TOKEN"

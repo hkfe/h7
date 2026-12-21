@@ -11,18 +11,18 @@ H7 needs Claude Code (`claude`) installed and signed in: it runs the real CLI un
 Linux and macOS:
 
 ```
-curl -fsSL https://h7.dev/install.sh | sh
+curl -fsSL https://h7.adam.lol/install.sh | sh
 ```
 
 Windows (PowerShell):
 
 ```
-irm https://h7.dev/install.ps1 | iex
+irm https://h7.adam.lol/install.ps1 | iex
 ```
 
 The script asks for the latest release or a build from source, and for the folder (`~/.h7`). For a release it downloads the archive for your machine and `SHA256SUMS`, refuses an archive whose SHA-256 does not match, installs it as `h7 update` would, and offers to put `~/.h7/bin` on your `PATH`. From source it runs `install.py` (below).
 
-To ask nothing: `sh -s -- --yes`, with the options `--version X`, `--dir PATH`, `--from-source` and `--no-path` (`--help` lists them). On Windows: `& ([scriptblock]::Create((irm https://h7.dev/install.ps1))) -Yes`, with `-Version`, `-Dir`, `-FromSource` and `-NoPath`. With no terminal to ask on, the script takes the defaults. [Read the scripts](https://github.com/hkfe/h7/tree/staging/packaging/install).
+To ask nothing: `sh -s -- --yes`, with the options `--version X`, `--dir PATH`, `--from-source` and `--no-path` (`--help` lists them). On Windows: `& ([scriptblock]::Create((irm https://h7.adam.lol/install.ps1))) -Yes`, with `-Version`, `-Dir`, `-FromSource` and `-NoPath`. With no terminal to ask on, the script takes the defaults. [Read the scripts](https://github.com/hkfe/h7/tree/staging/packaging/install).
 
 ## From a release archive
 

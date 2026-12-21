@@ -118,7 +118,7 @@ hand. The design is
 
 ## The docs site
 
-[h7.dev/docs](https://h7.dev/docs) is built from `docs/guide/*.md` by
+[h7.adam.lol/docs](https://h7.adam.lol/docs) is built from `docs/guide/*.md` by
 `devtools/docs/build.py` (Python 3.9, standard library only) in the
 landing page's look (`site/docs.css`). Each page starts with front
 matter (`title`, optional `order` and `description`); links to another
@@ -135,6 +135,16 @@ and each `plugin.toml`. `site/docs.js` adds search (`/`, over
 `/docs/search.json`) and keys (`[` `]` previous and next page, `g` the
 index, `?` the keys). The link check also checks `#anchors` under
 `/docs`. The output, `site/docs/`, is not committed.
+
+Vercel serves the site from `master` only. The Vercel project has no Git
+connection: `.github/workflows/site-deploy.yml` builds and deploys it to
+production on each push to `master` that touches the site, or by hand
+(*Actions, Site deploy, Run workflow*). It runs in the `site` environment,
+which only `master` may use and which holds three secrets:
+`VERCEL_TOKEN` (a Vercel token for the team), `VERCEL_ORG_ID` and
+`VERCEL_PROJECT_ID` (from `vercel link`, in `.vercel/project.json`). The
+job fails at once if one is missing. Pull requests only build the site
+(`site.yml`); nothing deploys before the merge.
 
 ## Tests
 

@@ -80,13 +80,13 @@ everything Claude does goes through it.
 Linux and macOS:
 
 ```
-curl -fsSL https://h7.dev/install.sh | sh
+curl -fsSL https://h7.adam.lol/install.sh | sh
 ```
 
 Windows (PowerShell):
 
 ```
-irm https://h7.dev/install.ps1 | iex
+irm https://h7.adam.lol/install.ps1 | iex
 ```
 
 The script asks for the latest release or a build from source, and for
@@ -97,7 +97,7 @@ your PATH; from source it runs `install.py` (below). It needs Python 3.9
 or newer either way. To ask nothing: `sh -s -- --yes` (options:
 `--version X`, `--dir PATH`, `--from-source`, `--no-path`; `--help` lists
 them), or on Windows
-`& ([scriptblock]::Create((irm https://h7.dev/install.ps1))) -Yes`
+`& ([scriptblock]::Create((irm https://h7.adam.lol/install.ps1))) -Yes`
 (`-Version`, `-Dir`, `-FromSource`, `-NoPath`). With no terminal to ask
 on, it takes the defaults. The scripts are in
 [`packaging/install/`](packaging/install/).

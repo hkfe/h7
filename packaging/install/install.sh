@@ -1,8 +1,8 @@
 #!/bin/sh
 # Installs H7 on Linux and macOS.
 #
-#   curl -fsSL https://h7.dev/install.sh | sh
-#   curl -fsSL https://h7.dev/install.sh | sh -s -- --yes --dir ~/.h7
+#   curl -fsSL https://h7.adam.lol/install.sh | sh
+#   curl -fsSL https://h7.adam.lol/install.sh | sh -s -- --yes --dir ~/.h7
 #
 # It asks how to install (the latest release, or a build from source) and
 # where (~/.h7), then downloads the release archive for this machine and
@@ -23,9 +23,9 @@ BRANCH=staging
 
 usage() {
     cat <<'EOF'
-Installs H7 (https://h7.dev).
+Installs H7 (https://h7.adam.lol).
 
-  curl -fsSL https://h7.dev/install.sh | sh -s -- [options]
+  curl -fsSL https://h7.adam.lol/install.sh | sh -s -- [options]
 
   --yes            Ask nothing: take the defaults and the options given
   --channel NAME   stable (the latest release; the default), or nightly
@@ -268,7 +268,7 @@ target() {
 
 install_release() {
     case $(uname -s) in
-        MINGW* | MSYS* | CYGWIN*) die "on Windows, install from PowerShell: irm https://h7.dev/install.ps1 | iex" ;;
+        MINGW* | MSYS* | CYGWIN*) die "on Windows, install from PowerShell: irm https://h7.adam.lol/install.ps1 | iex" ;;
     esac
     target=$(target) || die "there is no release build of H7 for $(uname -s) $(uname -m) (builds: Linux x86-64 and arm64 with glibc 2.28 or newer, macOS). Build it from source instead: --from-source"
     if [ "$channel" = nightly ]; then
@@ -366,7 +366,7 @@ put_on_path() {
         return
     fi
     mkdir -p "$(dirname "$rc")"
-    printf '\n# H7 (https://h7.dev)\n%s\n' "$line" >>"$rc"
+    printf '\n# H7 (https://h7.adam.lol)\n%s\n' "$line" >>"$rc"
     say "added $bin to your PATH in $rc; open a new terminal, or run: $line"
 }
 
