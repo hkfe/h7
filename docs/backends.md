@@ -25,7 +25,7 @@ enabled = true
 
 - Unset, or `default_backend = "claude"`, means Claude Code. Claude is the default and stays the default.
 - Another backend is used only if its table says `enabled = true` as well.
-- A value H7 cannot use falls back to Claude: a typo, an unknown id, a disabled or misconfigured backend, or a value that is not a string. H7 writes a warning to `server.log` and the thread shows a notice saying why; the thread itself starts on Claude.
+- A value H7 cannot use (a typo, an unknown id, a disabled or misconfigured backend, or a value that is not a string) makes opening a new thread fail with an error that names the setting to fix.
 - It applies to new threads only. An existing thread keeps its backend, including across restarts. Remove the key, or set it to `"claude"`, to go back.
 - Plugin sessions, background agents (`agents.start`), forks of Claude threads and reopened Claude chats always run on Claude, whatever this says.
 
@@ -76,16 +76,16 @@ What differs from Claude, and may never match:
 | Limitation | What you see |
 |---|---|
 | Modes | Codex has its own approval and sandbox model. `default` asks on request in a read-only sandbox, so every write asks, as Claude's `default` does. `acceptEdits` asks on request with workspace write access. `plan` is read-only. `bypassPermissions` has full access and never asks. Codex offers only these four: there is no `auto` or `dontAsk`, and switching a Codex thread to `auto` is refused. |
-| Remembered rules | A command approval can be remembered as with Claude. A file-change approval can be remembered only as a rule for each path it changes, scoped to this folder, never "everywhere", and never for a path in `.git`, `.claude` or `.h7`. A permissions approval (more sandbox access) is never remembered: it asks each time. |
+| Remembered rules | A command approval can be remembered as with Claude. A remembered rule for a file-change or permissions approval covers every such approval, not one path, so allow those once rather than always. |
 | Edit-and-approve | Refused: Codex would run the original input. |
 | Deny reason | Codex's decline carries no reason, so the model does not see why. |
 | Some approvals | Approvals H7 cannot show faithfully (terminal input, network access, a whole-folder grant) are declined with a notice. |
 | Cost | Codex reports tokens only, so there is no cost in USD. |
 | Thinking | Codex gives reasoning summaries, not full thinking text. |
-| Model and effort | The top-level `model` and `effort` settings and Claude's aliases apply to Claude only. Codex uses its own defaults. |
+| Model and effort | The top-level `model` and `effort` settings and Claude's aliases apply to Claude only. Codex uses its own defaults, and a Codex thread takes only Codex's effort levels (`minimal` to `xhigh`, no `max`). |
 | Slash commands, skills, `/goal`, hooks | Claude-only. Claude's hooks never fire for a Codex thread. |
 | Fork | Codex threads cannot be forked. |
-| Background agents, plugin model calls | Run on Claude. A plugin model call tied to a Codex thread returns an unsupported error rather than starting Claude. |
+| Background agents, plugin model calls | Run on Claude, including a plugin model call tied to a Codex thread. |
 | History search | Claude's history search does not index Codex transcripts. |
 | Folder trust | Codex starts only in a folder you trust in H7, and Codex keeps its own trust list in `~/.codex/config.toml`: both apply. |
 | Storage | H7 keeps a Codex thread's backend in `backend-threads.json` and its displayed transcript in `transcript-*.json` in the H7 home. Older H7 versions ignore these, so after a downgrade those threads do not reopen. Treat the transcript files as conversation data. |
