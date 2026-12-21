@@ -1207,6 +1207,25 @@ impl UserData for LuaSession {
         methods.add_method("send", |lua, this, text: String| {
             drive(lua, this, Drive::Send(text))
         });
+        // A testkit build's stand-in for the v2 `Prompt:Attach` until the
+        // plugin runtime hosts services/prompt.rs: the end-to-end chip
+        // tests attach through it. Not in any release.
+        if h7_core::testkit::ON {
+            methods.add_method(
+                "test_attach_chip",
+                |_, this, (title, body, sticky): (String, String, Option<bool>)| {
+                    let chip = h7_core::NewChip {
+                        plugin: this.owner.name.clone(),
+                        title,
+                        body,
+                        kind: h7_core::ChipKind::Text,
+                        sticky: sticky.unwrap_or(false),
+                    };
+                    (this.session.attach_chip(chip))
+                        .map_err(|e| mlua::Error::runtime(format!("{}: {e}", e.code())))
+                },
+            );
+        }
         methods.add_method("interrupt", |lua, this, ()| {
             drive(lua, this, Drive::Interrupt)
         });

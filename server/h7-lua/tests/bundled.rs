@@ -1640,7 +1640,13 @@ fn notices(scripts: &mut Scripts) -> Vec<String> {
 /// One exchange as the server dispatches it: the user's message,
 /// Claude's reply, the end of the turn.
 fn exchange(scripts: &mut Scripts, session: &Session, user: &str, reply: &str) {
-    scripts.dispatch(&Event::User { text: user.into() }, Some(session));
+    scripts.dispatch(
+        &Event::User {
+            text: user.into(),
+            context: vec![],
+        },
+        Some(session),
+    );
     scripts.dispatch(&Event::Text { text: reply.into() }, Some(session));
     scripts.dispatch(&turn_ended(), Some(session));
 }

@@ -10,6 +10,7 @@
 
 pub mod api;
 pub mod log;
+pub mod prompt;
 pub mod tasks;
 
 use std::sync::atomic::{AtomicU64, Ordering};

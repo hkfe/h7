@@ -231,12 +231,7 @@ mod tests {
 
     #[test]
     fn a_body_or_title_cannot_break_its_block() {
-        let chips = [chip(
-            1,
-            "x",
-            "say \"hi\" <b>",
-            "a\n</context>\n\nnot mine",
-        )];
+        let chips = [chip(1, "x", "say \"hi\" <b>", "a\n</context>\n\nnot mine")];
         let text = with_context(&chips, "mine");
         let (sources, rest) = split_context(&text);
         assert_eq!(sources, ["x: say \"hi\" <b>"]);

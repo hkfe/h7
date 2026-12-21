@@ -556,7 +556,10 @@ fn server_messages() {
         S::Transcript {
             id: 4,
             session_id: "s1".into(),
-            events: vec![Event::User { text: "hi".into() }],
+            events: vec![Event::User {
+                text: "hi".into(),
+                context: vec![],
+            }],
             last: true,
         },
         json!({"type":"transcript","id":4,"session_id":"s1",
@@ -615,7 +618,10 @@ fn events() {
                "mcp_servers":[],"slash_commands":["review"]}),
     );
     check(
-        Event::User { text: "hi".into() },
+        Event::User {
+            text: "hi".into(),
+            context: vec![],
+        },
         json!({"kind":"user","text":"hi"}),
     );
     check(
@@ -1123,7 +1129,10 @@ fn shapes_and_results() {
     check(
         SessionResult {
             session: session.clone(),
-            transcript: vec![Event::User { text: "hi".into() }],
+            transcript: vec![Event::User {
+                text: "hi".into(),
+                context: vec![],
+            }],
             more: false,
             seq: 7,
         },
@@ -1488,6 +1497,63 @@ fn view_messages() {
         size,
         json!({"type":"view.size","id":8,"window":3,"columns":120,"rows":40}),
     );
+}
+
+/// Context chips (`chips`): the list a window shows, the user's remove,
+/// and the sources a user message carries. An older message without
+/// `context` still parses.
+#[test]
+fn chips() {
+    let chip = Chip {
+        id: 3,
+        plugin: "git".into(),
+        title: "PR #212 · 2 failing checks".into(),
+        body: "error: tail".into(),
+        kind: "log".into(),
+        sticky: false,
+    };
+    check(
+        ServerMessage::Chips {
+            session_id: "s1".into(),
+            chips: vec![chip],
+        },
+        json!({"type":"chips","session_id":"s1","chips":[{"id":3,"plugin":"git",
+               "title":"PR #212 · 2 failing checks","body":"error: tail","kind":"log",
+               "sticky":false}]}),
+    );
+    check(
+        ServerMessage::Chips {
+            session_id: "s1".into(),
+            chips: vec![],
+        },
+        json!({"type":"chips","session_id":"s1","chips":[]}),
+    );
+    check(
+        ClientMessage::SessionChipRemove {
+            id: 9,
+            session_id: "s1".into(),
+            chip: 3,
+        },
+        json!({"type":"session.chip_remove","id":9,"session_id":"s1","chip":3}),
+    );
+    assert_eq!(
+        ClientMessage::SessionChipRemove {
+            id: 9,
+            session_id: "s1".into(),
+            chip: 3
+        }
+        .id(),
+        9
+    );
+    let text = "<context source=\"git: x\">\nbody\n</context>\n\nfix it";
+    check(
+        Event::User {
+            text: text.into(),
+            context: vec!["git: x".into()],
+        },
+        json!({"kind":"user","text":text,"context":["git: x"]}),
+    );
+    assert!(caps::ALL.contains(&caps::CHIPS));
 }
 
 #[test]

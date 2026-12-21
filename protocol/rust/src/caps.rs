@@ -54,6 +54,10 @@ pub const UPDATE: &str = "update";
 /// window nor resync a view).
 pub const VIEW: &str = "view";
 
+/// Context chips (design spec 10.4): `chips` messages for the threads
+/// the client is on, and `session.chip_remove`.
+pub const CHIPS: &str = "chips";
+
 /// Every capability this build can grant.
 pub const ALL: &[&str] = &[
     UI_SCREEN,
@@ -69,6 +73,7 @@ pub const ALL: &[&str] = &[
     DEBUG_LOCK,
     UPDATE,
     VIEW,
+    CHIPS,
 ];
 
 /// A set of capabilities from [`ALL`], one bit each.

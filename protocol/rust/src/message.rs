@@ -76,6 +76,15 @@ pub enum ClientMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         attachments: Option<Vec<Attachment>>,
     },
+    /// With `chips`: the user removes context chip `chip` of thread
+    /// `session_id`; the plugin that attached it hears it was dismissed.
+    /// `not_found` if it is gone already (sent, or removed elsewhere).
+    #[serde(rename = "session.chip_remove")]
+    SessionChipRemove {
+        id: u64,
+        session_id: String,
+        chip: u64,
+    },
     #[serde(rename = "session.approve")]
     SessionApprove {
         id: u64,
@@ -265,6 +274,7 @@ impl ClientMessage {
             | ClientMessage::SessionDetach { id, .. }
             | ClientMessage::SessionClose { id, .. }
             | ClientMessage::SessionSend { id, .. }
+            | ClientMessage::SessionChipRemove { id, .. }
             | ClientMessage::SessionApprove { id, .. }
             | ClientMessage::SessionAnswer { id, .. }
             | ClientMessage::SessionInterrupt { id, .. }
@@ -401,6 +411,13 @@ pub enum ServerMessage {
     },
     /// Protocol 7, after `debug.tap`: one thing the server did.
     Tap { record: TapRecord },
+    /// With `chips`: thread `session_id`'s context chips, all of them,
+    /// oldest first. Sent to each window on the thread when they change,
+    /// and after each `session.open` reply, even when there are none.
+    Chips {
+        session_id: String,
+        chips: Vec<Chip>,
+    },
     /// Protocol 8, `view`: view `view` (unique on the connection:
     /// `<plugin>/<name>#w<window>`, as `git/branch#w3`) is
     /// drawn in window `window` (the connection's `hello_ok.conn`), on
@@ -438,6 +455,25 @@ pub enum ServerMessage {
     /// Protocol 8, `view`: view `view` is gone.
     #[serde(rename = "view.unmount")]
     ViewUnmount { view: String },
+}
+
+/// Context a plugin added to a thread's next message (design spec 10.4),
+/// shown as a chip above the composer. On send its body goes before the
+/// message as `<context source="<plugin>: <title>">`, and the chip goes,
+/// unless it is `sticky`.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Chip {
+    /// Unique in the thread.
+    pub id: u64,
+    pub plugin: String,
+    /// One line.
+    pub title: String,
+    /// At most 64 KiB.
+    pub body: String,
+    /// `text`, `diff` or `log`: how the pager shows the body.
+    pub kind: String,
+    pub sticky: bool,
 }
 
 /// What one connection may cost the server (`hello_ok`, protocol 7).

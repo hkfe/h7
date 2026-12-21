@@ -1,5 +1,5 @@
 //! Stand-in for the parts of h7-api (M1.4) these hosts use: `Grant`, the
-//! Json types and the `TasksHost` and `LogHost` traits, with the same
+//! Json types and the `TasksHost`, `LogHost` and `PromptHost` traits, with the same
 //! names and signatures as apigen writes them. Delete this file when
 //! h7-api lands, and import from `h7_api` instead.
 
@@ -89,6 +89,27 @@ pub trait TasksHost: Send + Sync {
 
     /// Server time, Unix milliseconds (the fake clock in tests).
     fn now(&self, lua: &mlua::Lua, grant: &Grant) -> mlua::Result<f64>;
+}
+
+/// What H7 does for `h7:GetService("Prompt")`.
+pub trait PromptHost: Send + Sync {
+    /// A chip above the composer of every window on the thread: its
+    /// handle, or nil and `h7/prompt_full` (8 chips, 64 KiB per body).
+    fn attach(
+        &self,
+        lua: &mlua::Lua,
+        grant: &Grant,
+        session: mlua::Value,
+        block: mlua::Table,
+    ) -> mlua::Result<(mlua::Value, mlua::Value)>;
+
+    /// Every chip on a thread, from every plugin.
+    fn chips(
+        &self,
+        lua: &mlua::Lua,
+        grant: &Grant,
+        session: mlua::Value,
+    ) -> mlua::Result<mlua::Value>;
 }
 
 /// What H7 does for `h7:GetService("Log")`.
