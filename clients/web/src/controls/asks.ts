@@ -1,0 +1,144 @@
+// What the open thread waits on, read from its events: approvals and
+// questions not yet resolved, cancelled or answered here. Pure functions,
+// no DOM: the cards (./cards.tsx) draw what these say.
+//
+// An approval card shows the tool input exactly as the event carries it.
+// `inputParts` lays it out field by field, every key and every value, and
+// `visible` makes characters that would draw as nothing (controls, zero
+// widths, bidi overrides) show as their code, so no part of the input can
+// hide in plain sight.
+
+import type { Agent, ApproveScope, Event, Question } from "../protocol"
+
+export type ApprovalEvent = Extract<Event, { kind: "approval_needed" }>
+export type QuestionEvent = Extract<Event, { kind: "question" }>
+export type Ask = ApprovalEvent | QuestionEvent
+
+/** The asks still waiting, oldest first; `answered` are the ones this page answered already. */
+export function pendingAsks(events: readonly Event[], answered: ReadonlySet<string> = new Set()): Ask[] {
+  const open = new Map<string, Ask>()
+  for (const event of events) {
+    if (event.kind === "approval_needed" || event.kind === "question") open.set(event.request_id, event)
+    else if (event.kind === "approval_resolved" || event.kind === "approval_cancelled") open.delete(event.request_id)
+  }
+  return [...open.values()].filter((ask) => !answered.has(ask.request_id))
+}
+
+/** The agents the thread has seen, by id (who asks, for a subagent's ask). */
+export function agentsOf(events: readonly Event[]): Map<string, Agent> {
+  const agents = new Map<string, Agent>()
+  for (const event of events) if (event.kind === "agent") agents.set(event.agent.id, event.agent)
+  return agents
+}
+
+export type Answer = "allow" | "always" | "deny"
+
+export interface ApprovalOption {
+  label: string
+  answer: Answer
+  scope?: ApproveScope
+}
+
+const WHERE: Record<ApproveScope, string> = { session: "for this chat", folder: "in this folder", global: "everywhere" }
+
+/**
+ * The answers an approval offers, in order (their keys are their numbers):
+ * allow, "always" for each scope the server keeps rules in, deny. A server
+ * that names no scopes keeps the rule for the session.
+ */
+export function approvalOptions(ask: ApprovalEvent): ApprovalOption[] {
+  const scopes = (ask.always_scopes ?? ["session"]).filter((s) => s in WHERE)
+  const always = ask.always
+    ? (["session", "folder", "global"] as const)
+        .filter((s) => scopes.includes(s))
+        .map((scope) => ({ label: `Always allow ${ask.always} ${WHERE[scope]}`, answer: "always" as const, scope }))
+    : []
+  return [{ label: "Allow", answer: "allow" }, ...always, { label: "Deny", answer: "deny" }]
+}
+
+/** What the card's title says the tool wants to do. */
+export function askTitle(tool: string): string {
+  switch (tool) {
+    case "Bash":
+    case "PowerShell":
+      return "Run a command"
+    case "Edit":
+    case "MultiEdit":
+    case "NotebookEdit":
+      return "Edit a file"
+    case "Write":
+      return "Write a file"
+    case "WebFetch":
+      return "Fetch a web page"
+    case "WebSearch":
+      return "Search the web"
+    case "Read":
+      return "Read a file"
+    default:
+      return tool.startsWith("mcp__") ? "Use an MCP tool" : `Use ${tool}`
+  }
+}
+
+/** One field of the input: its key and its value as text (strings as they are, the rest as JSON). */
+export interface InputPart {
+  key: string
+  text: string
+  /** The value is a string (shown as it is) rather than JSON. */
+  raw: boolean
+}
+
+/** The input as JSON, whole, two-space indented; `undefined` input is `null`. */
+export function inputJson(input: unknown): string {
+  return JSON.stringify(input ?? null, null, 2) ?? "null"
+}
+
+/**
+ * The input field by field: an object's every key, in order, with its
+ * whole value; anything else as one part, its JSON. Nothing is left out
+ * or shortened.
+ */
+export function inputParts(input: unknown): InputPart[] {
+  if (input !== null && typeof input === "object" && !Array.isArray(input)) {
+    return Object.entries(input as Record<string, unknown>).map(([key, value]) =>
+      typeof value === "string" ? { key, text: value, raw: true } : { key, text: inputJson(value), raw: false },
+    )
+  }
+  return [{ key: "", text: inputJson(input), raw: false }]
+}
+
+/** Characters that draw as nothing or reorder what follows: C0/C1 controls (not tab or newline), zero widths, bidi controls, BOM. */
+const INVISIBLE = /[\u0000-\u0008\u000b-\u000c\u000e-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb]/
+
+/** A piece of text: as it is, or a character shown as its code (`\u202E`). */
+export type Segment = { text: string; code?: false } | { text: string; code: true }
+
+/** `text` in segments, every invisible character as its own `code` segment. */
+export function visible(text: string): Segment[] {
+  const out: Segment[] = []
+  let run = ""
+  for (const ch of text) {
+    if (INVISIBLE.test(ch)) {
+      if (run) out.push({ text: run })
+      run = ""
+      out.push({ text: `\\u${ch.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}`, code: true })
+    } else run += ch
+  }
+  if (run) out.push({ text: run })
+  return out
+}
+
+/** The answers a question card sends: question text to the chosen labels (or what was typed). */
+export function questionAnswers(questions: readonly Question[], chosen: readonly (readonly number[])[], typed: readonly string[]): Record<string, string> {
+  const answers: Record<string, string> = {}
+  questions.forEach((q, i) => {
+    const labels = (chosen[i] ?? [])
+      .slice()
+      .sort((a, b) => a - b)
+      .map((n) => q.options[n]?.label)
+      .filter((l): l is string => l !== undefined)
+    const other = typed[i]?.trim()
+    if (other) labels.push(other)
+    if (labels.length > 0) answers[q.question] = labels.join(", ")
+  })
+  return answers
+}

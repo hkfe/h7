@@ -1,0 +1,351 @@
+// The approval and question cards above the composer, one at a time,
+// oldest first. An approval card is drawn here from the `approval_needed`
+// event itself and always shows the real tool input, whole: every field,
+// every character (invisible ones by their code), in a box that scrolls
+// when it is long. Nothing folds it away, cuts it or puts something else
+// in its place; no plugin piece, view or style is asked what to show.
+//
+// Keys, while no text field has the focus and no dialog is open: the
+// numbers pick an option, y allows, a always-allows, n and Esc deny. They
+// wait TIMING.guardMs after a card shows, so a key meant for something
+// else does not answer it.
+
+import { createMemo, createSignal, For, Index, type JSX, onCleanup, onMount, Show } from "solid-js"
+
+import type { Decision } from "../protocol"
+import {
+  agentsOf,
+  type ApprovalEvent,
+  type ApprovalOption,
+  approvalOptions,
+  type Ask,
+  askTitle,
+  inputJson,
+  inputParts,
+  pendingAsks,
+  type QuestionEvent,
+  questionAnswers,
+  visible,
+} from "./asks"
+import { type Controls, TIMING } from "./state"
+
+/** Text with its invisible characters shown as their codes. */
+export function Visible(props: { text: string }) {
+  return (
+    <For each={visible(props.text)}>
+      {(seg) => (seg.code ? <span class="ctl-esc" title="An invisible character, shown by its code">{seg.text}</span> : seg.text)}
+    </For>
+  )
+}
+
+/** The tool input, whole: field by field, or as its JSON. */
+export function InputView(props: { input: unknown }) {
+  const [json, setJson] = createSignal(false)
+  const parts = () => inputParts(props.input)
+  return (
+    <div class="ctl-input" data-testid="tool-input">
+      <div class="ctl-input-bar">
+        <span>Tool input</span>
+        <button type="button" class="ctl-link" aria-pressed={json()} onClick={() => setJson(!json())}>
+          {json() ? "Fields" : "JSON"}
+        </button>
+      </div>
+      <div class="ctl-input-body" tabindex="0" aria-label="Tool input">
+        <Show
+          when={!json()}
+          fallback={
+            <pre class="ctl-input-text">
+              <Visible text={inputJson(props.input)} />
+            </pre>
+          }
+        >
+          <Show
+            when={parts().length > 0}
+            fallback={<pre class="ctl-input-text">{"{}"}</pre>}
+          >
+            <dl class="ctl-fields">
+              <For each={parts()}>
+                {(part) => (
+                  <>
+                    <Show when={part.key !== ""}>
+                      <dt>
+                        <Visible text={part.key} />
+                      </dt>
+                    </Show>
+                    <dd>
+                      <pre class="ctl-input-text" classList={{ "ctl-json": !part.raw }}>
+                        <Visible text={part.text} />
+                      </pre>
+                    </dd>
+                  </>
+                )}
+              </For>
+            </dl>
+          </Show>
+        </Show>
+      </div>
+    </div>
+  )
+}
+
+const editable = (el: Element | null) =>
+  !!el && (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement || (el as HTMLElement).isContentEditable)
+
+/** Calls `handler` for keys the card may take: not while typing, not under a dialog, not in the guard time. */
+function useCardKeys(controls: Controls, handler: (e: KeyboardEvent) => boolean) {
+  const shown = Date.now()
+  const listener = (e: KeyboardEvent) => {
+    if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return
+    if (editable(document.activeElement) || controls.settingsOpen() || controls.pick()) return
+    if (Date.now() - shown < TIMING.guardMs) return
+    if (handler(e)) e.preventDefault()
+  }
+  onMount(() => document.addEventListener("keydown", listener))
+  onCleanup(() => document.removeEventListener("keydown", listener))
+}
+
+function Who(props: { agent?: string; controls: Controls }) {
+  const agent = () => {
+    const id = props.agent
+    if (!id) return undefined
+    return agentsOf(props.controls.core.thread()?.events ?? []).get(id)
+  }
+  return (
+    <Show when={props.agent}>
+      <span class="ctl-who">
+        Asked by {agent() ? `agent ${agent()!.n} · ${agent()!.name}` : "a subagent"}
+      </span>
+    </Show>
+  )
+}
+
+function ApprovalCard(props: { ask: ApprovalEvent; controls: Controls; place: string }) {
+  const controls = props.controls
+  const options = () => approvalOptions(props.ask)
+
+  const choose = (option: ApprovalOption) => {
+    const ask = props.ask
+    const core = controls.core
+    const decision: Decision = option.answer
+    const busy = core.thread()?.session.busy ?? false
+    void controls
+      .answer(ask.request_id, (session_id) =>
+        core.request({
+          type: "session.approve",
+          session_id,
+          request_id: ask.request_id,
+          decision,
+          ...(decision === "always" && option.scope && option.scope !== "session" ? { scope: option.scope } : {}),
+          ...(decision === "deny" ? { reason: "The user said no and will say what to do instead." } : {}),
+        }),
+      )
+      .then((sent) => {
+        // As in the TUI: a no to the main agent stops the turn, so the user can say what to do instead.
+        if (sent && decision === "deny" && busy && ask.agent_id === undefined) {
+          const id = core.thread()?.session.session_id
+          if (id) void core.request({ type: "session.interrupt", session_id: id }).catch(() => undefined)
+        }
+      })
+  }
+
+  useCardKeys(controls, (e) => {
+    const list = options()
+    if (/^[1-9]$/.test(e.key)) {
+      const option = list[Number(e.key) - 1]
+      if (option) choose(option)
+      return option !== undefined
+    }
+    const key = e.key.toLowerCase()
+    if (key === "y") return choose(list[0]!), true
+    if (key === "n" || e.key === "Escape") return choose(list[list.length - 1]!), true
+    if (key === "a") {
+      const always = list.find((o) => o.answer === "always")
+      if (always) choose(always)
+      return always !== undefined
+    }
+    return false
+  })
+
+  return (
+    <section class="ctl-card" role="group" aria-label={`Approval: ${askTitle(props.ask.tool)}`} data-request={props.ask.request_id}>
+      <header class="ctl-card-head">
+        <div>
+          <h3 class="ctl-card-title">{askTitle(props.ask.tool)}</h3>
+          <div class="ctl-card-sub">
+            <code class="ctl-tool">{props.ask.tool}</code>
+            <Who agent={props.ask.agent_id} controls={controls} />
+          </div>
+        </div>
+        <span class="ctl-place">{props.place}</span>
+      </header>
+      <Show when={props.ask.cut}>
+        <p class="ctl-cut" role="note">
+          This input was too large to send to the page whole, so it is shortened here. Claude gets the whole input if you allow
+          it.
+        </p>
+      </Show>
+      <InputView input={props.ask.input} />
+      <div class="ctl-actions">
+        <Index each={options()}>
+          {(option, i) => (
+            <button
+              type="button"
+              class="ctl-btn"
+              classList={{ "ctl-primary": i === 0, "ctl-deny": option().answer === "deny" }}
+              onClick={() => choose(option())}
+            >
+              <span>{option().label}</span>
+              <kbd>{i + 1}</kbd>
+            </button>
+          )}
+        </Index>
+      </div>
+    </section>
+  )
+}
+
+function QuestionCard(props: { ask: QuestionEvent; controls: Controls; place: string }) {
+  const controls = props.controls
+  const questions = () => props.ask.questions
+  const [chosen, setChosen] = createSignal<number[][]>(questions().map(() => []))
+  const [typed, setTyped] = createSignal<string[]>(questions().map(() => ""))
+  const answers = createMemo(() => questionAnswers(questions(), chosen(), typed()))
+  const complete = () => questions().every((q) => answers()[q.question] !== undefined)
+
+  const pickOption = (qi: number, oi: number, multi: boolean) => {
+    setChosen((all) =>
+      all.map((c, i) => {
+        if (i !== qi) return c
+        if (!multi) return [oi]
+        return c.includes(oi) ? c.filter((x) => x !== oi) : [...c, oi]
+      }),
+    )
+    // A single choice and no other text: the choice is the answer.
+    if (!multi) setTyped((all) => all.map((t, i) => (i === qi ? "" : t)))
+  }
+
+  const submit = (e?: Event) => {
+    e?.preventDefault()
+    if (!complete()) return
+    const ask = props.ask
+    const given = answers()
+    void controls.answer(ask.request_id, (session_id) =>
+      controls.core.request({ type: "session.answer", session_id, request_id: ask.request_id, answers: given }),
+    )
+  }
+
+  const dismiss = () => {
+    const ask = props.ask
+    void controls.answer(ask.request_id, (session_id) =>
+      controls.core.request({
+        type: "session.approve",
+        session_id,
+        request_id: ask.request_id,
+        decision: "deny",
+        reason: "The user dismissed the questions.",
+      }),
+    )
+  }
+
+  useCardKeys(controls, (e) => {
+    if (e.key === "Escape") return dismiss(), true
+    // One single-choice question: its number answers it.
+    const only = questions().length === 1 ? questions()[0] : undefined
+    if (only && !only.multi_select && /^[1-9]$/.test(e.key) && only.options[Number(e.key) - 1]) {
+      pickOption(0, Number(e.key) - 1, false)
+      submit()
+      return true
+    }
+    return false
+  })
+
+  return (
+    <form class="ctl-card" aria-label="Claude asks" data-request={props.ask.request_id} onSubmit={submit}>
+      <header class="ctl-card-head">
+        <div>
+          <h3 class="ctl-card-title">Claude asks</h3>
+          <div class="ctl-card-sub">
+            <Who agent={props.ask.agent_id} controls={controls} />
+          </div>
+        </div>
+        <span class="ctl-place">{props.place}</span>
+      </header>
+      <Index each={questions()}>
+        {(q, qi) => (
+          <fieldset class="ctl-question">
+            <legend>
+              <Show when={q().header}>
+                <span class="ctl-chip">{q().header}</span>
+              </Show>
+              <span class="ctl-q">{q().question}</span>
+            </legend>
+            <Index each={q().options}>
+              {(option, oi) => (
+                <label class="ctl-option">
+                  <input
+                    type={q().multi_select ? "checkbox" : "radio"}
+                    name={`${props.ask.request_id}-${qi}`}
+                    checked={chosen()[qi]?.includes(oi) ?? false}
+                    onChange={() => pickOption(qi, oi, q().multi_select)}
+                  />
+                  <span>
+                    <span class="ctl-option-label">{option().label}</span>
+                    <Show when={option().description}>
+                      <span class="ctl-option-help">{option().description}</span>
+                    </Show>
+                  </span>
+                </label>
+              )}
+            </Index>
+            <Show when={!props.ask.cut}>
+              <input
+                class="ctl-text"
+                type="text"
+                placeholder="Or type an answer"
+                aria-label={`Other answer to: ${q().question}`}
+                value={typed()[qi] ?? ""}
+                onInput={(e) => {
+                  const value = e.currentTarget.value
+                  setTyped((all) => all.map((t, i) => (i === qi ? value : t)))
+                  if (!q().multi_select && value.trim()) setChosen((all) => all.map((c, i) => (i === qi ? [] : c)))
+                }}
+              />
+            </Show>
+          </fieldset>
+        )}
+      </Index>
+      <div class="ctl-actions">
+        <button type="submit" class="ctl-btn ctl-primary" disabled={!complete()}>
+          Answer
+        </button>
+        <button type="button" class="ctl-btn" onClick={dismiss}>
+          <span>Dismiss</span>
+          <kbd>Esc</kbd>
+        </button>
+      </div>
+    </form>
+  )
+}
+
+/** The asks of the open thread: the oldest one's card, and how many wait. */
+export function Dock(props: { controls: Controls }): JSX.Element {
+  const asks = createMemo<Ask[]>(() => {
+    const thread = props.controls.core.thread()
+    return thread ? pendingAsks(thread.events, props.controls.answered()) : []
+  })
+  const first = () => asks()[0]
+  const place = () => (asks().length > 1 ? `1 of ${asks().length}` : "")
+  return (
+    <Show when={first()} keyed>
+      {(ask) => (
+        <div class="ctl-dock" aria-live="polite">
+          {ask.kind === "approval_needed" ? (
+            <ApprovalCard ask={ask} controls={props.controls} place={place()} />
+          ) : (
+            <QuestionCard ask={ask} controls={props.controls} place={place()} />
+          )}
+        </div>
+      )}
+    </Show>
+  )
+}

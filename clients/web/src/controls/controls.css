@@ -1,14 +1,390 @@
-/* Lane W3's styles. Colours only as var(--h7-...). */
+/* Lane W3's styles. Colours only as var(--h7-...).
+
+   The tool input of an approval card is never clipped, faded, clamped or
+   hidden: its box scrolls (both ways) and its text wraps.
+   test/controls/styles.test.ts holds this file to that. */
+
+/* Buttons and fields */
+
+.ctl-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 12px;
+  border: 1px solid var(--h7-line);
+  border-radius: 8px;
+  background: var(--h7-bg);
+  color: var(--h7-t0);
+  font: inherit;
+  font-size: 14px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.ctl-btn:hover:not(:disabled) {
+  border-color: var(--h7-t4);
+  background: var(--h7-sel-bg);
+}
+
+.ctl-btn:disabled {
+  color: var(--h7-t3);
+  cursor: default;
+}
+
+.ctl-btn.ctl-primary {
+  background: var(--h7-accent);
+  border-color: var(--h7-accent);
+  color: var(--h7-badge-fg);
+  font-weight: 600;
+}
+
+.ctl-btn.ctl-primary:hover:not(:disabled) {
+  background: var(--h7-heading);
+  border-color: var(--h7-heading);
+}
+
+.ctl-btn.ctl-primary:disabled {
+  background: var(--h7-accent-deep);
+  border-color: var(--h7-accent-deep);
+  color: var(--h7-t2);
+}
+
+.ctl-btn.ctl-deny:hover:not(:disabled) {
+  border-color: var(--h7-err-dim);
+  color: var(--h7-err);
+}
+
+.ctl-btn kbd {
+  font-size: 11px;
+  line-height: 1;
+  padding: 3px 5px;
+  border-radius: 4px;
+  background: var(--h7-surface);
+  color: var(--h7-t2);
+}
+
+.ctl-btn.ctl-primary kbd {
+  background: var(--h7-accent-dim);
+  color: var(--h7-badge-fg);
+}
+
+.ctl-link {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--h7-t2);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.ctl-link:hover {
+  color: var(--h7-accent);
+}
+
+.ctl-x {
+  border: 0;
+  background: none;
+  color: var(--h7-t3);
+  font: inherit;
+  font-size: 18px;
+  line-height: 1;
+  padding: 2px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.ctl-x:hover {
+  color: var(--h7-t0);
+  background: var(--h7-sel-bg);
+}
+
+.ctl-text {
+  width: 100%;
+  min-width: 0;
+  padding: 7px 10px;
+  border: 1px solid var(--h7-line);
+  border-radius: 8px;
+  background: var(--h7-bg);
+  color: var(--h7-t0);
+  font: inherit;
+  font-size: 14px;
+}
+
+.ctl-text:focus {
+  border-color: var(--h7-accent-dim);
+  outline: none;
+}
+
+.ctl-mono {
+  font-family: var(--h7-mono);
+  font-size: 13px;
+}
+
+.ctl-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* The dock and its cards */
+
+.ctl-dock {
+  display: flex;
+  flex-direction: column;
+}
+
+.ctl-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin: 0;
+  padding: 16px 18px 18px;
+  border: 1px solid var(--h7-accent-deep);
+  border-radius: 12px;
+  background: var(--h7-surface);
+}
+
+.ctl-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.ctl-card-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--h7-t0);
+}
+
+.ctl-card-sub {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 2px;
+  font-size: 13px;
+  color: var(--h7-t2);
+}
+
+.ctl-tool {
+  color: var(--h7-accent);
+}
+
+.ctl-who {
+  color: var(--h7-agent);
+}
+
+.ctl-place {
+  font-size: 12px;
+  color: var(--h7-t3);
+  white-space: nowrap;
+}
+
+.ctl-cut {
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--h7-del-bg);
+  color: var(--h7-err);
+  font-size: 13px;
+}
+
+/* The tool input: whole, in a box that scrolls. */
+
+.ctl-input {
+  border: 1px solid var(--h7-line);
+  border-radius: 8px;
+  background: var(--h7-bg);
+}
+
+.ctl-input-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--h7-line);
+  font-size: 12px;
+  color: var(--h7-t3);
+}
+
+.ctl-input-body {
+  max-height: min(45vh, 420px);
+  overflow: auto;
+  padding: 10px 12px;
+}
+
+.ctl-fields {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  column-gap: 14px;
+  row-gap: 6px;
+  margin: 0;
+}
+
+.ctl-fields dt {
+  font-family: var(--h7-mono);
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--h7-t3);
+}
+
+.ctl-fields dd {
+  margin: 0;
+  min-width: 0;
+}
+
+.ctl-fields dd:first-child {
+  grid-column: 1 / -1;
+}
+
+.ctl-input-text {
+  margin: 0;
+  font-family: var(--h7-mono);
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--h7-t0);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ctl-input-text.ctl-json {
+  color: var(--h7-tool-text);
+}
+
+.ctl-esc {
+  padding: 0 2px;
+  border-radius: 3px;
+  background: var(--h7-del-bg);
+  color: var(--h7-err);
+}
+
+/* Questions */
+
+.ctl-question {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+
+.ctl-question legend {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 4px;
+  padding: 0;
+}
+
+.ctl-q {
+  color: var(--h7-t0);
+  font-weight: 500;
+}
+
+.ctl-chip {
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--h7-accent-deep);
+  color: var(--h7-accent);
+  font-size: 12px;
+}
+
+.ctl-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.ctl-option:hover {
+  background: var(--h7-sel-bg);
+}
+
+.ctl-option input {
+  margin-top: 4px;
+  accent-color: var(--h7-accent);
+}
+
+.ctl-option-label {
+  display: block;
+  color: var(--h7-t0);
+}
+
+.ctl-option-help {
+  display: block;
+  font-size: 13px;
+  color: var(--h7-t2);
+}
+
+/* Notices */
 
 .ctl-notices {
   position: fixed;
   right: 16px;
   bottom: 16px;
+  z-index: 30;
   display: flex;
   flex-direction: column;
   gap: 8px;
+  width: min(380px, calc(100vw - 32px));
   pointer-events: none;
 }
+
+.ctl-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 10px 10px 14px;
+  border: 1px solid var(--h7-line);
+  border-radius: 10px;
+  background: var(--h7-surface);
+  color: var(--h7-t1);
+  font-size: 14px;
+  pointer-events: auto;
+}
+
+.ctl-notice-mark {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin-top: 7px;
+  border-radius: 50%;
+  background: var(--h7-t2);
+}
+
+.ctl-notice[data-level="warn"] .ctl-notice-mark {
+  background: var(--h7-accent);
+}
+
+.ctl-notice[data-level="error"] {
+  border-color: var(--h7-err-dim);
+}
+
+.ctl-notice[data-level="error"] .ctl-notice-mark {
+  background: var(--h7-err);
+}
+
+.ctl-notice-text {
+  flex: 1;
+  min-width: 0;
+  max-height: 40vh;
+  overflow: auto;
+}
+
+.ctl-notice-text p {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* The sidebar's entry */
 
 .ctl-settings {
   border: 0;
@@ -28,4 +404,282 @@
 
 .ctl-settings:disabled {
   cursor: default;
+}
+
+/* Dialogs */
+
+.ctl-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 10vh 16px 16px;
+}
+
+/* The page under a dialog, dimmed. */
+.ctl-overlay::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--h7-bg);
+  opacity: 0.72;
+}
+
+.ctl-dialog {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: min(460px, 100%);
+  max-height: 80vh;
+  border: 1px solid var(--h7-line);
+  border-radius: 14px;
+  background: var(--h7-surface);
+}
+
+.ctl-dialog.ctl-wide {
+  width: min(600px, 100%);
+}
+
+.ctl-dialog-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 16px 12px 20px;
+  border-bottom: 1px solid var(--h7-line);
+}
+
+.ctl-dialog-head h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--h7-t0);
+}
+
+.ctl-dialog-body {
+  overflow: auto;
+  padding: 4px 20px 20px;
+}
+
+.ctl-section {
+  padding: 16px 0;
+  border-bottom: 1px solid var(--h7-line);
+}
+
+.ctl-section:last-child {
+  border-bottom: 0;
+}
+
+.ctl-section-title {
+  margin: 0 0 10px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--h7-t3);
+}
+
+.ctl-row {
+  display: grid;
+  grid-template-columns: 88px minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  min-height: 36px;
+}
+
+.ctl-row-label {
+  font-size: 13px;
+  color: var(--h7-t2);
+}
+
+.ctl-row-value {
+  min-width: 0;
+  color: var(--h7-t0);
+}
+
+.ctl-inline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ctl-section .ctl-actions {
+  margin-top: 12px;
+}
+
+.ctl-path {
+  overflow-wrap: anywhere;
+}
+
+.ctl-theme-name {
+  font-weight: 600;
+  color: var(--h7-accent);
+}
+
+.ctl-swatches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 10px 0;
+}
+
+.ctl-swatch {
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  border: 1px solid var(--h7-line);
+}
+
+.ctl-help {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--h7-t2);
+}
+
+.ctl-muted {
+  margin: 0;
+  color: var(--h7-t3);
+  font-size: 14px;
+}
+
+.ctl-note {
+  margin: 0 0 12px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--h7-sel-bg);
+  color: var(--h7-t1);
+  font-size: 13px;
+}
+
+.ctl-error {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--h7-err);
+}
+
+.ctl-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ctl-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 10px;
+}
+
+.ctl-list .ctl-help {
+  margin: 0;
+}
+
+.ctl-list-main {
+  color: var(--h7-t0);
+}
+
+.ctl-tag {
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--h7-bg);
+  color: var(--h7-t2);
+  font-size: 12px;
+}
+
+.ctl-tag[data-on="true"] {
+  color: var(--h7-ok);
+}
+
+/* A server form */
+
+.ctl-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-top: 16px;
+}
+
+.ctl-form .ctl-section-title {
+  margin: 0;
+}
+
+.ctl-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ctl-field-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+}
+
+.ctl-field-head label {
+  color: var(--h7-t0);
+  font-size: 14px;
+}
+
+.ctl-field-bad .ctl-text {
+  border-color: var(--h7-err-dim);
+}
+
+.ctl-field input[type="checkbox"] {
+  accent-color: var(--h7-accent);
+  width: 16px;
+  height: 16px;
+}
+
+.ctl-multi {
+  display: flex;
+  flex-direction: column;
+}
+
+.ctl-advanced summary {
+  color: var(--h7-t2);
+  font-size: 13px;
+  cursor: pointer;
+  margin-bottom: 10px;
+}
+
+/* A pick list */
+
+.ctl-picks {
+  margin: 0;
+  padding: 8px;
+  list-style: none;
+  overflow: auto;
+}
+
+.ctl-pick {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 10px;
+  width: 100%;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ctl-pick:hover,
+.ctl-pick:focus-visible {
+  background: var(--h7-sel-bg);
+}
+
+.ctl-pick .ctl-option-help {
+  flex-basis: 100%;
+}
+
+.ctl-pick.ctl-current .ctl-option-label {
+  color: var(--h7-accent);
 }
