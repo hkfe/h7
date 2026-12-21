@@ -115,6 +115,56 @@ fn out_of_memory_through_coroutine_wrap_still_kills_the_vm() {
     assert_eq!(exec(&a, "x = 1").unwrap_err(), Fault::Dead);
 }
 
+#[test]
+fn uncaught_out_of_memory_in_coroutine_wrap_kills_the_vm() {
+    let pool = Pool::new(1);
+    let a = pool.spawn("a", quick()).unwrap();
+    let fault = exec(
+        &a,
+        "coroutine.wrap(function() return string.rep('x', 64 * 1024 * 1024) end)()",
+    )
+    .unwrap_err();
+    assert_eq!(fault, Fault::OutOfMemory);
+    assert_eq!(exec(&a, "x = 1").unwrap_err(), Fault::Dead);
+}
+
+#[test]
+fn debug_info_cannot_reach_the_raw_pcall() {
+    let pool = Pool::new(1);
+    let a = pool.spawn("a", quick()).unwrap();
+    // With `debug`, the guarded `pcall` calls the raw one at level 2, and
+    // the raw one would swallow out-of-memory.
+    let fault = exec(
+        &a,
+        "local raw = pcall
+         pcall(function() raw = debug.info(2, 'f') end)
+         raw(function() local t = {} for i = 1, 1e9 do t[i] = string.rep('x', 1024) .. i end end)
+         survived = true",
+    )
+    .unwrap_err();
+    assert_eq!(fault, Fault::OutOfMemory);
+    assert_eq!(exec(&a, "x = 1").unwrap_err(), Fault::Dead);
+}
+
+#[test]
+fn a_plugin_error_about_memory_is_only_an_error() {
+    let pool = Pool::new(1);
+    let a = pool.spawn("a", quick()).unwrap();
+    for chunk in [
+        "error('not enough memory')",
+        "error('not enough memory', 0)",
+        "pcall(error, 'x: not enough memory') error('not enough memory')",
+        "coroutine.wrap(function() error('not enough memory') end)()",
+    ] {
+        match exec(&a, chunk).unwrap_err() {
+            Fault::Error(text) => assert!(text.contains("not enough memory"), "{chunk}: {text}"),
+            other => panic!("{chunk}: expected an error, got {other:?}"),
+        }
+    }
+    assert!(a.alive().recv().unwrap());
+    assert_eq!(number(&a, "return 3").unwrap(), 3.0);
+}
+
 /// Runs `chunk` with `boom`, a host function that panics, as its argument.
 fn panic_in(vm: &VmHandle, chunk: &'static str) -> Fault {
     vm.run(Entry::Call, move |lua| {
@@ -197,7 +247,7 @@ fn globals_are_per_vm_and_the_base_is_frozen() {
     assert_eq!(
         number(
             &a,
-            "return (getfenv == nil and setfenv == nil and loadstring == nil and require == nil) and 1 or 0"
+            "return (getfenv == nil and setfenv == nil and loadstring == nil and require == nil and debug == nil) and 1 or 0"
         )
         .unwrap(),
         1.0

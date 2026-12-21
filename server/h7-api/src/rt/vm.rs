@@ -3,6 +3,7 @@
 //! budgets. A fault in one entry stops only that entry; out-of-memory or
 //! a panic in host code kills the VM, never its worker.
 
+use std::cell::Cell;
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
@@ -14,44 +15,45 @@ use mlua::{Function, Lua, LuaOptions, StdLib, Table, Value};
 use super::budget::{Budgets, Entry, Gate, check_heap};
 use crate::{Grant, ServiceRegistry};
 
-/// Globals a plugin must not have: they read or replace another
-/// function's environment, or load code outside the plugin loader.
-const REMOVED: [&str; 5] = ["getfenv", "setfenv", "loadstring", "load", "require"];
+// Globals a plugin must not have: they read or replace another
+/// function's environment, load code outside the plugin loader, or (`debug`)
+/// reach the raw `pcall` under the guards.
+const REMOVED: [&str; 6] = [
+    "getfenv",
+    "setfenv",
+    "loadstring",
+    "load",
+    "require",
+    "debug",
+];
 
 /// The error Luau raises when an allocation fails.
 const NO_MEMORY: &str = "not enough memory";
 
-/// `pcall`, `xpcall` and `coroutine.resume`, wrapped: an out-of-memory
-/// they caught is raised again, and a caught overrun stops the entry, so
-/// neither can be swallowed. `coroutine.wrap` puts the file and line in
-/// front of the error, so out-of-memory is matched at the end. The base
-/// `pcall` is mlua's, which raises a host panic again: `resume` hands its
-/// error to it so a panic inside a coroutine is not swallowed either.
+/// `pcall`, `xpcall`, `coroutine.resume` and `coroutine.wrap`, wrapped: an
+/// out-of-memory they caught is raised again as `OOM`, a value only the
+/// guards hold, and a caught overrun stops the entry, so neither can be
+/// swallowed. `is_oom` (Rust) tells a real out-of-memory from a plugin's
+/// error and marks the VM. The base `pcall` is mlua's, which raises a host
+/// panic again: `resume` hands its error to it so a panic inside a
+/// coroutine is not swallowed either.
 const GUARDS: &str = r#"
-local pcall, xpcall, resume, check, NO_MEMORY = ...
-local error, type, sub = error, type, string.sub
+local pcall, xpcall, create, resume, is_oom, check = ...
+local error, rawequal, pack, unpack = error, rawequal, table.pack, table.unpack
+local OOM = {}
 local function no_memory(err)
-    return type(err) == "string" and sub(err, -#NO_MEMORY) == NO_MEMORY
+    return rawequal(err, OOM) or is_oom(err)
 end
 local function pass(ok, ...)
     if not ok then
         if no_memory((...)) then
-            error(NO_MEMORY, 0)
+            error(OOM, 0)
         end
         check()
     end
     return ok, ...
 end
-return function(f, ...)
-    return pass(pcall(f, ...))
-end, function(f, handler, ...)
-    return pass(xpcall(f, function(err)
-        if no_memory(err) then
-            return err
-        end
-        return handler(err)
-    end, ...))
-end, function(co, ...)
+local function guarded_resume(co, ...)
     local function rethrow(ok, ...)
         if not ok then
             pcall(error, (...))
@@ -59,6 +61,25 @@ end, function(co, ...)
         return ok, ...
     end
     return pass(rethrow(resume(co, ...)))
+end
+return function(f, ...)
+    return pass(pcall(f, ...))
+end, function(f, handler, ...)
+    return pass(xpcall(f, function(err)
+        if no_memory(err) then
+            return OOM
+        end
+        return handler(err)
+    end, ...))
+end, guarded_resume, function(f)
+    local co = create(f)
+    return function(...)
+        local out = pack(guarded_resume(co, ...))
+        if not out[1] then
+            error(out[2], 2)
+        end
+        return unpack(out, 2, out.n)
+    end
 end
 "#;
 
@@ -129,6 +150,8 @@ pub struct Vm {
     name: String,
     budgets: Budgets,
     gate: Rc<Gate>,
+    /// Set when a guard caught an out-of-memory.
+    oom: Rc<Cell<bool>>,
     /// `None` once dead.
     lua: Option<Lua>,
 }
@@ -138,12 +161,13 @@ impl Vm {
     pub fn new(name: &str, config: VmConfig) -> Result<Vm, String> {
         let heap = check_heap(config.budgets.heap).map_err(|err| format!("{name}: heap {err}"))?;
         let gate = Rc::new(Gate::default());
+        let oom = Rc::new(Cell::new(false));
         // With panics not caught, mlua's `pcall` and `xpcall` raise a
         // host panic again, so it reaches `run` and kills the VM.
         let options = LuaOptions::new().catch_rust_panics(false);
         let lua =
             Lua::new_with(StdLib::ALL_SAFE, options).map_err(|err| format!("{name}: {err}"))?;
-        base(&lua, &gate, config.services).map_err(|err| format!("{name}: {err}"))?;
+        base(&lua, &gate, &oom, config.services).map_err(|err| format!("{name}: {err}"))?;
         Gate::install(&gate, &lua);
         lua.set_memory_limit(heap)
             .map_err(|err| format!("{name}: {err}"))?;
@@ -151,6 +175,7 @@ impl Vm {
             name: name.to_string(),
             budgets: config.budgets,
             gate,
+            oom,
             lua: Some(lua),
         })
     }
@@ -190,7 +215,7 @@ impl Vm {
                     .unwrap_or_else(|| "a panic".into());
                 Fault::Panic(text)
             }
-            (Ok(Err(err)), _) if out_of_memory(&err) => Fault::OutOfMemory,
+            (Ok(Err(err)), _) if self.oom.get() || out_of_memory(&err) => Fault::OutOfMemory,
             (_, Some(trip)) => Fault::Timeout {
                 budget: trip.budget,
                 file: trip.file,
@@ -218,6 +243,7 @@ impl Vm {
 fn base(
     lua: &Lua,
     gate: &Rc<Gate>,
+    oom: &Rc<Cell<bool>>,
     services: Option<(Arc<ServiceRegistry>, Arc<Grant>)>,
 ) -> mlua::Result<()> {
     let globals = lua.globals();
@@ -229,36 +255,61 @@ fn base(
     for name in REMOVED {
         globals.raw_set(name, Value::Nil)?;
     }
-    guard_catches(lua, gate, &globals)?;
+    guard_catches(lua, gate, oom, &globals)?;
     lua.sandbox(true)
 }
 
-/// Replaces `pcall`, `xpcall` and `coroutine.resume` with [`GUARDS`].
-fn guard_catches(lua: &Lua, gate: &Rc<Gate>, globals: &Table) -> mlua::Result<()> {
+/// Replaces `pcall`, `xpcall`, `coroutine.resume` and `coroutine.wrap`
+/// with [`GUARDS`].
+fn guard_catches(
+    lua: &Lua,
+    gate: &Rc<Gate>,
+    oom: &Rc<Cell<bool>>,
+    globals: &Table,
+) -> mlua::Result<()> {
     let coroutine: Table = globals.raw_get("coroutine")?;
     let gate = Rc::clone(gate);
     let check = lua.create_function(move |lua, ()| gate.check(lua))?;
-    let (pcall, xpcall, resume): (Function, Function, Function) =
+    let oom = Rc::clone(oom);
+    let is_oom = lua.create_function(move |_, err: Value| {
+        let hit = caught_out_of_memory(&err);
+        if hit {
+            oom.set(true);
+        }
+        Ok(hit)
+    })?;
+    let (pcall, xpcall, resume, wrap): (Function, Function, Function, Function) =
         lua.load(GUARDS).set_name("=h7").call((
             globals.raw_get::<Function>("pcall")?,
             globals.raw_get::<Function>("xpcall")?,
+            coroutine.raw_get::<Function>("create")?,
             coroutine.raw_get::<Function>("resume")?,
+            is_oom,
             check,
-            NO_MEMORY,
         ))?;
     globals.raw_set("pcall", pcall)?;
     globals.raw_set("xpcall", xpcall)?;
-    coroutine.raw_set("resume", resume)
+    coroutine.raw_set("resume", resume)?;
+    coroutine.raw_set("wrap", wrap)
 }
 
-/// Whether `err` is an allocation that failed, however it was wrapped.
+/// Whether a caught error value is an allocation that failed. Luau raises
+/// exactly [`NO_MEMORY`]; host code raises a wrapped [`mlua::Error`].
+/// `pcall` drops Luau's error code, so a plugin that catches its own
+/// `error("not enough memory", 0)` kills only its own VM.
+fn caught_out_of_memory(err: &Value) -> bool {
+    match err {
+        Value::String(text) => text.as_bytes() == NO_MEMORY.as_bytes(),
+        Value::Error(err) => out_of_memory(err),
+        _ => false,
+    }
+}
+
+/// Whether `err` is an allocation that failed, however it was wrapped. A
+/// plugin's own error is a `RuntimeError`, whatever its text.
 fn out_of_memory(err: &mlua::Error) -> bool {
     match err {
         mlua::Error::MemoryError(_) => true,
-        // The message's first line: a traceback may follow it.
-        mlua::Error::RuntimeError(text) => {
-            (text.lines().next()).is_some_and(|line| line.trim_end().ends_with(NO_MEMORY))
-        }
         mlua::Error::CallbackError { cause, .. } => out_of_memory(cause),
         mlua::Error::WithContext { cause, .. } => out_of_memory(cause),
         _ => false,
