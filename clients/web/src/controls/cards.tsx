@@ -9,7 +9,9 @@
 // numbers pick an option, y allows, a always-allows, n and Esc deny. Keys
 // and the card's buttons wait TIMING.guardMs after a card shows, so a key
 // or a second click meant for the card before it (the next card's Allow
-// lands where the last one was) does not answer it.
+// lands where the last one was) does not answer it. In that time a press on
+// a button does not move the focus to it either, and a held key (its
+// repeats) answers nothing, so neither can answer the next card later.
 
 import { createMemo, createSignal, For, Index, type JSX, onCleanup, onMount, Show } from "solid-js"
 
@@ -116,7 +118,8 @@ function useCardGuard(controls: Controls, card: () => HTMLElement | undefined, h
   const shown = Date.now()
   const ready = () => Date.now() - shown >= TIMING.guardMs
   const listener = (e: KeyboardEvent) => {
-    if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return
+    // A held key repeats: the repeats are for the card it was pressed on, not the ones after it.
+    if (e.repeat || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return
     if (editable(document.activeElement) || controls.settingsOpen() || controls.pick()) return
     if (!ready()) return
     if (handler(e)) e.preventDefault()
@@ -134,6 +137,17 @@ function useCardGuard(controls: Controls, card: () => HTMLElement | undefined, h
     carryFocus = !!el && el.contains(document.activeElement)
   })
   return ready
+}
+
+/**
+ * For a card's container: in the guard time a press on one of its buttons
+ * does not focus it (the second press of a double click meant for the card
+ * before), so Enter or Space later cannot answer this card unread.
+ */
+function holdFocus(ready: () => boolean) {
+  return (e: MouseEvent) => {
+    if (!ready() && e.target instanceof Element && e.target.closest("button")) e.preventDefault()
+  }
 }
 
 function Who(props: { agent?: string; controls: Controls }) {
@@ -201,7 +215,7 @@ function ApprovalCard(props: { ask: ApprovalEvent; controls: Controls; place: st
   })
 
   return (
-    <section ref={el} tabindex="-1" class="ctl-card" role="group" aria-label={`Approval: ${shown(askTitle(props.ask.tool))}`} data-request={props.ask.request_id}>
+    <section ref={el} tabindex="-1" class="ctl-card" role="group" onMouseDown={holdFocus(ready)} aria-label={`Approval: ${shown(askTitle(props.ask.tool))}`} data-request={props.ask.request_id}>
       <header class="ctl-card-head">
         <div>
           <h3 class="ctl-card-title">
@@ -315,6 +329,7 @@ function QuestionCard(props: { ask: QuestionEvent; controls: Controls; place: st
       class="ctl-card"
       aria-label="Claude asks"
       data-request={props.ask.request_id}
+      onMouseDown={holdFocus(ready)}
       onSubmit={(e) => {
         e.preventDefault()
         if (ready()) submit()

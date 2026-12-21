@@ -20,6 +20,28 @@ function shownValue(field: FormField, edits: Record<string, unknown>): unknown {
 const asText = (v: unknown) => (v === null || v === undefined ? "" : typeof v === "string" ? v : String(v))
 const asList = (v: unknown) => (Array.isArray(v) ? v.map(asText) : [])
 
+/**
+ * A text list is edited as its text, one item a line, spaces and blank lines
+ * kept while typing (a path may have a space in it; Enter starts a new line).
+ * It becomes the list only when it is saved.
+ */
+const listText = (v: unknown) => (typeof v === "string" ? v : asList(v).join("\n"))
+const toList = (text: string) =>
+  text
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean)
+
+/** The edits as the server takes them: a text list's text as its items. */
+function saved(fields: FormField[], edits: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...edits }
+  for (const field of fields) {
+    const v = out[field.id]
+    if (field.kind.type === "text_list" && typeof v === "string") out[field.id] = toList(v)
+  }
+  return out
+}
+
 function Field(props: { field: FormField; value: unknown; set: (v: unknown) => void; reset: () => void; form: string }) {
   const id = () => `${props.form}-${props.field.id}`
   const f = () => props.field
@@ -94,9 +116,9 @@ function Field(props: { field: FormField; value: unknown; set: (v: unknown) => v
           <textarea
             id={id()}
             class="ctl-text ctl-mono"
-            rows={Math.min(8, Math.max(2, asList(props.value).length + 1))}
-            value={asList(props.value).join("\n")}
-            onInput={(e) => props.set(e.currentTarget.value.split("\n").map((l) => l.trim()).filter(Boolean))}
+            rows={Math.min(8, Math.max(2, listText(props.value).split("\n").length + 1))}
+            value={listText(props.value)}
+            onInput={(e) => props.set(e.currentTarget.value)}
           />
         )
       case "path":
@@ -187,7 +209,7 @@ export function FormView(props: { controls: Controls; shown: Shown<FormPiece>; o
       aria-label={piece().title || "Settings"}
       onSubmit={(e) => {
         e.preventDefault()
-        if (changed()) void reply({ kind: "save" }, edits())
+        if (changed()) void reply({ kind: "save" }, saved(piece().fields, edits()))
       }}
     >
       <h3 class="ctl-section-title">{piece().title || "Settings"}</h3>

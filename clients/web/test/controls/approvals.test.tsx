@@ -295,7 +295,13 @@ it("a double click on Allow answers one card, not the next one too", async () =>
   allow.focus()
   allow.click()
   expect(card()!.getAttribute("data-request")).toBe("r9")
-  button(card()!, "Allow").click()
+  // The second press: as a browser does, it focuses the button unless the page says no.
+  const second = button(card()!, "Allow")
+  const press = new MouseEvent("mousedown", { bubbles: true, cancelable: true })
+  second.dispatchEvent(press)
+  expect(press.defaultPrevented).toBe(true)
+  if (!press.defaultPrevented) second.focus()
+  second.click()
   button(card()!, "Allow").dispatchEvent(new MouseEvent("dblclick", { bubbles: true }))
   await until(() => sent(app!.mock, "session.approve").length === 1)
   await new Promise((r) => setTimeout(r, 50))
@@ -303,9 +309,34 @@ it("a double click on Allow answers one card, not the next one too", async () =>
   expect(card()!.getAttribute("data-request")).toBe("r9")
   // The focus goes to the new card itself, not to a button on it.
   expect(document.activeElement).toBe(card())
-  // Once the guard time is past, a click answers it.
+  // Once the guard time is past, it is still on the card: Enter or Space there answers nothing.
   await new Promise((r) => setTimeout(r, TIMING.guardMs + 50))
+  expect(document.activeElement).toBe(card())
+  // And a press on a button focuses it again, as it should.
+  const later = new MouseEvent("mousedown", { bubbles: true, cancelable: true })
+  button(card()!, "Allow").dispatchEvent(later)
+  expect(later.defaultPrevented).toBe(false)
   button(card()!, "Allow").click()
+  await until(() => sent(app!.mock, "session.approve").length === 2)
+  expect(sent(app!.mock, "session.approve")[1]).toMatchObject({ request_id: "r9", decision: "allow" })
+})
+
+it("a held key answers one card, not each card after it", async () => {
+  await asking([approval({ command: "a" })])
+  const id = app!.core.thread()!.session.session_id
+  app!.mock.push({ type: "event", session_id: id, seq: 1000, event: approval({ command: "b" }, { request_id: "r9" }) })
+  await until(() => card()!.textContent!.includes("1 of 2"))
+  const repeat = (k: string) => document.dispatchEvent(new KeyboardEvent("keydown", { key: k, repeat: true, bubbles: true, cancelable: true }))
+  // The press answers the first card; its repeats, as the key is held, answer nothing.
+  key("y")
+  await until(() => card()?.getAttribute("data-request") === "r9")
+  repeat("y")
+  repeat("y")
+  await new Promise((r) => setTimeout(r, 50))
+  expect(sent(app!.mock, "session.approve").map((m) => m.request_id)).toEqual(["r1"])
+  expect(card()!.getAttribute("data-request")).toBe("r9")
+  // A new press answers the next one.
+  key("y")
   await until(() => sent(app!.mock, "session.approve").length === 2)
   expect(sent(app!.mock, "session.approve")[1]).toMatchObject({ request_id: "r9", decision: "allow" })
 })

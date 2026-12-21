@@ -214,3 +214,31 @@ it("keeps a minus sign or a decimal point while a number is typed", async () => 
   await until(() => sent(app!.mock, "ui.form.reply").length === 2)
   expect(sent(app.mock, "ui.form.reply")[1]).toMatchObject({ op: { kind: "save" }, values: { fps: 1.5 } })
 })
+
+it("keeps spaces and new lines while a text list is typed, and saves it as its lines", async () => {
+  app = await mount()
+  const form: UiPiece = {
+    kind: "form",
+    key: "settings:dirs",
+    title: "dirs settings",
+    rev: "rev-1",
+    fields: [{ id: "dirs", label: "Folders", kind: { type: "text_list" }, value: ["/home/you"], default: [] }],
+  }
+  app.mock.push({ type: "ui", ui_id: "f1", piece: form })
+  await until(() => dialog()?.querySelector("textarea") != null)
+  const area = () => dialog()!.querySelector<HTMLTextAreaElement>("textarea")!
+  expect(area().value).toBe("/home/you")
+  const type = (value: string) => {
+    area().value = value
+    area().dispatchEvent(new InputEvent("input", { bubbles: true }))
+  }
+  // Each keystroke, as typed: Enter, then a path with a space in it.
+  for (const text of ["/home/you\n", "/home/you\nC:\\Program ", "/home/you\nC:\\Program Files\\Tool "]) {
+    type(text)
+    expect(area().value).toBe(text)
+  }
+  type("/home/you\n\n  C:\\Program Files\\Tool  \n")
+  button(dialog()!, "Save").click()
+  await until(() => sent(app!.mock, "ui.form.reply").length === 1)
+  expect(sent(app.mock, "ui.form.reply")[0]).toMatchObject({ op: { kind: "save" }, values: { dirs: ["/home/you", "C:\\Program Files\\Tool"] } })
+})
