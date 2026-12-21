@@ -15,6 +15,12 @@
 //!   the conflict is kept for `/plugins` ([`Surfaces::conflicts`]).
 //! - A row with a pending approval takes no `replace`: the base row shows
 //!   (§9.5). It may still take `below`, `label` and `gutter`.
+//! - Only going on a thread or off it ([`Surfaces::thread`]) changes the
+//!   thread a window shows. Rows heard as the log changes
+//!   ([`Surfaces::rows`]) are shown only in a window still on their
+//!   thread: they may come after the window moved.
+//! - Decorations on custom rows are refused until the TUI draws them:
+//!   Enter on a custom row calls its own `OnActivate`.
 //!
 //! Row ids: a tool row is its call id and a thinking row its id. User,
 //! assistant and notice rows have no id on the wire, so they are
@@ -62,6 +68,9 @@ pub struct ChatRow {
     pub tool_kind: Option<&'static str>,
     /// For a tool row: an approval or question about it is open.
     pub pending: bool,
+    /// False while a tool row's call runs (the API's `Live`; `Result`
+    /// came once it is true). Other rows are done once they are rows.
+    pub done: bool,
 }
 
 /// The thread a window shows: its id, the log's seq the rows were read
@@ -81,6 +90,14 @@ pub type RowRender = Arc<dyn Fn(u64, &ChatRow) -> Option<Node> + Send + Sync>;
 /// `OnActivate`: Enter in transcript mode on the row, or a click on it,
 /// in a window. It runs outside the manager's lock.
 pub type Activate = Arc<dyn Fn(u64, &ChatRow) + Send + Sync>;
+
+/// A custom row's `OnActivate`, in a window. It runs outside the
+/// manager's lock.
+pub type RowActivate = Arc<dyn Fn(u64) + Send + Sync>;
+
+/// An `OnActivate` to call outside the manager's lock, in a window: the
+/// views it changes are rendered again after it.
+pub(super) type Call = Box<dyn FnOnce(&Surfaces, u64)>;
 
 /// A decoration as a plugin registers it (`UI:Decorate`).
 #[derive(Clone)]
@@ -139,6 +156,9 @@ impl Decoration {
                 ROW_KINDS.join(", ")
             ));
         }
+        if self.rows.iter().any(|k| k == "custom") {
+            return Err("decorations on custom rows are not drawn yet".into());
+        }
         let kinds = self.tool_kinds.iter().flatten();
         if let Some(kind) = kinds
             .into_iter()
@@ -188,6 +208,7 @@ pub struct CustomRow {
     pub session_id: String,
     pub after: Option<String>,
     pub render: Render,
+    pub activate: Option<RowActivate>,
 }
 
 impl std::fmt::Debug for CustomRow {
@@ -225,7 +246,7 @@ pub fn tool_kind(name: &str) -> &'static str {
 
 /// Whether `event` can change a thread's rows: what streams (deltas,
 /// output, usage, statuses) cannot. A turn's end settles an answer cut
-/// short into a row.
+/// short into a row; a tool's result makes its row done.
 pub fn changes_rows(event: &Event) -> bool {
     matches!(
         event,
@@ -233,6 +254,7 @@ pub fn changes_rows(event: &Event) -> bool {
             | Event::Text { .. }
             | Event::Thinking { .. }
             | Event::ToolCall { .. }
+            | Event::ToolResult { .. }
             | Event::Notice { .. }
             | Event::Ended { .. }
             | Event::ApprovalNeeded { .. }
@@ -244,16 +266,33 @@ pub fn changes_rows(event: &Event) -> bool {
 }
 
 /// The rows of a thread's log, in order. The log keeps only the asks
-/// still open, so a tool row an ask in it names is pending.
+/// still open, so a tool row an ask in it names is pending. An ask the
+/// CLI did not tie to a call makes the newest running call of its tool
+/// pending, as the TUI's approval card does.
 pub fn chat_rows(log: &[Arc<Event>]) -> Vec<ChatRow> {
-    let pending: BTreeSet<&str> = (log.iter())
-        .filter_map(|e| match &**e {
-            Event::ApprovalNeeded { tool_use_id, .. } | Event::Question { tool_use_id, .. } => {
-                tool_use_id.as_deref()
+    let mut pending: BTreeSet<&str> = BTreeSet::new();
+    let mut by_name: Vec<&str> = Vec::new();
+    let mut done: BTreeSet<&str> = BTreeSet::new();
+    for event in log {
+        match &**event {
+            Event::ApprovalNeeded {
+                tool_use_id: Some(id),
+                ..
             }
-            _ => None,
-        })
-        .collect();
+            | Event::Question {
+                tool_use_id: Some(id),
+                ..
+            } => {
+                pending.insert(id);
+            }
+            Event::ApprovalNeeded { tool, .. } => by_name.push(tool),
+            Event::Question { .. } => by_name.push(h7_backend::QUESTION_TOOL),
+            Event::ToolResult { id, .. } => {
+                done.insert(id);
+            }
+            _ => {}
+        }
+    }
     let mut rows = Vec::new();
     let mut seen = BTreeSet::new();
     let (mut users, mut answers, mut notices) = (0u64, 0u64, 0u64);
@@ -263,6 +302,7 @@ pub fn chat_rows(log: &[Arc<Event>]) -> Vec<ChatRow> {
         tool: None,
         tool_kind: None,
         pending: false,
+        done: true,
     };
     for event in log {
         let row = match &**event {
@@ -284,6 +324,7 @@ pub fn chat_rows(log: &[Arc<Event>]) -> Vec<ChatRow> {
                 tool: None,
                 tool_kind: None,
                 pending: false,
+                done: true,
             },
             Event::ToolCall { id, name, .. } => ChatRow {
                 id: id.clone(),
@@ -291,12 +332,20 @@ pub fn chat_rows(log: &[Arc<Event>]) -> Vec<ChatRow> {
                 tool: Some(name.clone()),
                 tool_kind: Some(tool_kind(name)),
                 pending: pending.contains(id.as_str()),
+                done: done.contains(id.as_str()),
             },
             _ => continue,
         };
         // A call revised in place is one row.
         if seen.insert(row.id.clone()) {
             rows.push(row);
+        }
+    }
+    for name in by_name {
+        let newest = (rows.iter_mut().rev())
+            .find(|r| r.tool.as_deref() == Some(name) && !r.done && !r.pending);
+        if let Some(row) = newest {
+            row.pending = true;
         }
     }
     rows
@@ -376,12 +425,18 @@ impl Surfaces {
         }
     }
 
-    /// Window `conn_id` shows `thread` now (`None`: no thread). Its rows'
+    /// Window `conn_id` went on `thread` (`None`: off any). Its rows'
     /// decorations and the thread's custom rows are mounted, patched or
     /// unmounted to match. Rows read at an older seq of the same thread
     /// than the window has are dropped: they came late.
     pub fn thread(&self, conn_id: u64, thread: Option<Thread>) {
         let mut inner = self.inner();
+        // Newer rows of the thread heard before this call.
+        let heard = inner.heard.remove(&conn_id);
+        let thread = thread.map(|t| match heard {
+            Some(h) if h.session_id == t.session_id && h.seq > t.seq => h,
+            _ => t,
+        });
         if inner.windows.contains_key(&conn_id) {
             set_thread(&mut inner, conn_id, thread);
         } else if let Some(thread) = thread {
@@ -389,6 +444,35 @@ impl Surfaces {
             inner.early.insert(conn_id, thread);
         } else {
             inner.early.remove(&conn_id);
+        }
+    }
+
+    /// The log of `thread` changed: window `conn_id` gets its rows if it
+    /// is still on it. Rows of a thread it left, or is not on yet, never
+    /// change what it shows: they are kept for a [`Surfaces::thread`] of
+    /// that thread that comes after them.
+    pub fn rows(&self, conn_id: u64, thread: Thread) {
+        let mut inner = self.inner();
+        let session = thread.session_id.as_str();
+        let on = match inner.windows.get(&conn_id) {
+            Some(window) => window.thread.as_ref(),
+            None => inner.early.get(&conn_id),
+        }
+        .is_some_and(|t| t.session_id == session);
+        if !on {
+            let newer = (inner.heard.get(&conn_id))
+                .is_none_or(|h| h.session_id != session || h.seq < thread.seq);
+            if newer {
+                inner.heard.insert(conn_id, thread);
+            }
+        } else if inner.windows.contains_key(&conn_id) {
+            set_thread(&mut inner, conn_id, Some(thread));
+        } else if inner
+            .early
+            .get(&conn_id)
+            .is_some_and(|t| t.seq < thread.seq)
+        {
+            inner.early.insert(conn_id, thread);
         }
     }
 
@@ -426,7 +510,20 @@ impl Surfaces {
         }
     }
 
-    /// The `replace` conflicts seen, as (winner, loser), each
+    /// Renders custom row `of` of thread `session_id` again in every
+    /// window on the thread, after it was activated.
+    fn refresh_row(&self, of: &(String, String), session_id: &str) {
+        let mut inner = self.inner();
+        let key = (of.0.clone(), of.1.clone(), session_id.to_string());
+        let Some(row) = inner.custom_rows.get(&key).cloned() else {
+            return;
+        };
+        for window in inner.windows.values_mut() {
+            show_custom(window, &row);
+        }
+    }
+
+    /// The `replace` conflicts in the windows now, as (winner, loser), each
     /// `<plugin>/<id>`: for `/plugins` (M6).
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn conflicts(&self) -> Vec<(String, String)> {
@@ -441,11 +538,32 @@ pub(super) fn activation(
     window: &Window,
     of: &(String, String),
     row: &str,
-) -> Option<(Activate, ChatRow)> {
+) -> Option<Call> {
     let activate = inner.decorations.get(of)?.activate.clone()?;
     let thread = window.thread.as_ref()?;
     let row = thread.rows.iter().find(|r| r.id == row)?.clone();
-    Some((activate, row))
+    let of = of.clone();
+    Some(Box::new(move |surfaces, conn_id| {
+        activate(conn_id, &row);
+        surfaces.refresh_decoration(&of, &row.id);
+    }))
+}
+
+/// The `OnActivate` of custom row `of` on `window`'s thread, if it has
+/// one.
+pub(super) fn row_activation(
+    inner: &Inner,
+    window: &Window,
+    of: &(String, String),
+) -> Option<Call> {
+    let session_id = window.thread.as_ref()?.session_id.clone();
+    let key = (of.0.clone(), of.1.clone(), session_id.clone());
+    let activate = inner.custom_rows.get(&key)?.activate.clone()?;
+    let of = of.clone();
+    Some(Box::new(move |surfaces, conn_id| {
+        activate(conn_id);
+        surfaces.refresh_row(&of, &session_id);
+    }))
 }
 
 /// Shows window `conn_id` on `thread` (see [`Surfaces::thread`]).
@@ -517,7 +635,7 @@ pub(super) fn set_thread(inner: &mut Inner, conn_id: u64, thread: Option<Thread>
 }
 
 /// Every row of every window's thread shown again: after a decoration
-/// came or went, or the order changed.
+/// came or went, or the order changed. The conflicts are found anew.
 pub(super) fn show_all_rows(inner: &mut Inner) {
     let Inner {
         windows,
@@ -526,6 +644,7 @@ pub(super) fn show_all_rows(inner: &mut Inner) {
         conflicts,
         ..
     } = inner;
+    conflicts.clear();
     for window in windows.values_mut() {
         let Some(thread) = window.thread.clone() else {
             continue;

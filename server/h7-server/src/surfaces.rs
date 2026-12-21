@@ -165,6 +165,9 @@ struct Inner {
     windows: BTreeMap<u64, Window>,
     /// The thread of a window not attached yet (its greeting runs late).
     early: BTreeMap<u64, Thread>,
+    /// Rows of a thread a window was not on when they came: the newest
+    /// ([`Surfaces::rows`]).
+    heard: BTreeMap<u64, Thread>,
     /// The user's order of decorations (`[ui] decorations`).
     order: Vec<String>,
     /// `replace` decorations that lost a row to another: (winner, loser),
@@ -300,6 +303,7 @@ impl Surfaces {
         let mut inner = self.inner();
         inner.windows.remove(&conn_id);
         inner.early.remove(&conn_id);
+        inner.heard.remove(&conn_id);
     }
 
     /// `view.resync`: `answer` is called (the `ok`), then view `view` of
@@ -318,7 +322,8 @@ impl Surfaces {
 
     /// `view.event` `kind` on node `node` of view `view`, sent at `rev`.
     /// A fresh `activate` on a decoration calls its `OnActivate` with
-    /// the row (outside the lock), then renders it again. Anything else
+    /// the row (outside the lock), then renders it again; on a custom row,
+    /// the row's own `OnActivate`. Anything else
     /// fresh is taken and does nothing (a segment never takes the focus);
     /// a stale event says so.
     pub fn event(
@@ -343,14 +348,20 @@ impl Surfaces {
             (What::Decoration(row), EventKind::Activate) => {
                 rows::activation(&inner, window, &shown.of, row)
             }
+            (What::Row, EventKind::Activate) => rows::row_activation(&inner, window, &shown.of),
             _ => None,
         };
         drop(inner);
-        if let Some((activate, row)) = call {
-            activate(conn_id, &row);
-            self.refresh_decoration(&shown_key(view), &row.id);
+        if let Some(call) = call {
+            call(self, conn_id);
         }
         Ok(EventResult::default())
+    }
+
+    /// The user's order of decorations now: for tests.
+    #[cfg(test)]
+    pub(crate) fn order(&self) -> Vec<String> {
+        self.inner().order.clone()
     }
 
     /// The views window `conn_id` has, by id: for tests and `h7 debug`.
@@ -360,13 +371,6 @@ impl Surfaces {
             .map(|w| w.views.keys().cloned().collect())
             .unwrap_or_default()
     }
-}
-
-/// The plugin and id a view id starts with (`<plugin>/<id>#...`).
-fn shown_key(view: &str) -> (String, String) {
-    let (plugin, rest) = view.split_once('/').unwrap_or((view, ""));
-    let id = rest.split_once('#').map_or(rest, |(id, _)| id);
-    (plugin.to_string(), id.to_string())
 }
 
 /// Shows `segment` in `window` as it renders now: mounted, patched or

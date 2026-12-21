@@ -602,7 +602,10 @@ export class Transcript {
     // Item `i`'s rows with its decorations, `columns` wide, then `indent` in.
     const item = (i: number, columns: number, indent: number) => {
       const id = ids?.[i]
-      const decor = id === undefined ? undefined : options.decor?.(id)
+      let decor = id === undefined ? undefined : options.decor?.(id)
+      // A row that waits on the user's approval is never replaced: the server may not know yet.
+      const row = this.items[i]!
+      if (decor?.replace && row.kind === "tool" && options.waiting?.(row.tool) === true) decor = { below: decor.below, label: decor.label, ...(decor.gutter ? { gutter: decor.gutter } : {}) }
       let rows = decor?.replace ? decor.replace(columns) : this.itemRows(i, columns, expanded(i), options)
       if (decor) rows = decorated(rows, decor, columns)
       let mark = decor?.gutter ?? (decor?.replace && options.hints ? REPLACED : undefined)

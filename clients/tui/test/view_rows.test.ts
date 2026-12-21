@@ -178,3 +178,15 @@ test("entry ids count the server's items; targets skip what draws nothing and fo
   const targets = t.targets([{ view: "p/r#w1#r", after: "t2", lines: () => [] }])
   expect(targets).toEqual([{ item: 0 }, { item: 1 }, { item: batchKey(2) }, { custom: "p/r#w1#r" }, { item: 5 }, { item: 6 }, { item: 7 }])
 })
+
+test("a row that waits on an approval is not replaced, even before the server says so", () => {
+  const t = new Transcript()
+  t.apply({ kind: "tool_call", id: "t1", name: "Bash", input: { command: "ls" } })
+  const decor = () => ({ replace: () => [[{ text: "[card]" }]], below: [() => [[{ text: "a note" }]]], label: [] })
+  const drawn = (waiting: boolean) => t.rows(60, { decor, waiting: () => waiting }).lines.map((l) => plain(l)).join("\n")
+  expect(drawn(false)).toContain("[card]")
+  const waits = drawn(true)
+  expect(waits).not.toContain("[card]")
+  expect(waits).toContain("ls")
+  expect(waits).toContain("a note")
+})

@@ -1386,7 +1386,7 @@ impl Hub {
         drop(state);
         drop(transition);
         if let Some(rows) = rows {
-            self.surfaces.set_order(self.decoration_order());
+            self.read_decoration_order();
             self.surfaces.thread(conn.id, Some(rows));
         }
         self.left(left);
@@ -2019,7 +2019,8 @@ impl Hub {
             }
         }
         // The windows on it that draw decorations get its rows, outside
-        // the lock: each drops rows older than it has.
+        // the lock: each drops rows older than it has, or of a thread it
+        // left meanwhile.
         let windows: Vec<u64> = (live.clients.values())
             .filter(|c| crate::surfaces::draws_rows(c))
             .map(|c| c.id)
@@ -2030,21 +2031,24 @@ impl Hub {
         let rows = thread_rows(session_id, live);
         drop(state);
         for conn_id in windows {
-            self.surfaces.thread(conn_id, Some(rows.clone()));
+            self.surfaces.rows(conn_id, rows.clone());
         }
     }
 
-    /// The user's order of decorations: `config.toml [ui] decorations`,
-    /// plugin names or `<plugin>/<id>`.
-    fn decoration_order(&self) -> Vec<String> {
+    /// Gives the surface manager the user's order of decorations:
+    /// `config.toml [ui] decorations`, plugin names or `<plugin>/<id>`.
+    /// Open windows are ranked again if it changed: on attach, and as the
+    /// plugin host sees config.toml change.
+    pub fn read_decoration_order(&self) {
         let list = self.core.setting("ui.decorations");
-        (list
+        let order = (list
             .as_ref()
             .and_then(|v| v.as_array())
             .into_iter()
             .flatten())
         .filter_map(|v| v.as_str().map(str::to_string))
-        .collect()
+        .collect();
+        self.surfaces.set_order(order);
     }
 
     /// True if approval `request_id` of session `session_id` is open and
@@ -3319,5 +3323,18 @@ mod tests {
         assert!(hub.surfaces.views(1).is_empty());
         let events = hub.plugins.client_events.lock().unwrap().clone();
         assert_eq!(events, ["client_joined 1", "client_left 1"]);
+    }
+
+    #[test]
+    fn a_settings_edit_changes_the_decorations_order() {
+        let home = tempfile::tempdir().unwrap();
+        let hub = segment_hub(home.path());
+        let config = home.path().join("h7").join("config.toml");
+        std::fs::write(&config, "[ui]\ndecorations = [\"agents\"]\n").unwrap();
+        hub.read_decoration_order();
+        assert_eq!(hub.surfaces.order(), ["agents"]);
+        std::fs::write(&config, "[ui]\ndecorations = [\"pins/pin\", \"agents\"]\n").unwrap();
+        hub.read_decoration_order();
+        assert_eq!(hub.surfaces.order(), ["pins/pin", "agents"]);
     }
 }

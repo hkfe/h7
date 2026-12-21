@@ -2712,6 +2712,8 @@ impl Host {
         let Some(hub) = self.hub.upgrade() else {
             return;
         };
+        // A settings edit can change the order of decorations.
+        hub.read_decoration_order();
         let gone: Vec<PathBuf> = (self.folders.keys())
             .filter(|folder| {
                 folder_scripts(&self.core, folder).is_none() || !self.core.folder_trusted(folder)

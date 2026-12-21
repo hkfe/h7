@@ -44,6 +44,7 @@ fn tool(id: &str, name: &str, pending: bool) -> ChatRow {
         tool: Some(name.into()),
         tool_kind: Some(tool_kind(name)),
         pending,
+        done: false,
     }
 }
 
@@ -54,6 +55,7 @@ fn user(n: u64) -> ChatRow {
         tool: None,
         tool_kind: None,
         pending: false,
+        done: true,
     }
 }
 
@@ -120,6 +122,95 @@ fn rows_are_read_from_the_log_with_their_ids_and_pending_asks() {
     assert_eq!(rows[2].tool_kind, Some("run"));
     assert_eq!(rows[3].tool_kind, Some("mcp"));
     assert!(changes_rows(&log[2]) && !changes_rows(&log[5]));
+}
+
+fn log_of(events: &[Value]) -> Vec<Arc<Event>> {
+    (events.iter())
+        .map(|v| Arc::new(serde_json::from_value::<Event>(v.clone()).unwrap()))
+        .collect()
+}
+
+#[test]
+fn an_ask_without_a_call_id_makes_the_newest_running_call_of_its_tool_pending() {
+    let log = log_of(&[
+        json!({"kind":"tool_call","id":"t1","name":"Bash","input":{}}),
+        json!({"kind":"tool_call","id":"t2","name":"Bash","input":{}}),
+        json!({"kind":"tool_call","id":"t3","name":"Bash","input":{}}),
+        json!({"kind":"tool_result","id":"t3","output":"","is_error":false}),
+        json!({"kind":"tool_call","id":"q1","name":"AskUserQuestion","input":{}}),
+        json!({"kind":"approval_needed","request_id":"r1","tool":"Bash","input":{}}),
+        json!({"kind":"question","request_id":"r2","questions":[]}),
+    ]);
+    let rows = chat_rows(&log);
+    let pending: Vec<&str> = (rows.iter().filter(|r| r.pending))
+        .map(|r| r.id.as_str())
+        .collect();
+    // t3 is done: the ask is about t2, the newest still running.
+    assert_eq!(pending, ["t2", "q1"]);
+    let done: Vec<&str> = (rows.iter().filter(|r| r.done))
+        .map(|r| r.id.as_str())
+        .collect();
+    assert_eq!(done, ["t3"]);
+}
+
+#[test]
+fn a_tool_result_renders_its_row_again() {
+    let log = log_of(&[
+        json!({"kind":"tool_call","id":"t1","name":"Bash","input":{}}),
+        json!({"kind":"tool_result","id":"t1","output":"","is_error":false}),
+    ]);
+    assert!(changes_rows(&log[1]));
+    let surfaces = Surfaces::new();
+    let mut status = decoration("p", "d", &["tool"], "label", "");
+    status.render = Arc::new(|_, row| Some(text(if row.done { "done" } else { "running" })));
+    surfaces.decorate(status).unwrap();
+    let (conn, mut lines) = window(1);
+    surfaces.attach(&conn);
+    surfaces.thread(1, thread("s", 1, chat_rows(&log[..1])));
+    assert_eq!(lines.take()[0]["tree"]["p"]["text"], "running");
+    surfaces.rows(1, thread("s", 2, chat_rows(&log)).unwrap());
+    let sent = lines.take();
+    assert_eq!(types(&sent), ["view.patch"]);
+    assert_eq!(sent[0]["ops"][0]["node"]["p"]["text"], "done");
+}
+
+#[test]
+fn late_rows_of_a_thread_the_window_left_change_nothing() {
+    let surfaces = Surfaces::new();
+    surfaces
+        .decorate(decoration("p", "d", &["tool"], "below", "x"))
+        .unwrap();
+    let (conn, mut lines) = window(1);
+    surfaces.attach(&conn);
+    surfaces.thread(1, thread("a", 1, vec![tool("t1", "Bash", false)]));
+    surfaces.thread(1, thread("b", 1, vec![tool("t9", "Bash", false)]));
+    lines.take();
+    // Rows of `a` read before the window moved to `b` come now.
+    let late = thread(
+        "a",
+        2,
+        vec![tool("t1", "Bash", false), tool("t2", "Bash", false)],
+    );
+    surfaces.rows(1, late.clone().unwrap());
+    assert!(lines.take().is_empty(), "b's views stay");
+    assert_eq!(surfaces.views(1), ["p/d#w1#d:t9"]);
+    // Off any thread: they mount nothing either.
+    surfaces.thread(1, None);
+    lines.take();
+    surfaces.rows(1, late.unwrap());
+    assert!(lines.take().is_empty());
+    assert!(surfaces.views(1).is_empty());
+    // Rows heard before the window's own move to their thread: the
+    // newer of the two shows.
+    surfaces.rows(1, thread("a", 5, vec![tool("t5", "Bash", false)]).unwrap());
+    surfaces.thread(1, thread("a", 4, vec![tool("t4", "Bash", false)]));
+    assert_eq!(summary(&lines.take()), ["view.mount p/d#w1#d:t5 below"]);
+    // On the thread, newer rows show as before.
+    surfaces.rows(1, thread("a", 6, vec![tool("t6", "Bash", false)]).unwrap());
+    assert_eq!(
+        summary(&lines.take()),
+        ["view.unmount p/d#w1#d:t5 -", "view.mount p/d#w1#d:t6 below"]
+    );
 }
 
 #[test]
@@ -241,6 +332,11 @@ fn one_replace_per_row_by_tier_then_the_users_order_then_name() {
         shown(&surfaces),
         ["abc/alt#w1#d:t1 replace", "zed/big#w1#d:t1 below"]
     );
+    // The conflicts are those of now.
+    assert_eq!(
+        surfaces.conflicts(),
+        [("abc/alt".to_string(), "zed/big".to_string())]
+    );
     lines.take();
     surfaces.set_order(vec!["zed".into()]);
     let sent = lines.take();
@@ -249,6 +345,10 @@ fn one_replace_per_row_by_tier_then_the_users_order_then_name() {
     assert_eq!(
         shown(&surfaces),
         ["abc/alt#w1#d:t1 below", "zed/big#w1#d:t1 replace"]
+    );
+    assert_eq!(
+        surfaces.conflicts(),
+        [("zed/big".to_string(), "abc/alt".to_string())]
     );
 }
 
@@ -346,6 +446,7 @@ fn a_custom_row_shows_in_the_windows_on_its_thread() {
         session_id: "s1".into(),
         after: Some("t1".into()),
         render: Arc::new(|_| Some(text("3 todos"))),
+        activate: None,
     };
     surfaces.insert_row(row.clone()).unwrap();
     let sent = a_lines.take();
@@ -367,6 +468,49 @@ fn a_custom_row_shows_in_the_windows_on_its_thread() {
         ..row
     };
     assert!(surfaces.insert_row(bad).is_err());
+}
+
+#[test]
+fn activate_on_a_custom_row_calls_its_on_activate_and_renders_it_again() {
+    let surfaces = Surfaces::new();
+    let (conn, mut lines) = window(1);
+    surfaces.attach(&conn);
+    surfaces.thread(1, thread("s", 1, vec![]));
+    let n = Arc::new(AtomicUsize::new(0));
+    let (count, bump) = (Arc::clone(&n), Arc::clone(&n));
+    let row = CustomRow {
+        plugin: "todo".into(),
+        id: "list".into(),
+        session_id: "s".into(),
+        after: None,
+        render: Arc::new(move |_| Some(text(&format!("open {}", count.load(Ordering::SeqCst))))),
+        activate: Some(Arc::new(move |window| {
+            assert_eq!(window, 1);
+            bump.fetch_add(1, Ordering::SeqCst);
+        })),
+    };
+    surfaces.insert_row(row.clone()).unwrap();
+    lines.take();
+    let view = "todo/list#w1#r";
+    surfaces
+        .event(1, view, &[], EventKind::Activate, 1)
+        .unwrap();
+    assert_eq!(n.load(Ordering::SeqCst), 1);
+    let sent = lines.take();
+    assert_eq!(types(&sent), ["view.patch"]);
+    assert_eq!(sent[0]["ops"][0]["node"]["p"]["text"], "open 1");
+    // One without OnActivate takes the event and does nothing.
+    surfaces
+        .insert_row(CustomRow {
+            activate: None,
+            ..row
+        })
+        .unwrap();
+    lines.take();
+    surfaces
+        .event(1, view, &[], EventKind::Activate, 2)
+        .unwrap();
+    assert_eq!(n.load(Ordering::SeqCst), 1);
 }
 
 #[test]
@@ -446,7 +590,8 @@ fn a_decoration_out_of_the_rules_is_refused() {
             rows: vec![kind.into()],
             ..ok.clone()
         };
-        surfaces.decorate(d).unwrap();
+        // Not drawn on custom rows yet.
+        assert_eq!(surfaces.decorate(d).is_ok(), kind != "custom", "{kind}");
     }
 }
 
