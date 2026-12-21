@@ -117,6 +117,12 @@ impl Resolver<'_> {
         };
         let (version, build) = (version.clone(), build.clone());
         self.picked.insert(name.into(), version.clone());
+        if self.installed.contains_key(name) {
+            // The installed version is replaced: what it needed no longer holds.
+            for reqs in self.needs.values_mut() {
+                reqs.retain(|(by, _)| by != name);
+            }
+        }
         for (dep, dep_req) in &build.dependencies {
             self.visit(dep, dep_req, name, false, false)?;
         }
@@ -273,6 +279,38 @@ mod tests {
         assert_eq!(
             names(&plan(&i, &installed, &[up], &H7).unwrap()),
             ["lib 1.5.0"]
+        );
+    }
+
+    #[test]
+    fn an_upgraded_dependency_drops_what_its_old_version_needed() {
+        let i = index(&[
+            ("app", "1.0.0", &[("lib", "^1")]),
+            ("app", "2.0.0", &[("lib", "^2")]),
+            ("lib", "1.0.0", &[("util", "^1")]),
+            ("lib", "2.0.0", &[("util", "^2")]),
+            ("util", "1.0.0", &[]),
+            ("util", "2.0.0", &[]),
+        ]);
+        let one = |deps: &[(&str, &str)]| Installed {
+            version: Version::new(1, 0, 0),
+            dependencies: deps
+                .iter()
+                .map(|(d, r)| (d.to_string(), VersionReq::parse(r).unwrap()))
+                .collect(),
+        };
+        let installed = BTreeMap::from([
+            ("app".to_string(), one(&[("lib", "^1")])),
+            ("lib".to_string(), one(&[("util", "^1")])),
+            ("util".to_string(), one(&[])),
+        ]);
+        let up = Want {
+            upgrade: true,
+            ..want("app")
+        };
+        assert_eq!(
+            names(&plan(&i, &installed, &[up], &H7).unwrap()),
+            ["util 2.0.0", "lib 2.0.0", "app 2.0.0"]
         );
     }
 

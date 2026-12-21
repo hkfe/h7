@@ -495,6 +495,9 @@ fn seed_waiting(home: &Path, wait: std::time::Duration) -> io::Result<Report> {
     let _one = h7_core::plugins_lock::exclusive(home, wait)?;
     let (mut lock, note) = read_lock_or_recover(home)?;
     let mut report: Report = note.into_iter().collect();
+    // A plugin change killed part-way is undone first, so a folder it
+    // moved aside is not taken for one the user deleted.
+    report.extend(crate::pkg::engine::place::recover(home, &lock).map_err(io::Error::other)?);
     let mut changed = !lock_path(home).exists();
     let mut failed = None;
     for plugin in DEFAULTS {
@@ -621,6 +624,9 @@ pub fn reset(home: &Path, names: &[String], force: bool) -> io::Result<Report> {
     let _one = h7_core::plugins_lock::exclusive(home, LOCK_WAIT)?;
     let (mut lock, note) = read_lock_or_recover(home)?;
     let mut report: Report = note.into_iter().collect();
+    // A plugin change killed part-way is undone first, so a folder it
+    // moved aside is not taken for one the user deleted.
+    report.extend(crate::pkg::engine::place::recover(home, &lock).map_err(io::Error::other)?);
     // The named ones (all with none), then the defaults the ones brought
     // back need, and so on.
     let mut wanted: Vec<String> = names.to_vec();

@@ -501,7 +501,7 @@ fn check_manifest(pick: &Pick, files: &[(String, Vec<u8>)]) -> Result<(), String
     Ok(())
 }
 
-mod place;
+pub(crate) mod place;
 
 #[cfg(test)]
 mod tests;

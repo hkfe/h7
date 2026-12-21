@@ -677,6 +677,39 @@ fn a_change_killed_inside_a_swap_puts_the_folder_back() {
 }
 
 #[test]
+fn a_default_killed_inside_its_update_is_put_back_by_seeding() {
+    let name = (seed::DEFAULTS.iter())
+        .find(|d| {
+            d.requires.is_empty() && !seed::DEFAULTS.iter().any(|o| o.requires.contains(&d.name))
+        })
+        .unwrap()
+        .name;
+    let mut fake = Fake::new();
+    seed::seed(fake.home.path()).unwrap();
+    let shipped = fake.lock().plugins[name].clone();
+    fake.add(name, "99.0.0", Tier::Official, &[]);
+    let engine = fake.engine();
+    // Killed with the default's folder moved aside and the new one not in.
+    killed_at(name, || engine.update(name, &Job::new(name)));
+    assert!(!fake.folder(name).exists());
+    // The next start puts it back instead of taking it as removed.
+    let report = seed::seed(fake.home.path()).unwrap();
+    assert!(
+        report.iter().any(|l| l.starts_with("h7/txn_recovered")),
+        "{report:?}"
+    );
+    assert!(
+        !report.iter().any(|l| l.contains("stays removed")),
+        "{report:?}"
+    );
+    let lock = fake.lock();
+    assert!(!lock.removed.iter().any(|r| r == name));
+    assert_eq!(lock.plugins[name], shipped);
+    assert_eq!(seed::hash_dir(&fake.folder(name)).unwrap(), shipped.hash);
+    assert!(!fake.home.path().join(".installing").exists());
+}
+
+#[test]
 fn a_change_killed_after_its_lockfile_was_written_is_kept() {
     let mut fake = Fake::new();
     fake.add("a", "1.0.0", Tier::Community, &[]);
