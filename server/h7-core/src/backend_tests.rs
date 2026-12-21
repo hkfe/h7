@@ -715,6 +715,25 @@ fn a_steered_message_goes_into_the_running_turn() {
     assert!(!session.status().busy);
 }
 
+// A slash command steered while the turn waits on an approval is not
+// written into it: it goes first in the queue, and the user is told.
+#[test]
+fn a_steered_slash_command_goes_first_in_the_queue() {
+    let fake = steering();
+    let session = on(&fake, None);
+    let events = session.subscribe();
+    session.send("go").unwrap();
+    let handle = fake.handles()[0].clone();
+    waiting_on_approval(&handle, &events, "r1");
+    session.steer_with("/compact", &[]).unwrap();
+    until(
+        &events,
+        |e| matches!(e, Event::Notice { text } if text.contains("a command never goes")),
+    );
+    assert_eq!(sends(&handle), ["go"]);
+    assert_eq!(queued_texts(&session), ["/compact"]);
+}
+
 // Elsewhere ctrl+enter queues the message first, sent when the turn
 // ends, and says so.
 #[test]

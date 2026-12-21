@@ -585,7 +585,11 @@ impl Session {
             }
             state.not_sending(id)?;
             let steers = state.steers(caps);
-            if steers && state.steerable() {
+            let command = state
+                .queued
+                .get(id, rev)
+                .is_ok_and(|item| slash_command(&item.text));
+            if steers && !command && state.steerable() {
                 let item = state.queued.withdraw(id, rev)?;
                 state.queued.resume();
                 let (text, images) = (item.text.clone(), item.images.clone());
@@ -595,6 +599,10 @@ impl Session {
                 state.queued.move_to(id, rev, 0)?;
                 state.queued.resume();
                 let text = match steers {
+                    _ if command => {
+                        "It goes next: a command never goes into a running turn, so \
+                             it is sent when this turn ends."
+                    }
                     true => {
                         "It goes next: a message goes into a turn only while it waits \
                              on an approval, so it is sent when this turn ends."
@@ -775,12 +783,16 @@ impl Session {
         let steers = {
             let mut state = self.state();
             let steers = state.steers(caps);
-            if steers && state.steerable() && !state.closed() {
+            if steers && !slash_command(text) && state.steerable() && !state.closed() {
                 return state.steer(text, images, None);
             }
             steers
         };
         let why = match steers {
+            _ if slash_command(text) => {
+                "Queued first: a command never goes into a running turn, so it \
+                 is sent when this turn ends."
+            }
             true => {
                 "Queued first: a message goes into a turn only while it waits on \
                  an approval, so it is sent when this turn ends."
@@ -1567,6 +1579,12 @@ fn stored_agents(cwd: &Path, history: &[(Option<u64>, Event)]) -> Agents {
         agents.fold(&ended, at);
     }
     agents
+}
+
+/// A slash command: it starts a turn of its own, so it is never steered
+/// into a running one.
+fn slash_command(text: &str) -> bool {
+    text.trim_start().starts_with('/')
 }
 
 fn now_ms() -> u64 {

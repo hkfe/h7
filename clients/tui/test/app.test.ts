@@ -231,6 +231,18 @@ test("ctrl+enter never answers an approval card: it steers the draft kept under 
   expect(w.app.cards.length).toBe(1)
 })
 
+test("ctrl+enter while editing an approval's input does not allow it", async () => {
+  w = await world()
+  await approval(w)
+  press(w.app, { name: "char", char: "e" })
+  w.advance(GUARD_MS)
+  press(w.app, key("enter", { ctrl: true }))
+  expect(w.app.toastText()).toContain("does not answer an approval")
+  expect(w.app.editing).toBe("r1")
+  await Bun.sleep(20)
+  expect(sent(w, "session.approve")).toEqual([])
+})
+
 test("number keys answer an approval: 1 allows", async () => {
   w = await world()
   await approval(w)
@@ -719,6 +731,18 @@ describe("the approval guard", () => {
     w.app.changed()
     return clock
   }
+
+  test("ctrl+enter steers the kept draft while the guard runs", async () => {
+    const clock = await guarded()
+    clock.t += 100
+    w.app.composer.set("use the docs folder")
+    press(w.app, key("enter", { ctrl: true }))
+    await waitFor(() => sent(w, "session.send").length === 2, "the steered message")
+    const steered = sent(w, "session.send")[1] as Extract<ClientMessage, { type: "session.send" }>
+    expect([steered.text, steered.steer]).toEqual(["use the docs folder", true])
+    expect(sent(w, "session.approve")).toEqual([])
+    expect(w.app.cards.length).toBe(1)
+  })
 
   test("answer keys do nothing for a second after the card shows", async () => {
     const clock = await guarded()

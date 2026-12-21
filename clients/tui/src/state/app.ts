@@ -1624,6 +1624,10 @@ export class App {
     // ctrl+enter is never a card's answer: it steers the draft in the input into the turn the card holds.
     // The card hides the input, but a draft typed before it came is kept and is what goes.
     const steerKey = key.name === "enter" && key.ctrl === true
+    // An approval's edited input is answered with Enter, never steered.
+    if (steerKey && this.editing !== undefined) return this.showToast("ctrl+enter does not answer an approval: press enter to allow it")
+    // The card's guard holds its answer keys; ctrl+enter answers nothing, so it goes through.
+    if (steerKey && card) this.held = false
     if (steerKey && this.editing === undefined && card && this.composer.text().trim().length === 0) {
       return this.showToast("Nothing to steer: type the message before the card comes, or answer it first")
     }

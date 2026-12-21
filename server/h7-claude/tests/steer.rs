@@ -20,7 +20,14 @@ fn steering_is_on_only_for_a_version_a_recorded_fixture_proves() {
         None => {
             assert!(!ClaudeBackend::new("no-such-claude-anywhere").caps().steer);
         }
-        Some(_) => {
+        Some(since) => {
+            for name in ["steer.jsonl", "steer_stop.jsonl"] {
+                assert_eq!(
+                    recorded_version(&read(name)).as_deref(),
+                    Some(since),
+                    "{name} was not recorded with claude {since}"
+                );
+            }
             assert!(
                 proven(&read("steer.jsonl")),
                 "steer.jsonl does not prove steering: one turn's end, the marker in the reply"
@@ -31,4 +38,12 @@ fn steering_is_on_only_for_a_version_a_recorded_fixture_proves() {
             );
         }
     }
+}
+
+/// The `claude_code_version` a fixture's init line records.
+fn recorded_version(fixture: &str) -> Option<String> {
+    fixture.lines().find_map(|line| {
+        let value: serde_json::Value = serde_json::from_str(line).ok()?;
+        Some(value.get("claude_code_version")?.as_str()?.to_owned())
+    })
 }
