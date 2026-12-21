@@ -126,7 +126,11 @@ pub(crate) struct Scheduler {
 /// Puts the scheduler in `lua`'s app data. [`super::Vm::new`] calls it.
 pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
     let park = lua.create_function(|lua, signal: UserDataRef<Signal>| {
-        let scheduler = scheduler(lua)?;
+        // A signal of another VM would park this task where nothing
+        // resumes it.
+        let Some(scheduler) = signal.own(lua)? else {
+            return Err(mlua::Error::runtime("this signal's VM is gone"));
+        };
         let current = scheduler.current.borrow().clone();
         match current {
             Some(task) if task == lua.current_thread() => Ok(Ticket {
@@ -189,7 +193,8 @@ pub struct Signal {
 }
 
 impl Signal {
-    /// A new signal in `lua`.
+    /// A new signal in `lua`. A handler that captures the signal stays
+    /// alive until it is disconnected or the VM is unloaded.
     pub fn new(lua: &Lua) -> mlua::Result<Signal> {
         let scheduler = scheduler(lua)?;
         let state = Rc::new(SignalState::default());
@@ -511,11 +516,25 @@ mod tests {
         let one = lua();
         let other = lua();
         let a = Signal::new(&one).unwrap();
+        let b = Signal::new(&other).unwrap();
         assert!(a.fire(&other, ()).is_err());
+        other.globals().set("a", a.clone()).unwrap();
+        other.globals().set("b", b.clone()).unwrap();
+        other
+            .load("b:Connect(function() a:Wait() end)")
+            .exec()
+            .unwrap();
+        // Waiting on it from the other VM fails and parks nothing.
+        b.fire(&other, ()).unwrap();
+        assert!(step(&other).is_err());
+        assert_eq!(parked(&other), 0);
         drop(one);
-        // Its VM is gone: firing does nothing.
+        // Its VM is gone: firing does nothing, and waiting fails.
         a.fire(&other, ()).unwrap();
         assert_eq!(pending(&other), 0);
+        b.fire(&other, ()).unwrap();
+        assert!(step(&other).is_err());
+        assert_eq!(parked(&other), 0);
     }
 
     #[test]
