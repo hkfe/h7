@@ -257,7 +257,7 @@ export interface PluginPopup {
 }
 
 /** Keys H7 itself uses, which scripts cannot take. */
-const CORE_KEYS = new Set(["ctrl+c", "ctrl+d", "ctrl+r", "ctrl+j", "ctrl+o", "ctrl+v", "alt+v", "ctrl+up", "ctrl+down", "ctrl+home", "ctrl+end"])
+const CORE_KEYS = new Set(["ctrl+c", "ctrl+d", "ctrl+r", "ctrl+j", "ctrl+o", "ctrl+v", "alt+v", "ctrl+w", "ctrl+up", "ctrl+down", "ctrl+home", "ctrl+end"])
 
 /**
  * Keys the cards, the lists and the composer answer to, and any plain
@@ -2934,9 +2934,10 @@ export class App {
     const reachable = !this.pager && this.screens.size === 0 && this.popupOnTop() === undefined && !this.picker && this.editing === undefined
     if (!reachable || this.cards.length > 0 || this.agentShown() !== undefined) return false
     const name = keyName(key)
-    if (chord && name === "q") {
-      const split = chord.before === undefined ? undefined : this.views.get(chord.before)
-      if (split) this.closeSurface(split, "ctrl+w q")
+    // Only a ctrl+w that left a split makes a chord: after one from the chat, q goes to the split it moved to.
+    const left = chord?.before === undefined ? undefined : this.views.get(chord.before)
+    if (left && name === "q") {
+      this.closeSurface(left, "ctrl+w q")
       this.splitFocus = undefined
       this.changed()
       return true
@@ -2954,6 +2955,13 @@ export class App {
       return true
     }
     if (!top) return false
+    // Just come into sight, or being typed at: a reflex Enter or Esc, or the
+    // rest of a sentence, waits out the guard. Typing restarts it.
+    if (covers && this.held && !ctrlC) {
+      const typing = (key.name === "char" && !key.ctrl && !key.alt) || name === "backspace" || name === "delete"
+      if (typing) this.typed()
+      if (typing || name === "enter" || name === "esc") return true
+    }
     if (name === "esc" || (ctrlC && covers)) {
       if (covers) this.closeSurface(top, "esc")
       else this.splitFocus = undefined
@@ -2962,8 +2970,6 @@ export class App {
     }
     // A split leaves ctrl+c to the chat: it stops the turn as ever.
     if (ctrlC) return false
-    // Just come into sight: a reflex Enter or typing waits out the guard.
-    if (covers && this.held && (key.name === "enter" || (key.name === "char" && !key.ctrl && !key.alt))) return true
     const out = viewKey(top.tree, name, { focus: this.surfaceFocusPaths.get(top.view), page: Math.max(1, this.size.rows - 6) })
     if (out) {
       if (out.set) this.views.setProps(top.view, out.path, out.set)

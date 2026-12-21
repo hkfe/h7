@@ -7,7 +7,7 @@
 import { expect, test } from "bun:test"
 
 import type { UiPiece, ViewNode, ViewSurface } from "../src/protocol"
-import { CHORD_MS, GUARD_MS } from "../src/state/app"
+import { CHORD_MS, GUARD_MS, keyReserved } from "../src/state/app"
 import { Questions } from "../src/state/questions"
 import { frameText, screen } from "../src/ui/screen"
 import { Views } from "../src/view/store"
@@ -273,6 +273,10 @@ test("a screen takes the whole window; Esc pops it and the one under it shows", 
     press(w.app, "escape")
     rows = rowsOf(w)
     expect(rows.join("\n")).toContain("USAGE BODY")
+    // The screen under just came into sight: a reflex Esc waits out its guard.
+    press(w.app, "escape")
+    expect(rowsOf(w).join("\n")).toContain("USAGE BODY")
+    w.advance(GUARD_MS)
     press(w.app, "escape")
     expect(rowsOf(w).some((r) => r.includes("❯"))).toBe(true)
   } finally {
@@ -473,3 +477,49 @@ for (const [name, surface] of SURFACES) {
     }
   })
 }
+
+test("typing at a float restarts its guard: the rest of a sentence and its Enter or Esc never reach it", async () => {
+  const w = await world()
+  try {
+    mount(w, "agents/threads#w1", FLOAT({ title: "threads" }), list(["a", "b"]))
+    await waitFor(() => w.app.views.size === 1, "the mount")
+    w.app.guardLeft()
+    // Three seconds of typing, a key every half guard: the guard never ends.
+    for (let t = 0; t < 3000; t += GUARD_MS / 2) {
+      type(w.app, "x")
+      press(w.app, "backspace")
+      w.advance(GUARD_MS / 2)
+    }
+    press(w.app, "enter")
+    press(w.app, "escape")
+    expect(events(w)).toEqual([])
+    expect(w.app.views.floats()).toHaveLength(1)
+    // Once the user stops, the float takes its keys.
+    w.advance(GUARD_MS)
+    press(w.app, "enter")
+    await waitFor(() => events(w).length === 1, "the activate")
+    expect(events(w)[0]).toMatchObject({ event: "activate", value: "a" })
+  } finally {
+    await w.close()
+  }
+})
+
+test("ctrl+w is H7's own: no script binding takes it", () => {
+  expect(keyReserved("ctrl+w")).toBe(true)
+})
+
+test("ctrl+w from the chat then a quick q: the q goes to the split now focused, none closes", async () => {
+  const w = await world()
+  try {
+    mount(w, "files/tree#w1", SPLIT("left", { size: 24, title: "files" }), list(["q1", "q2"]))
+    await waitFor(() => w.app.views.size === 1, "the mount")
+    press(w.app, ctrl("w"))
+    expect(w.app.surfaceFocus()).toBe("files/tree#w1")
+    type(w.app, "q")
+    expect(w.app.views.splits()).toHaveLength(1)
+    expect(w.app.surfaceFocus()).toBe("files/tree#w1")
+    expect(w.app.composer.text()).toBe("")
+  } finally {
+    await w.close()
+  }
+})
