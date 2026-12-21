@@ -141,7 +141,7 @@ class Writer:
         for name, kind, doc, since in fields:
             note = f' <span class="since">since {html.escape(since)}</span>' if since and since != e.since else ""
             rows.append(
-                f"<div><dt><code>{html.escape(name)}</code> <code class=\"ty\">{html.escape(kind)}</code>{note}</dt>"
+                f"<div><dt><code>{html.escape(name)}</code> <code class=\"ty\">{markdown.code_text(kind)}</code>{note}</dt>"
                 + (f"<dd>{markdown.inline(doc, self.link)}</dd>" if doc else "")
                 + "</div>"
             )

@@ -64,18 +64,54 @@ def slugify(text: str) -> str:
     return text or "section"
 
 
+#: A word of code this short (no space) never wraps (`.nw`): it is a
+#: command, flag, key or name, and a browser's break after its `/` or `-`
+#: reads wrong (`/` | `usage`, `--` | `resume`). Longer words are paths and
+#: URLs, which break after their inner `/`.
+SHORT = 24
+
+_SLASH = re.compile(r"(?<=\S)/(?=[^\s/])")
+_WORDS = re.compile(r"(\s+)")
+_BREAKS = re.compile(r"[-/]")
+
+
 def breakable(escaped: str) -> str:
     """Escaped code with a line-break chance after each `/` and `::`, so a
     long path, URL or PowerShell call wraps between its parts and never
-    inside a word."""
-    return escaped.replace("/", "/<wbr>").replace("::", "::<wbr>")
+    inside a word. Never after a leading `/` (`/usage`), nor between `//`
+    (`https://`, which may break after its `//`)."""
+    return _SLASH.sub("/<wbr>", escaped).replace("::", "::<wbr>")
+
+
+def _word(word: str) -> str:
+    esc = html.escape(word)
+    if len(word) > SHORT:
+        return breakable(esc)
+    if _BREAKS.search(word):
+        return '<span class="nw">' + esc + "</span>"
+    return esc
+
+
+def code_text(raw: str) -> str:
+    """Code as HTML that wraps only at spaces and inside long words: each
+    short word with a `/` or `-` is kept whole, each long one gets break
+    chances (`breakable`)."""
+    return "".join(part if _WORDS.fullmatch(part) else _word(part) for part in _WORDS.split(raw) if part)
+
+
+def inline_code(raw: str) -> str:
+    """One `code` span. Short code with no space is `code.nw` itself."""
+    if len(raw) <= SHORT and _BREAKS.search(raw) and not re.search(r"\s", raw):
+        return '<code class="nw">' + html.escape(raw) + "</code>"
+    return "<code>" + code_text(raw) + "</code>"
 
 
 def wrapped_pre(lines: List[str], cls: str = "") -> str:
     """A block of commands that wraps instead of scrolling: one `span.ln` a
     line (so each wrapped line hangs under its own start), breaking only at
-    spaces and after `/`. The newlines stay in the text, for copying."""
-    body = "\n".join('<span class="ln">' + breakable(html.escape(line)) + "</span>" for line in lines)
+    spaces and inside long paths (`code_text`). The newlines stay in the
+    text, for copying."""
+    body = "\n".join('<span class="ln">' + code_text(line) + "</span>" for line in lines)
     return f'<pre class="shell"><code{cls}>' + body + "</code></pre>"
 
 
@@ -89,7 +125,7 @@ def inline(text: str, link: Optional[LinkFn] = None) -> str:
         if c == "`":
             end = text.find("`", i + 1)
             if end != -1:
-                out.append("<code>" + breakable(html.escape(text[i + 1 : end])) + "</code>")
+                out.append(inline_code(text[i + 1 : end]))
                 i = end + 1
                 continue
         if c == "\\" and i + 1 < len(text) and text[i + 1] in "\\`*_[]()<>#|":

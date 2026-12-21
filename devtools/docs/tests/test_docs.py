@@ -44,15 +44,32 @@ class MarkdownTest(unittest.TestCase):
         )
 
     def test_shell_blocks_wrap_at_spaces_and_slashes(self):
-        out = self.html("```\ngit clone https://e/h7.git\ncd h7\n```\n\nrun `~/.h7/bin`")
+        out = self.html("```\ngit clone https://github.com/hkfe/h7.git\ncd h7\n```\n\nrun `~/.h7/bin`")
         self.assertIn(
-            '<pre class="shell"><code><span class="ln">git clone https:/<wbr>/<wbr>e/<wbr>h7.git</span>\n'
+            '<pre class="shell"><code><span class="ln">git clone https://<wbr>github.com/<wbr>hkfe/<wbr>h7.git</span>\n'
             '<span class="ln">cd h7</span></code></pre>',
             out,
         )
-        self.assertIn("<code>~/<wbr>.h7/<wbr>bin</code>", out)
+        self.assertIn('<code class="nw">~/.h7/bin</code>', out)
         # Code in a language keeps its layout and scrolls.
         self.assertIn("<pre><code class=\"lang-toml\">a = 1\nb = 2</code></pre>", self.html("```toml\na = 1\nb = 2\n```"))
+
+    def test_slash_commands_and_short_code_never_split(self):
+        # No break after a leading "/", nor inside "//".
+        self.assertEqual(self.html("`/usage`"), '<p><code class="nw">/usage</code></p>')
+        self.assertNotIn("<wbr>", self.html("type `/plugin install <name>` here"))
+        # Short code with no space stays on one line (no break at "-" either).
+        self.assertEqual(self.html("`--resume`"), '<p><code class="nw">--resume</code></p>')
+        self.assertEqual(self.html("`h7 --resume`"), '<p><code>h7 <span class="nw">--resume</span></code></p>')
+        self.assertIn(
+            '<span class="ln">h7 plugin <span class="nw">reset-defaults</span> x</span>',
+            self.html("```\nh7 plugin reset-defaults x\n```"),
+        )
+        # Long paths and URLs still break after each inner "/".
+        self.assertEqual(
+            self.html("`https://a.com/some/long/path/x`"),
+            "<p><code>https://<wbr>a.com/<wbr>some/<wbr>long/<wbr>path/<wbr>x</code></p>",
+        )
 
     def test_a_commands_block_is_a_list_of_commands(self):
         out = self.html("```commands\nh7 stop     stop the <server>\nh7 --resume <id>   continue it\nh7\n```")

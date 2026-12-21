@@ -119,6 +119,10 @@ code, kbd, samp, pre { font-family: var(--mono); font-size: 0.9em; font-variant-
 /* Inline code: the colour of the text around it, on a faint ground, so the
    accent keeps meaning "here" and "act". */
 code { color: inherit; background: var(--raised); border-radius: 3px; padding: 0.05em 0.25em; }
+/* A short word of code (a command, flag or name: markdown.py SHORT)
+   stays on one line, so `/usage` or `--resume` never splits at its `/`
+   or `-`. */
+code.nw, code .nw { white-space: nowrap; }
 kbd {
   color: var(--t0);
   background: var(--faint);
