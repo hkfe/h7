@@ -1158,6 +1158,26 @@ fn a_slash_command_goes_as_it_is_and_leaves_the_chips() {
 }
 
 #[test]
+fn a_sent_text_that_starts_with_a_block_is_not_read_as_a_chip() {
+    let world = World::new();
+    let dir = world.folder("own-block", "text.jsonl");
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    let events = session.subscribe();
+    session.attach_chip(chip("log", "x", false)).unwrap();
+    // A plugin's text: it takes no chips, and its block is its own.
+    let text = "<context source=\"fake: chip\">\nhidden\n</context>\n\nask";
+    session.send_without_chips(text, &[]).unwrap();
+    let seen = until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    let Event::UserMessage { text: sent } = &seen[0] else {
+        panic!("{seen:?}")
+    };
+    let (sources, rest) = h7_core::chips::split_context(sent);
+    assert!(sources.is_empty(), "{sent}");
+    assert_eq!(rest, format!("&lt;{}", &text[1..]));
+    assert_eq!(session.chips().len(), 1, "the chip waits");
+}
+
+#[test]
 fn a_queued_message_takes_the_chips_only_when_claude_gets_it() {
     let world = World::new();
     // Two turns that each ask for an approval, so each still runs while

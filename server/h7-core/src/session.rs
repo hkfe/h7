@@ -2109,11 +2109,12 @@ impl State {
         self.listeners.retain(|s| s.send(update.clone()).is_ok());
     }
 
-    /// `text` with the chips' blocks before it, if it takes them.
+    /// `text` with the chips' blocks before it, if it takes them. Either
+    /// way its own text never reads back as a block.
     fn chips_for(&self, text: &str, with_chips: bool) -> String {
         match with_chips {
             true => chips::with_context(&self.chips, text),
-            false => text.to_owned(),
+            false => chips::own_text(text),
         }
     }
 

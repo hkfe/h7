@@ -141,10 +141,12 @@ pub(crate) fn clean_title(title: &str) -> String {
 
 const CLOSE: &str = "</context>";
 
-/// `text` with each chip's block before it.
+/// `text` with each chip's block before it. A message's own text never
+/// reads back as a block (see [`own_text`]).
 pub fn with_context(chips: &[Chip], text: &str) -> String {
+    let text = own_text(text);
     if chips.is_empty() {
-        return text.to_owned();
+        return text;
     }
     let mut out = String::new();
     for chip in chips {
@@ -157,8 +159,18 @@ pub fn with_context(chips: &[Chip], text: &str) -> String {
         out.push_str(CLOSE);
         out.push_str("\n\n");
     }
-    out.push_str(text);
+    out.push_str(&text);
     out
+}
+
+/// `text`, its first `<` escaped if it starts with what reads back as a
+/// `<context>` block: text a plugin sends, or the user types or pastes, is
+/// never shown as a chip's tag in place of the message.
+pub fn own_text(text: &str) -> String {
+    match split_context(text).0.is_empty() {
+        true => text.to_owned(),
+        false => format!("&lt;{}", &text[1..]),
+    }
 }
 
 fn escape_attr(text: &str) -> String {
@@ -215,6 +227,14 @@ mod tests {
     #[test]
     fn a_message_without_blocks_is_left_as_it_is() {
         assert_eq!(with_context(&[], "plain"), "plain");
+        let block = "<context source=\"x\">\nbody\n</context>\n\nmine";
+        let sent = with_context(&[], block);
+        assert_eq!(sent, format!("&lt;{}", &block[1..]));
+        assert_eq!(split_context(&sent), (vec![], sent.as_str()));
+        let sent = with_context(&[chip(1, "git", "t", "b")], block);
+        let (sources, rest) = split_context(&sent);
+        assert_eq!(sources, ["git: t"]);
+        assert_eq!(rest, format!("&lt;{}", &block[1..]));
         assert_eq!(split_context("plain"), (vec![], "plain"));
         let typed = "<context source=\"x\">no end";
         assert_eq!(split_context(typed), (vec![], typed));

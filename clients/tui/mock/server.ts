@@ -379,7 +379,6 @@ export class MockServer {
     return id
   }
 
-  /** The thread's chips, to each window on it that shows them. */
   /** As the server does: the message takes the chips, and all but the sticky ones go. */
   private takeChips(s: Session, text: string, withChips: boolean): string {
     if (!withChips || s.chips.length === 0) return text
@@ -391,6 +390,7 @@ export class MockServer {
     return full
   }
 
+  /** The thread's chips, to each window on it that shows them. */
   private showChips(s: Session) {
     for (const c of s.clients) if (c.caps?.includes("chips")) this.write(c, { type: "chips", session_id: s.info.session_id, chips: s.chips })
   }
