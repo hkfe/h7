@@ -105,7 +105,7 @@ fn seen() -> &'static Mutex<BTreeMap<String, VecDeque<Instant>>> {
 }
 
 /// Queues plugin `id`'s note for the worker.
-fn show(id: &PluginId, note: OsNote) -> Result<(), NoteRefused> {
+pub(crate) fn show(id: &PluginId, note: OsNote) -> Result<(), NoteRefused> {
     let plugin = id.label();
     if !admit(seen(), &plugin, Instant::now()) {
         return Err(NoteRefused::TooMany(format!(

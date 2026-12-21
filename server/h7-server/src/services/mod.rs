@@ -2,7 +2,8 @@
 //!
 //! Each file is one service's host: what H7 does behind its methods, with
 //! its scope and parameter checks. So far the capability set of task
-//! M4.3: [`net`], [`exec`], [`fs`] and [`secrets`].
+//! M4.3: [`net`], [`exec`], [`fs`] and [`secrets`]; and of M4.4:
+//! [`theme`], [`notify`] and [`clipboard`].
 //!
 //! Every method takes the calling plugin's [`Caller`] and its declared
 //! parameters, and returns `Err(H7Error)` for a failure. The Luau glue
@@ -16,10 +17,13 @@
 // Wired to the generated host traits once h7-api lands (M1.4).
 #![allow(dead_code)]
 
+pub mod clipboard;
 pub mod exec;
 pub mod fs;
 pub mod net;
+pub mod notify;
 pub mod secrets;
+pub mod theme;
 
 use std::path::PathBuf;
 use std::sync::Arc;
