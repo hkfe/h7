@@ -2,6 +2,8 @@
 //! plugins (`h7.complete`): headless (`-p`), with no tools, no MCP
 //! servers, no hooks, only the user's own settings (a folder's `.claude`
 //! settings never load), nothing saved, a cost cap and a time limit.
+//! [`ask`] is API v2's `Model:Complete`: the same call with a system
+//! prompt and no cost cap, telling what the answer cost.
 //!
 //! Hooks are off (`disableAllHooks`): a plugin may call this once per
 //! thinking block, and the user's `Stop` or `SessionStart` hooks (a sound,
@@ -90,13 +92,116 @@ pub fn complete(
     completion: &Completion,
     timeout: Duration,
 ) -> Result<String, String> {
-    let _slot = Slot::take().ok_or_else(|| {
-        format!("too many model calls at once (at most {MAX_IN_FLIGHT}); try again later")
-    })?;
+    let out = run(program, cwd, args(completion), &completion.prompt, timeout)
+        .map_err(|e| e.to_string())?;
+    let text = answer(&out)?;
+    Ok(cut(text, completion.max_tokens))
+}
+
+/// A `Model:Complete` call of API v2 (design spec 11): like
+/// [`Completion`], with a system prompt, and no cost cap (any model, no
+/// cap: the install prompt is the control).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ask {
+    pub model: String,
+    pub prompt: String,
+    /// Replaces Claude Code's own system prompt.
+    pub system: Option<String>,
+    pub max_tokens: u32,
+}
+
+/// What an [`Ask`] got back: the answer and what it cost.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Reply {
+    pub text: String,
+    /// The model that answered, as the CLI reports it; `None` if it does
+    /// not say.
+    pub model: Option<String>,
+    /// Every input token, cached ones included.
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cost_usd: Option<f64>,
+}
+
+/// Why an [`Ask`] has no answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AskError {
+    /// [`MAX_IN_FLIGHT`] calls run already; nothing started.
+    Busy,
+    /// No answer within the time limit; the CLI was stopped.
+    TimedOut(Duration),
+    /// The CLI did not start, or answered with an error.
+    Failed(String),
+}
+
+impl std::fmt::Display for AskError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            AskError::Busy => write!(
+                f,
+                "too many model calls at once (at most {MAX_IN_FLIGHT}); try again later"
+            ),
+            AskError::TimedOut(limit) => write!(f, "no answer in {}s", limit.as_secs()),
+            AskError::Failed(why) => f.write_str(why),
+        }
+    }
+}
+
+/// The arguments for `ask`: those of [`args`] without the cost cap, and
+/// `--system-prompt` when it has one.
+pub fn ask_args(ask: &Ask) -> Vec<String> {
+    let mut args: Vec<String> = [
+        "-p",
+        "--model",
+        &ask.model,
+        "--output-format",
+        "json",
+        "--tools",
+        "",
+        "--strict-mcp-config",
+        "--setting-sources",
+        "user",
+        "--no-session-persistence",
+        "--settings",
+        NO_HOOKS,
+    ]
+    .map(String::from)
+    .into();
+    if let Some(system) = &ask.system {
+        args.extend(["--system-prompt".to_string(), system.clone()]);
+    }
+    args
+}
+
+/// Asks `program` (the `claude` executable) in `cwd`, as [`complete`]
+/// does, and tells what the answer cost.
+pub fn ask(program: &Path, cwd: &Path, ask: &Ask, timeout: Duration) -> Result<Reply, AskError> {
+    let out = run(program, cwd, ask_args(ask), &ask.prompt, timeout)?;
+    let mut reply = reply(&out).map_err(AskError::Failed)?;
+    reply.text = cut(reply.text, ask.max_tokens);
+    Ok(reply)
+}
+
+/// About `max_tokens` of `text`, at four characters a token.
+fn cut(text: String, max_tokens: u32) -> String {
+    let most = (max_tokens as usize).saturating_mul(4).max(1);
+    text.chars().take(most).collect()
+}
+
+/// Runs `program` with `args` in `cwd`, `prompt` on its stdin: its
+/// stdout once it exits.
+fn run(
+    program: &Path,
+    cwd: &Path,
+    args: Vec<String>,
+    prompt: &str,
+    timeout: Duration,
+) -> Result<String, AskError> {
+    let _slot = Slot::take().ok_or(AskError::Busy)?;
     let deadline = Instant::now() + timeout;
     let mut command = Command::new(program);
     command
-        .args(args(completion))
+        .args(args)
         .current_dir(cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -104,19 +209,20 @@ pub fn complete(
     scrub_env(&mut command, std::env::vars_os().map(|(key, _)| key));
     hide_console(&mut command);
     tree::own_group(&mut command);
-    let child = (command.spawn()).map_err(|e| start_error(program, e).to_string())?;
+    let child =
+        (command.spawn()).map_err(|e| AskError::Failed(start_error(program, e).to_string()))?;
     let tree = Tree::of(&child);
     let mut child = Reaped(child, tree);
     let child = &mut child.0;
     // The prompt is written on a thread of its own: a `claude` that does
     // not read its stdin must not hold this call past its deadline.
     if let Some(mut stdin) = child.stdin.take() {
-        let prompt = completion.prompt.clone();
+        let prompt = prompt.to_string();
         thread::spawn(move || {
             let _ = stdin.write_all(prompt.as_bytes());
         });
     }
-    let mut stdout = child.stdout.take().ok_or("no stdout")?;
+    let mut stdout = (child.stdout.take()).ok_or_else(|| AskError::Failed("no stdout".into()))?;
     let reader = thread::spawn(move || {
         let mut out = String::new();
         let _ = stdout.read_to_string(&mut out);
@@ -127,13 +233,10 @@ pub fn complete(
             Ok(Some(_)) => break,
             Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(20)),
             // Stopped and reaped as `Reaped` drops.
-            _ => return Err(format!("no answer in {}s", timeout.as_secs())),
+            _ => return Err(AskError::TimedOut(timeout)),
         }
     }
-    let out = reader.join().unwrap_or_default();
-    let text = answer(&out)?;
-    let most = (completion.max_tokens as usize).saturating_mul(4).max(1);
-    Ok(text.chars().take(most).collect())
+    Ok(reader.join().unwrap_or_default())
 }
 
 /// The answer in the CLI's output: the text of its `result`, or why
@@ -141,6 +244,34 @@ pub fn complete(
 /// settings turn on `verbose`) an array of every message, the result
 /// last. A result that is not a success, or has no text, is an error.
 fn answer(out: &str) -> Result<String, String> {
+    result(out).map(|(text, _)| text)
+}
+
+/// [`answer`], with its usage: the tokens of `usage`, `total_cost_usd`,
+/// and the model of `modelUsage` that wrote the most.
+fn reply(out: &str) -> Result<Reply, String> {
+    let (text, result) = result(out)?;
+    let usage = &result["usage"];
+    let count = |key: &str| usage[key].as_u64().unwrap_or(0);
+    let input_tokens = count("input_tokens")
+        + count("cache_creation_input_tokens")
+        + count("cache_read_input_tokens");
+    let model = (result["modelUsage"].as_object()).and_then(|models| {
+        (models.iter())
+            .max_by_key(|(_, m)| m["outputTokens"].as_u64().unwrap_or(0))
+            .map(|(id, _)| id.clone())
+    });
+    Ok(Reply {
+        text,
+        model,
+        input_tokens,
+        output_tokens: count("output_tokens"),
+        cost_usd: result["total_cost_usd"].as_f64(),
+    })
+}
+
+/// The answer's text and its result object.
+fn result(out: &str) -> Result<(String, Value), String> {
     let line = out
         .lines()
         .rev()
@@ -148,23 +279,23 @@ fn answer(out: &str) -> Result<String, String> {
         .unwrap_or("");
     let value: Value =
         serde_json::from_str(line).map_err(|_| "the model gave no answer".to_string())?;
-    let result = match &value {
+    let result = match value {
         Value::Array(messages) => messages
-            .iter()
+            .into_iter()
             .rev()
             .find(|m| m["type"] == "result")
             .ok_or("the model gave no answer")?,
         other => other,
     };
     let text = result["result"].as_str().map(|t| t.trim().to_string());
-    let subtype = result["subtype"].as_str().unwrap_or_default();
+    let subtype = result["subtype"].as_str().unwrap_or_default().to_string();
     let failed = result["is_error"].as_bool().unwrap_or(false)
         || result["type"] != "result"
         || subtype != "success";
     match text {
         Some(text) if failed && !text.is_empty() => Err(text),
-        Some(text) if !failed => Ok(text),
-        _ if !subtype.is_empty() && subtype != "success" => Err(subtype.to_string()),
+        Some(text) if !failed => Ok((text, result)),
+        _ if !subtype.is_empty() && subtype != "success" => Err(subtype),
         _ => Err("the model gave no answer".to_string()),
     }
 }
@@ -245,5 +376,56 @@ mod tests {
                 r#"{"disableAllHooks":true}"#
             ]
         );
+    }
+
+    #[test]
+    fn a_reply_tells_its_tokens_cost_and_the_model_that_wrote_most() {
+        let out = r#"{"type":"result","subtype":"success","is_error":false,"result":" Hi ",
+            "total_cost_usd":0.0123,
+            "usage":{"input_tokens":10,"cache_creation_input_tokens":5,"cache_read_input_tokens":100,"output_tokens":7},
+            "modelUsage":{"claude-haiku-4-5":{"outputTokens":2},"claude-opus-5-5":{"outputTokens":7}}}"#;
+        let out = out.replace('\n', "");
+        assert_eq!(
+            reply(&out),
+            Ok(Reply {
+                text: "Hi".into(),
+                model: Some("claude-opus-5-5".into()),
+                input_tokens: 115,
+                output_tokens: 7,
+                cost_usd: Some(0.0123),
+            })
+        );
+        // A CLI that tells nothing of its usage still answers.
+        let bare = r#"{"type":"result","subtype":"success","is_error":false,"result":"Hi"}"#;
+        let bare = reply(bare).unwrap();
+        assert_eq!(
+            (bare.model, bare.input_tokens, bare.cost_usd),
+            (None, 0, None)
+        );
+        let failed = r#"{"type":"result","subtype":"error_during_execution","is_error":true,"result":"boom"}"#;
+        assert_eq!(reply(failed), Err("boom".to_string()));
+    }
+
+    #[test]
+    fn an_ask_has_no_cost_cap_and_takes_a_system_prompt() {
+        let mut ask = Ask {
+            model: "opus".into(),
+            prompt: "p".into(),
+            system: None,
+            max_tokens: 10,
+        };
+        let args = ask_args(&ask);
+        assert!(!args.iter().any(|a| a == "--max-budget-usd"), "{args:?}");
+        assert!(!args.iter().any(|a| a == "--system-prompt"), "{args:?}");
+        for flag in ["--strict-mcp-config", "--no-session-persistence", NO_HOOKS] {
+            assert!(args.iter().any(|a| a == flag), "{flag}: {args:?}");
+        }
+        ask.system = Some("Answer in one word.".into());
+        let args = ask_args(&ask);
+        assert_eq!(
+            args[args.len() - 2..],
+            ["--system-prompt", "Answer in one word."]
+        );
+        assert_eq!(cut("abcdefgh".into(), 1), "abcd");
     }
 }

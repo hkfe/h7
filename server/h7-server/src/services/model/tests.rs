@@ -1,0 +1,370 @@
+#![allow(clippy::unwrap_used)]
+
+use std::io::Write;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use h7_backend::fake::FakeBackend;
+use h7_backend::{Catalog, ModelInfo as RawModel};
+use h7_lua::Origin;
+
+use super::*;
+use crate::services::backends::{BackendsHost, entry};
+use crate::services::{BAD_ARGUMENT, UNAVAILABLE};
+
+/// Answers with what it was asked, or the failure it is told to give.
+#[derive(Default)]
+struct Fake {
+    asked: Mutex<Vec<Request>>,
+    fail: Mutex<Option<Failure>>,
+}
+
+impl Completer for Fake {
+    fn small_model(&self) -> &str {
+        "tiny"
+    }
+
+    fn complete(&self, request: &Request) -> Result<Answer, Failure> {
+        self.asked.lock().unwrap().push(request.clone());
+        if let Some(failure) = self.fail.lock().unwrap().clone() {
+            return Err(failure);
+        }
+        Ok(Answer {
+            text: format!("re: {}", request.prompt),
+            model: format!("{}-2026", request.model),
+            input_tokens: 100,
+            output_tokens: 7,
+            cost_usd: Some(0.25),
+        })
+    }
+}
+
+struct World {
+    home: tempfile::TempDir,
+    host: ModelHost,
+    backends: BackendsHost,
+    fake: Arc<Fake>,
+    limited: Arc<AtomicBool>,
+}
+
+fn listed(id: &str, enabled: bool) -> h7_core::backends::BackendInfo {
+    h7_core::backends::BackendInfo {
+        id: id.into(),
+        name: format!("{id} CLI"),
+        enabled,
+        experimental: false,
+        why: (!enabled).then(|| "experimental: set enabled = true".into()),
+    }
+}
+
+fn catalog(ids: &[&str]) -> Catalog {
+    Catalog {
+        models: (ids.iter())
+            .map(|id| RawModel {
+                id: id.to_string(),
+                name: id.to_uppercase(),
+                ..RawModel::default()
+            })
+            .collect(),
+        ..Catalog::default()
+    }
+}
+
+/// `claude` answers through the fake; `other` is enabled with no
+/// completer; `off` is not enabled.
+fn world() -> World {
+    let home = tempfile::tempdir().unwrap();
+    let backend = |id: &str, models: &[&str]| -> Arc<dyn h7_backend::Backend> {
+        Arc::new(FakeBackend::new(id).with_catalog(catalog(models)))
+    };
+    let backends = BackendsHost::new(vec![
+        entry(
+            &listed("claude", true),
+            backend("claude", &["tiny", "huge"]),
+        ),
+        entry(&listed("other", true), backend("other", &["o1"])),
+        entry(&listed("off", false), backend("off", &["x"])),
+    ]);
+    let fake = Arc::new(Fake::default());
+    let limited = Arc::new(AtomicBool::new(false));
+    let completers: Completers = {
+        let fake = Arc::clone(&fake);
+        Arc::new(move |id: &str| (id == "claude").then(|| Arc::clone(&fake) as Arc<dyn Completer>))
+    };
+    let is_limited: Limited = {
+        let limited = Arc::clone(&limited);
+        Arc::new(move |id: &str| id == "claude" && limited.load(Ordering::SeqCst))
+    };
+    let host = ModelHost::new(home.path(), backends.clone(), completers, is_limited);
+    World {
+        home,
+        host,
+        backends,
+        fake,
+        limited,
+    }
+}
+
+fn spec(prompt: &str) -> CompleteSpec {
+    CompleteSpec {
+        prompt: prompt.into(),
+        ..CompleteSpec::default()
+    }
+}
+
+#[test]
+fn a_call_uses_the_small_model_and_its_defaults_and_is_recorded_per_plugin() {
+    let w = world();
+    let caller = Caller::new("titles");
+    let answer = w.host.complete(&caller, None, spec("name it")).unwrap();
+    assert_eq!(
+        answer,
+        Answer {
+            text: "re: name it".into(),
+            model: "tiny-2026".into(),
+            input_tokens: 100,
+            output_tokens: 7,
+            cost_usd: Some(0.25),
+        }
+    );
+    let asked = w.fake.asked.lock().unwrap()[0].clone();
+    assert_eq!(asked.model, "tiny");
+    assert_eq!(asked.max_tokens, DEFAULT_MAX_TOKENS);
+    assert_eq!(asked.timeout, DEFAULT_TIMEOUT);
+    assert_eq!(asked.system, None);
+    // No thread: the CLI runs in the H7 home.
+    assert_eq!(asked.folder, w.home.path());
+
+    w.host.complete(&caller, None, spec("again")).unwrap();
+    let mut other = Caller::new("titles");
+    other.origin = Origin::Builtin;
+    w.host.complete(&other, None, spec("x")).unwrap();
+    let rows = w.host.ledger().read().unwrap();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    let home = rows.iter().find(|r| r.origin == "home").unwrap();
+    assert_eq!(
+        (
+            home.plugin.as_str(),
+            home.backend.as_str(),
+            home.model.as_str()
+        ),
+        ("titles", "claude", "tiny-2026")
+    );
+    assert_eq!(
+        (home.calls, home.input_tokens, home.output_tokens),
+        (2, 200, 14)
+    );
+    assert_eq!(home.cost_usd, Some(0.5));
+    assert_eq!(home.day.len(), "2026-12-21".len());
+    assert!(w.home.path().join("usage/plugins.jsonl").is_file());
+}
+
+#[test]
+fn any_model_is_allowed_with_no_cap() {
+    let w = world();
+    let caller = Caller::new("p");
+    let big = CompleteSpec {
+        model: Some("claude-opus-5-5[1m]".into()),
+        system: Some("Be brief.".into()),
+        max_tokens: Some(f64::from(MOST_TOKENS)),
+        timeout_ms: Some(1e12),
+        ..spec("q")
+    };
+    // Many costly calls: no notice, no refusal (decision D11).
+    for _ in 0..20 {
+        w.host.complete(&caller, None, big.clone()).unwrap();
+    }
+    let asked = w.fake.asked.lock().unwrap()[0].clone();
+    assert_eq!(asked.model, "claude-opus-5-5[1m]");
+    assert_eq!(asked.system.as_deref(), Some("Be brief."));
+    assert_eq!(asked.max_tokens, MOST_TOKENS);
+    assert_eq!(asked.timeout, MAX_TIMEOUT);
+    let rows = w.host.ledger().read().unwrap();
+    assert_eq!(rows[0].calls, 20);
+}
+
+#[test]
+fn the_backend_defaults_to_the_threads_and_the_folder_to_its_folder() {
+    let w = world();
+    w.backends.bound("t1", "other");
+    let mut caller = Caller::new("p");
+    caller.thread = Some("/work/repo".into());
+    let err = w.host.complete(&caller, Some("t1"), spec("q")).unwrap_err();
+    assert_eq!(err.code, UNAVAILABLE);
+    assert!(
+        err.message.contains("other CLI cannot answer"),
+        "{}",
+        err.message
+    );
+    w.backends.bound("t1", "claude");
+    w.host.complete(&caller, Some("t1"), spec("q")).unwrap();
+    assert_eq!(
+        w.fake.asked.lock().unwrap()[0].folder,
+        Path::new("/work/repo")
+    );
+    // An unknown thread falls back to Claude Code.
+    w.host.complete(&caller, Some("nope"), spec("q")).unwrap();
+}
+
+#[test]
+fn a_backend_that_is_off_or_unknown_is_refused_before_anything_runs() {
+    let w = world();
+    let caller = Caller::new("p");
+    let off = CompleteSpec {
+        backend: Some("off".into()),
+        ..spec("q")
+    };
+    let err = w.host.complete(&caller, None, off).unwrap_err();
+    assert_eq!(err.code, UNAVAILABLE);
+    assert!(err.message.contains("enabled = true"), "{}", err.message);
+    let unknown = CompleteSpec {
+        backend: Some("nope".into()),
+        ..spec("q")
+    };
+    assert_eq!(
+        w.host.complete(&caller, None, unknown).unwrap_err().code,
+        BAD_ARGUMENT
+    );
+    assert!(w.fake.asked.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_hit_plan_limit_fails_limited_without_calling() {
+    let w = world();
+    w.limited.store(true, Ordering::SeqCst);
+    let err = w
+        .host
+        .complete(&Caller::new("p"), None, spec("q"))
+        .unwrap_err();
+    assert_eq!(err.code, LIMITED);
+    assert!(w.fake.asked.lock().unwrap().is_empty());
+    assert!(w.host.ledger().read().unwrap().is_empty());
+}
+
+#[test]
+fn failures_have_their_codes_and_are_not_recorded() {
+    let w = world();
+    let caller = Caller::new("p");
+    for (failure, code) in [
+        (Failure::Failed("boom".into()), FAILED),
+        (Failure::TimedOut(Duration::from_millis(1500)), TIMEOUT),
+        (Failure::Busy("too many".into()), TOO_MANY),
+    ] {
+        *w.fake.fail.lock().unwrap() = Some(failure);
+        let err = w.host.complete(&caller, None, spec("q")).unwrap_err();
+        assert_eq!(err.code, code);
+    }
+    assert!(w.host.ledger().read().unwrap().is_empty());
+}
+
+#[test]
+fn bad_arguments_are_refused() {
+    let w = world();
+    let caller = Caller::new("p");
+    let bad = [
+        spec("  "),
+        CompleteSpec {
+            max_tokens: Some(0.0),
+            ..spec("q")
+        },
+        CompleteSpec {
+            max_tokens: Some(1.5),
+            ..spec("q")
+        },
+        CompleteSpec {
+            max_tokens: Some(f64::NAN),
+            ..spec("q")
+        },
+        CompleteSpec {
+            max_tokens: Some(f64::from(MOST_TOKENS) + 1.0),
+            ..spec("q")
+        },
+        CompleteSpec {
+            timeout_ms: Some(0.0),
+            ..spec("q")
+        },
+        CompleteSpec {
+            model: Some(String::new()),
+            ..spec("q")
+        },
+        CompleteSpec {
+            model: Some("--dangerously-skip-permissions".into()),
+            ..spec("q")
+        },
+        CompleteSpec {
+            model: Some("a b".into()),
+            ..spec("q")
+        },
+        CompleteSpec {
+            model: Some("x".repeat(65)),
+            ..spec("q")
+        },
+        CompleteSpec {
+            backend: Some(" ".into()),
+            ..spec("q")
+        },
+    ];
+    for spec in bad {
+        let err = w.host.complete(&caller, None, spec.clone()).unwrap_err();
+        assert_eq!(err.code, BAD_ARGUMENT, "{spec:?}");
+    }
+    assert!(w.fake.asked.lock().unwrap().is_empty());
+}
+
+#[test]
+fn list_has_the_models_of_enabled_backends_with_their_labels() {
+    let w = world();
+    let list = w.host.list().borrow().clone();
+    let got: Vec<(&str, &str, &str)> = (list.iter())
+        .map(|m| (m.backend.as_str(), m.id.as_str(), m.label.as_str()))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("claude", "tiny", "TINY"),
+            ("claude", "huge", "HUGE"),
+            ("other", "o1", "O1")
+        ]
+    );
+    let mut rx = w.host.list();
+    rx.mark_unchanged();
+    w.backends.set(Vec::new());
+    w.host.refresh();
+    assert!(rx.has_changed().unwrap());
+    assert!(rx.borrow().is_empty());
+}
+
+#[test]
+fn the_ledger_sums_by_day_and_skips_cut_lines() {
+    let home = tempfile::tempdir().unwrap();
+    let ledger = Ledger::new(home.path());
+    assert!(ledger.read().unwrap().is_empty());
+    let row = |day: &str, cost: Option<f64>| Row {
+        day: day.into(),
+        plugin: "p".into(),
+        origin: "home".into(),
+        backend: "claude".into(),
+        model: "m".into(),
+        calls: 1,
+        input_tokens: 10,
+        output_tokens: 1,
+        cost_usd: cost,
+    };
+    ledger.record(&row("2026-12-20", None)).unwrap();
+    // A line cut by a full disk.
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(ledger.path())
+        .unwrap()
+        .write_all(br#"{"day":"2026-12-20","plu"#)
+        .unwrap();
+    ledger.record(&row("2026-12-20", Some(0.5))).unwrap();
+    ledger.record(&row("2026-12-21", None)).unwrap();
+    let rows = ledger.read().unwrap();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_eq!((rows[0].day.as_str(), rows[0].calls), ("2026-12-20", 2));
+    assert_eq!(rows[0].cost_usd, Some(0.5));
+    assert_eq!((rows[1].calls, rows[1].cost_usd), (1, None));
+    assert_eq!(ledger::day(1_700_000_000), "2023-11-14");
+    assert_eq!(ledger::origin_name(&Origin::Folder("/w".into())), "/w");
+}

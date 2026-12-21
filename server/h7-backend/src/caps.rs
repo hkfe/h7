@@ -46,6 +46,13 @@ pub struct Caps {
     pub steer: bool,
     /// A chat can be forked.
     pub fork: bool,
+    /// A thread can use H7's own MCP server ([`crate::Launch::mcp`]): the
+    /// tools plugins register.
+    #[serde(default)]
+    pub mcp: bool,
+    /// The CLI reports the plan's usage limits ([`crate::Limits`]).
+    #[serde(default)]
+    pub usage_limits: bool,
 }
 
 /// How much of the model's thinking the CLI shows.

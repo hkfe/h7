@@ -3,8 +3,9 @@
 //! Each file is one service's host: what H7 does behind its methods, with
 //! its scope and parameter checks. So far the capability set of task
 //! M4.3: [`net`], [`exec`], [`fs`] and [`secrets`]; of M4.4:
-//! [`theme`], [`notify`] and [`clipboard`]; and the power set's
-//! [`agents`] and [`approvals`] of M4.7.
+//! [`theme`], [`notify`] and [`clipboard`]; the power set's
+//! [`agents`] and [`approvals`] of M4.7; and M4.8's [`model`] and
+//! [`backends`].
 //!
 //! Every method takes the calling plugin's [`Caller`] and its declared
 //! parameters, and returns `Err(H7Error)` for a failure. The Luau glue
@@ -20,9 +21,11 @@
 
 pub mod agents;
 pub mod approvals;
+pub mod backends;
 pub mod clipboard;
 pub mod exec;
 pub mod fs;
+pub mod model;
 pub mod net;
 pub mod notify;
 pub mod secrets;

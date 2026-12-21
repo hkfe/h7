@@ -533,6 +533,40 @@ fn a_one_off_completion_answers_fails_and_times_out() {
     assert!(error.starts_with("could not start"), "{error}");
 }
 
+// Model:Complete's call: the same headless call with a system prompt and
+// no cost cap, and what the answer cost.
+#[test]
+fn an_ask_answers_with_its_cost_and_times_out() {
+    use h7_claude::complete::{Ask, AskError, ask};
+    let dir = tempfile::tempdir().unwrap();
+    let question = Ask {
+        model: "opus".into(),
+        prompt: "Name this chat.".into(),
+        system: Some("One line.".into()),
+        max_tokens: 30,
+    };
+    let long = Duration::from_secs(20);
+    let reply = ask(&fake_claude(), dir.path(), &question, long).unwrap();
+    assert_eq!(reply.text, "Fake answer");
+    assert_eq!(reply.cost_usd, Some(0.0001));
+    let log = std::fs::read_to_string(dir.path().join("fake-claude.log")).unwrap();
+    assert!(log.contains(r#""--system-prompt","One line.""#), "{log}");
+    assert!(!log.contains("--max-budget-usd"), "{log}");
+
+    let control = dir.path().join("fake-claude.control.json");
+    std::fs::write(&control, r#"{"complete_error":"overloaded"}"#).unwrap();
+    assert_eq!(
+        ask(&fake_claude(), dir.path(), &question, long),
+        Err(AskError::Failed("overloaded".into()))
+    );
+    std::fs::write(&control, r#"{"complete_hang":5}"#).unwrap();
+    let short = Duration::from_secs(1);
+    assert_eq!(
+        ask(&fake_claude(), dir.path(), &question, short),
+        Err(AskError::TimedOut(short))
+    );
+}
+
 // The CLI waits for an answer to every control request; one H7 does not
 // handle gets an error answer, so the turn goes on.
 #[test]
