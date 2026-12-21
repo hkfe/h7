@@ -1,6 +1,6 @@
 # A protocol-7 window, as 0.4.x is, on a protocol-8 server: it keeps the
-# core chrome and today's pieces (a plugin's status and notice), and gets
-# no view message even when it declares `view`. When a plugin mounts a
+# core chrome, drawn with today's pieces, and gets no view message even
+# when it declares `view`. When a plugin mounts a
 # view it cannot draw, it is told once that plugin UI needs an update
 # (server/h7-server/src/conn.rs tests: no plugin mounts a view yet).
 name = "view-fallback-v7"
@@ -27,6 +27,9 @@ expect_absent = ["caps.2"]
 client = "old"
 expect = { type = "sessions_changed", full = true }
 
+# The status and notice steps below hold only while plugins use the v1
+# ctx API (chrome.luau is v1). Rewrite them when v1 is removed: a v2
+# plugin's Segment and Toast are views, which this window does not get.
 [[step]]
 client = "old"
 send = { type = "command.run", cwd = "$WORK", name = "chrome", args = "there" }

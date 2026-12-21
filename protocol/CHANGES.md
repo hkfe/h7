@@ -85,8 +85,8 @@ behaviour within a protocol is gated by a capability a client declares
   could not be mounted (on `view.resync`) is not sent either, and the
   view's `rev` does not move. The plugin gets problem
   `h7/view_too_large`.
-- An older window (protocol 6 or 7) keeps the core chrome and today's
-  UI pieces, and gets no view message. The first view mounted on it
+- An older window (protocol 6 or 7) keeps the core chrome, drawn with
+  today's UI pieces, and gets no view message. The first view mounted on it
   that would have been sent sends, once per connection, a `ui` notice
   instead (`ui_id` `h7/plugin-ui-update`, level `warn`): plugin UI
   needs an update. A protocol-8 window without `view` and a client
