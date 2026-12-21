@@ -73,11 +73,31 @@ fn a_key_trigger_loads_on_its_action() {
 #[test]
 fn a_key_trigger_loads_only_on_its_own_plugins_action() {
     let mut l = Lazy::default();
-    l.add("a", lazy(&["key:agents.threads"]));
-    l.add("agent", lazy(&["key:agents.threads"]));
-    l.add("agents", lazy(&["key:agents.threads"]));
+    for name in ["a", "agent", "agents"] {
+        let on = format!("key:{name}.threads");
+        l.add(name, plan(&[&on], false, &Grant::new(name)).unwrap());
+    }
     assert_eq!(l.fire(&Happening::Key("agents.threads")), ["agents"]);
     assert_eq!(l.waiting().collect::<Vec<_>>(), ["a", "agent"]);
+}
+
+#[test]
+fn a_key_trigger_naming_another_plugins_action_is_refused() {
+    for bad in [
+        "key:threads",
+        "key:agents.threads",
+        "key:pp.threads",
+        "key:p.",
+        "key:p",
+    ] {
+        let err = plan(&[bad], false, &grant()).unwrap_err();
+        assert!(
+            err.contains(bad) && err.contains("key:p.<name>"),
+            "{bad}: {err}"
+        );
+    }
+    // Trigger::parse alone has no owner, so it still reads them.
+    assert!(Trigger::parse("key:agents.threads").is_ok());
 }
 
 #[test]

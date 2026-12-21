@@ -212,11 +212,24 @@ pub enum Load {
 }
 
 /// A manifest's `[load] on` and `eager`, with the scopes it declared.
-/// The error names the entry that is wrong.
+/// The plugin is the grant's. A `key:` trigger must name one of its own
+/// actions (`<plugin>.<name>`), as no other could ever fire it. The error
+/// names the entry that is wrong.
 pub fn plan(on: &[&str], eager: bool, grant: &Grant) -> Result<Load, String> {
+    let owner = grant.plugin();
     let mut triggers = Vec::with_capacity(on.len());
     for text in on {
         let trigger = Trigger::parse(text).map_err(|err| format!("[load] on {text:?}: {err}"))?;
+        if let Trigger::Key(action) = &trigger
+            && !action
+                .strip_prefix(owner)
+                .and_then(|rest| rest.strip_prefix('.'))
+                .is_some_and(|name| !name.is_empty())
+        {
+            return Err(format!(
+                "[load] on {text:?}: a key trigger names one of this plugin's actions, as key:{owner}.<name>"
+            ));
+        }
         triggers.push(trigger);
     }
     if let Some((service, scope)) = grant.eager_scope() {
