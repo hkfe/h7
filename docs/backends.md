@@ -1,6 +1,6 @@
 # Backends
 
-A backend is the agent CLI a thread runs on. Every thread runs on Claude Code today. The server can also drive other CLIs through the same interface, but nothing starts a thread on one yet: this page says what exists, so you can see where it is going.
+A backend is the agent CLI a thread runs on. Claude Code is the default and always on: with no settings, every thread runs on Claude. You can opt in to an experimental backend for new interactive threads with [`default_backend`](#default_backend); everything else (plugin sessions, background agents, forks, stored Claude chats) stays on Claude.
 
 | id | CLI | How H7 talks to it | Status |
 |---|---|---|---|
@@ -10,7 +10,24 @@ A backend is the agent CLI a thread runs on. Every thread runs on Claude Code to
 | `opencode` | OpenCode | Agent Client Protocol (`opencode acp`) | Experimental, off |
 | any name | Any ACP agent | Agent Client Protocol | Experimental, off |
 
-The experimental drivers are tested only against recorded-format fixtures written from each CLI's documentation, never against the real CLI. Treat them as unproven until a release says otherwise.
+The experimental drivers are tested only against fixtures written from each CLI's documentation or schema, never against the real CLI. Treat them as unproven until a release says otherwise. `default_backend` accepts any enabled backend; Codex has the most work behind it, and its [limitations](#codex-limitations) are listed below.
+
+## default_backend
+
+The top-level `default_backend` key in `~/.h7/config.toml` picks the backend for new interactive threads. Put it before any table header.
+
+```toml
+default_backend = "codex"
+
+[backends.codex]
+enabled = true
+```
+
+- Unset, or `default_backend = "claude"`, means Claude Code. Claude is the default and stays the default.
+- Another backend is used only if its table says `enabled = true` as well.
+- A value H7 cannot use falls back to Claude: a typo, an unknown id, a disabled or misconfigured backend, or a value that is not a string. H7 writes a warning to `server.log` and the thread shows a notice saying why; the thread itself starts on Claude.
+- It applies to new threads only. An existing thread keeps its backend, including across restarts. Remove the key, or set it to `"claude"`, to go back.
+- Plugin sessions, background agents (`agents.start`), forks of Claude threads and reopened Claude chats always run on Claude, whatever this says.
 
 ## Configure
 
@@ -20,7 +37,7 @@ In `~/.h7/config.toml`:
 # A built-in backend takes only these two keys.
 [backends.codex]
 enabled = true
-program = "C:/tools/codex.cmd"   # optional; found on PATH otherwise
+# program = 'C:\tools\codex.cmd'   # optional: a full path; leave it out to search PATH
 
 # Any other ACP agent.
 [backends.my-agent]
@@ -31,6 +48,7 @@ env = { MY_AGENT_LOG = "1" }
 enabled = true
 ```
 
+- Leave `program` out to find the CLI on your `PATH` (on Windows that finds npm's `codex.cmd`). Give it only as a full path: a bare name such as `"codex"` is used as it is and is not looked up as `codex.cmd`.
 - `claude` cannot be turned off; `program` under `[backends.claude]` points H7 at another `claude`.
 - A table H7 cannot use is left out whole, and the reason goes to `server.log`: an unknown key, `kind` or `command` on a built-in backend, an empty program, or an id that is not letters, digits, `-` and `_`.
 - The file is read each time a window asks, so a change needs no restart.
@@ -46,3 +64,30 @@ A protocol-7 window asks `backends.list` and gets every backend with `id`, `name
 - An approval with edited input is refused for Codex and ACP agents: they would run the original.
 - Codex approvals H7 cannot show faithfully (terminal input, network access, a whole-folder grant) are declined with a notice.
 - A Codex thread that answers with another approval policy than H7 asked for is ended.
+
+## Codex limitations
+
+Codex support is **experimental**. The Codex driver was built against Codex CLI 0.178.0 and tested only against fixtures written from its app-server schema, not recordings of a real run; the `codex app-server` protocol is itself marked experimental by OpenAI and can change between releases. Expect rough edges, and keep Claude as the default for anything important.
+
+What works: streaming text and reasoning summaries, commands, file changes, MCP and web-search tools, approvals and questions, interrupt, images, per-turn model and mode changes, context fullness, and resuming a thread after sleep or a restart.
+
+What differs from Claude, and may never match:
+
+| Limitation | What you see |
+|---|---|
+| Modes | Codex has its own approval and sandbox model. `default` asks on request in a read-only sandbox, so every write asks, as Claude's `default` does. `acceptEdits` asks on request with workspace write access. `plan` is read-only. `bypassPermissions` has full access and never asks. `auto` and `dontAsk` are not offered, and switching to them is refused. |
+| Remembered rules | A command approval can be remembered as with Claude. A file-change approval can be remembered only for that one path, scoped to the folder, never "everywhere", and never for `.git`, `.claude` or `.h7`. A permissions approval (more sandbox access) is never remembered: it asks each time. |
+| Edit-and-approve | Refused: Codex would run the original input. |
+| Deny reason | Codex's decline carries no reason, so the model does not see why. |
+| Some approvals | Approvals H7 cannot show faithfully (terminal input, network access, a whole-folder grant) are declined with a notice. |
+| Cost | Codex reports tokens only, so there is no cost in USD. |
+| Thinking | Codex gives reasoning summaries, not full thinking text. |
+| Model and effort | The top-level `model` and `effort` settings and Claude's aliases apply to Claude only. Codex uses its own defaults. |
+| Slash commands, skills, `/goal`, hooks | Claude-only. Claude's hooks never fire for a Codex thread. |
+| Fork | Codex threads cannot be forked. |
+| Background agents, plugin model calls | Run on Claude. A plugin model call tied to a Codex thread returns an unsupported error rather than starting Claude. |
+| History search | Claude's history search does not index Codex transcripts. |
+| Folder trust | Codex starts only in a folder you trust in H7, and Codex keeps its own trust list in `~/.codex/config.toml`: both apply. |
+| Storage | H7 keeps a Codex thread's backend in `backend-threads.json` and its displayed transcript in `transcript-*.json` in the H7 home. Older H7 versions ignore these, so after a downgrade those threads do not reopen. Treat the transcript files as conversation data. |
+
+Setup and troubleshooting are in the guide: [Install](guide/install.md#codex-experimental) and [Troubleshooting](guide/troubleshooting.md#codex).

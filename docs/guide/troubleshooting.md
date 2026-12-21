@@ -16,6 +16,20 @@ H7 runs `claude` from your `PATH`, or the one `claude = ...` names in `config.to
 
 In a folder you have not trusted, Claude runs with only your user settings and no MCP servers. Trust the folder when H7 asks, and its own settings and `.mcp.json` apply.
 
+## Codex
+
+Codex is experimental and used only for new threads when `default_backend = "codex"` and `[backends.codex] enabled = true` are both set. Each problem below also leaves a line in `~/.h7/server.log`.
+
+- **New threads start on Claude anyway.** `default_backend` names a backend H7 cannot use: a typo, a backend that is not enabled, or a `[backends.codex]` table with a key it does not take (only `enabled` and `program`). The thread shows a notice and `server.log` says why.
+- **"Could not start Codex (codex)".** H7 did not find the CLI. Run `codex --version` in a new terminal. Leave `program` out to search the `PATH`, or give a full path; a bare `program = "codex"` is not looked up, which on Windows misses npm's `codex.cmd`. A server started as a service (systemd, Docker) has its own `PATH`.
+- **"did not answer app-server --help".** That `codex` has no `app-server` command: update it (H7 was tested with 0.178.0).
+- **"To start Codex, trust the folder first."** Trust the folder when H7 asks. Codex also keeps its own trust list in `~/.codex/config.toml`, and both apply.
+- **Turns fail at once or ask you to sign in.** Run `codex login`, then `codex` on its own in that folder.
+- **A mode is refused.** Codex has no `auto` or `dontAsk` mode; use `default`, `acceptEdits`, `plan` or `bypassPermissions`.
+- **"Codex threads cannot be forked yet".** Forking is Claude-only for now.
+
+To go back to Claude, remove `default_backend` or set it to `"claude"`. Existing Codex threads keep their backend.
+
 ## Plugins
 
 A plugin error shows in the chat and never stops H7. To turn a plugin off, list it under `[plugins] disabled` in `config.toml`. `h7 plugin reset-defaults` brings back the default plugins.
