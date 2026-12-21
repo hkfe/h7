@@ -34,9 +34,10 @@ file. The base stylesheet (`site/style.css`) implements the tokens below.
 - **The screenshots' thread title is "Fake answer".** fake-claude's
   default reply became the chat's title when the README frames were
   rendered. Re-rendering needs cargo (`clients/tui/scripts/render-readme-images.tsx`
-  with a `complete` set for the title). Until then every frame in
-  `site/img/shots/` has its title row cropped off, and `threads` is cut
-  to its three subagent rows (its first row was the "Fake answer" thread).
+  with a `complete` set for the title). The README frames that were in
+  `site/img/shots/` had their title row cropped off for that reason; the
+  landing's frames in `site/img/landing/` are drawn again with a real
+  title and replace them.
 
 <img src="images/before-landing-mobile.png" width="260" alt="The landing page on a phone: the terminal is cut off on the right and the install command is truncated">
 <img src="images/before-docs-mobile.png" width="320" alt="The docs index on a phone: a wall of nav links before the content, and a page wider than the screen">
@@ -74,7 +75,9 @@ negative tracking; body is 400.
 | `--fs-sm` | 15 | captions, code blocks, nav, footer, tables | 1.6 |
 | `--fs-xs` | 13 | `.label` (mono) | 1.6 |
 
-No other sizes. Prose is at most `--measure` (68ch) wide.
+No other sizes, with one exception: inline `code` is 0.9em and `kbd` 0.85em
+of the text around them, so mono sits at the same visual size as the
+proportional face in any step. Prose is at most `--measure` (68ch) wide.
 
 ### Space and grid
 
@@ -110,29 +113,45 @@ Contrast against `--bg`; `devtools/docs/tests` checks the text tokens.
 The accent is a signal, not a fill: no orange headings, no orange
 section backgrounds, no orange code, no gradients, no glows, no shadows.
 Inline code is `--t1` on `--faint`, no border (only `kbd` has one), and
-never wraps, so a flag like `--no-path` stays whole; code over 24
-characters gets `.long` from the docs build and may wrap anywhere. Code
-blocks are `--t1` on `--raised`.
+short code never wraps, so a flag like `--no-path` or `/usage` stays whole.
+Code over 24 characters gets `.long` from the docs build: it wraps at its
+spaces and after each inner `/` (a `<wbr>`), and anywhere only when a part
+is still wider than the line. Code blocks are `--t1` on `--raised`; a block
+of shell commands wraps the same way instead of scrolling.
 
 ### Screenshots
 
 - Only real frames of the TUI (or, later, the web client). Never a mock,
-  never a typed-out animation. Today's are `site/img/shots/{chat,approval,threads}`
-  (from `docs/images/readme`, 1284px wide; `chat` 765px tall, `approval`
-  480px and `threads` 83px once cropped): WebP (lossless, 4 to 27 KB) with the
-  PNG as fallback.
+  never a typed-out animation. Today's are `site/img/landing/{chat,approval,threads}`
+  (1176px wide) and their `-phone` crops: WebP (lossless) with the PNG as fallback,
+  unless the WebP comes out larger, as the threads frames do; then the
+  PNG alone.
 - Shown as they are, in `.shot`: a 1px `--hair` border, the 6px radius,
   nothing else. No fake window buttons, tilt, glow or device frame.
 - Always `width` and `height` (no layout shift), `loading="lazy"` except
   the first one on a page, and alt text that says what happens in the
   frame, not "screenshot of H7".
 - A `figcaption` in `--t2` says what to notice, in one sentence.
-- On phones a 128-column frame is too small to read at the screen width:
-  wrap it in `.shot.scroll` (with `tabindex="0"` on the `picture`) so it
-  stays 640px and scrolls sideways, or crop to the part that matters.
+- On phones a 128-column frame is too small to read at the screen width.
+  Draw the same moment again at 50 columns (about 0.8 scale at 390 wide) and serve it with
+  `<source media="(max-width: 719px)">` (with its own `width` and
+  `height`), so the frame fits the screen and nothing scrolls sideways.
+  When 50 columns would cut text the caption or the reader needs, draw
+  that frame wider, up to 60 columns (about 0.7 scale at 390 wide), so
+  the text shows whole.
 - New frames: headless only (`render-readme-images.tsx`, which needs a
   cargo build of h7-server and fake-claude). Do not recapture from a real
-  desktop.
+  desktop. Never show the test harness's "Fake answer" title: a
+  `fake-claude.control.json` with `{"complete": "..."}` in the project
+  folder names the chat. The landing's frames in `site/img/landing` are
+  that world at 128x42 cells, drawn to PNG with `h7-snap render` and
+  cropped to what the caption is about. On phones a frame is never the
+  whole window: the chat is 50 columns, cut after the first edit's diff;
+  the approval is 60 columns, the "waiting for you" row and the
+  `Bash command` box under it, so all five
+  answers show whole; the threads list is 50 columns, as it is. There
+  they run to the screen's edges, on the landing page and in the docs,
+  so the text is as large as the width allows.
 
 ### Voice
 
@@ -147,9 +166,9 @@ hidden.
 | --- | --- |
 | Supercharge your workflow with seamless multi-agent orchestration. | Close the terminal and the turn keeps going. Open the chat again, from one window or several, and it is still live. |
 | Enterprise-grade, secure approvals. | When Claude asks to run a tool, the input box turns into the question: `1` allows, `2` allows for the session, `n` says no. |
-| An infinitely extensible plugin ecosystem. | The status line, the threads list and the screensaver are Luau plugins. Edit them or turn them off. |
-| Get started in seconds! | `curl -fsSL https://h7.dev/install.sh \| sh` checks the download against `SHA256SUMS` and installs into `~/.h7`. |
-| Works with everything you already love. | It runs the real `claude` CLI, so your settings, `CLAUDE.md`, MCP servers, commands and skills work as they are. |
+| An infinitely extensible plugin ecosystem. | The right side of the status line, the threads list and the screensaver are Luau plugins. Edit them or turn them off. |
+| Get started in seconds! | `curl -fsSL https://raw.githubusercontent.com/hkfe/h7/staging/packaging/install/install.sh \| sh` checks the download against `SHA256SUMS` and installs into `~/.h7`. |
+| Works with everything you already love. | It runs the real `claude` CLI, so your settings, `CLAUDE.md`, MCP servers, commands and skills apply. A folder that brings its own `.claude/settings.json` or `.mcp.json` gets only your user settings, and no MCP servers, until you trust it. |
 
 Banned words: supercharge, unleash, next-generation, seamless, effortless,
 revolutionize, blazing, powerful, robust, cutting-edge, game-changing.
@@ -204,7 +223,7 @@ cannot do without it, in a small, separate commit that says why.
   pages call it, static pages hold a copy (a test checks the copies)
 - `site/favicon.svg`, `site/img/h7-mark.svg` (the pixel logo, traced from
   `docs/brand/h7-logo-512.png`), `site/img/apple-touch-icon.png`
-- `site/img/shots/` (the optimised screenshots)
+- `site/img/landing/` (the optimised screenshots)
 - `site/design/specimen.html`, `site/design/specimen.css`, this file
 - `vercel.json`, `scripts/site-build.sh`, `.github/workflows/site.yml`
 
@@ -212,6 +231,11 @@ cannot do without it, in a small, separate commit that says why.
 
 - Load `/style.css` first, then the page's own stylesheet. No inline
   `style=` or `<script>`: the CSP (`vercel.json`) blocks them.
+- Link every stylesheet and script with `?v=` and a hash of the file:
+  `vercel.json` caches CSS and JS for a day but HTML not at all. The docs
+  pages get it from `chrome.asset`; after changing a CSS or JS file, run
+  `python devtools/docs/h7docs/chrome.py site/index.html site/design/specimen.html`
+  (a test fails until you do).
 - No external requests: fonts, scripts, analytics, images are all ours.
 - One `h1`, headings in order, `main id="content"` (the skip link targets
   it), visible focus, every image with `alt` (empty only if decorative).

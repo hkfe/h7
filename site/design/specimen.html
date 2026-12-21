@@ -10,9 +10,9 @@
 <meta name="theme-color" content="#0c0c0c">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/img/apple-touch-icon.png">
-<link rel="stylesheet" href="/style.css">
-<link rel="stylesheet" href="/design/specimen.css">
-<script src="/design/specimen.js" defer></script>
+<link rel="stylesheet" href="/style.css?v=dd1853897a">
+<link rel="stylesheet" href="/design/specimen.css?v=1e85b47b82">
+<script src="/design/specimen.js?v=d3ba762394" defer></script>
 </head>
 <body>
 <!-- site-header -->
@@ -32,14 +32,14 @@
 
 <section aria-labelledby="scale">
 <h2 id="scale">Type scale</h2>
-<p class="muted">System fonts only: San Francisco on macOS, Segoe UI on Windows, the desktop's UI font on Linux. Code and anything you type is monospace. A major third from 17px.</p>
+<p class="muted">System fonts only: San Francisco on macOS, Segoe UI on Windows, the desktop&rsquo;s UI font on Linux. Code and anything you type is monospace. A major third from 17px.</p>
 <dl class="scale">
   <div><dt class="label">2xl · 34-54 · display</dt><dd class="s-2xl">Chats outlive the window</dd></div>
   <div><dt class="label">xl · 30-34 · h1</dt><dd><span class="s-xl">Your first thread</span></dd></div>
   <div><dt class="label">lg · 27 · h2</dt><dd class="s-lg">Approvals in the chat</dd></div>
   <div><dt class="label">md · 21 · h3, lede</dt><dd class="s-md">One server per machine owns every chat.</dd></div>
   <div><dt class="label">base · 17 · body</dt><dd>Close the terminal and the turn keeps going; open the chat again, from one window or several, and it is still live.</dd></div>
-  <div><dt class="label">sm · 15 · captions, code, nav</dt><dd class="s-sm">A subagent asks to run a command; the approval box takes the input's place.</dd></div>
+  <div><dt class="label">sm · 15 · captions, code, nav</dt><dd class="s-sm">A subagent asks to run a command; the approval box takes the input&rsquo;s place.</dd></div>
   <div><dt class="label">xs · 13 · labels</dt><dd class="s-xs label">h7 v0.4.0 · MIT</dd></div>
 </dl>
 </section>
@@ -47,7 +47,7 @@
 <section aria-labelledby="prose">
 <h2 id="prose">Prose</h2>
 <div class="prose">
-<p>H7 runs the real <code>claude</code> CLI underneath, so your settings, <code>CLAUDE.md</code>, MCP servers, commands and skills work as they are. <a href="/docs/guide/first-thread">Your first thread</a> walks through a chat.</p>
+<p>H7 runs the real <code>claude</code> CLI underneath. Your settings, <code>CLAUDE.md</code>, MCP servers, slash commands and skills apply. A folder that brings its own <code>.claude/settings.json</code>, <code>.claude/settings.local.json</code> or <code>.mcp.json</code> gets only your user settings, and no MCP servers, until you trust it. <a href="/docs/guide/first-thread">Your first thread</a> walks through a chat.</p>
 <h3>The input</h3>
 <p>Enter sends, Esc stops the turn, <kbd>/</kbd> opens the command menu, <kbd>ctrl+b</kbd> lists every thread and <kbd>?</kbd> shows the rest of the keys.</p>
 <ul>
@@ -55,52 +55,63 @@
   <li><kbd>2</kbd> allows it for the rest of the session.</li>
   <li><kbd>n</kbd> or <kbd>Esc</kbd> says no.</li>
 </ul>
-<pre tabindex="0"><code>h7                 a new chat in this folder
+<pre tabindex="0" aria-label="Commands"><code>h7                 a new chat in this folder
 h7 --resume        pick an earlier chat, Claude Code's or H7's
-h7 update          update to the latest release
+h7 update          update to the latest version
 h7 stop            stop the server</code></pre>
 <p>Tables keep to the small size and hairlines:</p>
-<div class="table-scroll">
+<section class="table-scroll" data-label="Prose table">
 <table>
   <thead><tr><th>Where</th><th>Command</th></tr></thead>
   <tbody>
-    <tr><td>Homebrew</td><td><code>brew install hkfe/h7/h7</code></td></tr>
+    <tr><td>Homebrew</td><td><code class="long">brew tap hkfe/h7 https://github.com/hkfe/h7</code>, then <code>brew install hkfe/h7/h7</code></td></tr>
     <tr><td>Docker (server only)</td><td><code class="long">docker pull ghcr.io/hkfe/h7-server</code></td></tr>
   </tbody>
 </table>
-</div>
+</section>
 </div>
 </section>
 
 <section aria-labelledby="parts">
 <h2 id="parts">Commands and buttons</h2>
-<div class="cmd" data-copy="curl -fsSL https://h7.dev/install.sh | sh"><code tabindex="0"><span class="prompt" aria-hidden="true">$ </span>curl -fsSL https://h7.dev/install.sh | sh</code></div>
+<div class="cmd" data-copy="curl -fsSL https://raw.githubusercontent.com/hkfe/h7/staging/packaging/install/install.sh | sh"><code tabindex="0"><span class="prompt" aria-hidden="true">$ </span>curl -fsSL https://raw.githubusercontent.com/hkfe/h7/staging/packaging/install/install.sh | sh</code></div>
 <p class="sr-only" role="status" id="copy-status"></p>
 <p class="row"><a class="button primary" href="/docs/guide/install">Install H7</a> <a class="button" href="https://github.com/hkfe/h7">Source on GitHub</a></p>
 </section>
 
 <section aria-labelledby="shots">
 <h2 id="shots">Screenshots</h2>
-<p class="muted">Real frames of the TUI, as they are: a hairline, the page's radius, a caption that says what is on screen. <code>.shot.scroll</code> keeps a frame readable on a phone by letting it scroll sideways. The frames' title row is cropped off until they are rendered again with a real thread title.</p>
+<p class="muted">Real frames of the TUI, as they are: a hairline, the page&rsquo;s radius, a caption that says what is on screen. On a phone a frame drawn at 50 columns takes the wide one&rsquo;s place (<code class="long">&lt;source media="(max-width: 719px)"&gt;</code>), so nothing scrolls sideways.</p>
 <figure class="shot">
   <picture>
-    <source srcset="/img/shots/chat.webp" type="image/webp">
-    <img src="/img/shots/chat.png" width="1284" height="765" loading="lazy" decoding="async" alt="An H7 chat: Claude searches for payload.exp, reads src/auth/token.ts, edits the expiry check from greater-than to greater-or-equal, adds a test and runs bun test; 14 tests pass.">
+    <source media="(max-width: 719px)" srcset="/img/landing/chat-phone.webp" type="image/webp" width="474" height="385">
+    <source media="(max-width: 719px)" srcset="/img/landing/chat-phone.png" width="474" height="385">
+    <source srcset="/img/landing/chat.webp" type="image/webp">
+    <img src="/img/landing/chat.png" width="1176" height="822" loading="lazy" decoding="async" alt="An H7 chat: Claude searches for payload.exp, reads src/auth/token.ts, edits the expiry check from greater-than to greater-or-equal, adds a test and runs bun test; 14 tests pass.">
   </picture>
   <figcaption>A chat. Each tool call is one line: what it did, on which file, and what came of it.</figcaption>
 </figure>
-<figure class="shot scroll">
-  <picture tabindex="0">
-    <source srcset="/img/shots/approval.webp" type="image/webp">
-    <img src="/img/shots/approval.png" width="1284" height="480" loading="lazy" decoding="async" alt="An H7 chat with three subagents auditing billing, sessions and webhooks. Agent 2 asks to run bun test test/sessions; the approval box takes the input's place and offers Yes, yes for this session, folder or everywhere, or no.">
+<figure class="shot">
+  <picture>
+    <source media="(max-width: 719px)" srcset="/img/landing/threads-phone.png" width="474" height="138">
+    <img src="/img/landing/threads.png" width="1176" height="138" loading="lazy" decoding="async" alt="The threads list: one thread waiting on a Bash approval, with its subagents under it: one waiting, one running, one done.">
   </picture>
-  <figcaption>A subagent asks to run a command; the approval box takes the input's place and says which agent is asking.</figcaption>
+  <figcaption><kbd>ctrl+b</kbd> lists every thread, the ones waiting on you first.</figcaption>
+</figure>
+<figure class="shot">
+  <picture>
+    <source media="(max-width: 719px)" srcset="/img/landing/approval-phone.webp" type="image/webp" width="564" height="271">
+    <source media="(max-width: 719px)" srcset="/img/landing/approval-phone.png" width="564" height="271">
+    <source srcset="/img/landing/approval.webp" type="image/webp">
+    <img src="/img/landing/approval.png" width="1176" height="480" loading="lazy" decoding="async" alt="Claude has split a task across three agents. Agent 2, audit sessions, asks to run bun test. An ember box titled Bash command takes the input's place, shows the command and its description, and lists five answers: Yes; Yes, and don't ask again for bun test this session, in this folder, or everywhere; and No, and tell it what to do differently.">
+  </picture>
+  <figcaption>A subagent asks to run a command; the approval box takes the input&rsquo;s place and says which agent is asking.</figcaption>
 </figure>
 </section>
 
 <section aria-labelledby="palette">
 <h2 id="palette">Palette</h2>
-<p class="muted">The TUI's ember palette (<code class="long">clients/tui/src/ui/theme.ts</code>). Contrast is against <code>--bg</code>.</p>
+<p class="muted">The TUI&rsquo;s ember palette (<code class="long">clients/tui/src/ui/theme.ts</code>). Contrast is against <code>--bg</code>.</p>
 <ul class="swatches">
   <li><span class="chip c-bg"></span><code>--bg</code> #0c0c0c <span>the page</span></li>
   <li><span class="chip c-raised"></span><code>--raised</code> #141414 <span>code, commands</span></li>

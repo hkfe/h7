@@ -1,106 +1,90 @@
-/* h7.dev's landing page: the H7 window playing a session (site.js), the
-   install command and the three facts. Owned by the landing lane
-   (docs/design/site.md); the tokens and the shared parts are in style.css. */
+/* h7.dev's landing page: the headline, one install command, the first
+   frame, then one section per idea. Owned by the landing lane
+   (docs/design/site.md); the tokens and the shared parts are in style.css.
+   Colours, type sizes and spaces come from style.css's steps; the only
+   other lengths are measures in em (line lengths, column widths). */
 
-main { font: 15px/1.6 var(--mono); }
-code { background: none; padding: 0; border: 0; }
-h2 { margin: 0 0 .4em; font-size: 15px; color: var(--t0); font-family: var(--mono); letter-spacing: 0; }
-p { margin: 0; }
+/* --- The top: what H7 is, how to get it --------------------------------- */
 
-main { width: min(100% - 32px, 960px); margin: 0 auto; }
-
-/* --- The window ------------------------------------------------------- */
-
-.window { padding-top: 24px; }
-
-.term {
-  background: var(--bg);
-  border: 1px solid var(--hair);
-  border-radius: 6px;
-  box-shadow: 0 0 0 1px #000, 0 24px 60px -30px rgba(255, 143, 64, .18);
-  padding: 10px 0;
-  overflow-x: auto;
+.hero { padding-top: var(--s8); }
+.hero h1 {
+  margin-top: var(--s3);
+  max-width: 15em;
+  font-size: var(--fs-2xl);
+  letter-spacing: -0.025em;
 }
-.nojs .term { display: none; }
+.hero .lede { margin-top: var(--s5); }
 
-#screen {
-  margin: 0 auto;
-  width: max-content;
-  min-height: calc(30 * 1.22em);
-  /* 96 columns across the window, a monospace cell being about .6em wide */
-  font: max(8.5px, min(16px, calc((100vw - 60px) / 58.6)))/1.22 var(--mono);
-  color: var(--t1);
-  white-space: pre;
-  font-variant-ligatures: none;
+/* The install command, the Windows command folded under it, then the frame. */
+.install { margin-top: var(--s6); }
+.install .cmd { display: inline-flex; max-width: 100%; }
+/* The URL is long: it wraps rather than scroll out of sight, only after a
+   slash (<wbr>), and the file name stays with `| sh`. */
+.install .cmd code { white-space: pre-wrap; overflow-wrap: break-word; }
+.install .nowrap { white-space: nowrap; }
+.install .copy { flex: none; padding: var(--s1) var(--s3); line-height: var(--lh-body); }
+.install .copy[hidden] { display: none; }
+.install .note { margin-top: var(--s3); font-size: var(--fs-sm); color: var(--t2); }
+/* The PowerShell command is folded under one line, so on a phone the two
+   long commands do not push the frame off the first screen. */
+.install .windows { margin-top: var(--s3); font-size: var(--fs-sm); color: var(--t2); }
+.install .windows summary { width: fit-content; cursor: pointer; }
+.install .windows summary:hover { color: var(--t1); }
+.install .windows[open] summary { color: var(--t1); }
+.install .windows .cmd { margin-top: var(--s2); }
+.install .note a { color: var(--t1); }
+.install .status { min-height: 1.6em; margin-top: var(--s1); font-size: var(--fs-sm); color: var(--t1); }
+
+.hero-shot { margin-top: var(--s6); }
+
+/* --- One idea per section ------------------------------------------------ */
+
+.point {
+  margin-top: var(--s9);
+  padding-top: var(--s6);
+  border-top: 1px solid var(--hair);
+}
+.point h2 { margin-top: var(--s2); max-width: 14em; }
+.point .prose > .label + h2 { margin-top: var(--s2); }
+.point .prose > h2 + p { margin-top: var(--s4); }
+.point pre { margin-top: var(--s5); }
+.point > .shot { margin-top: var(--s6); }
+.point > .label + h2 { margin-top: var(--s2); }
+
+/* Commands and what they do: two columns, or stacked on a phone. */
+.commands { margin-top: var(--s5) !important; border-top: 1px solid var(--hair); font-size: var(--fs-sm); }
+.commands > div { display: grid; grid-template-columns: 10em minmax(0, 1fr); gap: var(--s4); padding: var(--s2) 0; border-bottom: 1px solid var(--hair); }
+.commands dt code { color: var(--t0); white-space: nowrap; }
+.commands dd { margin: 0; color: var(--t1); }
+
+.code-figure { margin: 0; min-width: 0; }
+/* Code keeps its indentation: on a phone a long line scrolls sideways
+   inside the block (it takes focus, so the keyboard can scroll it too). */
+.code-figure pre { margin-top: 0; white-space: pre; overflow-x: auto; }
+.code-figure figcaption { margin-top: var(--s3); font-size: var(--fs-sm); color: var(--t2); }
+
+.next { list-style: none; padding: 0 !important; border-top: 1px solid var(--hair); }
+.next li { margin: 0 !important; padding: var(--s3) 0; border-bottom: 1px solid var(--hair); display: flex; flex-wrap: wrap; gap: var(--s1) var(--s4); align-items: baseline; }
+.next a { min-width: 10em; font-weight: 500; }
+.next span { color: var(--t2); font-size: var(--fs-sm); }
+
+@media (max-width: 719px) {
+  .hero { padding-top: var(--s7); }
+  .hero .lede { font-size: var(--fs-base); }
+  /* A phone's frame is cropped to what its caption is about and runs to the
+     screen's edges, so its text is as large as the width allows. */
+  .shot picture { margin-inline: calc(-1 * var(--edge)); }
+  .shot img { border-inline: 0; border-radius: 0; }
+  .shot figcaption .wide-only { display: none; }
+  .point { margin-top: var(--s8); }
+  .point > .shot { margin-top: var(--s5); }
+  .commands > div { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  /* The copy button sits at the top of the wrapped command. */
+  .install .cmd { display: flex; align-items: flex-start; }
+  .install .cmd .prompt { display: none; }
+  .code-figure pre { padding: var(--s3) var(--s4); font-size: var(--fs-xs); }
 }
 
-.session-text { margin: 16px 0 0; color: var(--t2); }
+/* Inline commands and paths stay on one line; they are short. */
+.point p code, .install .note code { white-space: nowrap; }
 
-.caption { margin-top: 14px; color: var(--t2); display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; }
-.caption .name { color: var(--accent); font-weight: 700; }
-
-button {
-  font: inherit; color: var(--t1); background: none; cursor: pointer;
-  border: 1px solid var(--t4); border-radius: 4px; padding: 0 10px;
-}
-button:hover { border-color: var(--accent-dim); color: var(--t0); }
-#replay { margin-left: auto; color: var(--t2); }
-
-/* The palette, by the names the TUI uses. */
-#screen .t0 { color: #ececec; } #screen .t0b { color: #f2f2f2; } #screen .t1 { color: #cccccc; }
-#screen .t2 { color: #8c8c8c; } #screen .t3 { color: #5f5f5f; } #screen .t4 { color: #363636; }
-#screen .accent, #screen .edit { color: #ff8f40; } #screen .accent_dim { color: #a8602e; }
-#screen .user_fg { color: #fff4ea; } #screen .user_mark { color: #ff8f40; }
-#screen .assistant { color: #d2ccc6; } #screen .code { color: #ffb27a; }
-#screen .tool_text { color: #a8a29c; } #screen .look { color: #e2bf8a; } #screen .run { color: #a3cf8a; }
-#screen .agent { color: #e7a87c; } #screen .ok { color: #a3cf8a; } #screen .err { color: #ef7a68; }
-#screen .add_fg { color: #a3cf8a; } #screen .del_fg { color: #ef7a68; } #screen .lnum { color: #4a4440; }
-#screen .diff_txt { color: #d6d0ca; } #screen .meter_on { color: #ff8f40; } #screen .meter_off { color: #2e2a27; }
-/* the light along the composer's top edge: t4 mixed towards the accent */
-#screen .g1 { color: #684c38; } #screen .g2 { color: #9a623b; } #screen .g3 { color: #cd793e; }
-#screen .b { font-weight: 700; }
-#screen .Bu { background: #2a1d13; } #screen .Ba { background: #15200f; } #screen .Bd { background: #2a1512; }
-#screen .Bs { background: #2e2016; }
-#screen .Bm { background: #5a3018; color: #ffffff; }
-#screen .cur { background: #d0d0d0; animation: blink 1.06s steps(1) infinite; }
-@keyframes blink { 50% { background: transparent; } }
-
-/* --- Install ------------------------------------------------------------ */
-
-.install { margin-top: 44px; }
-
-.tabs { display: flex; gap: 4px; margin-bottom: -1px; }
-.tabs[hidden] { display: none; }
-.tabs button {
-  border-radius: 4px 4px 0 0; border-color: transparent; color: var(--t2); padding: 2px 12px;
-}
-.tabs button[aria-selected="true"] { border-color: var(--hair); border-bottom-color: var(--faint); background: var(--faint); color: var(--t0); }
-
-.cmd {
-  display: flex; align-items: center; gap: 12px;
-  background: var(--faint); border: 1px solid var(--hair); border-radius: 0 4px 4px 4px;
-  padding: 12px 14px; margin-bottom: 8px;
-}
-.nojs .cmd { border-radius: 4px; }
-.cmd[hidden] { display: none; }
-.cmd code { flex: 1; min-width: 0; color: var(--t0); overflow-x: auto; white-space: pre; font-size: 16px; }
-.cmd .prompt { color: var(--accent); user-select: none; }
-.copy { flex: none; }
-
-.note { color: var(--t2); margin-top: 10px; max-width: 78ch; }
-.status { color: var(--accent); min-height: 1.6em; }
-
-/* --- Facts and links ---------------------------------------------------- */
-
-.facts {
-  list-style: none; margin: 40px 0 0; padding: 0;
-  display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 28px;
-}
-.facts li { border-top: 1px solid var(--hair); padding-top: 14px; }
-.facts h2::before { content: "\25CF  "; color: var(--accent); }
-.facts p { color: var(--t2); }
-
-
-@media (prefers-reduced-motion: reduce) {
-  #screen .cur { animation: none; }
-}

@@ -7,6 +7,8 @@
 .specimen section > h2 { padding-top: var(--s4); border-top: 1px solid var(--hair); }
 .specimen section > h2 + * { margin-top: var(--s3); }
 .specimen section > * + * { margin-top: var(--s5); }
+/* The page that shows the measure keeps to it. */
+.specimen section > p { max-width: var(--measure); }
 
 .scale div { display: grid; gap: var(--s1); padding: var(--s4) 0; border-bottom: 1px solid var(--hair); }
 .scale dd { margin: 0; color: var(--t0); }

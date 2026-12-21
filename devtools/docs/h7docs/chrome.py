@@ -4,17 +4,26 @@ library only (Python 3.9). docs/design/site.md has the rules.
 The docs pages get them from render.py. Static pages (site/index.html,
 site/design/specimen.html) hold a copy between marker comments, so they
 stay plain files with no build step; the tests check every copy matches,
-and this rewrites them:
+and this rewrites them (and their stylesheet and script versions, below):
 
     python devtools/docs/h7docs/chrome.py site/index.html [more pages]
 
 `current` names the nav item of the page, if any ("docs"), and marks it
 with aria-current.
+
+Every page links its stylesheets and scripts with `?v=` and a hash of the
+file (`asset`, `stamp`). vercel.json caches CSS and JS for a day (and a
+week stale) but HTML not at all, so without it a visitor could get a new
+page with an old stylesheet.
 """
 
+import hashlib
 import re
 import sys
+from functools import lru_cache
 from pathlib import Path
+
+SITE = Path(__file__).resolve().parents[3] / "site"
 
 GITHUB = "https://github.com/hkfe/h7"
 CHANGELOG = f"{GITHUB}/blob/staging/CHANGELOG.md"
@@ -66,12 +75,43 @@ def footer(extra: str = "") -> str:
     )
 
 
+@lru_cache(maxsize=None)
+def version(url: str) -> str:
+    """The first 10 hex digits of the SHA-256 of a site file, from its URL
+    (`/docs.css`). Line endings count as LF, so a Windows checkout gets
+    the same hash as Vercel's."""
+    data = (SITE / url.lstrip("/")).read_bytes().replace(b"\r\n", b"\n")
+    return hashlib.sha256(data).hexdigest()[:10]
+
+
+def asset(url: str) -> str:
+    """`/docs.css` -> `/docs.css?v=<hash>`."""
+    return f"{url}?v={version(url)}"
+
+
+ASSET = re.compile(r'(href|src)="(/[\w./-]+\.(?:css|js))(?:\?v=[^"]*)?"')
+
+
+def stamp(text: str) -> str:
+    """Gives every local stylesheet and script link in a page its current
+    `?v=` (a link to a file that does not exist is left alone)."""
+
+    def one(m):
+        kind, url = m.group(1), m.group(2)
+        if not (SITE / url.lstrip("/")).is_file():
+            return m.group(0)
+        return f'{kind}="{asset(url)}"'
+
+    return ASSET.sub(one, text)
+
+
 BLOCK = re.compile(r"<!-- site-(header|footer)(?: current=(\w+))? -->\n(?:.*?\n)?<!-- /site-\1 -->", re.S)
 
 
 def fill(text: str) -> str:
     """Rewrites every `<!-- site-header [current=x] -->...<!-- /site-header -->`
-    and `<!-- site-footer -->...<!-- /site-footer -->` block in a page."""
+    and `<!-- site-footer -->...<!-- /site-footer -->` block in a page, and
+    stamps its stylesheet and script links (`stamp`)."""
 
     def one(m):
         kind, current = m.group(1), m.group(2) or ""
@@ -79,7 +119,7 @@ def fill(text: str) -> str:
         opening = f"<!-- site-{kind}" + (f" current={current}" if current else "") + " -->"
         return f"{opening}\n{body}\n<!-- /site-{kind} -->"
 
-    return BLOCK.sub(one, text)
+    return stamp(BLOCK.sub(one, text))
 
 
 def main(paths) -> int:
