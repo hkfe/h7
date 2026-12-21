@@ -59,6 +59,8 @@ EXTRA = {
     "protocol/conformance/*": ["h7-qa"],
     # h7-claude's reads.rs checks the parser against the drift manifest.
     "devtools/drift/reads.toml": ["h7-claude"],
+    # h7-api's method-set test reads apis/<key>/*.d.luau.
+    "apis/*": ["h7-api"],
 }
 
 

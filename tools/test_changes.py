@@ -49,9 +49,14 @@ class PlanTest(unittest.TestCase):
             self.assertIn("index", runs([path]), path)
 
     def test_apis(self):
-        # The layout test (python) and the type bundle under luau-lsp (luau).
-        self.assertEqual(runs(["apis/log/Log.d.luau"]), {"python", "luau"})
-        self.assertEqual(runs(["apis/apis.toml"]), {"python", "luau"})
+        # The layout test (python), the type bundle under luau-lsp (luau),
+        # apigen's drift and semver gates (apis), and what apis/ feeds:
+        # h7-api's method-set test (rust), the generated components (tui)
+        # and the manifest's service list (index).
+        fed = {"python", "luau", "apis", "rust", "tui", "index"}
+        self.assertEqual(runs(["apis/log/Log.d.luau"]), fed)
+        self.assertEqual(runs(["apis/apis.toml"]), fed)
+        self.assertEqual(runs(["apis/tasks/CHANGELOG.md"]), fed)
         self.assertEqual(runs([".github/scripts/apis_bundle.py"]), {"python", "luau"})
         # test_tokens_cover_the_tui_palette reads the TUI palette.
         self.assertEqual(runs(["clients/tui/src/ui/theme.ts"]), {"tui", "e2e", "snap", "python"})
@@ -73,9 +78,38 @@ class PlanTest(unittest.TestCase):
         self.assertIn("python", runs(["plugin-registry/discord/plugin.toml"]))
 
     def test_apigen(self):
-        # devtools/apigen's tests run in the python job.
-        self.assertEqual(runs(["devtools/apigen/gen.py"]), {"python"})
-        self.assertEqual(runs(["devtools/apigen/tests/fixtures/apis/apis.toml"]), {"python"})
+        # devtools/apigen's tests run in the python job; `--check` and the
+        # semver gate in the apis job.
+        self.assertEqual(runs(["devtools/apigen/gen.py"]), {"python", "apis"})
+        self.assertEqual(runs(["devtools/apigen/tests/fixtures/apis/apis.toml"]), {"python", "apis"})
+
+    def test_apigen_outputs_run_the_drift_check(self):
+        # A hand edit to a generated file fails `gen.py --check`.
+        for path in [
+            "server/h7-api/src/gen/registry.rs",
+            "server/h7-api/types/h7.d.luau",
+            "server/h7-manifest/src/gen/services.rs",
+            "protocol/rust/src/view/components.json",
+            "clients/tui/src/view/components.ts",
+            "docs/plugins/api/tasks.md",
+        ]:
+            self.assertIn("apis", runs([path]), path)
+        self.assertNotIn("apis", runs(["server/h7-core/src/lib.rs"]))
+        self.assertNotIn("apis", runs(["docs/plugins/guide.md"]))
+
+    def test_every_apigen_output_plans_the_apis_job(self):
+        # gen.py --list is every file apigen writes.
+        import subprocess
+        import sys
+
+        out = subprocess.run(
+            [sys.executable, str(ROOT / "devtools" / "apigen" / "gen.py"), "--list"],
+            cwd=ROOT, capture_output=True, check=True, text=True,
+        ).stdout
+        listed = [line.strip() for line in out.splitlines() if line.strip()]
+        self.assertTrue(listed)
+        for path in listed:
+            self.assertIn("apis", runs([path]), path)
 
     def test_every_file_the_apis_test_reads_plans_python(self):
         # A file test_apis_bundle.py reads outside apis/ must plan the job
@@ -123,7 +157,7 @@ class PlanTest(unittest.TestCase):
     def test_ci_itself_runs_every_test_job_but_not_the_build(self):
         self.assertEqual(
             runs([".github/workflows/ci.yml"]),
-            {"rust", "tui", "e2e", "qa", "snap", "python", "index", "luau", "actionlint"},
+            {"rust", "tui", "e2e", "qa", "snap", "python", "index", "luau", "apis", "actionlint"},
         )
 
     def test_build_inputs(self):
@@ -287,6 +321,19 @@ class GateTest(unittest.TestCase):
         line = next(l for l in gate.splitlines() if l.strip().startswith("needs:"))
         listed = {n.strip() for n in line.split("[", 1)[1].split("]", 1)[0].split(",")}
         self.assertLessEqual(set(changes.JOB_KEYS), listed)
+
+    def test_apis_is_gated(self):
+        self.assertEqual(changes.JOB_KEYS["apis"], "apis")
+        self.assertEqual(len(changes.gate(needs({"apis": "true"}, apis="skipped"))), 1)
+
+    def test_the_apis_job_runs_the_drift_check_and_the_semver_gate(self):
+        ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        start = ci.index("\n  apis:\n")
+        job = ci[start:ci.index("\n\n  #", start + 1)]
+        self.assertIn("needs.changes.outputs.apis == 'true'", job)
+        self.assertIn("devtools/apigen/gen.py --check", job)
+        self.assertIn("devtools/apigen/gen.py semver --base", job)
+        self.assertIn("apis: ${{ steps.plan.outputs.apis }}", ci)
 
     def test_a_failed_plan_fails(self):
         data = needs({}, rust="skipped")

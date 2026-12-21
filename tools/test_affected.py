@@ -103,6 +103,14 @@ class AffectedTest(unittest.TestCase):
         )
         self.assertEqual(self.check(["tools/h7pkg/core.py"]), ["h7-server"])
 
+    def test_apis_tests_h7_api(self):
+        # h7-api's method-set test reads apis/<key>/*.d.luau; its
+        # dependents are tested with it, the rest of the workspace is not.
+        found = self.check(["apis/tasks/Tasks.d.luau"])
+        self.assertIn("h7-api", found)
+        self.assertNotEqual(found, "all")
+        self.assertNotIn("h7-claude", found)
+
     def test_shared_fixtures_test_the_manifest_crate(self):
         # Its reverse dependencies are tested with it (h7-lua and
         # h7-server check plugins with it), and nothing that does not use it.

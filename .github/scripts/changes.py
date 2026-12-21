@@ -3,8 +3,8 @@
 
     changes.py plan --event EVENT [--files FILE] [--labels FILE] [--ref REF]
         Print `key=true|false` lines for $GITHUB_OUTPUT: one per job group
-        (rust, tui, e2e, qa, snap, python, index, luau, actionlint, build,
-        upload, coverage) and `full`. FILE holds the changed paths (or the labels),
+        (rust, tui, e2e, qa, snap, python, index, luau, apis, actionlint,
+        build, upload, coverage) and `full`. FILE holds the changed paths (or the labels),
         one per line. A Markdown table of the plan goes to $GITHUB_STEP_SUMMARY
         when that is set.
     changes.py gate NEEDS_JSON
@@ -62,10 +62,12 @@ GROUPS = {
     # Plugins are tested from Rust (h7-lua, h7-server's registry test), the
     # server reads tools/h7pkg (pkg.rs), and h7-protocol checks the TUI's
     # generated protocol.ts.
-    "rust": RUST_INPUTS + ["plugin-registry/*", "tools/h7pkg/*", "clients/tui/src/protocol.ts", "qa/fixtures/*"],
+    # apis/: h7-api's method-set test reads it (APIS_FEEDS).
+    "rust": RUST_INPUTS + ["plugin-registry/*", "tools/h7pkg/*", "clients/tui/src/protocol.ts", "qa/fixtures/*", "apis/*"],
     # The TUI, and the protocol it is generated from (ts-rs).
     # The snapshot corpus: the TUI's `.snap` writer must read and write it.
-    "tui": ["clients/tui/*", "protocol/rust/*", "tui/*", "devtools/h7-snap/tests/corpus/*"],
+    # apis/ui: the generated components.ts (APIS_FEEDS).
+    "tui": ["clients/tui/*", "protocol/rust/*", "tui/*", "devtools/h7-snap/tests/corpus/*", "apis/*"],
     # The TUI against the real server: any server or TUI code. The server is
     # every crate (they are all its dependencies or fake-claude), and it
     # seeds the default plugins.
@@ -137,12 +139,28 @@ GROUPS = {
     # fake-claude, the scenarios, and the default plugins the server seeds.
     "qa": RUST_INPUTS + ["plugin-registry/*"],
     # registry.py checks schema-2 manifests with h7-manifest and reads the plugin API version.
+    # apis/: the manifest's service list is generated from it (APIS_FEEDS).
     "index": [
         "plugin-registry/*", "scripts/registry.py", "tools/h7pkg/*",
-        "server/h7-manifest/*", "server/h7-lua/src/api_version.rs",
+        "server/h7-manifest/*", "server/h7-lua/src/api_version.rs", "apis/*",
     ],
     # The plugin API v2 type bundle (apis/), checked by luau-lsp.
     "luau": ["plugin-registry/*", "apis/*", ".github/scripts/apis_bundle.py"],
+    # apigen's gates (design spec 12.4): `gen.py --check` (every output is
+    # up to date) and `gen.py semver --base <the PR's base>` (each service's
+    # version and CHANGELOG match its change). apis/ feeds the rust, tui,
+    # luau and index groups too, and the docs it writes are checked here.
+    "apis": [
+        "apis/*",
+        "devtools/apigen/*",
+        # What apigen writes (gen.py --list): a hand edit fails --check.
+        "server/h7-api/src/gen/*",
+        "server/h7-api/types/*",
+        "server/h7-manifest/src/gen/*",
+        "protocol/rust/src/view/components.json",
+        "clients/tui/src/view/components.ts",
+        "docs/plugins/api/*",
+    ],
     "actionlint": [".github/workflows/*", ".github/actions/*"],
     # Release archives (build.yml): what changes how they are built.
     "build": [
@@ -214,7 +232,7 @@ FULL_EVENTS = {"push", "merge_group", "workflow_dispatch", "schedule"}
 # The pulls/N/files API lists at most 3000 files: more may be missing.
 MAX_FILES = 3000
 
-KEYS = ["rust", "tui", "e2e", "qa", "snap", "python", "index", "luau", "actionlint", "build", "upload", "coverage"]
+KEYS = ["rust", "tui", "e2e", "qa", "snap", "python", "index", "luau", "apis", "actionlint", "build", "upload", "coverage"]
 
 # Gate: which plan key says each job must run. Jobs not listed here
 # (changes, report) must always succeed or be skipped.
@@ -227,6 +245,7 @@ JOB_KEYS = {
     "python": "python",
     "index": "index",
     "luau": "luau",
+    "apis": "apis",
     "actionlint": "actionlint",
     "build": "build",
     "coverage": "coverage",
@@ -242,7 +261,7 @@ def plan(event, files, labels, ref=""):
     labels = set(labels)
     full = event in FULL_EVENTS or "ci:full" in labels or len(files) >= MAX_FILES
     result = {}
-    for key in ["rust", "tui", "e2e", "qa", "snap", "python", "index", "luau", "actionlint"]:
+    for key in ["rust", "tui", "e2e", "qa", "snap", "python", "index", "luau", "apis", "actionlint"]:
         result[key] = full or any(matches(f, CI_ITSELF) or matches(f, GROUPS[key]) for f in files)
     # A staging push builds only when a build input changed: the pull request
     # already ran the tests, the nightly builds staging anyway, and four

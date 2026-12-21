@@ -50,6 +50,7 @@ jobs:
       python: ${{ steps.plan.outputs.python }}
       index: ${{ steps.plan.outputs.index }}
       luau: ${{ steps.plan.outputs.luau }}
+      apis: ${{ steps.plan.outputs.apis }}
       actionlint: ${{ steps.plan.outputs.actionlint }}
       build: ${{ steps.plan.outputs.build }}
       upload: ${{ steps.plan.outputs.upload }}
@@ -671,6 +672,34 @@ jobs:
       - name: Every registry plugin loads
         run: cargo test --locked -p h7-server --test registry
 
+  # apigen's gates over apis/ (design spec 12.4): every generated file is up
+  # to date (gen.py --check), and each service's version and CHANGELOG match
+  # what changed since the base branch (gen.py semver). The semver gate runs
+  # on pull requests and in the merge queue; a push has no base to compare.
+  apis:
+    needs: changes
+    if: needs.changes.outputs.apis == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Generated files are up to date
+        run: python devtools/apigen/gen.py --check
+      - name: Per-service semver against the base branch
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.base_ref || github.event.merge_group.base_ref }}
+        run: |
+          set -euo pipefail
+          base="${BASE#refs/heads/}"
+          git fetch --no-tags --depth=1 origin "+refs/heads/$base:refs/remotes/origin/$base"
+          python devtools/apigen/gen.py semver --base "origin/$base"
+
   # The release archives for every target (build.yml): on pull requests only
   # when a build input changed or it is labelled `build` or `preview`
   # (which also uploads them), always on pushes and in the merge queue.
@@ -777,7 +806,7 @@ jobs:
   # a job skipped as irrelevant counts as passed, a cancelled one fails.
   ci:
     name: ci
-    needs: [changes, rust, tui, e2e, qa, snap, python, actionlint, index, luau, build, coverage, report]
+    needs: [changes, rust, tui, e2e, qa, snap, python, actionlint, index, luau, apis, build, coverage, report]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

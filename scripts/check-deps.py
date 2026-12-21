@@ -16,6 +16,8 @@ Zones, by path prefix (ZONES):
     server/            server
     clients/<name>/    client:<name>
     devtools/          devtools   test stand-ins, generators, QA tools
+    apis/              apis       the plugin API v2 definitions: data, no
+                                  crate (A1); nothing depends on it in Cargo
 
 Rust rules. An edge is any dependency on a workspace member: normal, dev and
 build dependencies, the same tables under [target.'cfg(..)'], renamed
@@ -75,6 +77,7 @@ ZONES: tuple[tuple[str, str], ...] = (
     ("protocol/", "protocol"),
     ("server/", "server"),
     ("devtools/", "devtools"),
+    ("apis/", "apis"),
 )
 FORBIDDEN_TOP = ("crates", "tui")
 PUBLIC_PATHS: tuple[str, ...] = (
@@ -86,6 +89,8 @@ PUBLIC_PATHS: tuple[str, ...] = (
     "tools/h7pkg/__main__.py",
     "packaging/install/install.sh",
     "packaging/install/install.ps1",
+    # The plugin API v2 root: apigen, `h7 plugin check` and the registry read it.
+    "apis/apis.toml",
 )
 #: R9: crates that depend on no internal crate, -> why.
 LEAVES: dict[str, str] = {
@@ -105,6 +110,7 @@ MAY_USE = {
     "server": ("wire", "server"),
     "client": ("wire", "protocol"),
     "devtools": None,
+    "apis": (),
 }
 RULE = {"wire": "R1", "protocol": "R2", "server": "R3", "client": "R4", "devtools": "R5"}
 SAYS = {

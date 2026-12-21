@@ -105,6 +105,16 @@ class ZoneTest(unittest.TestCase):
         self.assertEqual(check.zone_of("clients/tui/src/main.tsx"), "client:tui")
         self.assertEqual(check.zone_of("devtools/fake-claude/"), "devtools")
         self.assertIsNone(check.zone_of("tools/h7up/core.py"))
+        self.assertEqual(check.zone_of("apis/tasks/Tasks.d.luau"), "apis")
+
+    def test_an_apis_crate_is_refused(self):
+        # apis/ is data: no zone may depend on it, and it uses nothing.
+        self.assertEqual(check.MAY_USE["apis"], ())
+        self.assertNotIn("apis", [z for allowed in check.MAY_USE.values() if allowed for z in allowed])
+
+    def test_the_apis_root_is_a_public_path(self):
+        # `h7 plugin check` and the registry read it.
+        self.assertIn("apis/apis.toml", check.PUBLIC_PATHS)
 
 
 class RustTest(Base):
