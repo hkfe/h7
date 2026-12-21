@@ -2,7 +2,7 @@
 //! owning the VMs pinned to it. A VM is made on its worker and never
 //! moves; everything else reaches it through the worker's queue.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -37,17 +37,23 @@ enum Msg {
     Stop,
 }
 
+/// VMs on each worker, and the ids of the VMs not yet removed.
+struct Load {
+    counts: Vec<usize>,
+    live: HashSet<u64>,
+}
+
 struct Worker {
     tx: Sender<Msg>,
     thread: Option<JoinHandle<()>>,
 }
 
-/// The pool. Dropping it stops its workers once their queues are empty;
+/// The pool. Dropping it stops its workers after the jobs already queued;
 /// the VMs on them are dropped, and their handles answer [`Fault::Dead`].
 pub struct Pool {
     workers: Vec<Worker>,
     /// VMs on each worker, for placing a new one on the emptiest.
-    load: Mutex<Vec<usize>>,
+    load: Mutex<Load>,
     next: AtomicU64,
 }
 
@@ -74,7 +80,10 @@ impl Pool {
             })
             .collect();
         Pool {
-            load: Mutex::new(vec![0; workers.len()]),
+            load: Mutex::new(Load {
+                counts: vec![0; workers.len()],
+                live: HashSet::new(),
+            }),
             workers,
             next: AtomicU64::new(1),
         }
@@ -89,7 +98,7 @@ impl Pool {
     pub fn spawn(&self, name: &str, config: VmConfig) -> Result<VmHandle, String> {
         let worker = {
             let mut load = self.load.lock().unwrap_or_else(|e| e.into_inner());
-            let (worker, count) = (load.iter_mut().enumerate())
+            let (worker, count) = (load.counts.iter_mut().enumerate())
                 .min_by_key(|(_, count)| **count)
                 .ok_or_else(|| format!("{name}: no plugin worker is running"))?;
             *count += 1;
@@ -111,12 +120,17 @@ impl Pool {
             Err(_) => Err(format!("{name}: its plugin worker stopped")),
         };
         match made {
-            Ok(()) => Ok(VmHandle {
-                id,
-                name: name.into(),
-                worker,
-                tx,
-            }),
+            Ok(()) => {
+                let mut load = self.load.lock().unwrap_or_else(|e| e.into_inner());
+                load.live.insert(id);
+                drop(load);
+                Ok(VmHandle {
+                    id,
+                    name: name.into(),
+                    worker,
+                    tx,
+                })
+            }
             Err(err) => {
                 self.unload(worker);
                 Err(err)
@@ -125,15 +139,20 @@ impl Pool {
     }
 
     /// Drops `vm` on its worker; its handles answer [`Fault::Dead`].
+    /// Removing it again does nothing.
     pub fn remove(&self, vm: &VmHandle) {
-        if vm.tx.send(Msg::Remove { id: vm.id }).is_ok() {
-            self.unload(vm.worker);
+        let mut load = self.load.lock().unwrap_or_else(|e| e.into_inner());
+        if load.live.remove(&vm.id) {
+            if let Some(count) = load.counts.get_mut(vm.worker) {
+                *count = count.saturating_sub(1);
+            }
+            let _ = vm.tx.send(Msg::Remove { id: vm.id });
         }
     }
 
     fn unload(&self, worker: usize) {
         let mut load = self.load.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(count) = load.get_mut(worker) {
+        if let Some(count) = load.counts.get_mut(worker) {
             *count = count.saturating_sub(1);
         }
     }
@@ -241,14 +260,63 @@ impl VmHandle {
         f: impl FnOnce(Option<&mut Vm>) -> T + Send + 'static,
         gone: T,
     ) -> Receiver<T> {
-        let (reply, answer) = mpsc::channel();
-        let back = reply.clone();
-        let job: Job = Box::new(move |vm| {
-            let _ = reply.send(f(vm));
-        });
-        if self.tx.send(Msg::Run { id: self.id, job }).is_err() {
-            let _ = back.send(gone);
-        }
+        let (tx, answer) = mpsc::channel();
+        let reply = Reply {
+            tx,
+            gone: Some(gone),
+        };
+        let job: Job = Box::new(move |vm| reply.send(f(vm)));
+        // A job that never runs (the worker stopped first, or the send
+        // failed) is dropped, and its reply answers `gone`.
+        let _ = self.tx.send(Msg::Run { id: self.id, job });
         answer
+    }
+}
+
+/// A job's answer: `gone` is sent if the job is dropped unrun.
+struct Reply<T> {
+    tx: Sender<T>,
+    gone: Option<T>,
+}
+
+impl<T> Reply<T> {
+    fn send(mut self, value: T) {
+        self.gone = None;
+        let _ = self.tx.send(value);
+    }
+}
+
+impl<T> Drop for Reply<T> {
+    fn drop(&mut self) {
+        if let Some(gone) = self.gone.take() {
+            let _ = self.tx.send(gone);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    #[test]
+    fn a_job_dropped_unrun_answers_dead() {
+        let (tx, rx) = mpsc::channel();
+        let vm = VmHandle {
+            id: 1,
+            name: "a".into(),
+            worker: 0,
+            tx,
+        };
+        let answer = vm.exec(Entry::Event, "init.luau", "x = 1");
+        // The worker stopped with the job still queued.
+        drop(rx);
+        assert_eq!(answer.recv().unwrap(), Err(Fault::Dead));
+        // Once it is gone, a new job answers the same.
+        assert_eq!(
+            vm.exec(Entry::Event, "init.luau", "x = 1").recv().unwrap(),
+            Err(Fault::Dead)
+        );
     }
 }

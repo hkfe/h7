@@ -9,7 +9,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use mlua::{Function, Lua, Table, Value};
+use mlua::{Function, Lua, LuaOptions, StdLib, Table, Value};
 
 use super::budget::{Budgets, Entry, Gate, check_heap};
 use crate::{Grant, ServiceRegistry};
@@ -23,13 +23,19 @@ const NO_MEMORY: &str = "not enough memory";
 
 /// `pcall`, `xpcall` and `coroutine.resume`, wrapped: an out-of-memory
 /// they caught is raised again, and a caught overrun stops the entry, so
-/// neither can be swallowed.
+/// neither can be swallowed. `coroutine.wrap` puts the file and line in
+/// front of the error, so out-of-memory is matched at the end. The base
+/// `pcall` is mlua's, which raises a host panic again: `resume` hands its
+/// error to it so a panic inside a coroutine is not swallowed either.
 const GUARDS: &str = r#"
 local pcall, xpcall, resume, check, NO_MEMORY = ...
-local error = error
+local error, type, sub = error, type, string.sub
+local function no_memory(err)
+    return type(err) == "string" and sub(err, -#NO_MEMORY) == NO_MEMORY
+end
 local function pass(ok, ...)
     if not ok then
-        if ... == NO_MEMORY then
+        if no_memory((...)) then
             error(NO_MEMORY, 0)
         end
         check()
@@ -40,13 +46,19 @@ return function(f, ...)
     return pass(pcall(f, ...))
 end, function(f, handler, ...)
     return pass(xpcall(f, function(err)
-        if err == NO_MEMORY then
+        if no_memory(err) then
             return err
         end
         return handler(err)
     end, ...))
 end, function(co, ...)
-    return pass(resume(co, ...))
+    local function rethrow(ok, ...)
+        if not ok then
+            pcall(error, (...))
+        end
+        return ok, ...
+    end
+    return pass(rethrow(resume(co, ...)))
 end
 "#;
 
@@ -126,7 +138,11 @@ impl Vm {
     pub fn new(name: &str, config: VmConfig) -> Result<Vm, String> {
         let heap = check_heap(config.budgets.heap).map_err(|err| format!("{name}: heap {err}"))?;
         let gate = Rc::new(Gate::default());
-        let lua = Lua::new();
+        // With panics not caught, mlua's `pcall` and `xpcall` raise a
+        // host panic again, so it reaches `run` and kills the VM.
+        let options = LuaOptions::new().catch_rust_panics(false);
+        let lua =
+            Lua::new_with(StdLib::ALL_SAFE, options).map_err(|err| format!("{name}: {err}"))?;
         base(&lua, &gate, config.services).map_err(|err| format!("{name}: {err}"))?;
         Gate::install(&gate, &lua);
         lua.set_memory_limit(heap)
@@ -239,7 +255,10 @@ fn guard_catches(lua: &Lua, gate: &Rc<Gate>, globals: &Table) -> mlua::Result<()
 fn out_of_memory(err: &mlua::Error) -> bool {
     match err {
         mlua::Error::MemoryError(_) => true,
-        mlua::Error::RuntimeError(text) => text.trim_end().ends_with(NO_MEMORY),
+        // The message's first line: a traceback may follow it.
+        mlua::Error::RuntimeError(text) => {
+            (text.lines().next()).is_some_and(|line| line.trim_end().ends_with(NO_MEMORY))
+        }
         mlua::Error::CallbackError { cause, .. } => out_of_memory(cause),
         mlua::Error::WithContext { cause, .. } => out_of_memory(cause),
         _ => false,

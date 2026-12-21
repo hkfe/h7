@@ -100,6 +100,54 @@ fn out_of_memory_caught_by_pcall_still_kills_the_vm() {
 }
 
 #[test]
+fn out_of_memory_through_coroutine_wrap_still_kills_the_vm() {
+    let pool = Pool::new(1);
+    let a = pool.spawn("a", quick()).unwrap();
+    // One allocation over the heap: it fails and leaves room to go on,
+    // so only the guard can stop the entry.
+    let fault = exec(
+        &a,
+        "local grow = coroutine.wrap(function() return string.rep('x', 64 * 1024 * 1024) end)
+         pcall(function() grow() end)",
+    )
+    .unwrap_err();
+    assert_eq!(fault, Fault::OutOfMemory);
+    assert_eq!(exec(&a, "x = 1").unwrap_err(), Fault::Dead);
+}
+
+/// Runs `chunk` with `boom`, a host function that panics, as its argument.
+fn panic_in(vm: &VmHandle, chunk: &'static str) -> Fault {
+    vm.run(Entry::Call, move |lua| {
+        let boom = lua.create_function(|_, ()| -> mlua::Result<()> { panic!("host bug") })?;
+        lua.load(chunk).call::<()>(boom)
+    })
+    .recv_timeout(Duration::from_secs(20))
+    .unwrap()
+    .unwrap_err()
+}
+
+#[test]
+fn a_host_panic_cannot_be_caught_by_the_plugin() {
+    let pool = Pool::new(1);
+    let chunks = [
+        "local boom = ... pcall(boom)",
+        "local boom = ... xpcall(boom, function(e) return e end)",
+        "local boom = ... coroutine.resume(coroutine.create(boom))",
+        "local boom = ... pcall(coroutine.wrap(boom))",
+        "local boom = ... pcall(function() coroutine.wrap(boom)() end)",
+    ];
+    for chunk in chunks {
+        let a = pool.spawn("a", quick()).unwrap();
+        let fault = panic_in(&a, chunk);
+        assert!(
+            matches!(fault, Fault::Panic(ref text) if text.contains("host bug")),
+            "{chunk}: {fault:?}"
+        );
+        assert_eq!(exec(&a, "x = 1").unwrap_err(), Fault::Dead, "{chunk}");
+    }
+}
+
+#[test]
 fn an_error_in_a_stops_only_that_entry() {
     let pool = Pool::new(1);
     let a = pool.spawn("a", quick()).unwrap();
@@ -240,6 +288,22 @@ fn a_dropped_vm_is_gone() {
     // The name can be used again, by a fresh VM.
     let again = pool.spawn("a", quick()).unwrap();
     assert_eq!(number(&again, "return x == nil and 1 or 0").unwrap(), 1.0);
+}
+
+#[test]
+fn removing_a_vm_twice_counts_it_once() {
+    let pool = Pool::new(2);
+    let a = pool.spawn("a", quick()).unwrap();
+    let b = pool.spawn("b", quick()).unwrap();
+    let c = pool.spawn("c", quick()).unwrap();
+    assert_eq!(a.worker(), c.worker());
+    assert_ne!(a.worker(), b.worker());
+    pool.remove(&a);
+    pool.remove(&a.clone());
+    // Each worker holds one VM now, so the next two go one on each.
+    let d = pool.spawn("d", quick()).unwrap();
+    let e = pool.spawn("e", quick()).unwrap();
+    assert_ne!(d.worker(), e.worker());
 }
 
 #[test]
