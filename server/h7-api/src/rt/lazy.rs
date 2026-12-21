@@ -63,7 +63,8 @@ pub fn is_lasting(call: &str, bar: Option<&str>) -> bool {
 pub enum Trigger {
     /// `command:wt`: a `/command` the plugin declares.
     Command(String),
-    /// `key:agents.threads`: an action it declares.
+    /// `key:agents.threads`: an action it declares. Action ids are
+    /// `<plugin>.<name>` (spec 6.7), so it matches the owner's actions only.
     Key(String),
     /// `event:Sessions.TurnEnded`: a service signal.
     Event(String),
@@ -73,8 +74,9 @@ pub enum Trigger {
     /// a name with no `*` or `?` is always found. Case follows
     /// [`FOLD_CASE`].
     File(String),
-    /// `folder:**/h7*`: a path glob matched against the folder. Case
-    /// follows [`FOLD_CASE`].
+    /// `folder:**/h7*`: a path glob matched against the folder. A trailing
+    /// `/` or `\` is dropped, as it is from the folder. Case follows
+    /// [`FOLD_CASE`].
     Folder(String),
     /// `row:tool:agent`: a row kind a window first draws.
     Row(String),
@@ -94,7 +96,14 @@ impl Trigger {
         }
         let value = value.to_string();
         Ok(match kind {
-            "command" => Trigger::Command(value),
+            "command" => {
+                if value.starts_with('/') {
+                    return Err(format!(
+                        "command:{value}: name the command without its /, as command:wt"
+                    ));
+                }
+                Trigger::Command(value)
+            }
             "key" => Trigger::Key(value),
             "event" => Trigger::Event(value),
             "file" => {
@@ -109,7 +118,13 @@ impl Trigger {
                 if value.split(['/', '\\']).any(|p| p == "..") {
                     return Err(format!("folder:{value}: a folder glob may not hold .."));
                 }
-                Trigger::Folder(value)
+                let trimmed = value.trim_end_matches(['/', '\\']);
+                if trimmed.is_empty() {
+                    return Err(format!(
+                        "folder:{value}: a folder glob needs a name or path"
+                    ));
+                }
+                Trigger::Folder(trimmed.to_string())
             }
             "row" => Trigger::Row(value),
             "tool" => Trigger::Tool(value),
@@ -124,8 +139,12 @@ impl Trigger {
     /// Whether `happening` is this trigger of plugin `owner`.
     pub fn matches(&self, owner: &str, happening: &Happening<'_>) -> bool {
         match (self, happening) {
+            (Trigger::Key(a), Happening::Key(b)) => {
+                a == b
+                    && b.strip_prefix(owner)
+                        .is_some_and(|rest| rest.starts_with('.'))
+            }
             (Trigger::Command(a), Happening::Command(b))
-            | (Trigger::Key(a), Happening::Key(b))
             | (Trigger::Event(a), Happening::Event(b))
             | (Trigger::Row(a), Happening::Row(b)) => a == b,
             (Trigger::Tool(a), Happening::Tool { plugin, tool }) => owner == *plugin && a == tool,

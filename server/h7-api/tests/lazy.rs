@@ -59,10 +59,25 @@ fn a_command_trigger_loads_on_its_command() {
 #[test]
 fn a_key_trigger_loads_on_its_action() {
     loads_once(
-        "key:agents.threads",
-        Happening::Key("agents.threads"),
-        Happening::Key("agents.thread"),
+        "key:p.threads",
+        Happening::Key("p.threads"),
+        Happening::Key("p.thread"),
     );
+    loads_once(
+        "key:p.composer.send",
+        Happening::Key("p.composer.send"),
+        Happening::Key("p.composer.sen"),
+    );
+}
+
+#[test]
+fn a_key_trigger_loads_only_on_its_own_plugins_action() {
+    let mut l = Lazy::default();
+    l.add("a", lazy(&["key:agents.threads"]));
+    l.add("agent", lazy(&["key:agents.threads"]));
+    l.add("agents", lazy(&["key:agents.threads"]));
+    assert_eq!(l.fire(&Happening::Key("agents.threads")), ["agents"]);
+    assert_eq!(l.waiting().collect::<Vec<_>>(), ["a", "agent"]);
 }
 
 #[test]
@@ -160,6 +175,17 @@ fn a_folder_trigger_loads_when_a_matching_folder_opens() {
         "folder:h7?",
         Happening::Opened(Path::new("/a/h7x")),
         Happening::Opened(Path::new("/h7x/a")),
+    );
+    // A trailing separator on the glob is dropped, as on the folder.
+    loads_once(
+        "folder:**/h7/",
+        Happening::Opened(Path::new("/home/me/h7/")),
+        Happening::Opened(Path::new("/home/me/h7x")),
+    );
+    loads_once(
+        r"folder:**\h7\",
+        Happening::Opened(Path::new(r"C:\Users\me\h7")),
+        Happening::Opened(Path::new(r"C:\Users\me\h8")),
     );
     // `*` stays inside one part, `**` crosses parts.
     loads_once(
@@ -333,6 +359,9 @@ fn bad_triggers_are_refused_at_the_word_that_is_wrong() {
         ("file:..", "one level"),
         ("file:C:Cargo.toml", "one level"),
         ("folder:../x", ".."),
+        ("command:/wt", "without its /"),
+        ("folder:/", "needs a name"),
+        (r"folder:\\", "needs a name"),
     ] {
         let err = Trigger::parse(bad).unwrap_err();
         assert!(err.contains(says), "{bad}: {err}");
