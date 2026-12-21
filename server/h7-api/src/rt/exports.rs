@@ -23,10 +23,12 @@
 //! the VM that sends them. Calls a provider makes while serving a call,
 //! from any coroutine of the call's task, count as nested: the call at depth [`MAX_NESTING`] fails with
 //! `h7/export_cycle`, which stops a cycle of awaits between plugins.
-//! A plugin has at most [`MAX_IN_FLIGHT`] calls waiting for a reply,
-//! counting the nested calls its providers make while serving them; the
-//! next fails with `h7/call_failed` before its arguments are copied. A
-//! cancelled call still counts until its reply comes back.
+//! A plugin has at most [`MAX_IN_FLIGHT`] calls of its own waiting for a
+//! reply; the next fails with `h7/call_failed` before its arguments are
+//! copied. The nested calls its providers make while serving them are
+//! counted apart, up to [`MAX_IN_FLIGHT`] times [`MAX_NESTING`], so its
+//! own calls never starve them. A cancelled call still counts until its
+//! reply comes back.
 //!
 //! A call's reply leaves after the provider's exported values are copied
 //! into their mirrors, so code after `Await` reads what the call set.
@@ -60,9 +62,10 @@ use crate::error::{
 /// is depth 1, a call its provider makes while serving it is depth 2.
 pub const MAX_NESTING: usize = 8;
 
-/// How many calls one plugin may have waiting for a reply, cancelled
-/// ones and the nested calls made while serving them included: each
-/// holds its copied arguments and a run on the provider.
+/// How many calls of its own one plugin may have waiting for a reply,
+/// cancelled ones included: each holds its copied arguments and a run on
+/// the provider. The nested calls made while serving them have a bound
+/// of their own, this times [`MAX_NESTING`].
 pub const MAX_IN_FLIGHT: usize = 64;
 
 /// How deep a copied table may nest.
@@ -184,6 +187,8 @@ impl Exports {
             values: RefCell::default(),
             calls: RefCell::default(),
             in_flight: Arc::default(),
+            nested: Arc::default(),
+            synced: Cell::new(None),
             next: Cell::new(0),
             chains: signal::weak_keys(lua)?,
             await_fn,
@@ -233,19 +238,20 @@ impl Exports {
 
     /// The provider's exported value changed: copy it, and bring each
     /// consumer's proxy up to date with an empty entry.
+    /// The comparison runs after the registry lock is dropped: only the
+    /// provider's worker pushes its values.
     fn push(&self, provider: &str, key: &str, value: serde_json::Value) {
-        let watchers = {
-            let mut registry = self.lock();
-            let Some(mirror) = (registry.mirrors.get_mut(provider)).and_then(|m| m.get_mut(key))
-            else {
+        let (core, watchers): (CoreValue, Vec<VmHandle>) = {
+            let registry = self.lock();
+            let Some(mirror) = (registry.mirrors.get(provider)).and_then(|m| m.get(key)) else {
                 return;
             };
-            if !mirror.core.set(value) {
-                return;
-            }
-            mirror.watchers.iter().map(|(vm, _)| vm.clone()).collect()
+            let watchers = mirror.watchers.iter().map(|(vm, _)| vm.clone()).collect();
+            (mirror.core.clone(), watchers)
         };
-        update(watchers);
+        if core.set(value) {
+            update(watchers);
+        }
     }
 }
 
@@ -297,10 +303,16 @@ struct Link {
     values: RefCell<Vec<(String, AnyUserData)>>,
     /// This VM's calls waiting for a reply, by id.
     calls: RefCell<HashMap<u64, Rc<FutureState>>>,
-    /// This VM's calls whose reply has not come back, cancelled ones
-    /// included, and the nested calls made while serving them. Lowered
-    /// by the reply, on the worker of the VM that made the call.
+    /// This VM's own calls whose reply has not come back, cancelled ones
+    /// included. Lowered by the reply, on the worker of the VM that made
+    /// the call.
     in_flight: Arc<AtomicUsize>,
+    /// Likewise, the nested calls providers make while serving this VM's
+    /// calls.
+    nested: Arc<AtomicUsize>,
+    /// The reactive epoch at the last [`sync`]: none yet, or what was
+    /// copied then.
+    synced: Cell<Option<u64>>,
     next: Cell<u64>,
     /// The plugins each call task running here was called through: a
     /// [`Chain`] by the task's thread, in a weak-keyed table, so an entry
@@ -416,7 +428,11 @@ fn export(lua: &Lua, api: Table) -> mlua::Result<()> {
 /// `Changed` handlers would do it only at the VM's next deliver, after a
 /// call's reply: run before a reply, so the update reaches each consumer
 /// first. A value that fails to copy is left to its handler to report.
-fn sync(link: &Link) {
+/// Skipped when no value of the VM changed since the last sync.
+fn sync(lua: &Lua, link: &Link) {
+    if link.values.borrow().is_empty() || link.synced.get() == Some(reactive::epoch(lua)) {
+        return;
+    }
     let values = link.values.borrow().clone();
     for (key, value) in values {
         let now = value.call_method::<Value>("Get", ());
@@ -424,6 +440,8 @@ fn sync(link: &Link) {
             link.exports.push(&link.name, &key, now);
         }
     }
+    // After the copies: a `Get` may run a Computed, which moves the epoch.
+    link.synced.set(Some(reactive::epoch(lua)));
 }
 
 /// Copies the exported `value` into its mirror whenever it changes.
@@ -506,17 +524,29 @@ fn call(lua: &Lua, provider: &str, function: &str, args: MultiValue) -> mlua::Re
     });
     // By the running task, not the running coroutine: a coroutine the
     // call's task made, which can hand its Future back, is the same call.
-    let (mut chain, in_flight) = match signal::current(lua) {
-        Some(task) => match link.chains.raw_get::<Option<UserDataRef<Chain>>>(task)? {
-            Some(chain) => (chain.names.to_vec(), Arc::clone(&chain.in_flight)),
-            None => (Vec::new(), Arc::clone(&link.in_flight)),
-        },
-        None => (Vec::new(), Arc::clone(&link.in_flight)),
+    let chained = match signal::current(lua) {
+        Some(task) => link.chains.raw_get::<Option<UserDataRef<Chain>>>(task)?,
+        None => None,
     };
-    // Before the copy: past the cap, nothing is copied or posted. A
-    // nested call counts against the plugin whose call it serves.
-    if in_flight.load(Ordering::Relaxed) >= MAX_IN_FLIGHT {
-        let message = format!("{MAX_IN_FLIGHT} calls are already waiting for a reply");
+    // A nested call counts against the plugin whose call it serves, apart
+    // from that plugin's own calls, under a looser bound.
+    let (mut chain, in_flight, nested, cap) = match chained {
+        Some(chain) => (
+            chain.names.to_vec(),
+            Arc::clone(&chain.nested),
+            Arc::clone(&chain.nested),
+            MAX_IN_FLIGHT * MAX_NESTING,
+        ),
+        None => (
+            Vec::new(),
+            Arc::clone(&link.in_flight),
+            Arc::clone(&link.nested),
+            MAX_IN_FLIGHT,
+        ),
+    };
+    // Before the copy: past the cap, nothing is copied or posted.
+    if in_flight.load(Ordering::Relaxed) >= cap {
+        let message = format!("{cap} calls are already waiting for a reply");
         state.settle(lua, Err((CALL_FAILED, message)))?;
         return Ok(Future(state));
     }
@@ -567,7 +597,7 @@ fn call(lua: &Lua, provider: &str, function: &str, args: MultiValue) -> mlua::Re
     let (provider, function) = (provider.to_string(), function.to_string());
     let chain = Chain {
         names: chain.into(),
-        in_flight,
+        nested,
     };
     target.post(move |vm| serve(vm, &provider, &function, copied, chain, reply));
     Ok(Future(state))
@@ -629,11 +659,11 @@ fn start(
     // The task returned: its first value is the answer.
     let answer = {
         let (reply, name, link) = (Rc::clone(&reply), name.clone(), Rc::clone(&link));
-        lua.create_function(move |_, value: Value| {
+        lua.create_function(move |lua, value: Value| {
             let answer =
                 copy_of(&value).map_err(|err| (CALL_FAILED, format!("{name} returned {err}")));
             if let Some(reply) = reply.borrow_mut().take() {
-                sync(&link);
+                sync(lua, &link);
                 reply.send(answer);
             }
             Ok(())
@@ -641,13 +671,15 @@ fn start(
     };
     // A slice of the task failed: an error, an overrun, a bad yield.
     let excuse = Vm::excuse(lua);
-    let held = Rc::clone(&link);
+    let (held, weak) = (Rc::clone(&link), lua.weak());
     let on_error: OnError = Box::new(move |err| {
         if let Some(excuse) = &excuse {
             excuse.set(true);
         }
         if let Some(reply) = reply.borrow_mut().take() {
-            sync(&held);
+            if let Some(lua) = weak.try_upgrade() {
+                sync(&lua, &held);
+            }
             reply.send(Err((CALL_FAILED, format!("{name}: {err}"))));
         }
     });
@@ -659,11 +691,11 @@ fn start(
 }
 
 /// The plugins a call task was called through, kept under its thread,
-/// and the count of calls in flight of the first of them, which the
-/// task's own calls count against.
+/// and the count of nested calls in flight of the first of them, which
+/// the task's own calls count against.
 struct Chain {
     names: Arc<[String]>,
-    in_flight: Arc<AtomicUsize>,
+    nested: Arc<AtomicUsize>,
 }
 
 impl UserData for Chain {}

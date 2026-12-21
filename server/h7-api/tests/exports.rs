@@ -534,8 +534,9 @@ fn nested_calls_count_against_the_plugin_whose_call_they_serve() {
     exec(
         &c,
         r#"
+        entered = 0
         Plugins:Export({
-            Slow = function() signal("Release"):Wait() return "late" end,
+            Slow = function() entered += 1 signal("Release"):Wait() return "late" end,
             Double = function(n) return n * 2 end,
         })
         "#,
@@ -557,13 +558,24 @@ fn nested_calls_count_against_the_plugin_whose_call_they_serve() {
         "#,
     )
     .unwrap();
-    // One consumer fills its own cap with calls that wait inside `b`.
+    // One consumer fills its own cap with calls that wait inside `c`:
+    // the nested calls get through though its own calls fill the count.
     let a = world.plugin("a", None, &[("b", "^1")]);
     exec(
         &a,
-        &format!(r#"b = Plugins:Get("b") for _ = 1, {MAX_IN_FLIGHT} do b.Wait() end"#),
+        &format!(
+            r#"
+            b = Plugins:Get("b")
+            waiting = {{}}
+            for i = 1, {MAX_IN_FLIGHT} do waiting[i] = b.Wait() end
+            "#
+        ),
     )
     .unwrap();
+    world.settle(&c, &format!("return entered == {MAX_IN_FLIGHT}"));
+    let pending =
+        "for _, f in waiting do if f:State() ~= 'pending' then return false end end return true";
+    assert!(eval::<bool>(&a, pending));
     // `b` still serves another consumer, nested call included.
     let d = world.plugin("d", None, &[("b", "^1")]);
     exec(
@@ -581,6 +593,7 @@ fn nested_calls_count_against_the_plugin_whose_call_they_serve() {
         text(&d, "return tostring(failed and failed.message)")
     );
     assert_eq!(eval::<i64>(&d, "return got"), 6);
+    assert!(eval::<bool>(&a, pending));
 }
 
 #[test]
@@ -704,6 +717,46 @@ fn a_reply_comes_after_the_mirror_update_its_call_caused() {
         assert!(Instant::now() < deadline, "the call never answered");
         std::thread::sleep(Duration::from_millis(5));
     }
+    assert_eq!(eval::<i64>(&c, "return seen"), 2);
+}
+
+#[test]
+fn a_failed_reply_comes_after_the_mirror_update_its_call_caused() {
+    let mut world = World::new();
+    let p = world.plugin("p", Some("1.0.0"), &[]);
+    exec(
+        &p,
+        r#"
+        count = h7.Root:Value(1)
+        Plugins:Export({
+            Count = count,
+            Bump = function() count:Set(count:Get() + 1) error("after the set") end,
+        })
+        "#,
+    )
+    .unwrap();
+    let c = world.plugin("c", None, &[("p", "^1")]);
+    exec(
+        &c,
+        r#"
+        m = Plugins:Get("p")
+        signal("Go"):Connect(function()
+            local _, err = m.Bump():Await()
+            failed, seen = err, m.Count:Get()
+        end)
+        later("Go")
+        "#,
+    )
+    .unwrap();
+    // Only the consumer delivers, as above: the reply goes out through
+    // the call's `on_error`.
+    let deadline = Instant::now() + WAIT;
+    while !eval::<bool>(&c, "return seen ~= nil") {
+        assert!(c.deliver().recv_timeout(WAIT).unwrap().is_empty());
+        assert!(Instant::now() < deadline, "the call never answered");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(text(&c, "return failed.code"), "h7/call_failed");
     assert_eq!(eval::<i64>(&c, "return seen"), 2);
 }
 

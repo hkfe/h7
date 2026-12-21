@@ -289,6 +289,12 @@ pub fn stats(lua: &Lua) -> Stats {
     )
 }
 
+/// The graph's epoch, which moves on whenever a value in it changes:
+/// equal epochs mean nothing changed in between. 0 without a graph.
+pub fn epoch(lua: &Lua) -> u64 {
+    graph(lua).map_or(0, |g| g.inner.borrow().epoch)
+}
+
 /// Whether an overrun entry left something to clean.
 pub fn leftover(lua: &Lua) -> bool {
     graph(lua).is_ok_and(|g| {
