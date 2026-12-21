@@ -101,6 +101,12 @@ GROUPS = {
         "devtools/dev/*",
         "scripts/dev",
         "scripts/dev.cmd",
+        # The co-author check's tests read these (tools/test_coauthor_check.py).
+        "AGENTS.md",
+        "CLAUDE.md",
+        "CONTRIBUTING.md",
+        ".github/pull_request_template.md",
+        ".github/workflows/pr-hygiene.yml",
     ],
     # h7-qa's scenarios against the real server: any server code, h7-qa,
     # fake-claude, the scenarios, and the default plugins the server seeds.
