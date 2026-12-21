@@ -681,3 +681,132 @@ async fn a_missing_claude_program_stays_an_unprefixed_claude_failure() {
         .unwrap();
     assert_eq!(listed["sessions"].as_array().unwrap().len(), 1);
 }
+
+fn listed(chats: &Value, id: &str) -> Vec<Value> {
+    chats["chats"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["id"] == id)
+        .cloned()
+        .collect()
+}
+
+// A closed Codex thread stays listed with its folder and title, across a
+// restart, and its chat id reopens it on Codex with its transcript.
+#[tokio::test]
+async fn a_closed_codex_thread_is_listed_and_reopens_on_codex_after_a_restart() {
+    let mut server = Server::start();
+    configure(&server, "codex", true);
+    let dir = server.folder("codex", "text.jsonl");
+    let mut client = server.client().await;
+    let opened = open(&mut client, &dir).await;
+    let id = opened["session"]["session_id"].clone();
+    send(&mut client, &id, "before close").await;
+    let listed_session = client
+        .request(json!({"type":"sessions.list"}))
+        .await
+        .unwrap();
+    let chat_id = listed_session["sessions"][0]["chat_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    client
+        .request(json!({"type":"session.close", "session_id":id}))
+        .await
+        .unwrap();
+
+    let chats = client
+        .request(json!({"type":"chats.list", "cwd":dir, "scope":"here"}))
+        .await
+        .unwrap();
+    let found = listed(&chats, &chat_id);
+    assert_eq!(found.len(), 1, "{chats}");
+    assert_eq!(found[0]["cwd"], dir.to_string_lossy().as_ref());
+    assert_eq!(found[0]["title"], "before close");
+    assert!(found[0]["updated_at"].as_u64().unwrap() > 0);
+    // Another folder's list leaves it out; the list of all has it.
+    let elsewhere = server.folder("elsewhere", "text.jsonl");
+    let here = client
+        .request(json!({"type":"chats.list", "cwd":elsewhere, "scope":"here"}))
+        .await
+        .unwrap();
+    assert!(listed(&here, &chat_id).is_empty());
+    let all = client
+        .request(json!({"type":"chats.list", "cwd":elsewhere, "scope":"all"}))
+        .await
+        .unwrap();
+    assert_eq!(listed(&all, &chat_id).len(), 1);
+
+    client.request(json!({"type":"server.stop"})).await.unwrap();
+    drop(client);
+    assert!(server.wait_exit().success());
+    // The index is a file of its own; older servers read only these two.
+    let closed = fs::read_to_string(server.home.join("closed-threads.json")).unwrap();
+    assert!(closed.contains(&chat_id));
+    for older in ["threads.json", "backend-threads.json"] {
+        let text = fs::read_to_string(server.home.join(older)).unwrap();
+        assert!(!text.contains(&chat_id), "{older}: {text}");
+    }
+    // A changed default does not move the chat to Claude.
+    configure(&server, "claude", true);
+    server.restart();
+
+    let mut client = server.client().await;
+    let chats = client
+        .request(json!({"type":"chats.list", "cwd":dir, "scope":"here"}))
+        .await
+        .unwrap();
+    assert_eq!(listed(&chats, &chat_id).len(), 1, "{chats}");
+    let reopened = client
+        .request(json!({"type":"session.open", "chat_id":chat_id, "cwd":dir}))
+        .await
+        .unwrap();
+    assert!(has_text(
+        &reopened["transcript"],
+        "Codex echo: before close"
+    ));
+    assert_eq!(reopened["session"]["chat_id"], chat_id.as_str());
+    let new_id = reopened["session"]["session_id"].clone();
+    let events = send(&mut client, &new_id, "after reopen").await;
+    assert!(has_text(&json!(events), "Codex echo: after reopen"));
+    let log = fs::read_to_string(dir.join("fake-codex.log")).unwrap();
+    assert!(
+        log.lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .any(|r| r["method"] == "thread/resume" && r["params"]["threadId"] == chat_id.as_str()),
+        "{log}"
+    );
+    // Held again, it leaves the closed list: it is not listed as closed.
+    let chats = client
+        .request(json!({"type":"chats.list", "cwd":dir, "scope":"all"}))
+        .await
+        .unwrap();
+    assert!(listed(&chats, &chat_id).is_empty(), "{chats}");
+    // An id no closed thread has is still Claude's to find.
+    let unknown = client
+        .request(json!({"type":"session.open", "chat_id":"no-such-chat", "cwd":dir}))
+        .await
+        .unwrap_err();
+    assert_eq!(unknown["code"], "not_found");
+}
+
+// A closed Claude thread is Claude's to list: nothing of it is kept in
+// H7's closed index.
+#[tokio::test]
+async fn a_closed_claude_thread_is_not_kept_in_the_closed_index() {
+    let mut server = Server::start();
+    let dir = server.folder("claude", "text.jsonl");
+    let mut client = server.client().await;
+    let opened = open(&mut client, &dir).await;
+    let id = opened["session"]["session_id"].clone();
+    send(&mut client, &id, "hi").await;
+    client
+        .request(json!({"type":"session.close", "session_id":id}))
+        .await
+        .unwrap();
+    client.request(json!({"type":"server.stop"})).await.unwrap();
+    drop(client);
+    assert!(server.wait_exit().success());
+    assert!(!server.home.join("closed-threads.json").exists());
+}

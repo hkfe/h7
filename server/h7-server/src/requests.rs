@@ -291,12 +291,17 @@ fn chats(hub: &Hub, cwd: String, scope: Scope) -> ChatsListResult {
         Scope::Here => CoreScope::Here(cwd),
         Scope::All => CoreScope::All(cwd),
     };
-    let chats = hub
-        .core
-        .chats(scope)
-        .into_iter()
-        .map(|(c, e)| chat(c, e))
-        .collect();
+    let mut listed = hub.core.chats(scope.clone());
+    // Closed threads of backends whose chats only H7 keeps (Codex): ordered
+    // in with Claude's, this folder's first, each group newest first, the
+    // pinned ones before all.
+    let closed = hub.closed_chats(&scope);
+    if !closed.is_empty() {
+        listed.extend(closed);
+        listed.sort_by(|(a, _), (b, _)| b.here.cmp(&a.here).then(b.modified.cmp(&a.modified)));
+        listed.sort_by_key(|(_, e)| !e.pinned);
+    }
+    let chats = listed.into_iter().map(|(c, e)| chat(c, e)).collect();
     ChatsListResult { chats }
 }
 

@@ -120,6 +120,11 @@ struct Memory {
     /// What the file holds.
     written: Vec<Kept>,
     unopened: Vec<Kept>,
+    /// Closed threads of backends whose chats only H7 keeps (see
+    /// [`kept::CLOSED`]), newest last.
+    closed: Vec<Kept>,
+    /// `closed` changed since it was last written.
+    closed_changed: bool,
     /// Threads are written: the last server's are all held again, and
     /// this one does not stop.
     serving: bool,
@@ -286,6 +291,8 @@ impl Hub {
             written: held.threads.clone(),
             serving: false,
             unopened: Vec::new(),
+            closed: kept::read_closed(core.h7_home()),
+            closed_changed: false,
         };
         Arc::new_cyclic(|hub| {
             let sweeper = hub.clone();
@@ -756,11 +763,15 @@ impl Hub {
             (threads, saved)
         };
         threads.extend(memory.unopened.iter().cloned());
-        if threads == memory.written {
+        if threads == memory.written && !memory.closed_changed {
             return Some(saved);
         }
-        match kept::write(self.core.h7_home(), self.epoch, &threads) {
-            Ok(()) => memory.written = threads,
+        match kept::write_with_closed(self.core.h7_home(), self.epoch, &threads, &memory.closed) {
+            Ok(closed) => {
+                memory.written = threads;
+                memory.closed = closed;
+                memory.closed_changed = false;
+            }
             Err(e) => log::write(format!("cannot keep the threads: {e}")),
         }
         Some(saved)
@@ -776,11 +787,112 @@ impl Hub {
         if let Some(id) = self.find_chat(chat_id) {
             return Ok(id);
         }
+        // A closed thread of a backend whose chats only H7 keeps reopens on
+        // that backend; any other id is Claude's.
+        if let Some(thread) = self.closed_thread(chat_id) {
+            return self.reopen_closed(thread);
+        }
         let session = self.core.open(h7_core::Open::Chat(chat_id.into()))?;
         if let Some(warning) = self.core.backend_config_warning() {
             log::write(warning);
         }
         Ok(self.add(session))
+    }
+
+    /// The closed thread kept for chat `chat_id` (or a chat that had that
+    /// id), if any.
+    fn closed_thread(&self, chat_id: &str) -> Option<Kept> {
+        let memory = self.memory();
+        (memory.closed.iter().rev())
+            .find(|t| t.chat_id == chat_id || t.aliases.iter().any(|a| a == chat_id))
+            .cloned()
+    }
+
+    /// Reopens closed thread `thread` as a new thread on its backend, with
+    /// its transcript: it leaves the closed list once it is held.
+    fn reopen_closed(self: &Arc<Self>, mut thread: Kept) -> std::io::Result<String> {
+        if thread.transcript.is_empty()
+            && let Some(name) = &thread.transcript_file
+        {
+            thread.transcript = kept::load_transcript(self.core.h7_home(), name)
+                .map_err(|e| std::io::Error::other(format!("cannot read its transcript: {e}")))?;
+        }
+        let extra = (self.core.chat_extras())
+            .get(&thread.chat_id)
+            .cloned()
+            .unwrap_or_default();
+        let naming = Naming {
+            chat_id: Some(thread.chat_id.clone()),
+            name: extra.name,
+            pinned: extra.pinned,
+            claude_title: thread.title.clone(),
+        };
+        // A new id: windows that had the old one were told it ended.
+        thread.id = None;
+        let (backend, chat_id) = (thread.backend.clone(), thread.chat_id.clone());
+        let id = self.reopen_one(&thread, naming)?;
+        {
+            let mut memory = self.memory();
+            memory
+                .closed
+                .retain(|t| !(t.backend == backend && t.chat_id == chat_id));
+            memory.closed_changed = true;
+        }
+        self.news.wake();
+        log::write(format!(
+            "session {id}: closed {backend} chat {chat_id} reopened"
+        ));
+        Ok(id)
+    }
+
+    /// The closed threads kept for the next `chats.list` (see
+    /// [`kept::CLOSED`]), as chats with H7's extras: those of `scope`'s
+    /// folder only for [`Scope::Here`]. None that a thread holds again.
+    pub fn closed_chats(
+        &self,
+        scope: &h7_core::Scope,
+    ) -> Vec<(h7_core::ChatSummary, h7_core::ChatExtras)> {
+        let closed = self.memory().closed.clone();
+        if closed.is_empty() {
+            return Vec::new();
+        }
+        let held: BTreeSet<String> = (self.state().sessions.values())
+            .filter_map(|live| live.naming.chat_id.clone())
+            .collect();
+        let (dir, only_here) = match scope {
+            h7_core::Scope::Here(dir) => (dir, true),
+            h7_core::Scope::All(dir) => (dir, false),
+        };
+        let extras = self.core.chat_extras();
+        let home = self.core.h7_home();
+        (closed.into_iter().rev())
+            .filter(|t| !held.contains(&t.chat_id))
+            .filter_map(|t| {
+                let here = t.cwd == *dir;
+                if only_here && !here {
+                    return None;
+                }
+                let extra = extras.get(&t.chat_id).cloned().unwrap_or_default();
+                let modified =
+                    std::time::UNIX_EPOCH + Duration::from_millis(t.since_ms.unwrap_or_default());
+                let title = (extra.name.clone())
+                    .or(t.title.clone())
+                    .unwrap_or_else(|| t.chat_id.clone());
+                let summary = h7_core::ChatSummary {
+                    path: t
+                        .transcript_file
+                        .as_ref()
+                        .map(|f| home.join(f))
+                        .unwrap_or_default(),
+                    id: t.chat_id,
+                    title: h7_core::one_line(&title),
+                    cwd: Some(t.cwd),
+                    modified,
+                    here,
+                };
+                Some((summary, extra))
+            })
+            .collect()
     }
 
     /// A new thread that forks thread `session_id`'s chat (see
@@ -944,6 +1056,30 @@ impl Hub {
         match if_empty {
             true => log::write(format!("session {session_id}: empty, closed")),
             false => log::write(format!("session {session_id}: closed")),
+        }
+        // A chat only H7 keeps stays listed, and can be reopened, once
+        // closed: its record and transcript move to the closed list.
+        if live.session.backend_id() != h7_core::backends::DEFAULT
+            && let Some(mut thread) = kept_of(session_id, &live, &live.snapshot)
+        {
+            thread.interrupted = false;
+            thread.background = None;
+            thread.plugin_bypass = false;
+            thread.since_ms = Some(now_ms());
+            if thread.transcript_file.is_some() {
+                // Written as a snapshot of its content on the next save.
+                thread.transcript_file = None;
+            }
+            let mut memory = self.memory();
+            memory
+                .closed
+                .retain(|t| !(t.backend == thread.backend && t.chat_id == thread.chat_id));
+            memory.closed.push(thread);
+            let over = memory.closed.len().saturating_sub(kept::MAX_CLOSED);
+            memory.closed.drain(..over);
+            memory.closed_changed = true;
+            drop(memory);
+            self.news.wake();
         }
         let session = live.session.clone();
         drop(live);
@@ -1392,7 +1528,15 @@ impl Hub {
     /// send their new record, and every client hears `chats_changed`.
     pub fn chat_changed(&self, chat_id: &str) {
         let extra = self.core.chat_extras().remove(chat_id).unwrap_or_default();
-        let mut chat = (self.core.chat(chat_id)).map(|(c, e)| crate::requests::chat(c, e));
+        let mut chat = (self.core.chat(chat_id))
+            .or_else(|| {
+                // A closed thread's chat that only H7 keeps.
+                (self
+                    .closed_chats(&h7_core::Scope::All(PathBuf::new()))
+                    .into_iter())
+                .find(|(c, _)| c.id == chat_id)
+            })
+            .map(|(c, e)| crate::requests::chat(c, e));
         let mut state = self.state();
         for (id, live) in state.sessions.iter_mut() {
             if live.naming.chat_id.as_deref() == Some(chat_id) {
