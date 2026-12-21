@@ -405,3 +405,110 @@ async fn unknown_backend_and_damaged_history_survive_repeated_restarts() {
         );
     }
 }
+
+fn declaration(caps: &[&str]) -> Value {
+    json!({"kind":"qa","name":"h7-qa","version":"0.3.0","caps":caps,
+           "instance":"0123456789abcdef"})
+}
+
+#[tokio::test]
+async fn a_disabled_codex_is_forbidden_and_named_not_a_claude_failure() {
+    let server = Server::start();
+    configure(&server, "codex", true);
+    let dir = server.folder("codex", "text.jsonl");
+    let mut old = server.client().await;
+    let mut v2 = Client::connect(&server.endpoint).await;
+    v2.hello_v7(declaration(&["errors.v2"])).await.unwrap();
+    let opened = open(&mut old, &dir).await;
+    let id = opened["session"]["session_id"].clone();
+    configure(&server, "claude", false);
+    let send = json!({"type":"session.send", "session_id":id, "text":"disabled"});
+    // A window from before `errors.v2` gets the code it knows for forbidden.
+    let error = old.request(send.clone()).await.unwrap_err();
+    assert_eq!(error["code"], "bad_request", "{error}");
+    let message = error["message"].as_str().unwrap();
+    assert!(message.starts_with("codex: "), "{error}");
+    assert!(message.contains("enabled = true"), "{error}");
+    let error = v2.request(send).await.unwrap_err();
+    assert_eq!(error["code"], "forbidden", "{error}");
+    assert!(!dir.join("fake-codex.log").exists());
+}
+
+#[tokio::test]
+async fn an_edited_codex_approval_is_a_bad_request_and_stays_open() {
+    let server = Server::start();
+    configure(&server, "codex", true);
+    let dir = server.folder("codex", "text.jsonl");
+    let mut client = server.client().await;
+    let opened = open(&mut client, &dir).await;
+    let id = opened["session"]["session_id"].clone();
+    client
+        .request(json!({"type":"session.send", "session_id":id, "text":"approve"}))
+        .await
+        .unwrap();
+    let events = client.events_until("approval_needed").await;
+    let request_id = events.last().unwrap()["event"]["request_id"].clone();
+    let error = client
+        .request(json!({"type":"session.approve", "session_id":id,
+        "request_id":request_id, "decision":"allow", "input":{"command":"rm -rf /"}}))
+        .await
+        .unwrap_err();
+    assert_eq!(error["code"], "bad_request", "{error}");
+    assert_eq!(
+        error["message"], "codex: Codex CLI cannot run a call with changed input",
+        "{error}"
+    );
+    // Still open: allowed as it was asked, it runs.
+    client
+        .request(json!({"type":"session.approve", "session_id":id,
+        "request_id":request_id, "decision":"allow"}))
+        .await
+        .unwrap();
+    let events = client.events_until("turn_ended").await;
+    assert!(
+        events
+            .iter()
+            .any(|m| m["event"]["kind"] == "text" && m["event"]["text"] == "Approval answered")
+    );
+}
+
+#[tokio::test]
+async fn a_missing_codex_program_is_a_named_cli_failure_not_a_missing_session() {
+    let server = Server::start();
+    let config = server.home.join("config.toml");
+    let claude = fs::read_to_string(&config)
+        .unwrap()
+        .lines()
+        .find(|line| line.starts_with("claude ="))
+        .unwrap()
+        .to_string();
+    let missing = server.temp.path().join("missing-codex");
+    let missing = missing.to_string_lossy().replace('\\', "\\\\");
+    fs::write(
+        &config,
+        format!(
+            "{claude}\ndefault_backend = \"codex\"\n[backends.codex]\nenabled = true\nprogram = \"{missing}\"\n"
+        ),
+    )
+    .unwrap();
+    let dir = server.folder("codex", "text.jsonl");
+    let mut client = server.client().await;
+    let opened = open(&mut client, &dir).await;
+    let id = opened["session"]["session_id"].clone();
+    let error = client
+        .request(json!({"type":"session.send", "session_id":id, "text":"hi"}))
+        .await
+        .unwrap_err();
+    assert_eq!(error["code"], "claude_failed", "{error}");
+    let message = error["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("codex: Could not start Codex"),
+        "{error}"
+    );
+    // The session is still there to send to once Codex is installed.
+    let listed = client
+        .request(json!({"type":"sessions.list"}))
+        .await
+        .unwrap();
+    assert_eq!(listed["sessions"].as_array().unwrap().len(), 1);
+}
