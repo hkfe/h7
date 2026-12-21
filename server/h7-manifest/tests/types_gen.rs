@@ -125,6 +125,12 @@ fn exports_with_code_or_without_exports_are_refused() {
     let err = types_gen::exports_types("dep", none).unwrap_err();
     assert!(err.contains("export type Exports"), "{err}");
 
+    let crlf = "export type Exports = {\r\n\tA: number,\r\n}\r\n";
+    assert_eq!(
+        types_gen::exports_types("dep", crlf).unwrap(),
+        "export type Exports_dep = {\n\tA: number,\n}\n"
+    );
+
     // Comments and strings may hold anything.
     let fine = "-- local x = 1\n--[[ return typeof(y) ]]\nexport type Exports = { A: \"local\" }\n";
     assert!(types_gen::exports_types("dep", fine).is_ok());

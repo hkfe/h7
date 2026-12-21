@@ -91,9 +91,11 @@ fn long_end(src: &str, i: usize, level: usize) -> usize {
 /// it declares `T` becomes `Exports_<dep>_T`, where it is used as a type.
 /// Field and parameter names, strings, comments and qualified names are
 /// left alone; `--!` directive lines are dropped. Refused (the reason) when
-/// the file holds code, uses `typeof`, or declares no `Exports`.
+/// the file holds code, uses `typeof`, or declares no `Exports`. Line
+/// ends come out as `\n`.
 pub fn exports_types(dep: &str, src: &str) -> Result<String, String> {
-    let toks = lex(src);
+    let src = src.replace("\r\n", "\n");
+    let toks = lex(&src);
     let significant: Vec<usize> = (0..toks.len())
         .filter(|&k| matches!(toks[k].0, Tok::Name | Tok::Punct))
         .collect();
