@@ -139,7 +139,19 @@ describe("mock gateway", () => {
     expect((await reply({ type: "sessions.list", id: 8 }, 8)).type).toBe("ok")
     expect(await reply("not json")).toMatchObject({ type: "error", code: "bad_request" })
     expect(await reply({ id: 9 }, 9)).toMatchObject({ type: "error", id: 9, code: "bad_request" })
+    // JSON that is not an object is refused, and the gateway stays up.
+    for (const raw of ["null", "[]", "1", '"x"']) expect(await reply(raw)).toMatchObject({ type: "error", code: "bad_request" })
+    expect((await reply({ type: "sessions.list", id: 10 }, 10)).type).toBe("ok")
     ws.close()
+  })
+
+  it("closes with 1009 on a message over 16 MiB", async () => {
+    mock = await startMock()
+    const ws = new WS(`ws://127.0.0.1:${mock.port}/ws`, ["h7.v1", `h7.token.${mock.token}`], { origin: `http://127.0.0.1:${mock.port}` })
+    await new Promise((r) => ws.once("open", r))
+    const closed = new Promise<number>((r) => ws.once("close", (code) => r(code)))
+    ws.send("x".repeat(16 * 1024 * 1024 + 1))
+    expect(await closed).toBe(1009)
   })
 
   it("keeps the allowlist to the v1 table", () => {

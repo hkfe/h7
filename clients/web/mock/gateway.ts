@@ -186,7 +186,8 @@ export async function startMock(options: MockOptions = {}): Promise<Mock> {
   let made = 0
   let port = 0
 
-  const wss = new WebSocketServer({ noServer: true, handleProtocols: () => "h7.v1" })
+  // 16 MiB is the protocol's line limit; a bigger message closes with 1009.
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 * 1024, handleProtocols: () => "h7.v1" })
 
   const hostOk = (req: IncomingMessage) => allowedHosts(port).includes(req.headers.host ?? "")
 
@@ -367,14 +368,22 @@ export async function startMock(options: MockOptions = {}): Promise<Mock> {
     sockets.add(ws)
     let hello = false
     ws.on("close", () => sockets.delete(ws))
+    // ws closes the socket itself on a protocol error (1009 for too large);
+    // an unheard "error" event would end the process.
+    ws.on("error", () => {})
     ws.on("message", (data, binary) => {
       if (binary) return ws.close(1003, "text messages only")
-      let m: ClientMessage
+      let parsed: unknown
       try {
-        m = JSON.parse(data.toString()) as ClientMessage
+        parsed = JSON.parse(data.toString())
       } catch {
         return send(ws, { type: "error", code: "bad_request", message: "not JSON" })
       }
+      // null, arrays, numbers and strings are JSON but not messages: refused,
+      // never read (reading `.type` off null would throw and end the process).
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))
+        return send(ws, { type: "error", code: "bad_request", message: "a message is a JSON object" })
+      const m = parsed as ClientMessage
       received.push(m)
       if (!hello && m.type !== "hello") return ws.close(4001, "the first message must be hello")
       if (hello && m.type === "hello") return ws.close(4001, "hello was already said")

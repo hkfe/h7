@@ -121,7 +121,10 @@ protocol's, unchanged, with these exceptions, all in the gateway:
   the `hello_ok`'s `proof` against the home's server key, as the TUI does.
   A wrong or missing proof closes with 4502 and the pipe connection is
   dropped. The server key never leaves the gateway. The page sends
-  `declaration.kind = "web"` and the caps in `src/core/client.ts` (`CAPS`).
+  `declaration.kind = "web"` and the caps in `src/core/client.ts` (`CAPS`);
+  the gateway sets `declaration.kind = "web"` on the hello it forwards,
+  whatever the page sent, so a page cannot pass itself off as another
+  kind of client.
 - **Forwarded requests: an allowlist.** The gateway forwards only the
   client requests in the v1 table below (`V1_REQUESTS` in
   `src/core/allowed.ts`, which the gateway and the mock both import). Every
@@ -136,7 +139,9 @@ protocol's, unchanged, with these exceptions, all in the gateway:
   `{"type":"error","code":"bad_request",...}` (no `id`) and is dropped; so
   does one with no string `type` (with its `id`, if it has one). A
   binary message closes with 1003; one over 16 MiB (the protocol's line
-  limit) with 1009.
+  limit) with 1009. JSON that is not an object (`null`, `[]`, `1`, `"x"`)
+  gets `bad_request` too. The gateway never exits on any WebSocket message
+  it is sent, as with HTTP requests above.
 
 **Close codes** (`CLOSE` in `src/core/client.ts`):
 
@@ -273,6 +278,10 @@ declare `ui.screen`, `ui.keys` or `ui.list`, so the server does not send
 the first three); `session.agent`, `session.close`; `server.stop` and
 `debug.*`. The gateway refuses all of these, and anything else not in the
 table, with `forbidden` (see "Forwarded requests" above).
+
+**UI pieces are keyed by `ui_id`.** A piece whose `ui_id` the page already
+holds replaces that piece in place; a `close` piece removes the piece with
+its `ui_id`. `ui.load` gives the pieces current when the page connects.
 
 **Approval cards** are drawn by `controls/` from the `approval_needed`
 event itself and always show the real tool input, whole: long input
