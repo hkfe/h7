@@ -354,9 +354,9 @@ These live in GitHub, not in files, so the workflows cannot set them.
   `build` or `preview`), by *Release*, by *Nightly* and by *Preview*.
 - `.github/workflows/nightly.yml`: *Nightly* (scheduled, or manual); one
   `.github/workflows/nightly-branch.yml` run each for `staging` and `v2`.
-- `.github/workflows/v2-sync.yml`: *v2 sync* (weekly, or manual): opens
-  the pull request "Merge staging into v2" from `staging` when `v2` lacks
-  some of its commits. It never merges.
+- `.github/workflows/v2-sync.yml`: *v2 sync* (weekly, after each release,
+  or manual): opens the pull request "Merge staging into v2" from `staging`
+  when `v2` lacks some of its commits. It never merges.
 - `.github/workflows/preview.yml`: *Preview* (pull requests labelled `preview`).
 - `.github/workflows/prepare-release.yml`: *Prepare release* (manual).
 - `.github/workflows/tag-release.yml`: *Tag release* (push to `master`).

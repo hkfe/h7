@@ -2,8 +2,8 @@ name: v2 sync
 
 # Every week: the reminder pull request "Merge staging into v2" (decision
 # D8). staging is merged into v2 at least weekly, and after every 0.4.x
-# point release (run this by hand then). Merges only: v2 is never rebased
-# or force-pushed.
+# point release (tag-release.yml starts it then). Merges only: v2 is never
+# rebased or force-pushed.
 #
 # It opens the pull request from staging itself, the sync parity.yml and
 # coauthor_check.py know (staging:v2), when staging has commits v2 lacks
@@ -66,7 +66,7 @@ jobs:
             "- Merge with **Create a merge commit**. Never squash or rebase, and never force-push v2." \
             "- If it conflicts, do not use GitHub's conflict editor: it would merge v2 into staging. Merge staging into a branch cut from v2, resolve there, and open that into v2 instead of this one. Never rewrite v2." \
             "- A staging fix to v1 code that v2 deleted is resolved in favour of v2: say so in the pull request." \
-            "- Also run this after every 0.4.x point release (Actions, v2 sync, Run workflow)." \
+            "- Tag release also starts this after every point release." \
             "" \
             "Opened by .github/workflows/v2-sync.yml.")
           gh pr create --base v2 --head staging --title "Merge staging into v2" --body "$body"

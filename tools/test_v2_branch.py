@@ -207,6 +207,10 @@ class SyncTest(unittest.TestCase):
         self.assertIn("workflow_dispatch:", sync)
         self.assertIn('--base v2 --head staging --title "Merge staging into v2"', sync)
 
+    def test_each_release_starts_the_sync(self):
+        release = read("tag-release.yml")
+        self.assertIn("gh workflow run v2-sync.yml ||", release)
+
     def test_it_never_merges_or_pushes(self):
         sync = read("v2-sync.yml")
         self.assertNotIn("gh pr merge", sync)
