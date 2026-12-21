@@ -25,7 +25,7 @@ enabled = true
 
 - Unset, or `default_backend = "claude"`, means Claude Code. Claude is the default and stays the default.
 - Another backend is used only if its table says `enabled = true` as well.
-- A value H7 cannot use (a typo, an unknown id, a disabled or misconfigured backend, or a value that is not a string) makes opening a new thread fail with an error that names the setting to fix.
+- A value H7 cannot use (a typo, an unknown id, a disabled or misconfigured backend, or a value that is not a string) leaves new threads on Claude Code. Each new thread shows a warning that names the setting to fix, and `server.log` says the same once.
 - It applies to new threads only. An existing thread keeps its backend, including across restarts. Remove the key, or set it to `"claude"`, to go back.
 - Plugin sessions, background agents (`agents.start`), forks of Claude threads and reopened Claude chats always run on Claude, whatever this says.
 
@@ -49,7 +49,7 @@ enabled = true
 ```
 
 - Leave `program` out to find the CLI on your `PATH` (on Windows that finds npm's `codex.cmd`). Give it only as a full path: a bare name such as `"codex"` is used as it is and is not looked up as `codex.cmd`.
-- `claude` cannot be turned off; `program` under `[backends.claude]` points H7 at another `claude`.
+- `claude` cannot be turned off; `program` under `[backends.claude]` points H7 at another `claude`. It wins over the top-level `claude` key, and every Claude session (new, reopened, restored, forked, a plugin's) runs it.
 - A table H7 cannot use is left out whole, and the reason goes to `server.log`: an unknown key, `kind` or `command` on a built-in backend, an empty program, or an id that is not letters, digits, `-` and `_`.
 - The file is read each time a window asks, so a change needs no restart.
 

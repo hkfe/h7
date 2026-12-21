@@ -44,6 +44,70 @@ fn interactive_defaults_and_plugin_sessions_remain_claude() {
 }
 
 #[test]
+fn a_default_backend_that_cannot_start_opens_claude_with_a_notice() {
+    let temp = tempfile::tempdir().unwrap();
+    let core = crate::Core::new(temp.path().into(), temp.path().join("claude")).unwrap();
+    let config = temp.path().join("config.toml");
+    for (text, why) in [
+        (
+            "default_backend = 'codx'\n",
+            "\"codx\" is not a backend H7 knows",
+        ),
+        (
+            "default_backend = 'codex'\n[backends.codex]\nenabled = false\n",
+            "set enabled = true under [backends.codex]",
+        ),
+        (
+            "default_backend = 'codex'\n[backends.codex]\nenabled = true\nmodel = 'gpt-5'\n",
+            "unknown field `model`",
+        ),
+        ("default_backend = true\n", "must be a string"),
+    ] {
+        std::fs::write(&config, text).unwrap();
+        let new = core.start_thread(temp.path().into());
+        assert_eq!(new.session.backend_id(), "claude", "{text}");
+        let notice = new.notice.clone().unwrap_or_default();
+        assert!(notice.contains(why), "{text}: {notice}");
+        assert!(notice.contains("Claude Code"), "{notice}");
+        assert!(new.log.contains(&notice), "{text}: {:?}", new.log);
+        // Logged once per configuration, shown on every new thread.
+        let again = core.start_thread(temp.path().into());
+        assert_eq!(again.notice, new.notice);
+        assert!(again.log.is_empty(), "{:?}", again.log);
+        assert_eq!(
+            core.new_thread(temp.path().into()).unwrap().backend_id(),
+            "claude"
+        );
+    }
+    std::fs::write(&config, "default_backend = 'claude'\n").unwrap();
+    let new = core.start_thread(temp.path().into());
+    assert!(new.notice.is_none() && new.log.is_empty());
+}
+
+#[test]
+fn listing_and_new_threads_agree_while_the_config_is_broken() {
+    let temp = tempfile::tempdir().unwrap();
+    let config = temp.path().join("config.toml");
+    std::fs::write(
+        &config,
+        "default_backend = 'codex'\n[backends.codex]\nenabled = true\n",
+    )
+    .unwrap();
+    let core = crate::Core::new(temp.path().into(), temp.path().join("claude")).unwrap();
+    std::fs::write(&config, "[").unwrap();
+    let listed = core.backends().registry.list();
+    assert!(
+        listed.iter().any(|b| b.id == "codex" && b.enabled),
+        "{listed:?}"
+    );
+    assert_eq!(
+        core.start_thread(temp.path().into()).session.backend_id(),
+        "codex"
+    );
+    assert!(core.backend_config_warning().is_some());
+}
+
+#[test]
 fn codex_does_not_inherit_claude_model_aliases() {
     let temp = tempfile::tempdir().unwrap();
     std::fs::write(temp.path().join("config.toml"),

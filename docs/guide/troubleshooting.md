@@ -20,7 +20,7 @@ In a folder you have not trusted, Claude runs with only your user settings and n
 
 Codex is experimental and used only for new threads when `default_backend = "codex"` and `[backends.codex] enabled = true` are both set. Each problem below also leaves a line in `~/.h7/server.log`.
 
-- **A new thread will not open: "Unknown default_backend" or "disabled or misconfigured".** `default_backend` names a backend H7 cannot use: a typo, a backend that is not enabled, or a `[backends.codex]` table with a key it does not take (only `enabled` and `program`). `server.log` says why a table was left out.
+- **New threads open on Claude Code with a warning about `default_backend`.** `default_backend` names a backend H7 cannot use: a typo, a backend that is not enabled, a value that is not a string, or a `[backends.codex]` table with a key it does not take (only `enabled` and `program`). The warning, and `server.log`, say which.
 - **"Could not start Codex (codex)".** H7 did not find the CLI. Run `codex --version` in a new terminal. Leave `program` out to search the `PATH`, or give a full path; a bare `program = "codex"` is run as written, which on Windows misses npm's `codex.cmd`. A server started as a service (systemd, Docker) has its own `PATH`.
 - **"did not answer app-server --help".** That `codex` has no `app-server` command: update it (H7 was tested with 0.178.0).
 - **"To start Codex, trust the folder first."** Trust the folder when H7 asks. Codex also keeps its own trust list in `~/.codex/config.toml`, and both apply.

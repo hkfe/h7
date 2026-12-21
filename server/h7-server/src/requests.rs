@@ -265,15 +265,14 @@ fn reply(conn: &Conn, id: u64, result: Result<serde_json::Value, Failure>) -> Fl
 }
 
 /// The backends `config.toml` names, read each time: a change needs no
-/// restart. A broken table lists Claude Code alone.
+/// restart. While the file cannot be read, those of the last valid one, as
+/// new threads use.
 fn backends(hub: &Hub) -> BackendsListResult {
-    let table = h7_core::config::get(hub.core.h7_home(), &["backends"]).unwrap_or_default();
-    let (backends, warnings) =
-        h7_core::backends::Backends::from_table(&hub.core.claude_program(), table.as_ref());
-    for warning in warnings {
-        log::write(format!("config.toml [backends]: {warning}"));
+    let resolved = hub.core.backends();
+    for warning in hub.core.backend_warnings_to_log(&resolved.warnings) {
+        log::write(warning);
     }
-    let backends = (backends.list().into_iter())
+    let backends = (resolved.registry.list().into_iter())
         .map(|b| BackendEntry {
             id: b.id,
             name: b.name,
