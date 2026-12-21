@@ -140,10 +140,29 @@ fn safe(path: &str) -> Result<String, String> {
     if (path.split('/')).any(|part| part.is_empty() || part == "." || part == "..") {
         return refused();
     }
-    if crate::seed::clutter(path) {
+    if crate::seed::clutter(path) || path.split('/').any(windows_alias) {
         return refused();
     }
     Ok(path.to_string())
+}
+
+/// A name Windows reads as another: it drops a trailing dot or space, and
+/// `con`, `nul.luau`, `com1` and the like are devices, not files.
+fn windows_alias(part: &str) -> bool {
+    if part.ends_with('.') || part.ends_with(' ') {
+        return true;
+    }
+    let stem = part.split('.').next().unwrap_or(part);
+    let stem = stem.trim_end_matches(' ').to_ascii_lowercase();
+    let numbered = |prefix: &str| {
+        stem.strip_prefix(prefix)
+            .is_some_and(|n| n.len() == 1 && matches!(n.as_bytes()[0], b'1'..=b'9'))
+    };
+    matches!(
+        stem.as_str(),
+        "con" | "prn" | "aux" | "nul" | "conin$" | "conout$"
+    ) || numbered("com")
+        || numbered("lpt")
 }
 
 /// A `.tar.gz` of `files`, as `h7 plugin pack` (plan M6.6) will write it.
@@ -215,9 +234,29 @@ mod tests {
             "a\\b",
             ".git/config",
             "a//b",
+            "con",
+            "src/nul.luau",
+            "AUX.txt",
+            "src/com1",
+            "lpt9.luau",
+            "src/init.luau.",
+            "src/init.luau ",
+            "dir./x",
         ] {
             let err = unpack(&pack(&[(path, b"x")])).unwrap_err();
             assert!(err.contains("will not write"), "{path}: {err}");
+        }
+    }
+
+    #[test]
+    fn names_near_windows_devices_are_kept() {
+        for path in [
+            "console.luau",
+            "src/com10.luau",
+            "nullable.luau",
+            "lpt.luau",
+        ] {
+            assert!(unpack(&pack(&[(path, b"x")])).is_ok(), "{path}");
         }
     }
 

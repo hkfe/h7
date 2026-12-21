@@ -70,6 +70,10 @@ pub struct Build {
     pub h7: VersionReq,
     #[serde(default)]
     pub dependencies: BTreeMap<String, VersionReq>,
+    /// The service versions it uses, for the install prompt. Not checked
+    /// against the running H7, which has no table of the service versions
+    /// it offers yet: CI (plan M9.1) must set `h7` to a range whose every
+    /// H7 offers these, and [`Index::newest`] checks `h7`.
     #[serde(default)]
     pub services: BTreeMap<String, String>,
 }
@@ -141,6 +145,7 @@ impl Index {
 
     /// The newest version of `name` that is not yanked, matches `req` and
     /// every one of `also`, and runs on `h7`. When none does, why.
+    /// "Runs on" is the build's `h7` range only (see [`Build::services`]).
     pub fn newest(
         &self,
         name: &str,

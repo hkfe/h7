@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use ring::signature::{Ed25519KeyPair, KeyPair};
 use serde_json::{Value, json};
 
+use super::place::{FAIL_AT, Fail};
 use super::*;
 use crate::pkg::index::INDEX_CONTEXT;
 use crate::pkg::keys::{Key, Tier};
@@ -495,10 +496,10 @@ fn a_failed_swap_puts_every_folder_back() {
     // app needs a newer lib: the install swaps lib in, then app.
     fake.add("lib", "1.1.0", Tier::Community, &[]);
     fake.add("app", "1.0.0", Tier::Community, &[("lib", "^1.1")]);
-    FAIL_SWAP.with(|f| *f.borrow_mut() = Some("app".into()));
+    fail_at("app", Fail::Error);
     let job = Job::new("app");
     let err = fake.engine().install("app", &job);
-    FAIL_SWAP.with(|f| *f.borrow_mut() = None);
+    no_fail();
     assert!(err.unwrap_err().contains("cannot install app"));
     assert_eq!(job.state().step, Step::Failed);
     // lib is back at 1.0.0, as the lockfile says; app is not there.
@@ -546,4 +547,248 @@ fn a_default_updated_from_the_registry_stays_removed() {
     seed::seed(fake.home.path()).unwrap();
     assert!(!fake.folder(name).exists());
     assert!(!fake.lock().plugins.contains_key(name));
+}
+
+fn fail_at(at: &str, how: Fail) {
+    FAIL_AT.with(|f| *f.borrow_mut() = Some((at.into(), how)));
+}
+
+fn no_fail() {
+    FAIL_AT.with(|f| *f.borrow_mut() = None);
+}
+
+/// Runs `f` as a process killed at `at` would: stopped there, with no
+/// clean-up after it.
+fn killed_at(at: &str, f: impl FnOnce() -> Result<Vec<String>, String>) {
+    fail_at(at, Fail::Kill);
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+    no_fail();
+    assert!(result.is_err(), "it was not killed at {at}");
+}
+
+fn journal(fake: &Fake) -> PathBuf {
+    fake.home.path().join(".installing").join("journal.json")
+}
+
+/// A source that runs `hook` when a build is fetched.
+struct Hooked {
+    inner: Folder,
+    hook: Box<dyn Fn() + Send + Sync>,
+}
+
+impl Source for Hooked {
+    fn get(&self, rel: &str) -> Result<Vec<u8>, String> {
+        if rel.starts_with("builds/") {
+            (self.hook)();
+        }
+        self.inner.get(rel)
+    }
+
+    fn describe(&self) -> String {
+        self.inner.describe()
+    }
+}
+
+#[test]
+fn a_lockfile_changed_during_the_downloads_is_not_written_over() {
+    let mut fake = Fake::new();
+    fake.add("lib", "1.0.0", Tier::Community, &[]);
+    fake.engine().install("lib", &Job::new("lib")).unwrap();
+    fake.add("lib", "1.5.0", Tier::Community, &[]);
+    fake.publish();
+    // Another install moves lib to 2.0.0 while this one downloads 1.5.0.
+    let home = fake.home.path().to_path_buf();
+    let mut engine = Engine::new(
+        fake.home.path(),
+        Box::new(Hooked {
+            inner: Folder(fake.dir.path().to_path_buf()),
+            hook: Box::new(move || {
+                let mut lock = seed::read_lock(&home).unwrap();
+                if let Some(lib) = lock.plugins.get_mut("lib") {
+                    lib.version = "2.0.0".into();
+                }
+                seed::write_lock(&home, &lock).unwrap();
+            }),
+        }),
+        fake.keys(),
+    );
+    engine.h7 = Version::new(0, 5, 0);
+    let job = Job::new("lib");
+    let err = engine.update("lib", &job).unwrap_err();
+    assert!(err.contains("changed while this ran"), "{err}");
+    assert_eq!(job.state().step, Step::Failed);
+    assert_eq!(fake.lock().plugins["lib"].version, "2.0.0");
+    let code = fs::read_to_string(fake.folder("lib").join("src/init.luau")).unwrap();
+    assert!(code.contains("1.0.0"), "{code}");
+}
+
+#[test]
+fn a_change_killed_between_swaps_is_undone_by_the_next() {
+    let mut fake = Fake::new();
+    fake.add("lib", "1.0.0", Tier::Community, &[]);
+    fake.engine().install("lib", &Job::new("lib")).unwrap();
+    let before = fake.lock();
+    fake.add("lib", "1.1.0", Tier::Community, &[]);
+    fake.add("app", "1.0.0", Tier::Community, &[("lib", "^1.1")]);
+    let engine = fake.engine();
+    // Killed after lib 1.1.0 was swapped in, before app.
+    killed_at("app", || engine.install("app", &Job::new("app")));
+    let code = fs::read_to_string(fake.folder("lib").join("src/init.luau")).unwrap();
+    assert!(code.contains("1.1.0"), "{code}");
+    assert_eq!(fake.lock(), before);
+    assert!(journal(&fake).exists());
+    // The next change puts lib back first, then does its own work.
+    let lines = engine.install("app", &Job::new("app")).unwrap();
+    assert_eq!(
+        lines,
+        [
+            "h7/txn_recovered: an earlier install stopped part-way; undone (lib, app)",
+            "updated lib 1.0.0 -> 1.1.0",
+            "installed app 1.0.0",
+        ]
+    );
+    assert_eq!(
+        fake.lock().plugins["lib"].hash,
+        seed::hash_dir(&fake.folder("lib")).unwrap()
+    );
+    assert!(!fake.home.path().join(".installing").exists());
+}
+
+#[test]
+fn a_change_killed_inside_a_swap_puts_the_folder_back() {
+    let mut fake = Fake::new();
+    fake.add("a", "1.0.0", Tier::Community, &[]);
+    fake.engine().install("a", &Job::new("a")).unwrap();
+    fake.add("a", "1.1.0", Tier::Community, &[]);
+    let engine = fake.engine();
+    // Killed with the old folder moved aside and the new one not in.
+    killed_at("a", || engine.update("a", &Job::new("a")));
+    assert!(!fake.folder("a").exists());
+    let lines = engine.remove("a", &Job::new("a")).unwrap();
+    assert_eq!(
+        lines,
+        [
+            "h7/txn_recovered: an earlier install stopped part-way; undone (a)",
+            "removed a",
+        ]
+    );
+    assert!(!fake.folder("a").exists());
+    assert!(!fake.home.path().join(".installing").exists());
+}
+
+#[test]
+fn a_change_killed_after_its_lockfile_was_written_is_kept() {
+    let mut fake = Fake::new();
+    fake.add("a", "1.0.0", Tier::Community, &[]);
+    fake.add("b", "1.0.0", Tier::Community, &[]);
+    let engine = fake.engine();
+    killed_at("<committed>", || engine.install("a", &Job::new("a")));
+    assert!(journal(&fake).exists());
+    assert_eq!(fake.lock().plugins["a"].version, "1.0.0");
+    // Finished: the next change only cleans up.
+    let lines = engine.install("b", &Job::new("b")).unwrap();
+    assert_eq!(lines, ["installed b 1.0.0"]);
+    assert_eq!(
+        fake.lock().plugins["a"].hash,
+        seed::hash_dir(&fake.folder("a")).unwrap()
+    );
+    assert!(!fake.home.path().join(".installing").exists());
+}
+
+#[test]
+fn a_removal_whose_lockfile_write_fails_keeps_the_folder() {
+    let mut fake = Fake::new();
+    fake.add("a", "1.0.0", Tier::Community, &[]);
+    let engine = fake.engine();
+    engine.install("a", &Job::new("a")).unwrap();
+    let before = fake.lock();
+    fail_at("<lock>", Fail::Error);
+    let err = engine.remove("a", &Job::new("a"));
+    no_fail();
+    assert!(err.unwrap_err().contains("cannot write the lockfile"));
+    assert_eq!(fake.lock(), before);
+    assert_eq!(
+        before.plugins["a"].hash,
+        seed::hash_dir(&fake.folder("a")).unwrap()
+    );
+    assert!(!fake.home.path().join(".installing").exists());
+    // Killed with the folder moved aside: the next change puts it back.
+    killed_at("a", || engine.remove("a", &Job::new("a")));
+    assert!(!fake.folder("a").exists());
+    assert_eq!(fake.lock(), before);
+    assert_eq!(
+        engine.remove("a", &Job::new("a")).unwrap(),
+        [
+            "h7/txn_recovered: an earlier remove stopped part-way; undone (a)",
+            "removed a",
+        ]
+    );
+}
+
+#[test]
+fn a_plugin_that_fails_to_load_is_a_note_not_a_failure() {
+    let mut fake = Fake::new();
+    fake.add("app", "1.0.0", Tier::Community, &[("lib", "^1")]);
+    fake.add("lib", "1.0.0", Tier::Community, &[]);
+    let mut engine = fake.engine();
+    let reloaded = Arc::new(Mutex::new(Vec::new()));
+    let r = reloaded.clone();
+    engine.reload = Box::new(move |n| {
+        r.lock().unwrap().push(n.to_string());
+        match n {
+            "lib" => Err("boom".into()),
+            _ => Ok(()),
+        }
+    });
+    let job = Job::new("app");
+    let lines = engine.install("app", &job).unwrap();
+    assert_eq!(
+        lines,
+        [
+            "installed lib 1.0.0",
+            "installed app 1.0.0",
+            "the files are in place, but these did not load: lib (boom)",
+        ]
+    );
+    assert_eq!(job.state().step, Step::Done);
+    assert_eq!(*reloaded.lock().unwrap(), ["lib", "app"]);
+    engine.remove("app", &Job::new("app")).unwrap();
+    let job = Job::new("lib");
+    let lines = engine.remove("lib", &job).unwrap();
+    assert_eq!(
+        lines,
+        [
+            "removed lib",
+            "the files are in place, but these did not load: lib (boom)",
+        ]
+    );
+    assert_eq!(job.state().step, Step::Done);
+}
+
+#[test]
+fn updates_leave_out_pinned_plugins_and_shipped_defaults() {
+    let default = (seed::DEFAULTS.iter())
+        .find(|d| d.requires.is_empty())
+        .unwrap()
+        .name;
+    let mut fake = Fake::new();
+    seed::seed(fake.home.path()).unwrap();
+    fake.add("a", "1.0.0", Tier::Community, &[]);
+    fake.engine().install("a", &Job::new("a")).unwrap();
+    fake.add("a", "1.1.0", Tier::Community, &[]);
+    fake.add(default, "99.0.0", Tier::Official, &[]);
+    let engine = fake.engine();
+    // The default updates with H7, not here.
+    let found = engine.updates().unwrap();
+    assert_eq!(
+        found,
+        [("a".into(), Version::new(1, 0, 0), Version::new(1, 1, 0))]
+    );
+    // Pinned: left out, but naming it still updates it.
+    let mut lock = fake.lock();
+    (lock.plugins.get_mut("a").unwrap().other).insert("pinned".into(), true.into());
+    seed::write_lock(fake.home.path(), &lock).unwrap();
+    assert!(engine.updates().unwrap().is_empty());
+    let lines = engine.update("a", &Job::new("a")).unwrap();
+    assert_eq!(lines, ["updated a 1.0.0 -> 1.1.0"]);
 }

@@ -14,7 +14,7 @@ use semver::{Version, VersionReq};
 use super::index::{Build, Index};
 
 /// An installed plugin, as the resolver sees it.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Installed {
     pub version: Version,
     pub dependencies: BTreeMap<String, VersionReq>,

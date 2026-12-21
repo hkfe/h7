@@ -23,6 +23,7 @@ use super::keys::{self, Keys};
 use super::resolve::{self, Installed, Pick, Want};
 use super::tarball;
 use crate::seed::{self, Entry, Lock};
+use place::{Change, Files, place_all, recover};
 
 /// Where H7 fetches the index from.
 pub const INDEX_URL: &str = "https://h7.dev/plugins/";
@@ -132,14 +133,19 @@ impl Engine {
         self.finish(job, result)
     }
 
-    /// The installed plugins with a newer version allowed: (name, from, to).
+    /// The registry plugins with a newer version allowed: (name, from,
+    /// to). A pinned one is left out (naming it to [`Engine::update`]
+    /// still updates it), and so is a default as H7 shipped it (it
+    /// updates with H7).
     pub fn updates(&self) -> Result<Vec<(String, Version, Version)>, String> {
         let index = self.index()?;
-        let lock =
-            seed::read_lock(&self.home).map_err(|e| format!("cannot read the lockfile: {e}"))?;
+        let lock = read_lock(&self.home)?;
         let installed = installed(&lock);
         let mut found = Vec::new();
         for (name, have) in &installed {
+            if (lock.plugins.get(name)).is_none_or(|e| e.source != FROM_REGISTRY || e.pinned()) {
+                continue;
+            }
             let want = [Want {
                 name: name.clone(),
                 req: VersionReq::STAR,
@@ -163,6 +169,7 @@ impl Engine {
             let _one = h7_core::plugins_lock::exclusive(&self.home, LOCK_WAIT)
                 .map_err(|e| e.to_string())?;
             let mut lock = read_lock(&self.home)?;
+            let mut lines = recover(&self.home, &lock)?;
             let folder = seed::plugins_dir(&self.home).join(name);
             let Some(entry) = lock.plugins.get(name).cloned() else {
                 if folder.exists() {
@@ -186,29 +193,22 @@ impl Engine {
                 ));
             }
             job.step(Step::Installing);
-            if folder.exists() {
-                let gone = self
-                    .home
-                    .join(".installing")
-                    .join(format!("removed-{name}"));
-                let _ = fs::remove_dir_all(&gone);
-                fs::create_dir_all(self.home.join(".installing")).map_err(|e| e.to_string())?;
-                seed::rename(&folder, &gone).map_err(|e| format!("cannot remove {name}: {e}"))?;
-                let _ = fs::remove_dir_all(&gone);
-                let _ = fs::remove_dir(self.home.join(".installing"));
-            }
             lock.plugins.remove(name);
             if is_default(name, &entry) && !lock.removed.iter().any(|r| r == name) {
                 lock.removed.push(name.into());
             }
-            seed::write_lock(&self.home, &lock)
-                .map_err(|e| format!("cannot write the lockfile: {e}"))?;
-            Ok(vec![format!("removed {name}")])
-        })();
-        let result = result.and_then(|lines| {
-            job.step(Step::Loading);
-            (self.reload)(name)?;
+            // The folder moves aside, the lockfile is written, and only
+            // then is the folder deleted.
+            let change = Change { name, files: None };
+            place_all(&self.home, "remove", &[change], || {
+                write_lock(&self.home, &lock)
+            })?;
+            lines.push(format!("removed {name}"));
             Ok(lines)
+        })();
+        let result = result.map(|mut lines| {
+            self.load(job, &[name], &mut lines);
+            lines
         });
         self.finish(job, result)
     }
@@ -264,11 +264,20 @@ impl Engine {
             unpacked.push(files);
         }
         job.step(Step::Installing);
-        let mut lines = Vec::new();
+        let mut lines;
         {
             let _one = h7_core::plugins_lock::exclusive(&self.home, LOCK_WAIT)
                 .map_err(|e| e.to_string())?;
             let mut lock = read_lock(&self.home)?;
+            lines = recover(&self.home, &lock)?;
+            // The plan was made from the lockfile as it was before the
+            // downloads; another install may have changed it since.
+            if installed(&lock) != have {
+                return Err(
+                    "the installed plugins changed while this ran; nothing was changed, run it again"
+                        .into(),
+                );
+            }
             for pick in &picks {
                 self.check_replaceable(&lock, &pick.name)?;
             }
@@ -281,19 +290,35 @@ impl Engine {
                     None => format!("installed {} {}", pick.name, pick.version),
                 });
             }
-            let named: Vec<(&str, &Files)> = (picks.iter().zip(&unpacked))
-                .map(|(p, f)| (p.name.as_str(), f.as_slice()))
+            let changes: Vec<Change> = (picks.iter().zip(&unpacked))
+                .map(|(p, f)| Change {
+                    name: &p.name,
+                    files: Some(f.as_slice()),
+                })
                 .collect();
-            place_all(&self.home, &named, || {
-                seed::write_lock(&self.home, &lock)
-                    .map_err(|e| format!("cannot write the lockfile: {e}"))
+            place_all(&self.home, "install", &changes, || {
+                write_lock(&self.home, &lock)
             })?;
         }
-        job.step(Step::Loading);
-        for pick in &picks {
-            (self.reload)(&pick.name)?;
-        }
+        let names: Vec<&str> = picks.iter().map(|p| p.name.as_str()).collect();
+        self.load(job, &names, &mut lines);
         Ok(lines)
+    }
+
+    /// Has the server load (or unload) each of `names`. The change is
+    /// already made, so a plugin that fails to load is a note in `lines`,
+    /// not a failed job.
+    fn load(&self, job: &Job, names: &[&str], lines: &mut Vec<String>) {
+        job.step(Step::Loading);
+        let failed: Vec<String> = (names.iter())
+            .filter_map(|n| (self.reload)(n).err().map(|e| format!("{n} ({e})")))
+            .collect();
+        if !failed.is_empty() {
+            lines.push(format!(
+                "the files are in place, but these did not load: {}",
+                failed.join("; ")
+            ));
+        }
     }
 
     /// Refuses to write over a folder of the user's own, or one they
@@ -317,7 +342,7 @@ impl Engine {
         }
     }
 
-    fn entry(&self, lock: &Lock, pick: &Pick, files: &[(String, Vec<u8>)]) -> Entry {
+    fn entry(&self, lock: &Lock, pick: &Pick, files: &Files) -> Entry {
         let was_explicit = (lock.plugins.get(&pick.name))
             .and_then(|e| e.other.get("explicit"))
             .and_then(|v| v.as_bool())
@@ -366,6 +391,12 @@ fn is_default(name: &str, entry: &Entry) -> bool {
 
 fn read_lock(home: &Path) -> Result<Lock, String> {
     seed::read_lock(home).map_err(|e| format!("cannot read the lockfile: {e}"))
+}
+
+fn write_lock(home: &Path, lock: &Lock) -> Result<(), String> {
+    place::fail_point("<lock>")
+        .and_then(|()| seed::write_lock(home, lock))
+        .map_err(|e| format!("cannot write the lockfile: {e}"))
 }
 
 /// The installed plugins, as the resolver sees them. Entries with a
@@ -470,121 +501,7 @@ fn check_manifest(pick: &Pick, files: &[(String, Vec<u8>)]) -> Result<(), String
     Ok(())
 }
 
-/// A build's files: (`/`-separated path, bytes).
-type Files = [(String, Vec<u8>)];
-
-/// The swaps done: each plugin folder, and where its old folder waits.
-type Swapped = Vec<(PathBuf, Option<PathBuf>)>;
-
-/// Writes every plugin's files into a fresh folder outside the plugin
-/// folder, then swaps each in for `<home>/scripts/<name>`, then runs
-/// `commit` (the lockfile write). The old folders are kept until all of
-/// that succeeded: if any step fails, every folder swapped so far is put
-/// back, so the plugin folder and `lock.json` never disagree, and the
-/// server never loads half a plugin.
-fn place_all(
-    home: &Path,
-    plugins: &[(&str, &Files)],
-    commit: impl FnOnce() -> Result<(), String>,
-) -> Result<(), String> {
-    let work = home
-        .join(".installing")
-        .join(std::process::id().to_string());
-    let _ = fs::remove_dir_all(&work);
-    let mut swapped: Swapped = Vec::new();
-    let result = (|| {
-        for (name, files) in plugins {
-            stage(&work.join("new").join(name), files)
-                .map_err(|e| format!("cannot install {name}: {e}"))?;
-        }
-        let dir = seed::plugins_dir(home);
-        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        fs::create_dir_all(work.join("old")).map_err(|e| e.to_string())?;
-        for (name, _) in plugins {
-            let target = dir.join(name);
-            let old = work.join("old").join(name);
-            swap(
-                &work.join("new").join(name),
-                &target,
-                &old,
-                name,
-                &mut swapped,
-            )
-            .map_err(|e| format!("cannot install {name}: {e}"))?;
-        }
-        commit()
-    })();
-    if result.is_err() {
-        for (target, old) in swapped.iter().rev() {
-            let _ = fs::remove_dir_all(target);
-            if let Some(old) = old {
-                let _ = seed::rename(old, target);
-            }
-        }
-    }
-    let _ = fs::remove_dir_all(&work);
-    let _ = fs::remove_dir(home.join(".installing"));
-    result
-}
-
-fn stage(staged: &Path, files: &[(String, Vec<u8>)]) -> std::io::Result<()> {
-    fs::create_dir_all(staged)?;
-    for (rel, bytes) in files {
-        let path = staged.join(rel);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::write(path, bytes)?;
-    }
-    Ok(())
-}
-
-/// Moves `target` (if there) to `old`, then `staged` to `target`,
-/// recording the swap in `swapped` once `target` holds the new folder.
-fn swap(
-    staged: &Path,
-    target: &Path,
-    old: &Path,
-    name: &str,
-    swapped: &mut Swapped,
-) -> std::io::Result<()> {
-    let had = target.exists();
-    if had {
-        seed::rename(target, old)?;
-    }
-    let result = fail_point(name).and_then(|()| seed::rename(staged, target));
-    match result {
-        Ok(()) => {
-            swapped.push((target.to_path_buf(), had.then(|| old.to_path_buf())));
-            Ok(())
-        }
-        Err(e) => {
-            if had {
-                let _ = seed::rename(old, target);
-            }
-            Err(e)
-        }
-    }
-}
-
-#[cfg(test)]
-thread_local! {
-    /// The plugin whose swap the tests make fail.
-    static FAIL_SWAP: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
-}
-
-#[cfg(test)]
-fn fail_point(name: &str) -> std::io::Result<()> {
-    match FAIL_SWAP.with(|f| f.borrow().as_deref() == Some(name)) {
-        true => Err(std::io::Error::other("the test made it fail")),
-        false => Ok(()),
-    }
-}
-
-#[cfg(not(test))]
-fn fail_point(_: &str) -> std::io::Result<()> {
-    Ok(())
-}
+mod place;
 
 #[cfg(test)]
 mod tests;
