@@ -16,6 +16,7 @@
 //! written outside the plugin's own folder.
 
 use std::ffi::OsStr;
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 use h7_lua::error::H7Error;
@@ -38,9 +39,16 @@ pub struct FsParams {
 }
 
 impl FsParams {
-    /// The manifest's paths, each absolute or starting with a token.
+    /// The manifest's paths, each absolute or starting with a token, with
+    /// no `.` or `..` part: the scope reads as what it covers.
     pub fn new(read: &[String], write: &[String]) -> Result<FsParams, String> {
         for entry in read.iter().chain(write) {
+            if entry
+                .split(['/', '\\'])
+                .any(|part| part == "." || part == "..")
+            {
+                return Err(format!("{entry:?}: a declared path has no . or .. part"));
+            }
             match token(entry) {
                 Some((Token::Unknown, _)) => {
                     return Err(format!(
@@ -135,12 +143,19 @@ impl FsHost {
         path: &str,
     ) -> Result<Option<String>, H7Error> {
         let target = self.check(caller, params, path, Access::Read)?;
-        let small = std::fs::metadata(&target).is_ok_and(|m| m.is_file() && m.len() <= MAX_READ);
-        if !small {
+        let Ok(file) = std::fs::File::open(&target) else {
+            return Ok(None);
+        };
+        if !file.metadata().is_ok_and(|m| m.is_file()) {
             return Ok(None);
         }
-        let bytes = std::fs::read(&target).ok();
-        Ok(bytes.and_then(|b| String::from_utf8(b).ok()))
+        // Through `take`: a file that grows meanwhile is not read whole.
+        let mut bytes = Vec::new();
+        let read = file.take(MAX_READ + 1).read_to_end(&mut bytes);
+        if read.is_err() || bytes.len() as u64 > MAX_READ {
+            return Ok(None);
+        }
+        Ok(String::from_utf8(bytes).ok())
     }
 
     /// `Fs:Exists(path)`.
@@ -178,6 +193,8 @@ impl FsHost {
     }
 
     /// `Fs:Write(path, text)`: the whole file at once, its folders made.
+    /// A file it replaces keeps its mode on Unix; a new one is private to
+    /// the user, as every file H7 makes.
     /// The outer error is thrown (no scope); the inner one is returned as
     /// `(false, err)`, the old file kept.
     pub fn write(
@@ -191,7 +208,9 @@ impl FsHost {
         let written = target
             .parent()
             .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| h7_core::atomic::write(&target, text.as_bytes()));
+            .and_then(|()| {
+                h7_core::atomic::write_keeping_mode(&target, text.as_bytes(), || Ok(()))
+            });
         Ok(written.map_err(|e| {
             let code = if h7_core::atomic::is_disk_full(&e) {
                 DISK_FULL
@@ -426,7 +445,19 @@ mod tests {
         }
         let abs = text(&std::env::temp_dir());
         assert!(FsParams::new(&[], &[abs]).is_ok());
-        for bad in ["notes", "./x", "$tmp", "$workspaces"] {
+        let up = text(&std::env::temp_dir().join("..").join("x"));
+        assert!(FsParams::new(&[], &[up]).is_err());
+        for bad in [
+            "notes",
+            "./x",
+            "$tmp",
+            "$workspaces",
+            "$data/..",
+            "$data/../other",
+            "$workspace/../..",
+            "$home/./x",
+            "$workspace\\..\\x",
+        ] {
             assert!(FsParams::new(&list(&[bad]), &[]).is_err(), "{bad}");
         }
     }
@@ -695,6 +726,28 @@ mod tests {
             let got = w.host.read(&me(), &p, &text(&w.work.join(name))).unwrap();
             assert_eq!(got.is_some(), some, "{name}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_keeps_a_replaced_files_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let w = world();
+        let p = params(&[], &["$workspace"]);
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let script = w.work.join("run.sh");
+        std::fs::write(&script, "old").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(
+            w.host
+                .write(&me(), &p, &text(&script), "new")
+                .unwrap()
+                .is_ok()
+        );
+        assert_eq!(mode(&script), 0o755);
+        let new = w.work.join("new.txt");
+        assert!(w.host.write(&me(), &p, &text(&new), "n").unwrap().is_ok());
+        assert_eq!(mode(&new), 0o600);
     }
 
     #[test]

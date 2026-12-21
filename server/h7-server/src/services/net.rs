@@ -283,6 +283,7 @@ fn v2_error(e: H7Error) -> H7Error {
     let mut out = error(code, e.message);
     out.retry = e.retry;
     out.after_ms = e.after_ms;
+    out.details = e.details;
     if cause != code {
         out = out.detail("cause", cause);
     }
@@ -402,6 +403,9 @@ mod tests {
         let p = params(&["api.example.com"]);
         let err = send(&host(home.path()), &Caller::new("w"), &p, request).unwrap_err();
         assert_eq!(err.code, HOST_DENIED, "{err:?}");
+        let details = err.details.clone().unwrap();
+        let denied = details["host"].as_str().unwrap_or_default();
+        assert!(denied.contains(&format!("127.0.0.1:{port}")), "{err:?}");
         listener.set_nonblocking(true).unwrap();
         assert!(listener.accept().is_err(), "it connected");
     }
@@ -573,5 +577,9 @@ mod tests {
         }
         let failed = v2_error(H7Error::new(Code::NetDns, "x"));
         assert_eq!(failed.details.unwrap()["cause"], "h7/net_dns");
+        let secret = v2_error(H7Error::new(Code::PermDenied, "x").detail("host", "https://a.b"));
+        let details = secret.details.unwrap();
+        assert_eq!(details["host"], "https://a.b");
+        assert_eq!(details["cause"], Code::PermDenied.as_str());
     }
 }
