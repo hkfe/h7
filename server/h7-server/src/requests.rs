@@ -69,7 +69,13 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
             attachments,
             ..
         } => match images(attachments.unwrap_or_default()) {
-            Ok(images) => with_session(hub, &session_id, |s| s.send_with(&text, &images)),
+            Ok(images) => with_session(hub, &session_id, |s| {
+                let enabled = hub.core.check_backend_enabled(s);
+                if let Some(warning) = hub.core.backend_config_warning() {
+                    log::write(warning);
+                }
+                enabled.and_then(|()| s.send_with(&text, &images))
+            }),
             Err(failure) => Err(failure),
         },
         ClientMessage::SessionApprove {

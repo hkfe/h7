@@ -537,6 +537,16 @@ fn model_access(grants: &Grants, core: &Arc<Core>, hub: &Weak<Hub>, at: &At) -> 
     let start = {
         let (core, hub, at) = (Arc::clone(core), hub.clone(), at.clone());
         move |id: u64, completion: Completion, session: Option<&Session>| {
+            if session.is_some_and(|session| session.backend_id() != h7_core::backends::DEFAULT) {
+                let _ = at.jobs.send(Job::Completed {
+                    runtime: at.key.clone(),
+                    here: at.now(),
+                    session_id: session.and_then(|s| hub.upgrade().and_then(|hub| hub.id_of(s))),
+                    id,
+                    result: Err("Plugin model calls are unavailable for this backend".into()),
+                });
+                return;
+            }
             let session_id = session.and_then(|s| hub.upgrade().and_then(|hub| hub.id_of(s)));
             let folder = base(session, &at.here).unwrap_or_else(|| core.h7_home().to_path_buf());
             let (program, jobs, runtime) = (core.claude_program(), at.jobs.clone(), at.key.clone());

@@ -92,9 +92,68 @@ fn disabled_codex_can_be_restored_but_cannot_start() {
         .unwrap();
     assert_eq!(session.backend_id(), "codex");
     assert_eq!(session.status().session_id.as_deref(), Some("saved-thread"));
-    let error = session.send("hello").unwrap_err();
+    let error = core.check_backend_enabled(&session).unwrap_err();
     assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
     assert!(error.to_string().contains("enabled = true"));
+}
+
+#[test]
+fn interactive_sessions_resolve_all_registered_backends() {
+    let temp = tempfile::tempdir().unwrap();
+    let core = crate::Core::new(temp.path().into(), temp.path().join("claude")).unwrap();
+    for id in ["gemini", "custom"] {
+        std::fs::write(temp.path().join("config.toml"), format!(
+            "default_backend = '{id}'\n[backends.gemini]\nenabled = true\n[backends.custom]\nkind = 'acp'\ncommand = ['test-agent']\nenabled = true\n")).unwrap();
+        assert_eq!(
+            core.new_thread(temp.path().into()).unwrap().backend_id(),
+            id
+        );
+        assert_eq!(
+            core.restore_thread(id, "saved", temp.path().into())
+                .unwrap()
+                .backend_id(),
+            id
+        );
+    }
+}
+
+#[test]
+fn broken_edits_keep_last_valid_backend_configuration() {
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join("config.toml");
+    let core = crate::Core::new(home.path().into(), home.path().join("claude")).unwrap();
+    std::fs::write(&config, "[").unwrap();
+    assert_eq!(
+        core.new_thread(home.path().into()).unwrap().backend_id(),
+        "claude"
+    );
+    std::fs::write(
+        &config,
+        "default_backend='codex'\n[backends.codex]\nenabled=true",
+    )
+    .unwrap();
+    let session = core.new_thread(home.path().into()).unwrap();
+    assert_eq!(session.backend_id(), "codex");
+    std::fs::write(&config, "[").unwrap();
+    assert_eq!(
+        core.new_thread(home.path().into()).unwrap().backend_id(),
+        "codex"
+    );
+    assert!(core.check_backend_enabled(&session).is_ok());
+    std::fs::remove_file(&config).unwrap();
+    std::fs::create_dir(&config).unwrap();
+    assert!(core.check_backend_enabled(&session).is_ok());
+    std::fs::remove_dir(&config).unwrap();
+    std::fs::write(
+        &config,
+        "default_backend='claude'\n[backends.codex]\nenabled=false",
+    )
+    .unwrap();
+    assert_eq!(
+        core.new_thread(home.path().into()).unwrap().backend_id(),
+        "claude"
+    );
+    assert!(core.check_backend_enabled(&session).is_err());
 }
 
 fn on(fake: &FakeBackend, mode: Option<&str>) -> Session {

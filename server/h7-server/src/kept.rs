@@ -46,8 +46,19 @@ pub struct Kept {
     #[serde(default = "claude_backend", skip_serializing_if = "is_claude")]
     pub backend: String,
     /// Display transcript for drivers whose history H7 cannot read.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub transcript: Vec<h7_protocol::Event>,
+    #[serde(skip)]
+    pub transcript: Vec<std::sync::Arc<h7_protocol::Event>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcript_file: Option<String>,
+    /// Original inline transcripts, migrated on the next successful save.
+    #[serde(default, rename = "transcript", skip_serializing)]
+    pub legacy_transcript: Vec<h7_protocol::Event>,
+    /// A damaged transcript keeps its metadata and file untouched.
+    #[serde(skip)]
+    pub recovery_error: Option<String>,
+    /// Preserve newer metadata when this version cannot restore a backend.
+    #[serde(flatten)]
+    pub extra: std::collections::BTreeMap<String, serde_json::Value>,
     /// The driver's conversation id.
     pub chat_id: String,
     pub cwd: PathBuf,
@@ -102,12 +113,6 @@ fn is_zero(cost: &f64) -> bool {
     *cost <= 0.0
 }
 
-#[derive(Debug, Default, Serialize)]
-struct File<'a> {
-    epoch: u64,
-    threads: &'a [Kept],
-}
-
 /// The file as read: each thread on its own, so one that does not parse
 /// (a newer server's, a bad edit) is skipped, not every thread with it.
 #[derive(Debug, Default, Deserialize)]
@@ -147,8 +152,54 @@ static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 /// disk error), or one that cannot be copied aside. Holding nothing and
 /// starting over at epoch 1 would give ids an earlier server gave.
 pub fn read(home: &Path) -> io::Result<Held> {
-    let path = home.join(FILE);
-    let bad = home.join(format!("{FILE}.bad"));
+    let mut held = read_file(home, FILE)?;
+    let other = read_file(home, "backend-threads.json")?;
+    held.epoch = held.epoch.max(other.epoch);
+    held.threads.extend(other.threads);
+    // A previous migration may have written the modern file before the
+    // legacy file was replaced. Prefer the modern record on retry.
+    let mut seen = std::collections::BTreeSet::new();
+    held.threads.reverse();
+    held.threads
+        .retain(|t| seen.insert((t.backend.clone(), t.id.clone(), t.chat_id.clone())));
+    held.threads.reverse();
+    for thread in &mut held.threads {
+        thread.transcript = std::mem::take(&mut thread.legacy_transcript)
+            .into_iter()
+            .map(std::sync::Arc::new)
+            .collect();
+        if let Some(name) = &thread.transcript_file {
+            let loaded = (|| {
+                if !name.starts_with("transcript-")
+                    || !name.ends_with(".json")
+                    || name.contains('/')
+                    || name.contains('\\')
+                {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "invalid transcript filename",
+                    ));
+                }
+                serde_json::from_slice::<Vec<h7_protocol::Event>>(&fs::read(home.join(name))?)
+                    .map_err(io::Error::other)
+            })();
+            match loaded {
+                Ok(events) => {
+                    thread.transcript = events.into_iter().map(std::sync::Arc::new).collect()
+                }
+                Err(error) => {
+                    thread.recovery_error =
+                        Some(format!("cannot recover transcript {name}: {error}"))
+                }
+            }
+        }
+    }
+    Ok(held)
+}
+
+fn read_file(home: &Path, filename: &str) -> io::Result<Held> {
+    let path = home.join(filename);
+    let bad = home.join(format!("{filename}.bad"));
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
         Err(e) if e.kind() == io::ErrorKind::NotFound && missing(&path)? => {
@@ -311,9 +362,70 @@ pub fn start(home: &Path) -> io::Result<Held> {
 /// of this server's own, flushed to disk, then renamed over the last list,
 /// so a crash or a power loss midway leaves one list or the other.
 pub fn write(home: &Path, epoch: u64, threads: &[Kept]) -> io::Result<()> {
-    let text = serde_json::to_string_pretty(&File { epoch, threads }).map_err(io::Error::other)?;
     h7_core::testkit::fault("kept.write")?;
-    write_synced(home, FILE, text.as_bytes())?;
+    let mut claude = Vec::new();
+    let mut other = Vec::new();
+    for saved in threads {
+        let mut thread = saved.clone();
+        if thread.backend == h7_core::backends::DEFAULT {
+            claude.push(thread);
+        } else {
+            if thread.recovery_error.is_none() {
+                // Shared references were captured under the hub lock. All
+                // text assembly, serialization and disk I/O happen here.
+                let mut events = thread.transcript.clone();
+                crate::hub::settle_deltas(
+                    &mut events,
+                    &h7_protocol::Event::Ended {
+                        reason: "checkpoint".into(),
+                    },
+                );
+                let events: Vec<_> = events.iter().map(|event| event.as_ref()).collect();
+                let bytes = serde_json::to_vec(&events).map_err(io::Error::other)?;
+                use sha2::{Digest, Sha256};
+                // Immutable snapshots keep the previous metadata recoverable
+                // if the new metadata cannot be committed.
+                let name = format!("transcript-{:x}.json", Sha256::digest(&bytes));
+                if !home.join(&name).try_exists()? {
+                    write_synced(home, &name, &bytes)?;
+                }
+                thread.transcript_file = Some(name);
+            }
+            other.push(thread);
+        }
+    }
+    let referenced: std::collections::BTreeSet<_> = other
+        .iter()
+        .filter_map(|thread| thread.transcript_file.clone())
+        .collect();
+    let legacy = serde_json::json!({"epoch":epoch, "threads":claude});
+    let modern = serde_json::json!({"epoch":epoch, "threads":other});
+    write_synced(
+        home,
+        "backend-threads.json",
+        &serde_json::to_vec_pretty(&modern).map_err(io::Error::other)?,
+    )?;
+    write_synced(
+        home,
+        FILE,
+        &serde_json::to_vec_pretty(&legacy).map_err(io::Error::other)?,
+    )?;
+    // Metadata now references the new snapshots. Retire only snapshots
+    // named by our content-hash scheme, after both metadata writes succeed.
+    if let Ok(entries) = fs::read_dir(home) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if let Some(hash) = name
+                .strip_prefix("transcript-")
+                .and_then(|s| s.strip_suffix(".json"))
+                && hash.len() == 64
+                && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+                && !referenced.contains(&name)
+            {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
     // The rename itself, on disk.
     #[cfg(unix)]
     if let Ok(dir) = fs::File::open(home) {
@@ -443,6 +555,120 @@ mod tests {
     use super::*;
 
     #[test]
+    fn backend_metadata_and_transcript_round_trip_without_legacy_exposure() {
+        let home = tempfile::tempdir().unwrap();
+        let mut thread: Kept = serde_json::from_value(serde_json::json!({
+            "chat_id":"codex-id", "cwd":"/work", "backend":"codex",
+            "transcript_file":"transcript-test.json"
+        }))
+        .unwrap();
+        thread
+            .transcript
+            .push(std::sync::Arc::new(h7_protocol::Event::Text {
+                text: "saved response".into(),
+            }));
+        write(home.path(), 3, &[thread.clone()]).unwrap();
+        let held = read(home.path()).unwrap();
+        assert_eq!(held.threads[0].backend, thread.backend);
+        assert_eq!(held.threads[0].transcript, thread.transcript);
+        let legacy: serde_json::Value =
+            serde_json::from_slice(&fs::read(home.path().join(FILE)).unwrap()).unwrap();
+        assert_eq!(legacy["threads"], serde_json::json!([]));
+        let modern = fs::read_to_string(home.path().join("backend-threads.json")).unwrap();
+        assert!(!modern.contains("saved response"));
+        assert!(modern.contains(held.threads[0].transcript_file.as_ref().unwrap()));
+    }
+
+    #[test]
+    fn inline_transcripts_migrate_before_legacy_records_are_removed() {
+        let home = tempfile::tempdir().unwrap();
+        fs::write(home.path().join(FILE), r#"{"epoch":2,"threads":[{"backend":"codex","chat_id":"old-codex","cwd":"/work","transcript":[{"kind":"text_delta","text":"partial"}]}]}"#).unwrap();
+        let held = read(home.path()).unwrap();
+        assert_eq!(held.threads[0].transcript.len(), 1);
+        write(home.path(), held.epoch, &held.threads).unwrap();
+        let migrated = read(home.path()).unwrap();
+        assert!(
+            matches!(migrated.threads[0].transcript[0].as_ref(), h7_protocol::Event::Text { text } if text == "partial")
+        );
+        let old: serde_json::Value =
+            serde_json::from_slice(&fs::read(home.path().join(FILE)).unwrap()).unwrap();
+        assert_eq!(old["threads"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn damaged_transcripts_and_newer_metadata_are_retained() {
+        for contents in [None, Some("broken")] {
+            let home = tempfile::tempdir().unwrap();
+            fs::write(home.path().join("backend-threads.json"), r#"{"epoch":5,"threads":[{"backend":"future","chat_id":"future-id","cwd":"/work","newer_field":{"keep":true},"transcript_file":"transcript-damaged.json"}]}"#).unwrap();
+            if let Some(contents) = contents {
+                fs::write(home.path().join("transcript-damaged.json"), contents).unwrap();
+            }
+            let held = read(home.path()).unwrap();
+            assert!(held.threads[0].recovery_error.is_some());
+            write(home.path(), held.epoch, &held.threads).unwrap();
+            let saved: serde_json::Value = serde_json::from_slice(
+                &fs::read(home.path().join("backend-threads.json")).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(saved["threads"][0]["newer_field"]["keep"], true);
+            assert_eq!(
+                saved["threads"][0]["transcript_file"],
+                "transcript-damaged.json"
+            );
+            assert_eq!(
+                fs::read_to_string(home.path().join("transcript-damaged.json"))
+                    .ok()
+                    .as_deref(),
+                contents
+            );
+        }
+    }
+
+    #[test]
+    fn failed_metadata_write_keeps_previous_transcript_snapshot() {
+        let home = tempfile::tempdir().unwrap();
+        let mut thread: Kept = serde_json::from_value(
+            serde_json::json!({"backend":"codex","chat_id":"c","cwd":"/work"}),
+        )
+        .unwrap();
+        thread
+            .transcript
+            .push(std::sync::Arc::new(h7_protocol::Event::Text {
+                text: "first".into(),
+            }));
+        write(home.path(), 1, &[thread.clone()]).unwrap();
+        let previous = fs::read(home.path().join("backend-threads.json")).unwrap();
+        fs::rename(
+            home.path().join("backend-threads.json"),
+            home.path().join("previous.json"),
+        )
+        .unwrap();
+        fs::create_dir(home.path().join("backend-threads.json")).unwrap();
+        thread
+            .transcript
+            .push(std::sync::Arc::new(h7_protocol::Event::Text {
+                text: "second".into(),
+            }));
+        assert!(write(home.path(), 1, &[thread]).is_err());
+        fs::remove_dir(home.path().join("backend-threads.json")).unwrap();
+        fs::write(home.path().join("backend-threads.json"), previous).unwrap();
+        assert_eq!(read(home.path()).unwrap().threads[0].transcript.len(), 1);
+    }
+
+    #[test]
+    fn old_metadata_without_backend_loads_as_claude() {
+        let home = tempfile::tempdir().unwrap();
+        fs::write(
+            home.path().join(FILE),
+            r#"{"epoch":1,"threads":[{"chat_id":"old","cwd":"/work"}]}"#,
+        )
+        .unwrap();
+        let held = read(home.path()).unwrap();
+        assert_eq!(held.threads[0].backend, "claude");
+        assert!(held.threads[0].transcript.is_empty());
+    }
+
+    #[test]
     fn only_its_own_temporary_files_are_temporary() {
         for name in ["threads.json.12-0.tmp", "threads.json.bad.12-345.tmp"] {
             assert!(is_temp(name), "{name}");
@@ -536,6 +762,10 @@ mod tests {
         let thread = Kept {
             backend: "claude".into(),
             transcript: Vec::new(),
+            transcript_file: None,
+            legacy_transcript: Vec::new(),
+            recovery_error: None,
+            extra: Default::default(),
             id: Some("t1".into()),
             chat_id: "chat".into(),
             cwd: temp.path().to_path_buf(),
@@ -611,6 +841,10 @@ mod tests {
             Kept {
                 backend: "claude".into(),
                 transcript: Vec::new(),
+                transcript_file: None,
+                legacy_transcript: Vec::new(),
+                recovery_error: None,
+                extra: Default::default(),
                 id: Some("s3-1".into()),
                 chat_id: "c1".into(),
                 cwd: PathBuf::from("/work"),
@@ -638,6 +872,10 @@ mod tests {
             Kept {
                 backend: "claude".into(),
                 transcript: Vec::new(),
+                transcript_file: None,
+                legacy_transcript: Vec::new(),
+                recovery_error: None,
+                extra: Default::default(),
                 id: None,
                 chat_id: "c2".into(),
                 cwd: PathBuf::from("/other"),
@@ -723,6 +961,10 @@ mod tests {
         let kept = |id: &str| Kept {
             backend: "claude".into(),
             transcript: Vec::new(),
+            transcript_file: None,
+            legacy_transcript: Vec::new(),
+            recovery_error: None,
+            extra: Default::default(),
             id: Some(id.into()),
             chat_id: "c".into(),
             cwd: PathBuf::from("/a"),
@@ -977,6 +1219,10 @@ mod tests {
         let thread = |n: usize| Kept {
             backend: "claude".into(),
             transcript: Vec::new(),
+            transcript_file: None,
+            legacy_transcript: Vec::new(),
+            recovery_error: None,
+            extra: Default::default(),
             id: None,
             chat_id: format!("c{n}"),
             cwd: PathBuf::from("/w"),

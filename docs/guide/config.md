@@ -83,12 +83,28 @@ their backend, including after H7 restarts. Set `default_backend = "claude"`
 saved Codex threads readable, but prevents starting their next process.
 
 Codex uses its own model and effort defaults. The top-level `model` and
-`effort` settings apply to Claude. H7 stores Codex's displayed transcript
-and backend identity in `threads.json`, and resumes the conversation with
-Codex's saved thread ID. Treat this file as conversation data. Downgrading
-to an H7 version without Codex session support does not preserve this behavior.
+`effort` settings apply to Claude. H7 stores backend identity in `backend-threads.json` and the displayed
+transcript in a separate `transcript-*.json` file per thread. Claude metadata
+continues to use `threads.json`. Older versions never read the other backend
+records, so downgrading cannot resume their IDs through Claude. Treat the
+transcript files as conversation data. H7 resumes Codex using its saved thread ID.
 
 The existing approval interface works with Codex. Forking Codex threads is
-not supported. Plugin-created background agents and one-off model calls
-still use Claude, and Claude history search does not index Codex transcripts.
+not supported. Plugin-created background agents still use Claude. Plugin model calls
+associated with other backends return an unsupported error without starting Claude, and Claude history search does not index Codex transcripts.
 The existing Codex driver remains experimental.
+
+`default_backend` also accepts enabled Gemini, OpenCode, and custom ACP
+backend IDs from the backend registry. Existing sessions retain the executable
+they were created with. Enable checks run before sending through the server.
+
+While H7 is running, malformed or unreadable configuration edits retain the
+last valid backend settings and produce a server-log warning. Explicit changes
+in a valid configuration still apply. An invalid configuration at initial
+startup remains an error.
+
+Threads whose backend is unavailable, or whose saved transcript cannot be
+read, are retained for recovery on a later restart. Their notices explain the
+failure. Newer metadata fields are preserved. Transcript snapshots are written
+before their metadata pointers, outside the session hub lock; obsolete snapshots
+are removed only after metadata is successfully saved.

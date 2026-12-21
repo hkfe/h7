@@ -119,6 +119,7 @@ impl std::fmt::Display for ForkError {
 struct Memory {
     /// What the file holds.
     written: Vec<Kept>,
+    unopened: Vec<Kept>,
     /// Threads are written: the last server's are all held again, and
     /// this one does not stop.
     serving: bool,
@@ -284,6 +285,7 @@ impl Hub {
         let memory = Memory {
             written: held.threads.clone(),
             serving: false,
+            unopened: Vec::new(),
         };
         Arc::new_cyclic(|hub| {
             let sweeper = hub.clone();
@@ -538,7 +540,7 @@ impl Hub {
                 ));
                 continue;
             }
-            if thread.backend == "claude"
+            if thread.backend == h7_core::backends::DEFAULT
                 && stored
                     .as_ref()
                     .is_some_and(|ids| !ids.contains(&thread.chat_id))
@@ -559,6 +561,7 @@ impl Hub {
             match self.reopen_one(&thread, naming) {
                 Ok(id) => log::write(format!("session {id}: chat {} held again", thread.chat_id)),
                 Err(e) => {
+                    self.memory().unopened.push(thread.clone());
                     log::write(format!("cannot reopen chat {}: {e}", thread.chat_id));
                     let title = (thread.title.as_deref())
                         .or(thread.background.as_ref().map(|b| b.name.as_str()))
@@ -574,7 +577,10 @@ impl Hub {
 
     /// Reopens one kept thread as it was.
     fn reopen_one(self: &Arc<Self>, thread: &Kept, naming: Naming) -> std::io::Result<String> {
-        // Dormant: its chat is read, and its `claude` started, once used.
+        if let Some(error) = &thread.recovery_error {
+            return Err(std::io::Error::other(error.clone()));
+        }
+        // Dormant: its chat is read, and its driver started, once used.
         let session =
             self.core
                 .restore_thread(&thread.backend, &thread.chat_id, thread.cwd.clone())?;
@@ -613,14 +619,14 @@ impl Hub {
         if let Some(live) = self.state().sessions.get_mut(&id) {
             live.plugin_bypass = bypass;
             live.aliases = thread.aliases.clone();
-            if thread.backend != "claude" {
+            if thread.backend != h7_core::backends::DEFAULT {
                 // Requests belong to the old process and cannot be answered.
                 let mut transcript: Vec<Arc<Event>> = thread
                     .transcript
                     .iter()
                     .filter(|event| {
                         !matches!(
-                            event,
+                            event.as_ref(),
                             Event::ApprovalNeeded { .. }
                                 | Event::Question { .. }
                                 | Event::Status { .. }
@@ -628,7 +634,6 @@ impl Hub {
                         )
                     })
                     .cloned()
-                    .map(Arc::new)
                     .collect();
                 // Partial streaming output belongs to the old process. Keep
                 // it as text before the next process starts another block.
@@ -717,7 +722,7 @@ impl Hub {
         let now: BTreeMap<String, Snapshot> = (sessions.into_iter())
             .map(|(id, session)| (id, session.snapshot()))
             .collect();
-        let threads: Vec<Kept> = (self.state().sessions.iter())
+        let mut threads: Vec<Kept> = (self.state().sessions.iter())
             .filter_map(|(id, live)| {
                 let snapshot = (now.get(id))
                     .filter(|now| now.version >= live.snapshot.version)
@@ -725,6 +730,7 @@ impl Hub {
                 kept_of(id, live, snapshot)
             })
             .collect();
+        threads.extend(memory.unopened.iter().cloned());
         if threads == memory.written {
             return;
         }
@@ -745,6 +751,9 @@ impl Hub {
             return Ok(id);
         }
         let session = self.core.open(h7_core::Open::Chat(chat_id.into()))?;
+        if let Some(warning) = self.core.backend_config_warning() {
+            log::write(warning);
+        }
         Ok(self.add(session))
     }
 
@@ -766,10 +775,11 @@ impl Hub {
                 .or_else(|| live.first_user.clone());
             (live.session.clone(), title)
         };
-        if parent.backend_id() != "claude" {
-            return Err(ForkError::Failed(
-                "Codex threads cannot be forked yet".into(),
-            ));
+        if parent.backend_id() != h7_core::backends::DEFAULT {
+            return Err(ForkError::Failed(format!(
+                "{} threads cannot be forked yet",
+                parent.backend_id()
+            )));
         }
         let status = parent.status();
         let chat = status.session_id.clone().ok_or(ForkError::NoChat)?;
@@ -1808,7 +1818,7 @@ impl Hub {
         if !still || !transition.sleep() {
             return false;
         }
-        if session.backend_id() == "claude"
+        if session.backend_id() == h7_core::backends::DEFAULT
             && let Some(live) = self.state().sessions.get_mut(session_id)
         {
             live.log = Log::Unread { since: Vec::new() };
@@ -2125,19 +2135,19 @@ fn kept_of(id: &str, live: &Live, snapshot: &Snapshot) -> Option<Kept> {
     let mode = Some(status.mode.clone()).filter(|m| m != BYPASS || live.plugin_bypass);
     Some(Kept {
         backend: live.session.backend_id().into(),
-        // TODO: Persist Codex transcripts incrementally in a separate follow-up;
-        // each save currently clones the full history under the hub lock and
-        // rewrites it in threads.json as streaming output arrives.
-        transcript: if live.session.backend_id() == "claude" {
+        legacy_transcript: Vec::new(),
+        recovery_error: None,
+        extra: Default::default(),
+        transcript: if live.session.backend_id() == h7_core::backends::DEFAULT {
             Vec::new()
         } else {
-            live.log
-                .events()
-                .iter()
-                .map(|event| event.as_ref().clone())
-                .collect()
+            live.log.events().iter().map(Arc::clone).collect()
         },
         id: Some(id.into()),
+        transcript_file: (live.session.backend_id() != h7_core::backends::DEFAULT).then(|| {
+            use sha2::{Digest, Sha256};
+            format!("transcript-{:x}.json", Sha256::digest(id.as_bytes()))
+        }),
         chat_id: status.session_id.clone()?,
         cwd: status.cwd.clone(),
         model: status.model.clone(),
@@ -2356,7 +2366,7 @@ fn is_delta(event: &Event) -> bool {
 /// block (an interrupt) leaves no `text` event to replace them: that text
 /// stays, joined into one, where it began, so a window that attaches later
 /// sees it too.
-fn settle_deltas(log: &mut Vec<Arc<Event>>, by: &Event) {
+pub(crate) fn settle_deltas(log: &mut Vec<Arc<Event>>, by: &Event) {
     let cut_short = matches!(by, Event::TurnEnded { .. } | Event::Ended { .. });
     let mut partial: Option<(usize, String)> = None;
     if cut_short {

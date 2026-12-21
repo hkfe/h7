@@ -216,6 +216,13 @@ async fn disabled_and_unknown_backends_fail_without_starting_a_cli() {
             .await
             .unwrap_err();
         assert_eq!(error["code"], "bad_request");
+        let message = error["message"].as_str().unwrap();
+        if backend == "typo" {
+            assert!(message.contains("Unknown default_backend 'typo'"));
+        } else {
+            assert!(message.contains("disabled or misconfigured"));
+            assert!(message.contains("[backends.codex]"));
+        }
     }
     assert!(!dir.join("fake-codex.log").exists());
     assert!(!dir.join("fake-claude.log").exists());
@@ -257,7 +264,7 @@ async fn a_codex_fork_is_rejected_without_creating_a_claude_session() {
                 message["piece"]["text"]
                     .as_str()
                     .unwrap()
-                    .contains("Codex threads cannot be forked")
+                    .contains("codex threads cannot be forked")
             );
             break;
         }
@@ -302,4 +309,99 @@ async fn codex_approvals_use_the_existing_session_api() {
             .map(|line| serde_json::from_str::<Value>(line).unwrap())
             .any(|r| r["id"] == 900 && r["result"]["decision"] == "accept")
     );
+}
+
+#[tokio::test]
+async fn codex_works_with_claude_missing_even_when_a_plugin_requests_a_model() {
+    let mut server = Server::start();
+    configure(&server, "codex", true);
+    let config = server.home.join("config.toml");
+    let before = fs::read_to_string(&config).unwrap();
+    let missing = server
+        .temp
+        .path()
+        .join("missing-claude")
+        .to_string_lossy()
+        .replace('\\', "\\\\");
+    let rest = before.lines().skip(1).collect::<Vec<_>>().join("\n");
+    fs::write(
+        &config,
+        format!("claude = \"{missing}\"\n{rest}\n[plugins.allowed]\nmodel-check = ['model']\n"),
+    )
+    .unwrap();
+    let scripts = server.home.join("scripts");
+    fs::create_dir_all(&scripts).unwrap();
+    fs::write(scripts.join("model-check.luau"), "--! permissions: model\nh7.command('model-check', '', function(_, ctx) h7.complete({model='haiku', prompt='title', max_tokens=10}, function(answer) ctx.notify(answer.error or 'unexpected model response') end) end)").unwrap();
+    let dir = server.folder("codex-missing-claude", "text.jsonl");
+    server.restart();
+    let mut client = server.client().await;
+    let opened = open(&mut client, &dir).await;
+    let id = opened["session"]["session_id"].clone();
+    let events = send(&mut client, &id, "hello").await;
+    assert!(has_text(&json!(events), "Codex echo: hello"));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let result = client
+            .request(json!({"type":"command.run", "cwd":dir, "session_id":id,
+            "name":"model-check", "args":""}))
+            .await
+            .unwrap();
+        if result["handled"] == true {
+            break;
+        }
+        assert!(Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    loop {
+        let message = client
+            .next_within(deadline.saturating_duration_since(Instant::now()))
+            .await
+            .unwrap();
+        if message["type"] == "ui" && message["piece"]["kind"] == "notice" {
+            assert!(
+                message["piece"]["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("unavailable for this backend")
+            );
+            break;
+        }
+    }
+    assert!(!dir.join("fake-claude.log").exists());
+}
+
+#[tokio::test]
+async fn unknown_backend_and_damaged_history_survive_repeated_restarts() {
+    let mut server = Server::start();
+    let dir = server.folder("retained", "text.jsonl");
+    let metadata = server.home.join("backend-threads.json");
+    let records = json!({"epoch":20, "threads":[
+        {"id":"s20-1", "backend":"future", "chat_id":"future", "cwd":dir, "newer_field":{"keep":true}},
+        {"id":"s20-2", "backend":"codex", "chat_id":"damaged", "cwd":dir, "transcript_file":"transcript-missing.json"}
+    ]});
+    fs::write(&metadata, serde_json::to_vec(&records).unwrap()).unwrap();
+    for _ in 0..2 {
+        server.restart();
+        let mut client = server.client().await;
+        let opened = open(&mut client, &dir).await;
+        assert!(opened["session"]["session_id"].is_string());
+        client.request(json!({"type":"server.stop"})).await.unwrap();
+        assert!(server.wait_exit().success());
+        let saved: Value = serde_json::from_slice(&fs::read(&metadata).unwrap()).unwrap();
+        assert_eq!(saved["threads"].as_array().unwrap().len(), 2);
+        assert!(
+            saved["threads"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["backend"] == "future" && t["newer_field"]["keep"] == true)
+        );
+        assert!(
+            saved["threads"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["transcript_file"] == "transcript-missing.json")
+        );
+    }
 }

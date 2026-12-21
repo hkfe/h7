@@ -59,13 +59,16 @@ pub struct Core {
     h7_home: PathBuf,
     claude_dir: PathBuf,
     config: Config,
+    backend_settings: std::sync::Mutex<(toml::Table, Option<String>)>,
 }
 
 impl Core {
     /// A core with H7's folder and Claude's folder given.
     pub fn new(h7_home: PathBuf, claude_dir: PathBuf) -> io::Result<Core> {
         let config = Config::load(&h7_home)?;
+        let (settings, _) = config::get_all(&h7_home)?;
         Ok(Core {
+            backend_settings: std::sync::Mutex::new((settings, None)),
             h7_home,
             claude_dir,
             config,
@@ -190,12 +193,40 @@ impl Core {
         (self.config.permission_mode.clone()).unwrap_or_else(|| "default".into())
     }
 
+    /// Last valid backend configuration, retained through incomplete edits
+    /// and temporary I/O failures. No session state lock is held here.
+    fn backend_settings(&self) -> toml::Table {
+        let current = config::get_all(&self.h7_home);
+        let mut last = self
+            .backend_settings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        match current {
+            Ok((settings, _)) => *last = (settings, None),
+            Err(error) => {
+                last.1 = Some(format!(
+                    "{error}; using the last valid backend configuration"
+                ))
+            }
+        }
+        last.0.clone()
+    }
+
+    /// Why an incomplete configuration edit is using cached settings.
+    pub fn backend_config_warning(&self) -> Option<String> {
+        self.backend_settings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .1
+            .clone()
+    }
+
     /// A new interactive session on the configured backend. Plugin-created
     /// sessions and stored Claude chats keep using `open`.
     pub fn new_thread(&self, cwd: PathBuf) -> io::Result<Session> {
-        let (settings, _) = config::get_all(&self.h7_home)?;
+        let settings = self.backend_settings();
         let selected = match settings.get("default_backend") {
-            None => "claude",
+            None => backends::DEFAULT,
             Some(value) => value.as_str().ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::InvalidInput,
@@ -203,34 +234,41 @@ impl Core {
                 )
             })?,
         };
-        match selected {
-            "claude" => self.open(Open::New(cwd)),
-            "codex" => {
-                let (registry, _) = backends::Backends::from_table(
-                    &self.claude_program(),
-                    settings.get("backends"),
-                );
-                let backend = registry.get("codex").ok_or_else(|| {
-                    io::Error::new(io::ErrorKind::InvalidInput,
-                        "Codex is disabled or misconfigured. Check [backends.codex] and set enabled = true in config.toml")
-                })?;
-                // Top-level model and effort settings contain Claude aliases.
-                Ok(Session::on(
-                    backend,
-                    cwd,
-                    None,
-                    None,
-                    self.config.permission_mode.clone(),
-                    Vec::new(),
-                    0,
-                )
-                .with_trust(self.h7_home.clone(), self.claude_dir.clone()))
-            }
-            _ => Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "default_backend must be 'claude' or 'codex' in config.toml",
-            )),
+        let (registry, _) =
+            backends::Backends::from_table(&self.claude_program(), settings.get("backends"));
+        let backend = registry.get(selected).ok_or_else(|| {
+            let known = registry.list().iter().any(|entry| entry.id == selected);
+            let why = if known {
+                format!("Backend '{selected}' is disabled or misconfigured. Check [backends.{selected}] and set enabled = true")
+            } else {
+                format!("Unknown default_backend '{selected}'")
+            };
+            io::Error::new(io::ErrorKind::InvalidInput, why)
+        })?;
+        if backend.id() == backends::DEFAULT {
+            return Ok(Session::on(
+                backend,
+                cwd,
+                None,
+                self.config.model.clone(),
+                self.config.permission_mode.clone(),
+                Vec::new(),
+                0,
+            )
+            .with_effort(self.config.effort.clone())
+            .with_store(self.claude_dir.clone())
+            .with_trust(self.h7_home.clone(), self.claude_dir.clone()));
         }
+        Ok(Session::on(
+            backend,
+            cwd,
+            None,
+            None,
+            self.config.permission_mode.clone(),
+            Vec::new(),
+            0,
+        )
+        .with_trust(self.h7_home.clone(), self.claude_dir.clone()))
     }
 
     /// Restore the backend saved with a thread, regardless of the default
@@ -241,20 +279,17 @@ impl Core {
         chat_id: &str,
         cwd: PathBuf,
     ) -> io::Result<Session> {
-        if backend == "claude" {
+        if backend == backends::DEFAULT {
             return Ok(self.dormant(chat_id, cwd));
         }
-        if backend != "codex" {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("unsupported saved backend: {backend}"),
-            ));
-        }
-        let (settings, _) = config::get_all(&self.h7_home)?;
+        let settings = self.backend_settings();
         let (registry, _) =
             backends::Backends::from_table(&self.claude_program(), settings.get("backends"));
-        let backend = registry.configured("codex").ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidInput, "Codex backend is unavailable")
+        let backend = registry.configured(backend).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("Unknown saved backend '{backend}'"),
+            )
         })?;
         let session = Session::on(
             backend,
@@ -268,6 +303,24 @@ impl Core {
         .with_trust(self.h7_home.clone(), self.claude_dir.clone());
         session.doze();
         Ok(session)
+    }
+
+    /// Check current configuration before starting a session's next process.
+    pub fn check_backend_enabled(&self, session: &Session) -> io::Result<()> {
+        let settings = self.backend_settings();
+        let (registry, _) =
+            backends::Backends::from_table(&self.claude_program(), settings.get("backends"));
+        if registry.get(session.backend_id()).is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "Backend '{}' is disabled. Set enabled = true in [backends.{}]",
+                    session.backend_id(),
+                    session.backend_id()
+                ),
+            ));
+        }
+        Ok(())
     }
 
     /// Opens a session. Nothing runs until its first message.
