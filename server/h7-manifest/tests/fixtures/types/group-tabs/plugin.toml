@@ -38,3 +38,9 @@ title = "Accent"
 type = "float"
 default = 0.5
 title = "Fade"
+
+[settings.token]
+type = "string"
+secret = true
+optional = true
+title = "Sync token"

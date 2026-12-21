@@ -131,6 +131,26 @@ fn exports_with_code_or_without_exports_are_refused() {
         "export type Exports_dep = {\n\tA: number,\n}\n"
     );
 
+    // Only type aliases at the top level: calls and assignments are code.
+    for code in [
+        "export type Exports = { A: number }\nPlugins:Export({ A = 1 })\n",
+        "export type Exports = { A: number }\nprint(x)\n",
+        "export type Exports = \"a\" | \"b\"\nx = 1\n",
+        "print(x)\nexport type Exports = { A: number }\n",
+        "export type Exports = { A: number }\n(print)(x)\n",
+        "export x = 1\nexport type Exports = { A: number }\n",
+    ] {
+        let err = types_gen::exports_types("dep", code).unwrap_err();
+        assert!(err.contains("only types"), "{code:?}: {err}");
+    }
+    let types = "type F = <T>(x: T) -> T?\ntype G = Mod.T<number>; type H = \"x\"\nexport type Exports = { F: F, G: G, H: H }\n";
+    assert!(types_gen::exports_types("dep", types).is_ok());
+
+    // A definition file gives only its `export type` aliases.
+    let local = "type Exports = { A: number }\n";
+    let err = types_gen::exports_types("dep", local).unwrap_err();
+    assert!(err.contains("export type Exports"), "{err}");
+
     // Comments and strings may hold anything.
     let fine = "-- local x = 1\n--[[ return typeof(y) ]]\nexport type Exports = { A: \"local\" }\n";
     assert!(types_gen::exports_types("dep", fine).is_ok());
@@ -153,6 +173,51 @@ fn write_replaces_the_plugins_generated_files() {
     assert!(dir.join("settings.d.luau").is_file());
     assert!(!dir.join("stores.d.luau").exists(), "a stale file stays");
     assert!(dir.join("notes.txt").is_file(), "only generated files go");
+}
+
+#[test]
+fn a_name_that_is_a_path_is_refused() {
+    let home = tempfile::tempdir().unwrap();
+    let plugins = home.path().join("types").join("plugins");
+    for name in ["../evil", "/abs", "a/b", "..", "Caps"] {
+        let text = format!("schema = 3\nname = {name:?}\n[settings.on]\ntype = \"bool\"\n");
+        let err = TypesInput::from_toml(&text, "plugin.toml").unwrap_err();
+        assert!(err.contains("not a plugin name"), "{name}: {err}");
+        let err = types_gen::write(home.path(), name, &[]).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput, "{name}");
+    }
+    assert!(!home.path().join("types").join("evil").exists());
+    assert!(!plugins.exists(), "nothing is written");
+
+    let dep = "schema = 3\nname = \"ok\"\n[dependencies]\n\"../x\" = \"^1.0\"\n";
+    let err = TypesInput::from_toml(dep, "plugin.toml").unwrap_err();
+    assert!(err.contains("dependency \"../x\""), "{err}");
+}
+
+#[test]
+fn store_fields_that_are_not_luau_names_are_quoted() {
+    let text = r#"
+schema = 3
+name = "demo"
+
+[storage.stores.runs]
+schema = { last-run = "number", 2fa = "boolean", end = "string", ok_1 = "string" }
+"#;
+    let input = TypesInput::from_toml(text, "plugin.toml").unwrap();
+    let (files, _) = types_gen::generate_with(&input, &|_| None);
+    let stores = &files
+        .iter()
+        .find(|f| f.name == "stores.d.luau")
+        .unwrap()
+        .text;
+    for line in [
+        "\t[\"last-run\"]: number,",
+        "\t[\"2fa\"]: boolean,",
+        "\t[\"end\"]: string,",
+        "\tok_1: string,",
+    ] {
+        assert!(stores.contains(line), "{line:?} not in\n{stores}");
+    }
 }
 
 #[test]
@@ -193,6 +258,11 @@ optional = true
 type = "list"
 item = { type = "enum", values = ["a", "b"] }
 default = []
+
+[settings.api_key]
+type = "string"
+secret = true
+optional = true
 "#;
     let input = TypesInput::from_toml(text, "plugin.toml").unwrap();
     let (files, problems) = types_gen::generate_with(&input, &|_| None);
@@ -209,9 +279,11 @@ default = []
         "export type MaybeStringSettingKey = \"note\"",
         "export type ListSettingKey = \"tags\"",
         "\tnote: string?,",
-        "\ttags: { \"a\" | \"b\" },",
+        "\ttags: { string },",
     ] {
         assert!(settings.contains(line), "{line:?} not in\n{settings}");
     }
+    // A secret is read with Secrets:Get, never a Settings getter.
+    assert!(!settings.contains("api_key"), "{settings}");
     assert!(files.iter().all(|f| f.name == "settings.d.luau"));
 }

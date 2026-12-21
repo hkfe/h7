@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 use toml::{Table, Value};
 
 use crate::doc::Doc;
+use crate::parse::valid_name;
 use crate::problem::{Level, Problem};
 use crate::settings::{Kind, Setting};
 
@@ -77,8 +78,9 @@ impl TypesInput {
     /// Reads the parts the types need from a schema-3 `plugin.toml`.
     ///
     /// A stand-in until the schema-3 parser (M2.1) gives a `Manifest` with
-    /// stores: it checks nothing the manifest check does, and reads only
-    /// `name`, `[settings.*]`, `[storage.stores.*]` and `[dependencies]`.
+    /// stores: it reads only `name`, `[settings.*]`, `[storage.stores.*]`
+    /// and `[dependencies]`, and of the manifest check does only the plugin
+    /// and dependency names (they become paths).
     pub fn from_toml(text: &str, file: &str) -> Result<TypesInput, String> {
         let doc = Doc::parse(text, file).map_err(|e| e.message)?;
         let t = &doc.table;
@@ -87,6 +89,9 @@ impl TypesInput {
             .and_then(Value::as_str)
             .ok_or("the manifest has no name")?
             .to_string();
+        if !valid_name(&name) {
+            return Err(format!("{name:?} is not a plugin name"));
+        }
         let mut settings = Vec::new();
         if let Some(declared) = t.get("settings").and_then(Value::as_table) {
             let mut keys: Vec<&String> = declared.keys().collect();
@@ -117,11 +122,14 @@ impl TypesInput {
             };
             stores.insert(key.clone(), store);
         }
-        let dependencies = t
+        let dependencies: Vec<String> = t
             .get("dependencies")
             .and_then(Value::as_table)
             .map(|d| d.keys().cloned().collect())
             .unwrap_or_default();
+        if let Some(bad) = dependencies.iter().find(|d| !valid_name(d)) {
+            return Err(format!("dependency {bad:?} is not a plugin name"));
+        }
         Ok(TypesInput {
             name,
             settings,
@@ -146,7 +154,7 @@ fn setting(key: &str, s: &Table) -> Result<Setting, String> {
         help: s.get("help").and_then(Value::as_str).map(str::to_string),
         group: None,
         advanced: false,
-        secret: false,
+        secret: s.get("secret").and_then(Value::as_bool).unwrap_or(false),
         reload: false,
         deprecated: None,
         renamed_from: None,
@@ -324,7 +332,14 @@ pub fn generate_dir(
 
 /// Writes `files` into `<home>/types/plugins/<plugin>/`, removing the
 /// generated files it no longer has; other files there stay. The folder.
+/// Refuses a `plugin` that is not a plugin name (`../x` is a path).
 pub fn write(home: &Path, plugin: &str, files: &[TypeFile]) -> io::Result<PathBuf> {
+    if !valid_name(plugin) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{plugin:?} is not a plugin name"),
+        ));
+    }
     let dir = home.join("types").join("plugins").join(plugin);
     std::fs::create_dir_all(&dir)?;
     for name in FILES {
@@ -354,12 +369,19 @@ const KEYWORDS: &[&str] = &[
     "nil", "not", "or", "repeat", "return", "then", "true", "until", "while",
 ];
 
-/// A table type's field: the name, or `["name"]` for a keyword.
+/// A table type's field: the name, or `["name"]` when it is not a Luau
+/// name (`last-run`, `2fa`, a keyword).
 fn field(name: &str) -> String {
-    if KEYWORDS.contains(&name) {
-        format!("[\"{name}\"]")
-    } else {
+    let mut chars = name.chars();
+    let is_name = chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && !KEYWORDS.contains(&name);
+    if is_name {
         name.to_string()
+    } else {
+        format!("[{name:?}]")
     }
 }
 
@@ -389,11 +411,8 @@ fn kind_type(kind: &Kind) -> String {
             .map(|v| format!("{v:?}"))
             .collect::<Vec<_>>()
             .join(" | "),
-        // Items other than enums come as their text (Settings:List).
-        Kind::List { item, .. } => match **item {
-            Kind::Enum { .. } => format!("{{ {} }}", kind_type(item)),
-            _ => "{ string }".into(),
-        },
+        // Every item comes as its text (Settings:List reads { string }).
+        Kind::List { .. } => "{ string }".into(),
         _ => "string".into(),
     }
 }
@@ -402,10 +421,11 @@ fn settings_file(input: &TypesInput) -> String {
     let mut out = header(&input.name, "plugin.toml");
     let _ = writeln!(
         out,
-        "\n--- {}'s settings by key, as their getters read them.\nexport type SettingValues = {{",
+        "\n--- {}'s settings by key, as their getters read them. Secret settings\n--- are left out: they are read with Secrets:Get.\nexport type SettingValues = {{",
         input.name
     );
-    for s in &input.settings {
+    let read = || input.settings.iter().filter(|s| !s.secret);
+    for s in read() {
         let doc = match &s.help {
             Some(help) => format!("{}: {}", one_line(&s.title), one_line(help)),
             None => one_line(&s.title),
@@ -422,9 +442,7 @@ fn settings_file(input: &TypesInput) -> String {
     }
     out.push_str("}\n\n--- The keys each Settings getter reads (never: none).\n");
     for g in ["Bool", "Number", "String", "MaybeString", "List"] {
-        let keys: Vec<String> = input
-            .settings
-            .iter()
+        let keys: Vec<String> = read()
             .filter(|s| getter(s) == g)
             .map(|s| format!("{:?}", s.key))
             .collect();

@@ -647,6 +647,30 @@ jobs:
         with:
           shared-key: rust
           save-if: false
+      # The per-plugin types h7-manifest generates (types_gen) load in
+      # luau-lsp, pinned as in tools/plugin-toolchain.toml: each case's
+      # expected/*.d.luau as definition files, with core.d.luau standing in
+      # for the shared API types, and its uses.luau naming the types.
+      - name: Generated plugin types load in luau-lsp
+        run: |
+          set -euo pipefail
+          read -r url sha < <(python3 -c 'import tomllib; b = tomllib.load(open("tools/plugin-toolchain.toml", "rb"))["luau-lsp"]["builds"]["linux-x86_64"]; print(b["url"], b["sha256"])')
+          curl -fsSL -o "$RUNNER_TEMP/luau-lsp.zip" "$url"
+          echo "$sha  $RUNNER_TEMP/luau-lsp.zip" | sha256sum -c -
+          unzip -q -o "$RUNNER_TEMP/luau-lsp.zip" -d "$RUNNER_TEMP/luau-lsp"
+          lsp="$RUNNER_TEMP/luau-lsp/luau-lsp"
+          chmod +x "$lsp"
+          types=server/h7-manifest/tests/fixtures/types
+          for expected in "$types"/*/expected; do
+            case_dir="${expected%/expected}"
+            defs=(--definitions="$types/core.d.luau")
+            for file in "$expected"/*.d.luau; do
+              defs+=(--definitions="$file")
+            done
+            echo "::group::$case_dir"
+            "$lsp" analyze "${defs[@]}" "$case_dir/uses.luau"
+            echo "::endgroup::"
+          done
       - name: Every registry plugin loads
         run: cargo test --locked -p h7-server --test registry
       # Each plugin's tests/*.spec.luau (the parity gate counts markers in

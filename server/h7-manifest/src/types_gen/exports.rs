@@ -6,13 +6,12 @@ use std::collections::BTreeSet;
 
 use super::ident;
 
-/// Statements that are code, not types, at the top level.
-const CODE: &[&str] = &["local", "return", "if", "for", "while", "repeat", "do"];
-
 #[derive(Debug, PartialEq)]
 enum Tok {
     Name,
-    /// Strings and comments: copied as they are.
+    /// Strings: copied as they are; a type can end with one.
+    Str,
+    /// Comments: copied as they are.
     Text,
     Space,
     Punct,
@@ -49,14 +48,18 @@ fn lex(src: &str) -> Vec<(Tok, &str)> {
             Tok::Text
         } else if let Some(level) = (c == b'[').then(|| long_bracket(b, i)).flatten() {
             i = long_end(src, i, level);
-            Tok::Text
+            Tok::Str
         } else if matches!(c, b'"' | b'\'' | b'`') {
             i += 1;
             while i < b.len() && b[i] != c && b[i] != b'\n' {
                 i += if b[i] == b'\\' { 2 } else { 1 };
             }
             i = (i + 1).min(b.len());
-            Tok::Text
+            Tok::Str
+        } else if src[i..].starts_with("->") {
+            // One token, so its `>` never reads as the end of a type.
+            i += 2;
+            Tok::Punct
         } else {
             // One character, whole (UTF-8 continuation bytes are never
             // names, spaces or quotes).
@@ -86,43 +89,94 @@ fn long_end(src: &str, i: usize, level: usize) -> usize {
         .map_or(src.len(), |at| body + at + close.len())
 }
 
+/// Whether a type can end with this token, so that a name (or a `(`)
+/// after it at the top level starts a new statement. `export` and `type`
+/// at the start of a statement do not end one (`header`).
+fn ends_type(tok: &Tok, text: &str, header: bool) -> bool {
+    match tok {
+        Tok::Name => !header,
+        Tok::Str => true,
+        _ => matches!(text, ")" | "}" | "]" | "?" | ">"),
+    }
+}
+
 /// `src` (a provider's `src/exports.luau`) as `deps.d.luau` text for
 /// dependency `dep`: `Exports` becomes `Exports_<dep>` and every other type
 /// it declares `T` becomes `Exports_<dep>_T`, where it is used as a type.
 /// Field and parameter names, strings, comments and qualified names are
-/// left alone; `--!` directive lines are dropped. Refused (the reason) when
-/// the file holds code, uses `typeof`, or declares no `Exports`. Line
-/// ends come out as `\n`.
+/// left alone; `--!` directive lines are dropped. Refused (the reason)
+/// unless every top-level statement is a type alias (`type` or
+/// `export type`) and one is `export type Exports`; `typeof` and
+/// `function` are refused too. Line ends come out as `\n`.
 pub fn exports_types(dep: &str, src: &str) -> Result<String, String> {
     let src = src.replace("\r\n", "\n");
     let toks = lex(&src);
     let significant: Vec<usize> = (0..toks.len())
-        .filter(|&k| matches!(toks[k].0, Tok::Name | Tok::Punct))
+        .filter(|&k| matches!(toks[k].0, Tok::Name | Tok::Punct | Tok::Str))
         .collect();
     let mut declared = BTreeSet::new();
+    let mut exported = BTreeSet::new();
     let mut depth = 0i32;
+    // The current top-level statement: how many top-level tokens it has had
+    // and whether it starts with `export`.
+    let mut pos = 0usize;
+    let mut exporting = false;
+    // The token before, and whether it was `export` or `type` heading a
+    // statement.
+    let mut prev: Option<(&Tok, &str, bool)> = None;
     for (n, &k) in significant.iter().enumerate() {
-        let text = toks[k].1;
+        let (tok, text) = (&toks[k].0, toks[k].1);
         let next = significant.get(n + 1).map(|&j| toks[j].1);
-        match (&toks[k].0, text) {
-            (Tok::Punct, "(" | "{" | "[") => depth += 1,
-            (Tok::Punct, ")" | "}" | "]") => depth -= 1,
+        match (tok, text) {
             (Tok::Name, "function") => return Err("it may hold only types, not functions".into()),
             (Tok::Name, "typeof") if next == Some("(") => {
                 return Err("typeof needs values, and the file has only types".into());
             }
-            (Tok::Name, w) if depth == 0 && CODE.contains(&w) => {
-                return Err(format!("it may hold only types; {w:?} starts code"));
-            }
-            (Tok::Name, "type") if depth == 0 => {
-                if let Some(&j) = significant.get(n + 1).filter(|&&j| toks[j].0 == Tok::Name) {
-                    declared.insert(toks[j].1);
-                }
-            }
             _ => {}
         }
+        let mut header = false;
+        if depth == 0 {
+            let starts = match prev {
+                None => true,
+                Some((_, ";", _)) => true,
+                Some((ptok, ptext, pheader)) => {
+                    ends_type(ptok, ptext, pheader)
+                        && (*tok == Tok::Name || (text == "(" && ptext != ">"))
+                }
+            };
+            if starts {
+                pos = 0;
+                exporting = false;
+            }
+            let name_at = if exporting { 2 } else { 1 };
+            match pos {
+                0 if text == "export" => exporting = true,
+                0 if text == "type" => {}
+                0 => return Err(format!("it may hold only types; {text:?} starts code")),
+                1 if exporting && text != "type" => {
+                    return Err(format!(
+                        "it may hold only types; \"export {text}\" is not one"
+                    ));
+                }
+                p if p == name_at && *tok == Tok::Name => {
+                    declared.insert(text);
+                    if exporting {
+                        exported.insert(text);
+                    }
+                }
+                _ => {}
+            }
+            header = pos < name_at;
+            pos += 1;
+        }
+        match text {
+            "(" | "{" | "[" if *tok == Tok::Punct => depth += 1,
+            ")" | "}" | "]" if *tok == Tok::Punct => depth -= 1,
+            _ => {}
+        }
+        prev = Some((tok, text, header));
     }
-    if !declared.contains("Exports") {
+    if !exported.contains("Exports") {
         return Err("it declares no `export type Exports`".into());
     }
     let base = format!("Exports_{}", ident(dep));
