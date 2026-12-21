@@ -46,5 +46,8 @@ client = "old"
 send = { type = "view.size", window = 1, columns = 120, rows = 40 }
 expect = { type = "error", code = "bad_request" }
 
+# TODO(M5.7): once a test plugin can mount a segment, mount twice and
+# expect the h7/plugin-ui-update notice exactly once; move it out of
+# `never` below and keep view.mount and view.patch there.
 [assert]
 never = [{ type = "view.mount" }, { type = "view.patch" }, { type = "ui", ui_id = "h7/plugin-ui-update" }]

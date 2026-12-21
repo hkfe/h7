@@ -247,9 +247,11 @@ impl Conn {
     /// Sends `message`; a UI piece the client did not ask for (see
     /// [`Conn::wants`]) is left out. A view mount or unmount goes as
     /// `send_view` sends it, a refusal only logged: a producer that must
-    /// tell the plugin mounts with [`Conn::mount_view`]. A patch goes
-    /// only through [`Conn::patch_view`], which checks the view it leaves:
-    /// one given here is logged and not sent.
+    /// tell the plugin mounts with [`Conn::mount_view`]. A producer sends
+    /// a mount to every window, with or without `view`: an older window
+    /// is told that plugin UI needs an update only when a mount reaches
+    /// it. A patch goes only through [`Conn::patch_view`], which checks
+    /// the view it leaves: one given here is logged and not sent.
     pub fn send(&self, message: ServerMessage) {
         if let ServerMessage::ViewPatch { view, .. } = &message {
             log::write(format!(
@@ -347,6 +349,11 @@ impl Conn {
     /// problem [`ViewRefused::TOO_LARGE`]; with [`ViewRefused::Invalid`]
     /// when it is for another window or its surface is
     /// [`view::Surface::Other`].
+    ///
+    /// A producer mounts on every window, with or without `view`, and lets
+    /// this decide: that is how an older window learns that plugin UI
+    /// needs an update. A producer that skips windows without `view`
+    /// leaves 0.4.x windows with no notice.
     // No plugin mounts a view until M5.2.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn mount_view(&self, view: &view::Mounted) -> Result<(), ViewRefused> {
