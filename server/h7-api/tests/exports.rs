@@ -831,7 +831,7 @@ fn a_provider_reloaded_in_another_version_fails_old_calls() {
     let mut world = World::new();
     let (p, c) = pair(&mut world);
     world.pool.remove(&p);
-    world.exports.remove("p");
+    world.exports.remove(&p);
     world.vms.retain(|vm| vm.name() != "p");
     let p = world.plugin("p", Some("2.0.0"), &[]);
     exec(
@@ -866,7 +866,7 @@ fn a_mirror_keeps_its_value_while_the_provider_is_gone_and_follows_a_reload() {
     exec(&p, "count:Set(4)").unwrap();
     world.settle(&c, "return m.Count:Get() == 4");
     world.pool.remove(&p);
-    world.exports.remove("p");
+    world.exports.remove(&p);
     world.vms.retain(|vm| vm.name() != "p");
     // Entries in the consumer after the provider left keep the last value.
     exec(&c, "after = m.Count:Get()").unwrap();
@@ -884,6 +884,47 @@ fn a_mirror_keeps_its_value_while_the_provider_is_gone_and_follows_a_reload() {
     exec(&p, "count:Set(9)").unwrap();
     world.settle(&c, "return m.Count:Get() == 9");
     assert_eq!(eval::<i64>(&c, "return doubled:Get()"), 18);
+}
+
+#[test]
+fn a_replaced_provider_cannot_overwrite_or_remove_its_successor() {
+    let mut world = World::new();
+    let old = world.plugin("p", Some("1.0.0"), &[]);
+    exec(
+        &old,
+        r#"
+        count = h7.Root:Value(1)
+        Plugins:Export({ Count = count })
+        pushed = false
+        count.Changed:Connect(function() pushed = true end)
+        "#,
+    )
+    .unwrap();
+    let c = world.plugin("c", None, &[("p", "^1")]);
+    exec(&c, r#"m = Plugins:Get("p")"#).unwrap();
+    // The new VM exports before the old one is removed, and the old one
+    // still runs work queued on its worker.
+    let new = world.plugin("p", Some("1.0.0"), &[]);
+    exec(
+        &new,
+        "count = h7.Root:Value(7) Plugins:Export({ Count = count })",
+    )
+    .unwrap();
+    world.settle(&c, "return m.Count:Get() == 7");
+    exec(&old, "count:Set(99)").unwrap();
+    world.settle(&old, "return pushed");
+    world.settle(&c, "return true");
+    assert_eq!(eval::<i64>(&c, "return m.Count:Get()"), 7);
+    // Removing the old VM last keeps the new one's exports.
+    world.pool.remove(&old);
+    world.exports.remove(&old);
+    world.vms.retain(|vm| vm.name() != "p");
+    world.vms.push(new.clone());
+    exec(&new, "count:Set(8)").unwrap();
+    world.settle(&c, "return m.Count:Get() == 8");
+    let d = world.plugin("d", None, &[("p", "^1")]);
+    exec(&d, r#"m = Plugins:Get("p")"#).unwrap();
+    assert_eq!(eval::<i64>(&d, "return m.Count:Get()"), 8);
 }
 
 #[test]
@@ -907,7 +948,7 @@ fn a_reload_in_a_new_major_version_leaves_old_mirrors_frozen() {
     )
     .unwrap();
     world.pool.remove(&p);
-    world.exports.remove("p");
+    world.exports.remove(&p);
     world.vms.retain(|vm| vm.name() != "p");
     let p = world.plugin("p", Some("2.0.0"), &[]);
     exec(
@@ -938,7 +979,7 @@ fn a_reload_out_of_a_tilde_range_leaves_its_mirror_frozen() {
     let c = world.plugin("c", None, &[("p", "~1.2")]);
     exec(&c, r#"m = Plugins:Get("p")"#).unwrap();
     world.pool.remove(&p);
-    world.exports.remove("p");
+    world.exports.remove(&p);
     world.vms.retain(|vm| vm.name() != "p");
     // 1.4.0 is ^1.2 but not ~1.2: c must not see its value.
     let p = world.plugin("p", Some("1.4.0"), &[]);
@@ -965,7 +1006,7 @@ fn a_failed_export_leaves_no_watcher_behind() {
     let c = world.plugin("c", None, &[("p", "^1")]);
     exec(&c, r#"m = Plugins:Get("p")"#).unwrap();
     world.pool.remove(&p);
-    world.exports.remove("p");
+    world.exports.remove(&p);
     world.vms.retain(|vm| vm.name() != "p");
     // The reload's first Export fails on a later key; the retry works.
     let p = world.plugin("p", Some("1.0.0"), &[]);

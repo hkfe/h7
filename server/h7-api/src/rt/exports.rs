@@ -223,26 +223,37 @@ impl Exports {
         Ok(())
     }
 
-    /// Drops `name`'s exports, when it unloads, and its place among the
-    /// watchers of other plugins' values. Its mirrors keep their last
-    /// value in the plugins that hold them, until it exports them again.
-    pub fn remove(&self, name: &str) {
+    /// Drops the exports of the VM `vm`, when it unloads, and its place
+    /// among the watchers of other plugins' values. Its mirrors keep their
+    /// last value in the plugins that hold them, until it exports them
+    /// again. A VM of the same plugin that has exported since keeps its
+    /// exports, so the order of a reload's steps does not matter.
+    pub fn remove(&self, vm: &VmHandle) {
         let mut registry = self.lock();
-        registry.providers.remove(name);
+        let name = vm.name();
+        if (registry.providers.get(name)).is_some_and(|provider| provider.vm.same(vm)) {
+            registry.providers.remove(name);
+        }
         for mirrors in registry.mirrors.values_mut() {
             for mirror in mirrors.values_mut() {
-                mirror.watchers.retain(|(vm, _)| vm.name() != name);
+                mirror.watchers.retain(|(watcher, _)| !watcher.same(vm));
             }
         }
     }
 
-    /// The provider's exported value changed: copy it, and bring each
-    /// consumer's proxy up to date with an empty entry.
-    /// The comparison runs after the registry lock is dropped: only the
-    /// provider's worker pushes its values.
-    fn push(&self, provider: &str, key: &str, value: serde_json::Value) {
+    /// The exported value of the VM `pusher` changed: copy it, and bring
+    /// each consumer's proxy up to date with an empty entry. Dropped
+    /// unless `pusher` is the registered provider: a removed VM can still
+    /// run work queued on its worker, and must not overwrite the value of
+    /// the VM that replaced it. The comparison runs after the registry
+    /// lock is dropped: only the provider's worker pushes its values.
+    fn push(&self, pusher: &VmHandle, key: &str, value: serde_json::Value) {
+        let provider = pusher.name();
         let (core, watchers): (CoreValue, Vec<VmHandle>) = {
             let registry = self.lock();
+            if !(registry.providers.get(provider)).is_some_and(|p| p.vm.same(pusher)) {
+                return;
+            }
             let Some(mirror) = (registry.mirrors.get(provider)).and_then(|m| m.get(key)) else {
                 return;
             };
@@ -437,7 +448,7 @@ fn sync(lua: &Lua, link: &Link) {
     for (key, value) in values {
         let now = value.call_method::<Value>("Get", ());
         if let Ok(Ok(now)) = now.map(|now| copy_of(&now)) {
-            link.exports.push(&link.name, &key, now);
+            link.exports.push(&link.me, &key, now);
         }
     }
     // After the copies: a `Get` may run a Computed, which moves the epoch.
@@ -447,12 +458,12 @@ fn sync(lua: &Lua, link: &Link) {
 /// Copies the exported `value` into its mirror whenever it changes.
 fn watch(lua: &Lua, link: &Link, key: &str, value: &AnyUserData) -> mlua::Result<()> {
     let exports = Arc::clone(&link.exports);
-    let (name, key) = (link.name.clone(), key.to_string());
+    let (me, key) = (link.me.clone(), key.to_string());
     let source = value.clone();
     let push = lua.create_function(move |_, ()| {
         let now = copy_of(&source.call_method::<Value>("Get", ())?)
             .map_err(|err| bad_argument(format!("{key}: {err}")))?;
-        exports.push(&name, &key, now);
+        exports.push(&me, &key, now);
         Ok(())
     })?;
     let changed = value.borrow::<ReadValue>()?.changed(lua)?;
@@ -1033,7 +1044,7 @@ mod tests {
         pool.remove(&old);
         let new = plugin(&pool, &exports, "c", None, &[("p", "^1")], get);
         assert!(only(&watchers(&exports), &new));
-        exports.remove("c");
+        exports.remove(&new);
         assert!(watchers(&exports).is_empty());
     }
 
