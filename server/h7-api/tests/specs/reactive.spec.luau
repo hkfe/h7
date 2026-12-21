@@ -188,6 +188,34 @@ describe("Computed", function()
 		scope:Destroy()
 	end)
 
+	it("keeps a mark a cleanup made while it was checked", function()
+		local scope = h7.Root:Inner()
+		local a = scope:Value(1)
+		local v = scope:Value(1)
+		local dep
+		-- Reading x checks v, then dep, whose old scope sets v.
+		local x = scope:Computed(function(use)
+			local n = use(v)
+			if dep then
+				use(dep)
+			end
+			return n
+		end)
+		dep = scope:Computed(function(use, s)
+			use(a)
+			s:Cleanup(function()
+				v:Set(2)
+			end)
+			return 0
+		end)
+		-- Run x again, so it uses dep.
+		v:Set(0)
+		idle()
+		a:Set(2)
+		expect(x:Get()).toBe(2)
+		scope:Destroy()
+	end)
+
 	it("keeps its last value when it errors", function()
 		local scope = h7.Root:Inner()
 		local a = scope:Value(1)
@@ -341,6 +369,28 @@ describe("ForValues", function()
 		expect(cleaned).toEqual({ "a" })
 		scope:Destroy()
 		expect(cleaned).toEqual({ "a", "b" })
+	end)
+
+	it("re-runs an item another item's cleanup marked", function()
+		local scope = h7.Root:Inner()
+		local list = scope:Value({ "first", "second" })
+		local a = scope:Value(1)
+		local v = scope:Value(1)
+		local f = scope:ForValues(list, function(use, s, name)
+			if name == "first" then
+				return use(v)
+			end
+			use(a)
+			s:Cleanup(function()
+				v:Set(2)
+			end)
+			return 0
+		end)
+		list:Set({ "first", "second", "third" })
+		a:Set(2)
+		idle()
+		expect(f:Get()[1]).toBe(2)
+		scope:Destroy()
 	end)
 
 	it("re-runs an item whose own dependency changed", function()

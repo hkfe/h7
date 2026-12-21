@@ -391,7 +391,11 @@ fn the_luau_spec_passes() {
 
 // Random graphs. Each node is a Value holding a number, a Value holding a
 // list, a Computed summing earlier numbers, a ForValues over a list, or a
-// Computed that fails for some inputs. A node may use only nodes of its own
+// Computed that fails for some inputs, an echo of a Computed, or a watch
+// on how many ForValues items were cleaned. Each Computed's cleanup sets
+// its mirror Value to what the Computed holds then, and an echo uses that
+// mirror; each ForValues item's cleanup counts up the `cleaned` Value,
+// which a watch uses. A node may use only nodes of its own
 // scope or an outer one, so destroying a scope takes every node that uses
 // its nodes with it. After each step, every live node must read what a
 // plain recomputation of the model gives, no Computed may have run more
@@ -413,12 +417,29 @@ enum Def {
         x: usize,
         last: i64,
     },
+    /// The mirror of this Sum or Cond, so the same number.
+    Echo(usize),
+    /// A Computed (false) or a ForValues item (true) giving `cleaned`.
+    Watch(bool),
 }
 
 impl Def {
     fn is_num(&self) -> bool {
-        matches!(self, Def::Num(_) | Def::Sum(..))
+        matches!(self, Def::Num(_) | Def::Sum(..) | Def::Echo(_))
     }
+}
+
+/// Sets the mirror of node `id` to what it holds, if it is still there.
+fn mirror_cleanup(id: usize) -> String {
+    format!(
+        "inner:Cleanup(function() local ok, v = pcall(nodes[{id}].Get, nodes[{id}]) \
+         if ok then mirrors[{id}]:Set(v) end end)"
+    )
+}
+
+/// Makes the mirror of node `id`.
+fn mirror(id: usize) -> String {
+    format!(" mirrors[{id}] = sinks:Value(nodes[{id}]:Get())")
 }
 
 #[derive(Clone, Debug)]
@@ -526,6 +547,8 @@ impl Model {
                 Read::List(list.iter().map(|x| x * 2 + by).collect())
             }
             Def::Cond { last, .. } => Read::Num(*last),
+            Def::Echo(of) => Read::Num(self.num(*of)),
+            Def::Watch(_) => unreachable!("a watch is checked against `cleaned`"),
         }
     }
 
@@ -565,7 +588,7 @@ fn plan(model: &mut Model, (kind, a, b, k, list): &Step) -> Option<String> {
     let scope = scopes[a % scopes.len()];
     let id = model.defs.len();
     model.touched.clear();
-    match kind % 9 {
+    match kind % 11 {
         0 => {
             model.defs.push(Def::Num(*k));
             model.scope_of.push(scope);
@@ -589,8 +612,10 @@ fn plan(model: &mut Model, (kind, a, b, k, list): &Step) -> Option<String> {
             model.defs.push(Def::Sum(*k, deps));
             model.scope_of.push(scope);
             Some(format!(
-                "nodes[{id}] = scopes[{scope}]:Computed(function(use) \
-                 runs[{id}] = (runs[{id}] or 0) + 1 return {k}{uses} end)"
+                "nodes[{id}] = scopes[{scope}]:Computed(function(use, inner) \
+                 runs[{id}] = (runs[{id}] or 0) + 1 {} return {k}{uses} end){}",
+                mirror_cleanup(id),
+                mirror(id),
             ))
         }
         3 => {
@@ -603,8 +628,10 @@ fn plan(model: &mut Model, (kind, a, b, k, list): &Step) -> Option<String> {
             model.defs.push(Def::Map(from, by));
             model.scope_of.push(scope);
             Some(format!(
-                "nodes[{id}] = scopes[{scope}]:ForValues(nodes[{from}], function(use, _, x) \
-                 runs[{id}] = (runs[{id}] or 0) + 1 return x * 2 + use(nodes[{by}]) end)"
+                "nodes[{id}] = scopes[{scope}]:ForValues(nodes[{from}], function(use, inner, x) \
+                 runs[{id}] = (runs[{id}] or 0) + 1 \
+                 inner:Cleanup(function() cleaned:Set(cleaned:Get() + 1) end) \
+                 return x * 2 + use(nodes[{by}]) end)"
             ))
         }
         4 => {
@@ -651,12 +678,42 @@ fn plan(model: &mut Model, (kind, a, b, k, list): &Step) -> Option<String> {
             model.defs.push(Def::Cond { gate, x, last });
             model.scope_of.push(scope);
             Some(format!(
-                "nodes[{id}] = scopes[{scope}]:Computed(function(use) \
+                "nodes[{id}] = scopes[{scope}]:Computed(function(use, inner) \
+                 {} \
                  if use(nodes[{gate}]) <= 0 then return 0 end \
                  local x = use(nodes[{x}]) \
                  if x < 0 then error(\"negative\") end \
-                 return x end)"
+                 return x end){}",
+                mirror_cleanup(id),
+                mirror(id),
             ))
+        }
+        9 => {
+            let of = model.live_nodes(scope, |d| matches!(d, Def::Sum(..) | Def::Cond { .. }));
+            if of.is_empty() {
+                return None;
+            }
+            let of = of[b % of.len()];
+            model.defs.push(Def::Echo(of));
+            model.scope_of.push(scope);
+            Some(format!(
+                "nodes[{id}] = scopes[{scope}]:Computed(function(use) return use(mirrors[{of}]) end)"
+            ))
+        }
+        10 => {
+            let items = b % 2 == 1;
+            model.defs.push(Def::Watch(items));
+            model.scope_of.push(scope);
+            Some(if items {
+                format!(
+                    "nodes[{id}] = scopes[{scope}]:ForValues({{ 0 }}, function(use, _, x) \
+                     return x + use(cleaned) end)"
+                )
+            } else {
+                format!(
+                    "nodes[{id}] = scopes[{scope}]:Computed(function(use) return use(cleaned) end)"
+                )
+            })
         }
         _ => {
             let lists: Vec<usize> = (0..model.defs.len())
@@ -679,6 +736,13 @@ fn runs(vm: &mut Vm) -> HashMap<usize, i64> {
 fn check(vm: &mut Vm, model: &Model) -> Result<(), TestCaseError> {
     for node in 0..model.defs.len() {
         if !model.node_alive(node) {
+            continue;
+        }
+        if let Def::Watch(items) = model.defs[node] {
+            let get = if items { "[1]" } else { "" };
+            let source = format!("return nodes[{node}]:Get(){get}, cleaned:Get()");
+            let (got, want) = eval::<(i64, i64)>(vm, &source);
+            prop_assert_eq!(got, want, "node {}", node);
             continue;
         }
         let source = format!("return nodes[{node}]:Get()");
@@ -709,12 +773,17 @@ proptest! {
     fn random_graphs_stay_consistent_and_leave_nothing(steps in prop::collection::vec(step(), 1..40)) {
         let mut vm = vm();
         let base = vm.run(Entry::Call, |lua| Ok(reactive::stats(lua))).unwrap();
-        exec(&mut vm, "nodes, runs, scopes = {}, {}, { [0] = h7.Root:Inner() }").unwrap();
+        exec(
+            &mut vm,
+            "nodes, runs, scopes = {}, {}, { [0] = h7.Root:Inner() } \
+             sinks, mirrors = h7.Root:Inner(), {} cleaned = sinks:Value(0)",
+        )
+        .unwrap();
         let mut model = Model::new();
         for step in &steps {
             let Some(lua) = plan(&mut model, step) else { continue };
             let before = runs(&mut vm);
-            let creates = matches!(step.0 % 9, 2 | 3);
+            let creates = matches!(step.0 % 11, 2 | 3);
             let out = exec(&mut vm, &lua);
             if model.fails() {
                 let fault = out.err();
@@ -741,7 +810,11 @@ proptest! {
             }
             check(&mut vm, &model)?;
         }
-        exec(&mut vm, "scopes[0]:Destroy() nodes, scopes = {}, {}").unwrap();
+        exec(
+            &mut vm,
+            "scopes[0]:Destroy() sinks:Destroy() nodes, scopes, mirrors, cleaned = {}, {}, {}, nil",
+        )
+        .unwrap();
         vm.deliver();
         let after = vm.run(Entry::Call, |lua| Ok(reactive::stats(lua))).unwrap();
         prop_assert_eq!(after, base);

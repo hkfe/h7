@@ -20,9 +20,10 @@
 //! fails, the node keeps its last value and its old inner scope, depends
 //! on what the failed run read as well as on its old dependencies, and the
 //! error goes to whoever asked (the reader, or the entry whose flush ran
-//! it). Cleanups always run when no run is in progress: a scope a run
-//! inside another run replaced is cleaned once the outer run ends, so a
-//! cleanup may set values wherever the cleaning started. When the entry
+//! it). Cleanups run only once the outermost update has ended, when every
+//! node it ran has its new value, so a cleanup may set values wherever the
+//! cleaning started, and what it marks is brought up to date before the
+//! read or the flush returns. When the entry
 //! runs past its deadline, a node whose run failed stays marked for the
 //! next entry instead of keeping its last value.
 //!
@@ -160,10 +161,11 @@ struct Inner {
     pending: BTreeSet<NodeId>,
     /// The dependencies `use` recorded, one list per run in progress.
     frames: Vec<Vec<NodeId>>,
-    /// What a run inside another run replaced or dropped, cleaned once
-    /// no run is in progress, so a cleanup sees the same rules wherever
-    /// it runs.
-    doomed: Vec<Owned>,
+    /// How many [`update`]s are in progress: a cleanup runs only at 0.
+    depth: usize,
+    /// What a run replaced or dropped, cleaned once no update is in
+    /// progress, so a cleanup sees the same rules wherever it runs.
+    doomed: VecDeque<Owned>,
     /// Each core value's proxy, by the core value's address.
     proxies: HashMap<usize, (NodeId, AnyUserData)>,
     root: ScopeId,
@@ -317,6 +319,7 @@ pub fn unload(lua: &Lua) {
         inner.closed = true;
         inner.pending.clear();
         inner.frames.clear();
+        inner.depth = 0;
         inner.doomed.clear();
         (
             std::mem::take(&mut inner.nodes),
@@ -549,32 +552,49 @@ fn set(graph: &Graph, id: NodeId, value: Value) -> mlua::Result<()> {
     Ok(())
 }
 
-/// Brings a node up to date (see [`refresh`]). When no run is in
-/// progress, it then cleans what the runs left to clean.
+/// Brings a node up to date (see [`refresh`]). The outermost update
+/// then cleans what the runs left to clean, and if a cleanup marked the
+/// node again, brings it up to date again.
+fn update(lua: &Lua, graph: &Rc<Graph>, id: NodeId) -> mlua::Result<()> {
+    let mut out = step(lua, graph, id);
+    if graph.inner.borrow().depth > 0 {
+        return out;
+    }
+    for _ in 0..MAX_ROUNDS {
+        let cleaned = clean_doomed(graph);
+        out = out.and(cleaned);
+        let marked = (graph.inner.borrow().nodes.get(&id)).is_some_and(|n| n.state != State::Clean);
+        if out.is_err() || !marked {
+            return out;
+        }
+        out = step(lua, graph, id);
+    }
+    Err(mlua::Error::runtime(format!(
+        "values still changing after {MAX_ROUNDS} rounds of cleanups"
+    )))
+}
+
+/// One [`refresh`], counted in the depth.
 ///
 /// If the entry ran past its deadline, every run fails until it ends: the
 /// node then stays marked, and pending, for the next entry.
-fn update(lua: &Lua, graph: &Rc<Graph>, id: NodeId) -> mlua::Result<()> {
+fn step(lua: &Lua, graph: &Rc<Graph>, id: NodeId) -> mlua::Result<()> {
+    graph.inner.borrow_mut().depth += 1;
     let out = refresh(lua, graph, id);
-    if out.is_err() && Gate::tripped_on(lua) {
-        let inner = &mut *graph.inner.borrow_mut();
-        if inner.nodes.contains_key(&id) {
-            inner.pending.insert(id);
-        }
+    let inner = &mut *graph.inner.borrow_mut();
+    inner.depth -= 1;
+    if out.is_err() && Gate::tripped_on(lua) && inner.nodes.contains_key(&id) {
+        inner.pending.insert(id);
     }
-    if !graph.inner.borrow().frames.is_empty() {
-        return out;
-    }
-    let cleaned = clean_doomed(graph);
-    out.and(cleaned)
+    out
 }
 
-/// Cleans what [`retire`] put aside, newest first. The first error a
-/// cleanup raised, after all have run.
+/// Cleans what [`retire`] put aside, in the order the runs dropped it.
+/// The first error a cleanup raised, after all have run.
 fn clean_doomed(graph: &Rc<Graph>) -> mlua::Result<()> {
     let mut first = None;
     loop {
-        let Some(owned) = graph.inner.borrow_mut().doomed.pop() else {
+        let Some(owned) = graph.inner.borrow_mut().doomed.pop_front() else {
             return first.map_or(Ok(()), Err);
         };
         let out = match owned {
@@ -588,16 +608,16 @@ fn clean_doomed(graph: &Rc<Graph>) -> mlua::Result<()> {
     }
 }
 
-/// Cleans a node or scope a run dropped: now if no run is in progress,
-/// otherwise once the outermost one ends.
+/// Cleans a node or scope a run dropped: now if no update is in
+/// progress, otherwise once the outermost one ends.
 fn retire(graph: &Rc<Graph>, what: Owned) -> mlua::Result<()> {
     {
         let inner = &mut *graph.inner.borrow_mut();
-        if !inner.frames.is_empty() {
+        if inner.depth > 0 {
             if let Owned::Node(node) = what {
                 inner.pending.remove(&node);
             }
-            inner.doomed.push(what);
+            inner.doomed.push_back(what);
             return Ok(());
         }
     }
