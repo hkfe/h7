@@ -234,7 +234,7 @@ jobs:
           name: junit-rust-${{ inputs.os }}-${{ matrix.shard }}
           path: junit/
           if-no-files-found: ignore
-          retention-days: 34
+          retention-days: 14
       - name: Evidence of failed tests
         if: failure()
         run: |
@@ -297,7 +297,7 @@ jobs:
           name: junit-rust-${{ inputs.os }}-testkit
           path: junit/
           if-no-files-found: ignore
-          retention-days: 34
+          retention-days: 14
       - name: Evidence of failed tests
         if: failure()
         run: |
@@ -359,14 +359,14 @@ jobs:
           name: snap-${{ inputs.os }}
           path: ${{ runner.temp }}/snap/
           if-no-files-found: ignore
-          retention-days: 34
+          retention-days: 14
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
           name: junit-e2e-${{ inputs.os }}
           path: ${{ runner.temp }}/junit/
           if-no-files-found: ignore
-          retention-days: 34
+          retention-days: 14
       - name: Kill leftover servers
         if: always()
         run: |
@@ -433,7 +433,7 @@ jobs:
           name: qa-${{ inputs.os }}
           path: ${{ runner.temp }}/qa/
           if-no-files-found: ignore
-          retention-days: 34
+          retention-days: 14
       - name: Kill leftover servers
         if: always()
         run: |
@@ -545,14 +545,14 @@ jobs:
           name: snap-report
           path: ${{ runner.temp }}/snap-report/
           if-no-files-found: ignore
-          retention-days: 34
+          retention-days: 14
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
           name: snap-frames-${{ inputs.os }}
           path: ${{ runner.temp }}/head/
           if-no-files-found: ignore
-          retention-days: 34
+          retention-days: 14
       - name: The scenes match their baselines
         env:
           CODE: ${{ steps.check.outputs.code }}

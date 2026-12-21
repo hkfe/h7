@@ -220,6 +220,8 @@ MACOS_PATHS = GROUPS["build"] + [
     ".github/workflows/ci.yml",
     ".github/workflows/ci-platform.yml",
     ".github/scripts/shards.py",
+    ".github/scripts/junit_report.py",
+    ".github/scripts/ci_summary.py",
     ".config/nextest.toml",
     ".config/test-timings.json",
     # By name: processes, terminals, signals, pipes, IPC, locks.
