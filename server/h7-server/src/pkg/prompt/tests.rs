@@ -154,18 +154,34 @@ fn a_local_folder_says_it_is_not_from_the_registry() {
 
 #[test]
 fn an_unknown_service_or_scope_is_named() {
-    let g =
-        grants(json!({"services": {"teleport": {"why": "beams"}, "git": {"scopes": ["rewrite"]}}}));
+    let g = grants(json!({"services": {
+        "teleport": {"why": "beams", "scopes": ["far"], "params": {"to": ["mars"]}},
+        "git": {"scopes": ["rewrite"]}}}));
     let p = install("odd", &v("1.0.0"), Some(Tier::Community), &g);
     assert_eq!(
         p.text(false),
         "  Install odd 1.0.0 (Community)?
     Git        rewrite: a scope this H7 does not know
     teleport   A service this H7 does not know
+               far: a scope this H7 does not know
+               to: mars (a parameter this H7 does not know)
                why: \"beams\"
   [enter] install   [esc] cancel
 "
     );
+}
+
+#[test]
+fn an_update_that_only_changes_an_unknown_services_scopes_names_them() {
+    let old = grants(json!({"services": {"teleport": {"scopes": ["near"]}}}));
+    let new = grants(json!({"services": {"teleport": {"scopes": ["near", "far"]}}}));
+    let p = update("x", &v("1.0.0"), &old, &v("1.1.0"), &new);
+    assert!(p.needed);
+    let rows_added = [
+        "A service this H7 does not know".to_string(),
+        "far: a scope this H7 does not know".to_string(),
+    ];
+    assert_eq!(rows(&p), [("teleport", &rows_added[..], Change::Added)]);
 }
 
 #[test]

@@ -635,22 +635,10 @@ fn lines(items: &[Seen], change: Change, keep: impl Fn(&Line) -> bool) -> Vec<Li
     out
 }
 
-fn line_of(item: &Seen, change: Change) -> Line {
-    let Some(svc) = item.svc else {
-        return Line {
-            service: item.key.to_string(),
-            rows: vec!["A service this H7 does not know".into()],
-            why: item.why.map(str::to_string),
-            sensitivity: Sensitive,
-            change,
-        };
-    };
-    let mut sensitivity = svc.sensitivity;
-    let named = placeholders(svc.plain);
-    let filled = (named.iter()).any(|n| item.params.get(n).is_some_and(|v| !v.is_empty()));
-    // A parameter the text does not name is shown on its own row: it
-    // must not vanish from the prompt (`net { host = [...] }`).
-    let unknown_params: Vec<String> = (item.params.iter())
+/// One row per parameter `named` does not cover: it must not vanish
+/// from the prompt (`net { host = [...] }`).
+fn unknown_params(params: &BTreeMap<String, BTreeSet<String>>, named: &[String]) -> Vec<String> {
+    (params.iter())
         .filter(|(k, v)| !v.is_empty() && !named.contains(k))
         .map(|(k, v)| {
             let values = v.iter().map(|x| show_value(x)).collect::<Vec<_>>();
@@ -659,7 +647,28 @@ fn line_of(item: &Seen, change: Change) -> Line {
                 values.join(", ")
             )
         })
-        .collect();
+        .collect()
+}
+
+fn line_of(item: &Seen, change: Change) -> Line {
+    let Some(svc) = item.svc else {
+        // Its scopes and parameters still show, so an update that only
+        // changes them is not a bare "does not know".
+        let mut rows = vec!["A service this H7 does not know".to_string()];
+        rows.extend((item.scopes.iter()).map(|s| format!("{s}: a scope this H7 does not know")));
+        rows.extend(unknown_params(&item.params, &[]));
+        return Line {
+            service: item.key.to_string(),
+            rows,
+            why: item.why.map(str::to_string),
+            sensitivity: Sensitive,
+            change,
+        };
+    };
+    let mut sensitivity = svc.sensitivity;
+    let named = placeholders(svc.plain);
+    let filled = (named.iter()).any(|n| item.params.get(n).is_some_and(|v| !v.is_empty()));
+    let unknown_params = unknown_params(&item.params, &named);
     let mut rows: Vec<String> = Vec::new();
     if item.scopes.is_empty() {
         // "Connects to nothing" says nothing when only an unknown
