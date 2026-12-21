@@ -18,6 +18,10 @@ pub const DEFAULT_WORKERS: usize = 2;
 /// The most `[plugins] workers` may ask for.
 pub const MAX_WORKERS: usize = 4;
 
+/// Each worker's stack. Reactive updates nest in Rust and Lua (see
+/// `MAX_DEPTH` in `reactive`), so give them room in a debug build too.
+const WORKER_STACK: usize = 8 << 20;
+
 type Job = Box<dyn FnOnce(Option<&mut Vm>) + Send>;
 
 enum Msg {
@@ -71,6 +75,7 @@ impl Pool {
                 let (tx, rx) = mpsc::channel();
                 let thread = std::thread::Builder::new()
                     .name(format!("h7-plugins-{index}"))
+                    .stack_size(WORKER_STACK)
                     .spawn(move || serve(rx))
                     .ok()?;
                 Some(Worker {

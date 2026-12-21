@@ -389,30 +389,81 @@ fn dropping_a_core_value_drops_its_proxy() {
     );
 }
 
+/// Past the depth cap (64): a read fails, the VM lives on, and the flush
+/// brings the chain up to date.
+const DEEP: usize = 200;
+
 #[test]
 fn a_deep_chain_of_computeds_fails_the_read_and_the_vm_lives_on() {
     let mut vm = vm();
     exec(
         &mut vm,
-        r#"
-        a = h7.Root:Value(0)
-        chain = { a }
-        for i = 1, 5000 do
-            local prev = chain[i]
-            chain[i + 1] = h7.Root:Computed(function(use) return use(prev) + 1 end)
-        end
-        "#,
+        &format!(
+            r#"
+            a = h7.Root:Value(0)
+            chain = {{ a }}
+            for i = 1, {DEEP} do
+                local prev = chain[i]
+                chain[i + 1] = h7.Root:Computed(function(use) return use(prev) + 1 end)
+            end
+            "#
+        ),
     )
     .unwrap();
-    // Checking the last one recurses through all 5000 in Rust.
-    let fault = exec(&mut vm, "a:Set(1) local _ = chain[5001]:Get()").unwrap_err();
+    // Checking the last one recurses through the whole chain in Rust.
+    let read = format!("a:Set(1) local _ = chain[{}]:Get()", DEEP + 1);
+    let fault = exec(&mut vm, &read).unwrap_err();
     assert!(
         matches!(&fault, Fault::Error(text) if text.contains("deep")),
         "{fault:?}"
     );
     assert!(vm.alive());
     // The flush brought them up to date in order, one level at a time.
-    assert_eq!(eval::<i64>(&mut vm, "return chain[5001]:Get()"), 5001);
+    let last = format!("return chain[{}]:Get()", DEEP + 1);
+    assert_eq!(eval::<i64>(&mut vm, &last), DEEP as i64 + 1);
+}
+
+/// Every level reads `a` too, so a change marks the whole chain to run
+/// again, and a read runs it through Lua and `use` at every level.
+fn a_chain_that_runs_again(len: usize) {
+    let mut vm = vm();
+    exec(
+        &mut vm,
+        &format!(
+            r#"
+            a = h7.Root:Value(0)
+            chain = {{ a }}
+            for i = 1, {len} do
+                local prev = chain[i]
+                chain[i + 1] = h7.Root:Computed(function(use) return use(prev) + use(a) end)
+            end
+            "#
+        ),
+    )
+    .unwrap();
+    let read = format!("a:Set(1) local _ = chain[{}]:Get()", len + 1);
+    let fault = exec(&mut vm, &read).unwrap_err();
+    assert!(
+        matches!(&fault, Fault::Error(text) if text.contains("deep")),
+        "{fault:?}"
+    );
+    assert!(vm.alive());
+    // The levels the read cut off stayed marked, so none is stale.
+    let last = format!("return chain[{}]:Get()", len + 1);
+    assert_eq!(eval::<i64>(&mut vm, &last), len as i64 + 1);
+    let mid = format!("return chain[{}]:Get()", len / 2);
+    assert_eq!(eval::<i64>(&mut vm, &mid), (len / 2) as i64);
+}
+
+#[test]
+fn a_chain_just_past_the_cap_that_runs_again_fails_the_read_not_the_stack() {
+    // 64 + 10 levels, on the default 2 MiB test thread stack.
+    a_chain_that_runs_again(74);
+}
+
+#[test]
+fn a_deep_chain_that_runs_again_is_up_to_date_after_the_flush() {
+    a_chain_that_runs_again(DEEP);
 }
 
 #[test]

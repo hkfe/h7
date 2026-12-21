@@ -68,8 +68,10 @@ const EQUAL_ENTRIES: usize = 4096;
 /// How many updates may nest. A chain of Computeds being checked
 /// recurses in Rust with no Lua frame between levels, so Luau's own
 /// C-call limit does not stop it, and a native stack overflow would
-/// abort the process.
-const MAX_DEPTH: usize = 150;
+/// abort the process. Each level of a chain that runs again also goes
+/// through Lua and `use`, so this stays low enough for a debug build on
+/// a 2 MiB stack.
+const MAX_DEPTH: usize = 64;
 
 /// What one node or scope costs the host, roughly: the entry, its map
 /// slot and a few links. Nodes and scopes count against the VM heap.
@@ -734,7 +736,9 @@ fn update(lua: &Lua, graph: &Rc<Graph>, id: NodeId) -> mlua::Result<()> {
 /// One [`refresh`], counted in the depth.
 ///
 /// If the entry ran past its deadline, every run fails until it ends: the
-/// node then stays marked, and pending, for the next entry.
+/// node then stays marked, and pending, for the next entry. A node cut
+/// off by the depth also stays marked and pending: the flush brings it
+/// up to date from less deep, one level at a time.
 fn step(lua: &Lua, graph: &Rc<Graph>, id: NodeId) -> mlua::Result<()> {
     {
         let mut inner = graph.inner.borrow_mut();
@@ -746,7 +750,10 @@ fn step(lua: &Lua, graph: &Rc<Graph>, id: NodeId) -> mlua::Result<()> {
     let out = refresh(lua, graph, id);
     let inner = &mut *graph.inner.borrow_mut();
     inner.depth -= 1;
-    if out.is_err() && Gate::tripped_on(lua) && inner.nodes.contains_key(&id) {
+    let again = out
+        .as_ref()
+        .is_err_and(|err| Gate::tripped_on(lua) || err.downcast_ref::<TooDeep>().is_some());
+    if again && inner.nodes.contains_key(&id) {
         inner.pending.insert(id);
     }
     out
@@ -827,10 +834,16 @@ fn refresh(lua: &Lua, graph: &Rc<Graph>, id: NodeId) -> mlua::Result<()> {
         }
     }
     let out = run(lua, graph, id);
-    if out.is_err() && !Gate::tripped_on(lua) {
-        // Keep the last value until a dependency changes again.
+    if let Err(err) = &out
+        && !Gate::tripped_on(lua)
+    {
+        // Keep the last value until a dependency changes again. A run
+        // cut off by the depth never got its inputs: it stays marked
+        // (see [`step`]).
         let inner = &mut *graph.inner.borrow_mut();
-        if let Some(node) = inner.nodes.get_mut(&id) {
+        if err.downcast_ref::<TooDeep>().is_none()
+            && let Some(node) = inner.nodes.get_mut(&id)
+        {
             node.state = State::Clean;
             node.ran_at = inner.epoch;
         }
