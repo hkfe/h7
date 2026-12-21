@@ -1162,18 +1162,25 @@ fn run_for(lua: &Lua, graph: &Rc<Graph>, id: NodeId) -> mlua::Result<()> {
             keep(lua, &mut first, err);
         }
     }
+    let mut cut = None;
     for slot in &slots {
-        if let Err(err) = update(lua, graph, slot.node) {
-            keep(lua, &mut first, err);
+        match update(lua, graph, slot.node) {
+            Err(err) if fails_through(&err) => keep(lua, &mut cut, err),
+            Err(err) => keep(lua, &mut first, err),
+            Ok(()) => {}
         }
         if Gate::tripped_on(lua) {
             break;
         }
     }
-    // An overrun left some items unrun: stay Dirty so the next flush
-    // finishes them instead of committing a partial output.
+    // An overrun, or an item cut off by the depth (or in a cycle), left
+    // some items unrun: stay Dirty so the next flush finishes them
+    // instead of committing a partial output.
     if Gate::tripped_on(lua) {
         return Err(first.unwrap_or_else(|| mlua::Error::runtime("ran past its deadline")));
+    }
+    if let Some(err) = cut {
+        return Err(err);
     }
 
     let deps: Vec<NodeId> = input_dep
@@ -1694,7 +1701,9 @@ impl UserData for Scope {
                     "h7.Root lives as long as the plugin and cannot be destroyed",
                 ));
             }
-            destroy_scope(lua, &graph, this.id)
+            // Inside a run, clean it once the outermost update ends, like
+            // a scope a run drops, so its cleanups may set values.
+            retire(lua, &graph, Owned::Scope(this.id))
         });
     }
 }

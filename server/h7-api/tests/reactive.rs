@@ -466,6 +466,41 @@ fn a_deep_chain_that_runs_again_is_up_to_date_after_the_flush() {
     a_chain_that_runs_again(DEEP);
 }
 
+/// A ForValues whose item the depth cuts off commits nothing: it stays
+/// marked, so the flush finishes it and its readers.
+#[test]
+fn a_for_values_item_cut_off_by_the_depth_leaves_no_output_stale() {
+    // Which level the cap falls on depends on the chain length: try a few
+    // around it.
+    for len in 58..=66 {
+        let mut vm = vm();
+        exec(
+            &mut vm,
+            &format!(
+                r#"
+                w = h7.Root:Value(0)
+                list = h7.Root:Value({{ 1 }})
+                f = h7.Root:ForValues(list, function(use, _, v) return v + use(w) end)
+                chain = {{ h7.Root:Computed(function(use) return #use(f) end) }}
+                for i = 1, {len} do
+                    local prev = chain[i]
+                    chain[i + 1] = h7.Root:Computed(function(use) return use(prev) end)
+                end
+                "#
+            ),
+        )
+        .unwrap();
+        let read = format!(
+            "list:Set({{ 1, 2 }}) pcall(function() return chain[{}]:Get() end)",
+            len + 1
+        );
+        exec(&mut vm, &read).unwrap();
+        assert_eq!(eval::<i64>(&mut vm, "return #f:Get()"), 2, "len {len}");
+        let last = format!("return chain[{}]:Get()", len + 1);
+        assert_eq!(eval::<i64>(&mut vm, &last), 2, "len {len}");
+    }
+}
+
 #[test]
 fn reactive_values_count_against_the_heap() {
     let mut budgets = Budgets::scaled(100);

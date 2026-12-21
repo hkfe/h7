@@ -306,7 +306,8 @@ export type Scope = {
 	Cleanup: (self: Scope, what: (() -> ()) | Connection | Handle) -> (),
 	--- A child scope, cleaned with this one or on its own.
 	Inner: (self: Scope) -> Scope,
-	--- Clean now: disconnect, destroy and run cleanups, newest first.
+	--- Clean now: disconnect, destroy and run cleanups, newest first. Inside
+	--- a Computed, it cleans once the outermost update ends.
 	Destroy: (self: Scope) -> (),
 }
 ```
