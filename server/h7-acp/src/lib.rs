@@ -8,6 +8,7 @@
 
 mod driver;
 pub mod map;
+mod session;
 
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::PathBuf;

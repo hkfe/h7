@@ -192,6 +192,9 @@ fn handshake(peer: &Peer, launch: &Launch) -> io::Result<Event> {
         "approvalsReviewer": REVIEWER,
         "sandbox": sandbox
     });
+    if let Some(config) = crate::launch::mcp_config(launch.mcp.as_ref()) {
+        params["config"] = config;
+    }
     let result = if let Some(id) = &launch.resume {
         params["threadId"] = json!(id);
         params["excludeTurns"] = json!(true);

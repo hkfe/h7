@@ -7,6 +7,7 @@
 
 mod backend;
 mod driver;
+mod launch;
 mod map;
 
 pub use backend::CodexBackend;
