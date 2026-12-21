@@ -48,6 +48,26 @@ pub const MIN_OVERRIDE: Duration = Duration::from_millis(100);
 /// The permission mode that turns every approval off.
 const BYPASS: &str = "bypassPermissions";
 
+/// The backends whose threads name permission modes as Claude Code does:
+/// Claude Code itself, and Codex, whose driver maps those names onto its
+/// approval policy and sandbox.
+const CLAUDE_MODES: [&str; 2] = ["claude", "codex"];
+
+/// The permission modes a thread switched to another backend may keep:
+/// ones both Claude Code and Codex know. Approvals off is never carried.
+const PORTABLE_MODES: [&str; 3] = ["default", "acceptEdits", "plan"];
+
+/// The permission mode a thread on backend `to` switched from a thread on
+/// backend `from` in `mode` starts in, if any: `mode` itself when both
+/// backends name modes as Claude Code does and it is a portable one.
+/// Otherwise none, and the new thread starts in its backend's default: an
+/// ACP agent names its own modes (opencode's `build`, say), so a Claude
+/// mode would be refused by it, and its mode by Claude Code.
+fn carried_mode<'a>(from: &str, to: &str, mode: &'a str) -> Option<&'a str> {
+    let claude_like = |id: &str| CLAUDE_MODES.contains(&id);
+    (claude_like(from) && claude_like(to) && PORTABLE_MODES.contains(&mode)).then_some(mode)
+}
+
 /// How long changes to sessions gather before every client hears of them
 /// in one `sessions_changed`.
 pub const COALESCE: Duration = Duration::from_millis(50);
@@ -964,7 +984,8 @@ impl Hub {
     /// A new, empty thread on `backend` in the folder of thread
     /// `session_id`, named `name` if given: what switching a window to
     /// another coding agent opens. The thread switched from is left as it
-    /// was. Its permission mode (plan mode included) is copied, unless
+    /// was. Its permission mode (plan mode included) is copied when the
+    /// new backend understands it (see [`carried_mode`]), never when
     /// approvals are off; the model and effort are not, as they belong to
     /// a backend. No transcript is carried over. Its id.
     pub fn switch_backend(
@@ -977,8 +998,8 @@ impl Hub {
             .ok_or_else(|| (ErrorCode::NotFound, format!("no session {session_id}")))?;
         let status = source.status();
         let session = self.thread_on(status.cwd, Some(backend))?;
-        if status.mode != BYPASS {
-            let _ = session.set_mode(&status.mode);
+        if let Some(mode) = carried_mode(source.backend_id(), session.backend_id(), &status.mode) {
+            let _ = session.set_mode(mode);
         }
         Ok(self.add_named(session, name))
     }
@@ -2481,6 +2502,27 @@ fn finishes_block(event: &Event) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_switch_keeps_only_a_mode_the_new_backend_understands() {
+        // Claude Code and Codex share mode names.
+        assert_eq!(carried_mode("claude", "codex", "plan"), Some("plan"));
+        assert_eq!(
+            carried_mode("codex", "claude", "acceptEdits"),
+            Some("acceptEdits")
+        );
+        assert_eq!(carried_mode("claude", "claude", "default"), Some("default"));
+        // Approvals off, or a mode not known to both, is never carried.
+        assert_eq!(carried_mode("claude", "codex", BYPASS), None);
+        assert_eq!(carried_mode("claude", "codex", "dontAsk"), None);
+        // An ACP agent names its own modes: none crosses to or from one.
+        assert_eq!(carried_mode("claude", "opencode", "plan"), None);
+        assert_eq!(carried_mode("claude", "gemini", "default"), None);
+        assert_eq!(carried_mode("opencode", "claude", "build"), None);
+        assert_eq!(carried_mode("opencode", "claude", "plan"), None);
+        assert_eq!(carried_mode("my-acp", "codex", "plan"), None);
+        assert_eq!(carried_mode("gemini", "opencode", "plan"), None);
+    }
 
     fn texts(log: &[Arc<Event>]) -> Vec<Event> {
         log.iter().map(|e| (**e).clone()).collect()
