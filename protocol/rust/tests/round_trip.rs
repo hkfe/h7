@@ -85,6 +85,7 @@ fn client_messages() {
             session_id: None,
             chat_id: None,
             cwd: "/w".into(),
+            full: false,
         },
         json!({"type":"session.open","id":3,"cwd":"/w"}),
     );
@@ -94,6 +95,7 @@ fn client_messages() {
             session_id: None,
             chat_id: Some("c1".into()),
             cwd: "/w".into(),
+            full: false,
         },
         json!({"type":"session.open","id":3,"chat_id":"c1","cwd":"/w"}),
     );
@@ -103,8 +105,19 @@ fn client_messages() {
             session_id: Some("s2-1".into()),
             chat_id: Some("c1".into()),
             cwd: "/w".into(),
+            full: false,
         },
         json!({"type":"session.open","id":4,"session_id":"s2-1","chat_id":"c1","cwd":"/w"}),
+    );
+    check(
+        C::SessionOpen {
+            id: 5,
+            session_id: Some("s2-1".into()),
+            chat_id: None,
+            cwd: "/w".into(),
+            full: true,
+        },
+        json!({"type":"session.open","id":5,"session_id":"s2-1","cwd":"/w","full":true}),
     );
     // Gone in protocol 5: one `session.open` moves the window.
     assert!(

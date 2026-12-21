@@ -102,6 +102,10 @@ export class MockServer {
    * together with it), first in first out.
    */
   readonly after: Event[][] = []
+  /** Status and panel pieces each new thread starts with, as a plugin's would be. */
+  readonly startPieces: Extract<UiPiece, { kind: "status" | "panel" }>[] = []
+  /** Folders gone from disk: a new chat there is refused, as the server's is. */
+  readonly missing = new Set<string>()
   onStop: (() => void) | undefined
 
   constructor(
@@ -245,11 +249,12 @@ export class MockServer {
       }
       case "session.open": {
         // As the server does: the thread by id, else the chat's, else a new one.
-        if (session) return this.attach(c, m.id, session)
+        if (session) return this.attach(c, m.id, session, m.full)
         const held = m.chat_id ? [...this.sessions.values()].find((x) => x.info.chat_id === m.chat_id) : undefined
         if (held) return this.attach(c, m.id, held)
         const stored = m.chat_id ? this.chats(m.cwd).find((chat) => chat.id === m.chat_id) : undefined
         if (m.chat_id && !stored) return this.error(c, m.id, "not_found", `no chat ${m.chat_id}`)
+        if (this.missing.has(stored?.cwd ?? m.cwd)) return this.error(c, m.id, "bad_request", `${m.cwd} is not a folder`)
         const id = `s${this.epoch}-${this.nextId++}`
         const s: Session = {
           info: {
@@ -272,7 +277,7 @@ export class MockServer {
           turn: 0,
           waiting: new Map(),
           queued: [],
-          pieces: new Map(),
+          pieces: new Map(this.startPieces.map((piece) => [`${piece.kind}:${piece.key}`, piece])),
         }
         this.sessions.set(id, s)
         return this.attach(c, m.id, s)
@@ -376,13 +381,14 @@ export class MockServer {
    * Puts `c` on `s`, as the server does: it leaves the thread it was on
    * (which ends if nobody used it), then gets the reply and the thread's
    * status and panel pieces. On it already: the reply alone, with no
-   * transcript. `after`, given before the reply goes, is written in the
-   * same chunk right after it (a test's live events).
+   * transcript, unless `full`. `after`, given before the reply goes, is
+   * written in the same chunk right after it (a test's live events).
    */
-  private attach(c: Connection, id: number, s: Session) {
-    const again = c.on === s.info.session_id
-    const left = again ? undefined : c.on
-    if (!again) {
+  private attach(c: Connection, id: number, s: Session, full = false) {
+    const on = c.on === s.info.session_id
+    const again = on && !full
+    const left = on ? undefined : c.on
+    if (!on) {
       c.on = s.info.session_id
       s.clients.add(c)
       s.info = { ...s.info, attached_clients: s.clients.size, rev: (s.info.rev ?? 0) + 1 }
@@ -398,7 +404,7 @@ export class MockServer {
     }
     lines.push(...(this.after.shift() ?? []).map((event) => this.played(s, event, c)))
     if (!c.socket.destroyed) c.socket.write(lines.map(encode).join(""))
-    if (!again) this.tell([s.info])
+    if (!on) this.tell([s.info])
     // After the reply, as the server does.
     if (left !== undefined) this.leave(c, left)
   }

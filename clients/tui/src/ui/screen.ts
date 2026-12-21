@@ -124,7 +124,7 @@ function layout(app: App, columns: number, rows: number, now: number): Screen {
   // Over the bottom of the chat, without moving it: what the composer opened.
   let overlay: Line[] = []
   const room = Math.max(0, chatHeight - 1)
-  if (app.picker) overlay = indent(pickerBox(app.picker, app.cwd, bw, now, room - 2))
+  if (app.picker) overlay = indent(pickerBox(app.picker, app.here(), bw, now, room - 2))
   else if (entries) overlay = menuRows(app, entries, columns, Math.min(MENU_ROWS + 2, room - 2))
   else if (files) overlay = mentionRows(app, files, columns, Math.min(MENU_ROWS, room - 2))
   else if (app.shortcuts && !waiting) overlay = indent(shortcuts(bw))

@@ -269,6 +269,30 @@ export class App {
   private typedAt = Number.NEGATIVE_INFINITY
   /** When the composer came back in front after a card or a popup. */
   private inputFrom = Number.NEGATIVE_INFINITY
+  /**
+   * Chat lists asked for by Ctrl+R that have not come back yet, one number
+   * per ask. Choosing a chat drops them all: a late list does not open the
+   * picker again, nor hold the keys meant for the chat chosen.
+   */
+  private chatsAsked = new Set<number>()
+  private chatAsks = 0
+  /** Goes up each time the window shows another thread. */
+  private switches = 0
+  /**
+   * When the chat switched under the chat picker (open, or its list still
+   * on its way): until `GUARD_MS` later, Esc, Ctrl+C, characters and
+   * pastes meant for the picker do not act on the chat now shown.
+   */
+  private switchedAt = Number.NEGATIVE_INFINITY
+  /**
+   * A chat chosen in the picker, while it opens: Enter waits until its
+   * open settled (shown, overtaken or failed) and the window shows the
+   * thread the connection is on, or no open is on its way. One per
+   * choice, so an earlier open that settles late does not end a later hold.
+   */
+  private chosen: { settled: boolean } | undefined
+  /** Opens on their way. */
+  private opening = 0
   /** The key being handled came while the guard held. */
   private held = false
   /** A clipboard image is being read; messages taken from the input so far. */
@@ -399,14 +423,48 @@ export class App {
     return 0
   }
 
+  /** A chat chosen in the picker is still opening. */
+  private get chatChosen(): boolean {
+    return this.chosen !== undefined
+  }
+
+  /**
+   * Ends the hold of a chosen chat once its open settled, unless an open
+   * it overtook moved the connection to a thread the window does not show
+   * yet while another is still on its way (Enter would send to the thread left).
+   */
+  private release() {
+    const moving = this.opening > 0 && this.on !== undefined && this.on !== this.session?.session_id
+    if (this.chosen?.settled && !moving) this.chosen = undefined
+  }
+
+  /** The chat switches under the chat picker: the composer waits out the guard. */
+  private guardSwitch() {
+    this.inputFrom = this.switchedAt = this.now()
+  }
+
+  /**
+   * Whether keys and pastes meant for the chat picker may still be coming
+   * after a switch. A pick that came back from behind the picker does not
+   * take them either; a chat picker opened again does.
+   */
+  private switching(now = this.now()): boolean {
+    return this.picker?.kind !== "chats" && now < this.switchedAt + GUARD_MS
+  }
+
   /** The user typed: a change to the composer, or a character no card answers to. */
   private typed() {
     this.typedAt = this.now()
   }
 
+  /** The shown chat's folder; the window's folder when no chat is shown. */
+  here(): string {
+    return this.session?.cwd || this.cwd
+  }
+
   /** The chat's folder, with the home folder as `~`. */
   folder(): string {
-    const folder = this.session?.cwd || this.cwd
+    const folder = this.here()
     const home = this.home.replace(/[\\/]+$/, "")
     if (!home || !folder.toLowerCase().startsWith(home.toLowerCase())) return folder
     // Only the home folder itself or one inside it: not a sibling whose name starts the same.
@@ -845,8 +903,11 @@ export class App {
     }
   }
 
-  /** Opens a chat, or a new one without `chatId`. */
-  async open(chatId?: string, cwd = this.cwd) {
+  /**
+   * Opens a chat, or a new one without `chatId`. By default it is in the
+   * shown thread's folder, which may not be the one the window started in.
+   */
+  async open(chatId?: string, cwd = this.here()) {
     if (!this.uiLoaded) await this.loadUi()
     await this.attach({ type: "session.open", cwd, ...(chatId ? { chat_id: chatId } : {}) })
   }
@@ -865,17 +926,35 @@ export class App {
    * dropping twice. Only the latest attach shows its thread: one a later
    * attach overtook is not shown, and neither are its events.
    */
-  private async attach(request: Extract<Request, { type: "session.open" }>) {
+  private async attach(request: Extract<Request, { type: "session.open" }>, recovering = false) {
     const n = ++this.attaches
-    await this.server.request(request, (reply) => {
-      const id = reply.session.session_id
-      const again = id === this.on
-      this.on = id
-      if (n !== this.attaches) return
-      // The thread it is on already (opened again): nothing it shows changes.
-      if (again && id === this.session?.session_id) return this.kept(reply.session)
-      this.show(reply.session, reply.transcript)
-    })
+    this.opening++
+    try {
+      await this.server.request(request, (reply) => {
+        const id = reply.session.session_id
+        const again = id === this.on
+        this.on = id
+        if (n !== this.attaches) return
+        // The thread it is on already (opened again): nothing it shows changes.
+        if (again && id === this.session?.session_id) return this.kept(reply.session)
+        this.show(reply.session, reply.transcript)
+      })
+    } catch (error) {
+      // The latest open failed, but one it overtook moved the connection:
+      // the thread shown may be gone, and sends to it would fail. The
+      // window shows the thread the connection is on, before the failure is
+      // told. It dropped that thread's transcript and pieces: all of them
+      // again. Tried once: a failed try does not try again.
+      const on = this.on
+      if (!recovering && n === this.attaches && on !== undefined && on !== this.session?.session_id) {
+        const cwd = this.threads.get(on)?.cwd || this.session?.cwd || this.cwd
+        await this.attach({ type: "session.open", session_id: on, cwd, full: true }, true).catch(() => undefined)
+      }
+      throw error
+    } finally {
+      this.opening--
+      this.release()
+    }
   }
 
   /** The connection dropped: the window says so and waits for it to come back; `stopped`: on purpose. */
@@ -963,6 +1042,31 @@ export class App {
     const rejoin = before?.session_id === session.session_id
     const kept = new Map<string, Card>(rejoin ? this.cards.map((card) => [cardId(card), card] as const) : [])
     this.session = session
+    // The chat picker was ranked and labelled for the chat left, open or
+    // still on its way; a plugin's pick waiting behind it still opens,
+    // titled for the chat now shown. The composer is shared: keys held for
+    // the picker are dropped, and Enter waits before it sends there.
+    const underPicker = !rejoin && (this.picker?.kind === "chats" || this.chatsAsked.size > 0)
+    if (underPicker) {
+      if (this.picker?.kind === "chats") {
+        this.closePicker()
+        this.burst.flush()
+      }
+      this.guardSwitch()
+    }
+    // Lists asked for on the chat left are its own, even if the window comes back to it.
+    if (!rejoin) {
+      this.chatsAsked.clear()
+      this.switches++
+    }
+    // A chat chosen in the picker: what the user types next is meant for
+    // it, so only a second Enter waits.
+    const chosen = !rejoin && this.chatChosen
+    if (chosen) this.inputFrom = this.now()
+    // A pick that came back from behind the picker starts its guard again.
+    if ((underPicker || chosen) && this.picker?.kind === "pick") this.guardFrom = this.now()
+    // A pick shown for the chat left is named for it.
+    if (!rejoin && this.picker?.kind === "pick") this.picker = this.titled(this.picker)
     this.gone.delete(session.session_id)
     this.keepRecord(session)
     this.cards = []
@@ -1010,14 +1114,18 @@ export class App {
 
   /** This folder's latest chats, for the home screen. */
   async loadRecent() {
+    const switches = this.switches
     try {
-      const { chats } = await this.server.request({ type: "chats.list", cwd: this.cwd, scope: "here" })
+      const { chats } = await this.server.request({ type: "chats.list", cwd: this.here(), scope: "here" })
+      // A reply after a switch lists the folder left, also after a switch back.
+      if (this.switches !== switches) return
       const current = this.session?.chat_id
       this.recent = byPin(chats.filter((chat) => chat.id !== current)).slice(0, RECENT)
       this.recentSelected = undefined
       this.changed()
     } catch {
-      // No list: the home screen shows none.
+      // No list: the home screen shows none. A failure after a switch is
+      // the chat left's, and says nothing either.
     }
   }
 
@@ -1302,6 +1410,8 @@ export class App {
 
   /** Closes the picker; the next waiting pick, if any, opens. */
   private closePicker() {
+    // A list asked for again before it closed does not open it again.
+    if (this.picker?.kind === "chats") this.chatsAsked.clear()
     const next = this.picks.shift()
     this.picker = next ? this.titled(next) : undefined
   }
@@ -1337,18 +1447,54 @@ export class App {
         this.quit = true
         return this.changed()
       case "clear_screen":
-        return void this.open().catch((error) => this.fail("could not start a new chat", error))
+        return void this.clear().catch((error) => this.fail("could not start a new chat", error))
+    }
+  }
+
+  /**
+   * `/clear`: a new chat in the shown thread's folder. If that folder is
+   * gone (the server refuses it as a bad request), the new chat opens in
+   * the window's folder instead, and says so. Not if another open came
+   * meanwhile (a chat chosen, a plugin's): that one is shown and stays.
+   */
+  private async clear() {
+    const folder = this.here()
+    const before = this.attaches
+    try {
+      await this.open(undefined, folder)
+    } catch (error) {
+      const overtaken = this.attaches !== before + 1
+      if (folder === this.cwd || overtaken || (error as { code?: string }).code !== "bad_request") throw error
+      await this.open(undefined, this.cwd)
+      this.notice(`could not start a new chat in ${folder} (${(error as Error).message}): this one is in ${this.cwd}`, "warn")
     }
   }
 
   async openChatPicker() {
+    // A chat chosen in the picker is opening: the list would be for the
+    // chat left, and dropped once the chosen one shows.
+    if (this.chatChosen) return this.notice("Still opening the chat chosen; ctrl+r once it shows.")
+    const ask = ++this.chatAsks
+    // Only the latest ask opens the picker: an earlier list that comes
+    // late does not reset one being filtered.
+    this.chatsAsked.clear()
+    this.chatsAsked.add(ask)
+    // Dropped: a later ask, a chat chosen meanwhile, the picker closed, or
+    // the chat switched (each switch drops every ask).
+    const stale = () => !this.chatsAsked.has(ask)
     try {
-      const { chats } = await this.server.request({ type: "chats.list", cwd: this.cwd, scope: "all" })
+      const { chats } = await this.server.request({ type: "chats.list", cwd: this.here(), scope: "all" })
+      // A reply after a switch is ranked for the folder left.
+      if (stale()) return
       // An open pick-list is not dropped unanswered: it waits, first, until the chat picker closes.
       if (this.picker?.kind === "pick") this.picks.unshift(this.picker)
       this.picker = { kind: "chats", picker: chatPicker(chats) }
     } catch (error) {
+      // A failure after a switch is the chat left's: the one shown gets no notice.
+      if (stale()) return
       this.fail("could not list chats", error)
+    } finally {
+      this.chatsAsked.delete(ask)
     }
     this.changed()
   }
@@ -1416,13 +1562,14 @@ export class App {
   /** Hands on inputs; also tells the screen when keys are held, so it ticks them in when due. */
   private give(inputs: Input[]) {
     for (const input of inputs) {
-      if ("key" in input) this.key(input.key)
-      else this.paste(input.paste)
+      if ("key" in input) this.key(input.key, input.at)
+      else this.paste(input.paste, input.at)
     }
     if (inputs.length > 0 || this.burst.deadline() !== undefined) this.changed()
   }
 
-  paste(text: string) {
+  /** `at`: when the paste's first key came, for one held back by paste detection. */
+  paste(text: string, at = this.now()) {
     // A paste goes where keys go. A script's screen or popup and a
     // subagent's view have no text field: it is dropped.
     // A settings form takes it into the field being typed in.
@@ -1430,8 +1577,13 @@ export class App {
     const form = top === undefined ? undefined : this.screens.get(top)?.form
     if (form && formPaste(form, text)) return this.changed()
     if (top !== undefined || this.viewing !== undefined) return
-    // Fast typing comes as a paste: a pick-list in its guard takes none of it.
-    if (this.picker?.kind === "pick" && this.guardLeft() > 0) return this.typed()
+    // Fast typing comes as a paste: a pick-list in its guard when it began, or held while
+    // a chosen chat opens, takes none of it, as with keys.
+    if (this.picker?.kind === "pick" && (this.guardLeft(at) > 0 || this.chatChosen)) return this.typed()
+    // The rest of a paste meant for the chat picker, after a switch closed
+    // it, also when it is handed on after the guard ended. It is typing: a
+    // card or pick shown meanwhile waits on.
+    if (this.switching(at)) return this.typed()
     if (this.picker) {
       for (const c of text) if (!/\p{Cc}/u.test(c)) this.picker.picker.typeChar(c)
       return
@@ -1513,13 +1665,15 @@ export class App {
     return true
   }
 
-  key(key: Key) {
-    const now = this.now()
-    this.lastInput = now
+  /** `at`: when the key came, for one held back by paste detection; the guards judge it by that. */
+  key(key: Key, at?: number) {
+    const now = at ?? this.now()
+    this.lastInput = this.now()
     this.idleSent.clear()
     // Whether what is in front still ignores its answer keys, as drawn before this key.
     const guarded = this.guardLeft(now) > 0
-    this.held = guarded
+    // A chat chosen in the picker and still opening holds Enter too.
+    this.held = guarded || this.chatChosen
     const plainChar = key.name === "char" && !key.ctrl && !key.alt
     // A script's screen or popup takes every key; ctrl+c closes it if the script does not.
     const shown = this.pluginOnTop()
@@ -1550,14 +1704,25 @@ export class App {
     // A key a script bound, which H7 does not use.
     const name = keyName(key)
     if (!keyReserved(name) && this.bindings.some((b) => b.key === name && b.after_ms === undefined)) return this.sendKey(name)
+    // Just switched away from the chat picker: an Esc, a Ctrl+C or typing
+    // meant for it (the rest of a paste that comes as keys) does not
+    // interrupt the chat now shown, answer its pick or change its draft.
+    const editKey = key.name === "backspace" || key.name === "delete"
+    // Ctrl+V or Alt+V: an image pasted for the picker is not attached to the new chat's draft.
+    const imageKey = (key.ctrl || key.alt) && key.name === "char" && key.char === "v"
+    if ((ctrlC || key.name === "escape" || plainChar || editKey || imageKey) && this.switching(now)) {
+      // It is typing all the same: a card or pick shown meanwhile waits on.
+      if (plainChar || editKey) this.typed()
+      return
+    }
     if (key.ctrl && key.name === "char" && key.char === "c") return this.cancel()
     if (this.scrollKey(key)) return
     if (this.picker?.kind === "pick") {
       // A pick-list just come into sight, or one the user is typing at, takes no Enter, Esc or characters yet:
       // a reflex Enter or the rest of a sentence must not answer it (its first option is often Allow).
-      const editKey = key.name === "backspace" || key.name === "delete"
-      if (guarded && (plainChar || editKey)) this.typed()
-      if (guarded && (key.name === "enter" || key.name === "escape" || key.name === "char" || editKey)) return
+      // A chat chosen in the picker and still opening holds it too.
+      if (this.held && (plainChar || editKey)) this.typed()
+      if (this.held && (key.name === "enter" || key.name === "escape" || key.name === "char" || editKey)) return
     }
     if (this.picker) return this.pickerKey(key)
     const card = this.cards[0]
@@ -1568,7 +1733,7 @@ export class App {
       const editKey = key.name === "backspace" || key.name === "delete"
       if (!typing && ((plainChar && !answers(card, key.char ?? "")) || editKey)) this.typed()
       // Enter, Esc and characters wait out the guard; the arrows only move.
-      if (guarded && !typing && (key.name === "enter" || key.name === "escape" || key.name === "char")) return
+      if (this.held && !typing && (key.name === "enter" || key.name === "escape" || key.name === "char")) return
       return card.kind === "approval" ? this.approvalKey(key, card) : this.questionKey(key, card.questions)
     }
     // Just back after a card or a popup: Enter waits here too, so the `/`
@@ -1990,7 +2155,22 @@ export class App {
         this.closePicker()
         if (state.kind === "pick") return this.reply(state.uiId, state.picker.chosenIndex() ?? null)
         const chat = state.picker.chosen()
-        if (chat) this.open(chat.id, chat.cwd || this.cwd).catch((error) => this.fail("could not open the chat", error))
+        if (!chat) return
+        // A second Enter waits, here and in the chat once it opens; the
+        // hold ends however this open ends.
+        const chosen = { settled: false }
+        this.chosen = chosen
+        this.chatsAsked.clear()
+        // What is typed from now on is meant for the chat chosen: an earlier
+        // switch's guard drops none of it. Enter still waits.
+        this.switchedAt = Number.NEGATIVE_INFINITY
+        this.inputFrom = this.now()
+        this.open(chat.id, chat.cwd || this.cwd)
+          .catch((error) => this.fail("could not open the chat", error))
+          .finally(() => {
+            chosen.settled = true
+            this.release()
+          })
         return
       }
       default:

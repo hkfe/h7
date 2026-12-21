@@ -5,6 +5,8 @@
 // comes faster than anyone types becomes one paste, Enter in it included.
 // The console hands a long paste over in chunks, so once a run is a
 // paste, it goes on until no key came for a little longer.
+// Held keys and pastes say when they came (`at`), so a guard judges them
+// by that, not by when they were handed on.
 
 import { type Key, char } from "./key"
 
@@ -15,19 +17,26 @@ export const WINDOW_MS = 80
 /** Characters in a fast run that make it a paste. */
 const RUN = 3
 
-export type Input = { key: Key } | { paste: string }
+/** A key or paste held back here says when it (its first key) came: `at`. */
+export type Input = { key: Key; at?: number } | { paste: string; at?: number }
 
 export class Burst {
   private held = ""
   private first: Key | undefined
+  /** When the first held key came. */
+  private firstAt: number | undefined
   private last: number | undefined
   private paste = false
+  /** The held keys came right after a paste was handed on: they may be its next chunk. */
+  private next = false
   /**
    * When `tick` last handed on a paste. The next chunk of a long console
    * paste can come after that (the timer runs first when the loop was
    * busy): an Enter that starts it is the paste going on, not a send.
    */
   private pastedAt: number | undefined
+  /** When the first key of the paste `tick` last handed on came. */
+  private pastedFrom: number | undefined
 
   /** Takes a key pressed at `now` (ms); returns what to hand on now. */
   key(key: Key, now: number): Input[] {
@@ -43,11 +52,16 @@ export class Burst {
     else if (key.name === "tab" && bare && joins) c = "\t"
     else return [...this.flush(), { key }]
     const out = joins ? [] : this.flush()
-    if (this.held.length === 0) this.first = key
+    if (this.held.length === 0) {
+      this.first = key
+      this.firstAt = now
+      this.next = goesOn
+    }
     this.held += c
     this.last = now
     // Before it is a paste, at most RUN characters are held, so counting them stays cheap.
-    if (!this.paste && ([...this.held].length >= RUN || c === "\r" || c === "\t")) this.paste = true
+    // A paste's next chunk comes as fast as the paste: a second key close to the first will do.
+    if (!this.paste && ([...this.held].length >= RUN || c === "\r" || c === "\t" || (this.next && joins))) this.paste = true
     return out
   }
 
@@ -61,23 +75,44 @@ export class Burst {
   tick(now: number): Input[] {
     const due = this.deadline()
     if (due === undefined || now < due) return []
+    const one = [...this.held].length === 1
+    const next = this.next
     const out = this.flush()
-    if (out.some((input) => "paste" in input)) this.pastedAt = now
+    const paste = out.find((input) => "paste" in input)
+    // A single key does not keep a paste going longer: typing one key at a
+    // time just after a paste goes on it only within the window of the
+    // last longer chunk. The console's next chunk (an Enter) still can.
+    if (paste && "paste" in paste && !one) {
+      this.pastedAt = now
+      this.pastedFrom = paste.at
+    } else if (!(paste && next)) this.pastedAt = this.pastedFrom = undefined
     return out
   }
 
-  /** Hands on held characters now: one or two typed keys stay keys; a paste is a paste. */
+  /**
+   * Hands on held characters now: one or two typed keys stay keys; a
+   * paste is a paste. A chunk that goes on a paste came with it: it keeps
+   * the paste's start.
+   */
   flush(): Input[] {
     const held = [...this.held]
     const first = this.first
-    const paste = this.paste
+    const next = this.next
+    const paste = this.paste || next
+    const at = next ? (this.pastedFrom ?? this.firstAt) : this.firstAt
+    const firstAt = this.firstAt
     this.held = ""
     this.first = undefined
+    this.firstAt = undefined
     this.paste = false
+    this.next = false
     if (held.length === 0) return []
     if (!paste && first && held.length <= 2) {
-      return held.map((c, i) => ({ key: i === 0 ? first : char(c) }))
+      return held.map((c, i) => {
+        const keyAt = i === 0 ? firstAt : this.last
+        return { key: i === 0 ? first : char(c), ...(keyAt === undefined ? {} : { at: keyAt }) }
+      })
     }
-    return [{ paste: held.join("") }]
+    return [{ paste: held.join(""), ...(at === undefined ? {} : { at }) }]
   }
 }

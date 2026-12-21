@@ -28,6 +28,11 @@ client declares (`protocol/rust/src/caps.rs`).
   attach and in `ui.load`.
 - A second `hello` on one connection is refused (`bad_request`); the
   connection goes on.
+- `session.open` gains `full`: the reply carries the whole transcript,
+  and the thread's pieces follow, even to a window on that thread
+  already (one that dropped them). Without it such a window gets none.
+  Servers honour it from 0.5.0, with no capability: a 0.4.0 server
+  ignores it and answers such a window with no transcript.
 - `protocol_mismatch` says "speaks protocol 6 to 7": a client of any
   version that only wants to stop the server says hello again with the
   first number.

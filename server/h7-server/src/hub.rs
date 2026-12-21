@@ -905,7 +905,15 @@ impl Hub {
     /// [`Session::transition`]): a sleeping one wakes and its chat is read
     /// into the log before the window is on it, and the idle sweep cannot
     /// put it to sleep in between.
-    pub fn attach(self: &Arc<Self>, conn: &Conn, target: Target, id: u64) -> Result<(), Failure> {
+    ///
+    /// `full`: the window has nothing of the thread, even if it is on it.
+    pub fn attach(
+        self: &Arc<Self>,
+        conn: &Conn,
+        target: Target,
+        id: u64,
+        full: bool,
+    ) -> Result<(), Failure> {
         let session_id = self.resolve(target)?;
         let not_found = || (ErrorCode::NotFound, format!("no session {session_id}"));
         let session = self.session(&session_id).ok_or_else(not_found)?;
@@ -937,7 +945,7 @@ impl Hub {
             live.snapshot = now;
         }
         live.active = Instant::now();
-        if again {
+        if again && !full {
             // Already on it (the window opened its own thread again): its
             // record and seq, nothing it has already, and scripts hear of
             // no new window.
@@ -950,7 +958,9 @@ impl Hub {
             });
             return Ok(());
         }
-        live.clients.insert(conn.id, conn.clone());
+        if !again {
+            live.clients.insert(conn.id, conn.clone());
+        }
         // Queued under the lock, so live events come after it; the
         // connection turns it into lines.
         conn.attach(Attach {
@@ -962,6 +972,11 @@ impl Hub {
         });
         for ui in live.ui.values() {
             conn.send(ui_message(&session_id, ui));
+        }
+        if again {
+            // `full` on the thread it is on: all of it again, but scripts
+            // hear of no new window.
+            return Ok(());
         }
         drop(state);
         drop(transition);

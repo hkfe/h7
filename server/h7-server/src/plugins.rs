@@ -800,9 +800,7 @@ fn agents_access(grants: &Grants, hub: &Weak<Hub>, at: &At) -> AgentsAccess {
                 None if start.cwd.is_absolute() => start.cwd.clone(),
                 None => return Err("h7.agents.start: no folder; pass cwd".into()),
             };
-            if !folder.is_dir() {
-                return Err(format!("no folder {}", folder.display()));
-            }
+            let folder = folder_at(&folder)?;
             let session = (hub.core)
                 .open(h7_core::Open::New(folder.clone()))
                 .map_err(|e| e.to_string())?;
@@ -849,6 +847,66 @@ fn agents_access(grants: &Grants, hub: &Weak<Hub>, at: &At) -> AgentsAccess {
         allow: Arc::new(allow),
         start: Arc::new(start),
     }
+}
+
+/// The folder `path` names, checked on disk, in one spelling per folder
+/// (`repo/.`, `repo/` or `x/../repo` is `repo`): chats are listed by it.
+fn folder_at(path: &Path) -> Result<PathBuf, String> {
+    // The filesystem resolves it: a link or a missing folder before `..`
+    // is what the system says it is.
+    if !path.is_dir() {
+        return Err(format!("no folder {}", path.display()));
+    }
+    // A link's target may be named in bytes that are not UTF-8: threads keep
+    // their folder as text, and one such folder would stop them all being kept.
+    let folder = tidy(path)?;
+    if folder.to_str().is_none() {
+        return Err(format!("folder {} is not named in UTF-8", folder.display()));
+    }
+    Ok(folder)
+}
+
+/// `path` without `.` and `..` parts, naming the same folder as the
+/// filesystem resolves it. Windows takes `..` off the part before it
+/// whatever that part is, and resolves a drive-relative `C:..`. A trailing
+/// separator goes too: `C:\repo\` would be another project key.
+#[cfg(windows)]
+pub(crate) fn tidy(path: &Path) -> Result<PathBuf, String> {
+    let full = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    Ok(full.components().collect())
+}
+
+/// `path` without `.` and `..` parts, naming the same folder as the
+/// filesystem resolves it: `..` after a link is the link's target's parent,
+/// so the part before it is resolved first. A part that cannot be looked
+/// up (the folder changed since it was checked) is an error, not a guess.
+#[cfg(not(windows))]
+pub(crate) fn tidy(path: &Path) -> Result<PathBuf, String> {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => match out.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    let gone =
+                        |at: &Path, e: std::io::Error| format!("no folder {}: {e}", at.display());
+                    let meta = out.symlink_metadata().map_err(|e| gone(&out, e))?;
+                    if meta.is_symlink() {
+                        out = std::fs::canonicalize(&out).map_err(|e| gone(&out, e))?;
+                    }
+                    out.pop();
+                }
+                Some(Component::RootDir) => {}
+                _ => out.push(".."),
+            },
+            part => out.push(part),
+        }
+    }
+    if out.as_os_str().is_empty() {
+        out.push(".");
+    }
+    Ok(out)
 }
 
 /// The folder a background session was started from: its thread's, else
@@ -2846,6 +2904,85 @@ mod tests {
         assert!(grants.allowed(&other, "index"));
         assert!(!grants.allowed(&other, "notify"));
         assert!(!grants.allowed(&other, "history"));
+    }
+
+    #[test]
+    fn a_folder_is_spelled_once_as_the_filesystem_resolves_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        std::fs::create_dir_all(root.join("a").join("repo")).unwrap();
+        std::fs::create_dir_all(root.join("b").join("sub")).unwrap();
+        std::fs::create_dir_all(root.join("b").join("repo")).unwrap();
+        let a = root.join("a");
+        assert_eq!(
+            folder_at(&a.join("repo").join(".")).unwrap(),
+            a.join("repo")
+        );
+        // `repo` joined with an empty `cwd` ends in a separator.
+        let trailing = folder_at(&a.join("repo").join("")).unwrap();
+        assert_eq!(trailing.as_os_str(), a.join("repo").as_os_str());
+        // A missing folder before `..` is no folder (Windows drops it unseen).
+        #[cfg(unix)]
+        assert_eq!(folder_at(&a.join("x").join("..").join("repo")).ok(), None);
+        let up = root.join("b").join("sub").join("..").join("repo");
+        assert_eq!(folder_at(&up).unwrap(), root.join("b").join("repo"));
+        assert!(folder_at(Path::new(".")).unwrap().is_dir());
+    }
+
+    // `a/link/../repo` with `link` -> `b/sub` is `b/repo` on Unix, not `a/repo`.
+    #[cfg(unix)]
+    #[test]
+    fn dot_dot_after_a_link_is_the_link_targets_parent() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(temp.path()).unwrap();
+        for dir in ["a/repo", "b/sub", "b/repo"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        std::os::unix::fs::symlink(root.join("b/sub"), root.join("a/link")).unwrap();
+        let folder = folder_at(&root.join("a/link/../repo")).unwrap();
+        assert_eq!(folder, root.join("b/repo"));
+        assert_eq!(tidy(Path::new(".")).unwrap(), PathBuf::from("."));
+    }
+
+    // A part before `..` that is gone by the time it is resolved (the
+    // folder changed after the check) is an error, not its parent.
+    #[cfg(unix)]
+    #[test]
+    fn a_part_that_cannot_be_looked_up_is_no_folder() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(temp.path()).unwrap();
+        std::fs::create_dir_all(root.join("repo")).unwrap();
+        let refused = tidy(&root.join("gone/../repo")).unwrap_err();
+        assert!(refused.contains("no folder"), "{refused}");
+    }
+
+    // A link whose target is not named in UTF-8 gives no folder.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_folder_resolved_to_a_name_not_in_utf8_is_refused() {
+        use std::os::unix::ffi::OsStrExt;
+        let temp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(temp.path()).unwrap();
+        let odd = root.join(std::ffi::OsStr::from_bytes(b"b\xff"));
+        std::fs::create_dir_all(odd.join("sub")).unwrap();
+        std::fs::create_dir_all(odd.join("repo")).unwrap();
+        std::fs::create_dir_all(root.join("a/repo")).unwrap();
+        std::os::unix::fs::symlink(odd.join("sub"), root.join("a/link")).unwrap();
+        let refused = folder_at(&root.join("a/link/../repo")).unwrap_err();
+        assert!(refused.contains("not named in UTF-8"), "{refused}");
+    }
+
+    // `C:..\repo` is the parent of the drive's own folder, not `C:repo`.
+    #[cfg(windows)]
+    #[test]
+    fn a_drive_relative_dot_dot_is_kept() {
+        let here = std::env::current_dir().unwrap();
+        let Some(std::path::Component::Prefix(drive)) = here.components().next() else {
+            return;
+        };
+        let drive = drive.as_os_str().to_string_lossy().into_owned();
+        let up = tidy(Path::new(&format!("{drive}.."))).unwrap();
+        assert_eq!(up, here.parent().unwrap_or(&here));
     }
 }
 

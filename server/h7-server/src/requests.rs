@@ -43,6 +43,7 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
             session_id,
             chat_id,
             cwd,
+            full,
             ..
         } => {
             let target = Target {
@@ -50,7 +51,7 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
                 chat_id,
                 cwd: PathBuf::from(cwd),
             };
-            if let Err((code, message)) = hub.attach(conn, target, id) {
+            if let Err((code, message)) = hub.attach(conn, target, id, full) {
                 conn.error(Some(id), code, message);
             }
             return Flow::Continue;
@@ -280,7 +281,11 @@ fn backends(hub: &Hub) -> BackendsListResult {
 }
 
 fn chats(hub: &Hub, cwd: String, scope: Scope) -> ChatsListResult {
-    let cwd = PathBuf::from(cwd);
+    // Without a trailing separator or `..`: a thread kept as `C:\repo\`
+    // or `x/../repo` before folders were tidied would look under another
+    // project key. A folder that cannot be resolved is looked up as given.
+    let given = Path::new(&cwd);
+    let cwd = plugins::tidy(given).unwrap_or_else(|_| given.components().collect());
     let scope = match scope {
         Scope::Here => CoreScope::Here(cwd),
         Scope::All => CoreScope::All(cwd),
