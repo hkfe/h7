@@ -40,6 +40,15 @@ class MarkdownTest(unittest.TestCase):
         # One line (a command) is marked to wrap rather than scroll.
         self.assertEqual(out, '<pre class="one"><code class="lang-toml">a = &quot;&lt;b&gt;&quot;  # **not bold**</code></pre>')
 
+    def test_a_commands_block_is_a_list_of_commands(self):
+        out = self.html("```commands\nh7 stop     stop the <server>\nh7 --resume <id>   continue it\nh7\n```")
+        self.assertEqual(
+            out,
+            '<dl class="commands"><div><dt><code>h7 stop</code></dt><dd>stop the &lt;server&gt;</dd></div>'
+            '<div><dt><code>h7 --resume &lt;id&gt;</code></dt><dd>continue it</dd></div>'
+            "<div><dt><code>h7</code></dt><dd></dd></div></dl>",
+        )
+
     def test_lists(self):
         self.assertEqual(self.html("- a\n- b\n  more"), "<ul><li>a</li><li>b more</li></ul>")
         self.assertEqual(self.html("1. a\n2. b"), "<ol><li>a</li><li>b</li></ol>")
@@ -161,9 +170,17 @@ class SiteTest(unittest.TestCase):
 
     def test_a_guide_page_shows_screenshots(self):
         text = (self.out / "guide" / "first-thread.html").read_text(encoding="utf-8")
-        self.assertEqual(text.count('<figure class="shot scroll">'), 3)
-        self.assertIn('<source srcset="/img/shots/approval.webp" type="image/webp">', text)
-        self.assertRegex(text, r'<img src="/img/shots/threads.png" alt="[^"]+" width="1284" height="140"')
+        self.assertEqual(text.count('<figure class="shot">'), 3)
+        self.assertNotIn("scroll", text)
+        # The landing's frames, with a narrower one of their own for phones.
+        self.assertIn('<source srcset="/img/landing/approval.webp" type="image/webp">', text)
+        self.assertIn(
+            '<source media="(max-width: 719px)" srcset="/img/landing/chat-phone.webp" type="image/webp" width="528" height="936">',
+            text,
+        )
+        self.assertRegex(text, r'<img src="/img/landing/threads.png" alt="[^"]+" width="1176" height="138"')
+        self.assertNotIn("Fake answer", text)
+        self.assertIn('<dl class="commands">', text)
 
     def test_the_plugin_api_pages(self):
         api = self.sections[1]

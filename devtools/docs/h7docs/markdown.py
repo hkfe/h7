@@ -2,7 +2,9 @@
 (Python 3.9).
 
 Blocks: ATX headings (# to ####, each with an id), paragraphs, fenced code
-blocks (``` with an optional language) and indented ones (four spaces,
+blocks (``` with an optional language; ```commands is a list of commands,
+one per line, each followed by two or more spaces and what it does, and
+becomes a `dl class="commands"`) and indented ones (four spaces,
 after a blank line), unordered (- or *) and ordered (1.) lists one level
 deep, block quotes, pipe tables and rules (---). A line that is only an
 HTML comment is dropped.
@@ -16,13 +18,33 @@ inject markup. Unknown constructs come out as plain paragraphs.
 
 import html
 import re
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, NamedTuple, Optional, Tuple
+
+
+class Picture(NamedTuple):
+    """One drawing of a screenshot: its URL, size and WebP URL (or "")."""
+
+    url: str
+    width: int
+    height: int
+    webp: str = ""
+
+
+class Image(NamedTuple):
+    """A screenshot, and the narrower frame phones get instead, if any."""
+
+    wide: Picture
+    phone: Optional[Picture] = None
+
 
 #: Rewrites a link target (another guide page, say); identity by default.
 LinkFn = Callable[[str], str]
-#: Resolves an image's path to (URL, width, height, WebP URL or ""), or
-#: None to drop it.
-ImageFn = Callable[[str], Optional[Tuple[str, int, int, str]]]
+#: Resolves an image's path to an Image, or None to drop it.
+ImageFn = Callable[[str], Optional[Image]]
+
+#: Below this width a page shows a screenshot's phone frame (style.css,
+#: docs/design/site.md "Screenshots").
+PHONE = "(max-width: 719px)"
 
 _HEADING = re.compile(r"^(#{1,4})\s+(.+?)\s*#*\s*$")
 _FENCE = re.compile(r"^```\s*([\w+-]*)\s*$")
@@ -113,22 +135,46 @@ def _cells(row: str) -> List[str]:
 
 
 def figure(alt: str, src: str, caption: str, image: Optional[ImageFn], link: Optional[LinkFn] = None) -> str:
-    """A screenshot: the image (a link to its full size) and its caption."""
+    """A screenshot: the image (a link to its full size), the phone frame in
+    its place on narrow screens, and its caption."""
     found = image(src) if image is not None else None
     if found is None:
         return ""
-    url, width, height, webp = found
-    u = html.escape(url, quote=True)
+    esc = lambda v: html.escape(str(v), quote=True)  # noqa: E731
+    wide, phone = found
+    sources = []
+    if phone is not None:
+        size = f'width="{phone.width}" height="{phone.height}"'
+        if phone.webp:
+            sources.append(f'<source media="{PHONE}" srcset="{esc(phone.webp)}" type="image/webp" {size}>')
+        sources.append(f'<source media="{PHONE}" srcset="{esc(phone.url)}" {size}>')
+    if wide.webp:
+        sources.append(f'<source srcset="{esc(wide.webp)}" type="image/webp">')
     img = (
-        f'<img src="{u}" alt="{html.escape(alt, quote=True)}" '
-        f'width="{width}" height="{height}" loading="lazy" decoding="async">'
+        f'<img src="{esc(wide.url)}" alt="{esc(alt)}" '
+        f'width="{wide.width}" height="{wide.height}" loading="lazy" decoding="async">'
     )
-    if webp:
-        img = f'<picture><source srcset="{html.escape(webp, quote=True)}" type="image/webp">{img}</picture>'
-    img = f'<a href="{u}">{img}</a>'
+    if sources:
+        img = "<picture>" + "".join(sources) + img + "</picture>"
+    img = f'<a href="{esc(wide.url)}">{img}</a>'
     cap = f"<figcaption>{inline(caption, link)}</figcaption>" if caption else ""
-    # .scroll: on a phone the frame keeps a readable width and scrolls sideways.
-    return f'<figure class="shot scroll">{img}{cap}</figure>'
+    return f'<figure class="shot">{img}{cap}</figure>'
+
+
+_COMMAND = re.compile(r"^(\S.*?)(?:\s{2,}(.*))?$")
+
+
+def commands(body: List[str]) -> str:
+    """A ```commands block: each command beside what it does (stacked on a
+    phone), so a long description wraps instead of running off the block."""
+    rows = []
+    for line in body:
+        m = _COMMAND.match(line.strip())
+        if not m:
+            continue
+        cmd, what = m.group(1), m.group(2) or ""
+        rows.append(f"<div><dt><code>{html.escape(cmd)}</code></dt><dd>{html.escape(what)}</dd></div>")
+    return '<dl class="commands">' + "".join(rows) + "</dl>"
 
 
 def render(
@@ -160,6 +206,9 @@ def render(
                 body.append(lines[i])
                 i += 1
             i += 1  # the closing fence (or the end)
+            if lang == "commands":
+                out.append(commands(body))
+                continue
             cls = f' class="lang-{html.escape(lang, quote=True)}"' if lang else ""
             # One line (a command): it wraps instead of scrolling.
             pre = '<pre class="one">' if len(body) == 1 else "<pre>"

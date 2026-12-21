@@ -78,11 +78,16 @@ def image_size(path: Path):
     raise ValueError("not a PNG, or an SVG with a width and a height")
 
 
+#: Where the site keeps optimised screenshots, by URL folder.
+SHOTS = ("landing", "shots")
+
+
 def image_for(page: Page, assets: Dict[str, Path], root: Path = ROOT):
     """Resolves `![alt](path)` in a page: a PNG or SVG under docs/images.
     It is served from /docs/images/ (write_site copies the files in
-    `assets`), unless site/img/shots has the same PNG: then from there,
-    with its WebP (docs/design/site.md, "Screenshots")."""
+    `assets`), unless site/img/landing or site/img/shots has the same PNG:
+    then from there, with its WebP, and with `<name>-phone.png` (and its
+    WebP) for phones if there is one (docs/design/site.md, "Screenshots")."""
 
     def resolve(src: str):
         images = (root / "docs" / "images").resolve()
@@ -94,15 +99,30 @@ def image_for(page: Page, assets: Dict[str, Path], root: Path = ROOT):
         if rel is None or not target.is_file() or target.suffix.lower() not in (".png", ".svg"):
             raise DocsError(page.source, 1, f"an image is a .png or .svg file under docs/images, not {src!r}")
         width, height = image_size(target)
-        shots = root / "site" / "img" / "shots"
-        png = shots / target.name
-        if png.is_file() and png.read_bytes() == target.read_bytes():
-            webp = shots / (target.stem + ".webp")
-            return f"/img/shots/{png.name}", width, height, (f"/img/shots/{webp.name}" if webp.is_file() else "")
+        for name in SHOTS:
+            folder = root / "site" / "img" / name
+            png = folder / target.name
+            if png.is_file() and png.read_bytes() == target.read_bytes():
+                return markdown.Image(_picture(folder, name, target.stem, width, height),
+                                      _phone(folder, name, target.stem))
         assets[rel] = target
-        return f"/docs/images/{rel}", width, height, ""
+        return markdown.Image(markdown.Picture(f"/docs/images/{rel}", width, height))
 
     return resolve
+
+
+def _picture(folder: Path, name: str, stem: str, width: int, height: int) -> "markdown.Picture":
+    webp = folder / f"{stem}.webp"
+    return markdown.Picture(f"/img/{name}/{stem}.png", width, height,
+                            f"/img/{name}/{webp.name}" if webp.is_file() else "")
+
+
+def _phone(folder: Path, name: str, stem: str):
+    png = folder / f"{stem}-phone.png"
+    if not png.is_file():
+        return None
+    width, height = image_size(png)
+    return _picture(folder, name, f"{stem}-phone", width, height)
 
 
 def page_body(page: Page, by_source: Dict[Path, Page], assets: Optional[Dict[str, Path]] = None) -> str:

@@ -85,10 +85,35 @@
 .code .copy:hover { color: var(--t0); border-color: var(--accent-dim); }
 .code .copy[data-done] { color: var(--ok); }
 
-/* Screenshots in a guide page: the frame links to its full size. */
+/* Commands and what they do (```commands in the Markdown): the command,
+   then what it does beside it, or under it on a phone; the descriptions
+   wrap instead of running off a code block. Same pattern as the
+   landing's .commands; the columns line up across a list (subgrid). */
+.prose .commands {
+  margin-top: var(--s4); border-top: 1px solid var(--hair); font-size: var(--fs-sm);
+  display: grid; grid-template-columns: max-content minmax(0, 1fr); column-gap: var(--s5);
+}
+.prose .commands > div {
+  grid-column: 1 / -1; display: grid; grid-template-columns: subgrid;
+  padding: var(--s2) 0; border-bottom: 1px solid var(--hair);
+}
+.prose .commands dt code { color: var(--t0); background: none; padding: 0; white-space: nowrap; }
+.prose .commands dd { margin: 0; color: var(--t1); }
+
+/* Screenshots in a guide page: the frame links to its full size. Phones
+   get a narrower frame of their own (<source media>, markdown.py). */
 .prose .shot { margin-top: var(--s5); margin-bottom: var(--s2); }
 .prose .shot a { display: block; }
 .prose .shot a:hover img { border-color: var(--t4); }
+
+@media (max-width: 719px) {
+  .prose .commands { grid-template-columns: minmax(0, 1fr); }
+  .prose .commands dt code { white-space: pre-wrap; overflow-wrap: anywhere; }
+  /* Under the 27px title, sections step down: 21px, then 17px. */
+  .docs-main h2 { font-size: var(--fs-md); }
+  .docs-main :is(h3, h4) { font-size: var(--fs-base); }
+  .prose pre { font-size: var(--fs-xs); padding-left: var(--s4); }
+}
 
 /* The API reference (h7docs/reference.py): an entry is a small heading,
    its signature as plain text, its description; a table type its fields. */
@@ -198,6 +223,10 @@
 
 @media (min-width: 1240px) {
   .docs-layout { grid-template-columns: 200px minmax(0, 1fr) 220px; }
+  /* A frame spans the page's column and the contents column, so the TUI's
+     text stays readable; it passes over the contents as you scroll. The
+     caption keeps to the measure. */
+  .prose .shot { position: relative; z-index: 1; width: calc(100% + var(--s7) + 220px); }
   .toc-inline { display: none; }
   .toc {
     display: block; grid-column: 3; grid-row: 1; align-self: start;

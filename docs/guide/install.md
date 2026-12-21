@@ -32,7 +32,7 @@ Prebuilt archives for Windows (x86-64 and Arm64), Linux (x86-64 and Arm64, glibc
 
 The first `h7 update` moves H7 into `~/.h7`: run it from the unpacked folder, then use `~/.h7/bin` from then on.
 
-```
+```commands
 h7 update --check    is there a newer release?
 h7 update --path     install it into ~/.h7 and put ~/.h7/bin on your PATH
 ```
