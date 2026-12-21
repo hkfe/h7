@@ -68,6 +68,23 @@ pub fn run() -> io::Result<()> {
                         }}),
                     )?;
                     pending = Some(turn);
+                } else if let Some(paths) = text.strip_prefix("patch:") {
+                    // `patch:["/a/b.rs", ...]`: a file change of those
+                    // paths that asks to be approved.
+                    let paths: Vec<String> = serde_json::from_str(paths)?;
+                    let changes: Vec<Value> = (paths.iter())
+                        .map(|path| json!({"path":path, "kind":{"type":"add"}, "diff":"new\n"}))
+                        .collect();
+                    emit(json!({"method":"item/started", "params":{
+                        "threadId":"fake-codex-thread", "turnId":turn,
+                        "item":{"id":"patch", "type":"fileChange", "status":"inProgress", "changes":changes}
+                    }}))?;
+                    emit(
+                        json!({"id":900, "method":"item/fileChange/requestApproval", "params":{
+                            "threadId":"fake-codex-thread", "turnId":turn, "itemId":"patch"
+                        }}),
+                    )?;
+                    pending = Some(turn);
                 } else {
                     completed(&turn, &format!("Codex echo: {text}"))?;
                 }

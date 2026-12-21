@@ -464,3 +464,93 @@ fn caps_of_configured_backends() {
     .unwrap();
     assert!(!core.backend_caps("stub").unwrap().resume);
 }
+
+/// A session on `fake` that keeps rules in a home of its own, with an
+/// approval for `tool` open as `r1`.
+fn asking(
+    fake: &FakeBackend,
+    home: &std::path::Path,
+    tool: &str,
+    input: serde_json::Value,
+) -> (Session, h7_backend::fake::Handle) {
+    let session = on(fake, None).with_trust(home.join("h7"), home.join("claude"));
+    let events = session.subscribe();
+    session.send("go").unwrap();
+    let handle = fake.handles()[0].clone();
+    handle.emit(Event::ApprovalNeeded {
+        request_id: "r1".into(),
+        tool: tool.into(),
+        input,
+        tool_use_id: None,
+    });
+    until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    (session, handle)
+}
+
+#[test]
+fn a_codex_patch_is_offered_for_its_folder_but_never_everywhere() {
+    use crate::gate::RuleScope;
+    let home = tempfile::tempdir().unwrap();
+    let src = home.path().join("p").join("src");
+    let input = json!({"changes": [
+        {"path": src.join("a.rs"), "kind": {"type": "add"}, "diff": ""},
+        {"path": src.join("x").join("b.rs"), "kind": {"type": "add"}, "diff": ""},
+    ]});
+    let fake = FakeBackend::new("fake");
+    let (session, _) = asking(&fake, home.path(), "Patch", input);
+    // No hooks: the offer is core's.
+    assert_eq!(session.offer("r1"), None);
+    assert_eq!(
+        session.offer_scopes("r1"),
+        [RuleScope::Session, RuleScope::Folder]
+    );
+    assert!(session.approve_always_in("r1", RuleScope::Global).is_err());
+    assert!(!home.path().join("h7").join("rules.json").exists());
+    session.approve_always_in("r1", RuleScope::Folder).unwrap();
+    let kept = crate::home::read_rules(&home.path().join("h7")).unwrap();
+    assert_eq!(
+        kept.folders.values().flatten().collect::<Vec<_>>(),
+        [&crate::Rule::Files {
+            tool: "Patch".into(),
+            dir: src,
+        }]
+    );
+    assert!(kept.global.is_empty());
+}
+
+#[test]
+fn a_codex_patch_of_a_protected_file_or_a_permission_request_offers_nothing() {
+    use crate::gate::RuleScope;
+    let home = tempfile::tempdir().unwrap();
+    let src = home.path().join("p");
+    let patch = json!({"changes": [
+        {"path": src.join("a.rs"), "kind": {"type": "add"}, "diff": ""},
+        {"path": src.join(".git").join("config"), "kind": {"type": "update"}, "diff": ""},
+    ]});
+    let permissions = json!({"permissions": {"network": {"enabled": true}}});
+    for (tool, input) in [("Patch", patch), ("Permissions", permissions)] {
+        let fake = FakeBackend::new("fake");
+        let (session, handle) = asking(&fake, home.path(), tool, input);
+        assert!(session.offer_scopes("r1").is_empty(), "{tool}");
+        assert!(
+            session.approve_always_in("r1", RuleScope::Folder).is_err(),
+            "{tool}"
+        );
+        // "Always" with no rule to keep allows this one request.
+        session.approve_always("r1").unwrap();
+        assert_eq!(
+            handle.calls().last(),
+            Some(&Call::Approve {
+                request_id: "r1".into(),
+                approval: Approval::Allow,
+                then_mode: None,
+            }),
+            "{tool}"
+        );
+        assert!(session.rules().is_empty(), "{tool}");
+        assert!(
+            !home.path().join("h7").join("rules.json").exists(),
+            "{tool}"
+        );
+    }
+}
