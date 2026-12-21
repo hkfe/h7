@@ -38,8 +38,9 @@ libc = "0.2"
 [features]
 default = ["discord"]
 # Discord Rich Presence (h7-discord). Without it the server never looks
-# for Discord, and plugins' `h7.presence` shows nothing.
-discord = ["dep:h7-discord", "h7-lua/discord"]
+# for Discord, and plugins' `h7.presence` shows nothing (the "off"
+# provider in presence.rs).
+discord = ["dep:h7-discord"]
 # Chaos test hooks (h7_core::testkit): faults, a fixed clock, seeded
 # plugins. Never in a release build; `--version` says `+testkit`.
 testkit = ["h7-core/testkit", "h7-lua/testkit"]

@@ -39,7 +39,7 @@ use crate::conn::Conn;
 use crate::hub::Hub;
 use crate::log;
 use crate::net::{self, Net};
-use crate::presence::Presence;
+use crate::presence::PresenceProvider;
 
 const BUILTIN: &str = include_str!("builtin.luau");
 
@@ -1147,7 +1147,7 @@ impl Plugins {
     pub fn start(
         hub: Weak<Hub>,
         core: Arc<Core>,
-        presence: Arc<Presence>,
+        presence: Arc<dyn PresenceProvider>,
         store: StoreBook,
     ) -> Plugins {
         let (jobs, queue) = mpsc::channel();
@@ -1526,7 +1526,7 @@ struct FolderRuntime {
 struct Host {
     hub: Weak<Hub>,
     core: Arc<Core>,
-    presence: Arc<Presence>,
+    presence: Arc<dyn PresenceProvider>,
     /// For answers that come back later (model calls).
     jobs: Sender<Job>,
     /// The built-in script and `<home>/scripts`, for every thread.
@@ -1577,7 +1577,7 @@ impl Host {
     fn new(
         hub: Weak<Hub>,
         core: Arc<Core>,
-        presence: Arc<Presence>,
+        presence: Arc<dyn PresenceProvider>,
         jobs: Sender<Job>,
         wanted: Arc<Wanted>,
         store: StoreBook,
@@ -2933,7 +2933,12 @@ impl Host {
 /// an edit kept in memory for lack of room counts); `None` while the file
 /// cannot be read or parsed (being saved, a typo).
 fn disabled_plugins(core: &Core) -> Option<Vec<String>> {
-    let listed = h7_core::config::get(core.h7_home(), &["plugins", "disabled"]).ok()?;
+    disabled_in(core.h7_home())
+}
+
+/// [`disabled_plugins`] for the H7 home `home`.
+pub(crate) fn disabled_in(home: &Path) -> Option<Vec<String>> {
+    let listed = h7_core::config::get(home, &["plugins", "disabled"]).ok()?;
     let listed = listed.as_ref().and_then(|d| d.as_array());
     Some(
         listed

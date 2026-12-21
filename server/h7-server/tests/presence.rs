@@ -81,8 +81,9 @@ fn fake_discord(test: &str) -> (PathBuf, Log) {
     (at, log)
 }
 
-/// Only the test's plugin, and the test's app id.
-const QUIET: &str = "[plugins]\ndisabled = [\"motion\", \"themes\", \"status\", \"agents\", \"thinking\", \"git\", \"chats\", \"models\", \"working\", \"saver\", \"autotitle\", \"approvals\", \"fork\", \"search\", \"groups\", \"notifications\"]\n\n[discord]\nclient_id = \"999\"\n";
+/// Only the test's plugin. The old `[discord] client_id` is not read: the
+/// app id is the plugin's.
+const QUIET: &str = "[plugins]\ndisabled = [\"motion\", \"themes\", \"status\", \"agents\", \"thinking\", \"git\", \"chats\", \"models\", \"working\", \"saver\", \"autotitle\", \"approvals\", \"fork\", \"search\", \"groups\", \"notifications\"]\n\n[discord]\nclient_id = \"111\"\n";
 
 async fn until(what: &str, done: impl Fn() -> bool) {
     let start = Instant::now();
@@ -117,7 +118,7 @@ async fn a_plugin_shows_an_activity_once_the_user_lets_it_and_it_clears_at_exit(
         scripts.join("shower.luau"),
         r#"--! permissions: presence
            h7.command("show", "Show", function(args, ctx)
-             h7.presence.set({ details = args, state = "Working", large_image = "h7" })
+             h7.presence.set({ details = args, state = "Working", large_image = "h7", app_id = "999" })
            end)"#,
     )
     .unwrap();
@@ -165,9 +166,13 @@ async fn plugins_hear_windows_come_and_go_and_the_card_follows() {
     let server = Server::start_with(&[("H7_DISCORD_IPC", &at.to_string_lossy())]);
     let config = server.home.join("config.toml");
     let text = fs::read_to_string(&config).unwrap();
+    // Neither the old `[discord]` id (in QUIET) nor the discord plugin's
+    // setting is read for a plugin that passes no app id.
     fs::write(
         &config,
-        format!("{text}{QUIET}\n[plugins.allowed]\nwatcher = [\"presence\"]\n"),
+        format!(
+            "{text}{QUIET}\n[plugins.allowed]\nwatcher = [\"presence\"]\n\n[plugins.discord]\nclient_id = \"222\"\n"
+        ),
     )
     .unwrap();
     let scripts = server.home.join("scripts");
@@ -201,6 +206,12 @@ async fn plugins_hear_windows_come_and_go_and_the_card_follows() {
     let id = opened["session"]["session_id"].clone();
     assert!(opened["session"]["since_ms"].is_u64(), "{opened}");
     until("the card", || activities(&log).len() == 1).await;
+    // H7's own app: h7_discord::DEFAULT_CLIENT_ID.
+    let first = log.lock().unwrap()[0].clone();
+    assert_eq!(
+        first,
+        (0, json!({"v": 1, "client_id": "1582945260609474593"}))
+    );
     assert_eq!(
         activities(&log)[0],
         json!({"details": "attached", "state": "timed"})

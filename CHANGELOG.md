@@ -24,6 +24,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `/claude:usage` is already another command's name, Claude's row is
   picked to run, as before. A shadowed row that cannot be reached is no
   longer picked. (#684)
+- **Discord: the plugin passes your app id.** H7 no longer reads
+  `[plugins.discord] client_id` itself; the `discord` plugin 0.3.1 passes
+  it with each update. With an older `discord` plugin, a custom
+  `client_id` shows as the `h7.dev` app until you run
+  `h7 plugin update discord`; `/plugin info discord` and `server.log` say
+  so.
 - **Homebrew and Scoop install from hkfe/h7.** The formula is
   `HomebrewFormula/h7.rb` and the Scoop manifest
   `packaging/scoop/h7.json`, next to the winget manifests in

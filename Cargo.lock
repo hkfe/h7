@@ -500,7 +500,6 @@ name = "h7-lua"
 version = "0.4.0"
 dependencies = [
  "h7-core",
- "h7-discord",
  "h7-manifest",
  "h7-protocol",
  "mlua",
