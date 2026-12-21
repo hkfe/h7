@@ -48,6 +48,7 @@ mod plugins;
 mod presence;
 mod requests;
 mod seed;
+mod services;
 mod store_writer;
 mod tap;
 mod toolchain;

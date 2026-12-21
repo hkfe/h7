@@ -1,0 +1,101 @@
+//! The plugin services of API v2 that h7-server hosts (design spec 5).
+//!
+//! Each file is one service's host: what H7 does behind its methods, with
+//! its scope and parameter checks. So far the capability set of task
+//! M4.3: [`net`], [`exec`], [`fs`] and [`secrets`].
+//!
+//! Every method takes the calling plugin's [`Caller`] and its declared
+//! parameters, and returns `Err(H7Error)` for a failure. The Luau glue
+//! decides how a failure shows: `h7/scope_denied` and `h7/bad_argument`
+//! are thrown, the rest are error values.
+//!
+//! Stand-ins until their tasks land: [`Caller`] holds what h7-api's
+//! `Grant` will (M1.4), and [`Thread`] what the hub knows of each open
+//! thread, its folder and its environment (R6).
+
+// Wired to the generated host traits once h7-api lands (M1.4).
+#![allow(dead_code)]
+
+pub mod exec;
+pub mod fs;
+pub mod net;
+pub mod secrets;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use h7_lua::error::H7Error;
+
+/// A method needs a scope or parameter the manifest did not declare.
+pub const SCOPE_DENIED: &str = "h7/scope_denied";
+/// A wrong argument.
+pub const BAD_ARGUMENT: &str = "h7/bad_argument";
+/// Too many calls at once.
+pub const TOO_MANY: &str = "h7/too_many";
+/// The service cannot work here.
+pub const UNAVAILABLE: &str = "h7/unavailable";
+
+/// The plugin calling a method.
+#[derive(Debug, Clone, Default)]
+pub struct Caller {
+    /// Its name: `discord`.
+    pub plugin: String,
+    /// The folder of the thread the call is for, if any.
+    pub thread: Option<PathBuf>,
+    /// A project folder's plugin: it gets no secrets.
+    pub folder_view: bool,
+}
+
+impl Caller {
+    pub fn new(plugin: impl Into<String>) -> Caller {
+        Caller {
+            plugin: plugin.into(),
+            ..Caller::default()
+        }
+    }
+}
+
+/// One open thread, as the services see it.
+#[derive(Debug, Clone, Default)]
+pub struct Thread {
+    pub folder: PathBuf,
+    /// The variables it keeps from the shell that opened it (R6).
+    pub env: Vec<(String, String)>,
+}
+
+/// Every open thread, asked at each call.
+pub type Threads = Arc<dyn Fn() -> Vec<Thread> + Send + Sync>;
+
+/// An error value with a v2 code.
+pub fn error(code: &str, message: impl Into<String>) -> H7Error {
+    H7Error {
+        code: code.to_string(),
+        message: message.into(),
+        retry: None,
+        after_ms: None,
+        details: None,
+    }
+}
+
+/// An `h7/bad_argument`.
+pub fn bad_argument(message: impl Into<String>) -> H7Error {
+    error(BAD_ARGUMENT, message)
+}
+
+/// A time limit in milliseconds as Luau gives it: the default when
+/// absent, at most `max`; a value that is not a positive number is wrong.
+pub fn time_limit(
+    ms: Option<f64>,
+    default: std::time::Duration,
+    max: std::time::Duration,
+) -> Result<std::time::Duration, H7Error> {
+    let Some(ms) = ms else {
+        return Ok(default);
+    };
+    if !ms.is_finite() || ms <= 0.0 {
+        return Err(bad_argument(format!(
+            "TimeoutMs is a number of milliseconds above 0, not {ms}"
+        )));
+    }
+    Ok(std::time::Duration::from_secs_f64(ms / 1000.0).min(max))
+}
