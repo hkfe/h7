@@ -184,6 +184,8 @@ fn scheduler(lua: &Lua) -> mlua::Result<Rc<Scheduler>> {
 #[derive(Clone)]
 pub struct Signal {
     state: Rc<SignalState>,
+    /// The scheduler of the VM it was made in.
+    scheduler: Weak<Scheduler>,
 }
 
 impl Signal {
@@ -194,7 +196,23 @@ impl Signal {
         let mut signals = scheduler.signals.borrow_mut();
         signals.retain(|s| s.strong_count() > 0);
         signals.push(Rc::downgrade(&state));
-        Ok(Signal { state })
+        Ok(Signal {
+            state,
+            scheduler: Rc::downgrade(&scheduler),
+        })
+    }
+
+    /// The scheduler of the signal's VM if `lua` is that VM; `None` when
+    /// that VM is gone. A signal used with another VM is an error, since
+    /// its handlers belong to its own VM.
+    fn own(&self, lua: &Lua) -> mlua::Result<Option<Rc<Scheduler>>> {
+        let Some(own) = self.scheduler.upgrade() else {
+            return Ok(None);
+        };
+        if !Rc::ptr_eq(&own, &scheduler(lua)?) {
+            return Err(mlua::Error::runtime("this signal belongs to another VM"));
+        }
+        Ok(Some(own))
     }
 
     /// The VM's signal called `name` (`"Sessions.ToolCalled"`), made the
@@ -213,8 +231,12 @@ impl Signal {
 
     /// Queues the handlers connected now, and the tasks waiting now, with
     /// `args`. Nothing runs until [`Vm::deliver`](super::Vm::deliver).
+    /// Once its VM is unloaded or gone, firing does nothing; firing it in
+    /// another VM is an error.
     pub fn fire(&self, lua: &Lua, args: impl IntoLuaMulti) -> mlua::Result<()> {
-        let scheduler = scheduler(lua)?;
+        let Some(scheduler) = self.own(lua)? else {
+            return Ok(());
+        };
         if scheduler.closed.get() {
             return Ok(());
         }
@@ -255,7 +277,7 @@ impl Signal {
             fired: Cell::new(false),
         });
         // After unload a connection is born disconnected.
-        if !scheduler(lua)?.closed.get() {
+        if self.own(lua)?.is_some_and(|s| !s.closed.get()) {
             conn.connected.set(true);
             self.state.conns.borrow_mut().push(Rc::clone(&conn));
         }
@@ -329,14 +351,19 @@ pub(crate) fn step(lua: &Lua) -> mlua::Result<bool> {
         }
         Delivery::Resume(task, park, args) => {
             // Skip it unless it is still parked for this firing: the
-            // plugin may have resumed or closed it since.
+            // plugin may have resumed or closed it since. A closed task
+            // leaves its park here too.
             let ptr = task.to_pointer();
-            if scheduler.parked.borrow().get(&ptr) != Some(&park)
-                || task.status() != ThreadStatus::Resumable
             {
+                let mut parked = scheduler.parked.borrow_mut();
+                if parked.get(&ptr) != Some(&park) {
+                    return Ok(true);
+                }
+                parked.remove(&ptr);
+            }
+            if task.status() != ThreadStatus::Resumable {
                 return Ok(true);
             }
-            scheduler.parked.borrow_mut().remove(&ptr);
             (task, true, args)
         }
     };
@@ -380,6 +407,12 @@ fn park(scheduler: &Scheduler, task: &Thread, out: &MultiValue) -> bool {
     waiters.retain(|(t, p)| parked.get(&t.to_pointer()) == Some(p));
     waiters.push((task.clone(), park));
     true
+}
+
+/// How many tasks are parked.
+#[cfg(test)]
+fn parked(lua: &Lua) -> usize {
+    scheduler(lua).map_or(0, |s| s.parked.borrow().len())
 }
 
 /// Runs queued task slices, and the ones they queue, until none is left,
@@ -452,6 +485,37 @@ mod tests {
         a.fire(&lua, ()).unwrap();
         assert_eq!(pending(&lua), 1);
         assert_eq!(a.connections(), 0);
+    }
+
+    #[test]
+    fn a_closed_waiting_task_leaves_no_park_behind() {
+        let lua = lua();
+        let a = Signal::new(&lua).unwrap();
+        let b = Signal::new(&lua).unwrap();
+        lua.globals().set("a", a.clone()).unwrap();
+        lua.globals().set("b", b.clone()).unwrap();
+        lua.load("a:Connect(function() task = coroutine.running() b:Wait() end)")
+            .exec()
+            .unwrap();
+        a.fire(&lua, ()).unwrap();
+        assert!(step(&lua).unwrap());
+        assert_eq!(parked(&lua), 1);
+        lua.load("coroutine.close(task)").exec().unwrap();
+        b.fire(&lua, ()).unwrap();
+        assert!(step(&lua).unwrap());
+        assert_eq!(parked(&lua), 0);
+    }
+
+    #[test]
+    fn a_signal_works_only_in_its_own_vm() {
+        let one = lua();
+        let other = lua();
+        let a = Signal::new(&one).unwrap();
+        assert!(a.fire(&other, ()).is_err());
+        drop(one);
+        // Its VM is gone: firing does nothing.
+        a.fire(&other, ()).unwrap();
+        assert_eq!(pending(&other), 0);
     }
 
     #[test]

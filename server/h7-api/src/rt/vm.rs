@@ -249,8 +249,11 @@ impl Vm {
             (Ok(Err(err)), None) => Fault::Error(err.to_string()),
             (Ok(Ok(value)), None) => return Ok(value),
         };
-        if matches!(fault, Fault::OutOfMemory | Fault::Panic(_)) {
-            self.lua = None;
+        if matches!(fault, Fault::OutOfMemory | Fault::Panic(_))
+            && let Some(lua) = self.lua.take()
+        {
+            // The host may still hold its signals: drop their connections.
+            signal::unload(&lua);
         }
         Err(fault)
     }

@@ -376,6 +376,31 @@ fn dropping_the_vm_drops_its_connections() {
     assert_eq!(held.connections(), 0);
 }
 
+#[test]
+fn a_vm_killed_by_out_of_memory_drops_its_connections() {
+    let mut vm = vm();
+    hosted(&mut vm);
+    exec(&mut vm, r#"signal("A"):Connect(function() end)"#).unwrap();
+    let held: Signal = vm.run(Entry::Call, |lua| Signal::named(lua, "A")).unwrap();
+    let fault = exec(
+        &mut vm,
+        "local t = {} for i = 1, 1e9 do t[i] = string.rep('x', 1024) .. i end",
+    )
+    .unwrap_err();
+    assert_eq!(fault, Fault::OutOfMemory);
+    assert_eq!(held.connections(), 0);
+
+    // The VM loaded again: the old signal's VM is gone, so firing it
+    // there queues nothing.
+    let mut fresh = self::vm();
+    hosted(&mut fresh);
+    exec(&mut fresh, r#"signal("A"):Connect(function() end)"#).unwrap();
+    fresh.run(Entry::Call, |lua| held.fire(lua, ())).unwrap();
+    assert_eq!(fresh.pending(), 0);
+    assert!(fresh.deliver().is_empty());
+    assert!(fresh.alive());
+}
+
 /// describe, it and expect, enough for the spec: failures are collected
 /// in `failures`, and `ran` counts the `it` blocks.
 const HARNESS: &str = r#"
