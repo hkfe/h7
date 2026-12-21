@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use h7_api::rt::exports::COPY_DEPTH;
 use h7_api::rt::{Budgets, Entry, Exports, Fault, MAX_NESTING, Pool, Signal, VmConfig, VmHandle};
 use mlua::MultiValue;
 use semver::{Version, VersionReq};
@@ -110,6 +111,8 @@ fn pair(world: &mut World) -> (VmHandle, VmHandle) {
             Give = function() return function() end end,
             Slow = function() signal("Release"):Wait() return "late" end,
             Spin = function() while true do end end,
+            Hold = function() held = h7.Root:Inner() held:Value(0).Changed:Wait() end,
+            Drop = function() held:Destroy() end,
         })
         "#,
     )
@@ -219,6 +222,58 @@ fn functions_and_tables_that_hold_themselves_are_refused() {
 }
 
 #[test]
+fn arguments_that_are_not_json_data_are_refused() {
+    let mut world = World::new();
+    let (p, c) = pair(&mut world);
+    exec(
+        &c,
+        r#"
+        function nest(n) local t = {} for _ = 2, n do t = { t } end return t end
+        function many(n) local t = {} for i = 1, n do t[i] = i end return t end
+        function sent(arg) local ok, err = pcall(p.Double, arg) return ok, tostring(err) end
+        "#,
+    )
+    .unwrap();
+    let deep = format!("nested more than {COPY_DEPTH} deep");
+    // A list of n values is n + 1 values with the list itself.
+    let refused = [
+        (format!("nest({})", COPY_DEPTH + 1), deep.as_str()),
+        ("{ 1, nil, 3 }".to_string(), "a list with holes"),
+        ("{ 1, x = 2 }".to_string(), "both list items and named keys"),
+        ("many(65536)".to_string(), "too many to copy"),
+    ];
+    for (arg, why) in &refused {
+        let (ok, err) = eval::<(bool, String)>(&c, &format!("return sent({arg})"));
+        assert!(
+            !ok && err.contains("h7/bad_argument") && err.contains(why),
+            "{arg}: {err}"
+        );
+    }
+    assert_eq!(eval::<i64>(&p, "return calls"), 0);
+    // Right at the limits, it is sent.
+    for arg in [format!("nest({COPY_DEPTH})"), "many(65535)".to_string()] {
+        let (ok, err) = eval::<(bool, String)>(&c, &format!("return sent({arg})"));
+        assert!(ok, "{arg}: {err}");
+    }
+}
+
+#[test]
+fn a_call_whose_task_is_dropped_while_waiting_fails() {
+    let mut world = World::new();
+    let (_p, c) = pair(&mut world);
+    exec(&c, "p.Hold():Then(function(v, err) dropped = err end)").unwrap();
+    for vm in &world.vms {
+        vm.deliver().recv_timeout(WAIT).unwrap();
+    }
+    assert!(eval::<bool>(&c, "return dropped == nil"));
+    // Destroying what it waits on drops the task, and the call fails.
+    exec(&c, "p.Drop()").unwrap();
+    world.settle(&c, "return dropped ~= nil");
+    assert_eq!(text(&c, "return dropped.code"), "h7/call_failed");
+    assert!(text(&c, "return dropped.message").contains("dropped"));
+}
+
+#[test]
 fn an_error_in_the_provider_fails_the_future() {
     let mut world = World::new();
     let (p, c) = pair(&mut world);
@@ -235,6 +290,12 @@ fn a_call_has_the_call_budget() {
     let mut world = World::new();
     let (p, c) = pair(&mut world);
     exec(&c, "p.Spin():Then(function(v, err) failed = err end)").unwrap();
+    // The overrun counts against the provider, as one in a later slice.
+    let faults = p.deliver().recv_timeout(WAIT).unwrap();
+    assert!(
+        matches!(faults.as_slice(), [Fault::Timeout { .. }]),
+        "{faults:?}"
+    );
     world.settle(&c, "return failed ~= nil");
     assert_eq!(text(&c, "return failed.code"), "h7/call_failed");
     assert!(text(&c, "return failed.message").contains("took longer"));
@@ -434,4 +495,23 @@ fn a_provider_that_goes_away_fails_its_calls() {
     exec(&c, "p.Double(1):Then(function(v, err) after = err end)").unwrap();
     world.settle(&c, "return after ~= nil");
     assert_eq!(text(&c, "return after.code"), "h7/dep_missing");
+}
+
+#[test]
+fn a_provider_reloaded_in_another_version_fails_old_calls() {
+    let mut world = World::new();
+    let (p, c) = pair(&mut world);
+    world.pool.remove(&p);
+    world.exports.remove("p");
+    world.vms.retain(|vm| vm.name() != "p");
+    let p = world.plugin("p", Some("2.0.0"), &[]);
+    exec(
+        &p,
+        "Plugins:Export({ Double = function(n) return n * 2 end })",
+    )
+    .unwrap();
+    // The table from `Get` in 1.2.0 checks the range again on each call.
+    exec(&c, "p.Double(1):Then(function(v, err) after = err end)").unwrap();
+    world.settle(&c, "return after ~= nil");
+    assert_eq!(text(&c, "return after.code"), "h7/dep_version");
 }

@@ -29,7 +29,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::rc::{Rc, Weak};
+use std::rc::Rc;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use mlua::{
@@ -41,7 +41,7 @@ use semver::{Version, VersionReq};
 use super::budget::Entry;
 use super::reactive::{self, CoreValue, ReadValue};
 use super::signal::{self, OnError, Signal};
-use super::vm::Vm;
+use super::vm::{Fault, Vm};
 use super::worker::VmHandle;
 use crate::error::{
     CALL_FAILED, CANCELLED, DEP_MISSING, DEP_VERSION, EXPORT_CYCLE, bad_argument, thrown,
@@ -148,7 +148,7 @@ impl Exports {
             functions: RefCell::default(),
             calls: RefCell::default(),
             next: Cell::new(0),
-            chains: Rc::default(),
+            chains: signal::weak_keys(lua)?,
             await_fn,
             after,
             runner,
@@ -181,10 +181,17 @@ impl Exports {
         Ok(())
     }
 
-    /// Drops `name`'s exports, when it unloads. Its mirrors keep their
-    /// last value.
+    /// Drops `name`'s exports, when it unloads, and its place among the
+    /// watchers of other plugins' values. Its mirrors keep their last
+    /// value in the plugins that hold them.
     pub fn remove(&self, name: &str) {
-        self.lock().remove(name);
+        let mut providers = self.lock();
+        providers.remove(name);
+        for provider in providers.values_mut() {
+            for mirror in provider.values.values_mut() {
+                mirror.watchers.retain(|vm| vm.name() != name);
+            }
+        }
     }
 
     /// The provider's exported value changed: copy it, and bring each
@@ -246,9 +253,10 @@ struct Link {
     /// This VM's calls waiting for a reply, by id.
     calls: RefCell<HashMap<u64, Rc<FutureState>>>,
     next: Cell<u64>,
-    /// The plugins each call task running here was called through, by
-    /// the task's thread.
-    chains: Rc<RefCell<HashMap<usize, Arc<[String]>>>>,
+    /// The plugins each call task running here was called through: a
+    /// [`Chain`] by the task's thread, in a weak-keyed table, so an entry
+    /// goes with its task.
+    chains: Table,
     await_fn: Function,
     after: Function,
     runner: Function,
@@ -348,7 +356,9 @@ fn get(lua: &Lua, name: &str) -> mlua::Result<Table> {
         };
         let mut values = Vec::new();
         for (key, mirror) in &mut provider.values {
+            // A plugin has one VM: a reloaded one takes the old one's place.
             if !mirror.watchers.iter().any(|vm| vm.same(&link.me)) {
+                mirror.watchers.retain(|vm| vm.name() != link.name);
                 mirror.watchers.push(link.me.clone());
             }
             values.push((key.clone(), mirror.core.clone()));
@@ -381,14 +391,15 @@ fn call(lua: &Lua, provider: &str, function: &str, args: MultiValue) -> mlua::Re
             copy_of(arg).map_err(|err| bad_argument(format!("argument {}: {err}", index + 1)))?;
         copied.push(arg);
     }
-    let here = lua.current_thread().to_pointer() as usize;
-    let mut chain: Vec<String> = (link.chains.borrow().get(&here))
-        .map(|chain| chain.to_vec())
+    let here = lua.current_thread();
+    let mut chain: Vec<String> = (link.chains.raw_get::<Option<UserDataRef<Chain>>>(here)?)
+        .map(|chain| chain.0.to_vec())
         .unwrap_or_default();
     chain.push(link.name.clone());
     let id = link.next.get() + 1;
     link.next.set(id);
     let state = Rc::new(FutureState {
+        id,
         status: Cell::new(Status::Pending),
         value: RefCell::new(Value::Nil),
         error: RefCell::new(Value::Nil),
@@ -400,11 +411,28 @@ fn call(lua: &Lua, provider: &str, function: &str, args: MultiValue) -> mlua::Re
         state.settle(lua, Err((EXPORT_CYCLE, message)))?;
         return Ok(Future(state));
     }
-    let target = (link.exports.lock().get(provider)).map(|p| p.vm.clone());
-    let Some(target) = target else {
-        let message = format!("{provider} is not loaded or exports nothing");
-        state.settle(lua, Err((DEP_MISSING, message)))?;
-        return Ok(Future(state));
+    // Checked again on each call: the provider may have been reloaded in
+    // another version since `Get`.
+    let target = {
+        let providers = link.exports.lock();
+        let found = providers.get(provider);
+        let checked = match link.deps.get(provider) {
+            Some(req) => matches(provider, req, found),
+            None => Ok(()),
+        };
+        checked.and_then(|()| {
+            found.map(|p| p.vm.clone()).ok_or_else(|| {
+                let message = format!("{provider} is not loaded or exports nothing");
+                (DEP_MISSING, message)
+            })
+        })
+    };
+    let target = match target {
+        Ok(target) => target,
+        Err(failure) => {
+            state.settle(lua, Err(failure))?;
+            return Ok(Future(state));
+        }
     };
     link.calls.borrow_mut().insert(id, Rc::clone(&state));
     let reply = Reply {
@@ -435,13 +463,22 @@ fn serve(
     let reply = Rc::new(RefCell::new(Some(reply)));
     let held = Rc::clone(&reply);
     let out = vm.run(Entry::Call, |lua| start(lua, function, args, chain, held));
-    if let Err(fault) = out
-        && let Some(reply) = reply.borrow_mut().take()
-    {
+    let Err(fault) = out else {
+        return;
+    };
+    if let Some(reply) = reply.borrow_mut().take() {
         reply.send(Err((
             CALL_FAILED,
             format!("{provider}.{function}: {fault}"),
         )));
+    }
+    // An overrun or a dead VM counts against the provider, as in a later
+    // slice. A plain error is the caller's to handle.
+    if matches!(
+        fault,
+        Fault::Timeout { .. } | Fault::OutOfMemory | Fault::Panic(_)
+    ) {
+        vm.keep(fault);
     }
 }
 
@@ -460,19 +497,12 @@ fn start(
         )));
     };
     let task = lua.create_thread(link.runner.clone())?;
-    let key = task.to_pointer() as usize;
-    link.chains.borrow_mut().insert(key, Arc::clone(&chain));
-    let chained = Rc::new(RefCell::new(Some(Chained {
-        chains: Rc::downgrade(&link.chains),
-        key,
-        chain,
-    })));
+    link.chains.raw_set(&task, Chain(chain))?;
     let name = format!("{}.{function}", link.name);
     // The task returned: its first value is the answer.
     let answer = {
-        let (chained, reply, name) = (Rc::clone(&chained), Rc::clone(&reply), name.clone());
+        let (reply, name) = (Rc::clone(&reply), name.clone());
         lua.create_function(move |_, value: Value| {
-            chained.borrow_mut().take();
             let answer =
                 copy_of(&value).map_err(|err| (CALL_FAILED, format!("{name} returned {err}")));
             if let Some(reply) = reply.borrow_mut().take() {
@@ -483,7 +513,6 @@ fn start(
     };
     // A slice of the task failed: an error, an overrun, a bad yield.
     let on_error: OnError = Box::new(move |err| {
-        chained.borrow_mut().take();
         if let Some(reply) = reply.borrow_mut().take() {
             reply.send(Err((CALL_FAILED, format!("{name}: {err}"))));
         }
@@ -495,27 +524,10 @@ fn start(
     signal::start(lua, task, MultiValue::from_vec(call), on_error)
 }
 
-/// A call task's chain, dropped from the link when the call answers or
-/// its task is collected.
-struct Chained {
-    chains: Weak<RefCell<HashMap<usize, Arc<[String]>>>>,
-    key: usize,
-    chain: Arc<[String]>,
-}
+/// The plugins a call task was called through, kept under its thread.
+struct Chain(Arc<[String]>);
 
-impl Drop for Chained {
-    fn drop(&mut self) {
-        if let Some(chains) = self.chains.upgrade() {
-            let mut chains = chains.borrow_mut();
-            if chains
-                .get(&self.key)
-                .is_some_and(|c| Arc::ptr_eq(c, &self.chain))
-            {
-                chains.remove(&self.key);
-            }
-        }
-    }
-}
+impl UserData for Chain {}
 
 /// The way back to the caller. Dropped unsent (the provider's task
 /// stopped, or its VM went away), it fails the call.
@@ -587,6 +599,8 @@ impl Status {
 }
 
 struct FutureState {
+    /// The call's id in [`Link::calls`].
+    id: u64,
     status: Cell<Status>,
     value: RefCell<Value>,
     /// An H7Error table once failed or cancelled.
@@ -639,6 +653,8 @@ impl UserData for Future {
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
         methods.add_method("State", |_, this, ()| Ok(this.0.status.get().word()));
         methods.add_method("Cancel", |lua, this, ()| {
+            // Its reply, if one ever comes, finds nothing to settle.
+            link(lua)?.calls.borrow_mut().remove(&this.0.id);
             this.0
                 .settle(lua, Err((CANCELLED, "the Future was cancelled".into())))
         });
@@ -757,4 +773,88 @@ fn copy_table(
     Ok(serde_json::Value::Array(
         listed.into_iter().map(|(_, value)| value).collect(),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::time::Duration;
+
+    use super::*;
+    use crate::rt::{Budgets, Pool, VmConfig};
+
+    const WAIT: Duration = Duration::from_secs(20);
+
+    /// A plugin with `Plugins` set up, and its source run at load.
+    fn plugin(
+        pool: &Pool,
+        exports: &Arc<Exports>,
+        name: &str,
+        version: Option<&str>,
+        deps: &[(&str, &str)],
+        source: &str,
+    ) -> VmHandle {
+        let vm = pool
+            .spawn(name, VmConfig::new(Budgets::scaled(500)))
+            .unwrap();
+        let (exports, me) = (Arc::clone(exports), vm.clone());
+        let version = version.map(|v| Version::parse(v).unwrap());
+        let deps = (deps.iter())
+            .map(|(name, req)| (name.to_string(), VersionReq::parse(req).unwrap()))
+            .collect();
+        let source = source.to_string();
+        vm.run(Entry::Load, move |lua| {
+            let plugins = exports.link(lua, me, version, deps)?;
+            lua.globals().set("Plugins", plugins)?;
+            lua.load(source).exec()
+        })
+        .recv_timeout(WAIT)
+        .unwrap()
+        .unwrap();
+        vm
+    }
+
+    fn watchers(exports: &Exports) -> Vec<VmHandle> {
+        exports.lock()["p"].values["Count"].watchers.clone()
+    }
+
+    fn only(watchers: &[VmHandle], vm: &VmHandle) -> bool {
+        watchers.len() == 1 && watchers[0].same(vm)
+    }
+
+    #[test]
+    fn a_reloaded_or_removed_consumer_stops_watching() {
+        let (pool, exports) = (Pool::new(1), Exports::new());
+        let source = r#"Plugins:Export({ Count = h7.Root:Value(1) })"#;
+        plugin(&pool, &exports, "p", Some("1.0.0"), &[], source);
+        let get = r#"m = Plugins:Get("p")"#;
+        let old = plugin(&pool, &exports, "c", None, &[("p", "^1")], get);
+        assert!(only(&watchers(&exports), &old));
+        pool.remove(&old);
+        let new = plugin(&pool, &exports, "c", None, &[("p", "^1")], get);
+        assert!(only(&watchers(&exports), &new));
+        exports.remove("c");
+        assert!(watchers(&exports).is_empty());
+    }
+
+    #[test]
+    fn cancel_forgets_the_call() {
+        let (pool, exports) = (Pool::new(1), Exports::new());
+        let source = r#"
+            Plugins:Export({ Slow = function() h7.Root:Value(0).Changed:Wait() end })
+        "#;
+        plugin(&pool, &exports, "p", Some("1.0.0"), &[], source);
+        let get = r#"p = Plugins:Get("p")"#;
+        let c = plugin(&pool, &exports, "c", None, &[("p", "^1")], get);
+        let calls = c
+            .run(Entry::Event, |lua| {
+                lua.load("p.Slow():Cancel()").exec()?;
+                Ok(link(lua)?.calls.borrow().len())
+            })
+            .recv_timeout(WAIT)
+            .unwrap()
+            .unwrap();
+        assert_eq!(calls, 0);
+    }
 }
