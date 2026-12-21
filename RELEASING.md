@@ -154,7 +154,7 @@ notes cover it.
 
 ## Nightly builds and pull request previews
 
-Two rolling pre-releases sit next to the tagged releases. Neither touches
+Rolling pre-releases sit next to the tagged releases. Neither touches
 `Cargo.toml` or `CHANGELOG.md`, and neither is ever *Latest*.
 
 - **`nightly`** (`.github/workflows/nightly.yml`): every night at 03:41
@@ -166,6 +166,12 @@ Two rolling pre-releases sit next to the tagged releases. Neither touches
   skipped; *Actions → Nightly → Run workflow* (with `force`) builds one at
   any time. A red night opens or updates the issue "Nightly build broken"
   (label `nightly`). Users follow it with `h7 update --channel nightly`.
+- **`nightly-v2`** (the same workflow, through
+  `.github/workflows/nightly-branch.yml`): the same night's build of the
+  `v2` branch, where the 0.5.0 work lands until it merges into `staging`
+  (decision D8). Its version is `0.5.0-nightly-v2.<time>` and its issue
+  "Nightly v2 build broken". It is skipped while there is no `v2` branch.
+  Users follow it with `h7 update --channel nightly-v2`.
 - **`preview-pr-<N>`** (`.github/workflows/preview.yml`): label a pull
   request `preview` and every push to it builds every target and replaces
   the pre-release `preview-pr-<N>` (`0.4.0-pr.<N>.<time>`). Closing the
@@ -346,7 +352,11 @@ These live in GitHub, not in files, so the workflows cannot set them.
 - `.github/workflows/build.yml`: release archives for every target, called
   by CI (on PRs only when a build input changed or the PR is labelled
   `build` or `preview`), by *Release*, by *Nightly* and by *Preview*.
-- `.github/workflows/nightly.yml`: *Nightly* (scheduled, or manual).
+- `.github/workflows/nightly.yml`: *Nightly* (scheduled, or manual); one
+  `.github/workflows/nightly-branch.yml` run each for `staging` and `v2`.
+- `.github/workflows/v2-sync.yml`: *v2 sync* (weekly, or manual): opens
+  the pull request "Merge staging into v2" from `staging` when `v2` lacks
+  some of its commits. It never merges.
 - `.github/workflows/preview.yml`: *Preview* (pull requests labelled `preview`).
 - `.github/workflows/prepare-release.yml`: *Prepare release* (manual).
 - `.github/workflows/tag-release.yml`: *Tag release* (push to `master`).

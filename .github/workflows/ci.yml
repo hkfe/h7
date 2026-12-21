@@ -7,7 +7,7 @@ name: CI
 #
 # Only what a change needs runs: the `changes` job reads the pull request's
 # paths (.github/scripts/changes.py) and the other jobs follow its plan.
-# Pushes to staging and master, the merge queue, workflow_dispatch and the
+# Pushes to staging, master and v2, the merge queue, workflow_dispatch and the
 # `ci:full` label run everything. The last job, `ci`, is the one check to
 # require: it passes when every job that had to run passed (a job skipped as
 # irrelevant counts as passed). CONTRIBUTING.md ("CI") has the table.
@@ -17,7 +17,8 @@ name: CI
 # `gh workflow run` (workflow_dispatch).
 on:
   push:
-    branches: [staging, master]
+    branches: [staging, master, v2]
+  # Every base branch, v2 included (0.5.0 work, decision D8).
   pull_request:
   merge_group:
   workflow_dispatch:
@@ -138,12 +139,12 @@ jobs:
         with:
           components: rustfmt, clippy
       # One cache per OS, shared with e2e and luau (same key), saved only
-      # from staging: pull request caches would evict it and no other
-      # branch could use them.
+      # from staging and v2: pull request caches would evict it and no other
+      # branch could use them. A pull request restores its base branch's.
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: rust
-          save-if: ${{ github.ref == 'refs/heads/staging' }}
+          save-if: ${{ github.ref == 'refs/heads/staging' || github.ref == 'refs/heads/v2' }}
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       # The server builds without Discord too (NP-31): once, on Linux.

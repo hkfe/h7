@@ -13,7 +13,7 @@
         `changes` job's outputs) said it should run. A job skipped as
         irrelevant counts as passed.
 
-Pull requests run only what their paths need. Pushes (staging, master),
+Pull requests run only what their paths need. Pushes (staging, master, v2),
 the merge queue (merge_group), workflow_dispatch and schedule run
 everything, and so does a pull request labelled `ci:full`. A pull request
 builds the release archives only when a build input changed or it is
@@ -97,6 +97,10 @@ GROUPS = {
         # registry.py reads the schema-1 permissions from it.
         "server/h7-manifest/src/services.rs",
         ".github/workflows/dispatch-bot.yml",
+        # The v2 branch's workflows (tools/test_v2_branch.py reads them).
+        ".github/workflows/nightly.yml",
+        ".github/workflows/nightly-branch.yml",
+        ".github/workflows/v2-sync.yml",
         ".github/dispatch-app.json",
         # Shared fixtures (tools/test_contract_fixtures.py checks them).
         "qa/fixtures/*",
@@ -239,11 +243,12 @@ def plan(event, files, labels, ref=""):
     result = {}
     for key in ["rust", "tui", "e2e", "qa", "snap", "python", "index", "luau", "actionlint"]:
         result[key] = full or any(matches(f, CI_ITSELF) or matches(f, GROUPS[key]) for f in files)
-    # A staging push builds only when a build input changed: the pull request
-    # already ran the tests, the nightly builds staging anyway, and four
-    # release builds per merge starved the pull requests' runners.
-    staging_push = event == "push" and ref == "refs/heads/staging"
-    result["build"] = (full and not staging_push) or bool(labels & {"build", "preview"}) or any(matches(f, GROUPS["build"]) for f in files)
+    # A staging or v2 push builds only when a build input changed: the pull
+    # request already ran the tests, the nightly builds both anyway
+    # (nightly, nightly-v2), and four release builds per merge starved the
+    # pull requests' runners.
+    nightly_push = event == "push" and ref in ("refs/heads/staging", "refs/heads/v2")
+    result["build"] = (full and not nightly_push) or bool(labels & {"build", "preview"}) or any(matches(f, GROUPS["build"]) for f in files)
     # Archives are uploaded except on pull requests, where `preview` asks
     # for them (h7 update --pr N fetches them).
     result["upload"] = result["build"] and (event != "pull_request" or "preview" in labels)
