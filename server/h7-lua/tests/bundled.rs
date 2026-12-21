@@ -1487,7 +1487,10 @@ fn last_pick(scripts: &mut Scripts) -> Option<(String, Vec<String>, Vec<String>,
     Some((
         title.clone(),
         options.iter().map(|o| o.label.clone()).collect(),
-        options.iter().map(|o| o.description.clone().unwrap_or_default()).collect(),
+        options
+            .iter()
+            .map(|o| o.description.clone().unwrap_or_default())
+            .collect(),
         last.ui_id.clone(),
     ))
 }
@@ -1574,7 +1577,11 @@ fn an_agent_that_lists_no_models_takes_a_typed_one() {
         })
         .collect();
     assert_eq!(notices, ["fake lists no models: /model <name> sets one"]);
-    assert!(!output.iter().any(|u| matches!(u.piece, UiPiece::Pick { .. })));
+    assert!(
+        !output
+            .iter()
+            .any(|u| matches!(u.piece, UiPiece::Pick { .. }))
+    );
     assert!(scripts.run_command("model", "gpt-x", Some(&session)));
     assert_eq!(session.status().model.as_deref(), Some("gpt-x"));
 }
