@@ -11,6 +11,10 @@ import { ServerError } from "../core/client"
 import type { Core } from "../core/store"
 import { type Ask, pendingAsks } from "./asks"
 
+/** Whether the element takes typing: a key pressed in it is text, not a command. */
+export const editable = (el: Element | null) =>
+  !!el && (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement || (el as HTMLElement).isContentEditable)
+
 type PickPiece = Extract<UiPiece, { kind: "pick" }>
 type FormPiece = Extract<UiPiece, { kind: "form" }>
 

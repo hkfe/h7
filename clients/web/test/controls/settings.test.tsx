@@ -327,6 +327,43 @@ it("frees the page and gives the focus back when a server's pick closes", async 
   expect(document.activeElement).toBe(back)
 })
 
+it("a pick or form pushed while typing focuses its panel, not its Cancel button", async () => {
+  app = await mount({ threads: [{ session, transcript: [] }] })
+  await app.core.open({ session_id: "s1" })
+  await until(() => document.querySelector(".conv-composer textarea") !== null)
+  const composer = document.querySelector<HTMLTextAreaElement>(".conv-composer textarea")!
+  composer.focus()
+  app.mock.push({ type: "ui", ui_id: "p1", piece: { kind: "pick", title: "Switch model", options: [{ label: "haiku" }] } })
+  await until(() => dialog() !== null)
+  // The panel has the focus: a Space or Enter meant for the text presses nothing.
+  expect(document.activeElement).toBe(dialog())
+  key(" ")
+  key("Enter")
+  expect(sent(app.mock, "ui.reply")).toHaveLength(0)
+  // Tab goes in to the first control.
+  key("Tab", { shiftKey: true })
+  expect(dialog()!.contains(document.activeElement)).toBe(true)
+  key("Escape")
+  await until(() => dialog() === null)
+  expect(document.activeElement).toBe(composer)
+
+  // A form the server opens while typing does the same.
+  composer.focus()
+  app.mock.push({ type: "ui", ui_id: "f1", piece: themeForm("ember") })
+  await until(() => document.querySelector("form.ctl-form") !== null)
+  expect(document.activeElement).toBe(dialog())
+  key("Escape")
+  await until(() => dialog() === null)
+
+  // Opened from a button, the first control still takes the focus.
+  const opener = button(document, "Settings")
+  opener.focus()
+  opener.click()
+  await until(() => dialog() !== null)
+  expect(document.activeElement).not.toBe(dialog())
+  expect(dialog()!.contains(document.activeElement)).toBe(true)
+})
+
 it("with two dialogs open, only the top one takes Tab and Esc", async () => {
   app = await mount()
   const dialogs = () => [...document.querySelectorAll<HTMLElement>("[role=dialog]")]

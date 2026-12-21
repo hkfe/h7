@@ -14,7 +14,7 @@ import { createResource, createSignal, For, type JSX, onCleanup, onMount, Show }
 import type { BackendEntry, Command } from "../protocol"
 import { color } from "../core/theme"
 import { FormView } from "./form"
-import type { Controls } from "./state"
+import { type Controls, editable } from "./state"
 
 /** The palette entries the theme section shows as swatches. */
 export const SWATCHES = ["bg", "surface", "t0", "t2", "accent", "accent_dim", "code", "ok", "err", "web", "mcp", "agent"]
@@ -100,7 +100,11 @@ function Dialog(props: { label: string; onClose: () => void; children: JSX.Eleme
     if (overlay) stack.push(overlay)
     syncInert()
     document.addEventListener("keydown", key, true)
-    ;(panel?.querySelector<HTMLElement>(TABBABLE) ?? panel)?.focus()
+    // Opened while the user was typing (a pick or form the server pushed),
+    // the panel itself takes the focus, not its first control (a pick's
+    // Cancel): the next Space or Enter meant for the text must not answer it.
+    const first = editable(opener ?? null) ? undefined : panel?.querySelector<HTMLElement>(TABBABLE)
+    ;(first ?? panel)?.focus()
   })
   onCleanup(() => {
     document.removeEventListener("keydown", key, true)

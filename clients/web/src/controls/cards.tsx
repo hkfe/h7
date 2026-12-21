@@ -35,7 +35,7 @@ import {
   shown,
   visible,
 } from "./asks"
-import { type Controls, TIMING } from "./state"
+import { type Controls, editable, TIMING } from "./state"
 
 /** Text with its invisible characters shown as their codes. */
 export function Visible(props: { text: string }) {
@@ -104,9 +104,6 @@ export function InputView(props: { input: unknown }) {
     </div>
   )
 }
-
-const editable = (el: Element | null) =>
-  !!el && (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement || (el as HTMLElement).isContentEditable)
 
 /** The composer's text field, where the focus goes once no card is left. */
 const composer = () => document.querySelector<HTMLTextAreaElement>(".conv-composer textarea")
