@@ -8,6 +8,7 @@ import { createContext, createSignal, useContext } from "solid-js"
 import { createStore, produce, reconcile } from "solid-js/store"
 
 import type { Event, SessionInfo, UiPiece } from "../protocol"
+import type { Results } from "./client"
 import { Connection, type Info, type Status } from "./connection"
 import { applyPalette, FALLBACK, type Palette, type Styled, themeColors } from "./theme"
 
@@ -108,25 +109,62 @@ export function createCore(connection: Connection, options: CoreOptions = {}) {
     pieces.forEach((p) => piece({ ui_id: p.ui_id, piece: p.piece }))
   }
 
-  /** Opens a thread (leaving the open one) and makes it the open thread. */
+  // Only the latest open() makes its thread the open one: an earlier one
+  // still in flight (a click during a reconnect's re-open) is superseded,
+  // and what it attached is detached once nothing is opening any more.
+  let latest = 0
+  let opening = 0
+  const strays = new Set<string>()
+  const detach = (session_id: string) => void connection.request({ type: "session.detach", session_id }).catch(() => undefined)
+  const sweep = () => {
+    if (opening > 0) return
+    const current = state.thread?.session.session_id
+    for (const id of strays) if (id !== current) detach(id)
+    strays.clear()
+  }
+
+  /**
+   * Opens a thread (leaving the open one) and makes it the open thread. The
+   * thread is set the moment `session.open` answers, before anything else
+   * is awaited, so its live events after `seq` are never missed; the old
+   * thread is detached without waiting. A result superseded by a later
+   * open() (or leave()) is returned but not made the open thread.
+   */
   const open = async (target: OpenTarget): Promise<Thread> => {
+    const mine = ++latest
     const cwd = info()?.cwd ?? ""
-    const before = state.thread?.session.session_id
     const ids = "session_id" in target ? { session_id: target.session_id } : "chat_id" in target ? { chat_id: target.chat_id } : {}
-    const opened = await connection.request({ type: "session.open", cwd, ...ids })
-    if (before && before !== opened.session.session_id) {
-      await connection.request({ type: "session.detach", session_id: before }).catch(() => undefined)
+    opening++
+    let opened: Results["session.open"]
+    try {
+      opened = await connection.request({ type: "session.open", cwd, ...ids })
+    } catch (error) {
+      opening--
+      sweep()
+      throw error
     }
+    opening--
     const thread: Thread = { session: opened.session, events: [...opened.transcript], seq: opened.seq }
+    const id = opened.session.session_id
+    if (mine !== latest) {
+      strays.add(id)
+      sweep()
+      return thread
+    }
+    const before = state.thread?.session.session_id
     setState("thread", thread)
+    if (before && before !== id) strays.add(before)
+    sweep()
     return thread
   }
 
   /** Leaves the open thread: the main column shows its empty state. */
   const leave = async () => {
+    latest++
     const before = state.thread?.session.session_id
     setState("thread", undefined)
-    if (before) await connection.request({ type: "session.detach", session_id: before }).catch(() => undefined)
+    if (before) strays.add(before)
+    sweep()
   }
 
   connection.onOpen((_client, first) => {
@@ -138,21 +176,15 @@ export function createCore(connection: Connection, options: CoreOptions = {}) {
       const chat = thread.session.chat_id
       void open({ session_id: id })
         .catch(() => (chat ? open({ chat_id: chat }) : Promise.reject(new Error("gone"))))
-        .catch(() => leave())
+        // Left only if nothing else was opened meanwhile.
+        .catch(() => (state.thread?.session.session_id === id ? leave() : undefined))
     }
   })
 
-  /** Reads the gateway's info, then connects. */
-  const start = async () => {
-    const got = await connection.info().catch((error: unknown) => {
-      setStatus("lost")
-      setDetail(error instanceof Error ? error.message : String(error))
-      return undefined
-    })
-    if (!got) return
-    setInfo(got)
-    connection.connect()
-  }
+  connection.onInfo((got) => setInfo(got))
+
+  /** Reads the gateway's info (again on the backoff while it cannot be reached), then connects. */
+  const start = () => connection.begin()
 
   return {
     connection,

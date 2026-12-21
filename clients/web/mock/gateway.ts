@@ -45,6 +45,8 @@ export interface MockOptions {
   fallback?: (req: IncomingMessage, res: ServerResponse) => void
   /** Delay between the events of a reply, ms. */
   stepMs?: number
+  /** Tests: called with each client message; it is answered once this settles (later ones may be answered first). */
+  hold?: (message: ClientMessage) => Promise<void> | void
 }
 
 export interface Mock {
@@ -108,6 +110,20 @@ export function sameToken(a: string | undefined, b: string): boolean {
   return diff === 0
 }
 
+/**
+ * The decoded path of a request URL, or `undefined` when it cannot be parsed
+ * or decoded (`/%E0`, `//[`): such a request gets 400. A throw here would
+ * be uncaught in the request listener and end the process, and any web page
+ * can make the browser send one (`<img src=http://127.0.0.1:<port>/%E0>`).
+ */
+export function requestPath(url: string | undefined): string | undefined {
+  try {
+    return decodeURIComponent(new URL(url ?? "/", "http://x").pathname)
+  } catch {
+    return undefined
+  }
+}
+
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 export const DEFAULT_REPLY: Event[] = [
@@ -150,7 +166,11 @@ export async function startMock(options: MockOptions = {}): Promise<Mock> {
       res.writeHead(404).end()
       return
     }
-    const path = decodeURIComponent(new URL(req.url ?? "/", "http://x").pathname)
+    const path = requestPath(req.url)
+    if (path === undefined) {
+      res.writeHead(400).end()
+      return
+    }
     let file = normalize(join(root, path))
     if (!file.startsWith(normalize(root + sep)) && file !== normalize(root)) {
       res.writeHead(403).end()
@@ -171,7 +191,11 @@ export async function startMock(options: MockOptions = {}): Promise<Mock> {
       res.writeHead(421, { "content-type": "text/plain" }).end("wrong Host")
       return
     }
-    const path = new URL(req.url ?? "/", "http://x").pathname
+    const path = requestPath(req.url)
+    if (path === undefined) {
+      res.writeHead(400, { "content-type": "text/plain" }).end("bad request path")
+      return
+    }
     if (path.startsWith("/api/")) {
       // Another site's page may not call the API (the token stops it too).
       const origin = req.headers.origin
@@ -194,14 +218,15 @@ export async function startMock(options: MockOptions = {}): Promise<Mock> {
   })
 
   server.on("upgrade", (req, socket, head) => {
-    const path = new URL(req.url ?? "/", "http://x").pathname
+    const path = requestPath(req.url)
     // Vite's HMR socket, in dev: not ours.
-    if (path !== "/ws" && options.fallback) return
+    if (path !== "/ws" && path !== undefined && options.fallback) return
     const offered = offeredToken(req.headers["sec-websocket-protocol"] as string | undefined)
     const refuse = (status: string) => {
       socket.write(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`)
       socket.destroy()
     }
+    if (path === undefined) return refuse("400 Bad Request")
     if (path !== "/ws") return refuse("404 Not Found")
     if (!hostOk(req)) return refuse("421 Misdirected Request")
     if (!allowedOrigins(port).includes(req.headers.origin ?? "")) return refuse("403 Forbidden")
@@ -321,7 +346,8 @@ export async function startMock(options: MockOptions = {}): Promise<Mock> {
       if (!hello && m.type !== "hello") return ws.close(4001, "the first message must be hello")
       if (hello && m.type === "hello") return ws.close(4001, "hello was already said")
       hello = true
-      answer(ws, m)
+      if (options.hold) void Promise.resolve(options.hold(m)).then(() => answer(ws, m))
+      else answer(ws, m)
     })
   }
 

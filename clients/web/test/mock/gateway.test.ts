@@ -7,7 +7,7 @@ import { join } from "node:path"
 
 import { afterEach, describe, expect, it } from "vitest"
 
-import { type Mock, offeredToken, sameToken, startMock } from "../../mock/gateway"
+import { type Mock, offeredToken, requestPath, sameToken, startMock } from "../../mock/gateway"
 
 let mock: Mock | undefined
 afterEach(async () => {
@@ -55,6 +55,20 @@ describe("mock gateway", () => {
     // An unknown path is the app (it routes itself); a path out of the folder is not served.
     expect((await get(mock.port, "/some/thread")).body).toBe("<!doctype html>app")
     expect((await get(mock.port, "/..%2f..%2fsecret")).status).not.toBe(200)
+  })
+
+  it("never exits on an unparseable request path", async () => {
+    const root = mkdtempSync(join(tmpdir(), "h7-web-"))
+    writeFileSync(join(root, "index.html"), "app")
+    mock = await startMock({ root })
+    // A malformed escape and a URL that does not parse: 400, and the gateway is still up.
+    expect((await get(mock.port, "/%E0")).status).toBe(400)
+    expect((await get(mock.port, "/api/%E0")).status).toBe(400)
+    expect((await get(mock.port, "//[")).status).toBe(400)
+    expect((await get(mock.port, "/ws%E0", { connection: "upgrade", upgrade: "websocket" })).status).toBe(400)
+    expect(requestPath("/a%20b")).toBe("/a b")
+    expect(requestPath("/%E0")).toBeUndefined()
+    expect((await get(mock.port, "/")).body).toBe("app")
   })
 
   it("reads the token from the subprotocols", () => {

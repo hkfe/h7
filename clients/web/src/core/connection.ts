@@ -62,6 +62,7 @@ export class Connection {
   private uiHandlers: ((message: UiMessage) => void)[] = []
   private chatsHandlers: ((message: ChatsChangedMessage) => void)[] = []
   private sessionsHandlers: ((message: SessionsChangedMessage) => void)[] = []
+  private infoHandlers: ((info: Info) => void)[] = []
   private opened = false
 
   constructor(private options: ConnectionOptions) {}
@@ -81,17 +82,54 @@ export class Connection {
     const get = this.options.fetch ?? globalThis.fetch.bind(globalThis)
     const response = await get(`${this.origin}/api/info`, { headers: { authorization: `Bearer ${this.options.token}` } })
     if (response.status === 401 || response.status === 403) {
-      this.set("denied", "this page's token is not the gateway's: open the URL `h7 web` printed")
+      if (this.status !== "closed") this.set("denied", "this page's token is not the gateway's: open the URL `h7 web` printed")
       return undefined
     }
     if (!response.ok) throw new Error(`GET /api/info: ${response.status}`)
     return (await response.json()) as Info
   }
 
-  /** Connects, and keeps connecting until `close()`. */
+  /**
+   * Reads /api/info, then connects, and keeps connecting until `close()`.
+   * While the gateway cannot be reached, /api/info is asked again on the
+   * same backoff as the WebSocket.
+   */
+  async begin(): Promise<void> {
+    if (this.status === "closed" || this.status === "denied") return
+    clearTimeout(this.timer)
+    let got: Info | undefined
+    try {
+      got = await this.info()
+    } catch (error) {
+      return this.retry(error, () => void this.begin())
+    }
+    if (!got) return
+    this.infoHandlers.forEach((h) => h(got))
+    this.dial()
+  }
+
+  /**
+   * Connects, and keeps connecting until `close()`. After a failed attempt
+   * /api/info is read again first: a browser cannot see why a WebSocket
+   * upgrade was refused, so a gateway started again with a new token (a
+   * 401) would otherwise look like one that is down, forever.
+   */
   connect(): void {
     if (this.status === "closed" || this.status === "denied") return
     clearTimeout(this.timer)
+    if (this.attempt === 0) return this.dial()
+    this.info().then(
+      (got) => {
+        if (!got) return
+        this.infoHandlers.forEach((h) => h(got))
+        this.dial()
+      },
+      (error: unknown) => this.retry(error),
+    )
+  }
+
+  private dial(): void {
+    if (this.status === "closed" || this.status === "denied") return
     Client.connect({ url: this.url(), token: this.options.token, socket: this.options.socket }).then(
       (client) => this.up(client),
       (error: unknown) => this.retry(error),
@@ -136,6 +174,11 @@ export class Connection {
     this.sessionsHandlers.push(handler)
   }
 
+  /** Each /api/info answer (the first, and each one read again after a failed attempt). */
+  onInfo(handler: (info: Info) => void) {
+    this.infoHandlers.push(handler)
+  }
+
   private up(client: Client) {
     if (this.status === "closed") return client.close()
     this.client = client
@@ -158,13 +201,13 @@ export class Connection {
     this.openHandlers.forEach((h) => h(client, first))
   }
 
-  private retry(why: unknown) {
+  private retry(why: unknown, next: () => void = () => this.connect()) {
     if (this.status === "closed" || this.status === "denied") return
     const delays = this.options.retryMs ?? RETRY_MS
     const delay = delays[Math.min(this.attempt, delays.length - 1)] ?? 1000
     this.attempt++
     this.set(this.opened || this.attempt > 1 ? "lost" : "connecting", describe(why))
-    this.timer = setTimeout(() => this.connect(), delay)
+    this.timer = setTimeout(next, delay)
   }
 
   private set(status: Status, detail: string) {

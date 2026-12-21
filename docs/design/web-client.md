@@ -65,6 +65,12 @@ is opened: the gateway only prints the link.
 | `GET /api/info` | as above | if present, one of `http://127.0.0.1:<port>`, `http://localhost:<port>`, else 403 | `Authorization: Bearer <token>`, else 401 |
 | WebSocket `GET /ws` | as above | required, one of the two above, else 403 | in the subprotocols (below), else 401 |
 
+**Unparseable requests.** A request whose path does not parse or decode
+(`/%E0`, `//[`) gets 400, on every route and on the upgrade. The gateway
+never exits on any request it is sent: any web page can make the browser
+send one (`<img src="http://127.0.0.1:<port>/%E0">`, and its Host is
+valid).
+
 The Host check stops DNS rebinding; the Origin check stops another site
 from opening the WebSocket (CSRF); the token stops other local users and
 programs. Tokens are compared in constant time. The upgrade is refused
@@ -136,8 +142,19 @@ page is open. Each success says `hello` again, then the core reads the
 state again: `ui.load` (the theme), the `sessions_changed` the server
 sends after hello (full list), and the open thread by `session.open` with
 its `session_id` (else its `chat_id`, else the thread is left), whose
-transcript holds whatever was missed. A refused token (`/api/info` 401) is
-`denied`: the page asks for the link from `h7 web` and stops trying.
+transcript holds whatever was missed. A browser cannot see why an upgrade
+was refused (a 401 is a plain 1006 close), so after each failed attempt the
+page reads `/api/info` again before the next WebSocket; while the gateway
+cannot be reached at all (the first `/api/info` included) it keeps trying
+on the same backoff. A refused token (`/api/info` 401, as after `h7 web`
+was started again) is `denied`: the page asks for the link from `h7 web`
+and stops trying.
+
+**Switching threads.** `open()` makes the new thread the open one as soon
+as `session.open` answers, before anything else is awaited, so no live
+event after its `seq` is missed; the old thread is detached without
+waiting. When two `open()` calls are in flight, only the latest one's
+thread is shown, and what an earlier one attached is detached.
 
 ## The app: `clients/web/`
 
