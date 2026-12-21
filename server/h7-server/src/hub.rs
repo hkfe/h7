@@ -147,6 +147,8 @@ struct Memory {
     closed: Vec<Kept>,
     /// `closed` changed since it was last written.
     closed_changed: bool,
+    /// The last save could not write `closed`.
+    closed_failed: bool,
     /// Threads are written: the last server's are all held again, and
     /// this one does not stop.
     serving: bool,
@@ -313,8 +315,9 @@ impl Hub {
             written: held.threads.clone(),
             serving: false,
             unopened: Vec::new(),
-            closed: kept::read_closed(core.h7_home()),
+            closed: held.closed.clone(),
             closed_changed: false,
+            closed_failed: false,
         };
         Arc::new_cyclic(|hub| {
             let sweeper = hub.clone();
@@ -791,8 +794,17 @@ impl Hub {
         match kept::write_with_closed(self.core.h7_home(), self.epoch, &threads, &memory.closed) {
             Ok(closed) => {
                 memory.written = threads;
-                memory.closed = closed;
-                memory.closed_changed = false;
+                // The closed list alone may fail: it is written again with
+                // the next save. Said once, as each save comes here then.
+                memory.closed_changed = closed.is_err();
+                let failed = std::mem::replace(&mut memory.closed_failed, closed.is_err());
+                match closed {
+                    Ok(closed) => memory.closed = closed,
+                    Err(e) if !failed => {
+                        log::write(format!("cannot keep the closed threads: {e}"));
+                    }
+                    Err(_) => {}
+                }
             }
             Err(e) => log::write(format!("cannot keep the threads: {e}")),
         }
@@ -2820,7 +2832,7 @@ mod tests {
         let core = Core::new(home.clone(), temp.path().join("claude")).unwrap();
         let held = kept::Held {
             epoch: 1,
-            threads: Vec::new(),
+            ..Default::default()
         };
         let hub = Hub::new(core, &held, StoreBook::new(&home));
         hub.reopen(Vec::new());

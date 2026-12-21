@@ -817,6 +817,88 @@ async fn a_closed_codex_thread_is_listed_and_reopens_on_codex_after_a_restart() 
     assert_eq!(unknown["code"], "not_found");
 }
 
+// The closed list cannot be read while the server runs: the other threads
+// are saved all the same, and the one closed meanwhile moves to the list
+// once it can be.
+#[tokio::test]
+async fn a_thread_closed_while_the_closed_list_cannot_be_read_is_not_lost() {
+    fn wait_for(home: &Path, what: &str, done: impl Fn(&str) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            // A folder in the file's place reads as nothing.
+            let text = |name: &str| fs::read_to_string(home.join(name)).unwrap_or_default();
+            let lists = text("backend-threads.json") + "|" + &text("closed-threads.json");
+            if done(&lists) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "{what}: {lists}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    let server = Server::start();
+    configure(&server, "codex", true);
+    let dir = server.trusted_folder("codex", "text.jsonl");
+    let mut client = server.client().await;
+    let first = open(&mut client, &dir).await["session"]["session_id"].clone();
+    send(&mut client, &first, "first thread").await;
+    wait_for(&server.home, "the first thread was not kept", |lists| {
+        lists.contains("first thread")
+    });
+    // A save still under way may write the list once more.
+    let path = server.home.join("closed-threads.json");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let _ = fs::remove_file(&path);
+        if fs::create_dir(&path).is_ok() {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the closed list stays a file");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    client
+        .request(json!({"type":"session.close", "session_id":first}))
+        .await
+        .unwrap();
+    let second = open(&mut client, &dir).await["session"]["session_id"].clone();
+    send(&mut client, &second, "second thread").await;
+    wait_for(&server.home, "the second thread was not kept", |lists| {
+        lists.contains("second thread") && lists.contains("first thread")
+    });
+    fs::remove_dir(&path).unwrap();
+    send(&mut client, &second, "once more").await;
+    wait_for(&server.home, "the first thread was not closed", |lists| {
+        let (held, closed) = lists.split_once('|').unwrap();
+        closed.contains("first thread") && !held.contains("first thread")
+    });
+    let log = fs::read_to_string(server.home.join("server.log")).unwrap();
+    assert_eq!(
+        log.matches("cannot read closed-threads.json").count(),
+        1,
+        "{log}"
+    );
+}
+
+// A start that fails for one list named another.
+#[tokio::test]
+async fn a_start_that_cannot_read_the_closed_list_names_it() {
+    let mut server = Server::start();
+    server.client().await;
+    server.kill();
+    let path = server.home.join("closed-threads.json");
+    fs::create_dir(&path).unwrap();
+    server.restart();
+    assert!(!server.wait_exit().success());
+    let log = fs::read_to_string(server.home.join("server.log")).unwrap();
+    let line = (log.lines().rev())
+        .find(|line| line.contains("cannot start"))
+        .unwrap_or_else(|| panic!("{log}"));
+    assert!(line.contains("cannot read closed-threads.json"), "{line}");
+    assert!(!line.contains("epoch"), "{line}");
+    fs::remove_dir(&path).unwrap();
+    server.restart();
+    server.client().await;
+}
+
 // A closed Claude thread is Claude's to list: nothing of it is kept in
 // H7's closed index.
 #[tokio::test]
