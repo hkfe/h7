@@ -76,9 +76,10 @@ pub fn run(home: &Path, args: &str) -> Output {
 /// Runs `/plugin` with its arguments as given.
 pub fn run_argv(home: &Path, words: &[String]) -> Output {
     // `available` only reads (a plugin manager's Browse, which may wait
-    // on the network): it never holds back a command that writes.
-    let _one_at_a_time = (command_of(words) != Some("available"))
-        .then(|| RUNNING.lock().unwrap_or_else(|p| p.into_inner()));
+    // on the network): it never holds back a command that writes, and
+    // takes back no rules, which needs the lock.
+    let writes = command_of(words) != Some("available");
+    let _one_at_a_time = writes.then(|| RUNNING.lock().unwrap_or_else(|p| p.into_inner()));
     match command_of(words) {
         Some("reset-defaults") => return reset_defaults(home, &reset_words(words)),
         Some("allow") => {
@@ -119,11 +120,15 @@ pub fn run_argv(home: &Path, words: &[String]) -> Output {
     // Before, so a plugin installed under a gone one's name starts with
     // none of its rules; after, for what this command removed or updated.
     let mut stale = Vec::new();
-    prune_install_rules(home, &mut stale);
+    if writes {
+        prune_install_rules(home, &mut stale);
+    }
     match exchange(command, &argv) {
         Ok(out) => {
             let mut out = read_result(&out);
-            prune_install_rules(home, &mut stale);
+            if writes {
+                prune_install_rules(home, &mut stale);
+            }
             if !stale.is_empty() {
                 out.lines.extend(stale);
                 out.failed = true;
@@ -145,6 +150,13 @@ fn prune_install_rules(home: &Path, errors: &mut Vec<String>) {
             "error: install rules of removed or updated plugins could not be taken back: {e}"
         ));
     }
+}
+
+/// [`h7_core::config::prune_install_rules`] after any running `/plugin`
+/// command, never during one: for the server's start.
+pub fn prune_install_rules_now(home: &Path) -> Result<Vec<String>, h7_core::config::ConfigError> {
+    let _one_at_a_time = RUNNING.lock().unwrap_or_else(|p| p.into_inner());
+    h7_core::config::prune_install_rules(home)
 }
 
 /// The subcommand in `words`: the first word that is not an option
@@ -545,6 +557,21 @@ mod tests {
         assert!(!home.path().join("scripts/saver").exists());
         drop(running);
         assert_eq!(second.join().unwrap().lines, ["restored saver"]);
+    }
+
+    // The server's start took back rules while a `/plugin update` had the
+    // plugin's folder moved aside.
+    #[test]
+    fn the_start_prune_waits_for_a_running_plugin_command() {
+        let home = tempfile::tempdir().unwrap();
+        h7_core::config::allow_install_rules(home.path(), "gone", &["status"]).unwrap();
+        let running = RUNNING.lock().unwrap();
+        let path = home.path().to_path_buf();
+        let start = std::thread::spawn(move || prune_install_rules_now(&path).unwrap());
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(!start.is_finished());
+        drop(running);
+        assert_eq!(start.join().unwrap(), ["mcp__h7__gone_status"]);
     }
 
     #[test]

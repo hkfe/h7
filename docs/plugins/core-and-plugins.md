@@ -66,9 +66,12 @@ Approvals hooks still apply to these tools. A tagged rule counts only
 while its plugin is installed and still declares the tool
 `read_only = true`; a plugin removed from a shell, or updated so the tool
 writes, gets none. H7 takes such rules out of the file at start and around
-each `/plugin` command, so a later plugin of the same name starts with
-none. The user's own entries stay. Tools of other MCP servers never get a
-rule.
+each `/plugin` command (not while a plugin change is part-way), so a later
+plugin of the same name starts with none. A plugin removed and installed
+again from a shell (`h7 plugin`), with no server start or `/plugin`
+command in between, keeps its rules for the tools it still declares
+`read_only`. The user's own entries stay. Tools of other MCP servers never
+get a rule.
 
 Claude Code's own permission logic (`settings.json`, modes, hooks) runs
 before H7 and is never lowered by H7.

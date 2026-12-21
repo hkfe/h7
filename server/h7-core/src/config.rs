@@ -779,14 +779,26 @@ pub fn revoke_install_rules(
 /// gone (removed from a shell, its folder deleted) or no longer declares
 /// the tool `read_only` (an update). Run at server start and around each
 /// `/plugin` command, so a later plugin of the same name starts with none.
-/// The rules taken back.
+/// The rules taken back. While the plugin handler is part-way through a
+/// change (from the server or a shell: `.installing` or `pkg/txn.json`
+/// is there), a plugin folder can be missing for a moment: nothing is
+/// taken back then. Such rules allow nothing meanwhile all the same.
 pub fn prune_install_rules(home: &Path) -> Result<Vec<String>, ConfigError> {
+    if plugins_changing(home) {
+        return Ok(Vec::new());
+    }
     let stale = crate::home::stale_install_rules(home);
     if stale.is_empty() {
         return Ok(Vec::new());
     }
     drop_install_rules(home, |p, r| stale.iter().any(|(sp, sr)| sp == p && sr == r))?;
     Ok(stale.into_iter().map(|(_, rule)| rule).collect())
+}
+
+/// True while the plugin handler (h7pkg) is swapping plugin folders or
+/// has an install to undo: its work folder or its journal is there.
+fn plugins_changing(home: &Path) -> bool {
+    home.join(".installing").exists() || home.join("pkg").join("txn.json").exists()
 }
 
 /// The tools whose rules `plugin`'s install wrote, as
@@ -797,8 +809,9 @@ pub fn install_rules(home: &Path, plugin: &str) -> Vec<String> {
 
 /// Removes the `[approvals] allow` entries tagged `install:<plugin>` for
 /// which `wanted(plugin, rule)`, written inline or as `[[approvals.allow]]`
-/// tables. Finding none to remove is an error: the file holds them in a
-/// form this cannot edit.
+/// tables. Finding none to remove while the file still holds one is an
+/// error: it holds them in a form this cannot edit. Finding none left
+/// (another prune or revoke took them first) is fine.
 fn drop_install_rules(home: &Path, wanted: impl Fn(&str, &str) -> bool) -> Result<(), ConfigError> {
     let tagged = |by: Option<&str>, rule: Option<&str>| {
         let plugin = by.and_then(|b| b.strip_prefix("install:"));
@@ -820,7 +833,7 @@ fn drop_install_rules(home: &Path, wanted: impl Fn(&str, &str) -> bool) -> Resul
             }
             _ => 0,
         };
-        if removed == 0 {
+        if removed == 0 && still_tagged(doc, tagged) {
             return Err(ConfigError::Io(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "[approvals] allow holds install rules in a form H7 cannot edit; they still allow",
@@ -829,6 +842,23 @@ fn drop_install_rules(home: &Path, wanted: impl Fn(&str, &str) -> bool) -> Resul
         Ok(())
     })
     .map(drop)
+}
+
+/// True if `[approvals] allow` in `doc`, read as H7 reads it, still has
+/// an entry for which `tagged(by, rule)`.
+fn still_tagged(doc: &DocumentMut, tagged: impl Fn(Option<&str>, Option<&str>) -> bool) -> bool {
+    let Ok(table) = toml::from_str::<toml::Table>(&doc.to_string()) else {
+        return true;
+    };
+    let list = (table.get("approvals"))
+        .and_then(|a| a.get("allow"))
+        .and_then(toml::Value::as_array);
+    (list.into_iter().flatten())
+        .filter_map(toml::Value::as_table)
+        .any(|t| {
+            let get = |key| t.get(key).and_then(toml::Value::as_str);
+            tagged(get("by"), get("rule"))
+        })
 }
 
 /// The `by` and `rule` of each table in `[approvals] allow`.
@@ -1028,6 +1058,51 @@ mod tests {
         let (rules, errors) = crate::home::config_allow(h.path());
         assert!(errors.is_empty(), "{errors:?}");
         assert_eq!(rules, vec![crate::Rule::Tool("mcp__h7__git_status".into())]);
+    }
+
+    // An update swaps the folder in two renames: between them, and while
+    // a stopped install waits to be undone, the plugin looks gone. A prune
+    // then took the user's rules for good.
+    #[test]
+    fn nothing_is_pruned_while_plugins_are_being_changed() {
+        let h = home("");
+        manifest(&h, "git", &["status"]);
+        allow_install_rules(h.path(), "git", &["status"]).unwrap();
+        let folder = h.path().join("scripts").join("git");
+        fs::rename(&folder, h.path().join("git.old")).unwrap();
+        for marker in [".installing", "pkg"] {
+            fs::create_dir_all(h.path().join(marker)).unwrap();
+            if marker == "pkg" {
+                fs::write(h.path().join("pkg").join("txn.json"), "{}").unwrap();
+            }
+            assert!(prune_install_rules(h.path()).unwrap().is_empty());
+            assert_eq!(install_rules(h.path(), "git"), ["mcp__h7__git_status"]);
+            fs::remove_dir_all(h.path().join(marker)).unwrap();
+        }
+        fs::rename(h.path().join("git.old"), &folder).unwrap();
+        assert!(prune_install_rules(h.path()).unwrap().is_empty());
+        assert_eq!(install_rules(h.path(), "git"), ["mcp__h7__git_status"]);
+    }
+
+    // Two prunes (or a prune and a revoke) at once: the second found its
+    // rules already gone and said the file held them in a form H7 cannot
+    // edit.
+    #[test]
+    fn rules_another_prune_took_first_are_not_an_error() {
+        let h = home("[approvals]\nallow = [\"Bash(cargo test)\"]\n");
+        allow_install_rules(h.path(), "gone", &["status"]).unwrap();
+        let stale = crate::home::stale_install_rules(h.path());
+        assert_eq!(
+            prune_install_rules(h.path()).unwrap(),
+            ["mcp__h7__gone_status"]
+        );
+        // The second, with the stale set it read before the first wrote.
+        drop_install_rules(h.path(), |p, r| {
+            stale.iter().any(|(sp, sr)| sp == p && sr == r)
+        })
+        .unwrap();
+        // A revoke that checked before the prune took them.
+        drop_install_rules(h.path(), |p, _| p == "gone").unwrap();
     }
 
     #[test]

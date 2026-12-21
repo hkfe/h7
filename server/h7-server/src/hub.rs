@@ -624,7 +624,7 @@ impl Hub {
         }
         // Install rules of plugins removed from a shell, or of tools an
         // update made no longer read-only, are taken back.
-        match h7_core::config::prune_install_rules(self.core.h7_home()) {
+        match crate::pkg::prune_install_rules_now(self.core.h7_home()) {
             Ok(gone) => (gone.iter()).for_each(|rule| {
                 log::write(format!(
                     "config.toml [approvals] allow: {rule} taken back (its plugin is gone or the tool is not read-only)"
