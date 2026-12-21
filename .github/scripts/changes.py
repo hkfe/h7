@@ -177,8 +177,6 @@ NO_JOB = [
     "scripts/pr-label.sh",
     ".github/pull_request_template.md",
     ".github/ISSUE_TEMPLATE/*",
-    # Who reviews what (GitHub reads it; no job tests it).
-    ".github/CODEOWNERS",
 ]
 
 # A change to CI itself runs every test job on its pull request (not the
