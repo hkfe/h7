@@ -15,7 +15,7 @@
 }
 .hero .lede { margin-top: var(--s5); }
 
-/* The install command, the Windows line under it, then the frame. */
+/* The install command, the Windows command folded under it, then the frame. */
 .install { margin-top: var(--s6); }
 .install .cmd { display: inline-flex; max-width: 100%; }
 /* The URL is long: it wraps rather than scroll out of sight, only after a
@@ -25,7 +25,13 @@
 .install .copy { flex: none; padding: var(--s1) var(--s3); line-height: var(--lh-body); }
 .install .copy[hidden] { display: none; }
 .install .note { margin-top: var(--s3); font-size: var(--fs-sm); color: var(--t2); }
-.install .note + .cmd { margin-top: var(--s2); }
+/* The PowerShell command is folded under one line, so on a phone the two
+   long commands do not push the frame off the first screen. */
+.install .windows { margin-top: var(--s3); font-size: var(--fs-sm); color: var(--t2); }
+.install .windows summary { width: fit-content; cursor: pointer; }
+.install .windows summary:hover { color: var(--t1); }
+.install .windows[open] summary { color: var(--t1); }
+.install .windows .cmd { margin-top: var(--s2); }
 .install .note a { color: var(--t1); }
 .install .status { min-height: 1.6em; margin-top: var(--s1); font-size: var(--fs-sm); color: var(--t1); }
 
