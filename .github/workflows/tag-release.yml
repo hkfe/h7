@@ -141,6 +141,9 @@ jobs:
   # winget-pkgs fork) exists. Without it, docs/packages.md has the steps.
   winget:
     needs: [tag, release]
+    # WINGET_TOKEN lives in the release environment, which needs the owner's
+    # approval and only runs for master and v* tags.
+    environment: release
     if: ${{ !contains(needs.tag.outputs.tag, '-') }}
     runs-on: windows-latest
     timeout-minutes: 15

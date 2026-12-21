@@ -22,13 +22,13 @@ Experimental: new threads can run on the OpenAI Codex CLI instead; see
 Linux and macOS:
 
 ```
-curl -fsSL https://raw.githubusercontent.com/hkfe/h7/master/packaging/install/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/hkfe/h7/staging/packaging/install/install.sh | sh
 ```
 
 Windows (PowerShell):
 
 ```
-irm https://raw.githubusercontent.com/hkfe/h7/master/packaging/install/install.ps1 | iex
+irm https://raw.githubusercontent.com/hkfe/h7/staging/packaging/install/install.ps1 | iex
 ```
 
 Or with a package manager ([docs/packages.md](docs/packages.md)):
@@ -71,7 +71,8 @@ for the rest of the session, `n` or Esc says no.
 
 ![A subagent asks to run a command; the approval box takes the input's place](docs/images/readme/approval.png)
 
-**Nothing to migrate.** H7 keeps no copy of your chats. It reads Claude
+**Nothing to migrate.** H7 keeps no copy of your chats, unless you let
+`/search` index them (`/search purge` deletes the index). It reads Claude
 Code's own session files, so `h7 --resume` opens any Claude Code chat and
 Claude Code's `/resume` sees H7's.
 

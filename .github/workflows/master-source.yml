@@ -1,0 +1,27 @@
+name: Master source
+
+# Pull requests into master must come from staging (RELEASING.md). The
+# master ruleset requires this check.
+
+on:
+  pull_request:
+    branches: [master]
+    types: [opened, synchronize, reopened, edited]
+
+permissions: {}
+
+jobs:
+  master-source:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Head branch is staging in this repository
+        env:
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          if [ "$HEAD_REF" != "staging" ] || [ "$HEAD_REPO" != "$GITHUB_REPOSITORY" ]; then
+            echo "::error::Pull requests into master come from staging only (this one is from $HEAD_REPO:$HEAD_REF)."
+            exit 1
+          fi
+          echo "From staging."
