@@ -124,9 +124,9 @@ def plugin_body(name: str, entry: dict, manifest: Dict[str, object], names: set)
     parts.append(_table(["", ""], facts).replace("<thead><tr><th></th><th></th></tr></thead>", ""))
     parts.append('<h2 id="install">Install</h2>')
     if entry.get("default"):
-        parts.append(f"<p>Installed with H7. To bring it back after removing it:</p><pre><code>h7 plugin reset-defaults {esc(name)}</code></pre>")
+        parts.append(f"<p>Installed with H7. To bring it back after removing it:</p><pre tabindex=\"0\"><code>h7 plugin reset-defaults {esc(name)}</code></pre>")
     else:
-        parts.append(f"<pre><code>h7 plugin install {esc(name)}</code></pre><p>Or <code>/plugin install {esc(name)}</code> inside H7.</p>")
+        parts.append(f"<pre tabindex=\"0\"><code>h7 plugin install {esc(name)}</code></pre><p>Or <code>/plugin install {esc(name)}</code> inside H7.</p>")
     requires = entry.get("requires") or []
     if requires:
         parts.append('<h2 id="requires">Requires</h2>')

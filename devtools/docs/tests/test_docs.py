@@ -37,7 +37,7 @@ class MarkdownTest(unittest.TestCase):
 
     def test_code_blocks_are_escaped_and_kept_verbatim(self):
         out = self.html("```toml\na = \"<b>\"  # **not bold**\n```")
-        self.assertEqual(out, '<pre><code class="lang-toml">a = &quot;&lt;b&gt;&quot;  # **not bold**</code></pre>')
+        self.assertEqual(out, '<pre tabindex="0"><code class="lang-toml">a = &quot;&lt;b&gt;&quot;  # **not bold**</code></pre>')
 
     def test_lists(self):
         self.assertEqual(self.html("- a\n- b\n  more"), "<ul><li>a</li><li>b more</li></ul>")
@@ -119,7 +119,9 @@ class SiteTest(unittest.TestCase):
 
     def test_a_page_has_the_window_the_nav_and_the_version(self):
         text = (self.out / "guide" / "keys.html").read_text(encoding="utf-8")
-        self.assertIn('<header class="titlebar">', text)
+        self.assertIn('<nav class="titlebar" aria-label="Breadcrumb">', text)
+        self.assertNotIn('<header class="titlebar">', text)
+        self.assertEqual(text.count("<header"), 1)
         self.assertIn("docs</a> · Guide · Keys", text)
         self.assertIn('<span class="ver">v9.9.9</span>', text)
         self.assertIn('<a href="/docs/guide/keys" aria-current="page">Keys</a>', text)
@@ -221,13 +223,13 @@ class ContrastTest(unittest.TestCase):
     def test_text_tokens_are_readable(self):
         css = (ROOT / "site" / "style.css").read_text(encoding="utf-8")
         tokens = dict(re.findall(r"--([\w-]+):\s*(#[0-9a-fA-F]{6})", css))
-        for text in ["t0", "t1", "t2", "code", "accent"]:
+        for text in ["t0", "t1", "t2", "accent"]:
             for ground in ["bg", "faint"]:
                 ratio = contrast(tokens[text], tokens[ground])
                 self.assertGreaterEqual(ratio, 4.5, f"--{text} on --{ground}: {ratio:.2f}:1")
 
     def test_footer_and_docs_text_use_readable_tokens(self):
-        readable = {"t0", "t1", "t2", "code", "accent"}
+        readable = {"t0", "t1", "t2", "accent"}
         for name in ["style.css", "docs.css"]:
             css = (ROOT / "site" / name).read_text(encoding="utf-8")
             for rule in re.findall(r"(footer[^{]*|\.docs[^{]*|\.content[^{]*|\.side[^{]*|\.titlebar[^{]*)\{([^}]*)\}", css):

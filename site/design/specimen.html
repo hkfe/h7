@@ -12,6 +12,7 @@
 <link rel="apple-touch-icon" href="/img/apple-touch-icon.png">
 <link rel="stylesheet" href="/style.css">
 <link rel="stylesheet" href="/design/specimen.css">
+<script src="/design/specimen.js" defer></script>
 </head>
 <body>
 <!-- site-header -->
@@ -34,7 +35,7 @@
 <p class="muted">System fonts only: San Francisco on macOS, Segoe UI on Windows, the desktop's UI font on Linux. Code and anything you type is monospace. A major third from 17px.</p>
 <dl class="scale">
   <div><dt class="label">2xl · 34-54 · display</dt><dd class="s-2xl">Chats outlive the window</dd></div>
-  <div><dt class="label">xl · 27-34 · h1</dt><dd><span class="s-xl">Your first thread</span></dd></div>
+  <div><dt class="label">xl · 30-34 · h1</dt><dd><span class="s-xl">Your first thread</span></dd></div>
   <div><dt class="label">lg · 27 · h2</dt><dd class="s-lg">Approvals in the chat</dd></div>
   <div><dt class="label">md · 21 · h3, lede</dt><dd class="s-md">One server per machine owns every chat.</dd></div>
   <div><dt class="label">base · 17 · body</dt><dd>Close the terminal and the turn keeps going; open the chat again, from one window or several, and it is still live.</dd></div>
@@ -54,7 +55,7 @@
   <li><kbd>2</kbd> allows it for the rest of the session.</li>
   <li><kbd>n</kbd> or <kbd>Esc</kbd> says no.</li>
 </ul>
-<pre><code>h7                 a new chat in this folder
+<pre tabindex="0"><code>h7                 a new chat in this folder
 h7 --resume        pick an earlier chat, Claude Code's or H7's
 h7 update          update to the latest release
 h7 stop            stop the server</code></pre>
@@ -73,26 +74,27 @@ h7 stop            stop the server</code></pre>
 
 <section aria-labelledby="parts">
 <h2 id="parts">Commands and buttons</h2>
-<div class="cmd"><code><span class="prompt" aria-hidden="true">$ </span>curl -fsSL https://h7.dev/install.sh | sh</code><button type="button" class="button">Copy</button></div>
+<div class="cmd" data-copy="curl -fsSL https://h7.dev/install.sh | sh"><code tabindex="0"><span class="prompt" aria-hidden="true">$ </span>curl -fsSL https://h7.dev/install.sh | sh</code></div>
+<p class="sr-only" role="status" id="copy-status"></p>
 <p class="row"><a class="button primary" href="/docs/guide/install">Install H7</a> <a class="button" href="https://github.com/hkfe/h7">Source on GitHub</a></p>
 </section>
 
 <section aria-labelledby="shots">
 <h2 id="shots">Screenshots</h2>
-<p class="muted">Real frames of the TUI, as they are: a hairline, the page's radius, a caption that says what is on screen. <code>.shot.scroll</code> keeps a frame readable on a phone by letting it scroll sideways.</p>
+<p class="muted">Real frames of the TUI, as they are: a hairline, the page's radius, a caption that says what is on screen. <code>.shot.scroll</code> keeps a frame readable on a phone by letting it scroll sideways. The frames' title row is cropped off until they are rendered again with a real thread title.</p>
 <figure class="shot">
   <picture>
     <source srcset="/img/shots/chat.webp" type="image/webp">
-    <img src="/img/shots/chat.png" width="1284" height="784" loading="lazy" decoding="async" alt="An H7 chat: Claude searches for payload.exp, reads src/auth/token.ts, edits the expiry check from greater-than to greater-or-equal, adds a test and runs bun test; 14 tests pass.">
+    <img src="/img/shots/chat.png" width="1284" height="765" loading="lazy" decoding="async" alt="An H7 chat: Claude searches for payload.exp, reads src/auth/token.ts, edits the expiry check from greater-than to greater-or-equal, adds a test and runs bun test; 14 tests pass.">
   </picture>
   <figcaption>A chat. Each tool call is one line: what it did, on which file, and what came of it.</figcaption>
 </figure>
 <figure class="shot scroll">
   <picture tabindex="0">
-    <source srcset="/img/shots/threads.webp" type="image/webp">
-    <img src="/img/shots/threads.png" width="1284" height="140" loading="lazy" decoding="async" alt="The threads list: one thread waiting on a Bash approval, with its subagents under it: one waiting, one running, one done.">
+    <source srcset="/img/shots/approval.webp" type="image/webp">
+    <img src="/img/shots/approval.png" width="1284" height="765" loading="lazy" decoding="async" alt="An H7 chat with three subagents auditing billing, sessions and webhooks. Agent 2 asks to run bun test test/sessions; the approval box takes the input's place and offers Yes, yes for this session, folder or everywhere, or no.">
   </picture>
-  <figcaption><kbd>ctrl+b</kbd> lists every thread, the ones waiting on you first.</figcaption>
+  <figcaption>A subagent asks to run a command; the approval box takes the input's place and says which agent is asking.</figcaption>
 </figure>
 </section>
 
@@ -110,7 +112,6 @@ h7 stop            stop the server</code></pre>
   <li><span class="chip c-t3"></span><code>--t3</code> #5f5f5f <span>never text</span></li>
   <li><span class="chip c-accent"></span><code>--accent</code> #ff8f40 <span>focus, current, one action · 8.6:1</span></li>
   <li><span class="chip c-accent-dim"></span><code>--accent-dim</code> #a8602e <span>link underlines</span></li>
-  <li><span class="chip c-code"></span><code>--code</code> #ffb27a <span>inline code · 11.1:1</span></li>
 </ul>
 </section>
 

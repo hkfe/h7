@@ -20,7 +20,6 @@
 }
 .titlebar a { color: var(--t1); text-decoration: none; }
 .titlebar a:hover { color: var(--accent); }
-.titlebar .name { color: var(--accent); font-weight: 700; }
 .titlebar .ver { margin-left: auto; color: var(--t2); }
 
 .panes { display: grid; grid-template-columns: 220px minmax(0, 1fr) 200px; }
@@ -59,7 +58,7 @@
   background: var(--faint); border: 1px solid var(--hair); border-radius: 4px;
   padding: 12px 14px; overflow-x: auto; max-width: 100%;
 }
-.content pre code { color: var(--t0); white-space: pre; font-size: 14px; }
+.content pre code { color: var(--t1); white-space: pre; font-size: 14px; }
 
 .content blockquote {
   border-left: 2px solid var(--accent-dim); padding: 4px 0 4px 14px; color: var(--t1);

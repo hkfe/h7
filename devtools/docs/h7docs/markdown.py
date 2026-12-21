@@ -131,7 +131,7 @@ def render(text: str, link: Optional[LinkFn] = None) -> Tuple[str, List[Tuple[in
                 i += 1
             i += 1  # the closing fence (or the end)
             cls = f' class="lang-{html.escape(lang, quote=True)}"' if lang else ""
-            out.append(f"<pre><code{cls}>" + html.escape("\n".join(body)) + "</code></pre>")
+            out.append(f"<pre tabindex=\"0\"><code{cls}>" + html.escape("\n".join(body)) + "</code></pre>")
             continue
         if not stripped:
             flush()

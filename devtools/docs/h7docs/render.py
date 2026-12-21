@@ -123,7 +123,7 @@ def document(title: str, crumbs: List[str], version: str, sections: List[Section
 <body class="docs">
 {chrome.header("docs")}
 <div class="window">
-<header class="titlebar"><a class="name" href="/">h7</a> <a href="/docs">docs</a> · {trail}<span class="ver">v{esc(version)}</span></header>
+<nav class="titlebar" aria-label="Breadcrumb"><a href="/docs">docs</a> · {trail}<span class="ver">v{esc(version)}</span></nav>
 <div class="panes">
 {nav(sections, current)}
 <main id="content" class="content">

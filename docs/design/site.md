@@ -34,8 +34,9 @@ file. The base stylesheet (`site/style.css`) implements the tokens below.
 - **The screenshots' thread title is "Fake answer".** fake-claude's
   default reply became the chat's title when the README frames were
   rendered. Re-rendering needs cargo (`clients/tui/scripts/render-readme-images.tsx`
-  with a `complete` set for the title); until then, crop or caption around
-  it, never present it as a real title.
+  with a `complete` set for the title). Until then every frame in
+  `site/img/shots/` has its title row cropped off, and `threads` is cut
+  to its three subagent rows (its first row was the "Fake answer" thread).
 
 <img src="images/before-landing-mobile.png" width="260" alt="The landing page on a phone: the terminal is cut off on the right and the install command is truncated">
 <img src="images/before-docs-mobile.png" width="320" alt="The docs index on a phone: a wall of nav links before the content, and a page wider than the screen">
@@ -66,7 +67,7 @@ negative tracking; body is 400.
 | Token | px | Use | Line height |
 | --- | --- | --- | --- |
 | `--fs-2xl` | 34 to 54 (fluid) | the landing's one headline | 1.15 |
-| `--fs-xl` | 27 to 34 (fluid) | page `h1` | 1.15 |
+| `--fs-xl` | 30 to 34 (fluid) | page `h1` | 1.15 |
 | `--fs-lg` | 27 | `h2` | 1.3 |
 | `--fs-md` | 21 | `h3`, `.lede` | 1.3 / 1.45 |
 | `--fs-base` | 17 | body | 1.6 |
@@ -105,17 +106,19 @@ Contrast against `--bg`; `devtools/docs/tests` checks the text tokens.
 | `--t3`, `--t4` | `#5f5f5f`, `#363636` | never text: ornaments, borders |
 | `--accent` | `#ff8f40` | focus ring, the current page, one primary action per view (8.6:1) |
 | `--accent-dim` | `#a8602e` | link underlines |
-| `--code` | `#ffb27a` | inline code (11.1:1) |
 
 The accent is a signal, not a fill: no orange headings, no orange
-section backgrounds, no gradients, no glows, no shadows.
+section backgrounds, no orange code, no gradients, no glows, no shadows.
+Inline code is `--t0` on `--faint` in a 1px `--hair` box, like `kbd`;
+code blocks are `--t1` on `--raised`.
 
 ### Screenshots
 
 - Only real frames of the TUI (or, later, the web client). Never a mock,
   never a typed-out animation. Today's are `site/img/shots/{chat,approval,threads}`
-  (from `docs/images/readme`, 1284px wide): WebP (lossless, 25 to 30 KB)
-  with the PNG as fallback.
+  (from `docs/images/readme`, 1284px wide; `chat` and `approval` 765px
+  tall, `threads` 83px once cropped): WebP (lossless, 4 to 27 KB) with the
+  PNG as fallback.
 - Shown as they are, in `.shot`: a 1px `--hair` border, the 6px radius,
   nothing else. No fake window buttons, tilt, glow or device frame.
 - Always `width` and `height` (no layout shift), `loading="lazy"` except
