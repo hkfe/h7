@@ -172,12 +172,19 @@ impl Resolver<'_> {
         earlier: &[(String, VersionReq)],
         why: String,
     ) -> String {
-        if self.index.newest(name, req, &[], self.h7).is_ok()
-            && let Some((other, other_req)) = earlier.first()
-        {
-            return format!("{who} needs {name} {req}, but {other} needs {name} {other_req}");
+        if self.index.newest(name, req, &[], self.h7).is_err() {
+            return why;
         }
-        why
+        // The first earlier requirement that clashes on its own; else the
+        // clash takes several, and the first stands for them.
+        let clashes =
+            |(_, r): &&(String, VersionReq)| self.index.newest(name, req, &[r], self.h7).is_err();
+        match earlier.iter().find(clashes).or(earlier.first()) {
+            Some((other, other_req)) => {
+                format!("{who} needs {name} {req}, but {other} needs {name} {other_req}")
+            }
+            None => why,
+        }
     }
 }
 
@@ -399,6 +406,26 @@ mod tests {
         let err = plan(&i, &BTreeMap::new(), &[want("a"), want("lib")], &H7);
         // "you" asked for any lib: the one a chose is fine.
         assert_eq!(names(&err.unwrap()), ["lib 1.0.0", "a 1.0.0"]);
+    }
+
+    #[test]
+    fn a_conflict_names_the_requirement_that_clashes() {
+        let i = index(&[
+            ("new", "1.0.0", &[("lib", "^1.5")]),
+            ("lib", "1.2.0", &[]),
+            ("lib", "1.6.0", &[]),
+        ]);
+        let needs = |req: &str| Installed {
+            version: Version::new(1, 0, 0),
+            dependencies: BTreeMap::from([("lib".into(), VersionReq::parse(req).unwrap())]),
+        };
+        // app sorts first and allows any lib; other is the clash.
+        let installed = BTreeMap::from([
+            ("app".to_string(), needs("*")),
+            ("other".to_string(), needs("<1.3")),
+        ]);
+        let err = plan(&i, &installed, &[want("new")], &H7).unwrap_err();
+        assert_eq!(err, "new needs lib ^1.5, but other needs lib <1.3");
     }
 
     #[test]

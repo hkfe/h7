@@ -380,6 +380,46 @@ fn a_manifest_that_differs_from_the_index_is_refused() {
 }
 
 #[test]
+fn a_build_whose_h7_table_rejects_this_h7_is_refused() {
+    let mut fake = Fake::new();
+    let ci = pair(2);
+    let api2 = manifest("a", "1.0.0", &[]).replace("^1.0", "^2.0");
+    let gz = tarball::pack(&[("plugin.toml", api2.as_bytes())]);
+    fake.add_raw("a", "1.0.0", Tier::Community, &[], &gz, "ci", &ci);
+    let err = fake.engine().install("a", &Job::new("a")).unwrap_err();
+    assert!(err.contains("a 1.0.0 needs plugin API ^2.0"), "{err}");
+    let newer = manifest("b", "1.0.0", &[]) + "min = \"0.6.0\"\n";
+    let gz = tarball::pack(&[("plugin.toml", newer.as_bytes())]);
+    fake.add_raw("b", "1.0.0", Tier::Community, &[], &gz, "ci", &ci);
+    let err = fake.engine().install("b", &Job::new("b")).unwrap_err();
+    assert!(err.contains("b 1.0.0 needs H7 0.6.0 or newer"), "{err}");
+    assert!(!fake.folder("a").exists() && !fake.folder("b").exists());
+}
+
+#[test]
+fn update_says_why_a_newer_version_is_held_back() {
+    let mut fake = Fake::new();
+    fake.add("lib", "1.5.0", Tier::Community, &[]);
+    fake.add("app", "1.0.0", Tier::Community, &[("lib", "^1")]);
+    fake.engine().install("app", &Job::new("app")).unwrap();
+    fake.add("lib", "2.0.0", Tier::Community, &[]);
+    let lines = fake.engine().update("lib", &Job::new("lib")).unwrap();
+    assert_eq!(
+        lines,
+        ["lib 1.5.0 is the newest app allows (app needs lib ^1; lib 2.0.0 is in the index)"]
+    );
+    // The newest needs a newer H7 (the index's h7 range is not signed).
+    fake.add("lib", "3.0.0", Tier::Community, &[]);
+    fake.index["plugins"]["lib"]["versions"]["3.0.0"]["h7"] = ">=0.6".into();
+    let lines = fake.engine().update("lib", &Job::new("lib")).unwrap();
+    assert_eq!(
+        lines,
+        ["lib 1.5.0 is the newest this H7 allows (lib 3.0.0 needs H7 >=0.6; this is H7 0.5.0)"]
+    );
+    assert_eq!(fake.lock().plugins["lib"].version, "1.5.0");
+}
+
+#[test]
 fn update_takes_the_newest_allowed_and_keeps_explicit() {
     let mut fake = Fake::new();
     fake.add("a", "1.0.0", Tier::Community, &[]);

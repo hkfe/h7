@@ -258,7 +258,10 @@ impl Engine {
                     name = want.name
                 )]
             } else if want.upgrade {
-                vec![format!("{} {version} is the newest", want.name)]
+                vec![
+                    self.held_back(&index, &have, &want.name)
+                        .unwrap_or_else(|| format!("{} {version} is the newest", want.name)),
+                ]
             } else {
                 vec![format!("{} {version} is already installed", want.name)]
             };
@@ -278,7 +281,7 @@ impl Engine {
         for (pick, bytes) in picks.iter().zip(&downloads) {
             let files = tarball::unpack(bytes)
                 .map_err(|e| format!("{} {}: {e}", pick.name, pick.version))?;
-            check_manifest(pick, &files)?;
+            check_manifest(pick, &files, &self.h7)?;
             unpacked.push(files);
         }
         job.step(Step::Installing);
@@ -330,6 +333,39 @@ impl Engine {
         let names: Vec<&str> = picks.iter().map(|p| p.name.as_str()).collect();
         self.load(job, &names, &mut lines);
         Ok(lines)
+    }
+
+    /// Why an update kept `name` when the index has a newer version: it
+    /// needs a newer H7, or another installed plugin does not allow it.
+    fn held_back(
+        &self,
+        index: &Index,
+        have: &BTreeMap<String, Installed>,
+        name: &str,
+    ) -> Option<String> {
+        let at = &have.get(name)?.version;
+        let plugin = index.plugins.get(name)?;
+        let (newer, build) = (plugin.versions.iter().rev())
+            .find(|(v, _)| !plugin.yanked.contains(v))
+            .filter(|(v, _)| *v > at)?;
+        let release = Version::new(self.h7.major, self.h7.minor, self.h7.patch);
+        if !build.h7.matches(&release) {
+            return Some(format!(
+                "{name} {at} is the newest this H7 allows ({name} {newer} needs H7 {}; this is H7 {})",
+                build.h7, self.h7
+            ));
+        }
+        let (who, req) =
+            (have.iter())
+                .filter(|(other, _)| *other != name)
+                .find_map(|(other, p)| {
+                    (p.dependencies.get(name))
+                        .filter(|r| !r.matches(newer))
+                        .map(|r| (other, r))
+                })?;
+        Some(format!(
+            "{name} {at} is the newest {who} allows ({who} needs {name} {req}; {name} {newer} is in the index)"
+        ))
     }
 
     /// Has the server load (or unload) each of `names`. The change is
@@ -498,8 +534,9 @@ pub fn verify(
 }
 
 /// The build's `plugin.toml` names the plugin, version and dependencies
-/// the index does.
-fn check_manifest(pick: &Pick, files: &[(String, Vec<u8>)]) -> Result<(), String> {
+/// the index does, and its `[h7]` table allows this H7 (the index's `h7`
+/// range is not signed, so the loader would block it otherwise).
+fn check_manifest(pick: &Pick, files: &[(String, Vec<u8>)], h7: &Version) -> Result<(), String> {
     let what = format!("{} {}", pick.name, pick.version);
     let text = (files.iter())
         .find(|(p, _)| p == "plugin.toml")
@@ -524,6 +561,21 @@ fn check_manifest(pick: &Pick, files: &[(String, Vec<u8>)]) -> Result<(), String
         .collect();
     if deps != pick.build.dependencies {
         return Err(format!("{what}: its dependencies differ from the index's"));
+    }
+    let api = Version::parse(h7_lua::API_VERSION).unwrap_or(Version::new(1, 0, 0));
+    if !manifest.h7.api.matches(&api) {
+        return Err(format!(
+            "{what} needs plugin API {}; this H7 has {api}",
+            manifest.h7.api
+        ));
+    }
+    let release = Version::new(h7.major, h7.minor, h7.patch);
+    if let Some(min) = manifest
+        .h7
+        .min
+        .filter(|min| release < Version::new(min.major, min.minor, min.patch))
+    {
+        return Err(format!("{what} needs H7 {min} or newer; this is H7 {h7}"));
     }
     Ok(())
 }
