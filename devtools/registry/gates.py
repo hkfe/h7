@@ -32,7 +32,9 @@ The gates here need no H7 build:
   assets/, at most 2 MiB each and 8 MiB in all;
 - semver: the version is above the base's. A change to the services,
   their scopes or parameters needs at least a minor bump, and a new
-  powerful service a breaking one (Cargo's rule: below 1.0 the minor);
+  powerful service a breaking one (Cargo's rule: below 1.0 the minor).
+  The tools service's parameters are the [tools.<name>] tables and their
+  read_only flags, so a new tool or a read_only flip counts;
 - changelog: CHANGELOG.md has an entry for the version;
 - codeowners: a community plugin has its own /plugins/<name>/ line.
 
@@ -139,7 +141,19 @@ def services(manifest: dict) -> dict[str, dict]:
             if "scopes" in table and not table["scopes"]:
                 del table["scopes"]
         found[name] = table
+    if "tools" in found:
+        found["tools"].update(agent_tools(manifest))
     return found
+
+
+def agent_tools(manifest: dict) -> dict[str, list[str]]:
+    """The tools service's parameters, which come from the top-level
+    `[tools.<name>]` tables (apis/tools/service.toml): every tool, and the
+    read_only ones the user allows without asking."""
+    tables = manifest.get("tools")
+    tables = tables if isinstance(tables, dict) else {}
+    read_only = [name for name, t in tables.items() if isinstance(t, dict) and t.get("read_only") is True]
+    return {"tools": sorted(tables), "read_only": sorted(read_only)}
 
 
 def powerful(root: Path) -> set[str]:

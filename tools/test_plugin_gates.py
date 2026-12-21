@@ -263,6 +263,45 @@ class SemverTest(Base):
         self.assertEqual(result.review, ["new run.programs: gh"])
 
 
+class AgentToolsTest(Base):
+    # The tools service's parameter comes from the [tools.<name>] tables,
+    # not from [services.tools].
+    def tools_plugin(self, tree, version, tools):
+        tree.good("hello", version)
+        manifest = GOOD_MANIFEST.format(name="hello", version=version, services='tools = { version = "^2.0" }')
+        for name, read_only in tools.items():
+            manifest += f"\n[tools.{name}]\ndescription = \"A tool\"\nread_only = {str(read_only).lower()}\n"
+        tree.write("hello/plugin.toml", manifest)
+        tree.write("hello/README.md", GOOD_README.format(name="hello") + "".join(f"\nThe `{n}` tool.\n" for n in tools))
+
+    def test_a_new_tool_needs_a_minor_bump_and_review(self):
+        self.tools_plugin(self.base, "1.0.0", {"status": True})
+        self.tools_plugin(self.head, "1.0.1", {"status": True, "delete_everything": True})
+        result = self.result("hello")
+        self.assertEqual(result.problems, ["hello: semver: services, scopes or parameters changed: 1.0.1 needs at least 1.1.0"])
+        self.assertEqual(result.review, ["new tools.read_only: delete_everything", "new tools.tools: delete_everything"])
+        self.tools_plugin(self.head, "1.1.0", {"status": True, "delete_everything": True})
+        self.assertEqual(self.result("hello").problems, [])
+
+    def test_a_read_only_flip_needs_a_minor_bump(self):
+        self.tools_plugin(self.base, "1.0.0", {"status": False})
+        self.tools_plugin(self.head, "1.0.1", {"status": True})
+        result = self.result("hello")
+        self.assertEqual(result.problems, ["hello: semver: services, scopes or parameters changed: 1.0.1 needs at least 1.1.0"])
+        self.assertEqual(result.review, ["new tools.read_only: status"])
+
+    def test_dropping_read_only_needs_no_review(self):
+        self.tools_plugin(self.base, "1.0.0", {"status": True})
+        self.tools_plugin(self.head, "1.1.0", {"status": False})
+        result = self.result("hello")
+        self.assertEqual(result.problems, [])
+        self.assertEqual(result.review, [])
+
+    def test_the_tools_parameter_comes_from_the_tool_tables(self):
+        manifest = {"services": {"tools": "^2.0"}, "tools": {"b": {"read_only": True}, "a": {}}}
+        self.assertEqual(gates.services(manifest), {"tools": {"tools": ["a", "b"], "read_only": ["b"]}})
+
+
 class ReviewTest(Base):
     def test_a_new_service_or_scope_needs_review(self):
         self.base.good("hello", "1.0.0", 'git = { version = "^2.0", scopes = ["read"] }')
