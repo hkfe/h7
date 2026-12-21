@@ -96,11 +96,14 @@ fn a_value_set_back_in_one_entry_does_not_fire() {
 
 #[test]
 fn destroying_a_deep_chain_of_scopes_does_not_overflow_the_stack() {
-    let mut vm = vm();
+    // Budgets that a debug build stays within; 50,000 scopes in all, so a
+    // recursive destroy would overflow.
+    let mut budgets = Budgets::scaled(10_000);
+    budgets.heap = 32 << 20;
+    let mut vm = Vm::new("p", VmConfig::new(budgets)).unwrap();
     exec(&mut vm, "cleaned = 0 top = h7.Root:Inner() s = top").unwrap();
-    // Several entries, so the time budget allows the chain.
-    for _ in 0..10 {
-        exec(&mut vm, "for _ = 1, 5000 do s = s:Inner() end").unwrap();
+    for _ in 0..50 {
+        exec(&mut vm, "for _ = 1, 1000 do s = s:Inner() end").unwrap();
     }
     exec(&mut vm, "s:Cleanup(function() cleaned += 1 end)").unwrap();
     exec(&mut vm, "top:Destroy()").unwrap();
