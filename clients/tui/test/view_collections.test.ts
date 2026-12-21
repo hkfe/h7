@@ -274,6 +274,23 @@ test("Table: drawn at its measured width, a flex column with a low max drops not
   expect(draw(tree, w)[0]).toContain("4m")
 })
 
+test("Table: drawn at its measured width, two flex columns with unequal wants are not cut", () => {
+  const title = "fix the login redirect loop on staging"
+  const tree = n("Table", {
+    columns: [{ key: "title", flex: true }, { key: "desc", flex: true }],
+    rows: [{ id: "a", cells: { title, desc: "ok" } }],
+  })
+  const w = measure(tree)
+  const row = draw(tree, w)[0]!
+  expect(row).toContain(title)
+  expect(row).toContain("ok")
+  expect(row).not.toContain("…")
+  // Narrower, the wide one gives up cells; the short one still fits.
+  const narrow = draw(tree, w - 4)[0]!
+  expect(narrow).toContain("ok")
+  expect(narrow).toContain("…")
+})
+
 test("Table: a deep row is not cut at the Table's measured width", () => {
   const tree = n("Table", {
     columns: [{ key: "name" }],

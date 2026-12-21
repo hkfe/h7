@@ -430,23 +430,35 @@ function tableRow(rows: TableRow[], i: number, placed: Placed[], w: number, sele
 export function drawTable(p: Props, w: number, h: number | undefined, max: number, env: Env): Drawn {
   const rows = rowsOf(p.rows)
   if (rows.length === 0) return emptyRows(p, w, h, max, env)
-  const placed = placeColumns(columnsOf(p, rows, cellWidthOf(env)) as Parameters<typeof placeColumns>[0], w)
+  const cols = columnsOf(p, rows, cellWidthOf(env)) as Parameters<typeof placeColumns>[0]
+  // Each flex column first gets what it wants, so a short one does not leave a wide one cut.
+  const wants = columnWants(p, rows, cols as Col[], env)
+  const placed = placeColumns(cols, w, new Map(cols.map((c, k) => [c, wants[k]!])))
   const sel = selectedAt(rows, p.selected)
   const header = p.header === true && max > 0 && (h === undefined || h > 0) ? [headerRow(placed, w, env)] : []
   return scrolled(rows.length, sel, w, h, max, (i) => tableRow(rows, i, placed, w, i === sel, env), env, header)
 }
 
-/** The columns a Table wants: each column's widest cell (a flex one at least twice its min, so it is not dropped), the lead and gaps. */
-function measureTable(p: Props, env: Env): number {
-  const rows = rowsOf(p.rows)
+/** Each column's width in a Table's measure: its widest cell (a flex one at least twice its min, so it is not dropped). */
+function columnWants(p: Props, rows: TableRow[], cols: Col[], env: Env): number[] {
   const cellWidth = cellWidthOf(env)
-  const cols = columnsOf(p, rows, cellWidth)
-  const widths = cols.map((col, k) => {
+  return cols.map((col, k) => {
     const want = Math.max(p.header === true && col.title ? width(col.title) : 0, ...rows.map((r) => wantOf(r, col.key, k, cellWidth)))
     const least = col.flex ? 2 * col.min : col.min
     return Math.max(least, Math.min(col.max ?? Number.POSITIVE_INFINITY, want))
   })
-  const drawn = TABLE_LEAD + 2 + 1 + widths.reduce((a, b) => a + b, 0) + GAP * Math.max(0, cols.length - 1)
+}
+
+/** The lead, `wants` and the gaps between them. */
+function tableWidth(cols: Col[], wants: number[]): number {
+  return TABLE_LEAD + 2 + 1 + wants.reduce((a, b) => a + b, 0) + GAP * Math.max(0, cols.length - 1)
+}
+
+/** The columns a Table wants: each column's want, the lead and gaps. */
+function measureTable(p: Props, env: Env): number {
+  const rows = rowsOf(p.rows)
+  const cols = columnsOf(p, rows, cellWidthOf(env))
+  const drawn = tableWidth(cols, columnWants(p, rows, cols, env))
   return rows.length === 0 ? Math.max(drawn, emptyWidth(p)) : drawn
 }
 
