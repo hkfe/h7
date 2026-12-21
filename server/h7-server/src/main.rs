@@ -12,6 +12,8 @@
 //! temporary homes (see [`plugin_test`]).
 //! `h7-server plugin tools [--offline <dir>]` installs the Luau toolchain
 //! into `<home>/tools` (see [`toolchain`]).
+//! `h7-server plugin-migrate [--out <dir>] [dir]` rewrites a v1 plugin for
+//! API v2 (see [`migrate`]).
 
 mod bug;
 mod commands;
@@ -29,6 +31,7 @@ mod listener;
 mod lock;
 mod lock_timing;
 mod log;
+mod migrate;
 mod net;
 mod notify;
 mod pkg;
@@ -61,6 +64,7 @@ fn main() -> ExitCode {
     match args.nth(1) {
         Some(arg) if arg == "plugin-test" => return plugin_test::command(args),
         Some(arg) if arg == "plugin-check" => return plugin_check_command(args),
+        Some(arg) if arg == "plugin-migrate" => return migrate::command(args),
         Some(arg) if arg == "plugin" => {
             let rest: Vec<std::ffi::OsString> = args.collect();
             if rest.first().is_some_and(|verb| verb == "tools") {

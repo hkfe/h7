@@ -16,6 +16,9 @@ h7-protocol = { path = "../../protocol/rust" }
 h7-search = { path = "../h7-search" }
 # The toolchain's zip archives (toolchain.rs); ureq's gzip has it already.
 flate2 = "1"
+# `h7 plugin migrate`: a lossless Luau parser, to rewrite v1 plugins in place.
+# Its default `serde` feature stays on: 3.2 does not build without it.
+full_moon = { version = "3.2", features = ["luau"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"
@@ -49,6 +52,7 @@ testkit = ["h7-core/testkit", "h7-lua/testkit"]
 toml.workspace = true
 
 [dev-dependencies]
+mlua.workspace = true
 proptest = { version = "1", default-features = false, features = ["std"] }
 tempfile.workspace = true
 
