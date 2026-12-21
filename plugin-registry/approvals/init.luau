@@ -16,7 +16,10 @@
 -- matched against the command (Bash, PowerShell: the whole command and each
 -- part of a compound one), the file path (Read, Edit, MultiEdit, Write,
 -- NotebookEdit; `\` read as `/` in both, any case on Windows) or the
--- URL's host (WebFetch, any case). `*` is any run of characters (in a
+-- URL's host (WebFetch, any case). A Codex file change (`Patch`) is
+-- checked against Patch, Edit, MultiEdit and Write patterns, with each
+-- file it changes (and any file it moves one to) as a path: it is denied
+-- or asked about when any one of them matches. `*` is any run of characters (in a
 -- path, within one folder), `**` any run across folders, `?` one
 -- character. A compound command is split at `;`, `&`, `|` and line
 -- breaks even inside quotes: a part may match that is only quoted text,
@@ -32,6 +35,9 @@
 
 local SHELLS = { Bash = true, PowerShell = true }
 local FILE_TOOLS = { Read = true, Edit = true, MultiEdit = true, Write = true, NotebookEdit = true }
+-- The tools whose patterns a Codex `Patch` (a change to several files)
+-- is checked against.
+local PATCH_AS = { "Patch", "Edit", "MultiEdit", "Write" }
 local SCOPES = { session = true, folder = true, global = true }
 local windows = h7.about().os == "windows"
 
@@ -116,6 +122,12 @@ local function parse(spec: string): (string?, string?)
   return string.match(spec, "^%s*([%w_%-%*]+)%s*$"), nil
 end
 
+-- A file path as globs see it: `/` for `\`, any case on Windows.
+local function as_path(file: string): string
+  file = string.gsub(file, "\\", "/")
+  return if windows then string.lower(file) else file
+end
+
 -- What a call's glob is matched against: commands (a compound one also
 -- part by part), a path, or a host. Empty for any other tool.
 local function subjects(tool: string, input: any): ({ string }, boolean)
@@ -137,8 +149,23 @@ local function subjects(tool: string, input: any): ({ string }, boolean)
     if type(file) ~= "string" then
       return {}, true
     end
-    file = string.gsub(file, "\\", "/")
-    return { if windows then string.lower(file) else file }, true
+    return { as_path(file) }, true
+  end
+  if tool == "Patch" then
+    local all = {}
+    if type(input.changes) == "table" then
+      for _, change in input.changes do
+        if type(change) == "table" then
+          local kind = if type(change.kind) == "table" then change.kind else {}
+          for _, file in { change.path or false, kind.move_path or false, kind.movePath or false } do
+            if type(file) == "string" then
+              table.insert(all, as_path(file))
+            end
+          end
+        end
+      end
+    end
+    return all, true
   end
   if tool == "WebFetch" and type(input.url) == "string" then
     local host = string.match(input.url, "^%a[%w+.%-]*://([^/?#]+)")
@@ -151,6 +178,19 @@ local function subjects(tool: string, input: any): ({ string }, boolean)
   return {}, false
 end
 
+-- Whether a pattern's tool part covers `tool`.
+local function names(want: string, tool: string): boolean
+  if tool == "Patch" then
+    for _, name in PATCH_AS do
+      if glob(want, name, false) then
+        return true
+      end
+    end
+    return false
+  end
+  return glob(want, tool, false)
+end
+
 -- The first pattern of `list` the call matches, if any.
 local function matching(list: any, tool: string, input: any): string?
   if type(list) ~= "table" then
@@ -160,7 +200,7 @@ local function matching(list: any, tool: string, input: any): string?
   for _, spec in list do
     if type(spec) == "string" then
       local want, pat = parse(spec)
-      if want and glob(want, tool, false) then
+      if want and names(want, tool) then
         if pat == nil then
           return spec
         end

@@ -236,3 +236,88 @@ deny = ["Bash(*a*a*a*a*a*a*a*a*b)"]
     assert_eq!(v.answers[0].1, Narrow::Pass);
     assert!(begun.elapsed() < Duration::from_secs(2));
 }
+
+/// A Codex file change's approval input (`{"changes": [...]}`, as
+/// h7-codex maps it), taken from the recorded 0.178.0 turn, with each
+/// change's path set to one of `paths`.
+fn patch(paths: &[&str]) -> Value {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../h7-codex/tests/fixtures/codex-0.178.0/turn.jsonl");
+    let text = fs::read_to_string(file).unwrap();
+    let change = text
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|v| v["method"] == "item/started" && v["params"]["item"]["type"] == "fileChange")
+        .map(|v| v["params"]["item"]["changes"][0].clone())
+        .unwrap();
+    let changes: Vec<Value> = (paths.iter())
+        .map(|path| {
+            let mut change = change.clone();
+            change["path"] = json!(path);
+            change
+        })
+        .collect();
+    json!({ "changes": changes })
+}
+
+#[test]
+fn a_codex_patch_is_checked_against_file_patterns_for_every_path() {
+    let (_temp, mut scripts) = load(
+        r#"
+[plugins.approvals]
+deny = ["Edit(**/.env)", "Write(**/secrets/*)"]
+ask = ["MultiEdit(**/Cargo.toml)", "Patch(**/*.lock)"]
+"#,
+    );
+    let deny = |v: &Verdicts| matches!(v.answers[0].1, Narrow::Deny { .. });
+    let v = ask(&mut scripts, "Patch", patch(&["/repo/src/main.rs"]));
+    assert_eq!(v.answers[0].1, Narrow::Pass);
+    // One denied path among several denies the whole change.
+    let v = ask(
+        &mut scripts,
+        "Patch",
+        patch(&["/repo/src/main.rs", "/repo/app/.env"]),
+    );
+    assert_eq!(
+        v.answers[0].1,
+        Narrow::Deny {
+            reason: "matches Edit(**/.env)".into()
+        }
+    );
+    let v = ask(&mut scripts, "Patch", patch(&["/repo/secrets/key"]));
+    assert!(deny(&v));
+    // One path that asks makes the whole change ask.
+    let v = ask(
+        &mut scripts,
+        "Patch",
+        patch(&["/repo/src/main.rs", "/repo/Cargo.toml"]),
+    );
+    assert_eq!(v.answers[0].1, Narrow::Ask);
+    let v = ask(&mut scripts, "Patch", patch(&["/repo/Cargo.lock"]));
+    assert_eq!(v.answers[0].1, Narrow::Ask);
+    // A file moved onto a denied path counts too.
+    let mut moved = patch(&["/repo/env.example"]);
+    moved["changes"][0]["kind"] = json!({"type": "update", "move_path": "/repo/.env"});
+    assert!(deny(&ask(&mut scripts, "Patch", moved)));
+    // Backslashes read as `/`.
+    let v = ask(&mut scripts, "Patch", patch(&["C:\\repo\\.env"]));
+    assert!(deny(&v));
+    // Patch patterns stay Codex's: Edit itself is not matched by them.
+    let v = ask(
+        &mut scripts,
+        "Edit",
+        json!({"file_path": "/repo/Cargo.lock"}),
+    );
+    assert_eq!(v.answers[0].1, Narrow::Pass);
+}
+
+#[test]
+fn a_bare_file_tool_pattern_matches_every_codex_patch() {
+    let (_temp, mut scripts) = load("[plugins.approvals]\ndeny = [\"Write\"]\n");
+    let v = ask(&mut scripts, "Patch", patch(&["/repo/notes"]));
+    assert!(matches!(v.answers[0].1, Narrow::Deny { .. }));
+    // A Read pattern does not stop a change.
+    let (_temp, mut scripts) = load("[plugins.approvals]\ndeny = [\"Read(**)\"]\n");
+    let v = ask(&mut scripts, "Patch", patch(&["/repo/notes"]));
+    assert_eq!(v.answers[0].1, Narrow::Pass);
+}
