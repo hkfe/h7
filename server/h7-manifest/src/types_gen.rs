@@ -240,6 +240,9 @@ fn kind(s: &Table) -> Result<Kind, String> {
     })
 }
 
+/// The atoms a store type is made of.
+const STORE_ATOMS: [&str; 4] = ["string", "number", "boolean", "any"];
+
 fn store_type(v: &Value) -> Result<StoreType, String> {
     match v {
         Value::String(text) => {
@@ -251,6 +254,11 @@ fn store_type(v: &Value) -> Result<StoreType, String> {
                 Some(base) => (base, true),
                 None => (rest, false),
             };
+            if !STORE_ATOMS.contains(&base) {
+                return Err(format!(
+                    "{text:?} is not a store type (string, number, boolean or any, with [] or ?)"
+                ));
+            }
             Ok(StoreType::Atom {
                 base: base.to_string(),
                 list,
@@ -494,7 +502,9 @@ fn settings_file(input: &TypesInput) -> String {
             None => one_line(&s.title),
         };
         let mut ty = kind_type(&s.kind);
-        if s.optional {
+        // Only MaybeString can give nil; Bool, Number and List give the
+        // default.
+        if getter(s) == "MaybeString" {
             ty = if ty.contains(" | ") {
                 format!("({ty})?")
             } else {

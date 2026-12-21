@@ -134,5 +134,5 @@ help = "Fix it, then turn it on again in /plugins."
 
 [exports_types]
 level = "warn"
-message = "A dependency's exports have no type here: it has no src/exports.luau, or that file holds more than types."
+message = "A dependency's exports have no type here: it is not installed, its plugin.toml or src/exports.luau cannot be read, that file holds more than types or leaves a bracket, string or comment open, or its type names clash with another dependency's."
 help = "Ask the dependency's author to add `export type Exports` in src/exports.luau, with types only."

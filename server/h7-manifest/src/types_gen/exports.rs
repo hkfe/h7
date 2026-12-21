@@ -207,15 +207,17 @@ pub(super) fn renamed(dep: &str, src: &str) -> Result<(String, BTreeSet<String>)
         return Err("it declares no `export type Exports`".into());
     }
     let base = format!("Exports_{}", ident(dep));
-    // A name is a type unless a `.` comes before it (`Mod.T`) or a `:`
-    // after it (a field or parameter name).
+    // A name is a type unless a single `.` comes before it (`Mod.T`; the
+    // `...` of a variadic is three) or a `:` after it (a field or
+    // parameter name).
     let mut is_type = vec![false; toks.len()];
     for (n, &k) in significant.iter().enumerate() {
-        let before = n.checked_sub(1).map(|m| toks[significant[m]].1);
+        let back = |d: usize| n.checked_sub(d).map(|m| toks[significant[m]].1);
+        let qualified = back(1) == Some(".") && back(2) != Some(".");
         let after = significant.get(n + 1).map(|&j| toks[j].1);
         is_type[k] = toks[k].0 == Tok::Name
             && declared.contains(toks[k].1)
-            && before != Some(".")
+            && !qualified
             && after != Some(":");
     }
     let mut out = String::new();

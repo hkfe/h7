@@ -40,7 +40,14 @@ fn expected_files(dir: &Path) -> BTreeMap<String, String> {
 fn samples_types_snapshot() {
     let update = std::env::var_os("H7_UPDATE_TYPES").is_some();
     let mut failures = Vec::new();
-    for case in ["agents-cards", "autotitle", "git", "groups", "group-tabs"] {
+    for case in [
+        "agents-cards",
+        "autotitle",
+        "git",
+        "groups",
+        "group-tabs",
+        "stores",
+    ] {
         let dir = cases().join(case);
         let text = std::fs::read_to_string(dir.join("plugin.toml")).unwrap();
         let input = TypesInput::from_toml(&text, "plugin.toml").unwrap();
@@ -172,6 +179,14 @@ fn store_names_must_be_names_and_give_distinct_types() {
             "[storage.stores.a-b]\nschema = \"any\"\n[storage.stores.a_b]\nschema = \"any\"\n",
             "both give the type Store_a_b",
         ),
+        (
+            "[storage.stores.s]\nschema = { a = \"str\" }\n",
+            "\"str\" is not a store type",
+        ),
+        (
+            "[storage.stores.s]\nschema = \"Foo[]?\"\n",
+            "\"Foo[]?\" is not a store type",
+        ),
     ] {
         let err = TypesInput::from_toml(&format!("{head}{stores}"), "plugin.toml").unwrap_err();
         assert!(err.contains(want), "{stores}: {err}");
@@ -182,7 +197,7 @@ fn store_names_must_be_names_and_give_distinct_types() {
 fn exports_rename_types_but_not_names_strings_or_qualified_types() {
     let src = r#"--!strict
 export type Item = { Item: string, Kind: "Item", Other: Mod.Item }
-export type Exports = { Get: (Item: Item) -> Item?, Make: <Item>(x: Item) -> () }
+export type Exports = { Get: (Item: Item) -> Item?, Make: <Item>(x: Item) -> (), All: (...Item) -> ...Item }
 "#;
     let text = types_gen::exports_types("my-dep", src).unwrap();
     assert!(!text.contains("--!strict"), "{text}");
@@ -194,6 +209,10 @@ export type Exports = { Get: (Item: Item) -> Item?, Make: <Item>(x: Item) -> () 
     );
     assert!(
         text.contains("export type Exports_my_dep = { Get: (Item: Exports_my_dep_Item) -> Exports_my_dep_Item?"),
+        "{text}"
+    );
+    assert!(
+        text.contains("All: (...Exports_my_dep_Item) -> ...Exports_my_dep_Item }"),
         "{text}"
     );
 }
@@ -344,6 +363,10 @@ default = "haiku"
 type = "path"
 optional = true
 
+[settings.loud]
+type = "bool"
+optional = true
+
 [settings.tags]
 type = "list"
 item = { type = "enum", values = ["a", "b"] }
@@ -363,12 +386,14 @@ optional = true
         .unwrap()
         .text;
     for line in [
-        "export type BoolSettingKey = \"on\"",
+        "export type BoolSettingKey = \"on\" | \"loud\"",
         "export type NumberSettingKey = \"size\"",
         "export type StringSettingKey = \"model\"",
         "export type MaybeStringSettingKey = \"note\"",
         "export type ListSettingKey = \"tags\"",
         "\tnote: string?,",
+        // Bool, Number and List give the default, never nil.
+        "\tloud: boolean,",
         "\ttags: { string },",
     ] {
         assert!(settings.contains(line), "{line:?} not in\n{settings}");
