@@ -251,7 +251,11 @@ print(json.dumps({"type": "result", "subtype": "success", "is_error": False,
                   "modelUsage": {"haiku": {"contextWindow": 100}},
                   "cwd": str(cwd), "nested": [sid, "again " + rid, sid, None, True, 2, 1.5],
                   "reply": reply}), flush=True)
-assert not sys.stdin.read()
+# A later message (the stop scenario's follow-up) gets a plain reply.
+for line in sys.stdin:
+    if json.loads(line)["type"] == "user":
+        print(json.dumps({"type": "result", "subtype": "success", "is_error": False,
+                          "result": "ok", "usage": {}}), flush=True)
 """
 
 FAKE_SERVER = """
@@ -279,7 +283,8 @@ class RecorderCase(unittest.TestCase):
         self.out = root / "out" / "2.1.999"
         for patch in (mock.patch.dict(os.environ, H7_HOME=str(root / "home")),
                       mock.patch.object(drift, "OUT", self.out.parent),
-                      mock.patch.object(drift, "STEER_QUIET", 0.3)):
+                      mock.patch.object(drift, "STEER_QUIET", 0.3),
+                      mock.patch.object(drift, "SETTLE_QUIET", 0.5)):
             patch.start()
             self.addCleanup(patch.stop)
         os.environ.pop("CI", None)
@@ -443,8 +448,9 @@ for _ in range(RESULTS):
         self.assertNotIn("inconclusive", report)
         self.assertNotIn("exited with status", report)
 
-    # Steered, then No and Esc: denied, then stopped. One turn's end
-    # proves the steered line starts no turn of its own.
+    # Steered, then No and Esc: denied, then stopped. The stopped turn's
+    # end and the follow-up's prove the steered line starts no turn of its
+    # own; the follow-up's reply naming the word proves it was kept.
     STOPPED = STEERED.split("assert steered")[0] + """
 stop = json.loads(input())
 assert reply["response"]["response"]["behavior"] == "deny"
@@ -452,12 +458,17 @@ assert stop["type"] == "control_request" and stop["request"]["subtype"] == "inte
 for _ in range(RESULTS):
     print(json.dumps({"type": "result", "subtype": "error_during_execution", "is_error": True,
                       "usage": {}}), flush=True)
+follow = json.loads(input())
+assert follow["type"] == "user" and follow["message"]["content"] == "which word?"
+print(json.dumps({"type": "result", "subtype": "success", "is_error": False,
+                  "result": "WORD", "usage": {}}), flush=True)
 """
 
-    def stop_record(self, results):
-        scenario = {"messages": ["run it"], "tools": {"Bash": "deny"},
+    def stop_record(self, results, word="pineapple"):
+        scenario = {"messages": ["run it", "which word?"], "tools": {"Bash": "deny"},
                     "steer": "Also end with the word pineapple.", "stop": True}
-        self.claude.write_text(self.STOPPED.replace("RESULTS", str(results)), encoding="utf-8")
+        fake = self.STOPPED.replace("RESULTS", str(results)).replace("WORD", word)
+        self.claude.write_text(fake, encoding="utf-8")
         with mock.patch.object(drift, "load_scenarios", return_value={"steer_then_stop": scenario}):
             return self.record("steer_then_stop")
 
@@ -467,6 +478,33 @@ for _ in range(RESULTS):
         self.assertNotIn("inconclusive", report)
         _, report = self.stop_record(2)
         self.assertIn("steer: steer_then_stop: not proven", report)
+
+    def test_a_steered_line_lost_on_the_stop_proves_nothing(self):
+        _, report = self.stop_record(1, word="no idea")
+        self.assertIn("steer: steer_then_stop: not proven", report)
+
+    # A CLI that answers the steered line in a turn of its own only while
+    # stdin stays open: the recorder keeps it open after the last result,
+    # as H7 does, so that turn is counted.
+    LATE = STEERED.replace("RESULTS", "1") + """
+import threading
+rest = threading.Thread(target=sys.stdin.read, daemon=True)
+rest.start()
+rest.join(0.2)
+if rest.is_alive():
+    print(json.dumps({"type": "result", "subtype": "success", "is_error": False,
+                      "result": "pineapple", "usage": {}}), flush=True)
+    rest.join()
+"""
+
+    def test_a_turn_for_the_steered_line_after_the_last_result_is_counted(self):
+        self.claude.write_text(self.LATE, encoding="utf-8")
+        scenario = {"messages": ["run it"], "tools": {"Bash": "allow"},
+                    "steer": "Also end with the word pineapple."}
+        with mock.patch.object(drift, "load_scenarios", return_value={"steer_mid_turn": scenario}):
+            _, report = self.record("steer_mid_turn")
+        self.assertIn("steer: steer_mid_turn: not proven", report)
+        self.assertNotIn("inconclusive", report)
 
     def test_a_steered_line_answered_as_a_turn_of_its_own_proves_nothing(self):
         _, report = self.steer_record(2)
@@ -502,6 +540,15 @@ for _ in range(RESULTS):
             path.write_text('[steer_x]\nmessages = ["go"]\nsteer = "no marker"\n', encoding="utf-8")
             with mock.patch.object(drift, "SCENARIOS", path), self.assertRaises(drift.RecordError):
                 drift.load_scenarios()
+
+    def test_a_stop_scenario_needs_a_follow_up_without_the_word(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "scenarios.toml"
+            for messages in ('["go"]', '["go", "say pineapple"]'):
+                path.write_text(f'[steer_x]\nmessages = {messages}\n'
+                                'steer = "say pineapple"\nstop = true\n', encoding="utf-8")
+                with mock.patch.object(drift, "SCENARIOS", path), self.assertRaises(drift.RecordError):
+                    drift.load_scenarios()
 
     def test_the_steer_scenario_is_listed(self):
         steer = drift.load_scenarios()["steer_mid_turn"]["steer"]
@@ -571,7 +618,8 @@ print(json.dumps(data))
         folders = set()
         scenarios = drift.load_scenarios()
         for name in scenarios:
-            _, result = drift.read_lines([self.out / (name + ".raw.jsonl")])
+            lines = drift.read_lines([self.out / (name + ".raw.jsonl")])
+            result = next(line for line in lines if "cwd" in line)
             folders.add(result["cwd"])
             self.assertTrue((self.out / (name + ".jsonl")).is_file())
         self.assertEqual(len(folders), len(scenarios))

@@ -821,6 +821,68 @@ fn a_subagents_request_alone_is_not_steered() {
     assert_eq!(sends(&handle), ["go", "also"]);
 }
 
+/// Hooks that never answer: each request stays held for them.
+struct Silent;
+
+impl crate::gate::Policy for Silent {
+    fn active(&self, _: &std::path::Path) -> bool {
+        true
+    }
+
+    fn decide(
+        &self,
+        _: crate::gate::GateRequest,
+        _: Duration,
+        _: Box<dyn FnOnce(crate::gate::Verdicts) + Send>,
+    ) {
+    }
+}
+
+/// Emits `text` and waits for it: every event before it is folded.
+fn synced(handle: &h7_backend::fake::Handle, events: &Receiver<Event>, text: &str) {
+    handle.emit(Event::Text { text: text.into() });
+    until(
+        events,
+        |e| matches!(e, Event::Text { text: t } if t == text),
+    );
+}
+
+// Held for the hooks, a subagent's request is still a subagent's: alone
+// it does not make the turn steerable. The main agent's held one does.
+#[test]
+fn a_subagents_request_held_for_the_hooks_is_not_steered() {
+    let fake = steering();
+    let session = on(&fake, None);
+    session.set_policy(Arc::new(Silent));
+    let events = session.subscribe();
+    session.send("go").unwrap();
+    let handle = fake.handles()[0].clone();
+    handle.emit(Event::ToolCall {
+        id: "t1".into(),
+        name: "Task".into(),
+        input: json!({"description": "look around"}),
+    });
+    handle.emit(Event::ApprovalNeeded {
+        request_id: "sub".into(),
+        tool: "Bash".into(),
+        input: json!({"command": "ls"}),
+        tool_use_id: Some("t1".into()),
+    });
+    synced(&handle, &events, "one");
+    session.steer_with("now", &[]).unwrap();
+    assert_eq!(sends(&handle), ["go"]);
+    assert_eq!(queued_texts(&session), ["now"]);
+    handle.emit(Event::ApprovalNeeded {
+        request_id: "r1".into(),
+        tool: "Bash".into(),
+        input: json!({"command": "echo one"}),
+        tool_use_id: None,
+    });
+    synced(&handle, &events, "two");
+    session.steer_with("also", &[]).unwrap();
+    assert_eq!(sends(&handle), ["go", "also"]);
+}
+
 // "Send now" on a queued message steers it into the running turn too;
 // the others wait for the turn's end as before.
 #[test]

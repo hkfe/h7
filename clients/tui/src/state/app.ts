@@ -2086,7 +2086,8 @@ export class App {
   }
 
   /**
-   * Ctrl+C: close the picker, stop the turn, or clear the input; with
+   * Ctrl+C: close the picker, stop the turn (saying no to the main
+   * agent's approval card first), or clear the input; with
    * nothing to stop or clear, the first press says how to quit and a
    * second within `QUIT_MS` quits.
    */
@@ -2099,7 +2100,13 @@ export class App {
     } else if (this.editing !== undefined) this.endEdit()
     else if (this.queueEdit !== undefined) this.endQueueEdit()
     else if (this.queuePick !== undefined) this.queuePick = undefined
-    else if (this.session?.busy) this.interrupt()
+    else if (this.session?.busy) {
+      // On the main agent's approval card it says no first, as Esc does:
+      // the stop the steer fixtures record is a denial, then the interrupt.
+      const card = this.cards[0]
+      if (card?.kind === "approval" && card.agentId === undefined && !this.reconnecting) this.approvalKey({ name: "escape" }, card)
+      else this.interrupt()
+    }
     // A card hides the composer: its draft is not cleared, and Ctrl+C does
     // not quit with the card unanswered.
     else if (this.cards.length > 0) this.showToast("Answer the card first, or Esc to dismiss it")

@@ -1588,6 +1588,8 @@ struct Gating {
     input: Value,
     eligible: Vec<Eligible>,
     offer: Option<Offer>,
+    /// The subagent that asked, if one did.
+    agent_id: Option<String>,
 }
 
 /// A session's phase, held: see [`Session::transition`].
@@ -1690,8 +1692,11 @@ impl State {
     fn steerable(&self) -> bool {
         self.status.busy
             && self.claude.is_some()
-            && (self.pending.keys().chain(self.gating.keys()))
+            && (self
+                .pending
+                .keys()
                 .any(|id| self.agents.for_request(id).is_none())
+                || self.gating.values().any(|held| held.agent_id.is_none()))
             && !self.sending_taken
             && !self.interrupted
             && !self.queue_held
@@ -1756,7 +1761,7 @@ impl State {
         let eligible = self.eligible(tool, input);
         let offer = self.default_offer(tool, input);
         let agent_id = (tool_use_id.as_deref()).and_then(|call| self.agents.owner_of_call(call));
-        let ask = self.gate_request(request_id, tool, input, agent_id, eligible, offer);
+        let ask = self.gate_request(request_id, tool, input, agent_id.clone(), eligible, offer);
         self.attempts += 1;
         let attempt = self.attempts;
         self.gating.insert(
@@ -1769,6 +1774,7 @@ impl State {
                 input: input.clone(),
                 eligible: ask.eligible.clone(),
                 offer: ask.offer.clone(),
+                agent_id,
             },
         );
         Some((policy, ask, attempt))

@@ -36,6 +36,10 @@ STEER_MARKER = "pineapple"
 # After a steered line the approval waits until the CLI has been quiet
 # this long, as a user would take a moment to answer.
 STEER_QUIET = 2.0
+# In a steer scenario stdin stays open after the last expected result
+# until the CLI has been quiet this long, as H7 keeps it open: a turn the
+# steered line starts only then is recorded too.
+SETTLE_QUIET = 15.0
 UUID = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", re.I)
 TYPES = {
     dict: "object", list: "array", str: "string", bool: "boolean",
@@ -217,6 +221,13 @@ def load_scenarios():
         raise RecordError("scenarios.toml: expected scenarios with user messages")
     if any(s["stop"] and s["steer"] is None for s in scenarios.values()):
         raise RecordError("scenarios.toml: stop needs a steer line")
+    # The follow-up asks for the steered line's word: it shows the line
+    # survived the stop.
+    if any(s["stop"] and len(s["messages"]) != 2 for s in scenarios.values()):
+        raise RecordError("scenarios.toml: stop needs a follow-up message")
+    if any(s["steer"] is not None and STEER_MARKER in " ".join(s["messages"]).lower()
+           for s in scenarios.values()):
+        raise RecordError(f"scenarios.toml: only the steer line names {STEER_MARKER}")
     return scenarios
 
 
@@ -492,6 +503,7 @@ def capture(claude, scenario, scratch, raw, problems):
     ]
     messages = iter(scenario["messages"])
     steer = scenario.get("steer")
+    steered = steer is not None
     # After the steered request is answered, stop the turn as Esc does.
     stop = scenario.get("stop", False)
     lines = []
@@ -505,11 +517,14 @@ def capture(claude, scenario, scratch, raw, problems):
             proc.stdin.flush()
 
         def next_turn():
+            nonlocal settling
             text = next(messages, None)
-            if text is None:
-                proc.stdin.close()
-            else:
+            if text is not None:
                 send({"type": "user", "message": {"role": "user", "content": text}})
+            elif steered:
+                settling = True
+            else:
+                proc.stdin.close()
 
         # Read on a thread: after a steered line the answer waits for the
         # CLI to go quiet, so whatever it does meanwhile is recorded.
@@ -523,11 +538,18 @@ def capture(claude, scenario, scratch, raw, problems):
         threading.Thread(target=read, daemon=True).start()
         held = None
         stopped = False
+        settling = False
         next_turn()
         while True:
+            quiet = STEER_QUIET if held else SETTLE_QUIET if settling else None
             try:
-                data = incoming.get(timeout=STEER_QUIET if held else None)
+                data = incoming.get(timeout=quiet)
             except queue.Empty:
+                if held is None:
+                    settling = False
+                    if not proc.stdin.closed:
+                        proc.stdin.close()
+                    continue
                 send(held)
                 held = None
                 if stop:
@@ -567,7 +589,7 @@ def capture(claude, scenario, scratch, raw, problems):
                     next_turn()
         if held is not None:
             problems.append("claude ended before the steered request was answered")
-        if not proc.stdin.closed:
+        if not proc.stdin.closed and not settling:
             problems.append("claude ended before the final result")
         if steer is not None:
             problems.append("no tool request to steer during")
@@ -592,14 +614,15 @@ def steer_since():
 
 def steer_proven(lines, scenario):
     # One turn that answered the steered line; see steer.rs `proven`.
-    # With stop, one turn's end only: the steered line, a denial and a
-    # stop start no turn of their own (steer.rs `stops`).
+    # With stop, the stopped turn and the follow-up's: the steered line, a
+    # denial and a stop start no turn of their own, and the follow-up's
+    # reply names the word, so the line was not lost (steer.rs `stops`).
     results = [line for line in lines if line.get("type") == "result"]
-    if scenario.get("stop"):
-        return len(results) == 1
-    return (len(results) == 1 and results[0].get("is_error") is not True
-            and isinstance(results[0].get("result"), str)
-            and STEER_MARKER in results[0]["result"].lower())
+    expected = 2 if scenario.get("stop") else 1
+    last = results[-1] if results else {}
+    return (len(results) == expected and last.get("is_error") is not True
+            and isinstance(last.get("result"), str)
+            and STEER_MARKER in last["result"].lower())
 
 
 def sampled_paths(entries, observed, optional):
@@ -703,8 +726,8 @@ def record(args):
         files.append(target)
         issues.extend(("inconclusive", f"{name}: {problem}") for problem in problems)
         if scenario.get("steer") is not None:
-            what = ("one result after the steered line and the stop" if scenario.get("stop")
-                    else "one result that answers the steered line")
+            what = ("two results, the follow-up's naming the steered line's word"
+                    if scenario.get("stop") else "one result that answers the steered line")
             if steer_proven(lines, scenario):
                 issues.append(("steer", f"{name}: proven ({what})"))
             elif steer_since() is None:

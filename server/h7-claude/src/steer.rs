@@ -5,7 +5,8 @@
 //! `tests/fixtures/steer.jsonl`, and [`STEER_SINCE`] names the version it
 //! was recorded with. Its `steer_then_stop` scenario, recorded as
 //! `tests/fixtures/steer_stop.jsonl`, proves a steered turn the user then
-//! denies and stops (No or Esc on the card) still ends once ([`stops`]).
+//! denies and stops (No, Esc or Ctrl+C on the card) ends once, and that the
+//! steered line is kept for the next turn ([`stops`]).
 //! The probe then turns it on for that version and later ones only.
 //!
 //! [`Caps::steer`]: h7_backend::Caps::steer
@@ -80,21 +81,32 @@ pub fn proven(recording: &str) -> bool {
 }
 
 /// Whether a recording of the `steer_then_stop` scenario (a steered
-/// line, then the request denied and the turn stopped) has exactly one
-/// turn's end: the steered line starts no turn of its own after the
-/// stop, which H7, waiting for one, would take as the next message's.
+/// line, the request denied and the turn stopped, then a follow-up that
+/// asks for the line's word) has exactly two turns' ends, the second not
+/// failed and its reply with [`STEER_MARKER`]. The steered line starts no
+/// turn of its own after the stop, which H7, waiting for one, would take
+/// as the next message's; and it is not lost: H7 shows it as sent and
+/// does not send it again.
 pub fn stops(recording: &str) -> bool {
     let mut parser = Parser::new();
     let mut ends = 0;
+    let mut failed = false;
+    let (mut reply, mut last) = (String::new(), String::new());
     for line in recording.lines() {
         for event in parser.line(line) {
-            if matches!(event, Event::TurnEnded { .. }) {
-                ends += 1;
+            match event {
+                Event::TurnEnded { is_error, .. } => {
+                    ends += 1;
+                    failed = is_error;
+                    last = std::mem::take(&mut reply);
+                }
+                Event::Text { text } | Event::TextDelta { text } => reply.push_str(&text),
+                _ => {}
             }
         }
         drop(parser.take_replies());
     }
-    ends == 1
+    ends == 2 && !failed && last.to_lowercase().contains(STEER_MARKER)
 }
 
 #[cfg(test)]
@@ -142,15 +154,33 @@ mod tests {
     }
 
     #[test]
-    fn a_stopped_steered_turn_must_end_once() {
-        assert!(stops(&[reply("Stopped."), result(true)].join("\n")));
+    fn a_stopped_steered_turn_ends_once_and_keeps_the_line() {
+        let kept = [
+            reply("Stopped."),
+            result(true),
+            reply("Pineapple"),
+            result(false),
+        ];
+        assert!(stops(&kept.join("\n")));
+        // The steered line answered as a turn of its own after the stop.
         let again = [
             reply("Stopped."),
             result(true),
             reply("pineapple"),
             result(false),
+            reply("pineapple"),
+            result(false),
         ];
         assert!(!stops(&again.join("\n")));
+        // The line was lost: the follow-up does not know the word.
+        let lost = [
+            reply("Stopped."),
+            result(true),
+            reply("No word."),
+            result(false),
+        ];
+        assert!(!stops(&lost.join("\n")));
+        assert!(!stops(&[reply("pineapple"), result(true)].join("\n")));
         assert!(!stops(""));
     }
 

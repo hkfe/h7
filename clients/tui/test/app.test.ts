@@ -203,6 +203,17 @@ test("arrow keys choose an approval option; No denies and stops the turn", async
   await waitFor(idle(w), "the turn")
 })
 
+test("Ctrl+C on the main agent's approval card says no, then stops the turn", async () => {
+  w = await world()
+  await approval(w)
+  press(w.app, ctrl("c"))
+  await waitFor(() => sent(w, "session.interrupt").length > 0, "the interrupt")
+  expect(sent(w, "session.approve")[0]).toMatchObject({ request_id: "r1", decision: "deny" })
+  const types = w.server.received.map((m) => m.type).filter((t) => t === "session.approve" || t === "session.interrupt")
+  expect(types).toEqual(["session.approve", "session.interrupt"])
+  await waitFor(idle(w), "the turn")
+})
+
 test("ctrl+enter never answers an approval card: it steers the draft kept under it", async () => {
   w = await world()
   await approval(w)

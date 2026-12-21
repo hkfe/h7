@@ -27,7 +27,7 @@ fn steering_is_on_only_for_a_version_a_recorded_fixture_proves() {
             );
             assert!(
                 stops(&read("steer_stop.jsonl")),
-                "steer_stop.jsonl does not prove a steered turn denied and stopped ends once"
+                "steer_stop.jsonl does not prove a steered turn denied and stopped ends once and keeps the line"
             );
         }
     }
