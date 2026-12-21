@@ -311,14 +311,21 @@ impl FsHost {
         let mut roots = Vec::new();
         for entry in entries {
             for (base, root) in self.roots(caller, entry) {
-                roots.push((lexical(&root), resolve(&root)?, resolve(&base)?));
+                let plain = lexical(&root);
+                let rest = names_below(&plain, &lexical(&base));
+                roots.push(Root {
+                    real: resolve(&root)?,
+                    base: resolve(&base)?,
+                    plain,
+                    rest,
+                });
             }
         }
         let spelled = lexical(&full);
         if !local(&spelled)
             || !roots
                 .iter()
-                .any(|(plain, real, _)| under(&spelled, plain) || under(&spelled, real))
+                .any(|r| under(&spelled, &r.plain) || under(&spelled, &r.real))
         {
             return Err(out_of_scope());
         }
@@ -341,18 +348,14 @@ impl FsHost {
         {
             return Err(denied(format!("{name} holds an agent's login")));
         }
-        let admitting: Vec<&PathBuf> = roots
-            .iter()
-            .filter(|(_, real, _)| under(&target, real))
-            .map(|(_, _, base)| base)
-            .collect();
+        let admitting: Vec<&Root> = roots.iter().filter(|r| under(&target, &r.real)).collect();
         if admitting.is_empty() {
             return Err(out_of_scope());
         }
         // Below the folder the declared path starts from: a thread in
         // `<repo>/.claude/worktrees/x` writes its own files.
         if access == Access::Write && !own {
-            let names = admitting.iter().map(|base| protected(&target, base));
+            let names = admitting.iter().map(|root| root.protected(&target));
             if let Some(name) = names.reduce(|a, b| a.and(b)).flatten() {
                 return Err(denied(format!(
                     "{name} holds agent or git settings, which no plugin writes"
@@ -492,17 +495,48 @@ fn plain_name(name: &OsStr) -> String {
     name.trim_end_matches(['.', ' ']).to_string()
 }
 
-/// The first [`PROTECTED`] name `path` has a part of below `base`, joined
-/// by `/`. Both are resolved, and `path` is `base` or below it.
-fn protected(path: &Path, base: &Path) -> Option<String> {
-    let names: Vec<String> = path
-        .components()
+/// A folder a declared entry covers.
+struct Root {
+    /// As spelled, `.` and `..` taken.
+    plain: PathBuf,
+    /// Resolved.
+    real: PathBuf,
+    /// The folder its token names, resolved.
+    base: PathBuf,
+    /// The names the entry adds to its token, as spelled.
+    rest: Vec<String>,
+}
+
+impl Root {
+    /// The first [`PROTECTED`] name the write to `target` (resolved, at
+    /// `real` or below it) goes through below `base`. A root that a link
+    /// takes out of `base` is checked by every name of its real path, and
+    /// by the names it was declared with.
+    fn protected(&self, target: &Path) -> Option<String> {
+        let below = names_below(target, &self.real);
+        let declared: Vec<String> = self.rest.iter().cloned().chain(below).collect();
+        let whole = if under(&self.real, &self.base) {
+            names_below(target, &self.base)
+        } else {
+            names_below(target, Path::new(""))
+        };
+        protected(&declared).or_else(|| protected(&whole))
+    }
+}
+
+/// The names of `path`'s parts past as many parts as `base` has, plain.
+fn names_below(path: &Path, base: &Path) -> Vec<String> {
+    path.components()
         .skip(base.components().count())
         .filter_map(|c| match c {
             Component::Normal(n) => Some(plain_name(n)),
             _ => None,
         })
-        .collect();
+        .collect()
+}
+
+/// The first [`PROTECTED`] name in `names`, joined by `/`.
+fn protected(names: &[String]) -> Option<String> {
     PROTECTED.iter().find_map(|seq| {
         names
             .windows(seq.len())
@@ -1068,6 +1102,58 @@ mod tests {
             SCOPE_DENIED
         );
         assert!(!w.work.join(".claude").join("settings.local.json").exists());
+    }
+
+    /// A thread deep in the tree, with `out` linking to `to`.
+    fn deep_thread_with_out(w: &World, to: &Path) -> Option<PathBuf> {
+        let deep = w.work.join("a").join("b").join("work");
+        std::fs::create_dir_all(&deep).unwrap();
+        if !link_folder(to, &deep.join("out")) {
+            return None;
+        }
+        w.threads.lock().unwrap()[0].folder = deep.clone();
+        Some(deep.join("out"))
+    }
+
+    #[test]
+    fn a_root_linking_to_a_shallower_folder_keeps_the_guard() {
+        let w = world();
+        let r = w.work.join("r");
+        std::fs::create_dir_all(r.join(".git")).unwrap();
+        let Some(out) = deep_thread_with_out(&w, &r) else {
+            return;
+        };
+        let p = params(&[], &["$workspace/out"]);
+        for name in [".git/config", ".mcp.json"] {
+            let via = text(&out.join(name));
+            assert_eq!(
+                w.host.write(&me(), &p, &via, "x").unwrap_err().code,
+                SCOPE_DENIED,
+                "{name}"
+            );
+        }
+        assert!(!r.join(".git").join("config").exists());
+        assert!(!r.join(".mcp.json").exists());
+        let ok = text(&out.join("x.txt"));
+        w.host.write(&me(), &p, &ok, "x").unwrap().unwrap();
+        assert!(r.join("x.txt").exists());
+    }
+
+    #[test]
+    fn a_root_linking_into_a_protected_folder_is_not_written() {
+        let w = world();
+        let git = w.work.join("r").join(".git");
+        std::fs::create_dir_all(&git).unwrap();
+        let Some(out) = deep_thread_with_out(&w, &git) else {
+            return;
+        };
+        let p = params(&[], &["$workspace/out"]);
+        let via = text(&out.join("config"));
+        assert_eq!(
+            w.host.write(&me(), &p, &via, "x").unwrap_err().code,
+            SCOPE_DENIED
+        );
+        assert!(!git.join("config").exists());
     }
 
     #[test]
