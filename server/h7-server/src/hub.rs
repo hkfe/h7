@@ -723,10 +723,15 @@ impl Hub {
     /// lock), so a change its events have not brought to the hub yet is
     /// kept too. Only the news thread calls it, after each change (see
     /// [`tell`]), and [`Hub::shutdown`] once more.
-    fn save(&self) {
+    ///
+    /// What the list was taken from: the news sent next tells only that
+    /// much (see [`Hub::tell`]). A session added or removed after the
+    /// list was read waits for the next round, so a window never hears
+    /// of a change a crash right after would undo. None while not serving.
+    fn save(&self) -> Option<Saved> {
         let mut memory = self.memory();
         if !memory.serving {
-            return;
+            return None;
         }
         let sessions: Vec<(String, Session)> = (self.state().sessions.iter())
             .map(|(id, live)| (id.clone(), live.session.clone()))
@@ -734,22 +739,31 @@ impl Hub {
         let now: BTreeMap<String, Snapshot> = (sessions.into_iter())
             .map(|(id, session)| (id, session.snapshot()))
             .collect();
-        let mut threads: Vec<Kept> = (self.state().sessions.iter())
-            .filter_map(|(id, live)| {
-                let snapshot = (now.get(id))
-                    .filter(|now| now.version >= live.snapshot.version)
-                    .unwrap_or(&live.snapshot);
-                kept_of(id, live, snapshot)
-            })
-            .collect();
+        let (mut threads, saved) = {
+            let state = self.state();
+            let threads: Vec<Kept> = (state.sessions.iter())
+                .filter_map(|(id, live)| {
+                    let snapshot = (now.get(id))
+                        .filter(|now| now.version >= live.snapshot.version)
+                        .unwrap_or(&live.snapshot);
+                    kept_of(id, live, snapshot)
+                })
+                .collect();
+            let saved = Saved {
+                sessions: state.sessions.keys().cloned().collect(),
+                removed: state.removed.len(),
+            };
+            (threads, saved)
+        };
         threads.extend(memory.unopened.iter().cloned());
         if threads == memory.written {
-            return;
+            return Some(saved);
         }
         match kept::write(self.core.h7_home(), self.epoch, &threads) {
             Ok(()) => memory.written = threads,
             Err(e) => log::write(format!("cannot keep the threads: {e}")),
         }
+        Some(saved)
     }
 
     fn memory(&self) -> MutexGuard<'_, Memory> {
@@ -1183,12 +1197,15 @@ impl Hub {
     }
 
     /// Tells every client of the sessions changed or removed since it
-    /// last did.
-    fn tell(&self) {
+    /// last did; with `saved`, only of those [`Hub::save`] saw, the rest
+    /// next time.
+    fn tell(&self, saved: Option<&Saved>) {
         let mut state = self.state();
-        let removed = std::mem::take(&mut state.removed);
-        let sessions: Vec<SessionInfo> = (state.sessions.values_mut())
-            .filter_map(|live| std::mem::take(&mut live.announce).then(|| live.sent.clone()))
+        let upto = saved.map_or(state.removed.len(), |s| s.removed.min(state.removed.len()));
+        let removed: Vec<String> = state.removed.drain(..upto).collect();
+        let sessions: Vec<SessionInfo> = (state.sessions.iter_mut())
+            .filter(|(id, _)| saved.is_none_or(|s| s.sessions.contains(*id)))
+            .filter_map(|(_, live)| std::mem::take(&mut live.announce).then(|| live.sent.clone()))
             .collect();
         if sessions.is_empty() && removed.is_empty() {
             return;
@@ -2074,9 +2091,18 @@ fn tell(hub: Weak<Hub>, woken: Receiver<()>) {
             return;
         };
         // Kept first: what a window has heard of survives a crash.
-        hub.save();
-        hub.tell();
+        let saved = hub.save();
+        // A change made between the two woke this thread again after
+        // `recv`, so it is told in the next round.
+        hub.tell(saved.as_ref());
     }
+}
+
+/// What one [`Hub::save`] read the list from: the sessions there, and how
+/// many removed sessions were waiting to be told.
+struct Saved {
+    sessions: BTreeSet<String>,
+    removed: usize,
 }
 
 /// True for a thread nobody used: no chat yet, no message, idle (no
@@ -2480,5 +2506,37 @@ mod tests {
             idle_timeout_from(Some("300".into())),
             Duration::from_millis(300)
         );
+    }
+
+    /// A thread closed after the list was saved and before the news went
+    /// out is told only once a later save has dropped it: a window never
+    /// hears it is gone while threads.json still holds it.
+    #[test]
+    fn news_tells_only_what_the_last_save_saw() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("h7");
+        std::fs::create_dir_all(&home).unwrap();
+        let core = Core::new(home.clone(), temp.path().join("claude")).unwrap();
+        let held = kept::Held {
+            epoch: 1,
+            threads: Vec::new(),
+        };
+        let hub = Hub::new(core, &held, StoreBook::new(&home));
+        hub.reopen(Vec::new());
+        // The news thread's round for the reopen, out of the way.
+        thread::sleep(COALESCE * 4);
+
+        let saved = hub.save().expect("serving");
+        assert_eq!(saved.removed, 0);
+        // Closed between the save and the news.
+        hub.state().removed.push("s1-1".into());
+        hub.tell(Some(&saved));
+        assert_eq!(hub.state().removed, vec!["s1-1".to_string()]);
+
+        // The next round's save saw it, so its news tells it.
+        let saved = hub.save().expect("serving");
+        assert_eq!(saved.removed, 1);
+        hub.tell(Some(&saved));
+        assert!(hub.state().removed.is_empty());
     }
 }
