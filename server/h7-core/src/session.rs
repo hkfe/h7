@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use h7_backend::{Approval, Backend, Driver, Event, Image, Launch};
+use h7_backend::{Approval, Backend, Catalog, Driver, Event, Image, Launch};
 use serde_json::Value;
 
 use crate::agents::{Agent, Agents, Change, Todo};
@@ -229,6 +229,13 @@ impl Session {
         )
     }
 
+    /// A new session in `cwd` on `backend`, for other crates' tests (a
+    /// [`FakeBackend`](h7_backend::fake::FakeBackend)).
+    #[cfg(feature = "fake")]
+    pub fn on_backend(backend: Arc<dyn Backend>, cwd: PathBuf) -> Session {
+        Session::on(backend, cwd, None, None, None, Vec::new(), 0)
+    }
+
     /// A session on `backend`.
     pub(crate) fn on(
         backend: Arc<dyn Backend>,
@@ -377,6 +384,12 @@ impl Session {
     /// Where the session is now.
     pub fn phase(&self) -> Phase {
         self.state().phase()
+    }
+
+    /// The models, modes and efforts this session's agent offers: what a
+    /// picker lists (the `models` plugin's `/model`).
+    pub fn catalog(&self) -> io::Result<Catalog> {
+        self.inner.backend.catalog()
     }
 
     /// Installs the plugin hooks approvals go through (see [`gate`]):

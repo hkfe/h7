@@ -948,6 +948,69 @@ export type PermissionMode = "default" | "acceptEdits" | "plan" | "auto" | "bypa
 --- @since 1.0
 export type Effort = "default" | "low" | "medium" | "high" | "xhigh" | "max"
 
+--- A model the thread's agent offers (session:catalog()).
+--- @since 1.1
+export type CatalogModel = {
+  --- What session:set_model takes.
+  --- @since 1.1
+  id: string,
+  --- The name to show.
+  --- @since 1.1
+  name: string,
+  --- What it is for.
+  --- @since 1.1
+  description: string,
+  --- The efforts it takes (session:set_effort); empty if none or unknown.
+  --- @since 1.1
+  efforts: {string},
+  --- The effort it uses when none is set, if known.
+  --- @since 1.1
+  default_effort: string?,
+  --- Whether it reads images.
+  --- @since 1.1
+  images: boolean,
+  --- Taken by its id only: leave it out of lists.
+  --- @since 1.1
+  hidden: boolean,
+}
+
+--- A permission mode the thread's agent offers (session:catalog()).
+--- @since 1.1
+export type CatalogMode = {
+  --- What session:set_mode takes.
+  --- @since 1.1
+  id: string,
+  --- The name to show.
+  --- @since 1.1
+  name: string,
+  --- What it does.
+  --- @since 1.1
+  description: string,
+  --- Which of H7's modes it is, if any.
+  --- @since 1.1
+  h7: PermissionMode?,
+  --- It runs without asking, like bypassPermissions.
+  --- @since 1.1
+  bypass: boolean,
+}
+
+--- What the thread's agent offers, for a picker: from session:catalog().
+--- @since 1.1
+export type Catalog = {
+  --- The agent the thread runs on: "claude", "codex", ...
+  --- @since 1.1
+  backend: string,
+  --- Its models; empty when it lists none (any name may still work).
+  --- @since 1.1
+  models: {CatalogModel},
+  --- Its permission modes.
+  --- @since 1.1
+  modes: {CatalogMode},
+  --- The model it uses when none is set, if known.
+  --- @since 1.1
+  default_model: string?,
+}
+
 --- The session's current state, including context and cost.
 --- @since 1.0
 export type SessionStatus = {
@@ -1120,6 +1183,9 @@ export type Session = {
   --- Read the current state of the session.
   --- @since 1.0
   status: (self: Session) -> SessionStatus,
+  --- What the thread's agent offers: its models, their efforts and its modes.
+  --- @since 1.1
+  catalog: (self: Session) -> Catalog,
   --- Read the stored transcript loaded when the chat was reopened.
   --- @since 1.0
   history: (self: Session) -> {HistoryEntry},
