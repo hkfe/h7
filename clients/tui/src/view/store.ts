@@ -35,6 +35,21 @@ export interface RowView extends View {
   surface: Extract<ViewSurface, { kind: "row" }>
 }
 
+/** A split beside the chat: its side, size and title. */
+export interface SplitView extends View {
+  surface: Extract<ViewSurface, { kind: "split" }>
+}
+
+/** A float over the chat. */
+export interface FloatView extends View {
+  surface: Extract<ViewSurface, { kind: "float" }>
+}
+
+/** A screen over the whole window. */
+export interface ScreenView extends View {
+  surface: Extract<ViewSurface, { kind: "screen" }>
+}
+
 /** What decorates one row: at most one `replace`, then the rest by place, each in view id order. */
 export interface RowDecorations {
   replace?: DecorationView
@@ -124,6 +139,11 @@ export class Views {
   private resyncing = new Set<string>()
   /** `decorations` by thread, until a view changes: the screen asks each frame. */
   private decor = new Map<string, Map<string, RowDecorations>>()
+  /** When each view was opened: splits, floats and screens stack in this order. */
+  private opened = new Map<string, number>()
+  private opens = 0
+  /** Views closed here (Esc, ctrl+w q): hidden until the plugin mounts them again. */
+  private closed = new Set<string>()
 
   /**
    * Takes in a view message. The id of a view to ask `view.resync` for,
@@ -136,6 +156,11 @@ export class Views {
     switch (message.type) {
       case "view.mount": {
         const { view, window, surface, rev, tree } = message
+        // A mount asked for by a resync is the view as it was: closed stays closed, open keeps its place.
+        // Any other mount is the plugin opening it: a closed one comes back on top.
+        const resynced = this.resyncing.has(view)
+        if (!resynced && this.closed.delete(view)) this.opened.delete(view)
+        if (!this.opened.has(view)) this.opened.set(view, ++this.opens)
         this.views.set(view, { view, window, surface, rev, tree })
         this.resyncing.delete(view)
         return undefined
@@ -143,6 +168,8 @@ export class Views {
       case "view.unmount":
         this.views.delete(message.view)
         this.resyncing.delete(message.view)
+        this.opened.delete(message.view)
+        this.closed.delete(message.view)
         return undefined
       case "view.patch": {
         if (this.resyncing.has(message.view)) return undefined
@@ -180,6 +207,47 @@ export class Views {
     this.views.clear()
     this.resyncing.clear()
     this.decor.clear()
+    this.opened.clear()
+    this.closed.clear()
+  }
+
+  /** Closes `view` here: it no longer shows, until the plugin mounts it again. */
+  close(view: string) {
+    if (this.views.has(view)) this.closed.add(view)
+  }
+
+  /**
+   * Sets `props` on the node at `path` of `view` here, keeping its rev: a
+   * two-way prop (a selection) moves at once, and the server's echo sets
+   * it again. False when no such node.
+   */
+  setProps(view: string, path: number[], props: Record<string, unknown>): boolean {
+    const shown = this.views.get(view)
+    const tree = shown && applyOp(shown.tree, { op: "set", path, props })
+    if (!shown || !tree) return false
+    this.views.set(view, { ...shown, tree })
+    return true
+  }
+
+  /** The open views of `kind`, the oldest first. */
+  private stacked<V extends View>(kind: string): V[] {
+    const found = [...this.views.values()].filter((v) => v.surface.kind === kind && !this.closed.has(v.view))
+    return found.sort((a, b) => (this.opened.get(a.view) ?? 0) - (this.opened.get(b.view) ?? 0)) as V[]
+  }
+
+  /** The splits, in the order they opened. */
+  splits(): SplitView[] {
+    return this.stacked("split")
+  }
+
+  /** The floats, the oldest first: the last is on top. */
+  floats(): FloatView[] {
+    return this.stacked("float")
+  }
+
+  /** The screens, the oldest first: the last is on top. */
+  screens(): ScreenView[] {
+    return this.stacked("screen")
   }
 
   get size(): number {

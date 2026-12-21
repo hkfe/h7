@@ -10,8 +10,8 @@ import { COMPONENT_NAMES } from "../view/components"
 /** What this client understands. Not lanes yet: the app relies on its requests running in the order it sent them (a mode change before a send). */
 export const CAPS = ["ui.screen", "ui.keys", "ui.list", "images", "errors.v2", "ui.form", "output.delta", "commands.claude", "update"]
 
-/** What plugin views a window draws (with the `view` capability): every component, in segments for now. */
-export const VIEW: ViewCaps = { components: [...COMPONENT_NAMES], surfaces: ["segment", "decoration", "row"], anim: true, color: "truecolor" }
+/** What plugin views a window draws (with the `view` capability): every component, on every surface. */
+export const VIEW: ViewCaps = { components: [...COMPONENT_NAMES], surfaces: ["segment", "decoration", "row", "split", "float", "screen"], anim: true, color: "truecolor" }
 
 /** The longest text field the server takes. */
 const MAX_TEXT = 64

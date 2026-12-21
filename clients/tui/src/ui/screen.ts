@@ -34,6 +34,8 @@ import { MENU_ROWS, mentionRows, menuRows } from "./menu"
 import { pickerBox } from "./picker"
 import { toolVerb } from "../view/tools"
 import { customOf, decorOf } from "../view/decorations"
+import type { ScreenView } from "../view/store"
+import { floatBox, paste, screenRows, withSplits } from "./surfaces"
 
 export interface Screen {
   columns: number
@@ -46,6 +48,8 @@ export interface Screen {
   chatTop: number
   /** The transcript item each chat row shows, or the custom row's view id, if any. */
   owners: (number | string | undefined)[]
+  /** The columns the transcript has in the chat rows, first and width, when plugin splits take some: a click beside it is not on a row. */
+  chatColumns?: [number, number]
   /** A box over the bottom of the chat: the menu, a picker, an approval, a question, the shortcuts. */
   overlay: Line[]
   /** The rows under the chat: panels, the spinner line, the input and its hint line. */
@@ -92,6 +96,9 @@ function layout(app: App, columns: number, rows: number, now: number): Screen {
   if (script) return pluginScreen(app, script, columns, rows, now)
   const viewing = app.agentOf(app.agentShown())
   if (viewing) return agentScreen(app, viewing, columns, rows, now)
+  // A plugin's screen (protocol 8): the newest has the window; the picker opened over it stays in front.
+  const pluginTop = app.picker ? undefined : app.views.screens().at(-1)
+  if (pluginTop) return viewScreen(app, pluginTop, columns, rows, now)
   // Boxes over the chat keep a column clear on each side, when there is room.
   const margin = columns >= 24 ? 1 : 0
   const bw = columns - 2 * margin
@@ -99,26 +106,14 @@ function layout(app: App, columns: number, rows: number, now: number): Screen {
 
   const winbar = rows >= 10 ? winbarLine(app, columns) : undefined
   const top = rows >= 8 ? [topLine(app, columns, now), ...(winbar ? [winbar] : [])] : []
-  const card = app.editing === undefined ? app.cards[0] : undefined
   const entries = app.menu()
   const files = entries ? undefined : app.mentions()
-  const waiting = card !== undefined && !app.picker
 
   const status = statusLine(app, columns)
 
   // In the composer's place while it waits on the user: the approval or the question.
-  const askRoom = Math.max(4, rows - top.length - 1 - 1 - 3)
-  let ask: { lines: Line[]; cursor?: [number, number] } | undefined
-  // More than one waiting: which this is, and what comes next.
-  const queue = waiting ? queueOf(app) : undefined
-  // Just shown, or the user typing: the options dim and take no keys until the guard ends.
-  const guard = waiting ? app.guardLeft(now) : 0
-  if (guard > 0) app.animator.need(guard)
-  if (waiting && card.kind === "approval") {
-    ask = { lines: approvalBox(card, app.cardChoice, columns, app.transcript.cwd, askRoom, app.agentOf(card.agentId), queue, guard > 0) }
-  } else if (waiting && card.kind === "questions") {
-    ask = questionBox(card.questions, columns, askRoom, app.agentOf(card.agentId), queue, guard > 0 && card.questions.typing === undefined)
-  }
+  const ask = cardBox(app, columns, Math.max(4, rows - top.length - 1 - 1 - 3), now)
+  const waiting = ask !== undefined
   const inputRows = Math.max(1, Math.min(MAX_INPUT_ROWS, rows - 8))
   const input = ask ?? inputBox(app, columns, inputRows, now)
 
@@ -147,8 +142,12 @@ function layout(app: App, columns: number, rows: number, now: number): Screen {
   else if (app.shortcuts && !waiting) overlay = indent(shortcuts(bw))
   if (overlay.length > room) overlay = overlay.slice(overlay.length - room)
 
-  const all = chatRows(app, columns, chatHeight, now)
   const shown = chatHeight - overlay.length
+  // Plugin splits beside the chat (protocol 8); the overlay covers the bottom of the chat without moving it.
+  const all = withSplits(app, app.views.splits(), columns, shown, now, (w, h) => {
+    const drawn = chatRows(app, w, h + overlay.length, now)
+    return { chat: drawn.chat.slice(0, h), owners: drawn.owners.slice(0, h) }
+  })
   const chat = all.chat.slice(0, shown)
   // A script's popup: at the right over the bottom of the chat, the chat still showing to its left.
   const popupKey = app.popupOnTop()
@@ -171,12 +170,55 @@ function layout(app: App, columns: number, rows: number, now: number): Screen {
     })
   }
   const owners = all.owners.slice(0, shown)
+  // Plugin floats over the chat rows, the newest on top; never over the rows under them (design §9.5).
+  for (const view of [...all.floating, ...app.views.floats()]) {
+    const placed = floatBox(app, view, columns, shown, now)
+    if (!placed) continue
+    paste(chat, placed)
+    placed.lines.forEach((_, i) => {
+      if (placed.y + i < owners.length) owners[placed.y + i] = undefined
+    })
+  }
 
   const boxTop = top.length + chatHeight + Math.max(0, panelRows.length + over.length - cut)
   let cursor: [number, number] | undefined
   const at = input.cursor
-  if (at && app.recentSelected === undefined && cut === 0) cursor = [at[0], boxTop + at[1]]
-  return { columns, rows, top, chat, chatTop: top.length, owners, overlay, bottom, cursor }
+  if (at && app.recentSelected === undefined && cut === 0 && app.surfaceFocus() === undefined) cursor = [at[0], boxTop + at[1]]
+  const chatColumns: [number, number] | undefined = all.at[1] < columns ? all.at : undefined
+  return { columns, rows, top, chat, chatTop: top.length, owners, overlay, bottom, cursor, ...(chatColumns ? { chatColumns } : {}) }
+}
+
+/**
+ * The approval or question waiting on the user, drawn `columns` wide in
+ * at most about `room` rows; `undefined` when none shows (none waits, an
+ * approval's input is being edited, or the picker is open).
+ */
+function cardBox(app: App, columns: number, room: number, now: number): { lines: Line[]; cursor?: [number, number] } | undefined {
+  const card = app.editing === undefined ? app.cards[0] : undefined
+  if (card === undefined || app.picker) return undefined
+  // More than one waiting: which this is, and what comes next.
+  const queue = queueOf(app)
+  // Just shown, or the user typing: the options dim and take no keys until the guard ends.
+  const guard = app.guardLeft(now)
+  if (guard > 0) app.animator.need(guard)
+  if (card.kind === "approval") return { lines: approvalBox(card, app.cardChoice, columns, app.transcript.cwd, room, app.agentOf(card.agentId), queue, guard > 0) }
+  return questionBox(card.questions, columns, room, app.agentOf(card.agentId), queue, guard > 0 && card.questions.typing === undefined)
+}
+
+/**
+ * A plugin's screen over the whole window. A card waiting on the user
+ * keeps the bottom rows, as it does under the chat: no plugin covers it
+ * (design §9.5).
+ */
+function viewScreen(app: App, view: ScreenView, columns: number, rows: number, now: number): Screen {
+  const ask = cardBox(app, columns, Math.max(4, rows - 1 - 1 - 3), now)
+  const bottom = ask ? ask.lines.slice(Math.max(0, ask.lines.length - rows)) : []
+  const room = rows - bottom.length
+  const chat = screenRows(app, view, columns, room, now).slice(0, room)
+  while (chat.length < room) chat.push([])
+  const at = ask?.cursor
+  const cursor: [number, number] | undefined = at && bottom.length === ask.lines.length ? [at[0], room + at[1]] : undefined
+  return { columns, rows, top: [], chat, chatTop: 0, owners: [], overlay: [], bottom, cursor }
 }
 
 /** `1 of 2`, the next ask, and whether a draft waits in the composer. */

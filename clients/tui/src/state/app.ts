@@ -20,6 +20,7 @@ import { folds, type Item, markKind, type Target, Transcript } from "../view/tra
 import { type View, Views } from "../view/store"
 import { customOf, viewsOn } from "../view/decorations"
 import { viewEvent } from "../view/node"
+import { viewKey } from "../view/collections"
 import { GROUPS, filter, origin, parseCommand, query, renamed, toClaude } from "./menu"
 import { Picker, chatPicker } from "./picker"
 import { type ApprovalAnswer, approvalOptions } from "../ui/cards"
@@ -192,7 +193,8 @@ const cardKey = (card: Card) => {
 const asked = new WeakMap<Card, string>()
 
 /** A card, a popup or a script's pick-list in front waits out the guard before it takes its keys. */
-const guardedFront = (front: string) => front.startsWith("card:") || front.startsWith("popup:") || front.startsWith("pick:")
+const guardedFront = (front: string) =>
+  front.startsWith("card:") || front.startsWith("popup:") || front.startsWith("pick:") || front.startsWith("surface:")
 
 /** True if character `c` answers `card` (or moves its choice): a number, y, n or e; a space ticks a question's option. */
 const answers = (card: Card, c: string) => (card.kind === "approval" ? /^[1-9yne]$/.test(c) : /^[1-9 ]$/.test(c))
@@ -327,6 +329,12 @@ export class App {
   corner = new Map<string, Segment>()
   /** Plugin views (protocol 8): the segments in the bars, the decorations and custom rows in the transcript. */
   views = new Views()
+  /** The split ctrl+w gave the focus to; `undefined`: the chat has it. */
+  splitFocus: string | undefined
+  /** Just after ctrl+w: the split that had the focus before it, which `q` closes. */
+  private ctrlW: { before: string | undefined } | undefined
+  /** The focused field or Form in each plugin surface, by view id. */
+  private surfaceFocusPaths = new Map<string, number[]>()
   /**
    * Transcript mode (Esc in an empty input, idle): the row the cursor is
    * on. j/k or the arrows move it, Enter activates the row's decorations
@@ -572,6 +580,10 @@ export class App {
 
   /** A plugin view mounted, patched or unmounted; one a patch did not fit is asked for again. */
   private view(message: ViewMessage) {
+    if (message.type === "view.unmount") {
+      this.surfaceFocusPaths.delete(message.view)
+      if (this.splitFocus === message.view) this.splitFocus = undefined
+    }
     const resync = this.views.take(message)
     if (resync !== undefined) {
       // A failure leaves the view as it was: a later patch asks again.
@@ -623,7 +635,11 @@ export class App {
     if (this.picker) return this.picker.kind === "pick" ? `pick:${this.picker.uiId}` : "picker"
     if (this.editing !== undefined) return "edit"
     const card = this.cards[0]
-    return card ? `card:${this.session?.session_id ?? ""}:${cardKey(card)}` : "input"
+    if (card) return `card:${this.session?.session_id ?? ""}:${cardKey(card)}`
+    // A plugin's float or screen waits out the guard as a popup does; a split was given the focus on purpose.
+    const surface = this.surfaceFocus()
+    if (surface !== undefined) return `${this.views.get(surface)?.surface.kind === "split" ? "split" : "surface"}:${surface}`
+    return "input"
   }
 
   /**
@@ -2728,6 +2744,8 @@ export class App {
       if (!this.scrollKey(key)) this.viewKey(key)
       return
     }
+    // A plugin's screen, float or split with the focus, or ctrl+w moving it.
+    if (this.surfaceKey(key, ctrlC === true)) return
     // A key a script bound, which H7 does not use.
     const name = keyName(key)
     if (!keyReserved(name) && this.bindings.some((b) => b.key === name && b.after_ms === undefined)) return this.sendKey(name)
@@ -2868,6 +2886,92 @@ export class App {
     else if (key.name === "end") moveList(list, "last")
     else return this.sendKey(keyName(key), view, this.session?.session_id, list.selected)
     this.changed()
+  }
+
+  /**
+   * The plugin surface with the focus (protocol 8), if any: the newest
+   * screen, else the newest float that takes keys, else the split ctrl+w
+   * moved to. None while anything H7 draws is in front: a card waiting on
+   * the user above all (design §9.5), the pager, a script's screen or
+   * popup, a subagent's view, the picker or an approval's input in the
+   * composer.
+   */
+  surfaceFocus(): string | undefined {
+    if (this.pager || this.screens.size > 0 || this.popupOnTop() !== undefined || this.agentShown() !== undefined) return undefined
+    if (this.picker || this.editing !== undefined || this.cards.length > 0) return undefined
+    const screen = this.views.screens().at(-1)
+    if (screen) return screen.view
+    const float = this.views.floats().filter((f) => f.surface.focus !== false).at(-1)
+    if (float) return float.view
+    const split = this.splitFocus
+    return split !== undefined && this.views.splits().some((s) => s.view === split) ? split : undefined
+  }
+
+  /** The focused field or Form of plugin surface `view`, if one was moved to. */
+  surfaceFocusPath(view: string): number[] | undefined {
+    return this.surfaceFocusPaths.get(view)
+  }
+
+  /**
+   * A key for the plugin surface with the focus, or ctrl+w moving the
+   * focus over the splits and back to the chat (`ctrl+w q` closes the
+   * split that had it). A screen or a float takes every key, and Esc or
+   * ctrl+c closes it; a split takes the keys until Esc gives the focus
+   * back to the chat. The plugin hears a close as a `key` event.
+   * False when no surface takes the key.
+   */
+  private surfaceKey(key: Key, ctrlC: boolean): boolean {
+    const chord = this.ctrlW
+    this.ctrlW = undefined
+    const reachable = !this.pager && this.screens.size === 0 && this.popupOnTop() === undefined && !this.picker && this.editing === undefined
+    if (!reachable || this.cards.length > 0 || this.agentShown() !== undefined) return false
+    const name = keyName(key)
+    if (chord && name === "q") {
+      const split = chord.before === undefined ? undefined : this.views.get(chord.before)
+      if (split) this.closeSurface(split, "ctrl+w q")
+      this.splitFocus = undefined
+      this.changed()
+      return true
+    }
+    const focus = this.surfaceFocus()
+    const top = focus === undefined ? undefined : this.views.get(focus)
+    const covers = top !== undefined && top.surface.kind !== "split"
+    const splits = this.views.splits()
+    if (name === "ctrl+w" && splits.length > 0 && !covers) {
+      const order = [undefined, ...splits.map((s) => s.view)]
+      const before = top?.view
+      this.splitFocus = order[(Math.max(0, order.indexOf(before)) + 1) % order.length]
+      this.ctrlW = { before }
+      this.changed()
+      return true
+    }
+    if (!top) return false
+    if (name === "esc" || (ctrlC && covers)) {
+      if (covers) this.closeSurface(top, "esc")
+      else this.splitFocus = undefined
+      this.changed()
+      return true
+    }
+    // A split leaves ctrl+c to the chat: it stops the turn as ever.
+    if (ctrlC) return false
+    // Just come into sight: a reflex Enter or typing waits out the guard.
+    if (covers && this.held && (key.name === "enter" || (key.name === "char" && !key.ctrl && !key.alt))) return true
+    const out = viewKey(top.tree, name, { focus: this.surfaceFocusPaths.get(top.view), page: Math.max(1, this.size.rows - 6) })
+    if (out) {
+      if (out.set) this.views.setProps(top.view, out.path, out.set)
+      if (out.focus) this.surfaceFocusPaths.set(top.view, out.focus)
+      if (out.event) this.server.request(viewEvent(top.view, top.rev, out.path, out.event.event, out.event.value)).catch(() => {})
+      this.changed()
+    }
+    return true
+  }
+
+  /** Closes plugin surface `view` here, and tells its plugin which key did it. */
+  private closeSurface(view: View, how: string) {
+    this.views.close(view.view)
+    this.surfaceFocusPaths.delete(view.view)
+    if (this.splitFocus === view.view) this.splitFocus = undefined
+    this.server.request(viewEvent(view.view, view.rev, [], "key", how)).catch(() => {})
   }
 
   /** The screen or popup keys go to, if one is open: the screen over a popup, the newest of each. */

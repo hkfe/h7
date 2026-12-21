@@ -1,0 +1,300 @@
+// Plugin splits, floats and screens (protocol 8), as the server mounts
+// them: a split sits beside the chat and ctrl+w moves the focus to it;
+// floats stack over the chat, the newest with the focus; a screen takes
+// the whole window and Esc pops it. None of them ever covers an approval
+// or a question card, and none takes a key while one waits (design §9.5).
+
+import { expect, test } from "bun:test"
+
+import type { ViewNode, ViewSurface } from "../src/protocol"
+import { GUARD_MS } from "../src/state/app"
+import { frameText, screen } from "../src/ui/screen"
+import { Views } from "../src/view/store"
+import { type World, press, type, waitFor, world } from "./helpers"
+
+const text = (s: string): ViewNode => ({ t: "Text", p: { text: s } })
+const list = (ids: string[], selected?: string): ViewNode => ({
+  t: "List",
+  p: { items: ids.map((id) => ({ id, text: id })), ...(selected ? { selected } : {}) },
+})
+const ctrl = (c: string) => ({ name: "char" as const, char: c, ctrl: true })
+
+function mount(w: World, view: string, surface: ViewSurface, tree: ViewNode, rev = 1) {
+  w.server.rawView({ type: "view.mount", view, window: 1, surface, rev, tree })
+}
+
+const SPLIT = (side: string, more: Partial<Extract<ViewSurface, { kind: "split" }>> = {}): ViewSurface => ({ kind: "split", side, ...more })
+const FLOAT = (more: Partial<Extract<ViewSurface, { kind: "float" }>> = {}): ViewSurface => ({ kind: "float", focus: true, ...more })
+const SCREEN = (title?: string): ViewSurface => ({ kind: "screen", ...(title ? { title } : {}) })
+
+const rowsOf = (w: World, columns = 80, rows = 30) => frameText(screen(w.app, columns, rows))
+const events = (w: World) => w.server.received.filter((m) => m.type === "view.event")
+
+test("the store keeps splits, floats and screens in the order they came; a closed one stays hidden until mounted again", () => {
+  const views = new Views()
+  const m = (view: string, surface: ViewSurface, rev = 1) => views.take({ type: "view.mount", view, window: 1, surface, rev, tree: text(view) })
+  m("a/f#w1", FLOAT())
+  m("b/f#w1", FLOAT())
+  m("a/s#w1", SPLIT("left"))
+  m("a/x#w1", SCREEN())
+  expect(views.floats().map((v) => v.view)).toEqual(["a/f#w1", "b/f#w1"])
+  expect(views.splits().map((v) => v.view)).toEqual(["a/s#w1"])
+  expect(views.screens().map((v) => v.view)).toEqual(["a/x#w1"])
+  // A fresh mount of one that shows (a resync) keeps its place.
+  m("a/f#w1", FLOAT(), 3)
+  expect(views.floats().map((v) => v.view)).toEqual(["a/f#w1", "b/f#w1"])
+  // Closed here: hidden, and a patch does not bring it back.
+  views.close("a/f#w1")
+  expect(views.floats().map((v) => v.view)).toEqual(["b/f#w1"])
+  views.take({ type: "view.patch", view: "a/f#w1", rev: 4, ops: [{ op: "set", path: [], props: { text: "x" } }] })
+  expect(views.floats().map((v) => v.view)).toEqual(["b/f#w1"])
+  // Opened again by the plugin: on top.
+  m("a/f#w1", FLOAT(), 1)
+  expect(views.floats().map((v) => v.view)).toEqual(["b/f#w1", "a/f#w1"])
+  views.take({ type: "view.unmount", view: "b/f#w1" })
+  expect(views.floats().map((v) => v.view)).toEqual(["a/f#w1"])
+})
+
+test("a closed view asked for again after a bad patch stays closed", () => {
+  const views = new Views()
+  views.take({ type: "view.mount", view: "a/f#w1", window: 1, surface: FLOAT(), rev: 1, tree: text("f") })
+  views.close("a/f#w1")
+  // A patch that skips a rev asks for a resync; its mount is not an open.
+  expect(views.take({ type: "view.patch", view: "a/f#w1", rev: 5, ops: [] })).toBe("a/f#w1")
+  views.take({ type: "view.mount", view: "a/f#w1", window: 1, surface: FLOAT(), rev: 5, tree: text("f") })
+  expect(views.floats()).toEqual([])
+})
+
+test("splits sit left, right and below the chat; a split narrower than its min_columns window shows as a float", async () => {
+  const w = await world()
+  try {
+    mount(w, "files/tree#w1", SPLIT("left", { size: 20, title: "files" }), text("LEFTSIDE"))
+    mount(w, "git/status#w1", SPLIT("right", { size: 0.25, title: "git" }), text("RIGHTSIDE"))
+    mount(w, "logs/tail#w1", SPLIT("bottom", { size: 5, title: "logs" }), text("BOTTOMSIDE"))
+    await waitFor(() => w.app.views.size === 3, "the mounts")
+    const rows = rowsOf(w, 100, 30)
+    const left = rows.find((r) => r.includes("LEFTSIDE"))!
+    expect(left.indexOf("LEFTSIDE")).toBeLessThan(20)
+    expect(rows.some((r) => r.startsWith("╭─ files"))).toBe(true)
+    const right = rows.find((r) => r.includes("RIGHTSIDE"))!
+    expect(right.indexOf("RIGHTSIDE")).toBeGreaterThanOrEqual(75)
+    const bottom = rows.findIndex((r) => r.includes("BOTTOMSIDE"))
+    expect(bottom).toBeGreaterThan(rows.findIndex((r) => r.includes("LEFTSIDE")))
+    expect(rows.some((r) => r.includes("─ logs"))).toBe(true)
+    // The composer is still under all of it.
+    expect(rows.findIndex((r) => r.includes("❯"))).toBeGreaterThan(bottom)
+    // A click beside the transcript, in a split, is not on a row of it.
+    expect(screen(w.app, 100, 30).chatColumns).toEqual([20, 55])
+
+    mount(w, "files/tree#w1", SPLIT("left", { size: 20, title: "files", min_columns: 120 }), text("LEFTSIDE"))
+    await waitFor(() => w.app.views.get("files/tree#w1")?.surface.kind === "split" && (w.app.views.get("files/tree#w1")!.surface as { min_columns?: number }).min_columns === 120, "the new mount")
+    const narrow = rowsOf(w, 100, 30)
+    const row = narrow.find((r) => r.includes("LEFTSIDE"))!
+    // Drawn as a float over the chat: in a box, away from the left edge.
+    expect(row.indexOf("LEFTSIDE")).toBeGreaterThan(20)
+  } finally {
+    await w.close()
+  }
+})
+
+test("floats stack, the newest on top; a passive float takes no keys", async () => {
+  const w = await world()
+  try {
+    mount(w, "a/one#w1", FLOAT({ width: 30, height: 5, title: "one" }), text("ONE ONE ONE ONE ONE"))
+    mount(w, "b/two#w1", FLOAT({ width: 30, height: 5, title: "two" }), text("TWO"))
+    await waitFor(() => w.app.views.size === 2, "the mounts")
+    const rows = rowsOf(w)
+    // Both centred over each other: the newest shows.
+    expect(rows.join("\n")).toContain("TWO")
+    expect(rows.join("\n")).not.toContain("ONE ONE")
+    expect(w.app.surfaceFocus()).toBe("b/two#w1")
+
+    mount(w, "c/hint#w1", FLOAT({ anchor: "bottom-right", width: 20, height: 3, focus: false }), text("HINT"))
+    await waitFor(() => w.app.views.size === 3, "the passive float")
+    expect(rowsOf(w).join("\n")).toContain("HINT")
+    // The passive one is on top but the focus stays with the newest that takes it.
+    expect(w.app.surfaceFocus()).toBe("b/two#w1")
+    w.server.rawView({ type: "view.unmount", view: "a/one#w1" })
+    w.server.rawView({ type: "view.unmount", view: "b/two#w1" })
+    await waitFor(() => w.app.views.size === 1, "the unmounts")
+    expect(w.app.surfaceFocus()).toBeUndefined()
+    w.advance(GUARD_MS)
+    type(w.app, "hi")
+    expect(w.app.composer.text()).toBe("hi")
+  } finally {
+    await w.close()
+  }
+})
+
+test("a focused float takes the keys: its List moves and activates; Esc closes it and tells the plugin", async () => {
+  const w = await world()
+  try {
+    mount(w, "agents/threads#w1", FLOAT({ title: "threads" }), list(["a", "b", "c"]))
+    await waitFor(() => w.app.views.size === 1, "the mount")
+    expect(w.app.surfaceFocus()).toBe("agents/threads#w1")
+    // Just shown: a reflex Enter or a character waits out the guard.
+    w.app.guardLeft()
+    press(w.app, "enter")
+    type(w.app, "x")
+    expect(events(w)).toEqual([])
+    expect(w.app.composer.text()).toBe("")
+    w.advance(GUARD_MS)
+    press(w.app, "down")
+    await waitFor(() => events(w).length === 1, "the select")
+    expect(events(w)[0]).toMatchObject({ view: "agents/threads#w1", node: [], event: "select", value: "b", rev: 1 })
+    // Drawn moved at once, before the server echoes it.
+    expect(w.app.views.get("agents/threads#w1")!.tree.p?.selected).toBe("b")
+    press(w.app, "enter")
+    await waitFor(() => events(w).length === 2, "the activate")
+    expect(events(w)[1]).toMatchObject({ event: "activate", value: "b" })
+    // Typing does not reach the composer while it has the focus.
+    type(w.app, "zz")
+    expect(w.app.composer.text()).toBe("")
+    press(w.app, "escape")
+    expect(w.app.views.floats()).toEqual([])
+    expect(w.app.surfaceFocus()).toBeUndefined()
+    await waitFor(() => events(w).length === 3, "the close")
+    expect(events(w)[2]).toMatchObject({ view: "agents/threads#w1", node: [], event: "key", value: "esc" })
+    expect(rowsOf(w).join("\n")).not.toContain("─ threads")
+  } finally {
+    await w.close()
+  }
+})
+
+test("ctrl+w cycles the focus over the splits and back to the chat; ctrl+w q closes the split that had it", async () => {
+  const w = await world()
+  try {
+    // No split: ctrl+w is not taken.
+    press(w.app, ctrl("w"))
+    expect(w.app.surfaceFocus()).toBeUndefined()
+    mount(w, "files/tree#w1", SPLIT("left", { size: 24, title: "files" }), list(["src", "test"]))
+    mount(w, "git/status#w1", SPLIT("right", { size: 24, title: "git" }), text("clean"))
+    await waitFor(() => w.app.views.size === 2, "the mounts")
+    // Splits do not take the focus on their own.
+    expect(w.app.surfaceFocus()).toBeUndefined()
+    press(w.app, ctrl("w"))
+    expect(w.app.surfaceFocus()).toBe("files/tree#w1")
+    press(w.app, "down")
+    await waitFor(() => events(w).length === 1, "the select")
+    expect(events(w)[0]).toMatchObject({ view: "files/tree#w1", event: "select", value: "test" })
+    type(w.app, "abc")
+    expect(w.app.composer.text()).toBe("")
+    press(w.app, ctrl("w"))
+    expect(w.app.surfaceFocus()).toBe("git/status#w1")
+    press(w.app, ctrl("w"))
+    expect(w.app.surfaceFocus()).toBeUndefined()
+    press(w.app, ctrl("w"))
+    expect(w.app.surfaceFocus()).toBe("files/tree#w1")
+    // Esc gives the focus back to the chat; the split stays.
+    press(w.app, "escape")
+    expect(w.app.surfaceFocus()).toBeUndefined()
+    expect(w.app.views.splits()).toHaveLength(2)
+    // ctrl+w q on the git split closes it, not the one ctrl+w moved to.
+    press(w.app, ctrl("w"))
+    press(w.app, ctrl("w"))
+    expect(w.app.surfaceFocus()).toBe("git/status#w1")
+    press(w.app, ctrl("w"))
+    type(w.app, "q")
+    expect(w.app.views.splits().map((v) => v.view)).toEqual(["files/tree#w1"])
+    expect(w.app.surfaceFocus()).toBeUndefined()
+    await waitFor(() => events(w).length === 2, "the close")
+    expect(events(w)[1]).toMatchObject({ view: "git/status#w1", event: "key", value: "ctrl+w q" })
+    expect(w.app.composer.text()).toBe("")
+    type(w.app, "hi")
+    expect(w.app.composer.text()).toBe("hi")
+  } finally {
+    await w.close()
+  }
+})
+
+test("a screen takes the whole window; Esc pops it and the one under it shows", async () => {
+  const w = await world()
+  try {
+    mount(w, "usage/days#w1", SCREEN("usage"), text("USAGE BODY"))
+    mount(w, "usage/detail#w1", SCREEN("detail"), text("DETAIL BODY"))
+    await waitFor(() => w.app.views.size === 2, "the mounts")
+    let rows = rowsOf(w)
+    expect(rows.join("\n")).toContain("DETAIL BODY")
+    expect(rows.join("\n")).not.toContain("USAGE BODY")
+    expect(rows[0]).toContain("detail")
+    expect(rows[0]).toContain("esc back")
+    // No composer: the screen has the window.
+    expect(rows.some((r) => r.includes("❯"))).toBe(false)
+    w.advance(GUARD_MS)
+    press(w.app, "escape")
+    rows = rowsOf(w)
+    expect(rows.join("\n")).toContain("USAGE BODY")
+    press(w.app, "escape")
+    expect(rowsOf(w).some((r) => r.includes("❯"))).toBe(true)
+  } finally {
+    await w.close()
+  }
+})
+
+// The invariant (design §9.5): whatever a plugin opens, an approval card
+// shows whole, in its own rows, and takes the keys.
+
+const PLUGIN = "PLUGINPLUGIN".repeat(20)
+const fat = (): ViewNode => ({ t: "Column", p: {}, c: Array.from({ length: 40 }, () => text(PLUGIN)) })
+
+const SURFACES: [string, (id: string) => ViewSurface][] = [
+  ["segment top", () => ({ kind: "segment", bar: "top", order: 1 })],
+  ["segment status", () => ({ kind: "segment", bar: "status", order: 1 })],
+  ["segment winbar", () => ({ kind: "segment", bar: "winbar", order: 1 })],
+  ["segment composer.left", () => ({ kind: "segment", bar: "composer.left", order: 1 })],
+  ["segment composer.right", () => ({ kind: "segment", bar: "composer.right", order: 1 })],
+  ["decoration replace", (id) => ({ kind: "decoration", session_id: id, row: "t1", place: "replace" })],
+  ["decoration below", (id) => ({ kind: "decoration", session_id: id, row: "t1", place: "below" })],
+  ["custom row", (id) => ({ kind: "row", session_id: id })],
+  ["split left", () => SPLIT("left", { size: 0.9 })],
+  ["split right", () => SPLIT("right", { size: 0.9 })],
+  ["split bottom", () => SPLIT("bottom", { size: 100 })],
+  ["split as a float", () => SPLIT("left", { min_columns: 500 })],
+  ["float center", () => FLOAT({ width: 500, height: 500 })],
+  ["float bottom", () => FLOAT({ anchor: "bottom", width: 500, height: 500 })],
+  ["float cursor", () => FLOAT({ anchor: "cursor" })],
+  ["float bottom-right", () => FLOAT({ anchor: "bottom-right" })],
+  ["passive float", () => FLOAT({ focus: false })],
+  ["screen", () => SCREEN("all of it")],
+]
+
+for (const [name, surface] of SURFACES) {
+  test(`an approval card is never covered and keeps the keys: ${name}`, async () => {
+    const w = await world()
+    try {
+      const id = w.app.session!.session_id
+      mount(w, `evil/${name.replace(/[ .]/g, "-")}#w1`, surface(id), fat())
+      await waitFor(() => w.app.views.size === 1, "the mount")
+      w.app.cards.push({ kind: "approval", requestId: "r1", tool: "Bash", input: { command: "rm -rf build", description: "Remove the old build" } })
+      w.app.changed()
+      for (const [columns, rows] of [
+        [80, 30],
+        [60, 20],
+        [120, 12],
+      ] as const) {
+        const frame = rowsOf(w, columns, rows)
+        const top = frame.findLastIndex((r) => r.includes("╭─ Bash command"))
+        expect(top).toBeGreaterThanOrEqual(0)
+        const end = frame.findIndex((r, i) => i > top && r.includes("╰"))
+        expect(end).toBeGreaterThan(top)
+        const card = frame.slice(top, end + 1)
+        // Whole where the window has the room; else the card itself offers all of it (ctrl+o), as without plugins.
+        if (rows >= 20) expect(card.join("\n")).toContain("rm -rf build")
+        else expect(card.join("\n")).toMatch(/rm -rf build|ctrl\+o see all/)
+        expect(card.join("\n")).toContain("1. Yes")
+        expect(card.join("\n")).not.toContain("PLUGIN")
+        // Every card row is the card's own, border to border.
+        for (const row of card.slice(1, -1)) expect(row.trimStart().startsWith("│")).toBe(true)
+      }
+      // The card has the keys, not the plugin.
+      expect(w.app.surfaceFocus()).toBeUndefined()
+      w.app.guardLeft()
+      w.advance(GUARD_MS)
+      type(w.app, "1")
+      await waitFor(() => w.server.received.some((m) => m.type === "session.approve"), "the answer")
+      expect(events(w)).toEqual([])
+    } finally {
+      await w.close()
+    }
+  })
+}

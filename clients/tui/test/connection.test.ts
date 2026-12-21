@@ -450,7 +450,7 @@ describe("protocol 7", () => {
       expect(declared.caps).toEqual(["ui.screen", "ui.keys", "ui.list", "images", "errors.v2", "ui.form", "output.delta", "commands.claude", "update", "view"])
       // It draws plugin views: every component, in the bars' segments and the transcript's rows.
       expect(declared.view).toEqual(VIEW)
-      expect(VIEW.surfaces).toEqual(["segment", "decoration", "row"])
+      expect(VIEW.surfaces).toEqual(["segment", "decoration", "row", "split", "float", "screen"])
       expect(VIEW.components).toContain("Text")
       expect(declared.instance).toMatch(/^[0-9a-f]{16}$/)
       expect(declared.pid).toBe(process.pid)
