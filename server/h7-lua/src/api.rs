@@ -1259,6 +1259,17 @@ impl UserData for LuaSession {
                 None => Ok(Value::Nil),
             }
         });
+        // What the thread's agent offers, for a picker: its models (with
+        // the efforts each takes) and modes, and which agent it is.
+        methods.add_method("catalog", |lua, this, ()| {
+            let catalog = (this.session.catalog())
+                .map_err(|e| mlua::Error::runtime(format!("session:catalog: {e}")))?;
+            let table = to_lua(lua, &catalog)?;
+            if let Value::Table(t) = &table {
+                t.set("backend", this.session.backend_id())?;
+            }
+            Ok(table)
+        });
         methods.add_method("status", |lua, this, ()| {
             let status = this.session.status();
             let table = lua.create_table()?;

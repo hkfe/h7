@@ -24,6 +24,8 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_
 [features]
 # Chaos test hooks (src/testkit.rs). Never in a release build.
 testkit = []
+# Session::on_backend: a session on a FakeBackend, for other crates' tests.
+fake = ["h7-backend/fake"]
 
 [dev-dependencies]
 h7-backend = { path = "../h7-backend", features = ["fake"] }
