@@ -117,8 +117,9 @@ impl Engine {
     }
 
     /// [`Engine::install`] after the user said yes to `asked`, from
-    /// [`Engine::install_prompt`]: refused unless it would install the
-    /// very builds the prompt showed.
+    /// [`Engine::install_prompt`]: refused unless the index still gives
+    /// the very prompt the user saw (the same builds, and the same
+    /// grants).
     pub fn install_asked(
         &self,
         name: &str,
@@ -130,7 +131,7 @@ impl Engine {
             req: VersionReq::STAR,
             upgrade: false,
         };
-        self.finish(job, self.apply(want, Some(&asked.asked), job))
+        self.finish(job, self.apply(want, Some(asked), job))
     }
 
     /// Updates `name` to its newest version this H7 and the other
@@ -140,21 +141,22 @@ impl Engine {
     }
 
     /// [`Engine::update`] after the user said yes to `asked`, from
-    /// [`Engine::update_prompt`]: refused unless it would install the
-    /// very builds the prompt showed.
+    /// [`Engine::update_prompt`]: refused unless the index still gives
+    /// the very prompt the user saw (the same builds, and the same grants
+    /// on both sides of the diff).
     pub fn update_asked(
         &self,
         name: &str,
         asked: &Prompt,
         job: &Job,
     ) -> Result<Vec<String>, String> {
-        self.update_inner(name, Some(&asked.asked), job)
+        self.update_inner(name, Some(asked), job)
     }
 
     fn update_inner(
         &self,
         name: &str,
-        asked: Option<&[Asked]>,
+        asked: Option<&Prompt>,
         job: &Job,
     ) -> Result<Vec<String>, String> {
         let result = match seed::read_lock(&self.home) {
@@ -200,12 +202,17 @@ impl Engine {
     }
 
     fn prompt(&self, want: Want, kind: Kind) -> Result<Option<Prompt>, String> {
+        self.prompt_for(&self.plan(&want)?, kind)
+    }
+
+    /// The prompt for what `planned` would change.
+    fn prompt_for(&self, planned: &Planned, kind: Kind) -> Result<Option<Prompt>, String> {
         let Planned {
             index,
             lock,
             have,
             picks,
-        } = self.plan(&want)?;
+        } = planned;
         if picks.is_empty() {
             return Ok(None);
         }
@@ -225,7 +232,7 @@ impl Engine {
             Some((&h.version, old))
         };
         let mut plans = Vec::new();
-        for p in &picks {
+        for p in picks {
             // A build that does not list what it may do cannot be asked
             // about; showing it as asking for nothing would fail open.
             let grants = p.build.grants.as_ref().ok_or_else(|| {
@@ -369,25 +376,30 @@ impl Engine {
         result
     }
 
-    fn apply(&self, want: Want, asked: Option<&[Asked]>, job: &Job) -> Result<Vec<String>, String> {
+    fn apply(&self, want: Want, asked: Option<&Prompt>, job: &Job) -> Result<Vec<String>, String> {
         job.step(Step::Fetching);
-        let Planned {
-            index, have, picks, ..
-        } = self.plan(&want)?;
+        let planned = self.plan(&want)?;
         // What the user said yes to must be what is installed: the index
-        // may have changed since the prompt was made.
+        // may have changed since the prompt was made. The prompt is made
+        // again and compared whole, so a change to only the grants (of a
+        // build, or of the installed version an update is shown against)
+        // is caught too, not only a change of build.
         if let Some(asked) = asked {
-            let mut now: Vec<Asked> = picks.iter().map(self::asked).collect();
-            let mut was = asked.to_vec();
-            now.sort_by(|a, b| a.name.cmp(&b.name));
-            was.sort_by(|a, b| a.name.cmp(&b.name));
-            if now != was {
+            let kind = if want.upgrade {
+                Kind::Update
+            } else {
+                Kind::Install
+            };
+            if self.prompt_for(&planned, kind)?.as_ref() != Some(asked) {
                 return Err(
                     "the plugin index changed since you were asked; nothing was changed, ask again"
                         .into(),
                 );
             }
         }
+        let Planned {
+            index, have, picks, ..
+        } = planned;
         if picks.is_empty() {
             let version = have.get(&want.name).map(|h| h.version.clone());
             let yanked = (version.as_ref())

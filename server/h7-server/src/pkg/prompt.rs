@@ -462,8 +462,8 @@ pub struct Prompt {
     pub parts: Vec<Part>,
     /// The user must say yes: an install, or an update that adds anything.
     pub needed: bool,
-    /// The builds it asks about. An install made after it must install
-    /// exactly these (`Engine::install_asked`).
+    /// The builds it asks about. An install made after it must find the
+    /// same prompt, these builds included (`Engine::install_asked`).
     #[serde(skip)]
     pub asked: Vec<Asked>,
 }

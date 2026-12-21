@@ -1200,3 +1200,39 @@ fn an_install_after_a_prompt_installs_what_it_showed() {
     assert!(err.starts_with("the plugin index changed"), "{err}");
     assert_eq!(fake.lock().plugins["app"].version, "1.1.0");
 }
+
+#[test]
+fn an_install_after_a_prompt_is_refused_when_only_the_grants_changed() {
+    let mut fake = Fake::new();
+    fake.add("app", "1.0.0", Tier::Official, &[]);
+    grant(&mut fake, "app", "1.0.0", json!({}));
+    let asked = fake.engine().install_prompt("app").unwrap().unwrap();
+    // Same version, same build: only what it may do changed.
+    grant(
+        &mut fake,
+        "app",
+        "1.0.0",
+        json!({"services": {"model": {}}}),
+    );
+    let err = (fake.engine().install_asked("app", &asked, &Job::new("app"))).unwrap_err();
+    assert!(err.starts_with("the plugin index changed"), "{err}");
+    assert!(fake.lock().plugins.is_empty());
+}
+
+#[test]
+fn an_update_after_a_prompt_is_refused_when_only_the_installed_grants_changed() {
+    let mut fake = Fake::new();
+    let broad = json!({"services": {"model": {}}});
+    fake.add("app", "1.0.0", Tier::Official, &[]);
+    grant(&mut fake, "app", "1.0.0", broad.clone());
+    fake.engine().install("app", &Job::new("app")).unwrap();
+    fake.add("app", "1.1.0", Tier::Official, &[]);
+    grant(&mut fake, "app", "1.1.0", broad);
+    let asked = fake.engine().update_prompt("app").unwrap().unwrap();
+    // The installed version now lists less, so 1.1.0 adds to it: the
+    // diff the user saw is no longer the diff.
+    grant(&mut fake, "app", "1.0.0", json!({}));
+    let err = (fake.engine().update_asked("app", &asked, &Job::new("app"))).unwrap_err();
+    assert!(err.starts_with("the plugin index changed"), "{err}");
+    assert_eq!(fake.lock().plugins["app"].version, "1.0.0");
+}
