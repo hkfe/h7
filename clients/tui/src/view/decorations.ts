@@ -3,7 +3,7 @@
 // A `replace` draws instead of the row's body, `below` under it, a
 // `label` after its first line and a `gutter` in the cell left of it.
 
-import type { Anim } from "../protocol"
+import type { Anim, ViewNode } from "../protocol"
 import { measure, renderView } from "./node"
 import type { RowDecorations, View, Views } from "./store"
 import { type Line, type Span, span } from "./text"
@@ -15,16 +15,42 @@ export interface DrawOptions {
   presets?: Record<string, Anim>
 }
 
+/** True if `node` has a `Time`, whose text changes with now. */
+function timed(node: ViewNode): boolean {
+  return node.t === "Time" || (node.c ?? []).some(timed)
+}
+
+/** Lines drawn of a view, by how; a patch makes a new `View`, so a new entry. */
+type Drawn = { presets?: Record<string, Anim>; timed: boolean; lines: Map<string, Line[]> }
+const drawnOf = new WeakMap<View, Drawn>()
+
+/** `draw()` of `view`, kept by `key` while its rev and the presets stay, unless it shows a `Time`. */
+function cached(view: View, key: string, options: DrawOptions, draw: () => Line[]): Line[] {
+  let drawn = drawnOf.get(view)
+  if (!drawn || drawn.presets !== options.presets) {
+    drawn = { presets: options.presets, timed: timed(view.tree), lines: new Map() }
+    drawnOf.set(view, drawn)
+  }
+  if (drawn.timed) return draw()
+  let lines = drawn.lines.get(key)
+  if (!lines) drawn.lines.set(key, (lines = draw()))
+  return lines
+}
+
 /** `view` drawn `columns` wide, as many rows as it needs. */
 function block(view: View, columns: number, options: DrawOptions): Line[] {
-  return renderView(view.tree, Math.max(1, columns), { now: options.now, presets: options.presets }).lines
+  const w = Math.max(1, columns)
+  return cached(view, `block ${w}`, options, () => renderView(view.tree, w, { now: options.now, presets: options.presets }).lines)
 }
 
 /** `view` on one row, as wide as it wants up to `columns`. */
 function inline(view: View, columns: number, options: DrawOptions): Line {
-  const w = Math.min(measure(view.tree, { rows: 1 }), columns)
-  if (w <= 0) return []
-  return renderView(view.tree, w, { rows: 1, now: options.now, presets: options.presets }).lines[0] ?? []
+  const [line] = cached(view, `inline ${columns}`, options, () => {
+    const w = Math.min(measure(view.tree, { rows: 1, now: options.now }), columns)
+    if (w <= 0) return []
+    return renderView(view.tree, w, { rows: 1, now: options.now, presets: options.presets }).lines.slice(0, 1)
+  })
+  return line ?? []
 }
 
 /** One row's decorations as the transcript draws them. */

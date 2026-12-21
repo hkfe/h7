@@ -74,7 +74,8 @@ GROUPS = {
     ],
     # The TUI, and the protocol it is generated from (ts-rs).
     # The snapshot corpus: the TUI's `.snap` writer must read and write it.
-    "tui": ["clients/tui/*", "protocol/rust/*", "tui/*", "devtools/h7-snap/tests/corpus/*"],
+    # The shared row id cases: the TUI's tests read them too.
+    "tui": ["clients/tui/*", "protocol/rust/*", "tui/*", "devtools/h7-snap/tests/corpus/*", "qa/fixtures/row-ids.json"],
     # The TUI against the real server: any server or TUI code. The server is
     # every crate (they are all its dependencies or fake-claude), and it
     # seeds the default plugins.

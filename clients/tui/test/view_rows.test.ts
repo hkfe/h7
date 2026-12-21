@@ -4,12 +4,15 @@
 // over the rows, and Enter activates the decorations of the row it is on.
 
 import { expect, test } from "bun:test"
+import { join } from "node:path"
 
 import type { Event, ViewNode, ViewSurface } from "../src/protocol"
-import type { Card } from "../src/state/app"
-import { asksAbout, frameText, screen } from "../src/ui/screen"
+import { type Card, pendingCalls } from "../src/state/app"
+import { frameText, screen } from "../src/ui/screen"
 import { statusLine } from "../src/ui/chrome"
 import { Transcript, batchKey } from "../src/view/transcript"
+import { decorOf } from "../src/view/decorations"
+import { Views } from "../src/view/store"
 import { plain } from "../src/view/text"
 import type { Tool } from "../src/view/tools"
 import { type World, press, type, waitFor, world } from "./helpers"
@@ -214,24 +217,106 @@ test("a row that waits on an approval is not replaced, even before the server sa
 })
 
 test("an open question keeps its tool row from a replace, as an approval does", () => {
-  const ask = { id: "q1", name: "AskUserQuestion" } as Tool
-  const other = { id: "q2", name: "AskUserQuestion" } as Tool
-  const bash = { id: "t1", name: "Bash" } as Tool
+  const ask = { id: "q1", name: "AskUserQuestion", input: {}, ended: false } as Tool
+  const other = { id: "q2", name: "AskUserQuestion", input: {}, ended: false } as Tool
+  const bash = { id: "t1", name: "Bash", input: {}, ended: false } as Tool
   const question = (toolUseId?: string) => ({ kind: "questions", questions: undefined as never, ...(toolUseId ? { toolUseId } : {}) }) as Card
   // By call id when the CLI gave one.
-  expect(asksAbout([question("q1")], ask, true)).toBe(true)
-  expect(asksAbout([question("q1")], other, true)).toBe(false)
-  // By the question tool's name when it did not.
-  expect(asksAbout([question()], ask, true)).toBe(true)
-  expect(asksAbout([question()], bash, true)).toBe(false)
+  expect(pendingCalls([question("q1")], [ask, other], true)).toEqual(new Set(["q1"]))
+  // By the question tool's name when it did not: the newest such call.
+  expect(pendingCalls([question()], [ask, other, bash], true)).toEqual(new Set(["q2"]))
+  expect(pendingCalls([question()], [bash], true)).toEqual(new Set())
   // `waiting` (the approval mark) stays for approvals only.
-  expect(asksAbout([question("q1")], ask)).toBe(false)
+  expect(pendingCalls([question("q1")], [ask])).toEqual(new Set())
   const approval = { kind: "approval", requestId: "r1", tool: "Bash", input: {} } as Card
-  expect(asksAbout([approval], bash)).toBe(true)
+  expect(pendingCalls([approval], [bash])).toEqual(new Set(["t1"]))
   // The transcript skips the replace on an asked row.
   const t = new Transcript()
   t.apply({ kind: "tool_call", id: "q1", name: "AskUserQuestion", input: {} })
   const decor = () => ({ replace: () => [[{ text: "[card]" }]], below: [], label: [] })
   const drawn = t.rows(60, { decor, waiting: () => false, asked: () => true }).lines.map((l) => plain(l)).join("\n")
   expect(drawn).not.toContain("[card]")
+})
+
+test("an approval by name holds only the newest call of its tool with no result, as the server does", () => {
+  const done = { id: "t1", name: "Bash", input: {}, ended: false, result: { output: "", isError: false } } as Tool
+  const older = { id: "t2", name: "Bash", input: {}, ended: false } as Tool
+  const newest = { id: "t3", name: "Bash", input: {}, ended: false } as Tool
+  const approval: Card = { kind: "approval", requestId: "r1", tool: "Bash", input: {} }
+  expect(pendingCalls([approval], [done, older, newest])).toEqual(new Set(["t3"]))
+  expect(pendingCalls([approval], [done])).toEqual(new Set())
+  // Two asks by name: the two newest, one each.
+  expect(pendingCalls([approval, { ...approval, requestId: "r2" }], [done, older, newest])).toEqual(new Set(["t2", "t3"]))
+  // An ask by id does not also take the newest by name.
+  expect(pendingCalls([{ ...approval, toolUseId: "t3" }, approval], [older, newest])).toEqual(new Set(["t2", "t3"]))
+})
+
+test("a finished row stays replaced while an approval by name waits on a newer call; click and ? agree with the screen", async () => {
+  const w = await world()
+  try {
+    const id = await chat(w)
+    w.server.play(id, { kind: "tool_call", id: "t2", name: "Bash", input: { command: "rm x" } })
+    w.server.play(id, { kind: "approval_needed", request_id: "p1", tool: "Bash", input: { command: "rm x" } })
+    await waitFor(() => w.app.cards.length === 1, "the approval")
+    mount(w, "agents/card#w1#d:t1", { kind: "decoration", session_id: id, row: "t1", place: "replace" }, text("[card t1]"))
+    mount(w, "agents/card#w1#d:t2", { kind: "decoration", session_id: id, row: "t2", place: "replace" }, text("[card t2]"))
+    await waitFor(() => w.app.views.size === 2, "the mounts")
+    const drawn = chatText(w)
+    expect(drawn).toContain("[card t1]")
+    expect(drawn).not.toContain("[card t2]")
+    const at = (tool: string) => w.app.transcript.items.findIndex((i) => i.kind === "tool" && i.tool.id === tool)
+    expect(w.app.rowViews(at("t1")).map((v) => v.view)).toEqual(["agents/card#w1#d:t1"])
+    // The waiting row has no replace drawn: nothing of it to activate, and H7 drew it.
+    expect(w.app.rowViews(at("t2"))).toEqual([])
+    w.app.click(at("t2"))
+    expect(w.app.isExpanded(at("t2"))).toBe(true)
+    expect(w.server.received.some((m) => m.type === "view.event")).toBe(false)
+  } finally {
+    await w.close()
+  }
+})
+
+test("in transcript mode a replaced row shows the replaced mark, not a plugin's gutter", async () => {
+  const w = await world()
+  try {
+    const id = await chat(w)
+    mount(w, "agents/card#w1#d:t1", { kind: "decoration", session_id: id, row: "t1", place: "replace" }, text("[card]"))
+    mount(w, "pins/pin#w1#d:t1", { kind: "decoration", session_id: id, row: "t1", place: "gutter" }, text("*"))
+    await waitFor(() => w.app.views.size === 2, "the mounts")
+    // Out of transcript mode the gutter draws.
+    expect(chatText(w)).toContain("*[card]")
+    press(w.app, "escape")
+    expect(w.app.cursor).toEqual({ item: 2 })
+    const drawn = chatText(w)
+    expect(drawn).toContain("◇[card]")
+    expect(drawn).not.toContain("*[card]")
+  } finally {
+    await w.close()
+  }
+})
+
+test("decorations are laid out once per views change, and drawn once per rev unless they show a Time", () => {
+  const views = new Views()
+  const surface = (row: string, place: "replace" | "label"): ViewSurface => ({ kind: "decoration", session_id: "s", row, place })
+  views.take({ type: "view.mount", view: "a/card#w1#d:t1", window: 1, surface: surface("t1", "replace"), rev: 1, tree: text("[card]") })
+  views.take({ type: "view.mount", view: "a/ago#w1#d:t1", window: 1, surface: surface("t1", "label"), rev: 1, tree: { t: "Time", p: { at_ms: 1_000_000 } } })
+  const rows = views.decorations("s")
+  expect(views.decorations("s")).toBe(rows)
+  // The same view at the same rev and width: the same lines.
+  const decor = (now: number) => decorOf(views, "s", { now })!("t1")!
+  expect(decor(1_060_000).replace!(20)).toBe(decor(1_120_000).replace!(20))
+  // A Time is drawn at each now.
+  expect(plain(decor(1_060_000).label)).toBe("1m")
+  expect(plain(decor(1_120_000).label)).toBe("2m")
+  // A patch lays the rows out again and draws the new rev.
+  views.take({ type: "view.patch", view: "a/card#w1#d:t1", rev: 2, ops: [{ op: "set", path: [], props: { text: "[new]" } }] })
+  expect(views.decorations("s")).not.toBe(rows)
+  expect(plain(decor(1_060_000).replace!(20)[0]!).trimEnd()).toBe("[new]")
+})
+
+test("row ids agree with the server's on the shared cases, an interrupted answer and an ended thread too", async () => {
+  const cases = (await Bun.file(join(import.meta.dir, "..", "..", "..", "qa", "fixtures", "row-ids.json")).json()) as { events: Event[]; ids: string[] }
+  const t = new Transcript()
+  for (const event of cases.events) t.apply(event)
+  expect(t.entryIds().filter((id) => id !== undefined)).toEqual(cases.ids)
 })

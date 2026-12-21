@@ -117,6 +117,29 @@ export type Card =
     }
   | { kind: "questions"; questions: Questions; agentId?: string; toolUseId?: string; at?: number }
 
+/** The backend's tool that asks the user questions. */
+const QUESTION_TOOL = "AskUserQuestion"
+
+/**
+ * The ids of the tool calls a card asks the user about: an approval's, or
+ * with `questions` a question's too. A card the CLI did not tie to a call
+ * names only the newest call of its tool with no result, as the server does.
+ */
+export function pendingCalls(cards: readonly Card[], tools: readonly Tool[], questions = false): Set<string> {
+  const ids = new Set<string>()
+  const names: string[] = []
+  for (const card of cards) {
+    if (card.kind === "questions" && !questions) continue
+    if (card.toolUseId) ids.add(card.toolUseId)
+    else names.push(card.kind === "approval" ? card.tool : QUESTION_TOOL)
+  }
+  for (const name of names) {
+    const newest = tools.findLast((tool) => tool.name === name && !tool.result && !ids.has(tool.id))
+    if (newest) ids.add(newest.id)
+  }
+  return ids
+}
+
 /** A thread's input and view while another thread is shown. */
 type Parked = {
   draft?: Draft
@@ -3486,9 +3509,21 @@ export class App {
     this.toggle(index)
   }
 
-  /** The decoration views on item `index` of the main chat: the replace first. */
+  /** The tool calls of the main chat an open approval (or with `questions` a question) is about. */
+  pendingCalls(questions = false): Set<string> {
+    const tools = this.transcript.items.flatMap((item) => (item.kind === "tool" ? [item.tool] : []))
+    return pendingCalls(this.cards, tools, questions)
+  }
+
+  /**
+   * The decoration views on item `index` of the main chat: the replace
+   * first. A row that waits on the user drops its replace, as the screen does.
+   */
   rowViews(index: number): View[] {
-    return viewsOn(this.views, this.session?.session_id, this.transcript.entryIds()[index])
+    const views = viewsOn(this.views, this.session?.session_id, this.transcript.entryIds()[index])
+    const item = this.transcript.items[index]
+    if (item?.kind !== "tool" || !this.pendingCalls(true).has(item.tool.id)) return views
+    return views.filter((view) => !(view.surface.kind === "decoration" && view.surface.place === "replace"))
   }
 
   /** What transcript mode's cursor can be on now. */

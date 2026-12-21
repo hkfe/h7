@@ -610,7 +610,8 @@ export class Transcript {
       if (decor?.replace && row.kind === "tool" && (options.asked ?? options.waiting)?.(row.tool) === true) decor = { below: decor.below, label: decor.label, ...(decor.gutter ? { gutter: decor.gutter } : {}) }
       let rows = decor?.replace ? decor.replace(columns) : this.itemRows(i, columns, expanded(i), options)
       if (decor) rows = decorated(rows, decor, columns)
-      let mark = decor?.gutter ?? (decor?.replace && options.hints ? REPLACED : undefined)
+      // In transcript mode a replaced row always shows that a plugin drew it: its gutter waits.
+      let mark = decor?.replace && options.hints ? REPLACED : decor?.gutter
       if (focused(i)) {
         mark = CURSOR
         focusAt = lines.length

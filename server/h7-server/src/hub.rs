@@ -1448,7 +1448,7 @@ impl Hub {
     /// `None` if there is no such thread; else whether the thread ended
     /// (it was empty, see [`empty`]).
     pub fn detach(&self, session_id: &str, conn_id: u64) -> Option<bool> {
-        let left = {
+        let (off, left) = {
             let mut state = self.state();
             if !state.sessions.contains_key(session_id) {
                 return None;
@@ -1456,12 +1456,16 @@ impl Hub {
             match state.attached.get(&conn_id) {
                 Some(on) if on == session_id => {
                     state.attached.remove(&conn_id);
-                    self.surfaces.thread(conn_id, None);
-                    leave(&mut state, session_id, conn_id)
+                    (true, leave(&mut state, session_id, conn_id))
                 }
-                _ => None,
+                _ => (false, None),
             }
         };
+        // Surfaces only once the hub state is dropped: a render under the
+        // surfaces lock may read it.
+        if off {
+            self.surfaces.thread(conn_id, None);
+        }
         Some(self.left(left))
     }
 
@@ -1931,11 +1935,7 @@ impl Hub {
         for (event, uncut) in events {
             live.seq += 1;
             let log = live.log.events_mut();
-            if live.deltas && finishes_block(&event) {
-                settle_deltas(log, &event);
-                live.deltas = false;
-            }
-            live.deltas |= is_delta(&event);
+            settle_before(log, &mut live.deltas, &event);
             if live.first_user.is_none() {
                 live.first_user = first_user(&event);
             }
@@ -3092,6 +3092,16 @@ fn settle_deltas(log: &mut Vec<Arc<Event>>, by: &Event) {
     }
 }
 
+/// Settles the streamed deltas in `log` when `event`, about to be logged,
+/// finishes their block. `deltas`: the log has deltas not yet settled.
+fn settle_before(log: &mut Vec<Arc<Event>>, deltas: &mut bool, event: &Event) {
+    if *deltas && finishes_block(event) {
+        settle_deltas(log, event);
+        *deltas = false;
+    }
+    *deltas |= is_delta(event);
+}
+
 /// Events after which the streamed deltas before them are no longer needed.
 fn finishes_block(event: &Event) -> bool {
     matches!(
@@ -3162,6 +3172,24 @@ mod tests {
             },
         );
         assert_eq!(texts(&log), [(*notice).clone()]);
+    }
+
+    #[test]
+    fn the_rows_of_a_settled_log_have_the_ids_the_tui_counts() {
+        // qa/fixtures/row-ids.json: the TUI's view_rows test reads it too.
+        let cases: serde_json::Value =
+            serde_json::from_str(include_str!("../../../qa/fixtures/row-ids.json")).unwrap();
+        let (mut log, mut deltas) = (Vec::new(), false);
+        for value in cases["events"].as_array().unwrap() {
+            let event: Event = serde_json::from_value(value.clone()).unwrap();
+            settle_before(&mut log, &mut deltas, &event);
+            log.push(Arc::new(event));
+        }
+        let ids: Vec<String> = (crate::surfaces::chat_rows("s", &log).into_iter())
+            .map(|row| row.id)
+            .collect();
+        let want: Vec<String> = serde_json::from_value(cases["ids"].clone()).unwrap();
+        assert_eq!(ids, want);
     }
 
     #[test]

@@ -122,6 +122,8 @@ export class Views {
   private views = new Map<string, View>()
   /** Views a resync was asked for: their patches are dropped until it mounts them again. */
   private resyncing = new Set<string>()
+  /** `decorations` by thread, until a view changes: the screen asks each frame. */
+  private decor = new Map<string, Map<string, RowDecorations>>()
 
   /**
    * Takes in a view message. The id of a view to ask `view.resync` for,
@@ -130,6 +132,7 @@ export class Views {
    * comes, or `resyncFailed` says the request failed.
    */
   take(message: ViewMessage): string | undefined {
+    this.decor.clear()
     switch (message.type) {
       case "view.mount": {
         const { view, window, surface, rev, tree } = message
@@ -176,6 +179,7 @@ export class Views {
   clear() {
     this.views.clear()
     this.resyncing.clear()
+    this.decor.clear()
   }
 
   get size(): number {
@@ -183,8 +187,11 @@ export class Views {
   }
 
   /** The decorations on the rows of thread `sessionId`, by row id. A second `replace` on a row (the server sends one) draws below it. */
-  decorations(sessionId: string): Map<string, RowDecorations> {
+  decorations(sessionId: string): ReadonlyMap<string, RowDecorations> {
+    const kept = this.decor.get(sessionId)
+    if (kept) return kept
     const rows = new Map<string, RowDecorations>()
+    this.decor.set(sessionId, rows)
     const found = [...this.views.values()].filter((v): v is DecorationView => v.surface.kind === "decoration" && v.surface.session_id === sessionId)
     found.sort((a, b) => (a.view < b.view ? -1 : a.view > b.view ? 1 : 0))
     for (const v of found) {
