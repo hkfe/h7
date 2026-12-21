@@ -21,8 +21,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `[backends.codex] enabled = true` in `config.toml`, new interactive
   threads run on the OpenAI Codex CLI (tested with 0.178.0). Claude Code
   stays the default: with no `default_backend`, new threads start on
-  Claude, and one H7 cannot use (a typo, an unknown or disabled backend)
-  makes opening a new thread fail with an error naming it. Existing threads
+  Claude, and one H7 cannot use (a typo, an unknown or disabled backend,
+  a broken `[backends.codex]` table) leaves new threads on Claude with a
+  warning naming it. Existing threads
   keep their backend, and plugin sessions, background agents and forks of
   Claude threads stay on Claude. What Codex cannot do yet is listed under
   [Codex limitations](docs/backends.md#codex-limitations); setup is in

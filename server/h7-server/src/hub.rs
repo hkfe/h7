@@ -1121,15 +1121,18 @@ impl Hub {
             let why = format!("{} is not a folder", target.cwd.display());
             return Err((ErrorCode::BadRequest, why));
         }
-        let session = (self.core.new_thread(target.cwd)).map_err(|e| {
-            let code = if e.kind() == std::io::ErrorKind::InvalidInput {
-                ErrorCode::BadRequest
-            } else {
-                ErrorCode::Internal
-            };
-            (code, e.to_string())
-        })?;
-        Ok(self.add(session))
+        // A default_backend that cannot start leaves the thread on Claude
+        // Code: the log and the thread say why.
+        let new = self.core.start_thread(target.cwd);
+        for warning in new.log {
+            log::write(warning);
+        }
+        let id = self.add(new.session);
+        if let Some(text) = new.notice {
+            let level = h7_protocol::Level::Warn;
+            self.publish(&id, vec![Event::Notice { text, level }]);
+        }
+        Ok(id)
     }
 
     /// Puts window `conn` on the thread `target` names, and replies to

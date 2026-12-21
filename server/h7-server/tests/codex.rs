@@ -219,27 +219,41 @@ async fn codex_streams_reconnects_sleeps_and_resumes_after_restart() {
 }
 
 #[tokio::test]
-async fn disabled_and_unknown_backends_fail_without_starting_a_cli() {
+async fn a_default_backend_that_cannot_start_opens_claude_with_a_notice() {
     let server = Server::start();
     let dir = server.folder("codex", "text.jsonl");
     let mut client = server.client().await;
-    for (backend, enabled) in [("codex", false), ("typo", true)] {
+    for (backend, enabled, why) in [
+        ("codex", false, "set enabled = true under [backends.codex]"),
+        ("typo", true, "\"typo\" is not a backend H7 knows"),
+    ] {
         configure(&server, backend, enabled);
-        let error = client
-            .request(json!({"type":"session.open", "cwd":dir}))
-            .await
-            .unwrap_err();
-        assert_eq!(error["code"], "bad_request");
-        let message = error["message"].as_str().unwrap();
-        if backend == "typo" {
-            assert!(message.contains("Unknown default_backend 'typo'"));
-        } else {
-            assert!(message.contains("disabled or misconfigured"));
-            assert!(message.contains("[backends.codex]"));
-        }
+        let opened = open(&mut client, &dir).await;
+        let notice = (opened["transcript"].as_array().unwrap().iter())
+            .find(|e| e["kind"] == "notice")
+            .unwrap_or_else(|| panic!("no notice: {opened}"));
+        assert_eq!(notice["level"], "warn");
+        let text = notice["text"].as_str().unwrap();
+        assert!(text.contains(why), "{text}");
+        assert!(text.contains("new threads use Claude Code"), "{text}");
+        let log = fs::read_to_string(server.home.join("server.log")).unwrap();
+        assert_eq!(log.matches(why).count(), 1, "{log}");
     }
+    // A broken [backends.codex] table leaves Claude working too.
+    let config = server.home.join("config.toml");
+    let text = fs::read_to_string(&config).unwrap();
+    fs::write(
+        &config,
+        text.replace("default_backend = \"typo\"", "default_backend = \"codex\"")
+            .replace("enabled = true", "enabled = true\nmodel = \"gpt-5\""),
+    )
+    .unwrap();
+    let opened = open(&mut client, &dir).await;
+    let id = opened["session"]["session_id"].clone();
+    let events = send(&mut client, &id, "hello").await;
+    assert!(events.iter().any(|e| e["kind"] == "turn_ended"));
     assert!(!dir.join("fake-codex.log").exists());
-    assert!(!dir.join("fake-claude.log").exists());
+    assert!(dir.join("fake-claude.log").exists());
 }
 
 #[tokio::test]
