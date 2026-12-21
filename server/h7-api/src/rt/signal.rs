@@ -429,6 +429,9 @@ pub fn drain(lua: &Lua) -> mlua::Result<()> {
             return Ok(());
         }
     }
+    if pending(lua) == 0 {
+        return Ok(());
+    }
     Err(mlua::Error::runtime(format!(
         "signals still firing after {MAX_DELIVERIES} deliveries"
     )))

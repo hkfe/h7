@@ -85,6 +85,20 @@ describe("Disconnect", function()
 	end)
 end)
 
+describe("idle", function()
+	it("runs exactly 1024 slices without failing", function()
+		local count = 0
+		local s = signal("Spec.Many")
+		for _ = 1, 1024 do
+			s:Connect(function()
+				count += 1
+			end)
+		end
+		fire("Spec.Many")
+		expect(count).toBe(1024)
+	end)
+end)
+
 describe("Wait", function()
 	it("parks the task until the signal fires, then returns its arguments", function()
 		local got = {}
@@ -111,6 +125,32 @@ describe("Wait", function()
 		fire("Spec.Two", "second")
 		fire("Spec.Go")
 		expect(order).toEqual({ "first", "second" })
+	end)
+
+	it("yields through pcall and returns true and the arguments", function()
+		local got = {}
+		signal("Spec.PStart"):Connect(function()
+			table.insert(got, { pcall(function()
+				return signal("Spec.PDone"):Wait()
+			end) })
+		end)
+		fire("Spec.PStart")
+		expect(#got).toBe(0)
+		fire("Spec.PDone", 1, 2)
+		expect(got).toEqual({ { true, 1, 2 } })
+	end)
+
+	it("yields through xpcall and returns true and the arguments", function()
+		local got = {}
+		signal("Spec.XStart"):Connect(function()
+			table.insert(got, { xpcall(function()
+				return signal("Spec.XDone"):Wait()
+			end, tostring) })
+		end)
+		fire("Spec.XStart")
+		expect(#got).toBe(0)
+		fire("Spec.XDone", "a", "b")
+		expect(got).toEqual({ { true, "a", "b" } })
 	end)
 
 	it("fails outside a task", function()
