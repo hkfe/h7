@@ -23,7 +23,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use super::vm::Fault;
 
-/// Errors within [`ERROR_WINDOW`] that turn a plugin off.
+/// Errors within [`ERROR_WINDOW`] that turn a plugin off. An error
+/// exactly [`ERROR_WINDOW`] old is outside it.
 pub const ERROR_LIMIT: usize = 5;
 pub const ERROR_WINDOW: Duration = Duration::from_secs(60);
 /// Overruns since the plugin was last on that turn it off.
@@ -57,7 +58,7 @@ pub enum Verdict {
     Ignored,
 }
 
-/// How a problem shows.
+/// How a problem or a log line shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Level {
     Info,
@@ -89,6 +90,36 @@ impl Problem {
     }
 }
 
+/// One line of a plugin's log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogLine {
+    pub at: SystemTime,
+    pub level: Level,
+    /// At most [`LINE_CHARS`] characters.
+    pub text: String,
+}
+
+/// Why a plugin turned off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OffReason {
+    /// [`ERROR_LIMIT`] errors in [`ERROR_WINDOW`].
+    Errors,
+    /// [`TIMEOUT_LIMIT`] overruns.
+    Timeouts,
+    /// A second out-of-memory or crash within [`OOM_WINDOW`].
+    Crashes,
+}
+
+impl OffReason {
+    fn text(self) -> &'static str {
+        match self {
+            OffReason::Errors => "repeated errors",
+            OffReason::Timeouts => "repeated timeouts",
+            OffReason::Crashes => "crashing or running out of memory twice",
+        }
+    }
+}
+
 /// One plugin's faults, problems and log.
 #[derive(Debug, Clone)]
 pub struct FaultBook {
@@ -101,7 +132,7 @@ pub struct FaultBook {
     off: Option<Stamps>,
     problems: VecDeque<Problem>,
     shown: VecDeque<Instant>,
-    log: VecDeque<String>,
+    log: VecDeque<LogLine>,
 }
 
 impl FaultBook {
@@ -143,11 +174,11 @@ impl FaultBook {
         match fault {
             Fault::Dead => Verdict::Ignored,
             Fault::CallError(text) => {
-                self.write(&format!("call {}", error_line(text)));
+                self.write(Level::Warn, &format!("call {}", error_line(text)));
                 Verdict::Logged
             }
             Fault::Error(text) => {
-                self.write(&error_line(text));
+                self.write(Level::Error, &error_line(text));
                 self.errors.push_back(now);
                 while (self.errors.front())
                     .is_some_and(|&at| now.duration_since(at) >= ERROR_WINDOW)
@@ -155,34 +186,36 @@ impl FaultBook {
                     self.errors.pop_front();
                 }
                 match self.errors.len() >= ERROR_LIMIT {
-                    true => self.turn_off(stamps()),
+                    true => self.turn_off(OffReason::Errors, stamps()),
                     false => Verdict::Logged,
                 }
             }
             Fault::Timeout { budget, file } => {
                 let ms = budget.as_millis();
-                self.write(&match file {
+                let line = match file {
                     Some(file) if is_file(file) => format!("timeout: {file} ({ms} ms)"),
                     _ => format!("timeout ({ms} ms)"),
-                });
+                };
+                self.write(Level::Error, &line);
                 self.timeouts += 1;
                 match self.timeouts >= TIMEOUT_LIMIT {
-                    true => self.turn_off(stamps()),
+                    true => self.turn_off(OffReason::Timeouts, stamps()),
                     false => Verdict::Logged,
                 }
             }
             Fault::OutOfMemory | Fault::Panic(_) => {
                 // A panic's text is H7's, but may quote the plugin's data.
-                self.write(match fault {
+                let line = match fault {
                     Fault::OutOfMemory => "out of memory",
                     _ => "crash: H7 failed inside the plugin",
-                });
+                };
+                self.write(Level::Error, line);
                 let again = (self.crashed).is_some_and(|at| now.duration_since(at) < OOM_WINDOW);
                 self.crashed = Some(now);
                 match again {
-                    true => self.turn_off(stamps()),
+                    true => self.turn_off(OffReason::Crashes, stamps()),
                     false => {
-                        self.write("reloading");
+                        self.write(Level::Info, "reloading");
                         Verdict::Reload
                     }
                 }
@@ -190,13 +223,11 @@ impl FaultBook {
         }
     }
 
-    fn turn_off(&mut self, stamps: Stamps) -> Verdict {
+    fn turn_off(&mut self, reason: OffReason, stamps: Stamps) -> Verdict {
         self.off = Some(stamps);
-        self.write("turned off after repeated errors");
-        Verdict::Off(format!(
-            "{} turned off after repeated errors · l for log",
-            self.name
-        ))
+        let why = reason.text();
+        self.write(Level::Error, &format!("turned off after {why}"));
+        Verdict::Off(format!("{} turned off after {why} · l for log", self.name))
     }
 
     /// Turns the plugin on again, with a clean record, when it is off and
@@ -209,7 +240,7 @@ impl FaultBook {
         self.errors.clear();
         self.timeouts = 0;
         self.crashed = None;
-        self.write("on again: its files changed");
+        self.write(Level::Info, "on again: its files changed");
         true
     }
 
@@ -236,16 +267,21 @@ impl FaultBook {
         &self.problems
     }
 
-    /// Keeps `line` in the log, cut to [`LINE_CHARS`].
-    pub fn write(&mut self, line: &str) {
+    /// Keeps `text` in the log at `level`, cut to [`LINE_CHARS`] and
+    /// stamped with the wall clock.
+    pub fn write(&mut self, level: Level, text: &str) {
         if self.log.len() >= LOG_LINES {
             self.log.pop_front();
         }
-        self.log.push_back(line.chars().take(LINE_CHARS).collect());
+        self.log.push_back(LogLine {
+            at: SystemTime::now(),
+            level,
+            text: text.chars().take(LINE_CHARS).collect(),
+        });
     }
 
     /// The last [`LOG_LINES`] lines, oldest first.
-    pub fn log(&self) -> &VecDeque<String> {
+    pub fn log(&self) -> &VecDeque<LogLine> {
         &self.log
     }
 }
@@ -263,9 +299,8 @@ pub fn error_line(error: &str) -> String {
         Some((place, rest)) => (Some(place), rest),
         None => (None, first),
     };
-    let code = rest
-        .split_once(':')
-        .map(|(code, _)| code.trim())
+    let code = (rest.split(':').next())
+        .map(str::trim)
         .filter(|c| is_code(c));
     match (place, code) {
         (Some(place), Some(code)) => format!("error: {place} ({code})"),
