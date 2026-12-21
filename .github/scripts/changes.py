@@ -157,8 +157,6 @@ NO_JOB = [
     "scripts/site-build.sh",
     "scripts/pr-label.sh",
     ".github/pull_request_template.md",
-    # Review owners; GitHub reads it, no job does.
-    ".github/CODEOWNERS",
     ".github/ISSUE_TEMPLATE/*",
 ]
 
