@@ -79,7 +79,7 @@ configuration setting to check.
 
 To try Codex without changing the default, enable it and type
 `/backend codex`: H7 opens a Codex thread in the same folder and keeps the
-previous one in the threads list. See [Backends](../backends.md).
+previous one in the threads list. See [Backends](https://github.com/hkfe/h7/blob/staging/docs/backends.md).
 
 Open a new thread after saving the configuration. Existing threads keep
 their backend, including after H7 restarts. Set `default_backend = "claude"`
