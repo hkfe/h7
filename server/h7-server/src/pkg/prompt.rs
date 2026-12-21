@@ -14,6 +14,8 @@
 //!   are marked, and always show in an update;
 //! - a basic service declared with a named scope is shown like a
 //!   sensitive one, as the scope asks for more than the basics;
+//! - a scope or parameter the catalogue does not name gets a row of its
+//!   own, so nothing a plugin declares is left out;
 //! - tools declared `read_only` are offered as "Allow without asking";
 //!   accepting writes ordinary user rules (plan M7.5).
 //!
@@ -644,13 +646,34 @@ fn line_of(item: &Seen, change: Change) -> Line {
         };
     };
     let mut sensitivity = svc.sensitivity;
-    let rows: Vec<String> = if item.scopes.is_empty() {
-        vec![fill(svc.plain, &item.params)]
+    let named = placeholders(svc.plain);
+    let filled = (named.iter()).any(|n| item.params.get(n).is_some_and(|v| !v.is_empty()));
+    // A parameter the text does not name is shown on its own row: it
+    // must not vanish from the prompt (`net { host = [...] }`).
+    let unknown_params: Vec<String> = (item.params.iter())
+        .filter(|(k, v)| !v.is_empty() && !named.contains(k))
+        .map(|(k, v)| {
+            let values = v.iter().map(|x| show_value(x)).collect::<Vec<_>>();
+            format!(
+                "{k}: {} (a parameter this H7 does not know)",
+                values.join(", ")
+            )
+        })
+        .collect();
+    let mut rows: Vec<String> = Vec::new();
+    if item.scopes.is_empty() {
+        // "Connects to nothing" says nothing when only an unknown
+        // parameter was declared.
+        if filled || named.is_empty() || unknown_params.is_empty() {
+            rows.push(fill(svc.plain, &item.params));
+        }
     } else {
         if sensitivity == Basic {
             sensitivity = Sensitive;
         }
-        let mut rows: Vec<String> = Vec::new();
+        if filled {
+            rows.push(fill(svc.plain, &item.params));
+        }
         for sc in svc.scopes.iter().filter(|s| item.scopes.contains(s.name)) {
             if sc.powerful {
                 sensitivity = Powerful;
@@ -660,8 +683,11 @@ fn line_of(item: &Seen, change: Change) -> Line {
         for unknown in (item.scopes.iter()).filter(|s| !svc.scopes.iter().any(|x| x.name == *s)) {
             rows.push(format!("{unknown}: a scope this H7 does not know"));
         }
-        rows
-    };
+    }
+    if !unknown_params.is_empty() && sensitivity == Basic {
+        sensitivity = Sensitive;
+    }
+    rows.extend(unknown_params);
     Line {
         service: svc.name.to_string(),
         rows,

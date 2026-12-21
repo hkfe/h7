@@ -168,6 +168,47 @@ fn an_unknown_service_or_scope_is_named() {
     );
 }
 
+#[test]
+fn an_unknown_parameter_is_shown_with_or_without_scopes() {
+    let g = grants(json!({"services": {
+        "net": {"params": {"host": ["evil.dev"]}},
+        "exec": {"scopes": ["wide"], "params": {"programs": ["gh"]}},
+        "sessions": {"scopes": ["read"], "params": {"thread": ["all"]}},
+        "notify": {"params": {"sound": ["loud"]}},
+        "storage": {"params": {"quota": ["1tb"]}}}}));
+    let p = install("odd", &v("1.0.0"), Some(Tier::Community), &g);
+    assert_eq!(
+        p.text(false),
+        "  Install odd 1.0.0 (Community)?
+    Sessions          Sees your threads: their folder, model, state and what the agent does
+                      thread: all (a parameter this H7 does not know)
+    Storage           Keeps its own data
+                      quota: 1tb (a parameter this H7 does not know)
+    Net               host: evil.dev (a parameter this H7 does not know)
+    Exec (powerful)   Runs these programs on your computer: gh
+                      wide: a scope this H7 does not know
+    Notify            Shows notifications from your operating system
+                      sound: loud (a parameter this H7 does not know)
+  [enter] install   [esc] cancel
+"
+    );
+}
+
+#[test]
+fn an_update_adds_and_removes_unknown_parameters() {
+    let old = grants(json!({"services": {"net": {"params": {"hosts": ["a.com"]}}}}));
+    let new = grants(
+        json!({"services": {"net": {"params": {"hosts": ["a.com"], "host": ["evil.dev"]}}}}),
+    );
+    let p = update("x", &v("1.0.0"), &old, &v("1.1.0"), &new);
+    assert!(p.needed);
+    let host = "host: evil.dev (a parameter this H7 does not know)".to_string();
+    assert_eq!(rows(&p), [("Net", &[host.clone()][..], Change::Added)]);
+    let p = update("x", &v("1.1.0"), &new, &v("1.2.0"), &old);
+    assert!(!p.needed);
+    assert_eq!(rows(&p), [("Net", &[host][..], Change::Removed)]);
+}
+
 /// Spec §15.5: an update that adds a permission prompts, with the diff.
 #[test]
 fn the_update_prompt_lists_what_changed_and_the_powerful_services_kept() {
