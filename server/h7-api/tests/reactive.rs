@@ -177,6 +177,42 @@ fn an_overrun_while_flushing_leaves_no_value_stale() {
 }
 
 #[test]
+fn cleanups_a_run_left_in_an_overrun_run_at_the_next_entry() {
+    let mut vm = vm();
+    exec(
+        &mut vm,
+        r#"
+        spin = false
+        cleaned = 0
+        hits = 0
+        tick = h7.Root:Value(1)
+        -- r reads b only once b exists, so r runs first and pulls b.
+        r = h7.Root:Computed(function(use)
+            use(tick)
+            local v = use(b)
+            while spin do end
+            return v
+        end)
+        b = h7.Root:Computed(function(use, inner)
+            inner:Cleanup(function() cleaned += 1 end)
+            inner:Cleanup(tick.Changed:Connect(function() hits += 1 end))
+            return use(tick)
+        end)
+        "#,
+    )
+    .unwrap();
+    // b runs again inside r's run, then r overruns.
+    let fault = exec(&mut vm, "spin = true tick:Set(2)").unwrap_err();
+    assert!(matches!(fault, Fault::Timeout { .. }), "{fault:?}");
+    exec(&mut vm, "spin = false").unwrap();
+    assert!(vm.deliver().is_empty());
+    assert_eq!(eval::<i64>(&mut vm, "return cleaned"), 1);
+    // Only the connection of b's new run is left.
+    assert_eq!(eval::<i64>(&mut vm, "return hits"), 1);
+    assert_eq!(eval::<i64>(&mut vm, "return r:Get()"), 2);
+}
+
+#[test]
 fn an_overrun_in_a_for_values_item_leaves_no_output_stale() {
     let mut vm = vm();
     exec(

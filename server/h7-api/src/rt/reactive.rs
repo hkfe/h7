@@ -285,6 +285,19 @@ pub fn stats(lua: &Lua) -> Stats {
     )
 }
 
+/// Cleans what an overrun entry left to clean (see [`clean_doomed`]).
+/// The first error a cleanup raised, after all have run.
+/// [`super::Vm::run`] calls it before [`begin`].
+pub fn clean(lua: &Lua) -> mlua::Result<()> {
+    let Ok(graph) = graph(lua) else {
+        return Ok(());
+    };
+    if graph.inner.borrow().closed {
+        return Ok(());
+    }
+    clean_doomed(lua, &graph)
+}
+
 /// Starts a batch: brings the core proxies up to date, so an entry that
 /// delivers a core change reads the new value. [`super::Vm::run`] calls it
 /// before the entry runs.
@@ -769,10 +782,15 @@ fn step(lua: &Lua, graph: &Rc<Graph>, id: NodeId) -> mlua::Result<()> {
 }
 
 /// Cleans what [`retire`] put aside, in the order the runs dropped it.
-/// The first error a cleanup raised, after all have run.
+/// The first error a cleanup raised, after all have run. Past the
+/// entry's deadline every cleanup would fail, and a node or scope is
+/// cleaned only once: what is left stays for the next entry ([`clean`]).
 fn clean_doomed(lua: &Lua, graph: &Rc<Graph>) -> mlua::Result<()> {
     let mut first = None;
     loop {
+        if Gate::tripped_on(lua) {
+            return first.map_or(Ok(()), Err);
+        }
         let Some(owned) = graph.inner.borrow_mut().doomed.pop_front() else {
             return first.map_or(Ok(()), Err);
         };
@@ -788,11 +806,12 @@ fn clean_doomed(lua: &Lua, graph: &Rc<Graph>) -> mlua::Result<()> {
 }
 
 /// Cleans a node or scope a run dropped: now if no update is in
-/// progress, otherwise once the outermost one ends.
+/// progress, otherwise once the outermost one ends (or, past the
+/// entry's deadline, at the start of the next entry).
 fn retire(lua: &Lua, graph: &Rc<Graph>, what: Owned) -> mlua::Result<()> {
     {
         let inner = &mut *graph.inner.borrow_mut();
-        if inner.depth > 0 {
+        if inner.depth > 0 || Gate::tripped_on(lua) {
             if let Owned::Node(node) = what {
                 inner.pending.remove(&node);
             }
