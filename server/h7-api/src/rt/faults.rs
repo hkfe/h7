@@ -1,0 +1,308 @@
+//! Faults and reporting (design spec 7.1 and 7.4), one [`FaultBook`] per
+//! plugin. The host keeps it across the plugin's VMs, so it outlives a
+//! reload.
+//!
+//! - Errors and overruns: [`ERROR_LIMIT`] errors in [`ERROR_WINDOW`], or
+//!   [`TIMEOUT_LIMIT`] overruns, turn the plugin off until its files change
+//!   or H7 restarts.
+//! - Out-of-memory, or a panic of host code, kills the VM: the first time
+//!   it is reloaded, and a second time within [`OOM_WINDOW`] turns the
+//!   plugin off.
+//! - Turning off gives one notice; single errors only reach the log.
+//! - Problems (`Log:Problem`) show at most [`PROBLEMS_SHOWN`] in
+//!   [`PROBLEMS_WINDOW`]; the rest are only kept.
+//! - The log ring keeps what happened, never what an error said: an
+//!   error's text can hold anything (a token, a password), so a line has
+//!   the file and line and, when the error starts with one, its code.
+//!
+//! Times are passed in, so a test can move the clock.
+
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::time::{Duration, Instant, SystemTime};
+
+use super::vm::Fault;
+
+/// Errors within [`ERROR_WINDOW`] that turn a plugin off.
+pub const ERROR_LIMIT: usize = 5;
+pub const ERROR_WINDOW: Duration = Duration::from_secs(60);
+/// Overruns since the plugin was last on that turn it off.
+pub const TIMEOUT_LIMIT: u32 = 3;
+/// A second out-of-memory or crash within this turns the plugin off.
+pub const OOM_WINDOW: Duration = Duration::from_secs(600);
+/// Problems shown per plugin in [`PROBLEMS_WINDOW`].
+pub const PROBLEMS_SHOWN: usize = 5;
+pub const PROBLEMS_WINDOW: Duration = Duration::from_secs(10);
+/// Problems kept per plugin.
+pub const PROBLEMS_KEPT: usize = 50;
+/// Log lines kept per plugin.
+pub const LOG_LINES: usize = 200;
+/// Characters kept of a log line.
+pub const LINE_CHARS: usize = 200;
+
+/// The files of a plugin and when they changed: a plugin that is off
+/// loads again once these differ.
+pub type Stamps = Vec<(PathBuf, Option<SystemTime>)>;
+
+/// What the host does after a fault.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Verdict {
+    /// It is in the log; the plugin goes on.
+    Logged,
+    /// The VM died: make it again.
+    Reload,
+    /// The plugin is off now: unmount it and show this notice.
+    Off(String),
+    /// Nothing to do: the VM was gone already, or the plugin is off.
+    Ignored,
+}
+
+/// How a problem shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Level {
+    Info,
+    Warn,
+    Error,
+}
+
+/// A problem a plugin raised.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Problem {
+    /// `<plugin>/<code>`.
+    pub code: String,
+    pub level: Level,
+    pub message: String,
+    pub help: Option<String>,
+    /// It was shown, not held back by the rate limit. Set by
+    /// [`FaultBook::problem`].
+    pub shown: bool,
+    pub at: SystemTime,
+}
+
+impl Problem {
+    /// How it shows: `<code>: <message>`, then its help.
+    pub fn text(&self) -> String {
+        match &self.help {
+            Some(help) if !help.is_empty() => format!("{}: {} {help}", self.code, self.message),
+            _ => format!("{}: {}", self.code, self.message),
+        }
+    }
+}
+
+/// One plugin's faults, problems and log.
+#[derive(Debug, Clone)]
+pub struct FaultBook {
+    name: String,
+    errors: VecDeque<Instant>,
+    timeouts: u32,
+    /// When the VM last died of out-of-memory or a crash.
+    crashed: Option<Instant>,
+    /// Off, with its files as they were then.
+    off: Option<Stamps>,
+    problems: VecDeque<Problem>,
+    shown: VecDeque<Instant>,
+    log: VecDeque<String>,
+}
+
+impl FaultBook {
+    /// An empty book for the plugin `name`.
+    pub fn new(name: &str) -> FaultBook {
+        FaultBook {
+            name: name.to_string(),
+            errors: VecDeque::new(),
+            timeouts: 0,
+            crashed: None,
+            off: None,
+            problems: VecDeque::new(),
+            shown: VecDeque::new(),
+            log: VecDeque::new(),
+        }
+    }
+
+    /// The plugin's name.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Whether the plugin is off for faults.
+    pub fn is_off(&self) -> bool {
+        self.off.is_some()
+    }
+
+    /// Records `fault` at `now`. `stamps` reads the plugin's files, only
+    /// when it turns off.
+    pub fn record(
+        &mut self,
+        fault: &Fault,
+        stamps: impl FnOnce() -> Stamps,
+        now: Instant,
+    ) -> Verdict {
+        if self.is_off() {
+            return Verdict::Ignored;
+        }
+        match fault {
+            Fault::Dead => Verdict::Ignored,
+            Fault::CallError(text) => {
+                self.write(&format!("call {}", error_line(text)));
+                Verdict::Logged
+            }
+            Fault::Error(text) => {
+                self.write(&error_line(text));
+                self.errors.push_back(now);
+                while (self.errors.front())
+                    .is_some_and(|&at| now.duration_since(at) >= ERROR_WINDOW)
+                {
+                    self.errors.pop_front();
+                }
+                match self.errors.len() >= ERROR_LIMIT {
+                    true => self.turn_off(stamps()),
+                    false => Verdict::Logged,
+                }
+            }
+            Fault::Timeout { budget, file } => {
+                let ms = budget.as_millis();
+                self.write(&match file {
+                    Some(file) if is_file(file) => format!("timeout: {file} ({ms} ms)"),
+                    _ => format!("timeout ({ms} ms)"),
+                });
+                self.timeouts += 1;
+                match self.timeouts >= TIMEOUT_LIMIT {
+                    true => self.turn_off(stamps()),
+                    false => Verdict::Logged,
+                }
+            }
+            Fault::OutOfMemory | Fault::Panic(_) => {
+                // A panic's text is H7's, but may quote the plugin's data.
+                self.write(match fault {
+                    Fault::OutOfMemory => "out of memory",
+                    _ => "crash: H7 failed inside the plugin",
+                });
+                let again = (self.crashed).is_some_and(|at| now.duration_since(at) < OOM_WINDOW);
+                self.crashed = Some(now);
+                match again {
+                    true => self.turn_off(stamps()),
+                    false => {
+                        self.write("reloading");
+                        Verdict::Reload
+                    }
+                }
+            }
+        }
+    }
+
+    fn turn_off(&mut self, stamps: Stamps) -> Verdict {
+        self.off = Some(stamps);
+        self.write("turned off after repeated errors");
+        Verdict::Off(format!(
+            "{} turned off after repeated errors · l for log",
+            self.name
+        ))
+    }
+
+    /// Turns the plugin on again, with a clean record, when it is off and
+    /// its files now differ from `stamps`. Whether it did.
+    pub fn retry(&mut self, stamps: &Stamps) -> bool {
+        if self.off.as_ref().is_none_or(|was| was == stamps) {
+            return false;
+        }
+        self.off = None;
+        self.errors.clear();
+        self.timeouts = 0;
+        self.crashed = None;
+        self.write("on again: its files changed");
+        true
+    }
+
+    /// Records `problem` at `now`. The notice text when it may show, or
+    /// `None` when the rate limit holds it back.
+    pub fn problem(&mut self, mut problem: Problem, now: Instant) -> Option<String> {
+        while (self.shown.front()).is_some_and(|&at| now.duration_since(at) >= PROBLEMS_WINDOW) {
+            self.shown.pop_front();
+        }
+        problem.shown = self.shown.len() < PROBLEMS_SHOWN;
+        let notice = problem.shown.then(|| problem.text());
+        if problem.shown {
+            self.shown.push_back(now);
+        }
+        if self.problems.len() >= PROBLEMS_KEPT {
+            self.problems.pop_front();
+        }
+        self.problems.push_back(problem);
+        notice
+    }
+
+    /// The last [`PROBLEMS_KEPT`] problems, oldest first.
+    pub fn problems(&self) -> &VecDeque<Problem> {
+        &self.problems
+    }
+
+    /// Keeps `line` in the log, cut to [`LINE_CHARS`].
+    pub fn write(&mut self, line: &str) {
+        if self.log.len() >= LOG_LINES {
+            self.log.pop_front();
+        }
+        self.log.push_back(line.chars().take(LINE_CHARS).collect());
+    }
+
+    /// The last [`LOG_LINES`] lines, oldest first.
+    pub fn log(&self) -> &VecDeque<String> {
+        &self.log
+    }
+}
+
+/// The log line for an error: its file and line and, when the message
+/// starts with one, its code (`git/no_repo`), never its text. Luau's
+/// messages look like `git/init.luau:12: text`, after mlua's kind
+/// (`runtime error: `).
+pub fn error_line(error: &str) -> String {
+    let first = error.lines().next().unwrap_or_default();
+    let first = (KINDS.iter())
+        .find_map(|kind| first.strip_prefix(kind))
+        .unwrap_or(first);
+    let (place, rest) = match place(first) {
+        Some((place, rest)) => (Some(place), rest),
+        None => (None, first),
+    };
+    let code = rest
+        .split_once(':')
+        .map(|(code, _)| code.trim())
+        .filter(|c| is_code(c));
+    match (place, code) {
+        (Some(place), Some(code)) => format!("error: {place} ({code})"),
+        (Some(place), None) => format!("error: {place}"),
+        (None, Some(code)) => format!("error ({code})"),
+        (None, None) => "error".into(),
+    }
+}
+
+/// The kinds mlua puts before a Lua error's message.
+const KINDS: [&str; 2] = ["runtime error: ", "syntax error: "];
+
+/// `file:line` at the start of `text`, and what follows it.
+fn place(text: &str) -> Option<(String, &str)> {
+    let (file, rest) = match text.strip_prefix("[string \"") {
+        Some(named) => named.split_once("\"]:")?,
+        None => text.split_once(':')?,
+    };
+    let (line, rest) = rest.split_once(':')?;
+    let ok = is_file(file) && !line.is_empty() && line.bytes().all(|b| b.is_ascii_digit());
+    ok.then(|| (format!("{file}:{line}"), rest.trim_start()))
+}
+
+/// A plugin file name: `.luau` or `.lua`, path characters only.
+fn is_file(file: &str) -> bool {
+    (file.ends_with(".luau") || file.ends_with(".lua"))
+        && file
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'/'))
+}
+
+/// An error code: `<owner>/<name>`, lower case.
+fn is_code(code: &str) -> bool {
+    code.split_once('/').is_some_and(|(owner, name)| {
+        !owner.is_empty()
+            && !name.is_empty()
+            && (owner.bytes()).all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            && (name.bytes()).all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    })
+}

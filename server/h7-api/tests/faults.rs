@@ -78,7 +78,10 @@ fn errors_spread_over_more_than_a_minute_do_not() {
     let start = Instant::now();
     for n in 0..ERROR_LIMIT * 3 {
         let at = start + (ERROR_WINDOW / 2) * n as u32;
-        assert_eq!(book.record(&error("boom"), || stamps(1), at), Verdict::Logged);
+        assert_eq!(
+            book.record(&error("boom"), || stamps(1), at),
+            Verdict::Logged
+        );
     }
     assert!(!book.is_off());
 }
@@ -96,7 +99,11 @@ fn three_timeouts_turn_the_plugin_off() {
         book.record(&timeout(), || stamps(1), at),
         Verdict::Off(OFF.into())
     );
-    assert!(book.log().iter().any(|l| l == "timeout: git/init.luau (200 ms)"));
+    assert!(
+        book.log()
+            .iter()
+            .any(|l| l == "timeout: git/init.luau (200 ms)")
+    );
 }
 
 #[test]
@@ -105,10 +112,17 @@ fn failed_export_calls_and_dead_vms_do_not_count() {
     let now = Instant::now();
     for _ in 0..ERROR_LIMIT * 2 {
         assert_eq!(
-            book.record(&Fault::CallError("init.luau:9: bad input".into()), || stamps(1), now),
+            book.record(
+                &Fault::CallError("init.luau:9: bad input".into()),
+                || stamps(1),
+                now
+            ),
             Verdict::Logged
         );
-        assert_eq!(book.record(&Fault::Dead, || stamps(1), now), Verdict::Ignored);
+        assert_eq!(
+            book.record(&Fault::Dead, || stamps(1), now),
+            Verdict::Ignored
+        );
     }
     assert!(!book.is_off());
     assert_eq!(book.log().back().unwrap(), "call error: init.luau:9");
@@ -149,15 +163,27 @@ fn a_crash_of_the_vm_counts_as_out_of_memory_does() {
     let mut book = FaultBook::new("git");
     let start = Instant::now();
     assert_eq!(
-        book.record(&Fault::Panic("index out of bounds".into()), || stamps(1), start),
+        book.record(
+            &Fault::Panic("index out of bounds".into()),
+            || stamps(1),
+            start
+        ),
         Verdict::Reload
     );
     assert_eq!(
-        book.record(&Fault::OutOfMemory, || stamps(1), start + Duration::from_secs(5)),
+        book.record(
+            &Fault::OutOfMemory,
+            || stamps(1),
+            start + Duration::from_secs(5)
+        ),
         Verdict::Off(OFF.into())
     );
     // A host panic's text is not the plugin's: the log still leaves it out.
-    assert!(book.log().iter().all(|l| !l.contains("index out of bounds")));
+    assert!(
+        book.log()
+            .iter()
+            .all(|l| !l.contains("index out of bounds"))
+    );
 }
 
 #[test]
@@ -244,8 +270,15 @@ fn an_error_line_has_the_file_line_and_code_never_the_text() {
         error_line("[string \"init.luau\"]:4: oops"),
         "error: init.luau:4"
     );
+    assert_eq!(
+        error_line("runtime error: init.luau:5: git/no_repo: x"),
+        "error: init.luau:5 (git/no_repo)"
+    );
     assert_eq!(error_line("password=hunter2: oops"), "error");
-    assert_eq!(error_line("h7/bad_argument: secret"), "error (h7/bad_argument)");
+    assert_eq!(
+        error_line("h7/bad_argument: secret"),
+        "error (h7/bad_argument)"
+    );
     assert_eq!(error_line("my secret.luau:3: x"), "error");
 }
 
@@ -253,11 +286,22 @@ fn an_error_line_has_the_file_line_and_code_never_the_text() {
 fn a_real_vm_error_is_logged_with_its_place_and_not_its_text() {
     let mut vm = Vm::new("git", VmConfig::new(Budgets::scaled(200))).unwrap();
     let fault = vm
-        .exec(Entry::Event, "git/init.luau", "\n\nerror('token=ghp_secret')")
+        .exec(
+            Entry::Event,
+            "git/init.luau",
+            "\n\nerror('token=ghp_secret')",
+        )
         .unwrap_err();
     let mut book = FaultBook::new("git");
-    assert_eq!(book.record(&fault, || stamps(1), Instant::now()), Verdict::Logged);
-    assert_eq!(book.log().back().unwrap(), "error: git/init.luau:3");
+    assert_eq!(
+        book.record(&fault, || stamps(1), Instant::now()),
+        Verdict::Logged
+    );
+    assert_eq!(
+        book.log().back().unwrap(),
+        "error: git/init.luau:3",
+        "{fault:?}"
+    );
     assert!(book.log().iter().all(|l| !l.contains("ghp_secret")));
 }
 
@@ -277,8 +321,12 @@ fn a_real_out_of_memory_reloads_then_turns_off() {
 
     // The host makes it again once; it runs until it fills its heap again.
     let mut vm = Vm::new("git", VmConfig::new(budgets)).unwrap();
-    vm.exec(Entry::Load, "git/init.luau", "ready = true").unwrap();
+    vm.exec(Entry::Load, "git/init.luau", "ready = true")
+        .unwrap();
     let fault = vm.exec(Entry::Event, "git/init.luau", grow).unwrap_err();
     let at = start + Duration::from_secs(60);
-    assert_eq!(book.record(&fault, || stamps(1), at), Verdict::Off(OFF.into()));
+    assert_eq!(
+        book.record(&fault, || stamps(1), at),
+        Verdict::Off(OFF.into())
+    );
 }

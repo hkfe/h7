@@ -2,11 +2,13 @@
 //! to a small pool of worker threads, each VM with its own frozen base
 //! environment, heap limit and budgets; the Signals (spec 4.2) its
 //! plugin connects to; its reactive values (spec 4.3); the exports
-//! plugins call and mirror across VMs (spec 8.1); and the triggers that
-//! load lazy plugins (spec 7.3).
+//! plugins call and mirror across VMs (spec 8.1); the triggers that
+//! load lazy plugins (spec 7.3); and each plugin's fault book, problems
+//! and log (spec 7.4).
 
 mod budget;
 pub mod exports;
+pub mod faults;
 pub mod lazy;
 pub mod reactive;
 pub mod signal;
