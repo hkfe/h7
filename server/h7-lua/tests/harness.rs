@@ -1085,7 +1085,7 @@ end)
 #[test]
 fn net_reaches_only_the_listed_hosts() {
     let dir = plugin(
-        "net = { version = \"^2.0\", hosts = [\"api.example.com\", \"*.cdn.example.com\", \"http://127.0.0.1:8080\"], why = \"fetches data\" }\nlog = \"^2.0\"",
+        "net = { version = \"^2.0\", hosts = [\"api.example.com\", \"*.cdn.example.com\", \"http://127.0.0.1:8080\", \"http://localhost\", \"1.2.3.4\", \"http://[::1]:8080\"], why = \"fetches data\" }\nlog = \"^2.0\"",
         r#"
 local Net = h7:GetService("Net")
 local Log = h7:GetService("Log")
@@ -1097,6 +1097,12 @@ for _, url in {
     "http://api.example.com/v1",
     "https://cdn.example.com/x",
     "http://127.0.0.1:9090/",
+    "http://localhost:80/x",
+    "https://1.2.3.4/",
+    "http://[::1]:8080/",
+    "http://[::1]:9090/",
+    "https://api.example.com:443@evil.com/",
+    "https://api.example.com./",
 } do
     local r, err = Net:Get(url):Await()
     Log:Info(if r then url .. " " .. r.Status else url .. " " .. err.code)
@@ -1109,7 +1115,9 @@ Log:Info("json " .. jerr.code)
 it("refuses a host plugin.toml does not list, stub or not", function()
     local h = H7Test.new()
     for _, url in { "https://api.example.com/v1", "https://a.cdn.example.com/x", "http://127.0.0.1:8080/ok",
-        "https://evil.com/", "http://api.example.com/v1", "https://cdn.example.com/x", "http://127.0.0.1:9090/" } do
+        "https://evil.com/", "http://api.example.com/v1", "https://cdn.example.com/x", "http://127.0.0.1:9090/",
+        "http://localhost:80/x", "https://1.2.3.4/", "http://[::1]:8080/", "http://[::1]:9090/",
+        "https://api.example.com:443@evil.com/", "https://api.example.com./" } do
         h.Net:Stub(url, { Status = 200, Body = "not json" })
     end
     h:Start()
@@ -1121,6 +1129,12 @@ it("refuses a host plugin.toml does not list, stub or not", function()
         "info: http://api.example.com/v1 h7/net_host_denied",
         "info: https://cdn.example.com/x h7/net_host_denied",
         "info: http://127.0.0.1:9090/ h7/net_host_denied",
+        "info: http://localhost:80/x 200",
+        "info: https://1.2.3.4/ h7/net_host_denied",
+        "info: http://[::1]:8080/ 200",
+        "info: http://[::1]:9090/ h7/net_host_denied",
+        "info: https://api.example.com:443@evil.com/ h7/net_host_denied",
+        "info: https://api.example.com./ 200",
         "info: json h7/json",
     })
 end)

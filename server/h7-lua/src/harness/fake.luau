@@ -1251,28 +1251,62 @@ local function newInstance(h)
 
 	function build.Net()
 		local hosts = listed("net", "hosts")
-		-- A bare host is https on 443, "*.example.com" any https subdomain,
-		-- and a full origin (scheme://host:port) only that origin.
-		local function allowed(url)
-			local scheme, host, port = string.match(tostring(url), "^(%a+)://([^/:?#]+):?(%d*)")
+		-- `host` and port of `host:port`, `[v6]:port` or a bare host; the
+		-- port defaults by scheme. Mirrors split_port in h7-server's net.rs.
+		local function split(rest, scheme)
+			local host, port
+			if string.sub(rest, 1, 1) == "[" then
+				host, port = string.match(rest, "^(%[[^%]]*%]):?(%d*)$")
+			else
+				host, port = string.match(rest, "^(.-):(%d*)$")
+			end
+			host, port = host or rest, port or ""
+			host = string.gsub(host, "%.+$", "")
+			local default = if scheme == "http" then 80 elseif scheme == "https" then 443 else nil
+			return host, if port == "" then default else tonumber(port)
+		end
+		-- The scheme, host, port and IP-ness a URL reaches, read as H7's URL
+		-- parser does: the host is after any user part, without trailing dots.
+		local function target(url)
+			local scheme, authority = string.match(tostring(url), "^(%a[%w+.-]*)://([^/?#\\]*)")
 			if not scheme then
+				return nil
+			end
+			scheme = string.lower(scheme)
+			local host, port = split(string.lower(string.match(authority, "[^@]*$")), scheme)
+			if host == "" or port == nil then
+				return nil
+			end
+			local ip = string.sub(host, 1, 1) == "[" or string.find(host, "^%d+$") ~= nil or string.find(host, "%.%d+$") ~= nil
+			return { scheme = scheme, host = host, port = port, ip = ip }
+		end
+		-- As covers() in h7-server's net.rs: a full origin (scheme://host:port)
+		-- reaches only that origin, a bare host is https on 443, and
+		-- "*.example.com" any https subdomain; neither of the last two an IP.
+		local function covers(entry, t)
+			entry = string.lower((string.gsub(entry, "^%s*(.-)%s*$", "%1")))
+			local scheme, rest = string.match(entry, "^(%a+)://(.-)/?$")
+			if scheme then
+				local host, port = split(rest, scheme)
+				return scheme == t.scheme and host == t.host and port == t.port
+			end
+			if t.scheme ~= "https" or t.port ~= 443 or t.ip then
 				return false
 			end
-			scheme, host = string.lower(scheme), string.lower(host)
-			local https = scheme == "https" and (port == "" or port == "443")
+			entry = string.gsub(entry, "%.+$", "")
+			if string.sub(entry, 1, 2) == "*." then
+				local domain = string.sub(entry, 2)
+				return #t.host > #domain and string.sub(t.host, -#domain) == domain
+			end
+			return t.host == entry
+		end
+		local function allowed(url)
+			local t = target(url)
+			if not t then
+				return false
+			end
 			for _, entry in hosts do
-				entry = string.lower(entry)
-				if string.find(entry, "://", 1, true) then
-					local origin = scheme .. "://" .. host .. (if port == "" then "" else ":" .. port)
-					if entry == origin or entry == origin .. "/" then
-						return true
-					end
-				elseif string.sub(entry, 1, 2) == "*." then
-					local suffix = string.sub(entry, 2)
-					if https and #host > #suffix and string.sub(host, -#suffix) == suffix then
-						return true
-					end
-				elseif https and entry == host then
+				if covers(entry, t) then
 					return true
 				end
 			end
