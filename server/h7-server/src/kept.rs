@@ -154,7 +154,18 @@ static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 pub fn read(home: &Path) -> io::Result<Held> {
     let mut held = read_file(home, FILE)?;
     let other = read_file(home, "backend-threads.json")?;
-    held.epoch = held.epoch.max(other.epoch);
+    // threads.json commits the server epoch last. A failed legacy rename
+    // must not advance the epoch merely because backend metadata was saved.
+    let backend_epoch = other
+        .threads
+        .iter()
+        .filter_map(|thread| thread.id.as_deref().and_then(id_epoch))
+        .max()
+        .unwrap_or(0);
+    held.epoch = held.epoch.max(backend_epoch);
+    if missing(&home.join(FILE))? {
+        held.epoch = held.epoch.max(other.epoch);
+    }
     held.threads.extend(other.threads);
     // A previous migration may have written the modern file before the
     // legacy file was replaced. Prefer the modern record on retry.
@@ -443,7 +454,11 @@ pub(crate) fn write_synced(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<(
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
-        h7_core::testkit::fault("kept.rename")?;
+        // This hook models the commit of threads.json. Other snapshots
+        // must not consume its startup/follow-up fault counter.
+        if name == FILE {
+            h7_core::testkit::fault("kept.rename")?;
+        }
         replace(&temp, &path)
     })();
     if written.is_err() {
@@ -653,6 +668,20 @@ mod tests {
         fs::remove_dir(home.path().join("backend-threads.json")).unwrap();
         fs::write(home.path().join("backend-threads.json"), previous).unwrap();
         assert_eq!(read(home.path()).unwrap().threads[0].transcript.len(), 1);
+    }
+
+    #[test]
+    fn failed_legacy_commit_does_not_advance_the_backend_epoch() {
+        let home = tempfile::tempdir().unwrap();
+        write(home.path(), 5, &[]).unwrap();
+        let previous = fs::read(home.path().join(FILE)).unwrap();
+        fs::remove_file(home.path().join(FILE)).unwrap();
+        fs::create_dir(home.path().join(FILE)).unwrap();
+        assert!(write(home.path(), 6, &[]).is_err());
+        fs::remove_dir(home.path().join(FILE)).unwrap();
+        fs::write(home.path().join(FILE), previous).unwrap();
+        assert_eq!(read(home.path()).unwrap().epoch, 5);
+        assert_eq!(start(home.path()).unwrap().epoch, 6);
     }
 
     #[test]
