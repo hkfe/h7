@@ -529,6 +529,34 @@ end
 local H7TestHarness = {}
 H7TestHarness.__index = H7TestHarness
 
+--- A derived value the harness keeps, so a change to the data under it
+--- (a store write, a Git status, a new subagent) fires its Changed.
+local function watched(h, owner, fn)
+	local value = derived(h._sched, fn)
+	local ok, last = pcall(fn)
+	table.insert(h._watches, { value = value, owner = owner, fn = fn, last = if ok then last else nil })
+	return value
+end
+
+--- Fire Changed on every kept value whose result differs from the last one.
+--- A restarted instance's values are dropped.
+local function refresh(h)
+	local kept = {}
+	for _, w in h._watches do
+		if w.owner.live ~= false then
+			table.insert(kept, w)
+		end
+	end
+	h._watches = kept
+	for _, w in kept do
+		local ok, new = pcall(w.fn)
+		if ok and not H7TestHarness._equal(w.last, new) then
+			w.last = new
+			w.value.Changed:_fire(new)
+		end
+	end
+end
+
 local function settingDecl(key: string)
 	local decl = (manifest.settings or {})[key]
 	if decl == nil then
@@ -997,6 +1025,7 @@ local function newInstance(h)
 					return false, h7error("h7/store_schema", "store " .. name .. ": " .. problem)
 				end
 				data(true)[key(k)] = copy(value)
+				refresh(h)
 				return true
 			end
 			function s.Update(self, k, fn)
@@ -1016,9 +1045,10 @@ local function newInstance(h)
 				if not record and scoped and next(where) == nil then
 					h:_store(name).data[target] = nil
 				end
+				refresh(h)
 			end
 			function s.Watch(self, k)
-				return derived(sched, function()
+				return watched(h, inst, function()
 					return self:Get(k)
 				end)
 			end
@@ -1354,7 +1384,7 @@ local function newInstance(h)
 	function build.Git()
 		return setmetatable({
 			Watch = function(_self, folder)
-				return derived(sched, function()
+				return watched(h, inst, function()
 					return statusFor(h, folder)
 				end)
 			end,
@@ -1374,7 +1404,7 @@ local function newInstance(h)
 		end
 		return withSignals("Agents", {
 			For = function(_self, session)
-				return derived(sched, function()
+				return watched(h, inst, function()
 					return table.clone(list(session))
 				end)
 			end,
@@ -1387,7 +1417,7 @@ local function newInstance(h)
 				return nil
 			end,
 			Watch = function(self, session, id)
-				return derived(sched, function()
+				return watched(h, inst, function()
 					return self:Get(session, id)
 				end)
 			end,
@@ -1725,6 +1755,10 @@ function H7TestHarness:Session(spec)
 		end
 		settable(a, alive, "a subagent")
 		table.insert(agents, a)
+		refresh(harness)
+		if harness._instance then
+			sched.settle()
+		end
 		return a
 	end
 	table.insert(self._sessions, s)
@@ -2257,6 +2291,7 @@ local function newHarness()
 		_settings = {},
 		_folderSettings = {},
 		_stores = {},
+		_watches = {},
 		_instance = nil,
 		Logs = {},
 		Problems = {},
@@ -2294,6 +2329,10 @@ local function newHarness()
 	h.Git = {
 		SetStatus = function(_self, folder, status)
 			h._git[folder] = status
+			refresh(h)
+			if h._instance then
+				sched.settle()
+			end
 		end,
 	}
 	return h
@@ -2327,6 +2366,16 @@ function fake.finish()
 	end
 	if first ~= nil then
 		error(first, 0)
+	end
+end
+
+--- After a case that failed or ran out of time: drop what its tasks left
+--- (unraised failures, errors, ready tasks) so the next case starts clean.
+function fake.reset()
+	for _, sched in made do
+		sched.failures = {}
+		sched.errors = {}
+		sched.ready = {}
 	end
 end
 

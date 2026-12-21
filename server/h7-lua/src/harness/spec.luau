@@ -252,4 +252,10 @@ function runner.run(i: number): string?
 	return message(err)
 end
 
+--- Called with no time limit after a failed case: a case cut off by the
+--- limit cannot finish its own cleanup.
+function runner.reset()
+	fake.reset()
+end
+
 return runner

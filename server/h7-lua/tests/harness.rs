@@ -248,6 +248,43 @@ it("still runs", function() end)
 }
 
 #[test]
+fn a_timed_out_case_leaves_no_failure_for_the_next() {
+    let dir = plugin(
+        "tasks = \"^2.0\"\nsessions = \"^2.0\"",
+        r#"
+local Tasks = h7:GetService("Tasks")
+local Sessions = h7:GetService("Sessions")
+Sessions.UserSent:Connect(function(_, m)
+    if m.Text == "spin" then
+        while true do end
+    end
+    Tasks:Spawn(function() error("lost") end)
+end)
+"#,
+        r#"
+it("spins", function()
+    local h = H7Test.new()
+    local s = h:Session({ Cwd = "/w" })
+    h:Start()
+    h:Fire("Sessions.UserSent", s, { Text = "x", From = "user", Attachments = 0 })
+    h:Fire("Sessions.UserSent", s, { Text = "spin", From = "user", Attachments = 0 })
+end)
+it("starts clean", function()
+    local h = H7Test.new()
+    h:Start()
+end)
+"#,
+    );
+    let only = Options {
+        case_ms: 200,
+        ..Options::default()
+    };
+    let tests = harness::run(dir.path(), &only).unwrap();
+    let got: Vec<_> = tests.iter().map(|t| t.ok).collect();
+    assert_eq!(got, [false, true], "{tests:?}");
+}
+
+#[test]
 fn modules_stay_inside_the_plugin() {
     let dir = plugin(
         "tasks = \"^2.0\"",
@@ -560,6 +597,95 @@ end)
     append_manifest(
         dir.path(),
         "[settings.nick]\ntype = \"string\"\noptional = true\n",
+    );
+    all_pass(&run(dir.path()));
+}
+
+#[test]
+fn store_watch_fires_when_the_plugin_writes() {
+    let dir = plugin(
+        "storage = \"^2.0\"\nlog = \"^2.0\"\nsessions = \"^2.0\"",
+        r#"
+local Storage = h7:GetService("Storage")
+local Log = h7:GetService("Log")
+local Sessions = h7:GetService("Sessions")
+local glob = Storage:GetStore("glob")
+glob:Watch("k").Changed:Connect(function(v) Log:Info("k " .. tostring(v)) end)
+Sessions.UserSent:Connect(function(_, m)
+    if m.Text == "rm" then
+        glob:Remove("k")
+    else
+        glob:Set("k", m.Text)
+    end
+end)
+"#,
+        r#"
+it("fires on each change", function()
+    local h = H7Test.new()
+    local s = h:Session({ Cwd = "/w" })
+    h:Start()
+    h:Fire("Sessions.UserSent", s, { Text = "a", From = "user", Attachments = 0 })
+    h:Fire("Sessions.UserSent", s, { Text = "a", From = "user", Attachments = 0 })
+    h:Fire("Sessions.UserSent", s, { Text = "rm", From = "user", Attachments = 0 })
+    expect(h.Logs):toEqual({ "info: k a", "info: k nil" })
+end)
+"#,
+    );
+    append_manifest(
+        dir.path(),
+        "[storage.stores.glob]\nscope = \"global\"\nversion = 1\n",
+    );
+    all_pass(&run(dir.path()));
+}
+
+#[test]
+fn git_watch_fires_when_the_test_sets_the_status() {
+    let dir = plugin(
+        "git = { version = \"^2.0\", scopes = [\"read\"], why = \"x\" }\nlog = \"^2.0\"",
+        r#"
+local Git = h7:GetService("Git")
+local Log = h7:GetService("Log")
+Git:Watch("/w/src").Changed:Connect(function(v) Log:Info("git " .. tostring(v and v.Branch)) end)
+"#,
+        r#"
+it("fires on each change", function()
+    local h = H7Test.new()
+    h:Start()
+    h.Git:SetStatus("/w", { Branch = "main" })
+    h.Git:SetStatus("/other", { Branch = "docs" })
+    h.Git:SetStatus("/w", { Branch = "dev" })
+    expect(h.Logs):toEqual({ "info: git main", "info: git dev" })
+end)
+"#,
+    );
+    all_pass(&run(dir.path()));
+}
+
+#[test]
+fn agents_values_fire_when_the_test_adds_one() {
+    let dir = plugin(
+        "agents = { version = \"^2.0\", scopes = [\"read\"], why = \"x\" }\nlog = \"^2.0\"\n\
+         sessions = \"^2.0\"",
+        r#"
+local Agents = h7:GetService("Agents")
+local Log = h7:GetService("Log")
+local Sessions = h7:GetService("Sessions")
+Sessions.Opened:Connect(function(s)
+    Agents:For(s).Changed:Connect(function(list) Log:Info("count " .. #list) end)
+    Agents:Watch(s, "a2").Changed:Connect(function(a) Log:Info("a2 " .. a.Name) end)
+end)
+"#,
+        r#"
+it("fires on each new subagent", function()
+    local h = H7Test.new()
+    local s = h:Session({ Cwd = "/w" })
+    h:Start()
+    h:Fire("Sessions.Opened", s)
+    s:AddAgent({ Id = "a1", Name = "one" })
+    s:AddAgent({ Id = "a2", Name = "two" })
+    expect(h.Logs):toEqual({ "info: count 1", "info: count 2", "info: a2 two" })
+end)
+"#,
     );
     all_pass(&run(dir.path()));
 }

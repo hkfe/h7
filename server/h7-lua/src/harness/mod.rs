@@ -252,6 +252,7 @@ impl<'a> Spec<'a> {
             .and_then(|f| f.call(self.options.filter.clone()))
             .map_err(|e| first_line(&e))?;
         let run_case: Function = self.runner.get("run").map_err(|e| first_line(&e))?;
+        let reset: Function = self.runner.get("reset").map_err(|e| first_line(&e))?;
         let mut results = Vec::new();
         for (i, case) in cases.into_iter().enumerate() {
             let full = format!("{name} > {case}");
@@ -266,6 +267,10 @@ impl<'a> Spec<'a> {
                 Ok(message) => message,
                 Err(e) => Some(first_line(&e)),
             };
+            if message.is_some() {
+                // A case cut off by the limit leaves failures and tasks behind.
+                reset.call::<()>(()).map_err(|e| first_line(&e))?;
+            }
             results.push(TestResult {
                 name: full,
                 ok: message.is_none(),
