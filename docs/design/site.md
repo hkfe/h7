@@ -133,7 +133,7 @@ of shell commands wraps the same way instead of scrolling.
   frame, not "screenshot of H7".
 - A `figcaption` in `--t2` says what to notice, in one sentence.
 - On phones a 128-column frame is too small to read at the screen width.
-  Draw the same moment again at 50 to 60 columns and serve it with
+  Draw the same moment again at 50 columns (about 0.8 scale at 390 wide) and serve it with
   `<source media="(max-width: 719px)">` (with its own `width` and
   `height`), so the frame fits the screen and nothing scrolls sideways.
 - New frames: headless only (`render-readme-images.tsx`, which needs a
@@ -143,10 +143,11 @@ of shell commands wraps the same way instead of scrolling.
   folder names the chat. The landing's frames in `site/img/landing` are
   that world at 128x42 cells, drawn to PNG with `h7-snap render` and
   cropped to what the caption is about. On phones a frame is never the
-  whole window: the chat is 50 columns, cut after the first edit's diff;
-  the approval is the `Bash command` box alone at 60 (the narrowest width
-  whose answers are not cut); the threads list is 56. There they run to
-  the screen's edges, so the text is as large as the width allows.
+  whole window: each is 50 columns, the chat cut after the first edit's
+  diff, the approval the `Bash command` box alone (answers 2 to 5 are cut
+  at the right edge; the caption names them), the threads list as it is.
+  There they run to the screen's edges, so the text is as large as the
+  width allows.
 
 ### Voice
 

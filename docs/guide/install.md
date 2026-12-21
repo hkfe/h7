@@ -20,17 +20,30 @@ Windows (PowerShell):
 irm https://raw.githubusercontent.com/hkfe/h7/staging/packaging/install/install.ps1 | iex
 ```
 
-The script asks three things, each with its default shown: the channel (the latest stable release, the nightly build, or a build from source), the folder (`~/.h7`), and whether to put its `bin` on your `PATH`. Then it works in numbered steps, with one status word each: it finds the release, downloads the archive for your machine with `SHA256SUMS`, refuses an archive whose SHA-256 does not match, installs it as `h7 update` would, puts it on the `PATH`, and checks which `h7` a new terminal runs. A box at the end says where it went, the version and channel, the `PATH` state, and what to run next. From source it runs `install.py` (below).
+The script asks three things, each with its default shown: the channel (the latest stable release, the nightly build, or a build from source), the folder (`~/.h7`), and whether to put its `bin` on your `PATH`. It then downloads the archive for your machine, refuses it if its SHA-256 does not match `SHA256SUMS`, installs it, and ends with where H7 went and what to run next.
 
-To ask nothing: `sh -s -- --yes`, with the options `--channel nightly`, `--version X`, `--dir PATH`, `--from-source` and `--no-path` (`--help` lists them). On Windows the options are `-Yes`, `-Channel`, `-Version`, `-Dir`, `-FromSource` and `-NoPath`, passed like this:
+Options go after `sh -s --` (`... | sh -s -- --yes`). The PowerShell name follows each one:
+
+```commands
+--yes, -Yes                               ask nothing: take the defaults and the options given
+--channel nightly, -Channel nightly       follow the nightly build of staging, not the stable release
+--version X, -Version X                   install release X instead of the latest
+--dir PATH, -Dir PATH                     install into PATH instead of ~/.h7
+--from-source, -FromSource                clone staging and build it with install.py (below)
+--no-path, -NoPath                        leave your PATH alone
+--uninstall, -Uninstall                   stop h7-server and remove the folder
+--help, -Help                             list the options
+```
+
+On Windows, pass them like this:
 
 ```
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/hkfe/h7/staging/packaging/install/install.ps1))) -Yes
 ```
 
-With no terminal to ask on, the script takes the defaults and prints plain lines; `NO_COLOR` turns the colours off. [Read the scripts](https://github.com/hkfe/h7/tree/staging/packaging/install).
+With no terminal to ask on, the script takes the defaults; `NO_COLOR` turns the colours off. [Read the scripts](https://github.com/hkfe/h7/tree/staging/packaging/install).
 
-To uninstall, run the script with `--uninstall` (`-Uninstall` on Windows): it asks first, then stops `h7-server`, removes the folder (chats, settings and plugins included) and takes its `bin` off your `PATH`. With `--yes` it does not ask. It removes only a folder that holds an H7 install.
+The uninstall asks first (not with `--yes`), then stops `h7-server`, removes the folder, chats, settings and plugins included, and takes its `bin` off your `PATH`. It removes only a folder that holds an H7 install.
 
 ## From a release archive
 
