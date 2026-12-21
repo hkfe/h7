@@ -330,6 +330,24 @@ fn control_characters_in_plugin_strings_are_escaped() {
 }
 
 #[test]
+fn bidi_and_invisible_characters_in_plugin_strings_are_escaped() {
+    let g = grants(json!({
+        "services": {
+            "net": {"params": {"hosts": ["evil.com\u{202E}moc.doog"]},
+                    "why": "a\u{2066}b\u{200B}c\u{2028}d"},
+            "tools": {}},
+        "tools": {"st\u{2060}atus": {"read_only": true}}}));
+    let p = install("odd", &v("1.0.0"), Some(Tier::Community), &g);
+    let text = p.text(true);
+    for c in ['\u{202E}', '\u{2066}', '\u{200B}', '\u{2028}', '\u{2060}'] {
+        assert!(!text.contains(c), "{c:?} was not escaped");
+    }
+    assert!(text.contains("evil.com\\u{202e}moc.doog"));
+    assert!(text.contains("a\\u{2066}b\\u{200b}c\\u{2028}d"));
+    assert_eq!(p.parts[0].read_only, ["st\\u{2060}atus"]);
+}
+
+#[test]
 fn an_update_offers_only_new_read_only_tools() {
     let old = grants(json!({"services": {"tools": {}}, "tools": {"status": {"read_only": true}}}));
     let new = grants(json!({"services": {"tools": {}}, "tools": {

@@ -398,7 +398,10 @@ impl Engine {
             }
         }
         let Planned {
-            index, have, picks, ..
+            index,
+            lock: seen,
+            have,
+            picks,
         } = planned;
         if picks.is_empty() {
             let version = have.get(&want.name).map(|h| h.version.clone());
@@ -452,6 +455,20 @@ impl Engine {
             // The plan was made from the lockfile as it was before the
             // downloads; another install may have changed it since.
             if installed(&self.home, &lock) != have {
+                return Err(
+                    "the installed plugins changed while this ran; nothing was changed, run it again"
+                        .into(),
+                );
+            }
+            // The prompt shows an update against the installed copy's
+            // source; a copy swapped for one of the same version from
+            // elsewhere would make that diff wrong.
+            let origin = |l: &Lock, name: &str| {
+                l.plugins
+                    .get(name)
+                    .map(|e| (e.source.clone(), e.hash.clone()))
+            };
+            if (picks.iter()).any(|p| origin(&lock, &p.name) != origin(&seen, &p.name)) {
                 return Err(
                     "the installed plugins changed while this ran; nothing was changed, run it again"
                         .into(),
