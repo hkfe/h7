@@ -978,3 +978,115 @@ fn a_chain_of_migrations_runs_in_order_and_a_missing_step_turns_the_store_off() 
         json!({"v": 0, "d": 4})
     );
 }
+
+#[test]
+fn a_closed_plugins_move_on_a_full_disk_is_kept_until_written() {
+    let vm = vm();
+    vm.run(r#"Storage:GetStore("marks"):For(s):Set("k", "v")"#);
+    vm.host.close("demo").unwrap();
+    *vm.mem.full.lock().unwrap() = true;
+    vm.host.chat_moved("c1", "c5");
+    let notices = vm.notices();
+    assert!(
+        notices
+            .iter()
+            .any(|n| n.contains("demo: its thread stores")),
+        "{notices:?}"
+    );
+    // Still full: the move waits in memory and is tried again.
+    assert_eq!(vm.host.write_due().len(), 1);
+    *vm.mem.full.lock().unwrap() = false;
+    assert!(vm.host.write_due().is_empty());
+    let file = vm.mem.json("demo").unwrap();
+    assert_eq!(
+        file["stores"]["marks"]["targets"]["c5"]["k"]["d"],
+        json!("v")
+    );
+    assert_eq!(file["stores"]["marks"]["targets"]["c1"], Json::Null);
+    // Written: the closed plugin's book is gone again.
+    assert!(!vm.host.books().contains_key("demo"));
+
+    // Another move on a full disk, and the plugin opens before a write.
+    *vm.mem.full.lock().unwrap() = true;
+    vm.host.chat_moved("c5", "c6");
+    *vm.mem.full.lock().unwrap() = false;
+    vm.host.open("demo", 1 << 20, stores());
+    vm.run(
+        r#"
+        local marks = Storage:GetStore("marks")
+        assert(marks:For("c6"):Get("k") == "v" and marks:For("c5"):Get("k") == nil)
+        "#,
+    );
+    assert!(vm.host.write_due().is_empty());
+    let file = vm.mem.json("demo").unwrap();
+    assert_eq!(
+        file["stores"]["marks"]["targets"]["c6"]["k"]["d"],
+        json!("v")
+    );
+    // Open again: written now, the book stays.
+    assert!(vm.host.books().contains_key("demo"));
+}
+
+#[test]
+fn a_chat_moved_while_lua_runs_gets_the_migrated_or_updated_value() {
+    let first = vm();
+    first.run(
+        r#"
+        Storage:GetStore("marks"):For(s):Set("k", "v")
+        Storage:GetRecord("titles"):Set(s, { title = "t" })
+        "#,
+    );
+    assert!(first.host.write_due().is_empty());
+    let mut stores = stores();
+    stores.get_mut("marks").unwrap().version = 2;
+    let vm = first.restart(stores, V1::default());
+    // Moves a chat as the hub thread would, while Lua runs.
+    let (host, chats) = (Arc::clone(&vm.host), Arc::clone(&vm.chats));
+    let move_chat = (vm.lua)
+        .create_function(move |_, (from, to): (String, String)| {
+            (chats.moved.lock().unwrap()).insert(from.clone(), to.clone());
+            host.chat_moved(&from, &to);
+            Ok(())
+        })
+        .unwrap();
+    vm.lua.globals().set("move_chat", move_chat).unwrap();
+    vm.run(
+        r#"
+        calls = 0
+        Storage:Migrate("marks", 1, function(old)
+            calls += 1
+            move_chat("c1", "c5")
+            return old .. "!"
+        end)
+        local marks = Storage:GetStore("marks"):For(s)
+        assert(marks:Get("k") == "v!")
+        -- Kept at the new id: no second migration.
+        assert(marks:Get("k") == "v!")
+        assert(calls == 1)
+        local titles = Storage:GetRecord("titles")
+        assert(titles:Update("c5", function(old)
+            move_chat("c5", "c7")
+            return { title = old.title .. "2" }
+        end))
+        assert(titles:Get("c7").title == "t2")
+        "#,
+    );
+    {
+        let books = vm.host.books();
+        let stores = &books["demo"].file.stores;
+        let marks = &stores["marks"].targets;
+        // The second move took marks on to c7 too.
+        assert!(!marks.contains_key("c1"), "{:?}", marks.keys());
+        assert_eq!(
+            marks["c7"]["k"],
+            Entry {
+                v: 2,
+                d: json!("v!")
+            }
+        );
+        let titles = &stores["titles"].targets;
+        assert!(!titles.contains_key("c5"), "{:?}", titles.keys());
+    }
+    let (bytes, counted) = vm.bytes();
+    assert_eq!(bytes, counted);
+}

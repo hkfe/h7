@@ -89,6 +89,10 @@ enum Target {
 /// Why a write was refused: its code and message.
 type Refused = (&'static str, String);
 
+/// Looks a call's target up as it is now. Called again after Lua runs,
+/// so a chat that moved meanwhile is followed.
+type At<'a> = &'a dyn Fn(&Lua) -> mlua::Result<String>;
+
 impl StorageService {
     pub fn new(
         persist: Arc<dyn Persist>,
@@ -131,6 +135,7 @@ impl StorageService {
             book.quota = quota;
             book.stores = stores;
             book.off.clear();
+            book.closed = false;
             return;
         }
         let loaded = match self.persist.load(plugin) {
@@ -214,8 +219,13 @@ impl StorageService {
             return Ok(());
         };
         self.persist.save(plugin, &bytes?)?;
-        if let Some(book) = self.books().get_mut(plugin) {
+        let mut books = self.books();
+        if let Some(book) = books.get_mut(plugin) {
             book.saved = book.saved.max(changes);
+            // A closed plugin's book was kept only for this write.
+            if book.closed && book.saved == book.changes {
+                books.remove(plugin);
+            }
         }
         Ok(())
     }
@@ -250,8 +260,9 @@ impl StorageService {
 
     /// Runs `change` on each plugin's book: the open one, or for a
     /// plugin not open, one read from its file and written back. A file
-    /// that cannot be read is left alone; one that cannot be written
-    /// gives a notice.
+    /// that cannot be read is left alone. One that cannot be written
+    /// gives a notice, and its book is kept in memory, as a failed close
+    /// keeps it: `write_due` tries it again and `open` takes it up.
     fn each_book(&self, change: impl Fn(&str, &mut Book)) {
         let mut plugins: BTreeSet<String> = self.books().keys().cloned().collect();
         match self.persist.plugins() {
@@ -273,7 +284,7 @@ impl StorageService {
             }
             if let Err(e) = self.change_closed(&plugin, &change) {
                 self.notices.notice(
-                    format!("{plugin}: its thread stores were not changed: {e}"),
+                    format!("{plugin}: its thread stores' file was not written: {e}"),
                     Level::Error,
                 );
             }
@@ -293,10 +304,15 @@ impl StorageService {
         }
         let mut book = Book::closed(file);
         change(plugin, &mut book);
-        match book.due() {
-            Some((_, bytes)) => self.persist.save(plugin, &bytes?),
-            None => Ok(()),
+        let Some((_, bytes)) = book.due() else {
+            return Ok(());
+        };
+        let saved = bytes.and_then(|b| self.persist.save(plugin, &b));
+        if saved.is_err() {
+            // Kept, so the change is not lost: written by `write_due`.
+            self.books().insert(plugin.to_string(), book);
         }
+        saved
     }
 
     /// The store's declaration, or why the plugin may not use it.
@@ -393,15 +409,10 @@ impl StorageService {
     }
 
     /// The value at `key`, migrated to the store's version.
-    fn read(
-        &self,
-        lua: &Lua,
-        place: &Place,
-        target: &str,
-        key: &str,
-    ) -> mlua::Result<Option<Json>> {
+    fn read(&self, lua: &Lua, place: &Place, at: At, key: &str) -> mlua::Result<Option<Json>> {
         let (plugin, store) = (place.plugin.as_str(), place.store.as_str());
         self.import(lua, plugin, store)?;
+        let target = at(lua)?;
         let (entry, decl) = {
             let books = self.books();
             let book = (books.get(plugin))
@@ -409,7 +420,7 @@ impl StorageService {
             Self::usable(book, store)?;
             let decl = (book.stores.get(store))
                 .ok_or_else(|| bad_argument(format!("{store} is not a declared store")))?;
-            (book.entry(store, target, key).cloned(), decl.clone())
+            (book.entry(store, &target, key).cloned(), decl.clone())
         };
         let Some(entry) = entry else {
             return Ok(None);
@@ -447,14 +458,20 @@ impl StorageService {
                 return Err(self.turn_off(plugin, store, why));
             }
         };
-        let entry = Entry {
+        let migrated = Entry {
             v: decl.version,
             d: json.clone(),
         };
-        if let Some(book) = self.books().get_mut(plugin) {
+        // The migrations ran Lua with no lock held: the chat may have
+        // moved, or the value changed, meanwhile. Keep the result only
+        // where the value it came from still is.
+        let target = at(lua)?;
+        if let Some(book) = self.books().get_mut(plugin)
+            && book.entry(store, &target, key) == Some(&entry)
+        {
             // A migrated value may grow past the quota: keep it anyway, so
             // the plugin's data is never lost to a migration.
-            book.force(store, target, key, entry);
+            book.force(store, &target, key, migrated);
         }
         Ok(Some(json))
     }
@@ -557,16 +574,18 @@ impl StorageService {
         &self,
         lua: &Lua,
         place: &Place,
-        target: &str,
+        at: At,
         key: &str,
         f: Function,
     ) -> mlua::Result<(bool, Value)> {
-        let old = match self.read(lua, place, target, key)? {
+        let old = match self.read(lua, place, at, key)? {
             Some(json) => h7_lua::json::decode(lua, &json)?,
             None => Value::Nil,
         };
         let new = f.call::<Value>(old)?;
-        let result = self.write(lua, place, target, key, Some(new))?;
+        // Looked up again: `f` may have run while the chat moved.
+        let target = at(lua)?;
+        let result = self.write(lua, place, &target, key, Some(new))?;
         Self::answer(lua, result)
     }
 
@@ -591,36 +610,38 @@ impl StorageService {
         let scope = self.declared(&place.plugin, &place.store)?.scope;
         let t = lua.create_table()?;
         macro_rules! method {
-            ($name:literal, $args:ty, |$lua:ident, $a:pat_param, $me:ident, $place:ident, $target:ident| $body:expr) => {{
+            ($name:literal, $args:ty, |$lua:ident, $a:pat_param, $me:ident, $place:ident, $at:ident| $body:expr) => {{
                 let ($me, $place, scope) = (self.clone(), place.clone(), scope.clone());
                 let f = lua.create_function(move |$lua, (_this, $a): (Value, $args)| {
-                    let $target = $me.narrowed($lua, &$place, &scope)?;
+                    // Checked now, so an unnarrowed store fails at the call.
+                    $me.narrowed($lua, &$place, &scope)?;
+                    let $at = |lua: &Lua| $me.narrowed(lua, &$place, &scope);
                     $body
                 })?;
                 t.set($name, f)?;
             }};
         }
-        method!("Get", String, |lua, key, me, place, target| {
-            Self::decode(lua, me.read(lua, &place, &target, &key)?)
+        method!("Get", String, |lua, key, me, place, at| {
+            Self::decode(lua, me.read(lua, &place, &at, &key)?)
         });
         method!(
             "Set",
             (String, Value),
-            |lua, (key, value), me, place, target| {
-                let result = me.write(lua, &place, &target, &key, Some(value))?;
+            |lua, (key, value), me, place, at| {
+                let result = me.write(lua, &place, &at(lua)?, &key, Some(value))?;
                 Self::answer(lua, result)
             }
         );
         method!(
             "Update",
             (String, Function),
-            |lua, (key, f), me, place, target| me.update(lua, &place, &target, &key, f)
+            |lua, (key, f), me, place, at| me.update(lua, &place, &at, &key, f)
         );
-        method!("Remove", String, |lua, key, me, place, target| {
-            me.write(lua, &place, &target, &key, None).map(|_| ())
+        method!("Remove", String, |lua, key, me, place, at| {
+            me.write(lua, &place, &at(lua)?, &key, None).map(|_| ())
         });
-        method!("Keys", Option<String>, |lua, prefix, me, place, target| {
-            me.keys(lua, &place, &target, prefix.as_deref().unwrap_or(""))
+        method!("Keys", Option<String>, |lua, prefix, me, place, at| {
+            me.keys(lua, &place, &at(lua)?, prefix.as_deref().unwrap_or(""))
         });
         {
             // Watch looks its target up on each Get, so it follows a chat.
@@ -629,8 +650,8 @@ impl StorageService {
                 me.narrowed(lua, &place, &scope)?;
                 let (me, place, scope) = (me.clone(), place.clone(), scope.clone());
                 let get = lua.create_function(move |lua, ()| {
-                    let target = me.narrowed(lua, &place, &scope)?;
-                    Self::decode(lua, me.read(lua, &place, &target, &key)?)
+                    let at = |lua: &Lua| me.narrowed(lua, &place, &scope);
+                    Self::decode(lua, me.read(lua, &place, &at, &key)?)
                 })?;
                 Ok(Value::Table(read_value(lua, get)?))
             })?;
@@ -672,29 +693,31 @@ impl StorageService {
         let scope = self.declared(&place.plugin, &place.store)?.scope;
         let t = lua.create_table()?;
         macro_rules! method {
-            ($name:literal, $args:ty, |$lua:ident, $target:ident, $a:pat_param, $me:ident, $place:ident| $body:expr) => {{
+            ($name:literal, $args:ty, |$lua:ident, $at:ident, $a:pat_param, $me:ident, $place:ident| $body:expr) => {{
                 let ($me, $place, scope) = (self.clone(), place.clone(), scope.clone());
                 let f = lua.create_function(
                     move |$lua, (_this, target, $a): (Value, Value, $args)| {
-                        let $target = $me.target($lua, &scope, &target)?;
+                        // Checked now, so a wrong target fails at the call.
+                        $me.target($lua, &scope, &target)?;
+                        let $at = |lua: &Lua| $me.target(lua, &scope, &target);
                         $body
                     },
                 )?;
                 t.set($name, f)?;
             }};
         }
-        method!("Get", (), |lua, target, _a, me, place| {
-            Self::decode(lua, me.read(lua, &place, &target, "")?)
+        method!("Get", (), |lua, at, _a, me, place| {
+            Self::decode(lua, me.read(lua, &place, &at, "")?)
         });
-        method!("Set", Value, |lua, target, value, me, place| {
-            let result = me.write(lua, &place, &target, "", Some(value))?;
+        method!("Set", Value, |lua, at, value, me, place| {
+            let result = me.write(lua, &place, &at(lua)?, "", Some(value))?;
             Self::answer(lua, result)
         });
-        method!("Update", Function, |lua, target, f, me, place| {
-            me.update(lua, &place, &target, "", f)
+        method!("Update", Function, |lua, at, f, me, place| {
+            me.update(lua, &place, &at, "", f)
         });
-        method!("Remove", (), |lua, target, _a, me, place| {
-            me.write(lua, &place, &target, "", None).map(|_| ())
+        method!("Remove", (), |lua, at, _a, me, place| {
+            me.write(lua, &place, &at(lua)?, "", None).map(|_| ())
         });
         {
             // Watch looks its target up on each Get, so it follows a chat.
@@ -703,8 +726,8 @@ impl StorageService {
                 me.target(lua, &scope, &given)?;
                 let (me, place, scope) = (me.clone(), place.clone(), scope.clone());
                 let get = lua.create_function(move |lua, ()| {
-                    let target = me.target(lua, &scope, &given)?;
-                    Self::decode(lua, me.read(lua, &place, &target, "")?)
+                    let at = |lua: &Lua| me.target(lua, &scope, &given);
+                    Self::decode(lua, me.read(lua, &place, &at, "")?)
                 })?;
                 Ok(Value::Table(read_value(lua, get)?))
             })?;

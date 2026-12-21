@@ -79,6 +79,8 @@ pub struct Book {
     pub off: BTreeMap<String, String>,
     /// The file could not be read: nothing is used or written.
     pub unreadable: Option<String>,
+    /// A closed plugin's book, kept only until its changes are written.
+    pub closed: bool,
 }
 
 impl Book {
@@ -92,6 +94,7 @@ impl Book {
             saved: 0,
             off: BTreeMap::new(),
             unreadable: None,
+            closed: false,
         };
         book.recount();
         book
@@ -105,7 +108,10 @@ impl Book {
         } else {
             file.quota
         };
-        Self::new(quota, BTreeMap::new(), file)
+        Self {
+            closed: true,
+            ..Self::new(quota, BTreeMap::new(), file)
+        }
     }
 
     /// Writes the declarations the file keeps (the quota, each store's
