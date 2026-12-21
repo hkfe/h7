@@ -11,6 +11,8 @@
 //!   so it is nil to a plugin without the Sessions `read` scope.
 //! - The methods need the `drive` scope. On a closed window they do
 //!   nothing.
+//! - A Session argument must be a handle this plugin got from Sessions;
+//!   a table that only copies its `Id` is refused.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -273,8 +275,8 @@ impl WindowsService {
         let (svc, g) = me.clone();
         handle.set(
             "OpenSession",
-            lua.create_function(move |_, (_this, session): (Value, Value)| {
-                let session = session_id(&session)?;
+            lua.create_function(move |lua, (_this, session): (Value, Value)| {
+                let session = session_id(lua, &session)?;
                 svc.drive(&g, id, |port| port.open_session(id, &session))
             })?,
         )?;
@@ -282,8 +284,8 @@ impl WindowsService {
         handle.set(
             "OpenAgent",
             lua.create_function(
-                move |_, (_this, session, agent, opts): (Value, Value, String, Option<Table>)| {
-                    let session = session_id(&session)?;
+                move |lua, (_this, session, agent, opts): (Value, Value, String, Option<Table>)| {
+                    let session = session_id(lua, &session)?;
                     let back = match &opts {
                         Some(o) => o.get::<Option<String>>("Back")?,
                         None => None,
@@ -386,8 +388,8 @@ impl WindowsService {
     }
 }
 
-fn session_id(value: &Value) -> mlua::Result<String> {
-    SessionsService::id_of(value).ok_or_else(|| bad_argument("expects a Session"))
+fn session_id(lua: &Lua, value: &Value) -> mlua::Result<String> {
+    SessionsService::id_of(lua, value).ok_or_else(|| bad_argument("expects a Session"))
 }
 
 impl WindowsHost for WindowsService {
@@ -418,7 +420,7 @@ impl WindowsHost for WindowsService {
     }
 
     fn showing(&self, lua: &Lua, grant: &Grant, session: Value) -> mlua::Result<Value> {
-        let session = session_id(&session)?;
+        let session = session_id(lua, &session)?;
         let ids: Vec<u64> = (self.state().open.values())
             .filter(|w| w.session.as_deref() == Some(session.as_str()))
             .map(|w| w.id)

@@ -52,6 +52,10 @@ const RETIRED_CAP: usize = 1024;
 /// Closed sessions kept so old handles still read their last values.
 const CLOSED_CAP: usize = 64;
 
+/// Plugin messages a session remembers while they wait for their
+/// `UserMessage`; a send that never arrives falls off the front.
+const SENT_CAP: usize = 32;
+
 /// Every signal of the service.
 pub const SIGNALS: &[&str] = &[
     "Opened",
@@ -515,6 +519,8 @@ impl SessionsService {
                 live.context = (*context_tokens, *context_window);
                 live.cost = *cost_usd;
                 let turn = std::mem::take(&mut live.turn);
+                // A top-level call with no result by now never gets one.
+                live.calls.retain(|_, c| c.agent_id.is_some());
                 fired.push(Fired::TurnEnded(
                     id.into(),
                     TurnResult {
@@ -530,6 +536,8 @@ impl SessionsService {
             Event::Ended { reason } => {
                 live.ended = true;
                 live.turn = Turn::default();
+                live.calls.clear();
+                live.sent_by.clear();
                 fired.push(Fired::Ended(id.into(), reason.clone()));
             }
             _ => {}
@@ -707,6 +715,9 @@ impl SessionsService {
                 .ok_or_else(|| thrown(UNAVAILABLE, format!("session {id} is closed")))?;
             match drive {
                 Drive::Send | Drive::Steer => {
+                    if live.sent_by.len() >= SENT_CAP {
+                        live.sent_by.pop_front();
+                    }
                     let sent = (text()?, grant.plugin().to_string());
                     live.sent_by.push_back(sent);
                 }
@@ -731,7 +742,14 @@ impl SessionsService {
             let mut st = self.state();
             if let Some(live) = st.live.get_mut(id) {
                 match drive {
-                    Drive::Send | Drive::Steer => _ = live.sent_by.pop_back(),
+                    Drive::Send | Drive::Steer => {
+                        let mine = |(t, p): &(String, String)| {
+                            arg.as_deref() == Some(t.as_str()) && p == plugin
+                        };
+                        if let Some(i) = live.sent_by.iter().rposition(mine) {
+                            live.sent_by.remove(i);
+                        }
+                    }
                     Drive::Interrupt => live.turn.interrupted = was_interrupted,
                     _ => {}
                 }
@@ -812,10 +830,15 @@ impl SessionsService {
         self.state().live.get(id).is_some_and(|l| !l.closed)
     }
 
-    /// A session handle's id, if `value` is one.
-    pub fn id_of(value: &Value) -> Option<String> {
+    /// A session handle's id, if `value` is a handle this VM's Sessions
+    /// made. A table that only copies the `Id` is not one.
+    pub fn id_of(lua: &Lua, value: &Value) -> Option<String> {
         let Value::Table(t) = value else { return None };
-        t.raw_get::<Option<String>>("Id").ok().flatten()
+        let id = t.raw_get::<Option<String>>("Id").ok().flatten()?;
+        let vm = Self::vm(lua);
+        let handles = vm.handles.borrow();
+        let made = handles.get(&id)?;
+        (made.to_pointer() == t.to_pointer()).then_some(id)
     }
 
     fn signal_table(&self, lua: &Lua, grant: &Grant, name: &str) -> mlua::Result<Table> {

@@ -16,6 +16,8 @@ pub struct FakePort {
     pub refuse: Mutex<Option<String>>,
     /// The modes the catalog marks bypass; none set is Claude's.
     pub bypass: Mutex<Option<Vec<String>>>,
+    /// Run once inside the next drive call, before it answers.
+    pub during: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl FakePort {
@@ -24,6 +26,10 @@ impl FakePort {
     }
 
     fn call(&self, what: String) -> Result<(), String> {
+        let during = self.during.lock().unwrap().take();
+        if let Some(during) = during {
+            during();
+        }
         if let Some(why) = self.refuse.lock().unwrap().clone() {
             return Err(why);
         }
@@ -668,4 +674,104 @@ fn handles_of_forgotten_sessions_are_dropped() {
     // c0 left `live`, so its handle went; the closed ones stay.
     assert_eq!(SessionsService::handle_count(&k.lua), CLOSED_CAP + 1);
     assert_eq!(k.svc.state().live.len(), CLOSED_CAP + 1);
+}
+
+#[test]
+fn a_send_that_never_arrives_is_forgotten_on_ended_and_past_the_cap() {
+    let k = kit(&["drive"]);
+    k.port.set(vec![snap("s1", 1)]);
+    k.svc.refresh();
+    k.expose();
+    k.run("seen = {} Sessions.UserSent:Connect(function(_, m) table.insert(seen, m.From) end)");
+    // The backend drops the send; the session ends and starts again.
+    k.run("Sessions:Get('s1'):Send('again')");
+    let ended = Event::Ended {
+        reason: "crashed".into(),
+    };
+    k.svc.event("s1", &ended);
+    k.svc.event(
+        "s1",
+        &Event::UserMessage {
+            text: "again".into(),
+        },
+    );
+    // Past the cap the oldest send goes.
+    k.run(
+        "local s = Sessions:Get('s1')
+         s:Send('old')
+         for i = 1, 32 do s:Send('m' .. i) end",
+    );
+    k.svc
+        .event("s1", &Event::UserMessage { text: "old".into() });
+    k.svc
+        .event("s1", &Event::UserMessage { text: "m32".into() });
+    k.pump();
+    assert_eq!(
+        k.eval::<Vec<String>>("return seen"),
+        ["user", "user", "demo"]
+    );
+}
+
+#[test]
+fn a_failed_send_takes_back_its_own_entry_only() {
+    let k = kit(&["drive"]);
+    k.port.set(vec![snap("s1", 1)]);
+    k.svc.refresh();
+    k.expose();
+    k.run("seen = {} Sessions.UserSent:Connect(function(_, m) table.insert(seen, m.From) end)");
+    // Another plugin sends while this send waits on the port.
+    let svc = k.svc.clone();
+    *k.port.during.lock().unwrap() = Some(Box::new(move || {
+        let mut st = svc.state();
+        let live = st.live.get_mut("s1").unwrap();
+        live.sent_by.push_back(("theirs".into(), "other".into()));
+    }));
+    *k.port.refuse.lock().unwrap() = Some("no backend".into());
+    k.lua
+        .load("Sessions:Get('s1'):Send('mine')")
+        .exec()
+        .unwrap_err();
+    k.svc.event(
+        "s1",
+        &Event::UserMessage {
+            text: "theirs".into(),
+        },
+    );
+    k.pump();
+    assert_eq!(k.eval::<Vec<String>>("return seen"), ["other"]);
+}
+
+#[test]
+fn calls_with_no_result_go_at_turn_end_and_ended() {
+    let k = kit(&["read"]);
+    k.port.set(vec![snap("s1", 1)]);
+    k.svc.refresh();
+    let call = |id: &str| Event::ToolCall {
+        id: id.into(),
+        name: "Bash".into(),
+        input: json!({"command": "sleep 99"}),
+    };
+    let nested = Event::Nested {
+        parent: "t9".into(),
+        event: Box::new(call("n1")),
+    };
+    let end = Event::TurnEnded {
+        usage: json!({}),
+        context_tokens: 0,
+        context_window: 0,
+        cost_usd: 0.0,
+        duration_ms: 1,
+        is_error: false,
+    };
+    let count = || k.svc.state().live["s1"].calls.len();
+    k.svc.event("s1", &call("t1"));
+    k.svc.event("s1", &nested);
+    assert_eq!(count(), 2);
+    k.svc.event("s1", &end);
+    assert_eq!(count(), 1, "a subagent's call outlives the turn");
+    let ended = Event::Ended {
+        reason: "crashed".into(),
+    };
+    k.svc.event("s1", &ended);
+    assert_eq!(count(), 0);
 }

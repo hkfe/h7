@@ -303,3 +303,25 @@ fn handles_of_forgotten_windows_are_dropped() {
     // Window 1's last values went, so its handle did too.
     assert_eq!(WindowsService::handle_count(&k.lua), LAST_CAP + 1);
 }
+
+#[test]
+fn a_session_argument_must_be_a_real_handle() {
+    let k = kit(Grant::new("demo").with(SERVICE, &["drive"]));
+    k.sessions_port.set(vec![snap("s1", 1)]);
+    k.sessions.refresh();
+    k.port.set(vec![win(1, Some("s1"), 0)]);
+    k.svc.refresh();
+    k.expose();
+    for code in [
+        "Windows:Showing({ Id = 's1' })",
+        "Windows:Get(1):OpenSession({ Id = 's1' })",
+        "Windows:Get(1):OpenAgent({ Id = 's1' }, 'a7')",
+    ] {
+        let err = k.lua.load(code).exec().unwrap_err();
+        assert!(
+            err.to_string().contains("expects a Session"),
+            "{code}: {err}"
+        );
+    }
+    assert!(k.port.calls().is_empty());
+}
