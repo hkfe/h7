@@ -2,11 +2,26 @@
 
 use super::*;
 use crate::services::BAD_ARGUMENT;
+use h7_backend::{Catalog, ModeInfo};
+
+fn mode(id: &str, bypass: bool) -> ModeInfo {
+    ModeInfo {
+        id: id.into(),
+        name: id.into(),
+        description: String::new(),
+        h7: None,
+        bypass,
+    }
+}
 
 /// Records what it was asked to start; refuses with `refuse`. With
 /// `ends_at_once`, the thread's process ends while its prompt is sent.
+/// Its backend offers `catalog` (or `plan` and a bypassing `yolo`), and a
+/// thread without a Mode runs in `default_mode` (or `plan`).
 #[derive(Default)]
 struct Starts {
+    catalog: Option<Catalog>,
+    default_mode: Option<String>,
     asked: Mutex<Vec<(String, StartSpec)>>,
     sent: Mutex<Vec<(String, String)>>,
     refuse: Option<String>,
@@ -15,6 +30,15 @@ struct Starts {
 }
 
 impl Starter for Starts {
+    fn bypasses(&self, spec: &StartSpec) -> bool {
+        let catalog = self.catalog.clone().unwrap_or_else(|| Catalog {
+            modes: vec![mode("plan", false), mode("yolo", true)],
+            ..Catalog::default()
+        });
+        let default = self.default_mode.as_deref().unwrap_or("plan");
+        catalog.bypasses(spec.mode.as_deref().unwrap_or(default))
+    }
+
     fn open(&self, from: &str, spec: &StartSpec) -> Result<String, String> {
         if let Some(why) = &self.refuse {
             return Err(why.clone());
@@ -26,6 +50,9 @@ impl Starter for Starts {
 
     fn send(&self, id: &str, prompt: &str) -> Result<(), String> {
         if let Some(why) = &self.refuse_send {
+            if let Some(host) = self.ends_at_once.get() {
+                host.process_ended(id);
+            }
             return Err(why.clone());
         }
         (self.sent.lock().unwrap()).push((id.to_string(), prompt.to_string()));
@@ -311,24 +338,32 @@ fn an_end_while_the_prompt_is_sent_still_reaches_the_starter() {
 
 #[test]
 fn a_failed_send_is_unavailable_and_claims_nothing() {
-    let host = AgentsHost::new(Arc::new(Starts {
+    let starts = Arc::new(Starts {
         refuse_send: Some("pipe closed".into()),
         ..Starts::default()
-    }));
+    });
+    let host = AgentsHost::new(Arc::clone(&starts) as Arc<dyn Starter>);
+    // The process ends while the failing prompt is sent.
+    starts.ends_at_once.set(host.clone()).ok().unwrap();
     let p = Caller::new("dispatch");
     host.listen(&p, &["start"]).unwrap();
     let err = host.start(&p, &["start"], false, spec()).unwrap_err();
     assert_eq!(err.code, UNAVAILABLE);
     assert!(err.message.contains("pipe closed"));
-    assert!(host.lock().started.is_empty());
+    let inner = host.lock();
+    assert!(inner.started.is_empty());
+    assert!(inner.threads.is_empty());
+    drop(inner);
+    assert!(host.take(&p).is_empty());
 }
 
 #[test]
 fn approvals_off_needs_sessions_bypass() {
     let (host, starts) = host();
     let p = Caller::new("dispatch");
+    // The catalog's bypass flag decides, not the id.
     let off = StartSpec {
-        mode: Some(BYPASS_MODE.into()),
+        mode: Some("yolo".into()),
         ..spec()
     };
     let err = host.start(&p, &["start"], false, off.clone()).unwrap_err();
@@ -342,6 +377,27 @@ fn approvals_off_needs_sessions_bypass() {
         ..spec()
     };
     assert!(host.start(&p, &["start"], false, plan).is_ok());
+}
+
+#[test]
+fn an_inherited_bypass_default_needs_sessions_bypass_too() {
+    let host = AgentsHost::new(Arc::new(Starts {
+        catalog: Some(Catalog {
+            modes: vec![mode("bypassPermissions", false), mode("free", true)],
+            ..Catalog::default()
+        }),
+        default_mode: Some("free".into()),
+        ..Starts::default()
+    }));
+    let p = Caller::new("dispatch");
+    let err = host.start(&p, &["start"], false, spec()).unwrap_err();
+    assert_eq!(err.code, SCOPE_DENIED);
+    // An id that only looks like bypass is not one here.
+    let named = StartSpec {
+        mode: Some("bypassPermissions".into()),
+        ..spec()
+    };
+    assert!(host.start(&p, &["start"], false, named).is_ok());
 }
 
 #[test]

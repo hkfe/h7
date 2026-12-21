@@ -31,9 +31,6 @@ pub const SERVICE: &str = "agents";
 /// `start` implies `read` (apis/agents/service.toml).
 pub const IMPLIES: &[(&str, &str)] = &[("start", "read")];
 
-/// The mode that turns approvals off: it needs Sessions' `bypass` scope.
-pub const BYPASS_MODE: &str = "bypassPermissions";
-
 /// Signals waiting for one plugin. Past this, the oldest go.
 const QUEUE_CAP: usize = 1024;
 
@@ -137,6 +134,10 @@ pub enum Fired {
 /// The hub's seam for starting a thread (D3). Two steps, so the host
 /// records who started the thread before its first turn can end.
 pub trait Starter: Send + Sync {
+    /// Whether the thread `spec` would open runs without asking: the
+    /// backend's `Catalog::bypasses` for `spec.mode`, or for the mode it
+    /// inherits when `spec.mode` is `None`. Never compare mode ids.
+    fn bypasses(&self, spec: &StartSpec) -> bool;
     /// Opens a thread for `spec` without sending its prompt: the thread's
     /// id. `from` names the plugin, for the threads list.
     fn open(&self, from: &str, spec: &StartSpec) -> Result<String, String>;
@@ -333,7 +334,7 @@ impl AgentsHost {
                 return Err(bad_argument(format!("{field} is a name, not empty")));
             }
         }
-        if spec.mode.as_deref() == Some(BYPASS_MODE) && !bypass {
+        if !bypass && self.starter.bypasses(&spec) {
             return Err(error(
                 SCOPE_DENIED,
                 format!(
@@ -357,7 +358,14 @@ impl AgentsHost {
             inner.threads.entry(id.clone()).or_insert_with(Thread::new);
         }
         if let Err(e) = self.starter.send(&id, &spec.prompt) {
-            self.lock().started.remove(&id);
+            // Start never returns this id, so nothing of it stays: not the
+            // claim, the thread, or an end fired while it was sent.
+            let mut inner = self.lock();
+            inner.started.remove(&id);
+            inner.threads.remove(&id);
+            if let Some(queue) = inner.queues.get_mut(&caller.id()) {
+                queue.retain(|f| !matches!(f, Fired::BackgroundEnded(s, _) if *s == id));
+            }
             return Err(error(UNAVAILABLE, e));
         }
         Ok(id)
