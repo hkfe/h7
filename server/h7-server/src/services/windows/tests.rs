@@ -286,3 +286,20 @@ fn an_unloaded_plugin_gets_no_more_signals() {
     k.pump();
     assert_eq!(k.eval::<i64>("return n"), 0);
 }
+
+#[test]
+fn handles_of_forgotten_windows_are_dropped() {
+    let k = kit(Grant::new("demo"));
+    let ids: Vec<u64> = (1..=u64::try_from(LAST_CAP).unwrap() + 1).collect();
+    k.port.set(ids.iter().map(|id| win(*id, None, 0)).collect());
+    k.svc.refresh();
+    for id in &ids {
+        k.svc.handle(&k.lua, &k.grant, *id).unwrap().unwrap();
+    }
+    assert_eq!(WindowsService::handle_count(&k.lua), LAST_CAP + 1);
+    k.port.set(vec![win(500, None, 0)]);
+    k.svc.refresh();
+    k.svc.handle(&k.lua, &k.grant, 500).unwrap().unwrap();
+    // Window 1's last values went, so its handle did too.
+    assert_eq!(WindowsService::handle_count(&k.lua), LAST_CAP + 1);
+}

@@ -14,6 +14,8 @@ pub struct FakePort {
     pub calls: Mutex<Vec<String>>,
     /// Set: every drive call fails with this.
     pub refuse: Mutex<Option<String>>,
+    /// The modes the catalog marks bypass; none set is Claude's.
+    pub bypass: Mutex<Option<Vec<String>>>,
 }
 
 impl FakePort {
@@ -61,6 +63,13 @@ impl SessionPort for FakePort {
 
     fn set_effort(&self, id: &str, effort: &str) -> Result<(), String> {
         self.call(format!("effort {id} {effort}"))
+    }
+
+    fn bypasses(&self, _id: &str, mode: &str) -> bool {
+        match &*self.bypass.lock().unwrap() {
+            Some(modes) => modes.iter().any(|m| m == mode),
+            None => mode == "bypassPermissions",
+        }
     }
 }
 
@@ -534,4 +543,129 @@ fn esc_from_a_window_marks_the_turn_interrupted() {
     k.svc.event("s1", &end);
     k.pump();
     assert_eq!(k.eval::<Vec<bool>>("return seen"), [true, false]);
+}
+
+fn turn_ended() -> Event {
+    Event::TurnEnded {
+        usage: json!({}),
+        context_tokens: 0,
+        context_window: 0,
+        cost_usd: 0.0,
+        duration_ms: 1,
+        is_error: false,
+    }
+}
+
+#[test]
+fn events_of_a_closed_session_are_dropped_not_replayed_on_reopen() {
+    let k = kit(&["read"]);
+    k.expose();
+    k.run(
+        "seen = {}
+         Sessions.Opened:Connect(function(s) table.insert(seen, 'open ' .. s.Id) end)
+         Sessions.Ended:Connect(function(s, why) table.insert(seen, 'ended ' .. why) end)",
+    );
+    k.port.set(vec![snap("s1", 1)]);
+    k.svc.refresh();
+    k.port.set(Vec::new());
+    k.svc.refresh();
+    let ended = Event::Ended {
+        reason: "exit".into(),
+    };
+    k.svc.event("s1", &ended);
+    // A delta of an unknown id leaves nothing behind.
+    k.svc.event(
+        "other",
+        &Event::TextDelta {
+            text: "partial".into(),
+        },
+    );
+    assert!(k.svc.state().early.is_empty());
+    k.port.set(vec![snap("s1", 2)]);
+    k.svc.refresh();
+    k.pump();
+    let seen: Vec<String> = k.eval("return seen");
+    assert_eq!(seen, ["open s1", "open s1"]);
+}
+
+#[test]
+fn early_events_keep_few_ids_and_forgotten_sessions_keep_none() {
+    let k = kit(&["read"]);
+    for i in 0..EARLY_IDS + 10 {
+        k.svc
+            .event(&format!("n{i}"), &Event::Notice { text: "x".into() });
+    }
+    {
+        let st = k.svc.state();
+        assert_eq!(st.early.len(), EARLY_IDS);
+        assert_eq!(st.early_order.len(), EARLY_IDS);
+        assert!(!st.early.contains_key("n0"));
+    }
+
+    let ids: Vec<String> = (0..=CLOSED_CAP).map(|i| format!("c{i}")).collect();
+    k.port.set(ids.iter().map(|id| snap(id, 1)).collect());
+    k.svc.refresh();
+    k.port.set(Vec::new());
+    k.svc.refresh();
+    // c0 left `live`; its late event is still dropped.
+    assert!(!k.svc.state().live.contains_key("c0"));
+    k.svc.event(
+        "c0",
+        &Event::Notice {
+            text: "late".into(),
+        },
+    );
+    assert!(!k.svc.state().early.contains_key("c0"));
+}
+
+#[test]
+fn bypass_follows_the_catalog_not_the_mode_id() {
+    let k = kit(&["drive"]);
+    *k.port.bypass.lock().unwrap() = Some(vec!["yolo".into()]);
+    k.port.set(vec![snap("s1", 1)]);
+    k.svc.refresh();
+    k.expose();
+    let err = (k.lua.load("Sessions:Get('s1'):SetMode('yolo')").exec()).unwrap_err();
+    assert!(code_of(&err).contains("needs the bypass scope"), "{err}");
+    // This backend does not mark `bypassPermissions` bypass.
+    k.run("Sessions:Get('s1'):SetMode('bypassPermissions')");
+    assert_eq!(k.port.calls(), ["mode s1 bypassPermissions"]);
+}
+
+#[test]
+fn a_failed_interrupt_does_not_mark_the_turn_interrupted() {
+    let k = kit(&["drive"]);
+    k.port.set(vec![snap("s1", 1)]);
+    k.svc.refresh();
+    k.expose();
+    k.run("seen = {} Sessions.TurnEnded:Connect(function(_, r) table.insert(seen, r.Interrupted) end)");
+    k.svc.event("s1", &Event::UserMessage { text: "go".into() });
+    *k.port.refuse.lock().unwrap() = Some("gone".into());
+    let err = k
+        .lua
+        .load("Sessions:Get('s1'):Interrupt()")
+        .exec()
+        .unwrap_err();
+    assert!(code_of(&err).contains("h7/unavailable: gone"), "{err}");
+    k.svc.event("s1", &turn_ended());
+    k.pump();
+    assert_eq!(k.eval::<Vec<bool>>("return seen"), [false]);
+}
+
+#[test]
+fn handles_of_forgotten_sessions_are_dropped() {
+    let k = kit(&["read"]);
+    let ids: Vec<String> = (0..=CLOSED_CAP).map(|i| format!("c{i}")).collect();
+    k.port.set(ids.iter().map(|id| snap(id, 1)).collect());
+    k.svc.refresh();
+    for id in &ids {
+        k.svc.handle(&k.lua, &k.grant, id).unwrap();
+    }
+    assert_eq!(SessionsService::handle_count(&k.lua), CLOSED_CAP + 1);
+    k.port.set(vec![snap("fresh", 1)]);
+    k.svc.refresh();
+    k.svc.handle(&k.lua, &k.grant, "fresh").unwrap();
+    // c0 left `live`, so its handle went; the closed ones stay.
+    assert_eq!(SessionsService::handle_count(&k.lua), CLOSED_CAP + 1);
+    assert_eq!(k.svc.state().live.len(), CLOSED_CAP + 1);
 }

@@ -255,7 +255,17 @@ impl WindowsService {
         handle.set_readonly(true);
         let vm = Self::vm(lua);
         let mut handles = vm.handles.borrow_mut();
+        // Windows whose last values went keep no handle here.
+        {
+            let st = self.state();
+            handles.retain(|h, _| st.open.contains_key(h) || st.last.contains_key(h));
+        }
         Ok(Some(handles.entry(id).or_insert(handle).clone()))
+    }
+
+    #[cfg(test)]
+    fn handle_count(lua: &Lua) -> usize {
+        Self::vm(lua).handles.borrow().len()
     }
 
     fn methods(&self, lua: &Lua, grant: &Grant, id: u64, handle: &Table) -> mlua::Result<()> {

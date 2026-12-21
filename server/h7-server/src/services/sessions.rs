@@ -13,7 +13,7 @@
 //! - Signals are queued per plugin and run by [`SessionsService::pump`]
 //!   after the entry that fired them, never inside it.
 //! - Every read needs the `read` scope, the methods need `drive`, and
-//!   `SetMode("bypassPermissions")` needs `bypass`.
+//!   `SetMode` to a mode the session's backend marks bypass needs `bypass`.
 //! - `ToolCall.Kind`, `Verb` and `Target` come from a small stand-in for
 //!   h7-backend's `ToolView` (M0.6): replace [`tool_view`] with it.
 
@@ -34,9 +34,6 @@ pub const SERVICE: &str = "Sessions";
 /// A session that left, or a port that refused.
 pub const UNAVAILABLE: &str = "h7/unavailable";
 
-/// The mode that turns approvals off: it needs the `bypass` scope.
-pub const BYPASS_MODE: &str = "bypassPermissions";
-
 /// What a plugin may read of a tool result's output.
 const OUTPUT_CAP: usize = 4096;
 
@@ -45,6 +42,12 @@ const QUEUE_CAP: usize = 1024;
 
 /// Events kept for a session the registry has not listed yet.
 const EARLY_CAP: usize = 256;
+
+/// Sessions not listed yet whose events are kept. Past this, the oldest go.
+const EARLY_IDS: usize = 64;
+
+/// Forgotten closed sessions whose late events are dropped.
+const RETIRED_CAP: usize = 1024;
 
 /// Closed sessions kept so old handles still read their last values.
 const CLOSED_CAP: usize = 64;
@@ -94,6 +97,10 @@ pub trait SessionPort: Send + Sync {
     fn set_mode(&self, id: &str, mode: &str) -> Result<(), String>;
 
     fn set_effort(&self, id: &str, effort: &str) -> Result<(), String>;
+
+    /// Whether `mode` turns approvals off for session `id`: the session's
+    /// backend catalog says (`ModeInfo::bypass`), never the mode's id.
+    fn bypasses(&self, id: &str, mode: &str) -> bool;
 }
 
 /// A tool call as plugins see it.
@@ -251,8 +258,12 @@ struct State {
     closed: VecDeque<String>,
     /// Signals per subscribed plugin.
     queues: BTreeMap<String, VecDeque<Fired>>,
-    /// Events of sessions not listed yet.
+    /// Events of sessions not listed yet, and their ids oldest first.
     early: BTreeMap<String, Vec<Event>>,
+    early_order: VecDeque<String>,
+    /// Closed sessions dropped from `live`, oldest first: their late
+    /// events are dropped too.
+    retired: VecDeque<String>,
 }
 
 impl State {
@@ -263,6 +274,27 @@ impl State {
             }
             queue.push_back(fired.clone());
         }
+    }
+
+    /// Keeps `event` of `id`, a session not listed yet.
+    fn keep_early(&mut self, id: &str, event: &Event) {
+        if !self.early.contains_key(id) {
+            if self.early_order.len() == EARLY_IDS
+                && let Some(old) = self.early_order.pop_front()
+            {
+                self.early.remove(&old);
+            }
+            self.early_order.push_back(id.to_string());
+        }
+        let early = self.early.entry(id.to_string()).or_default();
+        if early.len() < EARLY_CAP {
+            early.push(event.clone());
+        }
+    }
+
+    fn take_early(&mut self, id: &str) -> Vec<Event> {
+        self.early_order.retain(|e| e != id);
+        self.early.remove(id).unwrap_or_default()
     }
 }
 
@@ -367,6 +399,7 @@ impl SessionsService {
                 }
                 _ => {
                     st.closed.retain(|c| c != &id);
+                    st.retired.retain(|c| c != &id);
                     st.live.insert(id.clone(), Live::new(snap));
                     opened.push(id.clone());
                 }
@@ -380,7 +413,7 @@ impl SessionsService {
         st.order = order;
         for id in opened {
             st.fire(Fired::Opened(id.clone()));
-            for event in st.early.remove(&id).unwrap_or_default() {
+            for event in st.take_early(&id) {
                 self.apply(&mut st, &id, &event);
             }
         }
@@ -388,27 +421,32 @@ impl SessionsService {
             if let Some(live) = st.live.get_mut(&id) {
                 live.closed = true;
             }
+            st.take_early(&id);
             st.closed.push_back(id.clone());
             st.fire(Fired::Closed(id));
         }
         while st.closed.len() > CLOSED_CAP {
             if let Some(old) = st.closed.pop_front() {
                 st.live.remove(&old);
+                if st.retired.len() == RETIRED_CAP {
+                    st.retired.pop_front();
+                }
+                st.retired.push_back(old);
             }
         }
     }
 
     /// A backend event of session `id`, from the hub's delivery seam.
+    /// Events of a closed session are dropped; those of a session not
+    /// listed yet wait for its `Opened`.
     pub fn event(&self, id: &str, event: &Event) {
         let mut st = self.state();
-        if !st.live.get(id).is_some_and(|l| !l.closed) {
-            let early = st.early.entry(id.to_string()).or_default();
-            if early.len() < EARLY_CAP && !is_delta(event) {
-                early.push(event.clone());
-            }
-            return;
+        match st.live.get(id) {
+            Some(live) if !live.closed => self.apply(&mut st, id, event),
+            Some(_) => {}
+            None if is_delta(event) || st.retired.iter().any(|r| r == id) => {}
+            None => st.keep_early(id, event),
         }
-        self.apply(&mut st, id, event);
     }
 
     /// The user stopped the turn (Esc): its `TurnEnded` says interrupted.
@@ -635,7 +673,17 @@ impl SessionsService {
         handle.set_readonly(true);
         let vm = Self::vm(lua);
         let mut handles = vm.handles.borrow_mut();
+        // Sessions that left `live` keep no handle here.
+        {
+            let st = self.state();
+            handles.retain(|h, _| st.live.contains_key(h));
+        }
         Ok(handles.entry(id.to_string()).or_insert(handle).clone())
+    }
+
+    #[cfg(test)]
+    fn handle_count(lua: &Lua) -> usize {
+        Self::vm(lua).handles.borrow().len()
     }
 
     fn drive(
@@ -647,10 +695,12 @@ impl SessionsService {
     ) -> mlua::Result<()> {
         grant.require(SERVICE, "drive")?;
         let text = || arg.clone().ok_or_else(|| bad_argument("expects a string"));
-        if matches!(drive, Drive::SetMode) && arg.as_deref() == Some(BYPASS_MODE) {
+        if let (Drive::SetMode, Some(mode)) = (drive, arg.as_deref())
+            && self.port.bypasses(id, mode)
+        {
             grant.require(SERVICE, "bypass")?;
         }
-        {
+        let was_interrupted = {
             let mut st = self.state();
             let live = (st.live.get_mut(id))
                 .filter(|l| !l.closed)
@@ -660,10 +710,14 @@ impl SessionsService {
                     let sent = (text()?, grant.plugin().to_string());
                     live.sent_by.push_back(sent);
                 }
-                Drive::Interrupt => live.turn.interrupted = live.turn.running,
                 _ => {}
             }
-        }
+            let was = live.turn.interrupted;
+            if matches!(drive, Drive::Interrupt) {
+                live.turn.interrupted = live.turn.running;
+            }
+            was
+        };
         let plugin = grant.plugin();
         let done = match drive {
             Drive::Send => self.port.send(id, &text()?, plugin),
@@ -674,10 +728,12 @@ impl SessionsService {
             Drive::SetEffort => self.port.set_effort(id, &text()?),
         };
         done.map_err(|why| {
-            if matches!(drive, Drive::Send | Drive::Steer) {
-                let mut st = self.state();
-                if let Some(live) = st.live.get_mut(id) {
-                    live.sent_by.pop_back();
+            let mut st = self.state();
+            if let Some(live) = st.live.get_mut(id) {
+                match drive {
+                    Drive::Send | Drive::Steer => _ = live.sent_by.pop_back(),
+                    Drive::Interrupt => live.turn.interrupted = was_interrupted,
+                    _ => {}
                 }
             }
             thrown(UNAVAILABLE, why)
