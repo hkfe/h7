@@ -110,8 +110,6 @@ impl std::fmt::Debug for HandoffTexts {
 /// [`Core::swap_target`](crate::Core::swap_target), with what a new thread
 /// on it gets from `config.toml`.
 #[derive(Clone)]
-// Read by `Transition::swap`, once it is built.
-#[allow(dead_code)]
 pub struct SwapTarget {
     pub(crate) backend: Arc<dyn Backend>,
     pub(crate) model: Option<String>,

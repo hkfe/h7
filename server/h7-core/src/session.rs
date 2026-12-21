@@ -15,7 +15,11 @@ use serde_json::Value;
 use crate::agents::{Agent, Agents, Change, Todo};
 use crate::gate::{self, Eligible, Final, GateRequest, Offer, Policy, RuleScope, Verdicts};
 use crate::rules::Rule;
-use crate::swap::{Fence, HandoffTexts, Swap, SwapError, SwapMemory, Swapped};
+use crate::swap::{Fence, HandoffTexts, SwapMemory, Swapped};
+
+mod swapping;
+
+use swapping::Handing;
 
 /// What a session's listeners hear: its events, and what they changed
 /// about its subagents and todos.
@@ -175,7 +179,8 @@ struct State {
     pending: HashMap<String, (String, Value)>,
     /// Messages sent while a turn ran: each is written when the turn
     /// before it ends, so one message is one turn and `busy` holds until
-    /// the last one is answered. Never filled while idle.
+    /// the last one is answered. Never filled while idle, but for a pending
+    /// change of agent: there it waits for [`Session::renew_handoff`].
     queued: VecDeque<(String, Vec<Image>)>,
     /// What "don't ask again" allowed for the rest of the session.
     rules: Vec<Rule>,
@@ -232,6 +237,9 @@ struct State {
     fork: Option<(String, Option<String>)>,
     /// The agents it was on before, and a change of agent that is pending.
     swap: Option<SwapMemory>,
+    /// What a pending change of agent hands over: some exactly while
+    /// `swap` has a pending one.
+    handing: Option<Handing>,
 }
 
 impl Session {
@@ -319,6 +327,7 @@ impl Session {
             trust: None,
             fork: None,
             swap: None,
+            handing: None,
         };
         Session {
             inner: Arc::new(Inner {
@@ -346,22 +355,9 @@ impl Session {
 
     /// The session with the effort its launch uses.
     pub(crate) fn with_effort(self, effort: Option<String>) -> Session {
-        let efforts = self.efforts();
+        let efforts = efforts(self.backend().as_ref());
         self.state().status.effort = effort.filter(|e| efforts.contains(e));
         self
-    }
-
-    /// The efforts its backend takes ([`h7_backend::Catalog::all_efforts`]):
-    /// none if it cannot list them.
-    fn efforts(&self) -> Vec<String> {
-        match self.backend().catalog() {
-            Ok(catalog) => catalog
-                .all_efforts()
-                .into_iter()
-                .map(String::from)
-                .collect(),
-            Err(_) => Vec::new(),
-        }
     }
 
     /// Where its chat is stored, to read it again after it slept.
@@ -396,6 +392,26 @@ impl Session {
         self.state().fork.as_ref().map(|(chat, _)| chat.clone())
     }
 
+    /// Makes the session one that changed agent before, as it was kept: what
+    /// it remembers, and the subagents and todos its transcript shows. The
+    /// texts of a pending change come with [`Session::renew_handoff`].
+    pub(crate) fn with_swap(self, mut memory: SwapMemory, agents: Agents) -> Session {
+        // No process of it runs.
+        if let Some(pending) = &mut memory.pending {
+            pending.started = None;
+        }
+        {
+            let mut state = self.state();
+            let backend = self.backend();
+            state.handing = (memory.pending.as_ref())
+                .map(|_| Handing::new(backend.as_ref(), HandoffTexts::default()));
+            state.swap = Some(memory);
+            state.agents = agents;
+            self.current().swapped = true;
+        }
+        self
+    }
+
     /// Marks a session made with no transcript as asleep.
     pub(crate) fn doze(&self) {
         self.state().life = Life::Asleep;
@@ -428,18 +444,6 @@ impl Session {
             (Arc::clone(&current.backend), current.swapped)
         };
         swapped || !backend.caps().history
-    }
-
-    /// Replaces the texts a pending swap puts before the next message: after
-    /// every turn or process that ended without settling it, whether it
-    /// failed or not, and for a thread restored with one. Then sends the
-    /// next queued message, if no turn runs: while a swap is pending the
-    /// queue waits for this, so that it goes with the new texts. False, and
-    /// nothing changes, if no swap is pending.
-    // STUB: the session builder fills it.
-    pub fn renew_handoff(&self, texts: HandoffTexts) -> bool {
-        let _ = texts;
-        false
     }
 
     /// What its backend can do: what H7 does with the session (fork it,
@@ -499,8 +503,10 @@ impl Session {
 
     /// Reads the chat of a sleeping session again, with the launch lock
     /// held (outside the session's lock); its listeners hear
-    /// [`Update::Woke`]. True if it was asleep.
+    /// [`Update::Woke`]. True if it was asleep. Nothing is read if H7 owns
+    /// the transcript ([`Session::owns_transcript`]): it was never let go.
     fn wake_held(&self) -> io::Result<bool> {
+        let owned = self.owns_transcript();
         let (store, id) = {
             let state = self.state();
             if state.life != Life::Asleep {
@@ -509,7 +515,7 @@ impl Session {
             (state.store.clone(), state.status.session_id.clone())
         };
         let stored = match (store, id) {
-            (Some(store), Some(id)) => match crate::load_chat(&store, &id) {
+            (Some(store), Some(id)) if !owned => match crate::load_chat(&store, &id) {
                 Ok(stored) => Some(stored),
                 // Not written yet: it goes on with no transcript.
                 Err(e) if e.kind() == io::ErrorKind::NotFound => None,
@@ -665,13 +671,15 @@ impl Session {
         self.send_with(text, &[])
     }
 
-    /// Sends a user message with images (see [`Session::send`]).
+    /// Sends a user message with images (see [`Session::send`]). While a
+    /// change of agent is pending, the conversation so far goes before it,
+    /// for the agent only.
     pub fn send_with(&self, text: &str, images: &[Image]) -> io::Result<()> {
-        let _transition = self.transition();
+        let transition = self.transition();
         let closed = || io::Error::new(io::ErrorKind::NotConnected, "the session is closed");
         // A sleeping session reads its chat again first.
         self.wake_held()?;
-        let mut state = self.state();
+        let mut state = transition.ready()?;
         if state.life == Life::Closed {
             return Err(closed());
         }
@@ -729,10 +737,7 @@ impl Session {
         }
         // Shown as sent only once it is on its way: a message `claude`
         // could not take is not in the chat (the window gives it back).
-        state.claude_mut()?.send(text, images)?;
-        state.broadcast(Event::UserMessage { text: text.into() });
-        state.status.busy = true;
-        Ok(())
+        state.deliver(text, images)
     }
 
     /// Answers an approval. An error if it is not open (answered already,
@@ -953,10 +958,11 @@ impl Session {
     /// `xhigh`), or `default` for none (what the CLI picks). It applies
     /// from the next message: a running CLI restarts then, never in a turn.
     pub fn set_effort(&self, effort: &str) -> io::Result<()> {
-        let efforts = self.efforts();
+        let backend = self.backend();
+        let efforts = efforts(backend.as_ref());
         if effort != "default" && !efforts.iter().any(|e| e == effort) {
             let why = if efforts.is_empty() {
-                format!("{} takes no effort; only default", self.backend().name())
+                format!("{} takes no effort; only default", backend.name())
             } else {
                 format!(
                     "effort is default or one of {}, not {effort}",
@@ -967,6 +973,13 @@ impl Session {
         }
         let wanted = (effort != "default").then(|| effort.to_string());
         let mut state = self.state();
+        // Another agent has efforts of its own.
+        if self.backend_id() != backend.id() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the thread changed agent meanwhile: set the effort again",
+            ));
+        }
         if state.status.effort == wanted {
             return Ok(());
         }
@@ -980,10 +993,10 @@ impl Session {
 
     fn start(&self, state: &mut State) -> io::Result<()> {
         let backend = self.backend();
+        state.forget_started();
         let launch = Launch {
             cwd: state.status.cwd.clone(),
-            resume: (state.fork.as_ref().map(|(chat, _)| chat.clone()))
-                .or_else(|| state.status.session_id.clone()),
+            resume: state.resumes(),
             model: state.status.model.clone(),
             // Always once known, `default` too: without the flag Claude
             // starts in its settings' `defaultMode`, not the chat's.
@@ -1075,7 +1088,9 @@ fn follow(inner: &Arc<Inner>, generation: u64, mut event: Event) -> bool {
     let turn_ended = matches!(event, Event::TurnEnded { .. });
     state.broadcast(event);
     state.tell(changes);
-    if turn_ended {
+    // One that left a change of agent pending: the queue waits for the new
+    // handoff ([`Session::renew_handoff`]).
+    if turn_ended && !state.swap_pending() {
         state.send_queued();
     }
     true
@@ -1216,6 +1231,19 @@ fn regated(inner: &Weak<Inner>, request_id: &str, attempt: u64, verdicts: Option
     }
 }
 
+/// The efforts `backend` takes ([`h7_backend::Catalog::all_efforts`]):
+/// none if it cannot list them.
+fn efforts(backend: &dyn Backend) -> Vec<String> {
+    match backend.catalog() {
+        Ok(catalog) => catalog
+            .all_efforts()
+            .into_iter()
+            .map(String::from)
+            .collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
 /// The question of `asked` that `question` is, if it was cut to be shown
 /// (the text cut, then `\n[N more bytes cut]`); else `question`.
 fn asked_as(asked: &[&str], question: String) -> String {
@@ -1289,16 +1317,19 @@ impl Transition<'_> {
     }
 
     /// Puts an idle session to sleep: its `claude` stops (this waits for
-    /// it, up to a moment) and its transcript is let go, but the session
-    /// stays, with its settings and rules. False, and nothing changes,
-    /// unless it is [`Phase::Idle`] with a chat and no subagent still
-    /// working (it would be cut off).
+    /// it, up to a moment) and its transcript is let go (unless H7 owns it:
+    /// [`Session::owns_transcript`]), but the session stays, with its
+    /// settings and rules. False, and nothing changes, unless it is
+    /// [`Phase::Idle`] with a chat, no message waiting to be sent and no
+    /// subagent still working (it would be cut off).
     pub fn sleep(&self) -> bool {
+        let owned = self.session.owns_transcript();
         let claude = {
             let mut state = self.session.state();
             if state.phase() != Phase::Idle
                 || state.agents.active()
                 || !state.gating.is_empty()
+                || !state.queued.is_empty()
                 || state.status.session_id.is_none()
             {
                 return false;
@@ -1307,8 +1338,10 @@ impl Transition<'_> {
             // Events of the process that goes are not passed on.
             state.generation += 1;
             state.status.running = false;
-            state.history = Vec::new();
-            state.stamps = Vec::new();
+            if !owned {
+                state.history = Vec::new();
+                state.stamps = Vec::new();
+            }
             state.version += 1;
             state.claude.take()
         };
@@ -1347,30 +1380,6 @@ impl Transition<'_> {
             io::ErrorKind::TimedOut,
             "the thread's events were not all taken in",
         ))
-    }
-
-    /// Whether the thread's own state lets its agent be changed now: it is
-    /// idle or asleep, with no approval or question open or held by hooks,
-    /// no queued message, no subagent working, and it is no unstarted fork.
-    /// [`Transition::swap`] checks it again when it commits.
-    // STUB: the session builder fills it.
-    pub fn swappable(&self) -> Result<(), SwapError> {
-        Err(SwapError::Unreadable("not built yet".into()))
-    }
-
-    /// Changes the thread's agent in place. Everything is checked, then
-    /// changed under one hold of the session's lock; listeners hear one
-    /// [`Update::Swapped`], and nothing of the old process after it: no
-    /// `Ended`. The old process then gets a moment to finish writing its
-    /// chat (this waits for it). The new agent starts with the next
-    /// message.
-    ///
-    /// The thread must be awake ([`Transition::wake`]). On an error nothing
-    /// changed and the old process still runs.
-    // STUB: the session builder fills it.
-    pub fn swap(&self, swap: Swap) -> Result<(), SwapError> {
-        let _ = swap;
-        Err(SwapError::Unreadable("not built yet".into()))
     }
 }
 
@@ -1580,11 +1589,11 @@ impl State {
                 {
                     self.fork = None;
                 }
-                status.session_id = Some(session_id.clone());
                 status.model = Some(model.clone());
                 status.mode = permission_mode.clone();
                 self.mode_known = true;
                 self.slash_commands = slash_commands.clone();
+                self.chat_started(session_id);
             }
             Event::ApprovalNeeded {
                 request_id,
@@ -1626,6 +1635,7 @@ impl State {
                 context_tokens,
                 context_window,
                 cost_usd,
+                is_error,
                 ..
             } => {
                 status.busy = false;
@@ -1648,6 +1658,7 @@ impl State {
                     self.regating.remove(&id);
                     self.vetoed.remove(&id);
                 }
+                self.turn_over(*is_error);
             }
             Event::Ended { .. } => {
                 status.busy = false;
@@ -1661,34 +1672,22 @@ impl State {
                         text: "Claude stopped: the queued messages were not sent.".into(),
                     });
                 }
+                self.process_over();
             }
             _ => {}
         }
     }
 
-    /// After a turn ends, starts the next queued message's turn.
+    /// Once no turn runs, starts the next queued message's turn.
     fn send_queued(&mut self) {
         let Some((text, images)) = self.queued.pop_front() else {
             return;
         };
-        let sent = match self.claude.as_mut() {
-            Some(claude) => claude.send(&text, &images),
-            None => Err(io::Error::new(
-                io::ErrorKind::NotConnected,
-                "the agent CLI is not running",
-            )),
-        };
-        match sent {
-            Ok(()) => {
-                self.broadcast(Event::UserMessage { text: text.clone() });
-                self.status.busy = true;
-            }
-            Err(error) => {
-                self.queued.clear();
-                self.broadcast(Event::Notice {
-                    text: format!("The queued message was not sent: {error}"),
-                });
-            }
+        if let Err(error) = self.deliver(&text, &images) {
+            self.queued.clear();
+            self.broadcast(Event::Notice {
+                text: format!("The queued message was not sent: {error}"),
+            });
         }
     }
 

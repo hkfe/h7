@@ -13,6 +13,8 @@ pub mod rules;
 pub mod run;
 mod session;
 pub mod swap;
+#[cfg(test)]
+mod swap_tests;
 pub mod testkit;
 
 use std::io;
@@ -38,6 +40,7 @@ pub use session::{Phase, Session, Snapshot, Status, Transition, Update};
 
 use h7_history::Entry;
 
+use crate::agents::Agents;
 use crate::swap::{SWAPPABLE, SwapError, SwapTarget, SwappedThread};
 
 /// Which chats to list.
@@ -395,12 +398,38 @@ impl Core {
     /// The caller sets its rules, cost, model, mode and effort as for
     /// [`Core::restore_thread`], and the handoff of a pending swap with
     /// [`Session::renew_handoff`].
-    // STUB: the session builder fills it.
     pub fn restore_swapped(&self, thread: SwappedThread) -> io::Result<Session> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            format!("cannot restore a thread on {} yet", thread.backend),
-        ))
+        let registry = self.backends().registry;
+        // Claude's settings are the config's until the caller sets the
+        // thread's, as in `dormant`; but not a model or effort: a thread
+        // that changed agent and has none of its own really has none.
+        let (backend, mode) = if thread.backend == backends::DEFAULT {
+            let mode = self.config.permission_mode.clone();
+            (registry.default_backend(), mode)
+        } else {
+            let backend = registry.configured(&thread.backend).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("Unknown saved backend '{}'", thread.backend),
+                )
+            })?;
+            let mode = self.start_mode(backend.as_ref());
+            (backend, mode)
+        };
+        let agents = Agents::restored(&thread.cwd, thread.agents, thread.todos, thread.since_ms);
+        let session = Session::on(
+            backend,
+            thread.cwd,
+            Some(thread.chat_id),
+            None,
+            mode,
+            Vec::new(),
+            0,
+        )
+        .with_trust(self.h7_home.clone(), self.claude_dir.clone())
+        .with_swap(thread.memory, agents);
+        session.doze();
+        Ok(session)
     }
 
     /// What backend `id` can do, as configured (enabled or not); `None`
