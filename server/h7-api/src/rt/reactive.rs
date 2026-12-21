@@ -380,18 +380,18 @@ pub fn unload(lua: &Lua) {
     let Ok(graph) = graph(lua) else {
         return;
     };
-    let (nodes, scopes, proxies) = {
+    let (nodes, scopes, proxies, doomed) = {
         let mut inner = graph.inner.borrow_mut();
         inner.closed = true;
         inner.pending.clear();
         inner.frames.clear();
         inner.depth = 0;
-        inner.doomed.clear();
         inner.fault = None;
         (
             std::mem::take(&mut inner.nodes),
             std::mem::take(&mut inner.scopes),
             std::mem::take(&mut inner.proxies),
+            std::mem::take(&mut inner.doomed),
         )
     };
     for node in nodes.values() {
@@ -399,14 +399,13 @@ pub fn unload(lua: &Lua) {
             signal.close();
         }
     }
-    for scope in scopes.values() {
-        for owned in &scope.owned {
-            if let Owned::Observer(observer) = owned {
-                observer.close();
-            }
+    let owned = scopes.values().flat_map(|scope| &scope.owned);
+    for owned in owned.chain(&doomed) {
+        if let Owned::Observer(observer) = owned {
+            observer.close();
         }
     }
-    drop((nodes, scopes, proxies));
+    drop((nodes, scopes, proxies, doomed));
 }
 
 // ---- core values --------------------------------------------------------
@@ -794,12 +793,7 @@ fn clean_doomed(lua: &Lua, graph: &Rc<Graph>) -> mlua::Result<()> {
         let Some(owned) = graph.inner.borrow_mut().doomed.pop_front() else {
             return first.map_or(Ok(()), Err);
         };
-        let out = match owned {
-            Owned::Node(node) => destroy_node(lua, graph, node),
-            Owned::Scope(scope) => destroy_scope(lua, graph, scope),
-            _ => Ok(()),
-        };
-        if let Err(err) = out {
+        if let Err(err) = destroy(lua, graph, owned) {
             keep(lua, &mut first, err);
         }
     }
@@ -819,11 +813,7 @@ fn retire(lua: &Lua, graph: &Rc<Graph>, what: Owned) -> mlua::Result<()> {
             return Ok(());
         }
     }
-    match what {
-        Owned::Node(node) => destroy_node(lua, graph, node),
-        Owned::Scope(scope) => destroy_scope(lua, graph, scope),
-        _ => Ok(()),
-    }
+    destroy(lua, graph, what)
 }
 
 /// Brings a node up to date: checks its dependencies, and runs it again
@@ -1302,20 +1292,25 @@ fn destroy_node(lua: &Lua, graph: &Rc<Graph>, id: NodeId) -> mlua::Result<()> {
     destroy(lua, graph, Owned::Node(id))
 }
 
-/// Cleans a scope: everything it owns, newest first. Cleaning it again
-/// does nothing. The first error a cleanup raised, after all have run.
-fn destroy_scope(lua: &Lua, graph: &Rc<Graph>, id: ScopeId) -> mlua::Result<()> {
-    destroy(lua, graph, Owned::Scope(id))
-}
-
-/// Cleans `what` and everything under it, depth first in the order a
+/// Cleans `what` and everything under it (a scope's owned things newest
+/// first; cleaning it again does nothing), depth first in the order a
 /// recursive walk would take, but with a stack of its own: a deep chain
 /// of scopes must not overflow the native stack. The first error a
-/// cleanup raised, after all have run.
+/// cleanup raised, after all have run. Past the entry's deadline every
+/// cleanup would fail: what is left goes to the front of the queue, in
+/// order, for the next entry ([`clean`]).
 fn destroy(lua: &Lua, graph: &Rc<Graph>, what: Owned) -> mlua::Result<()> {
     let mut first = None;
     let mut stack = vec![what];
     while let Some(owned) = stack.pop() {
+        if Gate::tripped_on(lua) {
+            stack.push(owned);
+            let doomed = &mut graph.inner.borrow_mut().doomed;
+            for owned in stack {
+                doomed.push_front(owned);
+            }
+            break;
+        }
         let out = match owned {
             Owned::Node(id) => {
                 unlink_node(graph, id, &mut stack);

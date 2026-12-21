@@ -213,6 +213,57 @@ fn cleanups_a_run_left_in_an_overrun_run_at_the_next_entry() {
 }
 
 #[test]
+fn cleanups_left_by_an_overrun_in_a_destroy_run_at_the_next_entry() {
+    let mut vm = vm();
+    exec(
+        &mut vm,
+        r#"
+        spin = true
+        hits = 0
+        tick = h7.Root:Value(1)
+        s = h7.Root:Inner()
+        s:Cleanup(tick.Changed:Connect(function() hits += 1 end))
+        -- Newest first: this one overruns before the disconnect.
+        s:Cleanup(function() while spin do end end)
+        "#,
+    )
+    .unwrap();
+    let fault = exec(&mut vm, "s:Destroy()").unwrap_err();
+    assert!(matches!(fault, Fault::Timeout { .. }), "{fault:?}");
+    exec(&mut vm, "spin = false tick:Set(2)").unwrap();
+    assert!(vm.deliver().is_empty());
+    assert_eq!(eval::<i64>(&mut vm, "return hits"), 0);
+}
+
+#[test]
+fn cleanups_left_by_an_overrun_in_a_dropped_inner_scope_run_at_the_next_entry() {
+    let mut vm = vm();
+    exec(
+        &mut vm,
+        r#"
+        spin = false
+        hits = 0
+        tick = h7.Root:Value(1)
+        b = h7.Root:Computed(function(use, inner)
+            inner:Cleanup(tick.Changed:Connect(function() hits += 1 end))
+            -- Newest first: this one overruns before the disconnect.
+            inner:Cleanup(function() while spin do end end)
+            return use(tick)
+        end)
+        "#,
+    )
+    .unwrap();
+    // b runs again; cleaning its old inner scope overruns.
+    let fault = exec(&mut vm, "spin = true tick:Set(2)").unwrap_err();
+    assert!(matches!(fault, Fault::Timeout { .. }), "{fault:?}");
+    exec(&mut vm, "spin = false").unwrap();
+    assert!(vm.deliver().is_empty());
+    // Only the connection of b's new run is left.
+    assert_eq!(eval::<i64>(&mut vm, "return hits"), 1);
+    assert_eq!(eval::<i64>(&mut vm, "return b:Get()"), 2);
+}
+
+#[test]
 fn an_overrun_in_a_for_values_item_leaves_no_output_stale() {
     let mut vm = vm();
     exec(
