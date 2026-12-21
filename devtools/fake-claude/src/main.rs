@@ -4,7 +4,8 @@
 //! exits with the code in `fake-claude.exit` (default 0). Its `init` line
 //! reports the `--permission-mode` it was launched with, as `claude` does.
 //! On every launch, in every mode but `--help`, it first appends its pid and a newline
-//! to `fake-claude.pid` (if it can).
+//! to `fake-claude.pid` (if it can). With `ENABLE_TOOL_SEARCH` in its
+//! environment it writes the value to `fake-claude.tool-search`.
 //!
 //! `fake-claude.chaos.json` in the same folder can change the replay.
 //! For example, `{"exit_after_lines":7,"code":137}` exits with 137 after
@@ -34,6 +35,13 @@
 //! (milliseconds) it waits that long first, like a CLI that takes a moment
 //! to finish writing its chat.
 //!
+//! `--help` prints the flags it takes; with a `<its name>.help-exit` file
+//! next to its executable (such as `later-claude.help-exit`) it then exits
+//! with the code in that file, like a `claude` whose `--help` fails. With
+//! a `<its name>.no-mcp` file there it leaves `--mcp-config` out, like an
+//! older `claude`. With a `<its name>.help-delay` file (milliseconds) it
+//! waits that long before it answers, like a slow `claude`.
+//!
 //! With `fake-claude.stall` present it never reads stdin (like a hung
 //! `claude`), and exits after 30 seconds.
 //!
@@ -53,6 +61,11 @@
 //! answers, and with `FAKE_CLAUDE_HELP_FAILS=1` it prints its help and
 //! then exits with status 1. With `FAKE_CLAUDE_HELP_LOG=<file>` each
 //! `--help` adds a line to that file once it has answered.
+//!
+//! With `--mcp-config <file>` it reads the file as the real CLI does: one
+//! that is missing, or not JSON with an `mcpServers` object, exits 1 with
+//! the reason on stderr. A good one is copied, parsed, to
+//! `fake-claude.mcp-config.json`.
 //!
 //! With `--fork-session` its `init` line reports the `--resume` id plus
 //! `-fork` as the chat's id. `--resume-session-at` is refused as an unknown
@@ -142,6 +155,26 @@ impl Chaos {
         }
         if n == self.exit_after_lines {
             std::process::exit(i32::from(self.code));
+        }
+    }
+}
+
+/// Reads `--mcp-config`'s file, or exits 1 as the real CLI does.
+fn mcp_config(file: &str) {
+    let config = std::fs::read_to_string(file)
+        .map_err(|e| e.to_string())
+        .and_then(|text| serde_json::from_str::<Value>(&text).map_err(|e| e.to_string()))
+        .and_then(|config| match config.get("mcpServers") {
+            Some(Value::Object(_)) => Ok(config),
+            _ => Err("no mcpServers object".to_owned()),
+        });
+    match config {
+        Ok(config) => {
+            let _ = std::fs::write("fake-claude.mcp-config.json", config.to_string());
+        }
+        Err(e) => {
+            eprintln!("Error: invalid MCP configuration {file}: {e}");
+            std::process::exit(1);
         }
     }
 }
@@ -358,7 +391,21 @@ fn main() {
                 .and_then(|mut file| writeln!(file, "{name}"));
         }
         let at = forks_at();
+        let exe = std::env::current_exe().ok();
+        let no_mcp = exe
+            .as_ref()
+            .is_some_and(|exe| exe.with_extension("no-mcp").exists());
+        let delay = exe
+            .as_ref()
+            .and_then(|exe| std::fs::read_to_string(exe.with_extension("help-delay")).ok())
+            .and_then(|ms| ms.trim().parse().ok());
+        if let Some(ms) = delay {
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+        }
         println!("Usage: claude [options]\n  --resume <id>\n  --fork-session");
+        if !no_mcp {
+            println!("  --mcp-config <configs...>");
+        }
         if at {
             println!("  --resume-session-at <message id>");
         }
@@ -379,6 +426,13 @@ fn main() {
         if std::env::var_os("FAKE_CLAUDE_HELP_FAILS").is_some_and(|v| v == "1") {
             std::process::exit(1);
         }
+        let code = exe
+            .and_then(|exe| std::fs::read_to_string(exe.with_extension("help-exit")).ok())
+            .and_then(|code| code.trim().parse().ok());
+        if let Some(code) = code {
+            let _ = io::stdout().flush();
+            std::process::exit(code);
+        }
         return;
     }
     // Whole or not at all: a test reads it while this runs.
@@ -392,6 +446,18 @@ fn main() {
         .append(true)
         .open("fake-claude.pid")
         .and_then(|mut file| file.write_all(format!("{}\n", std::process::id()).as_bytes()));
+    if let Some(value) = std::env::var_os("ENABLE_TOOL_SEARCH") {
+        let _ = std::fs::write("fake-claude.tool-search", value.as_encoded_bytes());
+    }
+    if let Some(file) = std::env::args()
+        .skip(1)
+        .collect::<Vec<_>>()
+        .windows(2)
+        .find(|w| w[0] == "--mcp-config")
+        .map(|w| w[1].clone())
+    {
+        mcp_config(&file);
+    }
     let chaos = Chaos::load().unwrap_or_else(|e| fail("fake-claude.chaos.json", e));
 
     let log = OpenOptions::new()

@@ -57,6 +57,8 @@ pub struct Launch {
     /// Ask for subagents' text in the stream (`--forward-subagent-text`),
     /// when the CLI lists it.
     pub forward_subagent_text: bool,
+    /// H7's own MCP server, through its `--mcp-config` file.
+    pub mcp: Option<h7_backend::McpServer>,
 }
 
 impl Launch {
@@ -74,6 +76,7 @@ impl Launch {
             resume_at: None,
             hooks: false,
             forward_subagent_text: false,
+            mcp: None,
         }
     }
 
@@ -115,6 +118,7 @@ impl Launch {
         if self.forward_subagent_text {
             args.push("--forward-subagent-text".into());
         }
+        args.extend(crate::launch::mcp_args(self.mcp.as_ref()));
         // Claude refuses bypassPermissions unless it was launched allowing it.
         if self.permission_mode.as_deref() == Some("bypassPermissions") {
             args.push("--dangerously-skip-permissions".into());
@@ -261,6 +265,7 @@ impl Claude {
         let mut command = Command::new(&launch.program);
         command
             .args(launch.args())
+            .envs(crate::launch::mcp_env(launch.mcp.as_ref()))
             .current_dir(&launch.cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

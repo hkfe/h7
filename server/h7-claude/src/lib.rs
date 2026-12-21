@@ -6,6 +6,7 @@ use std::sync::OnceLock;
 mod backend;
 pub mod complete;
 pub mod json;
+pub mod launch;
 mod parse;
 mod process;
 mod wire;

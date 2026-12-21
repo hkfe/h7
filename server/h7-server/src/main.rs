@@ -10,6 +10,8 @@
 //! itself at every start.
 //! `h7-server plugin-test <dir> [--json]` runs one plugin's specs in
 //! temporary homes (see [`plugin_test`]).
+//! `h7-server mcp --thread <id>` is a stdio MCP server for one thread,
+//! started by a backend (see [`mcp`]).
 //! `h7-server plugin tools [--offline <dir>]` installs the Luau toolchain
 //! into `<home>/tools` (see [`toolchain`]).
 //! `h7-server plugin-migrate [--out <dir>] [dir]` rewrites a v1 plugin for
@@ -32,6 +34,7 @@ mod listener;
 mod lock;
 mod lock_timing;
 mod log;
+mod mcp;
 mod migrate;
 mod net;
 mod notify;
@@ -83,6 +86,8 @@ fn main() -> ExitCode {
         Some("config") => return config_command(&args[1..]),
         Some("plugin") => return plugin_command(&args[1..]),
         Some("debug") => return debug_cmd::command(&args[1..]),
+        // Started by a backend, for one thread: a stdio MCP server.
+        Some("mcp") => return mcp::command(&args[1..]),
         Some("--version" | "-V") => {
             // A testkit build says so: a release must never be one.
             let testkit = if h7_core::testkit::ON { "+testkit" } else { "" };
@@ -122,6 +127,10 @@ fn main() -> ExitCode {
         }
         Err(e) => return fail(format!("cannot lock {}: {e}", home.display())),
     };
+    // MCP config files a crashed server left: their tokens died with it.
+    if let Err(e) = mcp::config::clear(&mcp::config::dir(&home)) {
+        log::write(format!("cannot clear the old MCP config files: {e}"));
+    }
     // The server outlives the window that started it: it does not keep
     // that window's folder as its own (on Windows that folder could not be
     // deleted or renamed while the server runs).
