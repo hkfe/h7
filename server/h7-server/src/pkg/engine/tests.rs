@@ -407,7 +407,7 @@ fn update_takes_the_newest_allowed_and_keeps_explicit() {
 }
 
 #[test]
-fn a_hand_edited_or_own_folder_is_not_replaced() {
+fn a_hand_edited_or_own_folder_is_not_replaced_or_deleted() {
     let mut fake = Fake::new();
     fake.add("a", "1.0.0", Tier::Community, &[]);
     fake.add("mine", "1.0.0", Tier::Community, &[]);
@@ -420,6 +420,9 @@ fn a_hand_edited_or_own_folder_is_not_replaced() {
         fs::read_to_string(fake.folder("a").join("src/init.luau")).unwrap(),
         "-- edited"
     );
+    let err = fake.engine().remove("a", &Job::new("a")).unwrap_err();
+    assert!(err.contains("changed by hand"), "{err}");
+    assert!(fake.folder("a").exists());
     fs::create_dir_all(fake.folder("mine")).unwrap();
     let err = fake
         .engine()

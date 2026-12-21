@@ -180,6 +180,11 @@ impl Engine {
             if let Some(first) = needed_by.first() {
                 return Err(format!("{first} needs {name}; remove {first} first"));
             }
+            if folder.exists() && seed::hash_dir(&folder).ok().as_ref() != Some(&entry.hash) {
+                return Err(format!(
+                    "{name} was changed by hand since it was installed; H7 does not delete it"
+                ));
+            }
             job.step(Step::Installing);
             if folder.exists() {
                 let gone = self
