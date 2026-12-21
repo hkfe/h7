@@ -13,6 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (H7 0.5.0): the `src/` layout, a schema 3 manifest with `[services]`,
   and the calls that have a direct v2 form. The rest is marked
   `-- TODO(migrate): ...` and listed by file and line.
+- **`h7 plugin test` runs schema 3 plugins in a fake H7.** Specs get
+  `describe`, `it`, `beforeEach` and `expect` (with `.never` and
+  snapshots in `tests/snapshots/`), and `H7Test.new()`: a mock for each
+  declared service, a fake clock, and windows that render to text.
+  `--update` rewrites snapshots and `-k <pattern>` picks cases.
 
 ### Changed
 

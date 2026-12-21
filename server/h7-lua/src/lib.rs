@@ -53,6 +53,7 @@ mod consent;
 mod env;
 pub mod error;
 mod exports;
+pub mod harness;
 pub mod health;
 mod http;
 pub mod json;
