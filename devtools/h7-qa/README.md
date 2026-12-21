@@ -94,16 +94,21 @@ tap keeps only their size) and nulls (TOML has none).
 ## Isolation
 
 Each scenario and the default REPL get a temp folder holding the server's
-home (`H7_HOME`), Claude's folder (`CLAUDE_CONFIG_DIR`), its chat locks
-(`H7_LOCK_DIR`) and the work folder `$WORK`. `config.toml` sets `claude`
-to fake-claude. A scenario may not set `claude` or `discord` in its
-`config`, nor any of those variables in its `env`. The REPL ignores
-inherited `H7_HOME`.
+home (`H7_HOME`), Claude's folder (`CLAUDE_CONFIG_DIR`), Codex's home
+(`CODEX_HOME`), its chat locks (`H7_LOCK_DIR`) and the work folder
+`$WORK`. `config.toml` sets `claude`, and `backends.codex.program`, to
+fake-claude (Codex runs its `app-server` mode). A scenario may not set
+`claude` or `discord` in its `config`, nor a `program` or `command` of
+any `[backends.<id>]`, nor enable a backend other than `claude` and
+`codex` (none has a fake), nor any of those variables in its `env`.
+`[backends.codex] enabled = true` with `default_backend = "codex"` runs
+a scenario's threads on Codex. The REPL ignores inherited `H7_HOME`.
 
 `repl --home DIR` attaches to the server already listening for that
 home and leaves it running. It never starts one there, refuses `~/.h7`,
 and refuses a home whose `config.toml` does not set `claude` to
-fake-claude. `$WORK` is then `DIR/qa-work`, kept with the home. The
+fake-claude, enables Codex without `program` set to fake-claude, or
+enables any other backend. `$WORK` is then `DIR/qa-work`, kept with the home. The
 `hello_ok` line it prints has the reply's protocol, server version and
 epoch (not its id or proof).
 
@@ -124,7 +129,7 @@ protocol = 6                 # the only protocol its hello speaks (default: this
 [scripts]                    # plugin files for <home>/scripts (name.luau, or name/file in a plugin folder)
 "hi.luau" = 'h7.command("hi", "Say hi", function(args, ctx) ctx.notify("hi") end)'
 
-[config]                     # more of config.toml (not claude or discord)
+[config]                     # more of config.toml (not claude, discord or a backend's program)
 [env]                        # more environment for the server
 H7_PLUGIN_BUDGET_MS = "2000"
 

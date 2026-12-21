@@ -6,6 +6,7 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, Weak};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -88,6 +89,8 @@ pub struct Peer {
     outgoing: Arc<Mutex<Option<SyncSender<Value>>>>,
     /// Taken when the reader stops or the writer fails.
     pending: Arc<Mutex<Option<Pending>>>,
+    /// When the writer began the message it is writing now, if any.
+    writing: Arc<Mutex<Option<Instant>>>,
 }
 
 /// Workers keep pending replies alive without keeping the writer open.
@@ -95,6 +98,7 @@ pub struct Peer {
 struct WeakPeer {
     outgoing: Weak<Mutex<Option<SyncSender<Value>>>>,
     pending: Arc<Mutex<Option<Pending>>>,
+    writing: Arc<Mutex<Option<Instant>>>,
 }
 
 impl WeakPeer {
@@ -102,6 +106,7 @@ impl WeakPeer {
         Some(Peer {
             outgoing: self.outgoing.upgrade()?,
             pending: Arc::clone(&self.pending),
+            writing: Arc::clone(&self.writing),
         })
     }
 
@@ -138,10 +143,12 @@ impl Peer {
         let peer = Self {
             outgoing: Arc::new(Mutex::new(Some(outgoing))),
             pending: Arc::new(Mutex::new(Some(Pending::default()))),
+            writing: Arc::new(Mutex::new(None)),
         };
         let read_peer = WeakPeer {
             outgoing: Arc::downgrade(&peer.outgoing),
             pending: Arc::clone(&peer.pending),
+            writing: Arc::clone(&peer.writing),
         };
         let write_peer = read_peer.clone();
         thread::spawn(move || write_messages(writer, queue, options.omit_version, &write_peer));
@@ -199,6 +206,16 @@ impl Peer {
         *self.outgoing.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
+    /// How long the writer has been waiting for the agent to take the
+    /// message it is writing, or `None` while it is idle. An agent that
+    /// stopped reading its input leaves this growing once its pipe is full.
+    pub fn writing_for(&self) -> Option<Duration> {
+        self.writing
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .map(|since| since.elapsed())
+    }
+
     fn send(&self, message: Value) -> io::Result<()> {
         let closed = || io::Error::new(io::ErrorKind::BrokenPipe, "writer closed");
         let outgoing = self.outgoing.lock().unwrap_or_else(|e| e.into_inner());
@@ -234,7 +251,11 @@ fn write_messages(
         }
         let mut line = message.to_string();
         line.push('\n');
-        if writer.write_all(line.as_bytes()).is_err() || writer.flush().is_err() {
+        let writing = |since| *peer.writing.lock().unwrap_or_else(|e| e.into_inner()) = since;
+        writing(Some(Instant::now()));
+        let written = writer.write_all(line.as_bytes()).is_ok() && writer.flush().is_ok();
+        writing(None);
+        if !written {
             peer.disconnect();
             return;
         }
@@ -732,5 +753,38 @@ mod tests {
         let pending = peer.pending.lock().unwrap();
         assert!(pending.as_ref().unwrap().replies.is_empty());
         drop(resume);
+    }
+
+    #[test]
+    fn writing_for_measures_only_a_write_in_progress() {
+        let (reader, _input) = pipe();
+        let (started, writing) = mpsc::channel();
+        let (resume, release) = mpsc::channel();
+        let (peer, _) = Peer::start(
+            reader,
+            StalledWriter { started, release },
+            Options::default(),
+        );
+        assert_eq!(peer.writing_for(), None);
+        peer.notify("stuck", Value::Null).unwrap();
+        receive(&writing);
+        thread::sleep(Duration::from_millis(50));
+        assert!(peer.writing_for().unwrap() >= Duration::from_millis(50));
+        // The write fails once released, and the writer is idle again.
+        drop(resume);
+        idle(&peer);
+
+        let (peer, _, _input, written) = start(Options::default());
+        peer.notify("quick", Value::Null).unwrap();
+        receive(&written);
+        idle(&peer);
+    }
+
+    fn idle(peer: &Peer) {
+        let since = Instant::now();
+        while peer.writing_for().is_some() {
+            assert!(since.elapsed() < WAIT, "the writer never went idle");
+            thread::sleep(Duration::from_millis(5));
+        }
     }
 }

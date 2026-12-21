@@ -20,7 +20,10 @@
 //! background (and if that ended). The chat itself is in Claude's files; a dormant thread
 //! reads it when a window opens it or a message comes, and its `claude`
 //! starts with `--resume`. Only a thread closed with `session.close` is
-//! forgotten (or one dropped before it ever had a chat).
+//! forgotten (or one dropped before it ever had a chat). A closed thread
+//! of a backend whose chats only H7 keeps (Codex) is moved to
+//! `closed-threads.json` instead, with its transcript snapshot, so it is
+//! still listed and can be reopened by its chat id.
 
 use std::fs;
 use std::io::{self, Write};
@@ -35,6 +38,14 @@ use crate::log;
 
 /// The file, in the H7 home.
 pub const FILE: &str = "threads.json";
+
+/// Closed threads of backends whose chats only H7 keeps (Codex): listed
+/// in `chats.list` and reopened by chat id. A file of its own, so older
+/// servers, which read only [`FILE`] and `backend-threads.json`, ignore it.
+pub const CLOSED: &str = "closed-threads.json";
+
+/// The most closed threads kept in [`CLOSED`]: the oldest go first.
+pub const MAX_CLOSED: usize = 200;
 
 /// One thread to hold again.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -180,24 +191,8 @@ pub fn read(home: &Path) -> io::Result<Held> {
             .map(std::sync::Arc::new)
             .collect();
         if let Some(name) = &thread.transcript_file {
-            let loaded = (|| {
-                if !name.starts_with("transcript-")
-                    || !name.ends_with(".json")
-                    || name.contains('/')
-                    || name.contains('\\')
-                {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "invalid transcript filename",
-                    ));
-                }
-                serde_json::from_slice::<Vec<h7_protocol::Event>>(&fs::read(home.join(name))?)
-                    .map_err(io::Error::other)
-            })();
-            match loaded {
-                Ok(events) => {
-                    thread.transcript = events.into_iter().map(std::sync::Arc::new).collect()
-                }
+            match load_transcript(home, name) {
+                Ok(events) => thread.transcript = events,
                 Err(error) => {
                     thread.recovery_error =
                         Some(format!("cannot recover transcript {name}: {error}"))
@@ -206,6 +201,76 @@ pub fn read(home: &Path) -> io::Result<Held> {
         }
     }
     Ok(held)
+}
+
+/// The transcript snapshot `name` in `home`: an error for a name that is
+/// not one [`write`] gives, or a file that cannot be read or parsed.
+pub fn load_transcript(
+    home: &Path,
+    name: &str,
+) -> io::Result<Vec<std::sync::Arc<h7_protocol::Event>>> {
+    if !name.starts_with("transcript-")
+        || !name.ends_with(".json")
+        || name.contains('/')
+        || name.contains('\\')
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid transcript filename",
+        ));
+    }
+    let events = serde_json::from_slice::<Vec<h7_protocol::Event>>(&fs::read(home.join(name))?)
+        .map_err(io::Error::other)?;
+    Ok(events.into_iter().map(std::sync::Arc::new).collect())
+}
+
+/// The closed threads kept in [`CLOSED`], without their transcripts (each
+/// names its snapshot; see [`load_transcript`]). None if the file is
+/// missing; one that does not parse is copied to `closed-threads.json.bad`
+/// (logged) and holds nothing, and an entry that does not parse is skipped.
+pub fn read_closed(home: &Path) -> Vec<Kept> {
+    #[derive(Deserialize)]
+    struct Closed {
+        #[serde(default)]
+        threads: Vec<serde_json::Value>,
+    }
+    let path = home.join(CLOSED);
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Vec::new(),
+        Err(e) => {
+            log::write(format!(
+                "cannot read {CLOSED}: {e}: no closed thread is listed"
+            ));
+            return Vec::new();
+        }
+    };
+    let closed = match serde_json::from_str::<Closed>(&text) {
+        Ok(closed) => closed,
+        Err(e) => {
+            let bad = home.join(format!("{CLOSED}.bad"));
+            let _ = fs::write(&bad, &text);
+            log::write(format!(
+                "{CLOSED} does not parse ({e}): no closed thread is listed; a copy is in {}",
+                bad.display()
+            ));
+            return Vec::new();
+        }
+    };
+    (closed.threads.into_iter())
+        .filter_map(|thread| match serde_json::from_value::<Kept>(thread) {
+            Ok(mut kept) => {
+                kept.rules.retain(Rule::is_valid);
+                kept.transcript = Vec::new();
+                kept.legacy_transcript = Vec::new();
+                Some(kept)
+            }
+            Err(e) => {
+                log::write(format!("{CLOSED}: a thread is skipped: {e}"));
+                None
+            }
+        })
+        .collect()
 }
 
 fn read_file(home: &Path, filename: &str) -> io::Result<Held> {
@@ -372,43 +437,93 @@ pub fn start(home: &Path) -> io::Result<Held> {
 /// Writes `threads` as the ones to hold again: whole, to a temporary file
 /// of this server's own, flushed to disk, then renamed over the last list,
 /// so a crash or a power loss midway leaves one list or the other.
+///
+/// The closed threads in [`CLOSED`] are kept as they are (see
+/// [`write_with_closed`]).
 pub fn write(home: &Path, epoch: u64, threads: &[Kept]) -> io::Result<()> {
+    write_with_closed(home, epoch, threads, &read_closed(home)).map(|_| ())
+}
+
+/// The transcript snapshot of `events`, named by its content: written if
+/// no such file is there yet. Its name.
+fn write_snapshot(
+    home: &Path,
+    events: &[std::sync::Arc<h7_protocol::Event>],
+) -> io::Result<String> {
+    // Shared references were captured under the hub lock. All text
+    // assembly, serialization and disk I/O happen here.
+    let mut events = events.to_vec();
+    crate::hub::settle_deltas(
+        &mut events,
+        &h7_protocol::Event::Ended {
+            reason: "checkpoint".into(),
+        },
+    );
+    let events: Vec<_> = events.iter().map(|event| event.as_ref()).collect();
+    let bytes = serde_json::to_vec(&events).map_err(io::Error::other)?;
+    use sha2::{Digest, Sha256};
+    // Immutable snapshots keep the previous metadata recoverable if the
+    // new metadata cannot be committed.
+    let name = format!("transcript-{:x}.json", Sha256::digest(&bytes));
+    if !home.join(&name).try_exists()? {
+        write_synced(home, &name, &bytes)?;
+    }
+    Ok(name)
+}
+
+/// [`write`], with `closed` as the closed threads to keep in [`CLOSED`]: a
+/// closed thread that still carries its transcript has it written as a
+/// snapshot first. The closed threads as written: each names its snapshot
+/// and carries no transcript, so the next write does not write it again.
+/// A snapshot a closed thread names is never removed.
+pub fn write_with_closed(
+    home: &Path,
+    epoch: u64,
+    threads: &[Kept],
+    closed: &[Kept],
+) -> io::Result<Vec<Kept>> {
     h7_core::testkit::fault("kept.write")?;
     let mut claude = Vec::new();
     let mut other = Vec::new();
     for saved in threads {
         let mut thread = saved.clone();
+        // Claude's go where older servers, which know only Claude, read.
         if thread.backend == h7_core::backends::DEFAULT {
             claude.push(thread);
         } else {
-            if thread.recovery_error.is_none() {
-                // Shared references were captured under the hub lock. All
-                // text assembly, serialization and disk I/O happen here.
-                let mut events = thread.transcript.clone();
-                crate::hub::settle_deltas(
-                    &mut events,
-                    &h7_protocol::Event::Ended {
-                        reason: "checkpoint".into(),
-                    },
-                );
-                let events: Vec<_> = events.iter().map(|event| event.as_ref()).collect();
-                let bytes = serde_json::to_vec(&events).map_err(io::Error::other)?;
-                use sha2::{Digest, Sha256};
-                // Immutable snapshots keep the previous metadata recoverable
-                // if the new metadata cannot be committed.
-                let name = format!("transcript-{:x}.json", Sha256::digest(&bytes));
-                if !home.join(&name).try_exists()? {
-                    write_synced(home, &name, &bytes)?;
-                }
-                thread.transcript_file = Some(name);
+            // Only a thread whose chat H7 cannot read back carries a
+            // transcript of H7's own (see `kept_of`).
+            let own = thread.transcript_file.is_some() || !thread.transcript.is_empty();
+            if own && thread.recovery_error.is_none() {
+                thread.transcript_file = Some(write_snapshot(home, &thread.transcript)?);
             }
             other.push(thread);
         }
     }
-    let referenced: std::collections::BTreeSet<_> = other
-        .iter()
+    // A closed thread's snapshot is written once: it carries no transcript
+    // after that, only the snapshot's name.
+    let mut written_closed = Vec::with_capacity(closed.len());
+    for thread in closed {
+        let mut thread = thread.clone();
+        if !thread.transcript.is_empty() {
+            thread.transcript_file = Some(write_snapshot(home, &thread.transcript)?);
+            thread.transcript = Vec::new();
+        }
+        written_closed.push(thread);
+    }
+    let referenced: std::collections::BTreeSet<_> = (other.iter().chain(&written_closed))
         .filter_map(|thread| thread.transcript_file.clone())
         .collect();
+    // Written first: the snapshots it names are never removed before it
+    // is on disk. No file for a home that never closed such a thread.
+    if !written_closed.is_empty() || !missing(&home.join(CLOSED))? {
+        let index = serde_json::json!({"threads":written_closed});
+        write_synced(
+            home,
+            CLOSED,
+            &serde_json::to_vec_pretty(&index).map_err(io::Error::other)?,
+        )?;
+    }
     let legacy = serde_json::json!({"epoch":epoch, "threads":claude});
     let modern = serde_json::json!({"epoch":epoch, "threads":other});
     write_synced(
@@ -442,7 +557,7 @@ pub fn write(home: &Path, epoch: u64, threads: &[Kept]) -> io::Result<()> {
     if let Ok(dir) = fs::File::open(home) {
         let _ = dir.sync_all();
     }
-    Ok(())
+    Ok(written_closed)
 }
 
 /// Replaces a file with a new private one, synced before renaming it.
@@ -592,6 +707,82 @@ mod tests {
         let modern = fs::read_to_string(home.path().join("backend-threads.json")).unwrap();
         assert!(!modern.contains("saved response"));
         assert!(modern.contains(held.threads[0].transcript_file.as_ref().unwrap()));
+    }
+
+    // A backend whose chats H7 reads back (as Claude's) keeps no
+    // transcript of H7's own, whatever its id.
+    #[test]
+    fn a_thread_without_an_h7_transcript_writes_no_snapshot() {
+        let home = tempfile::tempdir().unwrap();
+        let thread: Kept = serde_json::from_value(serde_json::json!({
+            "id":"s3-1", "chat_id":"readable", "cwd":"/work", "backend":"other"
+        }))
+        .unwrap();
+        write(home.path(), 3, &[thread]).unwrap();
+        let snapshots = fs::read_dir(home.path())
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("transcript-"))
+            .count();
+        assert_eq!(snapshots, 0);
+        let held = read(home.path()).unwrap();
+        assert_eq!(held.threads.len(), 1);
+        assert_eq!(held.threads[0].backend, "other");
+        assert_eq!(held.threads[0].transcript_file, None);
+        assert_eq!(held.threads[0].recovery_error, None);
+    }
+
+    // A closed thread's snapshot is written once, named in its own file,
+    // and outlives every later write of the held threads.
+    #[test]
+    fn closed_threads_keep_their_snapshot_across_writes() {
+        let home = tempfile::tempdir().unwrap();
+        let mut closed: Kept = serde_json::from_value(serde_json::json!({
+            "id":"s3-1", "chat_id":"codex-id", "cwd":"/work", "backend":"codex",
+            "title":"closed one", "since_ms":5
+        }))
+        .unwrap();
+        closed
+            .transcript
+            .push(std::sync::Arc::new(h7_protocol::Event::Text {
+                text: "kept after close".into(),
+            }));
+        let written = write_with_closed(home.path(), 3, &[], &[closed]).unwrap();
+        assert!(written[0].transcript.is_empty());
+        let name = written[0].transcript_file.clone().unwrap();
+        // The held threads' files know nothing of it.
+        for file in [FILE, "backend-threads.json"] {
+            let text = fs::read_to_string(home.path().join(file)).unwrap();
+            assert!(!text.contains("codex-id"), "{file}: {text}");
+        }
+        // Writes of the held threads alone (a start, say) keep it.
+        write(home.path(), 4, &[]).unwrap();
+        let again = write_with_closed(home.path(), 4, &[], &read_closed(home.path())).unwrap();
+        assert_eq!(again, written);
+        let back = read_closed(home.path());
+        assert_eq!(back.len(), 1);
+        assert_eq!(back[0].chat_id, "codex-id");
+        assert_eq!(back[0].title.as_deref(), Some("closed one"));
+        assert_eq!(back[0].since_ms, Some(5));
+        let events = load_transcript(home.path(), &name).unwrap();
+        assert!(
+            matches!(events[0].as_ref(), h7_protocol::Event::Text { text } if text == "kept after close")
+        );
+        // Once it leaves the list, its snapshot goes.
+        write_with_closed(home.path(), 4, &[], &[]).unwrap();
+        assert!(!home.path().join(&name).exists());
+        assert!(read_closed(home.path()).is_empty());
+    }
+
+    // No closed thread, no file: a home that never closed one is as before.
+    #[test]
+    fn no_closed_index_is_written_without_a_closed_thread() {
+        let home = tempfile::tempdir().unwrap();
+        write(home.path(), 1, &[]).unwrap();
+        assert!(!home.path().join(CLOSED).exists());
+        fs::write(home.path().join(CLOSED), "{not json").unwrap();
+        assert!(read_closed(home.path()).is_empty());
+        assert!(home.path().join(format!("{CLOSED}.bad")).exists());
     }
 
     #[test]

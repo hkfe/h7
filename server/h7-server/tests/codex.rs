@@ -23,6 +23,20 @@ fn configure(server: &Server, selected: &str, enabled: bool) {
     )).unwrap();
 }
 
+/// Turns the autotitle plugin off and restarts `server`: its model call
+/// after a first exchange runs Claude and renames the chat, at a time of
+/// its own.
+fn without_autotitle(server: &mut Server) {
+    let config = server.home.join("config.toml");
+    let text = fs::read_to_string(&config).unwrap();
+    fs::write(
+        &config,
+        format!("{text}[plugins]\ndisabled = [\"autotitle\"]\n"),
+    )
+    .unwrap();
+    server.restart();
+}
+
 async fn open(client: &mut Client, cwd: &Path) -> Value {
     client
         .request(json!({"type":"session.open", "cwd":cwd}))
@@ -205,33 +219,49 @@ async fn codex_streams_reconnects_sleeps_and_resumes_after_restart() {
 }
 
 #[tokio::test]
-async fn disabled_and_unknown_backends_fail_without_starting_a_cli() {
+async fn a_default_backend_that_cannot_start_opens_claude_with_a_notice() {
     let server = Server::start();
     let dir = server.folder("codex", "text.jsonl");
     let mut client = server.client().await;
-    for (backend, enabled) in [("codex", false), ("typo", true)] {
+    for (backend, enabled, why) in [
+        ("codex", false, "set enabled = true under [backends.codex]"),
+        ("typo", true, "\"typo\" is not a backend H7 knows"),
+    ] {
         configure(&server, backend, enabled);
-        let error = client
-            .request(json!({"type":"session.open", "cwd":dir}))
-            .await
-            .unwrap_err();
-        assert_eq!(error["code"], "bad_request");
-        let message = error["message"].as_str().unwrap();
-        if backend == "typo" {
-            assert!(message.contains("Unknown default_backend 'typo'"));
-        } else {
-            assert!(message.contains("disabled or misconfigured"));
-            assert!(message.contains("[backends.codex]"));
-        }
+        let opened = open(&mut client, &dir).await;
+        let notice = (opened["transcript"].as_array().unwrap().iter())
+            .find(|e| e["kind"] == "notice")
+            .unwrap_or_else(|| panic!("no notice: {opened}"));
+        assert_eq!(notice["level"], "warn");
+        let text = notice["text"].as_str().unwrap();
+        assert!(text.contains(why), "{text}");
+        assert!(text.contains("new threads use Claude Code"), "{text}");
+        let log = fs::read_to_string(server.home.join("server.log")).unwrap();
+        assert_eq!(log.matches(why).count(), 1, "{log}");
     }
+    // A broken [backends.codex] table leaves Claude working too.
+    let config = server.home.join("config.toml");
+    let text = fs::read_to_string(&config).unwrap();
+    fs::write(
+        &config,
+        text.replace("default_backend = \"typo\"", "default_backend = \"codex\"")
+            .replace("enabled = true", "enabled = true\nmodel = \"gpt-5\""),
+    )
+    .unwrap();
+    let opened = open(&mut client, &dir).await;
+    let id = opened["session"]["session_id"].clone();
+    let events = send(&mut client, &id, "hello").await;
+    assert!(events.iter().any(|e| e["kind"] == "turn_ended"));
     assert!(!dir.join("fake-codex.log").exists());
-    assert!(!dir.join("fake-claude.log").exists());
+    assert!(dir.join("fake-claude.log").exists());
 }
 
 #[tokio::test]
 async fn a_codex_fork_is_rejected_without_creating_a_claude_session() {
-    let server = Server::start();
+    let mut server = Server::start();
     configure(&server, "codex", true);
+    // Autotitle's model call runs Claude after the first exchange.
+    without_autotitle(&mut server);
     let dir = server.folder("codex", "text.jsonl");
     let scripts = server.home.join("scripts");
     fs::create_dir_all(&scripts).unwrap();
@@ -311,6 +341,57 @@ async fn codex_approvals_use_the_existing_session_api() {
     );
 }
 
+fn logged(dir: &Path, method: &str) -> Vec<Value> {
+    fs::read_to_string(dir.join("fake-codex.log"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|message| message["method"] == method)
+        .collect()
+}
+
+// Codex's sandbox enforces the mode: default is read-only, so every write
+// goes through an approval, and only acceptEdits writes in the workspace.
+#[tokio::test]
+async fn codex_default_mode_asks_before_writing_and_auto_is_refused() {
+    let server = Server::start();
+    configure(&server, "codex", true);
+    let dir = server.folder("codex", "text.jsonl");
+    let mut client = server.client().await;
+    let opened = open(&mut client, &dir).await;
+    let id = opened["session"]["session_id"].clone();
+    client
+        .request(json!({"type":"session.send", "session_id":id, "text":"approve"}))
+        .await
+        .unwrap();
+    let events = client.events_until("approval_needed").await;
+    let approval = &events.last().unwrap()["event"];
+    let start = &logged(&dir, "thread/start")[0];
+    assert_eq!(start["params"]["approvalPolicy"], "on-request");
+    assert_eq!(start["params"]["sandbox"], "read-only");
+    client
+        .request(json!({"type":"session.approve", "session_id":id,
+        "request_id":approval["request_id"], "decision":"deny"}))
+        .await
+        .unwrap();
+    client.events_until("turn_ended").await;
+
+    let error = client
+        .request(json!({"type":"session.set_mode","session_id":id,"mode":"auto"}))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("auto"), "{error}");
+    client
+        .request(json!({"type":"session.set_mode","session_id":id,"mode":"acceptEdits"}))
+        .await
+        .unwrap();
+    send(&mut client, &id, "edit").await;
+    let turns = logged(&dir, "turn/start");
+    let turn = &turns.last().unwrap()["params"];
+    assert_eq!(turn["approvalPolicy"], "on-request");
+    assert_eq!(turn["sandboxPolicy"]["type"], "workspaceWrite");
+}
+
 #[tokio::test]
 async fn codex_works_with_claude_missing_even_when_a_plugin_requests_a_model() {
     let mut server = Server::start();
@@ -358,16 +439,101 @@ async fn codex_works_with_claude_missing_even_when_a_plugin_requests_a_model() {
             .await
             .unwrap();
         if message["type"] == "ui" && message["piece"]["kind"] == "notice" {
-            assert!(
-                message["piece"]["text"]
-                    .as_str()
-                    .unwrap()
-                    .contains("unavailable for this backend")
-            );
+            // The call goes to Claude, which cannot start: it says so.
+            let text = message["piece"]["text"].as_str().unwrap();
+            assert!(text.contains("could not start"), "{text}");
+            assert!(text.contains("missing-claude"), "{text}");
             break;
         }
     }
     assert!(!dir.join("fake-claude.log").exists());
+}
+
+// A plugin's model call (autotitle's, say) about a Codex thread runs
+// through Claude, which needs nothing of the thread.
+#[tokio::test]
+async fn a_plugin_model_call_on_a_codex_thread_asks_claude() {
+    let mut server = Server::start();
+    configure(&server, "codex", true);
+    let config = server.home.join("config.toml");
+    let mut text = fs::read_to_string(&config).unwrap();
+    text.push_str("[plugins.allowed]\nmodel-check = ['model']\n");
+    fs::write(&config, text).unwrap();
+    let scripts = server.home.join("scripts");
+    fs::create_dir_all(&scripts).unwrap();
+    fs::write(scripts.join("model-check.luau"), "--! permissions: model\nh7.command('model-check', '', function(_, ctx) h7.complete({model='haiku', prompt='title', max_tokens=10}, function(answer) ctx.notify(answer.text or ('no: ' .. answer.error)) end) end)").unwrap();
+    let dir = server.folder("codex-titled", "text.jsonl");
+    fs::write(
+        dir.join("fake-claude.control.json"),
+        r#"{"complete":"A Codex title"}"#,
+    )
+    .unwrap();
+    server.restart();
+    let mut client = server.client().await;
+    let opened = open(&mut client, &dir).await;
+    let id = opened["session"]["session_id"].clone();
+    let events = send(&mut client, &id, "hello").await;
+    assert!(has_text(&json!(events), "Codex echo: hello"));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let result = client
+            .request(json!({"type":"command.run", "cwd":dir, "session_id":id,
+            "name":"model-check", "args":""}))
+            .await
+            .unwrap();
+        if result["handled"] == true {
+            break;
+        }
+        assert!(Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    loop {
+        let message = client
+            .next_within(deadline.saturating_duration_since(Instant::now()))
+            .await
+            .unwrap();
+        if message["type"] == "ui" && message["piece"]["kind"] == "notice" {
+            assert_eq!(message["piece"]["text"], "A Codex title");
+            break;
+        }
+    }
+    // Claude answered, headless; Codex saw only the thread's own turn.
+    let log = fs::read_to_string(dir.join("fake-claude.log")).unwrap();
+    assert!(log.contains(r#""prompt":"title""#), "{log}");
+    let codex = fs::read_to_string(dir.join("fake-codex.log")).unwrap();
+    assert!(!codex.contains(r#""text":"title""#), "{codex}");
+}
+
+// A backend that cannot resume a chat (an ACP agent) is never held again
+// across a restart: its next process could not continue the chat.
+#[tokio::test]
+async fn a_thread_on_a_backend_that_cannot_resume_is_not_held_again() {
+    let mut server = Server::start();
+    let dir = server.folder("stub", "text.jsonl");
+    let config = server.home.join("config.toml");
+    let mut text = fs::read_to_string(&config).unwrap();
+    text.push_str("[backends.stub]\nkind = 'acp'\ncommand = ['stub-agent']\nenabled = true\n");
+    fs::write(&config, text).unwrap();
+    let metadata = server.home.join("backend-threads.json");
+    let records = json!({"epoch":20, "threads":[
+        {"id":"s20-1", "backend":"stub", "chat_id":"stub-chat", "cwd":dir},
+        {"id":"s20-2", "backend":"future", "chat_id":"future", "cwd":dir}
+    ]});
+    fs::write(&metadata, serde_json::to_vec(&records).unwrap()).unwrap();
+    server.restart();
+    let mut client = server.client().await;
+    let listed = client
+        .request(json!({"type":"sessions.list"}))
+        .await
+        .unwrap();
+    assert!(!listed.to_string().contains("stub-chat"), "{listed}");
+    client.request(json!({"type":"server.stop"})).await.unwrap();
+    assert!(server.wait_exit().success());
+    let saved: Value = serde_json::from_slice(&fs::read(&metadata).unwrap()).unwrap();
+    let threads = saved["threads"].as_array().unwrap();
+    assert!(!threads.iter().any(|t| t["backend"] == "stub"), "{saved}");
+    // One whose backend is unknown is kept as it was.
+    assert!(threads.iter().any(|t| t["backend"] == "future"), "{saved}");
 }
 
 #[tokio::test]
@@ -404,4 +570,636 @@ async fn unknown_backend_and_damaged_history_survive_repeated_restarts() {
                 .any(|t| t["transcript_file"] == "transcript-missing.json")
         );
     }
+}
+
+fn declaration(caps: &[&str]) -> Value {
+    json!({"kind":"qa","name":"h7-qa","version":"0.3.0","caps":caps,
+           "instance":"0123456789abcdef"})
+}
+
+#[tokio::test]
+async fn a_disabled_codex_is_forbidden_and_named_not_a_claude_failure() {
+    let server = Server::start();
+    configure(&server, "codex", true);
+    let dir = server.folder("codex", "text.jsonl");
+    let mut old = server.client().await;
+    let mut v2 = Client::connect(&server.endpoint).await;
+    v2.hello_v7(declaration(&["errors.v2"])).await.unwrap();
+    let opened = open(&mut old, &dir).await;
+    let id = opened["session"]["session_id"].clone();
+    configure(&server, "claude", false);
+    let send = json!({"type":"session.send", "session_id":id, "text":"disabled"});
+    // A window from before `errors.v2` gets the code it knows for forbidden.
+    let error = old.request(send.clone()).await.unwrap_err();
+    assert_eq!(error["code"], "bad_request", "{error}");
+    let message = error["message"].as_str().unwrap();
+    assert!(message.starts_with("codex: "), "{error}");
+    assert!(message.contains("enabled = true"), "{error}");
+    let error = v2.request(send).await.unwrap_err();
+    assert_eq!(error["code"], "forbidden", "{error}");
+    assert!(!dir.join("fake-codex.log").exists());
+}
+
+#[tokio::test]
+async fn an_edited_codex_approval_is_a_bad_request_and_stays_open() {
+    let server = Server::start();
+    configure(&server, "codex", true);
+    let dir = server.folder("codex", "text.jsonl");
+    let mut client = server.client().await;
+    let opened = open(&mut client, &dir).await;
+    let id = opened["session"]["session_id"].clone();
+    client
+        .request(json!({"type":"session.send", "session_id":id, "text":"approve"}))
+        .await
+        .unwrap();
+    let events = client.events_until("approval_needed").await;
+    let request_id = events.last().unwrap()["event"]["request_id"].clone();
+    let error = client
+        .request(json!({"type":"session.approve", "session_id":id,
+        "request_id":request_id, "decision":"allow", "input":{"command":"rm -rf /"}}))
+        .await
+        .unwrap_err();
+    assert_eq!(error["code"], "bad_request", "{error}");
+    assert_eq!(
+        error["message"], "codex: Codex CLI cannot run a call with changed input",
+        "{error}"
+    );
+    // Still open: allowed as it was asked, it runs.
+    client
+        .request(json!({"type":"session.approve", "session_id":id,
+        "request_id":request_id, "decision":"allow"}))
+        .await
+        .unwrap();
+    let events = client.events_until("turn_ended").await;
+    assert!(
+        events
+            .iter()
+            .any(|m| m["event"]["kind"] == "text" && m["event"]["text"] == "Approval answered")
+    );
+}
+
+#[tokio::test]
+async fn a_missing_codex_program_is_a_named_cli_failure_not_a_missing_session() {
+    let server = Server::start();
+    let config = server.home.join("config.toml");
+    let claude = fs::read_to_string(&config)
+        .unwrap()
+        .lines()
+        .find(|line| line.starts_with("claude ="))
+        .unwrap()
+        .to_string();
+    let missing = server.temp.path().join("missing-codex");
+    let missing = missing.to_string_lossy().replace('\\', "\\\\");
+    fs::write(
+        &config,
+        format!(
+            "{claude}\ndefault_backend = \"codex\"\n[backends.codex]\nenabled = true\nprogram = \"{missing}\"\n"
+        ),
+    )
+    .unwrap();
+    let dir = server.folder("codex", "text.jsonl");
+    let mut client = server.client().await;
+    let opened = open(&mut client, &dir).await;
+    let id = opened["session"]["session_id"].clone();
+    let error = client
+        .request(json!({"type":"session.send", "session_id":id, "text":"hi"}))
+        .await
+        .unwrap_err();
+    assert_eq!(error["code"], "claude_failed", "{error}");
+    let message = error["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("codex: Could not start Codex"),
+        "{error}"
+    );
+    // The session is still there to send to once Codex is installed.
+    let listed = client
+        .request(json!({"type":"sessions.list"}))
+        .await
+        .unwrap();
+    assert_eq!(listed["sessions"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_missing_claude_program_stays_an_unprefixed_claude_failure() {
+    // Claude is the default backend: its errors keep their old wording.
+    let mut server = Server::start();
+    let config = server.home.join("config.toml");
+    let before = fs::read_to_string(&config).unwrap();
+    let missing = server
+        .temp
+        .path()
+        .join("missing-claude")
+        .to_string_lossy()
+        .replace('\\', "\\\\");
+    let rest = before.lines().skip(1).collect::<Vec<_>>().join("\n");
+    fs::write(&config, format!("claude = \"{missing}\"\n{rest}\n")).unwrap();
+    let dir = server.folder("claude-missing", "text.jsonl");
+    server.restart();
+    let mut client = server.client().await;
+    let opened = open(&mut client, &dir).await;
+    let id = opened["session"]["session_id"].clone();
+    let error = client
+        .request(json!({"type":"session.send", "session_id":id, "text":"hi"}))
+        .await
+        .unwrap_err();
+    assert_eq!(error["code"], "claude_failed", "{error}");
+    let message = error["message"].as_str().unwrap();
+    assert!(message.starts_with("could not start "), "{error}");
+    let listed = client
+        .request(json!({"type":"sessions.list"}))
+        .await
+        .unwrap();
+    assert_eq!(listed["sessions"].as_array().unwrap().len(), 1);
+}
+
+fn listed(chats: &Value, id: &str) -> Vec<Value> {
+    chats["chats"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["id"] == id)
+        .cloned()
+        .collect()
+}
+
+// A closed Codex thread stays listed with its folder and title, across a
+// restart, and its chat id reopens it on Codex with its transcript.
+#[tokio::test]
+async fn a_closed_codex_thread_is_listed_and_reopens_on_codex_after_a_restart() {
+    let mut server = Server::start();
+    configure(&server, "codex", true);
+    // The title checked is the first message's, not autotitle's.
+    without_autotitle(&mut server);
+    let dir = server.folder("codex", "text.jsonl");
+    let mut client = server.client().await;
+    let opened = open(&mut client, &dir).await;
+    let id = opened["session"]["session_id"].clone();
+    send(&mut client, &id, "before close").await;
+    let listed_session = client
+        .request(json!({"type":"sessions.list"}))
+        .await
+        .unwrap();
+    let chat_id = listed_session["sessions"][0]["chat_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    client
+        .request(json!({"type":"session.close", "session_id":id}))
+        .await
+        .unwrap();
+
+    let chats = client
+        .request(json!({"type":"chats.list", "cwd":dir, "scope":"here"}))
+        .await
+        .unwrap();
+    let found = listed(&chats, &chat_id);
+    assert_eq!(found.len(), 1, "{chats}");
+    assert_eq!(found[0]["cwd"], dir.to_string_lossy().as_ref());
+    assert_eq!(found[0]["title"], "before close");
+    assert!(found[0]["updated_at"].as_u64().unwrap() > 0);
+    // Another folder's list leaves it out; the list of all has it.
+    let elsewhere = server.folder("elsewhere", "text.jsonl");
+    let here = client
+        .request(json!({"type":"chats.list", "cwd":elsewhere, "scope":"here"}))
+        .await
+        .unwrap();
+    assert!(listed(&here, &chat_id).is_empty());
+    let all = client
+        .request(json!({"type":"chats.list", "cwd":elsewhere, "scope":"all"}))
+        .await
+        .unwrap();
+    assert_eq!(listed(&all, &chat_id).len(), 1);
+
+    client.request(json!({"type":"server.stop"})).await.unwrap();
+    drop(client);
+    assert!(server.wait_exit().success());
+    // The index is a file of its own; older servers read only these two.
+    let closed = fs::read_to_string(server.home.join("closed-threads.json")).unwrap();
+    assert!(closed.contains(&chat_id));
+    for older in ["threads.json", "backend-threads.json"] {
+        let text = fs::read_to_string(server.home.join(older)).unwrap();
+        assert!(!text.contains(&chat_id), "{older}: {text}");
+    }
+    // A changed default does not move the chat to Claude.
+    configure(&server, "claude", true);
+    server.restart();
+
+    let mut client = server.client().await;
+    let chats = client
+        .request(json!({"type":"chats.list", "cwd":dir, "scope":"here"}))
+        .await
+        .unwrap();
+    assert_eq!(listed(&chats, &chat_id).len(), 1, "{chats}");
+    let reopened = client
+        .request(json!({"type":"session.open", "chat_id":chat_id, "cwd":dir}))
+        .await
+        .unwrap();
+    assert!(has_text(
+        &reopened["transcript"],
+        "Codex echo: before close"
+    ));
+    assert_eq!(reopened["session"]["chat_id"], chat_id.as_str());
+    let new_id = reopened["session"]["session_id"].clone();
+    let events = send(&mut client, &new_id, "after reopen").await;
+    assert!(has_text(&json!(events), "Codex echo: after reopen"));
+    let log = fs::read_to_string(dir.join("fake-codex.log")).unwrap();
+    assert!(
+        log.lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .any(|r| r["method"] == "thread/resume" && r["params"]["threadId"] == chat_id.as_str()),
+        "{log}"
+    );
+    // Held again, it leaves the closed list: it is not listed as closed.
+    let chats = client
+        .request(json!({"type":"chats.list", "cwd":dir, "scope":"all"}))
+        .await
+        .unwrap();
+    assert!(listed(&chats, &chat_id).is_empty(), "{chats}");
+    // An id no closed thread has is still Claude's to find.
+    let unknown = client
+        .request(json!({"type":"session.open", "chat_id":"no-such-chat", "cwd":dir}))
+        .await
+        .unwrap_err();
+    assert_eq!(unknown["code"], "not_found");
+}
+
+// A closed Claude thread is Claude's to list: nothing of it is kept in
+// H7's closed index.
+#[tokio::test]
+async fn a_closed_claude_thread_is_not_kept_in_the_closed_index() {
+    let mut server = Server::start();
+    let dir = server.folder("claude", "text.jsonl");
+    let mut client = server.client().await;
+    let opened = open(&mut client, &dir).await;
+    let id = opened["session"]["session_id"].clone();
+    send(&mut client, &id, "hi").await;
+    client
+        .request(json!({"type":"session.close", "session_id":id}))
+        .await
+        .unwrap();
+    client.request(json!({"type":"server.stop"})).await.unwrap();
+    drop(client);
+    assert!(server.wait_exit().success());
+    assert!(!server.home.join("closed-threads.json").exists());
+}
+
+// A closed Codex thread whose transcript snapshot is gone (an older
+// server's save removes snapshots it does not know) still reopens on
+// Codex, which keeps the chat itself.
+#[tokio::test]
+async fn a_closed_codex_thread_reopens_without_its_lost_snapshot() {
+    let mut server = Server::start();
+    configure(&server, "codex", true);
+    let dir = server.folder("codex", "text.jsonl");
+    let mut client = server.client().await;
+    let opened = open(&mut client, &dir).await;
+    let id = opened["session"]["session_id"].clone();
+    send(&mut client, &id, "before close").await;
+    let listed_session = client
+        .request(json!({"type":"sessions.list"}))
+        .await
+        .unwrap();
+    let chat_id = listed_session["sessions"][0]["chat_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    client
+        .request(json!({"type":"session.close", "session_id":id}))
+        .await
+        .unwrap();
+    client.request(json!({"type":"server.stop"})).await.unwrap();
+    drop(client);
+    assert!(server.wait_exit().success());
+    let index: Value =
+        serde_json::from_str(&fs::read_to_string(server.home.join("closed-threads.json")).unwrap())
+            .unwrap();
+    let snapshot = index["threads"][0]["transcript_file"].as_str().unwrap();
+    fs::remove_file(server.home.join(snapshot)).unwrap();
+    server.restart();
+
+    let mut client = server.client().await;
+    let reopened = client
+        .request(json!({"type":"session.open", "chat_id":chat_id, "cwd":dir}))
+        .await
+        .unwrap();
+    assert_eq!(reopened["session"]["chat_id"], chat_id.as_str());
+    let new_id = reopened["session"]["session_id"].clone();
+    let events = send(&mut client, &new_id, "after reopen").await;
+    assert!(has_text(&json!(events), "Codex echo: after reopen"));
+}
+
+// A Codex thread closed before anything was said in it is not kept: there
+// is no chat to list or reopen.
+#[tokio::test]
+async fn a_codex_thread_closed_unused_is_not_listed() {
+    let mut server = Server::start();
+    configure(&server, "codex", true);
+    let dir = server.folder("codex", "text.jsonl");
+    let mut client = server.client().await;
+    let opened = open(&mut client, &dir).await;
+    let id = opened["session"]["session_id"].clone();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline {
+        let listed = client
+            .request(json!({"type":"sessions.list"}))
+            .await
+            .unwrap();
+        if !listed["sessions"][0]["chat_id"].is_null() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    client
+        .request(json!({"type":"session.close", "session_id":id}))
+        .await
+        .unwrap();
+    let chats = client
+        .request(json!({"type":"chats.list", "cwd":dir, "scope":"all"}))
+        .await
+        .unwrap();
+    assert!(chats["chats"].as_array().unwrap().is_empty(), "{chats}");
+    client.request(json!({"type":"server.stop"})).await.unwrap();
+    drop(client);
+    assert!(server.wait_exit().success());
+    assert!(!server.home.join("closed-threads.json").exists());
+}
+
+/// Sends fake-codex a patch of `paths` and waits for its approval.
+async fn patch_approval(client: &mut Client, id: &Value, paths: &[std::path::PathBuf]) -> Value {
+    let text = format!("patch:{}", json!(paths));
+    client
+        .request(json!({"type":"session.send", "session_id":id, "text":text}))
+        .await
+        .unwrap();
+    let events = client.events_until("approval_needed").await;
+    events.last().unwrap()["event"].clone()
+}
+
+// A Codex file change is offered as a rule for the folder its files are
+// in, never everywhere, and none at all when one of them is protected.
+#[tokio::test]
+async fn a_codex_file_change_offers_a_folder_rule_and_none_for_a_protected_file() {
+    let mut server = Server::start();
+    configure(&server, "codex", true);
+    without_autotitle(&mut server);
+    let dir = server.folder("codex", "text.jsonl");
+    let mut client = server.client().await;
+    let id = open(&mut client, &dir).await["session"]["session_id"].clone();
+
+    let src = dir.join("src");
+    let approval = patch_approval(
+        &mut client,
+        &id,
+        &[src.join("a.rs"), src.join("x").join("b.rs")],
+    )
+    .await;
+    assert_eq!(approval["tool"], "Patch");
+    assert_eq!(approval["always"], format!("Patch in {}", src.display()));
+    assert_eq!(approval["always_scopes"], json!(["session", "folder"]));
+    let everywhere = client
+        .request(json!({"type":"session.approve", "session_id":id,
+            "request_id":approval["request_id"], "decision":"always", "scope":"global"}))
+        .await;
+    assert!(everywhere.is_err());
+    assert!(!server.home.join("rules.json").exists());
+    client
+        .request(json!({"type":"session.approve", "session_id":id,
+            "request_id":approval["request_id"], "decision":"always", "scope":"folder"}))
+        .await
+        .unwrap();
+    client.events_until("turn_ended").await;
+    let kept: Value =
+        serde_json::from_str(&fs::read_to_string(server.home.join("rules.json")).unwrap()).unwrap();
+    let folders: Vec<&Value> = kept["folders"].as_object().unwrap().values().collect();
+    assert_eq!(
+        folders,
+        [&json!([{"files": {"tool": "Patch", "dir": src}}])]
+    );
+    assert_eq!(kept["global"], json!([]));
+
+    // A patch that also writes in .git: nothing to keep, and always asked
+    // even though the rest is in the kept folder.
+    let approval = patch_approval(
+        &mut client,
+        &id,
+        &[src.join("c.rs"), src.join(".git").join("config")],
+    )
+    .await;
+    assert_eq!(approval["tool"], "Patch");
+    assert_eq!(approval["always"], Value::Null, "{approval}");
+    let folder = client
+        .request(json!({"type":"session.approve", "session_id":id,
+            "request_id":approval["request_id"], "decision":"always", "scope":"folder"}))
+        .await;
+    assert!(folder.is_err());
+    client
+        .request(json!({"type":"session.approve", "session_id":id,
+            "request_id":approval["request_id"], "decision":"allow"}))
+        .await
+        .unwrap();
+    client.events_until("turn_ended").await;
+    let after: Value =
+        serde_json::from_str(&fs::read_to_string(server.home.join("rules.json")).unwrap()).unwrap();
+    assert_eq!(after, kept);
+
+    // The kept rule answers a later patch in its folder without asking.
+    let text = format!("patch:{}", json!([src.join("d.rs")]));
+    let events = send(&mut client, &id, &text).await;
+    assert!(
+        !events.iter().any(|e| e["kind"] == "approval_needed"),
+        "{events:?}"
+    );
+    let answers: Vec<Value> = fs::read_to_string(dir.join("fake-codex.log"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|r| r["id"] == 900 && r["method"].is_null())
+        .collect();
+    assert_eq!(answers.len(), 3, "{answers:?}");
+    assert!(
+        answers.iter().all(|r| r["result"]["decision"] == "accept"),
+        "{answers:?}"
+    );
+}
+
+/// The chat id `resume.jsonl` reports.
+const CLAUDE_CHAT: &str = "00000000-0000-0000-0000-000000000000";
+
+/// Writes `config.toml`: fake-claude for both backends, Codex enabled,
+/// `default` as the default backend, and autotitle off (its model call
+/// runs Claude in a thread's folder at a time of its own).
+fn mixed_config(server: &Server, claude: &str, default: Option<&str>) {
+    let default = default
+        .map(|d| format!("default_backend = {d:?}\n"))
+        .unwrap_or_default();
+    fs::write(
+        server.home.join("config.toml"),
+        format!(
+            "{claude}\n{default}[backends.codex]\nenabled = true\nprogram = {}\n\
+             [plugins]\ndisabled = [\"autotitle\"]\n",
+            claude.trim_start_matches("claude =").trim()
+        ),
+    )
+    .unwrap();
+}
+
+async fn wait_for_file(path: &Path, text: &str) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !fs::read_to_string(path).unwrap_or_default().contains(text) {
+        assert!(
+            Instant::now() < deadline,
+            "{} never held {text}",
+            path.display()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+async fn listed_ids(client: &mut Client) -> Vec<Value> {
+    let listed = client
+        .request(json!({"type":"sessions.list"}))
+        .await
+        .unwrap();
+    (listed["sessions"].as_array().unwrap().iter())
+        .map(|s| s["session_id"].clone())
+        .collect()
+}
+
+// A Claude thread and a Codex thread, held side by side, both come back
+// after a restart on their own backends: Claude's chat from Claude's
+// folder and threads.json, Codex's from its snapshot and
+// backend-threads.json. A new thread still defaults to Claude.
+#[tokio::test]
+async fn claude_and_codex_threads_survive_a_restart_on_their_own_backends() {
+    let mut server = Server::start();
+    let config = fs::read_to_string(server.home.join("config.toml")).unwrap();
+    let claude = config
+        .lines()
+        .find(|line| line.starts_with("claude ="))
+        .unwrap()
+        .to_string();
+    mixed_config(&server, &claude, Some("codex"));
+    server.restart();
+
+    // Claude's thread: a chat Claude stored for its folder.
+    let claude_dir = server.folder("claude-chat", "resume.jsonl");
+    let project = (server.claude_dir().join("projects")).join(support::project_key(&claude_dir));
+    fs::create_dir_all(&project).unwrap();
+    let user = json!({"type":"user","message":{"role":"user","content":"earlier question"},
+                      "cwd":claude_dir,"sessionId":CLAUDE_CHAT});
+    let reply = json!({"type":"assistant","message":{"role":"assistant",
+                       "content":[{"type":"text","text":"earlier answer"}]}});
+    fs::write(
+        project.join(format!("{CLAUDE_CHAT}.jsonl")),
+        format!("{user}\n{reply}\n"),
+    )
+    .unwrap();
+    let codex_dir = server.folder("codex-chat", "text.jsonl");
+
+    let mut client = server.client().await;
+    let codex = open(&mut client, &codex_dir).await["session"]["session_id"].clone();
+    assert!(has_text(
+        &json!(send(&mut client, &codex, "hello").await),
+        "Codex echo: hello"
+    ));
+    // The default changes; the Codex thread stays on Codex.
+    mixed_config(&server, &claude, Some("claude"));
+    let opened = client
+        .request(json!({"type":"session.open","chat_id":CLAUDE_CHAT,"cwd":claude_dir}))
+        .await
+        .unwrap();
+    let claude_id = opened["session"]["session_id"].clone();
+    send(&mut client, &claude_id, "first").await;
+    assert!(claude_dir.join("fake-claude.log").exists());
+    wait_for_file(&server.home.join("threads.json"), CLAUDE_CHAT).await;
+    wait_for_file(
+        &server.home.join("backend-threads.json"),
+        "fake-codex-thread",
+    )
+    .await;
+
+    client.request(json!({"type":"server.stop"})).await.unwrap();
+    assert!(server.wait_exit().success());
+    drop(client);
+
+    // threads.json holds only the Claude record, as an older server
+    // reads it; the Codex one is in backend-threads.json.
+    let threads: Value =
+        serde_json::from_slice(&fs::read(server.home.join("threads.json")).unwrap()).unwrap();
+    let threads = threads["threads"].as_array().unwrap();
+    assert_eq!(threads.len(), 1, "{threads:?}");
+    assert_eq!(threads[0]["chat_id"], CLAUDE_CHAT);
+    assert_eq!(threads[0]["id"], claude_id);
+    assert!(threads[0].get("backend").is_none(), "{threads:?}");
+    assert!(threads[0].get("transcript_file").is_none(), "{threads:?}");
+    let others: Value =
+        serde_json::from_slice(&fs::read(server.home.join("backend-threads.json")).unwrap())
+            .unwrap();
+    let others = others["threads"].as_array().unwrap();
+    assert_eq!(others.len(), 1, "{others:?}");
+    assert_eq!(others[0]["backend"], "codex");
+    assert_eq!(others[0]["id"], codex);
+    assert_eq!(others[0]["chat_id"], "fake-codex-thread");
+
+    server.restart();
+    let mut client = server.client().await;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let ids = listed_ids(&mut client).await;
+        if ids.contains(&claude_id) && ids.contains(&codex) {
+            assert_eq!(ids.len(), 2, "{ids:?}");
+            break;
+        }
+        assert!(Instant::now() < deadline, "not both held again: {ids:?}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // Claude's transcript comes from Claude's folder, and Claude resumes it.
+    let reopened = client
+        .request(json!({"type":"session.open","session_id":claude_id,"cwd":""}))
+        .await
+        .unwrap();
+    assert_eq!(reopened["session"]["chat_id"], CLAUDE_CHAT);
+    assert_eq!(reopened["transcript"][0]["text"], "earlier question");
+    assert!(!has_text(&reopened["transcript"], "Codex echo: hello"));
+    let before = fs::read_to_string(claude_dir.join("fake-claude.log")).unwrap();
+    send(&mut client, &claude_id, "again").await;
+    let after = fs::read_to_string(claude_dir.join("fake-claude.log")).unwrap();
+    let resumed = after[before.len()..]
+        .lines()
+        .find(|l| l.starts_with('[') && l.contains("stream-json"))
+        .unwrap();
+    assert!(
+        resumed.contains("--resume") && resumed.contains(CLAUDE_CHAT),
+        "{resumed}"
+    );
+    assert!(!claude_dir.join("fake-codex.log").exists());
+
+    // Codex's comes from its snapshot, and Codex resumes it.
+    let reopened = client
+        .request(json!({"type":"session.open","session_id":codex,"cwd":""}))
+        .await
+        .unwrap();
+    assert!(has_text(&reopened["transcript"], "Codex echo: hello"));
+    let events = send(&mut client, &codex, "after restart").await;
+    assert!(has_text(&json!(events), "Codex echo: after restart"));
+    assert!(
+        logged(&codex_dir, "thread/resume")
+            .iter()
+            .any(|r| r["params"]["threadId"] == "fake-codex-thread")
+    );
+    assert!(!codex_dir.join("fake-claude.log").exists());
+    // Its CODEX_HOME was the test's, never the user's.
+    assert_eq!(
+        fs::read_to_string(codex_dir.join("fake-codex.home")).unwrap(),
+        server.codex_home().to_string_lossy()
+    );
+
+    // With no default_backend at all, a new thread is Claude's.
+    mixed_config(&server, &claude, None);
+    let new_dir = server.folder("new-chat", "text.jsonl");
+    let fresh = open(&mut client, &new_dir).await["session"]["session_id"].clone();
+    send(&mut client, &fresh, "ping").await;
+    assert!(new_dir.join("fake-claude.log").exists());
+    assert!(!new_dir.join("fake-codex.log").exists());
 }

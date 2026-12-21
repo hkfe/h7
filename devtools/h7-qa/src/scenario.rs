@@ -44,8 +44,10 @@ pub struct Scenario {
     pub clients: Vec<String>,
     #[serde(default)]
     pub client: BTreeMap<String, ClientSpec>,
-    /// More of the server's `config.toml`. It may not set `claude` or
-    /// `discord`: QA runs only fake-claude, and never a real Discord.
+    /// More of the server's `config.toml`. It may not set `claude`,
+    /// `discord`, or a `program` or `command` of `[backends]`, nor enable
+    /// a backend with no fake: QA runs only fake-claude (Codex too), and
+    /// never a real Discord.
     #[serde(default)]
     pub config: Option<toml::Table>,
     /// Environment variables for the server (`H7_PLUGIN_BUDGET_MS`).
