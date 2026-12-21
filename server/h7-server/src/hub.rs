@@ -1193,7 +1193,8 @@ impl Hub {
             .ok_or_else(|| (ErrorCode::NotFound, format!("no session {session_id}")))?;
         let status = source.status();
         let session = self.thread_on(status.cwd, Some(backend))?.session;
-        if let Some(mode) = carried_mode(source.backend_id(), session.backend_id(), &status.mode) {
+        if let Some(mode) = carried_mode(&source.backend_id(), &session.backend_id(), &status.mode)
+        {
             // Never a thread in its backend's default (which may write)
             // while the user thinks it is in plan mode, say: a mode that
             // does not carry fails the switch, before the thread is held.
@@ -2268,6 +2269,33 @@ impl Hub {
                     }
                     continue;
                 }
+                // Everything before it is in the log: a swap waits for that.
+                Update::Fence(fence) => {
+                    fence.reach();
+                    continue;
+                }
+                // Another agent has the thread: its windows and scripts get
+                // the new model and mode, and why, in order with the rest.
+                Update::Swapped(swapped) => {
+                    status = Status {
+                        model: swapped.model.clone(),
+                        mode: swapped.mode.clone(),
+                        effort: swapped.effort.clone(),
+                        busy: false,
+                    };
+                    vec![
+                        Event::Status {
+                            model: swapped.model,
+                            mode: swapped.mode,
+                            effort: swapped.effort,
+                            busy: false,
+                        },
+                        Event::Notice {
+                            text: swapped.notice,
+                            level: h7_protocol::Level::Info,
+                        },
+                    ]
+                }
                 // Its chat was read again: the log gets it, before what
                 // follows, and scripts hear it is awake.
                 Update::Woke => {
@@ -2476,7 +2504,9 @@ fn kept_of(id: &str, live: &Live, snapshot: &Snapshot) -> Option<Kept> {
     }
     // A chat H7 cannot read back keeps H7's own transcript of it.
     Some(Kept {
-        backend: live.session.backend_id().into(),
+        backend: live.session.backend_id(),
+        // STUB: the integrator keeps a thread that changed agent.
+        swap: None,
         legacy_transcript: Vec::new(),
         recovery_error: None,
         extra: Default::default(),

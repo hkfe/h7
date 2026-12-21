@@ -12,6 +12,7 @@ pub mod plugins_lock;
 pub mod rules;
 pub mod run;
 mod session;
+pub mod swap;
 pub mod testkit;
 
 use std::io;
@@ -36,6 +37,8 @@ pub use rules::Rule;
 pub use session::{Phase, Session, Snapshot, Status, Transition, Update};
 
 use h7_history::Entry;
+
+use crate::swap::{SWAPPABLE, SwapError, SwapTarget, SwappedThread};
 
 /// Which chats to list.
 #[derive(Debug, Clone, PartialEq)]
@@ -354,6 +357,52 @@ impl Core {
         Ok(session)
     }
 
+    /// The agent `backend` for a thread in folder `cwd` to change to, as
+    /// `config.toml` has it now, with the model and effort a new thread on
+    /// it gets. An error, for the user, unless it is one of
+    /// [`SWAPPABLE`], enabled, can resume a chat, and may start in the
+    /// folder: an agent that reads the folder's own settings starts only in
+    /// one the user trusted. It runs no program.
+    pub fn swap_target(&self, backend: &str, cwd: &Path) -> Result<SwapTarget, SwapError> {
+        if !SWAPPABLE.contains(&backend) {
+            return Err(SwapError::NotSwappable(backend.into()));
+        }
+        let found = (self.backends().registry.get(backend))
+            .ok_or_else(|| SwapError::Disabled(backend.into()))?;
+        if !found.caps().resume {
+            return Err(SwapError::CannotResume(found.name().into()));
+        }
+        if !found.isolates_untrusted() && !home::trusted(&self.h7_home, cwd) {
+            return Err(SwapError::Untrusted(found.name().into()));
+        }
+        // The top-level model and effort are Claude's (see `start_thread`).
+        let claude = backend == backends::DEFAULT;
+        let effort = (self.config.effort.clone()).filter(|effort| {
+            let catalog = found.catalog().unwrap_or_default();
+            claude && catalog.all_efforts().contains(&effort.as_str())
+        });
+        Ok(SwapTarget {
+            model: self.config.model.clone().filter(|_| claude),
+            effort,
+            store: claude.then(|| self.claude_dir.clone()),
+            backend: found,
+        })
+    }
+
+    /// Restores a thread that changed agent, asleep, on the agent it is on
+    /// (configured or not enabled: sending says so), with its memory. Its
+    /// history is H7's own transcript, so its agent's files are never read.
+    /// The caller sets its rules, cost, model, mode and effort as for
+    /// [`Core::restore_thread`], and the handoff of a pending swap with
+    /// [`Session::renew_handoff`].
+    // STUB: the session builder fills it.
+    pub fn restore_swapped(&self, thread: SwappedThread) -> io::Result<Session> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            format!("cannot restore a thread on {} yet", thread.backend),
+        ))
+    }
+
     /// What backend `id` can do, as configured (enabled or not); `None`
     /// for one this server does not know.
     pub fn backend_caps(&self, id: &str) -> Option<h7_backend::Caps> {
@@ -368,13 +417,12 @@ impl Core {
     /// Check current configuration before starting a session's next process.
     pub fn check_backend_enabled(&self, session: &Session) -> io::Result<()> {
         let registry = self.backends().registry;
-        if registry.get(session.backend_id()).is_none() {
+        let backend = session.backend_id();
+        if registry.get(&backend).is_none() {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 format!(
-                    "Backend '{}' is disabled. Set enabled = true in [backends.{}]",
-                    session.backend_id(),
-                    session.backend_id()
+                    "Backend '{backend}' is disabled. Set enabled = true in [backends.{backend}]"
                 ),
             ));
         }

@@ -15,6 +15,7 @@ use serde_json::Value;
 use crate::agents::{Agent, Agents, Change, Todo};
 use crate::gate::{self, Eligible, Final, GateRequest, Offer, Policy, RuleScope, Verdicts};
 use crate::rules::Rule;
+use crate::swap::{Fence, HandoffTexts, Swap, SwapError, SwapMemory, Swapped};
 
 /// What a session's listeners hear: its events, and what they changed
 /// about its subagents and todos.
@@ -25,6 +26,11 @@ pub enum Update {
     /// A dormant session woke: its stored transcript ([`Session::history`])
     /// was read again.
     Woke,
+    /// The thread changed agent in place ([`Transition::swap`]).
+    Swapped(Swapped),
+    /// Whoever keeps the transcript calls [`Fence::reach`] on it once the
+    /// updates before it are in the transcript ([`Transition::fence`]).
+    Fence(Fence),
 }
 
 /// The tool Claude calls to ask the user to approve its plan.
@@ -38,6 +44,9 @@ const RELAUNCH_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
 #[derive(Debug, Clone, PartialEq)]
 pub struct Status {
     pub cwd: PathBuf,
+    /// The thread's chat: its agent's own id for it. While a change of
+    /// agent is pending ([`crate::swap`]), still the chat of the agent it
+    /// last settled on.
     pub session_id: Option<String>,
     pub model: Option<String>,
     pub mode: String,
@@ -94,6 +103,13 @@ pub struct Snapshot {
     pub version: u64,
     /// Its "don't ask again" rules.
     pub rules: Vec<Rule>,
+    /// The backend it is on, read together with the rest: what is kept of a
+    /// thread takes it from here, not from [`Session::backend_id`], which
+    /// may already be the next one.
+    pub backend: String,
+    /// What it remembers of its earlier agents: none if it never changed
+    /// agent. Some means H7's own transcript is the thread's history.
+    pub swap: Option<SwapMemory>,
 }
 
 impl Snapshot {
@@ -122,8 +138,11 @@ pub struct Session {
 struct Inner {
     /// Unique in the process: see [`Session::key`].
     key: u64,
-    /// The agent CLI the chat runs on.
-    backend: Arc<dyn Backend>,
+    /// The agent the thread is on. A leaf lock: held only to copy from it
+    /// or set it, never while taking another lock or calling the backend,
+    /// so it is safe to read with any lock held (the hub's too). Written
+    /// only by [`Transition::swap`], with `state` held.
+    current: Mutex<Current>,
     /// Held across every change of [`Phase`] that starts or stops
     /// `claude` (a message, a wake, a sleep; see [`Session::transition`]),
     /// so a relaunch that waits for the old process to exit never races
@@ -132,6 +151,13 @@ struct Inner {
     /// holding it.
     launch: Mutex<()>,
     state: Mutex<State>,
+}
+
+/// The agent a thread is on: see [`Inner::current`].
+struct Current {
+    backend: Arc<dyn Backend>,
+    /// Whether the thread ever changed agent: as [`State::swap`] is some.
+    swapped: bool,
 }
 
 static NEXT_KEY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -204,6 +230,8 @@ struct State {
     /// at. Until Claude gives it its own id, each launch forks again: a
     /// plain resume would continue the chat it forks.
     fork: Option<(String, Option<String>)>,
+    /// The agents it was on before, and a change of agent that is pending.
+    swap: Option<SwapMemory>,
 }
 
 impl Session {
@@ -290,11 +318,15 @@ impl Session {
             store: None,
             trust: None,
             fork: None,
+            swap: None,
         };
         Session {
             inner: Arc::new(Inner {
                 key: NEXT_KEY.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-                backend,
+                current: Mutex::new(Current {
+                    backend,
+                    swapped: false,
+                }),
                 launch: Mutex::new(()),
                 state: Mutex::new(state),
             }),
@@ -322,7 +354,7 @@ impl Session {
     /// The efforts its backend takes ([`h7_backend::Catalog::all_efforts`]):
     /// none if it cannot list them.
     fn efforts(&self) -> Vec<String> {
-        match self.inner.backend.catalog() {
+        match self.backend().catalog() {
             Ok(catalog) => catalog
                 .all_efforts()
                 .into_iter()
@@ -369,16 +401,50 @@ impl Session {
         self.state().life = Life::Asleep;
     }
 
-    /// The immutable driver id, available without taking the session lock.
-    pub fn backend_id(&self) -> &str {
-        self.inner.backend.id()
+    /// The agent the thread is on now, copied out of its leaf lock.
+    fn backend(&self) -> Arc<dyn Backend> {
+        Arc::clone(&self.current().backend)
+    }
+
+    fn current(&self) -> MutexGuard<'_, Current> {
+        (self.inner.current.lock()).unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// The id of the backend the thread is on now. It never takes the
+    /// session's lock, so it can be asked with the hub's lock held; what
+    /// must agree with the status comes from [`Session::snapshot`].
+    pub fn backend_id(&self) -> String {
+        self.backend().id().into()
+    }
+
+    /// Whether H7's own transcript is the thread's history: its backend
+    /// cannot read chats back, or the thread changed agent at least once.
+    /// Then the transcript is kept by H7, stays in memory while the thread
+    /// sleeps, and is never read again from the agent's files. As
+    /// [`Session::backend_id`], it never takes the session's lock.
+    pub fn owns_transcript(&self) -> bool {
+        let (backend, swapped) = {
+            let current = self.current();
+            (Arc::clone(&current.backend), current.swapped)
+        };
+        swapped || !backend.caps().history
+    }
+
+    /// Replaces the texts a pending swap puts before the next message, once
+    /// more was said without settling it (a first turn that failed), or for
+    /// a thread restored with one. False, and nothing changes, if no swap
+    /// is pending.
+    // STUB: the session builder fills it.
+    pub fn renew_handoff(&self, texts: HandoffTexts) -> bool {
+        let _ = texts;
+        false
     }
 
     /// What its backend can do: what H7 does with the session (fork it,
     /// keep it, put it to sleep, read its chat back) follows these, never
     /// the backend's id.
     pub fn caps(&self) -> h7_backend::Caps {
-        self.inner.backend.caps()
+        self.backend().caps()
     }
 
     /// Where the session is now.
@@ -389,7 +455,7 @@ impl Session {
     /// The models, modes and efforts this session's agent offers: what a
     /// picker lists (the `models` plugin's `/model`).
     pub fn catalog(&self) -> io::Result<Catalog> {
-        self.inner.backend.catalog()
+        self.backend().catalog()
     }
 
     /// Installs the plugin hooks approvals go through (see [`gate`]):
@@ -539,12 +605,15 @@ impl Session {
 
     /// The status and phase, at one moment.
     pub fn snapshot(&self) -> Snapshot {
+        // A swap sets the backend with this lock held.
         let state = self.state();
         Snapshot {
             status: state.status.clone(),
             phase: state.phase(),
             version: state.version,
             rules: state.rules.clone(),
+            backend: self.backend_id(),
+            swap: state.swap.clone(),
         }
     }
 
@@ -661,12 +730,12 @@ impl Session {
     pub fn approve(&self, request_id: &str, approval: Approval) -> io::Result<()> {
         // Refused before the request is resolved, so it stays open to be
         // allowed as it was asked or denied.
-        if matches!(approval, Approval::AllowEdited(_)) && !self.inner.backend.caps().edit_input {
+        if matches!(approval, Approval::AllowEdited(_)) && !self.caps().edit_input {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 format!(
                     "{} cannot run a call with changed input",
-                    self.inner.backend.name()
+                    self.backend().name()
                 ),
             ));
         }
@@ -849,7 +918,7 @@ impl Session {
     pub fn set_mode(&self, mode: &str) -> io::Result<()> {
         let mut state = self.state();
         if state.claude.is_some()
-            && (self.inner.backend).mode_at_launch(state.launched_mode.as_deref(), mode)
+            && (self.backend()).mode_at_launch(state.launched_mode.as_deref(), mode)
         {
             state.relaunch = true;
             state.status.mode = mode.into();
@@ -877,10 +946,7 @@ impl Session {
         let efforts = self.efforts();
         if effort != "default" && !efforts.iter().any(|e| e == effort) {
             let why = if efforts.is_empty() {
-                format!(
-                    "{} takes no effort; only default",
-                    self.inner.backend.name()
-                )
+                format!("{} takes no effort; only default", self.backend().name())
             } else {
                 format!(
                     "effort is default or one of {}, not {effort}",
@@ -903,6 +969,7 @@ impl Session {
     }
 
     fn start(&self, state: &mut State) -> io::Result<()> {
+        let backend = self.backend();
         let launch = Launch {
             cwd: state.status.cwd.clone(),
             resume: (state.fork.as_ref().map(|(chat, _)| chat.clone()))
@@ -920,7 +987,7 @@ impl Session {
             project_settings: state.trust.as_ref().is_none_or(|(h7_home, claude_dir)| {
                 let cwd = &state.status.cwd;
                 crate::home::trusted(h7_home, cwd)
-                    || (self.inner.backend.id() == crate::backends::DEFAULT
+                    || (backend.id() == crate::backends::DEFAULT
                         && !crate::home::brings_claude_config(claude_dir, cwd))
             }),
             fork: state.fork.is_some(),
@@ -928,7 +995,7 @@ impl Session {
             hooks: (state.trust.as_ref())
                 .is_some_and(|(h7_home, _)| crate::home::hooks_enabled(h7_home)),
         };
-        let (claude, events) = self.inner.backend.spawn(&launch)?;
+        let (claude, events) = backend.spawn(&launch)?;
         state.claude = Some(claude);
         state.launched_mode = launch.mode;
         // Requests of an earlier process are not answered any more.
@@ -1243,6 +1310,53 @@ impl Transition<'_> {
 
     pub fn phase(&self) -> Phase {
         self.session.phase()
+    }
+
+    /// Waits until every event the session sent so far is in the
+    /// transcript of the listener that keeps it ([`Update::Fence`]). The
+    /// session's version when the fence was sent: every event up to it is
+    /// in. An error if the listener does not get there within `timeout`.
+    ///
+    /// Call it with none of the listener's locks held.
+    pub fn fence(&self, timeout: Duration) -> io::Result<u64> {
+        let fence = Fence::default();
+        let version = {
+            let mut state = self.session.state();
+            let update = Update::Fence(fence.clone());
+            state.listeners.retain(|s| s.send(update.clone()).is_ok());
+            state.version
+        };
+        if fence.wait(timeout) {
+            return Ok(version);
+        }
+        Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "the thread's events were not all taken in",
+        ))
+    }
+
+    /// Whether the thread's own state lets its agent be changed now: it is
+    /// idle or asleep, with no approval or question open or held by hooks,
+    /// no queued message, no subagent working, and it is no unstarted fork.
+    /// [`Transition::swap`] checks it again when it commits.
+    // STUB: the session builder fills it.
+    pub fn swappable(&self) -> Result<(), SwapError> {
+        Err(SwapError::Unreadable("not built yet".into()))
+    }
+
+    /// Changes the thread's agent in place. Everything is checked, then
+    /// changed under one hold of the session's lock; listeners hear one
+    /// [`Update::Swapped`], and nothing of the old process after it: no
+    /// `Ended`. The old process then gets a moment to finish writing its
+    /// chat (this waits for it). The new agent starts with the next
+    /// message.
+    ///
+    /// The thread must be awake ([`Transition::wake`]). On an error nothing
+    /// changed and the old process still runs.
+    // STUB: the session builder fills it.
+    pub fn swap(&self, swap: Swap) -> Result<(), SwapError> {
+        let _ = swap;
+        Err(SwapError::Unreadable("not built yet".into()))
     }
 }
 

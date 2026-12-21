@@ -32,6 +32,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use h7_core::Rule;
+use h7_core::swap::{AgentChat, EarlierAgent, PendingSwap, SwapMemory};
 use h7_protocol::Background;
 use serde::{Deserialize, Serialize};
 
@@ -121,6 +122,89 @@ pub struct Kept {
     /// next server lists it as idle since then, not since it started.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since_ms: Option<u64>,
+    /// The thread changed agent at least once: what it remembers of that.
+    /// Its transcript is H7's own then, also on Claude Code. While a swap
+    /// is pending, `backend`, `chat_id`, `model` and `effort` are those of
+    /// the agent it last settled on, so a version that does not know this
+    /// field opens a chat that works.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swap: Option<KeptSwap>,
+}
+
+/// What is kept of a thread that changed agent (see [`SwapMemory`]).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct KeptSwap {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub earlier: Vec<EarlierAgent>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending: Option<KeptPending>,
+}
+
+/// A swap that had not settled: the agent the thread was on, with what the
+/// user set on it since. Its handoff is not kept: it is built again from
+/// the transcript.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct KeptPending {
+    pub backend: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+}
+
+// The integrator calls these, and then removes this.
+#[allow(dead_code)]
+impl Kept {
+    /// The agent the thread runs on: a pending swap's target, else the one
+    /// the record names. Its backend, model and effort.
+    pub fn runs_on(&self) -> (&str, Option<&str>, Option<&str>) {
+        match self.swap.as_ref().and_then(|swap| swap.pending.as_ref()) {
+            Some(to) => (&to.backend, to.model.as_deref(), to.effort.as_deref()),
+            None => (&self.backend, self.model.as_deref(), self.effort.as_deref()),
+        }
+    }
+
+    /// The session's memory of its agents, as it was; none for a thread
+    /// that never changed agent.
+    pub fn memory(&self) -> Option<SwapMemory> {
+        let swap = self.swap.as_ref()?;
+        Some(SwapMemory {
+            earlier: swap.earlier.clone(),
+            pending: swap.pending.as_ref().map(|_| PendingSwap {
+                from: Some(AgentChat {
+                    backend: self.backend.clone(),
+                    chat_id: self.chat_id.clone(),
+                    model: self.model.clone(),
+                    effort: self.effort.clone(),
+                }),
+                started: None,
+            }),
+        })
+    }
+
+    /// The agent the thread runs on no longer has the chat it would
+    /// resume: it starts a new one instead, with the whole conversation, as
+    /// after a swap that is pending. Nothing for a thread that never
+    /// changed agent (H7 has no transcript of it).
+    pub fn chat_gone(&mut self) {
+        let Some(swap) = &mut self.swap else {
+            return;
+        };
+        let to = swap.pending.get_or_insert_with(|| KeptPending {
+            backend: self.backend.clone(),
+            model: self.model.clone(),
+            effort: self.effort.clone(),
+        });
+        swap.earlier.retain(|e| e.backend != to.backend);
+    }
+
+    /// The transcript could not be read, and the thread goes on without
+    /// it: what the earlier agents have seen is counted from 0 again.
+    pub fn transcript_lost(&mut self) {
+        for agent in self.swap.iter_mut().flat_map(|swap| &mut swap.earlier) {
+            agent.seen = 0;
+        }
+    }
 }
 
 fn claude_backend() -> String {
@@ -1638,6 +1722,7 @@ mod tests {
             aliases: vec!["old".into()],
             cost_usd: 1.5,
             since_ms: Some(2),
+            swap: None,
         };
         write(temp.path(), 7, &[thread.clone(), thread]).unwrap();
         let text = fs::read_to_string(temp.path().join(FILE)).unwrap();
@@ -1714,6 +1799,7 @@ mod tests {
                 aliases: vec!["c0".into()],
                 cost_usd: 1.25,
                 since_ms: Some(1_700_000_000_000),
+                swap: None,
             },
             Kept {
                 backend: "claude".into(),
@@ -1741,6 +1827,7 @@ mod tests {
                 aliases: Vec::new(),
                 cost_usd: 0.0,
                 since_ms: None,
+                swap: None,
             },
         ];
         write(home.path(), 3, &threads).unwrap();
@@ -1832,6 +1919,7 @@ mod tests {
             aliases: Vec::new(),
             cost_usd: 0.0,
             since_ms: None,
+            swap: None,
         };
         write(home.path(), 5, &[kept("s5-1")]).unwrap();
         let whole = fs::read_to_string(home.path().join(FILE)).unwrap();
@@ -2090,6 +2178,7 @@ mod tests {
             aliases: Vec::new(),
             cost_usd: 0.0,
             since_ms: None,
+            swap: None,
         };
         std::thread::scope(|scope| {
             for n in 0..8 {

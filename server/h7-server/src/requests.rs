@@ -330,7 +330,7 @@ fn with_session(
     run(&session).map(|()| json!({})).map_err(|e| {
         let backend = session.backend_id();
         log::write(format!("session {session_id} ({backend}): {e}"));
-        session_failure(backend, &e)
+        session_failure(&backend, &e)
     })
 }
 
