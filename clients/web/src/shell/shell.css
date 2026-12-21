@@ -55,8 +55,29 @@
 
 .shell-conn-detail {
   font-size: 12px;
-  color: var(--h7-t3);
+  color: var(--h7-t2);
   overflow-wrap: anywhere;
+}
+
+/* The header's copy of the connection: only on narrow windows. */
+.shell-conn-head {
+  display: none;
+  flex: none;
+  margin-left: auto;
+  padding-left: 12px;
+}
+
+/* The one live region for the connection: read, never shown. */
+.shell-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
 }
 
 .shell-dot {
@@ -116,6 +137,8 @@
 }
 
 .shell-title {
+  flex: 1;
+  min-width: 0;
   margin: 0;
   font-size: 14px;
   font-weight: 500;
@@ -169,6 +192,9 @@
   }
   .shell-menu {
     display: inline-flex;
+  }
+  .shell-conn-head {
+    display: flex;
   }
   .shell-side {
     display: none;

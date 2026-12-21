@@ -14,6 +14,7 @@ import { randomBytes } from "node:crypto"
 import type { WebSocket } from "ws"
 
 import { WebSocketServer } from "./ws.ts"
+import { forwarded } from "../src/core/allowed.ts"
 import type { ClientMessage, Event, ServerMessage, SessionInfo, UiPiece } from "../src/protocol.ts"
 
 /** One stored thread: its session and transcript. */
@@ -145,8 +146,36 @@ function session(id: string, title: string, cwd: string): SessionInfo {
   return { session_id: id, rev: 1, chat_id: `chat-${id}`, title, pinned: false, cwd, mode: "default", busy: false, waiting: false, attached_clients: 0 }
 }
 
+/** The ports `h7 web` tries without `--port`: 7700, then 7701 to 7709, then one the system picks (0). */
+export const DEFAULT_PORTS: readonly number[] = [7700, 7701, 7702, 7703, 7704, 7705, 7706, 7707, 7708, 7709, 0]
+
+/**
+ * Whether a bind error moves on to the next port: the port is in use
+ * (EADDRINUSE) or not permitted (EACCES; on Windows, ports in an excluded
+ * range, which Hyper-V, WSL2 or Docker reserve and which change at boot).
+ * Any other error is shown to the user as it is.
+ */
+export function tryNextPort(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code
+  return code === "EADDRINUSE" || code === "EACCES"
+}
+
+/** `startMock` on the first of `ports` it can bind, as the gateway does without `--port`. */
+export async function startMockOnPorts(ports: readonly number[], options: MockOptions = {}): Promise<Mock> {
+  let last: unknown
+  for (const port of ports) {
+    try {
+      return await startMock({ ...options, port })
+    } catch (error) {
+      if (!tryNextPort(error)) throw error
+      last = error
+    }
+  }
+  throw last ?? new Error("no port to try")
+}
+
 export async function startMock(options: MockOptions = {}): Promise<Mock> {
-  const token = options.token ?? randomBytes(24).toString("base64url")
+  const token = options.token ?? randomBytes(32).toString("base64url")
   const script = options.script ?? {}
   const cwd = script.cwd ?? "/home/you/project"
   const threads = new Map<string, MockThread>((script.threads ?? []).map((t) => [t.session.session_id, structuredClone(t)]))
@@ -269,6 +298,10 @@ export async function startMock(options: MockOptions = {}): Promise<Mock> {
   const answer = (ws: WebSocket, m: ClientMessage) => {
     const ok = (result: unknown) => send(ws, { type: "ok", id: m.id, result })
     const fail = (code: "bad_request" | "not_found" | "forbidden", message: string) => send(ws, { type: "error", id: m.id, code, message })
+    // The gateway's allowlist: a well-formed request that is not in v1 is
+    // refused here and never forwarded (bad_request stays for malformed input).
+    if (typeof (m as { type?: unknown }).type !== "string") return fail("bad_request", "a request needs a type")
+    if (!forwarded(m.type)) return fail("forbidden", `${m.type} is not available from the web client`)
     switch (m.type) {
       case "hello":
         send(ws, { type: "hello_ok", id: m.id, protocol: 7, server_version: "dev", epoch: 1, conn: ++made, caps: ["errors.v2", "ui.form", "images"] })
@@ -311,7 +344,6 @@ export async function startMock(options: MockOptions = {}): Promise<Mock> {
         return
       }
       case "session.detach":
-      case "session.close":
       case "session.answer":
       case "session.interrupt":
       case "session.set_model":
@@ -325,14 +357,8 @@ export async function startMock(options: MockOptions = {}): Promise<Mock> {
         return ok({ handled: false })
       case "backends.list":
         return ok({ backends: [{ id: "claude", name: "Claude Code", enabled: true, experimental: false }] })
-      // The gateway refuses these from a browser.
-      case "server.stop":
-      case "debug.tap":
-      case "debug.untap":
-      case "debug.state":
-        return fail("forbidden", `${m.type} is not available from the web client`)
       default:
-        return fail("bad_request", `unknown request ${(m as { type: string }).type}`)
+        return fail("bad_request", `the mock does not script ${(m as { type: string }).type}`)
     }
   }
 

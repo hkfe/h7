@@ -10,23 +10,25 @@ import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 
 import { DEMO } from "./demo.ts"
-import { startMock } from "./gateway.ts"
+import { DEFAULT_PORTS, type MockOptions, startMock, startMockOnPorts } from "./gateway.ts"
 
 const here = dirname(fileURLToPath(import.meta.url))
 const root = join(here, "..")
 const argv = process.argv.slice(2)
 const flag = (name: string) => argv.includes(name)
 const portAt = argv.indexOf("--port")
-const port = portAt >= 0 ? Number(argv[portAt + 1]) : 7700
+// --port N takes N or fails; without it, the gateway's fallback order.
+const start = (options: MockOptions) =>
+  portAt >= 0 ? startMock({ ...options, port: Number(argv[portAt + 1]) }) : startMockOnPorts(DEFAULT_PORTS, options)
 const script = flag("--empty") ? { cwd: DEMO.cwd, ui: DEMO.ui } : DEMO
 
 if (flag("--built")) {
-  const mock = await startMock({ port, script, root: join(root, "dist", "app"), stepMs: 250 })
+  const mock = await start({ script, root: join(root, "dist", "app"), stepMs: 250 })
   console.log(`h7 web (mock, built files): ${mock.url}`)
 } else {
   const { createServer } = await import("vite")
   let handle: ((req: never, res: never) => void) | undefined
-  const mock = await startMock({ port, script, stepMs: 250, fallback: (req, res) => handle?.(req as never, res as never) })
+  const mock = await start({ script, stepMs: 250, fallback: (req, res) => handle?.(req as never, res as never) })
   const vite = await createServer({ root, server: { middlewareMode: true, hmr: { server: mock.server } }, appType: "spa" })
   handle = vite.middlewares as unknown as (req: never, res: never) => void
   console.log(`h7 web (mock, dev): ${mock.url}`)

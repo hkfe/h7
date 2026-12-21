@@ -78,13 +78,47 @@ it("opens and closes the folded sidebar from the header", async () => {
   const menu = root.querySelector<HTMLButtonElement>(".shell-menu")!
   expect(menu.getAttribute("aria-controls")).toBe("shell-side")
   expect(shell.getAttribute("data-side")).toBe("closed")
+  const side = root.querySelector<HTMLElement>("#shell-side")!
+  const main = root.querySelector<HTMLElement>(".shell-main")!
+  expect(main.hasAttribute("inert")).toBe(false)
   menu.click()
   expect(shell.getAttribute("data-side")).toBe("open")
   expect(menu.getAttribute("aria-expanded")).toBe("true")
+  // Opening moves focus into the sidebar, and the conversation behind it is inert.
+  expect(side.contains(document.activeElement)).toBe(true)
+  // Its first enabled control; before the connection opens none is enabled, so the sidebar itself.
+  expect(document.activeElement).toBe(side.querySelector("button:not([disabled]), [href], input:not([disabled])") ?? side)
+  expect(main.hasAttribute("inert")).toBe(true)
   shell.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
   expect(shell.getAttribute("data-side")).toBe("closed")
+  // Closing gives focus back to the button.
+  expect(document.activeElement).toBe(menu)
+  expect(main.hasAttribute("inert")).toBe(false)
   menu.click()
+  expect(side.contains(document.activeElement)).toBe(true)
   root.querySelector<HTMLElement>(".shell-scrim")!.click()
   expect(shell.getAttribute("data-side")).toBe("closed")
+  expect(document.activeElement).toBe(menu)
+  connection.close()
+})
+
+it("shows the connection in the header too, and announces it once", async () => {
+  const fetch = (() => Promise.reject(new Error("gateway down"))) as unknown as typeof globalThis.fetch
+  const connection = new Connection({ origin: "http://127.0.0.1:1", token: "t", fetch, retryMs: [10_000] })
+  const core = createCore(connection, { root: { style: { setProperty: () => undefined } } })
+  const root = document.createElement("div")
+  document.body.append(root)
+  dispose = render(() => <App core={core} />, root)
+  await core.start()
+  // The header's copy (shown below 720px, where the sidebar is folded away) has the dot and the label.
+  const head = root.querySelector<HTMLElement>(".shell-head .shell-conn")!
+  expect(head.querySelector(".shell-dot")).not.toBeNull()
+  expect(head.textContent).toBe("Connecting")
+  expect(head.getAttribute("data-status")).toBe("connecting")
+  // One live region, outside the sidebar (so a folded sidebar does not silence it); the visible copies are hidden from it.
+  const live = root.querySelectorAll('[role="status"]')
+  expect(live.length).toBe(1)
+  expect(root.querySelector("#shell-side")!.contains(live[0]!)).toBe(false)
+  for (const copy of root.querySelectorAll(".shell-conn")) expect(copy.getAttribute("aria-hidden")).toBe("true")
   connection.close()
 })

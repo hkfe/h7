@@ -43,8 +43,14 @@ W1 falls back to running it with `BUN_BE_BUN=1 h7 web/gateway.js` (hidden,
 no console window) and says so in its PR.
 
 **Port.** It listens on `127.0.0.1` only, never `0.0.0.0` or `::`. Without
-`--port` it takes 7700, else the first free of 7701 to 7709, else one the
-system picks. `--port N` takes N or fails with a plain message.
+`--port` it tries 7700, then 7701 to 7709, then one the system picks. A
+port that is in use or not permitted (`EADDRINUSE`, or `EACCES`: on
+Windows, ports in an excluded range that Hyper-V, WSL2 or Docker reserve,
+which change at boot) moves on to the next one; any other bind error is
+shown as a plain message and `h7 web` exits. `--port N` takes N or fails
+with a plain message. The mock does the same (`DEFAULT_PORTS`,
+`tryNextPort` in `mock/gateway.ts`); W1 tests the fallback on
+`windows-latest` by holding 7700 first.
 
 **Token.** Each run makes a random token (32 bytes from `crypto`, base64url)
 and prints one line: `H7 web: http://127.0.0.1:7700/#token=<token>`. The
@@ -116,11 +122,19 @@ protocol's, unchanged, with these exceptions, all in the gateway:
   A wrong or missing proof closes with 4502 and the pipe connection is
   dropped. The server key never leaves the gateway. The page sends
   `declaration.kind = "web"` and the caps in `src/core/client.ts` (`CAPS`).
-- **Refused requests.** `server.stop` and `debug.*` are answered by the
-  gateway with `{"type":"error","id":<id>,"code":"forbidden",...}` and not
-  forwarded.
+- **Forwarded requests: an allowlist.** The gateway forwards only the
+  client requests in the v1 table below (`V1_REQUESTS` in
+  `src/core/allowed.ts`, which the gateway and the mock both import). Every
+  other well-formed request, known to protocol 7 or not (`session.close`,
+  `session.agent`, `ui.key`, `server.stop`, `debug.*`, ...), is answered
+  by the gateway with `{"type":"error","id":<id>,"code":"forbidden",...}`
+  and not forwarded. A request type added to the protocol later stays
+  refused until it is added to the list on purpose. This list is the seam
+  for protocol 8: its view messages are added there, with the view
+  renderer, and not before. The pipe and the nonce proof are unchanged.
 - **Bad input.** A browser message that is not JSON gets
-  `{"type":"error","code":"bad_request",...}` (no `id`) and is dropped. A
+  `{"type":"error","code":"bad_request",...}` (no `id`) and is dropped; so
+  does one with no string `type` (with its `id`, if it has one). A
   binary message closes with 1003; one over 16 MiB (the protocol's line
   limit) with 1009.
 
@@ -158,9 +172,13 @@ and stops trying. A 403 from `/api/info` is the Origin check, not the
 token: a new link would not help, so it is an error like an unreachable
 gateway, retried on the backoff, with the reason in the status.
 
-**Status.** The sidebar foot shows the connection (`role="status"`, so a
-screen reader hears each change) and, when it is not open, the reason
-(`core.detail()`) as text under the label, not only as a tooltip.
+**Status.** The sidebar foot shows the connection and, when it is not
+open, the reason (`core.detail()`) as text under the label (in `t2`), not
+only as a tooltip. On narrow windows, where the sidebar is folded away,
+the header shows the dot and the label too. Both copies are
+`aria-hidden`; one visually hidden `role="status"` region outside the
+sidebar says each change and its reason, so a screen reader hears it once
+on any width, and a folded sidebar does not silence it.
 
 **Switching threads.** `open()` makes the new thread the open one as soon
 as `session.open` answers, before anything else is awaited, so no live
@@ -172,10 +190,15 @@ thread is shown, and what an earlier one attached is detached.
 
 **Narrow windows.** Below 720px wide the sidebar is folded away; a button
 at the left of the header (`.shell-menu`) opens it over the conversation,
-and opening a thread, Escape or a click beside it closes it. Lanes put
+and opening a thread, Escape or a click beside it closes it. Opening moves
+focus to the sidebar's first enabled control (the sidebar itself while
+none is enabled) and makes the conversation `inert`; closing gives focus
+back to `.shell-menu`. Widening the window past 720px closes it. Lanes put
 nothing in the sidebar that is needed only on wide windows.
 
 ![The sidebar opened on a narrow window](../images/web/shell-narrow.png)
+
+![A narrow window while the page reconnects: the status is in the header](../images/web/shell-narrow-status.png)
 
 ```
 clients/web/
@@ -183,7 +206,7 @@ clients/web/
   src/
     main.tsx              shared (W0): token, connection, shell
     protocol.ts           shared: a copy of clients/tui/src/protocol.ts (a test keeps it equal)
-    core/                 shared (W0): client.ts, connection.ts, store.ts, theme.ts
+    core/                 shared (W0): client.ts, connection.ts, store.ts, theme.ts, allowed.ts (the gateway's allowlist)
     shell/                shared (W0): App.tsx (layout, slots), base.css, shell.css
     view/                 the 0.5.0 view renderer's seam (nobody, until protocol 8)
     conversation/         W2
@@ -248,7 +271,8 @@ Not in v1: `ui.key` and the TUI-only pieces `screen`, `popup`, `list`,
 `panel`, `keys`, `status`, `label`, `words`, `motion` (the page does not
 declare `ui.screen`, `ui.keys` or `ui.list`, so the server does not send
 the first three); `session.agent`, `session.close`; `server.stop` and
-`debug.*` (refused by the gateway).
+`debug.*`. The gateway refuses all of these, and anything else not in the
+table, with `forbidden` (see "Forwarded requests" above).
 
 **Approval cards** are drawn by `controls/` from the `approval_needed`
 event itself and always show the real tool input, whole: long input

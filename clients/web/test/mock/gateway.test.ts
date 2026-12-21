@@ -7,7 +7,11 @@ import { join } from "node:path"
 
 import { afterEach, describe, expect, it } from "vitest"
 
-import { type Mock, offeredToken, requestPath, sameToken, startMock } from "../../mock/gateway"
+import { createServer as createTcp } from "node:net"
+
+import { type Mock, offeredToken, requestPath, sameToken, startMock, startMockOnPorts, tryNextPort } from "../../mock/gateway"
+import { forwarded, V1_REQUESTS } from "../../src/core/allowed"
+import { WebSocket as WS } from "../../mock/ws"
 
 let mock: Mock | undefined
 afterEach(async () => {
@@ -85,6 +89,69 @@ describe("mock gateway", () => {
     expect(requestPath("/a%20b")).toBe("/a b")
     expect(requestPath("/%E0")).toBeUndefined()
     expect((await get(mock.port, "/")).body).toBe("app")
+  })
+
+  it("makes a 32-byte token", async () => {
+    mock = await startMock()
+    expect(Buffer.from(mock.token, "base64url").length).toBe(32)
+  })
+
+  it("moves on to the next port when one is taken, and on EACCES; other bind errors stop it", async () => {
+    const held = createTcp()
+    await new Promise<void>((r) => held.listen(0, "127.0.0.1", () => r()))
+    const taken = (held.address() as { port: number }).port
+    try {
+      mock = await startMockOnPorts([taken, 0])
+      expect(mock.port).not.toBe(taken)
+      expect(mock.port).toBeGreaterThan(0)
+    } finally {
+      held.close()
+    }
+    expect(tryNextPort({ code: "EADDRINUSE" })).toBe(true)
+    expect(tryNextPort({ code: "EACCES" })).toBe(true)
+    expect(tryNextPort({ code: "EADDRNOTAVAIL" })).toBe(false)
+    expect(tryNextPort(undefined)).toBe(false)
+  })
+
+  it("forwards only the v1 requests: any other request is forbidden, malformed input is bad_request", async () => {
+    mock = await startMock()
+    const ws = new WS(`ws://127.0.0.1:${mock.port}/ws`, ["h7.v1", `h7.token.${mock.token}`], { origin: `http://127.0.0.1:${mock.port}` })
+    const replies: { type: string; id?: number; code?: string }[] = []
+    ws.on("message", (d) => replies.push(JSON.parse(d.toString())))
+    await new Promise((r) => ws.once("open", r))
+    const reply = async (message: unknown, id?: number) => {
+      const before = replies.length
+      ws.send(typeof message === "string" ? message : JSON.stringify(message))
+      const end = Date.now() + 3000
+      for (;;) {
+        const found = replies.slice(before).find((m) => m.type === "error" || (id !== undefined && m.id === id && m.type !== "sessions_changed"))
+        if (found) return found
+        if (Date.now() > end) throw new Error("no reply")
+        await new Promise((r) => setTimeout(r, 10))
+      }
+    }
+    expect((await reply({ type: "hello", id: 1, protocol: 7, client: "test", version: "0" }, 1)).type).toBe("hello_ok")
+    // session.close is protocol 7 but not in v1; it is refused, not forwarded.
+    expect(await reply({ type: "session.close", id: 2, session_id: "a" }, 2)).toMatchObject({ type: "error", id: 2, code: "forbidden" })
+    for (const [id, type] of [[3, "server.stop"], [4, "debug.tap"], [5, "ui.key"], [6, "session.agent"], [7, "view.open"]] as const) {
+      expect(await reply({ type, id }, id)).toMatchObject({ type: "error", id, code: "forbidden" })
+    }
+    expect((await reply({ type: "sessions.list", id: 8 }, 8)).type).toBe("ok")
+    expect(await reply("not json")).toMatchObject({ type: "error", code: "bad_request" })
+    expect(await reply({ id: 9 }, 9)).toMatchObject({ type: "error", id: 9, code: "bad_request" })
+    ws.close()
+  })
+
+  it("keeps the allowlist to the v1 table", () => {
+    expect([...V1_REQUESTS].sort()).toEqual(
+      [
+        "backends.list", "chats.list", "command.run", "commands.list", "hello", "session.answer", "session.approve",
+        "session.detach", "session.interrupt", "session.open", "session.send", "session.set_mode", "session.set_model",
+        "sessions.list", "ui.form.reply", "ui.load", "ui.reply",
+      ].sort(),
+    )
+    expect(forwarded("session.close")).toBe(false)
+    expect(forwarded("server.stop")).toBe(false)
   })
 
   it("reads the token from the subprotocols", () => {

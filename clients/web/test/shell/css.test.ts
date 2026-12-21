@@ -63,3 +63,14 @@ it("writes no selector twice in the same scope", () => {
   })
   expect(twice).toEqual([])
 })
+
+it("draws the connection's reason in t2 (t3 is under 4.5:1 on the surface)", () => {
+  const body = rules(css).find((r) => r.selector === ".shell-conn-detail")?.body
+  expect(body).toMatch(/color:\s*var\(--h7-t2\)/)
+})
+
+it("shows the header's connection only on narrow windows", () => {
+  const [top, ...media] = scopes(css)
+  expect(rules(top!).find((r) => r.selector === ".shell-conn-head")?.body).toMatch(/display:\s*none/)
+  expect(media.some((m) => rules(m).find((r) => r.selector === ".shell-conn-head")?.body.match(/display:\s*flex/))).toBe(true)
+})
