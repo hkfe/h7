@@ -24,6 +24,8 @@ export interface Style {
   action?: "see-all"
   /** The span moves (a spinner, a pulse, a sweep, a fade): `ui/motion` draws it each frame. */
   anim?: Anim
+  /** For a client without colour: `anim` only spins or counts, and sets no colour. */
+  mono?: boolean
 }
 
 export interface Span {

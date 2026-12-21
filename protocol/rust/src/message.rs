@@ -215,6 +215,45 @@ pub enum ClientMessage {
     /// Protocol 7, `debug`: the server and every client, as `ok`.
     #[serde(rename = "debug.state")]
     DebugState { id: u64 },
+    /// Protocol 8, `view`: the user acted on node `node` of view `view`,
+    /// as of `rev`. `node` is a path of child indices from the root, as an
+    /// op's `path` is: with `rev` it names one node. An event is stale
+    /// when a patch after `rev` inserted, removed, moved or replaced a
+    /// node on its path (the path may name another node now); a `set`
+    /// does not make it stale. The server drops a stale event and answers
+    /// `ok` with `stale: true` ([`crate::view::EventResult`]; see
+    /// [`crate::view::event_target`]). `value` absent and `null` are the
+    /// same: no value (a `change` without one clears the field). Two-way
+    /// fields are last writer wins: the server answers with the value it
+    /// keeps in a patch.
+    #[serde(rename = "view.event")]
+    ViewEvent {
+        id: u64,
+        view: String,
+        node: Vec<u32>,
+        event: crate::view::EventKind,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(type = "unknown"))]
+        value: Option<Value>,
+        rev: u64,
+    },
+    /// Protocol 8, `view`: the client missed a patch of `view` (a `rev`
+    /// skipped, or an op that does not fit): a fresh `view.mount` follows
+    /// the `ok`.
+    #[serde(rename = "view.resync")]
+    ViewResync { id: u64, view: String },
+    /// Protocol 8, `view`: window `window` is now `columns` by `rows`
+    /// cells; its views are laid out again. A window is one connection:
+    /// `window` is the `conn` of its `hello_ok` (as `view.mount` names
+    /// it), so a client sends its size once after `hello_ok`, before any
+    /// mount, and again on each resize. Another window is `not_found`.
+    #[serde(rename = "view.size")]
+    ViewSize {
+        id: u64,
+        window: u64,
+        columns: u32,
+        rows: u32,
+    },
 }
 
 impl ClientMessage {
@@ -244,7 +283,10 @@ impl ClientMessage {
             | ClientMessage::BackendsList { id }
             | ClientMessage::DebugTap { id, .. }
             | ClientMessage::DebugUntap { id }
-            | ClientMessage::DebugState { id } => *id,
+            | ClientMessage::DebugState { id }
+            | ClientMessage::ViewEvent { id, .. }
+            | ClientMessage::ViewResync { id, .. }
+            | ClientMessage::ViewSize { id, .. } => *id,
         }
     }
 }
@@ -359,6 +401,43 @@ pub enum ServerMessage {
     },
     /// Protocol 7, after `debug.tap`: one thing the server did.
     Tap { record: TapRecord },
+    /// Protocol 8, `view`: view `view` (unique on the connection:
+    /// `<plugin>/<name>#w<window>`, as `git/branch#w3`) is
+    /// drawn in window `window` (the connection's `hello_ok.conn`), on
+    /// `surface`, as `tree`, at `rev`. One over
+    /// [`crate::view::MAX_MOUNT_BYTES`], or with a tree nesting past
+    /// [`crate::view::MAX_TREE_NESTING`], is not sent. A mount
+    /// of a view already there replaces it (after `view.resync`). A
+    /// view's `rev` only grows on the connection: a new mount of an id
+    /// that was unmounted takes the next `rev`, so events from the old
+    /// mount are stale.
+    #[serde(rename = "view.mount")]
+    ViewMount {
+        view: String,
+        window: u64,
+        surface: crate::view::Surface,
+        rev: u64,
+        tree: crate::view::Node,
+    },
+    /// Protocol 8, `view`: `ops` change view `view`, in order, to `rev`,
+    /// and `surface`, when there is one, takes the place of the view's
+    /// (a float's new title, say). A new surface is not an op: it moves
+    /// no node, so it leaves events fresh, as a remount would not. It is
+    /// of the view's kind (a kind change needs a new mount). A patch of
+    /// the surface alone has `ops` empty, never left out. A
+    /// client that did not see `rev - 1`, or whose tree an op does not
+    /// fit, sends `view.resync`.
+    #[serde(rename = "view.patch")]
+    ViewPatch {
+        view: String,
+        rev: u64,
+        ops: Vec<crate::view::Op>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        surface: Option<crate::view::Surface>,
+    },
+    /// Protocol 8, `view`: view `view` is gone.
+    #[serde(rename = "view.unmount")]
+    ViewUnmount { view: String },
 }
 
 /// What one connection may cost the server (`hello_ok`, protocol 7).

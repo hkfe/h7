@@ -239,6 +239,24 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
             ui_key(hub, conn, session_id, key)
         }
         ClientMessage::BackendsList { .. } => Ok(json!(backends(hub))),
+        ClientMessage::ViewEvent { .. }
+        | ClientMessage::ViewResync { .. }
+        | ClientMessage::ViewSize { .. }
+            if !conn.has(caps::VIEW) =>
+        {
+            Err((ErrorCode::BadRequest, "needs the view capability".into()))
+        }
+        // No plugin mounts a view yet: every view named is unknown. The id
+        // is cut, so the error fits a line however long the request was.
+        ClientMessage::ViewEvent { view, .. } | ClientMessage::ViewResync { view, .. } => {
+            Err((ErrorCode::NotFound, format!("no view {}", cut_id(&view))))
+        }
+        // A window is its connection: its id is `hello_ok.conn`.
+        ClientMessage::ViewSize { window, .. } if window != conn.id => {
+            Err((ErrorCode::NotFound, format!("no window {window}")))
+        }
+        // Nothing is laid out yet, so a new size changes nothing.
+        ClientMessage::ViewSize { .. } => Ok(json!({})),
         // The connection answers these itself (it holds the tap).
         ClientMessage::DebugTap { .. }
         | ClientMessage::DebugUntap { .. }
@@ -853,6 +871,29 @@ fn images(attachments: Vec<Attachment>) -> Result<Vec<Image>, Failure> {
 
 fn no_session(session_id: &str) -> Failure {
     (ErrorCode::NotFound, format!("no session {session_id}"))
+}
+
+/// The most characters of a client's id an error repeats.
+const ECHO: usize = 64;
+
+/// `id` as an error repeats it: at most [`ECHO`] characters, then `...`.
+fn cut_id(id: &str) -> String {
+    match id.char_indices().nth(ECHO) {
+        Some((end, _)) => format!("{}...", &id[..end]),
+        None => id.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod cut_tests {
+    use super::{ECHO, cut_id};
+
+    #[test]
+    fn a_long_id_is_cut_and_a_short_one_kept() {
+        assert_eq!(cut_id("git/branch#w1"), "git/branch#w1");
+        let long = "\u{e9}".repeat(ECHO + 10);
+        assert_eq!(cut_id(&long), format!("{}...", "\u{e9}".repeat(ECHO)));
+    }
 }
 
 #[cfg(test)]

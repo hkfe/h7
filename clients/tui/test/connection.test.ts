@@ -1,15 +1,15 @@
 import { describe, expect, test } from "bun:test"
 import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
-import { createServer } from "node:net"
+import { createConnection, createServer } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { MockServer } from "../mock/server"
+import { MockServer, viewRequestError } from "../mock/server"
 import { KEY_FILE, serverKey, serverProof } from "../src/connection/address"
 import { Client, type EventMessage, ServerError } from "../src/connection/client"
 import { CAPS, clip, terminal } from "../src/connection/declare"
-import { encode } from "../src/connection/lines"
-import { MIN_PROTOCOL, PROTOCOL } from "../src/protocol"
+import { encode, LineReader } from "../src/connection/lines"
+import { MIN_PROTOCOL, PROTOCOL, type ViewEventResult } from "../src/protocol"
 import { connectError, connectOrStart, START_TIMEOUT_MS, startDetached } from "../src/connection/start"
 import { stopServer } from "../src/connection/stop"
 import { demo, freshAddress, waitFor } from "./helpers"
@@ -477,7 +477,7 @@ describe("protocol 7", () => {
 
   test("a server that speaks only newer protocols is another version: h7 stop", async () => {
     const address = freshAddress()
-    const { server, hellos } = await speaking(address, 9, (theirs) => `the server speaks protocol 8 to 9, not ${theirs}`)
+    const { server, hellos } = await speaking(address, 9, (theirs) => `the server speaks protocol 9 to 10, not ${theirs}`)
     try {
       const error = await Client.connect(address).catch((e) => e)
       expect(String(error)).toContain("h7 stop")
@@ -634,4 +634,307 @@ describe("starting the server", () => {
     const other = Object.assign(new Error("boom"), { code: "EPIPE" })
     expect(connectError(other, "x")).toBe(other)
   })
+})
+
+describe("the mock's protocol 8", () => {
+  type Reply = Record<string, unknown>
+  /** Sends `messages` (each made from the replies so far, if a function) on a fresh connection to the mock; the replies with an id, in order. */
+  async function exchange(messages: (Reply | ((replies: Reply[]) => Reply))[]): Promise<Reply[]> {
+    const { address, server } = await mock()
+    const replies: Record<string, unknown>[] = []
+    const socket = createConnection(address)
+    const reader = new LineReader()
+    socket.on("data", (chunk) => {
+      for (const line of reader.push(chunk as Buffer)) {
+        const message = JSON.parse(line)
+        if (message.id !== undefined) replies.push(message)
+      }
+    })
+    try {
+      for (const [i, next] of messages.entries()) {
+        const message = typeof next === "function" ? next(replies) : next
+        socket.write(encode({ ...message, id: i + 1 }))
+        await waitFor(() => replies.length > i, `the reply to ${message.type}`)
+      }
+      return replies
+    } finally {
+      socket.destroy()
+      await server.close()
+    }
+  }
+
+  const declaration = (caps: string[], view?: unknown) => ({
+    kind: "qa", name: "h7-qa", version: "0.5.0", caps, instance: "0123456789abcdef", ...(view !== undefined ? { view } : {}),
+  })
+
+  test("a hello without a declaration names the protocol spoken, as h7-server does", async () => {
+    const [refused] = await exchange([{ type: "hello", protocol: 8, min_protocol: 8, client: "t", version: "0" }])
+    expect(refused).toMatchObject({ type: "error", code: "bad_request", message: "a protocol-8 hello needs a declaration" })
+  })
+
+  test("a declaration's view is checked as h7-server checks it", async () => {
+    for (const view of [
+      { components: Array(257).fill("Text") }, { surfaces: [""] }, { components: ["x".repeat(33)] }, { surfaces: ["a\u0007"] },
+      // Of the wrong shape: h7-server cannot read these either.
+      { components: "Text" }, { components: [5] }, { surfaces: [null] }, { anim: "yes" }, { color: 256 }, { min_columns: -1 }, "Text",
+      // A list is not an object, though serde would read one as a struct's fields.
+      [], [["Text"]],
+      // serde's `default` reads an absent list as empty, but not `null`.
+      { components: null }, { surfaces: null }, { anim: null },
+    ]) {
+      const [refused] = await exchange([{ type: "hello", protocol: 8, min_protocol: 8, client: "t", version: "0", declaration: declaration(["view"], view) }])
+      expect(refused).toMatchObject({ type: "error", code: "bad_request" })
+      expect(String(refused?.message)).toStartWith("declaration.view")
+    }
+  })
+
+  test("a window sizes itself by its hello_ok.conn", async () => {
+    const replies = await exchange([
+      { type: "hello", protocol: 8, min_protocol: 8, client: "t", version: "0", declaration: declaration(["view"], { components: ["Text"] }) },
+      (replies) => ({ type: "view.size", window: replies[0]?.conn, columns: 120, rows: 40 }),
+    ])
+    expect(replies[1]).toMatchObject({ type: "ok" })
+  })
+
+  test("view is granted only to a client that says what it draws", async () => {
+    const [hello] = await exchange([{ type: "hello", protocol: 8, min_protocol: 8, client: "t", version: "0", declaration: declaration(["view", "lanes"]) }])
+    expect(hello).toMatchObject({ type: "hello_ok", caps: ["lanes"] })
+  })
+
+  test("view requests need the capability; view.size names its window by hello_ok.conn and a long id is cut", async () => {
+    const view = "v".repeat(1000)
+    const granted = await exchange([
+      { type: "hello", protocol: 8, min_protocol: 8, client: "t", version: "0", declaration: declaration(["view"], { components: ["Text"], surfaces: ["segment"] }) },
+      { type: "view.size", window: 1_000_000, columns: 120, rows: 40 },
+      { type: "view.event", view, node: [0], event: "activate", rev: 1 },
+    ])
+    expect(granted[0]).toMatchObject({ type: "hello_ok", caps: ["view"] })
+    expect(granted[1]).toMatchObject({ type: "error", code: "not_found", message: "no window 1000000" })
+    expect(granted[2]).toMatchObject({ type: "error", code: "not_found" })
+    expect(String(granted[2]?.message).length).toBeLessThan(100)
+    const refused = await exchange([
+      { type: "hello", protocol: 8, min_protocol: 8, client: "t", version: "0", declaration: declaration([]) },
+      { type: "view.size", window: 1, columns: 120, rows: 40 },
+    ])
+    expect(refused[1]).toMatchObject({ type: "error", code: "bad_request" })
+  })
+
+  test("a view request h7-server cannot read is bad_request, and each gets a reply", async () => {
+    const hello = { type: "hello", protocol: 8, min_protocol: 8, client: "t", version: "0", declaration: declaration(["view"], { components: ["Text"] }) }
+    const malformed = [
+      { type: "view.size", window: 1, columns: 120, rows: -1 },
+      { type: "view.size", window: 1, columns: 1.5, rows: 40 },
+      { type: "view.size", columns: 120, rows: 40 },
+      { type: "view.size", window: 1e20, columns: 120, rows: 40 },
+      { type: "view.size", window: 2 ** 64, columns: 120, rows: 40 },
+      { type: "view.event", view: "v", node: [0], event: "activate", rev: 2 ** 64 },
+      { type: "view.resync" },
+      { type: "view.resync", view: 5 },
+      { type: "view.event", view: "v", node: "0", event: "activate", rev: 1 },
+      { type: "view.event", view: "v", node: [-1], event: "activate", rev: 1 },
+      { type: "view.event", view: "v", node: [0], event: { activate: null }, rev: 1 },
+      { type: "view.event", view: "v", node: [0], event: "activate" },
+      { type: "view.event", node: [0], event: "activate", rev: 1 },
+    ]
+    const replies = await exchange([hello, ...malformed])
+    expect(replies).toHaveLength(malformed.length + 1)
+    for (const reply of replies.slice(1)) expect(reply).toMatchObject({ type: "error", code: "bad_request" })
+    // Read before the capability is checked, as h7-server reads a line before it answers it.
+    const [, unread] = await exchange([{ ...hello, declaration: declaration([]) }, { type: "view.resync" }])
+    expect(String(unread?.message)).toStartWith("view.resync.view")
+  })
+
+  test("a debug client is not granted view: it is read-only", async () => {
+    const debug = (caps: string[]) => ({ ...declaration(caps, { components: ["Text"] }), kind: "debug" })
+    const size = { type: "view.size", window: 1, columns: 120, rows: 40 }
+    const v2 = await exchange([
+      { type: "hello", protocol: 8, min_protocol: 8, client: "t", version: "0", declaration: debug(["view", "errors.v2", "debug"]) },
+      size,
+      { type: "session.open", cwd: "/x" },
+      { type: "sessions.list" },
+      { type: "debug.state" },
+    ])
+    // The mock answers no debug.*, so it grants no debug.
+    expect(v2[0]).toMatchObject({ type: "hello_ok", caps: ["errors.v2"] })
+    expect(v2[1]).toMatchObject({ type: "error", code: "forbidden" })
+    expect(v2[2]).toMatchObject({ type: "error", code: "forbidden", message: "a debug client is read-only" })
+    expect(v2[3]).toMatchObject({ type: "ok" })
+    expect(v2[4]).toMatchObject({ type: "error", code: "forbidden", message: "needs the debug capability" })
+    const older = await exchange([{ type: "hello", protocol: 8, min_protocol: 8, client: "t", version: "0", declaration: debug(["view", "debug"]) }, size])
+    expect(older[0]).toMatchObject({ type: "hello_ok" })
+    expect(older[0]?.caps).toBeUndefined()
+    expect(older[1]).toMatchObject({ type: "error", code: "bad_request" })
+  })
+
+  test("a hello whose caps is not a list is refused, and a view request needs a whole-number id", async () => {
+    const [refused] = await exchange([{ type: "hello", protocol: 8, min_protocol: 8, client: "t", version: "0", declaration: { ...declaration([]), caps: "view" } }])
+    expect(refused).toMatchObject({ type: "error", code: "bad_request", message: "declaration.caps: not a list of names" })
+    const size = { type: "view.size", window: 1, columns: 120, rows: 40 }
+    expect(viewRequestError({ ...size, id: 1 })).toBeUndefined()
+    expect(viewRequestError({ ...size, id: "x" })).toBe("view.size.id: not a whole number")
+    expect(viewRequestError(size)).toBe("view.size.id: not a whole number")
+  })
+
+  test("an unknown view.* request is bad_request, as h7-server cannot read it", async () => {
+    const hello = { type: "hello", id: 1, protocol: 8, min_protocol: 8, client: "t", version: "0", declaration: declaration(["view"], { components: ["Text"] }) }
+    const hover = { type: "view.hover", id: 2, view: "v", node: [0], event: "activate", rev: 1 }
+    const after = await raw([hello, hover, { type: "sessions.list", id: 3 }], 4)
+    const replies = after.filter((m) => m.id !== undefined)
+    expect(replies.map((m) => [m.type, m.code, m.id])).toEqual([["hello_ok", undefined, 1], ["error", "bad_request", 2], ["ok", undefined, 3]])
+    // Before hello, the connection closes.
+    const before = await rawUntilClosed([hover, { type: "sessions.list", id: 3 }])
+    expect(before.map((m) => [m.type, m.code, m.id])).toEqual([["error", "bad_request", 2]])
+  })
+
+  test("a declaration without kind, name, version or instance cannot be read, and no view is granted", async () => {
+    // A raw hello, as h7-server reads it: these fields have no default.
+    const full = declaration(["view"], { components: ["Text"] })
+    for (const field of ["kind", "name", "version", "instance"]) {
+      const { [field]: _, ...missing } = full as Record<string, unknown>
+      const replies = await rawUntilClosed([{ type: "hello", id: 1, protocol: 8, min_protocol: 8, client: "t", version: "0", declaration: missing }, { type: "sessions.list", id: 2 }])
+      expect(replies).toHaveLength(1)
+      expect(replies[0]).toMatchObject({ type: "error", code: "bad_request", id: 1, message: `declaration.${field}: not a string` })
+    }
+    const bare = await rawUntilClosed([{ type: "hello", id: 1, protocol: 8, min_protocol: 8, client: "t", version: "0", declaration: { caps: ["view"], view: {} } }])
+    expect(bare.map((m) => [m.type, m.code])).toEqual([["error", "bad_request"]])
+  })
+
+  /** Writes `lines` as they are (ids and all) on a fresh connection to the mock; the first `count` messages back. */
+  async function raw(lines: unknown[], count: number): Promise<Reply[]> {
+    const { address, server } = await mock()
+    const got: Reply[] = []
+    const socket = createConnection(address)
+    const reader = new LineReader()
+    socket.on("data", (chunk) => {
+      for (const line of reader.push(chunk as Buffer)) got.push(JSON.parse(line))
+    })
+    try {
+      for (const line of lines) socket.write(encode(line as never))
+      await waitFor(() => got.length >= count, `${count} messages`)
+      return got.slice(0, count)
+    } finally {
+      socket.destroy()
+      await server.close()
+    }
+  }
+
+  test("a line whose type is not a string is bad_request, and an id that is not a whole number is not repeated", async () => {
+    // Before hello, as h7-server: the first line it cannot read is refused, and the connection closes.
+    for (const [line, id] of [[{ type: 5, id: 1 }, 1], [{ id: 2 }, 2], [{ type: "view.resync", id: "x", view: "v" }, undefined]] as const) {
+      const replies = await rawUntilClosed([line, { type: "sessions.list", id: 9 }])
+      expect(replies.map((m) => [m.type, m.code, m.id])).toEqual([["error", "bad_request", id]])
+    }
+    // After hello, each is refused and the connection stays.
+    const hello = { type: "hello", id: 1, protocol: 8, min_protocol: 8, client: "t", version: "0", declaration: declaration(["view"], { components: ["Text"] }) }
+    const after = await raw([hello, { type: 5, id: 2 }, { id: 3 }, { type: "view.size", id: "x", window: 1, columns: 80, rows: 24 }], 5)
+    const refused = after.filter((m) => m.type === "error")
+    expect(refused.map((m) => [m.code, m.id])).toEqual([["bad_request", 2], ["bad_request", 3], ["bad_request", undefined]])
+    expect(refused[2]).toMatchObject({ message: "view.size.id: not a whole number" })
+  })
+
+  /** Writes `lines` as they are on a fresh connection to the mock, all at once; every message back until it closes the connection. */
+  async function rawUntilClosed(lines: unknown[]): Promise<Reply[]> {
+    const { address, server } = await mock()
+    const got: Reply[] = []
+    let closed = false
+    const socket = createConnection(address)
+    const reader = new LineReader()
+    socket.on("data", (chunk) => {
+      for (const line of reader.push(chunk as Buffer)) got.push(JSON.parse(line))
+    })
+    socket.on("close", () => {
+      closed = true
+    })
+    try {
+      socket.write(lines.map((line) => encode(line as never)).join(""))
+      await waitFor(() => closed, "the connection to close")
+      return got
+    } finally {
+      socket.destroy()
+      await server.close()
+    }
+  }
+
+  test("declaration.caps is checked as h7-server checks it", async () => {
+    for (const [caps, message] of [
+      [["view", "BadCap"], "declaration.caps[1]: not 1 to 32 of a-z 0-9 . _ -"],
+      [["x".repeat(33)], "declaration.caps[0]: not 1 to 32 of a-z 0-9 . _ -"],
+      [[""], "declaration.caps[0]: not 1 to 32 of a-z 0-9 . _ -"],
+      [Array.from({ length: 65 }, (_, i) => `c${i}`), "declaration.caps: at most 64"],
+    ] as const) {
+      const [refused] = await exchange([{ type: "hello", protocol: 8, min_protocol: 8, client: "t", version: "0", declaration: declaration([...caps], { components: ["Text"] }) }])
+      expect(refused).toMatchObject({ type: "error", code: "bad_request", message })
+    }
+    const [granted] = await exchange([{ type: "hello", protocol: 8, min_protocol: 8, client: "t", version: "0", declaration: declaration(["view", "x.y_z-1"], { components: ["Text"] }) }])
+    expect(granted).toMatchObject({ type: "hello_ok", caps: ["view"] })
+  })
+
+  test("a protocol-6 hello's declaration limits are ignored, as h7-server serves the legacy profile", async () => {
+    const debug = { ...declaration(["view", "BadCap"], { components: ["x".repeat(33)] }), kind: "debug" }
+    const replies = await exchange([
+      { type: "hello", protocol: 6, client: "t", version: "0", declaration: debug },
+      { type: "ui.load", cwd: "/x" },
+    ])
+    expect(replies[0]).toMatchObject({ type: "hello_ok", protocol: 6 })
+    expect(replies[0]?.caps).toBeUndefined()
+    expect(replies[1]).toMatchObject({ type: "ok" })
+  })
+
+  test("a protocol-6 hello whose declaration cannot be read is refused, as h7-server reads the hello whole first", async () => {
+    // `null` is not a list: h7-server cannot read the hello at all, whatever its protocol.
+    const hello = { type: "hello", id: 1, protocol: 6, client: "t", version: "0", declaration: declaration(["view"], { components: null }) }
+    const replies = await rawUntilClosed([hello, { type: "sessions.list", id: 2 }])
+    expect(replies).toHaveLength(1)
+    expect(replies[0]).toMatchObject({ type: "error", code: "bad_request", id: 1 })
+  })
+
+  test("a hello refused for its declaration closes the connection, as h7-server does", async () => {
+    const { address, server } = await mock()
+    const socket = createConnection(address)
+    const reader = new LineReader()
+    const replies: Record<string, unknown>[] = []
+    let closed = false
+    socket.on("data", (chunk) => {
+      for (const line of reader.push(chunk as Buffer)) replies.push(JSON.parse(line))
+    })
+    socket.on("close", () => {
+      closed = true
+    })
+    try {
+      const view = { components: null }
+      // The request after it is never read, as h7-server stops reading.
+      socket.write(encode({ type: "hello", id: 1, protocol: 8, min_protocol: 8, client: "t", version: "0", declaration: declaration(["view"], view) }) + encode({ type: "sessions.list", id: 2 }))
+      await waitFor(() => closed, "the connection to close")
+      expect(replies).toHaveLength(1)
+      expect(replies[0]).toMatchObject({ type: "error", code: "bad_request" })
+    } finally {
+      socket.destroy()
+      await server.close()
+    }
+  })
+})
+
+test("a stale view.event's reply says so", async () => {
+  const address = freshAddress()
+  const server = createServer((socket) => {
+    const reader = new LineReader()
+    socket.on("data", (chunk) => {
+      for (const line of reader.push(chunk as Buffer)) {
+        const m = JSON.parse(line)
+        if (m.type === "hello") socket.write(encode({ type: "hello_ok", id: m.id, protocol: 8, server_version: "x", epoch: 1, conn: 1, caps: ["view"] }))
+        else if (m.type === "view.event") socket.write(encode({ type: "ok", id: m.id, result: m.rev === 1 ? { stale: true } : {} }))
+      }
+    })
+  })
+  await new Promise<void>((r) => server.listen(address, () => r()))
+  const client = await Client.connect(address)
+  try {
+    const stale: ViewEventResult = await client.request({ type: "view.event", view: "v", node: [0], event: "change", value: "ab", rev: 1 })
+    expect(stale.stale).toBe(true)
+    const fresh = await client.request({ type: "view.event", view: "v", node: [0], event: "change", value: "abc", rev: 2 })
+    expect(fresh.stale).toBeUndefined()
+  } finally {
+    client.close()
+    server.close()
+  }
 })

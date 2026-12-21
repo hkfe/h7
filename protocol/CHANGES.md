@@ -1,9 +1,90 @@
 # Protocol changes
 
 The protocol between `h7-server` and its clients (`protocol/rust`). A
-server serves its own protocol and the one before it (`MIN_PROTOCOL` to
-`PROTOCOL`); new behaviour within a protocol is gated by a capability a
-client declares (`protocol/rust/src/caps.rs`).
+server serves the protocols from `MIN_PROTOCOL` to `PROTOCOL`; new
+behaviour within a protocol is gated by a capability a client declares
+(`protocol/rust/src/caps.rs`).
+
+## 8
+
+- Plugin views. The server mounts a tree of nodes in a window
+  (`view.mount`: `view`, `window`, `surface`, `rev`, `tree`), changes it
+  (`view.patch`: `rev`, `ops` and maybe `surface`) and takes it down
+  (`view.unmount`). A view id is `<plugin>/<name>#w<window>`, as
+  `git/branch#w3`. A view's `rev` only grows on a connection: a new
+  mount of an id that was unmounted takes the next `rev`, so an event
+  from the old mount is stale.
+  A node is `{t, k?, p, c?}`: its component, key, props and children.
+  The wire has this one node type, so a new component or prop is not a
+  protocol change.
+- A patch's `surface`, when there is one, replaces the view's (a
+  float's new `title`, `right` or `footer`). It is not an op and moves
+  no node, so it leaves events fresh. A patch that only changes the
+  surface still has `ops`, empty (`"ops": []`); the field is never
+  left out. The new surface is of the view's kind: a segment cannot
+  become a float by a patch, only by a new mount.
+- Patch ops apply in order, each to the tree the one before left:
+  `set` (props merge; `null` removes one), `insert`, `remove`, `move`
+  and `replace`. A `path` is child indices from the root (`[]`).
+- A client that misses a `rev`, or whose tree an op does not fit, sends
+  `view.resync`; a fresh `view.mount` follows the `ok`.
+- `view.event` (`view`, `node`, `event`, `value`, `rev`): what the user
+  did to a node. `node` is a path of child indices, as an op's `path`
+  is (keys are free text, so a key path would be ambiguous). `event` is
+  `activate`, `select`, `toggle`, `submit`, `change` or `key`. `value`
+  `null` and no `value` are the same: no value (a `change` without one
+  clears the field).
+- Stale events: an event is stale when a patch after its `rev` inserted,
+  removed, moved or replaced a node on its path (the path may name
+  another node now), when its `rev` is older than the patches the server
+  keeps, or not made yet. A `set` does not make an event stale (nor does
+  a `move` of a child to where it is), so a field's edits sent before
+  the echo of the one before all count (last writer wins). A stale event
+  is dropped and answered `ok` with `stale: true`; a fresh one is
+  answered `ok` with no `stale`. On `stale` a client does nothing more:
+  the patches it had not seen are on their way, and the user acts again
+  on what they show. A path with no node that no patch moved is
+  `not_found`.
+- `view.size` (`window`, `columns`, `rows`): a window's new size. A
+  window is one connection: `window` is the `conn` of its `hello_ok`,
+  as `view.mount`'s `window` is. A client sends `view.size` once after
+  `hello_ok`, before any mount, and again on each resize; another
+  window is `not_found`.
+- Segments in a bar are drawn by `order`, low first; equal ones by
+  plugin name (the view id up to its first `/`), then by the rest of
+  the id. Not by the whole id: a plugin name may hold `-` or `.`, which
+  sort before `/`. A plugin's `Order` is a number: the server
+  rounds it to the nearest whole number (a half away from zero) and
+  clamps it to the `i32` of `order`.
+- Surfaces: `segment`, `decoration`, `row`, `split` (`side`, `size` in
+  cells or below 1 a fraction, `min_columns`, `title`), `float`
+  (`anchor`, `width`, `height`, `title`, `right`, `footer`, `focus`) and
+  `screen`. An unknown surface kind, event or colour is read as `other`
+  rather than refused.
+- Capability `view`, granted only on a protocol-8 connection whose
+  declaration has a `view` (and never to a client of kind `debug`, which
+  is read-only), saying what the client draws: `components`, `surfaces`,
+  `anim`, `color` (`none`, `16`, `256`, `truecolor`) and `min_columns`.
+  A `view` that is `null` is read as absent. One that is not an object,
+  or out of its limits (at most 256 components and 32 surfaces, names of
+  1 to 32 characters without control characters) refuses the hello.
+  The 0.5.0 design (§6.6) had these in an object `hello.caps.view`;
+  here `caps` stays a list of
+  names, as every other capability is, and what the client draws is
+  `declaration.view`. Without the capability, `view.*` requests are
+  `bad_request`, except from a debug client, which gets `forbidden` as
+  for any request that is not read-only (`bad_request` without
+  `errors.v2`). No plugin mounts a view yet, so a view named is
+  `not_found` (the error repeats at most 64 characters of its id).
+- `view.*` messages go only to a client granted `view`. A mount larger
+  than 256 KiB of JSON is not sent, nor is a view message nesting more
+  than 100 levels of JSON (clients read up to 128), nor a mount whose
+  tree nests more than 97 (a tree level is two, so 48 tree levels fit):
+  a patch carries a node at most three levels deeper, so a tree that
+  mounts fits in any patch too. A patch that would leave a tree that
+  could not be mounted (on `view.resync`) is not sent either, and the
+  view's `rev` does not move. The plugin gets problem
+  `h7/view_too_large`.
 
 ## 7
 

@@ -21,6 +21,7 @@ import {
   type SessionsListResult,
   type UiKeyResult,
   type UiLoadResult,
+  type ViewEventResult,
 } from "../protocol"
 import { serverProof } from "./address"
 import { declaration } from "./declare"
@@ -71,6 +72,9 @@ export interface Results {
   "debug.tap": Record<string, never>
   "debug.untap": { tapping: boolean }
   "debug.state": Record<string, unknown>
+  "view.event": ViewEventResult
+  "view.resync": Record<string, never>
+  "view.size": Record<string, never>
 }
 
 /** An `error` reply. */
@@ -243,7 +247,7 @@ export class Client {
     }
   }
 
-  /** The protocol a server that refused the hello says it speaks: the lowest, "speaks protocol 6 to 7". */
+  /** The protocol a server that refused the hello says it speaks: the lowest, "speaks protocol 6 to 8". */
   private static spoken(error: unknown): number | undefined {
     if (!(error instanceof ServerError) || error.code !== "protocol_mismatch") return undefined
     const theirs = /speaks protocol (\d+)/.exec(error.message)

@@ -45,7 +45,7 @@ async fn state_names_the_server_and_its_clients() {
     let done = run(&server.home, &["state", "--json"]);
     assert!(done.status.success(), "{done:?}");
     let state: Value = serde_json::from_slice(&done.stdout).unwrap();
-    assert_eq!(state["server"]["protocol"], json!([6, 7]));
+    assert_eq!(state["server"]["protocol"], json!([6, 8]));
     let clients = state["clients"].as_array().unwrap();
     assert!(clients.iter().any(|c| c["name"] == "h7-qa"), "{state}");
     assert!(

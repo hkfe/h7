@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 use h7_protocol::caps::{self, CapSet};
 use h7_protocol::debug::{TapKind, TapRecord};
 use h7_protocol::framing::{MAX_LINE, encode};
+use h7_protocol::view;
 use h7_protocol::{
     Agent, ClientDeclaration, ClientKind, ClientMessage, ErrorCode, Event, Limits, MIN_PROTOCOL,
     PROTOCOL, ServerMessage, SessionInfo, UiPiece, transport,
@@ -191,6 +192,39 @@ impl ClientInfo {
     }
 }
 
+/// Why a view message was not sent, as [`Conn::mount_view`] and
+/// [`Conn::patch_view`] return it ([`Conn::send`] only logs it).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ViewRefused {
+    /// Too big or too deep for a client to read, or a patch that leaves
+    /// such a view: the plugin gets problem [`ViewRefused::TOO_LARGE`].
+    TooLarge(String),
+    /// An op of a patch does not fit the view's tree.
+    // No plugin patches a view until M5.2.
+    #[cfg_attr(not(test), allow(dead_code))]
+    Op(view::OpError),
+    /// A mount for another window than this client's, or a surface this
+    /// build does not know ([`view::Surface::Other`]), which no client
+    /// reads: a producer bug.
+    Invalid(String),
+}
+
+impl ViewRefused {
+    /// The problem a plugin gets for a view too large to send (design
+    /// §6.5).
+    pub const TOO_LARGE: &'static str = "h7/view_too_large";
+}
+
+impl std::fmt::Display for ViewRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ViewRefused::TooLarge(why) => write!(f, "{}: {why}", ViewRefused::TOO_LARGE),
+            ViewRefused::Op(why) => write!(f, "a patch op does not fit: {why}"),
+            ViewRefused::Invalid(why) => write!(f, "not a view for this client: {why}"),
+        }
+    }
+}
+
 /// A handle to send to one client. Clones share the connection.
 #[derive(Clone)]
 pub struct Conn {
@@ -202,14 +236,113 @@ pub struct Conn {
 
 impl Conn {
     /// Sends `message`; a UI piece the client did not ask for (see
-    /// [`Conn::wants`]) is left out.
+    /// [`Conn::wants`]) is left out. A view mount or unmount goes as
+    /// `send_view` sends it, a refusal only logged: a producer that must
+    /// tell the plugin mounts with [`Conn::mount_view`]. A patch goes
+    /// only through [`Conn::patch_view`], which checks the view it leaves:
+    /// one given here is logged and not sent.
     pub fn send(&self, message: ServerMessage) {
+        if let ServerMessage::ViewPatch { view, .. } = &message {
+            log::write(format!(
+                "client {}: a patch of view {view} not made by patch_view: not sent",
+                self.id
+            ));
+            return;
+        }
+        if matches!(
+            message,
+            ServerMessage::ViewMount { .. } | ServerMessage::ViewUnmount { .. }
+        ) {
+            if let Err(why) = self.send_view(message) {
+                log::write(format!("client {}: {why}: not sent", self.id));
+            }
+            return;
+        }
         if let ServerMessage::Ui { piece, .. } = &message
             && !self.wants(piece)
         {
             return;
         }
         self.send_line(line(&self.for_client(message)));
+    }
+
+    /// Sends view message `message`, to a client granted `view`. A client
+    /// without `view` gets nothing, and that is no error: it draws no
+    /// plugin view (an older one gets a notice instead), so the view
+    /// still moves on for the clients that do. One too big or deep for a
+    /// client to read ([`view_fits`]) is refused and not sent, whatever
+    /// the client. So is a mount for another window, or one with a surface
+    /// no client reads ([`ViewRefused::Invalid`]). A patch comes only from
+    /// [`Conn::patch_view`].
+    fn send_view(&self, message: ServerMessage) -> Result<(), ViewRefused> {
+        self.view_valid(&message).map_err(ViewRefused::Invalid)?;
+        // Not `line`: it would make a line too long an empty one, which fits.
+        let line = encode(&message);
+        view_fits(&message, &line).map_err(ViewRefused::TooLarge)?;
+        if self.has(caps::VIEW) {
+            self.send_line(line.into());
+        }
+        Ok(())
+    }
+
+    /// Why view message `message` is not for this client: a mount for
+    /// another window (a client's window is its connection id), or a
+    /// mount or patch with surface [`view::Surface::Other`], which
+    /// serializes as `{"kind":"other"}` and no client reads.
+    fn view_valid(&self, message: &ServerMessage) -> Result<(), String> {
+        let surface = match message {
+            ServerMessage::ViewMount {
+                window, surface, ..
+            } => {
+                if *window != self.id {
+                    return Err(format!("window {window} is not window {}", self.id));
+                }
+                Some(surface)
+            }
+            ServerMessage::ViewPatch { surface, .. } => surface.as_ref(),
+            _ => None,
+        };
+        if matches!(surface, Some(view::Surface::Other)) {
+            return Err("surface \"other\"".into());
+        }
+        Ok(())
+    }
+
+    /// Mounts `view` on this client. Refused with
+    /// [`ViewRefused::TooLarge`], and nothing sent, when its mount is too
+    /// big or deep for a client to read ([`view_fits`]): the plugin gets
+    /// problem [`ViewRefused::TOO_LARGE`]; with [`ViewRefused::Invalid`]
+    /// when it is for another window or its surface is
+    /// [`view::Surface::Other`].
+    // No plugin mounts a view until M5.2.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn mount_view(&self, view: &view::Mounted) -> Result<(), ViewRefused> {
+        self.send_view(view.mount())
+    }
+
+    /// Patches `view` with `ops` and, if there is one, a new `surface`
+    /// ([`view::Mounted::patch`]): the view at its next `rev`, to keep in
+    /// its place. Refused, with nothing sent, when an op does not fit, or
+    /// when the view it leaves could not be mounted again on
+    /// `view.resync` ([`view_fits`]), or when that view or the new
+    /// surface is not for this client (another window, or
+    /// [`view::Surface::Other`]), so `rev` only moves to what a client
+    /// can read. A client without `view` gets nothing, as from
+    /// `send_view`, and the view still moves to its next `rev`.
+    // No plugin patches a view until M5.2.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn patch_view(
+        &self,
+        view: &view::Mounted,
+        ops: Vec<view::Op>,
+        surface: Option<view::Surface>,
+    ) -> Result<view::Mounted, ViewRefused> {
+        let (next, patch) = view.patch(ops, surface).map_err(ViewRefused::Op)?;
+        let mount = next.mount();
+        view_fits(&mount, &encode(&mount)).map_err(ViewRefused::TooLarge)?;
+        self.view_valid(&mount).map_err(ViewRefused::Invalid)?;
+        self.send_view(patch)?;
+        Ok(next)
     }
 
     /// An error as this client reads it: without `errors.v2`, a code it
@@ -667,10 +800,16 @@ async fn read_requests(
                     return false;
                 }
             };
-            let granted = if spoken >= 7 {
-                CapSet::grant(&declaration.caps)
-            } else {
-                CapSet::default()
+            let granted = match spoken {
+                6 => CapSet::default(),
+                // Views are protocol 8, for a client that says what it
+                // draws. A debug client is read-only, so it could never
+                // size a window nor resync a view: it gets none.
+                7 => CapSet::grant(&declaration.caps).without(caps::VIEW),
+                _ if declaration.view.is_none() || declaration.kind == ClientKind::Debug => {
+                    CapSet::grant(&declaration.caps).without(caps::VIEW)
+                }
+                _ => CapSet::grant(&declaration.caps),
             };
             let info = ClientInfo {
                 conn: conn.id,
@@ -928,9 +1067,14 @@ fn lane(message: &ClientMessage) -> Lane {
         | SessionSetMode { .. }
         | ServerStop { .. }
         | ServerUpdateReady { .. } => Lane::Control,
-        CommandRun { .. } | UiLoad { .. } | UiKey { .. } | UiReply { .. } | UiFormReply { .. } => {
-            Lane::Ui
-        }
+        CommandRun { .. }
+        | UiLoad { .. }
+        | UiKey { .. }
+        | UiReply { .. }
+        | UiFormReply { .. }
+        | ViewEvent { .. }
+        | ViewResync { .. }
+        | ViewSize { .. } => Lane::Ui,
         ChatsList { .. }
         | SessionsList { .. }
         | CommandsList { .. }
@@ -1198,17 +1342,30 @@ fn hello_line(info: &ClientInfo, before: Option<u64>) -> String {
 /// A request, or the `id` (if any) and what is wrong with it. A lone
 /// UTF-16 surrogate escape (which JavaScript writes) is read as U+FFFD; a
 /// line that is still not JSON is answered under the `id` at its start or
-/// end, so the client's request does not wait for ever.
+/// end, so the client's request does not wait for ever. What is wrong is
+/// cut to [`WHY`] characters: serde repeats a mistyped string whole, and
+/// an error longer than the line could not be sent.
 fn parse(line: &str) -> Result<ClientMessage, (Option<u64>, String)> {
     let line = h7_claude::json::lenient(line);
     let value: Value = serde_json::from_str(&line).map_err(|e| {
         (
             line_id(line.as_bytes(), line.as_bytes()),
-            format!("not JSON: {e}"),
+            cut(format!("not JSON: {e}")),
         )
     })?;
     let id = value.get("id").and_then(Value::as_u64);
-    serde_json::from_value(value).map_err(|e| (id, format!("not a request: {e}")))
+    serde_json::from_value(value).map_err(|e| (id, cut(format!("not a request: {e}"))))
+}
+
+/// The most characters of a parse error sent back.
+const WHY: usize = 200;
+
+/// `why`, at most [`WHY`] characters, then `...`.
+fn cut(why: String) -> String {
+    match why.char_indices().nth(WHY) {
+        Some((end, _)) => format!("{}...", &why[..end]),
+        None => why,
+    }
 }
 
 /// A request line, or one over [`MAX_LINE`] that was read past.
@@ -1388,6 +1545,34 @@ fn stall_from(ms: Option<String>) -> Duration {
     (ms.and_then(|ms| ms.trim().parse().ok()))
         .map(|ms: u64| Duration::from_millis(ms).max(crate::hub::MIN_OVERRIDE))
         .unwrap_or(STALL)
+}
+
+/// Whether view message `message`, encoded as `line`, may go out: a
+/// mount of at most [`view::MAX_MOUNT_BYTES`] of JSON whose tree nests at
+/// most [`view::MAX_TREE_NESTING`] deep (so any patch carrying it fits
+/// too), and any view message nesting at most [`view::MAX_NESTING`] deep
+/// (a client's JSON reader refuses deeper), within [`MAX_LINE`]. Why not,
+/// if not.
+fn view_fits(message: &ServerMessage, line: &str) -> Result<(), String> {
+    // MAX_LINE does not count the newline.
+    let json = line.trim_end_matches('\n');
+    if json.len() > MAX_LINE {
+        return Err(format!("a view message is {} bytes", json.len()));
+    }
+    if let ServerMessage::ViewMount { view: id, tree, .. } = message {
+        if json.len() > view::MAX_MOUNT_BYTES {
+            return Err(format!("view {id}'s mount is {} bytes", json.len()));
+        }
+        let deep = tree.nesting();
+        if deep > view::MAX_TREE_NESTING {
+            return Err(format!("view {id}'s tree nests {deep} deep"));
+        }
+    }
+    let deep = view::nesting(json);
+    if deep > view::MAX_NESTING {
+        return Err(format!("a view message nests {deep} deep"));
+    }
+    Ok(())
 }
 
 /// `message` as a line, to send with [`Conn::send_line`]: encoded once
@@ -1799,6 +1984,22 @@ mod tests {
         assert!(why.starts_with("not JSON"), "{why}");
     }
 
+    // serde repeats a mistyped string whole: the error is cut, so one
+    // for a line near the limit can still be sent, under its id.
+    #[test]
+    fn a_mistyped_long_string_gives_a_short_error() {
+        let node = "\u{e9}".repeat(MAX_LINE / 4);
+        let line = serde_json::json!({"id":9,"type":"view.event","view":"v",
+            "node":node,"event":"activate","rev":1})
+        .to_string();
+        let Err((id, why)) = parse(&line) else {
+            panic!("parsed");
+        };
+        assert_eq!(id, Some(9));
+        assert!(why.starts_with("not a request"), "{why}");
+        assert!(why.chars().count() <= WHY + 3, "{why}");
+    }
+
     #[test]
     fn a_long_line_s_id_is_found_at_either_end() {
         assert_eq!(line_id(br#"{"id": 7, "type":"#, br#"xx"}"#), Some(7));
@@ -2015,5 +2216,379 @@ mod props {
                 vec![Seen::TooLong(Some(id)), Seen::Text(next)]
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod view_tests {
+    use h7_protocol::view::{MAX_MOUNT_BYTES, MAX_NESTING, MAX_TREE_NESTING, Node, Surface};
+    use h7_protocol::{ClientDeclaration, ServerMessage};
+
+    use super::*;
+
+    /// A protocol-8 connection granted `caps`, and what is queued for it.
+    fn viewer(caps: &[&str]) -> (Conn, mpsc::UnboundedReceiver<Outgoing>) {
+        let (outbox, queue) = mpsc::unbounded_channel();
+        let conn = Conn {
+            id: 1,
+            outbox,
+            backlog: Arc::new(Backlog {
+                waiting: AtomicUsize::new(0),
+                over_since: AtomicU64::new(0),
+                start: Instant::now(),
+                stalled: Notify::new(),
+                stall: STALL,
+            }),
+            info: Arc::default(),
+        };
+        let declaration: ClientDeclaration = serde_json::from_value(json!({
+            "kind":"qa","name":"h7-qa","version":"0.5.0","caps":caps,
+            "instance":"0123456789abcdef","view":{"components":["Text"]}}))
+        .unwrap();
+        let info = ClientInfo {
+            conn: 1,
+            declaration,
+            protocol: 8,
+            caps: CapSet::grant(caps),
+            connected_ms: 0,
+        };
+        assert!(conn.info.set(info).is_ok());
+        (conn, queue)
+    }
+
+    fn sent(queue: &mut mpsc::UnboundedReceiver<Outgoing>) -> Vec<String> {
+        let mut lines = Vec::new();
+        while let Ok(outgoing) = queue.try_recv() {
+            if let Outgoing::Line(line) = outgoing {
+                lines.push(line.to_string());
+            }
+        }
+        lines
+    }
+
+    fn mount(tree: Node) -> ServerMessage {
+        ServerMessage::ViewMount {
+            view: "v".into(),
+            window: 1,
+            surface: Surface::Screen { title: None },
+            rev: 1,
+            tree,
+        }
+    }
+
+    /// A mount whose JSON is `bytes` long.
+    fn mount_of(bytes: usize) -> ServerMessage {
+        let text = |n: usize| mount(Node::new("Text").prop("text", json!("x".repeat(n))));
+        let empty = encode(&text(0)).len() - 1;
+        text(bytes - empty)
+    }
+
+    /// A mount of a tree `levels` deep.
+    fn deep(levels: usize) -> ServerMessage {
+        let tree = (1..levels).fold(Node::new("Text"), |inner, _| {
+            Node::new("Column").child(inner)
+        });
+        mount(tree)
+    }
+
+    /// The view `message`, a mount, mounts.
+    fn mounted_by(message: ServerMessage) -> view::Mounted {
+        let ServerMessage::ViewMount {
+            view,
+            window,
+            surface,
+            rev,
+            tree,
+        } = message
+        else {
+            unreachable!()
+        };
+        view::Mounted {
+            view,
+            window,
+            surface,
+            rev,
+            tree,
+        }
+    }
+
+    #[test]
+    fn view_messages_go_only_to_a_client_with_view() {
+        let unmount = || ServerMessage::ViewUnmount { view: "v".into() };
+        let set = || view::Op::Set {
+            path: vec![],
+            props: [("text".to_string(), json!("y"))].into(),
+        };
+        let view = mounted_by(mount_of(1000));
+        // Without `view`: nothing is sent, and that is no error; the view
+        // still moves to its next rev.
+        let (conn, mut queue) = viewer(&["lanes"]);
+        conn.send(mount_of(1000));
+        assert_eq!(conn.mount_view(&view), Ok(()));
+        let next = conn.patch_view(&view, vec![set()], None).unwrap();
+        assert_eq!(next.rev, 2);
+        conn.send(unmount());
+        assert!(sent(&mut queue).is_empty());
+        // A view too large is refused all the same.
+        let refused = conn.mount_view(&mounted_by(mount_of(MAX_MOUNT_BYTES + 1)));
+        assert!(matches!(refused, Err(ViewRefused::TooLarge(_))));
+        let (conn, mut queue) = viewer(&["view"]);
+        conn.send(mount_of(1000));
+        assert_eq!(conn.mount_view(&view), Ok(()));
+        assert_eq!(conn.patch_view(&view, vec![set()], None), Ok(next));
+        conn.send(unmount());
+        assert_eq!(sent(&mut queue).len(), 4);
+    }
+
+    #[test]
+    fn a_view_line_may_be_max_line_long_without_its_newline() {
+        let patch = |n: usize| ServerMessage::ViewPatch {
+            view: "v".into(),
+            rev: 2,
+            ops: vec![view::Op::Set {
+                path: vec![],
+                props: [("text".to_string(), json!("x".repeat(n)))].into(),
+            }],
+            surface: None,
+        };
+        let empty = encode(&patch(0)).len() - 1;
+        let fits = patch(MAX_LINE - empty);
+        let line = encode(&fits);
+        assert_eq!(line.len(), MAX_LINE + 1, "the JSON and its newline");
+        assert_eq!(view_fits(&fits, &line), Ok(()));
+        let over = patch(MAX_LINE - empty + 1);
+        assert!(view_fits(&over, &encode(&over)).is_err());
+    }
+
+    #[test]
+    fn a_patch_goes_only_through_patch_view() {
+        // A raw patch skips the check of the view it leaves: not sent.
+        let (conn, mut queue) = viewer(&["view"]);
+        conn.send(ServerMessage::ViewPatch {
+            view: "v".into(),
+            rev: 2,
+            ops: vec![],
+            surface: None,
+        });
+        assert!(sent(&mut queue).is_empty());
+    }
+
+    #[test]
+    fn a_view_message_over_max_line_is_refused() {
+        let (conn, mut queue) = viewer(&["view"]);
+        let huge = || json!("x".repeat(MAX_LINE + 1));
+        // A mount too long for a line.
+        let tree = Node::new("Text").prop("text", huge());
+        let refused = conn.send_view(mount(tree)).unwrap_err();
+        assert!(matches!(refused, ViewRefused::TooLarge(_)), "{refused}");
+        // A patch too long for a line, though the view it leaves is small:
+        // refused, and the view's rev does not move.
+        let view = view::Mounted {
+            view: "v".into(),
+            window: 1,
+            surface: Surface::Screen { title: None },
+            rev: 1,
+            tree: Node::new("Text"),
+        };
+        let set = |text: Value| view::Op::Set {
+            path: vec![],
+            props: [("text".to_string(), text)].into(),
+        };
+        let refused = conn
+            .patch_view(&view, vec![set(huge()), set(json!("x"))], None)
+            .unwrap_err();
+        assert!(matches!(refused, ViewRefused::TooLarge(_)), "{refused}");
+        assert!(sent(&mut queue).is_empty());
+    }
+
+    #[test]
+    fn a_mount_over_256_kib_is_not_sent() {
+        let (conn, mut queue) = viewer(&["view"]);
+        assert_eq!(
+            conn.mount_view(&mounted_by(mount_of(MAX_MOUNT_BYTES))),
+            Ok(())
+        );
+        let lines = sent(&mut queue);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(
+            lines[0].len(),
+            MAX_MOUNT_BYTES + 1,
+            "the JSON and its newline"
+        );
+        // Refused to the producer, which tells the plugin.
+        let refused = conn
+            .mount_view(&mounted_by(mount_of(MAX_MOUNT_BYTES + 1)))
+            .unwrap_err();
+        assert!(matches!(refused, ViewRefused::TooLarge(_)), "{refused}");
+        assert!(refused.to_string().starts_with("h7/view_too_large: "));
+        assert!(sent(&mut queue).is_empty());
+        // Through `send`, only logged.
+        conn.send(mount_of(MAX_MOUNT_BYTES + 1));
+        assert!(sent(&mut queue).is_empty());
+    }
+
+    #[test]
+    fn a_mount_too_deep_to_read_is_not_sent() {
+        // Two levels of JSON a node.
+        let deepest = MAX_TREE_NESTING / 2;
+        let (conn, mut queue) = viewer(&["view"]);
+        conn.send(deep(deepest));
+        let lines = sent(&mut queue);
+        assert_eq!(lines.len(), 1);
+        assert!(view::nesting(&lines[0]) <= MAX_NESTING);
+        // What is sent, a client reads.
+        let read: Value = serde_json::from_str(&lines[0]).unwrap();
+        assert!(serde_json::from_value::<ServerMessage>(read).is_ok());
+        conn.send(deep(deepest + 1));
+        assert!(sent(&mut queue).is_empty());
+    }
+
+    #[test]
+    fn a_tree_that_mounts_is_also_sent_in_a_patch() {
+        let (conn, mut queue) = viewer(&["view"]);
+        for levels in [MAX_TREE_NESTING / 2, MAX_TREE_NESTING / 2 + 1] {
+            let ServerMessage::ViewMount { tree, .. } = deep(levels) else {
+                unreachable!()
+            };
+            let fits = levels == MAX_TREE_NESTING / 2;
+            conn.send(mount(tree.clone()));
+            assert_eq!(sent(&mut queue).len(), usize::from(fits), "{levels}: mount");
+            let patch = conn.send_view(ServerMessage::ViewPatch {
+                view: "v".into(),
+                rev: 2,
+                ops: vec![view::Op::Replace {
+                    path: vec![],
+                    node: tree,
+                }],
+                surface: None,
+            });
+            assert_eq!(sent(&mut queue).len(), usize::from(fits), "{levels}: patch");
+            assert_eq!(patch.is_ok(), fits, "{levels}: {patch:?}");
+            if let Err(why) = patch {
+                assert!(matches!(why, ViewRefused::TooLarge(_)), "{why}");
+                assert!(why.to_string().starts_with("h7/view_too_large: "));
+            }
+        }
+    }
+
+    /// The view `deep(levels)` mounts, at rev 1.
+    fn mounted(levels: usize) -> view::Mounted {
+        let ServerMessage::ViewMount { tree, .. } = deep(levels) else {
+            unreachable!()
+        };
+        view::Mounted {
+            view: "v".into(),
+            window: 1,
+            surface: Surface::Screen { title: None },
+            rev: 1,
+            tree,
+        }
+    }
+
+    #[test]
+    fn a_patch_that_leaves_a_view_too_deep_to_mount_is_refused() {
+        let deepest = MAX_TREE_NESTING / 2;
+        let (conn, mut queue) = viewer(&["view"]);
+        let view = mounted(deepest);
+        // A shallow insert under the deepest node: the patch itself is
+        // small, but the tree it leaves could not be mounted on resync.
+        let insert = view::Op::Insert {
+            path: vec![0; deepest - 1],
+            index: 0,
+            node: Node::new("Text"),
+        };
+        let refused = conn.patch_view(&view, vec![insert], None).unwrap_err();
+        assert!(matches!(refused, ViewRefused::TooLarge(_)), "{refused}");
+        assert!(sent(&mut queue).is_empty());
+        // One that leaves it as deep goes, and the view moves to rev 2.
+        let set = view::Op::Set {
+            path: vec![0; deepest - 1],
+            props: [("text".to_string(), json!("x"))].into(),
+        };
+        let next = conn.patch_view(&view, vec![set], None).unwrap();
+        assert_eq!(next.rev, 2);
+        assert_eq!(sent(&mut queue).len(), 1);
+        // An op that does not fit is refused too, and nothing is sent.
+        let remove = view::Op::Remove { path: vec![] };
+        let refused = conn.patch_view(&next, vec![remove], None).unwrap_err();
+        assert!(matches!(refused, ViewRefused::Op(_)), "{refused}");
+        assert!(sent(&mut queue).is_empty());
+    }
+
+    #[test]
+    fn a_patch_that_leaves_a_view_over_256_kib_is_refused() {
+        let (conn, mut queue) = viewer(&["view"]);
+        let view = view::Mounted {
+            view: "v".into(),
+            window: 1,
+            surface: Surface::Screen { title: None },
+            rev: 1,
+            tree: Node::new("Column"),
+        };
+        let text = |n: usize| view::Op::Insert {
+            path: vec![],
+            index: 0,
+            node: Node::new("Text").prop("text", json!("x".repeat(n))),
+        };
+        let next = conn.patch_view(&view, vec![text(MAX_MOUNT_BYTES / 2)], None);
+        assert!(next.is_ok());
+        let refused = conn.patch_view(&next.unwrap(), vec![text(MAX_MOUNT_BYTES / 2)], None);
+        assert!(
+            matches!(refused, Err(ViewRefused::TooLarge(_))),
+            "{refused:?}"
+        );
+        assert_eq!(sent(&mut queue).len(), 1);
+    }
+
+    #[test]
+    fn a_mount_for_another_window_or_an_unknown_surface_is_refused() {
+        let (conn, mut queue) = viewer(&["view"]);
+        let mut view = mounted_by(mount_of(1000));
+        view.window = 2;
+        let refused = conn.mount_view(&view).unwrap_err();
+        assert!(matches!(refused, ViewRefused::Invalid(_)), "{refused}");
+        let mut view = mounted_by(mount_of(1000));
+        view.surface = Surface::Other;
+        let refused = conn.mount_view(&view).unwrap_err();
+        assert!(matches!(refused, ViewRefused::Invalid(_)), "{refused}");
+        // Through `send`, only logged.
+        conn.send(view.mount());
+        assert!(sent(&mut queue).is_empty());
+    }
+
+    #[test]
+    fn a_patch_to_an_unknown_surface_is_refused() {
+        let (conn, mut queue) = viewer(&["view"]);
+        let view = view::Mounted {
+            surface: Surface::Other,
+            ..mounted_by(mount_of(1000))
+        };
+        // Other to Other passes `Mounted::patch`, but no client reads it:
+        // refused, and the view's rev does not move.
+        let refused = conn
+            .patch_view(&view, vec![], Some(Surface::Other))
+            .unwrap_err();
+        assert!(matches!(refused, ViewRefused::Invalid(_)), "{refused}");
+        assert!(sent(&mut queue).is_empty());
+    }
+
+    #[test]
+    fn a_patch_that_keeps_another_window_or_an_unknown_surface_is_refused() {
+        let (conn, mut queue) = viewer(&["view"]);
+        // The patch has no window and no surface, but the view it leaves
+        // could not be mounted again on `view.resync`.
+        let view = view::Mounted {
+            window: 2,
+            ..mounted_by(mount_of(1000))
+        };
+        let refused = conn.patch_view(&view, vec![], None).unwrap_err();
+        assert!(matches!(refused, ViewRefused::Invalid(_)), "{refused}");
+        let view = view::Mounted {
+            surface: Surface::Other,
+            ..mounted_by(mount_of(1000))
+        };
+        let refused = conn.patch_view(&view, vec![], None).unwrap_err();
+        assert!(matches!(refused, ViewRefused::Invalid(_)), "{refused}");
+        assert!(sent(&mut queue).is_empty());
     }
 }

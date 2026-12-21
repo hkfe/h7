@@ -298,7 +298,7 @@ async fn debug_state_lists_the_clients() {
     let (_qa, conn) = declared(&server, "qa", "aaaaaaaa", &["ui.list"]).await;
     let (mut debug, me) = declared(&server, "debug", "dddddddd", &["debug"]).await;
     let state = debug.request(json!({"type":"debug.state"})).await.unwrap();
-    assert_eq!(state["server"]["protocol"], json!([6, 7]));
+    assert_eq!(state["server"]["protocol"], json!([6, 8]));
     assert!(state["server"]["pid"].as_u64().unwrap() > 0);
     let clients = state["clients"].as_array().unwrap();
     let qa = clients.iter().find(|c| c["conn"] == conn).unwrap();
