@@ -23,7 +23,7 @@ import { viewEvent } from "../view/node"
 import { GROUPS, filter, origin, parseCommand, query, renamed, toClaude } from "./menu"
 import { Picker, chatPicker } from "./picker"
 import { type ApprovalAnswer, approvalOptions } from "../ui/cards"
-import { type Pager, approvalPage, toolPage } from "../ui/pager"
+import { type Pager, approvalPage, textPage, toolPage } from "../ui/pager"
 import { exactAt, exactOnly, grouped } from "../ui/menu"
 import { Questions, type Step } from "./questions"
 
@@ -119,6 +119,9 @@ export type Card =
 
 /** The backend's tool that asks the user questions. */
 const QUESTION_TOOL = "AskUserQuestion"
+
+/** The pager's title on a row's own text (ctrl+o on a focused row that is not a tool). */
+const TEXT_TITLE = { user: "your message", assistant: "answer", thinking: "thought", notice: "notice" } as const
 
 /**
  * The ids of the tool calls a card asks the user about: an approval's, or
@@ -3417,6 +3420,10 @@ export class App {
     const focused = agent === undefined && this.cursor && "item" in this.cursor && this.cursor.item >= 0 ? this.cursor.item : undefined
     const at = index ?? focused ?? transcript.items.findLastIndex((item) => item.kind === "tool")
     const item = transcript.items[at]
+    // A focused row that is not a tool: its own text, as a plugin may have drawn over it.
+    if (index === undefined && focused !== undefined && item && item.kind !== "tool" && "text" in item) {
+      return this.openPager(textPage(TEXT_TITLE[item.kind], item.text))
+    }
     if (item?.kind !== "tool") return this.showToast("No tool to show yet")
     const id = item.tool.id
     this.pager = toolPage(item.tool, transcript.cwd, true)
@@ -3577,7 +3584,7 @@ export class App {
     return true
   }
 
-  /** Enter in transcript mode: the row's decorations hear it (`OnActivate`); a row with none folds or unfolds. */
+  /** Enter in transcript mode, as a click: the row's decorations hear it (`OnActivate`); a row not replaced folds or unfolds. */
   private activateTarget(target: Target) {
     if ("custom" in target) {
       const view = this.views.get(target.custom)
@@ -3585,8 +3592,10 @@ export class App {
       return
     }
     const views = target.item >= 0 ? this.rowViews(target.item) : []
-    if (views.length === 0) return this.toggle(target.item)
     for (const view of views) this.activateView(view)
+    const first = views[0]?.surface
+    if (first?.kind === "decoration" && first.place === "replace") return
+    this.toggle(target.item)
   }
 
   private activateView(view: View) {

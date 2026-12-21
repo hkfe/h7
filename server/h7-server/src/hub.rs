@@ -1231,8 +1231,9 @@ impl Hub {
         state.removed.push(session_id.into());
         state.attached.retain(|_, on| on != session_id);
         drop(state);
+        // Only a window still on it: one that moved on keeps its new views.
         for conn in live.clients.keys() {
-            self.surfaces.thread(*conn, None);
+            self.surfaces.leave(*conn, session_id);
         }
         self.news.wake();
         live.seq += 1;
@@ -1464,7 +1465,7 @@ impl Hub {
         // Surfaces only once the hub state is dropped: a render under the
         // surfaces lock may read it.
         if off {
-            self.surfaces.thread(conn_id, None);
+            self.surfaces.leave(conn_id, session_id);
         }
         Some(self.left(left))
     }

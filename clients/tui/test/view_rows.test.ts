@@ -167,6 +167,44 @@ test("in transcript mode, typing leaves it and types; Enter on a row with no dec
   }
 })
 
+test("a replaced answer: ? says ctrl+o shows the real row, and ctrl+o shows the answer's own text", async () => {
+  const w = await world()
+  try {
+    const id = await chat(w)
+    mount(w, "pins/card#w1#d:assistant:1", { kind: "decoration", session_id: id, row: "assistant:1", place: "replace" }, text("[pinned]"))
+    await waitFor(() => w.app.views.size === 1, "the mount")
+    expect(chatText(w)).not.toContain("One file.")
+    press(w.app, "escape")
+    expect(w.app.cursor).toEqual({ item: 2 })
+    type(w.app, "?")
+    expect(w.app.toastText()).toContain("ctrl+o shows the real row")
+    press(w.app, { name: "char", char: "o", ctrl: true })
+    expect(w.app.pager?.title).toBe("answer")
+    expect(frameText(screen(w.app, 80, 30)).join("\n")).toContain("One file.")
+  } finally {
+    await w.close()
+  }
+})
+
+test("Enter on a row with decorations but no replace activates them and folds it, as a click does", async () => {
+  const w = await world()
+  try {
+    const id = await chat(w)
+    mount(w, "pins/pin#w1#d:t1", { kind: "decoration", session_id: id, row: "t1", place: "gutter" }, text("*"))
+    await waitFor(() => w.app.views.size === 1, "the mount")
+    press(w.app, "escape")
+    type(w.app, "k")
+    expect(w.app.cursor).toEqual({ item: 1 })
+    expect(w.app.isExpanded(1)).toBe(false)
+    press(w.app, "enter")
+    await waitFor(() => w.server.received.some((m) => m.type === "view.event"), "the activate")
+    expect(w.server.received.find((m) => m.type === "view.event")).toMatchObject({ view: "pins/pin#w1#d:t1", event: "activate" })
+    expect(w.app.isExpanded(1)).toBe(true)
+  } finally {
+    await w.close()
+  }
+})
+
 test("a click on a replaced row activates it instead of folding it", async () => {
   const w = await world()
   try {

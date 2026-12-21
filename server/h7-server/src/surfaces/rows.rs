@@ -452,6 +452,22 @@ impl Surfaces {
         }
     }
 
+    /// Window `conn_id` left thread `session_id`: it goes off any thread,
+    /// unless it is on another one by now. An attach that came first is
+    /// kept: a late leave never takes the new thread's views away.
+    pub fn leave(&self, conn_id: u64, session_id: &str) {
+        let inner = self.inner();
+        let on = match inner.windows.get(&conn_id) {
+            Some(window) => window.thread.as_ref(),
+            None => inner.early.get(&conn_id),
+        };
+        if on.is_some_and(|t| t.session_id != session_id) {
+            return;
+        }
+        drop(inner);
+        self.thread(conn_id, None);
+    }
+
     /// The log of `thread` changed: window `conn_id` gets its rows if it
     /// is still on it. Rows of a thread it left, or is not on yet, never
     /// change what it shows: they are kept for a [`Surfaces::thread`] of

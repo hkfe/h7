@@ -220,6 +220,27 @@ fn late_rows_of_a_thread_the_window_left_change_nothing() {
 }
 
 #[test]
+fn a_late_leave_of_a_thread_keeps_the_views_of_the_one_the_window_moved_to() {
+    let surfaces = Surfaces::new();
+    surfaces
+        .decorate(decoration("p", "d", &["tool"], "below", "x"))
+        .unwrap();
+    let (conn, mut lines) = window(1);
+    surfaces.attach(&conn);
+    surfaces.thread(1, thread("a", 1, vec![tool("t1", "Bash", false)]));
+    // The window moved to `b` before `a` ended and said it left.
+    surfaces.thread(1, thread("b", 1, vec![tool("t9", "Bash", false)]));
+    lines.take();
+    surfaces.leave(1, "a");
+    assert!(lines.take().is_empty(), "b's views stay");
+    assert_eq!(surfaces.views(1), ["p/d#w1#d:t9"]);
+    // Leaving the thread it is on takes its views.
+    surfaces.leave(1, "b");
+    assert_eq!(summary(&lines.take()), ["view.unmount p/d#w1#d:t9 -"]);
+    assert!(surfaces.views(1).is_empty());
+}
+
+#[test]
 fn a_decoration_is_mounted_on_each_row_it_matches_in_each_window_on_the_thread() {
     let surfaces = Surfaces::new();
     let mut runs = decoration("agents", "runs", &["tool"], "label", "ran");
