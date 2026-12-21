@@ -27,7 +27,7 @@ ROOT = Path(__file__).resolve().parents[3]
 INTROS = {
     "guide": "Install H7, start a chat, learn the keys, and set it up the way you work.",
     "api": "For people writing plugins: what a plugin can do, how it declares itself, and every call it can make.",
-    "plugins": "Every plugin in the registry, with what it needs and the permissions it asks for.",
+    "plugins": "Every plugin in the registry, with what it needs and the permissions it needs.",
 }
 
 

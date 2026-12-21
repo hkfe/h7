@@ -50,7 +50,7 @@ The handler checks each plugin against the content hash in the registry's index,
 
 ## Permissions
 
-A plugin that asks a model (`model`), shows your activity on Discord (`presence`), runs programs (`run`, only those it names) or starts Claude sessions in the background (`agents`) says so, and H7 asks you once before it may. Your answer is kept under `[plugins.allowed]`.
+A plugin that asks a model (`model`), shows your activity on Discord (`presence`), runs programs (`run`, only those it names) or starts Claude sessions in the background (`agents`) says so in its manifest. A plugin you install, edit or replace asks you once before it may, and your answer is kept under `[plugins.allowed]`. H7's own default plugins, as they ship, have these without asking. The exception is `history` (reading every Claude Code chat on the computer): H7 asks you once before even its own copy may use it.
 
 > `run` checks the program, not its arguments: a plugin allowed to run `git`, `gh` or a shell can run any command as you. Otherwise a plugin runs with the whole plugin API, so read one before you install it, as you would any script.
 
