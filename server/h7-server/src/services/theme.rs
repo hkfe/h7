@@ -333,9 +333,11 @@ impl ThemeHost {
         for (easing, points) in &spec.easings {
             let curve: [f64; 4] = (points.as_slice().try_into().ok())
                 .filter(|p: &[f64; 4]| p.iter().all(|n| n.is_finite()))
+                // x1 and x2 outside 0..1 bend the curve back in time.
+                .filter(|p| (0.0..=1.0).contains(&p[0]) && (0.0..=1.0).contains(&p[2]))
                 .ok_or_else(|| {
                     bad_argument(format!(
-                        "easing {easing:?} takes four numbers (x1, y1, x2, y2)"
+                        "easing {easing:?} takes four numbers (x1, y1, x2, y2), x1 and x2 in 0 to 1"
                     ))
                 })?;
             easings.insert(easing.clone(), curve);
@@ -782,6 +784,14 @@ mod tests {
             },
             MotionSpec {
                 easings: BTreeMap::from([("e".into(), vec![0.0, 1.0])]),
+                ..MotionSpec::default()
+            },
+            MotionSpec {
+                easings: BTreeMap::from([("e".into(), vec![1.5, 0.0, 0.2, 1.0])]),
+                ..MotionSpec::default()
+            },
+            MotionSpec {
+                easings: BTreeMap::from([("e".into(), vec![0.4, 0.0, -0.1, 1.0])]),
                 ..MotionSpec::default()
             },
             MotionSpec {

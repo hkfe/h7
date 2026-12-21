@@ -659,6 +659,7 @@ struct StopSignal {
 /// Reads requests until the client goes. True if it asked to stop.
 /// With lanes, every request it admitted is answered before this returns:
 /// it ran, or (once the server stops) it is refused as `unavailable`.
+/// Without, the ones queued run first, unless the server stops.
 async fn read_all(
     read: impl AsyncRead + Unpin,
     conn: &Conn,
@@ -667,9 +668,13 @@ async fn read_all(
     signal: &mut StopSignal,
 ) -> bool {
     let mut lanes = None;
-    let stop = read_requests(read, conn, hub, key, signal, &mut lanes).await;
+    let mut serial = None;
+    let stop = read_requests(read, conn, hub, key, signal, &mut lanes, &mut serial).await;
     if let Some(lanes) = lanes {
         lanes.drain(stop || hub.is_stopping()).await;
+    }
+    if let Some(serial) = serial {
+        serial.drain().await;
     }
     stop
 }
@@ -681,6 +686,7 @@ async fn read_requests(
     key: &str,
     signal: &mut StopSignal,
     lanes: &mut Option<Lanes>,
+    serial: &mut Option<Serial>,
 ) -> bool {
     let mut reader = BufReader::new(read);
     let mut greeted = false;
@@ -859,6 +865,8 @@ async fn read_requests(
             let _ = tokio::task::spawn_blocking(move || greeting.greet(&greeted_conn)).await;
             if use_lanes {
                 *lanes = Some(Lanes::new(hub, conn));
+            } else {
+                *serial = Some(Serial::new(hub, conn));
             }
             continue;
         }
@@ -873,32 +881,100 @@ async fn read_requests(
         let Some(message) = debug_request(conn, hub, &mut tapping, message).await else {
             continue;
         };
-        if let Some(lanes) = lanes.as_mut() {
-            if let Some(wait) = lanes.dispatch(conn, message, line.len() as u64) {
-                // Don't let EOF or another request race the stop notification.
-                let result = signal.wait.insert(wait).await;
-                signal.wait = None;
-                if matches!(result, Ok(Flow::Stop)) {
-                    signal.asked = true;
-                    return true;
-                }
-            }
-            continue;
-        }
-        let (hub, request_conn) = (Arc::clone(hub), conn.clone());
-        if matches!(message, ClientMessage::ChatsList { .. }) {
+        let wait = if let Some(lanes) = lanes.as_mut() {
+            lanes.dispatch(conn, message, line.len() as u64)
+        } else if matches!(
+            message,
+            ClientMessage::ChatsList { .. } | ClientMessage::ClipboardReply { .. }
+        ) {
             // Listing chats reads Claude's files and can take long; the
             // window's sends, approvals and interrupts are not held behind
-            // it. Replies carry their request's id, so order does not matter.
+            // it. A clipboard reply may answer the script call running in
+            // the queue, so it never waits behind it. Replies carry their
+            // request's id, so order does not matter.
+            let (hub, request_conn) = (Arc::clone(hub), conn.clone());
             tokio::task::spawn_blocking(move || handle(&hub, &request_conn, message));
-            continue;
+            None
+        } else if let Some(serial) = serial.as_ref() {
+            serial.push(message).await
+        } else {
+            None
+        };
+        if let Some(wait) = wait {
+            // Don't let EOF or another request race the stop notification.
+            let result = signal.wait.insert(wait).await;
+            signal.wait = None;
+            if matches!(result, Ok(Flow::Stop)) {
+                signal.asked = true;
+                return true;
+            }
         }
-        let request_id = message.id();
-        match tokio::task::spawn_blocking(move || handle(&hub, &request_conn, message)).await {
-            Ok(Flow::Stop) => return true,
-            Ok(Flow::Continue) => {}
-            Err(e) => failed(conn, request_id, &e.to_string()),
-        }
+    }
+}
+
+/// A request for [`Serial`], with where `server.stop` says how it went.
+type Queued = (ClientMessage, Option<oneshot::Sender<Flow>>);
+
+/// A client without lanes: its requests run one at a time, in order, on
+/// a task of their own, so the reader goes on reading. A script call
+/// that waits for the window's clipboard reply can then get it.
+struct Serial {
+    /// Dropping it stops the task (a reader dropped on a stall drops its
+    /// queued work); a handler already running still answers.
+    task: JoinSet<()>,
+    queue: mpsc::Sender<Queued>,
+}
+
+impl Serial {
+    fn new(hub: &Arc<Hub>, conn: &Conn) -> Self {
+        // As many as the lanes take, then the reader waits.
+        let (queue, mut queued) = mpsc::channel::<Queued>(IN_FLIGHT);
+        let (hub, conn) = (Arc::clone(hub), conn.clone());
+        let mut task = JoinSet::new();
+        task.spawn(async move {
+            while let Some((message, stop)) = queued.recv().await {
+                // A stopping server serves nothing more, as the reader.
+                if hub.is_stopping() {
+                    break;
+                }
+                let id = message.id();
+                let (hub, request_conn) = (Arc::clone(&hub), conn.clone());
+                let flow =
+                    match tokio::task::spawn_blocking(move || handle(&hub, &request_conn, message))
+                        .await
+                    {
+                        Ok(flow) => flow,
+                        Err(e) => {
+                            failed(&conn, id, &e.to_string());
+                            Flow::Continue
+                        }
+                    };
+                if let Some(stop) = stop {
+                    let _ = stop.send(flow);
+                }
+                if flow == Flow::Stop {
+                    break;
+                }
+            }
+        });
+        Serial { task, queue }
+    }
+
+    /// Queues `message`; for `server.stop`, where its outcome comes.
+    async fn push(&self, message: ClientMessage) -> Option<oneshot::Receiver<Flow>> {
+        let (stop, wait) = matches!(message, ClientMessage::ServerStop { .. })
+            .then(oneshot::channel)
+            .unzip();
+        // Gone only once the server stops: nothing more is served then.
+        self.queue.send((message, stop)).await.ok()?;
+        wait
+    }
+
+    /// Lets the queued requests run.
+    async fn drain(self) {
+        let Serial { mut task, queue } = self;
+        drop(queue);
+        while task.join_next().await.is_some() {}
     }
 }
 

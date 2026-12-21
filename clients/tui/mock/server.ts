@@ -292,14 +292,18 @@ export class MockServer {
   /** Clipboard requests sent and not answered yet, by `req`, with the window asked. */
   private clipboardAsked = new Map<number, Connection>()
 
-  /** Asks every window granted `clipboard` to copy `text`, or (without) to read: the request's `req`. */
+  /**
+   * Asks one window to copy `text`, or (without) to read, as the server asks
+   * the window a key was pressed in: the newest granted `clipboard`. The
+   * request's `req`.
+   */
   clipboard(text?: string): number {
     const req = this.nextId++
     const message: ServerMessage = text === undefined ? { type: "clipboard.read", req } : { type: "clipboard.copy", req, text }
-    for (const c of this.connections) {
-      if (!c.caps?.includes("clipboard")) continue
-      this.clipboardAsked.set(req, c)
-      this.write(c, message)
+    const target = [...this.connections].filter((c) => c.caps?.includes("clipboard")).at(-1)
+    if (target) {
+      this.clipboardAsked.set(req, target)
+      this.write(target, message)
     }
     return req
   }

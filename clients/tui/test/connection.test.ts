@@ -598,6 +598,24 @@ test("the server's clipboard requests are answered, ok: false without a handler 
   }
 })
 
+test("a clipboard request goes to one window, which alone answers it", async () => {
+  const { address, server } = await mock()
+  const first = await Client.connect(address)
+  const second = await Client.connect(address)
+  const replies = () => server.received.filter((m) => m.type === "clipboard.reply")
+  try {
+    const one = server.clipboard("x")
+    await waitFor(() => replies().length === 1, "the first answer")
+    const two = server.clipboard("y")
+    await waitFor(() => replies().length === 2, "the second answer")
+    expect(replies().map((m) => (m as { req: number }).req)).toEqual([one, two])
+  } finally {
+    first.close()
+    second.close()
+    await server.close()
+  }
+})
+
 test("an error with no id ends the one request waiting", async () => {
   const address = freshAddress()
   const server = createServer((socket) => {
