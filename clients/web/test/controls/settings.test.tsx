@@ -1,0 +1,282 @@
+// @vitest-environment jsdom
+
+// Settings, the theme and the dialogs the server opens, against the mock gateway.
+
+import { afterEach, expect, it } from "vitest"
+
+import type { UiPiece } from "../../src/protocol"
+import { FALLBACK } from "../../src/core/theme"
+import { button, key, type Mounted, mount, sent, until } from "./setup"
+
+let app: Mounted | undefined
+afterEach(async () => {
+  await app?.close()
+  app = undefined
+})
+
+const dialog = () => document.querySelector<HTMLElement>("[role=dialog]")
+const settings = () => button(document, "Settings").click()
+
+const session = { session_id: "s1", rev: 1, title: "t", pinned: false, cwd: "/home/you/project", model: "sonnet", mode: "default", effort: "high", busy: false, waiting: false, attached_clients: 0 }
+
+it("shows the open chat's model and mode, the backends, and changes them", async () => {
+  app = await mount({ threads: [{ session, transcript: [] }] })
+  await app.core.open({ session_id: "s1" })
+  settings()
+  await until(() => dialog()?.textContent?.includes("Claude Code") ?? false)
+  const d = dialog()!
+  expect(d.textContent).toContain("/home/you/project")
+  expect(d.textContent).toContain("high")
+  const model = d.querySelector<HTMLInputElement>("input[aria-label=Model]")!
+  expect(model.value).toBe("sonnet")
+  model.value = "opus"
+  model.dispatchEvent(new InputEvent("input", { bubbles: true }))
+  button(d, "Apply").click()
+  await until(() => sent(app!.mock, "session.set_model").length === 1)
+  expect(sent(app.mock, "session.set_model")[0]).toMatchObject({ session_id: "s1", model: "opus" })
+
+  const mode = d.querySelector<HTMLSelectElement>("select[aria-label=Mode]")!
+  expect(mode.value).toBe("default")
+  mode.value = "plan"
+  mode.dispatchEvent(new Event("change", { bubbles: true }))
+  await until(() => sent(app!.mock, "session.set_mode").length === 1)
+  expect(sent(app.mock, "session.set_mode")[0]).toMatchObject({ session_id: "s1", mode: "plan" })
+
+  // The status the server sends next is what it shows.
+  app.mock.push({ type: "event", session_id: "s1", seq: 3, event: { kind: "status", model: "opus", mode: "plan", busy: false } })
+  await until(() => d.querySelector<HTMLInputElement>("input[aria-label=Model]")!.value === "opus")
+  expect(d.querySelector<HTMLSelectElement>("select[aria-label=Mode]")!.value).toBe("plan")
+
+  key("Escape")
+  expect(dialog()).toBeNull()
+})
+
+it("says what it can without an open chat", async () => {
+  app = await mount()
+  settings()
+  await until(() => dialog()?.textContent?.includes("Open a chat") ?? false)
+})
+
+it("lists the plugins' commands, read-only", async () => {
+  app = await mount()
+  settings()
+  await until(() => sent(app!.mock, "commands.list").length === 1)
+  // The mock has only H7's own command.
+  await until(() => dialog()!.textContent!.includes("No plugin commands"))
+})
+
+it("shows the palette the server sends, and follows the next one live", async () => {
+  app = await mount({ ui: [{ kind: "theme", name: "ember", colors: {} }] })
+  settings()
+  await until(() => document.querySelector("[data-testid=theme-name]")?.textContent === "ember")
+  const swatch = document.querySelector<HTMLElement>(".ctl-swatch[data-name=accent]")!
+  expect(swatch.style.background).toBe("var(--h7-accent)")
+  expect(document.documentElement.style.getPropertyValue("--h7-accent")).toBe(FALLBACK.accent)
+
+  app.mock.push({ type: "ui", ui_id: "t2", piece: { kind: "theme", name: "harbor", colors: { accent: "#4fa3d1", bg: "#0b1116" } } })
+  await until(() => document.querySelector("[data-testid=theme-name]")?.textContent === "harbor")
+  expect(document.documentElement.style.getPropertyValue("--h7-accent")).toBe("#4fa3d1")
+  expect(document.documentElement.style.getPropertyValue("--h7-bg")).toBe("#0b1116")
+})
+
+const themeForm = (value: string, note?: string, fps: number = 30, errors: Record<string, string> = {}): UiPiece => ({
+  kind: "form",
+  key: "settings:themes",
+  title: "themes settings",
+  rev: `rev-${value}-${fps}`,
+  ...(note ? { note } : {}),
+  fields: [
+    {
+      id: "theme",
+      label: "Theme",
+      help: "The palette",
+      kind: { type: "choice", options: [{ value: "ember", label: "Ember" }, { value: "harbor", label: "Harbor" }], free: false },
+      value,
+      default: "ember",
+      ...(errors.theme ? { error: errors.theme } : {}),
+    },
+    { id: "token", label: "Token", kind: { type: "text" }, value: { set: false }, default: null, secret: true },
+    { id: "fps", label: "Frames", kind: { type: "number", min: -60, max: 60, integer: true }, value: fps, default: 30, advanced: true, ...(errors.fps ? { error: errors.fps } : {}) },
+  ],
+})
+
+it("switches the theme through the server's settings form", async () => {
+  app = await mount({ ui: [{ kind: "theme", name: "ember", colors: {} }] })
+  settings()
+  await until(() => dialog() !== null)
+  button(dialog()!, "Theme settings").click()
+  await until(() => sent(app!.mock, "command.run").length === 1)
+  expect(sent(app.mock, "command.run")[0]).toMatchObject({ name: "plugin", args: "settings themes", cwd: "/home/you/project" })
+
+  app.mock.push({ type: "ui", ui_id: "f1", piece: themeForm("ember") })
+  await until(() => dialog()?.querySelector("form.ctl-form") != null)
+  const d = dialog()!
+  expect(d.textContent).toContain("themes settings")
+  expect(d.textContent).toContain("secrets.toml")
+  const save = button(d, "Save")
+  expect(save.disabled).toBe(true)
+  const select = d.querySelector<HTMLSelectElement>("select")!
+  select.value = "harbor"
+  select.dispatchEvent(new Event("change", { bubbles: true }))
+  expect(save.disabled).toBe(false)
+  save.click()
+  await until(() => sent(app!.mock, "ui.form.reply").length === 1)
+  expect(sent(app.mock, "ui.form.reply")[0]).toMatchObject({ ui_id: "f1", rev: "rev-ember-30", op: { kind: "save" }, values: { theme: "harbor" } })
+
+  // The server saves, sends the form again, then the palette.
+  app.mock.push({ type: "ui", ui_id: "f1", piece: themeForm("harbor", "saved") })
+  app.mock.push({ type: "ui", ui_id: "t9", piece: { kind: "theme", name: "harbor", colors: { accent: "#4fa3d1" } } })
+  await until(() => dialog()!.textContent!.includes("saved"))
+  await until(() => document.documentElement.style.getPropertyValue("--h7-accent") === "#4fa3d1")
+
+  // Closed by the server: back to the settings.
+  app.mock.push({ type: "ui", ui_id: "c1", piece: { kind: "close", key: "settings:themes" } })
+  await until(() => document.querySelector("[data-testid=theme-name]")?.textContent === "harbor")
+})
+
+it("resets a field and cancels a form", async () => {
+  app = await mount()
+  app.mock.push({ type: "ui", ui_id: "f1", piece: themeForm("harbor") })
+  await until(() => dialog()?.querySelector("form.ctl-form") != null)
+  button(dialog()!, "Reset").click()
+  await until(() => sent(app!.mock, "ui.form.reply").length === 1)
+  expect(sent(app.mock, "ui.form.reply")[0]).toMatchObject({ op: { kind: "reset", field: "theme" } })
+  button(dialog()!, "Close").click()
+  await until(() => sent(app!.mock, "ui.form.reply").length === 2)
+  expect(sent(app.mock, "ui.form.reply")[1]).toMatchObject({ op: { kind: "cancel" } })
+  await until(() => dialog()?.querySelector("form.ctl-form") == null)
+})
+
+it("shows a pick list and replies with the choice, or none", async () => {
+  app = await mount()
+  const pick: UiPiece = { kind: "pick", title: "Switch model", options: [{ label: "haiku" }, { label: "opus", description: "The big one", current: true }] }
+  app.mock.push({ type: "ui", ui_id: "p1", piece: pick })
+  await until(() => dialog()?.textContent?.includes("Switch model") ?? false)
+  expect(dialog()!.textContent).toContain("The big one")
+  button(dialog()!, "opus").click()
+  await until(() => sent(app!.mock, "ui.reply").length === 1)
+  expect(sent(app.mock, "ui.reply")[0]).toMatchObject({ ui_id: "p1", value: 1 })
+  expect(dialog()).toBeNull()
+
+  app.mock.push({ type: "ui", ui_id: "p2", piece: pick })
+  await until(() => dialog() !== null)
+  key("Escape")
+  await until(() => sent(app!.mock, "ui.reply").length === 2)
+  expect(sent(app.mock, "ui.reply")[1]).toMatchObject({ ui_id: "p2", value: null })
+
+  // Answered in another window: it goes.
+  app.mock.push({ type: "ui", ui_id: "p3", piece: pick })
+  await until(() => dialog() !== null)
+  app.mock.push({ type: "ui", ui_id: "a1", piece: { kind: "answered", ui_id: "p3" } })
+  await until(() => dialog() === null)
+})
+
+it("keeps a minus sign or a decimal point while a number is typed", async () => {
+  app = await mount()
+  app.mock.push({ type: "ui", ui_id: "f1", piece: themeForm("ember") })
+  await until(() => dialog()?.querySelector("form.ctl-form") != null)
+  const d = dialog()!
+  // As Chromium does: part of a number ("-", "1.") reads as "" with
+  // badInput set. Writes to the field are recorded, not applied.
+  let reported = ""
+  let bad = false
+  const written: string[] = []
+  let input!: HTMLInputElement
+  const stub = () => {
+    input = dialog()!.querySelector<HTMLInputElement>("input[type=number]")!
+    Object.defineProperty(input, "value", { configurable: true, get: () => reported, set: (v: string) => void written.push(v) })
+    Object.defineProperty(input, "validity", { configurable: true, get: () => ({ badInput: bad }) })
+  }
+  stub()
+  const type = (value: string, badInput = false) => {
+    reported = value
+    bad = badInput
+    input.dispatchEvent(new InputEvent("input", { bubbles: true }))
+  }
+
+  type("") // the 30 cleared
+  written.length = 0
+  type("", true) // "-"
+  type("-3")
+  expect(written).not.toContain("")
+  button(d, "Save").click()
+  await until(() => sent(app!.mock, "ui.form.reply").length === 1)
+  expect(sent(app.mock, "ui.form.reply")[0]).toMatchObject({ op: { kind: "save" }, values: { fps: -3 } })
+
+  // Saved: the form comes again holding the value, and nothing is left to save.
+  app.mock.push({ type: "ui", ui_id: "f1", piece: themeForm("ember", "saved", -3) })
+  await until(() => button(dialog()!, "Save").disabled)
+  stub() // the form came again, drawn anew
+  type("1")
+  written.length = 0
+  type("", true) // "1."
+  type("1.5")
+  expect(written).not.toContain("")
+  button(dialog()!, "Save").click()
+  await until(() => sent(app!.mock, "ui.form.reply").length === 2)
+  expect(sent(app.mock, "ui.form.reply")[1]).toMatchObject({ op: { kind: "save" }, values: { fps: 1.5 } })
+})
+
+it("keeps spaces and new lines while a text list is typed, and saves it as its lines", async () => {
+  app = await mount()
+  const form: UiPiece = {
+    kind: "form",
+    key: "settings:dirs",
+    title: "dirs settings",
+    rev: "rev-1",
+    fields: [{ id: "dirs", label: "Folders", kind: { type: "text_list" }, value: ["/home/you"], default: [] }],
+  }
+  app.mock.push({ type: "ui", ui_id: "f1", piece: form })
+  await until(() => dialog()?.querySelector("textarea") != null)
+  const area = () => dialog()!.querySelector<HTMLTextAreaElement>("textarea")!
+  expect(area().value).toBe("/home/you")
+  const type = (value: string) => {
+    area().value = value
+    area().dispatchEvent(new InputEvent("input", { bubbles: true }))
+  }
+  // Each keystroke, as typed: Enter, then a path with a space in it.
+  for (const text of ["/home/you\n", "/home/you\nC:\\Program ", "/home/you\nC:\\Program Files\\Tool "]) {
+    type(text)
+    expect(area().value).toBe(text)
+  }
+  type("/home/you\n\n  C:\\Program Files\\Tool  \n")
+  button(dialog()!, "Save").click()
+  await until(() => sent(app!.mock, "ui.form.reply").length === 1)
+  expect(sent(app.mock, "ui.form.reply")[0]).toMatchObject({ op: { kind: "save" }, values: { dirs: ["/home/you", "C:\\Program Files\\Tool"] } })
+})
+
+it("keeps what was typed when the server refuses a save or resets another field", async () => {
+  app = await mount()
+  app.mock.push({ type: "ui", ui_id: "f1", piece: themeForm("ember") })
+  await until(() => dialog()?.querySelector("form.ctl-form") != null)
+  const select = () => dialog()!.querySelector<HTMLSelectElement>("select")!
+  const fps = () => dialog()!.querySelector<HTMLInputElement>("input[type=number]")!
+  select().value = "harbor"
+  select().dispatchEvent(new Event("change", { bubbles: true }))
+  fps().value = "45"
+  fps().dispatchEvent(new InputEvent("input", { bubbles: true }))
+  button(dialog()!, "Save").click()
+  await until(() => sent(app!.mock, "ui.form.reply").length === 1)
+
+  // Refused: the server sends the file's values back, the error on fps.
+  app.mock.push({ type: "ui", ui_id: "f1", piece: themeForm("ember", undefined, 30, { fps: "a multiple of 20" }) })
+  await until(() => dialog()!.textContent!.includes("a multiple of 20"))
+  expect(select().value).toBe("harbor")
+  expect(fps().value).toBe("45")
+  expect(button(dialog()!, "Save").disabled).toBe(false)
+
+  // A reset of one field keeps the other's edit.
+  const resets = Array.from(dialog()!.querySelectorAll<HTMLButtonElement>("button")).filter((b) => b.textContent?.trim() === "Reset")
+  resets[1]!.click() // fps
+  await until(() => sent(app!.mock, "ui.form.reply").length === 2)
+  expect(sent(app.mock, "ui.form.reply")[1]).toMatchObject({ op: { kind: "reset", field: "fps" } })
+  app.mock.push({ type: "ui", ui_id: "f1", piece: themeForm("ember", "reset", 30) })
+  await until(() => dialog()!.textContent!.includes("reset") && !dialog()!.textContent!.includes("a multiple of 20"))
+  expect(select().value).toBe("harbor")
+  expect(fps().value).toBe("30")
+
+  // Changed elsewhere: what was typed is dropped.
+  app.mock.push({ type: "ui", ui_id: "f1", piece: themeForm("ember", "h7/stale_form: changed elsewhere", 30) })
+  await until(() => button(dialog()!, "Save").disabled)
+  expect(select().value).toBe("ember")
+})
