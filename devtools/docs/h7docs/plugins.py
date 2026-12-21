@@ -193,6 +193,7 @@ def load_plugins(root: Path) -> Section:
                 body=plugin_body(name, entry, manifest, names),
                 description=str(entry.get("description", "")),
                 html=True,
+                edit=f"plugin-registry/{name}/plugin.toml" if (registry / name / "plugin.toml").is_file() else "",
             )
         )
         mark = ' <span class="tag">default</span>' if entry["default"] else ""

@@ -2,8 +2,10 @@
 (Python 3.9).
 
 Blocks: ATX headings (# to ####, each with an id), paragraphs, fenced code
-blocks (``` with an optional language), unordered (- or *) and ordered
-(1.) lists one level deep, block quotes, pipe tables and rules (---).
+blocks (``` with an optional language) and indented ones (four spaces,
+after a blank line), unordered (- or *) and ordered (1.) lists one level
+deep, block quotes, pipe tables and rules (---). A line that is only an
+HTML comment is dropped.
 Inline: `code`, **bold**, *italics*, [text](url) and <https://autolinks>.
 
 Everything else is text: all of it is HTML-escaped, so a page can never
@@ -22,6 +24,7 @@ _FENCE = re.compile(r"^```\s*([\w+-]*)\s*$")
 _ULIST = re.compile(r"^[-*]\s+(.*)$")
 _OLIST = re.compile(r"^\d+[.)]\s+(.*)$")
 _RULE = re.compile(r"^(?:-{3,}|\*{3,})\s*$")
+_COMMENT = re.compile(r"^<!--.*-->$")
 _TABLE_SEP = re.compile(r"^\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$")
 
 
@@ -137,6 +140,19 @@ def render(text: str, link: Optional[LinkFn] = None) -> Tuple[str, List[Tuple[in
             flush()
             i += 1
             continue
+        if _COMMENT.match(stripped):
+            flush()
+            i += 1
+            continue
+        if not para and (line.startswith("    ") or line.startswith("\t")):
+            body = []
+            while i < len(lines) and (not lines[i].strip() or lines[i].startswith(("    ", "\t"))):
+                body.append(lines[i][4:] if lines[i].startswith("    ") else lines[i][1:])
+                i += 1
+            while body and not body[-1].strip():
+                body.pop()
+            out.append("<pre><code>" + html.escape("\n".join(body)) + "</code></pre>")
+            continue
         heading = _HEADING.match(stripped)
         if heading:
             flush()
@@ -148,7 +164,7 @@ def render(text: str, link: Optional[LinkFn] = None) -> Tuple[str, List[Tuple[in
             hid = base if n == 0 else f"{base}-{n}"
             headings.append((level, hid, title))
             out.append(
-                f'<h{level} id="{hid}"><a class="anchor" href="#{hid}" aria-hidden="true">#</a>'
+                f'<h{level} id="{hid}"><a class="anchor" href="#{hid}" aria-hidden="true" tabindex="-1">#</a>'
                 f"{inline(title, link)}</h{level}>"
             )
             i += 1

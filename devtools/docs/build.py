@@ -4,8 +4,9 @@ standard library only (Vercel's build image runs it).
 
     python3 devtools/docs/build.py [--out site/docs] [--root REPO]
 
-Reads the guide (docs/guide/*.md) and the plugin registry
-(plugin-registry/index.json and each plugin.toml), and writes `<out>/index.html` and
+Reads the guide (docs/guide/*.md), the plugin API (docs/plugins/*.md) and
+the plugin registry (plugin-registry/index.json and each plugin.toml), and
+writes `<out>/index.html` and
 `<out>/<section>/<slug>.html`; site/docs.css styles them. scripts/site-build.sh
 runs it for Vercel and the Site workflow. A source problem prints
 `path:line: message` and exits 1.
@@ -24,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def sections(root: Path):
-    return [model.load_guide(root), plugins.load_plugins(root)]
+    return [model.load_guide(root), model.load_api(root), plugins.load_plugins(root)]
 
 
 def main(argv=None) -> int:
