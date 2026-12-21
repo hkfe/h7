@@ -56,14 +56,24 @@ fn a_plain_reply_is_text_then_turn_ended() {
         cost_usd,
         is_error,
         ..
-    } = events[2]
+    } = events[3]
     else {
         panic!("no TurnEnded: {events:?}");
     };
+    // The recorded `rate_limit_event`.
+    assert_eq!(
+        events[2],
+        Event::UsageLimit(UsageLimit {
+            state: LimitState::Ok,
+            used_percent: Some(25.0),
+            resets_at: Some(1796593800),
+            window: Some("five_hour".into()),
+        })
+    );
     assert_eq!(context_tokens, 2 + 23561 + 18079);
     assert!(cost_usd > 0.38);
     assert!(!is_error);
-    assert_eq!(events.len(), 3);
+    assert_eq!(events.len(), 4);
 }
 
 #[test]
@@ -753,5 +763,231 @@ fn a_failed_turn_leaves_the_goal_on() {
     assert_eq!(
         goals(&parser.line(&ok.to_string())),
         [("met".into(), "g".into(), None)]
+    );
+}
+
+const TOOL: &str = include_str!("../../tests/fixtures/tool.jsonl");
+const HIT: &str = "You've hit your limit \u{b7} resets Jan 29 at 1pm (Europe/Berlin)";
+
+fn limits(events: Vec<Event>) -> Vec<UsageLimit> {
+    (events.into_iter())
+        .filter_map(|event| match event {
+            Event::UsageLimit(limit) => Some(limit),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The limit a fresh parser reads from one `rate_limit_info`.
+fn limit_of(info: serde_json::Value) -> Option<UsageLimit> {
+    let line = json!({"type":"rate_limit_event", "rate_limit_info":info});
+    let events = Parser::new().line(&line.to_string());
+    assert!(events.len() <= 1);
+    limits(events).pop()
+}
+
+fn state_of(info: serde_json::Value) -> Option<LimitState> {
+    limit_of(info).map(|limit| limit.state)
+}
+
+#[test]
+fn recorded_limits_are_told_once_while_all_is_well() {
+    // Two events, at 25 % and 26 %.
+    assert_eq!(TOOL.matches("\"rate_limit_event\"").count(), 2);
+    assert_eq!(
+        limits(parse_all(TOOL)),
+        [UsageLimit {
+            state: LimitState::Ok,
+            used_percent: Some(25.0),
+            resets_at: Some(1796593800),
+            window: Some("five_hour".into()),
+        }]
+    );
+}
+
+#[test]
+fn a_limit_nears_is_reached_and_clears() {
+    let mut parser = Parser::new();
+    let mut tell = |status: &str, used: f64| {
+        let line = json!({"type":"rate_limit_event", "rate_limit_info":{
+            "status":status, "rateLimitType":"seven_day", "utilization":used,
+            "resetsAt":1796936400
+        }});
+        limits(parser.line(&line.to_string()))
+    };
+    let limit = |state, used| UsageLimit {
+        state,
+        used_percent: Some(used),
+        resets_at: Some(1796936400),
+        window: Some("seven_day".into()),
+    };
+    assert_eq!(
+        tell("allowed_warning", 0.91),
+        [limit(LimitState::Warning, 91.0)]
+    );
+    assert_eq!(tell("allowed_warning", 0.91), []);
+    assert_eq!(tell("rejected", 1.0), [limit(LimitState::Reached, 100.0)]);
+    assert_eq!(tell("rejected", 1.0), []);
+    assert_eq!(tell("allowed", 0.01), [limit(LimitState::Ok, 1.0)]);
+}
+
+#[test]
+fn missing_or_odd_limit_fields_are_unknown() {
+    assert_eq!(
+        limit_of(json!({"status":"rejected"})),
+        Some(UsageLimit::new(LimitState::Reached))
+    );
+    assert_eq!(
+        limit_of(json!({"status":"rejected", "errorCode":"credits_required",
+            "resetsAt":"soon", "utilization":"all", "rateLimitType":7, "unifiedWindows":[1]})),
+        Some(UsageLimit::new(LimitState::Reached))
+    );
+    // Milliseconds, and a window H7 has no name for.
+    assert_eq!(
+        limit_of(
+            json!({"status":"allowed_warning", "resetsAt":1796593800000_u64,
+            "rateLimitType":"lunar", "unifiedWindows":{"lunar":{"utilization":0.9}}})
+        ),
+        Some(UsageLimit {
+            state: LimitState::Warning,
+            used_percent: Some(90.0),
+            resets_at: Some(1796593800),
+            window: Some("lunar".into()),
+        })
+    );
+    for info in [
+        json!(null),
+        json!([]),
+        json!("rejected"),
+        json!({}),
+        json!({"status":null}),
+        json!({"status":3}),
+        json!({"status":"paused", "resetsAt":1796593800, "isUsingOverage":true}),
+    ] {
+        assert_eq!(limit_of(info.clone()), None, "{info}");
+    }
+}
+
+#[test]
+fn paid_overage_is_a_warning_until_it_is_refused_too() {
+    let overage = |status: &str, overage: &str| {
+        state_of(json!({"status":status, "isUsingOverage":true, "overageStatus":overage}))
+    };
+    assert_eq!(overage("allowed", "allowed"), Some(LimitState::Warning));
+    assert_eq!(overage("rejected", "allowed"), Some(LimitState::Warning));
+    assert_eq!(overage("rejected", "rejected"), Some(LimitState::Reached));
+    assert_eq!(
+        state_of(json!({"status":"rejected", "overageInUse":true})),
+        Some(LimitState::Warning)
+    );
+    // Overage that could be used but is not.
+    assert_eq!(
+        state_of(json!({"status":"rejected", "isUsingOverage":false, "overageStatus":"allowed"})),
+        Some(LimitState::Reached)
+    );
+}
+
+fn said(model: &str, text: &str) -> String {
+    json!({"type":"assistant", "message":{"model":model, "id":"m",
+        "content":[{"type":"text", "text":text}]}})
+    .to_string()
+}
+
+fn ended(is_error: bool, text: &str) -> String {
+    json!({"type":"result", "subtype":"success", "is_error":is_error, "result":text}).to_string()
+}
+
+#[test]
+fn a_turn_failed_with_the_limit_message_reached_it() {
+    let mut parser = Parser::new();
+    let mut tell = |lines: &[String]| -> Vec<UsageLimit> {
+        limits(lines.iter().flat_map(|line| parser.line(line)).collect())
+    };
+    let failed = [
+        said("claude-x", "Working"),
+        said("<synthetic>", HIT),
+        ended(true, HIT),
+    ];
+    assert_eq!(tell(&failed), [UsageLimit::new(LimitState::Reached)]);
+    assert_eq!(tell(&failed), []);
+    // A local command says nothing about the limit; a reply does.
+    assert_eq!(tell(&[ended(false, "done")]), []);
+    assert_eq!(
+        tell(&[said("claude-x", "Hi"), ended(false, "Hi")]),
+        [UsageLimit::new(LimitState::Ok)]
+    );
+}
+
+#[test]
+fn a_reply_that_quotes_the_limit_message_is_not_a_limit() {
+    for is_error in [false, true] {
+        let mut parser = Parser::new();
+        let mut events = parser.line(&said("claude-x", HIT));
+        events.extend(parser.line(&ended(is_error, HIT)));
+        assert_eq!(limits(events), [], "is_error {is_error}");
+    }
+}
+
+#[test]
+fn only_the_whole_limit_message_counts() {
+    for text in [
+        HIT,
+        "You\u{2019}ve hit your limit",
+        "You've hit your weekly limit \u{b7} resets 3pm",
+    ] {
+        assert!(is_limit_message(text), "{text}");
+    }
+    for text in [
+        "",
+        "API Error: You've hit your limit",
+        "You've hit your limit \u{b7} resets 3pm\nand more",
+        "You've hit your stride",
+        "You've hit your limit \u{b7} says the log",
+        "You've hit your limit, says the log",
+        "You've hit your head on the very low limit",
+        "API Error: 429 rate limited",
+    ] {
+        assert!(!is_limit_message(text), "{text}");
+    }
+}
+
+#[test]
+fn a_structured_limit_is_not_replaced_by_the_message_or_a_reply() {
+    let mut parser = Parser::new();
+    let rejected = json!({"type":"rate_limit_event", "rate_limit_info":{
+        "status":"rejected", "resetsAt":1796593800}});
+    assert_eq!(limits(parser.line(&rejected.to_string())).len(), 1);
+    for line in [
+        said("<synthetic>", HIT),
+        ended(true, HIT),
+        said("claude-x", "Hi"),
+        ended(false, "Hi"),
+    ] {
+        assert_eq!(limits(parser.line(&line)), [], "{line}");
+    }
+}
+
+#[test]
+fn a_retry_that_waits_for_the_reset_reached_the_limit() {
+    let mut parser = Parser::new();
+    let retry = |limit: serde_json::Value| {
+        json!({"type":"system", "subtype":"api_retry", "attempt":1, "usage_limit":limit})
+            .to_string()
+    };
+    assert!(parser.line(&retry(json!(null))).is_empty());
+    let waits = retry(json!({"rate_limit_type":"five_hour", "resets_at":1796593800}));
+    assert_eq!(
+        limits(parser.line(&waits)),
+        [UsageLimit {
+            resets_at: Some(1796593800),
+            window: Some("five_hour".into()),
+            ..UsageLimit::new(LimitState::Reached)
+        }]
+    );
+    assert!(parser.line(&waits).is_empty());
+    parser.line(&said("claude-x", "Hi"));
+    assert_eq!(
+        limits(parser.line(&ended(false, "Hi"))),
+        [UsageLimit::new(LimitState::Ok)]
     );
 }
