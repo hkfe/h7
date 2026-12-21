@@ -909,3 +909,101 @@ async fn a_codex_thread_closed_unused_is_not_listed() {
     assert!(server.wait_exit().success());
     assert!(!server.home.join("closed-threads.json").exists());
 }
+
+/// Sends fake-codex a patch of `paths` and waits for its approval.
+async fn patch_approval(client: &mut Client, id: &Value, paths: &[std::path::PathBuf]) -> Value {
+    let text = format!("patch:{}", json!(paths));
+    client
+        .request(json!({"type":"session.send", "session_id":id, "text":text}))
+        .await
+        .unwrap();
+    let events = client.events_until("approval_needed").await;
+    events.last().unwrap()["event"].clone()
+}
+
+// A Codex file change is offered as a rule for the folder its files are
+// in, never everywhere, and none at all when one of them is protected.
+#[tokio::test]
+async fn a_codex_file_change_offers_a_folder_rule_and_none_for_a_protected_file() {
+    let mut server = Server::start();
+    configure(&server, "codex", true);
+    without_autotitle(&mut server);
+    let dir = server.folder("codex", "text.jsonl");
+    let mut client = server.client().await;
+    let id = open(&mut client, &dir).await["session"]["session_id"].clone();
+
+    let src = dir.join("src");
+    let approval = patch_approval(
+        &mut client,
+        &id,
+        &[src.join("a.rs"), src.join("x").join("b.rs")],
+    )
+    .await;
+    assert_eq!(approval["tool"], "Patch");
+    assert_eq!(approval["always"], format!("Patch in {}", src.display()));
+    assert_eq!(approval["always_scopes"], json!(["session", "folder"]));
+    let everywhere = client
+        .request(json!({"type":"session.approve", "session_id":id,
+            "request_id":approval["request_id"], "decision":"always", "scope":"global"}))
+        .await;
+    assert!(everywhere.is_err());
+    assert!(!server.home.join("rules.json").exists());
+    client
+        .request(json!({"type":"session.approve", "session_id":id,
+            "request_id":approval["request_id"], "decision":"always", "scope":"folder"}))
+        .await
+        .unwrap();
+    client.events_until("turn_ended").await;
+    let kept: Value =
+        serde_json::from_str(&fs::read_to_string(server.home.join("rules.json")).unwrap()).unwrap();
+    let folders: Vec<&Value> = kept["folders"].as_object().unwrap().values().collect();
+    assert_eq!(
+        folders,
+        [&json!([{"files": {"tool": "Patch", "dir": src}}])]
+    );
+    assert_eq!(kept["global"], json!([]));
+
+    // A patch that also writes in .git: nothing to keep, and always asked
+    // even though the rest is in the kept folder.
+    let approval = patch_approval(
+        &mut client,
+        &id,
+        &[src.join("c.rs"), src.join(".git").join("config")],
+    )
+    .await;
+    assert_eq!(approval["tool"], "Patch");
+    assert_eq!(approval["always"], Value::Null, "{approval}");
+    let folder = client
+        .request(json!({"type":"session.approve", "session_id":id,
+            "request_id":approval["request_id"], "decision":"always", "scope":"folder"}))
+        .await;
+    assert!(folder.is_err());
+    client
+        .request(json!({"type":"session.approve", "session_id":id,
+            "request_id":approval["request_id"], "decision":"allow"}))
+        .await
+        .unwrap();
+    client.events_until("turn_ended").await;
+    let after: Value =
+        serde_json::from_str(&fs::read_to_string(server.home.join("rules.json")).unwrap()).unwrap();
+    assert_eq!(after, kept);
+
+    // The kept rule answers a later patch in its folder without asking.
+    let text = format!("patch:{}", json!([src.join("d.rs")]));
+    let events = send(&mut client, &id, &text).await;
+    assert!(
+        !events.iter().any(|e| e["kind"] == "approval_needed"),
+        "{events:?}"
+    );
+    let answers: Vec<Value> = fs::read_to_string(dir.join("fake-codex.log"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|r| r["id"] == 900 && r["method"].is_null())
+        .collect();
+    assert_eq!(answers.len(), 3, "{answers:?}");
+    assert!(
+        answers.iter().all(|r| r["result"]["decision"] == "accept"),
+        "{answers:?}"
+    );
+}
