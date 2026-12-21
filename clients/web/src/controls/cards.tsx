@@ -5,8 +5,13 @@
 // when it is long. Nothing folds it away, cuts it or puts something else
 // in its place; no plugin piece, view or style is asked what to show.
 //
-// Keys, while no text field has the focus and no dialog is open: the
-// numbers pick an option, y allows, a always-allows, n and Esc deny. Keys
+// Keys, only while the focus is on the card or in it (not in a text field)
+// and no dialog is open: the numbers pick an option, y allows, a
+// always-allows, n and Esc deny. A key pressed anywhere else on the page
+// (typing "yes" after a click on the transcript) answers nothing. A card
+// that shows while nothing has the focus takes it; when the last card is
+// answered from the card, the focus goes back to the composer (and on to
+// an ask that follows at once, before the user did anything there). Keys
 // and the card's buttons wait TIMING.guardMs after a card shows, so a key
 // or a second click meant for the card before it (the next card's Allow
 // lands where the last one was) does not answer it. In that time a press on
@@ -105,14 +110,34 @@ export function InputView(props: { input: unknown }) {
 const editable = (el: Element | null) =>
   !!el && (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement || (el as HTMLElement).isContentEditable)
 
-/** Whether focus was on the card that just went: the next card then takes it. */
-let carryFocus = false
+/** The composer's text field, where the focus goes once no card is left. */
+const composer = () => document.querySelector<HTMLTextAreaElement>(".conv-composer textarea")
+
+const unfocused = () => document.activeElement === null || document.activeElement === document.body
 
 /**
- * The guard of a card: calls `handler` for keys the card may take (not while
- * typing, not under a dialog or the open sidebar, not in the guard time),
- * and returns `ready`, false in the guard time, for the card's buttons. Gives the card the focus
- * when the card before it had it.
+ * The element the focus was handed to when the last card went, until the
+ * user presses a key or the pointer. An ask that comes right after (the
+ * server waits for one answer before it sends the next) takes the focus back
+ * from it, as from the body; once the user did something there, it does not.
+ */
+let handedTo: Element | null = null
+let watching = false
+function handOver(el: HTMLElement) {
+  el.focus()
+  handedTo = el
+  if (watching) return
+  watching = true
+  const forget = () => void (handedTo = null)
+  for (const type of ["keydown", "pointerdown", "mousedown"]) document.addEventListener(type, forget, true)
+}
+
+/**
+ * The guard of a card: calls `handler` for keys the card may take (only
+ * with the focus on or in the card, not while typing, not under a dialog or
+ * the open sidebar, not in the guard time), and returns `ready`, false in
+ * the guard time, for the card's buttons. Gives the card the focus when
+ * nothing has it (as when the card before it had it and went).
  */
 function useCardGuard(controls: Controls, card: () => HTMLElement | undefined, handler: (e: KeyboardEvent) => boolean) {
   const shown = Date.now()
@@ -120,9 +145,12 @@ function useCardGuard(controls: Controls, card: () => HTMLElement | undefined, h
   const listener = (e: KeyboardEvent) => {
     // A held key repeats: the repeats are for the card it was pressed on, not the ones after it.
     if (e.repeat || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return
+    const el = card()
+    // Only keys meant for the card: a key typed elsewhere on the page answers nothing.
+    if (!el || !el.contains(document.activeElement)) return
     if (editable(document.activeElement) || controls.settingsOpen() || controls.pick()) return
     // Not while the card is behind the open sidebar (its column is inert then).
-    if (card()?.closest("[inert]")) return
+    if (el.closest("[inert]")) return
     if (!ready()) return
     if (handler(e)) e.preventDefault()
   }
@@ -130,13 +158,18 @@ function useCardGuard(controls: Controls, card: () => HTMLElement | undefined, h
     document.addEventListener("keydown", listener)
     const el = card()
     // The container, not a button on it: a key or click meant for the last card must not land on this one.
-    if (carryFocus && el && (document.activeElement === null || document.activeElement === document.body)) el.focus()
-    carryFocus = false
+    if (el && (unfocused() || (handedTo !== null && document.activeElement === handedTo))) el.focus()
+    handedTo = null
   })
   onCleanup(() => {
     document.removeEventListener("keydown", listener)
     const el = card()
-    carryFocus = !!el && el.contains(document.activeElement)
+    if (!el || !el.contains(document.activeElement)) return
+    // Answered from the card: the next card takes the focus as it mounts; with none left, the composer does.
+    queueMicrotask(() => {
+      const to = composer()
+      if (to && unfocused() && !document.querySelector(".ctl-card")) handOver(to)
+    })
   })
   return ready
 }

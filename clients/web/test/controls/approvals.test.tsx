@@ -158,9 +158,55 @@ it("takes no keys while a text field has the focus, or just after it shows", asy
   await new Promise((r) => setTimeout(r, 50))
   expect(sent(app!.mock, "session.approve")).toEqual([])
   expect(card()).not.toBeNull()
-  field.blur()
+  // Back on the card, it takes its keys.
+  card()!.focus()
   key("y")
   await until(() => sent(app!.mock, "session.approve").length === 1)
+})
+
+it("takes no keys typed elsewhere on the page: only on or in the card", async () => {
+  await asking([approval({ command: "rm -rf /" })])
+  // The card took the focus as it showed, nothing else having it.
+  expect(document.activeElement).toBe(card())
+  // A click on the transcript moves the focus off the card; typing "yes" there answers nothing.
+  document.body.focus()
+  ;(document.activeElement as HTMLElement | null)?.blur()
+  expect(document.activeElement).toBe(document.body)
+  for (const k of ["y", "e", "s", "a", "n", "1", "Escape"]) key(k)
+  const transcript = document.createElement("div")
+  transcript.tabIndex = -1
+  document.body.append(transcript)
+  transcript.focus()
+  for (const k of ["y", "1", "Escape"]) key(k)
+  await new Promise((r) => setTimeout(r, 50))
+  expect(sent(app!.mock, "session.approve")).toEqual([])
+  expect(card()).not.toBeNull()
+  // From a button on the card, its keys work.
+  button(card()!, "Deny").focus()
+  key("y")
+  await until(() => sent(app!.mock, "session.approve").length === 1)
+  expect(sent(app!.mock, "session.approve")[0]).toMatchObject({ decision: "allow" })
+})
+
+it("gives the focus back to the composer when the last card is answered", async () => {
+  await asking([approval({ command: "ls" })])
+  expect(document.activeElement).toBe(card())
+  key("y")
+  await until(() => card() === null)
+  await until(() => document.activeElement === document.querySelector(".conv-composer textarea"))
+})
+
+it("does not take the focus from a text field when a card shows", async () => {
+  app = await mount({ reply: [approval({ command: "ls" })] })
+  const thread = await app.core.open({ new: true })
+  const composer = document.querySelector<HTMLTextAreaElement>(".conv-composer textarea")!
+  composer.focus()
+  await app.core.request({ type: "session.send", session_id: thread.session.session_id, text: "go" })
+  await until(() => card() !== null)
+  expect(document.activeElement).toBe(composer)
+  key("y")
+  await new Promise((r) => setTimeout(r, 50))
+  expect(sent(app!.mock, "session.approve")).toEqual([])
 })
 
 it("takes no keys while the folded sidebar is open: Esc only closes it", async () => {
@@ -178,7 +224,8 @@ it("takes no keys while the folded sidebar is open: Esc only closes it", async (
   expect(sent(app!.mock, "session.approve")).toEqual([])
   expect(sent(app!.mock, "session.interrupt")).toEqual([])
   expect(card()).not.toBeNull()
-  // Closed again, the card takes its keys.
+  // Closed again, the card takes its keys once it has the focus.
+  card()!.focus()
   key("y")
   await until(() => sent(app!.mock, "session.approve").length === 1)
   expect(sent(app!.mock, "session.approve")[0]).toMatchObject({ decision: "allow" })
@@ -347,7 +394,7 @@ it("a held key answers one card, not each card after it", async () => {
   const id = app!.core.thread()!.session.session_id
   app!.mock.push({ type: "event", session_id: id, seq: 1000, event: approval({ command: "b" }, { request_id: "r9" }) })
   await until(() => card()!.textContent!.includes("1 of 2"))
-  const repeat = (k: string) => document.dispatchEvent(new KeyboardEvent("keydown", { key: k, repeat: true, bubbles: true, cancelable: true }))
+  const repeat = (k: string) => key(k, { repeat: true })
   // The press answers the first card; its repeats, as the key is held, answer nothing.
   key("y")
   await until(() => card()?.getAttribute("data-request") === "r9")

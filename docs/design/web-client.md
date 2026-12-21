@@ -66,7 +66,12 @@ is already open changes only the fragment, so the page listens for
 trying it again.
 
 **`--open`.** Opens the link in the default browser. Without it, nothing
-is opened: the gateway only prints the link.
+is opened: the gateway only prints the link. The link (with its token) is
+never put in a program's arguments, which other local users can read (on
+Linux, `/proc/<pid>/cmdline` of `xdg-open` and of the browser it starts).
+As Jupyter does, the gateway writes a small page that sends the browser on
+to the link, readable only by this user (0600, in a 0700 folder made by
+`mkdtemp`), and opens that file; the file is deleted when `h7 web` stops.
 
 **Checks, on every request:**
 
@@ -290,6 +295,11 @@ its `ui_id`. `ui.load` gives the pieces current when the page connects.
 event itself and always show the real tool input, whole: long input
 scrolls inside the card, nothing cuts, folds away or replaces it, and no
 plugin piece, view or style decides what the card shows.
+Their keys (numbers, y, a, n, Esc) answer a card only while the focus is
+on the card or inside it, never from elsewhere on the page: typing "yes"
+after a click on the transcript answers nothing. A card that shows while
+nothing has the focus takes it; when the last card is answered from the
+card, the focus goes back to the composer.
 
 **The theme picker** shows the palette name the server sent and changes
 the `theme` setting through the settings form; the page always draws the

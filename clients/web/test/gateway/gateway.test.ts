@@ -2,11 +2,11 @@
 // between a page's WebSocket and a fake h7-server on a real pipe or
 // socket, and the command line. docs/design/web-client.md is the contract.
 
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { request } from "node:http"
 import { createServer } from "node:net"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 
 import { afterEach, describe, expect, it, vi } from "vitest"
 
@@ -24,7 +24,7 @@ import { MAX_LINE } from "../../../../protocol/ts/lines.ts"
 import { clipReason, refused } from "../../gateway/bridge.ts"
 import { type Gateway, type GatewayOptions, newToken, startGateway } from "../../gateway/gateway.ts"
 import { appRoot, main, parseWebArgs } from "../../gateway/main.ts"
-import { opener } from "../../gateway/open.ts"
+import { opener, redirectFile, redirectPage } from "../../gateway/open.ts"
 import { WebSocket as WS } from "../../mock/ws.ts"
 import { until } from "../helpers.ts"
 import { type Fake, freshAddress, startFake } from "./fake-server.ts"
@@ -505,7 +505,7 @@ describe("h7 web", () => {
       env: { H7_HOME: home },
       out: (line) => out.push(line),
       err: () => undefined,
-      open: (url) => opened.push(url),
+      open: (url) => void opened.push(url),
       until: until_,
       version: "1.2.3",
     })
@@ -525,7 +525,7 @@ describe("h7 web", () => {
     const running = main(["--port", String(port), "--open"], {
       env: { H7_HOME: mkdtempSync(join(tmpdir(), "h7-home-")) },
       out: () => undefined,
-      open: (url) => opened.push(url),
+      open: (url) => void opened.push(url),
       until: Promise.resolve(),
     })
     expect(await running).toBe(0)
@@ -552,11 +552,55 @@ describe("h7 web", () => {
     }
   })
 
-  it("opens the browser without a console window, keeping the token", () => {
-    const url = "http://127.0.0.1:7700/#token=abc"
-    expect(opener(url, "win32")).toEqual(["rundll32.exe", ["url.dll,FileProtocolHandler", url]])
-    expect(opener(url, "darwin")).toEqual(["open", [url]])
-    expect(opener(url, "linux")).toEqual(["xdg-open", [url]])
+  it("opens the browser without a console window", () => {
+    const file = "/tmp/h7-web-x/open.html"
+    expect(opener(file, "win32")).toEqual(["rundll32.exe", ["url.dll,FileProtocolHandler", file]])
+    expect(opener(file, "darwin")).toEqual(["open", [file]])
+    expect(opener(file, "linux")).toEqual(["xdg-open", [file]])
+  })
+
+  it("never puts the token in a program's arguments: the browser gets a private redirect file", () => {
+    const token = newToken()
+    const url = `http://127.0.0.1:7700/#token=${token}`
+    const { file, remove } = redirectFile(url)
+    try {
+      for (const platform of ["win32", "darwin", "linux"] as const) {
+        const [program, args] = opener(file, platform)
+        expect([program, ...args].join(" ")).not.toContain(token)
+      }
+      const page = readFileSync(file, "utf8")
+      expect(page).toContain(`content="0;url=${url}"`)
+      expect(page).toContain(`location.replace(${JSON.stringify(url)})`)
+      // Only this user may read it (POSIX modes; on Windows the user's temp folder is private).
+      if (process.platform !== "win32") {
+        expect(statSync(file).mode & 0o777).toBe(0o600)
+        expect(statSync(dirname(file)).mode & 0o777).toBe(0o700)
+      }
+    } finally {
+      remove()
+    }
+    expect(existsSync(file)).toBe(false)
+    expect(existsSync(dirname(file))).toBe(false)
+  })
+
+  it("escapes the link in the redirect page", () => {
+    const page = redirectPage(`http://127.0.0.1:1/#token="><\/script><script>x</script>&`)
+    expect(page).not.toContain("<script>x")
+    expect(page).not.toContain('"><')
+    expect(page).toContain("&quot;&gt;&lt;")
+  })
+
+  it("deletes what --open made once it stops", async () => {
+    const port = await freePort()
+    let removed = 0
+    const running = main(["--port", String(port), "--open"], {
+      env: { H7_HOME: mkdtempSync(join(tmpdir(), "h7-home-")) },
+      out: () => undefined,
+      open: () => () => void removed++,
+      until: Promise.resolve(),
+    })
+    expect(await running).toBe(0)
+    expect(removed).toBe(1)
   })
 
   it("finds the built app beside the bundle, or in dist/ from source", () => {

@@ -49,8 +49,10 @@ export function sent<T extends string>(mock: Mock, type: T) {
   return mock.received.filter((m) => m.type === type) as Extract<Mock["received"][number], { type: T }>[]
 }
 
-export function key(k: string) {
-  document.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }))
+/** A key press, as a browser sends it: to the element with the focus (the body when none has it). */
+export function key(k: string, init: KeyboardEventInit = {}) {
+  const target = document.activeElement ?? document.body
+  target.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true, ...init }))
 }
 
 export function button(root: ParentNode, text: string | RegExp): HTMLButtonElement {

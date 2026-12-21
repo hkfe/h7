@@ -61,7 +61,8 @@ export interface MainContext {
   err?: (line: string) => void
   /** Resolves when the gateway should stop; by default Ctrl+C or SIGTERM. */
   until?: Promise<unknown>
-  open?: (url: string) => void
+  /** Opens the link; may return what to do once the gateway stopped (delete the redirect file). */
+  open?: (url: string) => void | (() => void)
 }
 
 function signalled(): Promise<string> {
@@ -117,8 +118,9 @@ export async function main(argv: string[], context: MainContext = {}): Promise<n
     return 1
   }
   out(`H7 web: ${gateway.url}`)
-  if (args.open) (context.open ?? ((url: string) => openBrowser(url, err)))(gateway.url)
+  const opened = args.open ? (context.open ?? ((url: string) => openBrowser(url, err)))(gateway.url) : undefined
   await (context.until ?? signalled())
   await gateway.close()
+  if (typeof opened === "function") opened()
   return 0
 }
