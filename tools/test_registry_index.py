@@ -315,7 +315,7 @@ class IndexTest(Base):
             tier = "community"
             verified = true
             [plugins.lazy.yanked]
-            "1.1.0" = "deletes the wrong file"
+            "1.2.0" = "deletes the wrong file"
             """
         )
 
@@ -339,7 +339,8 @@ class IndexTest(Base):
         self.assertEqual(agents["description"], "agents plugin")
         self.assertEqual(agents["authors"], ["h7"])
         self.assertEqual(agents["dependencies"], {"motion": "*"})
-        self.assertEqual(agents["h7"], {"min": "0.4.0"})
+        # The same h7 table scripts/registry.py writes for schema 1.
+        self.assertEqual(agents["h7"], {"api": "^1", "min": "0.4.0"})
         # Schema 1's own keys are shown in their schema-2 form only.
         for key in ("author", "requires", "min_h7", "name", "default"):
             self.assertNotIn(key, agents)
@@ -423,11 +424,79 @@ class IndexTest(Base):
         self.t.plugin("lazy", manifest_v1("lazy", version="1.3.0"))
         self.assertIsNone(self.latest("lazy")["notes"])
 
+    def test_release_notes_stay_inside_the_folder(self):
+        (self.t.root / "OUTSIDE.md").write_text("## 1.2.0\n\n- Secret.\n", encoding="utf-8")
+        self.t.plugin("lazy", manifest_v1("lazy", version="1.2.0") + 'changelog = "../../OUTSIDE.md"\n')
+        self.assertIsNone(self.latest("lazy")["notes"])
+        self.t.plugin(
+            "lazy",
+            manifest_v1("lazy", version="1.2.0") + 'changelog = "docs\\\\NEWS.md"\n',
+            files={"docs/NEWS.md": "## 1.2.0\n\n- Moved.\n"},
+        )
+        self.assertEqual(self.latest("lazy")["notes"], "- Moved.")
+
+    def test_a_default_cannot_be_at_a_yanked_version(self):
+        self.t.registry(
+            (self.t.plugins / "registry.toml").read_text(encoding="utf-8")
+            + '[plugins.git.yanked]\n"0.4.0" = "broken"\n'
+        )
+        self.assertEqual(
+            build_index.problems(self.t.root), ["plugins/git: a default, its version 0.4.0 is yanked"]
+        )
+        self.assertEqual(self.run_main("check")[0], 1)
+
+    def test_a_yank_must_name_a_listed_version(self):
+        old = build_index.build(self.t.root)
+        self.t.plugin("lazy", manifest_v1("lazy", version="1.3.0"))
+        text = (self.t.plugins / "registry.toml").read_text(encoding="utf-8")
+        self.t.registry(text.replace('"1.2.0" = "deletes the wrong file"', '"1.2.0" = "slow"\n"9.9.9" = "typo"'))
+        self.assertEqual(
+            build_index.previous_problems(self.t.root, old),
+            ["plugins/registry.toml: [plugins.lazy] yanks 9.9.9, which the index does not list"],
+        )
+
+    def test_a_published_plugin_needs_a_removed_entry_to_go(self):
+        old = build_index.build(self.t.root)
+        for path in sorted((self.t.plugins / "lazy").rglob("*"), reverse=True):
+            path.unlink() if path.is_file() else path.rmdir()
+        (self.t.plugins / "lazy").rmdir()
+        text = (self.t.plugins / "registry.toml").read_text(encoding="utf-8")
+        text = text[: text.index("[plugins.lazy]")]
+        self.t.registry(text)
+        self.assertEqual(build_index.problems(self.t.root), [])
+        self.assertEqual(
+            build_index.previous_problems(self.t.root, old),
+            [
+                "plugins/lazy: published, but gone from plugins/;"
+                ' restore it or mark it [plugins.lazy] removed = "reason" in plugins/registry.toml'
+            ],
+        )
+        self.t.registry(text + '[plugins.lazy]\nremoved = "abandoned"\n')
+        self.assertEqual(build_index.problems(self.t.root), [])
+        self.assertEqual(build_index.previous_problems(self.t.root, old), [])
+        self.assertNotIn("lazy", build_index.build(self.t.root, old)["plugins"])
+
+    def test_a_removed_entry_has_only_a_reason_and_no_folder(self):
+        text = (self.t.plugins / "registry.toml").read_text(encoding="utf-8")
+        self.t.registry(text + '\n[plugins.old]\nremoved = ""\ntier = "official"\n')
+        self.assertEqual(
+            build_index.problems(self.t.root),
+            [
+                "plugins/registry.toml: [plugins.old] a removed plugin has only a reason; unknown key tier",
+                "plugins/registry.toml: [plugins.old] removed needs a reason",
+            ],
+        )
+        self.t.registry(text.replace('tier = "community"\n', 'tier = "community"\nremoved = "gone"\n'))
+        self.assertIn(
+            "plugins/registry.toml: [plugins.lazy] is removed, but plugins/lazy/ is still there",
+            build_index.problems(self.t.root),
+        )
+
     def test_verified_community_plugins_show_as_verified_with_their_yanks(self):
         lazy = build_index.build(self.t.root)["plugins"]["lazy"]
         self.assertEqual(lazy["tier"], "verified")
         self.assertFalse(lazy["default"])
-        self.assertEqual(lazy["yanked"], {"1.1.0": "deletes the wrong file"})
+        self.assertEqual(lazy["yanked"], {"1.2.0": "deletes the wrong file"})
 
     def test_the_previous_index_keeps_older_versions(self):
         old = build_index.build(self.t.root)

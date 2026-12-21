@@ -404,6 +404,24 @@ def simple_plugins_table(text: str) -> dict:
 # --------------------------------------------------------------- registry
 
 
+def changelog_path(changelog: str | None) -> str:
+    """A manifest's ``changelog`` as a key of :func:`read_dir`'s files."""
+    return PurePosixPath((changelog or "CHANGELOG.md").replace("\\", "/")).as_posix()
+
+
+def release_notes(data: bytes, version: str) -> str | None:
+    """The changelog section for ``version``, including subheadings, up to
+    4 KiB of UTF-8."""
+    text = data.decode("utf-8").replace("\r\n", "\n")
+    heading = re.search(rf"^(#+)[ \t]*\[?v?{re.escape(version)}\]?(?:[ \t].*)?$", text, re.MULTILINE)
+    if not heading:
+        return None
+    rest = text[heading.end():]
+    end = re.search(rf"^#{{1,{len(heading[1])}}}(?:[ \t]|$)", rest, re.MULTILINE)
+    body = rest[: end.start()] if end else rest
+    return body.strip().encode("utf-8")[:4096].decode("utf-8", errors="ignore")
+
+
 class Registry:
     """The index and files of a registry: a folder, or a URL."""
 

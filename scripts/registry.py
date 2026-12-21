@@ -63,7 +63,7 @@ import re
 import subprocess
 import sys
 import tempfile
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 REGISTRY = "plugins"
@@ -192,18 +192,6 @@ def manifest_tool(root: Path) -> Path | None:
     targets = [Path(t) for t in [os.environ.get("CARGO_TARGET_DIR")] if t] + [root / "target"]
     found = [t / kind / exe for t in targets for kind in ("debug", "release") if (t / kind / exe).is_file()]
     return max(found, key=lambda p: p.stat().st_mtime) if found else None
-
-
-def release_notes(data: bytes, version: str) -> str | None:
-    """The section body, including subheadings, up to 4 KiB of UTF-8."""
-    text = data.decode("utf-8").replace("\r\n", "\n")
-    heading = re.search(rf"^(#+)[ \t]*\[?v?{re.escape(version)}\]?(?:[ \t].*)?$", text, re.MULTILINE)
-    if not heading:
-        return None
-    rest = text[heading.end():]
-    end = re.search(rf"^#{{1,{len(heading[1])}}}(?:[ \t]|$)", rest, re.MULTILINE)
-    body = rest[:end.start()] if end else rest
-    return body.strip().encode("utf-8")[:4096].decode("utf-8", errors="ignore")
 
 
 def v1_entry(manifest: dict) -> dict:
@@ -366,15 +354,11 @@ def load(root: Path) -> tuple[dict, dict, list[str]]:
     return {"format": core.INDEX_FORMAT, "plugins": plugins}, current, problems
 
 
-def changelog_path(changelog: str | None) -> str:
-    return PurePosixPath((changelog or "CHANGELOG.md").replace("\\", "/")).as_posix()
-
-
 def changelog_problems(entry: dict, files: dict[str, bytes], changelog: str | None, where: str) -> list[str]:
     """A schema-2 plugin keeps a section for its version, unless it is a
     default (H7's changelog covers those). Schema-1 plugins predate the rule."""
-    log = changelog_path(changelog)
-    if entry.get("default") or release_notes(files.get(log, b""), entry["version"]) is not None:
+    log = core.changelog_path(changelog)
+    if entry.get("default") or core.release_notes(files.get(log, b""), entry["version"]) is not None:
         return []
     return [f"{where}/{log}: no section for version {entry['version']} (## {entry['version']})"]
 
@@ -612,7 +596,7 @@ def add_build(plugins: dict, entry: dict, files: dict[str, bytes], changelog: st
             break
     builds.append({"commit": commit, "hash": digest, "files": sorted(files)})
 
-    notes = release_notes(files.get(changelog_path(changelog), b""), version)
+    notes = core.release_notes(files.get(core.changelog_path(changelog), b""), version)
     if notes is None and entry["default"]:
         notes = "See H7's changelog."
     # load() already failed a schema-2 plugin with no section (changelog_problems).

@@ -15,11 +15,15 @@ table per plugin::
     [plugins.git.yanked]
     "0.3.0" = "the reason"
 
+    [plugins.old]
+    removed = "the reason"   # its folder is gone; the index drops it
+
 ``check`` fails when the file does not follow that schema, when a folder
 has no entry or an entry no folder, when a folder's ``plugin.toml`` is
 missing or named for another folder, when a manifest's own ``default``
-disagrees with the registry's (manifests still carry it), or when a default
-requires a plugin that is not a default.
+disagrees with the registry's (manifests still carry it), when a default
+requires a plugin that is not a default, or when a default's own version is
+yanked.
 
 ``build`` checks, then writes the index (``plugins/index.json`` unless
 ``--out`` names another path). Each plugin has its tier (``verified`` for
@@ -34,7 +38,9 @@ hand.
 ``build --previous PATH`` keeps the versions of the last published index
 that the folders no longer hold, so older builds stay listed and a yank
 can name one. It fails when a folder's version is below the published
-latest, or equals a published version with other files.
+latest, or equals a published version with other files, when a yank names
+a version the index does not list, or when a published plugin is gone
+without a ``removed`` entry.
 
 The frozen v1 indexes (``plugin-registry/index.json`` and
 ``index.v2.json``) are left alone: 0.4 clients read them until 0.6.0.
@@ -45,7 +51,6 @@ Standard library only (Python 3.11+, for ``tomllib``).
 from __future__ import annotations
 
 import json
-import re
 import sys
 import tomllib
 from pathlib import Path
@@ -60,13 +65,11 @@ REGISTRY = f"{PLUGINS}/registry.toml"
 #: index.json's format: 1 and 2 are the frozen v1 indexes.
 FORMAT = 3
 TIERS = ("official", "community")
-KEYS = {"tier", "default", "verified", "yanked"}
+KEYS = {"tier", "default", "verified", "yanked", "removed"}
 #: Manifest keys the index does not copy: the name is the index's key and
 #: registry.toml owns default. Schema 1's other keys become schema 2's.
 NOT_COPIED = {"name", "default"}
 SCHEMA_1 = {"author", "requires", "min_h7", "run"}
-#: Release notes kept per version, as scripts/registry.py keeps them.
-NOTES_BYTES = 4096
 
 
 def read_registry(root: Path) -> tuple[dict, set[str], list[str]]:
@@ -90,6 +93,14 @@ def read_registry(root: Path) -> tuple[dict, set[str], list[str]]:
             problems.append(f"{where} is not a table")
             continue
         found = []
+        if "removed" in entry:
+            removed = entry["removed"]
+            if not isinstance(removed, str) or not removed.strip():
+                found.append(f"{where} removed needs a reason")
+            found += [f"{where} a removed plugin has only a reason; unknown key {key}"
+                      for key in sorted(set(entry) - {"removed"})]
+            problems += sorted(found)
+            continue
         tier = entry.get("tier")
         if tier is None:
             found.append(f"{where} needs a tier (official or community)")
@@ -116,6 +127,18 @@ def read_registry(root: Path) -> tuple[dict, set[str], list[str]]:
         if not found:
             entries[name] = entry
     return entries, set(plugins), problems
+
+
+def removed(root: Path) -> set[str]:
+    """The names registry.toml marks removed."""
+    try:
+        data = tomllib.loads((root / REGISTRY).read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return set()
+    plugins = data.get("plugins")
+    if not isinstance(plugins, dict):
+        return set()
+    return {name for name, entry in plugins.items() if isinstance(entry, dict) and "removed" in entry}
 
 
 def read_manifests(root: Path) -> tuple[dict, list[str]]:
@@ -163,8 +186,14 @@ def problems(root: Path) -> list[str]:
     folders = {p.name for p in (root / PLUGINS).iterdir() if p.is_dir()}
     if (root / REGISTRY).is_file():
         found += [f"{PLUGINS}/{name}: not in {REGISTRY}" for name in sorted(folders - listed) if name in manifests]
+    gone = removed(root)
     found += [
-        f"{REGISTRY}: [plugins.{name}] has no folder {PLUGINS}/{name}/" for name in sorted(listed - folders)
+        f"{REGISTRY}: [plugins.{name}] has no folder {PLUGINS}/{name}/"
+        for name in sorted(listed - folders - gone)
+    ]
+    found += [
+        f"{REGISTRY}: [plugins.{name}] is removed, but {PLUGINS}/{name}/ is still there"
+        for name in sorted(gone & folders)
     ]
     for name, manifest in sorted(manifests.items()):
         if name not in entries:
@@ -176,6 +205,8 @@ def problems(root: Path) -> list[str]:
                 f"{PLUGINS}/{name}/plugin.toml: default = {str(own).lower()},"
                 f" but {REGISTRY} says {str(default).lower()}"
             )
+        if default and manifest.get("version") in entries[name].get("yanked", {}):
+            found.append(f"{PLUGINS}/{name}: a default, its version {manifest.get('version')} is yanked")
         if default:
             for dep in sorted(dependencies(manifest)):
                 if not entries.get(dep, {}).get("default", False):
@@ -205,27 +236,14 @@ def optional(manifest: dict) -> dict[str, str]:
     return found
 
 
-def release_notes(folder: Path, manifest: dict) -> str | None:
-    """The changelog section for the manifest's version, up to 4 KiB."""
-    path = folder / str(manifest.get("changelog") or "CHANGELOG.md")
-    if not path.is_file():
-        return None
-    text = path.read_text(encoding="utf-8").replace("\r\n", "\n")
-    version = re.escape(str(manifest.get("version")))
-    heading = re.search(rf"^(#+)[ \t]*\[?v?{version}\]?(?:[ \t].*)?$", text, re.MULTILINE)
-    if not heading:
-        return None
-    rest = text[heading.end():]
-    end = re.search(rf"^#{{1,{len(heading[1])}}}(?:[ \t]|$)", rest, re.MULTILINE)
-    body = rest[: end.start()] if end else rest
-    return body.strip().encode("utf-8")[:NOTES_BYTES].decode("utf-8", errors="ignore")
-
-
 def version_entry(folder: Path, manifest: dict, default: bool = False) -> dict:
     """Every key the author sets, so a key the index does not know yet
     (services, categories) is kept too; then the normalized ones."""
     files = core.read_dir(folder)
-    notes = release_notes(folder, manifest)
+    # From the folder's own files, so a changelog path cannot leave it.
+    changelog = manifest.get("changelog")
+    log = files.get(core.changelog_path(changelog if isinstance(changelog, str) else None))
+    notes = core.release_notes(log, str(manifest.get("version"))) if log is not None else None
     if notes is None and default:
         notes = "See H7's changelog."  # a default's notes are H7's
     schema_1 = manifest.get("schema", 1) == 1
@@ -233,7 +251,7 @@ def version_entry(folder: Path, manifest: dict, default: bool = False) -> dict:
     found = {key: value for key, value in manifest.items() if key not in skipped}
     if schema_1:
         found["authors"] = [manifest["author"]] if isinstance(manifest.get("author"), str) else []
-        found["h7"] = {"min": manifest.get("min_h7")}
+        found["h7"] = {"api": "^1", "min": manifest.get("min_h7")}
     else:
         found["h7"] = dict(manifest.get("h7") or {})
     found.update(
@@ -299,14 +317,24 @@ def below(version: str, latest) -> bool:
 
 def previous_problems(root: Path, previous: dict) -> list[str]:
     """What the folders change in a published index: a version below the
-    published latest, or a published version with other files."""
+    published latest, a published version with other files, a yank of a
+    version the index does not list, or a published plugin dropped without
+    a ``removed`` entry."""
     if previous.get("format") != FORMAT:
         return [f"the previous index has format {previous.get('format')!r}, not {FORMAT}"]
     if not isinstance(previous.get("plugins"), dict):
         return ["the previous index has no plugins table"]
     found = []
-    built = build(root)["plugins"]
+    built = build(root, previous)["plugins"]
+    gone = removed(root)
+    for name in sorted(set(previous["plugins"]) - set(built) - gone):
+        found.append(
+            f"{PLUGINS}/{name}: published, but gone from {PLUGINS}/;"
+            f' restore it or mark it [plugins.{name}] removed = "reason" in {REGISTRY}'
+        )
     for name, plugin in sorted(built.items()):
+        for version in sorted(set(plugin["yanked"]) - set(plugin["versions"])):
+            found.append(f"{REGISTRY}: [plugins.{name}] yanks {version}, which the index does not list")
         old = previous.get("plugins", {}).get(name)
         if not isinstance(old, dict):
             continue
