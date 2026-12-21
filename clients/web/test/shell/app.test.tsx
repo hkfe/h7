@@ -122,3 +122,25 @@ it("shows the connection in the header too, and announces it once", async () => 
   for (const copy of root.querySelectorAll(".shell-conn")) expect(copy.getAttribute("aria-hidden")).toBe("true")
   connection.close()
 })
+
+it("titles the header from the server's latest word on the open thread, never blank", async () => {
+  const session = { session_id: "s1", rev: 1, chat_id: "c1", title: "", pinned: false, cwd: "/p", mode: "default", busy: false, waiting: false, attached_clients: 0 }
+  mock = await startMock({ script: { cwd: "/p", threads: [{ session, transcript: [] }] } })
+  const connection = new Connection({ origin: `http://127.0.0.1:${mock.port}`, token: mock.token, socket: socketsFor(mock.port), fetch: globalThis.fetch })
+  const core = createCore(connection)
+  const root = document.createElement("div")
+  document.body.append(root)
+  dispose = render(() => <App core={core} />, root)
+  await core.start()
+  await until(() => core.status() === "open")
+  await core.open({ session_id: "s1" })
+  const title = () => root.querySelector("h1.shell-title")?.textContent
+  // A thread with no title yet: "New chat", not an empty heading.
+  expect(title()).toBe("New chat")
+  // Its title arrives later, in sessions_changed.
+  mock.push({ type: "sessions_changed", sessions: [{ ...session, rev: 2, title: "Tidy greet.py" }], full: false })
+  await until(() => title() === "Tidy greet.py")
+  mock.push({ type: "sessions_changed", sessions: [{ ...session, rev: 3, title: "Tidy greet.py", name: "  Greeting  " }], full: false })
+  await until(() => title() === "Greeting")
+  connection.close()
+})

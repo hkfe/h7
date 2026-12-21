@@ -52,6 +52,22 @@ function Connection(props: { place: "side" | "head" }) {
   )
 }
 
+/**
+ * The open thread's title for the header: the server's latest word on the
+ * session (sessions_changed renames and titles it after it opened), its
+ * name, else its title, else "New chat". An empty title is not a title.
+ */
+function useThreadTitle() {
+  const core = useCore()
+  return () => {
+    const thread = core.thread()
+    if (!thread) return "New chat"
+    const id = thread.session.session_id
+    const live = core.sessions().find((s) => s.session_id === id) ?? thread.session
+    return live.name?.trim() || live.title?.trim() || "New chat"
+  }
+}
+
 function ConnectionStatus() {
   const core = useCore()
   const label = useConnectionLabel()
@@ -69,7 +85,7 @@ function Main(props: {
   main: (el: HTMLElement) => void
   menu: (el: HTMLButtonElement) => void
 }) {
-  const core = useCore()
+  const title = useThreadTitle()
   return (
     <main class="shell-main" ref={props.main}>
       <header class="shell-head">
@@ -87,7 +103,7 @@ function Main(props: {
             <path d="M2 4h12M2 8h12M2 12h12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
           </svg>
         </button>
-        <h1 class="shell-title">{core.thread()?.session.name ?? core.thread()?.session.title ?? "New chat"}</h1>
+        <h1 class="shell-title">{title()}</h1>
         <Connection place="head" />
       </header>
       <section class="shell-transcript" aria-label="Conversation">
