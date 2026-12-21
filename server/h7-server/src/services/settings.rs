@@ -86,8 +86,9 @@ impl Plugin {
 #[derive(Default)]
 struct State {
     plugins: BTreeMap<String, Plugin>,
-    /// Each folder's file as last read.
-    folders: BTreeMap<PathBuf, Option<toml::Table>>,
+    /// Each folder's file as last read, by Workspace's folder key, so
+    /// every spelling of a folder shares one entry.
+    folders: BTreeMap<String, Option<toml::Table>>,
 }
 
 /// The Settings host. Clones share the state.
@@ -187,14 +188,19 @@ impl SettingsService {
     }
 
     /// A folder's `.h7/config.toml` changed: read it again. Each plugin
-    /// whose folder keys it changes gets `Changed` for them.
+    /// whose folder keys it changes gets `Changed` for them. A folder no
+    /// one has read yet is left to be read when first used.
     pub fn folder_changed(&self, folder: &Path) {
         if !self.targets.in_workspace(folder) {
             return;
         }
+        let key = self.targets.folder_key(folder);
+        if !self.state().folders.contains_key(&key) {
+            return;
+        }
         let file = self.files.read(folder);
         let mut state = self.state();
-        let old = state.folders.insert(folder.to_path_buf(), file.clone());
+        let old = state.folders.insert(key, file.clone());
         let old = old.flatten();
         for plugin in state.plugins.values_mut() {
             let (before, after) = (plugin.overlay(old.as_ref()), plugin.overlay(file.as_ref()));
@@ -224,14 +230,12 @@ impl SettingsService {
 
     /// The folder's file, read once and then kept until it changes.
     fn folder_file(&self, folder: &Path) -> Option<toml::Table> {
-        if let Some(file) = self.state().folders.get(folder) {
+        let key = self.targets.folder_key(folder);
+        if let Some(file) = self.state().folders.get(&key) {
             return file.clone();
         }
         let file = self.files.read(folder);
-        (self.state().folders)
-            .entry(folder.to_path_buf())
-            .or_insert(file)
-            .clone()
+        (self.state().folders).entry(key).or_insert(file).clone()
     }
 
     /// The value of `key` as the plugin (and `folder`, if given) sees it,

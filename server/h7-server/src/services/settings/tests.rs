@@ -70,20 +70,23 @@ secret = true
 title = "Token"
 "#;
 
-/// Folder files in memory.
+/// Folder files in memory, found by any spelling of the folder, as on
+/// disk.
 #[derive(Default)]
-struct Files(Mutex<BTreeMap<PathBuf, toml::Table>>);
+struct Files(Mutex<BTreeMap<String, toml::Table>>);
 
 impl Files {
     fn set(&self, folder: &str, text: &str) {
         let table = toml::from_str(text).unwrap();
-        self.0.lock().unwrap().insert(folder.into(), table);
+        let key = FakeTargets::default().folder_key(Path::new(folder));
+        self.0.lock().unwrap().insert(key, table);
     }
 }
 
 impl FolderFiles for Files {
     fn read(&self, folder: &Path) -> Option<toml::Table> {
-        self.0.lock().unwrap().get(folder).cloned()
+        let key = FakeTargets::default().folder_key(folder);
+        self.0.lock().unwrap().get(&key).cloned()
     }
 }
 
@@ -324,4 +327,44 @@ fn a_folder_file_that_changes_fires_changed() {
     vm.host.folder_changed(Path::new("/work/a"));
     vm.host.pump(&vm.lua, &vm.grant);
     vm.run(r#"assert(mode:Get() == "b"); assert(#seen == 1 and seen[1] == "mode")"#);
+}
+
+#[test]
+fn every_spelling_of_a_folder_shares_its_file() {
+    let vm = vm("");
+    vm.files.set("/work/a", "[plugins.demo]\nwords = [\"f\"]\n");
+    vm.run(
+        r#"
+        plain = Settings:For("/work/a"):List("words")
+        assert(plain:Get()[1] == "f")
+        other = Settings:For("/WORK/A/"):List("words")
+        assert(other:Get()[1] == "f")
+        seen = {}
+        Settings.Changed:Connect(function(key) table.insert(seen, key) end)
+        "#,
+    );
+    vm.files.set("/work/a", "[plugins.demo]\nwords = [\"g\"]\n");
+    vm.host.folder_changed(Path::new("/Work/A/"));
+    vm.host.pump(&vm.lua, &vm.grant);
+    vm.run(
+        r#"
+        assert(plain:Get()[1] == "g" and other:Get()[1] == "g")
+        assert(#seen == 1 and seen[1] == "words", table.concat(seen, ","))
+        "#,
+    );
+}
+
+#[test]
+fn a_change_to_a_folder_not_yet_read_fires_nothing() {
+    let vm = vm("");
+    vm.run(
+        r#"
+        seen = {}
+        Settings.Changed:Connect(function(key) table.insert(seen, key) end)
+        "#,
+    );
+    vm.files.set("/work/b", "[plugins.demo]\nmode = \"b\"\n");
+    vm.host.folder_changed(Path::new("/work/b"));
+    vm.host.pump(&vm.lua, &vm.grant);
+    vm.run(r#"assert(#seen == 0); assert(Settings:For("/work/b"):String("mode"):Get() == "b")"#);
 }

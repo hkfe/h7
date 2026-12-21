@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::sync::{Mutex, mpsc};
 
 use serde_json::{Map, json};
 
@@ -20,10 +20,12 @@ impl Notices for Seen {
 }
 
 /// Files in memory. `full` makes every save fail as a full disk does.
+/// `hold` makes the next save say so on `entered` and wait for `go`.
 #[derive(Default)]
 struct Mem {
     files: Mutex<BTreeMap<String, Vec<u8>>>,
     full: Mutex<bool>,
+    hold: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
 }
 
 impl Mem {
@@ -43,6 +45,11 @@ impl Persist for Mem {
     fn save(&self, plugin: &str, bytes: &[u8]) -> io::Result<()> {
         if *self.full.lock().unwrap() {
             return Err(io::ErrorKind::StorageFull.into());
+        }
+        let hold = self.hold.lock().unwrap().take();
+        if let Some((entered, go)) = hold {
+            entered.send(()).unwrap();
+            go.recv().unwrap();
         }
         self.files
             .lock()
@@ -113,11 +120,39 @@ fn stores() -> BTreeMap<String, Store> {
     ])
 }
 
+/// Chats whose ids move, as Workspace resolves them: a moved id gives
+/// the new one.
+#[derive(Default)]
+struct Chats {
+    fake: FakeTargets,
+    moved: Mutex<BTreeMap<String, String>>,
+}
+
+impl Targets for Chats {
+    fn chat(&self, lua: &Lua, target: &Value) -> Option<String> {
+        let id = self.fake.chat(lua, target)?;
+        Some(self.moved.lock().unwrap().get(&id).cloned().unwrap_or(id))
+    }
+
+    fn folder(&self, lua: &Lua, target: &Value) -> Option<std::path::PathBuf> {
+        self.fake.folder(lua, target)
+    }
+
+    fn folder_key(&self, folder: &std::path::Path) -> String {
+        self.fake.folder_key(folder)
+    }
+
+    fn in_workspace(&self, folder: &std::path::Path) -> bool {
+        self.fake.in_workspace(folder)
+    }
+}
+
 struct Vm {
     lua: Lua,
     host: Arc<StorageService>,
     mem: Arc<Mem>,
     seen: Arc<Seen>,
+    chats: Arc<Chats>,
 }
 
 impl Vm {
@@ -138,6 +173,20 @@ impl Vm {
     fn restart(&self, stores: BTreeMap<String, Store>, v1: V1) -> Vm {
         vm_with(Arc::clone(&self.mem), stores, 1 << 20, v1)
     }
+
+    /// Chat `from` is now `to`, as the server tells it.
+    fn move_chat(&self, from: &str, to: &str) {
+        (self.chats.moved.lock().unwrap()).insert(from.into(), to.into());
+        self.host.chat_moved(from, to);
+    }
+
+    /// `demo`'s byte count, and what counting its data again gives.
+    fn bytes(&self) -> (u64, u64) {
+        let books = self.host.books();
+        let book = &books["demo"];
+        let file = book.file.clone();
+        (book.bytes, Book::new(0, BTreeMap::new(), file).bytes)
+    }
 }
 
 fn vm() -> Vm {
@@ -149,13 +198,16 @@ fn vm() -> Vm {
 fn vm_with(mem: Arc<Mem>, stores: BTreeMap<String, Store>, quota: u64, v1: V1) -> Vm {
     let lua = Lua::new();
     let seen = Arc::new(Seen::default());
-    let targets = FakeTargets {
-        aliases: BTreeMap::from([("old-c1".into(), "c1".into())]),
-    };
+    let chats = Arc::new(Chats {
+        fake: FakeTargets {
+            aliases: BTreeMap::from([("old-c1".into(), "c1".into())]),
+        },
+        ..Chats::default()
+    });
     let host = Arc::new(StorageService::new(
         mem.clone(),
         Arc::new(v1),
-        Arc::new(targets),
+        chats.clone(),
         seen.clone(),
     ));
     host.open("demo", quota, stores);
@@ -191,6 +243,7 @@ fn vm_with(mem: Arc<Mem>, stores: BTreeMap<String, Store>, quota: u64, v1: V1) -
         host,
         mem,
         seen,
+        chats,
     }
 }
 
@@ -599,4 +652,169 @@ fn the_disk_file_round_trips() {
         .join("demo")
         .join("storage.json");
     assert!(path.is_file());
+}
+
+#[test]
+fn a_narrowed_store_and_a_watch_follow_their_chat() {
+    let vm = vm();
+    vm.run(
+        r#"
+        marks = Storage:GetStore("marks")
+        by_session, by_id = marks:For(s), marks:For("c1")
+        watch = by_id:Watch("k")
+        titles = Storage:GetRecord("titles")
+        title = titles:Watch(s)
+        by_id:Set("k", "one")
+        titles:Set(s, { title = "t" })
+        "#,
+    );
+    vm.move_chat("c1", "chat-long-id");
+    vm.run(
+        r#"
+        s.ChatId = "chat-long-id"
+        assert(by_session:Get("k") == "one")
+        assert(by_id:Get("k") == "one")
+        assert(watch:Get() == "one")
+        assert(title:Get().title == "t")
+        -- Writes land at the new id, not the old one.
+        by_id:Set("k", "two")
+        assert(marks:For("chat-long-id"):Get("k") == "two")
+        assert(watch:Get() == "two")
+        "#,
+    );
+    let books = vm.host.books();
+    let marks = &books["demo"].file.stores["marks"].targets;
+    assert!(!marks.contains_key("c1"), "{:?}", marks.keys());
+}
+
+#[test]
+fn a_move_to_a_longer_id_keeps_the_count_and_removes_cleanly() {
+    let vm = vm();
+    vm.run(
+        r#"
+        local marks = Storage:GetStore("marks")
+        marks:For("c1"):Set("a", "x")
+        marks:For("c1"):Set("b", "y")
+        Storage:GetRecord("titles"):Set("c1", { title = "t" })
+        "#,
+    );
+    vm.host.chat_moved("c1", "a-much-longer-chat-id");
+    let (bytes, counted) = vm.bytes();
+    assert_eq!(bytes, counted);
+    vm.run(
+        r#"
+        local marks = Storage:GetStore("marks"):For("a-much-longer-chat-id")
+        marks:Remove("a")
+        marks:Remove("b")
+        Storage:GetRecord("titles"):Remove("a-much-longer-chat-id")
+        assert(Storage:Usage().Bytes == 0, Storage:Usage().Bytes)
+        -- The quota still lets writes in.
+        assert(Storage:GetStore("seen"):Set("runs", 1))
+        "#,
+    );
+}
+
+#[test]
+fn a_move_onto_data_already_there_merges_by_key() {
+    let vm = vm();
+    vm.run(
+        r#"
+        local marks = Storage:GetStore("marks")
+        marks:For("c1"):Set("k", "old")
+        marks:For("c1"):Set("j", "moved")
+        marks:For("c55"):Set("k", "new")
+        "#,
+    );
+    vm.host.chat_moved("c1", "c55");
+    vm.run(
+        r#"
+        local marks = Storage:GetStore("marks"):For("c55")
+        assert(marks:Get("k") == "new")
+        assert(marks:Get("j") == "moved")
+        assert(#marks:Keys() == 2)
+        "#,
+    );
+    let (bytes, counted) = vm.bytes();
+    assert_eq!(bytes, counted);
+}
+
+#[test]
+fn a_fork_over_the_quota_copies_what_fits_with_a_notice() {
+    let mut stores = stores();
+    stores.insert(
+        "tags".into(),
+        store("thread", 1, atom("string", false), false, true),
+    );
+    // Each tag at c1 or c9 costs 22 bytes: two at c1 and one copy fit.
+    let vm = vm_with(Arc::default(), stores, 70, V1::default());
+    vm.run(
+        r#"
+        local tags = Storage:GetStore("tags"):For("c1")
+        assert(tags:Set("a", "x"))
+        assert(tags:Set("b", "y"))
+        "#,
+    );
+    vm.host.forked("c1", "c9");
+    let notices = vm.notices();
+    assert_eq!(
+        notices,
+        ["demo: h7/store_quota: the fork did not get all of tags"]
+    );
+    vm.run(
+        r#"
+        local tags = Storage:GetStore("tags"):For("c9")
+        assert(tags:Get("a") == "x" and tags:Get("b") == nil)
+        assert(Storage:Usage().Bytes == 66, Storage:Usage().Bytes)
+        "#,
+    );
+}
+
+#[test]
+fn reopening_after_a_failed_close_keeps_the_changes() {
+    let vm = vm();
+    vm.run(r#"Storage:GetStore("seen"):Set("runs", 1)"#);
+    assert!(vm.host.write_due().is_empty());
+    vm.run(r#"Storage:GetStore("seen"):Set("runs", 2)"#);
+    *vm.mem.full.lock().unwrap() = true;
+    assert!(vm.host.close("demo").is_err());
+    vm.host.open("demo", 1 << 20, stores());
+    vm.run(r#"assert(Storage:GetStore("seen"):Get("runs") == 2)"#);
+    *vm.mem.full.lock().unwrap() = false;
+    vm.host.close("demo").unwrap();
+    assert_eq!(
+        vm.mem.json("demo").unwrap()["stores"]["seen"]["targets"][""]["runs"]["d"],
+        json!(2)
+    );
+    // Closed cleanly: a reopen reads the file again.
+    vm.host.open("demo", 1 << 20, stores());
+    vm.run(r#"assert(Storage:GetStore("seen"):Get("runs") == 2)"#);
+}
+
+#[test]
+fn two_writes_of_one_plugin_land_in_order() {
+    let vm = vm();
+    vm.run(r#"Storage:GetStore("seen"):Set("runs", 1)"#);
+    let (entered, wait) = mpsc::channel();
+    let (go, hold) = mpsc::channel();
+    *vm.mem.hold.lock().unwrap() = Some((entered, hold));
+    // The first write takes runs = 1 and stops inside the save.
+    let first = {
+        let host = Arc::clone(&vm.host);
+        std::thread::spawn(move || host.write_due())
+    };
+    wait.recv().unwrap();
+    vm.run(r#"Storage:GetStore("seen"):Set("runs", 2)"#);
+    let second = {
+        let host = Arc::clone(&vm.host);
+        std::thread::spawn(move || host.close("demo"))
+    };
+    // Give the second write time to overtake, were it able to.
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    go.send(()).unwrap();
+    assert!(first.join().unwrap().is_empty());
+    second.join().unwrap().unwrap();
+    assert_eq!(
+        vm.mem.json("demo").unwrap()["stores"]["seen"]["targets"][""]["runs"]["d"],
+        json!(2)
+    );
 }

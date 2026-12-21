@@ -67,7 +67,24 @@ pub struct Book {
 
 impl Book {
     pub fn new(quota: u64, stores: BTreeMap<String, Store>, file: File) -> Self {
-        let bytes = (file.stores.iter())
+        let mut book = Self {
+            quota,
+            stores,
+            file,
+            bytes: 0,
+            changes: 0,
+            saved: 0,
+            off: BTreeMap::new(),
+            unreadable: None,
+        };
+        book.recount();
+        book
+    }
+
+    /// Counts `bytes` again from the data, after a change that moved
+    /// entries rather than set them.
+    pub fn recount(&mut self) {
+        self.bytes = (self.file.stores.iter())
             .flat_map(|(store, data)| {
                 (data.targets.iter()).flat_map(move |(target, keys)| {
                     keys.iter()
@@ -75,16 +92,6 @@ impl Book {
                 })
             })
             .sum();
-        Self {
-            quota,
-            stores,
-            file,
-            bytes,
-            changes: 0,
-            saved: 0,
-            off: BTreeMap::new(),
-            unreadable: None,
-        }
     }
 
     pub fn entry(&self, store: &str, target: &str, key: &str) -> Option<&Entry> {
@@ -98,7 +105,7 @@ impl Book {
             .entry(store, target, key)
             .map(|e| cost(store, target, key, e));
         let new = entry.as_ref().map(|e| cost(store, target, key, e));
-        let bytes = self.bytes - old.unwrap_or(0) + new.unwrap_or(0);
+        let bytes = self.bytes.saturating_sub(old.unwrap_or(0)) + new.unwrap_or(0);
         if bytes > self.quota && bytes > self.bytes {
             return false;
         }
@@ -135,7 +142,7 @@ impl Book {
         let data = self.file.stores.entry(store.to_string()).or_default();
         let keys = data.targets.entry(target.to_string()).or_default();
         keys.insert(key.to_string(), entry);
-        self.bytes = self.bytes - old.unwrap_or(0) + new;
+        self.bytes = self.bytes.saturating_sub(old.unwrap_or(0)) + new;
         self.changes += 1;
     }
 
