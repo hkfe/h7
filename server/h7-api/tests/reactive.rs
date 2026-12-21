@@ -299,6 +299,44 @@ fn unloading_leaves_nothing() {
 }
 
 #[test]
+fn setting_large_shared_tables_returns_within_budget() {
+    let mut vm = vm();
+    exec(
+        &mut vm,
+        r#"
+        function dag(leaf)
+            local t = { leaf }
+            for _ = 1, 30 do t = { t, t } end
+            return t
+        end
+        function flat(n)
+            local t = {}
+            for i = 1, n do t[i] = i end
+            return t
+        end
+        changes = 0
+        a = h7.Root:Value(dag(1))
+        a.Changed:Connect(function() changes += 1 end)
+        "#,
+    )
+    .unwrap();
+    let start = std::time::Instant::now();
+    // Equal DAGs: 2^30 paths, but each table pair is compared once.
+    exec(&mut vm, "a:Set(dag(1))").unwrap();
+    // Different leaves: found without walking every path.
+    exec(&mut vm, "a:Set(dag(2))").unwrap();
+    // Equal but past the entry cap: counts as changed.
+    exec(&mut vm, "a:Set(flat(10000))").unwrap();
+    exec(&mut vm, "a:Set(flat(10000))").unwrap();
+    // Small and equal: still no change.
+    exec(&mut vm, "a:Set(flat(10))").unwrap();
+    exec(&mut vm, "a:Set(flat(10))").unwrap();
+    assert!(start.elapsed() < std::time::Duration::from_secs(5));
+    assert!(vm.deliver().is_empty());
+    assert_eq!(eval::<i64>(&mut vm, "return changes"), 4);
+}
+
+#[test]
 fn creating_and_destroying_scopes_does_not_grow_the_heap() {
     let mut vm = vm();
     exec(

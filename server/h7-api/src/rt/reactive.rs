@@ -38,7 +38,7 @@
 //! on the VM.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::rc::{Rc, Weak};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -57,6 +57,10 @@ const MAX_ROUNDS: usize = 100;
 
 /// How deep two plain tables are compared; deeper ones count as changed.
 const EQUAL_DEPTH: usize = 32;
+
+/// How many entries one comparison visits; past that the tables count
+/// as changed. The walk runs in Rust, where the budget cannot stop it.
+const EQUAL_ENTRIES: usize = 4096;
 
 /// Runs a cleanup that is a Connection or a Handle.
 const CLEANUP: &str = r#"
@@ -524,7 +528,7 @@ fn set(graph: &Graph, id: NodeId, value: Value) -> mlua::Result<()> {
         return Err(mlua::Error::runtime("a Computed must not set values"));
     }
     let node = inner.nodes.get_mut(&id).ok_or_else(destroyed)?;
-    if same(&node.value, &value, EQUAL_DEPTH)? {
+    if same(&node.value, &value)? {
         return Ok(());
     }
     inner.epoch += 1;
@@ -807,7 +811,7 @@ fn commit(
         let Some(node) = inner.nodes.get_mut(&id) else {
             return Ok(scope);
         };
-        let mut changed = !same(&node.value, &value, EQUAL_DEPTH)?;
+        let mut changed = !same(&node.value, &value)?;
         let old = match &mut node.kind {
             Kind::Computed { scope: s, .. } => std::mem::replace(s, scope),
             Kind::Item {
@@ -1171,36 +1175,75 @@ fn changed_signal(lua: &Lua, graph: &Graph, id: NodeId) -> mlua::Result<Signal> 
 
 // ---- equality -----------------------------------------------------------
 
-/// `==`, or deep-equal for plain tables (no metatable).
-fn same(a: &Value, b: &Value, depth: usize) -> mlua::Result<bool> {
-    let (Value::Table(x), Value::Table(y)) = (a, b) else {
-        return Ok(a == b);
+/// `==`, or deep-equal for plain tables (no metatable). Tables deeper
+/// than [`EQUAL_DEPTH`] or with more than [`EQUAL_ENTRIES`] entries in
+/// all count as changed.
+fn same(a: &Value, b: &Value) -> mlua::Result<bool> {
+    let mut walk = Walk {
+        left: EQUAL_ENTRIES,
+        seen: HashSet::new(),
     };
-    if x == y {
-        return Ok(true);
-    }
-    if depth == 0 || x.metatable().is_some() || y.metatable().is_some() {
-        return Ok(false);
-    }
-    let mut equal = true;
-    let mut count = 0usize;
-    x.for_each::<Value, Value>(|key, value| {
-        if equal {
+    walk.same(a, b, EQUAL_DEPTH)
+}
+
+/// One deep-equal: the entries still allowed, and the table pairs
+/// already compared (or being compared), so shared children are walked
+/// once.
+struct Walk {
+    left: usize,
+    seen: HashSet<(usize, usize)>,
+}
+
+impl Walk {
+    fn same(&mut self, a: &Value, b: &Value, depth: usize) -> mlua::Result<bool> {
+        let (Value::Table(x), Value::Table(y)) = (a, b) else {
+            return Ok(a == b);
+        };
+        if x == y {
+            return Ok(true);
+        }
+        if depth == 0 || x.metatable().is_some() || y.metatable().is_some() {
+            return Ok(false);
+        }
+        // A pair seen before is equal or still being compared: any
+        // difference ends the whole walk, so it needs no second visit.
+        let pair = (x.to_pointer() as usize, y.to_pointer() as usize);
+        if !self.seen.insert(pair) {
+            return Ok(true);
+        }
+        let mut count = 0usize;
+        for pair in x.pairs::<Value, Value>() {
+            let (key, value) = pair?;
+            if !self.step() {
+                return Ok(false);
+            }
             count += 1;
             let other: Value = y.raw_get(key)?;
-            equal = same(&value, &other, depth - 1)?;
+            if !self.same(&value, &other, depth - 1)? {
+                return Ok(false);
+            }
         }
-        Ok(())
-    })?;
-    if !equal {
-        return Ok(false);
+        let mut others = 0usize;
+        for pair in y.pairs::<Value, Value>() {
+            pair?;
+            if !self.step() {
+                return Ok(false);
+            }
+            others += 1;
+        }
+        Ok(count == others)
     }
-    let mut others = 0usize;
-    y.for_each::<Value, Value>(|_, _| {
-        others += 1;
-        Ok(())
-    })?;
-    Ok(count == others)
+
+    /// Takes one entry from the allowance; false once it is used up.
+    fn step(&mut self) -> bool {
+        match self.left.checked_sub(1) {
+            Some(left) => {
+                self.left = left;
+                true
+            }
+            None => false,
+        }
+    }
 }
 
 /// How an item is matched: by value for plain values, by reference for
