@@ -14,12 +14,20 @@ export type ApprovalEvent = Extract<Event, { kind: "approval_needed" }>
 export type QuestionEvent = Extract<Event, { kind: "question" }>
 export type Ask = ApprovalEvent | QuestionEvent
 
-/** The asks still waiting, oldest first; `answered` are the ones this page answered already. */
+/**
+ * The asks still waiting, oldest first; `answered` are the ones this page
+ * answered already. As the server folds them (and the TUI draws them): a
+ * main-agent ask ends with its turn (`turn_ended`, no `approval_cancelled`
+ * follows), a subagent's may outlive it, and `ended` ends them all.
+ */
 export function pendingAsks(events: readonly Event[], answered: ReadonlySet<string> = new Set()): Ask[] {
   const open = new Map<string, Ask>()
   for (const event of events) {
     if (event.kind === "approval_needed" || event.kind === "question") open.set(event.request_id, event)
     else if (event.kind === "approval_resolved" || event.kind === "approval_cancelled") open.delete(event.request_id)
+    else if (event.kind === "turn_ended") {
+      for (const [id, ask] of open) if (ask.agent_id === undefined) open.delete(id)
+    } else if (event.kind === "ended") open.clear()
   }
   return [...open.values()].filter((ask) => !answered.has(ask.request_id))
 }

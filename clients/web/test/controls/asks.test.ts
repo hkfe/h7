@@ -19,6 +19,28 @@ it("keeps the asks nothing resolved, cancelled or answered here", () => {
   expect(pendingAsks(events, new Set(["q"])).map((a) => a.request_id)).toEqual(["b", "d"])
 })
 
+const turnEnded: Event = { kind: "turn_ended", usage: {}, cost_usd: 0, duration_ms: 0, context_used: 0, context_window: 0 }
+
+it("drops the main agent's asks when its turn ends, keeps a subagent's", () => {
+  const events: Event[] = [
+    ask("main"),
+    { kind: "question", request_id: "mq", questions: [] },
+    ask("sub", { agent_id: "agent-1" }),
+    { kind: "question", request_id: "sq", questions: [], agent_id: "agent-1" },
+    turnEnded,
+    ask("next"),
+  ]
+  expect(pendingAsks(events).map((a) => a.request_id)).toEqual(["sub", "sq", "next"])
+  // The subagent's ask still resolves as usual after the turn.
+  expect(pendingAsks([...events, { kind: "approval_resolved", request_id: "sub" }]).map((a) => a.request_id)).toEqual(["sq", "next"])
+})
+
+it("drops every ask when the session ends", () => {
+  const events: Event[] = [ask("main"), ask("sub", { agent_id: "agent-1" }), { kind: "ended", reason: "exit" }]
+  expect(pendingAsks(events)).toEqual([])
+  expect(pendingAsks([...events, ask("after")]).map((a) => a.request_id)).toEqual(["after"])
+})
+
 it("offers allow, always for each scope the server keeps, and deny", () => {
   const plain = approvalOptions(ask("a") as Extract<Event, { kind: "approval_needed" }>)
   expect(plain.map((o) => o.answer)).toEqual(["allow", "deny"])
