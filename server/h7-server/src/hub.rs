@@ -1452,6 +1452,11 @@ impl Hub {
     /// has not said hello, or speaks another protocol, hears nothing).
     pub fn greet(&self, conn: &Conn) {
         let mut state = self.state();
+        // The greeting can outlive the connection (it runs detached):
+        // one that ended before it is not added, as `disconnect` ran.
+        if conn.gone() {
+            return;
+        }
         let warnings = if conn.is_window() {
             std::mem::take(&mut state.unopened)
         } else {
@@ -1491,6 +1496,12 @@ impl Hub {
         self.send_health(conn);
         drop(state);
         self.surfaces.attach(conn);
+        // It ended meanwhile: `disconnect` may have detached it before
+        // the window was there.
+        if conn.gone() {
+            self.surfaces.detach(conn.id);
+            return;
+        }
         self.plugins.client_event("client_joined", conn, None);
     }
 

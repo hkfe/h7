@@ -48,9 +48,16 @@ describe("Views", () => {
     // Rev 4 after 2: one was missed. The view stays as it was.
     expect(views.take(replace(4, "lost"))).toBe("git/branch#w1")
     expect(views.get("git/branch#w1")).toMatchObject({ rev: 2, tree: text("feature") })
+    // Asked once: patches meanwhile are dropped, until the request fails.
+    expect(views.take(replace(5, "lost too"))).toBeUndefined()
+    views.resyncFailed("git/branch#w1")
     // An op that does not fit, and a patch of a view not mounted here.
     expect(views.take({ type: "view.patch", view: "git/branch#w1", rev: 3, ops: [{ op: "remove", path: [7] }] })).toBe("git/branch#w1")
     expect(views.take({ type: "view.patch", view: "other#w1", rev: 2, ops: [] })).toBe("other#w1")
+    // The mount it asked for ends the wait: patches apply again.
+    views.take(mount("git/branch#w1", "top", 0, text("feature")))
+    expect(views.take(replace(2, "feature"))).toBeUndefined()
+    expect(views.get("git/branch#w1")?.rev).toBe(2)
     // A new surface of the same kind moves it; the mount again resets the rev.
     expect(views.take({ type: "view.patch", view: "git/branch#w1", rev: 3, ops: [], surface: { kind: "segment", bar: "status", order: 5 } })).toBeUndefined()
     expect(views.segments("status").map((v) => v.view)).toEqual(["git/branch#w1"])

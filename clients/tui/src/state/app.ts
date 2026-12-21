@@ -538,7 +538,7 @@ export class App {
     const resync = this.views.take(message)
     if (resync !== undefined) {
       // A failure leaves the view as it was: a later patch asks again.
-      this.server.request({ type: "view.resync", view: resync }).catch(() => undefined)
+      this.server.request({ type: "view.resync", view: resync }).catch(() => this.views.resyncFailed(resync))
     }
     this.changed()
   }

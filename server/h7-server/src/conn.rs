@@ -13,7 +13,7 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -232,6 +232,8 @@ pub struct Conn {
     outbox: mpsc::UnboundedSender<Outgoing>,
     backlog: Arc<Backlog>,
     info: Arc<OnceLock<ClientInfo>>,
+    /// Set once the connection ends, before the hub hears it left.
+    gone: Arc<AtomicBool>,
 }
 
 impl Conn {
@@ -329,8 +331,6 @@ impl Conn {
     /// [`view::Surface::Other`]), so `rev` only moves to what a client
     /// can read. A client without `view` gets nothing, as from
     /// `send_view`, and the view still moves to its next `rev`.
-    // No plugin patches a view until M5.2.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn patch_view(
         &self,
         view: &view::Mounted,
@@ -397,6 +397,17 @@ impl Conn {
                 details: None,
             },
         }
+    }
+
+    /// Marks the connection ended: a greeting still running (see
+    /// [`Hub::greet`]) leaves nothing behind for it.
+    pub fn leave(&self) {
+        self.gone.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether the connection ended ([`Conn::leave`]).
+    pub fn gone(&self) -> bool {
+        self.gone.load(Ordering::SeqCst)
     }
 
     /// Who the client is, once it said hello.
@@ -572,6 +583,7 @@ where
         outbox,
         backlog: Arc::clone(&backlog),
         info: Arc::default(),
+        gone: Arc::default(),
     };
     let writer = tokio::spawn(write_all(write, queue, Arc::clone(&backlog)));
     log::write(format!("client {} connected", conn.id));
@@ -617,6 +629,8 @@ where
             Some(wait) => matches!(wait.await, Ok(Flow::Stop)),
             None => stopping.unwrap_or(false),
         };
+    // Before the hub hears it: a greeting still running then sees it.
+    conn.leave();
     let hub_for_disconnect = Arc::clone(&hub);
     let id = conn.id;
     let kind = conn.kind();
@@ -1901,6 +1915,7 @@ mod tests {
             outbox,
             backlog: Arc::clone(&backlog),
             info: Arc::default(),
+            gone: Arc::default(),
         };
         let transcript: Vec<Arc<Event>> = (0..8).map(|_| Arc::new(text(1024 * 1024))).collect();
         conn.attach(Attach {
@@ -2255,6 +2270,7 @@ pub(crate) mod testing {
                 stall: STALL,
             }),
             info: Arc::default(),
+            gone: Arc::default(),
         };
         let declaration: Result<ClientDeclaration, _> = serde_json::from_value(json!({
             "kind":"qa","name":"h7-qa","version":"0.5.0","caps":caps,

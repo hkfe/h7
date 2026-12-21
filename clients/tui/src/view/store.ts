@@ -102,35 +102,52 @@ function byKey(a: SegmentView, b: SegmentView): number {
 
 export class Views {
   private views = new Map<string, View>()
+  /** Views a resync was asked for: their patches are dropped until it mounts them again. */
+  private resyncing = new Set<string>()
 
   /**
    * Takes in a view message. The id of a view to ask `view.resync` for,
    * when a patch skipped a rev or did not fit (the view is kept as it was).
+   * Asked once: later patches of that view are dropped until its mount
+   * comes, or `resyncFailed` says the request failed.
    */
   take(message: ViewMessage): string | undefined {
     switch (message.type) {
       case "view.mount": {
         const { view, window, surface, rev, tree } = message
         this.views.set(view, { view, window, surface, rev, tree })
+        this.resyncing.delete(view)
         return undefined
       }
       case "view.unmount":
         this.views.delete(message.view)
+        this.resyncing.delete(message.view)
         return undefined
       case "view.patch": {
+        if (this.resyncing.has(message.view)) return undefined
         const shown = this.views.get(message.view)
         // A patch of a view not mounted here, or one that skips a rev.
-        if (!shown || message.rev !== shown.rev + 1) return message.view
+        if (!shown || message.rev !== shown.rev + 1) return this.resync(message.view)
         let tree: ViewNode | undefined = shown.tree
         for (const op of message.ops) {
           tree = tree && applyOp(tree, op)
-          if (!tree) return message.view
+          if (!tree) return this.resync(message.view)
         }
-        if (message.surface && message.surface.kind !== shown.surface.kind) return message.view
+        if (message.surface && message.surface.kind !== shown.surface.kind) return this.resync(message.view)
         this.views.set(message.view, { ...shown, rev: message.rev, tree, surface: message.surface ?? shown.surface })
         return undefined
       }
     }
+  }
+
+  /** The resync of `view` failed: its next patch that does not fit asks again. */
+  resyncFailed(view: string) {
+    this.resyncing.delete(view)
+  }
+
+  private resync(view: string): string {
+    this.resyncing.add(view)
+    return view
   }
 
   get(view: string): View | undefined {
@@ -140,6 +157,7 @@ export class Views {
   /** Every view this window has: after a lost connection, none (the new one mounts them again). */
   clear() {
     this.views.clear()
+    this.resyncing.clear()
   }
 
   get size(): number {
