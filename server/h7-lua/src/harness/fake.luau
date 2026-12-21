@@ -685,8 +685,10 @@ local function newInstance(h)
 		conns = {},
 		-- Storage:Migrate steps: store -> from version -> fn.
 		migrations = {},
-		-- Setting values handed out: { key, value }.
+		-- Setting values handed out, in order: { key, value }.
 		settingValues = {},
+		-- The same, by getter, key and folder.
+		settingIndex = {},
 		live = true,
 	}
 	for service, names in SIGNALS do
@@ -834,6 +836,13 @@ local function newInstance(h)
 			local function getter(kind)
 				return function(_self, key)
 					settingDecl(key)
+					-- One value per getter, key and folder, so repeat calls do
+					-- not grow the list h:SetSetting walks.
+					local id = kind .. "\0" .. key .. "\0" .. (folder or "")
+					local held = inst.settingIndex[id]
+					if held then
+						return held.value
+					end
 					local value = derived(sched, function()
 						local v = h:_setting(key, folder)
 						if kind == "List" and v == nil then
@@ -842,7 +851,9 @@ local function newInstance(h)
 						return v
 					end)
 					-- h:SetSetting fires its Changed.
-					table.insert(inst.settingValues, { key = key, value = value })
+					held = { key = key, value = value }
+					inst.settingIndex[id] = held
+					table.insert(inst.settingValues, held)
 					return value
 				end
 			end
@@ -1994,10 +2005,11 @@ end
 function H7TestHarness:SetSetting(key: string, value, folder: string?)
 	settingDecl(key)
 	local inst = self._instance
+	-- Pairs, so an old nil value is kept too.
 	local before = {}
-	for i, held in if inst then inst.settingValues else {} do
+	for _, held in if inst then inst.settingValues else {} do
 		if held.key == key then
-			before[i] = held.value:Get()
+			table.insert(before, { held = held, old = held.value:Get() })
 		end
 	end
 	if folder then
@@ -2008,11 +2020,10 @@ function H7TestHarness:SetSetting(key: string, value, folder: string?)
 	end
 	if inst and inst.services.Settings then
 		inst.signals.Settings.Changed:_fire(key)
-		for i, old in before do
-			local held = inst.settingValues[i]
-			local new = held.value:Get()
-			if not H7TestHarness._equal(old, new) then
-				held.value.Changed:_fire(new)
+		for _, b in before do
+			local new = b.held.value:Get()
+			if not H7TestHarness._equal(b.old, new) then
+				b.held.value.Changed:_fire(new)
 			end
 		end
 		self._sched.settle()
@@ -2116,12 +2127,13 @@ function H7TestHarness._equal(a, b): boolean
 	return true
 end
 
--- The schedulers of harnesses made since the last case ended.
-local open = {}
+-- The schedulers of every harness the spec made, at top level or in a case.
+-- A harness may outlive the case that made it, so each case end checks all.
+local made = {}
 
 local function newHarness()
 	local sched = newScheduler()
-	table.insert(open, sched)
+	table.insert(made, sched)
 	local h = setmetatable({
 		_sched = sched,
 		_sessions = {},
@@ -2190,13 +2202,18 @@ end
 
 fake.requirer = requirer
 
---- End a case: raise the first failed Spawn nothing handled, in any harness
---- the case made. Forgets those harnesses either way.
+--- End a case (or the spec's load): check every harness the spec made, then
+--- raise the first failed Spawn nothing handled. Each failure is reported once.
 function fake.finish()
-	local list = open
-	open = {}
-	for _, sched in list do
-		sched.finish()
+	local first
+	for _, sched in made do
+		local ok, err = pcall(sched.finish)
+		if not ok and first == nil then
+			first = err
+		end
+	end
+	if first ~= nil then
+		error(first, 0)
 	end
 end
 

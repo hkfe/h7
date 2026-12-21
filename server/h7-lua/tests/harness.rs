@@ -539,6 +539,65 @@ end)
 }
 
 #[test]
+fn set_setting_fires_when_the_old_value_was_nil() {
+    let dir = plugin(
+        "settings = \"^2.0\"\nlog = \"^2.0\"",
+        r#"
+local Settings = h7:GetService("Settings")
+local Log = h7:GetService("Log")
+assert(Settings:MaybeString("nick") == Settings:MaybeString("nick"), "one value per key")
+Settings:MaybeString("nick").Changed:Connect(function(v) Log:Info("nick " .. tostring(v)) end)
+"#,
+        r#"
+it("fires on the first set", function()
+    local h = H7Test.new()
+    h:Start()
+    h:SetSetting("nick", "bo")
+    expect(h.Logs):toEqual({ "info: nick bo" })
+end)
+"#,
+    );
+    append_manifest(
+        dir.path(),
+        "[settings.nick]\ntype = \"string\"\noptional = true\n",
+    );
+    all_pass(&run(dir.path()));
+}
+
+#[test]
+fn a_harness_shared_by_cases_reports_each_failed_spawn() {
+    let dir = plugin(
+        "tasks = \"^2.0\"\nsessions = \"^2.0\"",
+        r#"
+local Tasks = h7:GetService("Tasks")
+local Sessions = h7:GetService("Sessions")
+Sessions.UserSent:Connect(function()
+    Tasks:Spawn(function() error("lost") end)
+end)
+"#,
+        r#"
+local h = H7Test.new()
+local s = h:Session({ Cwd = "/w" })
+it("starts", function()
+    h:Start()
+end)
+it("fails later", function()
+    h:Fire("Sessions.UserSent", s, { Text = "x", From = "user", Attachments = 0 })
+end)
+it("fails again", function()
+    h:Fire("Sessions.UserSent", s, { Text = "y", From = "user", Attachments = 0 })
+end)
+it("passes after", function()
+    expect(h.Logs):toEqual({})
+end)
+"#,
+    );
+    let tests = run(dir.path());
+    let got: Vec<_> = tests.iter().map(|t| t.ok).collect();
+    assert_eq!(got, [true, false, false, true], "{tests:?}");
+}
+
+#[test]
 fn module_names_are_case_sensitive() {
     let dir = plugin(
         "log = \"^2.0\"",

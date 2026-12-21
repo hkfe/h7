@@ -200,6 +200,8 @@ function runner.load()
 	local chunk = native.load("tests/" .. specName, "./" .. string.gsub(specName, "%.luau$", ""), env)
 	chunk()
 	collecting = false
+	-- A failed Spawn during load fails the load, not the first case.
+	fake.finish()
 	if #cases == 0 then
 		error("the spec has no test cases", 0)
 	end
