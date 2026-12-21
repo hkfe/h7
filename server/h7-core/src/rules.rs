@@ -501,15 +501,38 @@ fn patch_paths(input: &Value) -> Option<Vec<PathBuf>> {
     let mut paths = Vec::new();
     for change in changes {
         paths.push(safe_path(change["path"].as_str()?)?);
-        for key in ["move_path", "movePath"] {
-            match &change["kind"][key] {
-                Value::Null => {}
-                Value::String(to) => paths.push(safe_path(to)?),
-                _ => return None,
-            }
-        }
+        moves(&change["kind"], &mut paths)?;
     }
     Some(paths)
+}
+
+/// Adds where `kind` moves a file to `paths`, wherever in it a move is
+/// named (`{"type": "update", "move_path": ..}`, or another shape of the
+/// same, such as `{"update": {"move_path": ..}}`). None for a move that
+/// is not a string or that [`safe_path`] refuses.
+fn moves(kind: &Value, paths: &mut Vec<PathBuf>) -> Option<()> {
+    match kind {
+        Value::Object(map) => {
+            for (key, value) in map {
+                if key == "move_path" || key == "movePath" {
+                    match value {
+                        Value::Null => {}
+                        Value::String(to) => paths.push(safe_path(to)?),
+                        _ => return None,
+                    }
+                } else {
+                    moves(value, paths)?;
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                moves(item, paths)?;
+            }
+        }
+        _ => {}
+    }
+    Some(())
 }
 
 /// The folder all of a patch's files are in: the longest folder their
@@ -1453,6 +1476,17 @@ mod tests {
         let renamed = json!({"changes": [{"path": abs("/p/src/a.rs"),
             "kind": {"type": "update", "movePath": abs("/p/src/b.rs")}}]});
         assert!(folder.allows(PATCH, &renamed));
+        // Whatever shape the move comes in.
+        let nested = json!({"changes": [{"path": abs("/p/src/a.rs"),
+            "kind": {"update": {"move_path": abs("/p/src/.claude/a.rs")}}}]});
+        assert!(Rule::for_request(PATCH, &nested).is_none());
+        assert!(!folder.allows(PATCH, &nested));
+        let odd = json!({"changes": [{"path": abs("/p/src/a.rs"),
+            "kind": {"update": {"movePath": 7}}}]});
+        assert!(!floor_permits(PATCH, &odd));
+        let nested_out = json!({"changes": [{"path": abs("/p/src/a.rs"),
+            "kind": {"update": {"move_path": abs("/p/lib/a.rs")}}}]});
+        assert!(!folder.allows(PATCH, &nested_out));
     }
 
     #[test]
