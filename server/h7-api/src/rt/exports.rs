@@ -23,6 +23,9 @@
 //! the VM that sends them. Calls a provider makes while serving a call,
 //! from any coroutine of the call's task, count as nested: the call at depth [`MAX_NESTING`] fails with
 //! `h7/export_cycle`, which stops a cycle of awaits between plugins.
+//! A VM has at most [`MAX_IN_FLIGHT`] calls waiting for a reply; the next
+//! fails with `h7/call_failed` before its arguments are copied. A
+//! cancelled call still counts until its reply comes back.
 //!
 //! The registry, [`Exports`], is shared by every worker. Each VM that
 //! takes part gets a link in its app data ([`Exports::link`]), which
@@ -31,6 +34,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use mlua::{
@@ -51,6 +55,10 @@ use crate::error::{
 /// The call depth that fails with `h7/export_cycle`: a plugin's own call
 /// is depth 1, a call its provider makes while serving it is depth 2.
 pub const MAX_NESTING: usize = 8;
+
+/// How many calls one VM may have waiting for a reply, cancelled ones
+/// included: each holds its copied arguments and a run on the provider.
+pub const MAX_IN_FLIGHT: usize = 64;
 
 /// How deep a copied table may nest.
 pub const COPY_DEPTH: usize = 32;
@@ -104,10 +112,9 @@ struct Provider {
 /// An exported value, and the VMs that hold a proxy of it.
 struct Mirror {
     core: CoreValue,
-    /// The provider version that made the mirror. A reload takes it over
-    /// only in a compatible version.
-    version: Version,
-    watchers: Vec<VmHandle>,
+    /// Each VM with a proxy, and the range it asked for. A reload takes
+    /// the mirror over only in a version every range matches.
+    watchers: Vec<(VmHandle, VersionReq)>,
     /// The values of mirrors that an incompatible reload replaced, kept
     /// so the consumers pinned to the old range keep their last value.
     frozen: Vec<CoreValue>,
@@ -124,10 +131,11 @@ struct Registry {
     providers: HashMap<String, Provider>,
     /// The mirrors of exported values, by provider and key. They outlive
     /// the provider: consumers keep the last value while it is gone, and
-    /// a reload that exports the key again in a compatible version takes
-    /// the mirror over, so the consumers' proxies follow the new value. A
-    /// reload in an incompatible version gets a new mirror, and the old
-    /// consumers keep the last value.
+    /// a reload that exports the key again in a version every consumer's
+    /// range matches takes the mirror over, so their proxies follow the
+    /// new value. Otherwise the reload gets a new mirror, and the old
+    /// consumers keep the last value (all of them, since they share it;
+    /// a consumer whose range matches follows again once it reloads).
     mirrors: HashMap<String, BTreeMap<String, Mirror>>,
 }
 
@@ -169,6 +177,7 @@ impl Exports {
             exported: Cell::new(false),
             functions: RefCell::default(),
             calls: RefCell::default(),
+            in_flight: Arc::default(),
             next: Cell::new(0),
             chains: signal::weak_keys(lua)?,
             await_fn,
@@ -211,7 +220,7 @@ impl Exports {
         registry.providers.remove(name);
         for mirrors in registry.mirrors.values_mut() {
             for mirror in mirrors.values_mut() {
-                mirror.watchers.retain(|vm| vm.name() != name);
+                mirror.watchers.retain(|(vm, _)| vm.name() != name);
             }
         }
     }
@@ -228,7 +237,7 @@ impl Exports {
             if !mirror.core.set(value) {
                 return;
             }
-            mirror.watchers.clone()
+            mirror.watchers.iter().map(|(vm, _)| vm.clone()).collect()
         };
         update(watchers);
     }
@@ -280,6 +289,9 @@ struct Link {
     functions: RefCell<HashMap<String, Function>>,
     /// This VM's calls waiting for a reply, by id.
     calls: RefCell<HashMap<u64, Rc<FutureState>>>,
+    /// This VM's calls whose reply has not come back, cancelled ones
+    /// included. Lowered by the reply, on this VM's worker.
+    in_flight: Arc<AtomicUsize>,
     next: Cell<u64>,
     /// The plugins each call task running here was called through: a
     /// [`Chain`] by the task's thread, in a weak-keyed table, so an entry
@@ -356,14 +368,13 @@ fn export(lua: &Lua, api: Table) -> mlua::Result<()> {
         for (key, _, now) in values {
             match mirrors.get_mut(&key) {
                 // A reload: the consumers' proxies follow the new value.
-                Some(mirror) if compatible(&mirror.version, &version) => {
-                    mirror.version = version.clone();
+                Some(mirror) if mirror.watchers.iter().all(|(_, req)| req.matches(&version)) => {
                     if mirror.core.set(now) {
-                        watchers.extend(mirror.watchers.iter().cloned());
+                        watchers.extend(mirror.watchers.iter().map(|(vm, _)| vm.clone()));
                     }
                 }
-                // A first export, or a reload in an incompatible version,
-                // whose values the old consumers must not see.
+                // A first export, or a reload in a version some consumer's
+                // range does not match, whose values it must not see.
                 old => {
                     let frozen = match old {
                         Some(old) => {
@@ -375,7 +386,6 @@ fn export(lua: &Lua, api: Table) -> mlua::Result<()> {
                     };
                     let mirror = Mirror {
                         core: CoreValue::new(now),
-                        version: version.clone(),
                         watchers: Vec::new(),
                         frozen,
                     };
@@ -388,16 +398,6 @@ fn export(lua: &Lua, api: Table) -> mlua::Result<()> {
     watchers.dedup_by(|a, b| a.same(b));
     update(watchers);
     Ok(())
-}
-
-/// Whether a consumer of `old` can take `new`: the same major version,
-/// or for 0.x the same minor (for 0.0.x the same patch), as `^old` reads.
-fn compatible(old: &Version, new: &Version) -> bool {
-    match (old.major, old.minor) {
-        (0, 0) => new.major == 0 && new.minor == 0 && new.patch == old.patch,
-        (0, minor) => new.major == 0 && new.minor == minor,
-        (major, _) => new.major == major,
-    }
 }
 
 /// Copies the exported `value` into its mirror whenever it changes.
@@ -441,9 +441,9 @@ fn get(lua: &Lua, name: &str) -> mlua::Result<Table> {
                 continue;
             };
             // A plugin has one VM: a reloaded one takes the old one's place.
-            if !mirror.watchers.iter().any(|vm| vm.same(&link.me)) {
-                mirror.watchers.retain(|vm| vm.name() != link.name);
-                mirror.watchers.push(link.me.clone());
+            if !mirror.watchers.iter().any(|(vm, _)| vm.same(&link.me)) {
+                mirror.watchers.retain(|(vm, _)| vm.name() != link.name);
+                mirror.watchers.push((link.me.clone(), req.clone()));
             }
             values.push((key.clone(), mirror.core.clone()));
         }
@@ -469,6 +469,21 @@ fn get(lua: &Lua, name: &str) -> mlua::Result<Table> {
 /// A call to `provider`'s `function`, from this VM.
 fn call(lua: &Lua, provider: &str, function: &str, args: MultiValue) -> mlua::Result<Future> {
     let link = link(lua)?;
+    let id = link.next.get() + 1;
+    link.next.set(id);
+    let state = Rc::new(FutureState {
+        id,
+        status: Cell::new(Status::Pending),
+        value: RefCell::new(Value::Nil),
+        error: RefCell::new(Value::Nil),
+        signal: Signal::new(lua)?,
+    });
+    // Before the copy: past the cap, nothing is copied or posted.
+    if link.in_flight.load(Ordering::Relaxed) >= MAX_IN_FLIGHT {
+        let message = format!("{MAX_IN_FLIGHT} calls are already waiting for a reply");
+        state.settle(lua, Err((CALL_FAILED, message)))?;
+        return Ok(Future(state));
+    }
     let mut copied = Vec::with_capacity(args.len());
     for (index, arg) in args.iter().enumerate() {
         let arg =
@@ -484,15 +499,6 @@ fn call(lua: &Lua, provider: &str, function: &str, args: MultiValue) -> mlua::Re
         None => Vec::new(),
     };
     chain.push(link.name.clone());
-    let id = link.next.get() + 1;
-    link.next.set(id);
-    let state = Rc::new(FutureState {
-        id,
-        status: Cell::new(Status::Pending),
-        value: RefCell::new(Value::Nil),
-        error: RefCell::new(Value::Nil),
-        signal: Signal::new(lua)?,
-    });
     if chain.len() >= MAX_NESTING {
         let path = format!("{} -> {provider}", chain.join(" -> "));
         let message = format!("calls between plugins nest {} deep: {path}", chain.len());
@@ -523,9 +529,11 @@ fn call(lua: &Lua, provider: &str, function: &str, args: MultiValue) -> mlua::Re
         }
     };
     link.calls.borrow_mut().insert(id, Rc::clone(&state));
+    link.in_flight.fetch_add(1, Ordering::Relaxed);
     let reply = Reply {
         to: link.me.clone(),
         id,
+        in_flight: Arc::clone(&link.in_flight),
         sent: false,
     };
     let (provider, function) = (provider.to_string(), function.to_string());
@@ -620,18 +628,21 @@ struct Chain(Arc<[String]>);
 impl UserData for Chain {}
 
 /// The way back to the caller. Dropped unsent (the provider's task
-/// stopped, or its VM went away), it fails the call.
+/// stopped, or its VM went away), it fails the call. Either way it lowers
+/// the caller's count of calls in flight when it arrives.
 struct Reply {
     to: VmHandle,
     id: u64,
+    in_flight: Arc<AtomicUsize>,
     sent: bool,
 }
 
 impl Reply {
     fn send(mut self, answer: Answer) {
         self.sent = true;
-        let id = self.id;
+        let (id, in_flight) = (self.id, Arc::clone(&self.in_flight));
         self.to.post(move |vm| {
+            in_flight.fetch_sub(1, Ordering::Relaxed);
             if let Some(vm) = vm
                 && let Err(fault) = vm.run(Entry::Event, |lua| resolve(lua, id, answer))
             {
@@ -647,6 +658,7 @@ impl Drop for Reply {
             let reply = Reply {
                 to: self.to.clone(),
                 id: self.id,
+                in_flight: Arc::clone(&self.in_flight),
                 sent: false,
             };
             reply.send(Err((
@@ -928,7 +940,9 @@ mod tests {
     }
 
     fn watchers(exports: &Exports) -> Vec<VmHandle> {
-        exports.lock().mirrors["p"]["Count"].watchers.clone()
+        let registry = exports.lock();
+        let watchers = &registry.mirrors["p"]["Count"].watchers;
+        watchers.iter().map(|(vm, _)| vm.clone()).collect()
     }
 
     fn only(watchers: &[VmHandle], vm: &VmHandle) -> bool {

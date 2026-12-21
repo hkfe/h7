@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use h7_api::rt::exports::{COPY_BYTES, COPY_DEPTH};
+use h7_api::rt::exports::{COPY_BYTES, COPY_DEPTH, MAX_IN_FLIGHT};
 use h7_api::rt::{Budgets, Entry, Exports, Fault, MAX_NESTING, Pool, Signal, VmConfig, VmHandle};
 use mlua::MultiValue;
 use semver::{Version, VersionReq};
@@ -494,6 +494,40 @@ fn cancel_makes_await_give_cancelled() {
 }
 
 #[test]
+fn calls_past_the_in_flight_cap_fail_until_replies_come_back() {
+    let mut world = World::new();
+    let (p, c) = pair(&mut world);
+    // Cancelled calls still count: their tasks run in the provider.
+    exec(
+        &c,
+        &format!(
+            r#"
+            for _ = 1, {MAX_IN_FLIGHT} do p.Slow():Cancel() end
+            over = p.Double(1)
+            over:Then(function(v, err) after = err end)
+            "#
+        ),
+    )
+    .unwrap();
+    world.settle(&c, "return after ~= nil");
+    assert_eq!(text(&c, "return over:State()"), "failed");
+    assert_eq!(text(&c, "return after.code"), "h7/call_failed");
+    // The provider never saw the call past the cap.
+    assert_eq!(eval::<i64>(&p, "return calls"), 0);
+    // The replies come back, cancelled or not, and lower the count.
+    exec(&p, r#"later("Release")"#).unwrap();
+    let deadline = Instant::now() + WAIT;
+    loop {
+        exec(&c, "p.Double(2):Then(function(v) doubled = v end)").unwrap();
+        world.settle(&c, "return true");
+        if eval::<bool>(&c, "return doubled == 4") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the cap never came down");
+    }
+}
+
+#[test]
 fn calls_that_nest_too_deep_fail_with_export_cycle() {
     // The second time, each call is made from a coroutine of the task.
     for wrapped in [false, true] {
@@ -742,6 +776,33 @@ fn a_reload_in_a_new_major_version_leaves_old_mirrors_frozen() {
     assert_eq!(eval::<i64>(&c, "return m.Count:Get()"), 1);
     assert_eq!(eval::<i64>(&c, "return doubled:Get()"), 2);
     assert_eq!(eval::<i64>(&c, "return seen"), 0);
+}
+
+#[test]
+fn a_reload_out_of_a_tilde_range_leaves_its_mirror_frozen() {
+    let mut world = World::new();
+    let p = world.plugin("p", Some("1.2.0"), &[]);
+    exec(
+        &p,
+        "count = h7.Root:Value(1) Plugins:Export({ Count = count })",
+    )
+    .unwrap();
+    let c = world.plugin("c", None, &[("p", "~1.2")]);
+    exec(&c, r#"m = Plugins:Get("p")"#).unwrap();
+    world.pool.remove(&p);
+    world.exports.remove("p");
+    world.vms.retain(|vm| vm.name() != "p");
+    // 1.4.0 is ^1.2 but not ~1.2: c must not see its value.
+    let p = world.plugin("p", Some("1.4.0"), &[]);
+    exec(
+        &p,
+        "count = h7.Root:Value(7) Plugins:Export({ Count = count })",
+    )
+    .unwrap();
+    let d = world.plugin("d", None, &[("p", "^1.4")]);
+    exec(&d, r#"m = Plugins:Get("p")"#).unwrap();
+    world.settle(&d, "return m.Count:Get() == 7");
+    assert_eq!(eval::<i64>(&c, "return m.Count:Get()"), 1);
 }
 
 #[test]
