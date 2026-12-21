@@ -269,3 +269,20 @@ test("a thread the server removed is not brought back by a late record", async (
   expect(w.app.threads.has(id)).toBe(false)
   expect(w.app.needYou()).toBe(0)
 })
+
+// M3.7 round 2: the `.h7/scripts` notice from `ui.load` went into the
+// transcript the opened thread then replaced, and the server tells it once.
+test("a ui.load notice shows in the thread opened after it, and only once", async () => {
+  const h = held()
+  const text = "/w/.h7/scripts no longer load"
+  h.answers["ui.load"] = { pieces: [{ ui_id: "n1", piece: { kind: "notice", text, level: "warn" } }] }
+  const first = h.app.open("c-s1")
+  await h.reply("s1", [user("one")], 1)
+  await first
+  const notices = () => h.app.transcript.items.filter((i) => i.kind === "notice" && i.text === text)
+  expect(notices()).toHaveLength(1)
+  const toTwo = h.app.openSession("s2")
+  await h.reply("s2", [user("two")], 1)
+  await toTwo
+  expect(notices()).toHaveLength(0)
+})

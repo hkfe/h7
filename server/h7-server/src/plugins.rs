@@ -1273,7 +1273,11 @@ impl Plugins {
             reply,
         });
         let mut loaded = self.loaded.lock().unwrap_or_else(|e| e.into_inner());
-        match wait(&answer, "load") {
+        // It may have answered as the wait ran out. Once `answer` drops, a
+        // late answer fails to send and its notice is told again later.
+        let pieces = wait(&answer, "load").or_else(|| answer.try_recv().ok());
+        drop(answer);
+        match pieces {
             Some(pieces) => {
                 // Only what lasts is kept: a question or notice is shown
                 // once.
@@ -1642,9 +1646,14 @@ impl Host {
             Job::Load { cwd, reply } => {
                 self.at(Some(&cwd));
                 let mut pieces = self.lasting();
-                pieces.extend(self.scripts_notice(&cwd));
+                let notice = self.scripts_notice(&cwd);
+                let told = notice.is_some();
+                pieces.extend(notice);
                 pieces.extend(self.ask_trust(&cwd));
-                let _ = reply.send(pieces);
+                // Its caller gave up: the notice never reached a window.
+                if reply.send(pieces).is_err() && told {
+                    self.scripts_told.remove(&folder_of(&cwd));
+                }
             }
             Job::Key {
                 window,

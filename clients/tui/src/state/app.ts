@@ -260,6 +260,8 @@ export class App {
   /** When each screen last had its `tick`. */
   private ticked = new Map<string, number>()
   private uiLoaded = false
+  /** `ui.load` notices not shown yet: the thread opened next shows them. */
+  private held: { text: string; level: "info" | "warn" | "error" }[] = []
   quit = false
   /** What takes the keys (see `front`), and the card on top, as last seen. */
   private frontKey = ""
@@ -833,22 +835,40 @@ export class App {
 
   // Sessions.
 
-  /** The folder's theme and keys from the server's scripts. */
+  /**
+   * The folder's theme and keys from the server's scripts. Its notices
+   * wait for the thread opened next: opening one starts a new transcript,
+   * and the server tells them only once.
+   */
   async loadUi() {
     this.uiLoaded = true
     try {
       const { pieces } = await this.server.request({ type: "ui.load", cwd: this.cwd })
-      for (const item of pieces) this.piece({ type: "ui", ui_id: item.ui_id, piece: item.piece })
+      for (const item of pieces) {
+        if (item.piece.kind === "notice") this.held.push({ text: item.piece.text, level: item.piece.level })
+        else this.piece({ type: "ui", ui_id: item.ui_id, piece: item.piece })
+      }
       this.changed()
     } catch {
       // An older server, or none: the built-in look.
     }
   }
 
+  /** Shows the held `ui.load` notices in the transcript shown now. */
+  private tellHeld() {
+    if (this.held.length === 0) return
+    for (const { text, level } of this.held.splice(0)) this.transcript.notice(text, level)
+    this.changed()
+  }
+
   /** Opens a chat, or a new one without `chatId`. */
   async open(chatId?: string, cwd = this.cwd) {
     if (!this.uiLoaded) await this.loadUi()
-    await this.attach({ type: "session.open", cwd, ...(chatId ? { chat_id: chatId } : {}) })
+    try {
+      await this.attach({ type: "session.open", cwd, ...(chatId ? { chat_id: chatId } : {}) })
+    } finally {
+      this.tellHeld()
+    }
   }
 
   /** Switches to a session the server already holds (another window's, a background one). */
@@ -917,6 +937,7 @@ export class App {
       }
       // The scripts' views did not come back with it.
       if (drop === this.drops && this.session) this.dropViews(this.session.session_id)
+      this.tellHeld()
     } catch (error) {
       // Dropped again: the next connection tries again.
       if (drop !== this.drops) return
@@ -1005,6 +1026,7 @@ export class App {
     this.worked = undefined
     this.refreshCommands()
     if (this.transcript.items.length === 0) void this.loadRecent()
+    this.tellHeld()
     this.changed()
   }
 
