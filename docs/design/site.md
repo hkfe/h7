@@ -73,7 +73,9 @@ negative tracking; body is 400.
 | `--fs-sm` | 15 | captions, code blocks, nav, footer, tables | 1.6 |
 | `--fs-xs` | 13 | `.label` (mono) | 1.6 |
 
-No other sizes. Prose is at most `--measure` (68ch) wide.
+No other sizes, with one exception: inline `code` is 0.9em and `kbd` 0.85em
+of the text around them, so mono sits at the same visual size as the
+proportional face in any step. Prose is at most `--measure` (68ch) wide.
 
 ### Space and grid
 
@@ -113,9 +115,10 @@ section backgrounds, no gradients, no glows, no shadows.
 ### Screenshots
 
 - Only real frames of the TUI (or, later, the web client). Never a mock,
-  never a typed-out animation. Today's are `site/img/shots/{chat,approval,threads}`
-  (from `docs/images/readme`, 1284px wide): WebP (lossless, 25 to 30 KB)
-  with the PNG as fallback.
+  never a typed-out animation. Today's are `site/img/landing/{chat,approval,threads}`
+  and their `-phone` crops: WebP (lossless) with the PNG as fallback,
+  unless the WebP comes out larger, as the threads frames do; then the
+  PNG alone.
 - Shown as they are, in `.shot`: a 1px `--hair` border, the 6px radius,
   nothing else. No fake window buttons, tilt, glow or device frame.
 - Always `width` and `height` (no layout shift), `loading="lazy"` except
@@ -123,7 +126,7 @@ section backgrounds, no gradients, no glows, no shadows.
   frame, not "screenshot of H7".
 - A `figcaption` in `--t2` says what to notice, in one sentence.
 - On phones a 128-column frame is too small to read at the screen width.
-  Draw the same moment again at 56 to 60 columns and serve it with
+  Draw the same moment again at 50 to 60 columns and serve it with
   `<source media="(max-width: 719px)">` (with its own `width` and
   `height`), so the frame fits the screen and nothing scrolls sideways.
 - New frames: headless only (`render-readme-images.tsx`, which needs a
@@ -153,7 +156,7 @@ hidden.
 | Enterprise-grade, secure approvals. | When Claude asks to run a tool, the input box turns into the question: `1` allows, `2` allows for the session, `n` says no. |
 | An infinitely extensible plugin ecosystem. | The right side of the status line, the threads list and the screensaver are Luau plugins. Edit them or turn them off. |
 | Get started in seconds! | `curl -fsSL https://raw.githubusercontent.com/hkfe/h7/master/packaging/install/install.sh \| sh` checks the download against `SHA256SUMS` and installs into `~/.h7`. |
-| Works with everything you already love. | It runs the real `claude` CLI, so your settings, `CLAUDE.md`, MCP servers, commands and skills work as they are. |
+| Works with everything you already love. | It runs the real `claude` CLI, so your settings, `CLAUDE.md`, MCP servers, commands and skills apply. A folder that brings its own `.claude/settings.json` or `.mcp.json` gets only your user settings, and no MCP servers, until you trust it. |
 
 Banned words: supercharge, unleash, next-generation, seamless, effortless,
 revolutionize, blazing, powerful, robust, cutting-edge, game-changing.
@@ -208,7 +211,7 @@ cannot do without it, in a small, separate commit that says why.
   pages call it, static pages hold a copy (a test checks the copies)
 - `site/favicon.svg`, `site/img/h7-mark.svg` (the pixel logo, traced from
   `docs/brand/h7-logo-512.png`), `site/img/apple-touch-icon.png`
-- `site/img/shots/` (the optimised screenshots)
+- `site/img/landing/` (the optimised screenshots)
 - `site/design/specimen.html`, `site/design/specimen.css`, this file
 - `vercel.json`, `scripts/site-build.sh`, `.github/workflows/site.yml`
 

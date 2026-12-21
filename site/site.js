@@ -14,7 +14,10 @@
         function () {
           button.textContent = "Copied";
           if (status) status.textContent = "Copied the command. Paste it into a terminal.";
-          setTimeout(function () { button.textContent = "Copy"; }, 2000);
+          setTimeout(function () {
+            button.textContent = "Copy";
+            if (status) status.textContent = "";
+          }, 2000);
         },
         function () {
           if (status) status.textContent = "Could not copy. Select the command and copy it.";

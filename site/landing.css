@@ -1,7 +1,8 @@
 /* h7.dev's landing page: the headline, one install command, the first
    frame, then one section per idea. Owned by the landing lane
    (docs/design/site.md); the tokens and the shared parts are in style.css.
-   Only the steps from style.css: no other sizes, colours or spaces. */
+   Colours, type sizes and spaces come from style.css's steps; the only
+   other lengths are measures in em (line lengths, column widths). */
 
 /* --- The top: what H7 is, how to get it --------------------------------- */
 
@@ -24,6 +25,7 @@
 .install .copy { flex: none; padding: var(--s1) var(--s3); line-height: var(--lh-body); }
 .install .copy[hidden] { display: none; }
 .install .note { margin-top: var(--s3); font-size: var(--fs-sm); color: var(--t2); }
+.install .note + .cmd { margin-top: var(--s2); }
 .install .note a { color: var(--t1); }
 .install .status { min-height: 1.6em; margin-top: var(--s1); font-size: var(--fs-sm); color: var(--t1); }
 
@@ -54,8 +56,9 @@
 .server-text p { max-width: var(--measure); }
 
 .code-figure { margin: 0; min-width: 0; }
-/* Long lines wrap rather than scroll out of sight. */
-.code-figure pre { margin-top: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* Code keeps its indentation: on a phone a long line scrolls sideways
+   inside the block (it takes focus, so the keyboard can scroll it too). */
+.code-figure pre { margin-top: 0; white-space: pre; overflow-x: auto; }
 .code-figure figcaption { margin-top: var(--s3); font-size: var(--fs-sm); color: var(--t2); }
 
 .next { list-style: none; padding: 0 !important; border-top: 1px solid var(--hair); }
@@ -83,5 +86,4 @@
 
 /* Inline commands and paths stay on one line; they are short. */
 .point p code, .install .note code { white-space: nowrap; }
-/* Except the PowerShell line, whose URL is longer than a phone. */
-.install .note code.url { display: block; margin: var(--s1) 0; white-space: pre-wrap; overflow-wrap: break-word; }
+

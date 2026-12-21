@@ -202,7 +202,8 @@ class ChromeTest(unittest.TestCase):
         for name in self.STATIC:
             text = (ROOT / "site" / name).read_text(encoding="utf-8")
             sheets = re.findall(r'<link rel="stylesheet" href="([^"]+)"', text)
-            self.assertEqual(sheets[0], "/style.css", name)
+            # A ?v= query (cache busting) is allowed.
+            self.assertEqual(sheets[0].split("?")[0], "/style.css", name)
 
 
 def luminance(hex_colour):

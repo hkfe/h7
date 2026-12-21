@@ -63,7 +63,7 @@ h7 stop            stop the server</code></pre>
 <table>
   <thead><tr><th>Where</th><th>Command</th></tr></thead>
   <tbody>
-    <tr><td>Homebrew</td><td><code>brew install hkfe/h7/h7</code></td></tr>
+    <tr><td>Homebrew</td><td><code>brew tap hkfe/h7 https://github.com/hkfe/h7</code>, then <code>brew install hkfe/h7/h7</code></td></tr>
     <tr><td>Docker (server only)</td><td><code>docker pull ghcr.io/hkfe/h7-server</code></td></tr>
   </tbody>
 </table>
@@ -79,20 +79,20 @@ h7 stop            stop the server</code></pre>
 
 <section aria-labelledby="shots">
 <h2 id="shots">Screenshots</h2>
-<p class="muted">Real frames of the TUI, as they are: a hairline, the page's radius, a caption that says what is on screen. On a phone a frame drawn at about 48 columns takes the wide one's place (<code>&lt;source media="(max-width: 719px)"&gt;</code>), so nothing scrolls sideways.</p>
+<p class="muted">Real frames of the TUI, as they are: a hairline, the page's radius, a caption that says what is on screen. On a phone a frame drawn at 50 to 60 columns takes the wide one's place (<code>&lt;source media="(max-width: 719px)"&gt;</code>), so nothing scrolls sideways.</p>
 <figure class="shot">
   <picture>
-    <source srcset="/img/shots/chat.webp" type="image/webp">
-    <img src="/img/shots/chat.png" width="1284" height="784" loading="lazy" decoding="async" alt="An H7 chat: Claude searches for payload.exp, reads src/auth/token.ts, edits the expiry check from greater-than to greater-or-equal, adds a test and runs bun test; 14 tests pass.">
+    <source media="(max-width: 719px)" srcset="/img/landing/chat-phone.webp" type="image/webp" width="474" height="385">
+    <source media="(max-width: 719px)" srcset="/img/landing/chat-phone.png" width="474" height="385">
+    <source srcset="/img/landing/chat.webp" type="image/webp">
+    <img src="/img/landing/chat.png" width="1176" height="822" loading="lazy" decoding="async" alt="An H7 chat: Claude searches for payload.exp, reads src/auth/token.ts, edits the expiry check from greater-than to greater-or-equal, adds a test and runs bun test; 14 tests pass.">
   </picture>
   <figcaption>A chat. Each tool call is one line: what it did, on which file, and what came of it.</figcaption>
 </figure>
 <figure class="shot">
   <picture>
-    <source media="(max-width: 719px)" srcset="/img/landing/threads-phone.webp" type="image/webp" width="456" height="145">
-    <source media="(max-width: 719px)" srcset="/img/landing/threads-phone.png" width="456" height="145">
-    <source srcset="/img/shots/threads.webp" type="image/webp">
-    <img src="/img/shots/threads.png" width="1284" height="140" loading="lazy" decoding="async" alt="The threads list: one thread waiting on a Bash approval, with its subagents under it: one waiting, one running, one done.">
+    <source media="(max-width: 719px)" srcset="/img/landing/threads-phone.png" width="528" height="138">
+    <img src="/img/landing/threads.png" width="1176" height="138" loading="lazy" decoding="async" alt="The threads list: one thread waiting on a Bash approval, with its subagents under it: one waiting, one running, one done.">
   </picture>
   <figcaption><kbd>ctrl+b</kbd> lists every thread, the ones waiting on you first.</figcaption>
 </figure>
