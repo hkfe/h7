@@ -236,7 +236,9 @@ class LibraryTest(unittest.TestCase):
         found = sorted(["1.10.0", "1.2.0", "1.2.0-beta.1", "0.9.9", "junk"], key=library.version_key)
         self.assertEqual(found, ["junk", "0.9.9", "1.2.0-beta.1", "1.2.0", "1.10.0"])
 
-    @unittest.skipUnless(shutil.which("bash"), "needs bash for the link check")
+    # The site builds on Linux (Vercel, site.yml); a Windows runner's bash
+    # may be the WSL stub with no distribution.
+    @unittest.skipIf(sys.platform == "win32" or not shutil.which("bash"), "the link check needs a Unix bash")
     def test_the_built_pages_pass_the_link_check(self):
         site = self.f.root / "site"
         (site / "docs" / "guide").mkdir(parents=True)
