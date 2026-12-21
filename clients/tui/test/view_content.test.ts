@@ -113,6 +113,11 @@ test("Diff: context past `context` lines from a change is cut, a … row between
   expect(draw(n("Diff", { patch }), 16).slice(0, 4)).toEqual(["  1    a", "  2    b", "  3    c", "  4 -  d"])
 })
 
+test("Diff: a multi-file patch draws no file headers, only each file's hunks with a … row between", () => {
+  const patch = [PATCH, "diff --git a/y b/y", "index 3..4 100644", "--- a/y", "+++ b/y", "@@ -1,1 +1,1 @@", "-a", "+b"].join("\n")
+  expect(draw(n("Diff", { patch }), 16)).toEqual(["  4    one", "  5 -  two", "  5 +  TWO", "  6    three", "  …", "  1 -  a", "  1 +  b"])
+})
+
 test("Diff: lines with no hunk header are numbered from 1; `\\ No newline` is not drawn", () => {
   expect(draw(n("Diff", { patch: "-a\n+b\n\\ No newline at end of file" }), 12)).toEqual(["  1 -  a", "  1 +  b"])
 })

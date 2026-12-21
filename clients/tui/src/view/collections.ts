@@ -649,19 +649,34 @@ export function viewKey(tree: ViewNode, key: string, options: KeyOptions = {}): 
   const components = options.components ?? COMPONENT_NAMES
   const drawn = options.drawn === undefined ? undefined : new Set(options.drawn.map((path) => path.join(",")))
   const shown = (path: number[]) => drawn === undefined || drawn.has(path.join(","))
+  const known = new Set(components)
   const all = takers(tree, components)
   const forms = all.filter((x) => x.t === "Form").map((x) => x.path)
+  // A Form's own fields take their keys through it; a field under a Tabs,
+  // List or Tree in a Form is not one of them and takes its own.
+  const stops = new Set(
+    forms.flatMap((f) => {
+      const node = nodeAtPath(tree, f)
+      return node ? formFields(node, f, known).map((s) => s.path.join(",")) : []
+    }),
+  )
   const found = all
-    .filter((x) => !(FIELDS.includes(x.t) && forms.some((f) => f.length < x.path.length && prefixOf(f, x.path))))
+    .filter((x) => !(FIELDS.includes(x.t) && stops.has(x.path.join(","))))
     .filter((x) => focus === undefined || prefixOf(x.path, focus))
     .filter((x) => shown(x.path))
-  // Innermost first; among equals, the first drawn.
-  const order = found.map((x, i) => ({ ...x, i })).sort((a, b) => b.path.length - a.path.length || a.i - b.i)
+  // Innermost first; among equals, the first drawn. With no focus set, a
+  // Form's first field is drawn with it, so the Form goes before what is
+  // inside it: as deep as the outermost Form it is in.
+  const depth = (path: number[]) => {
+    const outer = focus === undefined ? forms.find((f) => prefixOf(f, path)) : undefined
+    return (outer ?? path).length
+  }
+  const order = found.map((x, i) => ({ ...x, i })).sort((a, b) => depth(b.path) - depth(a.path) || a.i - b.i)
   for (const { path, t } of order) {
     const node = nodeAtPath(tree, path)
     if (!node) continue
     if (t === "Form") {
-      const fields = formFields(node, path, new Set(components)).filter((f) => shown(f.path))
+      const fields = formFields(node, path, known).filter((f) => shown(f.path))
       const out = formKey(path, fields, focus, key)
       if (out) return out
       continue

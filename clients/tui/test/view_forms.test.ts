@@ -6,6 +6,8 @@ import { expect, test } from "bun:test"
 
 import type { ViewNode } from "../src/protocol"
 import { viewKey } from "../src/view/collections"
+import { COMPONENT_NAMES } from "../src/view/components"
+import { formFields, formKey } from "../src/view/forms"
 import { measure, renderView } from "../src/view/node"
 import { type Line, plain } from "../src/view/text"
 
@@ -203,8 +205,18 @@ test("NumberField: left and right step within min and max; digits are typed; - t
   expect(press(size({ value: 0.1, step: 0.2, min: undefined, max: undefined }), ["right"]).tree.p?.value).toBe(0.3)
   expect(press(size({ value: 0, max: undefined }), ["1", "2"]).tree.p?.value).toBe(12)
   expect(press(size({ value: 12 }), ["backspace", "backspace"]).tree.p?.value).toBe(0)
-  expect(press(size({ value: 3 }), ["-"]).tree.p?.value).toBe(-3)
+  expect(press(size({ value: 3, min: undefined }), ["-"]).tree.p?.value).toBe(-3)
   expect(viewKey(size(), "x")).toBeUndefined()
+})
+
+test("NumberField: typed digits stop at max; - stays within min and is no change on 0; . changes nothing", () => {
+  expect(press(size({ value: 5, max: 10 }), ["9"]).tree.p?.value).toBe(10)
+  expect(press(size({ value: -5, min: -10, max: undefined }), ["9"]).tree.p?.value).toBe(-10)
+  // On its way up to min, a typed number is let be.
+  expect(press(size({ value: 0, min: 10, max: undefined }), ["1", "5"]).tree.p?.value).toBe(15)
+  expect(press(size({ value: 3 }), ["-"]).tree.p?.value).toBe(1)
+  expect(viewKey(size({ value: 0, min: undefined }), "-")).toEqual({ path: [] })
+  expect(viewKey(size(), ".")).toEqual({ path: [] })
 })
 
 test("Form: tab and shift+tab move the focus through its fields and its button, wrapping", () => {
@@ -258,6 +270,28 @@ test("Form: a List inside it with the focus takes its own keys", () => {
   const tree = form([name(), list])
   expect(viewKey(tree, "down", { focus: [1] })).toEqual({ path: [1], set: { selected: "b" }, event: { event: "select", value: "b" } })
   expect(viewKey(tree, "down", { focus: [0] })?.focus).toEqual([])
+})
+
+test("Form: a field under a Tabs in it takes its own keys; the Form's fields are not touched", () => {
+  const tabs = n("Tabs", { tabs: [{ id: "a", title: "A" }], selected: "a" }, [name({ label: "Inner", value: "x" })])
+  const tree = form([name(), tabs])
+  const inner = [1, 0]
+  const out = viewKey(tree, "y", { focus: inner })
+  expect(out).toEqual({ path: inner, set: { value: "xy" }, event: { event: "change", value: "xy" } })
+  // The Form takes no edit for its first field; tab (if the Tabs does not
+  // take it) goes to its first stop; ctrl+s still submits.
+  const fields = formFields(tree, [], new Set(COMPONENT_NAMES))
+  expect(formKey([], fields, inner, "y")).toBeUndefined()
+  expect(formKey([], fields, inner, "tab")).toEqual({ path: [], focus: [0] })
+  expect(viewKey(tree, "ctrl+s", { focus: inner })).toEqual({ path: [], event: { event: "submit" } })
+  // Drawn, the focus is on the inner field, not the Form's first.
+  expect(draw(tree, 40, { focus: inner }).filter((r) => r.includes("Name") || r.includes("Inner"))).toEqual(["  Name  Ada", "▌ Inner  x"])
+})
+
+test("Form: with no focus set, keys go to the first field drawn with it, before a List in the Form", () => {
+  const list = n("List", { items: [{ id: "a" }, { id: "b" }] }, [n("Text", { text: "a" }), n("Text", { text: "b" })])
+  const tree = form([name(), list])
+  expect(viewKey(tree, "j")).toEqual({ path: [0], set: { value: "Adaj" }, event: { event: "change", value: "Adaj" } })
 })
 
 test("A field outside a form takes keys only with the focus, or with none set", () => {

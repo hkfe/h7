@@ -23,7 +23,7 @@
 // name the node that has it, and a key that moves it says where it went
 // (`KeyResult.focus`). In a Form, tab and shift+tab (and down and up) move
 // it through the fields and then the button, which is the Form itself;
-// with the focus on none of them, the first field has it. ctrl+s sends
+// with no focus set, the first field has it. ctrl+s sends
 // the Form's `submit` (its OnSubmit), as enter on the button does; esc
 // sends its `key` event with `esc` (its OnCancel). Enter in a one-line
 // field moves on.
@@ -252,23 +252,30 @@ export function fieldKey(t: string, p: Props, key: string): Did | undefined {
     case "NumberField": {
       const value = num(p.value) ?? 0
       const text = numberText(value)
+      const min = num(p.min)
+      const max = num(p.max)
+      const within = (n: number) => Math.max(min ?? -Infinity, Math.min(max ?? Infinity, n))
+      const to = (next: number): Did => (next === value || !Number.isFinite(next) ? {} : change(next))
       if (/^[0-9]$/.test(key)) {
-        const next = Number(text === "0" ? key : text + key)
-        return Number.isFinite(next) ? change(next) : {}
+        // A digit moves away from 0: past max (or below a negative min) it
+        // stops there; a number still on its way up to min is let be.
+        let next = Number(text === "0" ? key : text + key)
+        if (max !== undefined && next > max) next = max
+        if (min !== undefined && next < min && next < 0) next = min
+        return to(next)
       }
       if (key === "backspace") {
         const rest = text.slice(0, -1)
-        return change(rest === "" || rest === "-" ? 0 : Number(rest))
+        return to(rest === "" || rest === "-" ? 0 : Number(rest))
       }
-      if (key === "-") return change(-value)
+      // A sign for 0 is no change, so never -0.
+      if (key === "-") return value === 0 ? {} : to(within(-value))
+      // A NumberField holds a number, not text, so a typed "5." cannot be
+      // kept: the point is taken and changes nothing; step keys reach fractions.
+      if (key === ".") return {}
       if (key !== "left" && key !== "right") return undefined
       const step = (num(p.step) ?? 0) > 0 ? (p.step as number) : 1
-      let next = Number((value + (key === "right" ? step : -step)).toPrecision(12))
-      const min = num(p.min)
-      const max = num(p.max)
-      if (max !== undefined) next = Math.min(next, max)
-      if (min !== undefined) next = Math.max(next, min)
-      return next === value ? {} : change(next)
+      return to(within(Number((value + (key === "right" ? step : -step)).toPrecision(12))))
     }
     case "Toggle": {
       if (key !== "space" && key !== " " && key !== "enter") return undefined
@@ -295,15 +302,24 @@ export function fieldKey(t: string, p: Props, key: string): Did | undefined {
 export function formKey(path: number[], fields: Stop[], focus: readonly number[] | undefined, key: string): KeyResult | undefined {
   // The button, the Form itself, is the last stop.
   const stops = [...fields.map((f) => f.path), path]
-  const found = focus === undefined ? -1 : stops.findIndex((s) => same(s, focus))
-  const at = Math.max(0, found)
-  const go = (to: number): KeyResult => (to === at ? { path } : { path, focus: stops[to]! })
   const last = stops.length - 1
   switch (key) {
     case "ctrl+s":
       return { path, event: { event: "submit" } }
     case "esc":
       return { path, event: { event: "key", value: "esc" } }
+  }
+  // With no focus set the first field has it; with the focus inside the
+  // Form but on none of its stops (a field in its Tabs), tab moves to the
+  // first stop and shift+tab to the last, and no field takes a key.
+  const at = focus === undefined ? 0 : stops.findIndex((s) => same(s, focus))
+  if (at < 0) {
+    if (key === "tab") return { path, focus: stops[0]! }
+    if (key === "shift+tab") return { path, focus: stops[last]! }
+    return undefined
+  }
+  const go = (to: number): KeyResult => (to === at ? { path } : { path, focus: stops[to]! })
+  switch (key) {
     case "tab":
       return go((at + 1) % stops.length)
     case "shift+tab":

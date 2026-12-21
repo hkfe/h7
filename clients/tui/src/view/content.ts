@@ -109,7 +109,12 @@ function hunksOf(patch: string): DiffLine[][] {
       hunks.push((hunk = []))
       continue
     }
-    // The headers of a git diff, before its first hunk.
+    // A file's headers, before its first hunk; a `diff ` line starts the
+    // next file of a multi-file patch, and its headers again.
+    if (raw.startsWith("diff ")) {
+      hunk = undefined
+      continue
+    }
     if (!hunk && /^(diff |index |--- |\+\+\+ |new file|deleted file|similarity|rename |old mode|new mode|Binary )/.test(raw)) continue
     if (raw.startsWith("\\")) continue
     const sign = raw[0] === "+" || raw[0] === "-" ? raw[0] : " "

@@ -97,7 +97,7 @@ interface Ctx {
   next?: number
   focus?: number[]
   /** While a Form's fields are drawn: the one with the focus, and its label column. */
-  form?: { focus: number[]; label: number }
+  form?: { focus?: number[]; label: number }
 }
 
 /** A node drawn: its cells, and where it and the nodes under it landed. */
@@ -469,7 +469,8 @@ function natural(node: ViewNode, ctx: Ctx, rows: number): number {
     case "Table":
     case "Tree":
     case "Tabs":
-      return measureCollection(kind(node, ctx), p, rows, envOf(node, [], ctx, rows))
+      // A field in a collection is not its Form's: it keeps its own label column.
+      return inForm(ctx, undefined, () => measureCollection(kind(node, ctx), p, rows, envOf(node, [], ctx, rows)))
     case "Markdown":
     case "Code":
     case "Diff":
@@ -585,7 +586,8 @@ function drawNode(node: ViewNode, path: number[], w: number, h: number | undefin
     case "Table":
     case "Tree":
     case "Tabs":
-      out = drawCollection(kind(node, ctx), p, w, h, max, envOf(node, path, ctx, max))
+      // A field in a collection is not its Form's: its own focus and label column.
+      out = inForm(ctx, undefined, () => drawCollection(kind(node, ctx), p, w, h, max, envOf(node, path, ctx, max)))
       break
     case "Markdown":
     case "Code":
@@ -670,7 +672,10 @@ function inForm<T>(ctx: Ctx, form: Ctx["form"], run: () => T): T {
 function drawForm(node: ViewNode, path: number[], w: number, h: number | undefined, ctx: Ctx, max: number): Drawn {
   const fields: Stop[] = formFields(node, path, ctx.known)
   const onForm = hasFocus(path, ctx.focus)
-  const focus = onForm ? path : (fields.find((f) => hasFocus(f.path, ctx.focus)) ?? fields[0])?.path ?? path
+  // With no focus set, the first field has it; with the focus elsewhere
+  // (a field in its Tabs), none of its stops does.
+  const at = ctx.focus === undefined ? fields[0] : fields.find((f) => hasFocus(f.path, ctx.focus))
+  const focus = onForm || (ctx.focus === undefined && !at) ? path : at?.path
   const room = h ?? max
   const kids = shown(node)
   // The footer and the row over it come out of the rows the fields may use.
