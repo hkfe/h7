@@ -2,8 +2,9 @@
 //!
 //! Each file is one service's host: what H7 does behind its methods, with
 //! its scope and parameter checks. So far the capability set of task
-//! M4.3: [`net`], [`exec`], [`fs`] and [`secrets`]; and of M4.4:
-//! [`theme`], [`notify`] and [`clipboard`].
+//! M4.3: [`net`], [`exec`], [`fs`] and [`secrets`]; of M4.4:
+//! [`theme`], [`notify`] and [`clipboard`]; and the power set's
+//! [`agents`] and [`approvals`] of M4.7.
 //!
 //! Every method takes the calling plugin's [`Caller`] and its declared
 //! parameters, and returns `Err(H7Error)` for a failure. The Luau glue
@@ -17,6 +18,8 @@
 // Wired to the generated host traits once h7-api lands (M1.4).
 #![allow(dead_code)]
 
+pub mod agents;
+pub mod approvals;
 pub mod clipboard;
 pub mod exec;
 pub mod fs;
@@ -97,6 +100,44 @@ pub fn error(code: &str, message: impl Into<String>) -> H7Error {
     }
 }
 
+/// Whether a plugin that declared `declared` of a service holds `scope`:
+/// itself, or through `implies`, that service's `(scope, implied)` pairs
+/// from its `service.toml`.
+pub fn holds(declared: &[&str], scope: &str, implies: &[(&str, &str)]) -> bool {
+    let mut held: Vec<&str> = declared.to_vec();
+    let mut i = 0;
+    while let Some(&s) = held.get(i) {
+        for (from, to) in implies {
+            if *from == s && !held.contains(to) {
+                held.push(to);
+            }
+        }
+        i += 1;
+    }
+    held.contains(&scope)
+}
+
+/// An `h7/scope_denied` unless `declared` holds `scope` (see [`holds`]).
+pub fn need_scope(
+    caller: &Caller,
+    service: &str,
+    declared: &[&str],
+    scope: &str,
+    implies: &[(&str, &str)],
+    method: &str,
+) -> Result<(), H7Error> {
+    if holds(declared, scope, implies) {
+        return Ok(());
+    }
+    Err(error(
+        SCOPE_DENIED,
+        format!(
+            "{} may not call {method}: add {scope} to [services] {service} in plugin.toml",
+            caller.plugin
+        ),
+    ))
+}
+
 /// An `h7/bad_argument`.
 pub fn bad_argument(message: impl Into<String>) -> H7Error {
     error(BAD_ARGUMENT, message)
@@ -130,6 +171,23 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    #[test]
+    fn a_scope_holds_itself_and_what_it_implies() {
+        let implies = [("bypass", "drive"), ("drive", "read")];
+        assert!(holds(&["bypass"], "read", &implies));
+        assert!(holds(&["drive"], "drive", &implies));
+        assert!(!holds(&["drive"], "bypass", &implies));
+        assert!(!holds(&[], "read", &implies));
+        let err = need_scope(&Caller::new("p"), "x", &["read"], "drive", &implies, "X:Y");
+        let err = err.unwrap_err();
+        assert_eq!(err.code, SCOPE_DENIED);
+        assert!(
+            err.message.contains("add drive to [services] x"),
+            "{}",
+            err.message
+        );
+    }
 
     #[test]
     fn time_limit_clamps_huge_values_without_panicking() {
