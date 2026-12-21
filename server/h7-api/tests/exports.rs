@@ -528,6 +528,62 @@ fn calls_past_the_in_flight_cap_fail_until_replies_come_back() {
 }
 
 #[test]
+fn nested_calls_count_against_the_plugin_whose_call_they_serve() {
+    let mut world = World::new();
+    let c = world.plugin("c", Some("1.0.0"), &[]);
+    exec(
+        &c,
+        r#"
+        Plugins:Export({
+            Slow = function() signal("Release"):Wait() return "late" end,
+            Double = function(n) return n * 2 end,
+        })
+        "#,
+    )
+    .unwrap();
+    let b = world.plugin("b", Some("1.0.0"), &[("c", "^1")]);
+    exec(
+        &b,
+        r#"
+        c = Plugins:Get("c")
+        Plugins:Export({
+            Wait = function() return c.Slow():Await() end,
+            Double = function(n)
+                local v, err = c.Double(n):Await()
+                if err then error(err.code) end
+                return v
+            end,
+        })
+        "#,
+    )
+    .unwrap();
+    // One consumer fills its own cap with calls that wait inside `b`.
+    let a = world.plugin("a", None, &[("b", "^1")]);
+    exec(
+        &a,
+        &format!(r#"b = Plugins:Get("b") for _ = 1, {MAX_IN_FLIGHT} do b.Wait() end"#),
+    )
+    .unwrap();
+    // `b` still serves another consumer, nested call included.
+    let d = world.plugin("d", None, &[("b", "^1")]);
+    exec(
+        &d,
+        r#"
+        b = Plugins:Get("b")
+        b.Double(3):Then(function(v, err) got, failed = v, err end)
+        "#,
+    )
+    .unwrap();
+    world.settle(&d, "return got ~= nil or failed ~= nil");
+    assert!(
+        eval::<bool>(&d, "return failed == nil"),
+        "{}",
+        text(&d, "return tostring(failed and failed.message)")
+    );
+    assert_eq!(eval::<i64>(&d, "return got"), 6);
+}
+
+#[test]
 fn calls_that_nest_too_deep_fail_with_export_cycle() {
     // The second time, each call is made from a coroutine of the task.
     for wrapped in [false, true] {
@@ -610,6 +666,45 @@ fn exported_values_are_mirrored_read_only() {
     assert_eq!(eval::<i64>(&c, "return seen"), 1);
     // The provider's own value is unchanged by any of this.
     assert_eq!(eval::<i64>(&p, "return count:Get()"), 5);
+}
+
+#[test]
+fn a_reply_comes_after_the_mirror_update_its_call_caused() {
+    let mut world = World::new();
+    let p = world.plugin("p", Some("1.0.0"), &[]);
+    exec(
+        &p,
+        r#"
+        count = h7.Root:Value(1)
+        Plugins:Export({
+            Count = count,
+            Bump = function() count:Set(count:Get() + 1) return true end,
+        })
+        "#,
+    )
+    .unwrap();
+    let c = world.plugin("c", None, &[("p", "^1")]);
+    exec(
+        &c,
+        r#"
+        m = Plugins:Get("p")
+        signal("Go"):Connect(function()
+            m.Bump():Await()
+            seen = m.Count:Get()
+        end)
+        later("Go")
+        "#,
+    )
+    .unwrap();
+    // Only the consumer delivers: the provider's `Changed` handlers never
+    // run, so the reply alone must bring the update.
+    let deadline = Instant::now() + WAIT;
+    while !eval::<bool>(&c, "return seen ~= nil") {
+        assert!(c.deliver().recv_timeout(WAIT).unwrap().is_empty());
+        assert!(Instant::now() < deadline, "the call never answered");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(eval::<i64>(&c, "return seen"), 2);
 }
 
 #[test]
