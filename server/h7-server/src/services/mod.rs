@@ -10,11 +10,35 @@
 
 pub mod api;
 pub mod log;
+pub mod settings;
+pub mod storage;
 pub mod tasks;
+pub mod value;
 
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
+
+/// What a thread or folder target means, for Settings' `For` and
+/// Storage's folder and thread stores. A target is a `Session` (until
+/// Sessions lands, M4.5, any table the implementation reads) or a string.
+pub trait Targets: Send + Sync {
+    /// The chat a thread target stands for, aliases resolved to the
+    /// chat's current id: a Session, or a chat id.
+    fn chat(&self, lua: &mlua::Lua, target: &mlua::Value) -> Option<String>;
+
+    /// The folder a Session works in.
+    fn folder(&self, lua: &mlua::Lua, target: &mlua::Value) -> Option<PathBuf>;
+
+    /// Workspace's `Key` of a folder: the same folder always gives the
+    /// same key, however it is written.
+    fn folder_key(&self, folder: &Path) -> String;
+
+    /// Whether `folder` is in `$workspace` (Git.d.luau's home and
+    /// network-path rules).
+    fn in_workspace(&self, folder: &Path) -> bool;
+}
 
 /// What Tasks and Log read the time from, so a test (and later
 /// `H7Test.Clock`) can move time by hand.
@@ -104,6 +128,43 @@ fn error_value(
         error.set("vars", vars)?;
     }
     Ok(mlua::Value::Table(error))
+}
+
+/// Targets for tests: a Session is a table with `ChatId` and `Folder`;
+/// a chat id in `aliases` stands for another; folders under `/work` are
+/// in the workspace, and a folder's key ignores case and slashes.
+#[cfg(test)]
+#[derive(Default)]
+pub struct FakeTargets {
+    pub aliases: std::collections::BTreeMap<String, String>,
+}
+
+#[cfg(test)]
+impl Targets for FakeTargets {
+    fn chat(&self, _lua: &mlua::Lua, target: &mlua::Value) -> Option<String> {
+        let id = match target {
+            mlua::Value::String(s) => s.to_str().ok()?.to_string(),
+            mlua::Value::Table(t) => t.get::<String>("ChatId").ok()?,
+            _ => return None,
+        };
+        Some(self.aliases.get(&id).cloned().unwrap_or(id))
+    }
+
+    fn folder(&self, _lua: &mlua::Lua, target: &mlua::Value) -> Option<PathBuf> {
+        let mlua::Value::Table(t) = target else {
+            return None;
+        };
+        t.get::<String>("Folder").ok().map(PathBuf::from)
+    }
+
+    fn folder_key(&self, folder: &Path) -> String {
+        let text = folder.to_string_lossy().replace('\\', "/").to_lowercase();
+        text.trim_end_matches('/').to_string()
+    }
+
+    fn in_workspace(&self, folder: &Path) -> bool {
+        self.folder_key(folder).starts_with("/work")
+    }
 }
 
 #[cfg(test)]

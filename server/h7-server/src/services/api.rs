@@ -1,7 +1,9 @@
 //! Stand-in for the parts of h7-api (M1.4) these hosts use: `Grant`, the
-//! Json types and the `TasksHost` and `LogHost` traits, with the same
-//! names and signatures as apigen writes them. Delete this file when
-//! h7-api lands, and import from `h7_api` instead.
+//! Json types and the `TasksHost`, `LogHost`, `SettingsHost` and
+//! `StorageHost` traits, with the same names and signatures as apigen
+//! writes them. Delete this file when h7-api lands, and import from
+//! `h7_api` instead. `Store` and `StoreType` stand in for manifest
+//! schema 3's (M2.1): import those from `h7_manifest` then.
 
 /// The calling plugin's grant. Only its name matters to Tasks and Log,
 /// which have no scopes.
@@ -135,4 +137,117 @@ pub trait LogHost: Send + Sync {
         code: String,
         vars: Option<mlua::Value>,
     ) -> mlua::Result<std::convert::Infallible>;
+}
+
+/// What H7 does for `h7:GetService("Settings")`. Each getter returns a
+/// `ReadValue`.
+pub trait SettingsHost: Send + Sync {
+    fn bool(&self, lua: &mlua::Lua, grant: &Grant, key: String) -> mlua::Result<mlua::Value>;
+
+    /// An optional bool setting with no default: nil while unset.
+    fn maybe_bool(&self, lua: &mlua::Lua, grant: &Grant, key: String) -> mlua::Result<mlua::Value>;
+
+    /// int and float settings.
+    fn number(&self, lua: &mlua::Lua, grant: &Grant, key: String) -> mlua::Result<mlua::Value>;
+
+    fn maybe_number(
+        &self,
+        lua: &mlua::Lua,
+        grant: &Grant,
+        key: String,
+    ) -> mlua::Result<mlua::Value>;
+
+    /// string, enum, path and model settings.
+    fn string(&self, lua: &mlua::Lua, grant: &Grant, key: String) -> mlua::Result<mlua::Value>;
+
+    fn maybe_string(
+        &self,
+        lua: &mlua::Lua,
+        grant: &Grant,
+        key: String,
+    ) -> mlua::Result<mlua::Value>;
+
+    /// list settings (of strings; other items come as their text).
+    fn list(&self, lua: &mlua::Lua, grant: &Grant, key: String) -> mlua::Result<mlua::Value>;
+
+    fn maybe_list(&self, lua: &mlua::Lua, grant: &Grant, key: String) -> mlua::Result<mlua::Value>;
+
+    /// The settings as a folder sees them.
+    fn for_(
+        &self,
+        lua: &mlua::Lua,
+        grant: &Grant,
+        folder: mlua::Value,
+    ) -> mlua::Result<mlua::Value>;
+
+    /// The `Changed` signal. apigen does not bind signals yet, so the
+    /// stand-in reads it through a method.
+    fn changed(&self, lua: &mlua::Lua, grant: &Grant) -> mlua::Result<mlua::Value>;
+}
+
+/// `Storage:Usage()`: bytes in use across the plugin's stores, and its
+/// quota.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StoreUsage {
+    pub bytes: f64,
+    pub quota: f64,
+}
+
+impl mlua::IntoLua for StoreUsage {
+    fn into_lua(self, lua: &mlua::Lua) -> mlua::Result<mlua::Value> {
+        let table = lua.create_table()?;
+        table.set("Bytes", self.bytes)?;
+        table.set("Quota", self.quota)?;
+        Ok(mlua::Value::Table(table))
+    }
+}
+
+/// What H7 does for `h7:GetService("Storage")`.
+pub trait StorageHost: Send + Sync {
+    /// A store plugin.toml declares.
+    fn get_store(&self, lua: &mlua::Lua, grant: &Grant, name: String) -> mlua::Result<mlua::Value>;
+
+    /// A store declared with record = true.
+    fn get_record(&self, lua: &mlua::Lua, grant: &Grant, name: String)
+    -> mlua::Result<mlua::Value>;
+
+    /// Turn data of an older store version into the current one.
+    fn migrate(
+        &self,
+        lua: &mlua::Lua,
+        grant: &Grant,
+        store: String,
+        from_version: f64,
+        fn_: mlua::Function,
+    ) -> mlua::Result<()>;
+
+    fn usage(&self, lua: &mlua::Lua, grant: &Grant) -> mlua::Result<StoreUsage>;
+}
+
+/// Stand-in for `h7_manifest::Store` of manifest schema 3 (M2.1): one
+/// `[storage.stores.<name>]`, same fields.
+#[derive(Debug, Clone)]
+pub struct Store {
+    /// `global`, `folder` or `thread`.
+    pub scope: String,
+    /// 1 or more; a bump needs a migration.
+    pub version: u32,
+    pub schema: StoreType,
+    /// One value per target.
+    pub record: bool,
+    /// A thread store a fork copies.
+    pub inherit: bool,
+}
+
+/// Stand-in for `h7_manifest::StoreType` (M2.1): `"string"`, `"number"`,
+/// `"boolean"` or `"any"`, with `[]` for a list and `?` for optional, or a
+/// table of them.
+#[derive(Debug, Clone, PartialEq)]
+pub enum StoreType {
+    Atom {
+        base: String,
+        list: bool,
+        optional: bool,
+    },
+    Table(std::collections::BTreeMap<String, StoreType>),
 }

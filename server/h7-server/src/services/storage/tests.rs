@@ -1,0 +1,602 @@
+#![allow(clippy::unwrap_used)]
+
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+
+use serde_json::{Map, json};
+
+use super::book::{DiskPersist, NoV1};
+use super::*;
+use crate::services::FakeTargets;
+use crate::services::api::StoreType;
+
+#[derive(Default)]
+struct Seen(Mutex<Vec<String>>);
+
+impl Notices for Seen {
+    fn notice(&self, text: String, _level: Level) {
+        self.0.lock().unwrap().push(text);
+    }
+}
+
+/// Files in memory. `full` makes every save fail as a full disk does.
+#[derive(Default)]
+struct Mem {
+    files: Mutex<BTreeMap<String, Vec<u8>>>,
+    full: Mutex<bool>,
+}
+
+impl Mem {
+    fn json(&self, plugin: &str) -> Option<Json> {
+        let files = self.files.lock().unwrap();
+        files
+            .get(plugin)
+            .map(|b| serde_json::from_slice(b).unwrap())
+    }
+}
+
+impl Persist for Mem {
+    fn load(&self, plugin: &str) -> io::Result<Option<Vec<u8>>> {
+        Ok(self.files.lock().unwrap().get(plugin).cloned())
+    }
+
+    fn save(&self, plugin: &str, bytes: &[u8]) -> io::Result<()> {
+        if *self.full.lock().unwrap() {
+            return Err(io::ErrorKind::StorageFull.into());
+        }
+        self.files
+            .lock()
+            .unwrap()
+            .insert(plugin.into(), bytes.to_vec());
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct V1 {
+    store: Map<String, Json>,
+    meta: BTreeMap<String, Map<String, Json>>,
+}
+
+impl V1Data for V1 {
+    fn store(&self, _plugin: &str) -> Map<String, Json> {
+        self.store.clone()
+    }
+
+    fn chat_meta(&self, _plugin: &str) -> BTreeMap<String, Map<String, Json>> {
+        self.meta.clone()
+    }
+}
+
+fn atom(base: &str, optional: bool) -> StoreType {
+    StoreType::Atom {
+        base: base.into(),
+        list: false,
+        optional,
+    }
+}
+
+fn store(scope: &str, version: u32, schema: StoreType, record: bool, inherit: bool) -> Store {
+    Store {
+        scope: scope.into(),
+        version,
+        schema,
+        record,
+        inherit,
+    }
+}
+
+/// The plugin `demo`'s stores.
+fn stores() -> BTreeMap<String, Store> {
+    let title = StoreType::Table(BTreeMap::from([
+        ("title".into(), atom("string", false)),
+        ("off".into(), atom("boolean", true)),
+    ]));
+    BTreeMap::from([
+        (
+            "seen".into(),
+            store("global", 1, atom("number", false), false, false),
+        ),
+        (
+            "notes".into(),
+            store("global", 1, atom("any", false), false, false),
+        ),
+        ("titles".into(), store("thread", 1, title, true, true)),
+        (
+            "marks".into(),
+            store("thread", 1, atom("string", false), false, false),
+        ),
+        (
+            "pins".into(),
+            store("folder", 1, atom("boolean", false), true, false),
+        ),
+    ])
+}
+
+struct Vm {
+    lua: Lua,
+    host: Arc<StorageService>,
+    mem: Arc<Mem>,
+    seen: Arc<Seen>,
+}
+
+impl Vm {
+    fn run(&self, code: &str) {
+        self.lua.load(code).exec().unwrap();
+    }
+
+    fn fails(&self, code: &str) -> String {
+        self.lua.load(code).exec().unwrap_err().to_string()
+    }
+
+    fn notices(&self) -> Vec<String> {
+        std::mem::take(&mut self.seen.0.lock().unwrap())
+    }
+
+    /// A fresh VM of the same plugin over the same files, as after a
+    /// restart.
+    fn restart(&self, stores: BTreeMap<String, Store>, v1: V1) -> Vm {
+        vm_with(Arc::clone(&self.mem), stores, 1 << 20, v1)
+    }
+}
+
+fn vm() -> Vm {
+    vm_with(Arc::default(), stores(), 1 << 20, V1::default())
+}
+
+/// A VM of plugin `demo` with `Storage` as `h7:GetService("Storage")`
+/// gives it, and a session `s` (chat c1, folder /work/a).
+fn vm_with(mem: Arc<Mem>, stores: BTreeMap<String, Store>, quota: u64, v1: V1) -> Vm {
+    let lua = Lua::new();
+    let seen = Arc::new(Seen::default());
+    let targets = FakeTargets {
+        aliases: BTreeMap::from([("old-c1".into(), "c1".into())]),
+    };
+    let host = Arc::new(StorageService::new(
+        mem.clone(),
+        Arc::new(v1),
+        Arc::new(targets),
+        seen.clone(),
+    ));
+    host.open("demo", quota, stores);
+    let grant = Arc::new(Grant::new("demo"));
+    let t = lua.create_table().unwrap();
+    macro_rules! method {
+        ($name:literal, $args:ty, |$lua:ident, $h:ident, $g:ident, $a:pat_param| $body:expr) => {{
+            let ($h, $g) = (Arc::clone(&host), Arc::clone(&grant));
+            let f = lua
+                .create_function(move |$lua, (_this, $a): (Value, $args)| $body)
+                .unwrap();
+            t.set($name, f).unwrap();
+        }};
+    }
+    method!("GetStore", String, |lua, h, g, name| h
+        .get_store(lua, &g, name));
+    method!("GetRecord", String, |lua, h, g, name| h
+        .get_record(lua, &g, name));
+    method!(
+        "Migrate",
+        (String, f64, Function),
+        |lua, h, g, (s, v, f)| { h.migrate(lua, &g, s, v, f) }
+    );
+    method!("Usage", (), |lua, h, g, _a| h.usage(lua, &g));
+    lua.globals().set("Storage", t).unwrap();
+    lua.load(
+        r#"s = { ChatId = "c1", Folder = "/work/a" }; s2 = { ChatId = "c2", Folder = "/work/b" }"#,
+    )
+    .exec()
+    .unwrap();
+    Vm {
+        lua,
+        host,
+        mem,
+        seen,
+    }
+}
+
+#[test]
+fn a_global_store_gets_sets_updates_lists_and_removes() {
+    let vm = vm();
+    vm.run(
+        r#"
+        local seen = Storage:GetStore("seen")
+        assert(seen:Get("runs") == nil)
+        assert(seen:Set("runs", 1) == true)
+        assert(seen:Update("runs", function(old) return old + 1 end))
+        assert(seen:Get("runs") == 2)
+        seen:Set("a.x", 1); seen:Set("a.y", 1); seen:Set("b", 1)
+        local keys = seen:Keys("a.")
+        assert(#keys == 2 and keys[1] == "a.x" and keys[2] == "a.y", table.concat(keys, ","))
+        assert(#seen:Keys() == 4)
+        seen:Update("b", function() return nil end)
+        seen:Remove("a.x")
+        assert(seen:Get("b") == nil and seen:Get("a.x") == nil)
+        "#,
+    );
+}
+
+#[test]
+fn values_are_copies() {
+    let vm = vm();
+    vm.run(
+        r#"
+        local notes = Storage:GetStore("notes")
+        local t = { list = { 1, 2 } }
+        notes:Set("n", t)
+        t.list[1] = 99
+        local got = notes:Get("n")
+        assert(got.list[1] == 1)
+        got.list[2] = 99
+        assert(notes:Get("n").list[2] == 2)
+        "#,
+    );
+}
+
+#[test]
+fn a_value_the_schema_refuses_is_not_written() {
+    let vm = vm();
+    vm.run(
+        r#"
+        local seen = Storage:GetStore("seen")
+        seen:Set("runs", 1)
+        local ok, err = seen:Set("runs", "many")
+        assert(ok == false and err.code == "h7/store_schema", err and err.message)
+        assert(err.message == "seen: expected a number, found a string", err.message)
+        assert(seen:Get("runs") == 1)
+        local titles = Storage:GetRecord("titles")
+        ok, err = titles:Set(s, { title = 3 })
+        assert(not ok and err.message == "titles: title: expected a string, found a number", err.message)
+        ok, err = Storage:GetStore("notes"):Set("f", { f = print })
+        assert(not ok and err.code == "h7/store_schema")
+        "#,
+    );
+}
+
+#[test]
+fn the_quota_covers_all_stores() {
+    // notes.a costs 40 bytes, seen.b 30, notes.c would cost 50.
+    let vm = vm_with(Arc::default(), stores(), 100, V1::default());
+    vm.run(
+        r#"
+        local notes = Storage:GetStore("notes")
+        assert(notes:Set("a", string.rep("x", 20)))
+        local ok, err = Storage:GetStore("seen"):Set("b", 1234567890123)
+        assert(ok, err and err.message)
+        ok, err = notes:Set("c", string.rep("y", 30))
+        assert(ok == false and err.code == "h7/store_quota", err and err.message)
+        assert(notes:Get("c") == nil and notes:Get("a") == string.rep("x", 20))
+        local u = Storage:Usage()
+        assert(u.Quota == 100 and u.Bytes == 70, u.Bytes)
+        assert(notes:Set("a", "x"))
+        assert(Storage:Usage().Bytes < u.Bytes)
+        "#,
+    );
+}
+
+#[test]
+fn thread_and_folder_stores_are_narrowed_first() {
+    let vm = vm();
+    let err = vm.fails(r#"Storage:GetStore("marks"):Get("k")"#);
+    assert!(
+        err.contains("marks is a thread store: narrow it with For first"),
+        "{err}"
+    );
+    let err = vm.fails(r#"Storage:GetStore("seen"):For(s)"#);
+    assert!(err.contains("seen is a global store"), "{err}");
+    let err = vm.fails(r#"Storage:GetStore("titles")"#);
+    assert!(err.contains("use GetRecord"), "{err}");
+    let err = vm.fails(r#"Storage:GetRecord("seen")"#);
+    assert!(err.contains("use GetStore"), "{err}");
+    let err = vm.fails(r#"Storage:GetStore("nope")"#);
+    assert!(
+        err.contains("h7/bad_argument: nope is not a declared store"),
+        "{err}"
+    );
+    vm.run(
+        r#"
+        local marks = Storage:GetStore("marks")
+        marks:For(s):Set("k", "one")
+        assert(marks:For("c1"):Get("k") == "one")
+        -- an alias of c1 is c1
+        assert(marks:For("old-c1"):Get("k") == "one")
+        assert(marks:For(s2):Get("k") == nil)
+        local pins = Storage:GetRecord("pins")
+        pins:Set(s, true)
+        assert(pins:Get("/WORK/A/") == true)
+        assert(pins:Get(s2) == nil)
+        "#,
+    );
+}
+
+#[test]
+fn a_watch_is_live() {
+    let vm = vm();
+    vm.run(
+        r#"
+        local seen = Storage:GetStore("seen")
+        local w = seen:Watch("runs")
+        assert(w:Get() == nil)
+        seen:Set("runs", 5)
+        assert(w:Get() == 5)
+        local titles = Storage:GetRecord("titles")
+        local t = titles:Watch(s)
+        titles:Set(s, { title = "x" })
+        assert(t:Get().title == "x")
+        "#,
+    );
+}
+
+#[test]
+fn a_fork_copies_inherited_thread_stores_and_a_moved_chat_keeps_its_data() {
+    let vm = vm();
+    vm.run(
+        r#"
+        Storage:GetRecord("titles"):Set(s, { title = "t" })
+        Storage:GetStore("marks"):For(s):Set("k", "v")
+        "#,
+    );
+    vm.host.forked("c1", "c9");
+    vm.run(
+        r#"
+        assert(Storage:GetRecord("titles"):Get("c9").title == "t")
+        assert(Storage:GetStore("marks"):For("c9"):Get("k") == nil)
+        "#,
+    );
+    vm.host.chat_moved("c1", "c5");
+    vm.run(
+        r#"
+        assert(Storage:GetRecord("titles"):Get("c1") == nil)
+        assert(Storage:GetRecord("titles"):Get("c5").title == "t")
+        assert(Storage:GetStore("marks"):For("c5"):Get("k") == "v")
+        "#,
+    );
+}
+
+#[test]
+fn writes_reach_the_file_and_a_full_disk_keeps_memory_and_the_old_file() {
+    let vm = vm();
+    vm.run(r#"Storage:GetStore("seen"):Set("runs", 1)"#);
+    assert!(vm.host.write_due().is_empty());
+    let file = vm.mem.json("demo").unwrap();
+    assert_eq!(
+        file["stores"]["seen"]["targets"][""]["runs"],
+        json!({"v": 1, "d": 1})
+    );
+
+    *vm.mem.full.lock().unwrap() = true;
+    vm.run(r#"Storage:GetStore("seen"):Set("runs", 2)"#);
+    let failed = vm.host.write_due();
+    assert_eq!(failed.len(), 1);
+    assert!(h7_core::atomic::is_disk_full(&failed[0].1));
+    // The old file, and the new value in memory.
+    assert_eq!(vm.mem.json("demo").unwrap(), file);
+    vm.run(r#"assert(Storage:GetStore("seen"):Get("runs") == 2)"#);
+
+    // Room again: the next call writes it.
+    *vm.mem.full.lock().unwrap() = false;
+    assert!(vm.host.write_due().is_empty());
+    let file = vm.mem.json("demo").unwrap();
+    assert_eq!(file["stores"]["seen"]["targets"][""]["runs"]["d"], json!(2));
+    // Nothing changed since: nothing to write.
+    *vm.mem.full.lock().unwrap() = true;
+    assert!(vm.host.write_due().is_empty());
+}
+
+#[test]
+fn an_unreadable_file_turns_storage_off_and_is_never_written() {
+    let mem = Arc::new(Mem::default());
+    mem.files
+        .lock()
+        .unwrap()
+        .insert("demo".into(), b"{not json".to_vec());
+    let vm = vm_with(mem, stores(), 1 << 20, V1::default());
+    assert!(vm.notices()[0].starts_with("demo: h7/store_off: its storage.json cannot be read"));
+    let err = vm.fails(r#"Storage:GetStore("seen"):Set("runs", 1)"#);
+    assert!(err.contains("h7/store_off"), "{err}");
+    assert!(vm.host.write_due().is_empty());
+    assert_eq!(vm.mem.files.lock().unwrap()["demo"], b"{not json");
+}
+
+/// `seen` at version 1 holding `runs = 3`, then the plugin bumps it to 2.
+fn bumped() -> Vm {
+    let vm = vm();
+    vm.run(r#"Storage:GetStore("seen"):Set("runs", 3)"#);
+    vm.host.write_due();
+    let mut stores = stores();
+    stores.get_mut("seen").unwrap().version = 2;
+    vm.restart(stores, V1::default())
+}
+
+#[test]
+fn a_value_from_an_older_version_is_migrated_when_read_and_kept() {
+    let vm = bumped();
+    vm.run(
+        r#"
+        calls = 0
+        Storage:Migrate("seen", 1, function(old) calls += 1; return old * 10 end)
+        local seen = Storage:GetStore("seen")
+        assert(seen:Get("runs") == 30)
+        assert(seen:Get("runs") == 30)
+        assert(calls == 1)
+        "#,
+    );
+    vm.host.write_due();
+    let file = vm.mem.json("demo").unwrap();
+    assert_eq!(
+        file["stores"]["seen"]["targets"][""]["runs"],
+        json!({"v": 2, "d": 30})
+    );
+}
+
+#[test]
+fn a_failed_or_missing_migration_turns_the_store_off_and_keeps_the_data() {
+    let cases = [
+        ("", "no migration from version 1"),
+        (
+            r#"Storage:Migrate("seen", 1, function() error("bad") end)"#,
+            "the migration from version 1 failed",
+        ),
+        (
+            r#"Storage:Migrate("seen", 1, function() return "x" end)"#,
+            "a migrated value does not fit the schema: expected a number",
+        ),
+    ];
+    for (migrate, why) in cases {
+        let vm = bumped();
+        vm.run(migrate);
+        let err = vm.fails(r#"Storage:GetStore("seen"):Get("runs")"#);
+        assert!(
+            err.contains("h7/store_off: seen is off") && err.contains(why),
+            "{err}"
+        );
+        let notices = vm.notices();
+        assert!(
+            notices[0].starts_with("demo: h7/store_off: seen is off"),
+            "{notices:?}"
+        );
+        // Off: every use fails; other stores still work.
+        let err = vm.fails(r#"Storage:GetStore("seen"):Set("x", 1)"#);
+        assert!(err.contains("h7/store_off"), "{err}");
+        vm.run(r#"assert(Storage:GetStore("notes"):Set("x", 1))"#);
+        vm.host.write_due();
+        let file = vm.mem.json("demo").unwrap();
+        assert_eq!(
+            file["stores"]["seen"]["targets"][""]["runs"],
+            json!({"v": 1, "d": 3})
+        );
+    }
+}
+
+#[test]
+fn migrate_takes_a_declared_store_and_an_older_version_once() {
+    let vm = bumped();
+    let f = "function(v) return v end";
+    for (call, want) in [
+        (
+            format!(r#"Storage:Migrate("nope", 1, {f})"#),
+            "nope is not a declared store",
+        ),
+        (
+            format!(r#"Storage:Migrate("seen", 2, {f})"#),
+            "a migration starts from 0 to 1",
+        ),
+        (
+            format!(r#"Storage:Migrate("seen", 0.5, {f})"#),
+            "a migration starts from 0 to 1",
+        ),
+    ] {
+        let err = vm.fails(&call);
+        assert!(err.contains(want), "{err}");
+    }
+    vm.run(&format!(r#"Storage:Migrate("seen", 1, {f})"#));
+    let err = vm.fails(&format!(r#"Storage:Migrate("seen", 1, {f})"#));
+    assert!(
+        err.contains("has a migration from version 1 already"),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_migration_from_zero_takes_in_v1_data_once() {
+    let v1 = V1 {
+        store: Map::from_iter([
+            ("runs".to_string(), json!(4)),
+            ("other".to_string(), json!("x")),
+        ]),
+        meta: BTreeMap::from([(
+            "c1".to_string(),
+            Map::from_iter([("title".to_string(), json!("old title"))]),
+        )]),
+    };
+    let vm = vm_with(Arc::default(), stores(), 1 << 20, v1);
+    vm.run(
+        r#"
+        Storage:Migrate("notes", 0, function(old) return { v1 = old } end)
+        Storage:Migrate("titles", 0, function(old) return { title = old.title } end)
+        local notes = Storage:GetStore("notes")
+        assert(#notes:Keys() == 2)
+        assert(notes:Get("runs").v1 == 4)
+        assert(Storage:GetRecord("titles"):Get(s).title == "old title")
+        -- A store with no migration from 0 takes in nothing.
+        assert(Storage:GetStore("seen"):Get("runs") == nil)
+        notes:Remove("other")
+        "#,
+    );
+    vm.host.write_due();
+    let file = vm.mem.json("demo").unwrap();
+    assert_eq!(file["stores"]["notes"]["imported"], json!(true));
+    assert_eq!(
+        file["stores"]["notes"]["targets"][""]["runs"],
+        json!({"v": 1, "d": {"v1": 4}})
+    );
+    assert_eq!(file["stores"]["notes"]["targets"][""]["other"], Json::Null);
+
+    // After a restart the removed key does not come back.
+    let v1 = V1 {
+        store: Map::from_iter([("other".to_string(), json!("x"))]),
+        ..V1::default()
+    };
+    let vm = vm.restart(stores(), v1);
+    vm.run(
+        r#"
+        Storage:Migrate("notes", 0, function(old) return { v1 = old } end)
+        assert(Storage:GetStore("notes"):Get("other") == nil)
+        "#,
+    );
+}
+
+#[test]
+fn close_writes_then_forgets_the_plugin() {
+    let vm = vm();
+    vm.run(r#"Storage:GetStore("seen"):Set("runs", 1)"#);
+    *vm.mem.full.lock().unwrap() = true;
+    assert!(vm.host.close("demo").is_err());
+    // Kept for a later try.
+    vm.run(r#"assert(Storage:GetStore("seen"):Get("runs") == 1)"#);
+    *vm.mem.full.lock().unwrap() = false;
+    vm.host.close("demo").unwrap();
+    assert_eq!(
+        vm.mem.json("demo").unwrap()["stores"]["seen"]["targets"][""]["runs"]["d"],
+        json!(1)
+    );
+    let err = vm.fails(r#"Storage:GetStore("seen")"#);
+    assert!(err.contains("demo has no storage open"), "{err}");
+}
+
+#[test]
+fn without_v1_data_a_migration_from_zero_takes_in_nothing() {
+    let host = StorageService::new(
+        Arc::new(Mem::default()),
+        Arc::new(NoV1),
+        Arc::new(FakeTargets::default()),
+        Arc::new(Seen::default()),
+    );
+    host.open("demo", 1 << 20, stores());
+    let lua = Lua::new();
+    let grant = Grant::new("demo");
+    let f = lua.load("function(old) return old end").eval().unwrap();
+    host.migrate(&lua, &grant, "notes".into(), 0.0, f).unwrap();
+    lua.globals()
+        .set(
+            "notes",
+            host.get_store(&lua, &grant, "notes".into()).unwrap(),
+        )
+        .unwrap();
+    lua.load("assert(#notes:Keys() == 0)").exec().unwrap();
+}
+
+#[test]
+fn the_disk_file_round_trips() {
+    let home = tempfile::tempdir().unwrap();
+    let disk = DiskPersist::new(home.path());
+    assert!(disk.load("demo").unwrap().is_none());
+    disk.save("demo", b"{}").unwrap();
+    disk.save("demo", b"{\"a\":1}").unwrap();
+    assert_eq!(disk.load("demo").unwrap().unwrap(), b"{\"a\":1}");
+    let path = home
+        .path()
+        .join("plugin-data")
+        .join("demo")
+        .join("storage.json");
+    assert!(path.is_file());
+}
