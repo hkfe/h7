@@ -11,7 +11,8 @@ use std::path::Path;
 
 use h7_api::Grant;
 use h7_api::rt::lazy::{
-    Cause, Eager, FOLD_CASE, Happening, LASTING, Lazy, Load, Trigger, is_lasting, plan,
+    Cause, Eager, FOLD_CASE, Happening, LASTING, LASTING_BARS, Lazy, Load, Trigger, is_lasting,
+    plan,
 };
 
 fn grant() -> Grant {
@@ -119,7 +120,7 @@ fn a_failed_load_is_failed_not_loading() {
         assert!(!l.is_loading(name) && !l.is_loaded(name), "{name}");
         assert_eq!(l.failure(name), Some("init threw: boom"));
         // Lasting calls are no longer refused as if it were loading.
-        l.lasting(name, "Theme:Register").unwrap();
+        l.lasting(name, "Theme:Register", None).unwrap();
     }
     assert_eq!(
         l.cause("p"),
@@ -181,16 +182,43 @@ fn a_row_trigger_loads_on_its_row_kind() {
 fn a_tool_trigger_loads_on_its_first_call() {
     loads_once(
         "tool:status",
-        Happening::Tool("status"),
-        Happening::Tool("stat"),
+        Happening::Tool {
+            plugin: "p",
+            tool: "status",
+        },
+        Happening::Tool {
+            plugin: "p",
+            tool: "stat",
+        },
     );
+}
+
+#[test]
+fn a_tool_trigger_loads_only_on_its_own_plugins_tool() {
+    let mut l = Lazy::default();
+    l.add("a", lazy(&["tool:status"]));
+    l.add("b", lazy(&["tool:status"]));
+    let called = |plugin| Happening::Tool {
+        plugin,
+        tool: "status",
+    };
+    assert!(l.fire(&called("c")).is_empty());
+    assert_eq!(l.fire(&called("b")), ["b"]);
+    assert_eq!(l.waiting().collect::<Vec<_>>(), ["a"]);
+    assert_eq!(l.fire(&called("a")), ["a"]);
 }
 
 #[test]
 fn a_kind_matches_only_its_own_happening() {
     let mut l = one("command:x");
     assert!(l.fire(&Happening::Key("x")).is_empty());
-    assert!(l.fire(&Happening::Tool("x")).is_empty());
+    assert!(
+        l.fire(&Happening::Tool {
+            plugin: "p",
+            tool: "x"
+        })
+        .is_empty()
+    );
     assert!(l.fire(&Happening::Event("x")).is_empty());
     assert!(l.fire(&Happening::Row("x")).is_empty());
     assert_eq!(l.fire(&Happening::Command("x")), ["p"]);
@@ -200,7 +228,13 @@ fn a_kind_matches_only_its_own_happening() {
 fn any_one_of_several_triggers_loads_and_the_first_is_recorded() {
     let mut l = Lazy::default();
     l.add("p", lazy(&["command:a", "tool:b"]));
-    assert_eq!(l.fire(&Happening::Tool("b")), ["p"]);
+    assert_eq!(
+        l.fire(&Happening::Tool {
+            plugin: "p",
+            tool: "b"
+        }),
+        ["p"]
+    );
     assert_eq!(
         l.cause("p"),
         Some(&Cause::Trigger(Trigger::Tool("b".into())))
@@ -330,14 +364,16 @@ fn lasting_calls_are_refused_while_a_lazy_plugin_loads() {
     l.add("lib", lazy(&[]));
     l.start();
     for call in LASTING {
-        assert!(is_lasting(call));
+        assert!(is_lasting(call, Some("top")));
         // Eager: fine while it loads.
-        l.lasting("eager", call).unwrap();
+        l.lasting("eager", call, Some("top")).unwrap();
     }
     l.fire(&Happening::Command("x"));
     l.get("lib", "lazy");
     for name in ["lazy", "lib"] {
-        let err = l.lasting(name, "Theme:Register").unwrap_err().to_string();
+        let err = (l.lasting(name, "Theme:Register", None))
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("h7/lazy_lasting"), "{err}");
         assert!(
             err.contains(name) && err.contains("Theme:Register"),
@@ -346,11 +382,27 @@ fn lasting_calls_are_refused_while_a_lazy_plugin_loads() {
         assert!(err.contains("eager = true"), "{err}");
     }
     // Not lasting: always fine.
-    assert!(!is_lasting("UI:Notice"));
-    l.lasting("lazy", "UI:Notice").unwrap();
+    assert!(!is_lasting("UI:Notice", None));
+    l.lasting("lazy", "UI:Notice", None).unwrap();
     // After the load the rule no longer applies.
     l.done("lazy");
-    l.lasting("lazy", "Theme:Register").unwrap();
+    l.lasting("lazy", "Theme:Register", None).unwrap();
+}
+
+#[test]
+fn only_top_and_status_segments_are_lasting() {
+    assert_eq!(LASTING_BARS, ["top", "status"]);
+    let mut l = Lazy::default();
+    l.add("lazy", lazy(&["command:x"]));
+    l.fire(&Happening::Command("x"));
+    for bar in ["top", "status"] {
+        let err = l.lasting("lazy", "UI:Segment", Some(bar)).unwrap_err();
+        assert!(err.to_string().contains("h7/lazy_lasting"), "{bar}: {err}");
+    }
+    for bar in ["composer.left", "composer.right", "winbar"] {
+        assert!(!is_lasting("UI:Segment", Some(bar)), "{bar}");
+        l.lasting("lazy", "UI:Segment", Some(bar)).unwrap();
+    }
 }
 
 #[test]

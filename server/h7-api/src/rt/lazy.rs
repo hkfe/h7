@@ -14,7 +14,8 @@
 //! [`Lazy::cause`] keeps what loaded each one for the profiler. A load
 //! ends in [`Lazy::done`] or, when init throws, [`Lazy::fail`]. While a
 //! lazy plugin loads, [`Lazy::lasting`] refuses the calls in [`LASTING`]
-//! with `h7/lazy_lasting`: they would not show until its first use.
+//! (a segment only on a bar in [`LASTING_BARS`]) with `h7/lazy_lasting`:
+//! they would not show until its first use.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -32,7 +33,8 @@ const MAX_ENTRIES: usize = 2000;
 pub const FOLD_CASE: bool = cfg!(any(windows, target_os = "macos"));
 
 /// The calls whose effect lasts past the call (spec 7.3): a lazy plugin
-/// may not make them while it loads.
+/// may not make them while it loads. `UI:Segment` lasts only on a bar in
+/// [`LASTING_BARS`].
 pub const LASTING: &[&str] = &[
     "Theme:Register",
     "Theme:Use",
@@ -42,9 +44,18 @@ pub const LASTING: &[&str] = &[
     "Input:Idle",
 ];
 
-/// Whether `call` (`Service:Method`) is one of [`LASTING`].
-pub fn is_lasting(call: &str) -> bool {
-    LASTING.contains(&call)
+/// The bars whose segments last (spec 7.3: a top-bar or status
+/// segment). A segment on `composer.left`, `composer.right` or `winbar`
+/// does not.
+pub const LASTING_BARS: &[&str] = &["top", "status"];
+
+/// Whether `call` (`Service:Method`) is one of [`LASTING`]. `bar` is the
+/// bar a `UI:Segment` goes on; other calls ignore it.
+pub fn is_lasting(call: &str, bar: Option<&str>) -> bool {
+    match call {
+        "UI:Segment" => bar.is_some_and(|b| LASTING_BARS.contains(&b)),
+        _ => LASTING.contains(&call),
+    }
 }
 
 /// One `[load] on` entry, `kind:value`.
@@ -67,7 +78,8 @@ pub enum Trigger {
     Folder(String),
     /// `row:tool:agent`: a row kind a window first draws.
     Row(String),
-    /// `tool:status`: one of its tools the agent first calls.
+    /// `tool:status`: one of its tools the agent first calls. Tool names
+    /// are unique only within a plugin, so it matches the owner's tool only.
     Tool(String),
 }
 
@@ -109,14 +121,14 @@ impl Trigger {
         })
     }
 
-    /// Whether `happening` is this trigger.
-    pub fn matches(&self, happening: &Happening<'_>) -> bool {
+    /// Whether `happening` is this trigger of plugin `owner`.
+    pub fn matches(&self, owner: &str, happening: &Happening<'_>) -> bool {
         match (self, happening) {
             (Trigger::Command(a), Happening::Command(b))
             | (Trigger::Key(a), Happening::Key(b))
             | (Trigger::Event(a), Happening::Event(b))
-            | (Trigger::Row(a), Happening::Row(b))
-            | (Trigger::Tool(a), Happening::Tool(b)) => a == b,
+            | (Trigger::Row(a), Happening::Row(b)) => a == b,
+            (Trigger::Tool(a), Happening::Tool { plugin, tool }) => owner == *plugin && a == tool,
             (Trigger::File(glob), Happening::Opened(root)) => at_root(root, glob),
             (Trigger::Folder(glob), Happening::Opened(folder)) => folder_matches(glob, folder),
             _ => false,
@@ -152,8 +164,9 @@ pub enum Happening<'a> {
     Opened(&'a Path),
     /// A window first drew a row of this kind.
     Row(&'a str),
-    /// The agent called this tool.
-    Tool(&'a str),
+    /// The agent called `tool` of `plugin` (its name in the manifest,
+    /// not the MCP name).
+    Tool { plugin: &'a str, tool: &'a str },
 }
 
 /// Why a plugin loads at start.
@@ -230,15 +243,15 @@ impl Lazy {
 
     /// The eager plugins to load now, by name; they are loading after.
     pub fn start(&mut self) -> Vec<String> {
-        self.take(|load| matches!(load, Load::Eager(_)).then_some(Cause::Start))
+        self.take(|_, load| matches!(load, Load::Eager(_)).then_some(Cause::Start))
     }
 
     /// The waiting plugins `happening` loads, by name; they are loading
     /// after, so the same happening never loads one twice.
     pub fn fire(&mut self, happening: &Happening<'_>) -> Vec<String> {
-        self.take(|load| match load {
+        self.take(|name, load| match load {
             Load::Lazy(triggers) => (triggers.iter())
-                .find(|t| t.matches(happening))
+                .find(|t| t.matches(name, happening))
                 .map(|t| Cause::Trigger(t.clone())),
             _ => None,
         })
@@ -317,10 +330,11 @@ impl Lazy {
     }
 
     /// What every lasting call checks first: `h7/lazy_lasting` when
-    /// plugin `name` is a lazy plugin loading now.
-    pub fn lasting(&self, name: &str, call: &str) -> mlua::Result<()> {
+    /// plugin `name` is a lazy plugin loading now. `bar` is as in
+    /// [`is_lasting`].
+    pub fn lasting(&self, name: &str, call: &str, bar: Option<&str>) -> mlua::Result<()> {
         match self.plugins.get(name) {
-            Some(State::Loading(cause)) if *cause != Cause::Start && is_lasting(call) => {
+            Some(State::Loading(cause)) if *cause != Cause::Start && is_lasting(call, bar) => {
                 Err(thrown(
                     LAZY_LASTING,
                     format!(
@@ -334,12 +348,12 @@ impl Lazy {
     }
 
     /// Moves each waiting plugin `pick` gives a cause to loading, and
-    /// names them.
-    fn take(&mut self, pick: impl Fn(&Load) -> Option<Cause>) -> Vec<String> {
+    /// names them. `pick` gets the plugin's name and load.
+    fn take(&mut self, pick: impl Fn(&str, &Load) -> Option<Cause>) -> Vec<String> {
         let mut names = Vec::new();
         for (name, state) in &mut self.plugins {
             if let State::Waiting(load) = state
-                && let Some(cause) = pick(load)
+                && let Some(cause) = pick(name, load)
             {
                 *state = State::Loading(cause);
                 names.push(name.clone());
