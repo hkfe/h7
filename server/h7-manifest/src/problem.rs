@@ -198,8 +198,9 @@ pub fn core_error(code: &str) -> Option<&'static ErrorDoc> {
 }
 
 /// Text with control characters escaped, so a manifest's keys cannot add
-/// lines or terminal codes to what `h7-manifest check` prints.
-fn printable(text: &str) -> String {
+/// lines or terminal codes to what `h7-manifest check` prints (or to a
+/// grant prompt).
+pub fn printable(text: &str) -> String {
     text.chars()
         .flat_map(|c| {
             if c.is_control() {

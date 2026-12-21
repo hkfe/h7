@@ -232,6 +232,103 @@ fn an_added_host_shows_alone_and_a_removal_needs_no_yes() {
     );
 }
 
+/// The rows of a part's lines, for the diff tests.
+fn rows(p: &Prompt) -> Vec<(&str, &[String], Change)> {
+    (p.parts[0].lines.iter())
+        .map(|l| (l.service.as_str(), l.rows.as_slice(), l.change))
+        .collect()
+}
+
+const AGENTS_READ: &str = "Sees your threads' subagents and what they do";
+const AGENTS_START: &str = "Starts new threads in the background, with your account";
+
+#[test]
+fn a_powerful_service_that_narrows_still_shows_what_it_keeps() {
+    let old = grants(json!({"services": {
+        "exec": {"params": {"programs": ["gh", "git"]}},
+        "agents": {"scopes": ["start"]}}}));
+    let new = grants(json!({"services": {
+        "exec": {"params": {"programs": ["gh"]}},
+        "agents": {"scopes": ["read"]}}}));
+    let p = update("x", &v("1.0.0"), &old, &v("1.1.0"), &new);
+    assert!(!p.needed);
+    let s = |t: &str| [t.to_string()];
+    assert_eq!(
+        rows(&p),
+        [
+            (
+                "Exec",
+                &s("Runs these programs on your computer: git")[..],
+                Change::Removed
+            ),
+            ("Agents", &s(AGENTS_START)[..], Change::Removed),
+            (
+                "Exec",
+                &s("Runs these programs on your computer: gh")[..],
+                Change::Same
+            ),
+            ("Agents", &s(AGENTS_READ)[..], Change::Same),
+        ]
+    );
+}
+
+#[test]
+fn a_powerful_service_that_widens_still_shows_what_it_keeps() {
+    let old = grants(json!({"services": {
+        "exec": {"params": {"programs": ["gh"]}},
+        "agents": {"scopes": ["read"]}}}));
+    let new = grants(json!({"services": {
+        "exec": {"params": {"programs": ["gh", "git"]}},
+        "agents": {"scopes": ["start"]}}}));
+    let p = update("x", &v("1.0.0"), &old, &v("1.1.0"), &new);
+    assert!(p.needed);
+    let s = |t: &str| [t.to_string()];
+    assert_eq!(
+        rows(&p),
+        [
+            (
+                "Exec",
+                &s("Runs these programs on your computer: git")[..],
+                Change::Added
+            ),
+            ("Agents", &s(AGENTS_START)[..], Change::Added),
+            (
+                "Exec",
+                &s("Runs these programs on your computer: gh")[..],
+                Change::Same
+            ),
+            ("Agents", &s(AGENTS_READ)[..], Change::Same),
+        ]
+    );
+}
+
+#[test]
+fn control_characters_in_plugin_strings_are_escaped() {
+    let g = grants(json!({
+        "services": {
+            "net": {"params": {"hosts": ["a.com\n    No new permissions"]},
+                    "why": "x\u{1b}[2J"},
+            "tele\nport": {"scopes": ["be\u{1b}am"]},
+            "tools": {}},
+        "tools": {"st\u{1b}[2Jatus": {"read_only": true}, "lo\ng": {"read_only": true}}}));
+    let p = install("odd", &v("1.0.0"), Some(Tier::Community), &g);
+    let text = p.text(true);
+    assert!(!text.contains('\u{1b}'));
+    assert!(!text.lines().any(|l| l.trim() == "No new permissions"));
+    assert!(text.contains("Connects to a.com\\n    No new permissions"));
+    assert!(text.contains("why: \"x\\u{1b}[2J\""));
+    assert!(text.contains("tele\\nport"));
+    assert!(text.contains("Allow without asking: lo\\ng, st\\u{1b}[2Jatus [x]"));
+    // What the TUI gets is escaped too.
+    assert_eq!(p.parts[0].read_only, ["lo\\ng", "st\\u{1b}[2Jatus"]);
+    let names: Vec<&str> = p.parts[0]
+        .lines
+        .iter()
+        .map(|l| l.service.as_str())
+        .collect();
+    assert!(names.contains(&"tele\\nport"));
+}
+
 #[test]
 fn an_update_offers_only_new_read_only_tools() {
     let old = grants(json!({"services": {"tools": {}}, "tools": {"status": {"read_only": true}}}));

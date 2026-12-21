@@ -4,7 +4,7 @@
 import { expect, test } from "bun:test"
 
 import { type InstallPrompt, type PromptLine, installCard } from "../src/ui/install"
-import { plain } from "../src/view/text"
+import { plain, width } from "../src/view/text"
 
 const line = (service: string, rows: string[], more: Partial<PromptLine> = {}): PromptLine => ({
   service,
@@ -121,4 +121,29 @@ test("dependencies follow under their own head, and a local folder says it is no
   expect(text).toContain("Asks for nothing")
   expect(text).toContain("Also installs lib 1.3.0  ◆ official  for app")
   expect(text).toContain("│ Net   Connects to lib.dev")
+})
+
+test("a service name wider than the name column is cut and never runs into its text", () => {
+  const card = (service: string): InstallPrompt => ({
+    kind: "install",
+    needed: true,
+    parts: [
+      {
+        name: "odd",
+        version: "1.0.0",
+        from: null,
+        tier: "community",
+        explicit: true,
+        read_only: [],
+        lines: [line(service, ["Sees tool approvals"], { sensitivity: "powerful" })],
+      },
+    ],
+  })
+  const narrow = installCard(card("Approvals"), false, 30).map(plain)
+  for (const row of narrow) expect(width(row)).toBeLessThanOrEqual(30)
+  expect(narrow.join("\n")).toContain("│ Approv… Sees")
+  const long = "teleport_through_every_folder_you_have"
+  const wide = installCard(card(long), false, 80).map(plain)
+  for (const row of wide) expect(width(row)).toBeLessThanOrEqual(80)
+  expect(wide.join("\n")).toContain(`│ ${long.slice(0, 23)}… Sees tool approvals`)
 })

@@ -18,14 +18,16 @@
 //!   accepting writes ordinary user rules (plan M7.5).
 //!
 //! An update lists what changed since the installed version: added
-//! services, scopes and parameters (`+`), removed ones (`-`), and the
-//! powerful services kept. Only an addition needs the user's yes.
+//! services, scopes and parameters (`+`), removed ones (`-`), and what
+//! each powerful service keeps, changed or not. Only an addition needs
+//! the user's yes.
 //!
 //! The catalogue here is written by hand from `apis/*/service.toml`
 //! until the generated registry (plan M1.3) replaces it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use h7_manifest::printable;
 use semver::Version;
 use serde::{Deserialize, Serialize};
 
@@ -340,7 +342,12 @@ pub fn service_of(key: &str) -> Option<&'static Service> {
 /// What a build declares, as the index carries it (CI copies it from the
 /// plugin's `plugin.toml`, plan M9.1): its services with their scopes,
 /// parameters and reasons, and its tools.
+///
+/// Every string is the plugin's own, so parsing escapes control
+/// characters: a newline or an escape code in a host or a tool name
+/// cannot add rows to the prompt or drive the terminal.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(from = "RawGrants")]
 pub struct Grants {
     /// By service key: `net`, `sessions`.
     #[serde(default)]
@@ -348,6 +355,37 @@ pub struct Grants {
     /// By tool name.
     #[serde(default)]
     pub tools: BTreeMap<String, ToolDecl>,
+}
+
+/// [`Grants`] as the index carries it, before escaping.
+#[derive(Deserialize)]
+struct RawGrants {
+    #[serde(default)]
+    services: BTreeMap<String, Grant>,
+    #[serde(default)]
+    tools: BTreeMap<String, ToolDecl>,
+}
+
+impl From<RawGrants> for Grants {
+    fn from(raw: RawGrants) -> Grants {
+        let all = |list: Vec<String>| list.iter().map(|t| printable(t)).collect::<Vec<_>>();
+        let services = (raw.services.into_iter())
+            .map(|(key, g)| {
+                let grant = Grant {
+                    scopes: all(g.scopes),
+                    params: (g.params.into_iter())
+                        .map(|(k, v)| (printable(&k), all(v)))
+                        .collect(),
+                    why: g.why.map(|w| printable(&w)),
+                };
+                (printable(&key), grant)
+            })
+            .collect();
+        let tools = (raw.tools.into_iter())
+            .map(|(name, t)| (printable(&name), t))
+            .collect();
+        Grants { services, tools }
+    }
 }
 
 /// One declared service.
@@ -715,6 +753,7 @@ fn diff(old: &Grants, new: &Grants) -> Vec<Line> {
     let find = |list: &[Seen], key: &str| -> Option<usize> {
         list.iter().position(|s| s.key.eq_ignore_ascii_case(key))
     };
+    let powerful = |s: &Seen| line_of(s, Change::Same).sensitivity == Powerful;
     let mut added: Vec<Seen> = Vec::new();
     let mut removed: Vec<Seen> = Vec::new();
     let mut kept: Vec<Seen> = Vec::new();
@@ -731,8 +770,15 @@ fn diff(old: &Grants, new: &Grants) -> Vec<Line> {
                 if let Some(m) = minus {
                     removed.push(m);
                 }
+                // A powerful service shows what it keeps, even when it
+                // widens or narrows: [read, start] -> [read] still reads.
+                if !powerful(a) && !powerful(b) {
+                    continue;
+                }
                 if !changed {
                     kept.push(a.clone());
+                } else if let Some(c) = common(a, b) {
+                    kept.push(c);
                 }
             }
         }
@@ -744,13 +790,35 @@ fn diff(old: &Grants, new: &Grants) -> Vec<Line> {
     }
     let mut out = lines(&added, Change::Added, |_| true);
     out.extend(lines(&removed, Change::Removed, |_| true));
-    // Powerful services always show; the basic line is dropped.
+    // Powerful services always show; a basic line is dropped.
     out.extend(
-        lines(&kept, Change::Same, |l| l.sensitivity == Powerful)
+        lines(&kept, Change::Same, |_| true)
             .into_iter()
-            .filter(|l| l.sensitivity == Powerful),
+            .filter(|l| !l.service.is_empty()),
     );
     out
+}
+
+/// What `a` and `b` both have, as a service of its own; None when they
+/// share no scope or parameter value.
+fn common<'a>(a: &Seen<'a>, b: &Seen<'a>) -> Option<Seen<'a>> {
+    let scopes: BTreeSet<String> = a.scopes.intersection(&b.scopes).cloned().collect();
+    let params: BTreeMap<String, BTreeSet<String>> = (a.params.iter())
+        .filter_map(|(k, v)| {
+            let both: BTreeSet<String> = v.intersection(b.params.get(k)?).cloned().collect();
+            (!both.is_empty()).then(|| (k.clone(), both))
+        })
+        .collect();
+    if scopes.is_empty() && params.is_empty() {
+        return None;
+    }
+    Some(Seen {
+        key: a.key,
+        svc: a.svc,
+        scopes,
+        params,
+        why: a.why,
+    })
 }
 
 /// What `a` has that `b` does not, as a service of its own; None when
@@ -828,7 +896,8 @@ impl Prompt {
                     }
                 }
                 if let Some(why) = &line.why {
-                    out.push_str(&format!("{indent}{blank}why: {why:?}\n"));
+                    // Already escaped when the grants were parsed.
+                    out.push_str(&format!("{indent}{blank}why: \"{why}\"\n"));
                 }
             }
             if marks && !part.lines.iter().any(|l| l.change == Change::Added) {

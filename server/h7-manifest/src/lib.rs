@@ -34,7 +34,9 @@ pub use parse::{
     header_separator, interface_name, lazy_lasting, parse, parse_dir, parse_loose, program_name,
     valid_name,
 };
-pub use problem::{Code, ErrorDoc, Fix, Level, Problem, core_error, core_errors, valid_local_code};
+pub use problem::{
+    Code, ErrorDoc, Fix, Level, Problem, core_error, core_errors, printable, valid_local_code,
+};
 pub use set::{SetCheck, check_set};
 pub use settings::{
     Effective, Kind, Pattern, Setting, did_you_mean, effective_settings, validate_value,

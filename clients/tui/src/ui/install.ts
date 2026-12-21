@@ -15,7 +15,7 @@
 // An update marks each line: + added, - removed, and the powerful
 // services it keeps unmarked. Basic services share one line.
 
-import { type Line, type Style, span, width, wrap, wrapHanging } from "../view/text"
+import { type Line, type Style, cutTo, span, width, wrap, wrapHanging } from "../view/text"
 import { emberBox } from "./cards"
 
 /** How a service shows (apis.toml `[sensitivity]`). */
@@ -92,10 +92,14 @@ function partRows(part: PromptPart, inner: number, column: number, allowReadOnly
     // The text wraps in its own column, right of the names.
     const text = (row: Line): Line[] => wrap(row, Math.max(4, inner - indent))
     const powerful = line.sensitivity === "powerful"
+    // A long name (a plugin may name an unknown service anything) is cut
+    // so it never runs into the text.
+    const name = cutTo(line.service, Math.max(1, column - 1))
+    const named = name + " ".repeat(Math.max(1, column - width(name)))
     line.rows.forEach((row, i) => {
       const tail: Line = i === 0 && powerful ? [span("  powerful", POWER)] : []
       text([span(row, textStyle), ...tail]).forEach((piece, j) => {
-        out.push(i === 0 && j === 0 ? [...mark, span(line.service.padEnd(column), powerful ? POWER : ACCB), ...piece] : [blank, ...piece])
+        out.push(i === 0 && j === 0 ? [...mark, span(named, powerful ? POWER : ACCB), ...piece] : [blank, ...piece])
       })
     })
     if (line.why) for (const piece of text([span(`why: "${line.why}"`, T3)])) out.push([blank, ...piece])
