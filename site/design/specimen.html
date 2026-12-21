@@ -79,7 +79,7 @@ h7 stop            stop the server</code></pre>
 
 <section aria-labelledby="shots">
 <h2 id="shots">Screenshots</h2>
-<p class="muted">Real frames of the TUI, as they are: a hairline, the page's radius, a caption that says what is on screen. <code>.shot.scroll</code> keeps a frame readable on a phone by letting it scroll sideways.</p>
+<p class="muted">Real frames of the TUI, as they are: a hairline, the page's radius, a caption that says what is on screen. On a phone a frame drawn at about 48 columns takes the wide one's place (<code>&lt;source media="(max-width: 719px)"&gt;</code>), so nothing scrolls sideways.</p>
 <figure class="shot">
   <picture>
     <source srcset="/img/shots/chat.webp" type="image/webp">
@@ -87,8 +87,10 @@ h7 stop            stop the server</code></pre>
   </picture>
   <figcaption>A chat. Each tool call is one line: what it did, on which file, and what came of it.</figcaption>
 </figure>
-<figure class="shot scroll">
-  <picture tabindex="0">
+<figure class="shot">
+  <picture>
+    <source media="(max-width: 719px)" srcset="/img/landing/threads-phone.webp" type="image/webp" width="456" height="145">
+    <source media="(max-width: 719px)" srcset="/img/landing/threads-phone.png" width="456" height="145">
     <source srcset="/img/shots/threads.webp" type="image/webp">
     <img src="/img/shots/threads.png" width="1284" height="140" loading="lazy" decoding="async" alt="The threads list: one thread waiting on a Bash approval, with its subagents under it: one waiting, one running, one done.">
   </picture>

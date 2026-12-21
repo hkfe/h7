@@ -33,43 +33,26 @@
       and when Claude wants to run something you see the command first.</p>
 
     <div class="install" aria-labelledby="install-title">
-      <h2 id="install-title" class="label">Install</h2>
-      <div class="grid">
-        <div>
-          <p class="os" id="os-unix">Linux and macOS</p>
-          <div class="cmd">
-            <code>curl -fsSL https://<wbr>raw.githubusercontent.com/<wbr>hkfe/<wbr>h7/<wbr>master/<wbr>packaging/<wbr>install/<wbr>install.sh | sh</code>
-            <button type="button" class="copy button" data-copy="curl -fsSL https://raw.githubusercontent.com/hkfe/h7/master/packaging/install/install.sh | sh" aria-label="Copy the Linux and macOS install command" hidden>Copy</button>
-          </div>
-        </div>
-        <div>
-          <p class="os" id="os-win">Windows, in PowerShell</p>
-          <div class="cmd">
-            <code>irm https://<wbr>raw.githubusercontent.com/<wbr>hkfe/<wbr>h7/<wbr>master/<wbr>packaging/<wbr>install/<wbr>install.ps1 | iex</code>
-            <button type="button" class="copy button" data-copy="irm https://raw.githubusercontent.com/hkfe/h7/master/packaging/install/install.ps1 | iex" aria-label="Copy the Windows install command" hidden>Copy</button>
-          </div>
-        </div>
+      <h2 id="install-title" class="sr-only">Install</h2>
+      <div class="cmd">
+        <code><span class="prompt" aria-hidden="true">$ </span>curl -fsSL https://h7.dev/install.sh | sh</code>
+        <button type="button" class="copy button" data-copy="curl -fsSL https://h7.dev/install.sh | sh" aria-label="Copy the install command for Linux and macOS" hidden>Copy</button>
       </div>
-      <p class="note">Needs Claude Code installed and signed in, and Python 3.9 or newer. The script asks for a channel
-        (stable, nightly or a build from source), refuses an archive that does not match <code>SHA256SUMS</code>,
-        and installs into <code>~/.h7</code>. <a href="https://github.com/hkfe/h7/tree/staging/packaging/install">Read the scripts</a>,
-        or use <a href="https://github.com/hkfe/h7/blob/staging/docs/packages.md">Homebrew, Scoop, a .deb or Docker</a>.</p>
+      <p class="note">On Windows, in PowerShell: <code>irm https://h7.dev/install.ps1 | iex</code>.
+        Needs Claude Code, signed in, and Python 3.9 or newer. <a href="/docs/guide/install">Other ways to install</a></p>
       <p class="status" role="status" aria-live="polite"></p>
     </div>
 
-    <p class="actions">
-      <a class="button primary" href="/docs/guide/install">Read the install guide</a>
-      <a class="button" href="/docs">All the docs</a>
-      <a class="button" href="https://github.com/hkfe/h7">Source on GitHub</a>
-    </p>
-
-    <figure class="shot scroll hero-shot">
-      <picture tabindex="0">
+    <figure class="shot hero-shot">
+      <picture>
+        <source media="(max-width: 719px)" srcset="/img/landing/chat-phone.webp" type="image/webp" width="456" height="936">
+        <source media="(max-width: 719px)" srcset="/img/landing/chat-phone.png" width="456" height="936">
         <source srcset="/img/landing/chat.webp" type="image/webp">
-        <img src="/img/landing/chat.png" width="1284" height="744" fetchpriority="high"
-          alt="A turn in H7. Claude searches for payload.exp, reads src/auth/token.ts, explains that the expiry check uses greater-than, edits it to greater-or-equal with a red and green diff, adds a test, and runs bun test test/auth: 14 tests pass. At the bottom, the bordered input and a status line with accept edits, opus 5.5, 25% context and $0.38.">
+        <img src="/img/landing/chat.png" width="1176" height="822" fetchpriority="high"
+          alt="The H7 window after one turn. The top bar shows h7.dev, the chat's title, Refuse tokens at their exp second, and the git branch fix/token-expiry. Below it, the request: tokens that expire at exactly exp are still accepted, fix it and add a test. Claude searches for payload.exp, reads src/auth/token.ts, edits the check from greater-than to greater-or-equal with a red and green diff, adds a test, and runs bun test test/auth: 14 tests pass. At the bottom, the bordered input and a status line with accept edits, opus 5.5, 25% context and $0.38.">
       </picture>
-      <figcaption>One turn, start to end: each tool call is one line with what came of it on the right, and every edit shows its diff.
+      <figcaption>The whole window after one turn: the chat&rsquo;s title and git branch at the top, your message,
+        each tool call on one line with its result on the right, and every edit&rsquo;s diff.
         The status line keeps the permission mode, the model, the context used and the cost in view.</figcaption>
     </figure>
   </section>
@@ -83,35 +66,34 @@
       <div class="span-8 prose">
         <p>Underneath, H7 starts the <code>claude</code> CLI you have installed and signed in. Your settings,
           <code>CLAUDE.md</code>, MCP servers, slash commands and skills apply as they are.</p>
-        <p>It keeps no copy of your chats. It lists Claude Code's own sessions, so <code>h7 --resume</code> opens
-          any Claude Code chat, and Claude Code's <code>/resume</code> sees H7's. There is nothing to migrate,
+        <p>It keeps no copy of your chats. It lists Claude Code&rsquo;s own sessions, so <code>h7 --resume</code> opens
+          any Claude Code chat, and Claude Code&rsquo;s <code>/resume</code> sees H7&rsquo;s. There is nothing to migrate,
           and nothing to undo if you stop using it.</p>
-<pre><code>h7                 a new chat in this folder
-h7 --resume        pick an earlier chat, Claude Code's or H7's
-h7 update          update to the latest release
-h7 stop            stop the server</code></pre>
+        <dl class="commands">
+          <div><dt><code>h7</code></dt><dd>a new chat in this folder</dd></div>
+          <div><dt><code>h7 --resume</code></dt><dd>pick an earlier chat, Claude Code&rsquo;s or H7&rsquo;s</dd></div>
+          <div><dt><code>h7 update</code></dt><dd>update to the latest release</dd></div>
+          <div><dt><code>h7 stop</code></dt><dd>stop the server</dd></div>
+        </dl>
       </div>
     </div>
   </section>
 
   <section class="point wrap" aria-labelledby="p-approvals">
-    <div class="grid">
-      <div class="span-4">
-        <p class="label">approvals</p>
-        <h2 id="p-approvals">Approvals show the real command</h2>
-      </div>
-      <div class="span-8 prose">
-        <p>When Claude, or one of its subagents, asks to run a tool, the input box turns into the question.
-          The box names the tool and who is asking, then shows the command it will run and what it says the command is for.</p>
-        <p>Press a number to answer. <kbd>1</kbd> or <kbd>y</kbd> allows it once. The last answer, or
-          <kbd>n</kbd>, or <kbd>Esc</kbd>, says no and stops the turn so you can say what to do instead.
-          <kbd>e</kbd> lets you edit the input before it runs.</p>
-      </div>
+    <div class="prose">
+      <p class="label">approvals</p>
+      <h2 id="p-approvals">Approvals show the real command</h2>
+      <p>When Claude, or one of its subagents, asks to run a tool, the input box turns into the question:
+        which tool, who is asking, the command it will run and what it says the command is for.
+        <kbd>1</kbd> or <kbd>y</kbd> allows it once; <kbd>n</kbd> or <kbd>Esc</kbd> says no and stops the turn,
+        so you can say what to do instead; <kbd>e</kbd> lets you edit the input before it runs.</p>
     </div>
-    <figure class="shot scroll">
-      <picture tabindex="0">
+    <figure class="shot">
+      <picture>
+        <source media="(max-width: 719px)" srcset="/img/landing/approval-phone.webp" type="image/webp" width="456" height="506">
+        <source media="(max-width: 719px)" srcset="/img/landing/approval-phone.png" width="456" height="506">
         <source srcset="/img/landing/approval.webp" type="image/webp">
-        <img src="/img/landing/approval.png" width="1284" height="478" loading="lazy"
+        <img src="/img/landing/approval.png" width="1176" height="487" loading="lazy"
           alt="Claude has split a task across three agents. Agent 2, auditing session expiry, asks to run bun test test/sessions. An ember box titled Bash command takes the input's place, shows the command and its description, and lists five answers, from Yes to No, and tell it what to do differently. The status line counts 1 running and 1 waiting.">
       </picture>
       <figcaption>Agent 2 of three wants to run <code>bun test test/sessions</code>. Answers 2 to 4 stop asking for
@@ -120,21 +102,26 @@ h7 stop            stop the server</code></pre>
   </section>
 
   <section class="point wrap" aria-labelledby="p-server">
-    <div class="grid">
-      <div class="span-4">
-        <p class="label">h7-server</p>
-        <h2 id="p-server">One server per machine, as many windows as you like</h2>
-      </div>
-      <div class="span-8 prose">
-        <p>The first <code>h7</code> starts <code>h7-server</code>, and it owns every chat on the machine. Close the
-          terminal in the middle of a turn and the turn keeps going. Open the chat again, from one window or several,
-          and it is live in all of them.</p>
-        <p><kbd>ctrl+b</kbd> lists every thread on the server: this window's, other windows', and the ones with no
-          window at all. Threads waiting on you come first, with what they ask, and each thread's subagents sit under it.
-          <kbd>Enter</kbd> opens a thread, or a subagent's transcript.</p>
-        <p>Windows ride out a server restart: they reconnect, start the server again if they need to, and reopen
-          their chats. The server runs until <code>h7 stop</code>.</p>
-      </div>
+    <p class="label">h7-server</p>
+    <h2 id="p-server">One server per machine, as many windows as you like</h2>
+    <figure class="shot threads-shot">
+      <picture>
+        <source media="(max-width: 719px)" srcset="/img/landing/threads-phone.webp" type="image/webp" width="456" height="145">
+        <source media="(max-width: 719px)" srcset="/img/landing/threads-phone.png" width="456" height="145">
+        <source srcset="/img/landing/threads.webp" type="image/webp">
+        <img src="/img/landing/threads.png" width="1176" height="145" loading="lazy"
+          alt="The threads list. The chat Refuse tokens at their exp second is marked here and asks to run Bash bun test test/sessions. Under it, its subagents: audit session expiry asks for the same command, audit webhook signatures is reading src/webhooks/verify.ts, and 1 done.">
+      </picture>
+      <figcaption><kbd>ctrl+b</kbd> in the middle of the approval above: the chat and the agent asking come first,
+        with what they ask; the agents sit under their chat.</figcaption>
+    </figure>
+    <div class="grid server-text">
+      <p class="span-6">The first <code>h7</code> starts <code>h7-server</code>, and it owns every chat on the machine.
+        Close the terminal in the middle of a turn and the turn keeps going. Open the chat again, from one window
+        or several, and it is live in all of them.</p>
+      <p class="span-6"><kbd>ctrl+b</kbd> lists every thread on the server, open in a window or not. Threads waiting
+        on you come first. <kbd>Enter</kbd> opens a thread, or a subagent&rsquo;s transcript. The server runs until
+        <code>h7 stop</code>.</p>
     </div>
   </section>
 
@@ -166,7 +153,11 @@ h7 stop            stop the server</code></pre>
     return
   end
   shown[id] = name
-  ctx.status(if name ~= "" then { { text = name, fg = "t2" } } else "", nil, { slot = "top" })
+  ctx.status(
+    if name ~= "" then { { text = name, fg = "t2" } } else "",
+    nil,
+    { slot = "top" }
+  )
 end
 
 for _, kind in { "opened", "turn_ended" } do
@@ -175,28 +166,25 @@ for _, kind in { "opened", "turn_ended" } do
   end)
 end</code></pre>
         <figcaption>The end of <code>git/init.luau</code>, the plugin that puts the branch at the top right: when a chat
-          opens or a turn ends, it reads <code>.git/HEAD</code> and sets the status slot. The whole file is 88 lines.</figcaption>
+          opens or a turn ends, it reads <code>.git/HEAD</code> and sets the top status slot. The whole file is 88 lines;
+          here the <code>ctx.status</code> call is split over five lines to fit.</figcaption>
       </figure>
     </div>
   </section>
 
   <section class="point wrap" aria-labelledby="p-next">
-    <div class="grid">
-      <div class="span-4">
-        <p class="label">preview</p>
-        <h2 id="p-next">Preview software, said plainly</h2>
-      </div>
-      <div class="span-8 prose">
-        <p>H7 is preview software. Expect changes, including to the plugin API. <code>h7 update</code> fetches the newest
-          release and checks it against <code>SHA256SUMS</code>; <code>h7 update --rollback</code> goes back one version. A local web client is being built
-          in the open, in <a href="https://github.com/hkfe/h7/pull/749">pull request #749</a>.</p>
-        <ul class="next">
-          <li><a href="/docs/guide/install">Install</a> <span>every way to get H7, and how to remove it</span></li>
-          <li><a href="/docs/guide/first-thread">Your first thread</a> <span>start a chat, answer approvals, come back later</span></li>
-          <li><a href="/docs/guide/keys">Keys</a> <span>everything you can press</span></li>
-          <li><a href="https://github.com/hkfe/h7/blob/staging/CHANGELOG.md">Changelog</a> <span>what changed in each release</span></li>
-        </ul>
-      </div>
+    <div class="prose">
+      <p class="label">preview</p>
+      <h2 id="p-next">Preview software, said plainly</h2>
+      <p>H7 is preview software. Expect changes, including to the plugin API. <code>h7 update</code> fetches the newest
+        release and checks it against <code>SHA256SUMS</code>; <code>h7 update --rollback</code> goes back one version. A local web client is being built
+        in the open, in <a href="https://github.com/hkfe/h7/pull/749">pull request #749</a>.</p>
+      <ul class="next">
+        <li><a href="/docs/guide/install">Install</a> <span>every way to get H7, and how to remove it</span></li>
+        <li><a href="/docs/guide/first-thread">Your first thread</a> <span>start a chat, answer approvals, come back later</span></li>
+        <li><a href="/docs/guide/keys">Keys</a> <span>everything you can press</span></li>
+        <li><a href="https://github.com/hkfe/h7/blob/staging/CHANGELOG.md">Changelog</a> <span>what changed in each release</span></li>
+      </ul>
     </div>
   </section>
 </main>

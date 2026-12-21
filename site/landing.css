@@ -1,11 +1,11 @@
-/* h7.dev's landing page: the headline and install commands, the first
+/* h7.dev's landing page: the headline, one install command, the first
    frame, then one section per idea. Owned by the landing lane
    (docs/design/site.md); the tokens and the shared parts are in style.css.
    Only the steps from style.css: no other sizes, colours or spaces. */
 
 /* --- The top: what H7 is, how to get it --------------------------------- */
 
-.hero { padding-top: var(--s9); }
+.hero { padding-top: var(--s8); }
 .hero h1 {
   margin-top: var(--s3);
   max-width: 15em;
@@ -14,22 +14,17 @@
 }
 .hero .lede { margin-top: var(--s5); }
 
-.install { margin-top: var(--s7); }
-.install h2 { margin-bottom: var(--s4); font-weight: 400; letter-spacing: 0.02em; }
-.install .grid { row-gap: var(--s4); }
-.install .os { font-size: var(--fs-sm); color: var(--t2); margin-bottom: var(--s2); }
-/* The full URL is long: on a phone it wraps after a slash (<wbr>) rather than hide. */
-.install .cmd { align-items: center; }
-.install .cmd code { white-space: pre-wrap; overflow-wrap: break-word; overflow-x: visible; }
+/* One short command, the Windows line under it, then the frame. */
+.install { margin-top: var(--s6); max-width: var(--measure); }
+.install .cmd { display: inline-flex; max-width: 100%; }
+.install .cmd code { white-space: pre; }
 .install .copy { flex: none; padding: var(--s1) var(--s3); line-height: var(--lh-body); }
 .install .copy[hidden] { display: none; }
-.install .note { margin-top: var(--s4); max-width: var(--measure); font-size: var(--fs-sm); color: var(--t2); }
+.install .note { margin-top: var(--s3); font-size: var(--fs-sm); color: var(--t2); }
 .install .note a { color: var(--t1); }
-.install .status { min-height: 1.6em; margin-top: var(--s2); font-size: var(--fs-sm); color: var(--t1); }
+.install .status { min-height: 1.6em; margin-top: var(--s1); font-size: var(--fs-sm); color: var(--t1); }
 
-.actions { display: flex; flex-wrap: wrap; gap: var(--s3); margin-top: var(--s5); }
-
-.hero-shot { margin-top: var(--s8); }
+.hero-shot { margin-top: var(--s6); }
 
 /* --- One idea per section ------------------------------------------------ */
 
@@ -42,7 +37,18 @@
 .point .prose > .label + h2 { margin-top: var(--s2); }
 .point .prose > h2 + p { margin-top: var(--s4); }
 .point pre { margin-top: var(--s5); }
-.point > .shot { margin-top: var(--s7); }
+.point > .shot { margin-top: var(--s6); }
+.point > .label + h2 { margin-top: var(--s2); }
+
+/* Commands and what they do: two columns, or stacked on a phone. */
+.commands { margin-top: var(--s5) !important; border-top: 1px solid var(--hair); font-size: var(--fs-sm); }
+.commands > div { display: grid; grid-template-columns: 10em minmax(0, 1fr); gap: var(--s4); padding: var(--s2) 0; border-bottom: 1px solid var(--hair); }
+.commands dt code { color: var(--t0); white-space: nowrap; }
+.commands dd { margin: 0; color: var(--t1); }
+
+/* The server: the threads frame between the heading and two short columns. */
+.server-text { margin-top: var(--s5); }
+.server-text p { max-width: var(--measure); }
 
 .code-figure { margin: 0; min-width: 0; }
 .code-figure pre { margin-top: 0; }
@@ -54,11 +60,15 @@
 .next span { color: var(--t2); font-size: var(--fs-sm); }
 
 @media (max-width: 719px) {
-  .install .cmd { align-items: flex-start; }
-  .hero { padding-top: var(--s8); }
+  .hero { padding-top: var(--s7); }
   .point { margin-top: var(--s8); }
-  .hero-shot { margin-top: var(--s7); }
-  .point > .shot { margin-top: var(--s6); }
+  .point > .shot { margin-top: var(--s5); }
+  .server-text { row-gap: var(--s4); }
+  .commands > div { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  /* The command wraps at its spaces rather than scroll. */
+  .install .cmd { display: flex; align-items: flex-start; }
+  .install .cmd code { white-space: pre-wrap; }
+  .install .cmd .prompt { display: none; }
 }
 
 /* Inline commands and paths stay on one line; they are short. */

@@ -122,12 +122,16 @@ section backgrounds, no gradients, no glows, no shadows.
   the first one on a page, and alt text that says what happens in the
   frame, not "screenshot of H7".
 - A `figcaption` in `--t2` says what to notice, in one sentence.
-- On phones a 128-column frame is too small to read at the screen width:
-  wrap it in `.shot.scroll` (with `tabindex="0"` on the `picture`) so it
-  stays 640px and scrolls sideways, or crop to the part that matters.
+- On phones a 128-column frame is too small to read at the screen width.
+  Draw the same moment again at about 48 columns and serve it with
+  `<source media="(max-width: 719px)">` (with its own `width` and
+  `height`), so the frame fits the screen and nothing scrolls sideways.
 - New frames: headless only (`render-readme-images.tsx`, which needs a
   cargo build of h7-server and fake-claude). Do not recapture from a real
-  desktop.
+  desktop. Never show the test harness's "Fake answer" title: a
+  `fake-claude.control.json` with `{"complete": "..."}` in the project
+  folder names the chat. The landing's frames in `site/img/landing` are
+  that world at 128x42 and 48x48 cells, drawn to PNG with `h7-snap render`.
 
 ### Voice
 
