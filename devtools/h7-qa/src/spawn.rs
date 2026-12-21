@@ -240,6 +240,10 @@ impl Sandbox {
         let setup = setup_of(&root.path)?;
         let io = |e: std::io::Error| e.to_string();
         fs::create_dir_all(&setup.claude_dir).map_err(io)?;
+        // Codex wants its CODEX_HOME to exist, as the server tests make it.
+        if let Some((_, codex_home)) = setup.env.iter().find(|(k, _)| k == "CODEX_HOME") {
+            fs::create_dir_all(codex_home).map_err(io)?;
+        }
         let home = transport::canonical_home(&setup.home).map_err(io)?;
         let mut setup = setup;
         for (key, value) in &mut setup.env {
