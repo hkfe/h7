@@ -212,6 +212,17 @@ class SemverTest(Base):
         self.head.write("hello/CHANGELOG.md", GOOD_CHANGELOG.format(version="1.0.0"))
         self.assertEqual(self.problems("hello"), ["hello: changelog: CHANGELOG.md has no entry for 1.0.1"])
 
+    def test_the_changelog_must_be_inside_the_plugin_folder(self):
+        self.head.good("other")
+        self.head.good("hello")
+        manifest = (self.head.root / "plugins/hello/plugin.toml").read_text(encoding="utf-8")
+        self.head.write("hello/plugin.toml", 'changelog = "../other/CHANGELOG.md"\n' + manifest)
+        (self.head.root / "plugins/hello/CHANGELOG.md").unlink()
+        self.assertEqual(
+            self.problems("hello"),
+            ["hello: changelog: ../other/CHANGELOG.md is outside the plugin folder"],
+        )
+
     def test_a_service_change_needs_a_minor_bump(self):
         self.base.good("hello", "1.0.0")
         self.head.good("hello", "1.0.1", 'net = { version = "^2.0", hosts = ["api.github.com"] }')
@@ -243,16 +254,34 @@ class SemverTest(Base):
         self.head.good("hello", "0.4.0", 'exec = { version = "^2.0", programs = ["gh"] }')
         self.assertEqual(self.problems("hello"), [])
 
-    def test_powerful_comes_from_apis_when_present(self):
-        svc = self.head.root / "apis" / "net"
-        svc.mkdir(parents=True)
-        (svc / "service.toml").write_text('key = "net"\nsensitivity = "powerful"\n', encoding="utf-8")
+    @staticmethod
+    def api(tree, key, sensitivity):
+        svc = tree.root / "apis" / key
+        svc.mkdir(parents=True, exist_ok=True)
+        (svc / "service.toml").write_text(f'key = "{key}"\nsensitivity = "{sensitivity}"\n', encoding="utf-8")
+
+    def test_powerful_comes_from_the_base_apis_when_present(self):
+        self.api(self.base, "net", "powerful")
         self.base.good("hello", "1.0.0")
         self.head.good("hello", "1.1.0", 'net = { version = "^2.0", hosts = ["a.example"] }')
         self.assertEqual(
             self.problems("hello"),
             ["hello: semver: new powerful service net: 1.1.0 needs at least 2.0.0"],
         )
+
+    def test_a_change_cannot_lower_a_sensitivity_for_itself(self):
+        self.api(self.base, "exec", "powerful")
+        self.api(self.head, "exec", "normal")
+        self.base.good("hello", "1.2.0")
+        self.head.good("hello", "1.3.0", 'exec = { version = "^2.0", programs = ["gh"] }')
+        self.assertEqual(
+            self.problems("hello"),
+            ["hello: semver: new powerful service exec: 1.3.0 needs at least 2.0.0"],
+        )
+
+    def test_schema_1_and_2_powerful_names_stay_with_apis(self):
+        self.api(self.base, "exec", "powerful")
+        self.assertEqual(gates.powerful(self.base.root), {"exec", "run", "bypass", "guard"})
 
     def test_schema_1_and_2_permissions_count_as_services(self):
         self.base.write("old/plugin.toml", 'name = "old"\nversion = "0.1.0"\npermissions = ["run"]\nrun = ["git"]\n')

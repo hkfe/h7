@@ -54,18 +54,20 @@ jobs:
           python devtools/registry/gates.py changed --files "$RUNNER_TEMP/files" \
             --outputs "$GITHUB_OUTPUT" > "$RUNNER_TEMP/names"
           echo "Plugins to gate: $(tr '\n' ' ' < "$RUNNER_TEMP/names")"
-      # The base branch's plugins/: what the semver and review gates
-      # compare against.
-      - name: The base's plugins
+      # The base branch's plugins/ and apis/: what the semver and review
+      # gates compare against.
+      - name: The base's plugins and apis
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
           git fetch --no-tags --depth=1 origin "$BASE"
           mkdir -p "$RUNNER_TEMP/base"
-          if git cat-file -e "$BASE:plugins" 2>/dev/null; then
-            git archive "$BASE" plugins | tar -x -C "$RUNNER_TEMP/base"
-          fi
+          for dir in plugins apis; do
+            if git cat-file -e "$BASE:$dir" 2>/dev/null; then
+              git archive "$BASE" "$dir" | tar -x -C "$RUNNER_TEMP/base"
+            fi
+          done
       - name: Tests, docs, screenshots, semver, changelog, CODEOWNERS
         id: gates
         env:

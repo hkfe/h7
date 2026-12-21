@@ -10,8 +10,9 @@
         (for $GITHUB_OUTPUT): DIR holds the plugins/ to check.
     gates.py check --base DIR [--root DIR] [--outputs FILE] [--summary FILE] NAME...
         Run the gates below on each plugin. DIR is a copy of the base
-        branch's tree (at least its plugins/); a plugin missing there is a
-        first publish. Prints one line per problem and `ok NAME` for a clean
+        branch's tree (at least its plugins/, and its apis/ when it has
+        one: the powerful services come from there); a plugin missing there
+        is a first publish. Prints one line per problem and `ok NAME` for a clean
         plugin, and exits 1 on any problem. Writes `needs_review=true|false`
         to FILE (for $GITHUB_OUTPUT) and a Markdown table to --summary.
     gates.py approved --reviews FILE --head SHA [--root DIR]
@@ -80,10 +81,13 @@ SHOTS_MAX = 8 * MIB
 SHOT_SUFFIXES = (".png", ".gif")
 # Keys of a service table that are not scopes or parameters.
 NOT_PARAMS = {"version", "why", "scopes"}
+# The schema-1/2 permissions that grant a powerful service (run is Exec,
+# bypass is sessions.bypass, guard is Approvals). apis/ does not name them,
+# so they always count.
+POWERFUL_V1 = {"run", "bypass", "guard"}
 # The powerful services (spec 4.5) when apis/ does not say: the schema-3
-# keys, and the schema-1/2 permissions that grant the same (run is Exec,
-# bypass is sessions.bypass, guard is Approvals).
-POWERFUL = {"exec", "agents", "approvals", "history", "model", "tools", "run", "bypass", "guard"}
+# keys and POWERFUL_V1.
+POWERFUL = {"exec", "agents", "approvals", "history", "model", "tools"} | POWERFUL_V1
 
 
 @dataclass
@@ -158,11 +162,12 @@ def agent_tools(manifest: dict) -> dict[str, list[str]]:
 
 def powerful(root: Path) -> set[str]:
     """The powerful services: from apis/<svc>/service.toml when there is an
-    apis/ folder, else POWERFUL."""
+    apis/ folder, else POWERFUL. `root` is the base tree, so a change cannot
+    lower a service's sensitivity and gate itself with it."""
     apis = root / "apis"
     if not apis.is_dir():
         return set(POWERFUL)
-    found = set()
+    found = set(POWERFUL_V1)
     for path in apis.glob("*/service.toml"):
         data = tomllib.loads(path.read_text(encoding="utf-8"))
         if data.get("sensitivity") == "powerful":
@@ -264,6 +269,8 @@ def semver_problems(manifest: dict, before: dict | None, strong: set[str]) -> li
 def changelog_problems(folder: Path, manifest: dict) -> list[str]:
     rel = core.changelog_path(manifest.get("changelog"))
     path = folder / rel
+    if not path.resolve().is_relative_to(folder.resolve()):
+        return [f"changelog: {rel} is outside the plugin folder"]
     version = str(manifest.get("version", ""))
     if not path.is_file():
         return [f"changelog: no {rel}"]
@@ -328,7 +335,7 @@ def gate(name: str, root: Path, base: Path) -> Result:
         problems.append("tests: no tests/*.spec.luau")
     problems += readme_problems(folder, manifest)
     problems += screenshot_problems(folder, "ui" in services(manifest))
-    problems += semver_problems(manifest, before, powerful(root))
+    problems += semver_problems(manifest, before, powerful(base))
     problems += changelog_problems(folder, manifest)
     problems += codeowners_problems(root, name)
     result.problems = [f"{name}: {p}" for p in problems]
