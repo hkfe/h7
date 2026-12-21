@@ -1,87 +1,192 @@
 <!DOCTYPE html>
-<html lang="en" class="nojs">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>H7: a full-screen terminal app for Claude Code</title>
-<meta name="description" content="H7 is a full-screen terminal app for Claude Code. It runs the real claude CLI behind one server per machine, so chats outlive windows, subagents can be watched, and Luau plugins change what you see.">
+<meta name="description" content="H7 is a full-screen terminal app for Claude Code. It runs the claude CLI you already have behind one server per machine: chats outlive the window, every thread is in one list, approvals show the real command, and plugins are Luau files you can read.">
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#0c0c0c">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="/style.css">
-<script src="/site.js" defer></script>
+<link rel="apple-touch-icon" href="/img/apple-touch-icon.png">
+<link rel="stylesheet" href="/style.css?v=dd1853897a">
+<link rel="stylesheet" href="/landing.css?v=28981ae4f3">
+<script src="/site.js?v=2fc687fcd6" defer></script>
 </head>
 <body>
-<main>
-  <h1 class="sr-only">H7, a full-screen terminal app for Claude Code</h1>
+<!-- site-header -->
+<a class="skip" href="#content">Skip to the content</a>
+<header class="site-header">
+<div class="wrap site-header-row">
+<a class="brand" href="/" aria-label="H7, home"><img src="/img/h7-mark.svg" alt="" width="34" height="22"></a>
+<nav aria-label="Site"><a href="/docs">Docs</a><a href="/docs/guide/install">Install</a><a href="https://github.com/hkfe/h7/blob/staging/CHANGELOG.md" class="wide">Changelog</a><a href="https://github.com/hkfe/h7">GitHub</a></nav>
+</div>
+</header>
+<!-- /site-header -->
+<main id="content">
 
-  <section class="window" aria-label="An H7 session">
-    <div class="term" role="img" aria-label="An H7 window in a terminal, playing a session with Claude Code" aria-describedby="session">
-      <pre id="screen" aria-hidden="true"></pre>
-    </div>
-    <div id="session" class="session-text">
-      <p>In the H7 window, the user types into the bordered input at the bottom: tokens that expire at exactly exp are still accepted, fix it and add a test.
-        Claude searches for payload.exp, reads src/auth/token.ts, and explains that the check uses greater-than.
-        Each tool call is one line with a coloured dot, the file, and on the right what came of it: 1 file, 14 lines.
-        It edits token.ts to compare with greater-or-equal and adds a test; each edit shows a small red and green diff.
-        To run bun test test/auth it asks first: an ember box takes the input's place, titled Bash command, with the options Yes, Yes and don't ask again, and No. The options stay dim for a second, then the user answers Yes.
-        The tests run, their last lines scrolling under the tool line, and 14 pass. The line over the input says Worked for 0:27.
-        The user then asks to check billing, sessions and webhooks for the same bug, one agent each. Three Task lines spin, and the status line counts 3 agents, running.
-        Ctrl+B opens the agents dashboard: a meter, one row per agent with its state, what it does now, its tools, tokens and time, and the selected agent's transcript.
-        Back in the chat, the agents finish: only sessions had the bug, and it is fixed with a test.
-        The user selects a line with the mouse, and the status line shows the toast: Copied to the clipboard.
-        All along, the status line at the bottom shows the permission mode, accept edits, the model, opus 5.5, a context meter and the cost.</p>
-    </div>
-    <p class="caption"><span class="name">h7</span> A full-screen terminal app for Claude Code. <button id="replay" type="button" hidden>play again</button></p>
+  <section class="hero wrap" aria-labelledby="title">
+    <p class="label">Preview · MIT · Linux,&nbsp;macOS,&nbsp;Windows</p>
+    <h1 id="title">A full-screen terminal app for Claude Code.</h1>
+    <p class="lede">H7 runs the <code>claude</code> CLI you already have, behind one server per machine.
+      Chats keep going when you close the window, every thread is in one list,
+      and when Claude wants to run something you see the command first.</p>
+
+    <section class="install" aria-labelledby="install-title">
+      <h2 id="install-title" class="sr-only">Install</h2>
+      <div class="cmd">
+        <code><span class="prompt" aria-hidden="true">$ </span>curl -fsSL https://<wbr>raw.githubusercontent.com/<wbr>hkfe/<wbr>h7/<wbr>staging/<wbr>packaging/<wbr>install/<wbr><span class="nowrap">install.sh | sh</span></code>
+        <button type="button" class="copy button" data-copy="curl -fsSL https://raw.githubusercontent.com/hkfe/h7/staging/packaging/install/install.sh | sh" aria-label="Copy the install command for Linux and macOS" hidden>Copy</button>
+      </div>
+      <details class="windows">
+        <summary>On Windows, in PowerShell</summary>
+        <div class="cmd">
+          <code><span class="prompt" aria-hidden="true">&gt; </span>irm https://<wbr>raw.githubusercontent.com/<wbr>hkfe/<wbr>h7/<wbr>staging/<wbr>packaging/<wbr>install/<wbr><span class="nowrap">install.ps1 | iex</span></code>
+          <button type="button" class="copy button" data-copy="irm https://raw.githubusercontent.com/hkfe/h7/staging/packaging/install/install.ps1 | iex" aria-label="Copy the install command for Windows" hidden>Copy</button>
+        </div>
+      </details>
+      <p class="note">Needs Claude Code, signed in, and Python 3.9 or newer. <a href="/docs/guide/install">Other ways to install</a></p>
+      <p class="status" role="status" aria-live="polite"></p>
+    </section>
+
+    <figure class="shot hero-shot">
+      <picture>
+        <source media="(max-width: 719px)" srcset="/img/landing/chat-phone.webp" type="image/webp" width="474" height="385">
+        <source media="(max-width: 719px)" srcset="/img/landing/chat-phone.png" width="474" height="385">
+        <source srcset="/img/landing/chat.webp" type="image/webp">
+        <img src="/img/landing/chat.png" width="1176" height="822" fetchpriority="high"
+          alt="The H7 window after one turn. The top bar shows the h7.dev wordmark, the chat's title, Refuse tokens at exp, and the git branch fix/token-expiry. Below it, the request: tokens that expire at exactly exp are still accepted, fix it and add a test. Claude searches for payload.exp, reads src/auth/token.ts, edits the check from greater-than to greater-or-equal with a red and green diff, adds a test, and runs bun test test/auth: 14 tests pass. At the bottom, the bordered input and a status line with accept edits, opus 5.5, 25% context and $0.38.">
+      </picture>
+      <figcaption>After one turn: the chat&rsquo;s title and git branch at the top, your message,
+        and each tool call on one line with its result on the right.
+        <span class="wide-only">Every edit shows its diff, and the status line keeps the permission mode, the model, the context used and the cost in view.</span></figcaption>
+    </figure>
   </section>
 
-  <section class="install" aria-labelledby="install-title">
-    <h2 id="install-title" class="sr-only">Install</h2>
-    <div class="tabs" role="tablist" aria-label="Your system" hidden>
-      <button type="button" role="tab" id="tab-unix" aria-controls="cmd-unix" aria-selected="true">Linux, macOS</button>
-      <button type="button" role="tab" id="tab-win" aria-controls="cmd-win" aria-selected="false" tabindex="-1">Windows</button>
+  <section class="point wrap" aria-labelledby="p-claude">
+    <div class="grid">
+      <div class="span-4">
+        <p class="label">~/.claude</p>
+        <h2 id="p-claude">It runs the Claude Code you already have</h2>
+      </div>
+      <div class="span-8 prose">
+        <p>Underneath, H7 starts the <code>claude</code> CLI you have installed and signed in. Your settings,
+          <code>CLAUDE.md</code>, MCP servers, slash commands and skills apply. A folder that brings its own <code>.claude/settings.json</code>,
+          <code>.claude/settings.local.json</code> or <code>.mcp.json</code> gets only your user settings, and no MCP servers, until you trust it.</p>
+        <p>It keeps no copy of your chats, unless you let <code>/search</code> index them (<code>/search purge</code> deletes the index). It lists Claude Code&rsquo;s own sessions, so <code>h7 --resume</code> opens
+          any Claude Code chat, and Claude Code&rsquo;s <code>/resume</code> sees H7&rsquo;s. There is nothing to migrate,
+          and nothing to undo if you stop using it.</p>
+        <dl class="commands">
+          <div><dt><code>h7</code></dt><dd>a new chat in this folder</dd></div>
+          <div><dt><code>h7 --resume</code></dt><dd>pick an earlier chat, Claude Code&rsquo;s or H7&rsquo;s</dd></div>
+          <div><dt><code>h7 update</code></dt><dd>update to the latest version</dd></div>
+          <div><dt><code>h7 stop</code></dt><dd>stop the server</dd></div>
+        </dl>
+      </div>
     </div>
-    <div class="cmd" id="cmd-unix" role="tabpanel" aria-labelledby="tab-unix">
-      <code><span class="prompt" aria-hidden="true">$ </span>curl -fsSL https://h7.dev/install.sh | sh</code>
-      <button type="button" class="copy" data-copy="curl -fsSL https://h7.dev/install.sh | sh" aria-label="Copy the Linux and macOS install command">copy</button>
-    </div>
-    <div class="cmd" id="cmd-win" role="tabpanel" aria-labelledby="tab-win">
-      <code><span class="prompt" aria-hidden="true">PS&gt; </span>irm https://h7.dev/install.ps1 | iex</code>
-      <button type="button" class="copy" data-copy="irm https://h7.dev/install.ps1 | iex" aria-label="Copy the Windows install command">copy</button>
-    </div>
-    <p class="note">Asks for the latest release or a build from source, checks the download against <code>SHA256SUMS</code>,
-      and installs into <code>~/.h7</code>. Needs Python 3.9 or newer, and Claude Code signed in.
-      <a href="https://github.com/hkfe/h7/tree/staging/packaging/install">Read the scripts</a>.</p>
-    <p class="status" role="status" aria-live="polite"></p>
   </section>
 
-  <ul class="facts">
-    <li>
-      <h2>One server, many windows</h2>
-      <p>One <code>h7-server</code> per machine owns every chat. Close the terminal and the turn keeps going;
-        open the chat again, from as many windows as you like, and you see it live.</p>
-    </li>
-    <li>
-      <h2>Plugins in Luau</h2>
-      <p>The palette, the status line, the agents dashboard and the screensaver are Luau scripts the server runs.
-        Edit them, turn them off, or add more from the registry.</p>
-    </li>
-    <li>
-      <h2>Built on your own Claude Code</h2>
-      <p>H7 runs the real <code>claude</code> CLI underneath. Your settings, <code>CLAUDE.md</code>, MCP servers,
-        commands and skills apply, and your chats stay Claude Code's own.</p>
-    </li>
-  </ul>
+  <section class="point wrap" aria-labelledby="p-approvals">
+    <div class="prose">
+      <p class="label">approvals</p>
+      <h2 id="p-approvals">Approvals show the real command</h2>
+      <p>When Claude, or one of its subagents, asks to run a tool, the input box turns into the question:
+        which tool, who is asking, the command it will run and what it says the command is for.
+        <kbd>1</kbd> or <kbd>y</kbd> allows it once; <kbd>n</kbd> or <kbd>Esc</kbd> says no; when it is Claude&rsquo;s own request,
+        it also stops the turn, so you can say what to do instead; <kbd>e</kbd> lets you edit the input before it runs.</p>
+    </div>
+    <figure class="shot">
+      <picture>
+        <source media="(max-width: 719px)" srcset="/img/landing/approval-phone.webp" type="image/webp" width="564" height="271">
+        <source media="(max-width: 719px)" srcset="/img/landing/approval-phone.png" width="564" height="271">
+        <source srcset="/img/landing/approval.webp" type="image/webp">
+        <img src="/img/landing/approval.png" width="1176" height="480" loading="lazy"
+          alt="Claude has split a task across three agents. Agent 2, audit sessions, asks to run bun test. An ember box titled Bash command takes the input's place, shows the command and its description, and lists five answers: Yes; Yes, and don't ask again for bun test this session, in this folder, or everywhere; and No, and tell it what to do differently. The status line counts 1 running and 1 waiting.">
+      </picture>
+      <figcaption><span class="wide-only">Agent 2 of 3 wants to run <code>bun test</code>.</span> Answers 2 to 4 stop asking for
+        <code>bun test</code> for this session, in this folder, or everywhere.</figcaption>
+    </figure>
+  </section>
+
+  <section class="point wrap" aria-labelledby="p-server">
+    <div class="prose">
+      <p class="label">h7-server</p>
+      <h2 id="p-server">One server per machine</h2>
+      <p>Close the terminal in the middle of a turn and the turn keeps going. The first <code>h7</code>
+        starts <code>h7-server</code>, and it owns every chat on the machine until <code>h7 stop</code>. Open the chat
+        again, from one window or several, and it is live in all of them. <kbd>Enter</kbd> in the threads list opens
+        a thread, or a subagent&rsquo;s transcript.</p>
+    </div>
+    <figure class="shot threads-shot">
+      <picture>
+        <source media="(max-width: 719px)" srcset="/img/landing/threads-phone.png" width="474" height="138">
+        <img src="/img/landing/threads.png" width="1176" height="138" loading="lazy"
+          alt="The threads list. The chat Refuse tokens at exp is marked here and asks to run Bash bun test. Under it, its subagents: audit sessions asks for the same command, audit webhooks is reading src/webhooks.ts, and 1 done.">
+      </picture>
+      <figcaption><kbd>ctrl+b</kbd> in the middle of the approval above: this window&rsquo;s chat is first,
+        its agents under it, each with what it asks or is doing.</figcaption>
+    </figure>
+  </section>
+
+  <section class="point wrap" aria-labelledby="p-plugins">
+    <div class="grid">
+      <div class="span-5 prose">
+        <p class="label">~/.h7/scripts</p>
+        <h2 id="p-plugins">Plugins are Luau files you can read</h2>
+        <p>Plugins draw the right side of the status line, the threads list, the git branch at the top right
+          and the screensaver, and set the theme. They ship inside <code>h7-server</code>, which copies them to <code>~/.h7/scripts</code> on first run,
+          one folder each, for you to edit or delete. The server reloads a file when it changes; a script error shows
+          in the chat and never stops H7.</p>
+        <p>More are in the registry (<code>h7 plugin search</code>). A plugin that wants to run programs, ask a model
+          or start sessions says so, and H7 asks you once.</p>
+        <p><a href="/docs/guide/plugins">The plugins guide</a></p>
+      </div>
+      <figure class="span-7 code-figure">
+<pre tabindex="0" aria-label="branch() from git/init.luau"><code>local function branch(folder: string): string?
+  local dir: string? = folder
+  for _ = 1, 64 do
+    if not dir then
+      return nil
+    end
+    local git = h7.fs.join(dir, ".git")
+    local head = h7.fs.read(h7.fs.join(git, "HEAD"))
+    if head then
+      return from_head(head)
+    end
+    -- (worktree case: 9 lines)
+    dir = h7.fs.parent(dir)
+  end
+  return nil
+end</code></pre>
+        <figcaption><code>branch()</code> from <code>git/init.luau</code>, the plugin that puts the branch at the top right.
+          It walks up from the chat&rsquo;s folder to the nearest <code>.git</code> and reads <code>HEAD</code>; the rest of
+          the file sets the top status slot when a chat opens or a turn ends. The worktree case is left out here.
+          <a href="https://github.com/hkfe/h7/blob/staging/plugin-registry/git/init.luau">All 88 lines</a></figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section class="point wrap" aria-labelledby="p-next">
+    <div class="prose">
+      <p class="label">h7.dev/docs</p>
+      <h2 id="p-next">Read next</h2>
+      <ul class="next">
+        <li><a href="/docs/guide/install">Install</a> <span>every way to get H7, and how to remove it</span></li>
+        <li><a href="/docs/guide/first-thread">Your first thread</a> <span>start a chat, answer approvals, come back later</span></li>
+        <li><a href="/docs/guide/keys">Keys</a> <span>the keys of the input and the chat</span></li>
+        <li><a href="https://github.com/hkfe/h7/blob/staging/CHANGELOG.md">Changelog</a> <span>what changed in each release</span></li>
+      </ul>
+    </div>
+  </section>
 </main>
 
-<footer>
-  <nav aria-label="Links">
-    <a href="https://github.com/hkfe/h7">GitHub</a>
-    <a href="https://github.com/hkfe/h7/releases/latest">Latest release</a>
-    <a href="/docs">Docs</a>
-    <a href="https://github.com/hkfe/h7/blob/staging/CHANGELOG.md">Changelog</a>
-  </nav>
-  <p>Preview software, MIT licensed. Expect changes, including to the plugin API.</p>
+<!-- site-footer -->
+<footer class="site-footer">
+<div class="wrap site-footer-row">
+<nav aria-label="Footer"><a href="/docs">Docs</a><a href="https://github.com/hkfe/h7/releases/latest">Latest release</a><a href="https://github.com/hkfe/h7/blob/staging/CHANGELOG.md">Changelog</a><a href="https://github.com/hkfe/h7">GitHub</a><a href="https://github.com/hkfe/h7/blob/staging/LICENSE">MIT license</a></nav>
+<p>H7 is preview software. Expect changes, including to the plugin API.</p>
+</div>
 </footer>
+<!-- /site-footer -->
 </body>
 </html>
