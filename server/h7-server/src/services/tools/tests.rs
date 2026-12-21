@@ -107,11 +107,18 @@ fn finish(lua: &Lua, tasks: &TasksService, clock: &FakeClock, pending: &PendingC
 
 fn call(vm: &Vm, tool: &str, input: Json) -> CallOutput {
     let route = vm.tools.route(&format!("demo_{tool}")).unwrap();
+    let left = Duration::from_millis(route.timeout_ms);
+    call_by(vm, route, input, left)
+}
+
+/// A call whose budget has `left` of it remaining as it starts.
+fn call_by(vm: &Vm, route: Route, input: Json, left: Duration) -> CallOutput {
     let call = Call {
         plugin: route.plugin,
         tool: route.tool,
         input,
         timeout_ms: route.timeout_ms,
+        deadline: Instant::now() + left,
         cx: cx(),
     };
     let pending = vm.tools.start_call(&vm.lua, &call).unwrap();
@@ -333,6 +340,40 @@ end
         error_of(call(&vm, "long", json!({"ms": 121_000}))),
         "demo: the tool long did not answer within 120 s"
     );
+}
+
+#[test]
+fn the_handler_gets_only_what_is_left_of_the_budget() {
+    let vm = vm(vec![tool("slow", None)]);
+    run(
+        &vm.lua,
+        r#"
+Tools:Register{Name = "slow", Input = {type = "object"}, Handler = function(input)
+  out.ran = true
+  Tasks:Sleep(input.ms):Await()
+  return {Text = "woke"}
+end}
+"#,
+    );
+    let route = || vm.tools.route("demo_slow").unwrap();
+    // Load and queue time took 25 s of the 30: a 10 s sleep is too long.
+    assert_eq!(
+        error_of(call_by(
+            &vm,
+            route(),
+            json!({"ms": 10_000}),
+            Duration::from_secs(5)
+        )),
+        "demo: the tool slow did not answer within 30 s"
+    );
+    run(&vm.lua, "out.ran = nil");
+    // Past the deadline before it starts: the handler never runs.
+    assert_eq!(
+        error_of(call_by(&vm, route(), json!({"ms": 1}), Duration::ZERO)),
+        "demo: the tool slow did not answer within 30 s"
+    );
+    let ran: Option<bool> = vm.lua.load("return out.ran").eval().unwrap();
+    assert_eq!(ran, None);
 }
 
 #[test]
@@ -624,6 +665,56 @@ fn a_call_answers_by_its_deadline_when_the_vm_never_pumps() {
     assert!(
         (u128::from(10 + ANSWER_SLACK_MS)..5_000).contains(&waited),
         "waited {waited} ms"
+    );
+}
+
+/// A runtime whose plugin takes `delay` to load.
+struct SlowLoad {
+    vm: OneVm,
+    delay: Duration,
+}
+
+impl Runtime for SlowLoad {
+    fn load(&self, plugin: &str, trigger: &str) -> Result<(), String> {
+        thread::sleep(self.delay);
+        self.vm.load(plugin, trigger)
+    }
+
+    fn call(&self, call: Call) -> mpsc::Receiver<CallOutput> {
+        self.vm.call(call)
+    }
+}
+
+#[test]
+fn loading_counts_against_the_budget() {
+    let tools = Arc::new(ToolsService::new());
+    tools
+        .declare("git", vec![tool("status", Some(10))])
+        .unwrap();
+    let (triggers, _loads) = mpsc::channel();
+    let vm = OneVm::start(
+        Arc::clone(&tools),
+        r#"Tools:Register{Name = "status", Input = {type = "object"}, Handler = function()
+  return {Text = "ran"}
+end}"#,
+        triggers,
+    );
+    let runtime = SlowLoad {
+        vm,
+        delay: Duration::from_millis(50),
+    };
+    let host = ThreadTools::new(Arc::clone(&tools), runtime, "t7", Box::new(|_: &str| true));
+    let started = Instant::now();
+    let output = host.call("git_status", json!({})).unwrap();
+    assert_eq!(
+        output,
+        CallOutput::Error("git: the tool status did not answer within 1 s".into()),
+        "the load used the whole budget, so the handler never ran"
+    );
+    let waited = started.elapsed().as_millis();
+    assert!(
+        waited < u128::from(50 + ANSWER_SLACK_MS),
+        "the VM answered at once, not the hub's wait: {waited} ms"
     );
 }
 

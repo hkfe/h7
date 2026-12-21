@@ -11,9 +11,13 @@
 //! - **Budget.** A handler runs as a task of the plugin's VM, so it may
 //!   `Await`. It answers within its tool's `timeout_ms`
 //!   ([`DEFAULT_TIMEOUT_MS`], at most [`MAX_TIMEOUT_MS`]), or the call
-//!   fails. The per-slice budget is the VM runtime's (M3.1). The
-//!   connection waits at most `timeout_ms` plus [`ANSWER_SLACK_MS`] from
-//!   when the call arrives, so a VM that stops pumping cannot hang it.
+//!   fails. The per-slice budget is the VM runtime's (M3.1). The budget
+//!   starts when the call arrives, so loading the plugin and waiting in
+//!   the VM's queue count: the handler's wall is what is left of it
+//!   ([`Call::deadline`]). The connection waits until the deadline plus
+//!   [`ANSWER_SLACK_MS`], so a VM that stops pumping cannot hang it, and
+//!   a handler is never still running after the agent was told it timed
+//!   out.
 //! - **Output.** At most [`MAX_OUTPUT`] bytes of text, cut with a note. A
 //!   handler that fails is an `isError` result with the plugin's problem
 //!   text, never a trace.
@@ -95,7 +99,12 @@ pub struct Call {
     pub tool: String,
     /// A JSON object.
     pub input: Json,
+    /// The tool's budget, for the timeout message.
     pub timeout_ms: u64,
+    /// When the budget ends: the call's arrival plus `timeout_ms`. The
+    /// handler's wall is what is left at its start; past it, it never
+    /// starts.
+    pub deadline: Instant,
     pub cx: CallContext,
 }
 
@@ -106,7 +115,10 @@ pub trait Runtime: Send + Sync {
     fn load(&self, plugin: &str, trigger: &str) -> Result<(), String>;
     /// Queues `call` for its plugin's VM ([`ToolsService::start_call`],
     /// then pumps); the answer comes on the receiver. The caller stops
-    /// waiting after `timeout_ms` plus [`ANSWER_SLACK_MS`].
+    /// waiting at `call.deadline` plus [`ANSWER_SLACK_MS`]. A call it
+    /// stopped waiting for must not keep running: `start_call` bounds the
+    /// handler by the deadline, and the runtime must not start it some
+    /// other way.
     fn call(&self, call: Call) -> Receiver<CallOutput>;
 }
 
@@ -183,8 +195,19 @@ impl ToolsService {
         format!("tool-{n}")
     }
 
-    /// Starts `call` in this VM. Its handler runs at the next pump.
+    /// Starts `call` in this VM. Its handler runs at the next pump, with
+    /// what is left of the call's budget as its wall; a call past its
+    /// deadline answers that it timed out and runs nothing.
     pub fn start_call(&self, lua: &Lua, call: &Call) -> mlua::Result<PendingCall> {
+        let left = call.deadline.saturating_duration_since(Instant::now());
+        let left_ms = u64::try_from(left.as_micros().div_ceil(1_000)).unwrap_or(u64::MAX);
+        if left_ms == 0 {
+            return Ok(PendingCall::done(timed_out(
+                &call.plugin,
+                &call.tool,
+                call.timeout_ms,
+            )));
+        }
         let handler = book(lua)
             .borrow()
             .handlers
@@ -203,7 +226,7 @@ impl ToolsService {
             .serialize_unit_to_null(false);
         let input = lua.to_value_with(&call.input, options)?;
         let cx = context(lua, &call.cx)?;
-        let started = tasks::start(lua, handler, vec![input, cx], call.timeout_ms);
+        let started = tasks::start(lua, handler, vec![input, cx], left_ms);
         Ok(PendingCall {
             state: Pending::Running {
                 started,
@@ -284,13 +307,18 @@ impl PendingCall {
             Value::Nil => output(lua, value, plugin, tool),
             // Only the handler's own budget: a task it spawned and awaited
             // has its own wall, and its error is the handler's to report.
-            _ if started.timed_out() => CallOutput::Error(format!(
-                "{plugin}: the tool {tool} did not answer within {} s",
-                timeout_ms.div_ceil(1_000)
-            )),
+            _ if started.timed_out() => timed_out(plugin, tool, timeout_ms),
             error => CallOutput::Error(failure(&error, plugin, tool)),
         })
     }
+}
+
+/// The answer of a call that ran out of budget.
+fn timed_out(plugin: &str, tool: &str, timeout_ms: u64) -> CallOutput {
+    CallOutput::Error(format!(
+        "{plugin}: the tool {tool} did not answer within {} s",
+        timeout_ms.div_ceil(1_000)
+    ))
 }
 
 /// What the agent sees of a handler's error: a coded error's first line,
@@ -586,26 +614,25 @@ impl<R: Runtime> ToolHost for ThreadTools<R> {
                 route.plugin
             )));
         }
+        let deadline = arrived + Duration::from_millis(route.timeout_ms);
         let answer = self.runtime.call(Call {
             plugin: route.plugin.clone(),
             tool: route.tool.clone(),
             input: arguments,
             timeout_ms: route.timeout_ms,
+            deadline,
             cx: CallContext {
                 thread: self.thread.clone(),
                 agent_id: None,
                 call_id: self.service.call_id(),
             },
         });
-        let deadline = arrived + Duration::from_millis(route.timeout_ms + ANSWER_SLACK_MS);
-        let wait = deadline.saturating_duration_since(Instant::now());
+        let wait = (deadline + Duration::from_millis(ANSWER_SLACK_MS))
+            .saturating_duration_since(Instant::now());
         let (plugin, tool) = (&route.plugin, &route.tool);
         Ok(match answer.recv_timeout(wait) {
             Ok(output) => output,
-            Err(RecvTimeoutError::Timeout) => CallOutput::Error(format!(
-                "{plugin}: the tool {tool} did not answer within {} s",
-                route.timeout_ms.div_ceil(1_000)
-            )),
+            Err(RecvTimeoutError::Timeout) => timed_out(plugin, tool, route.timeout_ms),
             Err(RecvTimeoutError::Disconnected) => CallOutput::Error(format!(
                 "{plugin}: the tool {tool} stopped without an answer"
             )),
