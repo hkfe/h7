@@ -87,6 +87,19 @@ class NightlyTest(unittest.TestCase):
         self.assertIn('--channel "$TAG"', body)
         self.assertIn('rolling-release.sh "$TAG"', body)
 
+    def test_each_branch_has_its_own_artifacts(self):
+        # Both branches build in one nightly.yml run, and artifact names are
+        # per run: without the tag the second upload fails and each publish
+        # downloads the other branch's archives too.
+        branch = read("nightly-branch.yml")
+        self.assertIn("artifact-prefix: ${{ inputs.tag }}-", branch)
+        self.assertIn("pattern: ${{ inputs.tag }}-h7-*", branch)
+        self.assertNotRegex(branch, r"pattern: h7-")
+        build = read("build.yml")
+        self.assertIn("name: ${{ inputs.artifact-prefix }}h7-${{ matrix.target }}", build)
+        prefix = build[build.index("      artifact-prefix:"):]
+        self.assertIn('default: ""', prefix[:prefix.index("    outputs:")])
+
     def test_a_missing_branch_is_skipped(self):
         # Until v2 is cut, its night is skipped, not red.
         branch = read("nightly-branch.yml")

@@ -48,6 +48,11 @@ on:
         type: boolean
         required: false
         default: true
+      artifact-prefix:
+        description: "Put before the artifact names (<prefix>h7-<target>), so two builds in one run do not collide. nightly-branch.yml gives '<tag>-'."
+        type: string
+        required: false
+        default: ""
     outputs:
       version:
         description: "The version in the archive names, e.g. 0.2.0"
@@ -295,7 +300,7 @@ jobs:
         # A release, a push, the nightly and `preview` pull requests.
         if: inputs.upload != false
         with:
-          name: h7-${{ matrix.target }}
+          name: ${{ inputs.artifact-prefix }}h7-${{ matrix.target }}
           path: package/*
           if-no-files-found: error
           # Already compressed.

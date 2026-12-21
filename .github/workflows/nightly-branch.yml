@@ -131,6 +131,9 @@ jobs:
     with:
       version: ${{ needs.plan.outputs.version }}
       ref: ${{ needs.plan.outputs.commit }}
+      # nightly.yml builds every branch in one run, and artifacts are
+      # per run: the tag keeps each branch's archives apart.
+      artifact-prefix: ${{ inputs.tag }}-
     permissions:
       contents: read
 
@@ -156,7 +159,7 @@ jobs:
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          pattern: h7-*
+          pattern: ${{ inputs.tag }}-h7-*
           path: dist
           merge-multiple: true
 
