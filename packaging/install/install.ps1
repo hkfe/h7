@@ -1,7 +1,7 @@
 # Installs H7 on Windows (Windows PowerShell 5.1 or PowerShell 7).
 #
-#   irm https://h7.dev/install.ps1 | iex
-#   & ([scriptblock]::Create((irm https://h7.dev/install.ps1))) -Yes -Dir C:\h7
+#   irm https://h7.adam.lol/install.ps1 | iex
+#   & ([scriptblock]::Create((irm https://h7.adam.lol/install.ps1))) -Yes -Dir C:\h7
 #   powershell -ExecutionPolicy Bypass -File install.ps1 -Yes
 #
 # It asks how to install (the latest release, or a build from source) and
@@ -24,9 +24,9 @@ param(
 
 function Write-H7Usage {
     Write-Host @'
-Installs H7 (https://h7.dev).
+Installs H7 (https://h7.adam.lol).
 
-  & ([scriptblock]::Create((irm https://h7.dev/install.ps1))) [options]
+  & ([scriptblock]::Create((irm https://h7.adam.lol/install.ps1))) [options]
 
   -Yes            Ask nothing: take the defaults and the options given
   -Channel NAME   stable (the latest release; the default), or nightly
