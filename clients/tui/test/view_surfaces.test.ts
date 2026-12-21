@@ -6,6 +6,8 @@
 
 import { expect, test } from "bun:test"
 
+import { WINDOW_MS } from "../src/input/burst"
+import { char } from "../src/input/key"
 import type { UiPiece, ViewNode, ViewSurface } from "../src/protocol"
 import { CHORD_MS, GUARD_MS, keyReserved } from "../src/state/app"
 import { Questions } from "../src/state/questions"
@@ -545,6 +547,77 @@ test("ctrl+w from the chat then a quick q: the q goes to the split now focused, 
     type(w.app, "q")
     expect(w.app.views.splits()).toHaveLength(1)
     expect(w.app.surfaceFocus()).toBe("files/tree#w1")
+    expect(w.app.composer.text()).toBe("")
+  } finally {
+    await w.close()
+  }
+})
+
+const nameForm = (): ViewNode => ({ t: "Form", p: { submit_label: "Save" }, c: [{ t: "TextField", p: { label: "Name", value: "" } }] })
+const nameOf = (w: World, view: string) => w.app.views.get(view)!.tree.c![0]!.p?.value
+
+for (const [kind, surface] of [
+  ["float", FLOAT({ title: "name" })],
+  ["screen", SCREEN("name")],
+  ["split", SPLIT("left", { size: 30 })],
+] as const) {
+  test(`a paste goes into the focused ${kind}'s field, as one line, not the chat's draft`, async () => {
+    const w = await world()
+    try {
+      mount(w, "prefs/name#w1", surface, nameForm())
+      await waitFor(() => w.app.views.size === 1, "the mount")
+      if (kind === "split") press(w.app, ctrl("w"))
+      expect(w.app.surfaceFocus()).toBe("prefs/name#w1")
+      w.app.guardLeft()
+      w.advance(GUARD_MS)
+      w.app.pasted("Ada\nLovelace")
+      expect(nameOf(w, "prefs/name#w1")).toBe("Ada Lovelace")
+      expect(w.app.composer.text()).toBe("")
+      await waitFor(() => events(w).length === "Ada Lovelace".length, "the changes")
+      expect(events(w).at(-1)).toMatchObject({ view: "prefs/name#w1", event: "change", value: "Ada Lovelace" })
+      // No submit: the line break went in as a space.
+      expect(events(w).some((e) => (e as { event?: string }).event === "submit")).toBe(false)
+    } finally {
+      await w.close()
+    }
+  })
+}
+
+test("a paste at a float just come into sight is dropped, and holds its guard", async () => {
+  const w = await world()
+  try {
+    mount(w, "prefs/name#w1", FLOAT({ title: "name" }), nameForm())
+    await waitFor(() => w.app.views.size === 1, "the mount")
+    w.app.guardLeft()
+    w.app.pasted("oops")
+    expect(nameOf(w, "prefs/name#w1")).toBe("")
+    expect(w.app.composer.text()).toBe("")
+    // The paste counts as typing: a quick Enter after it is still held.
+    w.advance(GUARD_MS / 2)
+    w.app.pasted("more")
+    w.advance(GUARD_MS / 2 + 1)
+    press(w.app, "enter")
+    expect(events(w)).toEqual([])
+    expect(w.app.views.floats()).toHaveLength(1)
+    w.advance(GUARD_MS)
+    w.app.pasted("Ada")
+    expect(nameOf(w, "prefs/name#w1")).toBe("Ada")
+    expect(w.app.composer.text()).toBe("")
+  } finally {
+    await w.close()
+  }
+})
+
+test("keys come too fast for typing (a Windows paste) at a focused split: they go into its field", async () => {
+  const w = await world()
+  try {
+    mount(w, "prefs/name#w1", SPLIT("left", { size: 30 }), nameForm())
+    await waitFor(() => w.app.views.size === 1, "the mount")
+    press(w.app, ctrl("w"))
+    for (const c of "Ada") w.app.input(char(c))
+    w.advance(WINDOW_MS + 1)
+    w.app.tick()
+    expect(nameOf(w, "prefs/name#w1")).toBe("Ada")
     expect(w.app.composer.text()).toBe("")
   } finally {
     await w.close()

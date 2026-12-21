@@ -2587,6 +2587,12 @@ export class App {
     const form = top === undefined ? undefined : this.screens.get(top)?.form
     if (form && formPaste(form, text)) return this.changed()
     if (top !== undefined || this.agentShown() !== undefined) return
+    // A plugin's screen, float or split with the focus takes it, as it takes keys.
+    const surface = this.surfaceFocus()
+    if (surface !== undefined) {
+      this.surfacePaste(surface, text, at)
+      return this.changed()
+    }
     // Fast typing comes as a paste: a pick-list in its guard when it began, or held while
     // a chosen chat opens, takes none of it, as with keys.
     if (this.picker?.kind === "pick" && (this.guardLeft(at) > 0 || this.chatChosen)) return this.typed()
@@ -2970,6 +2976,14 @@ export class App {
     }
     // A split leaves ctrl+c to the chat: it stops the turn as ever.
     if (ctrlC) return false
+    this.surfaceTake(top.view, name)
+    return true
+  }
+
+  /** Key `name` for plugin surface `view`: what it does to the tree, the focus and the plugin. */
+  private surfaceTake(view: string, name: string) {
+    const top = this.views.get(view)
+    if (!top) return
     const out = viewKey(top.tree, name, { focus: this.surfaceFocusPaths.get(top.view), page: Math.max(1, this.size.rows - 6) })
     if (out) {
       if (out.set) this.views.setProps(top.view, out.path, out.set)
@@ -2977,7 +2991,20 @@ export class App {
       if (out.event) this.server.request(viewEvent(top.view, top.rev, out.path, out.event.event, out.event.value)).catch(() => {})
       this.changed()
     }
-    return true
+  }
+
+  /**
+   * A paste for the plugin surface with the focus: typed into it a
+   * character at a time, as one line, so a line break never submits a
+   * Form. A screen or float just come into sight, or being typed at,
+   * drops it; it is typing, so it holds that guard.
+   */
+  private surfacePaste(view: string, text: string, at: number) {
+    const covers = this.views.get(view)?.surface.kind !== "split"
+    const guarded = covers && this.guardLeft(at) > 0
+    this.typed()
+    if (guarded) return
+    for (const c of text.replace(/\r\n?|\n/g, " ")) if (!/\p{Cc}/u.test(c)) this.surfaceTake(view, c)
   }
 
   /** Closes plugin surface `view` here, and tells its plugin which key did it. */
