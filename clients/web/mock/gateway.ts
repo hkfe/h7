@@ -57,6 +57,12 @@ export interface Mock {
   received: ClientMessage[]
   /** Sends a server message to every open socket. */
   push(message: ServerMessage): void
+  /**
+   * Adds `e` to a thread as Claude would, with the server's queue rules:
+   * a `turn_ended` sends the next queued message (or, with `failSend`,
+   * drops them all with a notice); an `ended` drops them all.
+   */
+  emit(session_id: string, e: Event, options?: { failSend?: boolean }): void
   /** Closes every socket with `code` (a dropped server). */
   drop(code?: number, reason?: string): void
   close(): Promise<void>
@@ -222,12 +228,46 @@ export async function startMock(options: MockOptions = {}): Promise<Mock> {
 
   const sessions = () => [...threads.values()].map((t) => t.session)
 
+  // The server's queue: a message sent while a turn runs waits for its end.
+  const running = new Set([...threads.values()].filter((t) => t.session.busy).map((t) => t.session.session_id))
+  const queues = new Map<string, string[]>()
+
+  /** A turn ended: the next queued message goes, as h7-server's `send_queued` does. */
+  const turnEnded = (id: string, failSend = false): boolean => {
+    running.delete(id)
+    const queue = queues.get(id) ?? []
+    const next = queue.shift()
+    if (next === undefined) return false
+    if (failSend) {
+      queues.delete(id)
+      event(id, { kind: "notice", text: "The queued message was not sent: claude is not running", level: "warn" })
+      return false
+    }
+    void play(id, next)
+    return true
+  }
+
+  const emit = (id: string, e: Event, how: { failSend?: boolean } = {}) => {
+    event(id, e)
+    if (e.kind === "turn_ended") turnEnded(id, how.failSend)
+    if (e.kind === "ended") {
+      running.delete(id)
+      if ((queues.get(id) ?? []).length > 0) {
+        queues.delete(id)
+        event(id, { kind: "notice", text: "Claude stopped: the queued messages were not sent.", level: "warn" })
+      }
+    }
+  }
+
   const play = async (id: string, text: string) => {
+    running.add(id)
     event(id, { kind: "user", text })
     for (const step of script.reply ?? DEFAULT_REPLY) {
       await sleep(options.stepMs ?? 0)
       const e = JSON.parse(JSON.stringify(step).replaceAll("$TEXT", text.replace(/["\\]/g, ""))) as Event
       event(id, e)
+      // The next queued message's turn takes over from here.
+      if (e.kind === "turn_ended" && turnEnded(id)) return
       if (e.kind === "approval_needed") {
         await new Promise<void>((resolve) => approvals.set(e.request_id, resolve))
         event(id, { kind: "approval_resolved", request_id: e.request_id })
@@ -269,7 +309,10 @@ export async function startMock(options: MockOptions = {}): Promise<Mock> {
       case "session.send":
         if (!threads.has(m.session_id)) return fail("not_found", "no such session")
         ok({})
-        void play(m.session_id, m.text)
+        if (running.has(m.session_id)) {
+          queues.set(m.session_id, [...(queues.get(m.session_id) ?? []), m.text])
+          event(m.session_id, { kind: "notice", text: "Queued: this message is sent when the current turn ends.", level: "info" })
+        } else void play(m.session_id, m.text)
         return
       case "session.approve": {
         const go = approvals.get(m.request_id)
@@ -339,6 +382,7 @@ export async function startMock(options: MockOptions = {}): Promise<Mock> {
     server,
     received,
     push: (message) => sockets.forEach((ws) => send(ws, message)),
+    emit,
     drop: (code = 4000, reason = "") => sockets.forEach((ws) => ws.close(code, reason)),
     close: () =>
       new Promise<void>((resolve) => {

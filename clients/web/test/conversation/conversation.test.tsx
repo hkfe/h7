@@ -10,7 +10,7 @@ import { Connection } from "../../src/core/connection"
 import { createCore, type Core } from "../../src/core/store"
 import { App } from "../../src/shell/App"
 import { type Mock, type MockScript, startMock } from "../../mock/gateway"
-import type { ClientMessage } from "../../src/protocol"
+import type { ClientMessage, Event } from "../../src/protocol"
 import { socketsFor, until } from "../helpers"
 import { CWD, SCRIPT, THREADS } from "./fixture"
 
@@ -126,6 +126,60 @@ it("sends with Enter, keeps Shift+Enter for a new line, and streams the reply", 
   await until(() => root.querySelector(".conv-working") === null)
 })
 
+it("reads a streamed reply out once, when it is complete, and never the clock", async () => {
+  const { root, core } = await app(SCRIPT, 20)
+  await core.open({ session_id: "s4" })
+  const log = root.querySelector("[role=log]")!
+  // The log is not a live region: its last block is redrawn on each piece.
+  expect(log.getAttribute("aria-live")).toBe("off")
+  const announcer = root.querySelector<HTMLElement>(".conv-transcript > [role=status]")!
+  expect(announcer.getAttribute("aria-live")).toBe("polite")
+  // What was there when the thread opened is not read out.
+  expect(announcer.textContent).toBe("")
+  const heard: string[] = []
+  const observer = new MutationObserver(() => {
+    if (announcer.textContent) heard.push(announcer.textContent)
+  })
+  observer.observe(announcer, { childList: true, subtree: true, characterData: true })
+  const area = root.querySelector<HTMLTextAreaElement>(".conv-composer textarea")!
+  type(area, "Build it")
+  key(area, "Enter")
+  await until(() => root.querySelector(".conv-working") !== null)
+  // No live region inside the log, so the working line's clock is never announced.
+  expect(log.querySelector("[role=status], [aria-live=polite], [aria-live=assertive]")).toBeNull()
+  expect(root.querySelector(".conv-working-meta")?.getAttribute("aria-hidden") ?? "true").toBe("true")
+  await until(() => heard.some((h) => h.includes("You said: Build it")))
+  await until(() => root.querySelector(".conv-working") === null)
+  await new Promise((r) => setTimeout(r, 20))
+  observer.disconnect()
+  // Each reply once, whole: the pieces "Running the " were never said.
+  expect(heard.filter((h) => h.includes("Running the build."))).toHaveLength(1)
+  expect(heard.some((h) => h === "Running the" || h.endsWith("Running the"))).toBe(false)
+  expect(heard.filter((h) => h.includes("You said: Build it"))).toHaveLength(1)
+  expect(heard[0]).toBe("Working")
+})
+
+it("keeps the thread list's rows, order and focus while threads work", async () => {
+  const { root, mock } = await app()
+  await until(() => rows(root).length === 4)
+  const before = rows(root)
+  const titles = before.map((r) => r.querySelector(".conv-thread-title")!.textContent)
+  before[2]!.focus()
+  expect(document.activeElement).toBe(before[2])
+  // A working thread's record changes with each tool call, and its since_ms when it stops.
+  const s2 = THREADS[1]!.session
+  for (const [i, action] of ["Bash npm test", "Edit src/theme.ts", "Read README.md"].entries())
+    mock.push({ type: "sessions_changed", sessions: [{ ...s2, rev: s2.rev + i + 1, action, since_ms: Date.now() }] })
+  mock.push({ type: "sessions_changed", sessions: [{ ...s2, rev: s2.rev + 9, busy: false, since_ms: Date.now() }] })
+  await until(() => row(root, "dark theme").textContent!.includes("New reply"))
+  const after = rows(root)
+  // The same elements, in the same order, and the focus where it was.
+  expect(after.every((r, i) => r === before[i])).toBe(true)
+  expect(after.map((r) => r.querySelector(".conv-thread-title")!.textContent)).toEqual(titles)
+  expect(document.activeElement).toBe(before[2])
+  expect(after.filter((r) => r.tabIndex === 0)).toEqual([before[2]])
+})
+
 it("starts a new chat with the first message", async () => {
   const { root, core, mock } = await app({ cwd: CWD })
   expect(root.textContent).toContain("Start a chat")
@@ -161,9 +215,55 @@ it("shows a message sent during a turn as queued until the server plays it", asy
   type(area, "and add a test")
   key(area, "Enter")
   await until(() => sent(mock, "session.send").length === 1)
-  // The mock plays it at once: its user event takes the queued row's place.
+  await until(() => root.querySelector(".conv-user.is-queued") !== null)
+  expect(root.querySelector(".conv-queued-tag")?.textContent).toBe("Queued, sends when this turn ends")
+  // The turn ends: the server sends it, and its user event takes the queued row's place.
+  mock.emit("s2", { kind: "turn_ended", usage: {}, cost_usd: 0, duration_ms: 9000, context_used: 0, context_window: 200_000 })
   await until(() => root.querySelector(".conv-user.is-queued") === null)
   expect([...root.querySelectorAll(".conv-user-body")].map((u) => u.textContent)).toContain("and add a test")
+})
+
+/** Opens the busy s2 and queues `text` behind its turn. */
+async function queue(text: string) {
+  const it = await app(SCRIPT, 40)
+  await it.core.open({ session_id: "s2" })
+  await until(() => it.root.querySelector(".conv-working") !== null)
+  const area = it.root.querySelector<HTMLTextAreaElement>(".conv-composer textarea")!
+  type(area, text)
+  key(area, "Enter")
+  await until(() => it.root.querySelector(".conv-user.is-queued") !== null && sent(it.mock, "session.send").length === 1)
+  return it
+}
+
+const turnEnded: Extract<Event, { kind: "turn_ended" }> = { kind: "turn_ended", usage: {}, cost_usd: 0, duration_ms: 9000, context_used: 0, context_window: 200_000 }
+
+it("drops a queued message when Claude stops before sending it", async () => {
+  const { root, mock } = await queue("then the docs")
+  // Claude ends mid-turn: the server drops its queue and sends nothing.
+  mock.emit("s2", { kind: "ended", reason: "claude exited" })
+  await until(() => root.querySelector(".conv-user.is-queued") === null)
+  expect([...root.querySelectorAll(".conv-user-body")].map((u) => u.textContent)).not.toContain("then the docs")
+})
+
+it("drops a queued message the server could not send after the turn", async () => {
+  const { root, mock } = await queue("then the docs")
+  mock.emit("s2", turnEnded, { failSend: true })
+  await until(() => root.querySelector(".conv-user.is-queued") === null)
+  expect(root.querySelector(".conv-working")).toBeNull()
+})
+
+it("keeps the second queued message while the first one's turn runs", async () => {
+  const { root, mock } = await queue("first")
+  const area = root.querySelector<HTMLTextAreaElement>(".conv-composer textarea")!
+  type(area, "second")
+  key(area, "Enter")
+  await until(() => root.querySelectorAll(".conv-user.is-queued").length === 2 && sent(mock, "session.send").length === 2)
+  mock.emit("s2", turnEnded)
+  await until(() => root.querySelectorAll(".conv-user.is-queued").length === 1)
+  expect(root.querySelector(".conv-user.is-queued .conv-user-body")?.textContent).toBe("second")
+  // The first one's reply plays out, and its end sends the second.
+  await until(() => root.querySelectorAll(".conv-user.is-queued").length === 0, 5000)
+  await until(() => root.textContent!.includes("You said: second"), 5000)
 })
 
 it("renames the open thread with F2 through the server's /rename", async () => {

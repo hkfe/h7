@@ -60,8 +60,12 @@ export function Transcript() {
 
   return (
     <div class="conv-transcript" ref={scroller} onScroll={onScroll}>
+      <Announcer />
       <Show when={!empty()} fallback={<Start />}>
-        <div class="conv-column" role="log" aria-label="Messages" aria-live="polite" aria-relevant="additions">
+        {/* Not a live region: a streaming reply redraws its last block on
+            each piece, which a log would read out again every time. What is
+            worth hearing is said once, by the announcer. */}
+        <div class="conv-column" role="log" aria-label="Messages" aria-live="off">
           <For each={items()}>{(item) => <Row item={item} />}</For>
           <Queue />
           <Show when={lane.busy()}>
@@ -74,6 +78,63 @@ export function Transcript() {
           Jump to latest
         </button>
       </Show>
+    </div>
+  )
+}
+
+/** Markdown as words to hear: no fences, emphasis marks or link targets. */
+export function spoken(text: string): string {
+  return text
+    .replace(/^\s*```.*$/gm, "")
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/[*_`#>~]+/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+}
+
+/**
+ * The transcript's one live region, read by screen readers: a reply once
+ * it is complete (never its pieces as they stream), the start and end of
+ * a turn, the session's end. What was there when a thread opened is not
+ * read out.
+ */
+function Announcer() {
+  const core = useCore()
+  const lane = laneOf(core)
+  const [said, setSaid] = createSignal("")
+  const say = (text: string) => {
+    // Cleared first, so the same words twice are read twice.
+    setSaid("")
+    queueMicrotask(() => setSaid(text))
+  }
+  const heard = new Set<number>()
+  let last: unknown
+  createEffect(() => {
+    const items = lane.timeline.items
+    void items.length
+    const whole = items !== last
+    last = items
+    if (whole) heard.clear()
+    const news: string[] = []
+    for (const item of items) {
+      if (item.kind === "assistant" && item.live) continue
+      if (heard.has(item.key)) continue
+      heard.add(item.key)
+      if (whole) continue
+      if (item.kind === "assistant") news.push(spoken(item.text))
+      else if (item.kind === "turn") news.push(item.error ? "Turn failed." : `Worked for ${duration(item.ms)}.`)
+      else if (item.kind === "ended") news.push("Session ended.")
+    }
+    if (news.length > 0) say(news.join(" "))
+  })
+  createEffect(
+    on(lane.busy, (busy, before) => {
+      if (busy && before === false) say("Working")
+    }),
+  )
+  return (
+    <div class="conv-sr" role="status" aria-live="polite" aria-atomic="true">
+      {said()}
     </div>
   )
 }
@@ -240,11 +301,14 @@ function Working() {
   })
   const tokens = () => lane.timeline.tokens
   return (
-    <div class="conv-working" role="status">
+    <div class="conv-working">
       <span class="conv-pulse" aria-hidden="true" />
       <span>Working</span>
+      {/* A clock that ticks each second: seen, never announced. */}
       <Show when={elapsed() !== undefined && elapsed()! >= 1000}>
-        <span class="conv-working-meta">{clock(elapsed()!)}</span>
+        <span class="conv-working-meta" aria-hidden="true">
+          {clock(elapsed()!)}
+        </span>
       </Show>
       <Show when={tokens() > 0}>
         <span class="conv-working-meta">{tokens().toLocaleString()} tokens</span>

@@ -5,7 +5,7 @@
 // F2 renames the open thread. Alt+N (anywhere) starts a new chat and
 // Alt+Up/Down open the previous or next thread.
 
-import { createEffect, createSignal, For, onCleanup, onMount, Show } from "solid-js"
+import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show, untrack } from "solid-js"
 
 import { useCore } from "../core/store"
 import { type Entry, laneOf } from "./lane"
@@ -23,7 +23,9 @@ const folder = (cwd: string) => cwd.replaceAll("\\", "/").replace(/\/+$/, "").sp
 export function ThreadList() {
   const core = useCore()
   const lane = laneOf(core)
-  const [focus, setFocus] = createSignal(0)
+  // The row that takes the list's tab stop, by key: rows come and go
+  // and an index would then name another.
+  const [focusKey, setFocusKey] = createSignal<string | undefined>()
   const [renaming, setRenaming] = createSignal(false)
   let list: HTMLUListElement | undefined
 
@@ -34,7 +36,13 @@ export function ThreadList() {
   // Focus follows the open thread when it changes.
   createEffect(() => {
     const at = openAt()
-    if (at >= 0) setFocus(at)
+    if (at >= 0) setFocusKey(untrack(lane.entries)[at]!.key)
+  })
+  /** The row with the tab stop: the chosen one while it is listed, else the first. */
+  const stop = createMemo(() => {
+    const key = focusKey()
+    const entries = lane.entries()
+    return entries.some((e) => e.key === key) ? key : entries[0]?.key
   })
 
   const rows = () => [...(list?.querySelectorAll<HTMLElement>("[role=option]") ?? [])]
@@ -42,7 +50,7 @@ export function ThreadList() {
     const count = lane.entries().length
     if (count === 0) return
     const at = Math.max(0, Math.min(count - 1, to))
-    setFocus(at)
+    setFocusKey(lane.entries()[at]!.key)
     rows()[at]?.focus()
   }
 
@@ -115,15 +123,15 @@ export function ThreadList() {
                   class="conv-thread"
                   classList={{ "is-open": isOpen(entry) }}
                   aria-selected={isOpen(entry)}
-                  tabindex={i() === focus() ? 0 : -1}
+                  tabindex={entry.key === stop() ? 0 : -1}
                   data-tone={s().tone}
                   onClick={() => {
-                    setFocus(i())
+                    setFocusKey(entry.key)
                     open(entry)
                   }}
                   onDblClick={() => isOpen(entry) && setRenaming(true)}
                   onKeyDown={(e) => onKey(e, entry, i())}
-                  onFocus={() => setFocus(i())}
+                  onFocus={() => setFocusKey(entry.key)}
                 >
                   <Show when={renaming() && isOpen(entry)} fallback={<span class="conv-thread-title">{entry.title}</span>}>
                     <Rename

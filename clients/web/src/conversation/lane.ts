@@ -5,7 +5,7 @@
 // and the slash commands. All of it derives from the core and the
 // server's messages; nothing here is kept across a reload.
 
-import { batch, createEffect, createMemo, createRoot, createSignal, on, untrack } from "solid-js"
+import { batch, createComputed, createEffect, createMemo, createRoot, createSignal, on, untrack } from "solid-js"
 import { createStore, produce, reconcile, unwrap } from "solid-js/store"
 
 import type { Chat, Command, Event, SessionInfo } from "../protocol"
@@ -135,9 +135,35 @@ function makeLane(core: Core) {
       setTl({ busy: next.busy, tokens: next.tokens, next: next.next })
     })
 
+  const dropQueued = (id: string) => {
+    if ((queued[id] ?? []).length > 0) setQueued(id, [])
+  }
+
+  /**
+   * What `e` says of the messages queued while a turn ran. The server
+   * keeps them and, when a turn ends, sends the next one at once (its
+   * `user` event comes right after `turn_ended`). It drops them all,
+   * with no `user` event, when Claude stops (`ended`), when that send
+   * fails (a notice instead) or when the session closes; the page
+   * drops its copies then too, or they would say "Queued" forever.
+   */
+  const settleQueued = (id: string, e: Event, at: { afterTurn: boolean }) => {
+    if (e.kind === "user") {
+      at.afterTurn = false
+      const list = queued[id] ?? []
+      const found = list.findIndex((q) => q.text === e.text)
+      if (found >= 0) setQueued(id, (l) => l.filter((_, i) => i !== found))
+      return
+    }
+    // Side news that may come between a turn's end and the next send.
+    if (e.kind === "agent" || e.kind === "agent_event" || e.kind === "session_updated" || e.kind === "usage") return
+    if (e.kind === "ended" || at.afterTurn) dropQueued(id)
+    at.afterTurn = e.kind === "turn_ended"
+  }
+
   // The core merges a newly opened thread into the same store object, so
   // a new thread is told by its new events array, not the thread object.
-  let source: { events: readonly Event[]; done: number } | undefined
+  let source: { events: readonly Event[]; done: number; afterTurn: boolean } | undefined
   createEffect(() => {
     const thread = core.thread()
     const length = thread?.events.length ?? 0
@@ -151,8 +177,10 @@ function makeLane(core: Core) {
       const events = unwrap(thread.events) as Event[]
       if (!source || source.events !== events || length < source.done) {
         replace(build(events, thread.session.busy))
-        source = { events, done: events.length }
+        source = { events, done: events.length, afterTurn: false }
         setTurnStart(tl.busy ? (thread.session.since_ms ?? Date.now()) : undefined)
+        // Read again idle: whatever was queued was sent or dropped meanwhile.
+        if (!tl.busy) dropQueued(thread.session.session_id)
         return
       }
       const fresh = events.slice(source.done, length)
@@ -162,14 +190,8 @@ function makeLane(core: Core) {
         setTl(produce((t) => fresh.forEach((e) => apply(t, e))))
         if (!wasRunning && tl.busy) setTurnStart(Date.now())
         if (!tl.busy) setTurnStart(undefined)
-        // The server played a message sent while the turn ran.
         const id = thread.session.session_id
-        for (const e of fresh) {
-          if (e.kind !== "user") continue
-          const list = queued[id] ?? []
-          const at = list.findIndex((q) => q.text === e.text)
-          if (at >= 0) setQueued(id, (l) => l.filter((_, i) => i !== at))
-        }
+        for (const e of fresh) settleQueued(id, e, source!)
       })
     })
   })
@@ -190,8 +212,16 @@ function makeLane(core: Core) {
     ),
   )
 
+  /**
+   * Where each row sorts, fixed when it first shows: its last change then.
+   * A busy thread's record changes with each of its tool calls (and its
+   * `since_ms` whenever it starts or stops), and a list that moved under
+   * the pointer or the keyboard focus would be unusable.
+   */
+  const placed = new Map<string, number>()
+
   /** The thread list: live sessions, then this folder's stored chats that are not live. */
-  const entries = createMemo<Entry[]>(() => {
+  const rowsNow = (): Entry[] => {
     const live = core.sessions()
     const seen = new Set<string>()
     const news = unread()
@@ -202,8 +232,9 @@ function makeLane(core: Core) {
       return {
         key: s.session_id,
         title: titleOf(s),
-        session: s,
-        chat,
+        // Copies: the row store keeps its own, changed field by field.
+        session: { ...s },
+        chat: chat && { ...chat },
         cwd: s.cwd,
         pinned: s.pinned,
         at: s.since_ms ?? chat?.updated_at,
@@ -214,11 +245,21 @@ function makeLane(core: Core) {
     })
     for (const c of chats.list) {
       if (seen.has(c.id)) continue
-      rows.push({ key: c.id, title: c.name?.trim() || c.title.trim() || "Untitled chat", chat: c, cwd: c.cwd, pinned: c.pinned, at: c.updated_at, busy: false, waiting: false, unread: false })
+      rows.push({ key: c.id, title: c.name?.trim() || c.title.trim() || "Untitled chat", chat: { ...c }, cwd: c.cwd, pinned: c.pinned, at: c.updated_at, busy: false, waiting: false, unread: false })
     }
-    // Pinned first, then the newest.
-    return rows.sort((a, b) => Number(b.pinned) - Number(a.pinned) || (b.at ?? Number.MAX_SAFE_INTEGER) - (a.at ?? Number.MAX_SAFE_INTEGER))
-  })
+    const place = (row: Entry) => {
+      let at = placed.get(row.key)
+      if (at === undefined) placed.set(row.key, (at = row.at ?? Number.MAX_SAFE_INTEGER))
+      return at
+    }
+    // Pinned first, then the newest (as first seen).
+    return rows.sort((a, b) => Number(b.pinned) - Number(a.pinned) || place(b) - place(a) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
+  }
+  // Kept in a store reconciled by key, so a row stays the same object
+  // (and its <li> the same element, focus and all) while its fields change.
+  const [rowStore, setRowStore] = createStore<{ list: Entry[] }>({ list: [] })
+  createComputed(() => setRowStore("list", reconcile(rowsNow(), { key: "key" })))
+  const entries = (): Entry[] => rowStore.list
 
   /** The open thread runs a turn: what its events said last (its record when opened). */
   const busy = createMemo(() => core.thread() !== undefined && tl.busy)
