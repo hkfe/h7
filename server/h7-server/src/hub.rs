@@ -14,7 +14,7 @@
 //! the next server holds them again.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
@@ -29,7 +29,7 @@ use crate::conn::{self, Attach, ClientInfo, Conn};
 use crate::events::{self, Blocks, Status};
 use crate::kept::{self, Kept};
 use crate::log;
-use crate::plugins::{Plugins, RuntimeKey, Shown, TurnFacts, client_view};
+use crate::plugins::{Plugins, Shown, TurnFacts, client_view};
 
 /// How long a session stays with no client attached, no turn running and
 /// no approval or question open. Then it goes dormant: its `claude` stops,
@@ -252,11 +252,10 @@ pub struct Target {
 /// A request that failed: its error code and message.
 pub type Failure = (ErrorCode, String);
 
-/// Where a plugin started a background session: the runtime whose
-/// scripts started it, the folder they ran for, and the session, if any.
+/// Where a plugin started a background session: the folder its scripts
+/// ran for, and the session, if any.
 #[derive(Debug, Clone)]
 pub struct Origin {
-    pub runtime: RuntimeKey,
     pub cwd: PathBuf,
     pub session_id: Option<String>,
 }
@@ -382,8 +381,7 @@ impl Hub {
             if let (Some(event), serde_json::Value::Object(end)) = (event.as_object_mut(), end) {
                 event.extend(end);
             }
-            let (runtime, cwd) = (origin.runtime.clone(), origin.cwd.clone());
-            (self.plugins).about(runtime, Some(cwd), from.clone(), event);
+            (self.plugins).about(Some(origin.cwd.clone()), from.clone(), event);
         }
     }
 
@@ -584,7 +582,7 @@ impl Hub {
         // that plugin may still turn them off; any other comes back in the
         // config's mode.
         let by = thread.background.as_ref().map(|b| b.by.as_str());
-        let bypass = thread.plugin_bypass && self.may_bypass(&thread.cwd, by);
+        let bypass = thread.plugin_bypass && self.may_bypass(by);
         if let Some(mode) = &thread.mode
             && (mode != BYPASS || bypass)
         {
@@ -626,9 +624,9 @@ impl Hub {
         Ok(id)
     }
 
-    /// Whether plugin `by` (if any) may still turn approvals off in `cwd`.
-    fn may_bypass(&self, cwd: &Path, by: Option<&str>) -> bool {
-        by.is_some_and(|by| crate::plugins::may_bypass(&self.core, cwd, by))
+    /// Whether plugin `by` (if any) may still turn approvals off.
+    fn may_bypass(&self, by: Option<&str>) -> bool {
+        by.is_some_and(|by| crate::plugins::may_bypass(&self.core, by))
     }
 
     /// A session that went dormant wakes in `bypassPermissions` only if a
@@ -648,7 +646,7 @@ impl Hub {
         let Some((plugin_bypass, by)) = found else {
             return;
         };
-        if plugin_bypass && self.may_bypass(&status.cwd, by.as_deref()) {
+        if plugin_bypass && self.may_bypass(by.as_deref()) {
             return;
         }
         let mode = self.core.default_mode();
@@ -1510,18 +1508,6 @@ impl Hub {
     /// Every session's id.
     pub fn all_session_ids(&self) -> Vec<String> {
         self.state().sessions.keys().cloned().collect()
-    }
-
-    /// The sessions in `folder` (as `h7_core::folder_key` writes it).
-    pub fn sessions_in_folder(&self, folder: &Path) -> Vec<String> {
-        let cwds: Vec<(String, PathBuf)> = (self.state().sessions.iter())
-            .map(|(id, live)| (id.clone(), live.snapshot.status.cwd.clone()))
-            .collect();
-        // Worked out outside the lock: it reads the file system.
-        (cwds.into_iter())
-            .filter(|(_, cwd)| Path::new(&h7_core::folder_key(cwd)) == folder)
-            .map(|(id, _)| id)
-            .collect()
     }
 
     /// Sends what a script showed. Footer segments and panels of a session

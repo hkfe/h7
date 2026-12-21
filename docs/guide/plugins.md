@@ -4,7 +4,7 @@ order: 5
 description: The default plugins, the registry, h7 plugin, and plugin permissions.
 ---
 
-Plugins are Luau scripts the server runs. They add commands, hear events, bind keys, and show status segments, panels, popups and full-window screens. The server loads them from `~/.h7/scripts` and from `.h7/scripts` in a chat's folder, and reloads them when a file changes. A folder's own scripts load only once you trust the folder. A script error shows in the chat; it never stops H7.
+Plugins are Luau scripts the server runs. They add commands, hear events, bind keys, and show status segments, panels, popups and full-window screens. The server loads them from `~/.h7/scripts` and reloads them when a file changes. A folder's own `.h7/scripts` no longer load: H7 tells you once, and you can move a script you want into `~/.h7/scripts`. A script error shows in the chat; it never stops H7.
 
 ## The defaults
 

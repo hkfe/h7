@@ -342,12 +342,10 @@ Reports:
 
 A plugin is a Luau file, `<name>.luau`, or a folder, `<name>/init.luau`
 plus any other files. The server loads them from `~/.h7/scripts` (or
-`$H7_HOME/scripts`) and from `.h7/scripts` in a chat's folder, and reloads
-them when a file changes. In one folder a loose script replaces a plugin
-folder of the same name, and a chat folder's replaces yours. A chat
-folder's scripts load only once the user trusts that folder: H7 asks the
-first time (`<h7-home>/trusted.json` keeps the answer). An error shows in
-the chat; it never stops H7.
+`$H7_HOME/scripts`) and reloads them when a file changes. A loose script
+replaces a plugin folder of the same name. A chat folder's own
+`.h7/scripts` no longer load (0.5.0): H7 shows a notice once instead. An
+error shows in the chat; it never stops H7.
 
 ```lua
 -- ~/.h7/scripts/standup.luau
