@@ -408,6 +408,45 @@ fn update_takes_the_newest_allowed_and_keeps_explicit() {
 }
 
 #[test]
+fn update_and_install_never_move_a_plugin_to_an_older_version() {
+    let mut fake = Fake::new();
+    fake.add("lib", "1.4.0", Tier::Community, &[]);
+    fake.add("lib", "1.5.0", Tier::Community, &[]);
+    fake.engine().install("lib", &Job::new("lib")).unwrap();
+    let before = fake.lock();
+    // A stale or replayed index that only has 1.4.0.
+    let versions = fake.index["plugins"]["lib"]["versions"]
+        .as_object_mut()
+        .unwrap();
+    versions.remove("1.5.0");
+    let engine = fake.engine();
+    let lines = engine.update("lib", &Job::new("lib")).unwrap();
+    assert_eq!(lines, ["lib 1.5.0 is the newest"]);
+    assert!(engine.updates().unwrap().is_empty());
+    assert_eq!(fake.lock(), before);
+    // 1.5.0 yanked: update says how to move off it, and changes nothing.
+    fake.add("lib", "1.5.0", Tier::Community, &[]);
+    fake.index["plugins"]["lib"]["yanked"] = json!(["1.5.0"]);
+    let engine = fake.engine();
+    let lines = engine.update("lib", &Job::new("lib")).unwrap();
+    assert_eq!(
+        lines,
+        ["lib 1.5.0 was yanked and has no newer version; \
+          to go back to an older one, remove lib and install it again"]
+    );
+    assert_eq!(fake.lock(), before);
+    // An install whose dependency needs an older lib than installed.
+    fake.add("app", "1.0.0", Tier::Community, &[("lib", "~1.4.0")]);
+    let engine = fake.engine();
+    let err = engine.install("app", &Job::new("app")).unwrap_err();
+    assert!(
+        err.contains("H7 does not move a plugin to an older version"),
+        "{err}"
+    );
+    assert_eq!(fake.lock(), before);
+}
+
+#[test]
 fn a_hand_edited_or_own_folder_is_not_replaced_or_deleted() {
     let mut fake = Fake::new();
     fake.add("a", "1.0.0", Tier::Community, &[]);
@@ -652,6 +691,29 @@ fn a_change_killed_between_swaps_is_undone_by_the_next() {
         seed::hash_dir(&fake.folder("lib")).unwrap()
     );
     assert!(!fake.home.path().join(".installing").exists());
+}
+
+#[test]
+fn a_change_killed_before_its_journal_leaves_nothing_behind() {
+    let mut fake = Fake::new();
+    fake.add("a", "1.0.0", Tier::Community, &[]);
+    let engine = fake.engine();
+    // Killed with the build staged, before the journal was written.
+    killed_at("<staged>", || engine.install("a", &Job::new("a")));
+    let installing = fake.home.path().join(".installing");
+    let work = installing.join(std::process::id().to_string());
+    assert!(work.join("new").join("a").exists());
+    assert!(!journal(&fake).exists());
+    // A stale one from another process, and the Python installer's own.
+    fs::create_dir_all(installing.join("99999").join("new")).unwrap();
+    fs::create_dir_all(installing.join("py-plugin")).unwrap();
+    fs::create_dir_all(installing.join(".txn-1")).unwrap();
+    let lines = engine.install("a", &Job::new("a")).unwrap();
+    assert_eq!(lines, ["installed a 1.0.0"]);
+    assert!(!work.exists());
+    assert!(!installing.join("99999").exists());
+    assert!(installing.join("py-plugin").exists());
+    assert!(installing.join(".txn-1").exists());
 }
 
 #[test]

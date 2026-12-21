@@ -234,12 +234,30 @@ impl Engine {
             .into_iter()
             .filter(|p| have.get(&p.name).is_none_or(|h| h.version != p.version))
             .collect();
+        // The resolver never picks an older version; this keeps it so.
+        if let Some(p) =
+            (picks.iter()).find(|p| have.get(&p.name).is_some_and(|h| p.version < h.version))
+        {
+            return Err(format!(
+                "{} {} is older than the installed one; H7 does not move a plugin to an older version",
+                p.name, p.version
+            ));
+        }
         if picks.is_empty() {
-            let version = have
-                .get(&want.name)
-                .map(|h| h.version.to_string())
-                .unwrap_or_default();
-            let lines = if want.upgrade {
+            let version = have.get(&want.name).map(|h| h.version.clone());
+            let yanked = (version.as_ref())
+                .zip(index.plugins.get(&want.name))
+                .is_some_and(|(v, p)| p.yanked.contains(v));
+            let version = version.map(|v| v.to_string()).unwrap_or_default();
+            let lines = if want.upgrade && yanked {
+                // Moving off a yanked version to an older one is a choice
+                // the user makes, not something update does.
+                vec![format!(
+                    "{name} {version} was yanked and has no newer version; \
+                     to go back to an older one, remove {name} and install it again",
+                    name = want.name
+                )]
+            } else if want.upgrade {
                 vec![format!("{} {version} is the newest", want.name)]
             } else {
                 vec![format!("{} {version} is already installed", want.name)]

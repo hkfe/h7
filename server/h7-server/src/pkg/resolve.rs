@@ -111,7 +111,25 @@ impl Resolver<'_> {
             return Ok(());
         }
         let also: Vec<&VersionReq> = earlier.iter().map(|(_, r)| r).collect();
-        let (version, build) = match self.index.newest(name, req, &also, self.h7) {
+        let found = self.index.newest(name, req, &also, self.h7);
+        // Never older than the installed version (rollback is not a 0.5.0
+        // feature): the installed one stays if it fits, else a conflict.
+        if let Some(have) = self.installed.get(name)
+            && found.as_ref().ok().is_none_or(|(v, _)| **v < have.version)
+        {
+            if req.matches(&have.version) && also.iter().all(|r| r.matches(&have.version)) {
+                self.kept.push(name.into());
+                return Ok(());
+            }
+            if found.is_ok() {
+                return Err(format!(
+                    "{who} needs {name} {req}, but {name} {} is installed; \
+                     H7 does not move a plugin to an older version",
+                    have.version
+                ));
+            }
+        }
+        let (version, build) = match found {
             Ok(found) => found,
             Err(why) => return Err(self.explain(name, req, who, &earlier, why)),
         };
@@ -311,6 +329,37 @@ mod tests {
         assert_eq!(
             names(&plan(&i, &installed, &[up], &H7).unwrap()),
             ["util 2.0.0", "lib 2.0.0", "app 2.0.0"]
+        );
+    }
+
+    #[test]
+    fn nothing_moves_to_an_older_version() {
+        let i = index(&[
+            ("app", "1.0.0", &[("lib", "^1")]),
+            ("lib", "1.4.0", &[]),
+            ("lib", "2.0.0", &[]),
+        ]);
+        let at = |v: &str| Installed {
+            version: Version::parse(v).unwrap(),
+            dependencies: BTreeMap::new(),
+        };
+        // The index's newest is older than the installed one: kept.
+        let stale = index(&[("app", "1.0.0", &[("lib", "^1")]), ("lib", "1.4.0", &[])]);
+        let installed = BTreeMap::from([("lib".to_string(), at("1.5.0"))]);
+        let up = Want {
+            upgrade: true,
+            ..want("lib")
+        };
+        assert!(plan(&stale, &installed, &[up], &H7).unwrap().is_empty());
+        let picks = plan(&stale, &installed, &[want("app")], &H7).unwrap();
+        assert_eq!(names(&picks), ["app 1.0.0"]);
+        // A dependency that needs an older one than installed: refused.
+        let installed = BTreeMap::from([("lib".to_string(), at("2.0.0"))]);
+        let err = plan(&i, &installed, &[want("app")], &H7).unwrap_err();
+        assert_eq!(
+            err,
+            "app needs lib ^1, but lib 2.0.0 is installed; \
+             H7 does not move a plugin to an older version"
         );
     }
 

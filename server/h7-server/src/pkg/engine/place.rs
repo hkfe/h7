@@ -90,6 +90,7 @@ pub fn place_all(
                     .map_err(|e| format!("cannot {op} {}: {e}", change.name))?;
             }
         }
+        fail_point("<staged>").map_err(|e| e.to_string())?;
         fs::create_dir_all(seed::plugins_dir(home)).map_err(|e| e.to_string())?;
         fs::create_dir_all(work_dir.join("old")).map_err(|e| e.to_string())?;
         let text = serde_json::to_vec_pretty(&journal).map_err(|e| e.to_string())?;
@@ -176,13 +177,36 @@ fn clean_up(home: &Path, work: &str) {
     let _ = fs::remove_dir(installing(home));
 }
 
+/// Deletes the work folders (named by a process id) of changes killed
+/// before they wrote their journal: they hold only staged builds. Run
+/// with no journal, under the plugin lock. Other entries (the Python
+/// installer's `.installing/<name>` and `.txn-*`) are left alone.
+fn clear_unjournaled(home: &Path) {
+    let Ok(entries) = fs::read_dir(installing(home)) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let digits = name
+            .to_str()
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+        if digits && entry.path().is_dir() {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+    let _ = fs::remove_dir(installing(home));
+}
+
 /// Finishes or undoes a change that was killed part-way (its journal is
 /// still there). Run under the plugin lock. Returns a notice, or nothing.
 pub fn recover(home: &Path, lock: &Lock) -> Result<Vec<String>, String> {
     let path = journal_path(home);
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            clear_unjournaled(home);
+            return Ok(Vec::new());
+        }
         Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
     };
     let unreadable = |why: String| {
@@ -229,7 +253,8 @@ pub enum Fail {
 #[cfg(test)]
 thread_local! {
     /// The step the tests make fail: a plugin name (between moving its old
-    /// folder aside and its new one in), `<lock>` or `<committed>`.
+    /// folder aside and its new one in), `<staged>`, `<lock>` or
+    /// `<committed>`.
     pub static FAIL_AT: std::cell::RefCell<Option<(String, Fail)>> =
         const { std::cell::RefCell::new(None) };
 }
