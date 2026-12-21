@@ -6,7 +6,7 @@
 // Runs under Node (type stripping: erasable TypeScript only, `.ts` in
 // relative imports) and Bun alike.
 
-import { createReadStream, existsSync, statSync } from "node:fs"
+import { createReadStream, statSync } from "node:fs"
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http"
 import { extname, join, normalize, sep } from "node:path"
 import { randomBytes } from "node:crypto"
@@ -119,6 +119,44 @@ export function sameToken(a: string | undefined, b: string): boolean {
  * be uncaught in the request listener and end the process, and any web page
  * can make the browser send one (`<img src=http://127.0.0.1:<port>/%E0>`).
  */
+/** Whether `path` is a file now; never throws (a path that vanishes or is locked is not). */
+function isFile(path: string): boolean {
+  try {
+    return statSync(path).isFile()
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Sends one built file. The 200 head goes out only once the file has opened;
+ * a file that cannot be opened (gone, as when `npm run build` empties the
+ * folder, or locked) answers 404 or 500, and an error after the head ends the
+ * response. Never throws, so no request can stop the gateway.
+ */
+export function sendFile(file: string, req: IncomingMessage, res: ServerResponse): void {
+  const stream = createReadStream(file)
+  stream.on("error", (err: NodeJS.ErrnoException) => {
+    if (res.headersSent) {
+      res.destroy()
+      return
+    }
+    const status = err.code === "ENOENT" || err.code === "ENOTDIR" || err.code === "EISDIR" ? 404 : 500
+    res.writeHead(status, { "content-type": "text/plain", ...SECURITY_HEADERS }).end()
+  })
+  stream.on("open", () => {
+    res.writeHead(200, { "content-type": TYPES[extname(file)] ?? "application/octet-stream", ...SECURITY_HEADERS })
+    if (req.method === "HEAD") {
+      stream.destroy()
+      res.end()
+      return
+    }
+    stream.pipe(res)
+  })
+  // A client that goes away early: close the file.
+  res.on("close", () => stream.destroy())
+}
+
 export function requestPath(url: string | undefined): string | undefined {
   try {
     return decodeURIComponent(new URL(url ?? "/", "http://x").pathname)
@@ -208,14 +246,8 @@ export async function startMock(options: MockOptions = {}): Promise<Mock> {
       res.writeHead(403).end()
       return
     }
-    if (!existsSync(file) || statSync(file).isDirectory()) file = join(root, "index.html")
-    if (!existsSync(file)) {
-      res.writeHead(404).end()
-      return
-    }
-    res.writeHead(200, { "content-type": TYPES[extname(file)] ?? "application/octet-stream", ...SECURITY_HEADERS })
-    if (req.method === "HEAD") return void res.end()
-    createReadStream(file).pipe(res)
+    if (!isFile(file)) file = join(root, "index.html")
+    sendFile(file, req, res)
   }
 
   const server = createServer((req, res) => {

@@ -1,7 +1,7 @@
 // The mock gateway keeps the real one's HTTP rules (docs/design/web-client.md).
 
-import { mkdtempSync, writeFileSync } from "node:fs"
-import { request } from "node:http"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { createServer as createHttp, request, type Server } from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it } from "vitest"
 
 import { createServer as createTcp } from "node:net"
 
-import { type Mock, offeredToken, requestPath, sameToken, startMock, startMockOnPorts, tryNextPort } from "../../mock/gateway"
+import { type Mock, offeredToken, requestPath, sameToken, sendFile, startMock, startMockOnPorts, tryNextPort } from "../../mock/gateway"
 import { forwarded, V1_REQUESTS } from "../../src/core/allowed"
 import { WebSocket as WS } from "../../mock/ws"
 
@@ -75,6 +75,47 @@ describe("mock gateway", () => {
     // An unknown path is the app (it routes itself); a path out of the folder is not served.
     expect((await get(mock.port, "/some/thread")).body).toBe("<!doctype html>app")
     expect((await get(mock.port, "/..%2f..%2fsecret")).status).not.toBe(200)
+  })
+
+  it("never exits when a built file cannot be opened", async () => {
+    // The file goes between the check and the open (a build emptying the
+    // folder): sendFile answers 404 instead of throwing an unhandled error.
+    const root = mkdtempSync(join(tmpdir(), "h7-web-"))
+    const plain: Server = createHttp((req, res) => sendFile(join(root, "gone.js"), req, res))
+    await new Promise<void>((r) => plain.listen(0, "127.0.0.1", () => r()))
+    try {
+      const port = (plain.address() as { port: number }).port
+      const gone = await get(port, "/gone.js")
+      expect(gone.status).toBe(404)
+      expect(gone.headers["x-frame-options"]).toBe("DENY")
+      expect((await get(port, "/gone.js")).status).toBe(404)
+    } finally {
+      plain.close()
+    }
+    // Through the gateway: no index.html is a 404, then the app once it is back.
+    writeFileSync(join(root, "index.html"), "app")
+    mock = await startMock({ root })
+    expect((await get(mock.port, "/")).body).toBe("app")
+    rmSync(join(root, "index.html"))
+    expect((await get(mock.port, "/")).status).toBe(404)
+    expect((await get(mock.port, "/x.js")).status).toBe(404)
+    writeFileSync(join(root, "index.html"), "app")
+    expect((await get(mock.port, "/")).body).toBe("app")
+  })
+
+  it("answers HEAD with the head and no body", async () => {
+    const root = mkdtempSync(join(tmpdir(), "h7-web-"))
+    writeFileSync(join(root, "index.html"), "app")
+    mock = await startMock({ root })
+    const head = await new Promise<{ status: number; type: unknown }>((resolve, reject) => {
+      const req = request({ host: "127.0.0.1", port: mock!.port, path: "/", method: "HEAD", headers: { host: `127.0.0.1:${mock!.port}` } }, (res) => {
+        res.resume()
+        res.on("end", () => resolve({ status: res.statusCode ?? 0, type: res.headers["content-type"] }))
+      })
+      req.on("error", reject)
+      req.end()
+    })
+    expect(head).toEqual({ status: 200, type: "text/html; charset=utf-8" })
   })
 
   it("never exits on an unparseable request path", async () => {

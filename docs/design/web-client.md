@@ -93,7 +93,10 @@ with an HTTP status, before any WebSocket exists.
 
 **Built files** are served from `web/app/` (a checkout: `clients/web/dist/app/`):
 the path is resolved inside that folder (nothing outside it is served), an
-unknown path outside `/api` gets `index.html`, and every response carries:
+unknown path outside `/api` gets `index.html`, the 200 head goes out only
+once the file has opened (a file that is gone or locked by then, as when a
+build empties the folder, answers 404 or 500, and an error after the head
+ends the response; the gateway does not exit), and every response carries:
 `Content-Security-Policy: default-src 'self'; connect-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`,
 `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`,
 `X-Frame-Options: DENY`, `Cache-Control: no-store`.
