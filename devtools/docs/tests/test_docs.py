@@ -180,7 +180,7 @@ class SiteTest(unittest.TestCase):
         self.assertIn('<a href="/docs/guide/keys" aria-current="page">Keys</a>', text)
         self.assertIn('<nav class="toc"', text)
         self.assertIn('<details class="toc-inline">', text)
-        self.assertIn('href="/docs.css"', text)
+        self.assertIn(f'href="/docs.css?v={chrome.version("/docs.css")}"', text)
         # The page comes before the nav, so a phone shows it first.
         self.assertLess(text.index('<main id="content"'), text.index('<nav class="side"'))
         self.assertEqual(text.count("<h1>"), 1)
@@ -282,7 +282,7 @@ class SiteTest(unittest.TestCase):
         self.assertIn('<link rel="next" href="/docs/guide/keys">', text)
         first = (self.out / "guide" / "install.html").read_text(encoding="utf-8")
         self.assertNotIn('rel="prev"', first)
-        self.assertIn('<script src="/docs.js" defer></script>', first)
+        self.assertIn(f'<script src="/docs.js?v={chrome.version("/docs.js")}" defer></script>', first)
 
     def test_no_box_drawing_glyphs(self):
         for path in self.written:
@@ -356,6 +356,20 @@ class ChromeTest(unittest.TestCase):
             sheets = re.findall(r'<link rel="stylesheet" href="([^"]+)"', text)
             # A ?v= query (cache busting) is allowed.
             self.assertEqual(sheets[0].split("?")[0], "/style.css", name)
+
+    def test_every_stylesheet_and_script_link_has_the_files_hash(self):
+        # vercel.json caches CSS and JS for a day, HTML not at all: a page
+        # must name the version of the files it was written against.
+        self.assertRegex(chrome.version("/style.css"), r"^[0-9a-f]{10}$")
+        for name in self.STATIC:
+            text = (ROOT / "site" / name).read_text(encoding="utf-8")
+            links = re.findall(r'(?:href|src)="(/[^"]+\.(?:css|js)[^"]*)"', text)
+            self.assertTrue(links, name)
+            for url in links:
+                path, _, query = url.partition("?")
+                self.assertEqual(query, f"v={chrome.version(path)}", f"site/{name}: {url}")
+        self.assertEqual(chrome.stamp('<link href="/style.css">'), f'<link href="/style.css?v={chrome.version("/style.css")}">')
+        self.assertEqual(chrome.stamp('<script src="/nope.js">'), '<script src="/nope.js">')
 
 
 def luminance(hex_colour):

@@ -269,9 +269,9 @@ def document(
 <meta name="theme-color" content="#0c0c0c">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/img/apple-touch-icon.png">
-<link rel="stylesheet" href="/style.css">
-<link rel="stylesheet" href="/docs.css">
-{head_links(sections, current)}<script src="/docs.js" defer></script>
+<link rel="stylesheet" href="{chrome.asset('/style.css')}">
+<link rel="stylesheet" href="{chrome.asset('/docs.css')}">
+{head_links(sections, current)}<script src="{chrome.asset('/docs.js')}" defer></script>
 </head>
 <body class="docs">
 {chrome.header(here)}
