@@ -143,7 +143,7 @@ async fn a_plugin_starts_a_thread_on_another_backend_in_the_same_folder() {
 /// thinks it is in plan mode.
 #[cfg(feature = "testkit")]
 #[tokio::test]
-async fn a_switch_whose_plan_mode_does_not_carry_fails_and_adds_no_thread() {
+async fn testkit_a_switch_whose_plan_mode_does_not_carry_fails_and_adds_no_thread() {
     let server = Server::start_with(&[("H7_CHAOS", "hub.carry_mode=epipe:1")]);
     configure_codex(&server, true);
     let scripts = server.home.join("scripts");
