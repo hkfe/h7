@@ -281,13 +281,20 @@ impl Vm {
     /// out-of-memory, then hands `result` back. For host code in
     /// [`Vm::run`] that may drop a Lua error.
     pub fn checked<R>(lua: &Lua, result: mlua::Result<R>) -> mlua::Result<R> {
-        if let Err(err) = &result
-            && out_of_memory(err)
+        if let Err(err) = &result {
+            Vm::note(lua, err);
+        }
+        result
+    }
+
+    /// Marks the VM that owns `lua` for death if `err` is an
+    /// out-of-memory. For host code that keeps one error of many.
+    pub(crate) fn note(lua: &Lua, err: &mlua::Error) {
+        if out_of_memory(err)
             && let Some(mark) = lua.app_data_ref::<OomMark>()
         {
             mark.0.set(true);
         }
-        result
     }
 
     /// Runs the signal handlers and waiting tasks that firings queued,

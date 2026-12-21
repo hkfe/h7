@@ -51,6 +51,7 @@ use mlua::{
 
 use super::budget::Gate;
 use super::signal::{Connection, Signal};
+use super::vm::Vm;
 use crate::error::bad_argument;
 
 /// How many times one [`flush`] goes round when cleanups keep setting
@@ -275,7 +276,9 @@ pub fn begin(lua: &Lua) -> mlua::Result<()> {
 
 /// Ends a batch: brings the core proxies and every marked node up to
 /// date, then fires `Changed` for what changed. The first error a run
-/// raised, after all have run.
+/// raised, after all have run; once the entry is past its deadline it
+/// stops at the first error, and what it did not bring up to date stays
+/// for the next entry.
 pub fn flush(lua: &Lua) -> mlua::Result<()> {
     let Ok(graph) = graph(lua) else {
         return Ok(());
@@ -296,7 +299,15 @@ pub fn flush(lua: &Lua) -> mlua::Result<()> {
             if exists(&graph, id)
                 && let Err(err) = update(lua, &graph, id)
             {
-                first.get_or_insert(err);
+                keep(lua, &mut first, err);
+                // Past the deadline every run fails, and the failing
+                // nodes stay pending for the next entry: stop now.
+                if Gate::tripped_on(lua) {
+                    let inner = &mut *graph.inner.borrow_mut();
+                    let live = ids.iter().filter(|id| inner.nodes.contains_key(id));
+                    inner.pending.extend(live);
+                    return first.map_or(Ok(()), Err);
+                }
             }
         }
         for &id in &ids {
@@ -562,11 +573,19 @@ fn update_dep(lua: &Lua, graph: &Rc<Graph>, id: NodeId) -> mlua::Result<()> {
                 && exists(graph, id)
                 && err.downcast_ref::<Cycle>().is_none() =>
         {
-            graph.inner.borrow_mut().fault.get_or_insert(err);
+            keep(lua, &mut graph.inner.borrow_mut().fault, err);
             Ok(())
         }
         out => out,
     }
+}
+
+/// Keeps `err` in `first` unless an error is there already. Either way an
+/// out-of-memory marks the VM for death ([`Vm::checked`]), so one that
+/// is dropped here still kills it.
+fn keep(lua: &Lua, first: &mut Option<mlua::Error>, err: mlua::Error) {
+    Vm::note(lua, &err);
+    first.get_or_insert(err);
 }
 
 /// Sets a Value or a proxy: marks what depends on it if it changed.
@@ -614,8 +633,10 @@ fn update(lua: &Lua, graph: &Rc<Graph>, id: NodeId) -> mlua::Result<()> {
         return out;
     }
     for _ in 0..MAX_ROUNDS {
-        let cleaned = clean_doomed(graph);
-        out = out.and(cleaned);
+        if let Err(err) = clean_doomed(lua, graph) {
+            Vm::note(lua, &err);
+            out = out.and(Err(err));
+        }
         let marked = (graph.inner.borrow().nodes.get(&id)).is_some_and(|n| n.state != State::Clean);
         if out.is_err() || !marked {
             let fault = graph.inner.borrow_mut().fault.take();
@@ -649,26 +670,26 @@ fn step(lua: &Lua, graph: &Rc<Graph>, id: NodeId) -> mlua::Result<()> {
 
 /// Cleans what [`retire`] put aside, in the order the runs dropped it.
 /// The first error a cleanup raised, after all have run.
-fn clean_doomed(graph: &Rc<Graph>) -> mlua::Result<()> {
+fn clean_doomed(lua: &Lua, graph: &Rc<Graph>) -> mlua::Result<()> {
     let mut first = None;
     loop {
         let Some(owned) = graph.inner.borrow_mut().doomed.pop_front() else {
             return first.map_or(Ok(()), Err);
         };
         let out = match owned {
-            Owned::Node(node) => destroy_node(graph, node),
-            Owned::Scope(scope) => destroy_scope(graph, scope),
+            Owned::Node(node) => destroy_node(lua, graph, node),
+            Owned::Scope(scope) => destroy_scope(lua, graph, scope),
             _ => Ok(()),
         };
         if let Err(err) = out {
-            first.get_or_insert(err);
+            keep(lua, &mut first, err);
         }
     }
 }
 
 /// Cleans a node or scope a run dropped: now if no update is in
 /// progress, otherwise once the outermost one ends.
-fn retire(graph: &Rc<Graph>, what: Owned) -> mlua::Result<()> {
+fn retire(lua: &Lua, graph: &Rc<Graph>, what: Owned) -> mlua::Result<()> {
     {
         let inner = &mut *graph.inner.borrow_mut();
         if inner.depth > 0 {
@@ -680,8 +701,8 @@ fn retire(graph: &Rc<Graph>, what: Owned) -> mlua::Result<()> {
         }
     }
     match what {
-        Owned::Node(node) => destroy_node(graph, node),
-        Owned::Scope(scope) => destroy_scope(graph, scope),
+        Owned::Node(node) => destroy_node(lua, graph, node),
+        Owned::Scope(scope) => destroy_scope(lua, graph, scope),
         _ => Ok(()),
     }
 }
@@ -756,12 +777,13 @@ fn run(lua: &Lua, graph: &Rc<Graph>, id: NodeId) -> mlua::Result<()> {
     match what {
         What::Computed(f) => {
             let use_fn = graph.use_fn.clone();
-            let (out, deps, scope) =
-                run_tracked(graph, id, |scope| f.call::<MultiValue>((use_fn, scope)))?;
+            let (out, deps, scope) = run_tracked(lua, graph, id, |scope| {
+                f.call::<MultiValue>((use_fn, scope))
+            })?;
             let value = out.into_iter().next().unwrap_or(Value::Nil);
-            finish(graph, id, deps, Some(scope), value, None)
+            finish(lua, graph, id, deps, Some(scope), value, None)
         }
-        What::Item(owner) => run_item(graph, id, owner),
+        What::Item(owner) => run_item(lua, graph, id, owner),
         What::For => run_for(lua, graph, id),
         What::Plain => {
             let inner = &mut *graph.inner.borrow_mut();
@@ -778,6 +800,7 @@ fn run(lua: &Lua, graph: &Rc<Graph>, id: NodeId) -> mlua::Result<()> {
 /// frame. On error the fresh scope is cleaned and the node depends on
 /// what the run read as well as on its old dependencies.
 fn run_tracked(
+    lua: &Lua,
     graph: &Rc<Graph>,
     id: NodeId,
     call: impl FnOnce(Scope) -> mlua::Result<MultiValue>,
@@ -806,7 +829,9 @@ fn run_tracked(
         Err(err) => {
             link_more(&mut graph.inner.borrow_mut(), id, deps);
             // The run's error is the one that matters.
-            let _ = retire(graph, Owned::Scope(scope));
+            if let Err(err) = retire(lua, graph, Owned::Scope(scope)) {
+                Vm::note(lua, &err);
+            }
             Err(err)
         }
     }
@@ -831,6 +856,7 @@ fn link_more(inner: &mut Inner, id: NodeId, deps: Vec<NodeId>) {
 /// dependencies, keeps the value (and, for a ForPairs item, its key), and
 /// cleans the old scope.
 fn finish(
+    lua: &Lua,
     graph: &Rc<Graph>,
     id: NodeId,
     deps: Vec<NodeId>,
@@ -847,7 +873,7 @@ fn finish(
         }
     };
     match old {
-        Some(old) => retire(graph, Owned::Scope(old)),
+        Some(old) => retire(lua, graph, Owned::Scope(old)),
         None => Ok(()),
     }
 }
@@ -915,7 +941,7 @@ fn relink(inner: &mut Inner, id: NodeId, mut deps: Vec<NodeId>) {
     }
 }
 
-fn run_item(graph: &Rc<Graph>, id: NodeId, owner: NodeId) -> mlua::Result<()> {
+fn run_item(lua: &Lua, graph: &Rc<Graph>, id: NodeId, owner: NodeId) -> mlua::Result<()> {
     let (key, input) = match &graph
         .inner
         .borrow()
@@ -939,7 +965,7 @@ fn run_item(graph: &Rc<Graph>, id: NodeId, owner: NodeId) -> mlua::Result<()> {
         _ => return Ok(()),
     };
     let use_fn = graph.use_fn.clone();
-    let (out, deps, scope) = run_tracked(graph, id, |scope| {
+    let (out, deps, scope) = run_tracked(lua, graph, id, |scope| {
         if pairs {
             f.call::<MultiValue>((use_fn, scope, key, input))
         } else {
@@ -953,7 +979,7 @@ fn run_item(graph: &Rc<Graph>, id: NodeId, owner: NodeId) -> mlua::Result<()> {
     } else {
         (None, out.next().unwrap_or(Value::Nil))
     };
-    finish(graph, id, deps, Some(scope), value, out_key)
+    finish(lua, graph, id, deps, Some(scope), value, out_key)
 }
 
 fn run_for(lua: &Lua, graph: &Rc<Graph>, id: NodeId) -> mlua::Result<()> {
@@ -1034,21 +1060,22 @@ fn run_for(lua: &Lua, graph: &Rc<Graph>, id: NodeId) -> mlua::Result<()> {
     }
     let mut first = None;
     for node in free.into_values().flatten() {
-        if let Err(err) = retire(graph, Owned::Node(node)) {
-            first.get_or_insert(err);
+        if let Err(err) = retire(lua, graph, Owned::Node(node)) {
+            keep(lua, &mut first, err);
         }
     }
     for slot in &slots {
         if let Err(err) = update(lua, graph, slot.node) {
-            first.get_or_insert(err);
+            keep(lua, &mut first, err);
+        }
+        if Gate::tripped_on(lua) {
+            break;
         }
     }
     // An overrun left some items unrun: stay Dirty so the next flush
     // finishes them instead of committing a partial output.
-    if Gate::tripped_on(lua)
-        && let Some(err) = first
-    {
-        return Err(err);
+    if Gate::tripped_on(lua) {
+        return Err(first.unwrap_or_else(|| mlua::Error::runtime("ran past its deadline")));
     }
 
     let deps: Vec<NodeId> = input_dep
@@ -1062,7 +1089,7 @@ fn run_for(lua: &Lua, graph: &Rc<Graph>, id: NodeId) -> mlua::Result<()> {
             return Err(err);
         }
     };
-    finish(graph, id, deps, None, Value::Table(out), None)?;
+    finish(lua, graph, id, deps, None, Value::Table(out), None)?;
     first.map_or(Ok(()), Err)
 }
 
@@ -1136,7 +1163,7 @@ fn entries(list: &Value, pairs: bool) -> mlua::Result<Vec<(Ident, Value, Value)>
 
 /// Removes a node: unlinks it, closes its `Changed`, cleans its inner
 /// scope and, for a ForValues or ForPairs, its items.
-fn destroy_node(graph: &Rc<Graph>, id: NodeId) -> mlua::Result<()> {
+fn destroy_node(lua: &Lua, graph: &Rc<Graph>, id: NodeId) -> mlua::Result<()> {
     let node = {
         let inner = &mut *graph.inner.borrow_mut();
         let Some(node) = inner.nodes.remove(&id) else {
@@ -1163,13 +1190,13 @@ fn destroy_node(graph: &Rc<Graph>, id: NodeId) -> mlua::Result<()> {
     }
     match node.kind {
         Kind::Computed { scope: Some(s), .. } | Kind::Item { scope: Some(s), .. } => {
-            destroy_scope(graph, s)
+            destroy_scope(lua, graph, s)
         }
         Kind::For { items, .. } => {
             let mut first = None;
             for slot in items {
-                if let Err(err) = destroy_node(graph, slot.node) {
-                    first.get_or_insert(err);
+                if let Err(err) = destroy_node(lua, graph, slot.node) {
+                    keep(lua, &mut first, err);
                 }
             }
             first.map_or(Ok(()), Err)
@@ -1180,7 +1207,7 @@ fn destroy_node(graph: &Rc<Graph>, id: NodeId) -> mlua::Result<()> {
 
 /// Cleans a scope: everything it owns, newest first. Cleaning it again
 /// does nothing. The first error a cleanup raised, after all have run.
-fn destroy_scope(graph: &Rc<Graph>, id: ScopeId) -> mlua::Result<()> {
+fn destroy_scope(lua: &Lua, graph: &Rc<Graph>, id: ScopeId) -> mlua::Result<()> {
     let state = {
         let inner = &mut *graph.inner.borrow_mut();
         let Some(state) = inner.scopes.remove(&id) else {
@@ -1196,8 +1223,8 @@ fn destroy_scope(graph: &Rc<Graph>, id: ScopeId) -> mlua::Result<()> {
     let mut first = None;
     for owned in state.owned.into_iter().rev() {
         let out = match owned {
-            Owned::Node(node) => destroy_node(graph, node),
-            Owned::Scope(scope) => destroy_scope(graph, scope),
+            Owned::Node(node) => destroy_node(lua, graph, node),
+            Owned::Scope(scope) => destroy_scope(lua, graph, scope),
             Owned::Cleanup(Value::Function(f)) => f.call::<()>(()),
             Owned::Cleanup(what) => graph.cleanup_fn.call::<()>(what),
             Owned::Observer(observer) => {
@@ -1206,7 +1233,7 @@ fn destroy_scope(graph: &Rc<Graph>, id: ScopeId) -> mlua::Result<()> {
             }
         };
         if let Err(err) = out {
-            first.get_or_insert(err);
+            keep(lua, &mut first, err);
         }
     }
     first.map_or(Ok(()), Err)
@@ -1475,7 +1502,9 @@ impl Scope {
                     .owned
                     .retain(|o| !matches!(o, Owned::Node(n) if *n == id));
             }
-            let _ = destroy_node(graph, id);
+            if let Err(err) = destroy_node(lua, graph, id) {
+                Vm::note(lua, &err);
+            }
             return Err(err);
         }
         if let Some(node) = graph.inner.borrow_mut().nodes.get_mut(&id) {
@@ -1567,7 +1596,7 @@ impl UserData for Scope {
                     "h7.Root lives as long as the plugin and cannot be destroyed",
                 ));
             }
-            destroy_scope(&graph, this.id)
+            destroy_scope(lua, &graph, this.id)
         });
     }
 }

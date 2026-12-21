@@ -183,6 +183,115 @@ fn an_overrun_in_a_for_pairs_item_leaves_no_output_stale() {
 }
 
 #[test]
+fn an_overrun_while_flushing_returns_soon_after_the_budget() {
+    let mut vm = vm();
+    exec(
+        &mut vm,
+        r#"
+        spin = false
+        list = h7.Root:Value({})
+        f = h7.Root:ForValues(list, function(_, _, x)
+            while spin do end
+            return x
+        end)
+        slow = {}
+        for i = 1, 50 do
+            slow[i] = h7.Root:Computed(function(use)
+                local n = #use(list)
+                while spin do end
+                return n
+            end)
+        end
+        "#,
+    )
+    .unwrap();
+    let start = std::time::Instant::now();
+    let fault = exec(
+        &mut vm,
+        "spin = true local t = {} for i = 1, 2000 do t[i] = i end list:Set(t)",
+    )
+    .unwrap_err();
+    let took = start.elapsed();
+    assert!(matches!(fault, Fault::Timeout { .. }), "{fault:?}");
+    // The budget is 100 ms; going round the flush again would take seconds.
+    assert!(
+        took < std::time::Duration::from_millis(1000),
+        "took {took:?}"
+    );
+    exec(&mut vm, "spin = false").unwrap();
+    assert_eq!(eval::<i64>(&mut vm, "return #f:Get()"), 2000);
+    assert_eq!(eval::<i64>(&mut vm, "return slow[50]:Get()"), 2000);
+}
+
+/// One allocation over the 32 MB heap: it fails and leaves room to go on.
+const GROW: &str = "local _ = string.rep('x', 64 * 1024 * 1024)";
+
+#[test]
+fn out_of_memory_behind_an_earlier_error_in_the_flush_kills_the_vm() {
+    let mut vm = vm();
+    exec(
+        &mut vm,
+        &format!(
+            r#"
+            a = h7.Root:Value(0)
+            plain = h7.Root:Computed(function(use) if use(a) > 0 then error("plain") end return 0 end)
+            big = h7.Root:Computed(function(use) if use(a) > 0 then {GROW} end return 0 end)
+            "#
+        ),
+    )
+    .unwrap();
+    assert_eq!(exec(&mut vm, "a:Set(1)").unwrap_err(), Fault::OutOfMemory);
+    assert!(!vm.alive());
+    assert_eq!(exec(&mut vm, "x = 1").unwrap_err(), Fault::Dead);
+}
+
+#[test]
+fn out_of_memory_in_a_dependency_behind_the_reader_error_kills_the_vm() {
+    let mut vm = vm();
+    exec(
+        &mut vm,
+        &format!(
+            r#"
+            a = h7.Root:Value(0)
+            big = h7.Root:Computed(function(use) if use(a) > 0 then {GROW} end return 0 end)
+            reader = h7.Root:Computed(function(use)
+                local x = use(big)
+                if use(a) > 0 then error("plain") end
+                return x
+            end)
+            "#
+        ),
+    )
+    .unwrap();
+    let fault = exec(
+        &mut vm,
+        "a:Set(1) pcall(function() return reader:Get() end)",
+    )
+    .unwrap_err();
+    assert_eq!(fault, Fault::OutOfMemory);
+    assert!(!vm.alive());
+}
+
+#[test]
+fn out_of_memory_in_a_cleanup_behind_an_earlier_error_kills_the_vm() {
+    let mut vm = vm();
+    exec(
+        &mut vm,
+        &format!(
+            r#"
+            s = h7.Root:Inner()
+            s:Cleanup(function() {GROW} end)
+            s:Cleanup(function() error("plain") end)
+            "#
+        ),
+    )
+    .unwrap();
+    let fault = exec(&mut vm, "pcall(function() s:Destroy() end)").unwrap_err();
+    assert_eq!(fault, Fault::OutOfMemory);
+    assert!(!vm.alive());
+}
+
+#[test]
 fn a_core_value_is_shared_by_every_vm_through_a_proxy() {
     let core = CoreValue::new(json!({"state": "idle", "n": 1}));
     let mut vms = [vm(), vm()];
