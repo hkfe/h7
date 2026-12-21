@@ -78,17 +78,104 @@ fn samples_types_snapshot() {
 }
 
 #[test]
-fn a_dependency_without_exports_is_a_warning_not_a_type() {
+fn a_dependency_without_exports_gets_no_type_and_no_warning() {
     let text = std::fs::read_to_string(cases().join("group-tabs").join("plugin.toml")).unwrap();
     let input = TypesInput::from_toml(&text, "plugin.toml").unwrap();
     let (files, problems) = types_gen::generate_with(&input, &sibling);
     let deps = files.iter().find(|f| f.name == "deps.d.luau").unwrap();
     assert!(deps.text.contains("export type Exports_groups = {"));
     assert!(!deps.text.contains("Exports_agents_cards"));
+    assert!(problems.is_empty(), "{problems:?}");
+}
+
+#[test]
+fn a_missing_dependency_is_a_warning_unless_optional() {
+    let text = std::fs::read_to_string(cases().join("group-tabs").join("plugin.toml")).unwrap();
+    let input = TypesInput::from_toml(&text, "plugin.toml").unwrap();
+    let (files, problems) = types_gen::generate_with(&input, &|_| None);
+    assert!(files.iter().all(|f| f.name != "deps.d.luau"));
     assert_eq!(problems.len(), 1, "{problems:?}");
     assert_eq!(problems[0].code.as_str(), "h7/exports_types");
     assert_eq!(problems[0].level, h7_manifest::Level::Warn);
-    assert!(problems[0].message.contains("agents-cards"), "{problems:?}");
+    assert!(
+        problems[0].message.contains("groups is not installed"),
+        "{problems:?}"
+    );
+}
+
+fn two_deps(a: &str, b: &str) -> TypesInput {
+    let text = format!(
+        "schema = 3\nname = \"user\"\n[dependencies]\n{a:?} = \"^1.0\"\n{b:?} = \"^1.0\"\n"
+    );
+    TypesInput::from_toml(&text, "plugin.toml").unwrap()
+}
+
+#[test]
+fn an_unclosed_file_never_swallows_the_next_dependency() {
+    let input = two_deps("a", "b");
+    let (files, problems) = types_gen::generate(&input, &|dep| {
+        Ok(Some(match dep {
+            "a" => "export type Exports = {}\n--[[ note\n".to_string(),
+            _ => "export type Exports = { B: number }\n".to_string(),
+        }))
+    });
+    let deps = &files.iter().find(|f| f.name == "deps.d.luau").unwrap().text;
+    assert!(!deps.contains("Exports_a"), "{deps}");
+    assert!(
+        deps.contains("export type Exports_b = { B: number }"),
+        "{deps}"
+    );
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].message.contains("not closed"), "{problems:?}");
+
+    for src in [
+        "export type Exports = { A: number\n",
+        "export type Exports = { A: \"x }\n",
+        "export type Exports = { A: [[x }\n",
+        "export type Exports = { A: number } }\n",
+    ] {
+        assert!(types_gen::exports_types("dep", src).is_err(), "{src:?}");
+    }
+}
+
+#[test]
+fn clashing_type_names_are_left_out() {
+    let input = two_deps("a", "a-b");
+    let (files, problems) = types_gen::generate(&input, &|dep| {
+        Ok(Some(
+            match dep {
+                "a" => "export type b_Item = number\nexport type Exports = { I: b_Item }\n",
+                _ => "export type Item = string\nexport type Exports = { I: Item }\n",
+            }
+            .to_string(),
+        ))
+    });
+    let deps = &files.iter().find(|f| f.name == "deps.d.luau").unwrap().text;
+    assert!(deps.contains("Exports_a_b_Item = number"), "{deps}");
+    assert!(!deps.contains("= string"), "{deps}");
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(
+        problems[0].message.contains("Exports_a_b_Item"),
+        "{problems:?}"
+    );
+}
+
+#[test]
+fn store_names_must_be_names_and_give_distinct_types() {
+    let head = "schema = 3\nname = \"demo\"\n";
+    for (stores, want) in [
+        (
+            "[storage.stores.\"my.store\"]\nschema = \"any\"\n",
+            "not a store name",
+        ),
+        (
+            "[storage.stores.a-b]\nschema = \"any\"\n[storage.stores.a_b]\nschema = \"any\"\n",
+            "both give the type Store_a_b",
+        ),
+    ] {
+        let err = TypesInput::from_toml(&format!("{head}{stores}"), "plugin.toml").unwrap_err();
+        assert!(err.contains(want), "{stores}: {err}");
+    }
 }
 
 #[test]
@@ -139,6 +226,9 @@ fn exports_with_code_or_without_exports_are_refused() {
         "print(x)\nexport type Exports = { A: number }\n",
         "export type Exports = { A: number }\n(print)(x)\n",
         "export x = 1\nexport type Exports = { A: number }\n",
+        "type(\"x\")\nexport type Exports = { A: number }\n",
+        "type = 1\nexport type Exports = { A: number }\n",
+        "export type Exports = { A: number }\nexport type(x)\n",
     ] {
         let err = types_gen::exports_types("dep", code).unwrap_err();
         assert!(err.contains("only types"), "{code:?}: {err}");
@@ -226,7 +316,7 @@ fn a_plugin_folder_is_read_generated_and_written() {
     let (dir, problems) =
         types_gen::generate_dir(home.path(), &cases().join("group-tabs"), &sibling).unwrap();
     assert_eq!(dir, home.path().join("types/plugins/group-tabs"));
-    assert_eq!(problems.len(), 1);
+    assert!(problems.is_empty(), "{problems:?}");
     let deps = std::fs::read_to_string(dir.join("deps.d.luau")).unwrap();
     assert!(deps.contains("Exports_groups"));
 }

@@ -17,8 +17,9 @@ enum Tok {
     Punct,
 }
 
-/// `src` as tokens: kind and text.
-fn lex(src: &str) -> Vec<(Tok, &str)> {
+/// `src` as tokens: kind and text. Refused when a long bracket or a quoted
+/// string is not closed.
+fn lex(src: &str) -> Result<Vec<(Tok, &str)>, String> {
     let b = src.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;
@@ -38,7 +39,7 @@ fn lex(src: &str) -> Vec<(Tok, &str)> {
         } else if src[i..].starts_with("--") {
             i += 2;
             match long_bracket(b, i) {
-                Some(level) => i = long_end(src, i, level),
+                Some(level) => i = long_end(src, i, level)?,
                 None => {
                     while i < b.len() && b[i] != b'\n' {
                         i += 1;
@@ -47,14 +48,17 @@ fn lex(src: &str) -> Vec<(Tok, &str)> {
             }
             Tok::Text
         } else if let Some(level) = (c == b'[').then(|| long_bracket(b, i)).flatten() {
-            i = long_end(src, i, level);
+            i = long_end(src, i, level)?;
             Tok::Str
         } else if matches!(c, b'"' | b'\'' | b'`') {
             i += 1;
             while i < b.len() && b[i] != c && b[i] != b'\n' {
                 i += if b[i] == b'\\' { 2 } else { 1 };
             }
-            i = (i + 1).min(b.len());
+            if b.get(i) != Some(&c) {
+                return Err("a quoted string is not closed".into());
+            }
+            i += 1;
             Tok::Str
         } else if src[i..].starts_with("->") {
             // One token, so its `>` never reads as the end of a type.
@@ -68,7 +72,7 @@ fn lex(src: &str) -> Vec<(Tok, &str)> {
         };
         out.push((tok, &src[start..i]));
     }
-    out
+    Ok(out)
 }
 
 /// The level of a long bracket (`[[`, `[=[`, ...) opening at `i`.
@@ -80,13 +84,14 @@ fn long_bracket(b: &[u8], i: usize) -> Option<usize> {
     (b.get(i + 1 + level) == Some(&b'[')).then_some(level)
 }
 
-/// Just past the long bracket opened at `i` (the end of `src` if unclosed).
-fn long_end(src: &str, i: usize, level: usize) -> usize {
+/// Just past the long bracket opened at `i`; refused when it is not closed.
+fn long_end(src: &str, i: usize, level: usize) -> Result<usize, String> {
     let close = format!("]{}]", "=".repeat(level));
     let body = i + level + 2;
     src[body..]
         .find(&close)
-        .map_or(src.len(), |at| body + at + close.len())
+        .map(|at| body + at + close.len())
+        .ok_or_else(|| "a long comment or string is not closed".into())
 }
 
 /// Whether a type can end with this token, so that a name (or a `(`)
@@ -107,10 +112,16 @@ fn ends_type(tok: &Tok, text: &str, header: bool) -> bool {
 /// left alone; `--!` directive lines are dropped. Refused (the reason)
 /// unless every top-level statement is a type alias (`type` or
 /// `export type`) and one is `export type Exports`; `typeof` and
-/// `function` are refused too. Line ends come out as `\n`.
+/// `function` are refused too, and so are unclosed brackets, strings and
+/// comments. Line ends come out as `\n`.
 pub fn exports_types(dep: &str, src: &str) -> Result<String, String> {
+    renamed(dep, src).map(|(text, _)| text)
+}
+
+/// [`exports_types`], and the type names the text declares.
+pub(super) fn renamed(dep: &str, src: &str) -> Result<(String, BTreeSet<String>), String> {
     let src = src.replace("\r\n", "\n");
-    let toks = lex(&src);
+    let toks = lex(&src)?;
     let significant: Vec<usize> = (0..toks.len())
         .filter(|&k| matches!(toks[k].0, Tok::Name | Tok::Punct | Tok::Str))
         .collect();
@@ -158,11 +169,21 @@ pub fn exports_types(dep: &str, src: &str) -> Result<String, String> {
                         "it may hold only types; \"export {text}\" is not one"
                     ));
                 }
-                p if p == name_at && *tok == Tok::Name => {
+                p if p == name_at => {
+                    if *tok != Tok::Name {
+                        return Err(format!(
+                            "it may hold only types; \"type {text}\" names no type"
+                        ));
+                    }
                     declared.insert(text);
                     if exporting {
                         exported.insert(text);
                     }
+                }
+                p if p == name_at + 1 && !matches!(text, "=" | "<") => {
+                    return Err(format!(
+                        "it may hold only types; a type's name is followed by = or <, not {text:?}"
+                    ));
                 }
                 _ => {}
             }
@@ -174,7 +195,13 @@ pub fn exports_types(dep: &str, src: &str) -> Result<String, String> {
             ")" | "}" | "]" if *tok == Tok::Punct => depth -= 1,
             _ => {}
         }
+        if depth < 0 {
+            return Err(format!("{text:?} closes nothing"));
+        }
         prev = Some((tok, text, header));
+    }
+    if depth != 0 {
+        return Err("a bracket is not closed".into());
     }
     if !exported.contains("Exports") {
         return Err("it declares no `export type Exports`".into());
@@ -205,5 +232,12 @@ pub fn exports_types(dep: &str, src: &str) -> Result<String, String> {
             _ => out.push_str(text),
         }
     }
-    Ok(format!("{}\n", out.trim()))
+    let names = declared
+        .iter()
+        .map(|t| match *t {
+            "Exports" => base.clone(),
+            t => format!("{base}_{t}"),
+        })
+        .collect();
+    Ok((format!("{}\n", out.trim()), names))
 }

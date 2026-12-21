@@ -5,15 +5,16 @@
 //!   the keys each `Settings` getter reads (`BoolSettingKey`, ...).
 //! - `stores.d.luau`: `Store_<name>`, the value type of each declared
 //!   store, for `Storage:GetStore` and `Storage:GetRecord`.
-//! - `deps.d.luau`: `Exports_<dep>` for each dependency whose folder has a
-//!   `src/exports.luau`, copied with its types renamed ([`exports_types`]).
+//! - `deps.d.luau`: `Exports_<dep>` for each dependency that declares
+//!   `[exports]`, from its `src/exports.luau` with the types renamed
+//!   ([`exports_types`]).
 //!
 //! A file is written only when it declares something. The files are
 //! generated, never checked in, and never part of the plugin folder.
 
 mod exports;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -40,6 +41,8 @@ pub struct TypesInput {
     pub stores: BTreeMap<String, StoreDecl>,
     /// The dependencies' names (optional ones too).
     pub dependencies: Vec<String>,
+    /// The optional ones among them.
+    pub optional: BTreeSet<String>,
 }
 
 /// A declared store (`[storage.stores.<name>]`): the parts the types need.
@@ -80,7 +83,8 @@ impl TypesInput {
     /// A stand-in until the schema-3 parser (M2.1) gives a `Manifest` with
     /// stores: it reads only `name`, `[settings.*]`, `[storage.stores.*]`
     /// and `[dependencies]`, and of the manifest check does only the plugin
-    /// and dependency names (they become paths).
+    /// and dependency names (they become paths) and the store names (they
+    /// become type names).
     pub fn from_toml(text: &str, file: &str) -> Result<TypesInput, String> {
         let doc = Doc::parse(text, file).map_err(|e| e.message)?;
         let t = &doc.table;
@@ -106,7 +110,19 @@ impl TypesInput {
             .get("storage")
             .and_then(|s| s.get("stores"))
             .and_then(Value::as_table);
+        let mut types: BTreeMap<String, &String> = BTreeMap::new();
         for (key, s) in declared.into_iter().flatten() {
+            if !store_name(key) {
+                return Err(format!(
+                    "store {key:?} is not a store name (letters, digits, _ and -, starting with a letter)"
+                ));
+            }
+            if let Some(other) = types.insert(ident(key), key) {
+                return Err(format!(
+                    "stores {other:?} and {key:?} both give the type Store_{}",
+                    ident(key)
+                ));
+            }
             let s = s.as_table().ok_or("a store is a table")?;
             let schema = store_type(s.get("schema").ok_or("a store needs a schema")?)?;
             let flag = |k: &str| s.get(k).and_then(Value::as_bool).unwrap_or(false);
@@ -122,11 +138,16 @@ impl TypesInput {
             };
             stores.insert(key.clone(), store);
         }
-        let dependencies: Vec<String> = t
-            .get("dependencies")
-            .and_then(Value::as_table)
+        let declared = t.get("dependencies").and_then(Value::as_table);
+        let dependencies: Vec<String> = declared
             .map(|d| d.keys().cloned().collect())
             .unwrap_or_default();
+        let optional = declared
+            .into_iter()
+            .flatten()
+            .filter(|(_, v)| v.get("optional").and_then(Value::as_bool) == Some(true))
+            .map(|(k, _)| k.clone())
+            .collect();
         if let Some(bad) = dependencies.iter().find(|d| !valid_name(d)) {
             return Err(format!("dependency {bad:?} is not a plugin name"));
         }
@@ -135,6 +156,7 @@ impl TypesInput {
             settings,
             stores,
             dependencies,
+            optional,
         })
     }
 }
@@ -245,13 +267,21 @@ fn store_type(v: &Value) -> Result<StoreType, String> {
     }
 }
 
+/// A store name: letters, digits, `_` and `-`, starting with a letter.
+fn store_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
 /// The types of `input`; `exports` gives a dependency's `src/exports.luau`
-/// text, or `None` when it has none. A dependency without one is a warning
-/// (`h7/exports_types`) and gets no type; so is one whose file is not only
-/// types.
+/// text, `None` when it declares no `[exports]`, or why its types cannot
+/// be read. That reason is a warning (`h7/exports_types`) and the
+/// dependency gets no type; so is a file that is not only types, and one
+/// whose type names clash with an earlier dependency's.
 pub fn generate(
     input: &TypesInput,
-    exports: &dyn Fn(&str) -> Option<String>,
+    exports: &dyn Fn(&str) -> Result<Option<String>, String>,
 ) -> (Vec<TypeFile>, Vec<Problem>) {
     let mut files = Vec::new();
     let mut problems = Vec::new();
@@ -268,25 +298,42 @@ pub fn generate(
         });
     }
     let mut deps = String::new();
+    let mut taken: BTreeMap<String, &String> = BTreeMap::new();
     for dep in &input.dependencies {
         let warn = |why: String| {
             Problem::core(&input.name, "exports_types", why)
                 .with_level(Level::Warn)
                 .with_key(vec!["dependencies".into(), dep.clone()])
         };
-        let Some(src) = exports(dep) else {
+        let src = match exports(dep) {
+            Ok(Some(src)) => src,
+            Ok(None) => continue,
+            Err(why) => {
+                problems.push(warn(format!(
+                    "{dep} {why}, so there is no type Exports_{}",
+                    ident(dep)
+                )));
+                continue;
+            }
+        };
+        let (text, names) = match exports::renamed(dep, &src) {
+            Ok(found) => found,
+            Err(why) => {
+                problems.push(warn(format!("{dep}'s src/exports.luau: {why}")));
+                continue;
+            }
+        };
+        if let Some((name, other)) = names
+            .iter()
+            .find_map(|n| taken.get(n).map(|other| (n, *other)))
+        {
             problems.push(warn(format!(
-                "{dep} has no src/exports.luau, so there is no type Exports_{}",
-                ident(dep)
+                "{dep}'s src/exports.luau gives the type {name}, as {other}'s does, so it is left out"
             )));
             continue;
-        };
-        match exports_types(dep, &src) {
-            Ok(text) => {
-                let _ = write!(deps, "\n-- {dep}: src/exports.luau\n{text}");
-            }
-            Err(why) => problems.push(warn(format!("{dep}'s src/exports.luau: {why}"))),
         }
+        taken.extend(names.into_iter().map(|n| (n, dep)));
+        let _ = write!(deps, "\n-- {dep}: src/exports.luau\n{text}");
     }
     if !deps.is_empty() {
         files.push(TypeFile {
@@ -303,15 +350,31 @@ pub fn generate(
     (files, problems)
 }
 
-/// [`generate`], reading each dependency's `src/exports.luau` from the
-/// folder `find` gives for it.
+/// [`generate`], reading each dependency's `plugin.toml` and
+/// `src/exports.luau` from the folder `find` gives for it. A dependency
+/// that is not installed is a warning unless it is optional.
 pub fn generate_with(
     input: &TypesInput,
     find: &dyn Fn(&str) -> Option<PathBuf>,
 ) -> (Vec<TypeFile>, Vec<Problem>) {
     generate(input, &|dep| {
-        let dir = find(dep)?;
-        std::fs::read_to_string(dir.join("src").join("exports.luau")).ok()
+        let Some(dir) = find(dep) else {
+            return if input.optional.contains(dep) {
+                Ok(None)
+            } else {
+                Err("is not installed".into())
+            };
+        };
+        let manifest = std::fs::read_to_string(dir.join("plugin.toml"))
+            .map_err(|e| format!("has no readable plugin.toml ({e})"))?;
+        let manifest: Table =
+            toml::from_str(&manifest).map_err(|_| "has a plugin.toml that does not parse")?;
+        if !manifest.contains_key("exports") {
+            return Ok(None);
+        }
+        std::fs::read_to_string(dir.join("src").join("exports.luau"))
+            .map(Some)
+            .map_err(|e| format!("declares [exports] but has no readable src/exports.luau ({e})"))
     })
 }
 
