@@ -23,6 +23,20 @@ fn configure(server: &Server, selected: &str, enabled: bool) {
     )).unwrap();
 }
 
+/// Turns the autotitle plugin off and restarts `server`: its model call
+/// after a first exchange runs Claude and renames the chat, at a time of
+/// its own.
+fn without_autotitle(server: &mut Server) {
+    let config = server.home.join("config.toml");
+    let text = fs::read_to_string(&config).unwrap();
+    fs::write(
+        &config,
+        format!("{text}[plugins]\ndisabled = [\"autotitle\"]\n"),
+    )
+    .unwrap();
+    server.restart();
+}
+
 async fn open(client: &mut Client, cwd: &Path) -> Value {
     client
         .request(json!({"type":"session.open", "cwd":cwd}))
@@ -230,8 +244,10 @@ async fn disabled_and_unknown_backends_fail_without_starting_a_cli() {
 
 #[tokio::test]
 async fn a_codex_fork_is_rejected_without_creating_a_claude_session() {
-    let server = Server::start();
+    let mut server = Server::start();
     configure(&server, "codex", true);
+    // Autotitle's model call runs Claude after the first exchange.
+    without_autotitle(&mut server);
     let dir = server.folder("codex", "text.jsonl");
     let scripts = server.home.join("scripts");
     fs::create_dir_all(&scripts).unwrap();
@@ -698,6 +714,8 @@ fn listed(chats: &Value, id: &str) -> Vec<Value> {
 async fn a_closed_codex_thread_is_listed_and_reopens_on_codex_after_a_restart() {
     let mut server = Server::start();
     configure(&server, "codex", true);
+    // The title checked is the first message's, not autotitle's.
+    without_autotitle(&mut server);
     let dir = server.folder("codex", "text.jsonl");
     let mut client = server.client().await;
     let opened = open(&mut client, &dir).await;
