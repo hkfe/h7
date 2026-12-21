@@ -419,6 +419,22 @@ fn user(content: serde_json::Value) -> serde_json::Value {
            "message":{"role":"user","content":content}})
 }
 
+// The context chips that went with the first message are not its title.
+#[test]
+fn a_title_skips_the_context_blocks_of_chips() {
+    let temp = tempfile::tempdir().unwrap();
+    let claude = temp.path().join("claude");
+    let dir = Path::new("/work/demo");
+    let text = "<context source=\"git: PR #212\">\nerror: tail\n</context>\n\nfix the checks";
+    write_chat(&claude, dir, "chips", &[user(json!(text))]);
+    assert_eq!(find_chat(&claude, "chips").unwrap().title, "fix the checks");
+    let (sources, typed) = h7_history::split_context(text);
+    assert_eq!(
+        (sources, typed),
+        (vec!["git: PR #212".to_string()], "fix the checks")
+    );
+}
+
 // A message that starts with `<` used to be taken for CLI output and
 // dropped, and with it any chat that had no other message.
 #[test]

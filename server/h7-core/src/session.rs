@@ -72,6 +72,14 @@ struct Stopping {
     turn: bool,
 }
 
+/// A message sent while a turn ran, as the user typed it.
+struct Queued {
+    text: String,
+    images: Vec<Image>,
+    /// It takes the chips there are when it is written.
+    with_chips: bool,
+}
+
 /// What a status line shows about a session.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Status {
@@ -187,8 +195,10 @@ struct State {
     pending: HashMap<String, (String, Value)>,
     /// Messages sent while a turn ran: each is written when the turn
     /// before it ends, so one message is one turn and `busy` holds until
-    /// the last one is answered. Never filled while idle.
-    queued: VecDeque<(String, Vec<Image>)>,
+    /// the last one is answered. Never filled while idle. Each takes the
+    /// chips when it is written (if it takes them at all), so a message
+    /// Claude never got leaves them where they were.
+    queued: VecDeque<Queued>,
     /// Context chips for the next message (design spec 10.4), oldest
     /// first, and the next one's id.
     chips: Vec<Chip>,
@@ -677,20 +687,19 @@ impl Session {
         if resuming && (state.status.busy || !state.queued.is_empty() || !state.resume.running()) {
             return Ok(());
         }
-        // The chips go with the user's messages, not with H7's "continue".
-        let text = match resuming {
-            true => text.to_owned(),
-            false => chips::with_context(&state.chips, text),
-        };
-        let text = text.as_str();
+        // The chips go with the user's messages, not with H7's "continue",
+        // and not with a slash command: before it, the CLI would read the
+        // command as a prompt. They wait for the next message.
+        let with_chips = !resuming && !text.starts_with('/');
         // A turn runs: the message waits for it to end. Written now, the
         // CLI would queue it and answer it as a turn of its own after this
         // one's result, which ends `busy` while Claude still works.
         if state.status.busy && state.claude.is_some() {
-            state.queued.push_back((text.into(), images.to_vec()));
-            if !resuming {
-                state.chips_sent();
-            }
+            state.queued.push_back(Queued {
+                text: text.into(),
+                images: images.to_vec(),
+                with_chips,
+            });
             state.broadcast(Event::Notice {
                 text: "Queued: this message is sent when the current turn ends.".into(),
             });
@@ -702,11 +711,12 @@ impl Session {
         // An interrupt held while no turn ran (a subagent's ask was open)
         // was not meant for this one.
         state.stopping = None;
+        let text = state.chips_for(text, with_chips);
         // Shown as sent only once it is on its way: a message `claude`
         // could not take is not in the chat (the window gives it back).
-        state.claude_mut()?.send(text, images)?;
-        state.broadcast(Event::UserMessage { text: text.into() });
-        if !resuming {
+        state.claude_mut()?.send(&text, images)?;
+        state.broadcast(Event::UserMessage { text });
+        if with_chips {
             state.chips_sent();
         }
         state.status.busy = true;
@@ -2005,9 +2015,11 @@ impl State {
 
     /// After a turn ends, starts the next queued message's turn.
     fn send_queued(&mut self) {
-        let Some((text, images)) = self.queued.pop_front() else {
+        let Some(queued) = self.queued.pop_front() else {
             return;
         };
+        let images = queued.images;
+        let text = self.chips_for(&queued.text, queued.with_chips);
         let sent = match self.claude.as_mut() {
             Some(claude) => claude.send(&text, &images),
             None => Err(io::Error::new(
@@ -2017,7 +2029,10 @@ impl State {
         };
         match sent {
             Ok(()) => {
-                self.broadcast(Event::UserMessage { text: text.clone() });
+                self.broadcast(Event::UserMessage { text });
+                if queued.with_chips {
+                    self.chips_sent();
+                }
                 self.status.busy = true;
             }
             Err(error) => {
@@ -2085,6 +2100,14 @@ impl State {
             change,
         };
         self.listeners.retain(|s| s.send(update.clone()).is_ok());
+    }
+
+    /// `text` with the chips' blocks before it, if it takes them.
+    fn chips_for(&self, text: &str, with_chips: bool) -> String {
+        match with_chips {
+            true => chips::with_context(&self.chips, text),
+            false => text.to_owned(),
+        }
     }
 
     /// A message took the chips: all but the sticky ones go.

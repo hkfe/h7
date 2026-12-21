@@ -1136,6 +1136,83 @@ fn a_chip_the_user_removes_is_dismissed_and_not_sent() {
 }
 
 #[test]
+fn a_slash_command_goes_as_it_is_and_leaves_the_chips() {
+    let world = World::new();
+    let dir = world.folder("slash", "text.jsonl");
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    let updates = session.listen();
+    let events = session.subscribe();
+    let id = session.attach_chip(chip("log", "x", false)).unwrap();
+    session.send("/compact").unwrap();
+    let seen = until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    assert_eq!(
+        seen[0],
+        Event::UserMessage {
+            text: "/compact".into()
+        }
+    );
+    assert_eq!(log_lines(&dir)[0]["message"]["content"], json!("/compact"));
+    let left: Vec<u64> = session.chips().iter().map(|c| c.id).collect();
+    assert_eq!(left, [id], "the chip waits for the next message");
+    assert_eq!(chip_changes(&updates), [h7_core::ChipChange::Attached(id)]);
+}
+
+#[test]
+fn a_queued_message_takes_the_chips_only_when_claude_gets_it() {
+    let world = World::new();
+    // Two turns that each ask for an approval, so each still runs while
+    // the test looks.
+    let dir = world.folder("queued-chips", "approval_allow.jsonl");
+    let turn = fs::read_to_string(dir.join("fake-claude.jsonl")).unwrap();
+    fs::write(dir.join("fake-claude.jsonl"), format!("{turn}\n{turn}")).unwrap();
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    let updates = session.listen();
+    let events = session.subscribe();
+    session.send("create a file").unwrap();
+    let asked = until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    let Some(Event::ApprovalNeeded { request_id, .. }) = asked.last() else {
+        unreachable!()
+    };
+    let id = session.attach_chip(chip("log", "x", false)).unwrap();
+    session.send("also update the docs").unwrap();
+    // Queued: the chip is still there, and its plugin heard nothing.
+    assert_eq!(session.chips().len(), 1);
+    assert_eq!(chip_changes(&updates), [h7_core::ChipChange::Attached(id)]);
+    session.approve(request_id, Approval::Allow).unwrap();
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    let next = events.recv_timeout(Duration::from_secs(10)).unwrap();
+    let Event::UserMessage { text } = &next else {
+        panic!("{next:?}")
+    };
+    let (sources, typed) = h7_core::chips::split_context(text);
+    assert_eq!(sources, ["git: log"]);
+    assert_eq!(typed, "also update the docs");
+    assert!(session.chips().is_empty());
+    assert_eq!(
+        chip_changes(&updates),
+        [h7_core::ChipChange::Sent(vec![id])]
+    );
+    session.close();
+}
+
+#[test]
+fn a_dropped_queued_message_leaves_the_chips() {
+    let world = World::new();
+    let dir = world.folder("dropped-chips", "approval_allow.jsonl");
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    let updates = session.listen();
+    let events = session.subscribe();
+    session.send("create a file").unwrap();
+    until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    let id = session.attach_chip(chip("log", "x", false)).unwrap();
+    session.send("also update the docs").unwrap();
+    session.close();
+    let left: Vec<u64> = session.chips().iter().map(|c| c.id).collect();
+    assert_eq!(left, [id]);
+    assert_eq!(chip_changes(&updates), [h7_core::ChipChange::Attached(id)]);
+}
+
+#[test]
 fn a_thread_holds_eight_chips_of_at_most_64_kib() {
     let world = World::new();
     let dir = world.folder("full", "text.jsonl");

@@ -253,6 +253,9 @@ struct Live {
     sent: SessionInfo,
     /// The chat's name, pin and Claude's title, read for this chat id.
     naming: Naming,
+    /// Its context chips as windows last got them: set with the send,
+    /// under the lock, so a window that comes meanwhile gets them too.
+    chips: Vec<h7_core::Chip>,
     /// Ids the chat had before, if Claude gave it a new one on resume.
     aliases: Vec<String>,
     /// A fork not started yet: the chat it forks. It has no chat id until
@@ -516,6 +519,7 @@ impl Hub {
         };
         let _ = thread.set(id.clone());
         let live = Live {
+            chips: session.chips(),
             session,
             snapshot,
             first_user,
@@ -1272,7 +1276,6 @@ impl Hub {
         }
         self.reload(&session_id);
         let now = session.snapshot();
-        let chips = session.chips();
         let mut state = self.state();
         if !state.sessions.contains_key(&session_id) {
             return Err(not_found());
@@ -1307,7 +1310,7 @@ impl Hub {
                 seq: seq_for(live, conn),
             });
             if conn.has(caps::CHIPS) {
-                conn.send(chips_message(&session_id, &chips));
+                conn.send(chips_message(&session_id, &live.chips));
             }
             self.send_health(conn);
             return Ok(());
@@ -1329,7 +1332,7 @@ impl Hub {
         }
         // Its chips, even none: what the window had of them may be old.
         if conn.has(caps::CHIPS) {
-            conn.send(chips_message(&session_id, &chips));
+            conn.send(chips_message(&session_id, &live.chips));
         }
         // A window on a thread, once the disk filled: it hears what the
         // others heard, after the transcript that replaces what it shows
@@ -1787,18 +1790,19 @@ impl Hub {
 
     /// Sends a thread's context chips to each window on it that shows
     /// them (`chips`).
-    fn send_chips(&self, session_id: &str, chips: &[h7_core::Chip]) {
-        let state = self.state();
-        let Some(live) = state.sessions.get(session_id) else {
+    fn send_chips(&self, session_id: &str, chips: Vec<h7_core::Chip>) {
+        let mut state = self.state();
+        let Some(live) = state.sessions.get_mut(session_id) else {
             return;
         };
+        live.chips = chips;
         let takers: Vec<&Conn> = (live.clients.values())
             .filter(|conn| conn.has(caps::CHIPS))
             .collect();
         if takers.is_empty() {
             return;
         }
-        let line = conn::line(&chips_message(session_id, chips));
+        let line = conn::line(&chips_message(session_id, &live.chips));
         for conn in takers {
             conn.send_line(Arc::clone(&line));
         }
@@ -2419,7 +2423,7 @@ impl Hub {
                 // (Plugins hear `Sent` and `Dismissed` once the v2 runtime
                 // hosts the Prompt service: services/prompt.rs.)
                 Update::Chips { chips, .. } => {
-                    self.send_chips(session_id, &chips);
+                    self.send_chips(session_id, chips);
                     continue;
                 }
                 // Its chat was read again: the log gets it, before what
