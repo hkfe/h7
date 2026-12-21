@@ -51,6 +51,8 @@ pub enum Kind {
     Rows,
     /// Tabs' titles: `{id, title, badge?}`.
     Tabs,
+    /// A Select's choices: `{value, label}`.
+    Options,
 }
 
 /// One prop of a component.
@@ -252,6 +254,13 @@ pub fn fits(spec: &Prop, value: &Value) -> bool {
                 ("badge", false, Value::is_string),
             ],
         ),
+        Kind::Options => records(
+            value,
+            &[
+                ("value", true, Value::is_string),
+                ("label", true, Value::is_string),
+            ],
+        ),
     }
 }
 
@@ -307,6 +316,7 @@ fn wants(spec: &Prop) -> String {
             "a list of rows `{id, cells, glyph?, mark?, depth?, heading?, dim?}`, each cell text or `{node: i}`".into()
         }
         Kind::Tabs => "a list of tabs `{id, title, badge?}`".into(),
+        Kind::Options => "a list of options `{value, label}`".into(),
     }
 }
 
@@ -417,13 +427,34 @@ mod tests {
     }
 
     #[test]
-    fn the_schemas_have_waves_a_and_b() {
+    fn the_schemas_have_waves_a_b_and_c() {
         let names: Vec<&str> = schema().components.keys().map(String::as_str).collect();
         assert_eq!(
             names,
             [
-                "Badge", "Box", "Column", "KeyHint", "List", "Progress", "Row", "Spacer",
-                "Spinner", "Stack", "Table", "Tabs", "Text", "Time", "Tree"
+                "Badge",
+                "Box",
+                "Code",
+                "Column",
+                "Diff",
+                "Form",
+                "KeyHint",
+                "List",
+                "Markdown",
+                "NumberField",
+                "Progress",
+                "Row",
+                "Select",
+                "Spacer",
+                "Spinner",
+                "Stack",
+                "Table",
+                "Tabs",
+                "Text",
+                "TextField",
+                "Time",
+                "Toggle",
+                "Tree"
             ]
         );
         assert_eq!(schema().version, 1);
@@ -575,6 +606,61 @@ mod tests {
         let tabs = prop("Tabs", "tabs");
         assert!(!fits(tabs, &json!([{"id": "a"}])));
         assert!(!fits(tabs, &json!([{"id": "a", "title": "A", "badge": 3}])));
+    }
+
+    #[test]
+    fn good_content_and_forms_are_left_as_they_are() {
+        let good = json!({"t": "Column", "c": [
+            {"t": "Markdown", "p": {"text": "# Hi"}},
+            {"t": "Code", "p": {"text": "let a = 1", "language": "rust", "line_numbers": true, "start_line": 9}},
+            {"t": "Diff", "p": {"patch": "@@ -1 +1 @@\n-a\n+b", "path": "a.rs", "context": 1}},
+            {"t": "Form", "p": {"submit_label": "Save"}, "c": [
+                {"t": "TextField", "p": {"label": "Name", "value": "", "placeholder": "you", "multiline": false, "help": "h", "error": "e"}},
+                {"t": "NumberField", "p": {"label": "Width", "value": 3, "min": 1, "max": 9, "step": 1}},
+                {"t": "Toggle", "p": {"label": "On", "value": true}},
+                {"t": "Select", "p": {"label": "Theme", "value": "ash", "options": [{"value": "ash", "label": "Ash"}]}},
+            ]},
+        ]});
+        let mut tree = node(good.clone());
+        assert_eq!(check(&mut tree), []);
+        assert_eq!(tree, node(good));
+    }
+
+    #[test]
+    fn options_are_values_with_labels() {
+        let options = &schema().components["Select"].props["options"];
+        assert!(fits(options, &json!([])));
+        assert!(fits(options, &json!([{"value": "a", "label": "A"}])));
+        assert!(!fits(options, &json!([{"value": "a"}])));
+        assert!(!fits(options, &json!([{"value": 1, "label": "A"}])));
+        assert!(!fits(
+            options,
+            &json!([{"value": "a", "label": "A", "help": "x"}])
+        ));
+        assert!(!fits(options, &json!(["a"])));
+        let mut tree =
+            node(json!({"t": "Select", "p": {"label": "x", "value": "a", "options": "a,b"}}));
+        assert_eq!(
+            messages(&check(&mut tree)),
+            ["`Select.options`: wants a list of options `{value, label}`"]
+        );
+    }
+
+    #[test]
+    fn fields_take_no_children_and_need_a_label_and_value() {
+        let mut tree = node(json!({"t": "Form", "c": [
+            {"t": "Toggle", "p": {"label": "x"}, "c": [{"t": "Text", "p": {"text": "y"}}]},
+            {"t": "TextField", "p": {"value": 1}},
+        ]}));
+        assert_eq!(
+            messages(&check(&mut tree)),
+            [
+                "`Toggle.value`: required",
+                "`Toggle`: takes no children",
+                "`TextField.value`: wants a string",
+                "`TextField.label`: required",
+            ]
+        );
     }
 
     #[test]

@@ -363,23 +363,32 @@ function railed(row: Line, columns: number): Line[] {
 export function diffRows(oldText: unknown, newText: unknown, start: number, columns: number): Line[] {
   const removed = lines(oldText)
   const added = lines(newText)
-  const row = (n: number, sign: string, line: string, bg: "add_bg" | "del_bg"): Line => {
-    const full: Line = [
-      span(String(n).padStart(3), { bg, fg: "lnum" }),
-      span(" ", { bg }),
-      span(sign, { bg, fg: bg === "add_bg" ? "add_fg" : "del_fg" }),
-      span("  ", { bg }),
-      span(line.replace(/\t/g, "    "), { bg, fg: "diff_txt" }),
-    ]
-    // A line wider than the row ends in `…`, so two cut lines never look the same.
-    const body = width(plain(full)) > columns ? [...clip(full, Math.max(0, columns - 1)), span("…", { bg, fg: "t3" })] : full
-    return fill(body, columns, { bg })
-  }
+  const row = (n: number, sign: "-" | "+", line: string, bg: "add_bg" | "del_bg") => diffRow(n, sign, line, columns)
   // Line for line, each old line over its new one; else the old lines, then the new.
   if (removed.length === added.length && removed.length > 1) {
     return removed.flatMap((l, i) => [row(start + i, "-", l, "del_bg"), row(start + i, "+", added[i]!, "add_bg")])
   }
   return [...removed.map((l, i) => row(start + i, "-", l, "del_bg")), ...added.map((l, i) => row(start + i, "+", l, "add_bg"))]
+}
+
+/**
+ * One row of a diff `columns` wide: line `n`, its sign and text; a removed
+ * line on red, an added one on green, a context line (` `) on neither.
+ * The number is right-aligned in `numbers` cells (at least 3).
+ */
+export function diffRow(n: number, sign: "-" | "+" | " ", line: string, columns: number, numbers = 3): Line {
+  const bg = sign === "+" ? "add_bg" : sign === "-" ? "del_bg" : undefined
+  const on = (style: Style): Style | undefined => (bg ? { bg, ...style } : Object.keys(style).length > 0 ? style : undefined)
+  const full: Line = [
+    span(String(n).padStart(numbers), on({ fg: "lnum" })),
+    span(" ", on({})),
+    span(sign, on({ fg: sign === "+" ? "add_fg" : "del_fg" })),
+    span("  ", on({})),
+    span(line.replace(/\t/g, "    "), on({ fg: "diff_txt" })),
+  ]
+  // A line wider than the row ends in `…`, so two cut lines never look the same.
+  const body = width(plain(full)) > columns ? [...clip(full, Math.max(0, columns - 1)), span("…", on({ fg: "t3" }))] : full
+  return fill(body, columns, bg ? { bg } : undefined)
 }
 
 const starts = new Map<string, number>()

@@ -4,7 +4,7 @@
 // both from apis/ui/View.d.luau (M1.2), they are written by hand.
 
 /** What a prop holds. */
-export type PropKind = "string" | "number" | "boolean" | "token" | "length" | "anim" | "keys" | "enum" | "items" | "open" | "columns" | "rows" | "tabs"
+export type PropKind = "string" | "number" | "boolean" | "token" | "length" | "anim" | "keys" | "enum" | "items" | "open" | "columns" | "rows" | "tabs" | "options"
 
 export interface PropSpec {
   type: PropKind
@@ -26,7 +26,7 @@ export interface Schema {
 }
 
 export const SCHEMA: Schema = {
-  "about": "The props of each view component, as data (design 6.2, 12.2). Written by hand from apis/ui/View.d.luau until devtools/apigen generates it (M1.2). clients/tui/src/view/components.ts holds the same data. The wire shape of the collections differs from the Luau sketch on purpose: a Tree's Nodes (Content, nested Children) go flat as items in order with a depth, their contents as children; a Tabs' Content is its first child (clients/tui/src/view/collections.ts). apigen must keep this mapping.",
+  "about": "The props of each view component, as data (design 6.2, 12.2). Written by hand from apis/ui/View.d.luau until devtools/apigen generates it (M1.2). clients/tui/src/view/components.ts holds the same data. The wire shape of the collections differs from the Luau sketch on purpose: a Tree's Nodes (Content, nested Children) go flat as items in order with a depth, their contents as children; a Tabs' Content is its first child (clients/tui/src/view/collections.ts). A Form's Fields are its children; its OnSubmit is a submit event and its OnCancel a key event esc (clients/tui/src/view/forms.ts). apigen must keep this mapping.",
   "version": 1,
   "types": [
     "string",
@@ -41,7 +41,8 @@ export const SCHEMA: Schema = {
     "open",
     "columns",
     "rows",
-    "tabs"
+    "tabs",
+    "options"
   ],
   "common": {
     "visible": {
@@ -337,6 +338,151 @@ export const SCHEMA: Schema = {
         },
         "selected": {
           "type": "string",
+          "required": true
+        }
+      }
+    },
+    "Markdown": {
+      "children": false,
+      "props": {
+        "text": {
+          "type": "string",
+          "required": true
+        }
+      }
+    },
+    "Code": {
+      "children": false,
+      "props": {
+        "text": {
+          "type": "string",
+          "required": true
+        },
+        "language": {
+          "type": "string"
+        },
+        "line_numbers": {
+          "type": "boolean"
+        },
+        "start_line": {
+          "type": "number"
+        }
+      }
+    },
+    "Diff": {
+      "children": false,
+      "props": {
+        "patch": {
+          "type": "string",
+          "required": true
+        },
+        "path": {
+          "type": "string"
+        },
+        "context": {
+          "type": "number"
+        }
+      }
+    },
+    "Form": {
+      "children": true,
+      "props": {
+        "submit_label": {
+          "type": "string"
+        }
+      }
+    },
+    "TextField": {
+      "children": false,
+      "props": {
+        "label": {
+          "type": "string",
+          "required": true
+        },
+        "help": {
+          "type": "string"
+        },
+        "error": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string",
+          "required": true
+        },
+        "placeholder": {
+          "type": "string"
+        },
+        "multiline": {
+          "type": "boolean"
+        }
+      }
+    },
+    "NumberField": {
+      "children": false,
+      "props": {
+        "label": {
+          "type": "string",
+          "required": true
+        },
+        "help": {
+          "type": "string"
+        },
+        "error": {
+          "type": "string"
+        },
+        "value": {
+          "type": "number",
+          "required": true
+        },
+        "min": {
+          "type": "number"
+        },
+        "max": {
+          "type": "number"
+        },
+        "step": {
+          "type": "number"
+        }
+      }
+    },
+    "Toggle": {
+      "children": false,
+      "props": {
+        "label": {
+          "type": "string",
+          "required": true
+        },
+        "help": {
+          "type": "string"
+        },
+        "error": {
+          "type": "string"
+        },
+        "value": {
+          "type": "boolean",
+          "required": true
+        }
+      }
+    },
+    "Select": {
+      "children": false,
+      "props": {
+        "label": {
+          "type": "string",
+          "required": true
+        },
+        "help": {
+          "type": "string"
+        },
+        "error": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string",
+          "required": true
+        },
+        "options": {
+          "type": "options",
           "required": true
         }
       }

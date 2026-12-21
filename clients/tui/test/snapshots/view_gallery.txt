@@ -62,6 +62,46 @@ enter open · esc back · ? help
 ────────────────────────────────────────
 20 plugins, 4.1 ms to load
 
+## Markdown
+Notes
+
+Some bold words and code.
+
+• one
+• two
+
+## Code
+1  fn main() {
+2      println!("hi");
+3  }
+
+## Diff
+src/main.rs
+  3    let a = 1;
+  4 -  let b = 2;
+  4 +  let b = 3;
+  5    let c = 4;
+
+## Form
+▌ Name       Ada
+             As others see it.
+  Dark mode  on
+
+   Save   ctrl+s submit · esc cancel
+
+## TextField
+  Branch  main
+
+## NumberField
+  Width  80
+         too wide
+
+## Toggle
+  Sounds  off
+
+## Select
+  Theme  Ash
+
 # Without colour
 
 ## Text
@@ -125,3 +165,43 @@ enter open · esc back · ? help
 [Installed 20] Browse
 ────────────────────────────────────────
 20 plugins, 4.1 ms to load
+
+## Markdown
+Notes
+
+Some bold words and code.
+
+• one
+• two
+
+## Code
+1  fn main() {
+2      println!("hi");
+3  }
+
+## Diff
+src/main.rs
+  3    let a = 1;
+  4 -  let b = 2;
+  4 +  let b = 3;
+  5    let c = 4;
+
+## Form
+▌ Name       Ada_
+             As others see it.
+  Dark mode  on
+
+  [Save]  ctrl+s submit · esc cancel
+
+## TextField
+  Branch  main
+
+## NumberField
+  Width  80
+         too wide
+
+## Toggle
+  Sounds  off
+
+## Select
+  Theme  Ash

@@ -32,6 +32,7 @@
 import type { ViewEventKind, ViewNode } from "../protocol"
 import { type Placed, cutSpans, placeColumns } from "../ui/list"
 import { COMPONENT_NAMES, SCHEMA, drawnAs } from "./components"
+import { FIELDS, fieldKey, formFields, formKey } from "./forms"
 import { type Grid, fromLines, grid, under } from "./layout"
 import type { Drawn } from "./node"
 import { type Line, type Style, oneRow, plain, span, width } from "./text"
@@ -546,11 +547,16 @@ export function measureCollection(t: string, p: Props, rows: number, env: Env): 
 
 // Keys
 
-/** What a key did to a collection: its path, the props the client sets in its copy of the tree, and the event it sends. */
+/**
+ * What a key did to a collection, Form or field: its path, the props the
+ * client sets in its copy of the tree, the event it sends, and where the
+ * focus went when it moved (`./forms`).
+ */
 export interface KeyResult {
   path: number[]
   set?: Props
-  event?: { event: ViewEventKind; value: unknown }
+  event?: { event: ViewEventKind; value?: unknown }
+  focus?: number[]
 }
 
 export interface KeyOptions {
@@ -595,15 +601,25 @@ function drawnKids(t: string, p: Props, count: number): number[] {
   }
 }
 
+/** What takes keys: the collections, Forms and fields. */
+const TAKERS: readonly string[] = [...COLLECTIONS, "Form", ...FIELDS]
+
 /** The paths of the collections drawn in `tree`, parents before their children. */
 export function collectionPaths(tree: ViewNode, components: readonly string[] = COMPONENT_NAMES): number[][] {
+  return takers(tree, components)
+    .filter((x) => COLLECTIONS.includes(x.t))
+    .map((x) => x.path)
+}
+
+/** The nodes drawn in `tree` that take keys, and what each is drawn as, parents before their children. */
+function takers(tree: ViewNode, components: readonly string[]): { path: number[]; t: string }[] {
   const known = new Set(components)
-  const out: number[][] = []
+  const out: { path: number[]; t: string }[] = []
   const walk = (node: ViewNode, path: number[]) => {
     const p = props(node)
     if (p.visible === false) return
     const t = drawnAs(typeof node.t === "string" ? node.t : "", p, known)
-    if (COLLECTIONS.includes(t)) out.push(path)
+    if (TAKERS.includes(t)) out.push({ path, t })
     const children = kids(node)
     for (const i of [...new Set(drawnKids(t, p, children.length))].sort((a, b) => a - b)) {
       const c = children[i]
@@ -624,21 +640,33 @@ const prefixOf = (root: number[], path: number[]) => root.length <= path.length 
 
 /**
  * Key `key` (as `keyName` names it: `down`, `shift+tab`, `j`) pressed in a
- * view: the first collection that takes it, the innermost first, and what
- * it did; `undefined` when none takes it.
+ * view: the first collection, Form or field that takes it, the innermost
+ * first, and what it did; `undefined` when none takes it. A Form takes the
+ * keys of its fields (`./forms`).
  */
 export function viewKey(tree: ViewNode, key: string, options: KeyOptions = {}): KeyResult | undefined {
   const focus = options.focus
+  const components = options.components ?? COMPONENT_NAMES
   const drawn = options.drawn === undefined ? undefined : new Set(options.drawn.map((path) => path.join(",")))
-  const paths = collectionPaths(tree, options.components)
-    .filter((path) => focus === undefined || prefixOf(path, focus))
-    .filter((path) => drawn === undefined || drawn.has(path.join(",")))
+  const shown = (path: number[]) => drawn === undefined || drawn.has(path.join(","))
+  const all = takers(tree, components)
+  const forms = all.filter((x) => x.t === "Form").map((x) => x.path)
+  const found = all
+    .filter((x) => !(FIELDS.includes(x.t) && forms.some((f) => f.length < x.path.length && prefixOf(f, x.path))))
+    .filter((x) => focus === undefined || prefixOf(x.path, focus))
+    .filter((x) => shown(x.path))
   // Innermost first; among equals, the first drawn.
-  const order = paths.map((path, i) => ({ path, i })).sort((a, b) => b.path.length - a.path.length || a.i - b.i)
-  for (const { path } of order) {
+  const order = found.map((x, i) => ({ ...x, i })).sort((a, b) => b.path.length - a.path.length || a.i - b.i)
+  for (const { path, t } of order) {
     const node = nodeAtPath(tree, path)
     if (!node) continue
-    const out = collectionKey(node.t, props(node), key, options.page ?? PAGE)
+    if (t === "Form") {
+      const fields = formFields(node, path, new Set(components)).filter((f) => shown(f.path))
+      const out = formKey(path, fields, focus, key)
+      if (out) return out
+      continue
+    }
+    const out = FIELDS.includes(t) ? fieldKey(t, props(node), key) : collectionKey(t, props(node), key, options.page ?? PAGE)
     if (out) return { path, ...out }
   }
   return undefined

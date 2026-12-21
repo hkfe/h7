@@ -1,4 +1,4 @@
-// The components gallery: a text render of every component (waves A and B), in
+// The components gallery: a text render of every component (waves A, B and C), in
 // colour and without, checked against test/snapshots/view_gallery.txt.
 // The docs site's gallery (design §13.6) is built from the same trees.
 // To write the file again after a deliberate change:
@@ -92,6 +92,30 @@ const GALLERY: [string, ViewNode][] = [
       { tabs: [{ id: "installed", title: "Installed", badge: "20" }, { id: "browse", title: "Browse" }], selected: "installed" },
       [txt("20 plugins, 4.1 ms to load")],
     ),
+  ],
+  ["Markdown", n("Markdown", { text: "## Notes\n\nSome **bold** words and `code`.\n\n- one\n- two" })],
+  ["Code", n("Code", { text: 'fn main() {\n    println!("hi");\n}', language: "rust", line_numbers: true })],
+  ["Diff", n("Diff", { patch: "@@ -3,3 +3,3 @@\n let a = 1;\n-let b = 2;\n+let b = 3;\n let c = 4;", path: "src/main.rs" })],
+  [
+    "Form",
+    n("Form", { submit_label: "Save" }, [
+      n("TextField", { label: "Name", value: "Ada", help: "As others see it." }),
+      n("Toggle", { label: "Dark mode", value: true }),
+    ]),
+  ],
+  ["TextField", n("TextField", { label: "Branch", value: "", placeholder: "main" })],
+  ["NumberField", n("NumberField", { label: "Width", value: 80, min: 40, error: "too wide" })],
+  ["Toggle", n("Toggle", { label: "Sounds", value: false })],
+  [
+    "Select",
+    n("Select", {
+      label: "Theme",
+      value: "ash",
+      options: [
+        { value: "ash", label: "Ash" },
+        { value: "ink", label: "Ink" },
+      ],
+    }),
   ],
 ]
 

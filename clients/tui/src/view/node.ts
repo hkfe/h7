@@ -5,8 +5,10 @@
 // naming the node by its path of child indices.
 //
 // This draws components wave A: the layout ones, Text, Badge, KeyHint,
-// Time, Spinner and Progress, and wave B, the collections in
-// `./collections` (their props are in `./components`). A
+// Time, Spinner and Progress; wave B, the collections in
+// `./collections`; and wave C, Markdown, Code and Diff in `./content` and
+// the Form and its fields in `./forms` (their props are in
+// `./components`). A
 // component it does not draw, or one the client did not declare, is
 // drawn as its `fallback` text, its own `text`, or its children's text. Props arrive from a
 // plugin, so every one is checked: a wrong type is ignored, never thrown
@@ -18,6 +20,8 @@ import { FALLBACK_MOTION } from "../ui/motion"
 import { own } from "../ui/theme"
 import { type Env, drawCollection, measureCollection } from "./collections"
 import { COMPONENT_NAMES, drawnAs } from "./components"
+import { contentRows, measureContent } from "./content"
+import { type Stop, fieldRows, footerLine, footerWidth, formFields, formLabel, hasFocus, measureField } from "./forms"
 import { type Align, type Claim, type Grid, align, blit, distribute, fromLines, grid, toLines, under } from "./layout"
 import { type Line, type Style, clip, cutTo, oneRow, plain, span, width, wrap } from "./text"
 
@@ -55,6 +59,8 @@ export interface RenderOptions {
   now?: number
   /** The motion presets, for a `Spinner`'s still frame (the client spins it by its `anim`). */
   presets?: Record<string, Anim>
+  /** The path of the node with the focus: a field, or a Form (its button). In a Form without it, its first field has it. */
+  focus?: number[]
 }
 
 /** Where a node landed: its path of child indices from the root, and its cells. */
@@ -89,6 +95,9 @@ interface Ctx {
   presets?: Record<string, Anim>
   /** The soonest a drawn `Time` changes. */
   next?: number
+  focus?: number[]
+  /** While a Form's fields are drawn: the one with the focus, and its label column. */
+  form?: { focus: number[]; label: number }
 }
 
 /** A node drawn: its cells, and where it and the nodes under it landed. */
@@ -131,7 +140,8 @@ export function renderView(tree: ViewNode, columns: number, options: RenderOptio
 
 function baseCtx(options: RenderOptions): Ctx {
   const now = num(options.now) ?? Date.now()
-  return { known: new Set(options.components ?? COMPONENTS), mono: options.color === "none", now, presets: options.presets }
+  const focus = Array.isArray(options.focus) ? options.focus : undefined
+  return { known: new Set(options.components ?? COMPONENTS), mono: options.color === "none", now, presets: options.presets, focus }
 }
 
 function withNext(view: Rendered, ctx: Ctx): Rendered {
@@ -460,6 +470,20 @@ function natural(node: ViewNode, ctx: Ctx, rows: number): number {
     case "Tree":
     case "Tabs":
       return measureCollection(kind(node, ctx), p, rows, envOf(node, [], ctx, rows))
+    case "Markdown":
+    case "Code":
+    case "Diff":
+      return measureContent(kind(node, ctx), p)
+    case "TextField":
+    case "NumberField":
+    case "Toggle":
+    case "Select":
+      return measureField(kind(node, ctx), p, ctx.form?.label)
+    case "Form": {
+      const label = formLabel(formFields(node, [], ctx.known))
+      const inner = inForm(ctx, { focus: [], label }, () => Math.max(0, ...kids.map((c) => natural(c, ctx, rows))))
+      return Math.max(inner, footerWidth(p))
+    }
     case "Row": {
       const widths = kids.map((c) => natural(c, ctx, rows))
       return widths.reduce((a, b) => a + b, 0) + cells(p.gap) * Math.max(0, kids.length - 1)
@@ -563,6 +587,22 @@ function drawNode(node: ViewNode, path: number[], w: number, h: number | undefin
     case "Tabs":
       out = drawCollection(kind(node, ctx), p, w, h, max, envOf(node, path, ctx, max))
       break
+    case "Markdown":
+    case "Code":
+    case "Diff":
+      out = drawRows(contentRows(kind(node, ctx), p, w, h ?? max), w, h, ctx)
+      break
+    case "TextField":
+    case "NumberField":
+    case "Toggle":
+    case "Select": {
+      const focused = hasFocus(path, ctx.form ? ctx.form.focus : ctx.focus)
+      out = drawRows(fieldRows(kind(node, ctx), p, w, h ?? max, { focused, label: ctx.form?.label, mono: ctx.mono }), w, h, ctx)
+      break
+    }
+    case "Form":
+      out = drawForm(node, path, w, h, ctx, max)
+      break
     default:
       out = drawText(fallbackText(node), p, w, h, ctx, max)
   }
@@ -593,6 +633,59 @@ function envOf(node: ViewNode, path: number[], ctx: Ctx, rows: number): Env {
     },
     place,
   }
+}
+
+/** Ready rows drawn `w` wide, `h` high if given; without colour, by role (`textStyle`). */
+function drawRows(rows: Line[], w: number, h: number | undefined, ctx: Ctx): Drawn {
+  const g = fromLines(ctx.mono ? rows.map((l) => l.map((s) => span(s.text, monoStyle(s.style)))) : rows, w)
+  const height = h ?? g.rows.length
+  while (g.rows.length < height) g.rows.push(new Array(g.w).fill(undefined))
+  g.rows.length = height
+  return { g, hits: [] }
+}
+
+/** A renderer's style for a client without colour: tokens as bold or dim, no background. */
+function monoStyle(style: Style | undefined): Style | undefined {
+  if (!style) return undefined
+  const out = textStyle({ color: style.fg, bold: style.bold, dim: style.dim, italic: style.italic, underline: style.underline }, "none")
+  return style.strike ? { ...out, strike: true } : out
+}
+
+/** `run` with `ctx` inside a Form: its focus and label column, then as it was. */
+function inForm<T>(ctx: Ctx, form: Ctx["form"], run: () => T): T {
+  const before = ctx.form
+  ctx.form = form
+  try {
+    return run()
+  } finally {
+    ctx.form = before
+  }
+}
+
+/**
+ * A Form: its children one under another, their fields' labels lined up
+ * and the focus on one of them (the first, unless `focus` names one or
+ * the Form); then a blank row and its submit button and keys.
+ */
+function drawForm(node: ViewNode, path: number[], w: number, h: number | undefined, ctx: Ctx, max: number): Drawn {
+  const fields: Stop[] = formFields(node, path, ctx.known)
+  const onForm = hasFocus(path, ctx.focus)
+  const focus = onForm ? path : (fields.find((f) => hasFocus(f.path, ctx.focus)) ?? fields[0])?.path ?? path
+  const room = h ?? max
+  const kids = shown(node)
+  // The footer and the row over it come out of the rows the fields may use.
+  const foot = Math.min(room, kids.length > 0 ? 2 : 1)
+  const body = inForm(ctx, { focus, label: formLabel(fields, w) }, () =>
+    stackRows(kids, path, w, h === undefined ? undefined : h - foot, 0, undefined, ctx, max - foot),
+  )
+  const bodyH = body.g.rows.length
+  const out: Drawn = { g: grid(w, h ?? capRows(bodyH + foot, undefined, max)), hits: [] }
+  place(out, body, 0, 0)
+  if (foot > 0) {
+    const line = footerLine(props(node), focus === path, w, ctx.mono)
+    place(out, drawRows([line], w, 1, ctx), 0, Math.min(bodyH + foot, out.g.rows.length) - 1)
+  }
+  return out
 }
 
 /** `n` rows, at most the `h` given and at most the `max` left. */

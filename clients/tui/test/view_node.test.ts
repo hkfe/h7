@@ -16,9 +16,10 @@ const draw = (tree: ViewNode, columns: number, rows?: number) => renderView(tree
 /** The style of the span that holds `text`. */
 const styleOf = (lines: Line[], text: string) => lines.flat().find((s) => s.text.includes(text))?.style
 
-test("the renderer draws waves A and B", () => {
+test("the renderer draws waves A, B and C", () => {
   expect([...COMPONENTS].sort()).toEqual([
-    "Badge", "Box", "Column", "KeyHint", "List", "Progress", "Row", "Spacer", "Spinner", "Stack", "Table", "Tabs", "Text", "Time", "Tree",
+    "Badge", "Box", "Code", "Column", "Diff", "Form", "KeyHint", "List", "Markdown", "NumberField", "Progress", "Row", "Select",
+    "Spacer", "Spinner", "Stack", "Table", "Tabs", "Text", "TextField", "Time", "Toggle", "Tree",
   ])
 })
 
