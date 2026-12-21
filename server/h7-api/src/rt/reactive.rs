@@ -192,6 +192,9 @@ struct Inner {
     /// The first error a dependency's run raised while a reader used its
     /// last value; the outermost update returns it.
     fault: Option<mlua::Error>,
+    /// Such an error from a node's first run, which made the node anyway
+    /// ([`Scope::make`]): the next flush returns it.
+    late: Option<mlua::Error>,
     /// Each core value's proxy, by the core value's address. The weak
     /// reference in the node keeps that address from being reused while
     /// the entry is here.
@@ -285,9 +288,17 @@ pub fn stats(lua: &Lua) -> Stats {
     )
 }
 
+/// Whether an overrun entry left something to clean.
+pub fn leftover(lua: &Lua) -> bool {
+    graph(lua).is_ok_and(|g| {
+        let inner = g.inner.borrow();
+        !inner.closed && !inner.doomed.is_empty()
+    })
+}
+
 /// Cleans what an overrun entry left to clean (see [`clean_doomed`]).
 /// The first error a cleanup raised, after all have run.
-/// [`super::Vm::run`] calls it before [`begin`].
+/// [`super::Vm::run`] runs it as an entry of its own.
 pub fn clean(lua: &Lua) -> mlua::Result<()> {
     let Ok(graph) = graph(lua) else {
         return Ok(());
@@ -324,7 +335,7 @@ pub fn flush(lua: &Lua) -> mlua::Result<()> {
         return Ok(());
     }
     sync(lua, &graph)?;
-    let mut first = None;
+    let mut first = graph.inner.borrow_mut().late.take();
     for _ in 0..MAX_ROUNDS {
         let ids: Vec<NodeId> = std::mem::take(&mut graph.inner.borrow_mut().pending)
             .into_iter()
@@ -387,6 +398,7 @@ pub fn unload(lua: &Lua) {
         inner.frames.clear();
         inner.depth = 0;
         inner.fault = None;
+        inner.late = None;
         (
             std::mem::take(&mut inner.nodes),
             std::mem::take(&mut inner.scopes),
@@ -729,9 +741,22 @@ fn set(graph: &Graph, id: NodeId, value: Value) -> mlua::Result<()> {
 /// node again, brings it up to date again. It also returns the error of
 /// a dependency a reader got past (see [`update_dep`]).
 fn update(lua: &Lua, graph: &Rc<Graph>, id: NodeId) -> mlua::Result<()> {
+    match update_apart(lua, graph, id) {
+        (Ok(()), Some(fault)) => Err(fault),
+        (out, _) => out,
+    }
+}
+
+/// [`update`], with the node's own result apart from the error of a
+/// dependency a reader got past.
+fn update_apart(
+    lua: &Lua,
+    graph: &Rc<Graph>,
+    id: NodeId,
+) -> (mlua::Result<()>, Option<mlua::Error>) {
     let mut out = step(lua, graph, id);
     if graph.inner.borrow().depth > 0 {
-        return out;
+        return (out, None);
     }
     for _ in 0..MAX_ROUNDS {
         if let Err(err) = clean_doomed(lua, graph) {
@@ -741,17 +766,15 @@ fn update(lua: &Lua, graph: &Rc<Graph>, id: NodeId) -> mlua::Result<()> {
         let marked = (graph.inner.borrow().nodes.get(&id)).is_some_and(|n| n.state != State::Clean);
         if out.is_err() || !marked {
             let fault = graph.inner.borrow_mut().fault.take();
-            return match fault {
-                Some(fault) if out.is_ok() => Err(fault),
-                _ => out,
-            };
+            return (out, fault);
         }
         out = step(lua, graph, id);
     }
     graph.inner.borrow_mut().fault = None;
-    Err(mlua::Error::runtime(format!(
+    let err = mlua::Error::runtime(format!(
         "values still changing after {MAX_ROUNDS} rounds of cleanups"
-    )))
+    ));
+    (Err(err), None)
 }
 
 /// One [`refresh`], counted in the depth.
@@ -1640,11 +1663,17 @@ impl Scope {
     }
 
     /// Makes a node owned by this scope and runs it once; a node whose
-    /// first run fails is not kept.
+    /// first run fails is not kept. A dependency that failed while the
+    /// node used its last value does not undo the node: its error goes to
+    /// the next flush.
     fn make(&self, lua: &Lua, graph: &Rc<Graph>, kind: Kind) -> mlua::Result<ReadValue> {
         let id = new_node(lua, graph, kind, Value::Nil, State::Dirty)?;
         own(graph, self.id, Owned::Node(id))?;
-        if let Err(err) = update(lua, graph, id) {
+        let (out, fault) = update_apart(lua, graph, id);
+        if let Some(fault) = fault {
+            keep(lua, &mut graph.inner.borrow_mut().late, fault);
+        }
+        if let Err(err) = out {
             if let Some(scope) = graph.inner.borrow_mut().scopes.get_mut(&self.id) {
                 scope
                     .owned

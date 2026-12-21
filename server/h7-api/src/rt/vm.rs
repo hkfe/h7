@@ -171,6 +171,8 @@ pub struct Vm {
     oom: Rc<Cell<bool>>,
     /// `None` once dead.
     lua: Option<Lua>,
+    /// Faults of leftover cleanups, for [`Vm::deliver`].
+    stray: Vec<Fault>,
 }
 
 impl Vm {
@@ -197,6 +199,7 @@ impl Vm {
             gate,
             oom,
             lua: Some(lua),
+            stray: Vec::new(),
         })
     }
 
@@ -215,8 +218,11 @@ impl Vm {
         self.lua.as_ref().map_or(0, Lua::used_memory)
     }
 
-    /// Runs `f` as one `entry`, within the entry's budget. Core proxies are
-    /// brought up to date first. When `f` returns, the entry's reactive
+    /// Runs `f` as one `entry`, within the entry's budget. Cleanups an
+    /// overrun left run first, within an event budget of their own: their
+    /// fault goes to [`Vm::deliver`], not to `f`'s result; what they mark
+    /// is flushed with `f`'s changes. Core proxies are brought up to date
+    /// before `f`. When `f` returns, the entry's reactive
     /// changes are flushed, inside the same entry: Computeds re-run once
     /// and `Changed` is queued.
     ///
@@ -229,6 +235,22 @@ impl Vm {
         entry: Entry,
         f: impl FnOnce(&Lua) -> mlua::Result<R>,
     ) -> Result<R, Fault> {
+        if self.lua.as_ref().is_some_and(reactive::leftover)
+            && let Err(fault) = self.enter(Entry::Event, false, reactive::clean)
+        {
+            self.stray.push(fault);
+        }
+        self.enter(entry, true, f)
+    }
+
+    /// [`Vm::run`] without the leftover cleanups; with `batch` false it
+    /// runs `f` alone, with no begin and no flush.
+    fn enter<R>(
+        &mut self,
+        entry: Entry,
+        batch: bool,
+        f: impl FnOnce(&Lua) -> mlua::Result<R>,
+    ) -> Result<R, Fault> {
         let Some(lua) = &self.lua else {
             return Err(Fault::Dead);
         };
@@ -236,11 +258,10 @@ impl Vm {
         let armed = gate.arm(self.budgets.of(entry));
         let oom = Rc::clone(&self.oom);
         let result = catch_unwind(AssertUnwindSafe(|| {
-            // A cleanup an overrun left fails this entry, but the entry
-            // still runs.
-            let cleaned = Vm::checked(lua, reactive::clean(lua));
+            if !batch {
+                return Vm::checked(lua, f(lua));
+            }
             let out = Vm::checked(lua, reactive::begin(lua)).and_then(|()| f(lua));
-            let out = cleaned.and(out);
             // After an overrun every run would fail: the marks stay for
             // the next entry's flush.
             if oom.get() || gate.tripped() || matches!(&out, Err(err) if out_of_memory(err)) {
@@ -305,10 +326,11 @@ impl Vm {
     /// each slice as its own event entry. It stops after
     /// [`MAX_DELIVERIES`] slices, or once [`DELIVER_BUDGETS`] event
     /// budgets have passed, so a handler that keeps firing its own signal
-    /// cannot hold the worker; the rest stay queued. The faults of the
-    /// slices that failed, in order; it stops early if the VM dies.
+    /// cannot hold the worker; the rest stay queued. The faults of
+    /// leftover cleanups since the last call, then those of the slices
+    /// that failed, in order; it stops early if the VM dies.
     pub fn deliver(&mut self) -> Vec<Fault> {
-        let mut faults = Vec::new();
+        let mut faults = std::mem::take(&mut self.stray);
         let deadline = Instant::now() + self.budgets.of(Entry::Event) * DELIVER_BUDGETS;
         for _ in 0..MAX_DELIVERIES {
             if !self.alive() || Instant::now() >= deadline {

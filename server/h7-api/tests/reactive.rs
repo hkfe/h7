@@ -213,6 +213,56 @@ fn cleanups_a_run_left_in_an_overrun_run_at_the_next_entry() {
 }
 
 #[test]
+fn a_computed_made_while_a_dependency_fails_is_kept() {
+    let mut vm = vm();
+    exec(
+        &mut vm,
+        r#"
+        a = h7.Root:Value(1)
+        b = h7.Root:Computed(function(use)
+            if use(a) == 2 then error("b failed") end
+            return use(a)
+        end)
+        "#,
+    )
+    .unwrap();
+    // c pulls the marked b, which fails: c uses b's last value, and the
+    // entry reports b's error.
+    let fault = exec(
+        &mut vm,
+        "a:Set(2) c = h7.Root:Computed(function(use) return use(b) + 10 end)",
+    )
+    .unwrap_err();
+    assert!(fault.to_string().contains("b failed"), "{fault}");
+    assert_eq!(eval::<i64>(&mut vm, "return c:Get()"), 11);
+}
+
+#[test]
+fn a_leftover_cleanup_does_not_change_the_next_entry_result() {
+    let mut vm = vm();
+    exec(
+        &mut vm,
+        r#"
+        spin = true
+        s = h7.Root:Inner()
+        s:Cleanup(function() error("cleanup failed") end)
+        -- Newest first: this one overruns and leaves the one above.
+        s:Cleanup(function() while spin do end end)
+        "#,
+    )
+    .unwrap();
+    let fault = exec(&mut vm, "s:Destroy()").unwrap_err();
+    assert!(matches!(fault, Fault::Timeout { .. }), "{fault:?}");
+    let out = vm.run(Entry::Call, |lua| lua.load("return 42").eval::<i64>());
+    assert_eq!(out, Ok(42));
+    let faults = vm.deliver();
+    assert!(
+        matches!(&faults[..], [Fault::Error(text)] if text.contains("cleanup failed")),
+        "{faults:?}"
+    );
+}
+
+#[test]
 fn cleanups_left_by_an_overrun_in_a_destroy_run_at_the_next_entry() {
     let mut vm = vm();
     exec(

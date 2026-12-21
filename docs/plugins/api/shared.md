@@ -302,7 +302,8 @@ export type Scope = {
 		fn: (use: Use, scope: Scope, key: K, value: V) -> (KO, VO)
 	) -> ReadValue<{ [KO]: VO }>,
 	Observer: (self: Scope, value: ReadValue<any>) -> Observer,
-	--- Run fn when the scope is cleaned. Also accepts a Connection or Handle.
+	--- Run fn when the scope is cleaned (not on unload). Also accepts a
+	--- Connection or Handle.
 	Cleanup: (self: Scope, what: (() -> ()) | Connection | Handle) -> (),
 	--- A child scope, cleaned with this one or on its own.
 	Inner: (self: Scope) -> Scope,
@@ -312,7 +313,7 @@ export type Scope = {
 }
 ```
 
-Owns reactive objects and cleanups. A render function gets a fresh scope each time its surface opens; the scope is cleaned when the surface closes, the window goes or the plugin unloads. h7.Root lives as long as the plugin.
+Owns reactive objects and cleanups. A render function gets a fresh scope each time its surface opens; the scope is cleaned when the surface closes or the window goes. h7.Root lives as long as the plugin. When the plugin unloads, its scopes are dropped without being cleaned: cleanup functions do not run, and Connections and Handles are dropped.
 
 Since 2.0.
 
