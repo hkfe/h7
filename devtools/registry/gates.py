@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
 """The publish gates for a changed `plugins/<name>/` (spec 14.2).
 
-    gates.py changed --files FILE
+    gates.py changed --files FILE [--outputs FILE]
         Print the plugins a change touches, one per line. FILE holds the
-        changed paths, one per line.
+        changed paths, one per line. A change to the gates themselves
+        (this file, plugins.yml, the fixture) that touches no plugin
+        prints the fixture plugins instead, so they run on their own
+        pull request. Writes `root=DIR` and `names=...` to --outputs
+        (for $GITHUB_OUTPUT): DIR holds the plugins/ to check.
     gates.py check --base DIR [--root DIR] [--outputs FILE] [--summary FILE] NAME...
         Run the gates below on each plugin. DIR is a copy of the base
         branch's tree (at least its plugins/); a plugin missing there is a
@@ -11,9 +15,13 @@
         plugin, and exits 1 on any problem. Writes `needs_review=true|false`
         to FILE (for $GITHUB_OUTPUT) and a Markdown table to --summary.
     gates.py approved --reviews FILE --head SHA [--root DIR]
+                      [--author LOGIN] [--comments FILE]
         Exit 0 when a maintainer (an owner of the `/plugins/` line in
-        .github/CODEOWNERS) approved commit SHA. FILE is the pull request's
-        reviews, as the GitHub API lists them.
+        .github/CODEOWNERS) approved commit SHA: with an approving review
+        of SHA, with a `/approve SHA` comment (7 or more of its leading
+        hex digits) or by being the author (GitHub refuses a review of
+        your own pull request). FILE is the pull request's reviews, and
+        --comments its issue comments, as the GitHub API lists them.
 
 The gates here need no H7 build:
 
@@ -30,7 +38,8 @@ The gates here need no H7 build:
 
 A first publish, a new service, a new scope and a new parameter value
 need a maintainer's review: plugins.yml labels the pull request
-`needs-review` and its review job fails until a maintainer approves.
+`needs-review` and its review job fails until a maintainer approves
+(or a maintainer is the author).
 `h7 plugin check` and `h7 plugin test` (h7-server plugin-check and
 plugin-test) run in plugins.yml.
 
@@ -57,6 +66,12 @@ from h7pkg import core, semver  # noqa: E402
 
 PLUGINS = "plugins"
 CODEOWNERS = ".github/CODEOWNERS"
+# A plugin that passes every gate: plugins.yml checks it when the gates
+# change but no plugin does, so a change to them runs them.
+FIXTURE = "devtools/registry/fixture"
+GATES_ITSELF = ("devtools/registry/gates.py", ".github/workflows/plugins.yml", f"{FIXTURE}/")
+# `/approve <sha>` at the start of a line of a maintainer's comment.
+APPROVE = re.compile(r"^/approve[ \t]+([0-9a-f]{7,40})\b", re.MULTILINE)
 MIB = 1024 * 1024
 SHOT_MAX = 2 * MIB
 SHOTS_MAX = 8 * MIB
@@ -83,6 +98,19 @@ def changed(files: list[str]) -> list[str]:
         if len(parts) >= 3 and parts[0] == PLUGINS and parts[1]:
             names.add(parts[1])
     return sorted(names)
+
+
+def targets(files: list[str]) -> tuple[str, list[str]]:
+    """(root, plugins) to gate: the changed plugins of the repo, else the
+    fixture's when the gates changed, else none."""
+    names = changed(files)
+    if names:
+        return ".", names
+    paths = [p.replace("\\", "/") for p in files]
+    if any(p == g or (g.endswith("/") and p.startswith(g)) for p in paths for g in GATES_ITSELF):
+        folder = ROOT / FIXTURE / PLUGINS
+        return FIXTURE, sorted(p.name for p in folder.iterdir() if p.is_dir())
+    return ".", []
 
 
 def read_manifest(folder: Path) -> dict | None:
@@ -293,14 +321,28 @@ def gate(name: str, root: Path, base: Path) -> Result:
     return result
 
 
-def approved(reviews: list[dict], head: str, owners: set[str]) -> bool:
-    """A maintainer's latest review (not a comment) approves commit `head`."""
-    latest: dict[str, dict] = {}
+def approved(reviews: list[dict], head: str, owners: set[str], author: str = "", comments: list[dict] = ()) -> bool:
+    """A maintainer approves commit `head`: they are the author, or their
+    latest review (not a comment) or `/approve <sha>` comment approves it.
+    A later review of theirs (a change request) overrides an earlier
+    approval."""
+    if author.lower() in owners:
+        return True
+    events = []
     for review in reviews:
         login = str((review.get("user") or {}).get("login", "")).lower()
         if login in owners and review.get("state") != "COMMENTED":
-            latest[login] = review
-    return any(r.get("state") == "APPROVED" and r.get("commit_id") == head for r in latest.values())
+            ok = review.get("state") == "APPROVED" and review.get("commit_id") == head
+            events.append((str(review.get("submitted_at") or ""), login, ok))
+    for comment in comments:
+        login = str((comment.get("user") or {}).get("login", "")).lower()
+        shas = APPROVE.findall(str(comment.get("body") or ""))
+        if login in owners and any(head.startswith(sha) for sha in shas):
+            events.append((str(comment.get("created_at") or ""), login, True))
+    latest: dict[str, bool] = {}
+    for _, login, ok in sorted(events, key=lambda e: e[0]):
+        latest[login] = ok
+    return any(latest.values())
 
 
 def read_lines(path: str) -> list[str]:
@@ -324,6 +366,7 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     c = sub.add_parser("changed")
     c.add_argument("--files", required=True)
+    c.add_argument("--outputs")
     k = sub.add_parser("check")
     k.add_argument("--root", default=str(ROOT))
     k.add_argument("--base", required=True)
@@ -334,22 +377,32 @@ def main(argv: list[str] | None = None) -> int:
     a.add_argument("--root", default=str(ROOT))
     a.add_argument("--reviews", required=True)
     a.add_argument("--head", required=True)
+    a.add_argument("--author", default="")
+    a.add_argument("--comments")
     args = parser.parse_args(argv)
 
     if args.command == "changed":
-        for name in changed(read_lines(args.files)):
+        root, names = targets(read_lines(args.files))
+        for name in names:
             print(name)
+        if args.outputs:
+            with open(args.outputs, "a", encoding="utf-8") as f:
+                f.write(f"root={root}\nnames={' '.join(names)}\n")
         return 0
 
     root = Path(args.root)
     if args.command == "approved":
         owners = maintainers(root)
         reviews = json.loads(Path(args.reviews).read_text(encoding="utf-8"))
-        if approved(reviews, args.head, owners):
+        comments = json.loads(Path(args.comments).read_text(encoding="utf-8")) if args.comments else []
+        if approved(reviews, args.head, owners, args.author, comments):
             print("a maintainer approved this commit")
             return 0
         who = ", ".join(f"@{o}" for o in sorted(owners)) or "a maintainer"
-        print(f"needs-review: {who} must approve commit {args.head}, then re-run this job")
+        print(
+            f"needs-review: {who} must approve commit {args.head} (a review, or a comment"
+            f" `/approve {args.head[:7]}`), then re-run this job"
+        )
         return 1
 
     results = {name: gate(name, root, Path(args.base)) for name in args.names}

@@ -299,6 +299,30 @@ class ApprovedTest(unittest.TestCase):
         self.assertFalse(gates.approved([self.review("someone", "APPROVED")], "abc", {"hkfe"}))
         self.assertFalse(gates.approved([self.review("hkfe", "APPROVED", "old")], "abc", {"hkfe"}))
 
+    def test_a_maintainer_author_needs_no_review(self):
+        # GitHub refuses a review of your own pull request.
+        self.assertTrue(gates.approved([], "abc", {"hkfe"}, author="HKFE"))
+        self.assertFalse(gates.approved([], "abc", {"hkfe"}, author="someone"))
+
+    def comment(self, user, body, at="2026-12-21T10:00:00Z"):
+        return {"user": {"login": user}, "body": body, "created_at": at}
+
+    def test_a_maintainer_approve_comment_names_the_head(self):
+        head = "abcdef1234567890"
+        self.assertTrue(gates.approved([], head, {"hkfe"}, comments=[self.comment("hkfe", "/approve abcdef1")]))
+        self.assertTrue(gates.approved([], head, {"hkfe"}, comments=[self.comment("hkfe", "ok\n/approve " + head)]))
+        for body in ("/approve", "/approve abcdef", "/approve 1234567", "lgtm /approve abcdef1"):
+            self.assertFalse(gates.approved([], head, {"hkfe"}, comments=[self.comment("hkfe", body)]), body)
+        self.assertFalse(gates.approved([], head, {"hkfe"}, comments=[self.comment("someone", "/approve abcdef1")]))
+
+    def test_a_later_change_request_overrides_an_approve_comment(self):
+        head = "abcdef1234567890"
+        approve = self.comment("hkfe", "/approve abcdef1", "2026-12-21T10:00:00Z")
+        block = {**self.review("hkfe", "CHANGES_REQUESTED", head), "submitted_at": "2026-12-21T11:00:00Z"}
+        self.assertFalse(gates.approved([block], head, {"hkfe"}, comments=[approve]))
+        later = self.comment("hkfe", "/approve abcdef1", "2026-12-21T12:00:00Z")
+        self.assertTrue(gates.approved([block], head, {"hkfe"}, comments=[approve, later]))
+
     def test_a_later_change_request_wins(self):
         reviews = [self.review("hkfe", "APPROVED"), self.review("hkfe", "COMMENTED"), self.review("hkfe", "CHANGES_REQUESTED")]
         self.assertFalse(gates.approved(reviews, "abc", {"hkfe"}))
@@ -345,8 +369,31 @@ class MainTest(Base):
     def test_changed_prints_names(self):
         files = self.head.root / "files"
         files.write_text("plugins/a/x.luau\nplugins/registry.toml\nplugins/b/plugin.toml\n", encoding="utf-8")
-        code, out, _ = self.run_main("changed", "--files", str(files))
+        outputs = self.head.root / "outputs"
+        code, out, _ = self.run_main("changed", "--files", str(files), "--outputs", str(outputs))
         self.assertEqual((code, out), (0, "a\nb\n"))
+        self.assertEqual(outputs.read_text(encoding="utf-8"), "root=.\nnames=a b\n")
+
+    def test_a_change_to_the_gates_checks_the_fixture(self):
+        for path in ("devtools/registry/gates.py", ".github/workflows/plugins.yml", "devtools/registry/fixture/plugins/hello/init.luau"):
+            self.assertEqual(gates.targets([path, "server/x.rs"]), (gates.FIXTURE, ["hello"]), path)
+        # A changed plugin is checked instead of the fixture.
+        self.assertEqual(gates.targets(["devtools/registry/gates.py", "plugins/git/init.luau"]), (".", ["git"]))
+        self.assertEqual(gates.targets(["devtools/registry/build_index.py"]), (".", []))
+
+    def test_the_fixture_passes_every_gate(self):
+        result = gates.gate("hello", ROOT / gates.FIXTURE, self.base.root)
+        self.assertEqual((result.problems, result.review), ([], ["first publish"]))
+
+    def test_approved_by_author_and_comment(self):
+        empty = self.head.root / "reviews.json"
+        empty.write_text("[]", encoding="utf-8")
+        comments = self.head.root / "comments.json"
+        comments.write_text(json.dumps([{"user": {"login": "hkfe"}, "body": "/approve abc1234", "created_at": "2026-12-21T10:00:00Z"}]), encoding="utf-8")
+        args = ["approved", "--root", str(self.head.root), "--reviews", str(empty), "--head", "abc1234def"]
+        self.assertEqual(self.run_main(*args)[0], 1)
+        self.assertEqual(self.run_main(*args, "--author", "hkfe")[0], 0)
+        self.assertEqual(self.run_main(*args, "--comments", str(comments))[0], 0)
 
     def test_approved_exit_codes(self):
         reviews = self.head.root / "reviews.json"
@@ -359,6 +406,12 @@ class MainTest(Base):
 
     def test_the_repo_codeowners_names_the_maintainers(self):
         self.assertIn("hkfe", gates.maintainers(ROOT))
+
+    def test_only_maintainers_own_the_gates(self):
+        # A pull request runs its own copy of these: a change needs @hkfe.
+        lines = dict(gates.codeowner_lines(ROOT))
+        for pattern in ("/devtools/registry/", "/.github/workflows/plugins.yml", "/.github/workflows/ci.yml", "/.github/CODEOWNERS"):
+            self.assertEqual(lines.get(pattern), ["hkfe"], pattern)
 
 
 if __name__ == "__main__":

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Which CI jobs a change needs, and the `ci` gate. Standard library only.
 
-    changes.py plan --event EVENT [--files FILE] [--labels FILE] [--ref REF]
+    changes.py plan --event EVENT [--files FILE] [--labels FILE] [--ref REF] [--root DIR]
         Print `key=true|false` lines for $GITHUB_OUTPUT: one per job group
         (rust, tui, e2e, qa, snap, python, index, luau, plugins, actionlint,
         build, upload, coverage) and `full`. FILE holds the changed paths (or the labels),
@@ -22,7 +22,11 @@ labelled `build` or `preview`; `preview` also uploads them.
 A change to `plugins/` alone runs the publish gates (`plugins`, from
 .github/workflows/plugins.yml) and the registry checks (`index`), not the
 Rust, TUI and e2e jobs (spec 14.1). The gates run only for the plugins a
-pull request changes, so a full run without a list of files has none.
+pull request changes, so a full run without a list of files has none; a
+change to the gates themselves runs them on their fixture plugin. The
+server embeds the default plugins (`default = true` in
+plugins/registry.toml, read with --root), so a change to one, or to
+registry.toml, also runs `luau`, `snap` and `qa`.
 
 The rules are below (GROUPS); CONTRIBUTING.md ("CI") has the same table
 for people.
@@ -32,7 +36,11 @@ import argparse
 import json
 import os
 import sys
+import tomllib
 from fnmatch import fnmatchcase
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
 
 # `*` matches across `/`: "server/*" is everything under server/.
 RUST_INPUTS = [
@@ -149,8 +157,11 @@ GROUPS = {
         "server/*", "protocol/*", "crates/*",
         "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rust-toolchain", ".cargo/*",
     ],
-    # The publish gates for each changed plugins/<name>/ (plugins.yml).
-    "plugins": ["plugins/*"],
+    # The publish gates for each changed plugins/<name>/ (plugins.yml), and
+    # the gates themselves (they then check their fixture plugin).
+    "plugins": [
+        "plugins/*", "devtools/registry/gates.py", "devtools/registry/fixture/*", ".github/workflows/plugins.yml",
+    ],
     "actionlint": [".github/workflows/*", ".github/actions/*"],
     # Release archives (build.yml): what changes how they are built.
     "build": [
@@ -199,6 +210,10 @@ NO_JOB = [
     ".github/ISSUE_TEMPLATE/*",
 ]
 
+# The jobs that run what h7-server embeds (server/h7-server/build.rs): the
+# default plugins, listed in plugins/registry.toml.
+SEEDED_KEYS = ("luau", "snap", "qa")
+
 # A change to CI itself runs every test job on its pull request (not the
 # release build, which has its own inputs above).
 CI_ITSELF = [
@@ -245,13 +260,25 @@ def matches(path, patterns):
     return any(fnmatchcase(path, p) for p in patterns)
 
 
-def plan(event, files, labels, ref=""):
-    """The plan: {key: bool} for KEYS plus `full`."""
+def default_plugins(root):
+    """The plugins plugins/registry.toml under `root` marks `default = true`."""
+    path = Path(root) / "plugins" / "registry.toml"
+    if not path.is_file():
+        return []
+    entries = tomllib.loads(path.read_text(encoding="utf-8")).get("plugins", {})
+    return sorted(name for name, entry in entries.items() if isinstance(entry, dict) and entry.get("default") is True)
+
+
+def plan(event, files, labels, ref="", defaults=()):
+    """The plan: {key: bool} for KEYS plus `full`. `defaults` are the
+    default plugins' names."""
     labels = set(labels)
     full = event in FULL_EVENTS or "ci:full" in labels or len(files) >= MAX_FILES
+    seeded = ["plugins/registry.toml"] + [f"plugins/{name}/*" for name in defaults]
     result = {}
     for key in ["rust", "tui", "e2e", "qa", "snap", "python", "index", "luau", "actionlint"]:
-        result[key] = full or any(matches(f, CI_ITSELF) or matches(f, GROUPS[key]) for f in files)
+        paths = GROUPS[key] + (seeded if key in SEEDED_KEYS else [])
+        result[key] = full or any(matches(f, CI_ITSELF) or matches(f, paths) for f in files)
     # Per changed plugin: nothing to gate without a changed plugin path.
     result["plugins"] = any(matches(f, GROUPS["plugins"]) for f in files)
     # A staging push builds only when a build input changed: the pull request
@@ -317,13 +344,14 @@ def main(argv=None):
     p.add_argument("--files")
     p.add_argument("--labels")
     p.add_argument("--ref", default="")
+    p.add_argument("--root", default=str(ROOT), help="the checkout whose plugins/registry.toml lists the defaults")
     g = sub.add_parser("gate")
     g.add_argument("needs")
     args = parser.parse_args(argv)
 
     if args.command == "plan":
         files = read_lines(args.files)
-        result = plan(args.event, files, read_lines(args.labels), args.ref)
+        result = plan(args.event, files, read_lines(args.labels), args.ref, default_plugins(args.root))
         for key in KEYS + ["full"]:
             print(f"{key}={'true' if result[key] else 'false'}")
         step_summary = os.environ.get("GITHUB_STEP_SUMMARY")

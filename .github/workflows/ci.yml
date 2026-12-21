@@ -637,8 +637,9 @@ jobs:
         run: python -m unittest discover -s tools -v
 
   # Every registry Luau file loads in the server's test harness, and each
-  # plugin's specs pass: on server changes (a plugin's own change runs its
-  # specs in `plugins`).
+  # plugin's specs pass: on server changes and on changes to what the
+  # server embeds (plugins/registry.toml and the default plugins). Another
+  # plugin's change runs its own specs in `plugins`.
   luau:
     needs: changes
     if: needs.changes.outputs.luau == 'true'

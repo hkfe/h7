@@ -14,3 +14,9 @@
 # this file.
 /plugins/registry.toml @hkfe
 /.github/CODEOWNERS @hkfe
+
+# The gates and the workflows that run them: a pull request runs its own
+# copy of these, so only a maintainer changes them.
+/devtools/registry/ @hkfe
+/.github/workflows/plugins.yml @hkfe
+/.github/workflows/ci.yml @hkfe

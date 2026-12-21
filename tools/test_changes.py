@@ -13,8 +13,8 @@ changes = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(changes)
 
 
-def runs(files, event="pull_request", labels=(), ref=""):
-    result = changes.plan(event, files, labels, ref)
+def runs(files, event="pull_request", labels=(), ref="", defaults=()):
+    result = changes.plan(event, files, labels, ref, defaults)
     return {key for key in changes.KEYS if result[key]}
 
 
@@ -54,7 +54,7 @@ class PlanTest(unittest.TestCase):
     def test_a_plugin_only_change_runs_only_the_publish_gates(self):
         # Spec 14.1: plugins/** is gated by plugins.yml (and the registry
         # checks), not by the Rust, TUI and e2e jobs.
-        only = runs(["plugins/discord/init.luau", "plugins/discord/README.md", "plugins/registry.toml"])
+        only = runs(["plugins/discord/init.luau", "plugins/discord/README.md"], defaults=["chats"])
         self.assertEqual(only, {"plugins", "index"})
         for key in ("rust", "tui", "e2e", "qa", "snap", "luau"):
             self.assertNotIn(key, only, key)
@@ -63,8 +63,30 @@ class PlanTest(unittest.TestCase):
         both = runs(["plugins/discord/init.luau", "server/h7-core/src/lib.rs"])
         self.assertLessEqual({"plugins", "index", "rust", "e2e", "luau"}, both)
 
+    def test_what_the_server_embeds_runs_the_registry_test_snap_and_qa(self):
+        # build.rs embeds registry.toml's default plugins: a change to one,
+        # or to the list, changes the server (not Rust, TUI or e2e).
+        for path in ("plugins/registry.toml", "plugins/chats/init.luau"):
+            self.assertEqual(runs([path], defaults=["chats"]), {"plugins", "index", "luau", "snap", "qa"}, path)
+        self.assertEqual(runs(["plugins/celebrate/init.luau"], defaults=["chats"]), {"plugins", "index"})
+
+    def test_the_repo_lists_its_default_plugins(self):
+        defaults = changes.default_plugins(ROOT)
+        self.assertIn("chats", defaults)
+        self.assertNotIn("celebrate", defaults)
+        self.assertEqual(changes.default_plugins(ROOT / "no-such-dir"), [])
+
+    def test_a_change_to_the_gates_runs_them(self):
+        # plugins.yml then gates its fixture plugin (gates.py targets).
+        for path in (
+            "devtools/registry/gates.py",
+            "devtools/registry/fixture/plugins/hello/init.luau",
+            ".github/workflows/plugins.yml",
+        ):
+            self.assertIn("plugins", runs([path]), path)
+
     def test_the_gates_run_only_on_plugin_paths(self):
-        for path in ("server/h7-core/src/lib.rs", "devtools/registry/gates.py", "plugin-registry/index.json"):
+        for path in ("server/h7-core/src/lib.rs", "devtools/registry/build_index.py", "plugin-registry/index.json"):
             self.assertNotIn("plugins", runs([path]), path)
         # A full run has no changed plugin to gate.
         self.assertNotIn("plugins", runs([], event="push", ref="refs/heads/staging"))

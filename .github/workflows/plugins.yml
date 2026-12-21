@@ -11,8 +11,13 @@ name: Plugins
 #   `h7 plugin test` (h7-server plugin-check and plugin-test, 120 s each).
 # review: on a first publish, a new service or a new scope, labels the
 #   pull request `needs-review` and fails until a maintainer (the
-#   `/plugins/` owners in .github/CODEOWNERS) approves its head commit.
-#   After approving, re-run this job.
+#   `/plugins/` owners in .github/CODEOWNERS) approves its head commit
+#   with a review or a `/approve <sha>` comment, or is its author. After
+#   approving, re-run this job.
+#
+# A change to the gates (gates.py, this file, devtools/registry/fixture/)
+# that touches no plugin checks the fixture plugin instead, so every step
+# runs on the pull request that changes it.
 #
 # Signing and publishing on staging come with plan M9.3.
 on:
@@ -46,10 +51,9 @@ jobs:
           set -euo pipefail
           gh api --paginate "repos/$REPO/pulls/$PR/files" \
             --jq '.[] | .filename, (.previous_filename // empty)' > "$RUNNER_TEMP/files"
-          python devtools/registry/gates.py changed --files "$RUNNER_TEMP/files" > "$RUNNER_TEMP/names"
-          names="$(tr '\n' ' ' < "$RUNNER_TEMP/names")"
-          echo "Changed plugins: ${names:-none}"
-          echo "names=$names" >> "$GITHUB_OUTPUT"
+          python devtools/registry/gates.py changed --files "$RUNNER_TEMP/files" \
+            --outputs "$GITHUB_OUTPUT" > "$RUNNER_TEMP/names"
+          echo "Plugins to gate: $(tr '\n' ' ' < "$RUNNER_TEMP/names")"
       # The base branch's plugins/: what the semver and review gates
       # compare against.
       - name: The base's plugins
@@ -65,23 +69,25 @@ jobs:
       - name: Tests, docs, screenshots, semver, changelog, CODEOWNERS
         id: gates
         env:
+          ROOT: ${{ steps.changed.outputs.root }}
           NAMES: ${{ steps.changed.outputs.names }}
         run: |
           set -euo pipefail
           # shellcheck disable=SC2086 # one word per plugin name
-          python devtools/registry/gates.py check --base "$RUNNER_TEMP/base" \
+          python devtools/registry/gates.py check --root "$ROOT" --base "$RUNNER_TEMP/base" \
             --outputs "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY" $NAMES
       # The plugins this pull request changes that still exist.
       - name: Plugins to check
         id: present
         if: ${{ !cancelled() }}
         env:
+          ROOT: ${{ steps.changed.outputs.root }}
           NAMES: ${{ steps.changed.outputs.names }}
         run: |
           set -euo pipefail
           dirs=""
           for name in $NAMES; do
-            if [ -d "plugins/$name" ]; then dirs="$dirs plugins/$name"; fi
+            if [ -d "$ROOT/plugins/$name" ]; then dirs="$dirs $ROOT/plugins/$name"; fi
           done
           echo "dirs=${dirs# }" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@stable
@@ -152,7 +158,10 @@ jobs:
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
           HEAD: ${{ github.event.pull_request.head.sha }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
         run: |
           set -euo pipefail
           gh api --paginate "repos/$REPO/pulls/$PR/reviews" --jq '.[]' | jq -s . > "$RUNNER_TEMP/reviews.json"
-          python3 devtools/registry/gates.py approved --reviews "$RUNNER_TEMP/reviews.json" --head "$HEAD"
+          gh api --paginate "repos/$REPO/issues/$PR/comments" --jq '.[]' | jq -s . > "$RUNNER_TEMP/comments.json"
+          python3 devtools/registry/gates.py approved --reviews "$RUNNER_TEMP/reviews.json" \
+            --comments "$RUNNER_TEMP/comments.json" --author "$AUTHOR" --head "$HEAD"

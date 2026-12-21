@@ -273,8 +273,10 @@ cancelled one fails it.
 | `protocol/rust/` | rust, e2e, qa, snap, tui |
 | `clients/tui/` | tui, e2e, snap (`clients/tui/src/protocol.ts`: rust too) |
 | `plugins/` | plugins (the publish gates, `plugins.yml`, for each changed plugin), index |
+| `plugins/registry.toml`, a default plugin's folder (the server embeds them) | luau, snap, qa too |
 | `plugin-registry/` (the frozen v1 indexes) | index |
 | `devtools/registry/` | python, index |
+| `devtools/registry/gates.py`, `devtools/registry/fixture/`, `plugins.yml` | plugins too (on the fixture plugin) |
 | `.github/CODEOWNERS` (the gates read the maintainers from it) | python |
 | `tools/h7pkg/` | python, index, rust |
 | `tools/`, `install.py`, `.github/scripts/`, `scripts/registry.py`, `devtools/dev/`, `scripts/dev*` | python |
@@ -645,7 +647,10 @@ Plugins reach the registry by pull request to this repo:
    (`registry.toml` follows its schema and matches the folders) and
    `cargo test -p h7-server --test registry` (every Luau file loads next
    to the defaults, its commands run, and the server seeds exactly the
-   `default = true` plugins). CI runs all three.
+   `default = true` plugins). CI runs the first two on every plugin
+   change, and the third (with every plugin's specs, the snapshot scenes
+   and the QA scenarios) when `plugins/registry.toml`, a default plugin
+   or the server changes: the server embeds the defaults.
 
 CI runs the publish gates on every pull request that changes
 `plugins/<name>/` (`.github/workflows/plugins.yml`, spec 14.2), for each
@@ -659,7 +664,10 @@ locally with `python devtools/registry/gates.py check --base <a copy of
 the base's tree> <name>`. A first publish, a new service and a new scope
 are labelled `needs-review`: the review job fails until a maintainer
 (the `/plugins/` owners in `.github/CODEOWNERS`) approves the latest
-commit, and is then re-run. A community plugin's first pull request adds
+commit, with a review or a comment `/approve <sha>` (its first 7 or more
+characters), and is then re-run. A maintainer's own pull request needs
+no approval there. A change to the gates that touches no plugin runs
+them on `devtools/registry/fixture/plugins/hello`. A community plugin's first pull request adds
 a `/plugins/<name>/ @<author>` line to `.github/CODEOWNERS`.
 
 `python devtools/registry/build_index.py build` writes `plugins/index.json`,
