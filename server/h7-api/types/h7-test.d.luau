@@ -98,8 +98,10 @@ export type Observer = {
 export type Scope = {
 	Value: <T>(self: Scope, initial: T) -> Value<T>,
 	--- A value derived from others. fn must not yield or have side effects.
-	--- `scope` is fresh for each run and cleaned before the next: create the
-	--- nodes and values of a conditional subtree there. fn may leave it out
+	--- `scope` is fresh for each run: create the nodes and values of a
+	--- conditional subtree there. The last run's scope is cleaned once the
+	--- next run succeeds, so both are live while it runs; a run that fails
+	--- keeps the last one. fn may leave it out
 	--- (function(use) ... end); the scope is variadic so the result type is
 	--- still inferred then. Annotate it to call its methods,
 	--- function(use, scope: Scope): Luau does not infer a callback's

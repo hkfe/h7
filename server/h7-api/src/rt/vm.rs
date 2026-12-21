@@ -215,9 +215,10 @@ impl Vm {
         self.lua.as_ref().map_or(0, Lua::used_memory)
     }
 
-    /// Runs `f` as one `entry`, within the entry's budget. When `f`
-    /// returns, the entry's reactive changes are flushed, inside the same
-    /// entry: Computeds re-run once and `Changed` is queued.
+    /// Runs `f` as one `entry`, within the entry's budget. Core proxies are
+    /// brought up to date first. When `f` returns, the entry's reactive
+    /// changes are flushed, inside the same entry: Computeds re-run once
+    /// and `Changed` is queued.
     ///
     /// An out-of-memory kills the VM when `f` returns it, or when a guard
     /// (`pcall` and the like) caught it. Host code in `f` that calls into
@@ -235,7 +236,7 @@ impl Vm {
         let armed = gate.arm(self.budgets.of(entry));
         let oom = Rc::clone(&self.oom);
         let result = catch_unwind(AssertUnwindSafe(|| {
-            let out = f(lua);
+            let out = Vm::checked(lua, reactive::begin(lua)).and_then(|()| f(lua));
             if oom.get() || matches!(&out, Err(err) if out_of_memory(err)) {
                 return out;
             }

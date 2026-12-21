@@ -127,6 +127,21 @@ fn a_core_value_is_shared_by_every_vm_through_a_proxy() {
 }
 
 #[test]
+fn the_entry_that_delivers_a_core_change_reads_the_new_value() {
+    let core = CoreValue::new(json!(1));
+    let mut vm = vm();
+    let proxy = core.clone();
+    vm.run(Entry::Load, move |lua| {
+        let live = reactive::proxy(lua, &proxy)?;
+        lua.globals().set("live", live)
+    })
+    .unwrap();
+    assert!(core.set(json!(2)));
+    // The event handler for the change runs in the entry that delivers it.
+    assert_eq!(eval::<i64>(&mut vm, "return live:Get()"), 2);
+}
+
+#[test]
 fn a_core_null_reads_as_nil() {
     let core = CoreValue::new(json!({"a": null, "list": [1, 2]}));
     let mut vm = vm();
@@ -330,11 +345,13 @@ fn the_luau_spec_passes() {
 }
 
 // Random graphs. Each node is a Value holding a number, a Value holding a
-// list, a Computed summing earlier numbers, or a ForValues over a list. A
-// node may use only nodes of its own scope or an outer one, so destroying a
-// scope takes every node that uses its nodes with it. After each step,
-// every live node must read what a plain recomputation of the model gives,
-// and no Computed may have run more than once in one entry.
+// list, a Computed summing earlier numbers, a ForValues over a list, or a
+// Computed that fails for some inputs. A node may use only nodes of its own
+// scope or an outer one, so destroying a scope takes every node that uses
+// its nodes with it. After each step, every live node must read what a
+// plain recomputation of the model gives, no Computed may have run more
+// than once in one entry, and an entry fails exactly when it made a
+// Computed fail.
 
 #[derive(Clone, Debug)]
 enum Def {
@@ -344,6 +361,13 @@ enum Def {
     Sum(i64, Vec<usize>),
     /// Each item x of the list node, mapped to x * 2 + the number node.
     Map(usize, usize),
+    /// 0 while the gate Value is not positive, else the x Value; fails
+    /// when x is negative, and then keeps the last value it had.
+    Cond {
+        gate: usize,
+        x: usize,
+        last: i64,
+    },
 }
 
 impl Def {
@@ -364,6 +388,8 @@ struct Model {
     /// Each scope's parent; scope 0 is the test's own.
     parents: Vec<Option<usize>>,
     alive: Vec<bool>,
+    /// The Values the last step changed.
+    touched: Vec<usize>,
 }
 
 impl Model {
@@ -373,6 +399,44 @@ impl Model {
             scope_of: Vec::new(),
             parents: vec![None],
             alive: vec![true],
+            touched: Vec::new(),
+        }
+    }
+
+    /// What a Cond gives now; `None` when it fails.
+    fn cond(&self, gate: usize, x: usize) -> Option<i64> {
+        if self.num(gate) <= 0 {
+            return Some(0);
+        }
+        let x = self.num(x);
+        (x >= 0).then_some(x)
+    }
+
+    /// Whether the last step made a live Cond run and fail.
+    fn fails(&self) -> bool {
+        (0..self.defs.len()).any(|n| match self.defs[n] {
+            Def::Cond { gate, x, .. } => {
+                self.node_alive(n)
+                    && (self.touched.contains(&gate) || self.touched.contains(&x))
+                    && self.cond(gate, x).is_none()
+            }
+            _ => false,
+        })
+    }
+
+    /// After a step: each Cond that succeeds keeps its new value.
+    fn settle(&mut self) {
+        for n in 0..self.defs.len() {
+            if let Def::Cond { gate, x, .. } = self.defs[n]
+                && self.node_alive(n)
+                && let Some(value) = self.cond(gate, x)
+            {
+                self.defs[n] = Def::Cond {
+                    gate,
+                    x,
+                    last: value,
+                };
+            }
         }
     }
 
@@ -416,6 +480,7 @@ impl Model {
                 let by = self.num(*by);
                 Read::List(list.iter().map(|x| x * 2 + by).collect())
             }
+            Def::Cond { last, .. } => Read::Num(*last),
         }
     }
 
@@ -454,7 +519,8 @@ fn plan(model: &mut Model, (kind, a, b, k, list): &Step) -> Option<String> {
     let scopes = model.live_scopes();
     let scope = scopes[a % scopes.len()];
     let id = model.defs.len();
-    match kind % 8 {
+    model.touched.clear();
+    match kind % 9 {
         0 => {
             model.defs.push(Def::Num(*k));
             model.scope_of.push(scope);
@@ -518,10 +584,34 @@ fn plan(model: &mut Model, (kind, a, b, k, list): &Step) -> Option<String> {
             for i in 0..3 {
                 let node = nums[(b + i * 13) % nums.len()];
                 let value = k + i as i64;
+                if model.num(node) != value {
+                    model.touched.push(node);
+                }
                 model.defs[node] = Def::Num(value);
                 lua.push_str(&format!("nodes[{node}]:Set({value}) "));
             }
             Some(lua)
+        }
+        8 => {
+            let nums = model.live_nodes(scope, |d| matches!(d, Def::Num(_)));
+            if nums.is_empty() {
+                return None;
+            }
+            // Two different Values when there are two, so it can fail.
+            let n = nums.len();
+            let skip = if n > 1 { 1 + (b / 5) % (n - 1) } else { 0 };
+            let (gate, x) = (nums[b % n], nums[(b % n + skip) % n]);
+            // A Computed whose first run fails is not made.
+            let last = model.cond(gate, x)?;
+            model.defs.push(Def::Cond { gate, x, last });
+            model.scope_of.push(scope);
+            Some(format!(
+                "nodes[{id}] = scopes[{scope}]:Computed(function(use) \
+                 if use(nodes[{gate}]) <= 0 then return 0 end \
+                 local x = use(nodes[{x}]) \
+                 if x < 0 then error(\"negative\") end \
+                 return x end)"
+            ))
         }
         _ => {
             let lists: Vec<usize> = (0..model.defs.len())
@@ -579,8 +669,18 @@ proptest! {
         for step in &steps {
             let Some(lua) = plan(&mut model, step) else { continue };
             let before = runs(&mut vm);
-            let creates = matches!(step.0 % 8, 2 | 3);
-            exec(&mut vm, &lua).map_err(|f| TestCaseError::fail(format!("{lua}: {f}")))?;
+            let creates = matches!(step.0 % 9, 2 | 3);
+            let out = exec(&mut vm, &lua);
+            if model.fails() {
+                let fault = out.err();
+                prop_assert!(
+                    matches!(&fault, Some(Fault::Error(text)) if text.contains("negative")),
+                    "{}: {:?}", lua, fault
+                );
+            } else {
+                out.map_err(|f| TestCaseError::fail(format!("{lua}: {f}")))?;
+            }
+            model.settle();
             let after = runs(&mut vm);
             let created = model.defs.len().wrapping_sub(1);
             for (node, n) in &after {

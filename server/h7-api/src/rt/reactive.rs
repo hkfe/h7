@@ -16,9 +16,11 @@
 //! re-run.
 //!
 //! A run gets a fresh inner scope. The old one is cleaned once the run
-//! has succeeded; if it fails, the node keeps its last value, its old
-//! dependencies and its old inner scope, and the error goes to whoever
-//! asked (the reader, or the entry whose flush ran it).
+//! has succeeded, so both are live while the run is in progress; if it
+//! fails, the node keeps its last value and its old inner scope, depends
+//! on what the failed run read as well as on its old dependencies, and the
+//! error goes to whoever asked (the reader, or the entry whose flush ran
+//! it).
 //!
 //! ForValues and ForPairs keep one item node per input item, matched by
 //! the item's `Key` field, by value or reference (ForValues), or by key
@@ -27,7 +29,8 @@
 //!
 //! A value H7 owns is a [`CoreValue`], shared by every VM: each VM gets a
 //! read-only proxy of it ([`proxy`]), brought up to date when an entry of
-//! that VM ends. H7 pushes a change by running an entry on the VM.
+//! that VM starts and when it ends. H7 pushes a change by running an entry
+//! on the VM.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap, VecDeque};
@@ -233,6 +236,19 @@ pub fn stats(lua: &Lua) -> Stats {
     )
 }
 
+/// Starts a batch: brings the core proxies up to date, so an entry that
+/// delivers a core change reads the new value. [`super::Vm::run`] calls it
+/// before the entry runs.
+pub fn begin(lua: &Lua) -> mlua::Result<()> {
+    let Ok(graph) = graph(lua) else {
+        return Ok(());
+    };
+    if graph.inner.borrow().closed {
+        return Ok(());
+    }
+    sync(lua, &graph)
+}
+
 /// Ends a batch: brings the core proxies and every marked node up to
 /// date, then fires `Changed` for what changed. The first error a run
 /// raised, after all have run.
@@ -331,7 +347,7 @@ impl CoreValue {
     }
 
     /// Sets the value; false, and nothing changes, if it is equal. The
-    /// proxies see it when an entry of their VM ends.
+    /// proxies see it when an entry of their VM starts or ends.
     pub fn set(&self, value: serde_json::Value) -> bool {
         let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if state.1 == value {
@@ -392,12 +408,15 @@ fn from_json(lua: &Lua, json: &serde_json::Value) -> mlua::Result<Value> {
 
 /// Brings every proxy whose core value moved on up to date.
 fn sync(lua: &Lua, graph: &Rc<Graph>) -> mlua::Result<()> {
-    let moved: Vec<(NodeId, CoreValue)> = (graph.inner.borrow().nodes.iter())
-        .filter_map(|(&id, node)| match &node.kind {
-            Kind::Proxy(core, seen) if core.version() != *seen => Some((id, core.clone())),
-            _ => None,
-        })
-        .collect();
+    let moved: Vec<(NodeId, CoreValue)> = {
+        let inner = graph.inner.borrow();
+        (inner.proxies.values())
+            .filter_map(|(id, _)| match &inner.nodes.get(id)?.kind {
+                Kind::Proxy(core, seen) if core.version() != *seen => Some((*id, core.clone())),
+                _ => None,
+            })
+            .collect()
+    };
     for (id, core) in moved {
         let (version, json) = core.snapshot();
         let value = from_json(lua, &json)?;
@@ -609,7 +628,8 @@ fn run(lua: &Lua, graph: &Rc<Graph>, id: NodeId) -> mlua::Result<()> {
 }
 
 /// Runs `call` with a fresh inner scope while `use` records into a new
-/// frame. On error the fresh scope is cleaned and nothing else changes.
+/// frame. On error the fresh scope is cleaned and the node depends on
+/// what the run read as well as on its old dependencies.
 fn run_tracked(
     graph: &Rc<Graph>,
     id: NodeId,
@@ -637,11 +657,27 @@ fn run_tracked(
     match out {
         Ok(out) => Ok((out, deps, scope)),
         Err(err) => {
+            link_more(&mut graph.inner.borrow_mut(), id, deps);
             // The run's error is the one that matters.
             let _ = destroy_scope(graph, scope);
             Err(err)
         }
     }
+}
+
+/// After a failed run: adds what it read to `id`'s dependencies, keeping
+/// the old ones, so a change to either runs it again.
+fn link_more(inner: &mut Inner, id: NodeId, deps: Vec<NodeId>) {
+    let Some(node) = inner.nodes.get(&id) else {
+        return;
+    };
+    let mut all = node.deps.clone();
+    for dep in deps {
+        if !all.contains(&dep) {
+            all.push(dep);
+        }
+    }
+    relink(inner, id, all);
 }
 
 /// After a run that succeeded: swaps in the new inner scope and
@@ -858,10 +894,27 @@ fn run_for(lua: &Lua, graph: &Rc<Graph>, id: NodeId) -> mlua::Result<()> {
         }
     }
 
+    let deps: Vec<NodeId> = input_dep
+        .into_iter()
+        .chain(slots.iter().map(|s| s.node))
+        .collect();
+    let out = match collect(lua, graph, &slots, pairs) {
+        Ok(out) => out,
+        Err(err) => {
+            link_more(&mut graph.inner.borrow_mut(), id, deps);
+            return Err(err);
+        }
+    };
+    finish(graph, id, deps, None, Value::Table(out), None)?;
+    first.map_or(Ok(()), Err)
+}
+
+/// The output of a ForValues or ForPairs from its items' values.
+fn collect(lua: &Lua, graph: &Graph, slots: &[Slot], pairs: bool) -> mlua::Result<mlua::Table> {
     let out = lua.create_table()?;
     {
         let inner = graph.inner.borrow();
-        for slot in &slots {
+        for slot in slots {
             let Some(node) = inner.nodes.get(&slot.node) else {
                 continue;
             };
@@ -884,12 +937,7 @@ fn run_for(lua: &Lua, graph: &Rc<Graph>, id: NodeId) -> mlua::Result<()> {
             }
         }
     }
-    let deps = input_dep
-        .into_iter()
-        .chain(slots.iter().map(|s| s.node))
-        .collect();
-    finish(graph, id, deps, None, Value::Table(out), None)?;
-    first.map_or(Ok(()), Err)
+    Ok(out)
 }
 
 /// The items of a ForValues list or ForPairs map: how each is matched,
@@ -1318,6 +1366,11 @@ impl UserData for Scope {
         });
         methods.add_method("Destroy", |lua, this, ()| {
             let graph = own_graph(lua, &this.graph, "scope")?;
+            if graph.inner.borrow().root == this.id {
+                return Err(mlua::Error::runtime(
+                    "h7.Root lives as long as the plugin and cannot be destroyed",
+                ));
+            }
             destroy_scope(&graph, this.id)
         });
     }
