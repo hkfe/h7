@@ -184,21 +184,26 @@ local function newScheduler()
 		end
 	end
 
-	--- Drain, then raise the first error a task hit. A failed Spawn counts
-	--- only if nothing awaited it or took it with Then.
+	--- Drain, then raise the first error a task hit. A failed Spawn waits for
+	--- finish: the test may still await it later, in a timer.
 	function s.settle()
 		s.drain()
-		for _, f in s.failures do
-			if not f._observed then
-				local err = f._err
-				table.insert(s.errors, tostring(err.code) .. ": " .. tostring(err.message))
-			end
-		end
-		s.failures = {}
 		if #s.errors > 0 then
 			local first = s.errors[1]
 			s.errors = {}
 			error(first, 0)
+		end
+	end
+
+	--- At the end of a case: raise the first failed Spawn that nothing
+	--- awaited or took with Then.
+	function s.finish()
+		local failures = s.failures
+		s.failures = {}
+		for _, f in failures do
+			if not f._observed then
+				error(tostring(f._err.code) .. ": " .. tostring(f._err.message), 0)
+			end
 		end
 	end
 
@@ -678,6 +683,10 @@ local function newInstance(h)
 		keys = {},
 		-- Connections made by this instance's tasks; Restart cuts them.
 		conns = {},
+		-- Storage:Migrate steps: store -> from version -> fn.
+		migrations = {},
+		-- Setting values handed out: { key, value }.
+		settingValues = {},
 		live = true,
 	}
 	for service, names in SIGNALS do
@@ -825,13 +834,16 @@ local function newInstance(h)
 			local function getter(kind)
 				return function(_self, key)
 					settingDecl(key)
-					return derived(sched, function()
+					local value = derived(sched, function()
 						local v = h:_setting(key, folder)
 						if kind == "List" and v == nil then
 							return {}
 						end
 						return v
 					end)
+					-- h:SetSetting fires its Changed.
+					table.insert(inst.settingValues, { key = key, value = value })
+					return value
 				end
 			end
 			return {
@@ -850,12 +862,82 @@ local function newInstance(h)
 	end
 
 	function build.Storage()
+		-- Run one recorded step. Builds the new data aside and swaps it in
+		-- only when every value migrated and matches the schema. Otherwise
+		-- the old data stays, the store is off and a problem says why.
+		local function step(name, from, fn)
+			local store = h:_store(name)
+			local decl = storeDecl(name)
+			local nested = not decl.record and (decl.scope == "folder" or decl.scope == "thread")
+			local function one(old, where: string)
+				local new = fn(copy(old))
+				local problem = if new == nil then nil else schemaProblem(decl.schema, new, where)
+				if problem then
+					error(problem, 0)
+				end
+				return copy(new)
+			end
+			local ok, result = pcall(function()
+				local out = {}
+				for k, v in store.data do
+					if nested then
+						local inner = {}
+						for ik, x in v do
+							inner[ik] = one(x, "value")
+						end
+						out[k] = if next(inner) == nil then nil else inner
+					else
+						out[k] = one(v, "value")
+					end
+				end
+				return out
+			end)
+			if not ok then
+				local why = if type(result) == "table" and result.message then result.message else tostring(result)
+				store.off = true
+				table.insert(
+					h.Problems,
+					"h7/store_migration: store " .. name .. " version " .. from .. " did not migrate, so it is off: " .. why
+				)
+				return false
+			end
+			store.data = result
+			store.version = from + 1
+			return true
+		end
+
+		-- Bring a store up to date with the steps recorded so far.
+		local function upgrade(name)
+			local steps = inst.migrations[name]
+			if not steps then
+				return
+			end
+			local store = h:_store(name)
+			while not store.off and steps[store.version] do
+				if not step(name, store.version, steps[store.version]) then
+					return
+				end
+			end
+		end
+
+		function inst.upgrade()
+			local names = {}
+			for name in inst.migrations do
+				table.insert(names, name)
+			end
+			table.sort(names)
+			for _, name in names do
+				upgrade(name)
+			end
+		end
+
 		-- A store's data: key -> value, or for a folder or thread store
 		-- target -> key -> value. A record keeps target -> value.
 		local function keyed(name, record, target)
 			local decl = storeDecl(name)
 			local scoped = decl.scope == "folder" or decl.scope == "thread"
 			local function data(write: boolean?)
+				upgrade(name)
 				local all = h:_store(name).data
 				if record or not scoped then
 					return all
@@ -940,55 +1022,25 @@ local function newInstance(h)
 		end
 		return setmetatable({
 			GetStore = function(_self, name)
+				if storeDecl(name).record then
+					error("h7/bad_argument: store " .. name .. " is a record store: use GetRecord", 2)
+				end
 				return keyed(name, false, nil)
 			end,
 			GetRecord = function(_self, name)
+				if not storeDecl(name).record then
+					error("h7/bad_argument: store " .. name .. " is not a record store: use GetStore", 2)
+				end
 				return keyed(name, true, nil)
 			end,
-			-- Builds the new data aside and swaps it in only when every value
-			-- migrated and matches the schema. Otherwise the old data stays,
-			-- the store is off and a problem says why.
+			-- Recorded only: the steps run in version order on the store's
+			-- first read, or when Start ends.
 			Migrate = function(_self, name, from, fn)
-				local store = h:_store(name)
-				if store.version ~= from or store.off then
-					return
-				end
-				local decl = storeDecl(name)
-				local nested = not decl.record and (decl.scope == "folder" or decl.scope == "thread")
-				local function one(old, where: string)
-					local new = fn(copy(old))
-					local problem = if new == nil then nil else schemaProblem(decl.schema, new, where)
-					if problem then
-						error(problem, 0)
-					end
-					return copy(new)
-				end
-				local ok, result = pcall(function()
-					local out = {}
-					for k, v in store.data do
-						if nested then
-							local inner = {}
-							for ik, x in v do
-								inner[ik] = one(x, "value")
-							end
-							out[k] = if next(inner) == nil then nil else inner
-						else
-							out[k] = one(v, "value")
-						end
-					end
-					return out
-				end)
-				if not ok then
-					local why = if type(result) == "table" and result.message then result.message else tostring(result)
-					store.off = true
-					table.insert(
-						h.Problems,
-						"h7/store_migration: store " .. name .. " version " .. from .. " did not migrate, so it is off: " .. why
-					)
-					return
-				end
-				store.data = result
-				store.version = from + 1
+				storeDecl(name)
+				assert(type(from) == "number", "Migrate needs a version number")
+				assert(type(fn) == "function", "Migrate needs a function")
+				inst.migrations[name] = inst.migrations[name] or {}
+				inst.migrations[name][from] = fn
 			end,
 			Usage = function(_self)
 				return { Bytes = 0, Quota = 0 }
@@ -1941,15 +1993,28 @@ end
 
 function H7TestHarness:SetSetting(key: string, value, folder: string?)
 	settingDecl(key)
+	local inst = self._instance
+	local before = {}
+	for i, held in if inst then inst.settingValues else {} do
+		if held.key == key then
+			before[i] = held.value:Get()
+		end
+	end
 	if folder then
 		self._folderSettings[folder] = self._folderSettings[folder] or {}
 		self._folderSettings[folder][key] = value
 	else
 		self._settings[key] = value
 	end
-	local inst = self._instance
 	if inst and inst.services.Settings then
 		inst.signals.Settings.Changed:_fire(key)
+		for i, old in before do
+			local held = inst.settingValues[i]
+			local new = held.value:Get()
+			if not H7TestHarness._equal(old, new) then
+				held.value.Changed:_fire(new)
+			end
+		end
 		self._sched.settle()
 	end
 end
@@ -1990,6 +2055,9 @@ function H7TestHarness:Start()
 	local chunk = native.load("", "./src/init", env)
 	self._sched.spawnAs(inst, chunk)
 	self._sched.settle()
+	if inst.upgrade then
+		inst.upgrade()
+	end
 end
 
 local function dropOwned(list, owner)
@@ -2048,8 +2116,12 @@ function H7TestHarness._equal(a, b): boolean
 	return true
 end
 
+-- The schedulers of harnesses made since the last case ended.
+local open = {}
+
 local function newHarness()
 	local sched = newScheduler()
+	table.insert(open, sched)
 	local h = setmetatable({
 		_sched = sched,
 		_sessions = {},
@@ -2117,5 +2189,15 @@ function fake.detached()
 end
 
 fake.requirer = requirer
+
+--- End a case: raise the first failed Spawn nothing handled, in any harness
+--- the case made. Forgets those harnesses either way.
+function fake.finish()
+	local list = open
+	open = {}
+	for _, sched in list do
+		sched.finish()
+	end
+end
 
 return fake

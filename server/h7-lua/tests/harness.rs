@@ -416,8 +416,14 @@ local Log = h7:GetService("Log")
 local Sessions = h7:GetService("Sessions")
 local _, err = Tasks:Spawn(function() error("bad") end):Await()
 Log:Info("handled " .. err.code)
-Sessions.UserSent:Connect(function()
-    Tasks:Spawn(function() error("lost") end)
+Sessions.UserSent:Connect(function(_, m)
+    local f = Tasks:Spawn(function() error("lost") end)
+    if m.Text == "later" then
+        Tasks:Delay(10, function()
+            local _, e = f:Await()
+            Log:Info("later " .. e.code)
+        end)
+    end
 end)
 "#,
         r#"
@@ -430,12 +436,121 @@ it("fails when nothing does", function()
     local h = H7Test.new()
     local s = h:Session({ Cwd = "/w" })
     h:Start()
-    expect(function()
-        h:Fire("Sessions.UserSent", s, { Text = "x", From = "user", Attachments = 0 })
-    end):toThrow("h7/task_failed")
+    h:Fire("Sessions.UserSent", s, { Text = "x", From = "user", Attachments = 0 })
+end)
+it("passes when a timer awaits it later", function()
+    local h = H7Test.new()
+    local s = h:Session({ Cwd = "/w" })
+    h:Start()
+    h:Fire("Sessions.UserSent", s, { Text = "later", From = "user", Attachments = 0 })
+    h.Clock:Advance(10)
+    expect(h.Logs[2]):toBe("info: later h7/task_failed")
+end)
+it("starts clean after a failed case", function()
+    local h = H7Test.new()
+    h:Start()
 end)
 "#,
     );
+    let tests = run(dir.path());
+    let got: Vec<_> = tests.iter().map(|t| t.ok).collect();
+    assert_eq!(got, [true, false, true, true], "{tests:?}");
+    let message = tests[1].message.as_deref().unwrap();
+    assert!(message.contains("h7/task_failed"), "{message}");
+}
+
+#[test]
+fn stores_refuse_the_wrong_getter() {
+    let dir = plugin(
+        "storage = \"^2.0\"\nlog = \"^2.0\"",
+        r#"
+local Storage = h7:GetService("Storage")
+local Log = h7:GetService("Log")
+local _, a = pcall(function() return Storage:GetStore("seen") end)
+local _, b = pcall(function() return Storage:GetRecord("notes") end)
+Log:Info(tostring(a))
+Log:Info(tostring(b))
+"#,
+        r#"
+it("refuses both ways", function()
+    local h = H7Test.new()
+    h:Start()
+    expect(h.Logs[1]):toContain("h7/bad_argument: store seen is a record store")
+    expect(h.Logs[2]):toContain("h7/bad_argument: store notes is not a record store")
+end)
+"#,
+    );
+    append_manifest(
+        dir.path(),
+        "[storage.stores.notes]\nscope = \"thread\"\nversion = 1\n",
+    );
+    all_pass(&run(dir.path()));
+}
+
+#[test]
+fn migrations_run_in_version_order_whatever_the_call_order() {
+    let dir = plugin(
+        "storage = \"^2.0\"",
+        r#"
+local Storage = h7:GetService("Storage")
+Storage:Migrate("steps", 2, function(old) return { n = old.n * 10 } end)
+Storage:Migrate("steps", 1, function(old) return { n = old.count + 1 } end)
+"#,
+        r#"
+it("chains 1 then 2", function()
+    local h = H7Test.new()
+    h:SetStore("steps", 1, { a = { count = 4 } })
+    h:Start()
+    expect(h:Store("steps")):toEqual({ a = { n = 50 } })
+end)
+"#,
+    );
+    append_manifest(
+        dir.path(),
+        "[storage.stores.steps]\nscope = \"global\"\nversion = 3\nschema = { n = \"number\" }\n",
+    );
+    all_pass(&run(dir.path()));
+}
+
+#[test]
+fn set_setting_fires_the_value_changed() {
+    let dir = plugin(
+        "settings = \"^2.0\"\nlog = \"^2.0\"",
+        r#"
+local Settings = h7:GetService("Settings")
+local Log = h7:GetService("Log")
+Settings:String("greeting").Changed:Connect(function(v) Log:Info("now " .. v) end)
+Settings:For("/w"):String("greeting").Changed:Connect(function(v) Log:Info("w " .. v) end)
+"#,
+        r#"
+it("fires on each change", function()
+    local h = H7Test.new()
+    h:Start()
+    h:SetSetting("greeting", "yo")
+    expect(h.Logs):toEqual({ "info: now yo", "info: w yo" })
+    h:SetSetting("greeting", "hey", "/w")
+    expect(h.Logs):toEqual({ "info: now yo", "info: w yo", "info: w hey" })
+    h:SetSetting("greeting", "yo")
+    expect(#h.Logs):toBe(3)
+end)
+"#,
+    );
+    all_pass(&run(dir.path()));
+}
+
+#[test]
+fn module_names_are_case_sensitive() {
+    let dir = plugin(
+        "log = \"^2.0\"",
+        "",
+        r#"
+it("refuses another case", function()
+    expect(function() require("../src/State") end):toThrow("cannot require")
+    expect(require("../src/state").n):toBe(1)
+end)
+"#,
+    );
+    fs::write(dir.path().join("src/state.luau"), "return { n = 1 }\n").unwrap();
     all_pass(&run(dir.path()));
 }
 

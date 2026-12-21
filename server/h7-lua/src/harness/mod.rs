@@ -129,6 +129,29 @@ fn inside(root: &Path, path: &Path) -> Result<PathBuf, String> {
     }
 }
 
+/// Whether each part of `path` (relative to `root`, `/` only) names a
+/// directory entry with exactly that case, so a require that works on Windows
+/// or macOS also works on Linux.
+fn exact_case(root: &Path, path: &str) -> bool {
+    let mut dir = root.to_path_buf();
+    for part in path.split('/') {
+        if part == ".." {
+            return false;
+        }
+        let Ok(entries) = fs::read_dir(&dir) else {
+            return false;
+        };
+        let found = entries
+            .flatten()
+            .any(|entry| entry.file_name().to_str() == Some(part));
+        if !found {
+            return false;
+        }
+        dir.push(part);
+    }
+    true
+}
+
 /// The time limit a case or load gets now: its own, cut short by the run's.
 fn limit(case_ms: u64, run_end: Instant) -> (Instant, &'static str) {
     let case_end = Instant::now() + Duration::from_millis(case_ms);
@@ -278,6 +301,13 @@ fn native(lua: &Lua, root: &Path, spec: &str, options: &Options) -> mlua::Result
                 ))
             })?;
             let file = inside(&base, &base.join(&path)).map_err(|e| outside(&request, &path, e))?;
+            if !exact_case(&base, &path) {
+                return Err(outside(
+                    &request,
+                    &path,
+                    "no file with exactly that name (names are case-sensitive)".to_string(),
+                ));
+            }
             let code =
                 fs::read_to_string(&file).map_err(|e| outside(&request, &path, e.to_string()))?;
             let code = code.strip_prefix('\u{feff}').unwrap_or(&code).to_string();

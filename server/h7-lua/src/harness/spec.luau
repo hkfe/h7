@@ -239,7 +239,11 @@ function runner.run(i: number): string?
 			end
 		end
 		case.body()
+		fake.finish()
 	end)
+	if not ok then
+		pcall(fake.finish)
+	end
 	if ok then
 		return nil
 	end
