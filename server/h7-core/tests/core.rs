@@ -1045,6 +1045,42 @@ fn a_queued_message_moves_and_send_now_puts_it_first_while_a_turn_runs() {
     session.close();
 }
 
+// The real CLI's steer recording (2.1.353), replayed. Steering stays off
+// (`STEER_SINCE` is `None`: a steered line comes back as a turn of its own
+// after a stop), so the steered line goes first in the queue, says so, and
+// is sent when the recorded turn ends.
+#[test]
+fn the_recorded_steer_turn_replays_and_a_steer_waits_for_its_end() {
+    let world = World::new();
+    let dir = world.folder("steer_replay", "steer.jsonl");
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    let events = session.subscribe();
+    session
+        .send("Use Bash once to run 'echo one > one.txt'. Then reply done.")
+        .unwrap();
+    let asked = until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    let line = "One more thing: end your reply with the word pineapple.";
+    session.steer_with(line, &[]).unwrap();
+    until(
+        &events,
+        |e| matches!(e, Event::Notice { text } if text.starts_with("Queued first")),
+    );
+    assert_eq!(queued(&session)[0].2, line);
+    allow_and_end(&session, &events, &asked);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while sent_texts(&dir).len() < 2 && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        sent_texts(&dir),
+        [
+            "Use Bash once to run 'echo one > one.txt'. Then reply done.",
+            line
+        ]
+    );
+    session.close();
+}
+
 #[test]
 fn a_kept_queue_comes_back_and_send_now_sends_it_while_idle() {
     let world = World::new();

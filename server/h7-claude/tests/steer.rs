@@ -40,6 +40,37 @@ fn steering_is_on_only_for_a_version_a_recorded_fixture_proves() {
     }
 }
 
+/// While steering is off, the fixtures say why. Recorded with claude
+/// 2.1.353: it takes a line written while the turn waits on its Bash
+/// request into that turn (`steer.jsonl` is proven), but after the request
+/// is denied and the turn stopped it answers the line again as a turn of
+/// its own, before the follow-up: three turns' ends, not two.
+#[test]
+fn while_steering_is_off_the_stop_fixture_shows_why() {
+    if STEER_SINCE.is_some() {
+        return;
+    }
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let read = |name: &str| std::fs::read_to_string(fixtures.join(name)).unwrap();
+    let (steer, stop) = (read("steer.jsonl"), read("steer_stop.jsonl"));
+    assert!(
+        proven(&steer),
+        "steer.jsonl no longer proves the steer itself"
+    );
+    assert!(
+        !stops(&stop),
+        "steer_stop.jsonl proves the stop: steering can be turned on"
+    );
+    let ends = stop
+        .lines()
+        .filter(|l| l.contains(r#""type":"result""#))
+        .count();
+    assert_eq!(
+        ends, 3,
+        "the stopped turn, the steered line's own turn, the follow-up"
+    );
+}
+
 /// The `claude_code_version` a fixture's init line records.
 fn recorded_version(fixture: &str) -> Option<String> {
     fixture.lines().find_map(|line| {

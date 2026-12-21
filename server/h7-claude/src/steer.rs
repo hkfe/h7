@@ -23,6 +23,11 @@ use crate::Parser;
 /// no `claude` is steered. It opens every later version too, so once it
 /// is set, `devtools/drift` reads it and reports a `steer_mid_turn`
 /// recording that does not prove steering as breaking drift.
+///
+/// Still `None` after recording 2.1.353: it takes the steered line into
+/// the turn (`steer.jsonl`), but once the request is denied and the turn
+/// stopped it answers the line again as a turn of its own
+/// (`steer_stop.jsonl`, three turns' ends).
 pub const STEER_SINCE: Option<&str> = None;
 
 /// The word the scenario's steered line asks for. It is not in the first
