@@ -23,14 +23,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stays the default: with no `default_backend`, or one H7 cannot use (a
   typo, an unknown or disabled backend), new threads start on Claude, with
   a warning in `server.log` and a notice in the thread. Existing threads
-  keep their backend, and plugin sessions, background agents and forks
-  stay on Claude. What Codex cannot do yet is listed under
+  keep their backend, and plugin sessions, background agents and forks of
+  Claude threads stay on Claude. What Codex cannot do yet is listed under
   [Codex limitations](docs/backends.md#codex-limitations); setup is in
   [Install](docs/guide/install.md#codex-experimental).
 - **Safer remembered rules for Codex approvals.** A Codex permissions
   approval (more sandbox access) is never offered as a rule. A file-change
-  approval can be remembered only for that one path in that folder, never
-  everywhere, and never for `.git`, `.claude` or `.h7`.
+  approval can be remembered only as a rule for each path it changes,
+  scoped to that folder, never everywhere, and never for a path in `.git`,
+  `.claude` or `.h7`.
 - **Codex modes match Claude's meaning.** `default` asks on request in a
   read-only sandbox, so every write asks; `acceptEdits` asks on request
   with workspace write access; `plan` is read-only and

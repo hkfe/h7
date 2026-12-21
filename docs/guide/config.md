@@ -74,8 +74,9 @@ enabled = true
 
 With no `program`, H7 finds `codex` on your `PATH` (`codex.cmd` on Windows).
 To use another one, give its full path, on Windows as a literal TOML string
-such as `program = 'C:\tools\codex.cmd'`. A bare name is not looked up on
-the `PATH`, so leave `program` out rather than writing `program = "codex"`.
+such as `program = 'C:\tools\codex.cmd'`. A bare name is run as written,
+which on Windows misses npm's `codex.cmd`, so leave `program` out rather
+than writing `program = "codex"`.
 Install and sign in to Codex separately: see [Install](install.md#codex-experimental).
 A missing executable produces an error identifying the program and the
 configuration setting to check.

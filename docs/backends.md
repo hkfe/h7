@@ -75,8 +75,8 @@ What differs from Claude, and may never match:
 
 | Limitation | What you see |
 |---|---|
-| Modes | Codex has its own approval and sandbox model. `default` asks on request in a read-only sandbox, so every write asks, as Claude's `default` does. `acceptEdits` asks on request with workspace write access. `plan` is read-only. `bypassPermissions` has full access and never asks. `auto` and `dontAsk` are not offered, and switching to them is refused. |
-| Remembered rules | A command approval can be remembered as with Claude. A file-change approval can be remembered only for that one path, scoped to the folder, never "everywhere", and never for `.git`, `.claude` or `.h7`. A permissions approval (more sandbox access) is never remembered: it asks each time. |
+| Modes | Codex has its own approval and sandbox model. `default` asks on request in a read-only sandbox, so every write asks, as Claude's `default` does. `acceptEdits` asks on request with workspace write access. `plan` is read-only. `bypassPermissions` has full access and never asks. Codex offers only these four: there is no `auto` or `dontAsk`, and switching a Codex thread to `auto` is refused. |
+| Remembered rules | A command approval can be remembered as with Claude. A file-change approval can be remembered only as a rule for each path it changes, scoped to this folder, never "everywhere", and never for a path in `.git`, `.claude` or `.h7`. A permissions approval (more sandbox access) is never remembered: it asks each time. |
 | Edit-and-approve | Refused: Codex would run the original input. |
 | Deny reason | Codex's decline carries no reason, so the model does not see why. |
 | Some approvals | Approvals H7 cannot show faithfully (terminal input, network access, a whole-folder grant) are declined with a notice. |
