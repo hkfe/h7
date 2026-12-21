@@ -2787,10 +2787,11 @@ export class App {
       if (this.held && typing && key.name === "enter") return
       return card.kind === "approval" ? this.approvalKey(key, card) : this.questionKey(key, card.questions)
     }
-    if (this.cursor && this.editing === undefined && this.transcriptKey(key)) return
     // Just back after a card or a popup: Enter waits here too, so the `/`
-    // or `@` list or a recent chat does not take a second press.
+    // or `@` list, a recent chat or the transcript row under the cursor
+    // does not take a second press.
     if (this.held && key.name === "enter" && !key.shift && !key.alt) return
+    if (this.cursor && this.editing === undefined && this.transcriptKey(key)) return
     // An approval's input being edited is not the draft the pick goes with.
     if (this.editing === undefined && this.composer.isEmpty()) this.pickedForClaude = undefined
     const entries = this.menu()

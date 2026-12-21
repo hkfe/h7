@@ -7,7 +7,7 @@ import { expect, test } from "bun:test"
 import { join } from "node:path"
 
 import type { Event, ViewNode, ViewSurface } from "../src/protocol"
-import { type Card, pendingCalls } from "../src/state/app"
+import { type Card, GUARD_MS, pendingCalls } from "../src/state/app"
 import { frameText, screen } from "../src/ui/screen"
 import { statusLine } from "../src/ui/chrome"
 import { Transcript, batchKey } from "../src/view/transcript"
@@ -162,6 +162,30 @@ test("in transcript mode, typing leaves it and types; Enter on a row with no dec
     // With text typed, Esc does not enter it.
     press(w.app, "escape")
     expect(w.app.cursor).toBeUndefined()
+  } finally {
+    await w.close()
+  }
+})
+
+test("in transcript mode, a reflex Enter just after a card closes waits out the guard", async () => {
+  const w = await world()
+  try {
+    await chat(w)
+    press(w.app, "escape")
+    type(w.app, "k")
+    expect(w.app.cursor).toEqual({ item: 1 })
+    w.app.cards.push({ kind: "approval", requestId: "r1", tool: "Bash", input: { command: "ls" } })
+    w.app.guardLeft()
+    w.advance(GUARD_MS)
+    // The card is answered: the input is in front again, and its guard starts.
+    w.app.cards.shift()
+    w.app.guardLeft()
+    press(w.app, "enter")
+    expect(w.app.isExpanded(1)).toBe(false)
+    expect(w.app.cursor).toEqual({ item: 1 })
+    w.advance(GUARD_MS)
+    press(w.app, "enter")
+    expect(w.app.isExpanded(1)).toBe(true)
   } finally {
     await w.close()
   }
