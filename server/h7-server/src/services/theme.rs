@@ -87,6 +87,9 @@ pub const BACKGROUND: &str = "bg";
 /// drawn in it, and must stay readable (spec 9.5).
 pub const MIN_CONTRAST: f64 = 3.0;
 
+/// The most colours a palette may give beyond the tokens and `bg`.
+pub const MAX_EXTRA_COLORS: usize = 32;
+
 /// The client's built-in timings (`clients/tui/src/ui/motion.ts`), for
 /// `Theme:Ms` before the motion plugin sets its own.
 const BUILT_IN_MS: &[(&str, u64)] = &[
@@ -388,7 +391,7 @@ impl ThemeHost {
                     .colors
                     .get(BACKGROUND)
                     .and_then(|bg| rgb(bg))
-                    .is_some_and(|bg| luminance(bg) > 0.5),
+                    .is_some_and(is_light),
             },
             None => ThemeInfo::built_in(),
         };
@@ -438,6 +441,12 @@ fn check_palette(colors: &BTreeMap<String, String>) -> Result<(), H7Error> {
             missing.join(", ")
         )));
     }
+    let extra = colors.len() - TOKENS.len() - 1;
+    if extra > MAX_EXTRA_COLORS {
+        return Err(bad_argument(format!(
+            "the palette has {extra} colours beyond the tokens; the most is {MAX_EXTRA_COLORS}"
+        )));
+    }
     for (key, value) in colors {
         check_name(key).map_err(|_| bad_argument(format!("{key:?} is not a colour's name")))?;
         if rgb(value).is_none() {
@@ -484,6 +493,12 @@ fn luminance([r, g, b]: [u8; 3]) -> f64 {
         }
     };
     0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b)
+}
+
+/// True when `bg` contrasts more with black than with white, so only a
+/// dark `fg` reads on it.
+fn is_light(bg: [u8; 3]) -> bool {
+    contrast(bg, [0, 0, 0]) > contrast(bg, [255, 255, 255])
 }
 
 /// The contrast ratio of two colours (WCAG 2): 1 to 21.
@@ -587,6 +602,32 @@ mod tests {
         host.register(&themes(), true, "ash", ash).unwrap();
         host.use_palette(&themes(), true, "ash").unwrap();
         assert!(host.current().borrow().light);
+    }
+
+    #[test]
+    fn a_mid_grey_background_is_light() {
+        // White on #b0b0b0 is about 2.2:1; only a dark fg reads on it.
+        let (host, _) = host();
+        let mut grey = palette("#b0b0b0");
+        grey.insert("fg".into(), "#000000".into());
+        host.register(&themes(), true, "grey", grey).unwrap();
+        host.use_palette(&themes(), true, "grey").unwrap();
+        assert!(host.current().borrow().light);
+        assert!(!is_light([0x40, 0x40, 0x40]));
+    }
+
+    #[test]
+    fn a_palette_has_at_most_32_extra_colours() {
+        let (host, _) = host();
+        let mut colors = palette("#000000");
+        for i in 0..MAX_EXTRA_COLORS {
+            colors.insert(format!("extra_{i}"), "#ff8f40".into());
+        }
+        host.register(&themes(), true, "x", colors.clone()).unwrap();
+        colors.insert("one_more".into(), "#ff8f40".into());
+        let err = host.register(&themes(), true, "x", colors).unwrap_err();
+        assert_eq!(err.code, BAD_ARGUMENT);
+        assert!(err.message.contains("32"), "{}", err.message);
     }
 
     #[test]

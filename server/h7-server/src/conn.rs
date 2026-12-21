@@ -896,7 +896,7 @@ async fn read_requests(
             tokio::task::spawn_blocking(move || handle(&hub, &request_conn, message));
             None
         } else if let Some(serial) = serial.as_ref() {
-            serial.push(message).await
+            serial.push(conn, message)
         } else {
             None
         };
@@ -927,7 +927,7 @@ struct Serial {
 
 impl Serial {
     fn new(hub: &Arc<Hub>, conn: &Conn) -> Self {
-        // As many as the lanes take, then the reader waits.
+        // As many as the lanes take; more are refused.
         let (queue, mut queued) = mpsc::channel::<Queued>(IN_FLIGHT);
         let (hub, conn) = (Arc::clone(hub), conn.clone());
         let mut task = JoinSet::new();
@@ -960,14 +960,30 @@ impl Serial {
         Serial { task, queue }
     }
 
-    /// Queues `message`; for `server.stop`, where its outcome comes.
-    async fn push(&self, message: ClientMessage) -> Option<oneshot::Receiver<Flow>> {
+    /// Queues `message`; for `server.stop`, where its outcome comes. A
+    /// full queue refuses it as the lanes do, so the reader never waits
+    /// and a clipboard reply still reaches the script that waits for it.
+    fn push(&self, conn: &Conn, message: ClientMessage) -> Option<oneshot::Receiver<Flow>> {
+        let id = message.id();
         let (stop, wait) = matches!(message, ClientMessage::ServerStop { .. })
             .then(oneshot::channel)
             .unzip();
-        // Gone only once the server stops: nothing more is served then.
-        self.queue.send((message, stop)).await.ok()?;
-        wait
+        match self.queue.try_send((message, stop)) {
+            Ok(()) => wait,
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                conn.send(ServerMessage::Error {
+                    id: Some(id),
+                    code: ErrorCode::Overloaded,
+                    message: "too many requests in flight".into(),
+                    retry: true,
+                    after_ms: Some(200),
+                    details: None,
+                });
+                None
+            }
+            // Gone only once the server stops: nothing more is served then.
+            Err(mpsc::error::TrySendError::Closed(_)) => None,
+        }
     }
 
     /// Lets the queued requests run.
