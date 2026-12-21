@@ -282,3 +282,30 @@ it("lets no UI piece change what the card shows", async () => {
   expect(card()!.textContent).toContain(input.command)
   expect(card()!.textContent).not.toContain("Safe")
 })
+
+it("a double click on Allow answers one card, not the next one too", async () => {
+  TIMING.guardMs = 400
+  await asking([approval({ command: "a" })])
+  const id = app!.core.thread()!.session.session_id
+  app!.mock.push({ type: "event", session_id: id, seq: 1000, event: approval({ command: "b" }, { request_id: "r9" }) })
+  await until(() => card()!.textContent!.includes("1 of 2"))
+  await new Promise((r) => setTimeout(r, TIMING.guardMs + 50))
+  // A double click: two clicks and a dblclick, each on whatever Allow is there.
+  const allow = button(card()!, "Allow")
+  allow.focus()
+  allow.click()
+  expect(card()!.getAttribute("data-request")).toBe("r9")
+  button(card()!, "Allow").click()
+  button(card()!, "Allow").dispatchEvent(new MouseEvent("dblclick", { bubbles: true }))
+  await until(() => sent(app!.mock, "session.approve").length === 1)
+  await new Promise((r) => setTimeout(r, 50))
+  expect(sent(app!.mock, "session.approve").map((m) => m.request_id)).toEqual(["r1"])
+  expect(card()!.getAttribute("data-request")).toBe("r9")
+  // The focus goes to the new card itself, not to a button on it.
+  expect(document.activeElement).toBe(card())
+  // Once the guard time is past, a click answers it.
+  await new Promise((r) => setTimeout(r, TIMING.guardMs + 50))
+  button(card()!, "Allow").click()
+  await until(() => sent(app!.mock, "session.approve").length === 2)
+  expect(sent(app!.mock, "session.approve")[1]).toMatchObject({ request_id: "r9", decision: "allow" })
+})

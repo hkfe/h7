@@ -6,9 +6,10 @@
 // in its place; no plugin piece, view or style is asked what to show.
 //
 // Keys, while no text field has the focus and no dialog is open: the
-// numbers pick an option, y allows, a always-allows, n and Esc deny. They
-// wait TIMING.guardMs after a card shows, so a key meant for something
-// else does not answer it.
+// numbers pick an option, y allows, a always-allows, n and Esc deny. Keys
+// and the card's buttons wait TIMING.guardMs after a card shows, so a key
+// or a second click meant for the card before it (the next card's Allow
+// lands where the last one was) does not answer it.
 
 import { createMemo, createSignal, For, Index, type JSX, onCleanup, onMount, Show } from "solid-js"
 
@@ -102,17 +103,37 @@ export function InputView(props: { input: unknown }) {
 const editable = (el: Element | null) =>
   !!el && (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement || (el as HTMLElement).isContentEditable)
 
-/** Calls `handler` for keys the card may take: not while typing, not under a dialog, not in the guard time. */
-function useCardKeys(controls: Controls, handler: (e: KeyboardEvent) => boolean) {
+/** Whether focus was on the card that just went: the next card then takes it. */
+let carryFocus = false
+
+/**
+ * The guard of a card: calls `handler` for keys the card may take (not while
+ * typing, not under a dialog, not in the guard time), and returns `ready`,
+ * false in the guard time, for the card's buttons. Gives the card the focus
+ * when the card before it had it.
+ */
+function useCardGuard(controls: Controls, card: () => HTMLElement | undefined, handler: (e: KeyboardEvent) => boolean) {
   const shown = Date.now()
+  const ready = () => Date.now() - shown >= TIMING.guardMs
   const listener = (e: KeyboardEvent) => {
     if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return
     if (editable(document.activeElement) || controls.settingsOpen() || controls.pick()) return
-    if (Date.now() - shown < TIMING.guardMs) return
+    if (!ready()) return
     if (handler(e)) e.preventDefault()
   }
-  onMount(() => document.addEventListener("keydown", listener))
-  onCleanup(() => document.removeEventListener("keydown", listener))
+  onMount(() => {
+    document.addEventListener("keydown", listener)
+    const el = card()
+    // The container, not a button on it: a key or click meant for the last card must not land on this one.
+    if (carryFocus && el && (document.activeElement === null || document.activeElement === document.body)) el.focus()
+    carryFocus = false
+  })
+  onCleanup(() => {
+    document.removeEventListener("keydown", listener)
+    const el = card()
+    carryFocus = !!el && el.contains(document.activeElement)
+  })
+  return ready
 }
 
 function Who(props: { agent?: string; controls: Controls }) {
@@ -133,6 +154,7 @@ function Who(props: { agent?: string; controls: Controls }) {
 function ApprovalCard(props: { ask: ApprovalEvent; controls: Controls; place: string }) {
   const controls = props.controls
   const options = () => approvalOptions(props.ask)
+  let el: HTMLElement | undefined
 
   const choose = (option: ApprovalOption) => {
     const ask = props.ask
@@ -160,7 +182,7 @@ function ApprovalCard(props: { ask: ApprovalEvent; controls: Controls; place: st
       })
   }
 
-  useCardKeys(controls, (e) => {
+  const ready = useCardGuard(controls, () => el, (e) => {
     const list = options()
     if (/^[1-9]$/.test(e.key)) {
       const option = list[Number(e.key) - 1]
@@ -179,7 +201,7 @@ function ApprovalCard(props: { ask: ApprovalEvent; controls: Controls; place: st
   })
 
   return (
-    <section class="ctl-card" role="group" aria-label={`Approval: ${shown(askTitle(props.ask.tool))}`} data-request={props.ask.request_id}>
+    <section ref={el} tabindex="-1" class="ctl-card" role="group" aria-label={`Approval: ${shown(askTitle(props.ask.tool))}`} data-request={props.ask.request_id}>
       <header class="ctl-card-head">
         <div>
           <h3 class="ctl-card-title">
@@ -210,7 +232,7 @@ function ApprovalCard(props: { ask: ApprovalEvent; controls: Controls; place: st
               type="button"
               class="ctl-btn"
               classList={{ "ctl-primary": i === 0, "ctl-deny": option().answer === "deny", "ctl-always": option().rule !== undefined }}
-              onClick={() => choose(option())}
+              onClick={() => ready() && choose(option())}
               aria-label={option().label}
             >
               <Show when={option().rule !== undefined} fallback={<span>{option().label}</span>}>
@@ -237,6 +259,7 @@ function QuestionCard(props: { ask: QuestionEvent; controls: Controls; place: st
   const [chosen, setChosen] = createSignal<number[][]>(questions().map(() => []))
   const [typed, setTyped] = createSignal<string[]>(questions().map(() => ""))
   const answers = createMemo(() => questionAnswers(questions(), chosen(), typed()))
+  let el: HTMLFormElement | undefined
   const complete = () => questions().every((q) => answers()[q.question] !== undefined)
 
   const pickOption = (qi: number, oi: number, multi: boolean) => {
@@ -251,8 +274,7 @@ function QuestionCard(props: { ask: QuestionEvent; controls: Controls; place: st
     if (!multi) setTyped((all) => all.map((t, i) => (i === qi ? "" : t)))
   }
 
-  const submit = (e?: Event) => {
-    e?.preventDefault()
+  const submit = () => {
     if (!complete()) return
     const ask = props.ask
     const given = answers()
@@ -274,7 +296,7 @@ function QuestionCard(props: { ask: QuestionEvent; controls: Controls; place: st
     )
   }
 
-  useCardKeys(controls, (e) => {
+  const ready = useCardGuard(controls, () => el, (e) => {
     if (e.key === "Escape") return dismiss(), true
     // One single-choice question: its number answers it.
     const only = questions().length === 1 ? questions()[0] : undefined
@@ -287,7 +309,17 @@ function QuestionCard(props: { ask: QuestionEvent; controls: Controls; place: st
   })
 
   return (
-    <form class="ctl-card" aria-label="Claude asks" data-request={props.ask.request_id} onSubmit={submit}>
+    <form
+      ref={el}
+      tabindex="-1"
+      class="ctl-card"
+      aria-label="Claude asks"
+      data-request={props.ask.request_id}
+      onSubmit={(e) => {
+        e.preventDefault()
+        if (ready()) submit()
+      }}
+    >
       <header class="ctl-card-head">
         <div>
           <h3 class="ctl-card-title">Claude asks</h3>
@@ -347,7 +379,7 @@ function QuestionCard(props: { ask: QuestionEvent; controls: Controls; place: st
         <button type="submit" class="ctl-btn ctl-primary" disabled={!complete()}>
           Answer
         </button>
-        <button type="button" class="ctl-btn" onClick={dismiss}>
+        <button type="button" class="ctl-btn" onClick={() => ready() && dismiss()}>
           <span>Dismiss</span>
           <kbd>Esc</kbd>
         </button>
