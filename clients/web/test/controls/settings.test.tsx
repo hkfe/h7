@@ -79,11 +79,11 @@ it("shows the palette the server sends, and follows the next one live", async ()
   expect(document.documentElement.style.getPropertyValue("--h7-bg")).toBe("#0b1116")
 })
 
-const themeForm = (value: string, note?: string): UiPiece => ({
+const themeForm = (value: string, note?: string, fps: number = 30, errors: Record<string, string> = {}): UiPiece => ({
   kind: "form",
   key: "settings:themes",
   title: "themes settings",
-  rev: `rev-${value}`,
+  rev: `rev-${value}-${fps}`,
   ...(note ? { note } : {}),
   fields: [
     {
@@ -93,9 +93,10 @@ const themeForm = (value: string, note?: string): UiPiece => ({
       kind: { type: "choice", options: [{ value: "ember", label: "Ember" }, { value: "harbor", label: "Harbor" }], free: false },
       value,
       default: "ember",
+      ...(errors.theme ? { error: errors.theme } : {}),
     },
     { id: "token", label: "Token", kind: { type: "text" }, value: { set: false }, default: null, secret: true },
-    { id: "fps", label: "Frames", kind: { type: "number", min: 1, max: 60, integer: true }, value: 30, default: 30, advanced: true },
+    { id: "fps", label: "Frames", kind: { type: "number", min: -60, max: 60, integer: true }, value: fps, default: 30, advanced: true, ...(errors.fps ? { error: errors.fps } : {}) },
   ],
 })
 
@@ -120,7 +121,7 @@ it("switches the theme through the server's settings form", async () => {
   expect(save.disabled).toBe(false)
   save.click()
   await until(() => sent(app!.mock, "ui.form.reply").length === 1)
-  expect(sent(app.mock, "ui.form.reply")[0]).toMatchObject({ ui_id: "f1", rev: "rev-ember", op: { kind: "save" }, values: { theme: "harbor" } })
+  expect(sent(app.mock, "ui.form.reply")[0]).toMatchObject({ ui_id: "f1", rev: "rev-ember-30", op: { kind: "save" }, values: { theme: "harbor" } })
 
   // The server saves, sends the form again, then the palette.
   app.mock.push({ type: "ui", ui_id: "f1", piece: themeForm("harbor", "saved") })
@@ -202,7 +203,8 @@ it("keeps a minus sign or a decimal point while a number is typed", async () => 
   await until(() => sent(app!.mock, "ui.form.reply").length === 1)
   expect(sent(app.mock, "ui.form.reply")[0]).toMatchObject({ op: { kind: "save" }, values: { fps: -3 } })
 
-  app.mock.push({ type: "ui", ui_id: "f1", piece: themeForm("ember") })
+  // Saved: the form comes again holding the value, and nothing is left to save.
+  app.mock.push({ type: "ui", ui_id: "f1", piece: themeForm("ember", "saved", -3) })
   await until(() => button(dialog()!, "Save").disabled)
   stub() // the form came again, drawn anew
   type("1")
@@ -241,4 +243,40 @@ it("keeps spaces and new lines while a text list is typed, and saves it as its l
   button(dialog()!, "Save").click()
   await until(() => sent(app!.mock, "ui.form.reply").length === 1)
   expect(sent(app.mock, "ui.form.reply")[0]).toMatchObject({ op: { kind: "save" }, values: { dirs: ["/home/you", "C:\\Program Files\\Tool"] } })
+})
+
+it("keeps what was typed when the server refuses a save or resets another field", async () => {
+  app = await mount()
+  app.mock.push({ type: "ui", ui_id: "f1", piece: themeForm("ember") })
+  await until(() => dialog()?.querySelector("form.ctl-form") != null)
+  const select = () => dialog()!.querySelector<HTMLSelectElement>("select")!
+  const fps = () => dialog()!.querySelector<HTMLInputElement>("input[type=number]")!
+  select().value = "harbor"
+  select().dispatchEvent(new Event("change", { bubbles: true }))
+  fps().value = "45"
+  fps().dispatchEvent(new InputEvent("input", { bubbles: true }))
+  button(dialog()!, "Save").click()
+  await until(() => sent(app!.mock, "ui.form.reply").length === 1)
+
+  // Refused: the server sends the file's values back, the error on fps.
+  app.mock.push({ type: "ui", ui_id: "f1", piece: themeForm("ember", undefined, 30, { fps: "a multiple of 20" }) })
+  await until(() => dialog()!.textContent!.includes("a multiple of 20"))
+  expect(select().value).toBe("harbor")
+  expect(fps().value).toBe("45")
+  expect(button(dialog()!, "Save").disabled).toBe(false)
+
+  // A reset of one field keeps the other's edit.
+  const resets = Array.from(dialog()!.querySelectorAll<HTMLButtonElement>("button")).filter((b) => b.textContent?.trim() === "Reset")
+  resets[1]!.click() // fps
+  await until(() => sent(app!.mock, "ui.form.reply").length === 2)
+  expect(sent(app.mock, "ui.form.reply")[1]).toMatchObject({ op: { kind: "reset", field: "fps" } })
+  app.mock.push({ type: "ui", ui_id: "f1", piece: themeForm("ember", "reset", 30) })
+  await until(() => dialog()!.textContent!.includes("reset") && !dialog()!.textContent!.includes("a multiple of 20"))
+  expect(select().value).toBe("harbor")
+  expect(fps().value).toBe("30")
+
+  // Changed elsewhere: what was typed is dropped.
+  app.mock.push({ type: "ui", ui_id: "f1", piece: themeForm("ember", "h7/stale_form: changed elsewhere", 30) })
+  await until(() => button(dialog()!, "Save").disabled)
+  expect(select().value).toBe("ember")
 })

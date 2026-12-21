@@ -42,6 +42,29 @@ function saved(fields: FormField[], edits: Record<string, unknown>): Record<stri
   return out
 }
 
+const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null)
+
+/** The server's note for a form that changed elsewhere: what was typed here is dropped. */
+export const STALE = "h7/stale_form"
+
+/**
+ * The edits a new piece of the form keeps (as the TUI's adoptForm does):
+ * those the server's values do not already hold. A save that worked clears
+ * them; one refused, or a reset of another field, keeps them. A different
+ * form, or one that changed elsewhere (h7/stale_form), keeps none: they were
+ * based on values no longer there.
+ */
+export function adoptEdits(old: FormPiece | undefined, piece: FormPiece, edits: Record<string, unknown>): Record<string, unknown> {
+  if (!old || old.key !== piece.key || (piece.note?.startsWith(STALE) ?? false)) return {}
+  const now = saved(piece.fields, edits)
+  const out: Record<string, unknown> = {}
+  for (const [id, value] of Object.entries(edits)) {
+    const field = piece.fields.find((f) => f.id === id)
+    if (field && !field.secret && !same(field.value, now[id])) out[id] = value
+  }
+  return out
+}
+
 function Field(props: { field: FormField; value: unknown; set: (v: unknown) => void; reset: () => void; form: string }) {
   const id = () => `${props.form}-${props.field.id}`
   const f = () => props.field
@@ -163,8 +186,9 @@ export function FormView(props: { controls: Controls; shown: Shown<FormPiece>; o
   const controls = props.controls
   const [edits, setEdits] = createSignal<Record<string, unknown>>({})
   const [busy, setBusy] = createSignal(false)
-  // The form came again (saved, reset, refused): it says the values now.
-  createEffect(on(() => props.shown, () => setEdits({})))
+  // The form came again (saved, reset, refused): it says the values now,
+  // and what was typed here that it does not hold yet stays.
+  createEffect(on(() => props.shown.piece, (piece, old) => setEdits((edits) => adoptEdits(old, piece, edits))))
 
   const piece = () => props.shown.piece
   const plain = () => piece().fields.filter((f) => !f.advanced)

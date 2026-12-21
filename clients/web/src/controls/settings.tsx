@@ -286,9 +286,9 @@ export function SettingsDialog(props: { controls: Controls }) {
         </button>
       </header>
       <div class="ctl-dialog-body">
+        {/* Not keyed: a form sent again updates the one shown, which keeps what was typed. */}
         <Show
           when={controls.form()}
-          keyed
           fallback={
             <Show when={core.status() === "open"} fallback={<p class="ctl-muted">Not connected to h7-server.</p>}>
               <ChatSection controls={controls} />
@@ -298,7 +298,7 @@ export function SettingsDialog(props: { controls: Controls }) {
             </Show>
           }
         >
-          {(shown) => <FormView controls={controls} shown={shown} onDone={() => controls.closeForm()} />}
+          {(shown) => <FormView controls={controls} shown={shown()} onDone={() => controls.closeForm()} />}
         </Show>
       </div>
     </Dialog>
