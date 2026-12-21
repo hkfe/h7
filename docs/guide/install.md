@@ -28,7 +28,7 @@ To uninstall, run the script with `--uninstall` (`-Uninstall` on Windows): it as
 
 ## From a release archive
 
-Prebuilt archives for Windows (x86-64), Linux (x86-64, glibc) and macOS (Apple silicon and Intel) are on the [Releases](https://github.com/hkfe/h7/releases) page. Unpack `h7-<version>-<target>.zip` (Windows) or `.tar.gz` anywhere and run `h7` from that folder.
+Prebuilt archives for Windows (x86-64 and Arm64), Linux (x86-64 and Arm64, glibc) and macOS (Apple silicon and Intel) are on the [Releases](https://github.com/hkfe/h7/releases) page. Unpack `h7-<version>-<target>.zip` (Windows) or `.tar.gz` anywhere and run `h7` from that folder.
 
 The first `h7 update` moves H7 into `~/.h7`: run it from the unpacked folder, then use `~/.h7/bin` from then on.
 
