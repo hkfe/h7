@@ -124,7 +124,10 @@ fn rows_are_read_from_the_log_with_their_ids_and_pending_asks() {
             ("notice", "notice:2"),
         ]
     );
-    assert!(rows[2].pending && !rows[3].pending);
+    // The end drops the ask: before it, t1 is pending.
+    assert!(rows.iter().all(|r| !r.pending));
+    let before = chat_rows("s", &log[..log.len() - 1]);
+    assert!(before[2].pending && !before[3].pending);
     assert_eq!(rows[2].tool_kind, Some("run"));
     assert_eq!(rows[3].tool_kind, Some("mcp"));
     assert!(changes_rows(&log[2]) && !changes_rows(&log[5]));
@@ -157,6 +160,54 @@ fn an_ask_without_a_call_id_makes_the_newest_running_call_of_its_tool_pending() 
         .map(|r| r.id.as_str())
         .collect();
     assert_eq!(done, ["t3"]);
+}
+
+#[test]
+fn the_end_of_the_thread_drops_the_asks_still_open() {
+    // Core drops them on the stop timeout or a close, with no cancel.
+    let log = log_of(&[
+        json!({"kind":"tool_call","id":"t1","name":"Bash","input":{}}),
+        json!({"kind":"tool_call","id":"t2","name":"Bash","input":{}}),
+        json!({"kind":"approval_needed","request_id":"r1","tool":"Bash","input":{},"tool_use_id":"t1"}),
+        json!({"kind":"approval_needed","request_id":"r2","tool":"Bash","input":{}}),
+        json!({"kind":"ended","reason":"stopped"}),
+    ]);
+    let rows = chat_rows("s", &log);
+    assert!(rows.iter().all(|r| !r.pending));
+    // An ask after the end (a resumed thread) is open again.
+    let mut log = log;
+    log.extend(log_of(&[
+        json!({"kind":"tool_call","id":"t3","name":"Bash","input":{}}),
+        json!({"kind":"approval_needed","request_id":"r3","tool":"Bash","input":{},"tool_use_id":"t3"}),
+    ]));
+    let pending: Vec<String> = (chat_rows("s", &log).into_iter())
+        .filter(|r| r.pending)
+        .map(|r| r.id)
+        .collect();
+    assert_eq!(pending, ["t3"]);
+}
+
+#[test]
+fn refresh_renders_a_decoration_again_with_a_patch() {
+    let surfaces = Surfaces::new();
+    let n = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&n);
+    let mut status = decoration("p", "d", &["tool"], "label", "");
+    status.render = Arc::new(move |_, _| Some(text(&count.load(Ordering::SeqCst).to_string())));
+    surfaces.decorate(status).unwrap();
+    let (conn, mut lines) = window(1);
+    surfaces.attach(&conn);
+    surfaces.thread(1, thread("s", 1, vec![tool("t1", "Bash", false)]));
+    lines.take();
+    n.fetch_add(1, Ordering::SeqCst);
+    surfaces.refresh_decoration("p", "d");
+    let sent = lines.take();
+    assert_eq!(types(&sent), ["view.patch"]);
+    assert_eq!(sent[0]["ops"][0]["node"]["p"]["text"], "1");
+    // Unchanged, or not a decoration: nothing sent.
+    surfaces.refresh_decoration("p", "d");
+    surfaces.refresh_decoration("p", "nope");
+    assert!(lines.take().is_empty());
 }
 
 #[test]

@@ -270,7 +270,8 @@ pub fn changes_rows(event: &Event) -> bool {
 /// The rows of a thread's log, in order. The log keeps only the asks
 /// still open, so a tool row an ask in it names is pending. An ask the
 /// CLI did not tie to a call makes the newest running call of its tool
-/// pending, as the TUI's approval card does.
+/// pending, as the TUI's approval card does. The end of the thread drops
+/// every ask before it, as core does: no cancel is logged for them.
 pub fn chat_rows(session_id: &str, log: &[Arc<Event>]) -> Vec<ChatRow> {
     let mut pending: BTreeSet<&str> = BTreeSet::new();
     let mut by_name: Vec<&str> = Vec::new();
@@ -291,6 +292,10 @@ pub fn chat_rows(session_id: &str, log: &[Arc<Event>]) -> Vec<ChatRow> {
             Event::Question { .. } => by_name.push(h7_backend::QUESTION_TOOL),
             Event::ToolResult { id, .. } => {
                 done.insert(id);
+            }
+            Event::Ended { .. } => {
+                pending.clear();
+                by_name.clear();
             }
             _ => {}
         }
@@ -371,6 +376,20 @@ impl Surfaces {
         }
         show_all_rows(&mut inner);
         Ok(())
+    }
+
+    /// Renders decoration `id` of `plugin` again on every row it matches,
+    /// in every window, after its state changed: a patch, no unmount.
+    // The v2 runtime calls it for a decoration's `refresh` (M3.1).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn refresh_decoration(&self, plugin: &str, id: &str) {
+        let mut inner = self.inner();
+        if inner
+            .decorations
+            .contains_key(&(plugin.to_string(), id.to_string()))
+        {
+            show_all_rows(&mut inner);
+        }
     }
 
     /// Removes decoration `id` of `plugin`: unmounted everywhere, and a
@@ -510,7 +529,7 @@ impl Surfaces {
     /// Renders the decorations of `row` again in every window on its
     /// thread that has it, after decoration `of` was activated there. Row
     /// ids repeat across threads (`user:1`), so the thread must match too.
-    pub(super) fn refresh_decoration(&self, of: &(String, String), row: &ChatRow) {
+    pub(super) fn refresh_row_decorations(&self, of: &(String, String), row: &ChatRow) {
         let mut inner = self.inner();
         if !inner.decorations.contains_key(of) {
             return;
@@ -568,7 +587,7 @@ pub(super) fn activation(
     let of = of.clone();
     Some(Box::new(move |surfaces, conn_id| {
         activate(conn_id, &row);
-        surfaces.refresh_decoration(&of, &row);
+        surfaces.refresh_row_decorations(&of, &row);
     }))
 }
 

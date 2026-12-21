@@ -254,6 +254,15 @@ test("a row that waits on an approval is not replaced, even before the server sa
   expect(waits).toContain("a note")
 })
 
+test("a replaced message of yours starts at the chat's column, and the mark keeps the plugin's first cell", () => {
+  const t = new Transcript()
+  t.apply({ kind: "user", text: "hi" })
+  const decor = () => ({ replace: () => [[{ text: "[card]" }]], below: [() => [[{ text: "a note" }]]], label: [] })
+  const drawn = (hints: boolean) => t.rows(60, { decor, hints }).lines.map((l) => plain(l))
+  expect(drawn(false).slice(0, 2)).toEqual([" [card]", " a note"])
+  expect(drawn(true)[0]).toBe("◇[card]")
+})
+
 test("an open question keeps its tool row from a replace, as an approval does", () => {
   const ask = { id: "q1", name: "AskUserQuestion", input: {}, ended: false } as Tool
   const other = { id: "q2", name: "AskUserQuestion", input: {}, ended: false } as Tool

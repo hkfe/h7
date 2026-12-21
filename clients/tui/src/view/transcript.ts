@@ -610,13 +610,15 @@ export class Transcript {
       if (decor?.replace && row.kind === "tool" && (options.asked ?? options.waiting)?.(row.tool) === true) decor = { below: decor.below, label: decor.label, ...(decor.gutter ? { gutter: decor.gutter } : {}) }
       let rows = decor?.replace ? decor.replace(columns) : this.itemRows(i, columns, expanded(i), options)
       if (decor) rows = decorated(rows, decor, columns)
+      // Your message draws its own band from column 0; a replace has none, so it sits at the chat's column.
+      const at = decor?.replace && row.kind === "user" ? TEXT_COLUMN : indent
       // In transcript mode a replaced row always shows that a plugin drew it: its gutter waits.
       let mark = decor?.replace && options.hints ? REPLACED : decor?.gutter
       if (focused(i)) {
         mark = CURSOR
         focusAt = lines.length
       }
-      push(rows, i, indent, mark)
+      push(rows, i, at, mark)
     }
     const customs = (rows: CustomRowLines[]) => {
       for (const row of rows) {
