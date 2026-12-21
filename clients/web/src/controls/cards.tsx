@@ -1,8 +1,9 @@
 // The approval and question cards above the composer, one at a time,
 // oldest first. An approval card is drawn here from the `approval_needed`
 // event itself and always shows the real tool input, whole: every field,
-// every character (invisible ones by their code), in a box that scrolls
-// when it is long. Nothing folds it away, cuts it or puts something else
+// every character (invisible ones by their code), in the card's body, which
+// scrolls when it is long; its lines are counted and a line under it says
+// when more is below. Nothing folds it away, cuts it or puts something else
 // in its place; no plugin piece, view or style is asked what to show.
 //
 // Keys, only while the focus is on the card or in it (not in a text field)
@@ -55,19 +56,32 @@ export function Isolated(props: { text: string }) {
   )
 }
 
-/** The tool input, whole: field by field, or as its JSON. */
+/** How many lines `text` takes, blank ones included. */
+export const lineCount = (text: string) => text.split("\n").length
+
+const lines = (n: number) => `${n} line${n === 1 ? "" : "s"}`
+
+/**
+ * The tool input, whole: field by field, or as its JSON. The bar says how
+ * many lines it takes and each field how many lines its value takes, so a
+ * value that goes on past the box (a harmless first line, blank lines, then
+ * the rest) says so before anyone scrolls.
+ */
 export function InputView(props: { input: unknown }) {
   const [json, setJson] = createSignal(false)
   const parts = () => inputParts(props.input)
+  const total = () => (json() ? lineCount(inputJson(props.input)) : parts().reduce((n, part) => n + lineCount(part.text), 0))
   return (
     <div class="ctl-input" data-testid="tool-input">
       <div class="ctl-input-bar">
-        <span>Tool input</span>
+        <span>
+          Tool input <span class="ctl-lines" data-testid="input-lines">{lines(total())}</span>
+        </span>
         <button type="button" class="ctl-link" aria-pressed={json()} onClick={() => setJson(!json())}>
           {json() ? "Fields" : "JSON"}
         </button>
       </div>
-      <div class="ctl-input-body" tabindex="0" aria-label="Tool input">
+      <div class="ctl-input-body">
         <Show
           when={!json()}
           fallback={
@@ -87,6 +101,11 @@ export function InputView(props: { input: unknown }) {
                     <Show when={part.key !== ""}>
                       <dt>
                         <Visible text={part.key} />
+                        <Show when={lineCount(part.text) > 1}>
+                          <span class="ctl-lines" data-testid="field-lines">
+                            {lines(lineCount(part.text))}
+                          </span>
+                        </Show>
                       </dt>
                     </Show>
                     <dd>
@@ -226,6 +245,22 @@ function ApprovalCard(props: { ask: ApprovalEvent; controls: Controls; place: st
       })
   }
 
+  // The card's body is the one box that scrolls; while the input goes on
+  // below what shows, a line under it says so.
+  let body: HTMLDivElement | undefined
+  const [more, setMore] = createSignal(false)
+  const measure = () => {
+    if (body) setMore(body.scrollHeight - body.scrollTop - body.clientHeight > 1)
+  }
+  onMount(() => {
+    measure()
+    if (typeof ResizeObserver === "undefined" || !body) return
+    const watch = new ResizeObserver(measure)
+    watch.observe(body)
+    for (const child of body.children) watch.observe(child)
+    onCleanup(() => watch.disconnect())
+  })
+
   const ready = useCardGuard(controls, () => el, (e) => {
     const list = options()
     if (/^[1-9]$/.test(e.key)) {
@@ -260,7 +295,7 @@ function ApprovalCard(props: { ask: ApprovalEvent; controls: Controls; place: st
         </div>
         <span class="ctl-place">{props.place}</span>
       </header>
-      <div class="ctl-card-body">
+      <div class="ctl-card-body" ref={body} tabindex="0" aria-label="Tool input" onScroll={measure}>
         <Show when={props.ask.cut}>
           <p class="ctl-cut" role="note">
             This input was too large to send to the page whole, so it is shortened here. Claude gets the whole input if you allow
@@ -269,6 +304,11 @@ function ApprovalCard(props: { ask: ApprovalEvent; controls: Controls; place: st
         </Show>
         <InputView input={props.ask.input} />
       </div>
+      <Show when={more()}>
+        <p class="ctl-more" role="note" data-testid="more-below">
+          More of the input is below. Scroll to read all of it before you answer.
+        </p>
+      </Show>
       <div class="ctl-actions">
         <Index each={options()}>
           {(option, i) => (

@@ -256,10 +256,31 @@
   color: var(--h7-t3);
 }
 
+/* Not a scroll box of its own: the card's body is the only one. */
 .ctl-input-body {
-  max-height: min(45vh, 420px);
-  overflow: auto;
   padding: 10px 12px;
+}
+
+.ctl-lines {
+  margin-left: 6px;
+  font-family: var(--h7-font);
+  font-size: 11px;
+  color: var(--h7-t3);
+  white-space: nowrap;
+}
+
+.ctl-fields dt .ctl-lines {
+  display: block;
+  margin-left: 0;
+}
+
+.ctl-more {
+  flex: none;
+  margin: 0;
+  padding: 6px 0 0;
+  border-top: 1px solid var(--h7-line);
+  font-size: 12px;
+  color: var(--h7-accent);
 }
 
 .ctl-fields {

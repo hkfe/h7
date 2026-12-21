@@ -13,7 +13,16 @@ export const field = (input: unknown, key: string): string => {
   return typeof value === "string" ? value : ""
 }
 
-const firstLine = (text: string) => text.split("\n")[0]!.trim()
+/**
+ * The first line of `text`, and how many lines follow it, so a command
+ * whose first line looks harmless never reads as all there is.
+ */
+export function firstLine(text: string): string {
+  const rows = text.trim().split("\n")
+  const first = rows[0]!.trim()
+  const more = rows.length - 1
+  return more > 0 ? `${first} (+${more} more line${more === 1 ? "" : "s"})` : first
+}
 
 /** `path` inside `cwd` as a relative path; anything else as it is. */
 export function relative(path: string, cwd: string): string {

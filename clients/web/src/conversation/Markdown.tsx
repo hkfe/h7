@@ -3,6 +3,10 @@
 // nodes, never as an HTML string, so nothing in a reply becomes markup:
 // raw HTML shows as text, links open only for http(s) and mailto, and
 // images are not loaded (the page loads nothing from elsewhere).
+// marked hands text back escaped for HTML (`&` as `&amp;`, `&#38;` too)
+// with named references left as written; `decode` turns all of them into
+// their characters, as CommonMark reads them, since the text goes into the
+// page as text and would otherwise show `&amp;`.
 //
 // While a reply streams the text is read again on each delta; blocks
 // whose source did not change keep their nodes, so only the last block
@@ -17,6 +21,32 @@ const SAFE_LINK = /^(https?:|mailto:)/i
 export function safeHref(href: string): string | undefined {
   const trimmed = href.trim()
   return SAFE_LINK.test(trimmed) ? trimmed : undefined
+}
+
+const ENTITY = /&(?:#(\d{1,7})|#[xX]([0-9a-fA-F]{1,6})|([A-Za-z][A-Za-z0-9]{1,31}));/g
+
+let decoder: HTMLTextAreaElement | undefined
+
+/** A code point as a character; U+FFFD for one no text may hold, as CommonMark says. */
+function codePoint(n: number): string {
+  return n === 0 || n > 0x10ffff || (n >= 0xd800 && n <= 0xdfff) ? "\ufffd" : String.fromCodePoint(n)
+}
+
+/** `text` with its character references (`&amp;`, `&#38;`, `&copy;`) as their characters; unknown names stay as written. */
+export function decode(text: string): string {
+  if (!text.includes("&")) return text
+  return text.replace(ENTITY, (whole, dec: string | undefined, hex: string | undefined, name: string | undefined) => {
+    if (dec !== undefined) return codePoint(Number.parseInt(dec, 10))
+    if (hex !== undefined) return codePoint(Number.parseInt(hex, 16))
+    // A name alone (letters and digits, nothing that could be markup) goes
+    // through the browser's own table; it is read as text, never drawn.
+    decoder ??= document.createElement("textarea")
+    decoder.innerHTML = `&${name};`
+    const out = decoder.value
+    // Not a name the browser knows whole: it read a legacy prefix (`&not` of
+    // `&notaname;`) and left the rest, `;` included, as it was.
+    return out === whole || (out.endsWith(";") && name !== "semi") ? whole : out
+  })
 }
 
 function lex(text: string): Token[] {
@@ -45,9 +75,9 @@ function inlineOne(token: Token): JSX.Element {
   const t = token as Tokens.Generic
   switch (t.type) {
     case "text":
-      return t.tokens ? inline(t.tokens) : (t.text as string)
+      return t.tokens ? inline(t.tokens) : decode(t.text as string)
     case "escape":
-      return t.text as string
+      return decode(t.text as string)
     case "strong":
       return <strong>{inline(t.tokens)}</strong>
     case "em":
@@ -59,22 +89,22 @@ function inlineOne(token: Token): JSX.Element {
     case "br":
       return <br />
     case "link": {
-      const href = safeHref(t.href as string)
+      const href = safeHref(decode(t.href as string))
       if (!href) return <span class="md-link-off">{inline(t.tokens)}</span>
       return (
-        <a href={href} target="_blank" rel="noopener noreferrer" title={(t.title as string | null) ?? href}>
+        <a href={href} target="_blank" rel="noopener noreferrer" title={t.title ? decode(t.title as string) : href}>
           {inline(t.tokens)}
         </a>
       )
     }
     case "image":
       // Not loaded: its words, and the link when it has a safe one.
-      return safeHref(t.href as string) ? (
-        <a href={safeHref(t.href as string)} target="_blank" rel="noopener noreferrer">
-          {(t.text as string) || "image"}
+      return safeHref(decode(t.href as string)) ? (
+        <a href={safeHref(decode(t.href as string))} target="_blank" rel="noopener noreferrer">
+          {decode(t.text as string) || "image"}
         </a>
       ) : (
-        (t.text as string)
+        decode(t.text as string)
       )
     case "checkbox":
       return <input type="checkbox" checked={t.checked as boolean} disabled aria-label={t.checked ? "done" : "not done"} />
@@ -94,7 +124,7 @@ function block(token: Token): JSX.Element {
     case "paragraph":
       return <p>{inline(t.tokens)}</p>
     case "text":
-      return <p>{t.tokens ? inline(t.tokens) : (t.text as string)}</p>
+      return <p>{t.tokens ? inline(t.tokens) : decode(t.text as string)}</p>
     case "heading": {
       // The transcript's headings sit under the page's: # and ## are h3, ### h4, and down.
       const level = Math.min(6, Math.max(3, (t.depth as number) + 1))

@@ -436,6 +436,28 @@ it("offers the slash commands and completes one with Tab", async () => {
   expect(root.querySelector(".conv-menu")).toBeNull()
 })
 
+it("draws character references as their characters, and code as written", () => {
+  const root = document.createElement("div")
+  document.body.append(root)
+  dispose = render(
+    () => (
+      <Markdown
+        text={
+          "a &#38; b &amp; c & d &lt;x&gt; &copy; &#x41; &#0; &notaname; &amp;lt; **&quot;q&quot;** `x &amp; y` " +
+          '[l &amp; m](https://e.example/?a=1&amp;b=2 "t &amp; u") [x](javascript&#58;alert(1))\n\n```\n&amp;\n```'
+        }
+      />
+    ),
+    root,
+  )
+  const p = root.querySelector("p")!
+  expect(p.textContent).toContain('a & b & c & d <x> \u00a9 A \ufffd &notaname; &lt; "q" x &amp; y l & m x')
+  const links = [...root.querySelectorAll("a")]
+  expect(links.map((a) => a.getAttribute("href"))).toEqual(["https://e.example/?a=1&b=2"])
+  expect(links[0]!.getAttribute("title")).toBe("t & u")
+  expect(root.querySelector("pre code")!.textContent).toBe("&amp;")
+})
+
 it("draws Markdown as nodes: no raw HTML, no unsafe links", () => {
   const root = document.createElement("div")
   document.body.append(root)

@@ -54,9 +54,10 @@ it("styles nothing of the tool input away", () => {
   expect(found).toEqual([])
 })
 
-it("scrolls a long input inside its box, and wraps its lines", () => {
+it("scrolls a long input with the card's body only, and wraps its lines", () => {
+  // No scroll box inside the card's body: one box, one scrollbar.
   const body = rules().find((r) => r.selector === ".ctl-input-body")!
-  expect(body.body).toMatch(/overflow\s*:\s*auto/)
+  expect(body.body).not.toMatch(/overflow|max-height/)
   const text = rules().find((r) => r.selector === ".ctl-input-text")!
   expect(text.body).toMatch(/white-space\s*:\s*pre-wrap/)
   expect(text.body).toMatch(/overflow-wrap\s*:\s*anywhere/)
