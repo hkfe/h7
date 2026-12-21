@@ -7,7 +7,7 @@ mod common;
 
 use std::sync::Arc;
 
-use common::{Fake, fails, registry, vm};
+use common::{Fake, fails, grant_all, registry, vm};
 use h7_api::Grant;
 
 #[test]
@@ -20,6 +20,34 @@ fn a_missing_scope_is_denied_and_named() {
     assert!(
         err.contains("reader") && err.contains("Sessions") && err.contains("drive"),
         "{err}"
+    );
+}
+
+#[test]
+fn a_scoped_method_checks_the_grant_before_the_host() {
+    let fake = Arc::new(Fake::default());
+    let registry = registry(&fake);
+    let lua = vm(&registry, grant_all("copier"));
+    // Copy needs no scope; Read needs read, which grant_all lacks.
+    lua.load(r#"assert(h7:GetService("Clipboard"):Copy("hi") == true)"#)
+        .exec()
+        .unwrap();
+    let err = fails(&lua, r#"h7:GetService("Clipboard"):Read({})"#);
+    assert!(
+        err.contains("h7/scope_denied: copier needs the read scope of Clipboard"),
+        "{err}"
+    );
+    assert_eq!(fake.calls(), ["copier Clipboard.Copy hi"]);
+
+    let mut grant = Grant::new("reader");
+    grant.declare("clipboard", "^2.0", &["read"]).unwrap();
+    let lua = vm(&registry, grant);
+    lua.load(r#"assert(h7:GetService("Clipboard"):Read({}) == "copied")"#)
+        .exec()
+        .unwrap();
+    assert_eq!(
+        fake.calls(),
+        ["copier Clipboard.Copy hi", "reader Clipboard.Read"]
     );
 }
 

@@ -78,7 +78,7 @@ class BetaTest(Hosted):
     def test_record(self):
         text = self.files()[BETA]
         self.assertIn("pub struct Item {\n    pub name: String,\n    pub size: Option<f64>,\n}", text)
-        self.assertIn('name: table.get("Name")?,', text)
+        self.assertIn('name: crate::glue::field(&table, "Item", "Name")?,', text)
         self.assertIn('table.set("Size", self.size)?;', text)
 
     def test_string_literal_union_is_an_enum(self):
@@ -87,6 +87,13 @@ class BetaTest(Hosted):
         self.assertIn("pub kind: Option<ItemKind>,", text)
         self.assertIn("pub enum ItemKind {\n    A,\n    BigOne,\n}", text)
         self.assertIn('"big-one" => Ok(ItemKind::BigOne),', text)
+
+    def test_a_parameter_scope_is_the_hosts_to_check(self):
+        self.edit("beta/Beta.d.luau", "--- @scope read", "--- @scope hosts")
+        text = self.files()[BETA]
+        self.assertIn("/// The host checks: the hosts the manifest lists.", text)
+        get = text[text.index('SERVICE, "Get")'):text.index('SERVICE, "Put")')]
+        self.assertNotIn("grant.require", get)
 
     def test_unknown_scope_is_refused(self):
         self.edit("beta/Beta.d.luau", "--- @scope read", "--- @scope reed")
@@ -140,16 +147,17 @@ class RealApisTest(unittest.TestCase):
     def setUp(self):
         self.files = emit_host.emit(load(REPO / "apis"))
 
-    def test_the_first_three_hosts(self):
-        self.assertEqual(emit_host.HOSTED, ["Tasks", "Log", "Notify"])
+    def test_the_first_hosts(self):
+        self.assertEqual(emit_host.HOSTED, ["Tasks", "Log", "Notify", "Clipboard"])
         api = load(REPO / "apis")
         for name in emit_host.HOSTED:
             self.assertIsNotNone(api.service(name), name)
         self.assertEqual(sorted(self.files), [
-            "server/h7-api/src/gen/log.rs", MOD, "server/h7-api/src/gen/notify.rs", "server/h7-api/src/gen/tasks.rs",
+            "server/h7-api/src/gen/clipboard.rs", "server/h7-api/src/gen/log.rs", MOD, "server/h7-api/src/gen/notify.rs",
+            "server/h7-api/src/gen/tasks.rs",
         ])
-        # apis.toml order: Notify is a capability, Tasks and Log plugin services.
-        self.assertIn('pub const HOSTED: &[&str] = &["Notify", "Tasks", "Log"];', self.files[MOD])
+        # apis.toml order: Notify and Clipboard are capabilities, Tasks and Log plugin services.
+        self.assertIn('pub const HOSTED: &[&str] = &["Notify", "Clipboard", "Tasks", "Log"];', self.files[MOD])
 
     def test_never_and_tuple_returns(self):
         log = self.files["server/h7-api/src/gen/log.rs"]

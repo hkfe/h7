@@ -391,10 +391,14 @@ APIGEN_GOLDEN = "devtools/apigen/tests/"
 _APIS_FILE = re.compile(r"^apis/(?:.+\.d\.luau|.+\.toml|.+\.md|[^/]+/examples/[^/]+\.luau|_fail/[^/]+\.luau)$")
 
 
-def _first_line(path: Path) -> bytes:
+#: Outputs may put a line before the header (--!strict in .d.luau, "{" in JSON).
+HEADER_LINES = 3
+
+
+def _head(path: Path) -> bytes:
     try:
         with path.open("rb") as f:
-            return f.read(512).split(b"\n", 1)[0]
+            return b"\n".join(f.read(1024).split(b"\n")[:HEADER_LINES])
     except OSError:
         return b""
 
@@ -408,7 +412,7 @@ def apis_problems(root: Path, files: list[str]) -> list[str]:
                 "<service>/examples/*.luau and _fail/*.luau. Move it out of apis/."
             )
     generated = [
-        rel for rel in files if not rel.startswith(APIGEN_GOLDEN) and GENERATED in _first_line(root / rel)
+        rel for rel in files if not rel.startswith(APIGEN_GOLDEN) and GENERATED in _head(root / rel)
     ]
     if not generated:
         return problems

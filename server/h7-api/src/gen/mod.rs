@@ -9,16 +9,18 @@ use crate::grant::Grant;
 
 pub mod registry;
 pub mod notify;
+pub mod clipboard;
 pub mod tasks;
 pub mod log;
 
 /// The services with a host so far, in apis.toml order.
-pub const HOSTED: &[&str] = &["Notify", "Tasks", "Log"];
+pub const HOSTED: &[&str] = &["Notify", "Clipboard", "Tasks", "Log"];
 
 /// One service's host, as h7-server builds it.
 #[derive(Clone)]
 pub enum Host {
     Notify(Arc<dyn notify::NotifyHost>),
+    Clipboard(Arc<dyn clipboard::ClipboardHost>),
     Tasks(Arc<dyn tasks::TasksHost>),
     Log(Arc<dyn log::LogHost>),
 }
@@ -28,6 +30,7 @@ impl Host {
     pub fn name(&self) -> &'static str {
         match self {
             Host::Notify(_) => notify::SERVICE,
+            Host::Clipboard(_) => clipboard::SERVICE,
             Host::Tasks(_) => tasks::SERVICE,
             Host::Log(_) => log::SERVICE,
         }
@@ -37,6 +40,7 @@ impl Host {
     pub fn methods(&self) -> &'static [&'static str] {
         match self {
             Host::Notify(_) => notify::METHODS,
+            Host::Clipboard(_) => clipboard::METHODS,
             Host::Tasks(_) => tasks::METHODS,
             Host::Log(_) => log::METHODS,
         }
@@ -46,6 +50,7 @@ impl Host {
     pub fn handle(&self, lua: &mlua::Lua, grant: Arc<Grant>) -> mlua::Result<mlua::Table> {
         match self {
             Host::Notify(host) => notify::handle(lua, Arc::clone(host), grant),
+            Host::Clipboard(host) => clipboard::handle(lua, Arc::clone(host), grant),
             Host::Tasks(host) => tasks::handle(lua, Arc::clone(host), grant),
             Host::Log(host) => log::handle(lua, Arc::clone(host), grant),
         }

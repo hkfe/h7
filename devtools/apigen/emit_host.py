@@ -5,7 +5,8 @@
                implements it; a missing method is a compile error) and
                `handle`, the read-only table `h7:GetService` returns. Each
                of its functions checks the method's `@scope` on every call,
-               then calls the host.
+               then calls the host; a parameter scope is the host's to
+               check.
     mod.rs     the modules, `Host` (one variant per hosted service) and
                `HOSTED`.
 
@@ -30,8 +31,9 @@ from luau_subset import Doc, Member, TypeDecl
 DIR = "server/h7-api/src/gen"
 MOD = f"{DIR}/mod.rs"
 # The services with a generated host, in any order (the output follows
-# apis.toml). Each milestone adds its own.
-HOSTED = ["Tasks", "Log", "Notify"]
+# apis.toml). Each milestone adds its own. Clipboard is the first with a
+# scoped method, so the tests run a scope check through generated glue.
+HOSTED = ["Tasks", "Log", "Notify", "Clipboard"]
 
 PRIMITIVES = {"number": "f64", "string": "String", "boolean": "bool"}
 JSON = {"JsonObject": "crate::glue::JsonObject", "Json": "crate::glue::Json"}
@@ -242,6 +244,12 @@ def _methods(svc: Service, types: Types) -> list[Method]:
                 if rest or "." in word:
                     if text not in notes:
                         notes.append(text)
+                elif word in svc.params:
+                    # A parameter (spec 4.5) is checked against the call's
+                    # arguments, which only the host understands.
+                    note = f"the {word} the manifest lists"
+                    if note not in notes:
+                        notes.append(note)
                 elif word not in svc.scopes:
                     raise ApiError(f"{svc.key}/{svc.name}.d.luau: {where}: @scope {word} is not a scope of {svc.name}")
                 elif word not in scopes:
@@ -274,7 +282,8 @@ def _record(t: TypeDecl, types: Types) -> list[str]:
         f"            return Err(crate::error::bad_argument({rust_str(f'{t.name} must be a table')}));",
         "        };",
         "        Ok(Self {",
-        *[f"            {rname}: table.get({rust_str(f.name)})?," for f, rname, _ in fields],
+        *[f"            {rname}: crate::glue::field(&table, {rust_str(t.name)}, {rust_str(f.name)})?,"
+          for f, rname, _ in fields],
         "        })",
         "    }",
         "}",

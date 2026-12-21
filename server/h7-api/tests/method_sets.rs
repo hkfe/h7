@@ -72,7 +72,7 @@ fn every_hosted_service_matches_its_idl_both_ways() {
     let fake = Arc::new(Fake::default());
     let registry = registry(&fake);
     let lua = vm(&registry, grant_all("probe"));
-    assert_eq!(HOSTED.len(), 3);
+    assert_eq!(HOSTED.len(), 4);
     for name in HOSTED {
         let svc = services::service(name).unwrap();
         let idl = idl_methods(svc.key, name);
@@ -106,7 +106,8 @@ fn every_host_names_its_service() {
     for host in [
         Host::Tasks(fake.clone()),
         Host::Log(fake.clone()),
-        Host::Notify(fake),
+        Host::Notify(fake.clone()),
+        Host::Clipboard(fake),
     ] {
         assert!(HOSTED.contains(&host.name()));
     }
@@ -161,7 +162,7 @@ fn bad_arguments_are_refused_before_the_host() {
         &lua,
         r#"h7:GetService("Notify"):Send({ Title = "t", Body = "b", Urgency = "loud" })"#,
     );
-    assert!(err.contains("h7/bad_argument"), "{err}");
+    assert!(err.contains("h7/bad_argument: Note.Urgency: "), "{err}");
     assert!(
         err.contains(r#""loud" is not one of "low", "normal", "critical""#),
         "{err}"
@@ -169,6 +170,23 @@ fn bad_arguments_are_refused_before_the_host() {
     let err = fails(&lua, r#"h7:GetService("Notify"):Send("hi")"#);
     assert!(
         err.contains("h7/bad_argument: Note must be a table"),
+        "{err}"
+    );
+    let err = fails(&lua, r#"h7:GetService("Notify"):Send({ Body = "b" })"#);
+    assert!(err.contains("h7/bad_argument: Note.Title: "), "{err}");
+    let err = fails(
+        &lua,
+        r#"h7:GetService("Notify"):Send({ Title = {}, Body = "b" })"#,
+    );
+    assert!(err.contains("h7/bad_argument: Note.Title: "), "{err}");
+    let err = fails(&lua, r#"h7.GetService("Tasks")"#);
+    assert!(
+        err.contains("h7/bad_argument: call h7:GetService with a colon"),
+        "{err}"
+    );
+    let err = fails(&lua, r#"h7:GetService(7)"#);
+    assert!(
+        err.contains("h7/bad_argument: h7:GetService takes a service name"),
         "{err}"
     );
     let err = fails(&lua, r#"h7:GetService("Tasks").Now()"#);
@@ -183,5 +201,6 @@ fn bad_arguments_are_refused_before_the_host() {
 fn the_table_is_read_only() {
     let fake = Arc::new(Fake::default());
     let lua = vm(&registry(&fake), grant_all("probe"));
-    fails(&lua, r#"h7:GetService("Tasks").Now = nil"#);
+    let err = fails(&lua, r#"h7:GetService("Tasks").Now = nil"#);
+    assert!(err.contains("readonly"), "{err}");
 }

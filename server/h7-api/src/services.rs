@@ -50,8 +50,14 @@ impl ServiceRegistry {
     /// `h7:GetService` for one plugin: call it with a colon.
     pub fn get_service(self: &Arc<Self>, lua: &Lua, grant: Arc<Grant>) -> mlua::Result<Function> {
         let registry = Arc::clone(self);
-        lua.create_function(move |lua, (_h7, name): (Value, String)| {
-            registry.handle(lua, &grant, &name)
+        lua.create_function(move |lua, (h7, name): (Value, Value)| {
+            crate::glue::receiver(&h7, "h7", "GetService")?;
+            let Value::String(name) = name else {
+                return Err(crate::error::bad_argument(
+                    "h7:GetService takes a service name: h7:GetService(\"Tasks\")",
+                ));
+            };
+            registry.handle(lua, &grant, &name.to_str()?)
         })
     }
 }

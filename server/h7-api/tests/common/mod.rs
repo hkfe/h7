@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use h7_api::glue::JsonObject;
 use h7_api::notify::{Note, NoteUrgency};
-use h7_api::{Grant, Host, ServiceRegistry, log, notify, tasks};
+use h7_api::{Grant, Host, ServiceRegistry, clipboard, log, notify, tasks};
 use mlua::{Function, Lua, Value};
 
 /// Records each call as `<plugin> <Service>.<Method> <detail>`.
@@ -131,12 +131,25 @@ impl notify::NotifyHost for Fake {
     }
 }
 
+impl clipboard::ClipboardHost for Fake {
+    fn copy(&self, _: &Lua, grant: &Grant, text: String, _: Option<Value>) -> mlua::Result<Value> {
+        self.record(grant, format!("Clipboard.Copy {text}"));
+        Ok(Value::Boolean(true))
+    }
+
+    fn read(&self, lua: &Lua, grant: &Grant, _: Value) -> mlua::Result<Value> {
+        self.record(grant, "Clipboard.Read".into());
+        lua.create_string("copied").map(Value::String)
+    }
+}
+
 /// A registry with the fake behind every hosted service.
 pub fn registry(fake: &Arc<Fake>) -> Arc<ServiceRegistry> {
     let mut registry = ServiceRegistry::new();
     registry.insert(Host::Tasks(fake.clone()));
     registry.insert(Host::Log(fake.clone()));
     registry.insert(Host::Notify(fake.clone()));
+    registry.insert(Host::Clipboard(fake.clone()));
     Arc::new(registry)
 }
 
@@ -153,10 +166,10 @@ pub fn vm(registry: &Arc<ServiceRegistry>, grant: Grant) -> Lua {
     lua
 }
 
-/// A grant declaring every hosted service.
+/// A grant declaring every hosted service, with no scopes.
 pub fn grant_all(plugin: &str) -> Grant {
     let mut grant = Grant::new(plugin);
-    for key in ["tasks", "log", "notify"] {
+    for key in ["tasks", "log", "notify", "clipboard"] {
         grant.declare(key, "^2.0", &[]).unwrap();
     }
     grant

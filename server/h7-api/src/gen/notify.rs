@@ -30,11 +30,11 @@ impl mlua::FromLua for Note {
             return Err(crate::error::bad_argument("Note must be a table"));
         };
         Ok(Self {
-            title: table.get("Title")?,
-            body: table.get("Body")?,
-            tag: table.get("Tag")?,
-            urgency: table.get("Urgency")?,
-            session: table.get("Session")?,
+            title: crate::glue::field(&table, "Note", "Title")?,
+            body: crate::glue::field(&table, "Note", "Body")?,
+            tag: crate::glue::field(&table, "Note", "Tag")?,
+            urgency: crate::glue::field(&table, "Note", "Urgency")?,
+            session: crate::glue::field(&table, "Note", "Session")?,
         })
     }
 }

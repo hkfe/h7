@@ -1,8 +1,8 @@
 //! What the generated glue shares: the receiver check and the Json types.
 
-use mlua::{FromLua, IntoLua, Lua, LuaSerdeExt, Value};
+use mlua::{FromLua, IntoLua, Lua, LuaSerdeExt, Table, Value};
 
-use crate::error::bad_argument;
+use crate::error::{BAD_ARGUMENT, bad_argument};
 
 /// Methods are called with a colon: `Tasks:Now()`, so the first argument
 /// is the service's table.
@@ -14,6 +14,22 @@ pub fn receiver(this: &Value, service: &str, method: &str) -> mlua::Result<()> {
             "call {service}:{method} with a colon"
         )))
     }
+}
+
+/// A record's field: a missing or wrongly typed one is an
+/// `h7/bad_argument` that names it, `Note.Title: ...`.
+pub fn field<T: FromLua>(table: &Table, record: &str, key: &str) -> mlua::Result<T> {
+    table.get(key).map_err(|err| {
+        let text = match &err {
+            mlua::Error::RuntimeError(text) => text.clone(),
+            other => other.to_string(),
+        };
+        let text = text
+            .strip_prefix(BAD_ARGUMENT)
+            .and_then(|rest| rest.strip_prefix(": "))
+            .unwrap_or(&text);
+        bad_argument(format!("{record}.{key}: {text}"))
+    })
 }
 
 /// A Luau `JsonObject`.

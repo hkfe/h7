@@ -307,8 +307,14 @@ class ApisTest(Base):
         self.assertRule(problems, "A2")
         self.assertIn("server/h7-api/src/gen/gone.rs", problems[0])
 
-    def test_a2_the_header_must_be_the_first_line(self):
-        files = {"devtools/apigen/gen.py": APIGEN, "docs/a.md": "# A\n" + GENERATED}
+    def test_a2_the_header_may_follow_a_first_line(self):
+        for first in ("--!strict\n", "{\n"):
+            with self.subTest(first):
+                files = {"devtools/apigen/gen.py": APIGEN, "server/h7-api/types/gone.d.luau": first + GENERATED}
+                self.assertRule(self.tree(files=files).apis(), "A2")
+
+    def test_a2_the_header_must_be_near_the_top(self):
+        files = {"devtools/apigen/gen.py": APIGEN, "docs/a.md": "# A\n\ntext\n" + GENERATED}
         self.assertEqual(self.tree(files=files).apis(), [])
 
     def test_a2_skips_apigen_goldens(self):
