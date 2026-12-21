@@ -861,6 +861,24 @@ fn a_plugin_that_fails_to_load_is_a_note_not_a_failure() {
 }
 
 #[test]
+fn a_loose_script_that_hides_the_plugin_is_noted() {
+    let mut fake = Fake::new();
+    fake.add("app", "1.0.0", Tier::Community, &[]);
+    let engine = fake.engine();
+    let scripts = seed::plugins_dir(fake.home.path());
+    fs::create_dir_all(&scripts).unwrap();
+    fs::write(scripts.join("app.luau"), "-- mine").unwrap();
+    let lines = engine.install("app", &Job::new("app")).unwrap();
+    assert_eq!(
+        lines,
+        [
+            "installed app 1.0.0",
+            "note: your script app.luau replaces the app plugin while it exists",
+        ]
+    );
+}
+
+#[test]
 fn updates_leave_out_pinned_plugins_and_shipped_defaults() {
     let default = (seed::DEFAULTS.iter())
         .find(|d| d.requires.is_empty())

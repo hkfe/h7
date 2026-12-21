@@ -159,7 +159,10 @@ impl Index {
         let candidates: Vec<(&Version, &Build)> = (plugin.versions.iter().rev())
             .filter(|(v, _)| !plugin.yanked.contains(v) && wanted(v))
             .collect();
-        if let Some(found) = candidates.iter().find(|(_, b)| b.h7.matches(h7)) {
+        // A pre-release H7 (0.5.1-rc.1) counts as its release: semver
+        // ranges never match a pre-release unless they name one.
+        let release = Version::new(h7.major, h7.minor, h7.patch);
+        if let Some(found) = candidates.iter().find(|(_, b)| b.h7.matches(&release)) {
             return Ok(*found);
         }
         match candidates.first() {
@@ -230,6 +233,18 @@ mod tests {
             err.unwrap_err(),
             "a 1.1.0 needs H7 >=0.6.0; this is H7 0.5.0"
         );
+    }
+
+    #[test]
+    fn a_pre_release_h7_counts_as_its_release() {
+        let i = index(&format!(
+            r#"{{"format": 3, "plugins": {{"a": {{"versions": {{"1.0.0": {}, "1.1.0": {} }} }} }} }}"#,
+            build(">=0.5.0"),
+            build(">=0.6.0")
+        ));
+        let rc = Version::parse("0.5.1-rc.1").unwrap();
+        let (v, _) = i.newest("a", &VersionReq::STAR, &[], &rc).unwrap();
+        assert_eq!(v, &Version::new(1, 0, 0));
     }
 
     #[test]

@@ -100,8 +100,15 @@ impl Resolver<'_> {
                 "{who} needs {name} {req}, but {name} {version} was chosen"
             ));
         }
-        if self.kept.iter().any(|k| k == name) {
-            return self.check_kept(name, req, who);
+        if let Some(at) = self.kept.iter().position(|k| k == name) {
+            match self.installed.get(name) {
+                // A later, tighter requirement: pick again, within the
+                // earlier ones too.
+                Some(have) if !req.matches(&have.version) => {
+                    self.kept.remove(at);
+                }
+                _ => return Ok(()),
+            }
         }
         if let Some(have) = self.installed.get(name)
             && !upgrade
@@ -144,6 +151,8 @@ impl Resolver<'_> {
         for (dep, dep_req) in &build.dependencies {
             self.visit(dep, dep_req, name, false, false)?;
         }
+        // Asked for earlier and kept, then picked again for a dependency.
+        let explicit = explicit || earlier.iter().any(|(by, _)| by == "you");
         self.order.push(Pick {
             name: name.into(),
             version,
@@ -151,16 +160,6 @@ impl Resolver<'_> {
             explicit,
         });
         Ok(())
-    }
-
-    fn check_kept(&self, name: &str, req: &VersionReq, who: &str) -> Result<(), String> {
-        match self.installed.get(name) {
-            Some(have) if !req.matches(&have.version) => Err(format!(
-                "{who} needs {name} {req}, but {name} {} is installed",
-                have.version
-            )),
-            _ => Ok(()),
-        }
     }
 
     /// Why no version fits: a conflict with an earlier requirement when
@@ -262,6 +261,30 @@ mod tests {
             names(&plan(&i, &installed, &[up], &H7).unwrap()),
             ["lib 1.2.0"]
         );
+    }
+
+    #[test]
+    fn a_kept_dependency_is_upgraded_for_a_later_tighter_requirement() {
+        let i = index(&[
+            ("app", "1.0.0", &[("lib", "^1"), ("util", "^1")]),
+            ("util", "1.0.0", &[("lib", "^1.5")]),
+            ("lib", "1.2.0", &[]),
+            ("lib", "1.6.0", &[]),
+            ("lib", "2.0.0", &[]),
+        ]);
+        let installed = BTreeMap::from([(
+            "lib".to_string(),
+            Installed {
+                version: Version::new(1, 2, 0),
+                dependencies: BTreeMap::new(),
+            },
+        )]);
+        let picks = plan(&i, &installed, &[want("app")], &H7).unwrap();
+        assert_eq!(names(&picks), ["lib 1.6.0", "util 1.0.0", "app 1.0.0"]);
+        // Kept for "you", then picked again: still asked for.
+        let picks = plan(&i, &installed, &[want("lib"), want("util")], &H7).unwrap();
+        assert_eq!(names(&picks), ["lib 1.6.0", "util 1.0.0"]);
+        assert!(picks[0].explicit);
     }
 
     #[test]

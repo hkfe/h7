@@ -318,6 +318,15 @@ impl Engine {
                 write_lock(&self.home, &lock)
             })?;
         }
+        for pick in &picks {
+            let loose = format!("{}.luau", pick.name);
+            if seed::plugins_dir(&self.home).join(&loose).is_file() {
+                lines.push(format!(
+                    "note: your script {loose} replaces the {} plugin while it exists",
+                    pick.name
+                ));
+            }
+        }
         let names: Vec<&str> = picks.iter().map(|p| p.name.as_str()).collect();
         self.load(job, &names, &mut lines);
         Ok(lines)
