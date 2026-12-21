@@ -11,6 +11,7 @@ mod catalog;
 mod event;
 #[cfg(any(test, feature = "fake"))]
 pub mod fake;
+pub mod limit;
 pub mod proc;
 pub mod rpc;
 pub mod tree;
@@ -20,4 +21,5 @@ pub use backend::{Backend, Driver, Launch, Probe};
 pub use caps::{AskKind, Caps, Effort, Gate, Subagents, Thinking};
 pub use catalog::{Catalog, H7Mode, ModeInfo, ModelInfo};
 pub use event::{Event, Question, QuestionOption};
+pub use limit::{LimitState, UsageCheck, UsageLimit};
 pub use types::{Approval, Image};

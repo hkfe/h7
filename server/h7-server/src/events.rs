@@ -241,6 +241,8 @@ fn convert_whole(event: &Core) -> Option<Event> {
         }
         // The agent it ends comes as an `agent` update.
         Core::TaskEnded { .. } => return None,
+        // For plugins, not for clients.
+        Core::UsageLimit(_) => return None,
         // Subagent events come as `agent_event`s (see [`nested`]).
         Core::Nested { .. } | Core::Hook { .. } => return None,
     })
@@ -479,6 +481,15 @@ mod tests {
             panic!("no thinking event");
         };
         assert!(duration_ms.unwrap() < 300, "{duration_ms:?}");
+    }
+
+    #[test]
+    fn a_usage_limit_does_not_reach_clients() {
+        use h7_core::Event as Core;
+        let event = Core::UsageLimit(Default::default());
+        assert_eq!(convert(&event), None);
+        assert_eq!(nested("a1", 0, &event), None);
+        assert_eq!(after(&event), None);
     }
 
     #[test]

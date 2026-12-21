@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::{Approval, Backend, Caps, Catalog, Driver, Event, Image, Launch, Probe};
+use crate::{Approval, Backend, Caps, Catalog, Driver, Event, Image, Launch, Probe, UsageCheck};
 
 /// What a session asked of a fake driver.
 #[derive(Debug, Clone, PartialEq)]
@@ -90,6 +90,7 @@ struct Script {
     handles: Vec<Handle>,
     fail_approve: bool,
     fail_spawn: Option<String>,
+    usage: Option<UsageCheck>,
 }
 
 /// A backend whose drivers are scripted by the test.
@@ -147,6 +148,11 @@ impl FakeBackend {
     /// Every later spawn fails with `why`.
     pub fn fail_spawn(&self, why: Option<&str>) {
         self.script().fail_spawn = why.map(String::from);
+    }
+
+    /// What every later usage check answers (`Unsupported` until set).
+    pub fn set_usage(&self, usage: UsageCheck) {
+        self.script().usage = Some(usage);
     }
 
     /// The drivers spawned so far, oldest first.
@@ -215,6 +221,10 @@ impl Backend for FakeBackend {
 
     fn isolates_untrusted(&self) -> bool {
         self.isolates_untrusted
+    }
+
+    fn check_usage(&self, _timeout: Duration) -> UsageCheck {
+        (self.script().usage.clone()).unwrap_or(UsageCheck::Unsupported)
     }
 }
 

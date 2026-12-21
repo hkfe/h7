@@ -3,6 +3,8 @@
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::UsageLimit;
+
 /// One thing that happened in an agent session (Claude Code today).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -133,6 +135,10 @@ pub enum Event {
         duration_ms: u64,
         is_error: bool,
     },
+    /// Where the account stands against its plan's usage limits: what the
+    /// CLI said first, then only what changed (see
+    /// [`crate::limit::LimitReports`]). Clients never see it.
+    UsageLimit(UsageLimit),
     /// The `claude` process exited.
     Ended {
         reason: String,
