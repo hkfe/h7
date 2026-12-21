@@ -232,6 +232,39 @@ fn a_tool_result_renders_its_row_again() {
 }
 
 #[test]
+fn a_stop_or_an_exit_ends_the_calls_cut_off_and_renders_them_again() {
+    let log = log_of(&[
+        json!({"kind":"tool_call","id":"t1","name":"Bash","input":{}}),
+        json!({"kind":"ended","reason":"stopped"}),
+    ]);
+    assert!(changes_rows(&log[1]));
+    let surfaces = Surfaces::new();
+    let mut status = decoration("p", "d", &["tool"], "label", "");
+    status.render = Arc::new(|_, row| Some(text(if row.done { "done" } else { "running" })));
+    surfaces.decorate(status).unwrap();
+    let (conn, mut lines) = window(1);
+    surfaces.attach(&conn);
+    surfaces.thread(1, thread("s", 1, chat_rows("s", &log[..1])));
+    assert_eq!(lines.take()[0]["tree"]["p"]["text"], "running");
+    surfaces.rows(1, thread("s", 2, chat_rows("s", &log)).unwrap());
+    let sent = lines.take();
+    assert_eq!(types(&sent), ["view.patch"]);
+    assert_eq!(sent[0]["ops"][0]["node"]["p"]["text"], "done");
+    // So does the end of a turn; a call after it runs until its own end.
+    let log = log_of(&[
+        json!({"kind":"tool_call","id":"t1","name":"Bash","input":{}}),
+        json!({"kind":"turn_ended","usage":{},"context_used":0,"context_window":0,
+               "cost_usd":0.0,"duration_ms":0,"is_error":true}),
+        json!({"kind":"tool_call","id":"t2","name":"Bash","input":{}}),
+    ]);
+    let done: Vec<String> = (chat_rows("s", &log).into_iter())
+        .filter(|r| r.done)
+        .map(|r| r.id)
+        .collect();
+    assert_eq!(done, ["t1"]);
+}
+
+#[test]
 fn late_rows_of_a_thread_the_window_left_change_nothing() {
     let surfaces = Surfaces::new();
     surfaces

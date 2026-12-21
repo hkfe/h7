@@ -105,12 +105,12 @@ fn test_surfaces() -> crate::surfaces::Surfaces {
     surfaces
 }
 
-/// The rows of `live`'s log, for the surface manager.
-fn thread_rows(session_id: &str, live: &Live) -> crate::surfaces::Thread {
+/// The rows of a thread's log at `seq`, for the surface manager.
+fn thread_rows(session_id: &str, seq: u64, log: &[Arc<Event>]) -> crate::surfaces::Thread {
     crate::surfaces::Thread {
         session_id: session_id.to_string(),
-        seq: live.seq,
-        rows: crate::surfaces::chat_rows(session_id, live.log.events()),
+        seq,
+        rows: crate::surfaces::chat_rows(session_id, log),
     }
 }
 
@@ -1359,7 +1359,10 @@ impl Hub {
             seq: seq_for(live, conn),
         });
         // Its rows' decorations come after the transcript they are on.
-        let rows = crate::surfaces::draws_rows(conn).then(|| thread_rows(&session_id, live));
+        // Only the log's Arcs are copied here: the rows are read once the
+        // lock is let go.
+        let rows = (!again && crate::surfaces::draws_rows(conn))
+            .then(|| (live.seq, live.log.events().clone()));
         for ui in live.ui.values() {
             conn.send(ui_message(&session_id, ui));
         }
@@ -1386,9 +1389,9 @@ impl Hub {
         }
         drop(state);
         drop(transition);
-        if let Some(rows) = rows {
+        if let Some((seq, log)) = rows {
             self.read_decoration_order();
-            self.surfaces.thread(conn.id, Some(rows));
+            (self.surfaces).thread(conn.id, Some(thread_rows(&session_id, seq, &log)));
         }
         self.left(left);
         let cwd = session.status().cwd;

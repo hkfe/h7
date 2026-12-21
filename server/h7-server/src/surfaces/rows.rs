@@ -248,7 +248,8 @@ pub fn tool_kind(name: &str) -> &'static str {
 
 /// Whether `event` can change a thread's rows: what streams (deltas,
 /// output, usage, statuses) cannot. A turn's end settles an answer cut
-/// short into a row; a tool's result makes its row done.
+/// short into a row; a tool's result, or the end of its turn or thread,
+/// makes its row done.
 pub fn changes_rows(event: &Event) -> bool {
     matches!(
         event,
@@ -271,13 +272,17 @@ pub fn changes_rows(event: &Event) -> bool {
 /// still open, so a tool row an ask in it names is pending. An ask the
 /// CLI did not tie to a call makes the newest running call of its tool
 /// pending, as the TUI's approval card does. The end of the thread drops
-/// every ask before it, as core does: no cancel is logged for them.
+/// every ask before it, as core does: no cancel is logged for them. The
+/// end of a turn or the thread ends the calls it cut off, as the TUI does.
 pub fn chat_rows(session_id: &str, log: &[Arc<Event>]) -> Vec<ChatRow> {
     let mut pending: BTreeSet<&str> = BTreeSet::new();
     let mut by_name: Vec<&str> = Vec::new();
     let mut done: BTreeSet<&str> = BTreeSet::new();
+    // Calls with no result yet: a stop or an exit ends them too.
+    let mut open: Vec<&str> = Vec::new();
     for event in log {
         match &**event {
+            Event::ToolCall { id, .. } => open.push(id),
             Event::ApprovalNeeded {
                 tool_use_id: Some(id),
                 ..
@@ -293,7 +298,9 @@ pub fn chat_rows(session_id: &str, log: &[Arc<Event>]) -> Vec<ChatRow> {
             Event::ToolResult { id, .. } => {
                 done.insert(id);
             }
+            Event::TurnEnded { .. } => done.extend(open.drain(..)),
             Event::Ended { .. } => {
+                done.extend(open.drain(..));
                 pending.clear();
                 by_name.clear();
             }
