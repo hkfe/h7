@@ -14,7 +14,7 @@ import type {
   UiMessage,
 } from "../connection/client"
 import { Burst, type Input } from "../input/burst"
-import { clipboardImage, clipboardText, filesIn, fuzzy, imageOf, mention, mentionAt, messageTooBig, pastedPath, readImage } from "../input/attach"
+import { MAX_CLIPBOARD_READ, clipboardImage, clipboardText, cutUtf8, filesIn, fuzzy, imageOf, mention, mentionAt, messageTooBig, pastedPath, readImage } from "../input/attach"
 import { Composer, type Draft, draftText, keptOf, unedited } from "../input/composer"
 import type { Key } from "../input/key"
 import type { Agent, ApproveScope, Chat, Command, Decision, Event, KeyBinding, SessionInfo, Transition, UiPiece } from "../protocol"
@@ -552,7 +552,8 @@ export class App {
   async clipboardRequest(request: ClipboardRequest): Promise<ClipboardAnswer> {
     if (request.type === "clipboard.copy") return { ok: this.selection?.copy(request.text) ?? false }
     const text = await this.clipboardText().catch(() => undefined)
-    return text === undefined ? { ok: false } : { ok: true, text }
+    // An empty clipboard is none: Clipboard:Read gives nil, not "".
+    return text === undefined || text === "" ? { ok: false } : { ok: true, text: cutUtf8(text, MAX_CLIPBOARD_READ) }
   }
 
   /**

@@ -150,20 +150,29 @@ pub struct MotionSpec {
 pub struct PaletteHandle {
     pub name: String,
     owner: String,
+    /// Which registration of `name` this is: registering it again makes a
+    /// new one, and an older handle no longer takes it away.
+    generation: u64,
 }
 
-/// Hands a changed piece to every window.
+/// Hands a changed piece to every window. The host calls it with its state
+/// locked, so pieces reach windows in the order the state changed: it must
+/// not call back into the Theme host. Lock order: Theme state, then
+/// whatever `publish` takes (the hub's windows, M4.5).
 pub type Publish = Arc<dyn Fn(UiPiece) + Send + Sync>;
 
 struct Palette {
     /// The plugin that registered it.
     owner: String,
+    generation: u64,
     colors: BTreeMap<String, String>,
 }
 
 #[derive(Default)]
 struct State {
     palettes: BTreeMap<String, Palette>,
+    /// The last registration's generation.
+    generation: u64,
     active: Option<String>,
     motion: Option<UiPiece>,
     ms: BTreeMap<String, u64>,
@@ -251,10 +260,13 @@ impl ThemeHost {
                 had.owner
             )));
         }
+        state.generation += 1;
+        let generation = state.generation;
         state.palettes.insert(
             name.to_string(),
             Palette {
                 owner: owner.clone(),
+                generation,
                 colors,
             },
         );
@@ -264,15 +276,17 @@ impl ThemeHost {
         Ok(PaletteHandle {
             name: name.to_string(),
             owner,
+            generation,
         })
     }
 
     /// A palette's handle was dropped (or its plugin stopped): it goes, and
-    /// if it was the active one, windows go back to their own.
+    /// if it was the active one, windows go back to their own. A handle from
+    /// before the name was registered again does nothing.
     pub fn unregister(&self, handle: &PaletteHandle) {
         let mut state = self.lock();
         match state.palettes.get(&handle.name) {
-            Some(p) if p.owner == handle.owner => {}
+            Some(p) if p.owner == handle.owner && p.generation == handle.generation => {}
             _ => return,
         }
         state.palettes.remove(&handle.name);
@@ -343,13 +357,15 @@ impl ThemeHost {
             reduced,
             fps,
         };
+        // Published under the lock, as `changed_theme` does: two calls at
+        // once cannot leave windows on one spec and the state on the other.
         let mut state = self.lock();
         state.ms = tokens;
         state.motion = Some(piece.clone());
-        drop(state);
         self.reduced
             .send_if_modified(|was| std::mem::replace(was, reduced) != reduced);
         (self.publish)(piece);
+        drop(state);
         Ok(())
     }
 
@@ -671,6 +687,46 @@ mod tests {
         );
         assert_eq!(*host.current().borrow(), ThemeInfo::built_in());
         assert!(host.use_palette(&themes(), true, "ember").is_err());
+    }
+
+    #[test]
+    fn dropping_an_old_handle_keeps_the_palette_registered_again() {
+        let (host, sent) = host();
+        let old = host
+            .register(&themes(), true, "ember", palette("#000000"))
+            .unwrap();
+        let new = host
+            .register(&themes(), true, "ember", palette("#111111"))
+            .unwrap();
+        host.use_palette(&themes(), true, "ember").unwrap();
+        let before = sent.lock().unwrap().len();
+        host.unregister(&old);
+        assert_eq!(sent.lock().unwrap().len(), before, "nothing changed");
+        assert_eq!(host.current().borrow().name, "ember");
+        assert!(
+            matches!(&host.pieces()[0], UiPiece::Theme { colors, .. } if colors["bg"] == "#111111")
+        );
+        host.unregister(&new);
+        assert_eq!(*host.current().borrow(), ThemeInfo::built_in());
+    }
+
+    #[test]
+    fn set_motion_publishes_in_the_order_the_state_changed() {
+        // Each publish reads the state's spec: under the lock it is always
+        // the one being published.
+        let host_cell: Arc<Mutex<Option<ThemeHost>>> = Arc::default();
+        let seen: Arc<Mutex<Vec<bool>>> = Arc::default();
+        let (cell, into) = (Arc::clone(&host_cell), Arc::clone(&seen));
+        let host = ThemeHost::new(Arc::new(move |_piece| {
+            let host = cell.lock().unwrap().clone().unwrap();
+            // The lock is held: try_lock fails, so nothing changes it now.
+            into.lock().unwrap().push(host.state.try_lock().is_err());
+        }));
+        *host_cell.lock().unwrap() = Some(host.clone());
+        host.set_motion(&Caller::new("motion"), true, MotionSpec::default())
+            .unwrap();
+        assert_eq!(*seen.lock().unwrap(), [true]);
+        *host_cell.lock().unwrap() = None;
     }
 
     #[test]

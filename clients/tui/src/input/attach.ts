@@ -229,6 +229,23 @@ export async function clipboardImage(): Promise<Uint8Array | undefined> {
 }
 
 /**
+ * The most clipboard text sent for a plugin's `Clipboard:Read`, in UTF-8
+ * bytes: what the server keeps (`MAX_READ`). More would only make the line
+ * longer, or past the line limit be refused and the read time out.
+ */
+export const MAX_CLIPBOARD_READ = 1024 * 1024
+
+/** `text` cut to at most `max` UTF-8 bytes, on a character boundary. */
+export function cutUtf8(text: string, max: number): string {
+  const bytes = new TextEncoder().encode(text)
+  if (bytes.length <= max) return text
+  let end = max
+  // Back to the first byte of a character.
+  while (end > 0 && ((bytes[end] ?? 0) & 0xc0) === 0x80) end--
+  return new TextDecoder().decode(bytes.subarray(0, end))
+}
+
+/**
  * The text on the system clipboard, for a plugin's `Clipboard:Read`;
  * undefined where there is none or it cannot be read. No window opens.
  */

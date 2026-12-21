@@ -137,13 +137,15 @@ impl ClipboardHost {
 
     /// `Clipboard:Read(win)`: the text on the clipboard of window `win`,
     /// or `None` when it has none or cannot read it. Needs scope `read`,
-    /// and only works while a key or command the user pressed runs
-    /// (`invoked`): a plugin cannot read the clipboard on its own.
+    /// and only works while a key or command the user pressed in window
+    /// `win` runs (`invoked_in`, the window it was pressed in): a plugin
+    /// cannot read a clipboard on its own, nor another window's (maybe
+    /// another machine's, over SSH).
     pub async fn read(
         &self,
         caller: &Caller,
         scope_read: bool,
-        invoked: bool,
+        invoked_in: Option<u64>,
         win: u64,
     ) -> Result<Option<String>, H7Error> {
         if !scope_read {
@@ -155,11 +157,20 @@ impl ClipboardHost {
                 ),
             ));
         }
-        if !invoked {
+        let Some(invoked_in) = invoked_in else {
             return Err(error(
                 SCOPE_DENIED,
                 format!(
                     "{} may read the clipboard only while a key or command the user pressed runs",
+                    caller.plugin
+                ),
+            ));
+        };
+        if invoked_in != win {
+            return Err(error(
+                SCOPE_DENIED,
+                format!(
+                    "{} may read only the clipboard of window {invoked_in}, where the user pressed the key, not window {win}'s",
                     caller.plugin
                 ),
             ));
@@ -311,17 +322,17 @@ mod tests {
         let fake = Fake::new(Some(1), ok(Some("pasted")));
         let host = host(&fake);
         let caller = Caller::new("p");
-        let err = host.read(&caller, false, true, 1).await.unwrap_err();
+        let err = host.read(&caller, false, Some(1), 1).await.unwrap_err();
         assert_eq!(err.code, SCOPE_DENIED);
         assert!(
             err.message.contains("[services] clipboard"),
             "{}",
             err.message
         );
-        let err = host.read(&caller, true, false, 1).await.unwrap_err();
+        let err = host.read(&caller, true, None, 1).await.unwrap_err();
         assert_eq!(err.code, SCOPE_DENIED);
         assert!(fake.sent.lock().unwrap().is_empty());
-        let text = host.read(&caller, true, true, 1).await.unwrap();
+        let text = host.read(&caller, true, Some(1), 1).await.unwrap();
         assert_eq!(text.as_deref(), Some("pasted"));
     }
 
@@ -336,14 +347,48 @@ mod tests {
             }),
         );
         assert_eq!(
-            host(&refused).read(&caller, true, true, 1).await.unwrap(),
+            host(&refused)
+                .read(&caller, true, Some(1), 1)
+                .await
+                .unwrap(),
             None
         );
         let gone = Fake::new(Some(1), ok(Some("x")));
         assert_eq!(
-            host(&gone).read(&caller, true, true, 2).await.unwrap(),
+            host(&gone).read(&caller, true, Some(2), 2).await.unwrap(),
             None
         );
+    }
+
+    #[tokio::test]
+    async fn read_only_the_window_the_key_was_pressed_in() {
+        let fake = Fake::new(Some(1), ok(Some("pasted")));
+        let caller = Caller::new("p");
+        // The key was pressed in window 2; window 1 is not asked.
+        let err = host(&fake)
+            .read(&caller, true, Some(2), 1)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, SCOPE_DENIED);
+        assert!(err.message.contains("window 2"), "{}", err.message);
+        assert!(fake.sent.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_answer_after_the_answer_time_is_refused() {
+        let silent = Fake::new(Some(1), None);
+        let caller = Caller::new("p");
+        let text = host(&silent).read(&caller, true, Some(1), 1).await.unwrap();
+        assert_eq!(text, None);
+        let req = match &silent.sent.lock().unwrap()[..] {
+            [(1, ServerMessage::ClipboardRead { req })] => *req,
+            sent => panic!("{sent:?}"),
+        };
+        let late = Reply {
+            ok: true,
+            text: Some("late".into()),
+        };
+        assert!(!answer(1, req, late), "the request was forgotten");
     }
 
     #[test]
