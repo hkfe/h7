@@ -1169,7 +1169,8 @@ impl Hub {
     /// was. Its permission mode (plan mode included) is copied when the
     /// new backend understands it (see [`carried_mode`]), never when
     /// approvals are off; the model and effort are not, as they belong to
-    /// a backend. No transcript is carried over. Its id.
+    /// a backend. No transcript is carried over. Its id. A mode that should
+    /// carry but does not fails the switch, and no thread is added.
     pub fn switch_backend(
         self: &Arc<Self>,
         session_id: &str,
@@ -1181,7 +1182,22 @@ impl Hub {
         let status = source.status();
         let session = self.thread_on(status.cwd, Some(backend))?.session;
         if let Some(mode) = carried_mode(source.backend_id(), session.backend_id(), &status.mode) {
-            let _ = session.set_mode(mode);
+            // Never a thread in its backend's default (which may write)
+            // while the user thinks it is in plan mode, say: a mode that
+            // does not carry fails the switch, before the thread is held.
+            let carried = (h7_core::testkit::fault("hub.carry_mode"))
+                .and_then(|()| session.set_mode(mode))
+                .and_then(|()| match session.status().mode {
+                    now if now == mode => Ok(()),
+                    now => Err(std::io::Error::other(format!("it is in {now}"))),
+                });
+            if let Err(e) = carried {
+                session.close();
+                let why = format!(
+                    "cannot start the {backend} thread in {mode} mode ({e}); still on this thread, in {mode} mode"
+                );
+                return Err((ErrorCode::Internal, why));
+            }
         }
         Ok(self.add_named(session, name))
     }

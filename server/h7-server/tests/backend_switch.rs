@@ -138,6 +138,48 @@ async fn a_plugin_starts_a_thread_on_another_backend_in_the_same_folder() {
     assert_eq!(sessions(&mut client).await.len(), all.len());
 }
 
+/// A mode that should carry but cannot fails the switch: never a new
+/// thread in its backend's default (which may write) while the user
+/// thinks it is in plan mode.
+#[cfg(feature = "testkit")]
+#[tokio::test]
+async fn a_switch_whose_plan_mode_does_not_carry_fails_and_adds_no_thread() {
+    let server = Server::start_with(&[("H7_CHAOS", "hub.carry_mode=epipe:1")]);
+    configure_codex(&server, true);
+    let scripts = server.home.join("scripts");
+    fs::create_dir_all(&scripts).unwrap();
+    fs::write(scripts.join("switcher.luau"), SWITCHER).unwrap();
+    let dir = server.trusted_folder("app", "text.jsonl");
+    let mut client = server.client().await;
+    let opened = client
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let source = opened["session"]["session_id"].clone();
+    client
+        .request(json!({"type":"session.set_mode","session_id":source,"mode":"plan"}))
+        .await
+        .unwrap();
+    let before = sessions(&mut client).await;
+
+    let failed = run(&mut client, &source, &dir, "switch", "codex").await;
+    assert!(
+        failed.starts_with("error: cannot start the codex thread in plan mode"),
+        "{failed}"
+    );
+    let after = sessions(&mut client).await;
+    assert_eq!(after.len(), before.len(), "{after:?}");
+    let still = (after.iter()).find(|s| s["session_id"] == source).unwrap();
+    assert_eq!(still["mode"], "plan");
+
+    // The fault fired once: the next switch carries plan mode.
+    let made = run(&mut client, &source, &dir, "switch", "codex").await;
+    let id = made.split(' ').next().unwrap();
+    let all = sessions(&mut client).await;
+    let new = (all.iter()).find(|s| s["session_id"] == id).unwrap();
+    assert_eq!(new["mode"], "plan", "{made}");
+}
+
 /// What `/name args` showed about `session`: the notice (its text and
 /// level) and the thread an `open_session` action before it asks the
 /// window to show, if any.
