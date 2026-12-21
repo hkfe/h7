@@ -45,6 +45,7 @@ impl Server {
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect();
+        fs::create_dir_all(temp.path().join("codex")).unwrap();
         let child = spawn(&home, &temp.path().join("claude"), &env);
         Server {
             temp,
@@ -68,6 +69,11 @@ impl Server {
 
     pub fn claude_dir(&self) -> PathBuf {
         self.temp.path().join("claude")
+    }
+
+    /// The server's `CODEX_HOME`.
+    pub fn codex_home(&self) -> PathBuf {
+        self.temp.path().join("codex")
     }
 
     /// A chat folder where fake-claude replays `fixture` from h7-claude.
@@ -229,6 +235,9 @@ fn spawn(home: &Path, claude_dir: &Path, env: &[(String, String)]) -> Child {
     Command::new(env!("CARGO_BIN_EXE_h7-server"))
         .env("H7_HOME", home)
         .env("CLAUDE_CONFIG_DIR", claude_dir)
+        // A Codex backend's home: never the user's ~/.codex sessions and
+        // sign-in, even for a test that would reach a real codex.
+        .env("CODEX_HOME", claude_dir.with_file_name("codex"))
         // Its own chat locks: fixtures share chat ids, and nothing here may
         // touch ~/.h7.
         .env("H7_LOCK_DIR", claude_dir.with_file_name("locks"))

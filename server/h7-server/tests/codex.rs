@@ -1021,3 +1021,185 @@ async fn a_codex_file_change_offers_a_folder_rule_and_none_for_a_protected_file(
         "{answers:?}"
     );
 }
+
+/// The chat id `resume.jsonl` reports.
+const CLAUDE_CHAT: &str = "00000000-0000-0000-0000-000000000000";
+
+/// Writes `config.toml`: fake-claude for both backends, Codex enabled,
+/// `default` as the default backend, and autotitle off (its model call
+/// runs Claude in a thread's folder at a time of its own).
+fn mixed_config(server: &Server, claude: &str, default: Option<&str>) {
+    let default = default
+        .map(|d| format!("default_backend = {d:?}\n"))
+        .unwrap_or_default();
+    fs::write(
+        server.home.join("config.toml"),
+        format!(
+            "{claude}\n{default}[backends.codex]\nenabled = true\nprogram = {}\n\
+             [plugins]\ndisabled = [\"autotitle\"]\n",
+            claude.trim_start_matches("claude =").trim()
+        ),
+    )
+    .unwrap();
+}
+
+async fn wait_for_file(path: &Path, text: &str) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !fs::read_to_string(path).unwrap_or_default().contains(text) {
+        assert!(
+            Instant::now() < deadline,
+            "{} never held {text}",
+            path.display()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+async fn listed_ids(client: &mut Client) -> Vec<Value> {
+    let listed = client
+        .request(json!({"type":"sessions.list"}))
+        .await
+        .unwrap();
+    (listed["sessions"].as_array().unwrap().iter())
+        .map(|s| s["session_id"].clone())
+        .collect()
+}
+
+// A Claude thread and a Codex thread, held side by side, both come back
+// after a restart on their own backends: Claude's chat from Claude's
+// folder and threads.json, Codex's from its snapshot and
+// backend-threads.json. A new thread still defaults to Claude.
+#[tokio::test]
+async fn claude_and_codex_threads_survive_a_restart_on_their_own_backends() {
+    let mut server = Server::start();
+    let config = fs::read_to_string(server.home.join("config.toml")).unwrap();
+    let claude = config
+        .lines()
+        .find(|line| line.starts_with("claude ="))
+        .unwrap()
+        .to_string();
+    mixed_config(&server, &claude, Some("codex"));
+    server.restart();
+
+    // Claude's thread: a chat Claude stored for its folder.
+    let claude_dir = server.folder("claude-chat", "resume.jsonl");
+    let project = (server.claude_dir().join("projects")).join(support::project_key(&claude_dir));
+    fs::create_dir_all(&project).unwrap();
+    let user = json!({"type":"user","message":{"role":"user","content":"earlier question"},
+                      "cwd":claude_dir,"sessionId":CLAUDE_CHAT});
+    let reply = json!({"type":"assistant","message":{"role":"assistant",
+                       "content":[{"type":"text","text":"earlier answer"}]}});
+    fs::write(
+        project.join(format!("{CLAUDE_CHAT}.jsonl")),
+        format!("{user}\n{reply}\n"),
+    )
+    .unwrap();
+    let codex_dir = server.folder("codex-chat", "text.jsonl");
+
+    let mut client = server.client().await;
+    let codex = open(&mut client, &codex_dir).await["session"]["session_id"].clone();
+    assert!(has_text(
+        &json!(send(&mut client, &codex, "hello").await),
+        "Codex echo: hello"
+    ));
+    // The default changes; the Codex thread stays on Codex.
+    mixed_config(&server, &claude, Some("claude"));
+    let opened = client
+        .request(json!({"type":"session.open","chat_id":CLAUDE_CHAT,"cwd":claude_dir}))
+        .await
+        .unwrap();
+    let claude_id = opened["session"]["session_id"].clone();
+    send(&mut client, &claude_id, "first").await;
+    assert!(claude_dir.join("fake-claude.log").exists());
+    wait_for_file(&server.home.join("threads.json"), CLAUDE_CHAT).await;
+    wait_for_file(
+        &server.home.join("backend-threads.json"),
+        "fake-codex-thread",
+    )
+    .await;
+
+    client.request(json!({"type":"server.stop"})).await.unwrap();
+    assert!(server.wait_exit().success());
+    drop(client);
+
+    // threads.json holds only the Claude record, as an older server
+    // reads it; the Codex one is in backend-threads.json.
+    let threads: Value =
+        serde_json::from_slice(&fs::read(server.home.join("threads.json")).unwrap()).unwrap();
+    let threads = threads["threads"].as_array().unwrap();
+    assert_eq!(threads.len(), 1, "{threads:?}");
+    assert_eq!(threads[0]["chat_id"], CLAUDE_CHAT);
+    assert_eq!(threads[0]["id"], claude_id);
+    assert!(threads[0].get("backend").is_none(), "{threads:?}");
+    assert!(threads[0].get("transcript_file").is_none(), "{threads:?}");
+    let others: Value =
+        serde_json::from_slice(&fs::read(server.home.join("backend-threads.json")).unwrap())
+            .unwrap();
+    let others = others["threads"].as_array().unwrap();
+    assert_eq!(others.len(), 1, "{others:?}");
+    assert_eq!(others[0]["backend"], "codex");
+    assert_eq!(others[0]["id"], codex);
+    assert_eq!(others[0]["chat_id"], "fake-codex-thread");
+
+    server.restart();
+    let mut client = server.client().await;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let ids = listed_ids(&mut client).await;
+        if ids.contains(&claude_id) && ids.contains(&codex) {
+            assert_eq!(ids.len(), 2, "{ids:?}");
+            break;
+        }
+        assert!(Instant::now() < deadline, "not both held again: {ids:?}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // Claude's transcript comes from Claude's folder, and Claude resumes it.
+    let reopened = client
+        .request(json!({"type":"session.open","session_id":claude_id,"cwd":""}))
+        .await
+        .unwrap();
+    assert_eq!(reopened["session"]["chat_id"], CLAUDE_CHAT);
+    assert_eq!(reopened["transcript"][0]["text"], "earlier question");
+    assert!(!has_text(&reopened["transcript"], "Codex echo: hello"));
+    let before = fs::read_to_string(claude_dir.join("fake-claude.log")).unwrap();
+    send(&mut client, &claude_id, "again").await;
+    let after = fs::read_to_string(claude_dir.join("fake-claude.log")).unwrap();
+    let resumed = after[before.len()..]
+        .lines()
+        .find(|l| l.starts_with('[') && l.contains("stream-json"))
+        .unwrap();
+    assert!(
+        resumed.contains("--resume") && resumed.contains(CLAUDE_CHAT),
+        "{resumed}"
+    );
+    assert!(!claude_dir.join("fake-codex.log").exists());
+
+    // Codex's comes from its snapshot, and Codex resumes it.
+    let reopened = client
+        .request(json!({"type":"session.open","session_id":codex,"cwd":""}))
+        .await
+        .unwrap();
+    assert!(has_text(&reopened["transcript"], "Codex echo: hello"));
+    let events = send(&mut client, &codex, "after restart").await;
+    assert!(has_text(&json!(events), "Codex echo: after restart"));
+    assert!(
+        logged(&codex_dir, "thread/resume")
+            .iter()
+            .any(|r| r["params"]["threadId"] == "fake-codex-thread")
+    );
+    assert!(!codex_dir.join("fake-claude.log").exists());
+    // Its CODEX_HOME was the test's, never the user's.
+    assert_eq!(
+        fs::read_to_string(codex_dir.join("fake-codex.home")).unwrap(),
+        server.codex_home().to_string_lossy()
+    );
+
+    // With no default_backend at all, a new thread is Claude's.
+    mixed_config(&server, &claude, None);
+    let new_dir = server.folder("new-chat", "text.jsonl");
+    let fresh = open(&mut client, &new_dir).await["session"]["session_id"].clone();
+    send(&mut client, &fresh, "ping").await;
+    assert!(new_dir.join("fake-claude.log").exists());
+    assert!(!new_dir.join("fake-codex.log").exists());
+}
