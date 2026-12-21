@@ -13,9 +13,11 @@
 //!   [`PROBLEMS_WINDOW`]; the rest are only kept.
 //! - The log ring keeps what happened, never what an error said: an
 //!   error's text can hold anything (a token, a password), so a line has
-//!   the file and line and, when the error starts with one, its code.
+//!   the file and line and, when the error starts with one, its code
+//!   (only the plugin's own or H7's, `<plugin>/...` or `h7/...`).
 //!
-//! Times are passed in, so a test can move the clock.
+//! Fault times are passed in, so a test can move the clock; log lines are
+//! stamped with the wall clock.
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -40,6 +42,8 @@ pub const PROBLEMS_KEPT: usize = 50;
 pub const LOG_LINES: usize = 200;
 /// Characters kept of a log line.
 pub const LINE_CHARS: usize = 200;
+/// Characters kept of a problem's message and of its help.
+pub const PROBLEM_CHARS: usize = 500;
 
 /// The files of a plugin and when they changed: a plugin that is off
 /// loads again once these differ.
@@ -174,11 +178,14 @@ impl FaultBook {
         match fault {
             Fault::Dead => Verdict::Ignored,
             Fault::CallError(text) => {
-                self.write(Level::Warn, &format!("call {}", error_line(text)));
+                self.write(
+                    Level::Warn,
+                    &format!("call {}", error_line(&self.name, text)),
+                );
                 Verdict::Logged
             }
             Fault::Error(text) => {
-                self.write(Level::Error, &error_line(text));
+                self.write(Level::Error, &error_line(&self.name, text));
                 self.errors.push_back(now);
                 while (self.errors.front())
                     .is_some_and(|&at| now.duration_since(at) >= ERROR_WINDOW)
@@ -244,9 +251,14 @@ impl FaultBook {
         true
     }
 
-    /// Records `problem` at `now`. The notice text when it may show, or
-    /// `None` when the rate limit holds it back.
+    /// Records `problem` at `now`, its message and help cut to
+    /// [`PROBLEM_CHARS`]. The notice text when it may show, or `None` when
+    /// the rate limit holds it back.
     pub fn problem(&mut self, mut problem: Problem, now: Instant) -> Option<String> {
+        cut(&mut problem.message, PROBLEM_CHARS);
+        if let Some(help) = problem.help.as_mut() {
+            cut(help, PROBLEM_CHARS);
+        }
         while (self.shown.front()).is_some_and(|&at| now.duration_since(at) >= PROBLEMS_WINDOW) {
             self.shown.pop_front();
         }
@@ -286,11 +298,20 @@ impl FaultBook {
     }
 }
 
-/// The log line for an error: its file and line and, when the message
-/// starts with one, its code (`git/no_repo`), never its text. Luau's
+/// Cuts `text` to its first `chars` characters.
+fn cut(text: &mut String, chars: usize) {
+    if let Some((at, _)) = text.char_indices().nth(chars) {
+        text.truncate(at);
+    }
+}
+
+/// The log line for an error of the plugin `plugin`: its file and line
+/// and, when the message starts with one, its code (`git/no_repo`), never
+/// its text. A code counts only when its owner is `plugin` or `h7`, so
+/// data shaped like a code (`acme/private_repo`) stays out. Luau's
 /// messages look like `git/init.luau:12: text`, after mlua's kind
 /// (`runtime error: `).
-pub fn error_line(error: &str) -> String {
+pub fn error_line(plugin: &str, error: &str) -> String {
     let first = error.lines().next().unwrap_or_default();
     let first = (KINDS.iter())
         .find_map(|kind| first.strip_prefix(kind))
@@ -301,7 +322,7 @@ pub fn error_line(error: &str) -> String {
     };
     let code = (rest.split(':').next())
         .map(str::trim)
-        .filter(|c| is_code(c));
+        .filter(|c| is_code(plugin, c));
     match (place, code) {
         (Some(place), Some(code)) => format!("error: {place} ({code})"),
         (Some(place), None) => format!("error: {place}"),
@@ -332,12 +353,12 @@ fn is_file(file: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'/'))
 }
 
-/// An error code: `<owner>/<name>`, lower case.
-fn is_code(code: &str) -> bool {
+/// An error code of `plugin` or H7: `<plugin>/<name>` or `h7/<name>`,
+/// lower case.
+fn is_code(plugin: &str, code: &str) -> bool {
     code.split_once('/').is_some_and(|(owner, name)| {
-        !owner.is_empty()
+        (owner == plugin || owner == "h7")
             && !name.is_empty()
-            && (owner.bytes()).all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
             && (name.bytes()).all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
     })
 }

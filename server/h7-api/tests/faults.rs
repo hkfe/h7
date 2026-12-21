@@ -11,8 +11,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use h7_api::rt::faults::{
     ERROR_LIMIT, ERROR_WINDOW, FaultBook, LINE_CHARS, LOG_LINES, Level, LogLine, OOM_WINDOW,
-    PROBLEMS_KEPT, PROBLEMS_SHOWN, PROBLEMS_WINDOW, Problem, Stamps, TIMEOUT_LIMIT, Verdict,
-    error_line,
+    PROBLEM_CHARS, PROBLEMS_KEPT, PROBLEMS_SHOWN, PROBLEMS_WINDOW, Problem, Stamps, TIMEOUT_LIMIT,
+    Verdict, error_line,
 };
 use h7_api::rt::{Budgets, Entry, Fault, Vm, VmConfig};
 
@@ -324,33 +324,74 @@ fn a_fifth_error_exactly_60_seconds_after_the_first_does_not() {
 #[test]
 fn an_error_line_has_the_file_line_and_code_never_the_text() {
     assert_eq!(
-        error_line("git/init.luau:12: git/no_repo: password=hunter2"),
+        error_line("git", "git/init.luau:12: git/no_repo: password=hunter2"),
         "error: git/init.luau:12 (git/no_repo)"
     );
     assert_eq!(
-        error_line("init.luau:3: token ghp_123\nstack traceback:\n\t[C]: in ?"),
+        error_line(
+            "git",
+            "init.luau:3: token ghp_123\nstack traceback:\n\t[C]: in ?"
+        ),
         "error: init.luau:3"
     );
     assert_eq!(
-        error_line("[string \"init.luau\"]:4: oops"),
+        error_line("git", "[string \"init.luau\"]:4: oops"),
         "error: init.luau:4"
     );
     assert_eq!(
-        error_line("runtime error: init.luau:5: git/no_repo: x"),
+        error_line("git", "runtime error: init.luau:5: git/no_repo: x"),
         "error: init.luau:5 (git/no_repo)"
     );
-    assert_eq!(error_line("password=hunter2: oops"), "error");
+    assert_eq!(error_line("git", "password=hunter2: oops"), "error");
     assert_eq!(
-        error_line("h7/bad_argument: secret"),
+        error_line("git", "h7/bad_argument: secret"),
         "error (h7/bad_argument)"
     );
-    assert_eq!(error_line("my secret.luau:3: x"), "error");
+    assert_eq!(error_line("git", "my secret.luau:3: x"), "error");
     // An error that is only a code keeps the code.
     assert_eq!(
-        error_line("git/init.luau:3: git/no_repo"),
+        error_line("git", "git/init.luau:3: git/no_repo"),
         "error: git/init.luau:3 (git/no_repo)"
     );
-    assert_eq!(error_line("h7/bad_argument"), "error (h7/bad_argument)");
+    assert_eq!(
+        error_line("git", "h7/bad_argument"),
+        "error (h7/bad_argument)"
+    );
+}
+
+#[test]
+fn data_shaped_like_a_code_stays_out_of_the_log() {
+    // error(owner .. "/" .. repo .. ": not found") from the git plugin.
+    assert_eq!(
+        error_line("git", "init.luau:3: acme/private_repo: not found"),
+        "error: init.luau:3"
+    );
+    assert_eq!(error_line("git", "acme/private_repo"), "error");
+    // Another plugin's code is not this plugin's.
+    assert_eq!(
+        error_line("git", "init.luau:3: jj/no_repo: x"),
+        "error: init.luau:3"
+    );
+    let mut book = FaultBook::new("git");
+    book.record(
+        &error("init.luau:3: acme/private_repo: not found"),
+        || stamps(1),
+        Instant::now(),
+    );
+    assert_eq!(last(&book).text, "error: init.luau:3");
+}
+
+#[test]
+fn a_problem_is_kept_cut_short() {
+    let mut book = FaultBook::new("git");
+    let mut p = problem("git/no_repo");
+    p.message = "m".repeat(PROBLEM_CHARS * 4);
+    p.help = Some("é".repeat(PROBLEM_CHARS * 4));
+    let notice = book.problem(p, Instant::now()).unwrap();
+    let kept = book.problems().back().unwrap();
+    assert_eq!(kept.message.chars().count(), PROBLEM_CHARS);
+    assert_eq!(kept.help.as_ref().unwrap().chars().count(), PROBLEM_CHARS);
+    assert_eq!(notice, kept.text());
 }
 
 #[test]
