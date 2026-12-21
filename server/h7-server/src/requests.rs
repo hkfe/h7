@@ -7,7 +7,8 @@ use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
 use h7_core::{Approval, Image, Scope as CoreScope, Session};
-use h7_lua::{Check, Level, Ui, UiPiece, next_ui_id};
+use h7_lua::{Check, Level, ScriptCommand, Ui, UiPiece, next_ui_id};
+use h7_protocol::caps;
 use h7_protocol::{
     ApproveScope, Attachment, BackendEntry, BackendsListResult, Chat, ChatsListResult,
     ClientMessage, Command, CommandRunResult, CommandsListResult, Decision, ErrorCode,
@@ -70,7 +71,10 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
             attachments,
             ..
         } => match images(attachments.unwrap_or_default()) {
-            Ok(images) => with_session(hub, &session_id, |s| s.send_with(&text, &images)),
+            Ok(images) => match claude_text(hub, conn, &session_id, text) {
+                Ok(text) => with_session(hub, &session_id, |s| s.send_with(&text, &images)),
+                Err(failure) => Err(failure),
+            },
             Err(failure) => Err(failure),
         },
         ClientMessage::SessionApprove {
@@ -172,7 +176,7 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
         })),
         ClientMessage::CommandsList {
             session_id, cwd, ..
-        } => command_list(hub, session_id, cwd),
+        } => command_list(hub, conn, session_id, cwd),
         ClientMessage::CommandRun {
             session_id,
             cwd,
@@ -351,6 +355,7 @@ fn with_session(
 /// CLI.
 fn command_list(
     hub: &Hub,
+    conn: &Conn,
     session_id: Option<String>,
     cwd: String,
 ) -> Result<serde_json::Value, Failure> {
@@ -362,9 +367,58 @@ fn command_list(
         None => (Vec::new(), PathBuf::from(cwd)),
     };
     let found = hub.core.commands(&cwd);
-    let mut h7: Vec<Command> = hub
-        .plugins
-        .commands(cwd)
+    let claude_names = conn.has(caps::COMMANDS_CLAUDE);
+    // With no answer in time, the folder's last list will do. With none
+    // either, a `claude:` list would neither name nor mark the Claude
+    // commands their scripts shadow: picked, such a row would run the
+    // script. `busy`, so the client keeps the list it has. An older client
+    // gets H7's `/plugin` alone, as before.
+    let scripts = match hub.plugins.commands_or_last(cwd) {
+        Some(scripts) => scripts,
+        None if claude_names => {
+            return Err((
+                ErrorCode::Busy,
+                "the plugins did not list their commands in time".to_string(),
+            ));
+        }
+        None => Vec::new(),
+    };
+    let h7 = h7_commands(scripts);
+    let commands = commands::list(h7, &found, &cli, claude_names);
+    Ok(json!(CommandsListResult { commands }))
+}
+
+/// A message `/claude:name ...` (in any case) as Claude gets it, `/name ...`, for a
+/// client with `commands.claude`; any other as it is. `busy` when there
+/// is no command list yet and the plugins do not give one soon: without it
+/// a built-in's name (`/claude:help`) would be sent on.
+fn claude_text(hub: &Hub, conn: &Conn, session_id: &str, text: String) -> Result<String, Failure> {
+    if !conn.has(caps::COMMANDS_CLAUDE) || !commands::is_claude_text(&text) {
+        return Ok(text);
+    }
+    let session = hub
+        .session(session_id)
+        .ok_or_else(|| no_session(session_id))?;
+    let cwd = session.status().cwd;
+    let found = hub.core.commands(&cwd);
+    // The last list will do: this runs in the control lane, where waiting
+    // on a slow script would hold back interrupts and approvals.
+    let scripts = hub.plugins.commands_soon(cwd).ok_or_else(|| {
+        (
+            ErrorCode::Busy,
+            "the plugins did not list their commands in time; send it again".to_string(),
+        )
+    })?;
+    let h7 = h7_commands(scripts);
+    match commands::to_claude(&text, &h7, &found, &session.slash_commands()) {
+        Ok(sent) => Ok(sent.unwrap_or(text)),
+        Err(message) => Err((ErrorCode::BadRequest, message)),
+    }
+}
+
+/// H7's built-ins, `/plugin` among them, then scripts' commands.
+fn h7_commands(scripts: Vec<ScriptCommand>) -> Vec<Command> {
+    let mut h7: Vec<Command> = scripts
         .into_iter()
         .map(|c| Command {
             name: c.name,
@@ -376,6 +430,7 @@ fn command_list(
             },
             detail: (!c.builtin).then_some(c.script),
             runs: true,
+            sends: None,
         })
         .collect();
     // `/plugin` is H7's own, handled here rather than by a script.
@@ -389,10 +444,10 @@ fn command_list(
             source: Source::H7,
             detail: None,
             runs: true,
+            sends: None,
         },
     );
-    let commands = commands::list(h7, &found, &cli);
-    Ok(json!(CommandsListResult { commands }))
+    h7
 }
 
 /// Runs a built-in or script command, in the session's folder if there is

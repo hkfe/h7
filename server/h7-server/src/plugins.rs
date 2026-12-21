@@ -265,6 +265,27 @@ impl Policy for LuaPolicy {
 /// plugin's relative `cwd` when it runs for no thread.
 type Here = Arc<Mutex<Option<PathBuf>>>;
 
+/// Each folder's last command list, by the `cwd` it was asked for. The
+/// plugin thread writes it and keeps it current as runtimes change.
+type Listed = Arc<Mutex<HashMap<PathBuf, Last>>>;
+
+/// A folder's last command list.
+struct Last {
+    /// The `cwd`'s runtime folder, worked out once: it reads the file system.
+    folder: PathBuf,
+    commands: Vec<ScriptCommand>,
+}
+
+/// Which last command lists [`Host::relist`] brings up to date.
+#[derive(Clone, Copy)]
+enum Which<'a> {
+    All,
+    /// Those runtime `key`'s commands reach (all of them for the global one).
+    Of(&'a RuntimeKey),
+    /// Those of folders with no runtime.
+    Unloaded,
+}
+
 /// The folder plugin code runs for: its thread's, else the job's.
 fn base(session: Option<&Session>, here: &Here) -> Option<PathBuf> {
     session
@@ -284,9 +305,16 @@ fn call_wait() -> Duration {
         .map_or(CALL_WAIT, Duration::from_millis)
 }
 
+/// How long [`Plugins::commands_soon`] waits when it has no list yet.
+const SOON: Duration = Duration::from_millis(300);
+
 /// The answer to `job`, or `None` after [`call_wait`], logged.
 fn wait<T>(answer: &mpsc::Receiver<T>, job: &str) -> Option<T> {
-    let limit = call_wait();
+    wait_for(answer, job, call_wait())
+}
+
+/// The answer to `job`, or `None` after `limit`, logged.
+fn wait_for<T>(answer: &mpsc::Receiver<T>, job: &str, limit: Duration) -> Option<T> {
     match answer.recv_timeout(limit) {
         Ok(answer) => Some(answer),
         Err(RecvTimeoutError::Timeout) => {
@@ -1109,6 +1137,9 @@ pub struct Plugins {
     guards: Arc<Guards>,
     /// Each folder's last theme and keys, for a `load` that gets no answer.
     loaded: Mutex<HashMap<PathBuf, Vec<Ui>>>,
+    /// Each folder's last command list, for a `/claude:` send that must
+    /// not wait on the plugin thread.
+    listed: Listed,
     wanted: Arc<Wanted>,
 }
 
@@ -1125,11 +1156,15 @@ impl Plugins {
         let heard = Arc::clone(&wanted);
         let guards = Arc::new(Guards::default());
         let guarded = Arc::clone(&guards);
+        let listed = Listed::default();
+        let lists = Arc::clone(&listed);
         thread::spawn(move || {
-            let mut host = Host::new(hub, core, presence, later, heard, store);
+            let mut host = Host::new(hub, core, presence, later, heard, store, lists);
             host.note_guards(&guarded);
             let mut checked = Instant::now();
             loop {
+                // Whether plugin code ran, and may have changed commands.
+                let mut ran = false;
                 // Wake for the next timer, if it is due before the check.
                 let wait = (host.next_timer())
                     .map(|due| due.saturating_duration_since(Instant::now()))
@@ -1141,14 +1176,16 @@ impl Plugins {
                         }
                         host.fan_out();
                         host.forget_dropped();
+                        ran = true;
                     }
                     Err(RecvTimeoutError::Timeout) => {}
                     Err(RecvTimeoutError::Disconnected) => return,
                 }
-                host.run_timers();
-                host.note_lazy();
-                host.answer_health();
-                if checked.elapsed() >= RELOAD_CHECK {
+                ran |= host.run_timers();
+                ran |= host.note_lazy();
+                ran |= host.answer_health();
+                let swept = checked.elapsed() >= RELOAD_CHECK;
+                if swept {
                     checked = Instant::now();
                     host.reload_changed();
                     host.drop_idle();
@@ -1157,12 +1194,14 @@ impl Plugins {
                     host.bare.clear();
                 }
                 host.note_guards(&guarded);
+                host.note_listed(ran, swept);
             }
         });
         Plugins {
             jobs,
             guards,
             loaded: Mutex::default(),
+            listed,
             wanted,
         }
     }
@@ -1187,11 +1226,39 @@ impl Plugins {
         })
     }
 
-    /// The built-ins and script commands for a folder.
-    pub fn commands(&self, cwd: PathBuf) -> Vec<ScriptCommand> {
+    /// The built-ins and script commands for a folder. `None` when the
+    /// plugin thread did not answer in time (or is gone).
+    pub fn commands(&self, cwd: PathBuf) -> Option<Vec<ScriptCommand>> {
+        self.ask_commands(cwd, call_wait())
+    }
+
+    /// [`Plugins::commands`], or the folder's last list when the plugin
+    /// thread does not answer in time. `None` only when there is neither.
+    pub fn commands_or_last(&self, cwd: PathBuf) -> Option<Vec<ScriptCommand>> {
+        self.commands(cwd.clone())
+            .or_else(|| self.last_commands(&cwd))
+    }
+
+    fn last_commands(&self, cwd: &Path) -> Option<Vec<ScriptCommand>> {
+        let listed = self.listed.lock().unwrap_or_else(|e| e.into_inner());
+        listed.get(cwd).map(|last| last.commands.clone())
+    }
+
+    /// The folder's last command list, or a new one if the plugin thread
+    /// gives it within [`SOON`]: a caller in the control lane must not hold
+    /// back interrupts and approvals behind a slow script.
+    pub fn commands_soon(&self, cwd: PathBuf) -> Option<Vec<ScriptCommand>> {
+        if let Some(last) = self.last_commands(&cwd) {
+            return Some(last);
+        }
+        self.ask_commands(cwd, SOON.min(call_wait()))
+    }
+
+    /// The plugin thread notes the list in `listed` as it answers.
+    fn ask_commands(&self, cwd: PathBuf, limit: Duration) -> Option<Vec<ScriptCommand>> {
         let (reply, answer) = mpsc::channel();
         let _ = self.jobs.send(Job::Commands { cwd, reply });
-        wait(&answer, "commands").unwrap_or_default()
+        wait_for(&answer, "commands", limit)
     }
 
     /// The health of plugin `name` in the user's plugin folder:
@@ -1495,6 +1562,8 @@ struct Host {
     /// The folder of the job that runs.
     here: Here,
     wanted: Arc<Wanted>,
+    /// The folders' last command lists, shared with [`Plugins`].
+    listed: Listed,
 }
 
 /// `cwd` as runtimes are keyed.
@@ -1510,6 +1579,7 @@ impl Host {
         jobs: Sender<Job>,
         wanted: Arc<Wanted>,
         store: StoreBook,
+        listed: Listed,
     ) -> Host {
         let disabled = disabled_plugins(&core).unwrap_or_default();
         let mut host = Host {
@@ -1534,6 +1604,7 @@ impl Host {
             defaults: DefaultCache::default(),
             here: Here::default(),
             wanted,
+            listed,
         };
         // No plugin command starts while the plugins are read. One that
         // runs already (it held up seeding) does not hold H7 up: what it
@@ -1592,7 +1663,15 @@ impl Host {
             }
             Job::Commands { cwd, reply } => {
                 self.at(Some(&cwd));
-                let _ = reply.send(self.commands(&cwd));
+                let commands = self.commands(&cwd);
+                let last = Last {
+                    folder: folder_of(&cwd),
+                    commands: commands.clone(),
+                };
+                let mut listed = self.listed.lock().unwrap_or_else(|e| e.into_inner());
+                listed.insert(cwd, last);
+                drop(listed);
+                let _ = reply.send(commands);
             }
             Job::Form {
                 name,
@@ -1969,11 +2048,17 @@ impl Host {
     /// the folder's own plugins' (which replace the global ones of the
     /// same name there), then the global ones.
     fn commands(&mut self, cwd: &Path) -> Vec<ScriptCommand> {
+        let folder = self.folder_runtime(cwd, true);
+        self.merged_commands(folder.as_ref())
+    }
+
+    /// The built-ins and global commands, with those of runtime `folder`.
+    fn merged_commands(&mut self, folder: Option<&RuntimeKey>) -> Vec<ScriptCommand> {
         let mut commands = self.global.commands();
-        let Some(folder) = self.folder_runtime(cwd, true) else {
+        let Some(folder) = folder else {
             return commands;
         };
-        let own: Vec<ScriptCommand> = (self.runtime(&folder))
+        let own: Vec<ScriptCommand> = (self.runtime(folder))
             .map(|s| s.commands())
             .unwrap_or_default()
             .into_iter()
@@ -2050,7 +2135,7 @@ impl Host {
     /// other events, and no longer the ones that loaded it.
     /// Answers plugin managers' `h7.plugins.health` calls, between
     /// entry points.
-    fn answer_health(&mut self) {
+    fn answer_health(&mut self) -> bool {
         let mut ran = false;
         for key in self.keys() {
             if !self.runtime(&key).is_some_and(|s| s.health_asked()) {
@@ -2063,9 +2148,11 @@ impl Host {
             self.fan_out();
             self.forget_dropped();
         }
+        ran
     }
 
-    fn note_lazy(&mut self) {
+    /// Whether a lazy plugin loaded.
+    fn note_lazy(&mut self) -> bool {
         let mut any = self.global.take_activated();
         for runtime in self.folders.values_mut() {
             any |= runtime.scripts.take_activated();
@@ -2073,6 +2160,7 @@ impl Host {
         if any {
             self.listen();
         }
+        any
     }
 
     /// Notes which event kinds some runtime listens for.
@@ -2088,6 +2176,63 @@ impl Host {
         self.wanted.star.store(star, Ordering::Relaxed);
         *self.wanted.kinds.write().unwrap_or_else(|e| e.into_inner()) = kinds;
         self.wanted.known.store(true, Ordering::Relaxed);
+    }
+
+    /// Keeps the last command lists current as plugins reload, load
+    /// lazily or go: a `/claude:` send reads them without asking. They are
+    /// built again once plugin code `ran` (it may add or drop commands);
+    /// a reload or a runtime that goes brings its own up to date. A folder
+    /// with no runtime is looked at again after each reload check
+    /// (`swept`), as a `commands.list` would (it may have been trusted or
+    /// got scripts).
+    fn note_listed(&mut self, ran: bool, swept: bool) {
+        if ran {
+            self.relist(Which::All, swept);
+        } else if swept {
+            self.relist(Which::Unloaded, true);
+        }
+    }
+
+    /// Rebuilds the last command lists `which` says. With `load`, a folder
+    /// not yet looked at gets its runtime if it should have one; without,
+    /// its list waits. The lock is not held while lists are built: a
+    /// runtime may load, and a `/claude:` send must not wait for it.
+    fn relist(&mut self, which: Which, load: bool) {
+        let cwds: Vec<(PathBuf, PathBuf)> = {
+            let listed = self.listed.lock().unwrap_or_else(|e| e.into_inner());
+            (listed.iter())
+                .map(|(cwd, last)| (cwd.clone(), last.folder.clone()))
+                .collect()
+        };
+        let mut lists = Vec::new();
+        for (cwd, folder) in cwds {
+            let skip = match which {
+                Which::All | Which::Of(RuntimeKey::Global) => false,
+                Which::Of(RuntimeKey::Folder(only)) => *only != folder,
+                Which::Unloaded => self.folders.contains_key(&folder),
+            };
+            if skip {
+                continue;
+            }
+            let runtime = if self.folders.contains_key(&folder) {
+                Some(RuntimeKey::Folder(folder))
+            } else if self.bare.contains(&folder) {
+                None
+            } else if load {
+                self.at(Some(&cwd));
+                self.folder_runtime(&cwd, true)
+            } else {
+                continue;
+            };
+            lists.push((cwd, self.merged_commands(runtime.as_ref())));
+        }
+        let mut listed = self.listed.lock().unwrap_or_else(|e| e.into_inner());
+        for (cwd, commands) in lists {
+            // One dropped meanwhile stays dropped.
+            if let Some(last) = listed.get_mut(&cwd) {
+                last.commands = commands;
+            }
+        }
     }
 
     /// Tells the threads' gates whether any approvals hook exists, or was
@@ -2479,7 +2624,8 @@ impl Host {
     /// Runs every runtime's due timers. What they show about no thread
     /// goes to the runtime's threads (every window, for the global one);
     /// what they show inside `h7.with`, to that thread.
-    fn run_timers(&mut self) {
+    /// Whether any ran.
+    fn run_timers(&mut self) -> bool {
         let mut ran = false;
         for key in self.keys() {
             let Some(scripts) = self.runtime(&key) else {
@@ -2498,6 +2644,7 @@ impl Host {
             self.fan_out();
             self.forget_dropped();
         }
+        ran
     }
 
     /// Sends what runtime `key`'s scripts showed about no thread to its
@@ -2665,6 +2812,8 @@ impl Host {
             // before it loaded, and again for what it did as it loaded).
             self.defaults.clear();
             log::write(format!("scripts reloaded ({key:?})"));
+            // A `/claude:` send after the notice reads the new commands.
+            self.relist(Which::Of(&key), false);
             let threads = Host::threads_of(&hub, &key);
             if threads.is_empty() {
                 // Nobody to show it to: what the scripts showed (a question
@@ -2740,16 +2889,27 @@ impl Host {
             return;
         };
         let idle = folder_idle();
+        // Worked out once a sweep: it reads the file system.
+        let busy = hub.session_folders();
         // Never one with an approvals hook, or a lost one: a new runtime
         // whose guard then failed to load would not know it had one.
         let gone: Vec<PathBuf> = (self.folders.iter())
             .filter(|(folder, runtime)| {
                 runtime.used.elapsed() >= idle
-                    && hub.sessions_in_folder(folder).is_empty()
+                    && !busy.contains(*folder)
                     && runtime.scripts.guard_owners().is_empty()
             })
             .map(|(folder, _)| folder.clone())
             .collect();
+        // A list goes with its runtime; one with no runtime when no thread
+        // is in its folder (a bare or untrusted one, or one a window only
+        // looked at). A later `commands.list` notes it again.
+        let mut listed = self.listed.lock().unwrap_or_else(|e| e.into_inner());
+        listed.retain(|_, last| {
+            let folder = &last.folder;
+            !gone.contains(folder) && (self.folders.contains_key(folder) || busy.contains(folder))
+        });
+        drop(listed);
         if gone.is_empty() {
             return;
         }

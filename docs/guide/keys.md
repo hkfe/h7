@@ -39,6 +39,8 @@ On the home screen, Up, Down and Enter open a recent chat.
 
 ## Commands
 
-`/` opens the command menu: H7's own (`/clear`, `/model <name>`, `/mode <mode>`, `/resume`, `/rename <name>`, `/pin`, `/unpin`, `/plugin`, `/help`, `/quit` and `/version`), your plugins', your Claude commands and skills, and the CLI's own, such as `/compact`. Anything H7 does not know goes to Claude as typed. When a plugin's command has the same name as a Claude command (a plugin's `/usage` and Claude Code's), the menu lists both: typed, the name runs the plugin's; pick Claude's row (with Enter, or Tab to add arguments) and it goes to Claude.
+`/` opens the command menu: H7's own (`/clear`, `/model <name>`, `/mode <mode>`, `/resume`, `/rename <name>`, `/pin`, `/unpin`, `/plugin`, `/help`, `/quit` and `/version`), your plugins', your Claude commands and skills, and the CLI's own, such as `/compact`. A name H7 and your plugins do not have goes to Claude. When one of H7's or a plugin's commands has the same name as a Claude command (`/clear`, a plugin's `/usage`), the menu lists Claude's as `/claude:name`: typed, `/usage` runs the plugin's, and `/claude:usage` sends Claude `/usage`. `/claude:name` works for any Claude command, typed or picked, arguments included, unless something is itself named `claude:name` (a skill, say): then that runs, and Claude's row is listed as `/name`, to pick. H7's `/help`, `/quit`, `/version` and `/plugin` stand in for Claude's: `/claude:help` and the like are refused, not sent.
+
+With an older h7-server, which gives no `claude:` names, Claude's row is listed under the plugin's with the same name: pick it (with Enter, or Tab to add arguments) and it goes to Claude.
 
 `/version` shows H7's version, the system and the chat's model, mode and state: paste it into a bug report.

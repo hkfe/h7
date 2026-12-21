@@ -21,6 +21,13 @@ pub const ERRORS_V2: &str = "errors.v2";
 /// Protocol 7: concurrent request lanes. Replies can arrive out of order.
 pub const LANES: &str = "lanes";
 
+/// `claude:` names in `commands.list` for the Claude commands H7's side
+/// shadows (with `sends`), and `session.send` of `/claude:name ...` sent
+/// to Claude as `/name ...`. The `claude:` prefix is read in any case;
+/// the name, and the check for a real `claude:name` command, are matched
+/// as typed.
+pub const COMMANDS_CLAUDE: &str = "commands.claude";
+
 /// Protocol 7: `debug.tap`, `debug.untap` and `debug.state`. Any client
 /// on the pipe may ask for it (the pipe is the user's own); a client of
 /// kind `debug` is read-only besides.
@@ -42,6 +49,7 @@ pub const ALL: &[&str] = &[
     DEBUG,
     UI_FORM,
     OUTPUT_DELTA,
+    COMMANDS_CLAUDE,
 ];
 
 /// A set of capabilities from [`ALL`], one bit each.

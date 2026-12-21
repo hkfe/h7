@@ -29,24 +29,51 @@ export interface Script {
   keys?: Record<string, UiPiece[]>
   /** Commands whose plugin does not answer in time: `command.run` is `busy`. */
   busy?: string[]
+  /** How long `command.run` takes to answer, in ms. */
+  runDelay?: number
+  /** How many `commands.list` requests answer `busy` before one is listed. */
+  busyLists?: number
+  /** Messages whose `session.send` is refused (`bad_request`), as typed. */
+  refuseSend?: string[]
+  /** Capabilities left out, as a server older than them. */
+  without?: string[]
   turns: Turn[]
 }
 
-/** The built-ins `builtin.luau` will have, and the demo script commands. */
+/**
+ * As h7-server lists them: its built-ins (`builtin.luau`'s and `/plugin`),
+ * then the default plugins' commands and the demo script's.
+ */
 export const BUILTINS: Command[] = [
-  { name: "clear", description: "Start a new chat in this folder", source: "h7", runs: true },
-  { name: "model", description: "Switch the model: /model <name>", source: "h7", runs: true },
-  { name: "mode", description: "Switch the permission mode: /mode <default|acceptEdits|plan|auto>", source: "h7", runs: true },
-  { name: "resume", description: "Open another chat", source: "h7", runs: true },
-  { name: "rename", description: "Name this chat in H7: /rename <name>", source: "h7", runs: true },
-  { name: "pin", description: "Pin this chat to the top of the chat list (/unpin to undo)", source: "h7", runs: true },
   { name: "help", description: "Keys and commands", source: "h7", runs: true },
   { name: "quit", description: "Leave H7", source: "h7", runs: true },
+  { name: "version", description: "H7's version and debug details", source: "h7", runs: true },
+  { name: "plugin", description: "Plugins: /plugin search|info|install|update|remove|list|reset-defaults", source: "h7", runs: true },
+  { name: "clear", description: "Start a new chat in this folder", source: "script", detail: "chats", runs: true },
+  { name: "model", description: "Switch the model: /model <name>", source: "script", detail: "models", runs: true },
+  { name: "mode", description: "Switch the permission mode: /mode <default|acceptEdits|plan|auto>", source: "script", detail: "models", runs: true },
+  { name: "resume", description: "Open another chat", source: "script", detail: "chats", runs: true },
+  { name: "rename", description: "Name this chat in H7: /rename <name>", source: "script", detail: "chats", runs: true },
+  { name: "pin", description: "Pin this chat to the top of the chat list (/unpin to undo)", source: "script", detail: "chats", runs: true },
   { name: "hello", description: "Say hello", source: "script", detail: "hello.luau", runs: true },
   { name: "pick", description: "Pick a fruit", source: "script", detail: "demo.luau", runs: true },
   { name: "status", description: "Toggle a footer segment", source: "script", detail: "demo.luau", runs: true },
   { name: "panel", description: "Toggle a panel", source: "script", detail: "demo.luau", runs: true },
 ]
+
+/**
+ * As h7-server's `session.send` for a client with `commands.claude`:
+ * `/claude:name rest` goes to Claude as `/name rest`, unless `claude:name`
+ * is a real command; an H7 built-in's name is refused.
+ */
+export function claudeText(text: string, commands: Command[]): string | { error: string } {
+  const name = /^\/(claude:\S*)/.exec(text)?.[1]
+  if (name === undefined) return text
+  const claude = name.slice("claude:".length)
+  if (claude === "" || commands.some((c) => c.name === name && c.sends === undefined)) return text
+  if (commands.some((c) => c.source === "h7" && c.name === claude)) return { error: `/${name}: H7's /${claude} stands in for Claude's, which is not sent` }
+  return `/${claude}${text.slice(1 + name.length)}`
+}
 
 interface Session {
   info: SessionInfo
@@ -67,7 +94,7 @@ interface Session {
 }
 
 /** The capabilities the mock grants, as h7-server's `caps::ALL`. */
-const CAPS = ["ui.screen", "ui.keys", "ui.list", "images", "lanes", "output.delta"]
+const CAPS = ["ui.screen", "ui.keys", "ui.list", "images", "lanes", "output.delta", "commands.claude"]
 
 interface Connection {
   socket: Socket
@@ -232,7 +259,7 @@ export class MockServer {
       if (spoken >= 7 && !m.declaration) return this.error(c, m.id, "bad_request", "a protocol-7 hello needs a declaration")
       c.helloDone = true
       c.protocol = spoken
-      const caps = spoken >= 7 ? (this.options.caps ?? CAPS).filter((cap) => (m.declaration?.caps ?? []).includes(cap)) : []
+      const caps = spoken >= 7 ? (this.options.caps ?? CAPS).filter((cap) => (m.declaration?.caps ?? []).includes(cap) && !this.script.without?.includes(cap)) : []
       c.caps = caps
       const limits = {
         max_line: 16 << 20, backlog: 4 << 20, max_backlog: 64 << 20,
@@ -309,16 +336,20 @@ export class MockServer {
         for (const x of s.clients) if (x !== c) this.write(x, { type: "event", session_id: m.session_id, seq: s.seq, event: ended })
         return this.tell([], [m.session_id])
       }
-      case "session.send":
+      case "session.send": {
         if (!needSession()) return
+        const text = c.caps?.includes("commands.claude") ? claudeText(m.text, [...BUILTINS, ...(this.script.commands ?? [])]) : m.text
+        if (typeof text !== "string") return this.error(c, m.id, "bad_request", text.error)
+        if (this.script.refuseSend?.includes(m.text)) return this.error(c, m.id, "bad_request", "refused")
         this.ok(c, m.id)
         // As the server does: a message sent during a turn waits for it to end.
         if (session!.info.busy) {
-          session!.queued.push(m.text)
+          session!.queued.push(text)
           this.emit(session!, { kind: "notice", text: "Queued: this message is sent when the current turn ends.", level: "info" })
           return
         }
-        return this.runTurn(session!, m.text)
+        return this.runTurn(session!, text)
+      }
       case "session.approve":
       case "session.answer": {
         if (!needSession()) return
@@ -367,9 +398,18 @@ export class MockServer {
       }
       case "sessions.list":
         return this.ok(c, m.id, { sessions: [...this.sessions.values()].map((s) => s.info) })
-      case "commands.list":
-        return this.ok(c, m.id, { commands: [...BUILTINS, ...(this.script.commands ?? [])] })
+      case "commands.list": {
+        if (this.script.busyLists) {
+          this.script.busyLists--
+          return this.error(c, m.id, "busy", "the plugins did not list their commands in time")
+        }
+        const commands = [...BUILTINS, ...(this.script.commands ?? [])]
+        if (c.caps?.includes("commands.claude")) return this.ok(c, m.id, { commands })
+        // As h7-server without commands.claude: Claude's row keeps its own name and does not run.
+        return this.ok(c, m.id, { commands: commands.map(({ sends, ...row }) => (sends === undefined ? row : { ...row, name: sends, runs: false })) })
+      }
       case "command.run":
+        if (this.script.runDelay) await sleep(this.script.runDelay)
         if (this.script.busy?.includes(m.name)) return this.error(c, m.id, "busy", `/${m.name} got no answer from the plugins in time; try again`)
         return this.ok(c, m.id, { handled: await this.command(c, m.name, m.args, session) })
       case "ui.reply": {
@@ -480,6 +520,12 @@ export class MockServer {
       case "help":
       case "quit":
         action(name)
+        return true
+      case "version":
+        notice("h7 0.1.0-mock")
+        return true
+      case "plugin":
+        notice(args ? `/plugin ${args}: not in the mock` : "no plugins installed")
         return true
       case "model":
       case "mode":

@@ -112,6 +112,148 @@ async fn commands_list_has_the_built_ins_first_then_scripts() {
     );
 }
 
+/// A client that declares `commands.claude`.
+async fn claude_names_client(server: &Server) -> Client {
+    let mut client = Client::connect(&server.endpoint).await;
+    let declaration = json!({"kind":"tui","name":"h7-tui","version":"0.3.0",
+        "platform":{"os":"linux","arch":"x86_64","runtime":"bun"},
+        "caps":["commands.claude"],"instance":"0123456789abcdef"});
+    let hello = client.hello_v7(declaration).await.unwrap();
+    assert_eq!(hello["caps"], json!(["commands.claude"]));
+    client
+}
+
+// #684: a script's /deploy took the name of the project's Claude command,
+// which could not be reached. A client with commands.claude sees it as
+// /claude:deploy; sent, Claude gets /deploy. A client without it sees the
+// list as before.
+#[tokio::test]
+async fn a_claude_command_a_script_shadows_is_listed_and_sent_under_a_claude_name() {
+    let server = Server::start();
+    without_bundled(&server);
+    script(
+        &server,
+        "mine.luau",
+        r#"h7.command("deploy", "Mine", function() end)"#,
+    );
+    let dir = server.folder("repo", "text.jsonl");
+    fs::create_dir_all(dir.join(".claude/commands")).unwrap();
+    fs::write(
+        dir.join(".claude/commands/deploy.md"),
+        "---\ndescription: Deploy it\n---\nDeploy.\n",
+    )
+    .unwrap();
+
+    let mut old = server.client().await;
+    let listed = old
+        .request(json!({"type":"commands.list","cwd":dir}))
+        .await
+        .unwrap();
+    assert!(listed["commands"].as_array().unwrap().contains(&json!(
+        {"name":"deploy","description":"Deploy it","source":"project","runs":false}
+    )));
+
+    let mut client = claude_names_client(&server).await;
+    let listed = client
+        .request(json!({"type":"commands.list","cwd":dir}))
+        .await
+        .unwrap();
+    let commands = listed["commands"].as_array().unwrap();
+    assert!(commands.contains(&json!(
+        {"name":"deploy","description":"Mine","source":"script","detail":"mine.luau","runs":true}
+    )));
+    assert!(commands.contains(&json!(
+        {"name":"claude:deploy","description":"Deploy it","source":"project","runs":true,"sends":"deploy"}
+    )));
+    // No script has the name: the client sends it on.
+    assert!(!run(&mut client, &Value::Null, &dir, "claude:deploy now").await);
+
+    let opened = client
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].clone();
+    // An H7 built-in stands in for Claude's own: nothing to reach.
+    let refused = client
+        .request(json!({"type":"session.send","session_id":id,"text":"/claude:help"}))
+        .await
+        .unwrap_err();
+    assert_eq!(refused["code"], "bad_request");
+    client
+        .request(json!({"type":"session.send","session_id":id,"text":"/claude:deploy now"}))
+        .await
+        .unwrap();
+    client.events_until("turn_ended").await;
+    let log = fs::read_to_string(dir.join("fake-claude.log")).unwrap();
+    assert!(log.contains("/deploy now"), "{log}");
+    assert!(!log.contains("claude:deploy"), "{log}");
+
+    // A client without commands.claude: its text goes as typed.
+    let other = server.folder("other", "text.jsonl");
+    let opened = old
+        .request(json!({"type":"session.open","cwd":other}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].clone();
+    old.request(json!({"type":"session.send","session_id":id,"text":"/claude:deploy now"}))
+        .await
+        .unwrap();
+    old.events_until("turn_ended").await;
+    let log = fs::read_to_string(other.join("fake-claude.log")).unwrap();
+    assert!(log.contains("/claude:deploy now"), "{log}");
+}
+
+// A send reads the folder's last command list: once the script that had
+// /claude:deploy is gone, /claude:deploy goes to Claude as /deploy, not as
+// typed.
+#[tokio::test]
+async fn a_claude_name_follows_the_scripts_as_they_reload() {
+    let server = Server::start();
+    without_bundled(&server);
+    script(
+        &server,
+        "mine.luau",
+        r#"h7.command("claude:deploy", "Mine", function() end)"#,
+    );
+    let dir = server.folder("repo", "text.jsonl");
+    let mut client = claude_names_client(&server).await;
+    let opened = client
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].clone();
+    client
+        .request(json!({"type":"commands.list","cwd":dir,"session_id":id}))
+        .await
+        .unwrap();
+    client
+        .request(json!({"type":"session.send","session_id":id,"text":"/claude:deploy first"}))
+        .await
+        .unwrap();
+    client.events_until("turn_ended").await;
+    let log = fs::read_to_string(dir.join("fake-claude.log")).unwrap();
+    assert!(log.contains("/claude:deploy first"), "{log}");
+
+    // No `commands.list` after this: it would ask the plugins again.
+    fs::remove_file(server.home.join("scripts").join("mine.luau")).unwrap();
+    // The list is current by the time the notice goes out.
+    notices_until(&mut client, |t| t == "scripts reloaded").await;
+    client
+        .request(json!({"type":"session.send","session_id":id,"text":"/claude:deploy again"}))
+        .await
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let log = fs::read_to_string(dir.join("fake-claude.log")).unwrap();
+        if log.contains("deploy again") {
+            assert!(log.contains("\"/deploy again"), "{log}");
+            break;
+        }
+        assert!(Instant::now() < deadline, "never sent: {log}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 #[tokio::test]
 async fn built_ins_ask_the_client_for_ui_actions_and_drive_the_session() {
     let server = Server::start();

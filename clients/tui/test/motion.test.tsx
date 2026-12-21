@@ -30,6 +30,7 @@ function harness(now: () => number) {
     onUi: (h) => {
       toUi = h
     },
+    caps: [],
   }
   const app = new App(server, { cwd: "/work/demo", version: "0.1.0", now })
   const piece = (p: UiPiece) => toUi({ type: "ui", ui_id: `u${++n}`, piece: p })

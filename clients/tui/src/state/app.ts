@@ -17,11 +17,11 @@ import { type ListView, adopt, move as moveList } from "../ui/list"
 import { type FormView, adoptForm, formKey, formPaste } from "../ui/form"
 import { type Tool, running, toolVerb } from "../view/tools"
 import { folds, type Item, markKind, Transcript } from "../view/transcript"
-import { GROUPS, filter, origin, parseCommand, query, toClaude } from "./menu"
+import { GROUPS, filter, origin, parseCommand, query, renamed, toClaude } from "./menu"
 import { Picker, chatPicker } from "./picker"
 import { type ApprovalAnswer, approvalOptions } from "../ui/cards"
 import { type Pager, approvalPage, toolPage } from "../ui/pager"
-import { exactAt, grouped } from "../ui/menu"
+import { exactAt, exactOnly, grouped } from "../ui/menu"
 import { Questions, type Step } from "./questions"
 
 /** A subagent's own event, as `agent_event` carries it. */
@@ -66,6 +66,15 @@ export interface Selection {
   clear(): void
   /** Puts text on the clipboard (OSC 52 and the system's). False if neither took it. */
   copy(text: string): boolean
+}
+
+/**
+ * The same row of the command list, in another list. A row is matched by
+ * what it sends, not its name: shadowing can rename Claude's `/review` to
+ * `/claude:review` from one list to the next.
+ */
+function sameCommand(a: Command, b: Command): boolean {
+  return (a.sends ?? a.name) === (b.sends ?? b.name) && a.source === b.source && a.detail === b.detail
 }
 
 /** What the app needs of the server connection. */
@@ -259,6 +268,8 @@ export class App {
   editing: string | undefined
   /** What the input held before `e` put the approval's input in it; it comes back after. */
   private editDraft: Draft | undefined
+  /** The Claude row picked for that draft (see `pickedForClaude`): it comes back with it. */
+  private editPick: string | undefined
   picker: PickerState | undefined
   /** Plugin pick-lists that came while another was open, oldest first: each opens when the one before it closes. */
   picks: Extract<PickerState, { kind: "pick" }>[] = []
@@ -266,8 +277,10 @@ export class App {
   menuSelected = 0
   /** A card or an approval's input hid the `/` menu when its highlight was placed (see `placeMenu`). */
   private menuHidden = false
-  /** A Claude command picked in the `/` menu over a plugin's of the same name: sent to Claude as typed. */
+  /** From an older server: a Claude command picked in the `/` menu over a plugin's of the same name, sent to Claude as typed. */
   private pickedForClaude: string | undefined
+  /** The command list came from a server with `commands.claude` (see `claudePicks`). */
+  private namedList = false
   /** The text before the cursor when Esc closed the `@` list: it stays closed until that changes. */
   private mentionClosed: string | undefined
   private readonly clipboard: () => Promise<Uint8Array | undefined>
@@ -1557,6 +1570,8 @@ export class App {
       this.turnStarted = undefined
       this.turnTokens = 0
       this.sentAt = undefined
+      // The thread left's commands are not this one's: none until its list comes.
+      this.commands = []
     }
     this.setBusy(session.busy)
     this.worked = undefined
@@ -1740,7 +1755,7 @@ export class App {
     // A recalled message's pick too, kept while its arguments are edited.
     const picked = this.pickedForClaude ?? (this.editing === undefined ? this.composer.recalledPick() : undefined)
     if (picked === undefined) return
-    const at = (this.menu() ?? []).findIndex((entry) => entry.name === picked && toClaude(entry, this.commands))
+    const at = (this.menu() ?? []).findIndex((entry) => entry.name === picked && toClaude(entry, this.commands, this.claudePicks()))
     if (at >= 0) this.menuSelected = at
   }
 
@@ -1835,8 +1850,33 @@ export class App {
     }
   }
 
-  async refreshCommands() {
+  /**
+   * A draft `/name ...` picked as Claude's on an older server: with a newer
+   * server's list, it takes the row's `claude:` name, which the server
+   * sends Claude as `/name`. With no such row the pick stays: it is sent
+   * to Claude as typed.
+   */
+  private renamePick(commands: Command[]) {
+    const picked = this.pickedForClaude
+    if (picked === undefined || this.editing !== undefined) return
+    if (parseCommand(this.composer.text())?.name !== picked) return
+    const row = commands.find((c) => renamed(c) && c.sends === picked)
+    if (!row) return
+    const draft = this.composer.save()
+    const longer = row.name.length - picked.length
+    const text = `/${row.name}${draft.text.slice(1 + picked.length)}`
+    this.composer.restore({ ...draft, text, cursor: draft.cursor > 0 ? draft.cursor + longer : 0 })
+    this.pickedForClaude = undefined
+  }
+
+  /** How long after a `busy` command list it is asked for again, once. */
+  commandsRetryMs = 1000
+
+  async refreshCommands(retry = true): Promise<void> {
     const sessionId = this.session?.session_id
+    // What the list means hangs on the server that gives it, not the one
+    // connected to when a row is picked (none while the link is down).
+    const named = this.server.caps?.includes("commands.claude") ?? false
     try {
       const { commands } = await this.server.request({
         type: "commands.list",
@@ -1845,22 +1885,38 @@ export class App {
       })
       // A reply after a switch lists the chat left's commands.
       if (this.session?.session_id !== sessionId) return
-      // The menu's highlight stays on the command the user moved it to (one
-      // picked for Claude, say); else it starts where typing puts it in
-      // this list (a draft put back was given the thread left's list).
-      const entries = this.menu()
-      const selected = entries ? Math.min(this.menuSelected, entries.length - 1) : -1
-      const moved = entries !== undefined && selected !== this.menuStart()
-      const was = moved ? entries[selected] : undefined
+      // A Claude row picked on an older server stays Claude's on a newer one.
+      if (named && !this.namedList) this.renamePick(commands)
+      // The highlighted row stays highlighted where the new list moves it;
+      // the `@` list's highlight is not the menu's to move. A card in the
+      // way hides the menu, not the highlight it comes back with.
+      const before = this.menuEntries()
+      // None highlighted stays so: a row would put its name in place of what is typed.
+      const none = before !== undefined && this.menuSelected < 0
+      const held = none ? undefined : before?.[Math.min(this.menuSelected, before.length - 1)]
       this.commands = commands
-      const at = was ? (this.menu() ?? []).findIndex((e) => e.name === was.name && e.source === was.source) : -1
-      if (at >= 0) this.menuSelected = at
-      // Only for a `/` query: the `@` list's highlight is the same index.
-      else if (!moved && query(this.composer.text()) !== undefined) this.placeMenu()
+      this.namedList = named
+      const after = this.menuEntries()
+      if (after) {
+        const at = held ? after.findIndex((c) => sameCommand(c, held)) : -1
+        // The row gone, another is highlighted only if it is named exactly
+        // what is typed: Enter would put a longer name in place of it.
+        // With none, Enter sends what is typed.
+        if (at >= 0) this.menuSelected = at
+        else if (!held && !none) this.menuSelected = this.menuStart()
+        else this.menuSelected = exactOnly(after, query(this.composer.text()))
+      } else if (before) this.menuSelected = 0
       // A draft put back before this list came: its pick is found in this one.
       this.highlightPick()
       this.changed()
     } catch (error) {
+      // The plugins were slow (a script running): asked again a moment later,
+      // with no error, unless the thread changed meanwhile.
+      if (retry && (error as { code?: string }).code === "busy") {
+        await new Promise((resolve) => setTimeout(resolve, this.commandsRetryMs))
+        if (this.session?.session_id === sessionId) return this.refreshCommands(false)
+        return
+      }
       // Lost with the connection: the list comes again once it is back.
       if (!this.reconnecting) this.fail("could not list commands", error)
     }
@@ -2278,7 +2334,8 @@ export class App {
       for (const entry of entries) {
         let note = entry.description
         if (entry.detail && origin(entry) !== entry.source) note = `${note} (${entry.detail})`
-        if (toClaude(entry, this.commands)) note = `${note} (pick it in the / menu to run it)`.trimStart()
+        if (toClaude(entry, this.commands, this.claudePicks())) note = `${note} (pick it in the / menu to run it)`.trimStart()
+        else if (renamed(entry)) note = `${note} (sends /${entry.sends})`.trimStart()
         else if (!entry.runs) note = `${note} (shadowed)`.trimStart()
         lines.push([span("  "), span(`${`/${entry.name}`.padEnd(pad)}  `), span(note, { dim: true })])
       }
@@ -2304,6 +2361,11 @@ export class App {
     if (this.editing !== undefined || this.cards.length > 0) return undefined
     // While a thread opens, the list is the thread shown's: Enter or Tab would complete to its commands.
     if (this.opening !== undefined) return undefined
+    return this.menuEntries()
+  }
+
+  /** The `/` menu entries for what is typed, as they show once no card or edit is in the way. */
+  private menuEntries(): Command[] | undefined {
     // A recalled `/command` opens no menu: Up and Down keep going through history.
     if (this.composer.recalling()) return undefined
     const q = query(this.composer.text())
@@ -2496,6 +2558,8 @@ export class App {
       this.lastPut.put = put
     } else this.composer.paste(text)
     this.dropStalePick()
+    // As typed: a command pasted in full is highlighted, not the first.
+    if (!file) this.placeMenu()
     this.highlightPick()
   }
 
@@ -2546,7 +2610,7 @@ export class App {
 
   /** Keys of the open `@` list. False when the key is not the list's. */
   private mentionKey(key: Key, files: string[]): boolean {
-    const selected = Math.min(this.menuSelected, files.length - 1)
+    const selected = Math.max(0, Math.min(this.menuSelected, files.length - 1))
     if (key.name === "up") this.menuSelected = Math.max(0, selected - 1)
     else if (key.name === "down") this.menuSelected = Math.min(files.length - 1, selected + 1)
     else if (key.name === "tab" || (key.name === "enter" && !key.shift && !key.alt)) {
@@ -2682,7 +2746,11 @@ export class App {
     // An approval's input being edited is not the draft the pick goes with.
     if (this.editing !== undefined) return
     const picked = this.pickedForClaude
-    if (picked !== undefined && this.composer.command() !== picked) this.pickedForClaude = undefined
+    if (picked !== undefined && this.composer.command() !== picked) {
+      this.pickedForClaude = undefined
+      // The highlight goes where typing puts it, not on the row the pick held.
+      if (this.menu()) this.menuSelected = this.menuStart()
+    }
   }
 
   /** A key in a settings form: it edits the form here; a save, a reset or a close goes to the server. */
@@ -2912,6 +2980,7 @@ export class App {
     } else if (key.name === "delete") {
       this.composer.delete()
       this.typed()
+      this.menuSelected = this.menuStart()
     }
     else if (key.name === "left") this.composer.left()
     else if (key.name === "right") this.composer.right()
@@ -2931,15 +3000,43 @@ export class App {
     this.menuSelected = this.menuStart()
   }
 
-  /** Where the `/` menu's highlight starts for what is typed: a command typed in full, else the first. */
-  private menuStart(): number {
-    return exactAt(this.menu(), query(this.composer.text()))
+  /**
+   * True when the command list came from a server that gives no
+   * `claude:` names (one older than `commands.claude`): a Claude command
+   * a plugin's shadows is then reached by picking its row, which is sent
+   * to Claude as typed.
+   */
+  claudePicks(): boolean {
+    return !this.namedList
+  }
+
+  /**
+   * Where the `/` menu's highlight starts for what is typed: the Claude
+   * row picked (a message back after a failed send), else a command typed
+   * in full, else the first; with `exact` or a full `claude:` name,
+   * none rather than the first.
+   */
+  private menuStart(exact = false): number {
+    const entries = this.menuEntries()
+    // A recalled message's pick too, kept while its arguments are edited.
+    const picked = this.pickedForClaude ?? (this.editing === undefined ? this.composer.recalledPick() : undefined)
+    const isPicked = (c: Command) => c.name === picked && toClaude(c, this.commands, this.claudePicks())
+    const at = picked === undefined || !entries ? -1 : entries.findIndex(isPicked)
+    if (at >= 0) return at
+    const typed = query(this.composer.text())
+    // `/claude:review` typed for a Claude command the list shows as
+    // `/review` (no plugin shadows it), or one the CLI has not reported
+    // yet, has no row of its own: it is sent as typed, not as a longer row
+    // (`/claude:review-all`). Down highlights one.
+    const alias = typed !== undefined && /^claude:./i.test(typed)
+    return (exact || alias) && entries ? exactOnly(entries, typed) : exactAt(entries, typed)
   }
 
   /** Keys of the open `/` menu. False when the key is not the menu's. */
   private menuKey(key: Key, entries: Command[]): boolean {
     const selected = Math.min(this.menuSelected, entries.length - 1)
-    const entry = entries[selected]!
+    // No row highlighted (see `refreshCommands`): Tab completes the first.
+    const entry = entries[selected] ?? (key.name === "tab" ? entries[0] : undefined)
     // Moving the highlight undoes a pick: Enter or Tab picks again.
     if (key.name === "up" || key.name === "down") {
       this.pickedForClaude = undefined
@@ -2947,16 +3044,35 @@ export class App {
     }
     if (key.name === "up") this.menuSelected = Math.max(0, selected - 1)
     else if (key.name === "down") this.menuSelected = Math.min(entries.length - 1, selected + 1)
-    else if (key.name === "tab") {
-      this.pickedForClaude = toClaude(entry, this.commands) ? entry.name : undefined
-      this.composer.set(`/${entry.name} `)
-    } else if (key.name === "enter" && !key.shift && !key.alt) {
-      this.pickedForClaude = toClaude(entry, this.commands) ? entry.name : undefined
-      this.composer.set(`/${entry.name}`)
-      this.submit()
-    } else if (key.name === "escape") this.composer.clear()
-    else return false
+    else if (key.name !== "tab" && (key.name !== "enter" || key.shift || key.alt)) {
+      if (key.name === "escape") this.composer.clear()
+      else return false
+    }
+    // No row highlighted: Enter sends what is typed.
+    else if (!entry) return key.name === "tab"
+    // An older server's Claude row under a plugin's: picked, it goes to Claude as typed.
+    else if (toClaude(entry, this.commands, this.claudePicks())) {
+      this.pickedForClaude = entry.name
+      this.pick(entry, key.name === "tab")
+    }
+    // A shadowed row would run the command that shadows it: it is not picked.
+    else if (!entry.runs) this.showToast(`This /${entry.name} is shadowed: another command of that name runs`)
+    else {
+      this.pickedForClaude = undefined
+      this.pick(entry, key.name === "tab")
+    }
     return true
+  }
+
+  /**
+   * Puts a row's name in the input: with Tab, to add to; with Enter, sent.
+   * Not sent (the link is down), the highlight is the row named exactly
+   * that, or none: the old index may now be a longer name's.
+   */
+  private pick(entry: Command, tab: boolean) {
+    this.composer.set(tab ? `/${entry.name} ` : `/${entry.name}`)
+    this.menuSelected = this.menuStart(true)
+    if (!tab) this.submit()
   }
 
   /**
@@ -3033,6 +3149,8 @@ export class App {
       if (this.session?.busy && card.agentId === undefined) this.interrupt()
     } else {
       this.editDraft = this.composer.save()
+      this.editPick = this.pickedForClaude
+      this.pickedForClaude = undefined
       this.composer.set(JSON.stringify(card.input ?? {}, null, 2))
       this.editing = card.requestId
     }
@@ -3044,7 +3162,12 @@ export class App {
     this.editing = undefined
     if (this.editDraft) this.composer.restore(this.editDraft, true)
     else this.composer.clear()
+    this.pickedForClaude = this.editDraft ? this.editPick : undefined
     this.editDraft = undefined
+    this.editPick = undefined
+    // Back in the input, a `/` draft's menu highlights its Claude pick,
+    // not the first row: Enter sends it to Claude as before.
+    this.menuSelected = this.menuStart()
   }
 
   private approve(
@@ -3367,6 +3490,9 @@ export class App {
       .catch((error) => this.failed("could not interrupt", error, session.session_id))
   }
 
+  /** The last send on its way to the server, if any: the next waits for it. */
+  private dispatching: Promise<void> | undefined
+
   private submit() {
     if (this.composer.text().trim().length === 0) return
     // The draft stays until the thread is open again.
@@ -3416,14 +3542,25 @@ export class App {
     }
     if (!session) return
     const parsed = parseCommand(text)
-    // Picked in the menu over a plugin's command of the same name: straight to Claude.
     const picked = this.pickedForClaude
-    const command = parsed?.name === picked ? undefined : parsed
+    // Straight to Claude, in the order sent: a row the server gave a
+    // `claude:` name (it sends Claude `/name`), or an older server's
+    // Claude row picked over a plugin's. Another `/claude:name` asks
+    // `command.run` first, which leaves it to the server's send.
+    const toSend = parsed?.name === picked || this.commands.some((c) => c.name === parsed?.name && renamed(c))
+    const command = toSend ? undefined : parsed
     this.pickedForClaude = undefined
     // The working line shows at once, before the server says the turn started.
     if (!command && !session.busy) this.sentAt = this.now()
+    // Sends go out in the order typed: one waits until the one before it
+    // has gone to the server or been handled, past its `command.run`.
+    const before = this.dispatching
+    let done!: () => void
+    const mine = new Promise<void>((resolve) => (done = resolve))
+    this.dispatching = mine
     void (async () => {
       try {
+        if (before) await before
         if (command) {
           const { handled } = await this.server.request({
             type: "command.run",
@@ -3437,12 +3574,14 @@ export class App {
           this.changed()
         }
         const attachments = images.map((image) => ({ kind: "image" as const, ...image }))
-        await this.server.request({
+        const sent = this.server.request({
           type: "session.send",
           session_id: session.session_id,
           text,
           ...(attachments.length > 0 ? { attachments } : {}),
         })
+        done()
+        await sent
       } catch (error) {
         // Not sent (a thread that is gone, a dropped connection): the
         // message, images too, goes back to its thread's input, or if that
@@ -3450,6 +3589,9 @@ export class App {
         const gone = await this.failed(`could not send to ${label(session)}`, error, session.session_id)
         this.unsent(session, draft, gone, picked)
         this.changed()
+      } finally {
+        done()
+        if (this.dispatching === mine) this.dispatching = undefined
       }
     })()
   }

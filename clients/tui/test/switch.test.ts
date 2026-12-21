@@ -142,6 +142,7 @@ function held(now = () => 1_000_000) {
     }) as Server["request"],
     onEvent: (h) => void (toEvent = h),
     onUi: (h) => void (toUi = h),
+    caps: [],
   }
   const app = new App(server, { cwd: "/w", version: "0.1.0", now, clipboard: async () => undefined })
   const info = (id: string, change: Partial<SessionInfo> = {}): SessionInfo => ({ session_id: id, rev: 1, title: "", pinned: false, cwd: "/w", mode: "default", busy: true, waiting: false, attached_clients: 1, chat_id: `c-${id}`, ...change })

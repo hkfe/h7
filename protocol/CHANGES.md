@@ -102,6 +102,26 @@ client declares (`protocol/rust/src/caps.rs`).
   itself, and the client message `ui.form.reply` (`ui_id`, `rev`, `op`:
   `save` with the changed `values`, `reset` of one field, or `cancel`). A
   client without it, protocol 6 included, never gets a form.
+- Capability `commands.claude`: when a plugin's command shadows a
+  Claude command, `commands.list` lists Claude's as `claude:<name>`, with
+  `sends` (the name Claude gets) on the row. When `claude:<name>` is a
+  real command's, Claude's row keeps `<name>`, `runs: false`, with
+  `sends` the same name: picked, the client sends it as typed (a
+  `session.send` of `/<name>`, no `command.run`). `session.send` of
+  `/claude:<name> ...` goes to Claude as `/<name> ...`, resolved when it
+  is sent, unless `claude:<name>` is a real command (a skill of that
+  name). The `claude:` prefix is read in any case (`/Claude:<name>`);
+  the name, and the check for a real `claude:<name>` command, are matched
+  as typed. Any name but a built-in's is sent, with a row or not
+  (`/claude:clear` under a script's `/clear` sends `/clear`). A Claude
+  plugin named `claude` is known only once the CLI reports its commands:
+  before that, its `/claude:<name>` goes to Claude as `/<name>`. An H7
+  built-in's name (`/claude:help`) gets no row and its send is refused
+  (`bad_request`): the built-in stands in for Claude's. When the plugins
+  do not list their commands in time, a `/claude:` send and
+  `commands.list` use the folder's last list (kept current as scripts
+  reload), and are `busy` only when there is none. A client without it
+  gets the list as before and its text as typed.
 - Start-up warnings go only to a window (`tui`, `web`, `desktop`,
   `mobile`, or a protocol-6 client), not to `qa`, `debug` or `cli`.
 - Capability `output.delta`: each `tool_output` event is what the tool

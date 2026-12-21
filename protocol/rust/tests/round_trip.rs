@@ -1151,10 +1151,25 @@ fn shapes_and_results() {
                 source: Source::Script,
                 detail: Some("hello.luau".into()),
                 runs: true,
+                sends: None,
             }],
         },
         json!({"commands":[{"name":"hello","description":"d","source":"script",
                "detail":"hello.luau","runs":true}]}),
+    );
+    check(
+        CommandsListResult {
+            commands: vec![Command {
+                name: "claude:usage".into(),
+                description: "d".into(),
+                source: Source::Claude,
+                detail: None,
+                runs: true,
+                sends: Some("usage".into()),
+            }],
+        },
+        json!({"commands":[{"name":"claude:usage","description":"d","source":"claude",
+               "runs":true,"sends":"usage"}]}),
     );
     for (source, name) in [
         (Source::H7, "h7"),

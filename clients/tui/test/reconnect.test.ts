@@ -3,7 +3,7 @@
 
 import { expect, test } from "bun:test"
 
-import { MockServer } from "../mock/server"
+import { MockServer, type Script } from "../mock/server"
 import { Client } from "../src/connection/client"
 import { Link } from "../src/connection/link"
 import { App } from "../src/state/app"
@@ -11,11 +11,11 @@ import { statusLine } from "../src/ui/chrome"
 import { plain } from "../src/view/text"
 import { demo, freshAddress, hasReply, hasText, press, type, waitFor } from "./helpers"
 
-async function linked(options: { windowMs?: number } = {}) {
+async function linked(options: { windowMs?: number } = {}, script: Script = demo) {
   // A restarted server listens on a new pipe: Windows may hold the old
   // name a moment. The window finds it there, as it would the old one.
   let address = freshAddress()
-  let server = new MockServer(demo)
+  let server = new MockServer(script)
   await server.listen(address)
   const connect = () => Client.connect(address)
   const link = new Link(await connect(), { connect, ...options })
@@ -39,7 +39,7 @@ async function linked(options: { windowMs?: number } = {}) {
     /** A new server on the same address, with nothing of the old one's sessions; `caps`: what it grants. */
     restart: async (options: { caps?: string[] } = {}) => {
       await server.close()
-      server = new MockServer(demo, options)
+      server = new MockServer(script, options)
       const next = freshAddress()
       await server.listen(next)
       address = next
@@ -371,6 +371,36 @@ test("tool output is joined mid-line through the link only while the server gran
     for (const text of ["working", "working 50%"]) w.server().play(again, { kind: "tool_output", id: "t2", text })
     await waitFor(() => live("t2")?.length === 2, "the whole lines")
     expect(live("t2")).toEqual(["working", "working 50%"])
+  } finally {
+    await w.close()
+  }
+})
+
+// The window's Link said nothing of the caps, so the app took every server
+// for one older than commands.claude: a shadowed row went to Claude.
+test("over a link the app knows the server names Claude's commands, before and after a reconnect", async () => {
+  const script = { ...demo, commands: [{ name: "pick", description: "A project's pick", source: "project" as const, runs: false }] }
+  const w = await linked({}, script)
+  try {
+    await w.app.open()
+    const shadowed = async () => {
+      await waitFor(() => w.app.commands.some((c) => c.name === "pick"), "the commands")
+      expect(w.link.caps).toContain("commands.claude")
+      expect(w.app.claudePicks()).toBe(false)
+      type(w.app, "/pick")
+      press(w.app, "down")
+      expect(w.app.menu()![w.app.menuSelected]!.source).toBe("project")
+      press(w.app, "enter")
+      expect(w.app.toastText()).toContain("shadowed")
+      w.app.composer.clear()
+      await Bun.sleep(20)
+      expect(w.server().received.filter((m) => m.type === "session.send")).toEqual([])
+    }
+    await shadowed()
+    await w.restart()
+    await waitFor(() => w.lost() === 1, "the drop")
+    await waitFor(() => !w.app.reconnecting, "the reconnect")
+    await shadowed()
   } finally {
     await w.close()
   }

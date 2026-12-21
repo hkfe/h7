@@ -1711,7 +1711,7 @@ test("the rest of a paste into a chat closed during it joins the draft kept for 
 
 test("a bare / command put back and sent again from the menu is in recall once", async () => {
   const { app, sends, advance, commandsFor, hold } = fake()
-  commandsFor.s1 = [{ name: "status", description: "", source: "user", runs: false }]
+  commandsFor.s1 = [{ name: "status", description: "", source: "user", runs: true }]
   hold.unhandled = true
   await app.openSession("s1")
   await waitFor(() => app.commands.length === 1, "the commands")
