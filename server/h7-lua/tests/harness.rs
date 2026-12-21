@@ -850,6 +850,90 @@ end)
 }
 
 #[test]
+fn a_store_without_a_version_checks_the_v0_step_against_the_schema() {
+    let dir = plugin(
+        "storage = \"^2.0\"",
+        r#"
+local Storage = h7:GetService("Storage")
+Storage:Migrate("plain", 0, function(old) return { n = "x" } end)
+"#,
+        r#"
+it("refuses a v0 import the schema does not allow", function()
+    local h = H7Test.new()
+    h:SetStore("plain", 0, { a = { count = 1 } })
+    h:Start()
+    expect(#h.Problems):toBe(1)
+    expect(h.Problems[1]):toContain("h7/store_migration")
+    expect(h.Problems[1]):toContain("value.n should be a number")
+end)
+"#,
+    );
+    append_manifest(
+        dir.path(),
+        "[storage.stores.plain]\nscope = \"global\"\nschema = { n = \"number\" }\n",
+    );
+    all_pass(&run(dir.path()));
+}
+
+#[test]
+fn a_missing_migration_step_turns_the_store_off() {
+    let dir = plugin(
+        "storage = \"^2.0\"\nlog = \"^2.0\"",
+        r#"
+local Storage = h7:GetService("Storage")
+local Log = h7:GetService("Log")
+Storage:Migrate("gap", 1, function(old) return { mid = old.count } end)
+local ok, err = Storage:GetStore("gap"):Set("c", { n = 1 })
+Log:Info(tostring(ok) .. " " .. err.code)
+"#,
+        r#"
+it("names the missing version", function()
+    local h = H7Test.new()
+    h:SetStore("gap", 1, { a = { count = 4 } })
+    h:Start()
+    expect(h.Logs):toEqual({ "info: false h7/store_off" })
+    expect(#h.Problems):toBe(1)
+    expect(h.Problems[1]):toContain("h7/store_migration")
+    expect(h.Problems[1]):toContain("from version 2")
+end)
+"#,
+    );
+    append_manifest(
+        dir.path(),
+        "[storage.stores.gap]\nscope = \"global\"\nversion = 3\nschema = { n = \"number\" }\n",
+    );
+    all_pass(&run(dir.path()));
+}
+
+#[test]
+fn an_old_store_with_no_migrate_steps_is_not_served_as_current() {
+    let dir = plugin(
+        "storage = \"^2.0\"\nlog = \"^2.0\"",
+        r#"
+local Storage = h7:GetService("Storage")
+local Log = h7:GetService("Log")
+Log:Info(tostring(Storage:GetStore("old"):Get("a")))
+"#,
+        r#"
+it("turns the store off", function()
+    local h = H7Test.new()
+    h:SetStore("old", 1, { a = { count = 4 } })
+    h:Start()
+    expect(h.Logs):toEqual({ "info: nil" })
+    expect(#h.Problems):toBe(1)
+    expect(h.Problems[1]):toContain("store old has no Migrate step from version 1")
+    expect(h:Store("old")):toEqual({ a = { count = 4 } })
+end)
+"#,
+    );
+    append_manifest(
+        dir.path(),
+        "[storage.stores.old]\nscope = \"global\"\nversion = 2\nschema = { n = \"number\" }\n",
+    );
+    all_pass(&run(dir.path()));
+}
+
+#[test]
 fn snapshot_names_are_lowercase() {
     let dir = plugin(
         "tasks = \"^2.0\"",

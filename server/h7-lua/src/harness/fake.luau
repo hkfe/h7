@@ -882,7 +882,7 @@ local function newInstance(h)
 			local nested = not decl.record and (decl.scope == "folder" or decl.scope == "thread")
 			-- Only the last step must reach the current schema. Earlier
 			-- steps produce the shape of their own version.
-			local last = from + 1 == decl.version
+			local last = from + 1 == (decl.version or 1)
 			local function one(old, where: string)
 				local new = fn(copy(old))
 				local problem = if new == nil or not last then nil else schemaProblem(decl.schema, new, where)
@@ -920,15 +920,27 @@ local function newInstance(h)
 			return true
 		end
 
-		-- Bring a store up to date with the steps recorded so far.
+		-- Bring a store up to the declared version. A missing step turns
+		-- the store off rather than serve old data as current.
 		local function upgrade(name)
-			local steps = inst.migrations[name]
-			if not steps then
-				return
-			end
+			local steps = inst.migrations[name] or {}
 			local store = h:_store(name)
-			while not store.off and steps[store.version] do
-				if not step(name, store.version, steps[store.version]) then
+			local current = storeDecl(name).version or 1
+			while not store.off and store.version < current do
+				local fn = steps[store.version]
+				if not fn then
+					store.off = true
+					table.insert(
+						h.Problems,
+						"h7/store_migration: store "
+							.. name
+							.. " has no Migrate step from version "
+							.. store.version
+							.. ", so it is off"
+					)
+					return
+				end
+				if not step(name, store.version, fn) then
 					return
 				end
 			end
