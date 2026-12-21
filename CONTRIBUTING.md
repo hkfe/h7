@@ -136,15 +136,12 @@ and each `plugin.toml`. `site/docs.js` adds search (`/`, over
 index, `?` the keys). The link check also checks `#anchors` under
 `/docs`. The output, `site/docs/`, is not committed.
 
-Vercel serves the site from `master` only. The Vercel project has no Git
-connection: `.github/workflows/site-deploy.yml` builds and deploys it to
-production on each push to `master` that touches the site, or by hand
-(*Actions, Site deploy, Run workflow*). It runs in the `site` environment,
-which only `master` may use and which holds three secrets:
-`VERCEL_TOKEN` (a Vercel token for the team), `VERCEL_ORG_ID` and
-`VERCEL_PROJECT_ID` (from `vercel link`, in `.vercel/project.json`). The
-job fails at once if one is missing. Pull requests only build the site
-(`site.yml`); nothing deploys before the merge.
+Vercel deploys h7.adam.lol from `master` through its Git integration:
+each push to `master` builds and goes to production. Other branches are
+skipped by the project's ignored-build-step setting, so there are no
+preview deployments. `vercel.json` holds the build (`buildCommand`,
+`outputDirectory`) and the headers. Pull requests only build and check
+the site (`site.yml`).
 
 ## Tests
 
