@@ -187,6 +187,9 @@ fn detached<T>(value: T) -> watch::Receiver<T> {
 #[derive(Default)]
 struct Inner {
     threads: HashMap<String, Thread>,
+    /// Threads that closed, so a late change does not bring one back.
+    /// `opened` clears a thread from it. One id per closed thread.
+    closed: HashSet<String>,
     /// Threads a plugin started whose first turn has not ended.
     started: HashMap<String, PluginId>,
     /// Listening plugins and their signals.
@@ -363,6 +366,7 @@ impl AgentsHost {
             let mut inner = self.lock();
             inner.started.remove(&id);
             inner.threads.remove(&id);
+            inner.closed.insert(id.clone());
             if let Some(queue) = inner.queues.get_mut(&caller.id()) {
                 queue.retain(|f| !matches!(f, Fired::BackgroundEnded(s, _) if *s == id));
             }
@@ -401,14 +405,20 @@ impl AgentsHost {
     /// H7 opened thread `session` (the hub's seam): `For` and `Watch` of it
     /// fill from now on. Threads H7 does not know store nothing.
     pub fn opened(&self, session: &str) {
-        (self.lock().threads)
+        let mut inner = self.lock();
+        inner.closed.remove(session);
+        (inner.threads)
             .entry(session.to_string())
             .or_insert_with(Thread::new);
     }
 
     /// What thread `session`'s tracker changed (the hub's delivery seam).
+    /// A thread that closed takes no more changes until it opens again.
     pub fn changed(&self, session: &str, changes: &[Change]) {
         let mut inner = self.lock();
+        if inner.closed.contains(session) {
+            return;
+        }
         let mut fired = Vec::new();
         for change in changes {
             let Change::Agent(agent) = change else {
@@ -477,7 +487,9 @@ impl AgentsHost {
                 ..TurnResult::default()
             },
         );
-        self.lock().threads.remove(session);
+        let mut inner = self.lock();
+        inner.threads.remove(session);
+        inner.closed.insert(session.to_string());
     }
 }
 

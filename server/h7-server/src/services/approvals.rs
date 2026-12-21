@@ -196,6 +196,10 @@ struct Inner {
     hooks: Vec<Hook>,
     /// Plugins whose narrower was lost to faults.
     lost: Vec<PluginId>,
+    /// Plugins that set a narrower and did not release it: an unload
+    /// keeps them here, so a fault reported after the unload still loses
+    /// the narrower.
+    armed: Vec<PluginId>,
     generation: u64,
     queues: HashMap<PluginId, VecDeque<Fired>>,
 }
@@ -261,6 +265,11 @@ impl ApprovalsHost {
             Some(old) => *old = hook,
             None => inner.hooks.push(hook),
         }
+        // A narrower set again replaces the one lost.
+        inner.lost.retain(|p| *p != plugin);
+        if !inner.armed.contains(&plugin) {
+            inner.armed.push(plugin.clone());
+        }
         Ok(NarrowHandle { plugin, generation })
     }
 
@@ -268,16 +277,22 @@ impl ApprovalsHost {
     /// later `Narrow` replaced it.
     pub fn release(&self, handle: &NarrowHandle) {
         let mut inner = self.lock();
+        let before = inner.hooks.len();
         (inner.hooks).retain(|h| !(h.plugin == handle.plugin && h.generation == handle.generation));
+        if inner.hooks.len() < before {
+            inner.armed.retain(|p| *p != handle.plugin);
+        }
     }
 
     /// The plugin was turned off for faults. If it had a narrower, every
-    /// request asks until [`ApprovalsHost::forget`].
+    /// request asks until [`ApprovalsHost::forget`] or a new `Narrow`.
+    /// The same whether it is called before or after [`ApprovalsHost::unload`].
     pub fn faulted(&self, plugin: &PluginId) {
         let mut inner = self.lock();
-        let before = inner.hooks.len();
         inner.hooks.retain(|h| h.plugin != *plugin);
-        if inner.hooks.len() < before && !inner.lost.contains(plugin) {
+        let had = inner.armed.contains(plugin);
+        inner.armed.retain(|p| p != plugin);
+        if had && !inner.lost.contains(plugin) {
             inner.lost.push(plugin.clone());
         }
     }
@@ -285,7 +300,9 @@ impl ApprovalsHost {
     /// The user fixed, disabled or removed the plugin: its lost narrower
     /// no longer holds requests to Ask.
     pub fn forget(&self, plugin: &PluginId) {
-        self.lock().lost.retain(|p| p != plugin);
+        let mut inner = self.lock();
+        inner.lost.retain(|p| p != plugin);
+        inner.armed.retain(|p| p != plugin);
     }
 
     /// The plugin unloaded: its narrower and its signals go.

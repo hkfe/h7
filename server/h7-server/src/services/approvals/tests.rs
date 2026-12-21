@@ -236,6 +236,49 @@ fn a_narrower_lost_to_faults_asks_until_forgotten() {
 }
 
 #[test]
+fn a_fault_after_unload_still_loses_the_narrower() {
+    let host = with(&[("guard", answering(verdict("deny")))]);
+    let id = Caller::new("guard").id();
+    host.unload(&Caller::new("guard"));
+    host.faulted(&id);
+    assert!(host.active());
+    assert_eq!(host.verdicts(&request(), WAIT).lost, ["guard"]);
+    assert!(is_ask(&final_of(&host)));
+}
+
+#[test]
+fn a_fault_before_unload_loses_the_narrower_too() {
+    let host = with(&[("guard", answering(verdict("deny")))]);
+    let id = Caller::new("guard").id();
+    host.faulted(&id);
+    host.unload(&Caller::new("guard"));
+    assert_eq!(host.verdicts(&request(), WAIT).lost, ["guard"]);
+    assert!(is_ask(&final_of(&host)));
+}
+
+#[test]
+fn a_released_narrower_is_not_lost_by_a_later_fault() {
+    let host = ApprovalsHost::default();
+    let caller = Caller::new("guard");
+    let handle = host
+        .narrow(&caller, NARROW, answering(verdict("deny")))
+        .unwrap();
+    host.release(&handle);
+    host.faulted(&caller.id());
+    assert!(!host.active());
+}
+
+#[test]
+fn narrowing_again_clears_a_lost_narrower() {
+    let host = with(&[("guard", answering(None))]);
+    let caller = Caller::new("guard");
+    host.faulted(&caller.id());
+    host.narrow(&caller, NARROW, answering(None)).unwrap();
+    assert!(host.verdicts(&request(), WAIT).lost.is_empty());
+    assert_eq!(final_of(&host), allowed());
+}
+
+#[test]
 fn the_offer_only_narrows() {
     let offer = |list: &[&str]| {
         answering(Some(Verdict {

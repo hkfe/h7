@@ -483,6 +483,22 @@ fn a_closed_thread_keeps_old_values_and_starts_new_ones_empty() {
 }
 
 #[test]
+fn a_change_after_close_leaves_no_thread() {
+    let (host, _) = host();
+    let p = Caller::new("agents");
+    host.listen(&p, &["read"]).unwrap();
+    host.opened("s1");
+    host.closed("s1");
+    host.changed("s1", &[Change::Agent(agent("t1", 1, AgentState::Running))]);
+    assert!(!host.lock().threads.contains_key("s1"));
+    assert!(host.take(&p).is_empty());
+    // Opened again, it takes changes again.
+    host.opened("s1");
+    host.changed("s1", &[Change::Agent(agent("t1", 1, AgentState::Running))]);
+    assert_eq!(host.for_(&p, READ, "s1").unwrap().borrow().len(), 1);
+}
+
+#[test]
 fn state_names_are_the_apis_ones() {
     assert_eq!(state_name(AgentState::Running), "running");
     assert_eq!(state_name(AgentState::Waiting), "waiting");
