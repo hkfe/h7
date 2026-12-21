@@ -512,3 +512,36 @@ async fn a_missing_codex_program_is_a_named_cli_failure_not_a_missing_session() 
         .unwrap();
     assert_eq!(listed["sessions"].as_array().unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn a_missing_claude_program_stays_an_unprefixed_claude_failure() {
+    // Claude is the default backend: its errors keep their old wording.
+    let mut server = Server::start();
+    let config = server.home.join("config.toml");
+    let before = fs::read_to_string(&config).unwrap();
+    let missing = server
+        .temp
+        .path()
+        .join("missing-claude")
+        .to_string_lossy()
+        .replace('\\', "\\\\");
+    let rest = before.lines().skip(1).collect::<Vec<_>>().join("\n");
+    fs::write(&config, format!("claude = \"{missing}\"\n{rest}\n")).unwrap();
+    let dir = server.folder("claude-missing", "text.jsonl");
+    server.restart();
+    let mut client = server.client().await;
+    let opened = open(&mut client, &dir).await;
+    let id = opened["session"]["session_id"].clone();
+    let error = client
+        .request(json!({"type":"session.send", "session_id":id, "text":"hi"}))
+        .await
+        .unwrap_err();
+    assert_eq!(error["code"], "claude_failed", "{error}");
+    let message = error["message"].as_str().unwrap();
+    assert!(message.starts_with("could not start "), "{error}");
+    let listed = client
+        .request(json!({"type":"sessions.list"}))
+        .await
+        .unwrap();
+    assert_eq!(listed["sessions"].as_array().unwrap().len(), 1);
+}
