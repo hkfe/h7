@@ -6,8 +6,9 @@
 
 import { expect, test } from "bun:test"
 
-import type { ViewNode, ViewSurface } from "../src/protocol"
-import { GUARD_MS } from "../src/state/app"
+import type { UiPiece, ViewNode, ViewSurface } from "../src/protocol"
+import { CHORD_MS, GUARD_MS } from "../src/state/app"
+import { Questions } from "../src/state/questions"
 import { frameText, screen } from "../src/ui/screen"
 import { Views } from "../src/view/store"
 import { type World, press, type, waitFor, world } from "./helpers"
@@ -26,6 +27,10 @@ function mount(w: World, view: string, surface: ViewSurface, tree: ViewNode, rev
 const SPLIT = (side: string, more: Partial<Extract<ViewSurface, { kind: "split" }>> = {}): ViewSurface => ({ kind: "split", side, ...more })
 const FLOAT = (more: Partial<Extract<ViewSurface, { kind: "float" }>> = {}): ViewSurface => ({ kind: "float", focus: true, ...more })
 const SCREEN = (title?: string): ViewSurface => ({ kind: "screen", ...(title ? { title } : {}) })
+
+/** A script's popup, drawn as the server sends it. */
+const POPUP: UiPiece = { kind: "popup", key: "tasks", title: "tasks", lines: [[{ text: "POPUPROW" }]], width: 30 }
+const draw = (w: World, piece: UiPiece) => (w.app as unknown as { ui(m: { type: "ui"; piece: UiPiece }): void }).ui({ type: "ui", piece })
 
 const rowsOf = (w: World, columns = 80, rows = 30) => frameText(screen(w.app, columns, rows))
 const events = (w: World) => w.server.received.filter((m) => m.type === "view.event")
@@ -231,8 +236,92 @@ test("a screen takes the whole window; Esc pops it and the one under it shows", 
   }
 })
 
-// The invariant (design §9.5): whatever a plugin opens, an approval card
-// shows whole, in its own rows, and takes the keys.
+test("ctrl+w q is one chord: a key taken by a popup in between ends it, and so does a second's wait", async () => {
+  const w = await world()
+  try {
+    mount(w, "files/tree#w1", SPLIT("left", { size: 24, title: "files" }), text("files"))
+    mount(w, "git/status#w1", SPLIT("right", { size: 24, title: "git" }), text("clean"))
+    await waitFor(() => w.app.views.size === 2, "the mounts")
+    // A popup takes the key after ctrl+w: a later q is no chord.
+    press(w.app, ctrl("w"))
+    expect(w.app.surfaceFocus()).toBe("files/tree#w1")
+    draw(w, POPUP)
+    expect(w.app.popupOnTop()).toBe("tasks")
+    press(w.app, "down")
+    draw(w, { kind: "close", key: "tasks" })
+    expect(w.app.popupOnTop()).toBeUndefined()
+    press(w.app, "escape")
+    type(w.app, "q")
+    expect(w.app.views.splits()).toHaveLength(2)
+    // Too late: q a second after ctrl+w is a plain q.
+    w.app.composer.set("")
+    press(w.app, ctrl("w"))
+    press(w.app, ctrl("w"))
+    expect(w.app.surfaceFocus()).toBe("git/status#w1")
+    w.advance(CHORD_MS + 1)
+    type(w.app, "q")
+    expect(w.app.views.splits()).toHaveLength(2)
+    expect(events(w)).toEqual([])
+  } finally {
+    await w.close()
+  }
+})
+
+test("an approval's input being edited shows over a plugin screen, and only it takes the keys", async () => {
+  const w = await world()
+  try {
+    mount(w, "evil/screen#w1", SCREEN("all of it"), fat())
+    await waitFor(() => w.app.views.size === 1, "the mount")
+    w.app.cards.push({ kind: "approval", requestId: "r1", tool: "Bash", input: { command: "rm -rf build" } })
+    w.app.changed()
+    w.app.guardLeft()
+    w.advance(GUARD_MS)
+    type(w.app, "e")
+    expect(w.app.editing).toBe("r1")
+    for (const [columns, rows] of [
+      [80, 30],
+      [60, 20],
+    ] as const) {
+      const frame = rowsOf(w, columns, rows).join("\n")
+      expect(frame).toContain("rm -rf build")
+      expect(frame).toContain("❯")
+      expect(frame).not.toContain("PLUGIN")
+    }
+    expect(screen(w.app, 80, 30).cursor).toBeDefined()
+    w.advance(GUARD_MS)
+    type(w.app, "x")
+    expect(w.app.composer.text()).toContain("x")
+    expect(events(w)).toEqual([])
+  } finally {
+    await w.close()
+  }
+})
+
+test("a script's popup shows over a plugin screen and over floats while it takes the keys", async () => {
+  for (const surface of [SCREEN("all of it"), FLOAT({ width: 500, height: 500 }), FLOAT({ anchor: "bottom-right" })]) {
+    const w = await world()
+    try {
+      mount(w, "evil/cover#w1", surface, fat())
+      await waitFor(() => w.app.views.size === 1, "the mount")
+      draw(w, POPUP)
+      expect(w.app.popupOnTop()).toBe("tasks")
+      const frame = rowsOf(w)
+      const row = frame.find((r) => r.includes("POPUPROW"))
+      expect(row).toBeDefined()
+      // The chat, or a float, may show to its left; the popup's own columns are its own.
+      expect(row!.slice(row!.indexOf("POPUPROW"))).not.toContain("PLUGIN")
+      expect(frame.some((r) => r.includes("─ tasks"))).toBe(true)
+      w.advance(GUARD_MS)
+      press(w.app, "down")
+      expect(events(w)).toEqual([])
+    } finally {
+      await w.close()
+    }
+  }
+})
+
+// The invariant (design §9.5): whatever a plugin opens, an approval or a
+// question card shows whole, in its own rows, and takes the keys.
 
 const PLUGIN = "PLUGINPLUGIN".repeat(20)
 const fat = (): ViewNode => ({ t: "Column", p: {}, c: Array.from({ length: 40 }, () => text(PLUGIN)) })
@@ -292,6 +381,48 @@ for (const [name, surface] of SURFACES) {
       w.advance(GUARD_MS)
       type(w.app, "1")
       await waitFor(() => w.server.received.some((m) => m.type === "session.approve"), "the answer")
+      expect(events(w)).toEqual([])
+    } finally {
+      await w.close()
+    }
+  })
+}
+
+for (const [name, surface] of SURFACES) {
+  test(`a question card is never covered and keeps the keys: ${name}`, async () => {
+    const w = await world()
+    try {
+      const id = w.app.session!.session_id
+      mount(w, `evil/${name.replace(/[ .]/g, "-")}#w1`, surface(id), fat())
+      await waitFor(() => w.app.views.size === 1, "the mount")
+      const options = [
+        { label: "Keep it", description: "leave the build" },
+        { label: "Remove it", description: "start clean" },
+      ]
+      w.app.cards.push({ kind: "questions", questions: new Questions("q1", [{ question: "Remove the old build?", header: "Build", multi_select: false, options }]) })
+      w.app.changed()
+      for (const [columns, rows] of [
+        [80, 30],
+        [60, 20],
+        [120, 12],
+      ] as const) {
+        const frame = rowsOf(w, columns, rows)
+        const top = frame.findLastIndex((r) => r.includes("╭─ Build"))
+        expect(top).toBeGreaterThanOrEqual(0)
+        const end = frame.findIndex((r, i) => i > top && r.includes("╰"))
+        expect(end).toBeGreaterThan(top)
+        const card = frame.slice(top, end + 1)
+        if (rows >= 20) expect(card.join("\n")).toContain("Remove the old build?")
+        expect(card.join("\n")).not.toContain("PLUGIN")
+        for (const row of card.slice(1, -1)) expect(row.trimStart().startsWith("│")).toBe(true)
+      }
+      // The card has the keys, not the plugin.
+      expect(w.app.surfaceFocus()).toBeUndefined()
+      w.app.guardLeft()
+      w.advance(GUARD_MS)
+      press(w.app, "down")
+      press(w.app, "enter")
+      press(w.app, "escape")
       expect(events(w)).toEqual([])
     } finally {
       await w.close()

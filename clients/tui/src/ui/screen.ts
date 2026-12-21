@@ -96,8 +96,9 @@ function layout(app: App, columns: number, rows: number, now: number): Screen {
   if (script) return pluginScreen(app, script, columns, rows, now)
   const viewing = app.agentOf(app.agentShown())
   if (viewing) return agentScreen(app, viewing, columns, rows, now)
-  // A plugin's screen (protocol 8): the newest has the window; the picker opened over it stays in front.
-  const pluginTop = app.picker ? undefined : app.views.screens().at(-1)
+  // A plugin's screen (protocol 8): the newest has the window. What takes the keys over it shows in
+  // front: the picker, an approval's input being edited, a script's popup (design §9.5).
+  const pluginTop = app.picker || app.editing !== undefined || app.popupOnTop() !== undefined ? undefined : app.views.screens().at(-1)
   if (pluginTop) return viewScreen(app, pluginTop, columns, rows, now)
   // Boxes over the chat keep a column clear on each side, when there is room.
   const margin = columns >= 24 ? 1 : 0
@@ -149,6 +150,18 @@ function layout(app: App, columns: number, rows: number, now: number): Screen {
     return { chat: drawn.chat.slice(0, h), owners: drawn.owners.slice(0, h) }
   })
   const chat = all.chat.slice(0, shown)
+  const owners = all.owners.slice(0, shown)
+  // Plugin floats over the chat rows, the newest on top; never over the rows under them
+  // nor over a script's popup, which takes the keys before them (design §9.5).
+  for (const view of [...all.floating, ...app.views.floats()]) {
+    const placed = floatBox(app, view, columns, shown, now)
+    if (!placed) continue
+    paste(chat, placed)
+    placed.lines.forEach((_, i) => {
+      if (placed.y + i < owners.length) owners[placed.y + i] = undefined
+    })
+  }
+
   // A script's popup: at the right over the bottom of the chat, the chat still showing to its left.
   const popupKey = app.popupOnTop()
   const popup = popupKey === undefined ? undefined : app.popups.get(popupKey)
@@ -169,17 +182,6 @@ function layout(app: App, columns: number, rows: number, now: number): Screen {
       chat[at] = [...fill(clip(chat[at] ?? [], left), left), ...row]
     })
   }
-  const owners = all.owners.slice(0, shown)
-  // Plugin floats over the chat rows, the newest on top; never over the rows under them (design §9.5).
-  for (const view of [...all.floating, ...app.views.floats()]) {
-    const placed = floatBox(app, view, columns, shown, now)
-    if (!placed) continue
-    paste(chat, placed)
-    placed.lines.forEach((_, i) => {
-      if (placed.y + i < owners.length) owners[placed.y + i] = undefined
-    })
-  }
-
   const boxTop = top.length + chatHeight + Math.max(0, panelRows.length + over.length - cut)
   let cursor: [number, number] | undefined
   const at = input.cursor

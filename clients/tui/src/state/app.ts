@@ -64,6 +64,9 @@ export const QUIT_MS = 1500
  */
 export const GUARD_MS = 1000
 
+/** How long after ctrl+w a `q` still closes the split that had the focus. */
+export const CHORD_MS = 1000
+
 /** The chat text the mouse selected, as the window has it. */
 export interface Selection {
   /** The selected text; empty when nothing is selected. */
@@ -332,7 +335,7 @@ export class App {
   /** The split ctrl+w gave the focus to; `undefined`: the chat has it. */
   splitFocus: string | undefined
   /** Just after ctrl+w: the split that had the focus before it, which `q` closes. */
-  private ctrlW: { before: string | undefined } | undefined
+  private ctrlW: { before: string | undefined; at: number } | undefined
   /** The focused field or Form in each plugin surface, by view id. */
   private surfaceFocusPaths = new Map<string, number[]>()
   /**
@@ -2715,6 +2718,9 @@ export class App {
     // A chat chosen in the picker and still opening holds Enter too.
     this.held = guarded || this.chatChosen
     const plainChar = key.name === "char" && !key.ctrl && !key.alt
+    // A ctrl+w chord lasts one key, whoever takes it, and at most CHORD_MS.
+    const chord = this.ctrlW && now - this.ctrlW.at <= CHORD_MS ? this.ctrlW : undefined
+    this.ctrlW = undefined
     // A script's screen or popup takes every key; ctrl+c closes it if the script does not.
     const shown = this.pluginOnTop()
     const ctrlC = key.ctrl && key.name === "char" && key.char === "c"
@@ -2745,7 +2751,7 @@ export class App {
       return
     }
     // A plugin's screen, float or split with the focus, or ctrl+w moving it.
-    if (this.surfaceKey(key, ctrlC === true)) return
+    if (this.surfaceKey(key, ctrlC === true, chord, now)) return
     // A key a script bound, which H7 does not use.
     const name = keyName(key)
     if (!keyReserved(name) && this.bindings.some((b) => b.key === name && b.after_ms === undefined)) return this.sendKey(name)
@@ -2920,9 +2926,7 @@ export class App {
    * back to the chat. The plugin hears a close as a `key` event.
    * False when no surface takes the key.
    */
-  private surfaceKey(key: Key, ctrlC: boolean): boolean {
-    const chord = this.ctrlW
-    this.ctrlW = undefined
+  private surfaceKey(key: Key, ctrlC: boolean, chord: { before: string | undefined } | undefined, now: number): boolean {
     const reachable = !this.pager && this.screens.size === 0 && this.popupOnTop() === undefined && !this.picker && this.editing === undefined
     if (!reachable || this.cards.length > 0 || this.agentShown() !== undefined) return false
     const name = keyName(key)
@@ -2941,7 +2945,7 @@ export class App {
       const order = [undefined, ...splits.map((s) => s.view)]
       const before = top?.view
       this.splitFocus = order[(Math.max(0, order.indexOf(before)) + 1) % order.length]
-      this.ctrlW = { before }
+      this.ctrlW = { before, at: now }
       this.changed()
       return true
     }
