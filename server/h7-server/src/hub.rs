@@ -110,7 +110,7 @@ fn thread_rows(session_id: &str, live: &Live) -> crate::surfaces::Thread {
     crate::surfaces::Thread {
         session_id: session_id.to_string(),
         seq: live.seq,
-        rows: crate::surfaces::chat_rows(live.log.events()),
+        rows: crate::surfaces::chat_rows(session_id, live.log.events()),
     }
 }
 
@@ -2028,8 +2028,15 @@ impl Hub {
         if !rows_change || windows.is_empty() {
             return;
         }
-        let rows = thread_rows(session_id, live);
+        // The rows are read after the lock goes: only the log's Arcs are
+        // copied under it.
+        let (seq, events) = (live.seq, live.log.events().clone());
         drop(state);
+        let rows = crate::surfaces::Thread {
+            session_id: session_id.to_string(),
+            seq,
+            rows: crate::surfaces::chat_rows(session_id, &events),
+        };
         for conn_id in windows {
             self.surfaces.rows(conn_id, rows.clone());
         }

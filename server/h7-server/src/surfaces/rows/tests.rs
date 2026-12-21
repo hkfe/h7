@@ -40,6 +40,7 @@ fn window(id: u64) -> (Conn, Lines) {
 fn tool(id: &str, name: &str, pending: bool) -> ChatRow {
     ChatRow {
         id: id.into(),
+        session_id: "s".into(),
         kind: "tool",
         tool: Some(name.into()),
         tool_kind: Some(tool_kind(name)),
@@ -51,6 +52,7 @@ fn tool(id: &str, name: &str, pending: bool) -> ChatRow {
 fn user(n: u64) -> ChatRow {
     ChatRow {
         id: format!("user:{n}"),
+        session_id: "s".into(),
         kind: "user",
         tool: None,
         tool_kind: None,
@@ -59,7 +61,11 @@ fn user(n: u64) -> ChatRow {
     }
 }
 
-fn thread(session: &str, seq: u64, rows: Vec<ChatRow>) -> Option<Thread> {
+/// Thread `session` at `seq`, with `rows` moved into it.
+fn thread(session: &str, seq: u64, mut rows: Vec<ChatRow>) -> Option<Thread> {
+    for row in &mut rows {
+        row.session_id = session.into();
+    }
     Some(Thread {
         session_id: session.into(),
         seq,
@@ -103,7 +109,7 @@ fn rows_are_read_from_the_log_with_their_ids_and_pending_asks() {
     .into_iter()
     .map(|v| Arc::new(serde_json::from_value::<Event>(v).unwrap()))
     .collect();
-    let rows = chat_rows(&log);
+    let rows = chat_rows("s", &log);
     let ids: Vec<(&str, &str)> = rows.iter().map(|r| (r.kind, r.id.as_str())).collect();
     assert_eq!(
         ids,
@@ -141,7 +147,7 @@ fn an_ask_without_a_call_id_makes_the_newest_running_call_of_its_tool_pending() 
         json!({"kind":"approval_needed","request_id":"r1","tool":"Bash","input":{}}),
         json!({"kind":"question","request_id":"r2","questions":[]}),
     ]);
-    let rows = chat_rows(&log);
+    let rows = chat_rows("s", &log);
     let pending: Vec<&str> = (rows.iter().filter(|r| r.pending))
         .map(|r| r.id.as_str())
         .collect();
@@ -166,9 +172,9 @@ fn a_tool_result_renders_its_row_again() {
     surfaces.decorate(status).unwrap();
     let (conn, mut lines) = window(1);
     surfaces.attach(&conn);
-    surfaces.thread(1, thread("s", 1, chat_rows(&log[..1])));
+    surfaces.thread(1, thread("s", 1, chat_rows("s", &log[..1])));
     assert_eq!(lines.take()[0]["tree"]["p"]["text"], "running");
-    surfaces.rows(1, thread("s", 2, chat_rows(&log)).unwrap());
+    surfaces.rows(1, thread("s", 2, chat_rows("s", &log)).unwrap());
     let sent = lines.take();
     assert_eq!(types(&sent), ["view.patch"]);
     assert_eq!(sent[0]["ops"][0]["node"]["p"]["text"], "done");
@@ -429,6 +435,39 @@ fn activate_calls_on_activate_with_the_row_and_renders_it_again() {
         surfaces.event(2, "agents/cards#w2#d:t9", &[], EventKind::Activate, 1),
         Err(ViewError::NoView)
     );
+}
+
+#[test]
+fn activate_renders_the_row_again_only_in_windows_on_its_thread() {
+    let surfaces = Surfaces::new();
+    let n = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&n);
+    let mut cards = decoration("p", "cards", &["user"], "label", "");
+    cards.render = Arc::new(move |_, row| {
+        let n = count.load(Ordering::SeqCst);
+        Some(text(&format!("{} {} {n}", row.session_id, row.id)))
+    });
+    let bump = Arc::clone(&n);
+    cards.activate = Some(Arc::new(move |_, _: &ChatRow| {
+        bump.fetch_add(1, Ordering::SeqCst);
+    }));
+    surfaces.decorate(cards).unwrap();
+    let (one, mut on_a) = window(1);
+    let (two, mut on_b) = window(2);
+    surfaces.attach(&one);
+    surfaces.attach(&two);
+    // Both threads have a row `user:1`.
+    surfaces.thread(1, thread("a", 1, vec![user(1)]));
+    surfaces.thread(2, thread("b", 1, vec![user(1)]));
+    on_a.take();
+    on_b.take();
+    surfaces
+        .event(1, "p/cards#w1#d:user:1", &[], EventKind::Activate, 1)
+        .unwrap();
+    let sent = on_a.take();
+    assert_eq!(types(&sent), ["view.patch"]);
+    assert_eq!(sent[0]["ops"][0]["node"]["p"]["text"], "a user:1 1");
+    assert!(on_b.take().is_empty(), "b's user:1 is another row");
 }
 
 #[test]

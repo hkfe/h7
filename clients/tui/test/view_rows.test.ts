@@ -6,10 +6,12 @@
 import { expect, test } from "bun:test"
 
 import type { Event, ViewNode, ViewSurface } from "../src/protocol"
-import { frameText, screen } from "../src/ui/screen"
+import type { Card } from "../src/state/app"
+import { asksAbout, frameText, screen } from "../src/ui/screen"
 import { statusLine } from "../src/ui/chrome"
 import { Transcript, batchKey } from "../src/view/transcript"
 import { plain } from "../src/view/text"
+import type { Tool } from "../src/view/tools"
 import { type World, press, type, waitFor, world } from "./helpers"
 
 const text = (s: string): ViewNode => ({ t: "Text", p: { text: s } })
@@ -120,6 +122,26 @@ test("transcript mode: Esc enters, j and k move, Enter activates the row's decor
   }
 })
 
+test("ctrl+o in transcript mode opens the focused tool, not the newest", async () => {
+  const w = await world()
+  try {
+    const id = await chat(w)
+    w.server.play(id, { kind: "tool_call", id: "t2", name: "Bash", input: { command: "ls docs" } })
+    w.server.play(id, { kind: "tool_result", id: "t2", output: "LICENSE\n", is_error: false })
+    await waitFor(() => w.app.transcript.items.some((i) => i.kind === "tool" && i.tool.id === "t2"), "the second tool")
+    press(w.app, "escape")
+    type(w.app, "kk")
+    expect(w.app.cursor).toEqual({ item: 1 })
+    press(w.app, { name: "char", char: "o", ctrl: true })
+    expect(w.app.pager).toBeDefined()
+    const page = frameText(screen(w.app, 80, 30)).join("\n")
+    expect(page).toContain("README.md")
+    expect(page).not.toContain("LICENSE")
+  } finally {
+    await w.close()
+  }
+})
+
 test("in transcript mode, typing leaves it and types; Enter on a row with no decoration folds it", async () => {
   const w = await world()
   try {
@@ -189,4 +211,27 @@ test("a row that waits on an approval is not replaced, even before the server sa
   expect(waits).not.toContain("[card]")
   expect(waits).toContain("ls")
   expect(waits).toContain("a note")
+})
+
+test("an open question keeps its tool row from a replace, as an approval does", () => {
+  const ask = { id: "q1", name: "AskUserQuestion" } as Tool
+  const other = { id: "q2", name: "AskUserQuestion" } as Tool
+  const bash = { id: "t1", name: "Bash" } as Tool
+  const question = (toolUseId?: string) => ({ kind: "questions", questions: undefined as never, ...(toolUseId ? { toolUseId } : {}) }) as Card
+  // By call id when the CLI gave one.
+  expect(asksAbout([question("q1")], ask, true)).toBe(true)
+  expect(asksAbout([question("q1")], other, true)).toBe(false)
+  // By the question tool's name when it did not.
+  expect(asksAbout([question()], ask, true)).toBe(true)
+  expect(asksAbout([question()], bash, true)).toBe(false)
+  // `waiting` (the approval mark) stays for approvals only.
+  expect(asksAbout([question("q1")], ask)).toBe(false)
+  const approval = { kind: "approval", requestId: "r1", tool: "Bash", input: {} } as Card
+  expect(asksAbout([approval], bash)).toBe(true)
+  // The transcript skips the replace on an asked row.
+  const t = new Transcript()
+  t.apply({ kind: "tool_call", id: "q1", name: "AskUserQuestion", input: {} })
+  const decor = () => ({ replace: () => [[{ text: "[card]" }]], below: [], label: [] })
+  const drawn = t.rows(60, { decor, waiting: () => false, asked: () => true }).lines.map((l) => plain(l)).join("\n")
+  expect(drawn).not.toContain("[card]")
 })

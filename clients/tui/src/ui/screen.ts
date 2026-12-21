@@ -20,7 +20,7 @@
 // or a question is a box just over the composer too. Nothing here knows
 // about OpenTUI: tests read the frame as text.
 
-import type { App } from "../state/app"
+import type { App, Card } from "../state/app"
 import { type Line, type Style, clip, fill, plain, span, width, wrapHanging } from "../view/text"
 import { box } from "./box"
 import { agentScreen } from "./agent"
@@ -32,7 +32,7 @@ import { inputBox, MAX_INPUT_ROWS } from "./composer"
 import { homeScreen } from "./home"
 import { MENU_ROWS, mentionRows, menuRows } from "./menu"
 import { pickerBox } from "./picker"
-import { toolVerb } from "../view/tools"
+import { type Tool, toolVerb } from "../view/tools"
 import { customOf, decorOf } from "../view/decorations"
 
 export interface Screen {
@@ -248,6 +248,21 @@ function shortcuts(w: number): Line[] {
   return box(rows, w, { title: [span("shortcuts", { bold: true })], footer: [span("? or esc close", DIM)] })
 }
 
+/** The backend's tool that asks the user questions. */
+const QUESTION_TOOL = "AskUserQuestion"
+
+/**
+ * True if a card asks the user about `tool`: an approval, or with `questions` a question too.
+ * By name only when the CLI did not say which call.
+ */
+export function asksAbout(cards: readonly Card[], tool: Tool, questions = false): boolean {
+  return cards.some((card) => {
+    if (card.kind === "approval") return card.toolUseId ? card.toolUseId === tool.id : card.tool === tool.name
+    if (card.kind === "questions" && questions) return card.toolUseId ? card.toolUseId === tool.id : tool.name === QUESTION_TOOL
+    return false
+  })
+}
+
 function chatRows(app: App, w: number, height: number, now: number): { chat: Line[]; owners: (number | undefined)[] } {
   if (app.isHome()) return { chat: homeScreen(app, w, height, now), owners: [] }
   const all = app.transcript.rows(w, {
@@ -256,7 +271,9 @@ function chatRows(app: App, w: number, height: number, now: number): { chat: Lin
     spinner: app.spinner(now),
     now,
     // The tool call an approval is about; by name only when the CLI did not say which.
-    waiting: (tool) => app.cards.some((card) => card.kind === "approval" && (card.toolUseId ? card.toolUseId === tool.id : card.tool === tool.name)),
+    waiting: (tool) => asksAbout(app.cards, tool),
+    // A question keeps its row from a replace too, as the server marks it pending.
+    asked: (tool) => asksAbout(app.cards, tool, true),
     // Plugin views on the rows (protocol 8), and transcript mode's cursor.
     decor: decorOf(app.views, app.session?.session_id, { now, presets: app.motion.presets }),
     custom: customOf(app.views, app.session?.session_id, { now, presets: app.motion.presets }),

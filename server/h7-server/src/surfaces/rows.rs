@@ -58,8 +58,10 @@ pub const TOOL_KINDS: [&str; 9] = [
 /// A transcript row as a decoration sees it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatRow {
-    /// Its entry id (see the module's docs).
+    /// Its entry id (see the module's docs). Only unique in its thread.
     pub id: String,
+    /// The thread it is in (the API's `Session`).
+    pub session_id: String,
     /// One of [`ROW_KINDS`].
     pub kind: &'static str,
     /// For a tool row: the backend's tool name.
@@ -269,7 +271,7 @@ pub fn changes_rows(event: &Event) -> bool {
 /// still open, so a tool row an ask in it names is pending. An ask the
 /// CLI did not tie to a call makes the newest running call of its tool
 /// pending, as the TUI's approval card does.
-pub fn chat_rows(log: &[Arc<Event>]) -> Vec<ChatRow> {
+pub fn chat_rows(session_id: &str, log: &[Arc<Event>]) -> Vec<ChatRow> {
     let mut pending: BTreeSet<&str> = BTreeSet::new();
     let mut by_name: Vec<&str> = Vec::new();
     let mut done: BTreeSet<&str> = BTreeSet::new();
@@ -298,6 +300,7 @@ pub fn chat_rows(log: &[Arc<Event>]) -> Vec<ChatRow> {
     let (mut users, mut answers, mut notices) = (0u64, 0u64, 0u64);
     let plain = |kind: &'static str, n: u64| ChatRow {
         id: format!("{kind}:{n}"),
+        session_id: session_id.to_string(),
         kind,
         tool: None,
         tool_kind: None,
@@ -320,6 +323,7 @@ pub fn chat_rows(log: &[Arc<Event>]) -> Vec<ChatRow> {
             }
             Event::Thinking { id, .. } => ChatRow {
                 id: id.clone(),
+                session_id: session_id.to_string(),
                 kind: "thinking",
                 tool: None,
                 tool_kind: None,
@@ -328,6 +332,7 @@ pub fn chat_rows(log: &[Arc<Event>]) -> Vec<ChatRow> {
             },
             Event::ToolCall { id, name, .. } => ChatRow {
                 id: id.clone(),
+                session_id: session_id.to_string(),
                 kind: "tool",
                 tool: Some(name.clone()),
                 tool_kind: Some(tool_kind(name)),
@@ -486,9 +491,10 @@ impl Surfaces {
         }
     }
 
-    /// Renders the decorations of row `row` again in every window that
-    /// has it, after decoration `of` was activated there.
-    pub(super) fn refresh_decoration(&self, of: &(String, String), row: &str) {
+    /// Renders the decorations of `row` again in every window on its
+    /// thread that has it, after decoration `of` was activated there. Row
+    /// ids repeat across threads (`user:1`), so the thread must match too.
+    pub(super) fn refresh_decoration(&self, of: &(String, String), row: &ChatRow) {
         let mut inner = self.inner();
         if !inner.decorations.contains_key(of) {
             return;
@@ -502,7 +508,8 @@ impl Surfaces {
         } = &mut *inner;
         for window in windows.values_mut() {
             let found = (window.thread.as_ref())
-                .and_then(|t| t.rows.iter().find(|r| r.id == row))
+                .filter(|t| t.session_id == row.session_id)
+                .and_then(|t| t.rows.iter().find(|r| r.id == row.id))
                 .cloned();
             if let Some(found) = found {
                 show_row(window, &found, decorations, order, conflicts);
@@ -545,7 +552,7 @@ pub(super) fn activation(
     let of = of.clone();
     Some(Box::new(move |surfaces, conn_id| {
         activate(conn_id, &row);
-        surfaces.refresh_decoration(&of, &row.id);
+        surfaces.refresh_decoration(&of, &row);
     }))
 }
 
