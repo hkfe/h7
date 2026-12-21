@@ -11,7 +11,8 @@
 //! [`plan`] turns a manifest's `[load]` into a [`Load`]. [`Lazy`] holds
 //! every plugin's state: [`Lazy::start`] names the eager ones,
 //! [`Lazy::fire`] the waiting ones a [`Happening`] loads, each once, and
-//! [`Lazy::cause`] keeps what loaded each one for the profiler. While a
+//! [`Lazy::cause`] keeps what loaded each one for the profiler. A load
+//! ends in [`Lazy::done`] or, when init throws, [`Lazy::fail`]. While a
 //! lazy plugin loads, [`Lazy::lasting`] refuses the calls in [`LASTING`]
 //! with `h7/lazy_lasting`: they would not show until its first use.
 
@@ -25,6 +26,10 @@ use crate::error::{LAZY_LASTING, thrown};
 
 /// The most entries of a folder's root a `file:` glob looks at.
 const MAX_ENTRIES: usize = 2000;
+
+/// Whether `file:` and `folder:` triggers ignore case: on Windows and
+/// macOS, as their file systems do, so a literal name and a glob agree.
+pub const FOLD_CASE: bool = cfg!(any(windows, target_os = "macos"));
 
 /// The calls whose effect lasts past the call (spec 7.3): a lazy plugin
 /// may not make them while it loads.
@@ -51,9 +56,14 @@ pub enum Trigger {
     Key(String),
     /// `event:Sessions.TurnEnded`: a service signal.
     Event(String),
-    /// `file:Cargo.toml`: a name glob matched at a folder's root.
+    /// `file:Cargo.toml`: a name glob matched at a folder's root. A glob
+    /// looks at the first 2000 entries only, in the order the file system
+    /// lists them (unspecified), so in a larger folder it may miss a match;
+    /// a name with no `*` or `?` is always found. Case follows
+    /// [`FOLD_CASE`].
     File(String),
-    /// `folder:**/h7*`: a path glob matched against the folder.
+    /// `folder:**/h7*`: a path glob matched against the folder. Case
+    /// follows [`FOLD_CASE`].
     Folder(String),
     /// `row:tool:agent`: a row kind a window first draws.
     Row(String),
@@ -76,7 +86,7 @@ impl Trigger {
             "key" => Trigger::Key(value),
             "event" => Trigger::Event(value),
             "file" => {
-                if value.contains(['/', '\\']) || value == ".." || value == "." {
+                if value.contains(['/', '\\', ':']) || value == ".." || value == "." {
                     return Err(format!(
                         "file:{value}: a file trigger is a name at the folder's root (one level)"
                     ));
@@ -203,6 +213,7 @@ enum State {
     Waiting(Load),
     Loading(Cause),
     Loaded(Cause),
+    Failed { cause: Cause, reason: String },
 }
 
 /// Every plugin's load state, by name.
@@ -255,10 +266,34 @@ impl Lazy {
         }
     }
 
+    /// Plugin `name` threw as it loaded: it stays failed (no trigger or
+    /// `Plugins:Get` loads it again) and [`Lazy::failure`] says why.
+    pub fn fail(&mut self, name: &str, reason: impl Into<String>) {
+        if let Some(state) = self.plugins.get_mut(name)
+            && let State::Loading(cause) = state
+        {
+            let cause = cause.clone();
+            *state = State::Failed {
+                cause,
+                reason: reason.into(),
+            };
+        }
+    }
+
+    /// Why plugin `name` failed to load, when it did.
+    pub fn failure(&self, name: &str) -> Option<&str> {
+        match self.plugins.get(name)? {
+            State::Failed { reason, .. } => Some(reason),
+            _ => None,
+        }
+    }
+
     /// What loaded plugin `name`, once it started loading.
     pub fn cause(&self, name: &str) -> Option<&Cause> {
         match self.plugins.get(name)? {
-            State::Loading(cause) | State::Loaded(cause) => Some(cause),
+            State::Loading(cause) | State::Loaded(cause) | State::Failed { cause, .. } => {
+                Some(cause)
+            }
             State::Waiting(_) => None,
         }
     }
@@ -316,8 +351,15 @@ impl Lazy {
 
 /// Whether `pattern` (`*` any run but `/`, `**` any run, `?` one but
 /// `/`) matches the whole of `text`, in time the pattern's length times
-/// the text's.
+/// the text's. Case is ignored when [`FOLD_CASE`].
 fn glob(pattern: &str, text: &str) -> bool {
+    match FOLD_CASE {
+        true => glob_exact(&pattern.to_lowercase(), &text.to_lowercase()),
+        false => glob_exact(pattern, text),
+    }
+}
+
+fn glob_exact(pattern: &str, text: &str) -> bool {
     #[derive(Clone, Copy, PartialEq)]
     enum Tok {
         Char(char),
@@ -388,7 +430,7 @@ fn at_root(root: &Path, pattern: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::glob;
+    use super::{FOLD_CASE, glob};
 
     #[test]
     fn globs_match_whole_text() {
@@ -402,5 +444,11 @@ mod tests {
         assert!(!glob("?", "/"));
         assert!(!glob("*.rs", "main.rsx"));
         assert!(!glob("a*b", "acd"));
+    }
+
+    #[test]
+    fn globs_fold_case_where_the_file_system_does() {
+        assert_eq!(glob("**/h7*", "C:/Users/me/H7"), FOLD_CASE);
+        assert_eq!(glob("*.TOML", "Cargo.toml"), FOLD_CASE);
     }
 }

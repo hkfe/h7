@@ -10,7 +10,9 @@ use std::fs;
 use std::path::Path;
 
 use h7_api::Grant;
-use h7_api::rt::lazy::{Cause, Eager, Happening, LASTING, Lazy, Load, Trigger, is_lasting, plan};
+use h7_api::rt::lazy::{
+    Cause, Eager, FOLD_CASE, Happening, LASTING, Lazy, Load, Trigger, is_lasting, plan,
+};
 
 fn grant() -> Grant {
     Grant::new("p")
@@ -88,6 +90,56 @@ fn a_file_trigger_loads_when_a_folder_with_it_at_the_root_opens() {
         Happening::Opened(yes.path()),
         Happening::Opened(no.path()),
     );
+}
+
+#[test]
+fn file_triggers_follow_one_case_rule_literal_or_glob() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("Cargo.toml"), "").unwrap();
+    for on in ["file:cargo.toml", "file:*.TOML", "file:CARGO.tom?"] {
+        let mut l = one(on);
+        let loaded = !l.fire(&Happening::Opened(dir.path())).is_empty();
+        assert_eq!(loaded, FOLD_CASE, "{on}");
+    }
+    let mut l = one("folder:**/h7*");
+    let loaded = !l
+        .fire(&Happening::Opened(Path::new("/Users/me/H7")))
+        .is_empty();
+    assert_eq!(loaded, FOLD_CASE);
+}
+
+#[test]
+fn a_failed_load_is_failed_not_loading() {
+    let mut l = one("command:x");
+    l.add("lib", lazy(&[]));
+    assert_eq!(l.fire(&Happening::Command("x")), ["p"]);
+    assert!(l.get("lib", "p"));
+    for name in ["p", "lib"] {
+        l.fail(name, "init threw: boom");
+        assert!(!l.is_loading(name) && !l.is_loaded(name), "{name}");
+        assert_eq!(l.failure(name), Some("init threw: boom"));
+        // Lasting calls are no longer refused as if it were loading.
+        l.lasting(name, "Theme:Register").unwrap();
+    }
+    assert_eq!(
+        l.cause("p"),
+        Some(&Cause::Trigger(Trigger::Command("x".into())))
+    );
+    assert_eq!(l.cause("lib"), Some(&Cause::Get { by: "p".into() }));
+    // It does not load again, by trigger or by `Plugins:Get`.
+    assert!(l.fire(&Happening::Command("x")).is_empty());
+    assert!(!l.get("lib", "p"));
+    assert_eq!(l.waiting().count(), 0);
+    // `done` after a failure changes nothing; `fail` on a loaded or
+    // unknown plugin changes nothing.
+    l.done("p");
+    assert_eq!(l.failure("p"), Some("init threw: boom"));
+    let mut ok = one("command:y");
+    ok.fire(&Happening::Command("y"));
+    ok.done("p");
+    ok.fail("p", "late");
+    ok.fail("nobody", "x");
+    assert!(ok.is_loaded("p") && ok.failure("p").is_none());
 }
 
 #[test]
@@ -245,6 +297,7 @@ fn bad_triggers_are_refused_at_the_word_that_is_wrong() {
         ("cmd:wt", "cmd"),
         ("file:src/Cargo.toml", "one level"),
         ("file:..", "one level"),
+        ("file:C:Cargo.toml", "one level"),
         ("folder:../x", ".."),
     ] {
         let err = Trigger::parse(bad).unwrap_err();
