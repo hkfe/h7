@@ -6,7 +6,7 @@
 import "./base.css"
 import "./shell.css"
 
-import { Match, Switch } from "solid-js"
+import { type Accessor, createEffect, createSignal, Match, on, Show, Switch } from "solid-js"
 
 import { ApprovalDock, Notices, SettingsButton } from "../controls"
 import { Composer, ThreadList, Transcript } from "../conversation"
@@ -28,19 +28,38 @@ function Connection() {
         return "Closed"
     }
   }
+  // role=status: a screen reader hears each change; the reason is shown, not only in a tooltip.
   return (
-    <div class="shell-conn" data-status={core.status()} title={core.detail()}>
+    <div class="shell-conn" role="status" data-status={core.status()} title={core.detail()}>
       <span class="shell-dot" aria-hidden="true" />
-      <span>{label()}</span>
+      <span class="shell-conn-text">
+        <span class="shell-conn-label">{label()}</span>
+        <Show when={core.status() !== "open" && core.detail()}>
+          <span class="shell-conn-detail">{core.detail()}</span>
+        </Show>
+      </span>
     </div>
   )
 }
 
-function Main() {
+function Main(props: { sideOpen: Accessor<boolean>; toggleSide: () => void }) {
   const core = useCore()
   return (
     <main class="shell-main">
       <header class="shell-head">
+        {/* Only shown on narrow windows, where the sidebar is folded away. */}
+        <button
+          type="button"
+          class="shell-menu"
+          aria-label="Chats"
+          aria-controls="shell-side"
+          aria-expanded={props.sideOpen()}
+          onClick={() => props.toggleSide()}
+        >
+          <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+            <path d="M2 4h12M2 8h12M2 12h12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+          </svg>
+        </button>
         <h2 class="shell-title">{core.thread()?.session.name ?? core.thread()?.session.title ?? "New chat"}</h2>
       </header>
       <section class="shell-transcript" aria-label="Conversation">
@@ -67,6 +86,13 @@ export function NoToken() {
 }
 
 export function App(props: { core: Core }) {
+  // Below 720px the sidebar is folded away; the header's button opens it
+  // over the conversation, and opening a thread or Escape closes it.
+  const [sideOpen, setSideOpen] = createSignal(false)
+  createEffect(on(() => props.core.thread()?.session.session_id, () => setSideOpen(false), { defer: true }))
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key === "Escape" && sideOpen()) setSideOpen(false)
+  }
   return (
     <CoreContext.Provider value={props.core}>
       <Switch>
@@ -74,8 +100,8 @@ export function App(props: { core: Core }) {
           <NoToken />
         </Match>
         <Match when={true}>
-          <div class="shell">
-            <aside class="shell-side" aria-label="Chats">
+          <div class="shell" data-side={sideOpen() ? "open" : "closed"} onKeyDown={onKey}>
+            <aside class="shell-side" id="shell-side" aria-label="Chats">
               <div class="shell-brand">H7</div>
               <nav class="shell-threads">
                 <ThreadList />
@@ -85,7 +111,8 @@ export function App(props: { core: Core }) {
                 <SettingsButton />
               </footer>
             </aside>
-            <Main />
+            <div class="shell-scrim" aria-hidden="true" onClick={() => setSideOpen(false)} />
+            <Main sideOpen={sideOpen} toggleSide={() => setSideOpen(!sideOpen())} />
           </div>
           <Notices />
         </Match>

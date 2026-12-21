@@ -196,18 +196,22 @@ export async function startMock(options: MockOptions = {}): Promise<Mock> {
       res.writeHead(400, { "content-type": "text/plain" }).end("bad request path")
       return
     }
-    if (path.startsWith("/api/")) {
+    if (path === "/api" || path.startsWith("/api/")) {
       // Another site's page may not call the API (the token stops it too).
       const origin = req.headers.origin
       if (origin !== undefined && !allowedOrigins(port).includes(origin)) {
         res.writeHead(403, { "content-type": "text/plain" }).end("wrong Origin")
         return
       }
-    }
-    if (path === "/api/info") {
+      // Every /api path wants the token, known or not: without it nothing
+      // says which paths exist, and none falls through to index.html.
       const auth = req.headers.authorization ?? ""
       if (!sameToken(auth.startsWith("Bearer ") ? auth.slice(7) : undefined, token)) {
         res.writeHead(401, { "content-type": "text/plain", "cache-control": "no-store" }).end("bad token")
+        return
+      }
+      if (path !== "/api/info") {
+        res.writeHead(404, { "content-type": "text/plain", "cache-control": "no-store" }).end("no such API")
         return
       }
       res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" })

@@ -75,6 +75,28 @@ it("says denied for a token the gateway refuses, and stops trying", async () => 
   expect(mock.received).toEqual([])
 })
 
+it("says denied only for a 401; a 403 (the Origin check) is retried, not a dead link", async () => {
+  const answer = (status: number) => {
+    const seen: number[] = []
+    const fetch = (async () => {
+      seen.push(status)
+      return new Response("no", { status })
+    }) as unknown as typeof globalThis.fetch
+    return { fetch, seen }
+  }
+  const refused = answer(401)
+  connection = new Connection({ origin: "http://127.0.0.1:1", token: "t", fetch: refused.fetch, retryMs: [10_000] })
+  await connection.begin()
+  expect(connection.status).toBe("denied")
+  connection.close()
+
+  const wrongOrigin = answer(403)
+  connection = new Connection({ origin: "http://127.0.0.1:1", token: "t", fetch: wrongOrigin.fetch, retryMs: [10_000] })
+  await connection.begin()
+  expect(connection.status).toBe("connecting")
+  expect(connection.detail).toContain("origin (403)")
+})
+
 const quiet = { root: { style: { setProperty: () => undefined } } }
 
 /** A gate: `hold` for the mock, opened by `release`. */

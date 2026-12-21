@@ -52,7 +52,12 @@ token is in the fragment, so it is never sent in a request line, a
 `Referer` or a server log. The page reads it, keeps it in `sessionStorage`
 (a reload works, a new tab needs the link) and removes it from the address
 bar (`src/core/connection.ts` `takeToken`). The token lives as long as the
-gateway; a new `h7 web` makes a new one.
+gateway; a new `h7 web` makes a new one. A new link pasted into a tab that
+is already open changes only the fragment, so the page listens for
+`hashchange`, takes the token again and reloads when it changed
+(`watchToken`). A token the gateway refuses is dropped from
+`sessionStorage` (`forgetToken`), so a reload asks for the link instead of
+trying it again.
 
 **`--open`.** Opens the link in the default browser. Without it, nothing
 is opened: the gateway only prints the link.
@@ -63,6 +68,7 @@ is opened: the gateway only prints the link.
 | --- | --- | --- | --- |
 | `GET /`, `/assets/*` (the built app) | must be `127.0.0.1:<port>` or `localhost:<port>`, else 421 | - | not needed (the files are not secret) |
 | `GET /api/info` | as above | if present, one of `http://127.0.0.1:<port>`, `http://localhost:<port>`, else 403 | `Authorization: Bearer <token>`, else 401 |
+| any other `/api` or `/api/*` path | as above | as above, else 403 | as above, else 401; with the token, 404 (never `index.html`) |
 | WebSocket `GET /ws` | as above | required, one of the two above, else 403 | in the subprotocols (below), else 401 |
 
 **Unparseable requests.** A request whose path does not parse or decode
@@ -81,7 +87,7 @@ with an HTTP status, before any WebSocket exists.
 
 **Built files** are served from `web/app/` (a checkout: `clients/web/dist/app/`):
 the path is resolved inside that folder (nothing outside it is served), an
-unknown path gets `index.html`, and every response carries:
+unknown path outside `/api` gets `index.html`, and every response carries:
 `Content-Security-Policy: default-src 'self'; connect-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`,
 `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`,
 `X-Frame-Options: DENY`, `Cache-Control: no-store`.
@@ -148,7 +154,13 @@ page reads `/api/info` again before the next WebSocket; while the gateway
 cannot be reached at all (the first `/api/info` included) it keeps trying
 on the same backoff. A refused token (`/api/info` 401, as after `h7 web`
 was started again) is `denied`: the page asks for the link from `h7 web`
-and stops trying.
+and stops trying. A 403 from `/api/info` is the Origin check, not the
+token: a new link would not help, so it is an error like an unreachable
+gateway, retried on the backoff, with the reason in the status.
+
+**Status.** The sidebar foot shows the connection (`role="status"`, so a
+screen reader hears each change) and, when it is not open, the reason
+(`core.detail()`) as text under the label, not only as a tooltip.
 
 **Switching threads.** `open()` makes the new thread the open one as soon
 as `session.open` answers, before anything else is awaited, so no live
@@ -157,6 +169,13 @@ waiting. When two `open()` calls are in flight, only the latest one's
 thread is shown, and what an earlier one attached is detached.
 
 ## The app: `clients/web/`
+
+**Narrow windows.** Below 720px wide the sidebar is folded away; a button
+at the left of the header (`.shell-menu`) opens it over the conversation,
+and opening a thread, Escape or a click beside it closes it. Lanes put
+nothing in the sidebar that is needed only on wide windows.
+
+![The sidebar opened on a narrow window](../images/web/shell-narrow.png)
 
 ```
 clients/web/
@@ -238,7 +257,10 @@ plugin piece, view or style decides what the card shows.
 
 **The theme picker** shows the palette name the server sent and changes
 the `theme` setting through the settings form; the page always draws the
-palette the server sends next. No web-only palettes in v1.
+palette the server sends next. No web-only palettes in v1, and dark
+palettes only: `base.css` sets `color-scheme: dark` (form controls,
+scrollbars), as the ember fallback is dark; a light palette would draw,
+but the browser's own parts would not follow it.
 
 **Seam for 0.5.0.** Protocol 8's `view` messages are not handled. The
 renderer for them goes in `src/view/` and is reached only through

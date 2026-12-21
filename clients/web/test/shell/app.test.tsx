@@ -33,6 +33,7 @@ it("draws the empty shell, themed, once connected", async () => {
   expect(root.textContent).toContain("Start a chat")
   expect(root.textContent).toContain("/home/you/project")
   expect(root.textContent).toContain("Connected")
+  expect(root.querySelector('[role="status"]')?.textContent).toBe("Connected")
   expect(root.querySelector("textarea")).not.toBeNull()
   expect(document.documentElement.style.getPropertyValue("--h7-accent")).toBe(FALLBACK.accent)
   connection.close()
@@ -45,4 +46,40 @@ it("asks for the link when the token is refused", async () => {
   dispose = render(() => <App core={core} />, root)
   await core.start()
   expect(root.textContent).toContain("Open H7 from its link")
+})
+
+it("says why it is not connected, in the status itself", async () => {
+  const fetch = (() => Promise.reject(new Error("gateway down"))) as unknown as typeof globalThis.fetch
+  const connection = new Connection({ origin: "http://127.0.0.1:1", token: "t", fetch, retryMs: [10_000] })
+  const core = createCore(connection, { root: { style: { setProperty: () => undefined } } })
+  const root = document.createElement("div")
+  document.body.append(root)
+  dispose = render(() => <App core={core} />, root)
+  await core.start()
+  const status = root.querySelector('[role="status"]')
+  expect(status?.textContent).toContain("Connecting")
+  expect(status?.textContent).toContain("gateway down")
+  connection.close()
+})
+
+it("opens and closes the folded sidebar from the header", async () => {
+  const fetch = (() => Promise.reject(new Error("down"))) as unknown as typeof globalThis.fetch
+  const connection = new Connection({ origin: "http://127.0.0.1:1", token: "t", fetch, retryMs: [10_000] })
+  const core = createCore(connection, { root: { style: { setProperty: () => undefined } } })
+  const root = document.createElement("div")
+  document.body.append(root)
+  dispose = render(() => <App core={core} />, root)
+  const shell = root.querySelector(".shell")!
+  const menu = root.querySelector<HTMLButtonElement>(".shell-menu")!
+  expect(menu.getAttribute("aria-controls")).toBe("shell-side")
+  expect(shell.getAttribute("data-side")).toBe("closed")
+  menu.click()
+  expect(shell.getAttribute("data-side")).toBe("open")
+  expect(menu.getAttribute("aria-expanded")).toBe("true")
+  shell.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
+  expect(shell.getAttribute("data-side")).toBe("closed")
+  menu.click()
+  root.querySelector<HTMLElement>(".shell-scrim")!.click()
+  expect(shell.getAttribute("data-side")).toBe("closed")
+  connection.close()
 })

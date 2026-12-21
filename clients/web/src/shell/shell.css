@@ -47,6 +47,18 @@
   min-width: 0;
 }
 
+.shell-conn-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.shell-conn-detail {
+  font-size: 12px;
+  color: var(--h7-t3);
+  overflow-wrap: anywhere;
+}
+
 .shell-dot {
   width: 7px;
   height: 7px;
@@ -55,12 +67,36 @@
   flex: none;
 }
 
-.shell-conn[data-status="open"] .shell-dot {
+.shell-conn[data-status="open"] .shell-conn-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.shell-conn-detail {
+  font-size: 12px;
+  color: var(--h7-t3);
+  overflow-wrap: anywhere;
+}
+
+.shell-dot {
   background: var(--h7-ok);
 }
 
 .shell-conn[data-status="lost"] .shell-dot,
-.shell-conn[data-status="denied"] .shell-dot {
+.shell-conn[data-status="denied"] .shell-conn-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.shell-conn-detail {
+  font-size: 12px;
+  color: var(--h7-t3);
+  overflow-wrap: anywhere;
+}
+
+.shell-dot {
   background: var(--h7-err);
 }
 
@@ -77,6 +113,30 @@
   height: 52px;
   padding: 0 24px;
   border-bottom: 1px solid var(--h7-line);
+}
+
+.shell-menu {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  margin: 0 8px 0 -8px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--h7-t2);
+  cursor: pointer;
+}
+
+.shell-menu:hover {
+  background: var(--h7-surface);
+  color: var(--h7-t0);
+}
+
+.shell-scrim {
+  display: none;
 }
 
 .shell-title {
@@ -125,11 +185,31 @@
   color: var(--h7-t2);
 }
 
+/* Narrow windows: the sidebar is folded away behind the header's button
+   and opens over the conversation. */
 @media (max-width: 720px) {
   .shell {
     grid-template-columns: 1fr;
   }
+  .shell-menu {
+    display: inline-flex;
+  }
   .shell-side {
     display: none;
+  }
+  .shell[data-side="open"] .shell-side {
+    display: flex;
+    position: fixed;
+    inset: 0 auto 0 0;
+    width: min(272px, 85vw);
+    z-index: 20;
+  }
+  .shell[data-side="open"] .shell-scrim {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 19;
+    background: var(--h7-bg);
+    opacity: 0.6;
   }
 }

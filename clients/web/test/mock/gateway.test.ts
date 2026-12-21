@@ -44,6 +44,22 @@ describe("mock gateway", () => {
     expect(JSON.parse(ok.body)).toEqual({ cwd: "/x", version: "dev" })
   })
 
+  it("wants the token for any /api path, and does not answer an unknown one with the app", async () => {
+    const root = mkdtempSync(join(tmpdir(), "h7-web-"))
+    writeFileSync(join(root, "index.html"), "<!doctype html>app")
+    mock = await startMock({ root })
+    for (const path of ["/api/nope", "/api", "/api/info/x"]) {
+      expect((await get(mock.port, path)).status).toBe(401)
+      expect((await get(mock.port, path, { authorization: "Bearer nope" })).status).toBe(401)
+      const known = await get(mock.port, path, { authorization: `Bearer ${mock.token}` })
+      expect(known.status).toBe(404)
+      expect(known.body).not.toContain("app")
+      expect((await get(mock.port, path, { origin: "http://evil.example", authorization: `Bearer ${mock.token}` })).status).toBe(403)
+    }
+    // Not under /api: still the app.
+    expect((await get(mock.port, "/apis")).body).toContain("app")
+  })
+
   it("serves the built files with the security headers, and nothing outside them", async () => {
     const root = mkdtempSync(join(tmpdir(), "h7-web-"))
     writeFileSync(join(root, "index.html"), "<!doctype html>app")

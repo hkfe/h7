@@ -77,14 +77,19 @@ export class Connection {
     return `${base}/ws${this.start ? "" : "?start=0"}`
   }
 
-  /** GET /api/info with the token; `undefined` and status `denied` when the token is refused. */
+  /**
+   * GET /api/info with the token; `undefined` and status `denied` when the
+   * token is refused (401). A 403 is the Origin check, not the token: it
+   * is an error like any other, retried, and a new link would not help.
+   */
   async info(): Promise<Info | undefined> {
     const get = this.options.fetch ?? globalThis.fetch.bind(globalThis)
     const response = await get(`${this.origin}/api/info`, { headers: { authorization: `Bearer ${this.options.token}` } })
-    if (response.status === 401 || response.status === 403) {
+    if (response.status === 401) {
       if (this.status !== "closed") this.set("denied", "this page's token is not the gateway's: open the URL `h7 web` printed")
       return undefined
     }
+    if (response.status === 403) throw new Error("the gateway refused this page's origin (403): open the page at the address `h7 web` printed")
     if (!response.ok) throw new Error(`GET /api/info: ${response.status}`)
     return (await response.json()) as Info
   }
@@ -238,12 +243,42 @@ export function describe(why: unknown): string {
  * sessionStorage so a reload works, and taken out of the address bar so it
  * is not bookmarked or shared by accident.
  */
-export function takeToken(win: Pick<Window, "location" | "history" | "sessionStorage"> = window): string | undefined {
+type TokenWindow = Pick<Window, "location" | "history" | "sessionStorage">
+
+const TOKEN_KEY = "h7.token"
+
+export function takeToken(win: TokenWindow = window): string | undefined {
   const found = /(?:^#|&)token=([0-9a-zA-Z_-]+)/.exec(win.location.hash)?.[1]
   if (found) {
-    win.sessionStorage.setItem("h7.token", found)
+    win.sessionStorage.setItem(TOKEN_KEY, found)
     win.history.replaceState(null, "", win.location.pathname + win.location.search)
     return found
   }
-  return win.sessionStorage.getItem("h7.token") ?? undefined
+  return win.sessionStorage.getItem(TOKEN_KEY) ?? undefined
+}
+
+/** Drops the kept token: the gateway refused it, so a reload must not use it again. */
+export function forgetToken(win: Pick<Window, "sessionStorage"> = window): void {
+  win.sessionStorage.removeItem(TOKEN_KEY)
+}
+
+/**
+ * Pasting a new link into a tab that is already open only changes the
+ * fragment: the page is not loaded again. On each `hashchange` the token
+ * is taken again, and `reload` is called when it is not `current` (the
+ * page then starts over with the new one). Returns a function that stops
+ * watching.
+ */
+export function watchToken(
+  current: string | undefined,
+  reload: () => void,
+  win: TokenWindow & Pick<Window, "addEventListener" | "removeEventListener"> = window,
+): () => void {
+  const changed = () => {
+    if (!/(?:^#|&)token=/.test(win.location.hash)) return
+    const token = takeToken(win)
+    if (token !== undefined && token !== current) reload()
+  }
+  win.addEventListener("hashchange", changed)
+  return () => win.removeEventListener("hashchange", changed)
 }
