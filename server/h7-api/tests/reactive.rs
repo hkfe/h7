@@ -349,8 +349,9 @@ fn the_entry_that_delivers_a_core_change_reads_the_new_value() {
 fn a_core_null_reads_as_nil() {
     let core = CoreValue::new(json!({"a": null, "list": [1, 2]}));
     let mut vm = vm();
+    let shared = core.clone();
     vm.run(Entry::Load, move |lua| {
-        let proxy = reactive::proxy(lua, &core)?;
+        let proxy = reactive::proxy(lua, &shared)?;
         lua.globals().set("live", proxy)
     })
     .unwrap();
@@ -359,6 +360,75 @@ fn a_core_null_reads_as_nil() {
         &mut vm,
         "return getmetatable(live:Get().list) == nil"
     ));
+}
+
+#[test]
+fn dropping_a_core_value_drops_its_proxy() {
+    let core = CoreValue::new(json!(1));
+    let mut vm = vm();
+    let shared = core.clone();
+    vm.run(Entry::Load, move |lua| {
+        let proxy = reactive::proxy(lua, &shared)?;
+        lua.globals().set("live", proxy)?;
+        lua.load("seen = h7.Root:Computed(function(use) return use(live) end)")
+            .exec()
+    })
+    .unwrap();
+    let stats = |vm: &mut Vm| vm.run(Entry::Call, |lua| Ok(reactive::stats(lua))).unwrap();
+    let before = stats(&mut vm);
+    assert_eq!(before.proxies, 1);
+    drop(core);
+    let after = stats(&mut vm);
+    assert_eq!((after.proxies, after.nodes), (0, before.nodes - 1));
+    // A reader keeps the last value; the proxy itself is gone.
+    assert_eq!(eval::<i64>(&mut vm, "return seen:Get()"), 1);
+    let fault = exec(&mut vm, "live:Get()").unwrap_err();
+    assert!(
+        matches!(&fault, Fault::Error(text) if text.contains("destroyed")),
+        "{fault:?}"
+    );
+}
+
+#[test]
+fn a_deep_chain_of_computeds_fails_the_read_and_the_vm_lives_on() {
+    let mut vm = vm();
+    exec(
+        &mut vm,
+        r#"
+        a = h7.Root:Value(0)
+        chain = { a }
+        for i = 1, 5000 do
+            local prev = chain[i]
+            chain[i + 1] = h7.Root:Computed(function(use) return use(prev) + 1 end)
+        end
+        "#,
+    )
+    .unwrap();
+    // Checking the last one recurses through all 5000 in Rust.
+    let fault = exec(&mut vm, "a:Set(1) local _ = chain[5001]:Get()").unwrap_err();
+    assert!(
+        matches!(&fault, Fault::Error(text) if text.contains("deep")),
+        "{fault:?}"
+    );
+    assert!(vm.alive());
+    // The flush brought them up to date in order, one level at a time.
+    assert_eq!(eval::<i64>(&mut vm, "return chain[5001]:Get()"), 5001);
+}
+
+#[test]
+fn reactive_values_count_against_the_heap() {
+    let mut budgets = Budgets::scaled(100);
+    budgets.heap = 2 << 20;
+    let mut vm = Vm::new("p", VmConfig::new(budgets)).unwrap();
+    // The Lua side is collected; only the host nodes add up. A pcall
+    // cannot keep the VM alive.
+    let fault = exec(
+        &mut vm,
+        "pcall(function() for i = 1, 1000000 do h7.Root:Value(i) end end)",
+    )
+    .unwrap_err();
+    assert_eq!(fault, Fault::OutOfMemory);
+    assert!(!vm.alive());
 }
 
 #[test]

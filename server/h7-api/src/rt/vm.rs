@@ -184,7 +184,7 @@ impl Vm {
         let options = LuaOptions::new().catch_rust_panics(false);
         let lua =
             Lua::new_with(StdLib::ALL_SAFE, options).map_err(|err| format!("{name}: {err}"))?;
-        reactive::install(&lua).map_err(|err| format!("{name}: {err}"))?;
+        reactive::install(&lua, heap).map_err(|err| format!("{name}: {err}"))?;
         base(&lua, &gate, &oom, config.services).map_err(|err| format!("{name}: {err}"))?;
         signal::install(&lua).map_err(|err| format!("{name}: {err}"))?;
         Gate::install(&gate, &lua);

@@ -42,7 +42,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::rc::{Rc, Weak};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak as ArcWeak};
 
 use mlua::{
     AnyUserData, Function, Lua, LuaSerdeExt, MultiValue, UserData, UserDataFields, UserDataMethods,
@@ -64,6 +64,16 @@ const EQUAL_DEPTH: usize = 32;
 /// How many entries one comparison visits; past that the tables count
 /// as changed. The walk runs in Rust, where the budget cannot stop it.
 const EQUAL_ENTRIES: usize = 4096;
+
+/// How many updates may nest. A chain of Computeds being checked
+/// recurses in Rust with no Lua frame between levels, so Luau's own
+/// C-call limit does not stop it, and a native stack overflow would
+/// abort the process.
+const MAX_DEPTH: usize = 150;
+
+/// What one node or scope costs the host, roughly: the entry, its map
+/// slot and a few links. Nodes and scopes count against the VM heap.
+const HOST_BYTES: usize = 256;
 
 /// Runs a cleanup that is a Connection or a Handle.
 const CLEANUP: &str = r#"
@@ -104,8 +114,9 @@ struct Slot {
 
 enum Kind {
     Value,
-    /// A proxy of a core value, and the version it shows.
-    Proxy(CoreValue, u64),
+    /// A proxy of a core value, and the version it shows. Weak, so the
+    /// proxy goes once H7 drops the core value.
+    Proxy(CoreRef, u64),
     Computed {
         f: Function,
         scope: Option<ScopeId>,
@@ -176,9 +187,13 @@ struct Inner {
     /// The first error a dependency's run raised while a reader used its
     /// last value; the outermost update returns it.
     fault: Option<mlua::Error>,
-    /// Each core value's proxy, by the core value's address.
+    /// Each core value's proxy, by the core value's address. The weak
+    /// reference in the node keeps that address from being reused while
+    /// the entry is here.
     proxies: HashMap<usize, (NodeId, AnyUserData)>,
     root: ScopeId,
+    /// The VM heap limit, which nodes and scopes count against.
+    heap: usize,
     closed: bool,
 }
 
@@ -194,11 +209,12 @@ pub(crate) struct Graph {
 pub struct Stats {
     pub nodes: usize,
     pub scopes: usize,
+    pub proxies: usize,
 }
 
-/// Puts the graph, with its root scope, in `lua`'s app data.
-/// [`super::Vm::new`] calls it.
-pub fn install(lua: &Lua) -> mlua::Result<()> {
+/// Puts the graph, with its root scope, in `lua`'s app data; its nodes
+/// and scopes count against `heap`. [`super::Vm::new`] calls it.
+pub fn install(lua: &Lua, heap: usize) -> mlua::Result<()> {
     let use_fn = lua.create_function(|lua, value: Value| {
         let Some((graph, id)) = live(lua, &value)? else {
             return Ok(value);
@@ -218,6 +234,7 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
         next: 1,
         root: 1,
         scopes: HashMap::from([(1, root)]),
+        heap,
         ..Inner::default()
     };
     lua.set_app_data(Rc::new(Graph {
@@ -250,12 +267,14 @@ pub fn stats(lua: &Lua) -> Stats {
         Stats {
             nodes: 0,
             scopes: 0,
+            proxies: 0,
         },
         |g| {
             let inner = g.inner.borrow();
             Stats {
                 nodes: inner.nodes.len(),
                 scopes: inner.scopes.len(),
+                proxies: inner.proxies.len(),
             }
         },
     )
@@ -412,6 +431,19 @@ impl CoreValue {
     }
 }
 
+/// A proxy's weak reference to its core value.
+struct CoreRef(ArcWeak<Mutex<(u64, serde_json::Value)>>);
+
+impl CoreRef {
+    fn get(&self) -> Option<CoreValue> {
+        self.0.upgrade().map(CoreValue)
+    }
+
+    fn key(&self) -> usize {
+        self.0.as_ptr() as usize
+    }
+}
+
 /// The VM's read-only proxy of `core`: the same object every time.
 pub fn proxy(lua: &Lua, core: &CoreValue) -> mlua::Result<AnyUserData> {
     let graph = graph(lua)?;
@@ -424,11 +456,12 @@ pub fn proxy(lua: &Lua, core: &CoreValue) -> mlua::Result<AnyUserData> {
     let (version, json) = core.snapshot();
     let value = from_json(lua, &json)?;
     let id = new_node(
+        lua,
         &graph,
-        Kind::Proxy(core.clone(), version),
+        Kind::Proxy(CoreRef(Arc::downgrade(&core.0)), version),
         value,
         State::Clean,
-    );
+    )?;
     let proxy = lua.create_userdata(ReadValue {
         id,
         graph: Rc::downgrade(&graph),
@@ -444,22 +477,32 @@ fn from_json(lua: &Lua, json: &serde_json::Value) -> mlua::Result<Value> {
     lua.to_value_with(json, options)
 }
 
-/// Brings every proxy whose core value moved on up to date.
+/// Brings every proxy whose core value moved on up to date, and drops
+/// the proxies of core values H7 dropped.
 fn sync(lua: &Lua, graph: &Rc<Graph>) -> mlua::Result<()> {
-    let moved: Vec<(NodeId, CoreValue)> = {
+    let mut gone = Vec::new();
+    let mut moved = Vec::new();
+    {
         let inner = graph.inner.borrow();
-        (inner.proxies.values())
-            .filter_map(|(id, _)| match &inner.nodes.get(id)?.kind {
-                Kind::Proxy(core, seen) if core.version() != *seen => Some((*id, core.clone())),
-                _ => None,
-            })
-            .collect()
-    };
+        for (id, _) in inner.proxies.values() {
+            let Some(Kind::Proxy(core, seen)) = inner.nodes.get(id).map(|n| &n.kind) else {
+                continue;
+            };
+            match core.get() {
+                None => gone.push(*id),
+                Some(core) if core.version() != *seen => moved.push((*id, core)),
+                Some(_) => {}
+            }
+        }
+    }
+    for id in gone {
+        destroy_node(lua, graph, id)?;
+    }
     for (id, core) in moved {
         let (version, json) = core.snapshot();
         let value = from_json(lua, &json)?;
         if let Some(node) = graph.inner.borrow_mut().nodes.get_mut(&id) {
-            node.kind = Kind::Proxy(core, version);
+            node.kind = Kind::Proxy(CoreRef(Arc::downgrade(&core.0)), version);
         }
         set(graph, id, value)?;
     }
@@ -481,6 +524,37 @@ impl std::fmt::Display for Cycle {
 
 impl std::error::Error for Cycle {}
 
+/// Updates nested more than [`MAX_DEPTH`] deep. Like [`Cycle`], it fails
+/// every run on the way.
+#[derive(Debug)]
+struct TooDeep;
+
+impl std::fmt::Display for TooDeep {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "values depend on each other more than {MAX_DEPTH} deep")
+    }
+}
+
+impl std::error::Error for TooDeep {}
+
+/// Whether `err` fails every run on the way, not just the one that
+/// raised it.
+fn fails_through(err: &mlua::Error) -> bool {
+    err.downcast_ref::<Cycle>().is_some() || err.downcast_ref::<TooDeep>().is_some()
+}
+
+/// Counts one more node or scope against the VM heap: an out-of-memory
+/// if it does not fit, which kills the VM.
+fn charge(lua: &Lua, inner: &Inner) -> mlua::Result<()> {
+    let host = (inner.nodes.len() + inner.scopes.len() + 1) * HOST_BYTES;
+    if lua.used_memory().saturating_add(host) > inner.heap {
+        return Err(mlua::Error::MemoryError(
+            "not enough memory for another reactive value".into(),
+        ));
+    }
+    Ok(())
+}
+
 fn destroyed() -> mlua::Error {
     mlua::Error::runtime("this value was destroyed with its scope")
 }
@@ -489,8 +563,15 @@ fn exists(graph: &Graph, id: NodeId) -> bool {
     graph.inner.borrow().nodes.contains_key(&id)
 }
 
-fn new_node(graph: &Graph, kind: Kind, value: Value, state: State) -> NodeId {
+fn new_node(
+    lua: &Lua,
+    graph: &Graph,
+    kind: Kind,
+    value: Value,
+    state: State,
+) -> mlua::Result<NodeId> {
     let mut inner = graph.inner.borrow_mut();
+    charge(lua, &inner)?;
     inner.next += 1;
     let id = inner.next;
     let epoch = inner.epoch;
@@ -509,11 +590,12 @@ fn new_node(graph: &Graph, kind: Kind, value: Value, state: State) -> NodeId {
             changed: None,
         },
     );
-    id
+    Ok(id)
 }
 
-fn new_scope(graph: &Graph, parent: Option<ScopeId>) -> ScopeId {
+fn new_scope(lua: &Lua, graph: &Graph, parent: Option<ScopeId>) -> mlua::Result<ScopeId> {
     let mut inner = graph.inner.borrow_mut();
+    charge(lua, &inner)?;
     inner.next += 1;
     let id = inner.next;
     inner.scopes.insert(
@@ -526,7 +608,7 @@ fn new_scope(graph: &Graph, parent: Option<ScopeId>) -> ScopeId {
     if let Some(parent) = parent.and_then(|p| inner.scopes.get_mut(&p)) {
         parent.owned.push(Owned::Scope(id));
     }
-    id
+    Ok(id)
 }
 
 fn own(graph: &Graph, scope: ScopeId, what: Owned) -> mlua::Result<()> {
@@ -565,14 +647,10 @@ fn value_of(graph: &Graph, id: NodeId, track: bool) -> mlua::Result<Value> {
 /// dependency's own run fails it keeps its last value, which the reader
 /// then uses, and the error goes to whoever asked for the outermost
 /// update. So the reader comes out the same whichever of the two ran
-/// first. An overrun or a cycle still fails the reader.
+/// first. An overrun, a cycle or nesting too deep still fails the reader.
 fn update_dep(lua: &Lua, graph: &Rc<Graph>, id: NodeId) -> mlua::Result<()> {
     match update(lua, graph, id) {
-        Err(err)
-            if !Gate::tripped_on(lua)
-                && exists(graph, id)
-                && err.downcast_ref::<Cycle>().is_none() =>
-        {
+        Err(err) if !Gate::tripped_on(lua) && exists(graph, id) && !fails_through(&err) => {
             keep(lua, &mut graph.inner.borrow_mut().fault, err);
             Ok(())
         }
@@ -658,7 +736,13 @@ fn update(lua: &Lua, graph: &Rc<Graph>, id: NodeId) -> mlua::Result<()> {
 /// If the entry ran past its deadline, every run fails until it ends: the
 /// node then stays marked, and pending, for the next entry.
 fn step(lua: &Lua, graph: &Rc<Graph>, id: NodeId) -> mlua::Result<()> {
-    graph.inner.borrow_mut().depth += 1;
+    {
+        let mut inner = graph.inner.borrow_mut();
+        if inner.depth >= MAX_DEPTH {
+            return Err(mlua::Error::external(TooDeep));
+        }
+        inner.depth += 1;
+    }
     let out = refresh(lua, graph, id);
     let inner = &mut *graph.inner.borrow_mut();
     inner.depth -= 1;
@@ -805,7 +889,7 @@ fn run_tracked(
     id: NodeId,
     call: impl FnOnce(Scope) -> mlua::Result<MultiValue>,
 ) -> mlua::Result<(MultiValue, Vec<NodeId>, ScopeId)> {
-    let scope = new_scope(graph, None);
+    let scope = new_scope(lua, graph, None)?;
     {
         let mut inner = graph.inner.borrow_mut();
         if let Some(node) = inner.nodes.get_mut(&id) {
@@ -1039,6 +1123,7 @@ fn run_for(lua: &Lua, graph: &Rc<Graph>, id: NodeId) -> mlua::Result<()> {
                 node
             }
             None => new_node(
+                lua,
                 graph,
                 Kind::Item {
                     owner: id,
@@ -1049,7 +1134,7 @@ fn run_for(lua: &Lua, graph: &Rc<Graph>, id: NodeId) -> mlua::Result<()> {
                 },
                 Value::Nil,
                 State::Dirty,
-            ),
+            )?,
         };
         slots.push(Slot { ident, node });
     }
@@ -1494,7 +1579,7 @@ impl Scope {
     /// Makes a node owned by this scope and runs it once; a node whose
     /// first run fails is not kept.
     fn make(&self, lua: &Lua, graph: &Rc<Graph>, kind: Kind) -> mlua::Result<ReadValue> {
-        let id = new_node(graph, kind, Value::Nil, State::Dirty);
+        let id = new_node(lua, graph, kind, Value::Nil, State::Dirty)?;
         own(graph, self.id, Owned::Node(id))?;
         if let Err(err) = update(lua, graph, id) {
             if let Some(scope) = graph.inner.borrow_mut().scopes.get_mut(&self.id) {
@@ -1525,7 +1610,7 @@ impl UserData for Scope {
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
         methods.add_method("Value", |lua, this, initial: Value| {
             let graph = this.graph(lua)?;
-            let id = new_node(&graph, Kind::Value, initial, State::Clean);
+            let id = new_node(lua, &graph, Kind::Value, initial, State::Clean)?;
             own(&graph, this.id, Owned::Node(id))?;
             Ok(this.value(&graph, id))
         });
@@ -1583,7 +1668,7 @@ impl UserData for Scope {
         });
         methods.add_method("Inner", |lua, this, ()| {
             let graph = this.graph(lua)?;
-            let id = new_scope(&graph, Some(this.id));
+            let id = new_scope(lua, &graph, Some(this.id))?;
             Ok(Scope {
                 id,
                 graph: Rc::downgrade(&graph),
