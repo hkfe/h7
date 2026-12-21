@@ -68,7 +68,12 @@ it("caps the dock and scrolls a long card's body, its title and buttons kept in 
   expect(find(".ctl-dock")).toMatch(/min-height\s*:\s*0/)
   expect(find(".ctl-card")).toMatch(/min-height\s*:\s*0/)
   expect(find(".ctl-card-body")).toMatch(/overflow\s*:\s*auto/)
-  expect(find(".ctl-card-body")).toMatch(/min-height\s*:\s*0/)
+  // A floor, not 0: tall buttons (long always rules) once squeezed the body
+  // to its border and the tool input out of sight; the dock scrolls instead.
+  expect(find(".ctl-card-body")).not.toMatch(/min-height\s*:\s*0\s*;/)
+  expect(find(".ctl-card-body")).toMatch(/min-height\s*:\s*min\(\s*\d+(\.\d+)?rem/)
+  expect(find(".ctl-card-body")).toMatch(/flex\s*:\s*1 1 auto/)
+  expect(find(".ctl-dock")).toMatch(/overflow-y\s*:\s*auto/)
   for (const fixed of [".ctl-card-head", ".ctl-card > .ctl-actions"]) expect(find(fixed)).toMatch(/flex\s*:\s*none/)
 })
 
