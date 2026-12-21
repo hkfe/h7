@@ -131,7 +131,7 @@ def page_body(page: Page, by_source: Dict[Path, Page], assets: Optional[Dict[str
             (int(level), hid, re.sub(r"<[^>]+>", "", text))
             for level, hid, text in re.findall(r'<h([2-4]) id="([^"]+)">(.*?)</h[2-4]>', page.body)
         ]
-        return page.body
+        return markdown.unique_table_names(page.body)
     link = link_for(page, by_source)
     if page.section == "api" and page.slug == "reference":
         found = reference.render(page.body, link)

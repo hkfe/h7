@@ -249,11 +249,38 @@ def figure(alt: str, src: str, caption: str, image: Optional[ImageFn], link: Opt
     return f'<figure class="shot">{img}{cap}</figure>'
 
 
-def table_open(head: List[str]) -> str:
-    """A table's scroll box: it can scroll sideways on a phone, so it takes
-    focus, and its name is its columns."""
-    names = ", ".join(re.sub(r"[`*]", "", h) for h in head if h.strip())
-    return f'<div class="table" tabindex="0" role="region" aria-label="{html.escape("Table: " + names, quote=True)}">'
+def table(name: str, head: str, body: str) -> str:
+    """A table in its scroll box. The box is named after the heading above
+    the table (`name`), but only as `data-label`: docs.js makes it a named,
+    focusable region (`aria-label`, `tabindex`) only while the table is
+    wider than the column and scrolls. `unique_table_names` keeps the
+    names on a page apart."""
+    name = name.strip() or "Table"
+    thead = f"<thead><tr>{head}</tr></thead>" if head else ""
+    return (
+        f'<section class="table" data-label="{html.escape(name, quote=True)}">'
+        f"<table>{thead}<tbody>{body}</tbody></table></section>"
+    )
+
+
+def unique_table_names(out: str) -> str:
+    """The second table named "Keys" on a page becomes "Keys (2)", so no two
+    regions share a name."""
+    seen: Dict[str, int] = {}
+
+    def one(m: "re.Match") -> str:
+        name = m.group(1)
+        seen[name] = seen.get(name, 0) + 1
+        n = seen[name]
+        return m.group(0) if n == 1 else f'<section class="table" data-label="{name} ({n})">'
+
+    return re.sub(r'<section class="table" data-label="([^"]*)">', one, out)
+
+
+def heading_text(title: str) -> str:
+    """A heading as plain text: no code marks, bold or link targets."""
+    title = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", title)
+    return smarten(re.sub(r"[`*]", "", title)).strip()
 
 
 _COMMAND = re.compile(r"^(\S.*?)(?:\s{2,}(.*))?$")
@@ -292,6 +319,7 @@ def render(
     headings: List[Tuple[int, str, str]] = []
     used: Dict[str, int] = {}
     para: List[str] = []
+    under = ""  # the heading the next table is under: its name
     i = 0
 
     def flush() -> None:
@@ -350,6 +378,7 @@ def render(
             used[base] = n + 1
             hid = base if n == 0 else f"{base}-{n}"
             headings.append((level, hid, title))
+            under = heading_text(title)
             out.append(
                 f'<h{level} id="{hid}"><a class="anchor" href="#{hid}" aria-hidden="true" tabindex="-1">#</a>'
                 f"{inline(title, link)}</h{level}>"
@@ -378,7 +407,7 @@ def render(
             body_rows = "".join(
                 "<tr>" + "".join(f"<td>{inline(c, link)}</td>" for c in row) + "</tr>" for row in rows
             )
-            out.append(table_open(head) + f"<table><thead><tr>{th}</tr></thead><tbody>{body_rows}</tbody></table></div>")
+            out.append(table(under, th, body_rows))
             continue
         if stripped.startswith(">"):
             flush()
@@ -408,4 +437,4 @@ def render(
             para.append(line)
             i += 1
     flush()
-    return align_commands("\n".join(out)), headings
+    return unique_table_names(align_commands("\n".join(out))), headings

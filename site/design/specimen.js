@@ -1,4 +1,5 @@
-// The specimen page only: adds a Copy button to each `.cmd[data-copy]`.
+// The specimen page only: adds a Copy button to each `.cmd[data-copy]`, and
+// makes a table that scrolls sideways a focusable, named region (as docs.js).
 // Without JavaScript there is no button, and the command can still be
 // selected and copied by hand.
 (function () {
@@ -22,5 +23,25 @@
       } else said("Select the command and copy it", "Copy");
     });
     cmd.appendChild(b);
+  });
+})();
+(function () {
+  var tables = document.querySelectorAll(".table-scroll[data-label]");
+  function scrollable() {
+    [].slice.call(tables).forEach(function (box) {
+      if (box.scrollWidth > box.clientWidth + 1) {
+        box.setAttribute("tabindex", "0");
+        box.setAttribute("aria-label", box.getAttribute("data-label"));
+      } else {
+        box.removeAttribute("tabindex");
+        box.removeAttribute("aria-label");
+      }
+    });
+  }
+  if (!tables.length) return;
+  scrollable();
+  var pending = 0;
+  window.addEventListener("resize", function () {
+    if (!pending) pending = requestAnimationFrame(function () { pending = 0; scrollable(); });
   });
 })();

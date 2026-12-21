@@ -3,7 +3,9 @@
 //   - search over every page (titles, headings, text: /docs/search.json,
 //     fetched the first time the box is used); / focuses it;
 //   - [ and ] for the previous and the next page;
-//   - the current section, marked in the contents column.
+//   - the current section, marked in the contents column;
+//   - a table wider than the column (it scrolls sideways) takes focus and
+//     becomes a region named after its heading, so a keyboard can scroll it.
 "use strict";
 
 (function () {
@@ -47,6 +49,28 @@
     });
     wrap.appendChild(button);
   });
+
+  // --- Tables that scroll ---------------------------------------------------
+
+  var tables = document.querySelectorAll(".prose .table[data-label]");
+  function scrollable() {
+    Array.prototype.forEach.call(tables, function (box) {
+      if (box.scrollWidth > box.clientWidth + 1) {
+        box.setAttribute("tabindex", "0");
+        box.setAttribute("aria-label", box.getAttribute("data-label"));
+      } else {
+        box.removeAttribute("tabindex");
+        box.removeAttribute("aria-label");
+      }
+    });
+  }
+  if (tables.length) {
+    scrollable();
+    var pending = 0;
+    window.addEventListener("resize", function () {
+      if (!pending) pending = requestAnimationFrame(function () { pending = 0; scrollable(); });
+    });
+  }
 
   // --- Search ---------------------------------------------------------------
 

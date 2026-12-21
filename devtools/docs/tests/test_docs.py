@@ -93,9 +93,32 @@ class MarkdownTest(unittest.TestCase):
         out = self.html("```commands\nh7  a\n```\n\n```commands\n--channel nightly, -Channel nightly  b\n```")
         self.assertEqual(out.count('<dl class="commands w-36">'), 2)
 
-    def test_scrolling_tables_take_focus(self):
-        out = self.html("| a | `b` |\n| --- | --- |\n| 1 | 2 |")
-        self.assertIn('<div class="table" tabindex="0" role="region" aria-label="Table: a, b">', out)
+    def test_a_table_is_named_after_its_heading(self):
+        out = self.html("## The `[keys]` table\n\n| a | `b` |\n| --- | --- |\n| 1 | 2 |")
+        self.assertIn('<section class="table" data-label="The [keys] table"><table><thead>', out)
+        # docs.js names it and makes it focusable only when it scrolls.
+        self.assertNotIn("role=", out)
+        self.assertNotIn("tabindex", out.split("</h2>")[1])
+
+    def test_table_names_on_a_page_are_unique_and_never_empty(self):
+        row = "| a | b |\n| --- | --- |\n| 1 | 2 |\n\n"
+        out = self.html(row + "## Keys\n\n" + row + row + "## Other\n\n" + row + "## Keys\n\n" + row)
+        names = re.findall(r'<section class="table" data-label="([^"]*)">', out)
+        self.assertEqual(names, ["Table", "Keys", "Keys (2)", "Other", "Keys (3)"])
+
+    def test_every_built_page_has_unique_table_names(self):
+        sections = [model.load_guide(ROOT), plugins.load_plugins(ROOT)]
+        out = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, out)
+        render.write_site(out, sections, "1.0.0")
+        pages = list(out.rglob("*.html"))
+        self.assertTrue(pages)
+        for page in pages:
+            text = page.read_text(encoding="utf-8")
+            names = re.findall(r'class="table" data-label="([^"]*)"', text)
+            self.assertTrue(all(n.strip() for n in names), page)
+            self.assertEqual(len(names), len(set(names)), page)
+            self.assertNotIn('role="region"', text, page)
 
     def test_a_commands_block_is_a_list_of_commands(self):
         out = self.html("```commands\nh7 stop     stop the <server>\nh7 --resume <id>   continue it\nh7\n```")

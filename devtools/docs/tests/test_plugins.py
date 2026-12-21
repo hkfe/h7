@@ -147,6 +147,7 @@ class PluginsTest(unittest.TestCase):
         text = (out / "plugins" / "dispatch.html").read_text(encoding="utf-8")
         self.assertIn("h7 plugin install dispatch", text)
         self.assertIn("<code>agents</code>", text)
+        self.assertIn('<section class="table" data-label="Plugin facts"><table><tbody>', text)
 
 
 if __name__ == "__main__":

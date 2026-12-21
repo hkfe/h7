@@ -16,7 +16,7 @@ import re
 from pathlib import Path
 from typing import Dict, List
 
-from .markdown import smarten, table_open, wrapped_pre
+from .markdown import smarten, table, wrapped_pre
 from .model import Page, Section
 
 GITHUB = "https://github.com/hkfe/h7"
@@ -144,10 +144,11 @@ def _list(items: List[str], render=esc) -> str:
     return "<ul>" + "".join(f"<li>{render(i)}</li>" for i in items) + "</ul>"
 
 
-def _table(head: List[str], rows: List[List[str]]) -> str:
+def _table(name: str, head: List[str], rows: List[List[str]]) -> str:
+    """A table named `name` (markdown.table): the heading it is under."""
     th = "".join(f"<th>{esc(h)}</th>" for h in head)
     body = "".join("<tr>" + "".join(f"<td>{c}</td>" for c in row) + "</tr>" for row in rows)
-    return table_open(head) + f"<table><thead><tr>{th}</tr></thead><tbody>{body}</tbody></table></div>"
+    return table(name, th, body)
 
 
 def permission_note(permissions: List[str], default: bool) -> str:
@@ -191,7 +192,7 @@ def plugin_body(name: str, entry: dict, manifest: Dict[str, object], names: set)
         ["needs H7", f"<code>{esc(entry.get('min_h7', 'any'))}</code> or newer" if entry.get("min_h7") else "any"],
         ["default", "yes: ships inside H7" if entry.get("default") else "no"],
     ]
-    parts.append(_table(["", ""], facts).replace("<thead><tr><th></th><th></th></tr></thead>", ""))
+    parts.append(_table("Plugin facts", [], facts))
     parts.append('<h2 id="install">Install</h2>')
     if entry.get("default"):
         parts.append("<p>Installed with H7. To bring it back after removing it:</p>" + wrapped_pre([f"h7 plugin reset-defaults {name}"]))
@@ -211,9 +212,9 @@ def plugin_body(name: str, entry: dict, manifest: Dict[str, object], names: set)
             [f"<code>{esc(p)}</code>", prose(PERMISSIONS.get(p, "")), prose(reasons.get(p, ""))] for p in permissions
         ]
         if any(r[2] for r in rows):
-            parts.append(_table(["permission", "what it allows", "the plugin's reason"], rows))
+            parts.append(_table("Permissions", ["permission", "what it allows", "the plugin's reason"], rows))
         else:
-            parts.append(_table(["permission", "what it allows"], [r[:2] for r in rows]))
+            parts.append(_table("Permissions", ["permission", "what it allows"], [r[:2] for r in rows]))
         run = manifest.get("run") or []
         if run:
             parts.append("<p>Programs it may run: " + ", ".join(f"<code>{esc(r)}</code>" for r in run) + ".</p>")
@@ -227,7 +228,7 @@ def plugin_body(name: str, entry: dict, manifest: Dict[str, object], names: set)
             for k, v in value.items():
                 desc = v.get("description", "") if isinstance(v, dict) else v
                 rows.append([f"<code>{esc(k)}</code>", prose(desc)])
-            parts.append(_table(["name", "description"], rows))
+            parts.append(_table(title, ["name", "description"], rows))
         elif isinstance(value, list):
             parts.append(_list([v if isinstance(v, str) else json.dumps(v) for v in value]))
     files = entry.get("files") or []
@@ -279,6 +280,6 @@ def load_plugins(root: Path) -> Section:
     pages[0].body = (
         "<p>Install one with <code>h7 plugin install &lt;name&gt;</code>, or <code>/plugin install &lt;name&gt;</code> inside H7. "
         'See <a href="/docs/guide/plugins">Plugins</a> for how they work.</p>'
-        + _table(["plugin", "what it does", "version"], rows)
+        + _table("Plugins", ["plugin", "what it does", "version"], rows)
     )
     return Section("plugins", "Plugins", pages)
