@@ -19,34 +19,44 @@ H7 keeps its data in `~/.h7` (`%USERPROFILE%\.h7` on Windows), or in `H7_HOME`:
 
 Each H7 home has its own server, so a second home is a second, separate H7:
 
-```
-set H7_HOME=%USERPROFILE%\.h7-test      (cmd.exe)
-export H7_HOME=~/.h7-test               (bash)
+```commands
+set H7_HOME=%USERPROFILE%\.h7-test   in cmd.exe
+export H7_HOME=~/.h7-test            in bash
 ```
 
 ## config.toml
 
 ```toml
-claude = 'C:\path\to\claude.exe'   # default: claude on the PATH
-model = "sonnet"                    # model for new chats
-permission_mode = "default"         # or acceptEdits, plan, auto
-effort = "high"                     # low, medium, high, xhigh or max
+# default: claude on the PATH
+claude = 'C:\path\to\claude.exe'
+# the model for new chats
+model = "sonnet"
+# or acceptEdits, plan, auto
+permission_mode = "default"
+# low, medium, high, xhigh or max
+effort = "high"
 
 [plugins]
-disabled = ["saver"]                # plugins to leave off
+# plugins to leave off
+disabled = ["saver"]
 
 [motion]
-reduced = true                      # no movement
+# no movement
+reduced = true
 
 [thinking]
-summary = "visible"                 # or "model" (Haiku writes it), "off"
+# or model (Haiku writes it), off
+summary = "visible"
 
 [autotitle]
-every = 6                           # turns between topic checks
-model = "haiku"                     # the model that names chats
+# turns between topic checks
+every = 6
+# the model that names chats
+model = "haiku"
 
 [hooks]
-enabled = false                     # register Claude's hooks (see below)
+# Claude's hooks (see below)
+enabled = false
 ```
 
 A plugin that asks a model (`autotitle`, `thinking` with `summary = "model"`) runs your own `claude` headless: no tools, at most $0.05 and 60 seconds a call. A plugin you install asks you once before it may, and your answer is kept under `[plugins.allowed]`.

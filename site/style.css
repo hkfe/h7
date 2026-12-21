@@ -119,8 +119,10 @@ code, kbd, samp, pre { font-family: var(--mono); font-size: 0.9em; font-variant-
 /* Inline code is quiet: body text on a faint fill, no border (only kbd
    gets one), so it reads with the words around it. The accent is a
    signal, not a fill, so code is never orange. It never wraps, so a flag
-   like --no-path stays whole; long literals (the docs build marks code over
-   24 characters with .long) wrap anywhere instead of widening the page. */
+   like --no-path stays whole. Code over 24 characters (.long, from the
+   docs build, markdown.py SHORT) wraps at its spaces and the <wbr> after
+   each inner /, and anywhere only as a last resort; a short word inside it
+   (.nw) stays whole. */
 code {
   color: var(--t1);
   background: var(--faint);
@@ -129,6 +131,7 @@ code {
   white-space: nowrap;
 }
 code.long { white-space: normal; overflow-wrap: anywhere; }
+code.nw, code .nw { white-space: nowrap; }
 kbd {
   color: var(--t0);
   background: var(--faint);

@@ -2,7 +2,7 @@
 from `plugin-registry/index.json` and each plugin's `plugin.toml` alone.
 Standard library only (Python 3.9: no tomllib, so plugin.toml is read with
 a small reader for its top-level `key = "text"` and `key = ["a", "b"]`
-lines; nothing else in it is needed here).
+lines and its `[permissions]` table; nothing else in it is needed here).
 
 index.json format 1: `plugins` is an object keyed by name; a missing
 `default` means false. When a newer manifest also puts `settings`,
@@ -16,6 +16,7 @@ import re
 from pathlib import Path
 from typing import Dict, List
 
+from .markdown import wrapped_pre
 from .model import Page, Section
 
 GITHUB = "https://github.com/hkfe/h7"
@@ -27,6 +28,9 @@ PERMISSIONS = {
     "run": "runs programs, only those it names",
     "agents": "starts Claude sessions in the background",
     "bypass": "may turn every approval off (bypassPermissions): Claude then runs any tool without asking",
+    "history": "reads and searches the Claude chats on this computer",
+    "notify": "shows OS notifications",
+    "manage": "lists, checks and turns other plugins on and off; never asked for in the app (H7's own plugins have it)",
 }
 
 
@@ -34,21 +38,48 @@ def esc(value) -> str:
     return html.escape(str(value), quote=True)
 
 
+def _strings(value: str) -> List[str]:
+    return re.findall(r'"((?:[^"\\]|\\.)*)"', value)
+
+
 def read_manifest(path: Path) -> Dict[str, object]:
-    """The top-level string and string-array keys of a plugin.toml."""
+    """The top-level string and string-array keys of a plugin.toml, and its
+    `[permissions]` table (schema 2): `permissions` lists the names,
+    `reasons` maps a name to the plugin's own reason, `run` the programs."""
     found: Dict[str, object] = {}
     if not path.is_file():
         return found
+    table = ""
     for line in path.read_text(encoding="utf-8").splitlines():
         line = line.strip()
         if line.startswith("["):
-            break  # a table: the top level is over
+            table = line.strip("[]").strip()
+            continue
         m = re.match(r'^([A-Za-z_][\w-]*)\s*=\s*(.+?)\s*(?:#.*)?$', line)
         if not m:
             continue
         key, value = m.group(1), m.group(2)
+        if table == "permissions":
+            # `name = "reason"`, `name = true`, or `run = { programs = [...], why = "..." }`
+            found.setdefault("permissions", [])
+            reasons = found.setdefault("reasons", {})
+            if value == "false":
+                continue
+            found["permissions"].append(key)
+            if value.startswith('"'):
+                reasons[key] = _strings(value)[0] if _strings(value) else ""
+            elif value.startswith("{"):
+                why = re.search(r'\bwhy\s*=\s*"((?:[^"\\]|\\.)*)"', value)
+                if why:
+                    reasons[key] = why.group(1)
+                listed = re.search(r'\b(?:programs|hosts)\s*=\s*\[([^\]]*)\]', value)
+                if key == "run" and listed:
+                    found["run"] = _strings(listed.group(1))
+            continue
+        if table:
+            continue
         if value.startswith("["):
-            found[key] = re.findall(r'"((?:[^"\\]|\\.)*)"', value)
+            found[key] = _strings(value)
         elif value.startswith('"'):
             s = re.match(r'"((?:[^"\\]|\\.)*)"', value)
             if s:
@@ -113,6 +144,39 @@ def _table(head: List[str], rows: List[List[str]]) -> str:
     return f'<div class="table"><table><thead><tr>{th}</tr></thead><tbody>{body}</tbody></table></div>'
 
 
+def permission_note(permissions: List[str], default: bool) -> str:
+    """When H7 asks for these, as server/h7-server/src/plugins.rs
+    (`Grants::allowed`) decides: H7's unedited default plugins have their
+    permissions without asking, except `history`; `index` is never asked
+    for by a plugin in the H7 home; `manage` is never asked for in the app."""
+    code = lambda p: f"<code>{p}</code>"  # noqa: E731
+    asked = [p for p in permissions if p not in ("index", "manage")]
+    notes = []
+    if default:
+        trusted = [p for p in asked if p != "history"]
+        if trusted:
+            notes.append(
+                "H7's own copy of this plugin, as it ships, has these without asking. "
+                "If you edit it, or install a different plugin with the same name, "
+                "H7 asks you once before that copy may use each one."
+            )
+        if "history" in asked:
+            notes.append(f"H7 asks you once before even its own copy may use {code('history')}.")
+    elif asked:
+        notes.append("H7 asks you once before the plugin may use each of these.")
+    if "index" in permissions:
+        notes.append(f"{code('index')} is never asked for: it reaches only the plugin's own database, and every plugin in your H7 home has it.")
+    if "manage" in permissions:
+        if default:
+            notes.append(
+                f"{code('manage')} is never asked for in the app: H7's own copy has it, "
+                "and an edited copy only once you allow it from a shell."
+            )
+        else:
+            notes.append(f"{code('manage')} is never asked for in the app: allow it from a shell.")
+    return " ".join(notes)
+
+
 def plugin_body(name: str, entry: dict, manifest: Dict[str, object], names: set) -> str:
     parts = []
     facts = [
@@ -124,9 +188,9 @@ def plugin_body(name: str, entry: dict, manifest: Dict[str, object], names: set)
     parts.append(_table(["", ""], facts).replace("<thead><tr><th></th><th></th></tr></thead>", ""))
     parts.append('<h2 id="install">Install</h2>')
     if entry.get("default"):
-        parts.append(f"<p>Installed with H7. To bring it back after removing it:</p><pre tabindex=\"0\"><code>h7 plugin reset-defaults {esc(name)}</code></pre>")
+        parts.append("<p>Installed with H7. To bring it back after removing it:</p>" + wrapped_pre([f"h7 plugin reset-defaults {name}"]))
     else:
-        parts.append(f"<pre tabindex=\"0\"><code>h7 plugin install {esc(name)}</code></pre><p>Or <code>/plugin install {esc(name)}</code> inside H7.</p>")
+        parts.append(wrapped_pre([f"h7 plugin install {name}"]) + f"<p>Or <code>/plugin install {esc(name)}</code> inside H7.</p>")
     requires = entry.get("requires") or []
     if requires:
         parts.append('<h2 id="requires">Requires</h2>')
@@ -135,9 +199,15 @@ def plugin_body(name: str, entry: dict, manifest: Dict[str, object], names: set)
         )
     permissions = entry.get("permissions") or manifest.get("permissions") or []
     if permissions:
-        parts.append('<h2 id="permissions">Permissions</h2><p>H7 asks you once before the plugin may:</p>')
-        rows = [[f"<code>{esc(p)}</code>", esc(PERMISSIONS.get(p, ""))] for p in permissions]
-        parts.append(_table(["permission", "what it allows"], rows))
+        parts.append(f'<h2 id="permissions">Permissions</h2><p>{permission_note(permissions, entry.get("default"))}</p>')
+        reasons = manifest.get("reasons") or {}
+        rows = [
+            [f"<code>{esc(p)}</code>", esc(PERMISSIONS.get(p, "")), esc(reasons.get(p, ""))] for p in permissions
+        ]
+        if any(r[2] for r in rows):
+            parts.append(_table(["permission", "what it allows", "the plugin's reason"], rows))
+        else:
+            parts.append(_table(["permission", "what it allows"], [r[:2] for r in rows]))
         run = manifest.get("run") or []
         if run:
             parts.append("<p>Programs it may run: " + ", ".join(f"<code>{esc(r)}</code>" for r in run) + ".</p>")
@@ -193,6 +263,7 @@ def load_plugins(root: Path) -> Section:
                 body=plugin_body(name, entry, manifest, names),
                 description=str(entry.get("description", "")),
                 html=True,
+                edit=f"plugin-registry/{name}/plugin.toml" if (registry / name / "plugin.toml").is_file() else "",
             )
         )
         mark = ' <span class="tag">default</span>' if entry["default"] else ""

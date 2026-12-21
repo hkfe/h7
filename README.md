@@ -19,13 +19,13 @@ installing and updating.
 Linux and macOS:
 
 ```
-curl -fsSL https://raw.githubusercontent.com/hkfe/h7/master/packaging/install/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/hkfe/h7/staging/packaging/install/install.sh | sh
 ```
 
 Windows (PowerShell):
 
 ```
-irm https://raw.githubusercontent.com/hkfe/h7/master/packaging/install/install.ps1 | iex
+irm https://raw.githubusercontent.com/hkfe/h7/staging/packaging/install/install.ps1 | iex
 ```
 
 Or with a package manager ([docs/packages.md](docs/packages.md)):

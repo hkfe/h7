@@ -113,9 +113,11 @@ Contrast against `--bg`; `devtools/docs/tests` checks the text tokens.
 The accent is a signal, not a fill: no orange headings, no orange
 section backgrounds, no orange code, no gradients, no glows, no shadows.
 Inline code is `--t1` on `--faint`, no border (only `kbd` has one), and
-never wraps, so a flag like `--no-path` stays whole; code over 24
-characters gets `.long` from the docs build and may wrap anywhere. Code
-blocks are `--t1` on `--raised`.
+short code never wraps, so a flag like `--no-path` or `/usage` stays whole.
+Code over 24 characters gets `.long` from the docs build: it wraps at its
+spaces and after each inner `/` (a `<wbr>`), and anywhere only when a part
+is still wider than the line. Code blocks are `--t1` on `--raised`; a block
+of shell commands wraps the same way instead of scrolling.
 
 ### Screenshots
 

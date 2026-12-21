@@ -12,6 +12,7 @@ H7's own look and its everyday tools are seventeen plugins, marked `default = tr
 
 | Plugin | What it does |
 | --- | --- |
+| `approvals` | deny and ask lists for tool approvals, on top of H7's own rules |
 | `motion` | timing tokens, easings, spinners and named animations |
 | `themes` | the ember palette |
 | `status` | the status line's right side: model, context, cost, tasks, agents |
@@ -19,6 +20,10 @@ H7's own look and its everyday tools are seventeen plugins, marked `default = tr
 | `thinking` | a few words about each thinking block |
 | `git` | the folder's git branch at the top right |
 | `chats` | `/clear`, `/resume`, `/rename`, `/pin`, `/unpin` |
+| `fork` | `/fork [name]`: branch this thread into a new chat |
+| `groups` | threads grouped by repository, folder or tag: `/group`, `/tag` |
+| `search` | `/search <words>`: find any Claude chat on this computer, in any folder |
+| `notifications` | OS notifications when a thread needs you, finishes a long turn while you are away, or fails |
 | `models` | `/model` and `/mode` |
 | `working` | words on the working line while Claude thinks |
 | `saver` | the Game of Life screensaver after five idle minutes |
@@ -31,7 +36,7 @@ H7 never overwrites your edits: a new H7 updates only the defaults you have not 
 
 More plugins live in [`plugin-registry/`](https://github.com/hkfe/h7/tree/staging/plugin-registry). Install them from the shell, or from inside H7 with `/plugin`:
 
-```
+```commands
 h7 plugin search [text]           list the registry's plugins
 h7 plugin info <name>             a plugin's details
 h7 plugin install <name>          install it and what it needs
@@ -45,8 +50,8 @@ The handler checks each plugin against the content hash in the registry's index,
 
 ## Permissions
 
-A plugin that asks a model (`model`), shows your activity on Discord (`presence`), runs programs (`run`, only those it names) or starts Claude sessions in the background (`agents`) says so, and H7 asks you once before it may. Your answer is kept under `[plugins.allowed]`.
+A plugin that asks a model (`model`), shows your activity on Discord (`presence`), runs programs (`run`, only those it names) or starts Claude sessions in the background (`agents`) says so in its manifest. A plugin you install, edit or replace asks you once before it may, and your answer is kept under `[plugins.allowed]`. H7's own default plugins, as they ship, have these without asking. The exception is `history` (reading every Claude Code chat on the computer): H7 asks you once before even its own copy may use it.
 
 > `run` checks the program, not its arguments: a plugin allowed to run `git`, `gh` or a shell can run any command as you. Otherwise a plugin runs with the whole plugin API, so read one before you install it, as you would any script.
 
-Writing and publishing plugins: see [CONTRIBUTING](https://github.com/hkfe/h7/blob/staging/CONTRIBUTING.md#writing-a-plugin).
+Writing and publishing plugins: see [CONTRIBUTING](https://github.com/hkfe/h7/blob/staging/CONTRIBUTING.md#writing-a-plugin), then the plugin API: [what is core and what is a plugin](../plugins/core-and-plugins.md), [the manifest](../plugins/manifest.md) and [the API reference](../plugins/api.md).

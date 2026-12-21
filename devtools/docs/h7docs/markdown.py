@@ -2,9 +2,15 @@
 (Python 3.9).
 
 Blocks: ATX headings (# to ####, each with an id), paragraphs, fenced code
-blocks (``` with an optional language), unordered (- or *) and ordered
-(1.) lists one level deep, block quotes, pipe tables and rules (---).
+blocks (``` with an optional language; ```commands is a list of commands,
+one per line, each followed by two or more spaces and what it does, and
+becomes a `dl class="commands"`) and indented ones (four spaces,
+after a blank line), unordered (- or *) and ordered (1.) lists one level
+deep, block quotes, pipe tables and rules (---). A line that is only an
+HTML comment is dropped.
 Inline: `code`, **bold**, *italics*, [text](url) and <https://autolinks>.
+A paragraph that is only `![alt](path "caption")` is a figure, when the
+caller resolves the path (`image`); otherwise it is dropped.
 
 Everything else is text: all of it is HTML-escaped, so a page can never
 inject markup. Unknown constructs come out as plain paragraphs.
@@ -12,16 +18,41 @@ inject markup. Unknown constructs come out as plain paragraphs.
 
 import html
 import re
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, NamedTuple, Optional, Tuple
+
+
+class Picture(NamedTuple):
+    """One drawing of a screenshot: its URL, size and WebP URL (or "")."""
+
+    url: str
+    width: int
+    height: int
+    webp: str = ""
+
+
+class Image(NamedTuple):
+    """A screenshot, and the narrower frame phones get instead, if any."""
+
+    wide: Picture
+    phone: Optional[Picture] = None
+
 
 #: Rewrites a link target (another guide page, say); identity by default.
 LinkFn = Callable[[str], str]
+#: Resolves an image's path to an Image, or None to drop it.
+ImageFn = Callable[[str], Optional[Image]]
+
+#: Below this width a page shows a screenshot's phone frame (style.css,
+#: docs/design/site.md "Screenshots").
+PHONE = "(max-width: 719px)"
 
 _HEADING = re.compile(r"^(#{1,4})\s+(.+?)\s*#*\s*$")
 _FENCE = re.compile(r"^```\s*([\w+-]*)\s*$")
 _ULIST = re.compile(r"^[-*]\s+(.*)$")
 _OLIST = re.compile(r"^\d+[.)]\s+(.*)$")
 _RULE = re.compile(r"^(?:-{3,}|\*{3,})\s*$")
+_COMMENT = re.compile(r"^<!--.*-->$")
+_IMAGE = re.compile(r'^!\[([^\]]*)\]\(([^)\s]+)(?:\s+"([^"]*)")?\)$')
 _TABLE_SEP = re.compile(r"^\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$")
 
 
@@ -33,8 +64,58 @@ def slugify(text: str) -> str:
     return text or "section"
 
 
-# Inline code longer than this may wrap anywhere on narrow screens.
-LONG_CODE = 24
+#: A word of code this short (no space) never wraps (`.nw`): it is a
+#: command, flag, key or name, and a browser's break after its `/` or `-`
+#: reads wrong (`/` | `usage`, `--` | `resume`). Longer words are paths and
+#: URLs, which break after their inner `/`.
+SHORT = 24
+
+_SLASH = re.compile(r"(?<=\S)/(?=[^\s/])")
+_WORDS = re.compile(r"(\s+)")
+_BREAKS = re.compile(r"[-/]")
+
+
+def breakable(escaped: str) -> str:
+    """Escaped code with a line-break chance after each `/` and `::`, so a
+    long path, URL or PowerShell call wraps between its parts and never
+    inside a word. Never after a leading `/` (`/usage`), nor between `//`
+    (`https://`, which may break after its `//`)."""
+    return _SLASH.sub("/<wbr>", escaped).replace("::", "::<wbr>")
+
+
+def _word(word: str) -> str:
+    esc = html.escape(word)
+    if len(word) > SHORT:
+        return breakable(esc)
+    if _BREAKS.search(word):
+        return '<span class="nw">' + esc + "</span>"
+    return esc
+
+
+def code_text(raw: str) -> str:
+    """Code as HTML that wraps only at spaces and inside long words: each
+    short word with a `/` or `-` is kept whole, each long one gets break
+    chances (`breakable`)."""
+    return "".join(part if _WORDS.fullmatch(part) else _word(part) for part in _WORDS.split(raw) if part)
+
+
+def inline_code(raw: str) -> str:
+    """One `code` span. Short code with no space is `code.nw` itself. Inline
+    code never wraps (style.css) unless it is `.long`, longer than SHORT:
+    then it wraps at its spaces and inner `/`, and anywhere as a last resort."""
+    if len(raw) <= SHORT and _BREAKS.search(raw) and not re.search(r"\s", raw):
+        return '<code class="nw">' + html.escape(raw) + "</code>"
+    cls = ' class="long"' if len(raw) > SHORT else ""
+    return f"<code{cls}>" + code_text(raw) + "</code>"
+
+
+def wrapped_pre(lines: List[str], cls: str = "") -> str:
+    """A block of commands that wraps instead of scrolling: one `span.ln` a
+    line (so each wrapped line hangs under its own start), breaking only at
+    spaces and inside long paths (`code_text`). The newlines stay in the
+    text, for copying."""
+    body = "\n".join('<span class="ln">' + code_text(line) + "</span>" for line in lines)
+    return f'<pre class="shell"><code{cls}>' + body + "</code></pre>"
 
 
 def inline(text: str, link: Optional[LinkFn] = None) -> str:
@@ -47,10 +128,7 @@ def inline(text: str, link: Optional[LinkFn] = None) -> str:
         if c == "`":
             end = text.find("`", i + 1)
             if end != -1:
-                body = text[i + 1 : end]
-                # Inline code never wraps (style.css); long literals may.
-                cls = ' class="long"' if len(body) > LONG_CODE else ""
-                out.append(f"<code{cls}>" + html.escape(body) + "</code>")
+                out.append(inline_code(text[i + 1 : end]))
                 i = end + 1
                 continue
         if c == "\\" and i + 1 < len(text) and text[i + 1] in "\\`*_[]()<>#|":
@@ -110,7 +188,52 @@ def _cells(row: str) -> List[str]:
     return cells
 
 
-def render(text: str, link: Optional[LinkFn] = None) -> Tuple[str, List[Tuple[int, str, str]]]:
+def figure(alt: str, src: str, caption: str, image: Optional[ImageFn], link: Optional[LinkFn] = None) -> str:
+    """A screenshot: the image (a link to its full size), the phone frame in
+    its place on narrow screens, and its caption."""
+    found = image(src) if image is not None else None
+    if found is None:
+        return ""
+    esc = lambda v: html.escape(str(v), quote=True)  # noqa: E731
+    wide, phone = found
+    sources = []
+    if phone is not None:
+        size = f'width="{phone.width}" height="{phone.height}"'
+        if phone.webp:
+            sources.append(f'<source media="{PHONE}" srcset="{esc(phone.webp)}" type="image/webp" {size}>')
+        sources.append(f'<source media="{PHONE}" srcset="{esc(phone.url)}" {size}>')
+    if wide.webp:
+        sources.append(f'<source srcset="{esc(wide.webp)}" type="image/webp">')
+    img = (
+        f'<img src="{esc(wide.url)}" alt="{esc(alt)}" '
+        f'width="{wide.width}" height="{wide.height}" loading="lazy" decoding="async">'
+    )
+    if sources:
+        img = "<picture>" + "".join(sources) + img + "</picture>"
+    img = f'<a href="{esc(wide.url)}">{img}</a>'
+    cap = f"<figcaption>{inline(caption, link)}</figcaption>" if caption else ""
+    return f'<figure class="shot">{img}{cap}</figure>'
+
+
+_COMMAND = re.compile(r"^(\S.*?)(?:\s{2,}(.*))?$")
+
+
+def commands(body: List[str]) -> str:
+    """A ```commands block: each command beside what it does (stacked on a
+    phone), so a long description wraps instead of running off the block."""
+    rows = []
+    for line in body:
+        m = _COMMAND.match(line.strip())
+        if not m:
+            continue
+        cmd, what = m.group(1), m.group(2) or ""
+        rows.append(f"<div><dt><code>{html.escape(cmd)}</code></dt><dd>{html.escape(what)}</dd></div>")
+    return '<dl class="commands">' + "".join(rows) + "</dl>"
+
+
+def render(
+    text: str, link: Optional[LinkFn] = None, image: Optional[ImageFn] = None
+) -> Tuple[str, List[Tuple[int, str, str]]]:
     """Markdown to HTML, and the headings as (level, id, text)."""
     lines = text.replace("\r\n", "\n").split("\n")
     out: List[str] = []
@@ -137,12 +260,33 @@ def render(text: str, link: Optional[LinkFn] = None) -> Tuple[str, List[Tuple[in
                 body.append(lines[i])
                 i += 1
             i += 1  # the closing fence (or the end)
+            if lang == "commands":
+                out.append(commands(body))
+                continue
             cls = f' class="lang-{html.escape(lang, quote=True)}"' if lang else ""
-            out.append(f"<pre tabindex=\"0\"><code{cls}>" + html.escape("\n".join(body)) + "</code></pre>")
+            # One line, or a block of shell commands (no language): it wraps
+            # instead of scrolling. Code in a language keeps its layout.
+            if len(body) == 1 or not lang:
+                out.append(wrapped_pre(body, cls))
+            else:
+                out.append(f"<pre tabindex=\"0\"><code{cls}>" + html.escape("\n".join(body)) + "</code></pre>")
             continue
         if not stripped:
             flush()
             i += 1
+            continue
+        if _COMMENT.match(stripped):
+            flush()
+            i += 1
+            continue
+        if not para and (line.startswith("    ") or line.startswith("\t")):
+            body = []
+            while i < len(lines) and (not lines[i].strip() or lines[i].startswith(("    ", "\t"))):
+                body.append(lines[i][4:] if lines[i].startswith("    ") else lines[i][1:])
+                i += 1
+            while body and not body[-1].strip():
+                body.pop()
+            out.append("<pre tabindex=\"0\"><code>" + html.escape("\n".join(body)) + "</code></pre>")
             continue
         heading = _HEADING.match(stripped)
         if heading:
@@ -155,9 +299,14 @@ def render(text: str, link: Optional[LinkFn] = None) -> Tuple[str, List[Tuple[in
             hid = base if n == 0 else f"{base}-{n}"
             headings.append((level, hid, title))
             out.append(
-                f'<h{level} id="{hid}"><a class="anchor" href="#{hid}" aria-hidden="true">#</a>'
+                f'<h{level} id="{hid}"><a class="anchor" href="#{hid}" aria-hidden="true" tabindex="-1">#</a>'
                 f"{inline(title, link)}</h{level}>"
             )
+            i += 1
+            continue
+        pic = _IMAGE.match(stripped)
+        if pic and not para:
+            out.append(figure(pic.group(1), pic.group(2), pic.group(3) or "", image, link))
             i += 1
             continue
         if _RULE.match(stripped):

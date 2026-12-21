@@ -1,122 +1,267 @@
-/* h7.dev/docs: the landing page's terminal look (style.css's tokens), one
-   bordered window per page: a title row, the nav on the left, the page on
-   the right. Pages are built by devtools/docs/build.py. */
+/* h7.dev/docs, on top of style.css (its tokens, type and .prose). Pages are
+   built by devtools/docs/build.py (h7docs/render.py writes the HTML).
 
-.docs main { width: auto; margin: 0; }
+   Phones: the page, then the docs nav (a link at the top jumps to it); the
+   page's contents fold above the text. From 900px the nav is a column on
+   the left; from 1240px the contents are a column on the right, but for
+   a page with screenshots, which keeps them folded above the text. */
 
-.docs .window {
-  width: min(100% - 32px, 1180px);
-  margin: 24px auto 0;
-  border: 1px solid var(--hair);
-  border-radius: 6px;
-  box-shadow: 0 0 0 1px #000, 0 24px 60px -30px rgba(255, 143, 64, .18);
-  padding: 0;
+.docs-layout {
+  width: min(100% - 2 * var(--edge), 1280px);
+  margin-inline: auto;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
 }
 
-.titlebar {
-  display: flex; gap: 8px; align-items: baseline;
-  padding: 8px 16px; border-bottom: 1px solid var(--hair);
-  color: var(--t2); background: var(--faint); border-radius: 6px 6px 0 0;
+/* The header and the footer line up with the docs' wider layout. */
+.docs :is(.site-header, .site-footer) .wrap { width: min(100% - 2 * var(--edge), 1280px); }
+
+.docs-main { min-width: 0; padding-top: var(--s5); }
+.jump { font-size: var(--fs-sm); margin-bottom: var(--s6); }
+.jump a { color: var(--t1); }
+
+/* --- The page ------------------------------------------------------------ */
+
+/* Text keeps to the measure; a screenshot takes the column's full width,
+   so a terminal frame stays as readable as it can. --text is the measure
+   as a length, worked out once at the page's text size (a registered
+   property computes it there), so a heading's `ch` does not widen it. */
+@property --text { syntax: "<length>"; inherits: true; initial-value: 620px; }
+.doc { --text: var(--measure); }
+.doc > *, .docs .prose > :not(.shot) { max-width: var(--text); }
+.doc > .prose { max-width: none; }
+.doc-head h1 { margin-top: var(--s2); }
+.doc-head .lede { margin-top: var(--s3); color: var(--t1); }
+
+.prose { margin-top: var(--s6); }
+.prose :is(h2, h3, h4) { position: relative; scroll-margin-top: var(--s5); }
+.prose h2 { padding-top: var(--s5); border-top: 1px solid var(--hair); }
+.prose h4 { color: var(--t0); }
+/* The `#` before a heading: there on hover, out of the reading order. */
+.prose .anchor {
+  position: absolute; right: 100%; padding-right: var(--s2);
+  color: var(--t3); text-decoration: none; font-weight: 400; opacity: 0;
 }
-.titlebar a { color: var(--t1); text-decoration: none; }
-.titlebar a:hover { color: var(--accent); }
-.titlebar .ver { margin-left: auto; color: var(--t2); }
+.prose :is(h2, h3, h4):hover .anchor { opacity: 1; }
+.prose .anchor:hover { color: var(--accent); }
+.prose em { color: var(--t0); }
+/* Code in a heading or a contents list reads as part of the title. */
+.doc :is(h1, h2, h3, h4) code, .toc code, .toc-inline code { color: inherit; background: none; padding: 0; }
 
-.panes { display: grid; grid-template-columns: 220px minmax(0, 1fr) 200px; }
+.prose blockquote {
+  border-left: 2px solid var(--t4);
+  padding: var(--s1) 0 var(--s1) var(--s4);
+  color: var(--t1);
+}
+.prose blockquote > * + * { margin-top: var(--s3); }
 
-.side, .toc { padding: 18px 16px; font-size: 14px; }
-.side { border-right: 1px solid var(--hair); }
-.toc { border-left: 1px solid var(--hair); }
-.side .sec, .toc .sec { color: var(--t2); margin: 0 0 6px; text-transform: lowercase; }
-.side .sec ~ .sec { margin-top: 18px; }
+/* Tables keep their own width and scroll sideways when they are wider than
+   the page; the first column (a key, a name) does not wrap when short. */
+.prose .table { overflow-x: auto; max-width: 100%; }
+.prose table { width: 100%; }
+.prose thead th { border-bottom-color: var(--t4); }
+.prose tbody tr:hover { background: var(--faint); }
+.prose td:first-child { color: var(--t0); }
+.prose td:first-child:not(:only-child) { min-width: 9ch; }
+.prose td, .prose th { padding-left: var(--s2); }
+.prose td:first-child, .prose th:first-child { padding-left: 0; }
+
+/* A code block with its copy button (docs.js adds both the wrapper and
+   the button; without it the block is a plain `pre`). The button has its
+   own column, so it never covers the code, and stays put when the code
+   scrolls sideways. A block of commands wraps instead. */
+.code {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start;
+  background: var(--raised); border: 1px solid var(--hair); border-radius: var(--radius);
+}
+.code pre { border: 0; border-radius: 0; background: none; padding-right: var(--s3); }
+/* A block of commands wraps: only at spaces and after a `/` (the
+   generator puts a <wbr> there), never inside a word. Each line is a
+   `span.ln` whose wrapped part hangs under it, so it reads as one command. */
+.prose pre.shell code { display: block; white-space: normal; }
+.prose pre.shell .ln { display: block; white-space: pre-wrap; padding-left: 2ch; text-indent: -2ch; }
+.code .copy {
+  margin: var(--s4) var(--s3) 0 0;
+  font-family: var(--sans); font-size: var(--fs-xs); line-height: 1;
+  color: var(--t2); background: var(--raised); cursor: pointer;
+  border: 1px solid var(--t4); border-radius: 4px; padding: var(--s1) var(--s2);
+}
+.code .copy:hover { color: var(--t0); border-color: var(--accent-dim); }
+.code .copy[data-done] { color: var(--ok); }
+
+/* Commands and what they do (```commands in the Markdown): the command,
+   then what it does beside it, or under it on a phone; the descriptions
+   wrap instead of running off a code block. Same pattern as the
+   landing's .commands; the columns line up across a list (subgrid). */
+.prose .commands {
+  margin-top: var(--s4); border-top: 1px solid var(--hair); font-size: var(--fs-sm);
+  display: grid; grid-template-columns: max-content minmax(0, 1fr); column-gap: var(--s5);
+}
+.prose .commands > div {
+  grid-column: 1 / -1; display: grid; grid-template-columns: subgrid;
+  padding: var(--s2) 0; border-bottom: 1px solid var(--hair);
+}
+.prose .commands dt code { color: var(--t0); background: none; padding: 0; white-space: nowrap; }
+.prose .commands dd { margin: 0; color: var(--t1); }
+
+/* Screenshots in a guide page: the frame links to its full size. Phones
+   get a narrower frame of their own (<source media>, markdown.py). */
+.prose .shot { margin-top: var(--s5); margin-bottom: var(--s2); }
+.prose .shot a { display: block; }
+.prose .shot a:hover img { border-color: var(--t4); }
+
+@media (max-width: 719px) {
+  .prose .commands { grid-template-columns: minmax(0, 1fr); }
+  .prose .commands dt code { white-space: pre-wrap; overflow-wrap: anywhere; }
+  /* Under the 27px title, sections step down: 21px, then 17px. */
+  .docs-main h2 { font-size: var(--fs-md); }
+  .docs-main :is(h3, h4) { font-size: var(--fs-base); }
+  .prose pre { font-size: var(--fs-xs); padding-left: var(--s4); }
+}
+
+/* The API reference (h7docs/reference.py): an entry is a small heading,
+   its signature as plain text, its description; a table type its fields. */
+.ref > * + * { margin-top: var(--s4); }
+.ref > h2 { margin-top: var(--s8); }
+.ref > h2 + * { margin-top: var(--s3); }
+.def { margin-top: var(--s5); }
+.def > * + * { margin-top: var(--s2); }
+.def h3 { font-family: var(--mono); font-size: var(--fs-base); font-weight: 600; letter-spacing: 0; scroll-margin-top: var(--s5); }
+.def h3 code { background: none; padding: 0; font-size: inherit; }
+.since { font-family: var(--mono); letter-spacing: 0; font-size: var(--fs-xs); font-weight: 400; color: var(--t2); margin-left: var(--s2); }
+.prose pre.sig {
+  background: none; border: 0; border-radius: 0; padding: 0;
+  white-space: pre-wrap; overflow-wrap: anywhere; color: var(--t1);
+}
+.prose pre.sig code { color: var(--t1); }
+.fields { margin: var(--s3) 0 0; border-top: 1px solid var(--hair); font-size: var(--fs-sm); }
+.fields > div { padding: var(--s1) 0; border-bottom: 1px solid var(--hair); }
+.fields dt code { background: none; padding: 0; color: var(--t0); }
+.fields dt .ty { color: var(--t2); margin-left: var(--s2); overflow-wrap: anywhere; }
+.fields dd { margin: 0; color: var(--t1); }
+@media (min-width: 720px) {
+  /* Name and type beside what it is: one line per field, mostly. */
+  .fields > div { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); column-gap: var(--s4); }
+}
+
+/* The page's contents, folded above the text below 1240px, and on a
+   page with screenshots at every width. */
+.toc-inline {
+  margin-top: var(--s6);
+  border: 1px solid var(--hair); border-radius: var(--radius);
+  font-size: var(--fs-sm);
+}
+.toc-inline summary { cursor: pointer; padding: var(--s3) var(--s4); color: var(--t0); }
+.toc-inline summary:hover { color: var(--accent); }
+.toc-inline ul { list-style: none; margin: 0; padding: 0 var(--s4) var(--s3); max-height: 60vh; overflow-y: auto; }
+.toc-inline li { padding: var(--s1) 0; }
+.toc-inline .l3 { padding-left: var(--s4); }
+.toc-inline a { color: var(--t1); text-decoration: none; }
+.toc-inline a:hover { color: var(--accent); }
+
+/* Previous and next, then the edit link. */
+.doc-foot { margin-top: var(--s8); }
+.pager {
+  display: grid; grid-template-columns: 1fr 1fr; gap: var(--s5);
+  border-top: 1px solid var(--hair); padding-top: var(--s5);
+}
+.pager a { display: flex; flex-direction: column; gap: var(--s1); color: var(--t0); text-decoration: none; font-weight: 500; }
+.pager a:hover { color: var(--accent); }
+.pager .next { grid-column: 2; text-align: right; align-items: flex-end; }
+.edit { margin-top: var(--s6); font-size: var(--fs-sm); color: var(--t2); display: flex; flex-wrap: wrap; gap: var(--s1) var(--s3); align-items: baseline; }
+.edit a { color: var(--t1); }
+
+/* The docs index. */
+.start { margin-top: var(--s6); }
+.index-sec { margin-top: var(--s8); }
+.index-sec > .muted { margin-top: var(--s3); }
+.pages { list-style: none; margin: var(--s5) 0 0; padding: 0; border-top: 1px solid var(--hair); }
+.pages li { display: grid; gap: var(--s1); padding: var(--s3) 0; border-bottom: 1px solid var(--hair); }
+.pages a { color: var(--t0); font-weight: 600; text-decoration: none; justify-self: start; }
+.pages a:hover { color: var(--accent); }
+.pages span { color: var(--t2); font-size: var(--fs-sm); }
+
+/* The plugin directory's pages (h7docs/plugins.py). */
+.docs .tag {
+  font-family: var(--mono); font-size: var(--fs-xs); color: var(--t2);
+  border: 1px solid var(--t4); border-radius: 4px; padding: 0 var(--s1); margin-left: var(--s2);
+}
+.docs .hash code { word-break: break-all; }
+
+/* --- The docs nav and the contents column ------------------------------------ */
+
+.side { font-size: var(--fs-sm); margin-top: var(--s8); padding-top: var(--s6); border-top: 1px solid var(--hair); }
 .side ul, .toc ul { list-style: none; margin: 0; padding: 0; }
-.side li, .toc li { margin: 2px 0; }
-.side a, .toc a { color: var(--t1); text-decoration: none; display: block; padding: 1px 0 1px 10px; border-left: 2px solid transparent; }
-.side a:hover, .toc a:hover { color: var(--t0); border-left-color: var(--accent-dim); }
-.side a[aria-current="page"] { color: var(--accent); border-left-color: var(--accent); }
-.toc .l3 a { padding-left: 22px; }
-
-.content { padding: 22px 32px 40px; min-width: 0; color: var(--t1); }
-.content h1 { font-size: 22px; color: var(--t0); margin: 0 0 6px; }
-.content h1::before { content: "> "; color: var(--accent); }
-.content .lede { color: var(--t2); margin-bottom: 18px; }
-.content h2 { font-size: 17px; margin: 30px 0 10px; padding-top: 10px; border-top: 1px solid var(--hair); }
-.content h3 { font-size: 15px; color: var(--t0); margin: 22px 0 8px; }
-.content h4 { font-size: 15px; color: var(--t1); margin: 18px 0 6px; }
-.content h2, .content h3, .content h4 { position: relative; scroll-margin-top: 16px; }
-.content .anchor { position: absolute; left: -20px; color: var(--t4); text-decoration: none; opacity: 0; }
-.content :is(h2, h3, h4):hover .anchor, .content .anchor:focus { opacity: 1; color: var(--accent-dim); }
-.content p, .content ul, .content ol, .content blockquote, .content pre, .content .table { margin: 0 0 14px; max-width: 86ch; }
-.content ul, .content ol { padding-left: 22px; }
-.content li { margin: 3px 0; }
-.content ul li::marker { color: var(--accent); }
-.content strong { color: var(--t0); }
-.content em { color: var(--t0); font-style: italic; }
-.content hr { border: 0; border-top: 1px solid var(--hair); margin: 24px 0; }
-
-.content pre {
-  background: var(--faint); border: 1px solid var(--hair); border-radius: 4px;
-  padding: 12px 14px; overflow-x: auto; max-width: 100%;
+.side-sec {
+  font-family: var(--mono); font-size: var(--fs-xs); font-weight: 400; letter-spacing: 0.02em;
+  color: var(--t2); margin: var(--s5) 0 var(--s2);
 }
-.content pre code { color: var(--t1); white-space: pre; font-size: 14px; }
-
-.content blockquote {
-  border-left: 2px solid var(--accent-dim); padding: 4px 0 4px 14px; color: var(--t1);
+.side-home { margin-top: var(--s5); }
+.side a, .toc a {
+  display: block; color: var(--t1); text-decoration: none;
+  padding: var(--s1) 0 var(--s1) var(--s3); border-left: 2px solid var(--hair);
 }
-.content blockquote p { margin: 0; }
+.side a:hover, .toc a:hover { color: var(--t0); border-left-color: var(--t3); }
+.side a[aria-current="page"] { color: var(--t0); border-left-color: var(--accent); }
+.side-home a { border-left: 0; padding-left: 0; }
+.side-home a[aria-current="page"] { color: var(--t0); box-shadow: inset 0 -2px 0 var(--accent); display: inline-block; }
+.toc { display: none; font-size: var(--fs-sm); }
+.toc .side-sec { margin-top: 0; }
+.toc .l3 a { padding-left: var(--s5); }
+.toc a.on { color: var(--t0); border-left-color: var(--accent-dim); }
 
-.content .table { overflow-x: auto; max-width: 100%; }
-.content table { border-collapse: collapse; font-size: 14px; }
-.content th, .content td { text-align: left; padding: 5px 14px 5px 0; border-bottom: 1px solid var(--hair); vertical-align: top; }
-.content th { color: var(--t2); font-weight: 400; }
-
-.content .tag { color: var(--accent); font-size: 13px; }
-.content .tag::before { content: "["; color: var(--t2); }
-.content .tag::after { content: "]"; color: var(--t2); }
-.content .hash code { white-space: normal; word-break: break-all; font-size: 13px; }
-
-.content .pages { list-style: none; padding: 0; }
-.content .pages li { margin: 6px 0; }
-.content .pages span { color: var(--t2); }
-.content .pages span::before { content: " - "; color: var(--t4); }
-
-@media (max-width: 980px) {
-  .panes { grid-template-columns: 200px minmax(0, 1fr); }
-  .toc { display: none; }
-}
-@media (max-width: 680px) {
-  .panes { grid-template-columns: minmax(0, 1fr); }
-  .side { border-right: 0; border-bottom: 1px solid var(--hair); }
-  .side ul { display: flex; flex-wrap: wrap; gap: 0 14px; }
-  .side a { padding-left: 0; border-left: 0; }
-  .content { padding: 18px 16px 32px; }
-  /* Not the nav's wrapping row, and no wider than the screen. */
-  .search ul { display: block; right: 0; }
-  .search ul[hidden] { display: none; }
+@media (max-width: 899px) {
+  /* On a phone the nav is in two columns, to keep it short. */
+  .side > ul { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); column-gap: var(--s5); }
 }
 
-/* Search (docs.js; hidden without it) and the keys panel (?). */
-.search { position: relative; margin: 0 0 16px; }
+@media (min-width: 900px) {
+  .docs-layout { grid-template-columns: 200px minmax(0, 1fr); column-gap: var(--s7); }
+  .docs-main { grid-column: 2; grid-row: 1; padding-top: var(--s7); }
+  .jump { display: none; }
+  .side {
+    grid-column: 1; grid-row: 1; align-self: start;
+    position: sticky; top: 0; max-height: 100vh; overflow-y: auto;
+    margin: 0; padding: var(--s7) 0 var(--s6); border-top: 0;
+  }
+}
+
+@media (min-width: 1240px) {
+  .docs-layout { grid-template-columns: 200px minmax(0, 1fr) 220px; }
+  /* A page with screenshots (render.py's `framed`) keeps two columns: its
+     frames take the contents column's room, so the TUI's text stays
+     readable (1032px at 1440), and its contents stay folded above the
+     text, so nothing passes over them. The caption keeps to the measure. */
+  .docs-layout.framed { grid-template-columns: 200px minmax(0, 1fr); }
+  .docs-layout:not(.framed) .toc-inline { display: none; }
+  .toc {
+    display: block; grid-column: 3; grid-row: 1; align-self: start;
+    position: sticky; top: 0; max-height: 100vh; overflow-y: auto;
+    padding: var(--s7) 0 var(--s6);
+  }
+}
+
+/* --- Search (docs.js; hidden without it) --------------------------------------- */
+
+.search { position: relative; }
+.search .label { display: block; margin-bottom: var(--s2); }
 .search input {
-  width: 100%; font: inherit; font-size: 14px; color: var(--t0);
-  background: var(--faint); border: 1px solid var(--hair); border-radius: 4px; padding: 3px 8px;
+  width: 100%; font: inherit; font-size: var(--fs-sm); color: var(--t0);
+  background: var(--raised); border: 1px solid var(--t4); border-radius: 4px;
+  padding: var(--s2) var(--s3);
 }
 .search input::placeholder { color: var(--t2); }
-.search input:focus { outline: none; border-color: var(--accent-dim); }
+.search input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .search ul {
-  position: absolute; left: 0; right: -120px; top: calc(100% + 4px); z-index: 2;
-  background: var(--bg); border: 1px solid var(--hair); border-radius: 4px; padding: 4px 0;
-  box-shadow: 0 12px 30px -12px #000;
+  position: absolute; left: 0; right: 0; top: calc(100% + var(--s1)); z-index: 2;
+  background: var(--raised); border: 1px solid var(--t4); border-radius: 4px; padding: var(--s1) 0;
 }
-.search li a { border-left: 2px solid transparent; padding: 2px 10px; }
-.search li span { color: var(--t2); }
+.search li a { border-left: 2px solid transparent; padding: var(--s2) var(--s3); }
+.search li span { display: block; color: var(--t2); font-size: var(--fs-xs); }
 .search li.on a { border-left-color: var(--accent); color: var(--t0); background: var(--faint); }
-
-.keys {
-  position: fixed; right: 24px; bottom: 24px; z-index: 3;
-  background: var(--faint); border: 1px solid var(--hair); border-radius: 6px; padding: 12px 16px; font-size: 14px;
+.search ul[hidden] { display: none; }
+.search .none { padding: var(--s2) var(--s3); color: var(--t2); }
+@media (min-width: 1240px) {
+  /* Room for long titles: the results may cover the page beside the nav. */
+  .search ul { right: auto; width: 320px; }
 }
-.keys .sec { color: var(--t2); margin: 0 0 6px; }
-.keys dl { display: grid; grid-template-columns: auto auto; gap: 2px 14px; margin: 0; }
-.keys dt { color: var(--accent); }
-.keys dd { margin: 0; color: var(--t1); }

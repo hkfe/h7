@@ -6,8 +6,9 @@ the older form, is still read.
 
 Check a plugin before you publish or install it:
 
-    h7 plugin check [folder...]       every problem, with file, line and column
-                                      (default: the current folder)
+```commands
+h7 plugin check [folder...]  every problem, with file, line and column (default: the current folder)
+```
 
 It reads the manifest, the folder's name and a lazy plugin's `init.luau`,
 and never runs the plugin's code. It prints `ok <folder>` for a clean one
@@ -16,8 +17,10 @@ and exits 1 if any folder has an error.
 The same checker is `h7-manifest` (`server/h7-manifest`), for the registry
 scripts:
 
-    h7-manifest check <folder>        the same problems
-    h7-manifest json <folder>         the manifest as canonical JSON
+```commands
+h7-manifest check <folder>  the same problems
+h7-manifest json <folder>  the manifest as canonical JSON
+```
 
 The shared cases are in [`qa/fixtures/manifest/`](../../qa/fixtures/manifest/README.md).
 The names shared with the plugin API and approvals are decided in
@@ -27,38 +30,56 @@ The names shared with the plugin API and approvals are decided in
 
 ```toml
 schema = 2
-name = "discord"                  # lowercase letters, digits and -, at most 40
-version = "0.3.0"                 # semver, no +build
-description = "Discord Rich Presence"
+# a-z, 0-9 and -, at most 40
+name = "discord"
+# semver, no +build
+version = "0.3.0"
+description = "Presence"
 authors = ["h7"]
-license = "MIT"                   # optional
-repository = "https://github.com/hkfe/h7"   # optional
-keywords = ["presence"]           # optional
-changelog = "CHANGELOG.md"        # optional
-default = false                   # H7 ships and seeds it
+# optional
+license = "MIT"
+keywords = ["presence"]
+changelog = "CHANGELOG.md"
+# H7 ships and seeds it
+default = false
 
 [h7]
-api = "^1.0"                      # required: the plugin API range
-min = "0.3.0"                     # optional: the oldest H7
+# required: plugin API range
+api = "^1.0"
+# optional: the oldest H7
+min = "0.3.0"
 
 [dependencies]
 motion = "^0.3"
-sparkle = { version = "^0.3", optional = true }
 
-[conflicts]
-other-presence = { version = "*", reason = "both set your Discord activity" }
+[dependencies.sparkle]
+version = "^0.3"
+optional = true
 
-[permissions]                     # the reason shown when asking, or true
-presence = "shows what you do in H7 on your Discord profile"
-run = { programs = ["gh", "git"], why = "reads the branch" }
+[conflicts.other-presence]
+version = "*"
+reason = "both set presence"
+
+# the reason when asking,
+# or true
+[permissions]
+presence = "shows what you do"
+
+[permissions.run]
+programs = ["gh", "git"]
+why = "reads the branch"
 
 [load]
 lazy = false
-events = []                       # event kinds that load it; "*" is refused
-files = []                        # globs at a folder's root, on session.open
+# event kinds that load it;
+# "*" is refused
+events = []
+# globs at a folder's root,
+# on session.open
+files = []
 
 [commands.celebrate]
-description = "Celebrate something: /celebrate <what>"
+description = "Confetti"
 
 [keys."ctrl+b"]
 description = "agents"
@@ -67,16 +88,16 @@ description = "agents"
 type = "string"
 optional = true
 pattern = "^[0-9]{0,20}$"
-title = "Discord application id"
-help = "Leave empty to use H7's own app."
+title = "Discord app id"
+help = "Empty: H7's own app"
 
 [errors.no_client]
 level = "warn"
-message = "Discord is not running, or it has no IPC pipe."
-help = "Start the Discord desktop app. H7 tries again every 30 s."
+message = "Discord is closed."
+help = "Open Discord."
 ```
 
-Unknown keys are errors, except tables and keys starting with `x-`, which
+`repository`, a URL, is optional too. Unknown keys are errors, except tables and keys starting with `x-`, which
 are free for tools. `[exports]`, `[storage]` and `[events.<name>]` follow
 [`contract.md`](contract.md).
 
