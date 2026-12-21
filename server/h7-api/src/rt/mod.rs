@@ -1,11 +1,13 @@
 //! The plugin runtime (design spec 7.1): one Luau VM per plugin, pinned
 //! to a small pool of worker threads, each VM with its own frozen base
 //! environment, heap limit and budgets; the Signals (spec 4.2) its
-//! plugin connects to; and its reactive values (spec 4.3).
+//! plugin connects to; its reactive values (spec 4.3); and the trees of
+//! its views, diffed into patches (spec 6.4, 6.5).
 
 mod budget;
 pub mod reactive;
 pub mod signal;
+pub mod view;
 mod vm;
 mod worker;
 
