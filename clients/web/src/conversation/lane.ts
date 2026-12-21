@@ -32,7 +32,16 @@ export interface Entry {
 export interface Queued {
   text: string
   images: number
+  /**
+   * How many `user` events with this text came before it: those in the
+   * thread when it was queued, and the copies with the same text queued
+   * ahead of it. A thread read whole that has more has played it.
+   */
+  before: number
 }
+
+/** How many of `events` are the user's message `text`. */
+const said = (events: readonly Event[], text: string) => events.reduce((n, e) => n + Number(e.kind === "user" && e.text === text), 0)
 
 /** An image to send with the next message. */
 export interface Image {
@@ -139,6 +148,13 @@ function makeLane(core: Core) {
     if ((queued[id] ?? []).length > 0) setQueued(id, [])
   }
 
+  /** Drops the copies of `id` whose `user` event is in `events`. */
+  const keepUnplayed = (id: string, events: readonly Event[]) => {
+    const list = queued[id] ?? []
+    const left = list.filter((q) => said(events, q.text) <= q.before)
+    if (left.length < list.length) setQueued(id, left)
+  }
+
   /**
    * What `e` says of the messages queued while a turn ran. The server
    * keeps them and, when a turn ends, sends the next one at once (its
@@ -180,7 +196,10 @@ function makeLane(core: Core) {
         source = { events, done: events.length, afterTurn: false }
         setTurnStart(tl.busy ? (thread.session.since_ms ?? Date.now()) : undefined)
         // Read again idle: whatever was queued was sent or dropped meanwhile.
+        // Busy: the server may have played some while another thread was
+        // open (or the socket was down); those are in the events now.
         if (!tl.busy) dropQueued(thread.session.session_id)
+        else keepUnplayed(thread.session.session_id, events)
         return
       }
       const fresh = events.slice(source.done, length)
@@ -323,7 +342,11 @@ function makeLane(core: Core) {
         }
         const running = busy()
         const attachments = images.map((image) => ({ kind: "image" as const, media_type: image.media_type, data: image.data }))
-        if (running) setQueued(id, (list) => [...(list ?? []), { text, images: images.length }])
+        if (running) {
+          const ahead = (queued[id] ?? []).filter((q) => q.text === text).length
+          const before = said(unwrap(thread.events) as Event[], text) + ahead
+          setQueued(id, (list) => [...(list ?? []), { text, images: images.length, before }])
+        }
         else setTurnStart(Date.now())
         try {
           await core.request({ type: "session.send", session_id: id, text, ...(attachments.length > 0 ? { attachments } : {}) })

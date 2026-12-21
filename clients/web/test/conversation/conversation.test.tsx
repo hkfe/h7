@@ -266,6 +266,27 @@ it("keeps the second queued message while the first one's turn runs", async () =
   await until(() => root.textContent!.includes("You said: second"), 5000)
 })
 
+it("clears a queued copy the server played while another thread was open", async () => {
+  const { root, core, mock } = await queue("first")
+  const area = root.querySelector<HTMLTextAreaElement>(".conv-composer textarea")!
+  type(area, "second")
+  key(area, "Enter")
+  await until(() => root.querySelectorAll(".conv-user.is-queued").length === 2 && sent(mock, "session.send").length === 2)
+  await core.open({ session_id: "s1" })
+  await until(() => core.thread()?.session.session_id === "s1")
+  // Away from s2, its turn ends and the server sends "first", whose
+  // reply runs until it stops at its approval.
+  mock.emit("s2", turnEnded)
+  await new Promise((r) => setTimeout(r, 300))
+  await core.open({ session_id: "s2" })
+  await until(() => core.thread()?.session.session_id === "s2" && root.querySelector(".conv-working") !== null)
+  const bodies = () => [...root.querySelectorAll(".conv-user-body")].map((u) => u.textContent)
+  await until(() => root.querySelectorAll(".conv-user.is-queued").length === 1)
+  expect(root.querySelector(".conv-user.is-queued .conv-user-body")?.textContent).toBe("second")
+  expect(bodies().filter((t) => t === "first")).toHaveLength(1)
+  expect(bodies().filter((t) => t === "second")).toHaveLength(1)
+})
+
 it("renames the open thread with F2 through the server's /rename", async () => {
   const { root, core, mock } = await app()
   await until(() => rows(root).length === 4)
