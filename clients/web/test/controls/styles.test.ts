@@ -95,3 +95,19 @@ it("keeps room for an input's values when a key is long", () => {
   expect(find(".ctl-fields dt")).toMatch(/overflow-wrap\s*:\s*anywhere/)
   expect(find(".ctl-fields dt")).toMatch(/min-width\s*:\s*0/)
 })
+
+it("draws the notices beside a waiting card in the flow, never over it", () => {
+  const find = (selector: string) => rules().filter((r) => r.selector.split(/\s*,\s*/).includes(selector)).map((r) => r.body).join("\n")
+  const dock = find('.ctl-notices[data-place="dock"]')
+  // Static, so they take their own room above the card and cannot cover it.
+  expect(dock).toMatch(/position\s*:\s*static/)
+  expect(dock).not.toMatch(/z-index|position\s*:\s*(fixed|absolute|sticky)/)
+  // A short box that scrolls: many notices cannot push the card out of view.
+  expect(dock).toMatch(/max-height\s*:/)
+  expect(dock).toMatch(/overflow-y\s*:\s*auto/)
+  // No rule moves or layers the placed list again.
+  for (const rule of rules()) {
+    if (!/data-place=.?dock/.test(rule.selector)) continue
+    expect(rule.body).not.toMatch(/position\s*:\s*(fixed|absolute|sticky)|z-index|transform|translate|margin[^:]*:\s*-/)
+  }
+})

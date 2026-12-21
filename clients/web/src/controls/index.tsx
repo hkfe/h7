@@ -16,9 +16,21 @@ import { NoticeList } from "./notices"
 import { PickDialog, SettingsDialog } from "./settings"
 import { controlsFor } from "./state"
 
-/** Pending approvals and questions of the open thread, above the composer. */
+/**
+ * Pending approvals and questions of the open thread, above the composer.
+ * While one waits, the notices show here, in the flow above its card, not
+ * over the page's corner, where they could cover the card.
+ */
 export function ApprovalDock() {
-  return <Dock controls={controlsFor(useCore())} />
+  const controls = controlsFor(useCore())
+  return (
+    <>
+      <Show when={controls.asks().length > 0 && controls.notices().length > 0}>
+        <NoticeList controls={controls} place="dock" />
+      </Show>
+      <Dock controls={controls} />
+    </>
+  )
 }
 
 /** Notices and toasts over the page's corner, and the dialogs the server opens (a pick, a form). */
@@ -26,7 +38,9 @@ export function Notices() {
   const controls = controlsFor(useCore())
   return (
     <>
-      <NoticeList controls={controls} />
+      <Show when={controls.asks().length === 0}>
+        <NoticeList controls={controls} place="corner" />
+      </Show>
       <Show when={controls.pick()} keyed>
         <PickDialog controls={controls} />
       </Show>

@@ -387,6 +387,24 @@
   pointer-events: none;
 }
 
+/*
+ * While an approval or a question waits, the notices sit in the flow just
+ * above its card (index.tsx ApprovalDock), never over it: no position, no
+ * z-index, and a short box of their own that scrolls.
+ */
+.ctl-notices[data-place="dock"] {
+  position: static;
+  width: auto;
+  flex: none;
+  max-height: min(20vh, 160px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.ctl-notices[data-place="dock"] .ctl-notice-text {
+  max-height: none;
+}
+
 .ctl-notice {
   display: flex;
   align-items: flex-start;

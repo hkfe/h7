@@ -280,3 +280,49 @@ it("keeps what was typed when the server refuses a save or resets another field"
   await until(() => button(dialog()!, "Save").disabled)
   expect(select().value).toBe("ember")
 })
+
+it("is modal: the page behind it is inert, Tab stays inside, and closing gives the focus back", async () => {
+  app = await mount({ threads: [{ session, transcript: [] }] })
+  await app.core.open({ session_id: "s1" })
+  const opener = button(document, "Settings")
+  opener.focus()
+  opener.click()
+  await until(() => dialog() !== null)
+  const shell = document.querySelector<HTMLElement>(".shell")!
+  expect(shell.hasAttribute("inert")).toBe(true)
+  const d = dialog()!
+  expect(d.contains(document.activeElement)).toBe(true)
+
+  // Tab from the last control goes to the first, Shift+Tab from the first to the last.
+  const all = [...d.querySelectorAll<HTMLElement>("button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [href]")]
+  all[all.length - 1]!.focus()
+  key("Tab")
+  expect(document.activeElement).toBe(all[0])
+  key("Tab", { shiftKey: true })
+  expect(document.activeElement).toBe(all[all.length - 1])
+  // Focus somehow outside it is brought back in.
+  document.body.focus()
+  key("Tab")
+  expect(d.contains(document.activeElement)).toBe(true)
+
+  key("Escape")
+  expect(dialog()).toBeNull()
+  expect(shell.hasAttribute("inert")).toBe(false)
+  expect(document.activeElement).toBe(opener)
+})
+
+it("frees the page and gives the focus back when a server's pick closes", async () => {
+  app = await mount()
+  const composer = document.querySelector<HTMLTextAreaElement>(".conv-composer textarea")
+  const back = composer ?? button(document, "Settings")
+  back.focus()
+  const main = document.querySelector<HTMLElement>(".shell-main")!
+  app.mock.push({ type: "ui", ui_id: "p1", piece: { kind: "pick", title: "Switch model", options: [{ label: "haiku" }] } })
+  await until(() => dialog() !== null)
+  expect(document.querySelector(".shell")!.hasAttribute("inert")).toBe(true)
+  key("Escape")
+  await until(() => dialog() === null)
+  expect(document.querySelector(".shell")!.hasAttribute("inert")).toBe(false)
+  expect(main.hasAttribute("inert")).toBe(false)
+  expect(document.activeElement).toBe(back)
+})

@@ -26,12 +26,10 @@ import {
   type ApprovalEvent,
   type ApprovalOption,
   approvalOptions,
-  type Ask,
   askTitle,
   busyNow,
   inputJson,
   inputParts,
-  pendingAsks,
   type QuestionEvent,
   questionAnswers,
   shown,
@@ -440,10 +438,7 @@ function QuestionCard(props: { ask: QuestionEvent; controls: Controls; place: st
 
 /** The asks of the open thread: the oldest one's card, and how many wait. */
 export function Dock(props: { controls: Controls }): JSX.Element {
-  const asks = createMemo<Ask[]>(() => {
-    const thread = props.controls.core.thread()
-    return thread ? pendingAsks(thread.events, props.controls.answered()) : []
-  })
+  const asks = props.controls.asks
   const first = () => asks()[0]
   const place = () => (asks().length > 1 ? `1 of ${asks().length}` : "")
   return (

@@ -30,23 +30,73 @@ export const MODES: { id: string; label: string }[] = [
 /** The model aliases offered; any other id may be typed. */
 export const MODELS = ["haiku", "sonnet", "opus"]
 
-/** An overlay with a panel: Esc or a click outside closes it. */
+const TABBABLE = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+
+/**
+ * An overlay with a panel: Esc or a click outside closes it. It is modal:
+ * while it is open everything beside it on the page (the sidebar, the
+ * conversation, the approval card's buttons, the notices) is inert, Tab
+ * and Shift+Tab go round its own controls, and closing it gives the focus
+ * back to what had it before (WCAG 2.4.3).
+ */
 function Dialog(props: { label: string; onClose: () => void; children: JSX.Element; wide?: boolean }) {
+  let overlay: HTMLDivElement | undefined
   let panel: HTMLDivElement | undefined
+  // Read now, before anything inside takes the focus.
+  const opener = document.activeElement instanceof HTMLElement ? document.activeElement : undefined
+  /** What this dialog made inert, so closing it frees those and no others. */
+  const made: Element[] = []
   const key = (e: KeyboardEvent) => {
+    if (e.key === "Tab" && panel) {
+      const all = [...panel.querySelectorAll<HTMLElement>(TABBABLE)]
+      if (all.length === 0) {
+        e.preventDefault()
+        panel.focus()
+        return
+      }
+      const first = all[0]!
+      const last = all[all.length - 1]!
+      const at = document.activeElement
+      const inside = at instanceof Node && panel.contains(at)
+      if (e.shiftKey && (!inside || at === first || at === panel)) {
+        e.preventDefault()
+        last.focus()
+      } else if (!e.shiftKey && (!inside || at === last)) {
+        e.preventDefault()
+        first.focus()
+      }
+      return
+    }
     if (e.key !== "Escape") return
     e.preventDefault()
     e.stopPropagation()
     props.onClose()
   }
   onMount(() => {
+    for (const el of overlay?.parentElement?.children ?? []) {
+      if (el === overlay || el.hasAttribute("inert")) continue
+      el.setAttribute("inert", "")
+      made.push(el)
+    }
     document.addEventListener("keydown", key, true)
-    panel?.querySelector<HTMLElement>("button, input, select, textarea")?.focus()
+    ;(panel?.querySelector<HTMLElement>(TABBABLE) ?? panel)?.focus()
   })
-  onCleanup(() => document.removeEventListener("keydown", key, true))
+  onCleanup(() => {
+    document.removeEventListener("keydown", key, true)
+    for (const el of made) el.removeAttribute("inert")
+    if (opener?.isConnected) opener.focus()
+  })
   return (
-    <div class="ctl-overlay" onMouseDown={(e) => e.target === e.currentTarget && props.onClose()}>
-      <div ref={panel} class="ctl-dialog" classList={{ "ctl-wide": props.wide }} role="dialog" aria-modal="true" aria-label={props.label}>
+    <div ref={overlay} class="ctl-overlay" onMouseDown={(e) => e.target === e.currentTarget && props.onClose()}>
+      <div
+        ref={panel}
+        class="ctl-dialog"
+        classList={{ "ctl-wide": props.wide }}
+        role="dialog"
+        aria-modal="true"
+        aria-label={props.label}
+        tabindex="-1"
+      >
         {props.children}
       </div>
     </div>

@@ -3,12 +3,13 @@
 // open, and the asks this page answered and waits to hear resolved. It
 // listens to the core's UI pieces and to the open thread's live events.
 
-import { createRoot, createSignal, on, createEffect } from "solid-js"
+import { createEffect, createMemo, createRoot, createSignal, on } from "solid-js"
 import { createStore, produce } from "solid-js/store"
 
 import type { Level, UiPiece } from "../protocol"
 import { ServerError } from "../core/client"
 import type { Core } from "../core/store"
+import { type Ask, pendingAsks } from "./asks"
 
 type PickPiece = Extract<UiPiece, { kind: "pick" }>
 type FormPiece = Extract<UiPiece, { kind: "form" }>
@@ -170,8 +171,15 @@ function createControls(core: Core) {
     }
   }
 
+  /** The open thread's asks still waiting on this page, oldest first. */
+  const asks = createMemo<Ask[]>(() => {
+    const thread = core.thread()
+    return thread ? pendingAsks(thread.events, answered()) : []
+  })
+
   return {
     core,
+    asks,
     notices: () => notices,
     notify,
     failed,

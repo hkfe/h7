@@ -408,3 +408,32 @@ it("a held key answers one card, not each card after it", async () => {
   await until(() => sent(app!.mock, "session.approve").length === 2)
   expect(sent(app!.mock, "session.approve")[1]).toMatchObject({ request_id: "r9", decision: "allow" })
 })
+
+it("keeps notices off the card while it waits: in the flow above it, not over the page's corner", async () => {
+  await asking([approval({ command: "rm -rf build" })])
+  const list = () => document.querySelector<HTMLElement>(".ctl-notices")
+  for (const [i, level] of (["info", "error", "warn"] as const).entries()) {
+    app!.mock.push({ type: "ui", ui_id: `n${i}`, piece: { kind: "notice", text: `plugin says ${i}\n`.repeat(40), level } })
+    await new Promise((r) => setTimeout(r, TIMING.joinMs + 20))
+  }
+  await until(() => document.querySelectorAll(".ctl-notice").length === 3)
+  // One list, in the main column's flow just before the dock; none in the corner.
+  expect(document.querySelectorAll(".ctl-notices")).toHaveLength(1)
+  expect(list()!.dataset.place).toBe("dock")
+  const bottom = document.querySelector<HTMLElement>(".shell-bottom")!
+  expect(list()!.parentElement).toBe(bottom)
+  expect(list()!.nextElementSibling).toBe(document.querySelector(".ctl-dock"))
+  // No notice is inside, or drawn over, the card and its tool input.
+  for (const n of document.querySelectorAll(".ctl-notice")) {
+    expect(card()!.contains(n)).toBe(false)
+    expect(n.contains(inputBox())).toBe(false)
+  }
+  expect(inputBox()!.textContent).toContain("rm -rf build")
+
+  // Answered, the notices that stay go back to the corner.
+  button(card()!, "Allow").click()
+  await until(() => card() === null)
+  await until(() => list()?.dataset.place === "corner")
+  expect(list()!.closest(".shell")).toBeNull()
+  expect(document.querySelectorAll(".ctl-notice[data-level=error]")).toHaveLength(1)
+})
