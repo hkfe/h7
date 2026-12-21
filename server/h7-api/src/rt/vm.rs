@@ -224,7 +224,9 @@ impl Vm {
                     .unwrap_or_else(|| "a panic".into());
                 Fault::Panic(text)
             }
-            (Ok(Err(err)), _) if self.oom.get() || out_of_memory(&err) => Fault::OutOfMemory,
+            // A caught out-of-memory kills the VM even when the host drops the error.
+            (Ok(_), _) if self.oom.get() => Fault::OutOfMemory,
+            (Ok(Err(err)), _) if out_of_memory(&err) => Fault::OutOfMemory,
             (_, Some(trip)) => Fault::Timeout {
                 budget: trip.budget,
                 file: trip.file,

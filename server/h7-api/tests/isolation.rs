@@ -143,6 +143,21 @@ fn out_of_memory_in_an_xpcall_handler_kills_the_vm() {
 }
 
 #[test]
+fn out_of_memory_kills_the_vm_when_the_host_drops_the_error() {
+    let pool = Pool::new(1);
+    let a = pool.spawn("a", quick()).unwrap();
+    let result = a
+        .run(Entry::Call, |lua| {
+            let _ = lua.load("pcall(string.rep, 'x', 64 * 1024 * 1024)").exec();
+            Ok(1)
+        })
+        .recv_timeout(Duration::from_secs(20))
+        .unwrap();
+    assert_eq!(result.unwrap_err(), Fault::OutOfMemory);
+    assert!(!a.alive().recv().unwrap());
+}
+
+#[test]
 fn debug_info_cannot_reach_the_raw_pcall() {
     let pool = Pool::new(1);
     let a = pool.spawn("a", quick()).unwrap();
