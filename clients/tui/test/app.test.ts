@@ -259,6 +259,49 @@ test("without scopes, or with only some, don't ask again offers just those", asy
   expect(sent(w, "session.approve")[0]).toMatchObject({ decision: "always" })
 })
 
+// An interrupt waits for an open approval: a card the server still waits
+// on must stay where the user can answer it, and the interrupt goes once
+// the answer is taken.
+test("an answer the server refuses brings the card back, and the held interrupt goes after the retry", async () => {
+  w = await world()
+  await approval(w)
+  const card = w.app.cards[0]!
+  if (card.kind === "approval") card.always = "Write"
+  press(w.app, ctrl("c"))
+  await waitFor(() => hasText(w.app, "The interrupt waits"), "the held interrupt")
+  expect(w.app.cards).toHaveLength(1)
+  w.server.refuse.set("session.approve", "could not keep the rule")
+  press(w.app, { name: "char", char: "2" })
+  await waitFor(() => hasText(w.app, "could not keep the rule"), "the error")
+  await waitFor(() => w.app.cards.length === 1, "the card back")
+  expect(w.app.session!.busy).toBe(true)
+  w.server.refuse.delete("session.approve")
+  w.advance(GUARD_MS)
+  press(w.app, { name: "char", char: "1" })
+  await waitFor(idle(w), "the turn")
+  expect(sent(w, "session.approve").at(-1)).toMatchObject({ request_id: "r1", decision: "allow" })
+  expect(sent(w, "session.interrupt")).toHaveLength(1)
+  // The held interrupt goes at the server's next look after the answer, so
+  // the approved tool may start first (server test:
+  // a_held_interrupt_goes_after_the_answer_and_the_tool_may_run). This
+  // tool takes 200 ms: the turn stops while it runs, before its reply.
+  expect(hasText(w.app, "interrupted")).toBe(true)
+  expect(hasText(w.app, "Created `probe.txt`.")).toBe(false)
+})
+
+// A refusal that comes after the turn ended does not bring its dead card back.
+test("a refused answer after the turn ended brings no card back", async () => {
+  w = await world()
+  await approval(w)
+  w.server.refuse.set("session.approve", "could not keep the rule")
+  w.server.slow.set("session.approve", 50)
+  press(w.app, { name: "char", char: "1" })
+  w.server.play(w.app.session!.session_id, { kind: "turn_ended", usage: {}, cost_usd: 0.01, duration_ms: 1, context_used: 1, context_window: 2 })
+  await waitFor(() => hasText(w.app, "could not keep the rule"), "the error")
+  await Bun.sleep(20)
+  expect(w.app.cards).toEqual([])
+})
+
 test("Esc on an approval says no", async () => {
   w = await world()
   await approval(w)
@@ -1000,6 +1043,7 @@ describe("every thread, from any window", () => {
       await waitFor(() => w.app.needYou() === 1, "the thread to need you")
       expect(frameText(screen(w.app, 100, 30, 1_000_000)).join("\n")).toContain("◆ 1 need you")
       // A window that comes later hears of it at once, and counts it too.
+      let asked = ""
       const late = await Client.connect(w.address)
       const lateApp = new App(late, { cwd: "/work/demo", version: "0.1.0", now: () => 1_000_000, clipboard: async () => undefined })
       try {
@@ -1008,11 +1052,15 @@ describe("every thread, from any window", () => {
       await lateApp.openSession(session.session_id)
       expect(lateApp.needYou()).toBe(0)
       expect(lateApp.cards.length).toBe(1)
+      const card = lateApp.cards[0]!
+      if (card.kind === "approval") asked = card.requestId
       } finally {
         late.close()
       }
-      // Answered (here, stopped), nobody waits.
+      // An interrupt is held for the open approval: the thread still needs you.
       await other.request({ type: "session.interrupt", session_id: session.session_id })
+      // Answered, nobody waits.
+      await other.request({ type: "session.approve", session_id: session.session_id, request_id: asked, decision: "allow" })
       await waitFor(() => w.app.needYou() === 0, "the count to go")
       expect(frameText(screen(w.app, 100, 30, 1_000_000)).join("\n")).not.toContain("need you")
     } finally {

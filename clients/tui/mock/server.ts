@@ -6,6 +6,9 @@ import { createServer, type Server as NetServer, type Socket } from "node:net"
 import { encode, LineReader } from "../src/connection/lines"
 import { type Chat, type ClientMessage, type Command, type Event, MIN_PROTOCOL, PROTOCOL, type ServerMessage, type SessionInfo, type UiPiece } from "../src/protocol"
 
+/** How often the server looks whether a held interrupt can go (`ASK_POLL`). */
+const ASK_POLL_MS = 50
+
 export type Step = { delay: number } | { event: Event; denied?: Step[] }
 
 export interface Turn {
@@ -57,6 +60,8 @@ interface Session {
   waiting: Map<string, (reply: ClientMessage) => void>
   /** Messages sent during a turn, each run as a turn of its own after it. */
   queued: string[]
+  /** An interrupt that came while an ask was open: as the server, it goes once the last one is answered. */
+  held: boolean
   /** The latest status and panel pieces, by kind and key, replayed on attach. */
   pieces: Map<string, UiPiece>
 }
@@ -96,6 +101,8 @@ export class MockServer {
   private segments = new Set<string>()
   /** Requests answered this many ms late, by type: for races. */
   readonly slow = new Map<ClientMessage["type"], number>()
+  /** Requests refused with this message, by type, changing nothing: as a rule the server could not keep. */
+  readonly refuse = new Map<ClientMessage["type"], string>()
   /**
    * Events each coming attach plays in its thread right after its reply,
    * written in the same chunk as the reply (live events a client reads
@@ -235,6 +242,8 @@ export class MockServer {
       return this.write(c, { type: "sessions_changed", sessions: [...this.sessions.values()].map((x) => x.info), full: true })
     }
     if (!c.helloDone) return this.error(c, m.id, "bad_request", "say hello first")
+    const refused = this.refuse.get(m.type)
+    if (refused !== undefined) return this.error(c, m.id, "internal", refused)
     const session = "session_id" in m && m.session_id ? this.sessions.get(m.session_id) : undefined
     const needSession = () => {
       if (!session) this.error(c, m.id, "not_found", "no such session")
@@ -277,6 +286,7 @@ export class MockServer {
           turn: 0,
           waiting: new Map(),
           queued: [],
+          held: false,
           pieces: new Map(this.startPieces.map((piece) => [`${piece.kind}:${piece.key}`, piece])),
         }
         this.sessions.set(id, s)
@@ -320,12 +330,25 @@ export class MockServer {
           (e) => !((e.kind === "approval_needed" || e.kind === "question") && e.request_id === m.request_id),
         )
         this.emit(session!, { kind: "approval_resolved", request_id: m.request_id })
-        return waiter(m)
+        waiter(m)
+        // As the server does: the held interrupt goes at its next look
+        // (ASK_POLL), after the answer, so the approved tool may run first.
+        if (session!.held && session!.waiting.size === 0) {
+          const s = session!
+          const turn = s.turn
+          setTimeout(() => {
+            if (s.turn === turn && s.held && s.waiting.size === 0 && s.info.busy) this.endTurn(s, true)
+          }, ASK_POLL_MS)
+        }
+        return
       }
       case "session.interrupt":
         if (!needSession()) return
         this.ok(c, m.id)
-        if (session!.info.busy) this.endTurn(session!, true)
+        if (session!.waiting.size > 0) {
+          session!.held = true
+          this.emit(session!, { kind: "notice", text: "The interrupt waits for the open approval or question: it goes once that is answered.", level: "info" })
+        } else if (session!.info.busy) this.endTurn(session!, true)
         return
       case "session.set_model":
       case "session.set_mode":
@@ -572,6 +595,7 @@ export class MockServer {
 
   private endTurn(s: Session, interrupted: boolean) {
     s.turn++
+    s.held = false
     for (const request_id of s.waiting.keys()) this.emit(s, { kind: "approval_cancelled", request_id })
     if (s.waiting.size > 0) {
       s.waiting.clear()

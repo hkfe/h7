@@ -215,6 +215,8 @@ export class App {
   burst = new Burst()
   /** Approvals and questions Claude waits for; the first is shown. */
   cards: Card[] = []
+  /** Cards answered whose answer has not been taken yet: one the server refuses comes back. */
+  private answering = new Map<string, Card>()
   /** The highlighted option of an approval card. */
   cardChoice = 0
   /** The input holds an approval's input being edited (its request id). */
@@ -1387,6 +1389,7 @@ export class App {
     this.gone.delete(session.session_id)
     this.keepRecord(session)
     this.cards = []
+    this.answering.clear()
     // The window's own items (notices, help) stay with their thread, and
     // go on to a new chat shown in its place: the server's replay lacks them.
     const carrying = carry !== undefined && carry === before?.session_id
@@ -1818,6 +1821,7 @@ export class App {
       case "approval_cancelled":
       case "approval_resolved":
         this.cards = this.cards.filter((c) => cardId(c) !== event.request_id)
+        this.answering.delete(event.request_id)
         if (this.editing === event.request_id) this.endEdit()
         break
       case "usage":
@@ -1836,6 +1840,8 @@ export class App {
       case "turn_ended":
         // A subagent may still ask after the main turn ends.
         this.cards = this.cards.filter((card) => card.agentId !== undefined)
+        // Answers still on their way: a refused one must not bring a dead card back.
+        for (const [id, card] of this.answering) if (card.agentId === undefined) this.answering.delete(id)
         // An edit of a subagent's card that still waits goes on.
         if (this.editing !== undefined && !this.cards.some((c) => cardId(c) === this.editing)) this.endEdit()
         this.context = { used: event.context_used, window: event.context_window }
@@ -1843,6 +1849,7 @@ export class App {
         break
       case "ended":
         this.cards = []
+        this.answering.clear()
         this.endEdit()
         this.setBusy(false)
         break
@@ -2846,17 +2853,22 @@ export class App {
     if (answer !== "edit" && this.reconnecting) return this.showToast("Reconnecting to h7-server: answer once it is back")
     this.cardChoice = 0
     const agent = this.agentOf(card.agentId)
-    if (agent && answer !== "edit") {
-      const { target } = toolVerb(card.tool, card.input, this.transcript.cwd)
+    const transcript = this.transcript
+    // Recorded once the server takes the answer: a refused one is answered
+    // again. Only in the thread it was given in: the window may have moved on.
+    const record = () => {
+      if (!agent || this.transcript !== transcript) return
+      const { target } = toolVerb(card.tool, card.input, transcript.cwd)
       const verb = answer === "no" ? "declined" : "approved"
       const number = options.findIndex((o) => o.answer === answer && o.scope === scope) + 1
-      this.transcript.record({ n: agent.n, name: agent.name, verb, what: target || card.tool, answer: String(number), question: false })
+      transcript.record({ n: agent.n, name: agent.name, verb, what: target || card.tool, answer: String(number), question: false })
+      this.changed()
     }
-    if (answer === "yes") this.approve(card.requestId, { decision: "allow" })
+    if (answer === "yes") this.approve(card.requestId, { decision: "allow" }, record)
     // The session is the default: a server without scopes takes it so.
-    else if (answer === "always") this.approve(card.requestId, { decision: "always", ...(scope && scope !== "session" ? { scope } : {}) })
+    else if (answer === "always") this.approve(card.requestId, { decision: "always", ...(scope && scope !== "session" ? { scope } : {}) }, record)
     else if (answer === "no") {
-      this.approve(card.requestId, { decision: "deny", reason: "The user said no and will say what to do instead." })
+      this.approve(card.requestId, { decision: "deny", reason: "The user said no and will say what to do instead." }, record)
       if (this.session?.busy && card.agentId === undefined) this.interrupt()
     } else {
       this.editDraft = this.composer.save()
@@ -2874,14 +2886,45 @@ export class App {
     this.editDraft = undefined
   }
 
-  private approve(requestId: string, answer: { decision: Decision; input?: unknown; reason?: string; scope?: ApproveScope }) {
+  private approve(
+    requestId: string,
+    answer: { decision: Decision; input?: unknown; reason?: string; scope?: ApproveScope },
+    taken?: () => void,
+  ) {
     if (this.reconnecting) return this.showToast("Reconnecting to h7-server: answer once it is back")
-    this.cards = this.cards.filter((c) => cardId(c) !== requestId)
+    this.takeCard(requestId)
     const session = this.session
     if (!session) return
     this.server
       .request({ type: "session.approve", session_id: session.session_id, request_id: requestId, ...answer })
-      .catch((error) => this.failed("could not answer", error, session.session_id))
+      .then(() => {
+        this.answering.delete(requestId)
+        taken?.()
+      })
+      .catch((error) => this.unanswered("could not answer", error, session.session_id, requestId))
+  }
+
+  /** Takes an answered card off the screen until the server takes the answer. */
+  private takeCard(requestId: string) {
+    const card = this.cards.find((c) => cardId(c) === requestId)
+    if (card) this.answering.set(requestId, card)
+    this.cards = this.cards.filter((c) => cardId(c) !== requestId)
+  }
+
+  /**
+   * The server refused an answer: a card it still waits on comes back, as
+   * nothing else would show it (an interrupt waits for it).
+   */
+  private async unanswered(what: string, error: unknown, sessionId: string, requestId: string) {
+    const card = this.answering.get(requestId)
+    this.answering.delete(requestId)
+    if (await this.failed(what, error, sessionId)) return
+    // Not one answered or withdrawn meanwhile, nor one another thread had.
+    const back = card && this.session?.session_id === sessionId && !this.cards.some((c) => cardId(c) === requestId)
+    if (back && (error as { code?: string }).code !== "not_found") {
+      this.cards.push(card)
+      this.changed()
+    }
   }
 
   private questionKey(key: Key, questions: Questions): void {
@@ -2917,13 +2960,9 @@ export class App {
     if (this.reconnecting) return this.showToast("Reconnecting to h7-server: answer once it is back")
     const card = this.cards.find((c) => cardId(c) === questions.requestId)
     const agent = this.agentOf(card?.agentId)
-    if (agent) {
-      const first = questions.questions[0]
-      const answer = Object.values(questions.answers).join("; ")
-      this.transcript.record({ n: agent.n, name: agent.name, verb: "answered", what: first?.question ?? "", answer, question: true })
-    }
-    this.cards = this.cards.filter((c) => cardId(c) !== questions.requestId)
+    this.takeCard(questions.requestId)
     const session = this.session
+    const transcript = this.transcript
     if (!session) return
     this.server
       .request({
@@ -2932,7 +2971,17 @@ export class App {
         request_id: questions.requestId,
         answers: questions.answers,
       })
-      .catch((error) => this.failed("could not answer", error, session.session_id))
+      .then(() => {
+        this.answering.delete(questions.requestId)
+        // Recorded once the server takes the answer, in the thread it was
+        // given in: a refused one is answered again.
+        if (!agent || this.transcript !== transcript) return
+        const first = questions.questions[0]
+        const answer = Object.values(questions.answers).join("; ")
+        transcript.record({ n: agent.n, name: agent.name, verb: "answered", what: first?.question ?? "", answer, question: true })
+        this.changed()
+      })
+      .catch((error) => this.unanswered("could not answer", error, session.session_id, questions.requestId))
   }
 
   private pickerKey(key: Key) {
