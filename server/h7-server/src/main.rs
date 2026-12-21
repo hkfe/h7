@@ -373,29 +373,21 @@ fn plugin_command(args: &[String]) -> ExitCode {
         eprintln!("{usage}");
         return ExitCode::from(2);
     };
-    let word = |w: &str| {
-        !w.is_empty()
-            && w.len() <= 64
-            && (w.chars()).all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-    };
-    if verb != "allow" || !word(name) {
+    if verb != "allow" || !allow_word(name) {
         eprintln!("{usage}");
         return ExitCode::from(2);
     }
-    // What plugins ask for: a known permission, or `run:<program>`.
-    const KNOWN: &[&str] = &[
-        "model", "presence", "agents", "bypass", "sessions", "notify", "history", "manage",
-        "guard", "context", "prompt", "alter", "steer", "network",
-    ];
-    let known =
-        KNOWN.contains(&permission.as_str()) || permission.strip_prefix("run:").is_some_and(word);
-    if !known {
+    let Some(permission) = allowable(permission) else {
+        let plain: Vec<&str> = (h7_manifest::services::keys())
+            .filter(|k| allowable(k).is_some())
+            .collect();
         eprintln!(
-            "h7-server: {permission} is not a permission (they are {}, and run:<program>)",
-            KNOWN.join(", ")
+            "h7-server: {permission} is not a permission (they are {}, run:<program> and network:<host>)",
+            plain.join(", ")
         );
         return ExitCode::from(2);
-    }
+    };
+    let permission = permission.as_str();
     let home = match transport::canonical_home(&transport::resolve_home()) {
         Ok(home) => home,
         Err(e) => {
@@ -419,6 +411,33 @@ fn plugin_command(args: &[String]) -> ExitCode {
             eprintln!("h7-server: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// A plugin name `h7-server plugin allow` takes.
+fn allow_word(w: &str) -> bool {
+    !w.is_empty()
+        && w.len() <= 64
+        && (w.chars()).all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+/// The grant to save for `permission`, if the user can let a plugin have
+/// it: a service from the registry ([`h7_manifest::services`]) declared with
+/// a reason, `run:<program>` or `network:<host>` (never `run` or `network`
+/// alone). The host is saved normalized, as the runtime looks it up.
+fn allowable(permission: &str) -> Option<String> {
+    use h7_manifest::services::{self, Form};
+    match permission.split_once(':') {
+        Some(("run", program)) => {
+            h7_manifest::program_name(program).then(|| permission.to_string())
+        }
+        Some(("network", host)) => {
+            (h7_manifest::hosts::normalize_host(host).ok()).map(|host| format!("network:{host}"))
+        }
+        Some(_) => None,
+        None => (services::get(permission))
+            .filter(|s| s.form == Form::Reason)
+            .map(|s| s.key.to_string()),
     }
 }
 
@@ -618,6 +637,100 @@ fn private_home(home: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The registry, the manifest's known keys and this allow list are one
+    // set (the manifest side is h7-manifest's tests/services.rs).
+    #[test]
+    fn plugin_allow_takes_exactly_the_registry() {
+        use h7_manifest::services::{self, Form};
+        for s in services::SERVICES {
+            let plain = allowable(s.key);
+            assert_eq!(plain.is_some(), s.form == Form::Reason, "{}", s.key);
+        }
+        let listed: Vec<&str> = (services::SERVICES.iter())
+            .filter(|s| s.form != Form::Reason)
+            .map(|s| s.key)
+            .collect();
+        assert_eq!(listed, ["run", "network"]);
+        assert_eq!(allowable("run:git").as_deref(), Some("run:git"));
+        assert_eq!(
+            allowable("network:API.GitHub.com").as_deref(),
+            Some("network:api.github.com")
+        );
+        for other in [
+            "run:",
+            "run:a b",
+            "run:.git",
+            "run:-git",
+            "network",
+            "network:",
+            "network:*",
+            "network:a/b",
+            "index",
+            "context",
+            "steer",
+            "model:x",
+            "",
+        ] {
+            assert_eq!(allowable(other), None, "{other}");
+        }
+    }
+
+    // `plugin allow` saved `network:<host>` as typed, or refused it, while
+    // the runtime looks up `network:` and the manifest's normalized host.
+    #[test]
+    fn plugin_allow_saves_hosts_as_the_runtime_looks_them_up() {
+        let text = "schema = 2\nname = \"probe\"\nversion = \"0.1.0\"\n\
+            description = \"t\"\n[h7]\napi = \"^1\"\n[permissions]\n\
+            network = { hosts = [\"API.GitHub.com\", \"http://LocalHost:8080\"] }\n";
+        let m = h7_manifest::parse(text, "plugin.toml").unwrap_or_else(|p| panic!("{p:?}"));
+        let hosts = &m.permissions.network.as_ref().expect("hosts").items;
+        assert_eq!(hosts.len(), 2);
+        for (typed, host) in ["api.github.COM", "http://localhost:8080"]
+            .iter()
+            .zip(hosts)
+        {
+            let saved = allowable(&format!("network:{typed}"));
+            assert_eq!(saved, Some(format!("network:{host}")));
+        }
+    }
+
+    // `plugin allow` took `run:.git`, a program the manifest refuses; the
+    // runtime and the `--! run:` readers took `-helper`, which no grant
+    // could allow. Every layer takes the same programs.
+    #[test]
+    fn plugin_allow_takes_the_programs_the_manifest_takes() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("probe.luau");
+        for program in [
+            "git",
+            "_x",
+            "a.b-c",
+            "9p",
+            ".git",
+            "-git",
+            "--version",
+            "a|b",
+            "",
+        ] {
+            let takes = h7_manifest::program_name(program);
+            let allowed = allowable(&format!("run:{program}")).is_some();
+            assert_eq!(allowed, takes, "plugin allow: {program}");
+            assert_eq!(h7_core::run::bare(program), takes, "runtime: {program}");
+            let header = format!("--! permissions: run\n--! run: {program}\nreturn {{}}\n");
+            let runtime = h7_lua::declared_runs(&header);
+            assert_eq!(runtime.contains(program), takes, "h7-lua header: {program}");
+            fs::write(&file, &header)?;
+            let m = h7_manifest::parse_loose(&file).unwrap_or_else(|p| panic!("{p:?}"));
+            let listed = m.permissions.run.as_ref().map(|r| r.items.clone());
+            assert_eq!(
+                listed.unwrap_or_default().iter().any(|p| p == program),
+                takes,
+                "manifest header: {program}"
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn plugin_types_are_written_only_when_missing_or_changed() -> io::Result<()> {

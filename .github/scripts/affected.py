@@ -17,7 +17,7 @@ stand-in for `claude` that most tests start) and CI's own files.
 
 Plugins are tested from Rust: plugin-registry/ affects h7-lua and
 h7-server (it embeds the defaults); tools/h7pkg affects h7-server, which
-runs it (pkg.rs).
+runs it (pkg.rs), and h7-manifest, whose tests read scaffold.py.
 """
 
 import argparse
@@ -49,7 +49,8 @@ ALL = [
 EXTRA = {
     "devtools/fuzz/regressions/*": ["h7-fuzz-targets"],
     "plugin-registry/*": ["h7-lua", "h7-server", "h7-manifest"],
-    "tools/h7pkg/*": ["h7-server"],
+    # h7-manifest's tests check scaffold.py's copy of the reserved names.
+    "tools/h7pkg/*": ["h7-server", "h7-manifest"],
     # The pinned Luau toolchain and its configs (toolchain.rs embeds them).
     "tools/plugin-toolchain*": ["h7-server"],
     # toolchain.rs's tests check that Luau files are checked out with LF.

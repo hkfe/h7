@@ -394,13 +394,8 @@ impl DefaultCache {
 const ALWAYS_ASK: &[&str] = &["history"];
 
 /// Permissions a plugin a folder's `.h7/scripts` brings never gets: they
-/// reach past the folder (OS notifications, every chat, a database in
-/// H7's home).
-const HOME_ONLY: &[&str] = &["notify", "history", "index"];
-
-/// Permissions every home plugin has without asking: `index` touches only
-/// the plugin's own database.
-const SILENT_FOR_HOME: &[&str] = &["index"];
+/// reach past the folder (OS notifications, every chat).
+const HOME_ONLY: &[&str] = &["notify", "history"];
 
 /// Whether plugin `id` may use its permissions without asking: H7's
 /// built-in script, and H7's default plugins as it ships them. An edited
@@ -455,9 +450,6 @@ impl Grants {
         let folder = matches!(id.origin, Origin::Folder(_));
         if folder && HOME_ONLY.contains(&permission) {
             return false;
-        }
-        if id.origin == Origin::Home && SILENT_FOR_HOME.contains(&permission) {
-            return true;
         }
         let trusted =
             trusted_default(&self.core, &self.defaults, id) && !ALWAYS_ASK.contains(&permission);
@@ -3034,7 +3026,7 @@ mod tests {
         // Trusted: else a folder plugin gets nothing at all.
         grants.core.trust_folder(&dir).unwrap();
         let folder = id("notify", Origin::Folder(dir.clone()));
-        for permission in ["notify", "history", "index"] {
+        for permission in ["notify", "history"] {
             // Not even after an answer was recorded for it.
             grants.allow(&folder, permission, permission);
             assert!(!grants.allowed(&folder, permission), "{permission}");
@@ -3065,13 +3057,37 @@ mod tests {
     }
 
     #[test]
-    fn home_plugins_get_their_own_index_without_asking() {
+    fn a_home_plugin_asks_for_every_permission() {
         let temp = tempfile::tempdir().unwrap();
         let grants = grants(temp.path(), &[]);
         let other = id("someone-elses", Origin::Home);
-        assert!(grants.allowed(&other, "index"));
-        assert!(!grants.allowed(&other, "notify"));
-        assert!(!grants.allowed(&other, "history"));
+        // `index` is no service: nothing grants it without asking.
+        for permission in ["index", "notify", "history", "model"] {
+            assert!(!grants.allowed(&other, permission), "{permission}");
+        }
+    }
+
+    /// h7-core keeps its own copies (it depends on no manifest crate):
+    /// they must say what h7-manifest says.
+    #[test]
+    fn core_and_manifest_agree_on_names() {
+        let core: Vec<&str> = h7_core::config::PLUGIN_RESERVED.to_vec();
+        assert_eq!(core, h7_manifest::RESERVED);
+        let alphabet = ["a", "Z", "0", "_", "-", ".", "/", " ", "\t", ";", "~", "é"];
+        let mut names = vec![String::new(), "a".repeat(64), "a".repeat(65)];
+        for x in alphabet {
+            names.push(x.to_string());
+            for y in alphabet {
+                names.push(format!("{x}{y}"));
+                for z in alphabet {
+                    names.push(format!("{x}{y}{z}"));
+                }
+            }
+        }
+        for name in names {
+            let (core, manifest) = (h7_core::run::bare(&name), h7_manifest::program_name(&name));
+            assert_eq!(core, manifest, "{name:?}");
+        }
     }
 
     #[test]

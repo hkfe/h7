@@ -2476,6 +2476,13 @@ fn run(
             r.runs_declared.get(&plugin).cloned().unwrap_or_default(),
         )
     };
+    // First: a name no `--! run:` line can give (it is left out there)
+    // must not be met with "add it to your --! run line".
+    if !h7_core::run::bare(&cmd) {
+        return Err(mlua::Error::runtime(format!(
+            "h7.run: cmd is a bare program name (it starts with a letter, digit or _), like gh, not {cmd:?}"
+        )));
+    }
     if !declares || programs.is_empty() {
         return Err(undeclared(
             &registry.borrow(),
@@ -2486,11 +2493,6 @@ fn run(
         ));
     }
     acting_owner(&registry.borrow(), id, "h7.run")?;
-    if !h7_core::run::bare(&cmd) {
-        return Err(mlua::Error::runtime(format!(
-            "h7.run: cmd is a program's name, like gh, not {cmd:?}"
-        )));
-    }
     if !programs.contains(&cmd) {
         let list: Vec<&str> = programs.iter().map(String::as_str).collect();
         return Err(mlua::Error::runtime(format!(

@@ -37,6 +37,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `client_id` shows as the `h7.dev` app until you run
   `h7 plugin update discord`; `/plugin info discord` and `server.log` say
   so.
+- **Schema-1 plugins: names H7 does not take are left out, and said so.**
+  A `--! permissions:` name the service registry does not back (`index`,
+  `network`) and a `--! run:` name that is not a bare program name (one
+  that starts with `-`, such as `-helper`) are left out, with a notice
+  when the plugin loads. In a schema-2 `[permissions] run` such a name
+  is an error, and the manifest is refused. Header names are split on
+  commas and any ASCII whitespace, tabs too, and nothing else: other
+  Unicode whitespace (such as U+3000 after `git`) is no longer trimmed,
+  so it stays part of the name and the name is left out. The registry
+  check now reads the `--!` lines of every `.luau` file of a plugin, not
+  just `init.luau`, and reads a lone carriage return as H7 does. See
+  [Program names](docs/plugins/contract.md#program-names).
 - **Homebrew and Scoop install from hkfe/h7.** The formula is
   `HomebrewFormula/h7.rb` and the Scoop manifest
   `packaging/scoop/h7.json`, next to the winget manifests in
