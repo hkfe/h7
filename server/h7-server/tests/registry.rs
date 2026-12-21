@@ -193,6 +193,11 @@ fn python() -> Option<&'static str> {
 #[test]
 fn the_built_index_has_the_seeded_hash_of_every_default() {
     let Some(python) = python() else {
+        // CI has Python, so a skip there would hide a lost runner tool.
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "no Python 3.11 on CI; this test needs it"
+        );
         eprintln!("skipped: no Python 3.11 here");
         return;
     };

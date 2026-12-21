@@ -16,7 +16,7 @@ table per plugin::
     "0.3.0" = "the reason"
 
     [plugins.old]
-    removed = "the reason"   # its folder is gone; the index drops it
+    removed = "the reason"   # its folder is gone; the index keeps its history
 
 ``check`` fails when the file does not follow that schema, when a folder
 has no entry or an entry no folder, when a folder's ``plugin.toml`` is
@@ -40,7 +40,9 @@ that the folders no longer hold, so older builds stay listed and a yank
 can name one. It fails when a folder's version is below the published
 latest, or equals a published version with other files, when a yank names
 a version the index does not list, or when a published plugin is gone
-without a ``removed`` entry.
+without a ``removed`` entry. A removed plugin stays in the index as
+``{removed, latest, versions}``, so a later build still checks a plugin
+that comes back under its name against what was published.
 
 The frozen v1 indexes (``plugin-registry/index.json`` and
 ``index.v2.json``) are left alone: 0.4 clients read them until 0.6.0.
@@ -129,16 +131,20 @@ def read_registry(root: Path) -> tuple[dict, set[str], list[str]]:
     return entries, set(plugins), problems
 
 
-def removed(root: Path) -> set[str]:
-    """The names registry.toml marks removed."""
+def removed(root: Path) -> dict[str, str]:
+    """{name: reason} for the plugins registry.toml marks removed."""
     try:
         data = tomllib.loads((root / REGISTRY).read_text(encoding="utf-8"))
     except (OSError, ValueError, UnicodeDecodeError):
-        return set()
+        return {}
     plugins = data.get("plugins")
     if not isinstance(plugins, dict):
-        return set()
-    return {name for name, entry in plugins.items() if isinstance(entry, dict) and "removed" in entry}
+        return {}
+    return {
+        name: entry["removed"]
+        for name, entry in plugins.items()
+        if isinstance(entry, dict) and "removed" in entry
+    }
 
 
 def read_manifests(root: Path) -> tuple[dict, list[str]]:
@@ -186,7 +192,7 @@ def problems(root: Path) -> list[str]:
     folders = {p.name for p in (root / PLUGINS).iterdir() if p.is_dir()}
     if (root / REGISTRY).is_file():
         found += [f"{PLUGINS}/{name}: not in {REGISTRY}" for name in sorted(folders - listed) if name in manifests]
-    gone = removed(root)
+    gone = set(removed(root))
     found += [
         f"{REGISTRY}: [plugins.{name}] has no folder {PLUGINS}/{name}/"
         for name in sorted(listed - folders - gone)
@@ -289,22 +295,42 @@ def entry(folder: Path, manifest: dict, registry: dict) -> dict:
     }
 
 
+def published(old: dict, name: str) -> dict:
+    """The entry ``old`` (the last published index's plugins) has for
+    ``name``, or {}."""
+    found = old.get(name)
+    return found if isinstance(found, dict) else {}
+
+
 def build(root: Path, previous: dict | None = None) -> dict:
     """The index, with the older versions of ``previous`` (the last
     published index) kept; call :func:`problems` and
-    :func:`previous_problems` first."""
+    :func:`previous_problems` first. A removed plugin the previous index
+    lists keeps its latest and versions there, so it cannot come back
+    lower or with other files."""
     entries, _, _ = read_registry(root)
     manifests, _ = read_manifests(root)
     old = (previous or {}).get("plugins", {})
+    old = old if isinstance(old, dict) else {}
     plugins = {}
     for name in sorted(entries):
         if name not in manifests:
             continue
         plugin = entry(root / PLUGINS / name, manifests[name], entries[name])
-        kept = old.get(name) if isinstance(old.get(name), dict) else {}
-        kept = kept.get("versions") if isinstance(kept.get("versions"), dict) else {}
+        kept = published(old, name).get("versions")
+        kept = kept if isinstance(kept, dict) else {}
         plugin["versions"] = {**kept, **plugin["versions"]}
         plugins[name] = plugin
+    for name, reason in sorted(removed(root).items()):
+        was = published(old, name)
+        if name in plugins or not was:
+            continue
+        versions = was.get("versions")
+        plugins[name] = {
+            "removed": reason,
+            "latest": was.get("latest"),
+            "versions": versions if isinstance(versions, dict) else {},
+        }
     return {"format": FORMAT, "plugins": plugins, "signature": None}
 
 
@@ -326,13 +352,15 @@ def previous_problems(root: Path, previous: dict) -> list[str]:
         return ["the previous index has no plugins table"]
     found = []
     built = build(root, previous)["plugins"]
-    gone = removed(root)
+    gone = set(removed(root))
     for name in sorted(set(previous["plugins"]) - set(built) - gone):
         found.append(
             f"{PLUGINS}/{name}: published, but gone from {PLUGINS}/;"
             f' restore it or mark it [plugins.{name}] removed = "reason" in {REGISTRY}'
         )
     for name, plugin in sorted(built.items()):
+        if "removed" in plugin:
+            continue
         for version in sorted(set(plugin["yanked"]) - set(plugin["versions"])):
             found.append(f"{REGISTRY}: [plugins.{name}] yanks {version}, which the index does not list")
         old = previous.get("plugins", {}).get(name)

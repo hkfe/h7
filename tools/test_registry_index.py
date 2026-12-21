@@ -474,7 +474,47 @@ class IndexTest(Base):
         self.t.registry(text + '[plugins.lazy]\nremoved = "abandoned"\n')
         self.assertEqual(build_index.problems(self.t.root), [])
         self.assertEqual(build_index.previous_problems(self.t.root, old), [])
-        self.assertNotIn("lazy", build_index.build(self.t.root, old)["plugins"])
+        self.assertEqual(
+            build_index.build(self.t.root, old)["plugins"]["lazy"],
+            {"removed": "abandoned", "latest": "1.2.0", "versions": old["plugins"]["lazy"]["versions"]},
+        )
+        # Never published: nothing to keep.
+        self.assertNotIn("lazy", build_index.build(self.t.root)["plugins"])
+
+    def test_a_removed_plugin_cannot_come_back_lower_or_changed(self):
+        first = build_index.build(self.t.root)
+        for path in sorted((self.t.plugins / "lazy").rglob("*"), reverse=True):
+            path.unlink() if path.is_file() else path.rmdir()
+        (self.t.plugins / "lazy").rmdir()
+        text = (self.t.plugins / "registry.toml").read_text(encoding="utf-8")
+        live = text
+        text = text[: text.index("[plugins.lazy]")]
+        self.t.registry(text + '[plugins.lazy]\nremoved = "abandoned"\n')
+        self.assertEqual(build_index.previous_problems(self.t.root, first), [])
+        second = build_index.build(self.t.root, first)
+        self.assertEqual(build_index.previous_problems(self.t.root, second), [])
+        third = build_index.build(self.t.root, second)
+        self.assertEqual(third["plugins"]["lazy"]["latest"], "1.2.0")
+        # Back under the same name: a lower version, or the same one with
+        # other files, fails as it would had it never left.
+        self.t.registry(text + '[plugins.lazy]\ntier = "community"\n')
+        self.t.plugin("lazy", manifest_v1("lazy", version="0.0.1"))
+        self.assertEqual(
+            build_index.previous_problems(self.t.root, third),
+            ["plugins/lazy: 0.0.1 is below the published 1.2.0"],
+        )
+        self.t.plugin("lazy", manifest_v1("lazy", version="1.2.0"), files={"more.luau": "return 2\n"})
+        self.assertEqual(
+            build_index.previous_problems(self.t.root, third),
+            ["plugins/lazy: 1.2.0 is published with other files; raise its version"],
+        )
+        (self.t.plugins / "lazy" / "more.luau").unlink()
+        self.t.plugin("lazy", manifest_v1("lazy", version="1.3.0"))
+        self.t.registry(live)
+        self.assertEqual(build_index.previous_problems(self.t.root, third), [])
+        lazy = build_index.build(self.t.root, third)["plugins"]["lazy"]
+        self.assertNotIn("removed", lazy)
+        self.assertEqual(sorted(lazy["versions"]), ["1.2.0", "1.3.0"])
 
     def test_a_removed_entry_has_only_a_reason_and_no_folder(self):
         text = (self.t.plugins / "registry.toml").read_text(encoding="utf-8")
