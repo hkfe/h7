@@ -214,6 +214,7 @@ struct FutureHandle(Fut);
 struct TimerHandle(u64, Arc<dyn Clock>);
 
 const AWAIT: &str = "h7.tasks.await";
+const GUARD: &str = "h7.tasks.guard";
 const TOKEN: &str = "h7.tasks.token";
 
 /// The private value an `Await` yields with.
@@ -290,6 +291,48 @@ end"#,
         .call((poll, check, token(lua)?))?;
     lua.set_named_registry_value(AWAIT, &f)?;
     Ok(f)
+}
+
+/// Wraps a task's function so an error table with a string `code` (an
+/// `H7Error`) ends the task as the text `"<code>: <message>"`. mlua turns
+/// any other table into its address, which loses the code.
+fn guard(lua: &Lua, function: Function) -> mlua::Result<Function> {
+    let wrap = match lua.named_registry_value::<Option<Function>>(GUARD)? {
+        Some(wrap) => wrap,
+        None => {
+            let globals = lua.globals();
+            let wrap: Function = lua
+                .load(
+                    r#"local xpcall, error, type, rawget = ...
+local function handler(e)
+  if type(e) == "table" and type(rawget(e, "code")) == "string" then
+    local message = rawget(e, "message")
+    return rawget(e, "code") .. ": " .. (type(message) == "string" and message or "")
+  end
+  return e
+end
+local function finish(ok, ...)
+  if ok then return ... end
+  error((...), 0)
+end
+return function(f)
+  return function(...)
+    return finish(xpcall(f, handler, ...))
+  end
+end"#,
+                )
+                .set_name("=Tasks")
+                .call((
+                    globals.raw_get::<Function>("xpcall")?,
+                    globals.raw_get::<Function>("error")?,
+                    globals.raw_get::<Function>("type")?,
+                    globals.raw_get::<Function>("rawget")?,
+                ))?;
+            lua.set_named_registry_value(GUARD, &wrap)?;
+            wrap
+        }
+    };
+    wrap.call(function)
 }
 
 impl UserData for FutureHandle {
@@ -438,7 +481,7 @@ impl TasksService {
                     args,
                     future,
                 } => {
-                    let thread = lua.create_thread(function)?;
+                    let thread = lua.create_thread(guard(lua, function)?)?;
                     let task = Task {
                         id: id.unwrap_or_else(|| book.borrow_mut().id()),
                         started_ms: now,
@@ -983,6 +1026,30 @@ mod tests {
         assert_eq!(code, DEADLINE_EXCEEDED);
         let b = book(&lua);
         assert!(b.borrow().parked.is_empty() && b.borrow().spawned.is_empty());
+    }
+
+    #[test]
+    fn a_task_that_raises_an_error_table_keeps_its_code() {
+        let (lua, host, clock) = vm();
+        run(
+            &lua,
+            r#"f = Tasks:Spawn(function()
+  Tasks:Sleep(10):Await()
+  error({code = "demo/no_repo", message = "gone"})
+end)"#,
+        );
+        host.pump(&lua).unwrap();
+        clock.advance(10);
+        let pump = host.pump(&lua).unwrap();
+        assert!(
+            pump.failed[0].to_string().contains("demo/no_repo: gone"),
+            "{pump:?}"
+        );
+        let code: String = lua
+            .load("local _, e = f:Await(); return e.code")
+            .eval()
+            .unwrap();
+        assert_eq!(code, "demo/no_repo");
     }
 
     #[test]

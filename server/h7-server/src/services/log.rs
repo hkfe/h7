@@ -19,6 +19,7 @@
 //! The log is kept across reloads, like the stats it replaces.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
@@ -76,18 +77,22 @@ pub trait Notices: Send + Sync {
 
 #[derive(Default)]
 struct PluginLog {
-    lines: VecDeque<LogLine>,
+    /// Each line with its place in the order of writing, over every
+    /// plugin.
+    lines: VecDeque<(u64, LogLine)>,
     problems: VecDeque<Problem>,
+    /// When the shown problems showed, on the monotonic clock.
     shown: VecDeque<u64>,
     undeclared: Vec<String>,
 }
 
 impl PluginLog {
-    fn write(&mut self, line: LogLine) {
+    fn write(&mut self, seq: &AtomicU64, line: LogLine) {
         if self.lines.len() >= LOG_LINES {
             self.lines.pop_front();
         }
-        self.lines.push_back(line);
+        self.lines
+            .push_back((seq.fetch_add(1, Ordering::Relaxed), line));
     }
 
     /// Whether one more problem may show now; counts it if so.
@@ -114,6 +119,8 @@ pub struct LogService {
     errors: Arc<dyn Errors>,
     notices: Arc<dyn Notices>,
     book: Mutex<BTreeMap<String, PluginLog>>,
+    /// The next line's place in the order of writing.
+    seq: AtomicU64,
 }
 
 impl LogService {
@@ -123,6 +130,7 @@ impl LogService {
             errors,
             notices,
             book: Mutex::default(),
+            seq: AtomicU64::new(0),
         }
     }
 
@@ -136,7 +144,9 @@ impl LogService {
 
     /// Plugin `plugin`'s log, oldest first.
     pub fn lines(&self, plugin: &str) -> Vec<LogLine> {
-        self.with(plugin, |log| log.lines.iter().cloned().collect())
+        self.with(plugin, |log| {
+            log.lines.iter().map(|(_, l)| l.clone()).collect()
+        })
     }
 
     /// Plugin `plugin`'s last problems, oldest first.
@@ -151,14 +161,14 @@ impl LogService {
             Ok(book) => book,
             Err(poisoned) => poisoned.into_inner(),
         };
-        let mut all: Vec<(String, LogLine)> = (book.iter())
-            .flat_map(|(name, log)| log.lines.iter().map(|l| (name.clone(), l.clone())))
+        // In the order written, not by stamp: the wall clock may go back.
+        let mut all: Vec<(u64, &str, &LogLine)> = (book.iter())
+            .flat_map(|(name, log)| log.lines.iter().map(|(seq, l)| (*seq, name.as_str(), l)))
             .collect();
-        // Stable: lines of one time keep their order, newest first.
-        all.reverse();
-        all.sort_by_key(|a| std::cmp::Reverse(a.1.at_ms));
-        all.truncate(limit);
-        all
+        all.sort_unstable_by_key(|a| std::cmp::Reverse(a.0));
+        (all.into_iter().take(limit))
+            .map(|(_, name, line)| (name.to_string(), line.clone()))
+            .collect()
     }
 
     fn write(&self, grant: &Grant, level: Level, message: &str, fields: Option<JsonObject>) {
@@ -171,7 +181,7 @@ impl LogService {
             message: message.chars().take(LINE_CHARS).collect(),
             fields,
         };
-        self.with(grant.plugin(), |log| log.write(line));
+        self.with(grant.plugin(), |log| log.write(&self.seq, line));
     }
 
     /// Shows and records problem `code` of the calling plugin. Returns its
@@ -199,11 +209,14 @@ impl LogService {
             .map(|d| one_line(&fill(&d.help, &map)));
         let level = doc.as_ref().map_or(Level::Warn, |d| level(d.level));
         let now = self.clock.now_ms();
+        // The rate limit runs on the monotonic clock, so setting the
+        // system clock back does not hide problems.
+        let mono = self.clock.mono_ms();
         let developing = doc.is_none() && self.errors.developing(plugin);
         let (shown, undeclared) = self.with(plugin, |log| {
-            let shown = log.admit(now);
+            let shown = log.admit(mono);
             // Said once, when it can show: a full window keeps it for later.
-            let undeclared = developing && log.untold(own) && log.admit(now);
+            let undeclared = developing && log.untold(own) && log.admit(mono);
             if undeclared {
                 log.undeclared.push(own.to_string());
             }
@@ -247,7 +260,7 @@ impl LogService {
                 log.problems.pop_front();
             }
             log.problems.push_back(problem);
-            log.write(line);
+            log.write(&self.seq, line);
         });
         let value = error_value(lua, &full, &message, vars.filter(|v| !v.is_nil()))?;
         Ok((full, message, value))
@@ -594,6 +607,20 @@ mod tests {
     }
 
     #[test]
+    fn setting_the_clock_back_does_not_hide_problems() {
+        let vm = vm();
+        run(
+            &vm,
+            &format!("for i = 1, {SHOWN} do Log:Problem('no_repo') end"),
+        );
+        assert_eq!(vm.seen.take().len(), SHOWN);
+        vm.clock.set_wall(0);
+        vm.clock.advance(WINDOW_MS);
+        run(&vm, "Log:Problem('no_repo')");
+        assert_eq!(vm.seen.take().len(), 1);
+    }
+
+    #[test]
     fn an_undeclared_code_is_a_warning_and_its_author_is_told_once() {
         let vm = vm();
         run(&vm, r#"Log:Problem("oops", {message = "it broke"})"#);
@@ -682,6 +709,18 @@ mod tests {
             .collect();
         assert_eq!(recent, ["demo:a2", "other:b1", "demo:a1"]);
         assert_eq!(vm.host.recent(1).len(), 1);
+    }
+
+    #[test]
+    fn recent_keeps_the_order_written_when_the_clock_goes_back() {
+        let vm = vm();
+        run(&vm, "Log:Info('a1')");
+        vm.clock.set_wall(0);
+        vm.host.write(&Grant::new("other"), Level::Info, "b1", None);
+        let recent: Vec<String> = (vm.host.recent(10).into_iter())
+            .map(|(plugin, line)| format!("{plugin}:{}", line.message))
+            .collect();
+        assert_eq!(recent, ["other:b1", "demo:a1"]);
     }
 
     #[test]
