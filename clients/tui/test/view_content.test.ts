@@ -118,6 +118,16 @@ test("Diff: a multi-file patch draws no file headers, only each file's hunks wit
   expect(draw(n("Diff", { patch }), 16)).toEqual(["  4    one", "  5 -  two", "  5 +  TWO", "  6    three", "  …", "  1 -  a", "  1 +  b"])
 })
 
+test("Diff: a jsdiff patch draws no `Index:`, `====` or file header rows", () => {
+  const patch = ["Index: a.txt", "===================================================================", "--- a.txt", "+++ a.txt", "@@ -1,2 +1,2 @@", " a", "-b", "+B", ""].join("\n")
+  expect(draw(n("Diff", { patch }), 12)).toEqual(["  1    a", "  2 -  b", "  2 +  B"])
+})
+
+test("Diff: two files with no `diff ` line, and a format-patch trailer, draw only hunk rows", () => {
+  const patch = ["--- a/x", "+++ b/x", "@@ -1 +1 @@", "-a", "+b", "--- a/y", "+++ b/y", "@@ -3,1 +3,1 @@", "-c", "+d", "-- ", "2.43.0", ""].join("\n")
+  expect(draw(n("Diff", { patch }), 12)).toEqual(["  1 -  a", "  1 +  b", "  …", "  3 -  c", "  3 +  d"])
+})
+
 test("Diff: lines with no hunk header are numbered from 1; `\\ No newline` is not drawn", () => {
   expect(draw(n("Diff", { patch: "-a\n+b\n\\ No newline at end of file" }), 12)).toEqual(["  1 -  a", "  1 +  b"])
 })

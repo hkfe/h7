@@ -93,41 +93,73 @@ interface DiffLine {
 /** Where kept parts of a diff are apart. */
 const GAP = "gap" as const
 
-const HUNK = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/
+const HUNK = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/
 
-/** A patch's hunks, as lines; lines before any hunk header are numbered from 1. */
+/** One line's sign and text; a blank line is blank context. */
+function lineOf(raw: string): { sign: DiffLine["sign"]; text: string } {
+  const sign = raw[0] === "+" || raw[0] === "-" ? raw[0] : " "
+  const text = raw[0] === "+" || raw[0] === "-" || raw[0] === " " ? raw.slice(1) : raw
+  return { sign, text }
+}
+
+/**
+ * A patch's hunks, as lines. Each hunk takes as many old and new lines as its
+ * header counts (a missing count is 1); every line outside a hunk (file
+ * headers, `Index:` lines, a trailer) is not drawn. A patch with no hunk
+ * header at all is drawn whole, numbered from 1.
+ */
 function hunksOf(patch: string): DiffLine[][] {
+  const raws = patch.replace(/\r/g, "").split("\n")
+  if (!raws.some((r) => HUNK.test(r))) return headless(raws)
   const hunks: DiffLine[][] = []
-  let hunk: DiffLine[] | undefined
-  let old = 1
-  let now = 1
-  for (const raw of patch.replace(/\r/g, "").split("\n")) {
+  let hunk: DiffLine[] = []
+  let old = 0
+  let now = 0
+  let oldLeft = 0
+  let newLeft = 0
+  for (const raw of raws) {
     const head = HUNK.exec(raw)
     if (head) {
       old = Number(head[1])
-      now = Number(head[2])
+      oldLeft = head[2] === undefined ? 1 : Number(head[2])
+      now = Number(head[3])
+      newLeft = head[4] === undefined ? 1 : Number(head[4])
       hunks.push((hunk = []))
       continue
     }
-    // A file's headers, before its first hunk; a `diff ` line starts the
-    // next file of a multi-file patch, and its headers again.
-    if (raw.startsWith("diff ")) {
-      hunk = undefined
-      continue
-    }
-    if (!hunk && /^(diff |index |--- |\+\+\+ |new file|deleted file|similarity|rename |old mode|new mode|Binary )/.test(raw)) continue
+    if (oldLeft <= 0 && newLeft <= 0) continue
     if (raw.startsWith("\\")) continue
-    const sign = raw[0] === "+" || raw[0] === "-" ? raw[0] : " "
-    if (!hunk) hunks.push((hunk = []))
-    const text = raw[0] === "+" || raw[0] === "-" || raw[0] === " " ? raw.slice(1) : raw
+    const { sign, text } = lineOf(raw)
+    if (sign === "-") {
+      hunk.push({ sign, n: old++, text })
+      oldLeft--
+    } else if (sign === "+") {
+      hunk.push({ sign, n: now++, text })
+      newLeft--
+    } else {
+      hunk.push({ sign, n: (old++, now++), text })
+      oldLeft--
+      newLeft--
+    }
+  }
+  return hunks.filter((h) => h.length > 0)
+}
+
+/** A patch with no hunk header: git's file headers are skipped, the rest numbered from 1. */
+function headless(raws: string[]): DiffLine[][] {
+  const hunk: DiffLine[] = []
+  let old = 1
+  let now = 1
+  for (const raw of raws) {
+    if (/^(diff |index |--- |\+\+\+ |new file|deleted file|similarity|rename |old mode|new mode|Binary |\\)/.test(raw)) continue
+    const { sign, text } = lineOf(raw)
     if (sign === "-") hunk.push({ sign, n: old++, text })
     else if (sign === "+") hunk.push({ sign, n: now++, text })
     else hunk.push({ sign, n: (old++, now++), text })
   }
   // A patch that ends in a newline leaves an empty context line.
-  const last = hunks.at(-1)
-  if (last && last.at(-1)?.sign === " " && last.at(-1)?.text === "") last.pop()
-  return hunks.filter((h) => h.length > 0)
+  if (hunk.at(-1)?.sign === " " && hunk.at(-1)?.text === "") hunk.pop()
+  return hunk.length > 0 ? [hunk] : []
 }
 
 /** A patch's rows to draw, with context cut and gaps marked, and the cells its numbers take. */
