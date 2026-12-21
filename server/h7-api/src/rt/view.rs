@@ -136,8 +136,8 @@ fn diff_children(old: &[Node], new: &[Node], path: &mut Vec<u32>, ops: &mut Vec<
             });
         }
     }
-    // The children as they are now, by their index in `new`.
-    let mut now: Vec<usize> = target.iter().flatten().copied().collect();
+    // The kept children as they are now, by their index in `new`.
+    let now: Vec<usize> = target.iter().flatten().copied().collect();
     if now.is_sorted_by(|a, b| a < b) {
         // The kept children are in order: only inserts are needed. Going
         // up, each new child goes at its own index, as all before it are
@@ -152,43 +152,7 @@ fn diff_children(old: &[Node], new: &[Node], path: &mut Vec<u32>, ops: &mut Vec<
             }
         }
     } else {
-        let mut stays = vec![false; new.len()];
-        for at in longest_increasing(&now) {
-            stays[now[at]] = true;
-        }
-        // From the last child back: each goes just before the next one,
-        // which is in place already.
-        for i in (0..new.len()).rev() {
-            let anchor = if i + 1 < new.len() {
-                now.iter().position(|&n| n == i + 1).unwrap_or(now.len())
-            } else {
-                now.len()
-            };
-            match source[i] {
-                None => {
-                    ops.push(Op::Insert {
-                        path: path.clone(),
-                        index: index(anchor),
-                        node: new[i].clone(),
-                    });
-                    now.insert(anchor, i);
-                }
-                Some(_) if stays[i] => {}
-                Some(_) => {
-                    let from = now.iter().position(|&n| n == i).unwrap_or(anchor);
-                    let to = if from < anchor { anchor - 1 } else { anchor };
-                    if from != to {
-                        ops.push(Op::Move {
-                            path: path.clone(),
-                            from: index(from),
-                            to: index(to),
-                        });
-                        now.remove(from);
-                        now.insert(to, i);
-                    }
-                }
-            }
-        }
+        reorder(&now, new, &source, path, ops);
     }
     for (i, child) in new.iter().enumerate() {
         if let Some(j) = source[i] {
@@ -196,6 +160,105 @@ fn diff_children(old: &[Node], new: &[Node], path: &mut Vec<u32>, ops: &mut Vec<
             diff_node(&old[j], child, path, ops);
             path.pop();
         }
+    }
+}
+
+/// Moves the kept children outside the longest run and inserts the new
+/// ones. `now` is the kept children in their old order, by index in `new`.
+///
+/// From the last child back, each goes just before the next one, which
+/// is in place already. Every child has a fixed slot in the final order
+/// of all slots, so a child's index is a count of the filled slots
+/// before it, kept in a Fenwick tree: O(n log n) in all.
+fn reorder(now: &[usize], new: &[Node], source: &[Option<usize>], path: &[u32], ops: &mut Vec<Op>) {
+    let mut stays = vec![false; new.len()];
+    for at in longest_increasing(now) {
+        stays[now[at]] = true;
+    }
+    let mut old_at = vec![0; new.len()];
+    for (at, &i) in now.iter().enumerate() {
+        old_at[i] = at;
+    }
+    // A kept child in its old place is slot (old index, 1, 0). A child
+    // placed before the next one that stays, at old index `p` (or the
+    // end), is slot (p, 0, new index): after the old children before
+    // `p`, before `p` itself, in new order.
+    let mut placed = vec![(0, 0, 0); new.len()];
+    let mut next = now.len();
+    for i in (0..new.len()).rev() {
+        placed[i] = if stays[i] {
+            next = old_at[i];
+            (next, 1, 0)
+        } else {
+            (next, 0, i)
+        };
+    }
+    let mut slots: Vec<(usize, u8, usize)> = (0..now.len()).map(|p| (p, 1, 0)).collect();
+    slots.extend(placed.iter().copied().filter(|s| s.1 == 0));
+    slots.sort_unstable();
+    let rank = |slot: (usize, u8, usize)| slots.partition_point(|&s| s < slot);
+    let mut filled = Fenwick::new(slots.len());
+    for p in 0..now.len() {
+        filled.add(rank((p, 1, 0)), 1);
+    }
+    for i in (0..new.len()).rev() {
+        let anchor = match placed.get(i + 1) {
+            Some(&slot) => filled.before(rank(slot)),
+            None => filled.before(slots.len()),
+        };
+        match source[i] {
+            None => {
+                ops.push(Op::Insert {
+                    path: path.to_vec(),
+                    index: index(anchor),
+                    node: new[i].clone(),
+                });
+                filled.add(rank(placed[i]), 1);
+            }
+            Some(_) if stays[i] => {}
+            Some(_) => {
+                let old_slot = rank((old_at[i], 1, 0));
+                let from = filled.before(old_slot);
+                let to = if from < anchor { anchor - 1 } else { anchor };
+                if from != to {
+                    ops.push(Op::Move {
+                        path: path.to_vec(),
+                        from: index(from),
+                        to: index(to),
+                    });
+                }
+                filled.add(old_slot, -1);
+                filled.add(rank(placed[i]), 1);
+            }
+        }
+    }
+}
+
+/// Counts of filled slots, with prefix sums in O(log n).
+struct Fenwick(Vec<isize>);
+
+impl Fenwick {
+    fn new(len: usize) -> Self {
+        Fenwick(vec![0; len + 1])
+    }
+
+    fn add(&mut self, slot: usize, by: isize) {
+        let mut i = slot + 1;
+        while i < self.0.len() {
+            self.0[i] += by;
+            i += i & i.wrapping_neg();
+        }
+    }
+
+    /// The number of filled slots before `slot`.
+    fn before(&self, slot: usize) -> usize {
+        let mut sum = 0;
+        let mut i = slot;
+        while i > 0 {
+            sum += self.0[i];
+            i -= i & i.wrapping_neg();
+        }
+        usize::try_from(sum).unwrap_or(0)
     }
 }
 

@@ -161,6 +161,24 @@ fn appending_to_a_long_list_is_one_insert() {
 }
 
 #[test]
+fn moving_one_child_in_a_long_list_is_one_move() {
+    let keys: Vec<String> = (0..10_000).map(|i| format!("k{i}")).collect();
+    let mut refs: Vec<&str> = keys.iter().map(String::as_str).collect();
+    let old = list(&refs);
+    let last = refs.pop().unwrap();
+    refs.insert(0, last);
+    let new = list(&refs);
+    assert_eq!(
+        check(&old, &new),
+        [Op::Move {
+            path: vec![],
+            from: 9_999,
+            to: 0
+        }]
+    );
+}
+
+#[test]
 fn a_child_changes_in_place_at_its_new_index() {
     let old = list(&["a", "b"]);
     let mut new = list(&["b", "a"]);
