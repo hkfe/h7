@@ -516,3 +516,135 @@ end)
     assert!(!tests[1].ok);
     assert_eq!(fs::read_to_string(&secret).unwrap(), "return 1\n");
 }
+
+#[test]
+fn restart_stops_the_old_instance() {
+    let dir = plugin(
+        "ui = \"^2.0\"\ninput = \"^2.0\"\nsessions = \"^2.0\"\nlog = \"^2.0\"",
+        r#"
+local UI = h7:GetService("UI")
+local Input = h7:GetService("Input")
+local Sessions = h7:GetService("Sessions")
+local Log = h7:GetService("Log")
+h7.Root:Cleanup(function() Log:Info("cleaned") end)
+for _, s in Sessions.All:Get() do
+    s.State.Changed:Connect(function(v) Log:Info("state " .. v) end)
+    UI:InsertRow(s, { Id = "mine", Render = function() return UI.Text({ Text = "row" }) end })
+end
+local float = UI:Float({ Id = "f", Render = function() return UI.Text({ Text = "float" }) end })
+Input:Map({ Action = "open", Keys = "<leader>o", Desc = "open", Run = function(inv) float:Open(inv.Window) end })
+"#,
+        r#"
+it("cleans up on restart", function()
+    local h = H7Test.new()
+    local s = h:Session({ Cwd = "/w" })
+    local win = h:Window({ Columns = 20, Session = s })
+    h:Start()
+    win:Press("ctrl+space o")
+    expect(win:Front()):toContain("float")
+    h:Restart()
+    expect(h.Logs):toEqual({ "info: cleaned" })
+    expect(win:Front()):toBe("")
+    expect(win:Transcript()):toBe("row")
+    s:Set("State", "busy")
+    h.Clock:Advance(0)
+    expect(h.Logs):toEqual({ "info: cleaned", "info: state busy" })
+end)
+"#,
+    );
+    all_pass(&run(dir.path()));
+}
+
+#[test]
+fn a_module_requires_relative_to_itself() {
+    let dir = plugin(
+        "log = \"^2.0\"",
+        r#"
+local Log = h7:GetService("Log")
+local panel = require("./ui/panel")
+Log:Info(panel.name .. " " .. tostring(rawequal(panel, require("./ui/theme"))))
+"#,
+        r#"
+it("loads src/ui/theme", function()
+    local h = H7Test.new()
+    h:Start()
+    expect(h.Logs):toEqual({ "info: ui true" })
+end)
+"#,
+    );
+    let src = dir.path().join("src");
+    fs::create_dir_all(src.join("ui")).unwrap();
+    fs::write(src.join("theme.luau"), "return { name = \"root\" }\n").unwrap();
+    fs::write(src.join("ui/theme.luau"), "return { name = \"ui\" }\n").unwrap();
+    fs::write(src.join("ui/panel.luau"), "return require(\"./theme\")\n").unwrap();
+    all_pass(&run(dir.path()));
+}
+
+#[test]
+fn global_records_and_refused_sets_keep_the_store_clean() {
+    let dir = plugin(
+        "storage = \"^2.0\"",
+        r#"
+local Storage = h7:GetService("Storage")
+local cfg = Storage:GetRecord("cfg")
+cfg:Set("a", 5)
+assert(cfg:Get("b") == 5)
+local notes = Storage:GetStore("notes"):For("c2")
+assert(not notes:Set("k", { text = 1 }))
+"#,
+        r#"
+it("keeps one global value and no empty target", function()
+    local h = H7Test.new()
+    h:Start()
+    expect(h:Store("cfg")):toEqual({ [""] = 5 })
+    expect(h:Store("notes")):toEqual({})
+end)
+"#,
+    );
+    append_manifest(
+        dir.path(),
+        "[storage.stores.cfg]\nscope = \"global\"\nversion = 1\nrecord = true\n\n\
+         [storage.stores.notes]\nscope = \"thread\"\nversion = 1\nschema = { text = \"string\" }\n",
+    );
+    all_pass(&run(dir.path()));
+}
+
+#[test]
+fn a_failed_migration_keeps_the_data_and_turns_the_store_off() {
+    let dir = plugin(
+        "storage = \"^2.0\"\nlog = \"^2.0\"",
+        r#"
+local Storage = h7:GetService("Storage")
+local Log = h7:GetService("Log")
+Storage:Migrate("typed", 1, function(old) return { n = old.count } end)
+Storage:Migrate("broken", 1, function(old)
+    if old.count == 2 then error("boom") end
+    return old
+end)
+local typed = Storage:GetStore("typed")
+local ok, err = typed:Set("c", { n = 1 })
+Log:Info(tostring(typed:Get("a")) .. " " .. tostring(ok) .. " " .. err.code)
+"#,
+        r#"
+it("does not raise out of Start", function()
+    local h = H7Test.new()
+    h:SetStore("typed", 1, { a = { count = 1 }, b = { count = "x" } })
+    h:SetStore("broken", 1, { a = { count = 1 }, b = { count = 2 } })
+    h:Start()
+    expect(h.Logs):toEqual({ "info: nil false h7/store_off" })
+    expect(h:Store("typed")):toEqual({ a = { count = 1 }, b = { count = "x" } })
+    expect(h:Store("broken")):toEqual({ a = { count = 1 }, b = { count = 2 } })
+    expect(#h.Problems):toBe(2)
+    expect(h.Problems[1]):toContain("store typed version 1")
+    expect(h.Problems[1]):toContain("value.n should be a number")
+    expect(h.Problems[2]):toContain("boom")
+end)
+"#,
+    );
+    append_manifest(
+        dir.path(),
+        "[storage.stores.typed]\nscope = \"global\"\nversion = 2\nschema = { n = \"number\" }\n\n\
+         [storage.stores.broken]\nscope = \"global\"\nversion = 2\n",
+    );
+    all_pass(&run(dir.path()));
+}

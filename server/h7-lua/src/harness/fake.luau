@@ -4,8 +4,9 @@
 -- A harness owns the fake world: sessions, chats, subagents, windows, the
 -- clock, settings and store contents. Start loads src/init.luau with an
 -- `h7` whose GetService gives a mock for each service the manifest declares
--- and refuses the rest. Restart drops that instance (its handlers, timers
--- and registrations) and loads the plugin again on the same world.
+-- and refuses the rest. Restart drops that instance (h7.Root, its tasks,
+-- connections, timers, rows, open surfaces and registrations) and loads the
+-- plugin again on the same world.
 --
 -- Values are pulled, not pushed: a window renders when the test asks for
 -- its text, so every read sees the current state without a reactive graph.
@@ -128,12 +129,31 @@ end
 -- The scheduler: tasks are coroutines; timers run on the fake clock.
 
 local function newScheduler()
-	local s = { ready = {}, timers = {}, now = 0, seq = 0, errors = {}, failures = {} }
+	-- Each task belongs to the plugin instance that started it (`owner`),
+	-- so Restart can stop an old instance's tasks. `current` is the owner of
+	-- the running task; `active` is the started instance, the owner of work
+	-- the test starts from outside a task (a key press, a command).
+	local s = {
+		ready = {},
+		timers = {},
+		now = 0,
+		seq = 0,
+		errors = {},
+		failures = {},
+		owners = setmetatable({}, { __mode = "k" }),
+		current = nil,
+		active = nil,
+	}
 
-	function s.spawn(fn, ...)
+	function s.spawnAs(owner, fn, ...)
 		local co = coroutine.create(fn)
+		s.owners[co] = owner
 		table.insert(s.ready, { co = co, args = table.pack(...) })
 		return co
+	end
+
+	function s.spawn(fn, ...)
+		return s.spawnAs(s.current or s.active, fn, ...)
 	end
 
 	function s.resume(co, ...)
@@ -150,8 +170,13 @@ local function newScheduler()
 				return
 			end
 			local item = table.remove(s.ready, 1)
-			if coroutine.status(item.co) == "suspended" then
+			local owner = s.owners[item.co]
+			-- A restarted instance's tasks never run again.
+			if coroutine.status(item.co) == "suspended" and not (owner and owner.live == false) then
+				local outer = s.current
+				s.current = owner
 				local ok, err = coroutine.resume(item.co, table.unpack(item.args, 1, item.args.n))
+				s.current = outer
 				if not ok then
 					table.insert(s.errors, if type(err) == "table" then tostring(err.code) .. ": " .. tostring(err.message) else tostring(err))
 				end
@@ -215,7 +240,7 @@ local function newScheduler()
 			else
 				best.live = false
 			end
-			s.spawn(best.fn)
+			s.spawnAs(best.owner, best.fn)
 			s.drain()
 		end
 		s.now = target
@@ -307,13 +332,19 @@ local function newSignal(sched)
 	return setmetatable({ _conns = {}, _sched = sched }, Signal)
 end
 
+--- A connection made in a plugin task belongs to that instance: Restart
+--- disconnects it, even on a signal the harness owns (a session value).
 function Signal:Connect(fn)
 	assert(type(fn) == "function", "Connect needs a function")
-	local conn = { Connected = true, _fn = fn }
+	local owner = self._sched.current
+	local conn = { Connected = true, _fn = fn, _owner = owner }
 	function conn.Disconnect(c)
 		c.Connected = false
 	end
 	table.insert(self._conns, conn)
+	if owner and owner.conns then
+		table.insert(owner.conns, conn)
+	end
 	return conn
 end
 
@@ -340,7 +371,7 @@ end
 function Signal:_fire(...)
 	for _, conn in table.clone(self._conns) do
 		if conn.Connected then
-			self._sched.spawn(conn._fn, ...)
+			self._sched.spawnAs(conn._owner or self._sched.current or self._sched.active, conn._fn, ...)
 		end
 	end
 end
@@ -464,22 +495,25 @@ end
 ------------------------------------------------------------------------
 -- Modules
 
---- A `require` for an environment, relative to the file `from`. Each
---- environment keeps its own module cache.
-local function requirer(env, from: string)
-	local cache = {}
+--- A `require` for the file `from`, run in `env`. Each module gets a
+--- `require` of its own, relative to its own path, through a view of `env`
+--- (globals it sets still land in `env`). All of them share one cache.
+local function requirer(env, from: string, cache: any?)
+	local modules = cache or {}
 	return function(request: string)
 		assert(type(request) == "string", "require needs a path")
-		local chunk, path = native.load(from, request, env)
-		local hit = cache[path]
+		local view = setmetatable({}, { __index = env, __newindex = env })
+		local chunk, path = native.load(from, request, view)
+		local hit = modules[path]
 		if hit == false then
 			error("require cycle through " .. path, 2)
 		elseif hit ~= nil then
 			return hit.value
 		end
-		cache[path] = false
+		rawset(view, "require", requirer(env, path, modules))
+		modules[path] = false
 		local value = chunk()
-		cache[path] = { value = value }
+		modules[path] = { value = value }
 		return value
 	end
 end
@@ -555,6 +589,10 @@ local function chatKey(target): string
 end
 
 local function recordKey(decl, target): string
+	if decl.scope ~= "folder" and decl.scope ~= "thread" then
+		-- A global record keeps its one value under "".
+		return ""
+	end
 	if type(target) ~= "table" then
 		return tostring(target)
 	end
@@ -638,6 +676,8 @@ local function newInstance(h)
 		surfaces = {},
 		commands = {},
 		keys = {},
+		-- Connections made by this instance's tasks; Restart cuts them.
+		conns = {},
 		live = true,
 	}
 	for service, names in SIGNALS do
@@ -833,15 +873,22 @@ local function newInstance(h)
 			end
 			local s = {}
 			function s.Get(_self, k)
-				return copy(data()[key(k)])
+				local where = data()
+				if h:_store(name).off then
+					return nil
+				end
+				return copy(where[key(k)])
 			end
 			function s.Set(_self, k, value)
-				local where = data(true)
+				data()
+				if h:_store(name).off then
+					return false, h7error("h7/store_off", "store " .. name .. " is off: its migration failed")
+				end
 				local problem = schemaProblem(decl.schema, value, "value")
 				if problem then
 					return false, h7error("h7/store_schema", "store " .. name .. ": " .. problem)
 				end
-				where[key(k)] = copy(value)
+				data(true)[key(k)] = copy(value)
 				return true
 			end
 			function s.Update(self, k, fn)
@@ -854,6 +901,9 @@ local function newInstance(h)
 			end
 			function s.Remove(_self, k)
 				local where = data()
+				if h:_store(name).off then
+					return
+				end
 				where[key(k)] = nil
 				if not record and scoped and next(where) == nil then
 					h:_store(name).data[target] = nil
@@ -867,7 +917,11 @@ local function newInstance(h)
 			if not record then
 				function s.Keys(_self, prefix)
 					local keys = {}
-					for k in data() do
+					local where = data()
+					if h:_store(name).off then
+						return keys
+					end
+					for k in where do
 						if not prefix or string.sub(k, 1, #prefix) == prefix then
 							table.insert(keys, k)
 						end
@@ -891,22 +945,49 @@ local function newInstance(h)
 			GetRecord = function(_self, name)
 				return keyed(name, true, nil)
 			end,
+			-- Builds the new data aside and swaps it in only when every value
+			-- migrated and matches the schema. Otherwise the old data stays,
+			-- the store is off and a problem says why.
 			Migrate = function(_self, name, from, fn)
 				local store = h:_store(name)
-				if store.version ~= from then
+				if store.version ~= from or store.off then
 					return
 				end
 				local decl = storeDecl(name)
 				local nested = not decl.record and (decl.scope == "folder" or decl.scope == "thread")
-				for k, v in store.data do
-					if nested then
-						for inner, x in v do
-							v[inner] = copy(fn(copy(x)))
-						end
-					else
-						store.data[k] = copy(fn(copy(v)))
+				local function one(old, where: string)
+					local new = fn(copy(old))
+					local problem = if new == nil then nil else schemaProblem(decl.schema, new, where)
+					if problem then
+						error(problem, 0)
 					end
+					return copy(new)
 				end
+				local ok, result = pcall(function()
+					local out = {}
+					for k, v in store.data do
+						if nested then
+							local inner = {}
+							for ik, x in v do
+								inner[ik] = one(x, "value")
+							end
+							out[k] = if next(inner) == nil then nil else inner
+						else
+							out[k] = one(v, "value")
+						end
+					end
+					return out
+				end)
+				if not ok then
+					local why = if type(result) == "table" and result.message then result.message else tostring(result)
+					store.off = true
+					table.insert(
+						h.Problems,
+						"h7/store_migration: store " .. name .. " version " .. from .. " did not migrate, so it is off: " .. why
+					)
+					return
+				end
+				store.data = result
 				store.version = from + 1
 			end,
 			Usage = function(_self)
@@ -1261,7 +1342,7 @@ local function newInstance(h)
 			return handle(removeFrom(inst.decorations, spec))
 		end
 		function ui.InsertRow(_self, session, spec)
-			local row = { Id = spec.Id, Kind = "custom", Session = session, _spec = spec }
+			local row = { Id = spec.Id, Kind = "custom", Session = session, _spec = spec, _owner = inst }
 			table.insert(session._rows, row)
 			return handle(removeFrom(session._rows, row))
 		end
@@ -1269,7 +1350,7 @@ local function newInstance(h)
 			local o = { Closed = newSignal(sched) }
 			function o.Open(_self, win, props)
 				win:_close(spec)
-				table.insert(win._fronts, { kind = kind, spec = spec, props = props })
+				table.insert(win._fronts, { kind = kind, spec = spec, props = props, _owner = inst })
 			end
 			function o.Close(_self, win)
 				if win:_close(spec) then
@@ -1903,21 +1984,46 @@ function H7TestHarness:Start()
 	end
 	local inst = newInstance(self)
 	self._instance = inst
+	self._sched.active = inst
 	local env = setmetatable({ h7 = inst.h7 }, { __index = globals })
 	env.require = requirer(env, "src/init.luau")
 	local chunk = native.load("", "./src/init", env)
-	self._sched.spawn(chunk)
+	self._sched.spawnAs(inst, chunk)
 	self._sched.settle()
 end
 
+local function dropOwned(list, owner)
+	for i = #list, 1, -1 do
+		if list[i]._owner == owner then
+			table.remove(list, i)
+		end
+	end
+end
+
+--- Stop the instance as H7 does when it unloads a plugin: destroy h7.Root,
+--- cut its connections and timers, stop its tasks, and take away its rows
+--- and open surfaces. The world (sessions, windows, stores) stays.
 function H7TestHarness:Restart()
 	local inst = self._instance
 	if not inst then
 		error("Restart needs a started plugin", 2)
 	end
-	self._sched.drain()
-	self._sched.drop(inst)
+	local sched = self._sched
+	sched.drain()
+	inst.h7.Root:Destroy()
+	sched.drain()
 	inst.live = false
+	sched.drop(inst)
+	for _, conn in inst.conns do
+		conn:Disconnect()
+	end
+	for _, session in self._sessions do
+		dropOwned(session._rows, inst)
+	end
+	for _, w in self._windows do
+		dropOwned(w._fronts, inst)
+	end
+	sched.active = nil
 	self._instance = nil
 	self:Start()
 end
