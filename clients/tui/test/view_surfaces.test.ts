@@ -118,6 +118,33 @@ test("two bottom splits: the first opened is the outermost, the lowest", async (
   }
 })
 
+test("with a bottom split open, the slash menu keeps the newest chat rows in view", async () => {
+  const w = await world()
+  try {
+    await waitFor(() => w.app.commands.length > 0, "the commands")
+    let seq = 1000
+    const say = (text: string) =>
+      (w.app as unknown as { event(m: { type: "event"; session_id: string; seq: number; event: unknown }): void }).event({
+        type: "event",
+        session_id: w.app.session!.session_id,
+        seq: ++seq,
+        event: { kind: "user", text },
+      })
+    for (let i = 0; i < 30; i++) say(`OLDER${i}`)
+    say("NEWESTROW")
+    mount(w, "logs/tail#w1", SPLIT("bottom", { size: 5, title: "logs" }), text("BOTTOMSIDE"))
+    await waitFor(() => w.app.views.size === 1, "the mount")
+    type(w.app, "/")
+    expect(w.app.menu()?.length).toBeGreaterThan(0)
+    const rows = rowsOf(w, 100, 30)
+    const newest = rows.findIndex((r) => r.includes("NEWESTROW"))
+    expect(newest).toBeGreaterThan(-1)
+    expect(newest).toBeLessThan(rows.findIndex((r) => r.includes("BOTTOMSIDE")))
+  } finally {
+    await w.close()
+  }
+})
+
 test("a split's focus path goes with a new mount, and a lost connection drops the paths and the split focus", async () => {
   const toggle = (label: string): ViewNode => ({ t: "Toggle", p: { label, value: false } })
   const form = (): ViewNode => ({ t: "Form", p: { submit_label: "Save" }, c: [toggle("one"), toggle("two")] })

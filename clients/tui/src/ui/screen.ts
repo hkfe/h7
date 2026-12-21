@@ -145,8 +145,9 @@ function layout(app: App, columns: number, rows: number, now: number): Screen {
 
   const shown = chatHeight - overlay.length
   // Plugin splits beside the chat (protocol 8); the overlay covers the bottom of the chat without moving it.
+  // A bottom split (h < shown) sits between the chat and the overlay, so then nothing of the chat is under it.
   const all = withSplits(app, app.views.splits(), columns, shown, now, (w, h) => {
-    const drawn = chatRows(app, w, h + overlay.length, now)
+    const drawn = chatRows(app, w, h + (h < shown ? 0 : overlay.length), now)
     return { chat: drawn.chat.slice(0, h), owners: drawn.owners.slice(0, h) }
   })
   const chat = all.chat.slice(0, shown)
