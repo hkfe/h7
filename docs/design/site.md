@@ -109,15 +109,17 @@ Contrast against `--bg`; `devtools/docs/tests` checks the text tokens.
 
 The accent is a signal, not a fill: no orange headings, no orange
 section backgrounds, no orange code, no gradients, no glows, no shadows.
-Inline code is `--t0` on `--faint` in a 1px `--hair` box, like `kbd`;
-code blocks are `--t1` on `--raised`.
+Inline code is `--t1` on `--faint`, no border (only `kbd` has one), and
+never wraps, so a flag like `--no-path` stays whole; code over 24
+characters gets `.long` from the docs build and may wrap anywhere. Code
+blocks are `--t1` on `--raised`.
 
 ### Screenshots
 
 - Only real frames of the TUI (or, later, the web client). Never a mock,
   never a typed-out animation. Today's are `site/img/shots/{chat,approval,threads}`
-  (from `docs/images/readme`, 1284px wide; `chat` and `approval` 765px
-  tall, `threads` 83px once cropped): WebP (lossless, 4 to 27 KB) with the
+  (from `docs/images/readme`, 1284px wide; `chat` 765px tall, `approval`
+  480px and `threads` 83px once cropped): WebP (lossless, 4 to 27 KB) with the
   PNG as fallback.
 - Shown as they are, in `.shot`: a 1px `--hair` border, the 6px radius,
   nothing else. No fake window buttons, tilt, glow or device frame.

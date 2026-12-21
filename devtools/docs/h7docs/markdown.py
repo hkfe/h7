@@ -33,6 +33,10 @@ def slugify(text: str) -> str:
     return text or "section"
 
 
+# Inline code longer than this may wrap anywhere on narrow screens.
+LONG_CODE = 24
+
+
 def inline(text: str, link: Optional[LinkFn] = None) -> str:
     """One line of inline Markdown to HTML; the text is escaped first."""
     link = link or (lambda url: url)
@@ -43,7 +47,10 @@ def inline(text: str, link: Optional[LinkFn] = None) -> str:
         if c == "`":
             end = text.find("`", i + 1)
             if end != -1:
-                out.append("<code>" + html.escape(text[i + 1 : end]) + "</code>")
+                body = text[i + 1 : end]
+                # Inline code never wraps (style.css); long literals may.
+                cls = ' class="long"' if len(body) > LONG_CODE else ""
+                out.append(f"<code{cls}>" + html.escape(body) + "</code>")
                 i = end + 1
                 continue
         if c == "\\" and i + 1 < len(text) and text[i + 1] in "\\`*_[]()<>#|":

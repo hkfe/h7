@@ -73,7 +73,7 @@
 .content .tag { color: var(--accent); font-size: 13px; }
 .content .tag::before { content: "["; color: var(--t2); }
 .content .tag::after { content: "]"; color: var(--t2); }
-.content .hash code { word-break: break-all; font-size: 13px; }
+.content .hash code { white-space: normal; word-break: break-all; font-size: 13px; }
 
 .content .pages { list-style: none; padding: 0; }
 .content .pages li { margin: 6px 0; }
@@ -90,6 +90,9 @@
   .side ul { display: flex; flex-wrap: wrap; gap: 0 14px; }
   .side a { padding-left: 0; border-left: 0; }
   .content { padding: 18px 16px 32px; }
+  /* Not the nav's wrapping row, and no wider than the screen. */
+  .search ul { display: block; right: 0; }
+  .search ul[hidden] { display: none; }
 }
 
 /* Search (docs.js; hidden without it) and the keys panel (?). */

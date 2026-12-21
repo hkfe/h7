@@ -35,6 +35,13 @@ class MarkdownTest(unittest.TestCase):
             '<strong>bold</strong> <em>it</em> <code>a&lt;b</code> <a href="http://e/?a=1&amp;b=2">x</a>',
         )
 
+    def test_long_inline_code_may_wrap(self):
+        self.assertEqual(markdown.inline("`--no-path`"), "<code>--no-path</code>")
+        self.assertEqual(
+            markdown.inline("`~/.h7/versions/<version>-<commit>/`"),
+            '<code class="long">~/.h7/versions/&lt;version&gt;-&lt;commit&gt;/</code>',
+        )
+
     def test_code_blocks_are_escaped_and_kept_verbatim(self):
         out = self.html("```toml\na = \"<b>\"  # **not bold**\n```")
         self.assertEqual(out, '<pre tabindex="0"><code class="lang-toml">a = &quot;&lt;b&gt;&quot;  # **not bold**</code></pre>')
