@@ -8,10 +8,13 @@
 //! The hand-written half: [`Grant`], what a plugin's manifest declared;
 //! [`ServiceRegistry`], the hosts by name behind `h7:GetService`; and the
 //! helpers the generated glue calls ([`glue`], [`error`]).
+//!
+//! The runtime, [`rt`]: one Luau VM per plugin on a pool of workers.
 
 pub mod error;
 pub mod glue;
 mod grant;
+pub mod rt;
 mod services;
 
 // `gen` is a reserved word in Rust 2024, hence the path.
