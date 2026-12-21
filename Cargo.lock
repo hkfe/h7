@@ -408,6 +408,7 @@ name = "h7-api"
 version = "0.4.0"
 dependencies = [
  "mlua",
+ "proptest",
  "semver",
  "serde_json",
 ]

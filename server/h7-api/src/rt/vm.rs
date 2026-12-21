@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use mlua::{Function, Lua, LuaOptions, StdLib, Table, Value};
 
 use super::budget::{Budgets, Entry, Gate, check_heap};
+use super::reactive;
 use super::signal::{self, MAX_DELIVERIES};
 use crate::{Grant, ServiceRegistry};
 
@@ -183,6 +184,7 @@ impl Vm {
         let options = LuaOptions::new().catch_rust_panics(false);
         let lua =
             Lua::new_with(StdLib::ALL_SAFE, options).map_err(|err| format!("{name}: {err}"))?;
+        reactive::install(&lua).map_err(|err| format!("{name}: {err}"))?;
         base(&lua, &gate, &oom, config.services).map_err(|err| format!("{name}: {err}"))?;
         signal::install(&lua).map_err(|err| format!("{name}: {err}"))?;
         Gate::install(&gate, &lua);
@@ -213,7 +215,9 @@ impl Vm {
         self.lua.as_ref().map_or(0, Lua::used_memory)
     }
 
-    /// Runs `f` as one `entry`, within the entry's budget.
+    /// Runs `f` as one `entry`, within the entry's budget. When `f`
+    /// returns, the entry's reactive changes are flushed, inside the same
+    /// entry: Computeds re-run once and `Changed` is queued.
     ///
     /// An out-of-memory kills the VM when `f` returns it, or when a guard
     /// (`pcall` and the like) caught it. Host code in `f` that calls into
@@ -229,7 +233,18 @@ impl Vm {
         };
         let gate = Rc::clone(&self.gate);
         let armed = gate.arm(self.budgets.of(entry));
-        let result = catch_unwind(AssertUnwindSafe(|| f(lua)));
+        let oom = Rc::clone(&self.oom);
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            let out = f(lua);
+            if oom.get() || matches!(&out, Err(err) if out_of_memory(err)) {
+                return out;
+            }
+            let flushed = Vm::checked(lua, reactive::flush(lua));
+            match (out, flushed) {
+                (Ok(value), Ok(())) => Ok(value),
+                (Err(err), _) | (Ok(_), Err(err)) => Err(err),
+            }
+        }));
         let trip = armed.and_then(|armed| armed.end());
         let fault = match (result, trip) {
             (Err(panic), _) => {
@@ -253,6 +268,7 @@ impl Vm {
             && let Some(lua) = self.lua.take()
         {
             // The host may still hold its signals: drop their connections.
+            reactive::unload(&lua);
             signal::unload(&lua);
         }
         Err(fault)
@@ -310,6 +326,7 @@ impl Drop for Vm {
     /// Unloading drops every connection, also those the host still holds.
     fn drop(&mut self) {
         if let Some(lua) = &self.lua {
+            reactive::unload(lua);
             signal::unload(lua);
         }
     }
@@ -334,6 +351,7 @@ fn base(
     if let Some((registry, grant)) = services {
         h7.raw_set("GetService", registry.get_service(lua, grant)?)?;
     }
+    h7.raw_set("Root", reactive::root(lua)?)?;
     globals.raw_set("h7", h7)?;
     for name in REMOVED {
         globals.raw_set(name, Value::Nil)?;

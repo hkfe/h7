@@ -1,0 +1,629 @@
+//! Reactive values (design spec 4.3): Value, Computed, ForValues,
+//! ForPairs, Observer and Scope; batching per entry; core-owned values
+//! with a proxy in each VM. Random graphs check that every value stays
+//! consistent with a plain recomputation, and that nothing is left after
+//! Destroy.
+
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+
+use std::collections::HashMap;
+
+use h7_api::rt::reactive::ReadValue;
+use h7_api::rt::{Budgets, CoreValue, Entry, Fault, Vm, VmConfig, reactive, signal};
+use mlua::Function;
+use proptest::prelude::*;
+use serde_json::json;
+
+fn vm() -> Vm {
+    let mut budgets = Budgets::scaled(100);
+    budgets.heap = 32 << 20;
+    Vm::new("p", VmConfig::new(budgets)).unwrap()
+}
+
+fn exec(vm: &mut Vm, source: &str) -> Result<(), Fault> {
+    vm.exec(Entry::Event, "init.luau", source)
+}
+
+fn eval<T: mlua::FromLuaMulti + 'static>(vm: &mut Vm, source: &str) -> T {
+    let source = source.to_string();
+    vm.run(Entry::Call, move |lua| lua.load(source).eval::<T>())
+        .unwrap()
+}
+
+#[test]
+fn an_entry_flushes_its_changes_when_it_returns() {
+    let mut vm = vm();
+    exec(
+        &mut vm,
+        r#"
+        runs = 0
+        a = h7.Root:Value(1)
+        c = h7.Root:Computed(function(use) runs += 1 return use(a) * 2 end)
+        "#,
+    )
+    .unwrap();
+    exec(&mut vm, "a:Set(2) a:Set(3) inside = runs").unwrap();
+    assert_eq!(eval::<i64>(&mut vm, "return inside"), 1);
+    assert_eq!(eval::<i64>(&mut vm, "return runs"), 2);
+    assert_eq!(eval::<i64>(&mut vm, "return c:Get()"), 6);
+}
+
+#[test]
+fn changed_handlers_run_as_tasks_after_the_entry() {
+    let mut vm = vm();
+    exec(
+        &mut vm,
+        r#"
+        seen = {}
+        a = h7.Root:Value(1)
+        a.Changed:Connect(function(x) table.insert(seen, x) end)
+        "#,
+    )
+    .unwrap();
+    exec(&mut vm, "a:Set(5)").unwrap();
+    assert_eq!(vm.pending(), 1);
+    assert!(vm.deliver().is_empty());
+    assert_eq!(eval::<Vec<i64>>(&mut vm, "return seen"), vec![5]);
+}
+
+#[test]
+fn an_error_while_flushing_is_the_entry_fault() {
+    let mut vm = vm();
+    exec(
+        &mut vm,
+        r#"
+        a = h7.Root:Value(1)
+        c = h7.Root:Computed(function(use) if use(a) == 2 then error("bad two") end return use(a) end)
+        "#,
+    )
+    .unwrap();
+    let fault = exec(&mut vm, "a:Set(2)").unwrap_err();
+    assert!(
+        matches!(&fault, Fault::Error(text) if text.contains("bad two")),
+        "{fault:?}"
+    );
+    assert_eq!(eval::<i64>(&mut vm, "return c:Get()"), 1);
+    exec(&mut vm, "a:Set(3)").unwrap();
+    assert_eq!(eval::<i64>(&mut vm, "return c:Get()"), 3);
+}
+
+#[test]
+fn a_core_value_is_shared_by_every_vm_through_a_proxy() {
+    let core = CoreValue::new(json!({"state": "idle", "n": 1}));
+    let mut vms = [vm(), vm()];
+    for vm in &mut vms {
+        let proxy = core.clone();
+        vm.run(Entry::Load, move |lua| {
+            let one = reactive::proxy(lua, &proxy)?;
+            let two = reactive::proxy(lua, &proxy)?;
+            lua.load(
+                r#"
+                local one, two = ...
+                same = rawequal(one, two)
+                live = one
+                state = h7.Root:Computed(function(use) return use(one).state end)
+                "#,
+            )
+            .call::<()>((one, two))
+        })
+        .unwrap();
+        assert!(eval::<bool>(vm, "return same"));
+        assert_eq!(eval::<String>(vm, "return state:Get()"), "idle");
+    }
+
+    assert!(core.set(json!({"state": "busy", "n": 1})));
+    assert!(!core.set(json!({"state": "busy", "n": 1})));
+    assert_eq!(core.get(), json!({"state": "busy", "n": 1}));
+    for vm in &mut vms {
+        // H7 pushes the change by running an entry on the VM.
+        vm.run(Entry::Event, |_| Ok(())).unwrap();
+        assert_eq!(eval::<String>(vm, "return state:Get()"), "busy");
+        let fault = exec(vm, "live:Set({})").unwrap_err();
+        assert!(
+            matches!(&fault, Fault::Error(text) if text.contains("read-only")),
+            "{fault:?}"
+        );
+    }
+}
+
+#[test]
+fn a_core_null_reads_as_nil() {
+    let core = CoreValue::new(json!({"a": null, "list": [1, 2]}));
+    let mut vm = vm();
+    vm.run(Entry::Load, move |lua| {
+        let proxy = reactive::proxy(lua, &core)?;
+        lua.globals().set("live", proxy)
+    })
+    .unwrap();
+    assert!(eval::<bool>(&mut vm, "return live:Get().a == nil"));
+    assert!(eval::<bool>(
+        &mut vm,
+        "return getmetatable(live:Get().list) == nil"
+    ));
+}
+
+#[test]
+fn values_of_one_vm_do_not_work_in_another() {
+    let mut one = vm();
+    let mut other = vm();
+    exec(&mut one, "a = h7.Root:Value(1)").unwrap();
+    // The host moves the value itself across, as it could by mistake.
+    let a: ReadValue = one
+        .run(Entry::Call, |lua| {
+            lua.globals().get::<mlua::AnyUserData>("a")?.take()
+        })
+        .unwrap();
+    let fault = other
+        .run(Entry::Call, move |lua| {
+            lua.load("local a = ... return a:Get()").call::<i64>(a)
+        })
+        .unwrap_err();
+    assert!(
+        matches!(&fault, Fault::Error(text) if text.contains("another VM")),
+        "{fault:?}"
+    );
+}
+
+#[test]
+fn unloading_leaves_nothing() {
+    let mut vm = vm();
+    exec(
+        &mut vm,
+        r#"
+        local s = h7.Root:Inner()
+        local a = s:Value(1)
+        s:Computed(function(use) return use(a) end)
+        s:ForValues({ 1, 2 }, function(use, _, x) return x + use(a) end)
+        "#,
+    )
+    .unwrap();
+    vm.run(Entry::Call, |lua| {
+        assert!(reactive::stats(lua).nodes > 0);
+        reactive::unload(lua);
+        let stats = reactive::stats(lua);
+        assert_eq!((stats.nodes, stats.scopes), (0, 0));
+        Ok(())
+    })
+    .unwrap();
+    assert!(exec(&mut vm, "h7.Root:Value(1)").is_err());
+}
+
+#[test]
+fn creating_and_destroying_scopes_does_not_grow_the_heap() {
+    let mut vm = vm();
+    exec(
+        &mut vm,
+        r#"
+        function cycle()
+            local s = h7.Root:Inner()
+            local a = s:Value({ 1, 2, 3 })
+            local f = s:Value(2)
+            local m = s:ForValues(a, function(use, inner, x)
+                inner:Cleanup(function() end)
+                return x * use(f)
+            end)
+            local p = s:ForPairs({ x = 1 }, function(use, _, k, v) return k, v + use(f) end)
+            local c = s:Computed(function(use, inner)
+                inner:Value(0)
+                return #use(m) + use(p).x
+            end)
+            s:Observer(c):OnChange(function() end)
+            c.Changed:Connect(function() end)
+            a:Set({ 3, 4 })
+            f:Set(5)
+            assert(c:Get() == 8)
+            s:Destroy()
+        end
+        "#,
+    )
+    .unwrap();
+    let base = vm.run(Entry::Call, |lua| Ok(reactive::stats(lua))).unwrap();
+    let mut heap = Vec::new();
+    for round in 0..300 {
+        exec(&mut vm, "cycle()").unwrap();
+        vm.deliver();
+        if round == 50 || round == 299 {
+            heap.push(
+                vm.run(Entry::Call, |lua| {
+                    lua.gc_collect()?;
+                    lua.gc_collect()?;
+                    Ok(lua.used_memory())
+                })
+                .unwrap(),
+            );
+        }
+    }
+    let after = vm.run(Entry::Call, |lua| Ok(reactive::stats(lua))).unwrap();
+    assert_eq!(after, base);
+    assert!(
+        heap[1] <= heap[0] + 16 * 1024,
+        "the heap grew from {} to {}",
+        heap[0],
+        heap[1]
+    );
+}
+
+/// describe, it and expect for the spec; `idle()` flushes the batch and
+/// runs the handlers it queued, as the end of an entry would.
+const HARNESS: &str = r#"
+local flush_fn = ...
+failures = {}
+ran = 0
+local prefix = ""
+function describe(name, body)
+    local outer = prefix
+    prefix = outer .. name .. " "
+    body()
+    prefix = outer
+end
+function it(name, body)
+    ran += 1
+    local ok, err = pcall(body)
+    if not ok then
+        table.insert(failures, prefix .. name .. ": " .. tostring(err))
+    end
+end
+local function same(a, b)
+    if type(a) ~= "table" or type(b) ~= "table" then
+        return a == b
+    end
+    for k, v in a do
+        if not same(v, b[k]) then return false end
+    end
+    for k in b do
+        if a[k] == nil then return false end
+    end
+    return true
+end
+local function show(v)
+    if type(v) ~= "table" then return tostring(v) end
+    local parts = {}
+    for k, item in v do table.insert(parts, tostring(k) .. "=" .. show(item)) end
+    table.sort(parts)
+    return "{" .. table.concat(parts, ", ") .. "}"
+end
+function expect(actual)
+    return {
+        toBe = function(want)
+            if actual ~= want then
+                error("expected " .. show(want) .. ", got " .. show(actual), 2)
+            end
+        end,
+        toEqual = function(want)
+            if not same(actual, want) then
+                error("expected " .. show(want) .. ", got " .. show(actual), 2)
+            end
+        end,
+        toThrow = function(text)
+            local ok, err = pcall(actual)
+            if ok then error("expected an error", 2) end
+            if text and not string.find(tostring(err), text, 1, true) then
+                error("expected an error with " .. text .. ", got " .. tostring(err), 2)
+            end
+        end,
+    }
+end
+idle = flush_fn
+"#;
+
+#[test]
+fn the_luau_spec_passes() {
+    let source = include_str!("specs/reactive.spec.luau");
+    let mut vm = Vm::new("spec", VmConfig::default()).unwrap();
+    vm.run(Entry::Load, |lua| {
+        let idle: Function = lua.create_function(|lua, ()| {
+            reactive::flush(lua)?;
+            signal::drain(lua)
+        })?;
+        lua.load(HARNESS).set_name("=harness").call::<()>(idle)
+    })
+    .unwrap();
+    vm.exec(Entry::Load, "reactive.spec.luau", source).unwrap();
+    let failures: Vec<String> = vm
+        .run(Entry::Call, |lua| lua.load("return failures").eval())
+        .unwrap();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    let ran: usize = vm
+        .run(Entry::Call, |lua| lua.load("return ran").eval())
+        .unwrap();
+    assert_eq!(ran, source.matches("\tit(\"").count());
+}
+
+// Random graphs. Each node is a Value holding a number, a Value holding a
+// list, a Computed summing earlier numbers, or a ForValues over a list. A
+// node may use only nodes of its own scope or an outer one, so destroying a
+// scope takes every node that uses its nodes with it. After each step,
+// every live node must read what a plain recomputation of the model gives,
+// and no Computed may have run more than once in one entry.
+
+#[derive(Clone, Debug)]
+enum Def {
+    Num(i64),
+    List(Vec<i64>),
+    /// k + the sum of these number nodes.
+    Sum(i64, Vec<usize>),
+    /// Each item x of the list node, mapped to x * 2 + the number node.
+    Map(usize, usize),
+}
+
+impl Def {
+    fn is_num(&self) -> bool {
+        matches!(self, Def::Num(_) | Def::Sum(..))
+    }
+}
+
+#[derive(Clone, Debug)]
+enum Read {
+    Num(i64),
+    List(Vec<i64>),
+}
+
+struct Model {
+    defs: Vec<Def>,
+    scope_of: Vec<usize>,
+    /// Each scope's parent; scope 0 is the test's own.
+    parents: Vec<Option<usize>>,
+    alive: Vec<bool>,
+}
+
+impl Model {
+    fn new() -> Model {
+        Model {
+            defs: Vec::new(),
+            scope_of: Vec::new(),
+            parents: vec![None],
+            alive: vec![true],
+        }
+    }
+
+    fn scope_alive(&self, mut scope: usize) -> bool {
+        loop {
+            if !self.alive[scope] {
+                return false;
+            }
+            match self.parents[scope] {
+                Some(parent) => scope = parent,
+                None => return true,
+            }
+        }
+    }
+
+    fn node_alive(&self, node: usize) -> bool {
+        self.scope_alive(self.scope_of[node])
+    }
+
+    /// Whether `node` lives in `scope` or a scope around it.
+    fn visible(&self, scope: usize, node: usize) -> bool {
+        let mut at = Some(scope);
+        while let Some(s) = at {
+            if self.scope_of[node] == s {
+                return true;
+            }
+            at = self.parents[s];
+        }
+        false
+    }
+
+    fn read(&self, node: usize) -> Read {
+        match &self.defs[node] {
+            Def::Num(n) => Read::Num(*n),
+            Def::List(list) => Read::List(list.clone()),
+            Def::Sum(k, deps) => Read::Num(k + deps.iter().map(|&d| self.num(d)).sum::<i64>()),
+            Def::Map(list, by) => {
+                let Read::List(list) = self.read(*list) else {
+                    unreachable!()
+                };
+                let by = self.num(*by);
+                Read::List(list.iter().map(|x| x * 2 + by).collect())
+            }
+        }
+    }
+
+    fn num(&self, node: usize) -> i64 {
+        match self.read(node) {
+            Read::Num(n) => n,
+            Read::List(_) => unreachable!(),
+        }
+    }
+
+    fn live_scopes(&self) -> Vec<usize> {
+        (0..self.parents.len())
+            .filter(|&s| self.scope_alive(s))
+            .collect()
+    }
+
+    fn live_nodes(&self, scope: usize, want: impl Fn(&Def) -> bool) -> Vec<usize> {
+        (0..self.defs.len())
+            .filter(|&n| self.node_alive(n) && self.visible(scope, n) && want(&self.defs[n]))
+            .collect()
+    }
+}
+
+fn list_lua(list: &[i64]) -> String {
+    let items: Vec<String> = list.iter().map(i64::to_string).collect();
+    format!("{{ {} }}", items.join(", "))
+}
+
+/// One random step, from raw numbers picked by proptest.
+type Step = (u8, u32, u32, i64, Vec<i64>);
+
+/// Turns a step into Luau for one entry, and applies it to the model.
+/// `None` when the step does not apply to the graph as it is.
+fn plan(model: &mut Model, (kind, a, b, k, list): &Step) -> Option<String> {
+    let (a, b) = (*a as usize, *b as usize);
+    let scopes = model.live_scopes();
+    let scope = scopes[a % scopes.len()];
+    let id = model.defs.len();
+    match kind % 8 {
+        0 => {
+            model.defs.push(Def::Num(*k));
+            model.scope_of.push(scope);
+            Some(format!("nodes[{id}] = scopes[{scope}]:Value({k})"))
+        }
+        1 => {
+            model.defs.push(Def::List(list.clone()));
+            model.scope_of.push(scope);
+            Some(format!(
+                "nodes[{id}] = scopes[{scope}]:Value({})",
+                list_lua(list)
+            ))
+        }
+        2 => {
+            let nums = model.live_nodes(scope, Def::is_num);
+            let deps: Vec<usize> = match nums.len() {
+                0 => Vec::new(),
+                n => vec![nums[b % n], nums[(b / 7) % n]],
+            };
+            let uses: String = deps.iter().map(|d| format!(" + use(nodes[{d}])")).collect();
+            model.defs.push(Def::Sum(*k, deps));
+            model.scope_of.push(scope);
+            Some(format!(
+                "nodes[{id}] = scopes[{scope}]:Computed(function(use) \
+                 runs[{id}] = (runs[{id}] or 0) + 1 return {k}{uses} end)"
+            ))
+        }
+        3 => {
+            let lists = model.live_nodes(scope, |d| matches!(d, Def::List(_) | Def::Map(..)));
+            let nums = model.live_nodes(scope, Def::is_num);
+            if lists.is_empty() || nums.is_empty() {
+                return None;
+            }
+            let (from, by) = (lists[b % lists.len()], nums[(b / 3) % nums.len()]);
+            model.defs.push(Def::Map(from, by));
+            model.scope_of.push(scope);
+            Some(format!(
+                "nodes[{id}] = scopes[{scope}]:ForValues(nodes[{from}], function(use, _, x) \
+                 runs[{id}] = (runs[{id}] or 0) + 1 return x * 2 + use(nodes[{by}]) end)"
+            ))
+        }
+        4 => {
+            let child = model.parents.len();
+            model.parents.push(Some(scope));
+            model.alive.push(true);
+            Some(format!("scopes[{child}] = scopes[{scope}]:Inner()"))
+        }
+        5 if scope != 0 => {
+            model.alive[scope] = false;
+            Some(format!("scopes[{scope}]:Destroy()"))
+        }
+        6 => {
+            let nums: Vec<usize> = (0..model.defs.len())
+                .filter(|&n| model.node_alive(n) && matches!(model.defs[n], Def::Num(_)))
+                .collect();
+            if nums.is_empty() {
+                return None;
+            }
+            // A batch: up to three numbers set in one entry.
+            let mut lua = String::new();
+            for i in 0..3 {
+                let node = nums[(b + i * 13) % nums.len()];
+                let value = k + i as i64;
+                model.defs[node] = Def::Num(value);
+                lua.push_str(&format!("nodes[{node}]:Set({value}) "));
+            }
+            Some(lua)
+        }
+        _ => {
+            let lists: Vec<usize> = (0..model.defs.len())
+                .filter(|&n| model.node_alive(n) && matches!(model.defs[n], Def::List(_)))
+                .collect();
+            if lists.is_empty() {
+                return None;
+            }
+            let node = lists[b % lists.len()];
+            model.defs[node] = Def::List(list.clone());
+            Some(format!("nodes[{node}]:Set({})", list_lua(list)))
+        }
+    }
+}
+
+fn runs(vm: &mut Vm) -> HashMap<usize, i64> {
+    eval::<HashMap<usize, i64>>(vm, "return runs")
+}
+
+fn check(vm: &mut Vm, model: &Model) -> Result<(), TestCaseError> {
+    for node in 0..model.defs.len() {
+        if !model.node_alive(node) {
+            continue;
+        }
+        let source = format!("return nodes[{node}]:Get()");
+        match model.read(node) {
+            Read::Num(want) => prop_assert_eq!(eval::<i64>(vm, &source), want, "node {}", node),
+            Read::List(want) => {
+                prop_assert_eq!(eval::<Vec<i64>>(vm, &source), want, "node {}", node)
+            }
+        }
+    }
+    Ok(())
+}
+
+fn step() -> impl Strategy<Value = Step> {
+    (
+        any::<u8>(),
+        any::<u32>(),
+        any::<u32>(),
+        -4i64..4,
+        prop::collection::vec(-3i64..3, 0..5),
+    )
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(48))]
+
+    #[test]
+    fn random_graphs_stay_consistent_and_leave_nothing(steps in prop::collection::vec(step(), 1..40)) {
+        let mut vm = vm();
+        let base = vm.run(Entry::Call, |lua| Ok(reactive::stats(lua))).unwrap();
+        exec(&mut vm, "nodes, runs, scopes = {}, {}, { [0] = h7.Root:Inner() }").unwrap();
+        let mut model = Model::new();
+        for step in &steps {
+            let Some(lua) = plan(&mut model, step) else { continue };
+            let before = runs(&mut vm);
+            let creates = matches!(step.0 % 8, 2 | 3);
+            exec(&mut vm, &lua).map_err(|f| TestCaseError::fail(format!("{lua}: {f}")))?;
+            let after = runs(&mut vm);
+            let created = model.defs.len().wrapping_sub(1);
+            for (node, n) in &after {
+                let was = before.get(node).copied().unwrap_or(0);
+                let new = creates && *node == created;
+                if matches!(model.defs[*node], Def::Sum(..)) {
+                    prop_assert!(n - was <= 1, "node {} ran {} times in one entry: {}", node, n - was, lua);
+                } else if !new {
+                    // A ForValues item runs at most once per entry too.
+                    let Read::List(items) = model.read(*node) else { unreachable!() };
+                    prop_assert!(n - was <= items.len() as i64, "node {}: {}", node, lua);
+                }
+            }
+            check(&mut vm, &model)?;
+        }
+        exec(&mut vm, "scopes[0]:Destroy() nodes, scopes = {}, {}").unwrap();
+        vm.deliver();
+        let after = vm.run(Entry::Call, |lua| Ok(reactive::stats(lua))).unwrap();
+        prop_assert_eq!(after, base);
+    }
+
+    #[test]
+    fn for_values_re_runs_only_new_items(old in prop::collection::vec(-3i64..3, 0..6), new in prop::collection::vec(-3i64..3, 0..6)) {
+        let mut vm = vm();
+        exec(&mut vm, &format!(
+            "runs = 0 list = h7.Root:Value({}) out = h7.Root:ForValues(list, function(_, _, x) runs += 1 return x end)",
+            list_lua(&old),
+        )).unwrap();
+        exec(&mut vm, &format!("list:Set({})", list_lua(&new))).unwrap();
+        // Items are matched by value, a duplicate to a duplicate.
+        let mut left: HashMap<i64, usize> = HashMap::new();
+        for x in &old {
+            *left.entry(*x).or_default() += 1;
+        }
+        let mut fresh = 0;
+        for x in &new {
+            match left.get_mut(x) {
+                Some(n) if *n > 0 => *n -= 1,
+                _ => fresh += 1,
+            }
+        }
+        let want = if old == new { old.len() } else { old.len() + fresh };
+        prop_assert_eq!(eval::<usize>(&mut vm, "return runs"), want);
+        prop_assert_eq!(eval::<Vec<i64>>(&mut vm, "return out:Get()"), new);
+    }
+}

@@ -1,0 +1,1324 @@
+//! Reactive values (design spec 4.3), Fusion 0.3 style: a [`Scope`] makes
+//! `Value`, `Computed`, `ForValues`, `ForPairs` and `Observer`, and owns
+//! them and its cleanups. `use(value)` inside a Computed (or a
+//! ForValues/ForPairs callback) reads a value and records it as a
+//! dependency.
+//!
+//! Each VM has one graph in its app data. Setting a value only marks what
+//! depends on it: a direct dependent is dirty, the ones further down are
+//! to be checked. [`flush`], which [`Vm::run`](super::Vm::run) calls when
+//! an entry returns, brings every marked node up to date, so a Computed
+//! re-runs once per entry however many of its inputs changed, then fires
+//! `Changed` for what really changed. Reading a marked node with `:Get()`
+//! or `use` brings it up to date first, so a read is never stale. A node
+//! whose new value equals its old one (`==`, or deep-equal for plain
+//! tables) does not count as changed, and what depends on it does not
+//! re-run.
+//!
+//! A run gets a fresh inner scope. The old one is cleaned once the run
+//! has succeeded; if it fails, the node keeps its last value, its old
+//! dependencies and its old inner scope, and the error goes to whoever
+//! asked (the reader, or the entry whose flush ran it).
+//!
+//! ForValues and ForPairs keep one item node per input item, matched by
+//! the item's `Key` field, by value or reference (ForValues), or by key
+//! (ForPairs). Only new or changed items, and items whose own
+//! dependencies changed, re-run.
+//!
+//! A value H7 owns is a [`CoreValue`], shared by every VM: each VM gets a
+//! read-only proxy of it ([`proxy`]), brought up to date when an entry of
+//! that VM ends. H7 pushes a change by running an entry on the VM.
+
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::rc::{Rc, Weak};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use mlua::{
+    AnyUserData, Function, Lua, LuaSerdeExt, MultiValue, UserData, UserDataFields, UserDataMethods,
+    Value,
+};
+
+use super::signal::{Connection, Signal};
+use crate::error::bad_argument;
+
+/// How many times one [`flush`] goes round when cleanups keep setting
+/// values.
+const MAX_ROUNDS: usize = 100;
+
+/// How deep two plain tables are compared; deeper ones count as changed.
+const EQUAL_DEPTH: usize = 32;
+
+/// Runs a cleanup that is a Connection or a Handle.
+const CLEANUP: &str = r#"
+return function(what)
+    local disconnect = what.Disconnect
+    if disconnect then
+        disconnect(what)
+    else
+        what:Remove()
+    end
+end
+"#;
+
+type NodeId = u64;
+type ScopeId = u64;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum State {
+    Clean,
+    /// Something further up changed: check the dependencies first.
+    Check,
+    /// A dependency changed: run again.
+    Dirty,
+}
+
+/// What a ForValues or ForPairs reads.
+enum Input {
+    Const(Value),
+    Live(NodeId),
+}
+
+/// One item of a ForValues or ForPairs: how it is matched, and its node.
+#[derive(Clone)]
+struct Slot {
+    ident: Ident,
+    node: NodeId,
+}
+
+enum Kind {
+    Value,
+    /// A proxy of a core value, and the version it shows.
+    Proxy(CoreValue, u64),
+    Computed {
+        f: Function,
+        scope: Option<ScopeId>,
+    },
+    For {
+        input: Input,
+        f: Function,
+        pairs: bool,
+        items: Vec<Slot>,
+    },
+    Item {
+        owner: NodeId,
+        /// The input key (ForPairs).
+        key: Value,
+        /// The input item (ForValues) or value (ForPairs).
+        input: Value,
+        scope: Option<ScopeId>,
+        /// The output key (ForPairs).
+        out_key: Value,
+    },
+}
+
+struct Node {
+    kind: Kind,
+    value: Value,
+    state: State,
+    deps: Vec<NodeId>,
+    dependents: BTreeSet<NodeId>,
+    /// The epoch of the last change of `value`.
+    changed_at: u64,
+    /// The epoch of the last run, or check.
+    ran_at: u64,
+    /// The change `Changed` last fired for.
+    fired_at: u64,
+    running: bool,
+    changed: Option<Signal>,
+}
+
+/// What a scope owns, cleaned newest first.
+enum Owned {
+    Node(NodeId),
+    Scope(ScopeId),
+    Cleanup(Value),
+    Observer(Rc<ObserverState>),
+}
+
+struct ScopeState {
+    owned: Vec<Owned>,
+    parent: Option<ScopeId>,
+}
+
+#[derive(Default)]
+struct Inner {
+    nodes: HashMap<NodeId, Node>,
+    scopes: HashMap<ScopeId, ScopeState>,
+    next: u64,
+    epoch: u64,
+    /// The nodes to bring up to date, and to fire `Changed` for, at the
+    /// next flush.
+    pending: BTreeSet<NodeId>,
+    /// The dependencies `use` recorded, one list per run in progress.
+    frames: Vec<Vec<NodeId>>,
+    /// Each core value's proxy, by the core value's address.
+    proxies: HashMap<usize, (NodeId, AnyUserData)>,
+    root: ScopeId,
+    closed: bool,
+}
+
+/// One VM's reactive graph.
+pub(crate) struct Graph {
+    inner: RefCell<Inner>,
+    use_fn: Function,
+    cleanup_fn: Function,
+}
+
+/// How many nodes and scopes a VM holds, for leak checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stats {
+    pub nodes: usize,
+    pub scopes: usize,
+}
+
+/// Puts the graph, with its root scope, in `lua`'s app data.
+/// [`super::Vm::new`] calls it.
+pub fn install(lua: &Lua) -> mlua::Result<()> {
+    let use_fn = lua.create_function(|lua, value: Value| {
+        let Some((graph, id)) = live(lua, &value)? else {
+            return Ok(value);
+        };
+        read(lua, &graph, id, true)
+    })?;
+    let cleanup_fn: Function = lua.load(CLEANUP).set_name("=h7").eval()?;
+    let root = ScopeState {
+        owned: Vec::new(),
+        parent: None,
+    };
+    let inner = Inner {
+        next: 1,
+        root: 1,
+        scopes: HashMap::from([(1, root)]),
+        ..Inner::default()
+    };
+    lua.set_app_data(Rc::new(Graph {
+        inner: RefCell::new(inner),
+        use_fn,
+        cleanup_fn,
+    }));
+    Ok(())
+}
+
+fn graph(lua: &Lua) -> mlua::Result<Rc<Graph>> {
+    lua.app_data_ref::<Rc<Graph>>()
+        .map(|g| Rc::clone(&g))
+        .ok_or_else(|| mlua::Error::runtime("reactive values are not set up in this VM"))
+}
+
+/// The plugin-lifetime scope, `h7.Root`.
+pub fn root(lua: &Lua) -> mlua::Result<Scope> {
+    let graph = graph(lua)?;
+    let id = graph.inner.borrow().root;
+    Ok(Scope {
+        id,
+        graph: Rc::downgrade(&graph),
+    })
+}
+
+/// How many nodes and scopes the VM holds now.
+pub fn stats(lua: &Lua) -> Stats {
+    graph(lua).map_or(
+        Stats {
+            nodes: 0,
+            scopes: 0,
+        },
+        |g| {
+            let inner = g.inner.borrow();
+            Stats {
+                nodes: inner.nodes.len(),
+                scopes: inner.scopes.len(),
+            }
+        },
+    )
+}
+
+/// Ends a batch: brings the core proxies and every marked node up to
+/// date, then fires `Changed` for what changed. The first error a run
+/// raised, after all have run.
+pub fn flush(lua: &Lua) -> mlua::Result<()> {
+    let Ok(graph) = graph(lua) else {
+        return Ok(());
+    };
+    if graph.inner.borrow().closed {
+        return Ok(());
+    }
+    sync(lua, &graph)?;
+    let mut first = None;
+    for _ in 0..MAX_ROUNDS {
+        let ids: Vec<NodeId> = std::mem::take(&mut graph.inner.borrow_mut().pending)
+            .into_iter()
+            .collect();
+        if ids.is_empty() {
+            return first.map_or(Ok(()), Err);
+        }
+        for &id in &ids {
+            if exists(&graph, id)
+                && let Err(err) = update(lua, &graph, id)
+            {
+                first.get_or_insert(err);
+            }
+        }
+        for &id in &ids {
+            let fire = {
+                let mut inner = graph.inner.borrow_mut();
+                inner.nodes.get_mut(&id).and_then(|node| {
+                    if node.changed_at <= node.fired_at {
+                        return None;
+                    }
+                    node.fired_at = node.changed_at;
+                    (node.changed.clone()).map(|signal| (signal, node.value.clone()))
+                })
+            };
+            if let Some((signal, value)) = fire {
+                signal.fire(lua, value)?;
+            }
+        }
+    }
+    Err(mlua::Error::runtime(format!(
+        "values still changing after {MAX_ROUNDS} rounds of cleanups"
+    )))
+}
+
+/// Unload: drops every node and scope without running the plugin's
+/// cleanups (the plugin is going), closes every `Changed` and Observer,
+/// and from then on nothing can be made.
+pub fn unload(lua: &Lua) {
+    let Ok(graph) = graph(lua) else {
+        return;
+    };
+    let (nodes, scopes, proxies) = {
+        let mut inner = graph.inner.borrow_mut();
+        inner.closed = true;
+        inner.pending.clear();
+        inner.frames.clear();
+        (
+            std::mem::take(&mut inner.nodes),
+            std::mem::take(&mut inner.scopes),
+            std::mem::take(&mut inner.proxies),
+        )
+    };
+    for node in nodes.values() {
+        if let Some(signal) = &node.changed {
+            signal.close();
+        }
+    }
+    for scope in scopes.values() {
+        for owned in &scope.owned {
+            if let Owned::Observer(observer) = owned {
+                observer.close();
+            }
+        }
+    }
+    drop((nodes, scopes, proxies));
+}
+
+// ---- core values --------------------------------------------------------
+
+/// A value H7 owns, shared by every VM that reads it: thread-safe, cheap
+/// to clone. Each VM reads it through a read-only proxy ([`proxy`]).
+#[derive(Clone)]
+pub struct CoreValue(Arc<Mutex<(u64, serde_json::Value)>>);
+
+impl CoreValue {
+    pub fn new(value: serde_json::Value) -> CoreValue {
+        CoreValue(Arc::new(Mutex::new((0, value))))
+    }
+
+    /// The current value.
+    pub fn get(&self) -> serde_json::Value {
+        self.snapshot().1
+    }
+
+    /// Sets the value; false, and nothing changes, if it is equal. The
+    /// proxies see it when an entry of their VM ends.
+    pub fn set(&self, value: serde_json::Value) -> bool {
+        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.1 == value {
+            return false;
+        }
+        state.0 += 1;
+        state.1 = value;
+        true
+    }
+
+    fn snapshot(&self) -> (u64, serde_json::Value) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn version(&self) -> u64 {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).0
+    }
+
+    fn key(&self) -> usize {
+        Arc::as_ptr(&self.0) as usize
+    }
+}
+
+/// The VM's read-only proxy of `core`: the same object every time.
+pub fn proxy(lua: &Lua, core: &CoreValue) -> mlua::Result<AnyUserData> {
+    let graph = graph(lua)?;
+    if graph.inner.borrow().closed {
+        return Err(destroyed());
+    }
+    if let Some((_, proxy)) = graph.inner.borrow().proxies.get(&core.key()) {
+        return Ok(proxy.clone());
+    }
+    let (version, json) = core.snapshot();
+    let value = from_json(lua, &json)?;
+    let id = new_node(
+        &graph,
+        Kind::Proxy(core.clone(), version),
+        value,
+        State::Clean,
+    );
+    let proxy = lua.create_userdata(ReadValue {
+        id,
+        graph: Rc::downgrade(&graph),
+    })?;
+    (graph.inner.borrow_mut().proxies).insert(core.key(), (id, proxy.clone()));
+    Ok(proxy)
+}
+
+fn from_json(lua: &Lua, json: &serde_json::Value) -> mlua::Result<Value> {
+    let mut options = mlua::serde::SerializeOptions::new().set_array_metatable(false);
+    options.serialize_none_to_null = false;
+    options.serialize_unit_to_null = false;
+    lua.to_value_with(json, options)
+}
+
+/// Brings every proxy whose core value moved on up to date.
+fn sync(lua: &Lua, graph: &Rc<Graph>) -> mlua::Result<()> {
+    let moved: Vec<(NodeId, CoreValue)> = (graph.inner.borrow().nodes.iter())
+        .filter_map(|(&id, node)| match &node.kind {
+            Kind::Proxy(core, seen) if core.version() != *seen => Some((id, core.clone())),
+            _ => None,
+        })
+        .collect();
+    for (id, core) in moved {
+        let (version, json) = core.snapshot();
+        let value = from_json(lua, &json)?;
+        if let Some(node) = graph.inner.borrow_mut().nodes.get_mut(&id) {
+            node.kind = Kind::Proxy(core, version);
+        }
+        set(graph, id, value)?;
+    }
+    Ok(())
+}
+
+// ---- the graph ----------------------------------------------------------
+
+fn destroyed() -> mlua::Error {
+    mlua::Error::runtime("this value was destroyed with its scope")
+}
+
+fn exists(graph: &Graph, id: NodeId) -> bool {
+    graph.inner.borrow().nodes.contains_key(&id)
+}
+
+fn new_node(graph: &Graph, kind: Kind, value: Value, state: State) -> NodeId {
+    let mut inner = graph.inner.borrow_mut();
+    inner.next += 1;
+    let id = inner.next;
+    let epoch = inner.epoch;
+    inner.nodes.insert(
+        id,
+        Node {
+            kind,
+            value,
+            state,
+            deps: Vec::new(),
+            dependents: BTreeSet::new(),
+            changed_at: epoch,
+            ran_at: epoch,
+            fired_at: epoch,
+            running: false,
+            changed: None,
+        },
+    );
+    id
+}
+
+fn new_scope(graph: &Graph, parent: Option<ScopeId>) -> ScopeId {
+    let mut inner = graph.inner.borrow_mut();
+    inner.next += 1;
+    let id = inner.next;
+    inner.scopes.insert(
+        id,
+        ScopeState {
+            owned: Vec::new(),
+            parent,
+        },
+    );
+    if let Some(parent) = parent.and_then(|p| inner.scopes.get_mut(&p)) {
+        parent.owned.push(Owned::Scope(id));
+    }
+    id
+}
+
+fn own(graph: &Graph, scope: ScopeId, what: Owned) -> mlua::Result<()> {
+    let mut inner = graph.inner.borrow_mut();
+    let scope = inner.scopes.get_mut(&scope).ok_or_else(scope_gone)?;
+    scope.owned.push(what);
+    Ok(())
+}
+
+fn scope_gone() -> mlua::Error {
+    mlua::Error::runtime("this scope was destroyed")
+}
+
+/// The node's value, brought up to date; `track` records it as a
+/// dependency of the run in progress.
+fn read(lua: &Lua, graph: &Rc<Graph>, id: NodeId, track: bool) -> mlua::Result<Value> {
+    update(lua, graph, id)?;
+    let inner = &mut *graph.inner.borrow_mut();
+    let node = inner.nodes.get(&id).ok_or_else(destroyed)?;
+    if track
+        && let Some(frame) = inner.frames.last_mut()
+        && !frame.contains(&id)
+    {
+        frame.push(id);
+    }
+    Ok(node.value.clone())
+}
+
+/// Sets a Value or a proxy: marks what depends on it if it changed.
+fn set(graph: &Graph, id: NodeId, value: Value) -> mlua::Result<()> {
+    let inner = &mut *graph.inner.borrow_mut();
+    if !inner.frames.is_empty() {
+        return Err(mlua::Error::runtime("a Computed must not set values"));
+    }
+    let node = inner.nodes.get_mut(&id).ok_or_else(destroyed)?;
+    if same(&node.value, &value, EQUAL_DEPTH)? {
+        return Ok(());
+    }
+    inner.epoch += 1;
+    node.value = value;
+    node.changed_at = inner.epoch;
+    inner.pending.insert(id);
+    let mut stack: Vec<(NodeId, State)> = (node.dependents.iter())
+        .map(|&d| (d, State::Dirty))
+        .collect();
+    while let Some((id, want)) = stack.pop() {
+        let Some(node) = inner.nodes.get_mut(&id) else {
+            continue;
+        };
+        let was = node.state;
+        if want == State::Dirty {
+            node.state = State::Dirty;
+        } else if was == State::Clean {
+            node.state = State::Check;
+        }
+        inner.pending.insert(id);
+        if was == State::Clean {
+            stack.extend(node.dependents.iter().map(|&d| (d, State::Check)));
+        }
+    }
+    Ok(())
+}
+
+/// Brings a node up to date: checks its dependencies, and runs it again
+/// if one of them changed since its last run.
+fn update(lua: &Lua, graph: &Rc<Graph>, id: NodeId) -> mlua::Result<()> {
+    let (state, deps, ran_at) = {
+        let inner = graph.inner.borrow();
+        let node = inner.nodes.get(&id).ok_or_else(destroyed)?;
+        if node.running {
+            return Err(mlua::Error::runtime("a Computed depends on itself"));
+        }
+        (node.state, node.deps.clone(), node.ran_at)
+    };
+    match state {
+        State::Clean => return Ok(()),
+        State::Dirty => {}
+        State::Check => {
+            let mut dirty = false;
+            for dep in deps {
+                if !exists(graph, dep) {
+                    continue;
+                }
+                update(lua, graph, dep)?;
+                let inner = graph.inner.borrow();
+                if inner.nodes.get(&dep).is_some_and(|d| d.changed_at > ran_at) {
+                    dirty = true;
+                    break;
+                }
+            }
+            if !dirty {
+                if let Some(node) = graph.inner.borrow_mut().nodes.get_mut(&id) {
+                    node.state = State::Clean;
+                }
+                return Ok(());
+            }
+        }
+    }
+    let out = run(lua, graph, id);
+    if out.is_err() {
+        // Keep the last value until a dependency changes again.
+        let inner = &mut *graph.inner.borrow_mut();
+        if let Some(node) = inner.nodes.get_mut(&id) {
+            node.state = State::Clean;
+            node.ran_at = inner.epoch;
+        }
+    }
+    out
+}
+
+fn run(lua: &Lua, graph: &Rc<Graph>, id: NodeId) -> mlua::Result<()> {
+    enum What {
+        Computed(Function),
+        For,
+        Item(NodeId),
+        Plain,
+    }
+    let what = match &graph
+        .inner
+        .borrow()
+        .nodes
+        .get(&id)
+        .ok_or_else(destroyed)?
+        .kind
+    {
+        Kind::Computed { f, .. } => What::Computed(f.clone()),
+        Kind::For { .. } => What::For,
+        Kind::Item { owner, .. } => What::Item(*owner),
+        Kind::Value | Kind::Proxy(..) => What::Plain,
+    };
+    match what {
+        What::Computed(f) => {
+            let use_fn = graph.use_fn.clone();
+            let (out, deps, scope) =
+                run_tracked(graph, id, |scope| f.call::<MultiValue>((use_fn, scope)))?;
+            let value = out.into_iter().next().unwrap_or(Value::Nil);
+            finish(graph, id, deps, Some(scope), value, None)
+        }
+        What::Item(owner) => run_item(graph, id, owner),
+        What::For => run_for(lua, graph, id),
+        What::Plain => {
+            let inner = &mut *graph.inner.borrow_mut();
+            if let Some(node) = inner.nodes.get_mut(&id) {
+                node.state = State::Clean;
+                node.ran_at = inner.epoch;
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Runs `call` with a fresh inner scope while `use` records into a new
+/// frame. On error the fresh scope is cleaned and nothing else changes.
+fn run_tracked(
+    graph: &Rc<Graph>,
+    id: NodeId,
+    call: impl FnOnce(Scope) -> mlua::Result<MultiValue>,
+) -> mlua::Result<(MultiValue, Vec<NodeId>, ScopeId)> {
+    let scope = new_scope(graph, None);
+    {
+        let mut inner = graph.inner.borrow_mut();
+        if let Some(node) = inner.nodes.get_mut(&id) {
+            node.running = true;
+        }
+        inner.frames.push(Vec::new());
+    }
+    let out = call(Scope {
+        id: scope,
+        graph: Rc::downgrade(graph),
+    });
+    let deps = {
+        let mut inner = graph.inner.borrow_mut();
+        if let Some(node) = inner.nodes.get_mut(&id) {
+            node.running = false;
+        }
+        inner.frames.pop().unwrap_or_default()
+    };
+    match out {
+        Ok(out) => Ok((out, deps, scope)),
+        Err(err) => {
+            // The run's error is the one that matters.
+            let _ = destroy_scope(graph, scope);
+            Err(err)
+        }
+    }
+}
+
+/// After a run that succeeded: swaps in the new inner scope and
+/// dependencies, keeps the value (and, for a ForPairs item, its key), and
+/// cleans the old scope.
+fn finish(
+    graph: &Rc<Graph>,
+    id: NodeId,
+    deps: Vec<NodeId>,
+    scope: Option<ScopeId>,
+    value: Value,
+    out_key: Option<Value>,
+) -> mlua::Result<()> {
+    let old = {
+        let inner = &mut *graph.inner.borrow_mut();
+        match inner.nodes.get_mut(&id) {
+            // Destroyed during its own run.
+            None => scope,
+            Some(_) => commit(inner, id, deps, scope, value, out_key)?,
+        }
+    };
+    match old {
+        Some(old) => destroy_scope(graph, old),
+        None => Ok(()),
+    }
+}
+
+/// Keeps a run's result; the inner scope it replaced.
+fn commit(
+    inner: &mut Inner,
+    id: NodeId,
+    deps: Vec<NodeId>,
+    scope: Option<ScopeId>,
+    value: Value,
+    out_key: Option<Value>,
+) -> mlua::Result<Option<ScopeId>> {
+    let old = {
+        let Some(node) = inner.nodes.get_mut(&id) else {
+            return Ok(scope);
+        };
+        let mut changed = !same(&node.value, &value, EQUAL_DEPTH)?;
+        let old = match &mut node.kind {
+            Kind::Computed { scope: s, .. } => std::mem::replace(s, scope),
+            Kind::Item {
+                scope: s,
+                out_key: k,
+                ..
+            } => {
+                if let Some(key) = out_key
+                    && *k != key
+                {
+                    *k = key;
+                    changed = true;
+                }
+                std::mem::replace(s, scope)
+            }
+            _ => scope,
+        };
+        if changed {
+            inner.epoch += 1;
+            node.value = value;
+            node.changed_at = inner.epoch;
+        }
+        node.state = State::Clean;
+        node.ran_at = inner.epoch;
+        old
+    };
+    relink(inner, id, deps);
+    Ok(old)
+}
+
+/// Replaces `id`'s dependencies with `deps`.
+fn relink(inner: &mut Inner, id: NodeId, mut deps: Vec<NodeId>) {
+    deps.retain(|d| inner.nodes.contains_key(d));
+    let old = match inner.nodes.get_mut(&id) {
+        Some(node) => std::mem::replace(&mut node.deps, deps.clone()),
+        None => return,
+    };
+    for dep in old.iter().filter(|d| !deps.contains(d)) {
+        if let Some(node) = inner.nodes.get_mut(dep) {
+            node.dependents.remove(&id);
+        }
+    }
+    for dep in &deps {
+        if let Some(node) = inner.nodes.get_mut(dep) {
+            node.dependents.insert(id);
+        }
+    }
+}
+
+fn run_item(graph: &Rc<Graph>, id: NodeId, owner: NodeId) -> mlua::Result<()> {
+    let (key, input) = match &graph
+        .inner
+        .borrow()
+        .nodes
+        .get(&id)
+        .ok_or_else(destroyed)?
+        .kind
+    {
+        Kind::Item { key, input, .. } => (key.clone(), input.clone()),
+        _ => return Ok(()),
+    };
+    let (f, pairs) = match &graph
+        .inner
+        .borrow()
+        .nodes
+        .get(&owner)
+        .ok_or_else(destroyed)?
+        .kind
+    {
+        Kind::For { f, pairs, .. } => (f.clone(), *pairs),
+        _ => return Ok(()),
+    };
+    let use_fn = graph.use_fn.clone();
+    let (out, deps, scope) = run_tracked(graph, id, |scope| {
+        if pairs {
+            f.call::<MultiValue>((use_fn, scope, key, input))
+        } else {
+            f.call::<MultiValue>((use_fn, scope, input))
+        }
+    })?;
+    let mut out = out.into_iter();
+    let (out_key, value) = if pairs {
+        let key = out.next().unwrap_or(Value::Nil);
+        (Some(key), out.next().unwrap_or(Value::Nil))
+    } else {
+        (None, out.next().unwrap_or(Value::Nil))
+    };
+    finish(graph, id, deps, Some(scope), value, out_key)
+}
+
+fn run_for(lua: &Lua, graph: &Rc<Graph>, id: NodeId) -> mlua::Result<()> {
+    let (input, pairs, old) = match &graph
+        .inner
+        .borrow()
+        .nodes
+        .get(&id)
+        .ok_or_else(destroyed)?
+        .kind
+    {
+        Kind::For {
+            input,
+            pairs,
+            items,
+            ..
+        } => (
+            match input {
+                Input::Const(value) => Input::Const(value.clone()),
+                Input::Live(node) => Input::Live(*node),
+            },
+            *pairs,
+            items.clone(),
+        ),
+        _ => return Ok(()),
+    };
+    let (list, input_dep) = match input {
+        Input::Const(value) => (value, None),
+        Input::Live(node) => (read(lua, graph, node, false)?, Some(node)),
+    };
+    let entries = entries(&list, pairs)?;
+
+    // Match the input to the old items.
+    let mut free: HashMap<Ident, VecDeque<NodeId>> = HashMap::new();
+    for slot in old {
+        free.entry(slot.ident).or_default().push_back(slot.node);
+    }
+    let mut slots = Vec::with_capacity(entries.len());
+    for (ident, key, item) in entries {
+        let reused = free.get_mut(&ident).and_then(VecDeque::pop_front);
+        let node = match reused {
+            Some(node) => {
+                let mut inner = graph.inner.borrow_mut();
+                if let Some(n) = inner.nodes.get_mut(&node)
+                    && let Kind::Item {
+                        key: k, input: i, ..
+                    } = &mut n.kind
+                    && (*k != key || *i != item)
+                {
+                    *k = key;
+                    *i = item;
+                    n.state = State::Dirty;
+                }
+                node
+            }
+            None => new_node(
+                graph,
+                Kind::Item {
+                    owner: id,
+                    key,
+                    input: item,
+                    scope: None,
+                    out_key: Value::Nil,
+                },
+                Value::Nil,
+                State::Dirty,
+            ),
+        };
+        slots.push(Slot { ident, node });
+    }
+    if let Some(node) = graph.inner.borrow_mut().nodes.get_mut(&id)
+        && let Kind::For { items, .. } = &mut node.kind
+    {
+        *items = slots.clone();
+    }
+    let mut first = None;
+    for node in free.into_values().flatten() {
+        if let Err(err) = destroy_node(graph, node) {
+            first.get_or_insert(err);
+        }
+    }
+    for slot in &slots {
+        if let Err(err) = update(lua, graph, slot.node) {
+            first.get_or_insert(err);
+        }
+    }
+
+    let out = lua.create_table()?;
+    {
+        let inner = graph.inner.borrow();
+        for slot in &slots {
+            let Some(node) = inner.nodes.get(&slot.node) else {
+                continue;
+            };
+            if node.value.is_nil() {
+                continue;
+            }
+            if pairs {
+                let Kind::Item { out_key, .. } = &node.kind else {
+                    continue;
+                };
+                if out_key.is_nil() {
+                    return Err(bad_argument("ForPairs gave a nil key"));
+                }
+                if !out.raw_get::<Value>(out_key.clone())?.is_nil() {
+                    return Err(bad_argument("ForPairs: two pairs give the same key"));
+                }
+                out.raw_set(out_key.clone(), node.value.clone())?;
+            } else {
+                out.raw_push(node.value.clone())?;
+            }
+        }
+    }
+    let deps = input_dep
+        .into_iter()
+        .chain(slots.iter().map(|s| s.node))
+        .collect();
+    finish(graph, id, deps, None, Value::Table(out), None)?;
+    first.map_or(Ok(()), Err)
+}
+
+/// The items of a ForValues list or ForPairs map: how each is matched,
+/// its key and its value.
+fn entries(list: &Value, pairs: bool) -> mlua::Result<Vec<(Ident, Value, Value)>> {
+    let table = match list {
+        Value::Nil => return Ok(Vec::new()),
+        Value::Table(table) => table,
+        _ => {
+            let what = if pairs {
+                "ForPairs needs a table"
+            } else {
+                "ForValues needs a list"
+            };
+            return Err(bad_argument(what));
+        }
+    };
+    let mut out = Vec::new();
+    if pairs {
+        table.for_each::<Value, Value>(|key, value| {
+            out.push((ident(&key), key, value));
+            Ok(())
+        })?;
+    } else {
+        for i in 1..=table.raw_len() {
+            let item: Value = table.raw_get(i)?;
+            let by = match &item {
+                Value::Table(t) => match t.raw_get::<Value>("Key")? {
+                    Value::Nil => ident(&item),
+                    key => ident(&key),
+                },
+                _ => ident(&item),
+            };
+            out.push((by, Value::Nil, item));
+        }
+    }
+    Ok(out)
+}
+
+/// Removes a node: unlinks it, closes its `Changed`, cleans its inner
+/// scope and, for a ForValues or ForPairs, its items.
+fn destroy_node(graph: &Rc<Graph>, id: NodeId) -> mlua::Result<()> {
+    let node = {
+        let inner = &mut *graph.inner.borrow_mut();
+        let Some(node) = inner.nodes.remove(&id) else {
+            return Ok(());
+        };
+        inner.pending.remove(&id);
+        for dep in &node.deps {
+            if let Some(dep) = inner.nodes.get_mut(dep) {
+                dep.dependents.remove(&id);
+            }
+        }
+        for dependent in &node.dependents {
+            if let Some(dependent) = inner.nodes.get_mut(dependent) {
+                dependent.deps.retain(|d| *d != id);
+            }
+        }
+        if let Kind::Proxy(core, _) = &node.kind {
+            inner.proxies.remove(&core.key());
+        }
+        node
+    };
+    if let Some(signal) = &node.changed {
+        signal.close();
+    }
+    match node.kind {
+        Kind::Computed { scope: Some(s), .. } | Kind::Item { scope: Some(s), .. } => {
+            destroy_scope(graph, s)
+        }
+        Kind::For { items, .. } => {
+            let mut first = None;
+            for slot in items {
+                if let Err(err) = destroy_node(graph, slot.node) {
+                    first.get_or_insert(err);
+                }
+            }
+            first.map_or(Ok(()), Err)
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Cleans a scope: everything it owns, newest first. Cleaning it again
+/// does nothing. The first error a cleanup raised, after all have run.
+fn destroy_scope(graph: &Rc<Graph>, id: ScopeId) -> mlua::Result<()> {
+    let state = {
+        let inner = &mut *graph.inner.borrow_mut();
+        let Some(state) = inner.scopes.remove(&id) else {
+            return Ok(());
+        };
+        if let Some(parent) = state.parent.and_then(|p| inner.scopes.get_mut(&p)) {
+            parent
+                .owned
+                .retain(|owned| !matches!(owned, Owned::Scope(s) if *s == id));
+        }
+        state
+    };
+    let mut first = None;
+    for owned in state.owned.into_iter().rev() {
+        let out = match owned {
+            Owned::Node(node) => destroy_node(graph, node),
+            Owned::Scope(scope) => destroy_scope(graph, scope),
+            Owned::Cleanup(Value::Function(f)) => f.call::<()>(()),
+            Owned::Cleanup(what) => graph.cleanup_fn.call::<()>(what),
+            Owned::Observer(observer) => {
+                observer.close();
+                Ok(())
+            }
+        };
+        if let Err(err) = out {
+            first.get_or_insert(err);
+        }
+    }
+    first.map_or(Ok(()), Err)
+}
+
+fn changed_signal(lua: &Lua, graph: &Graph, id: NodeId) -> mlua::Result<Signal> {
+    if let Some(signal) = &graph
+        .inner
+        .borrow()
+        .nodes
+        .get(&id)
+        .ok_or_else(destroyed)?
+        .changed
+    {
+        return Ok(signal.clone());
+    }
+    let signal = Signal::new(lua)?;
+    let mut inner = graph.inner.borrow_mut();
+    let node = inner.nodes.get_mut(&id).ok_or_else(destroyed)?;
+    node.changed = Some(signal.clone());
+    Ok(signal)
+}
+
+// ---- equality -----------------------------------------------------------
+
+/// `==`, or deep-equal for plain tables (no metatable).
+fn same(a: &Value, b: &Value, depth: usize) -> mlua::Result<bool> {
+    let (Value::Table(x), Value::Table(y)) = (a, b) else {
+        return Ok(a == b);
+    };
+    if x == y {
+        return Ok(true);
+    }
+    if depth == 0 || x.metatable().is_some() || y.metatable().is_some() {
+        return Ok(false);
+    }
+    let mut equal = true;
+    let mut count = 0usize;
+    x.for_each::<Value, Value>(|key, value| {
+        if equal {
+            count += 1;
+            let other: Value = y.raw_get(key)?;
+            equal = same(&value, &other, depth - 1)?;
+        }
+        Ok(())
+    })?;
+    if !equal {
+        return Ok(false);
+    }
+    let mut others = 0usize;
+    y.for_each::<Value, Value>(|_, _| {
+        others += 1;
+        Ok(())
+    })?;
+    Ok(count == others)
+}
+
+/// How an item is matched: by value for plain values, by reference for
+/// the rest.
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum Ident {
+    Nil,
+    Bool(bool),
+    Num(u64),
+    Str(Vec<u8>),
+    Ptr(usize),
+}
+
+fn ident(value: &Value) -> Ident {
+    let num = |n: f64| Ident::Num(if n == 0.0 { 0.0f64 } else { n }.to_bits());
+    match value {
+        Value::Nil => Ident::Nil,
+        Value::Boolean(b) => Ident::Bool(*b),
+        Value::Integer(i) => num(*i as f64),
+        Value::Number(n) => num(*n),
+        Value::String(s) => Ident::Str(s.as_bytes().to_vec()),
+        other => Ident::Ptr(other.to_pointer() as usize),
+    }
+}
+
+// ---- the plugin's objects -----------------------------------------------
+
+/// The graph `weak` belongs to, if `lua` is its VM.
+fn own_graph(lua: &Lua, weak: &Weak<Graph>, what: &str) -> mlua::Result<Rc<Graph>> {
+    let Some(graph) = weak.upgrade() else {
+        return Err(mlua::Error::runtime(format!("this {what}'s VM is gone")));
+    };
+    if !Rc::ptr_eq(&graph, &self::graph(lua)?) {
+        return Err(mlua::Error::runtime(format!(
+            "this {what} belongs to another VM"
+        )));
+    }
+    Ok(graph)
+}
+
+/// The graph and node of a reactive value; `None` for anything else.
+fn live(lua: &Lua, value: &Value) -> mlua::Result<Option<(Rc<Graph>, NodeId)>> {
+    let Value::UserData(ud) = value else {
+        return Ok(None);
+    };
+    let Ok(live) = ud.borrow::<ReadValue>() else {
+        return Ok(None);
+    };
+    Ok(Some((own_graph(lua, &live.graph, "value")?, live.id)))
+}
+
+/// A `Value`, `Computed`, `ForValues`, `ForPairs` or core proxy, as the
+/// plugin holds it.
+pub struct ReadValue {
+    id: NodeId,
+    graph: Weak<Graph>,
+}
+
+impl UserData for ReadValue {
+    fn add_fields<F: UserDataFields<Self>>(fields: &mut F) {
+        fields.add_field_method_get("Changed", |lua, this| {
+            let graph = own_graph(lua, &this.graph, "value")?;
+            changed_signal(lua, &graph, this.id)
+        });
+    }
+
+    fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
+        methods.add_method("Get", |lua, this, ()| {
+            let graph = own_graph(lua, &this.graph, "value")?;
+            read(lua, &graph, this.id, false)
+        });
+        methods.add_method("Set", |lua, this, value: Value| {
+            let graph = own_graph(lua, &this.graph, "value")?;
+            let writable = matches!(
+                graph
+                    .inner
+                    .borrow()
+                    .nodes
+                    .get(&this.id)
+                    .ok_or_else(destroyed)?
+                    .kind,
+                Kind::Value
+            );
+            if !writable {
+                return Err(mlua::Error::runtime("this value is read-only"));
+            }
+            set(&graph, this.id, value)
+        });
+    }
+}
+
+/// An Observer's connections.
+struct ObserverState {
+    node: NodeId,
+    graph: Weak<Graph>,
+    conns: RefCell<Vec<Rc<Connection>>>,
+    closed: Cell<bool>,
+}
+
+impl ObserverState {
+    fn close(&self) {
+        self.closed.set(true);
+        for conn in self.conns.borrow_mut().drain(..) {
+            conn.disconnect();
+        }
+    }
+
+    fn on_change(&self, lua: &Lua, f: Function) -> mlua::Result<Function> {
+        if self.closed.get() {
+            return Err(mlua::Error::runtime("this Observer's scope was destroyed"));
+        }
+        let graph = own_graph(lua, &self.graph, "Observer")?;
+        let conn = Rc::new(changed_signal(lua, &graph, self.node)?.connect(lua, f, false)?);
+        let mut conns = self.conns.borrow_mut();
+        conns.retain(|c| c.connected());
+        conns.push(Rc::clone(&conn));
+        lua.create_function(move |_, ()| {
+            conn.disconnect();
+            Ok(())
+        })
+    }
+}
+
+/// What `scope:Observer(value)` returns.
+pub struct Observer(Rc<ObserverState>);
+
+impl UserData for Observer {
+    fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
+        methods.add_method("OnChange", |lua, this, f: Function| {
+            this.0.on_change(lua, f)
+        });
+        methods.add_method("OnBind", |lua, this, f: Function| {
+            if this.0.closed.get() {
+                return Err(mlua::Error::runtime("this Observer's scope was destroyed"));
+            }
+            f.call::<()>(())?;
+            this.0.on_change(lua, f)
+        });
+    }
+}
+
+/// A scope, as the plugin holds it.
+pub struct Scope {
+    id: ScopeId,
+    graph: Weak<Graph>,
+}
+
+impl Scope {
+    fn graph(&self, lua: &Lua) -> mlua::Result<Rc<Graph>> {
+        let graph = own_graph(lua, &self.graph, "scope")?;
+        if !graph.inner.borrow().scopes.contains_key(&self.id) {
+            return Err(scope_gone());
+        }
+        Ok(graph)
+    }
+
+    fn value(&self, graph: &Rc<Graph>, id: NodeId) -> ReadValue {
+        ReadValue {
+            id,
+            graph: Rc::downgrade(graph),
+        }
+    }
+
+    /// Makes a node owned by this scope and runs it once; a node whose
+    /// first run fails is not kept.
+    fn make(&self, lua: &Lua, graph: &Rc<Graph>, kind: Kind) -> mlua::Result<ReadValue> {
+        let id = new_node(graph, kind, Value::Nil, State::Dirty);
+        own(graph, self.id, Owned::Node(id))?;
+        if let Err(err) = update(lua, graph, id) {
+            if let Some(scope) = graph.inner.borrow_mut().scopes.get_mut(&self.id) {
+                scope
+                    .owned
+                    .retain(|o| !matches!(o, Owned::Node(n) if *n == id));
+            }
+            let _ = destroy_node(graph, id);
+            return Err(err);
+        }
+        if let Some(node) = graph.inner.borrow_mut().nodes.get_mut(&id) {
+            node.fired_at = node.changed_at;
+        }
+        Ok(self.value(graph, id))
+    }
+
+    fn input(lua: &Lua, value: Value) -> mlua::Result<Input> {
+        Ok(match live(lua, &value)? {
+            Some((_, id)) => Input::Live(id),
+            None => Input::Const(value),
+        })
+    }
+}
+
+impl UserData for Scope {
+    fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
+        methods.add_method("Value", |lua, this, initial: Value| {
+            let graph = this.graph(lua)?;
+            let id = new_node(&graph, Kind::Value, initial, State::Clean);
+            own(&graph, this.id, Owned::Node(id))?;
+            Ok(this.value(&graph, id))
+        });
+        methods.add_method("Computed", |lua, this, f: Function| {
+            let graph = this.graph(lua)?;
+            this.make(lua, &graph, Kind::Computed { f, scope: None })
+        });
+        methods.add_method("ForValues", |lua, this, (list, f): (Value, Function)| {
+            let graph = this.graph(lua)?;
+            let input = Scope::input(lua, list)?;
+            let kind = Kind::For {
+                input,
+                f,
+                pairs: false,
+                items: Vec::new(),
+            };
+            this.make(lua, &graph, kind)
+        });
+        methods.add_method("ForPairs", |lua, this, (map, f): (Value, Function)| {
+            let graph = this.graph(lua)?;
+            let input = Scope::input(lua, map)?;
+            let kind = Kind::For {
+                input,
+                f,
+                pairs: true,
+                items: Vec::new(),
+            };
+            this.make(lua, &graph, kind)
+        });
+        methods.add_method("Observer", |lua, this, value: Value| {
+            let graph = this.graph(lua)?;
+            let Some((_, node)) = live(lua, &value)? else {
+                return Err(bad_argument("Observer needs a reactive value"));
+            };
+            let state = Rc::new(ObserverState {
+                node,
+                graph: Rc::downgrade(&graph),
+                conns: RefCell::default(),
+                closed: Cell::new(false),
+            });
+            own(&graph, this.id, Owned::Observer(Rc::clone(&state)))?;
+            Ok(Observer(state))
+        });
+        methods.add_method("Cleanup", |lua, this, what: Value| {
+            let graph = this.graph(lua)?;
+            if !matches!(
+                what,
+                Value::Function(_) | Value::Table(_) | Value::UserData(_)
+            ) {
+                return Err(bad_argument(
+                    "Cleanup needs a function, a Connection or a Handle",
+                ));
+            }
+            own(&graph, this.id, Owned::Cleanup(what))
+        });
+        methods.add_method("Inner", |lua, this, ()| {
+            let graph = this.graph(lua)?;
+            let id = new_scope(&graph, Some(this.id));
+            Ok(Scope {
+                id,
+                graph: Rc::downgrade(&graph),
+            })
+        });
+        methods.add_method("Destroy", |lua, this, ()| {
+            let graph = own_graph(lua, &this.graph, "scope")?;
+            destroy_scope(&graph, this.id)
+        });
+    }
+}

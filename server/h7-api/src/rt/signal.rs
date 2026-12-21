@@ -274,7 +274,19 @@ impl Signal {
             .count()
     }
 
-    fn connect(&self, lua: &Lua, function: Function, once: bool) -> mlua::Result<Connection> {
+    /// Disconnects every handler and drops every waiting task, as unload
+    /// does for one signal. A destroyed reactive value closes its
+    /// `Changed`.
+    pub(crate) fn close(&self) {
+        self.state.drop_all();
+    }
+
+    pub(crate) fn connect(
+        &self,
+        lua: &Lua,
+        function: Function,
+        once: bool,
+    ) -> mlua::Result<Connection> {
         let conn = Rc::new(ConnState {
             function: RefCell::new(Some(function)),
             connected: Cell::new(false),
@@ -325,12 +337,24 @@ impl UserData for Connection {
 
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
         methods.add_method("Disconnect", |_, this, ()| {
-            this.conn.disconnect();
-            if let Some(signal) = this.signal.upgrade() {
-                signal.conns.borrow_mut().retain(|conn| conn.live());
-            }
+            this.disconnect();
             Ok(())
         });
+    }
+}
+
+impl Connection {
+    /// Whether the handler still runs.
+    pub(crate) fn connected(&self) -> bool {
+        self.conn.live()
+    }
+
+    /// Stops the handler; doing it twice is harmless.
+    pub(crate) fn disconnect(&self) {
+        self.conn.disconnect();
+        if let Some(signal) = self.signal.upgrade() {
+            signal.conns.borrow_mut().retain(|conn| conn.live());
+        }
     }
 }
 
