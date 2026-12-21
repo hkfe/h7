@@ -138,8 +138,20 @@ fn diff_children(old: &[Node], new: &[Node], path: &mut Vec<u32>, ops: &mut Vec<
     }
     // The children as they are now, by their index in `new`.
     let mut now: Vec<usize> = target.iter().flatten().copied().collect();
-    let in_order = now.len() == new.len() && now.iter().enumerate().all(|(at, &i)| at == i);
-    if !in_order {
+    if now.is_sorted_by(|a, b| a < b) {
+        // The kept children are in order: only inserts are needed. Going
+        // up, each new child goes at its own index, as all before it are
+        // in place.
+        for (i, child) in new.iter().enumerate() {
+            if source[i].is_none() {
+                ops.push(Op::Insert {
+                    path: path.clone(),
+                    index: index(i),
+                    node: child.clone(),
+                });
+            }
+        }
+    } else {
         let mut stays = vec![false; new.len()];
         for at in longest_increasing(&now) {
             stays[now[at]] = true;

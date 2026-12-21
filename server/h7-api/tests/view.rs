@@ -144,6 +144,23 @@ fn keyed_children_keep_their_nodes_across_inserts_and_removes() {
 }
 
 #[test]
+fn appending_to_a_long_list_is_one_insert() {
+    let keys: Vec<String> = (0..10_000).map(|i| format!("k{i}")).collect();
+    let mut refs: Vec<&str> = keys.iter().map(String::as_str).collect();
+    let old = list(&refs);
+    refs.push("new");
+    let new = list(&refs);
+    assert_eq!(
+        check(&old, &new),
+        [Op::Insert {
+            path: vec![],
+            index: 10_000,
+            node: text("new")
+        }]
+    );
+}
+
+#[test]
 fn a_child_changes_in_place_at_its_new_index() {
     let old = list(&["a", "b"]);
     let mut new = list(&["b", "a"]);
