@@ -47,7 +47,9 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(runs(["clients/web/src/shell/App.tsx"]), {"web"})
         # Its packages are also a build input: the archives ship web/.
         self.assertEqual(runs(["clients/web/package-lock.json"]), {"web", "build"})
-        self.assertEqual(runs(["clients/web/gateway/bridge.ts"]), {"web"})
+        # The gateway ships too, and only the build's smoke test runs it under Bun.
+        self.assertEqual(runs(["clients/web/gateway/bridge.ts"]), {"web", "build"})
+        self.assertEqual(runs([".github/scripts/web-smoke.py"]), {"python", "build"})
         # Its tests compare these with its own copies.
         self.assertEqual(runs(["clients/tui/src/ui/theme.ts"]), {"tui", "e2e", "snap", "web"})
 

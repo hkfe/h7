@@ -130,10 +130,13 @@ GROUPS = {
         "clients/tui/package.json",
         "clients/tui/package-lock.json",
         "clients/tui/scripts/*",
-        # The web client ships in the archives (web/): its packages and its gateway's bundle.
+        # The web client ships in the archives (web/): its packages and its gateway, which
+        # the smoke test runs under Bun (nothing else does).
         "clients/web/package.json",
         "clients/web/package-lock.json",
-        "clients/web/gateway/vite.config.ts",
+        "clients/web/gateway/*",
+        # Run by build.yml's smoke test.
+        ".github/scripts/web-smoke.py",
         ".github/workflows/build.yml",
         # Packed into the server-only archives.
         "packaging/systemd/h7-server.service",

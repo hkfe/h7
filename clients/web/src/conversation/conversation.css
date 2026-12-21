@@ -984,8 +984,12 @@ kbd {
   gap: 8px;
 }
 
+/* The hint gives way first: it shrinks (an ellipsis) so the buttons never leave the row. */
 .conv-hint {
   margin-left: auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: 12px;
   color: var(--h7-t3);
   white-space: nowrap;
@@ -1005,6 +1009,7 @@ kbd {
   font-size: 13.5px;
   font-weight: 500;
   cursor: pointer;
+  flex-shrink: 0;
 }
 
 .conv-attach {
@@ -1153,6 +1158,18 @@ kbd {
   0%,
   100% { opacity: 1; }
   50% { opacity: 0.55; }
+}
+
+/* Phones and 400% zoom: no room for the hint (Enter still sends). */
+@media (max-width: 480px) {
+  .conv-hint {
+    display: none;
+  }
+
+  .conv-hint + .conv-stop,
+  .conv-hint + .conv-send {
+    margin-left: auto;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

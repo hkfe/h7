@@ -221,6 +221,12 @@ jobs:
             echo "::error::h7 web --help did not print its usage: the compiled h7 could not load web/gateway.js."
             exit 1
           fi
+          # And the gateway itself under Bun, the runtime h7 ships on (the
+          # web job's tests run it under Node): it serves the app, refuses
+          # a wrong token, accepts the real one. Starts no h7-server.
+          py=python3
+          if [ "$RUNNER_OS" = "Windows" ]; then py=python; fi
+          "$py" .github/scripts/web-smoke.py "dist/h7$exe"
 
       - name: Package
         env:
