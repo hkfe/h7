@@ -21,10 +21,12 @@ impl Notices for Seen {
 
 /// Files in memory. `full` makes every save fail as a full disk does.
 /// `hold` makes the next save say so on `entered` and wait for `go`.
+/// `broken` makes every load fail.
 #[derive(Default)]
 struct Mem {
     files: Mutex<BTreeMap<String, Vec<u8>>>,
     full: Mutex<bool>,
+    broken: Mutex<bool>,
     hold: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
 }
 
@@ -39,6 +41,9 @@ impl Mem {
 
 impl Persist for Mem {
     fn load(&self, plugin: &str) -> io::Result<Option<Vec<u8>>> {
+        if *self.broken.lock().unwrap() {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
         Ok(self.files.lock().unwrap().get(plugin).cloned())
     }
 
@@ -1089,4 +1094,89 @@ fn a_chat_moved_while_lua_runs_gets_the_migrated_or_updated_value() {
     }
     let (bytes, counted) = vm.bytes();
     assert_eq!(bytes, counted);
+}
+
+#[test]
+fn a_closed_plugins_move_and_fork_wait_while_its_file_cannot_be_read() {
+    let vm = vm();
+    vm.run(
+        r#"
+        Storage:GetStore("marks"):For(s):Set("k", "v")
+        Storage:GetRecord("titles"):Set(s, { title = "t" })
+        "#,
+    );
+    vm.host.close("demo").unwrap();
+    *vm.mem.broken.lock().unwrap() = true;
+    vm.host.chat_moved("c1", "c5");
+    let notices = vm.notices();
+    assert!(
+        notices
+            .iter()
+            .any(|n| n.contains("demo: its storage.json cannot be read")),
+        "{notices:?}"
+    );
+    *vm.mem.broken.lock().unwrap() = false;
+    // The next fork does the waiting move first.
+    vm.host.forked("c5", "c9");
+    let file = vm.mem.json("demo").unwrap();
+    assert_eq!(file["stores"]["marks"]["targets"]["c1"], Json::Null);
+    assert_eq!(
+        file["stores"]["titles"]["targets"]["c9"][""]["d"]["title"],
+        json!("t")
+    );
+
+    // Unreadable again; the open reads it and does the waiting move.
+    *vm.mem.broken.lock().unwrap() = true;
+    vm.host.chat_moved("c5", "c6");
+    *vm.mem.broken.lock().unwrap() = false;
+    vm.host.open("demo", 1 << 20, stores());
+    vm.run(
+        r#"
+        local marks = Storage:GetStore("marks")
+        assert(marks:For("c6"):Get("k") == "v" and marks:For("c5"):Get("k") == nil)
+        assert(Storage:GetRecord("titles"):Get("c9").title == "t")
+        "#,
+    );
+    let (bytes, counted) = vm.bytes();
+    assert_eq!(bytes, counted);
+}
+
+#[test]
+fn a_failed_close_is_forgotten_once_written() {
+    let vm = vm();
+    vm.run(r#"Storage:GetStore("seen"):Set("runs", 1)"#);
+    *vm.mem.full.lock().unwrap() = true;
+    assert!(vm.host.close("demo").is_err());
+    *vm.mem.full.lock().unwrap() = false;
+    assert!(vm.host.write_due().is_empty());
+    assert!(!vm.host.books().contains_key("demo"));
+    let err = vm.fails(r#"Storage:GetStore("seen")"#);
+    assert!(err.contains("demo has no storage open"), "{err}");
+    assert_eq!(
+        vm.mem.json("demo").unwrap()["stores"]["seen"]["targets"][""]["runs"]["d"],
+        json!(1)
+    );
+}
+
+#[test]
+fn v1_thread_data_lands_at_the_chats_id_now() {
+    let v1 = V1 {
+        meta: BTreeMap::from([(
+            "c1".to_string(),
+            Map::from_iter([("title".to_string(), json!("old title"))]),
+        )]),
+        ..V1::default()
+    };
+    let vm = vm_with(Arc::default(), stores(), 1 << 20, v1);
+    // Moved before the store's first use: nothing in the book moves yet.
+    vm.move_chat("c1", "c5");
+    vm.run(
+        r#"
+        Storage:Migrate("titles", 0, function(old) return { title = old.title } end)
+        assert(Storage:GetRecord("titles"):Get("c5").title == "old title")
+        "#,
+    );
+    let books = vm.host.books();
+    let titles = &books["demo"].file.stores["titles"].targets;
+    assert!(!titles.contains_key("c1"), "{:?}", titles.keys());
 }

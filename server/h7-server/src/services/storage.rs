@@ -58,10 +58,23 @@ pub struct StorageService {
     /// across a close, and across opening or changing a closed plugin's
     /// file. Taken before `books`, never while holding it.
     saving: Arc<Mutex<BTreeMap<String, Arc<Mutex<()>>>>>,
+    /// Moves and forks for a plugin whose file could not be read when
+    /// they came, in order: done when it is read next (an open, or the
+    /// next move or fork). Changed under the plugin's own lock.
+    pending: Arc<Mutex<BTreeMap<String, Vec<ChatChange>>>>,
     persist: Arc<dyn Persist>,
     v1: Arc<dyn V1Data>,
     targets: Arc<dyn Targets>,
     notices: Arc<dyn Notices>,
+}
+
+/// A change to every plugin's thread stores.
+#[derive(Clone)]
+enum ChatChange {
+    /// Chat `.0` is now `.1`.
+    Moved(String, String),
+    /// Chat `.1` was forked from `.0`.
+    Forked(String, String),
 }
 
 /// The VM's migrations, by store and the version they start from.
@@ -103,6 +116,7 @@ impl StorageService {
         Self {
             books: Arc::default(),
             saving: Arc::default(),
+            pending: Arc::default(),
             persist,
             v1,
             targets,
@@ -112,6 +126,10 @@ impl StorageService {
 
     fn books(&self) -> MutexGuard<'_, BTreeMap<String, Book>> {
         self.books.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn pending(&self) -> MutexGuard<'_, BTreeMap<String, Vec<ChatChange>>> {
+        self.pending.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Plugin `plugin`'s own lock.
@@ -159,6 +177,10 @@ impl StorageService {
                 if book.stamp() {
                     book.changes += 1;
                 }
+                let pending = self.pending().remove(plugin).unwrap_or_default();
+                for change in &pending {
+                    self.apply(plugin, &mut book, change);
+                }
                 book
             }
             Err(why) => {
@@ -192,10 +214,17 @@ impl StorageService {
                 };
                 due
             };
-            self.persist.save(plugin, &bytes?)?;
-            if let Some(book) = self.books().get_mut(plugin) {
-                book.saved = book.saved.max(changes);
+            let saved = bytes.and_then(|b| self.persist.save(plugin, &b));
+            let mut books = self.books();
+            let Some(book) = books.get_mut(plugin) else {
+                return saved;
+            };
+            if let Err(e) = saved {
+                // Kept only until `write_due` writes it.
+                book.closed = true;
+                return Err(e);
             }
+            book.saved = book.saved.max(changes);
         }
     }
 
@@ -238,9 +267,7 @@ impl StorageService {
         if from == to {
             return;
         }
-        self.each_book(|_, book| {
-            book.move_chat(from, to);
-        });
+        self.each_book(ChatChange::Moved(from.into(), to.into()));
     }
 
     /// Chat `to` was forked from `from`: thread stores that say
@@ -248,22 +275,32 @@ impl StorageService {
     /// them, open or not. A copy that does not fit the plugin's quota is
     /// left out, with a notice.
     pub fn forked(&self, from: &str, to: &str) {
-        self.each_book(|plugin, book| {
-            for store in book.fork_chat(from, to) {
-                self.notices.notice(
-                    format!("{plugin}: {STORE_QUOTA}: the fork did not get all of {store}"),
-                    Level::Warn,
-                );
+        self.each_book(ChatChange::Forked(from.into(), to.into()));
+    }
+
+    fn apply(&self, plugin: &str, book: &mut Book, change: &ChatChange) {
+        match change {
+            ChatChange::Moved(from, to) => {
+                book.move_chat(from, to);
             }
-        });
+            ChatChange::Forked(from, to) => {
+                for store in book.fork_chat(from, to) {
+                    self.notices.notice(
+                        format!("{plugin}: {STORE_QUOTA}: the fork did not get all of {store}"),
+                        Level::Warn,
+                    );
+                }
+            }
+        }
     }
 
     /// Runs `change` on each plugin's book: the open one, or for a
     /// plugin not open, one read from its file and written back. A file
-    /// that cannot be read is left alone. One that cannot be written
-    /// gives a notice, and its book is kept in memory, as a failed close
-    /// keeps it: `write_due` tries it again and `open` takes it up.
-    fn each_book(&self, change: impl Fn(&str, &mut Book)) {
+    /// that cannot be read gives a notice and keeps the change pending
+    /// until it is read. One that cannot be written gives a notice, and
+    /// its book is kept in memory, as a failed close keeps it:
+    /// `write_due` tries it again and `open` takes it up.
+    fn each_book(&self, change: ChatChange) {
         let mut plugins: BTreeSet<String> = self.books().keys().cloned().collect();
         match self.persist.plugins() {
             Ok(found) => plugins.extend(found),
@@ -275,44 +312,70 @@ impl StorageService {
         for plugin in plugins {
             let lock = self.saving(&plugin);
             let _saving = lock.lock().unwrap_or_else(|e| e.into_inner());
-            {
+            let unreadable = {
                 let mut books = self.books();
-                if let Some(book) = books.get_mut(&plugin) {
-                    change(&plugin, book);
-                    continue;
+                match books.get_mut(&plugin) {
+                    // Its file was not read: kept for when it is.
+                    Some(book) if book.unreadable.is_some() => true,
+                    Some(book) => {
+                        self.apply(&plugin, book, &change);
+                        continue;
+                    }
+                    None => false,
                 }
+            };
+            if unreadable {
+                (self.pending().entry(plugin))
+                    .or_default()
+                    .push(change.clone());
+                continue;
             }
-            if let Err(e) = self.change_closed(&plugin, &change) {
-                self.notices.notice(
-                    format!("{plugin}: its thread stores' file was not written: {e}"),
-                    Level::Error,
-                );
+            if let Err(why) = self.change_closed(&plugin, &change) {
+                self.notices
+                    .notice(format!("{plugin}: {why}"), Level::Error);
             }
         }
     }
 
-    /// `change` on a closed plugin's file. The caller holds its lock.
-    fn change_closed(&self, plugin: &str, change: &impl Fn(&str, &mut Book)) -> io::Result<()> {
-        let Some(bytes) = self.persist.load(plugin)? else {
-            return Ok(());
+    /// `change`, after any pending ones, on a closed plugin's file. The
+    /// caller holds its lock.
+    fn change_closed(&self, plugin: &str, change: &ChatChange) -> Result<(), String> {
+        let mut changes = self.pending().remove(plugin).unwrap_or_default();
+        changes.push(change.clone());
+        let loaded = match self.persist.load(plugin) {
+            // No file: no thread stores to change.
+            Ok(None) => return Ok(()),
+            Ok(Some(bytes)) => serde_json::from_slice::<File>(&bytes)
+                .map_err(|e| e.to_string())
+                .and_then(|f| match f.format {
+                    FORMAT => Ok(f),
+                    n => Err(format!("unknown format {n}")),
+                }),
+            Err(e) => Err(e.to_string()),
         };
-        let Ok(file) = serde_json::from_slice::<File>(&bytes) else {
-            return Ok(());
+        let file = match loaded {
+            Ok(file) => file,
+            Err(why) => {
+                self.pending().insert(plugin.to_string(), changes);
+                return Err(format!(
+                    "its storage.json cannot be read ({why}): its thread stores change when it can"
+                ));
+            }
         };
-        if file.format != FORMAT {
-            return Ok(());
-        }
         let mut book = Book::closed(file);
-        change(plugin, &mut book);
+        for change in &changes {
+            self.apply(plugin, &mut book, change);
+        }
         let Some((_, bytes)) = book.due() else {
             return Ok(());
         };
         let saved = bytes.and_then(|b| self.persist.save(plugin, &b));
-        if saved.is_err() {
+        if let Err(e) = saved {
             // Kept, so the change is not lost: written by `write_due`.
             self.books().insert(plugin.to_string(), book);
+            return Err(format!("its thread stores' file was not written: {e}"));
         }
-        saved
+        Ok(())
     }
 
     /// The store's declaration, or why the plugin may not use it.
@@ -387,6 +450,16 @@ impl StorageService {
                 }
             }
             _ => {}
+        }
+        // Each chat at its id now, so a chat moved since v1 is followed.
+        // Looked up with no lock held, as a write's target is.
+        if decl.scope == "thread" {
+            for (chat, _, _) in &mut found {
+                let id = Value::String(lua.create_string(chat.as_str())?);
+                if let Some(now) = self.targets.chat(lua, &id) {
+                    *chat = now;
+                }
+            }
         }
         let mut books = self.books();
         let Some(book) = books.get_mut(plugin) else {
