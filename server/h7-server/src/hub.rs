@@ -57,7 +57,8 @@ pub struct Hub {
     pub plugins: Plugins,
     /// Where plugins with the `presence` permission show what you do (Discord).
     pub presence: Arc<dyn crate::presence::PresenceProvider>,
-    /// Plugin views in each window: segments in the bars.
+    /// Plugin views in each window: segments in the bars, decorations
+    /// and custom rows in the transcript.
     pub surfaces: crate::surfaces::Surfaces,
     state: TimedMutex<State>,
     /// Held while opening a stored chat, so two clients get one session,
@@ -86,8 +87,9 @@ pub struct Hub {
     config_failed: Mutex<Option<String>>,
 }
 
-/// The surface manager, with the test plugin's segments in a test build
-/// ([`crate::surfaces::test_segments`]).
+/// The surface manager, with the test plugin's segments and decorations
+/// in a test build ([`crate::surfaces::test_segments`],
+/// [`crate::surfaces::test_decorations`]).
 fn test_surfaces() -> crate::surfaces::Surfaces {
     let surfaces = crate::surfaces::Surfaces::new();
     for segment in crate::surfaces::test_segments() {
@@ -95,7 +97,21 @@ fn test_surfaces() -> crate::surfaces::Surfaces {
             log::write(format!("H7_TEST_SEGMENTS: {why}"));
         }
     }
+    for decoration in crate::surfaces::test_decorations() {
+        if let Err(why) = surfaces.decorate(decoration) {
+            log::write(format!("H7_TEST_DECORATIONS: {why}"));
+        }
+    }
     surfaces
+}
+
+/// The rows of `live`'s log, for the surface manager.
+fn thread_rows(session_id: &str, live: &Live) -> crate::surfaces::Thread {
+    crate::surfaces::Thread {
+        session_id: session_id.to_string(),
+        seq: live.seq,
+        rows: crate::surfaces::chat_rows(live.log.events()),
+    }
 }
 
 /// Whether each `claude` program can fork at a message
@@ -1215,6 +1231,9 @@ impl Hub {
         state.removed.push(session_id.into());
         state.attached.retain(|_, on| on != session_id);
         drop(state);
+        for conn in live.clients.keys() {
+            self.surfaces.thread(*conn, None);
+        }
         self.news.wake();
         live.seq += 1;
         for conn in live.clients.values() {
@@ -1338,6 +1357,8 @@ impl Hub {
             transcript: live.log.events().clone(),
             seq: seq_for(live, conn),
         });
+        // Its rows' decorations come after the transcript they are on.
+        let rows = crate::surfaces::draws_rows(conn).then(|| thread_rows(&session_id, live));
         for ui in live.ui.values() {
             conn.send(ui_message(&session_id, ui));
         }
@@ -1364,6 +1385,10 @@ impl Hub {
         }
         drop(state);
         drop(transition);
+        if let Some(rows) = rows {
+            self.surfaces.set_order(self.decoration_order());
+            self.surfaces.thread(conn.id, Some(rows));
+        }
         self.left(left);
         let cwd = session.status().cwd;
         self.plugins.told(&session_id, session, "attached");
@@ -1431,6 +1456,7 @@ impl Hub {
             match state.attached.get(&conn_id) {
                 Some(on) if on == session_id => {
                     state.attached.remove(&conn_id);
+                    self.surfaces.thread(conn_id, None);
                     leave(&mut state, session_id, conn_id)
                 }
                 _ => None,
@@ -1901,6 +1927,7 @@ impl Hub {
                 }
             }
         }
+        let rows_change = events.iter().any(|(e, _)| crate::surfaces::changes_rows(e));
         for (event, uncut) in events {
             live.seq += 1;
             let log = live.log.events_mut();
@@ -1991,6 +2018,33 @@ impl Hub {
                 }
             }
         }
+        // The windows on it that draw decorations get its rows, outside
+        // the lock: each drops rows older than it has.
+        let windows: Vec<u64> = (live.clients.values())
+            .filter(|c| crate::surfaces::draws_rows(c))
+            .map(|c| c.id)
+            .collect();
+        if !rows_change || windows.is_empty() {
+            return;
+        }
+        let rows = thread_rows(session_id, live);
+        drop(state);
+        for conn_id in windows {
+            self.surfaces.thread(conn_id, Some(rows.clone()));
+        }
+    }
+
+    /// The user's order of decorations: `config.toml [ui] decorations`,
+    /// plugin names or `<plugin>/<id>`.
+    fn decoration_order(&self) -> Vec<String> {
+        let list = self.core.setting("ui.decorations");
+        (list
+            .as_ref()
+            .and_then(|v| v.as_array())
+            .into_iter()
+            .flatten())
+        .filter_map(|v| v.as_str().map(str::to_string))
+        .collect()
     }
 
     /// True if approval `request_id` of session `session_id` is open and

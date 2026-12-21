@@ -1,6 +1,7 @@
 //! The surface manager: plugin views in each window (design §6.1). This
 //! part holds segments, the views drawn in a bar: `top`, `status`,
-//! `composer.left`, `composer.right` and `winbar`.
+//! `composer.left`, `composer.right` and `winbar`. Row decorations and
+//! custom rows, the views in a thread's transcript, are in [`rows`].
 //!
 //! A segment is registered once (`UI:Segment{Bar, Id, Order, Render}`)
 //! and rendered for each window that draws views: its view id is
@@ -19,11 +20,16 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use h7_protocol::caps;
-use h7_protocol::view::{self, EventResult, EventTarget, Mounted, Node, Op, Surface};
+use h7_protocol::view::{self, EventKind, EventResult, EventTarget, Mounted, Node, Op, Surface};
 use serde::Deserialize;
 
 use crate::conn::{Conn, ViewRefused};
 use crate::log;
+
+mod rows;
+
+use rows::{CustomRow, Decoration};
+pub use rows::{Thread, changes_rows, chat_rows, test_decorations};
 
 /// The bars a segment can be in.
 pub const BARS: [&str; 5] = ["top", "status", "composer.left", "composer.right", "winbar"];
@@ -73,12 +79,6 @@ impl Segment {
                 BARS.join(", ")
             ));
         }
-        let name_ok = |name: &str| {
-            !name.is_empty()
-                && name.len() <= 64
-                && !name.contains(['/', '#'])
-                && !name.chars().any(char::is_control)
-        };
         if !name_ok(&self.plugin) {
             return Err(format!("plugin name {:?} cannot name a view", self.plugin));
         }
@@ -98,6 +98,15 @@ impl Segment {
     fn view_id(&self, window: u64) -> String {
         format!("{}/{}#w{window}", self.plugin, self.id)
     }
+}
+
+/// Whether `name` can be part of a view id: 1 to 64 bytes, no `/`, `#`
+/// or control character.
+fn name_ok(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && !name.contains(['/', '#'])
+        && !name.chars().any(char::is_control)
 }
 
 /// A plugin's `Order`, a number, as a segment's order: rounded to the
@@ -121,12 +130,21 @@ pub enum ViewError {
     NoNode,
 }
 
+/// What drew a view.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum What {
+    Segment,
+    /// A decoration, on this row of the window's thread.
+    Decoration(String),
+    /// A custom row.
+    Row,
+}
+
 /// A view as one window has it, and its latest patches.
 struct Shown {
-    /// The segment's plugin and id.
-    // Read when a segment is removed; nothing removes one until M3.1.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// The plugin and id of what drew it.
     of: (String, String),
+    what: What,
     mounted: Mounted,
     patches: VecDeque<(u64, Vec<Op>)>,
 }
@@ -134,12 +152,24 @@ struct Shown {
 struct Window {
     conn: Conn,
     views: BTreeMap<String, Shown>,
+    /// The thread it shows and its rows, for decorations and custom rows.
+    thread: Option<Thread>,
 }
 
 #[derive(Default)]
 struct Inner {
     segments: BTreeMap<(String, String), Segment>,
+    decorations: BTreeMap<(String, String), Decoration>,
+    /// By plugin, id and thread.
+    custom_rows: BTreeMap<(String, String, String), CustomRow>,
     windows: BTreeMap<u64, Window>,
+    /// The thread of a window not attached yet (its greeting runs late).
+    early: BTreeMap<u64, Thread>,
+    /// The user's order of decorations (`[ui] decorations`).
+    order: Vec<String>,
+    /// `replace` decorations that lost a row to another: (winner, loser),
+    /// each `<plugin>/<id>`.
+    conflicts: std::collections::BTreeSet<(String, String)>,
 }
 
 /// The surface manager: one per server.
@@ -148,14 +178,19 @@ pub struct Surfaces {
     inner: Mutex<Inner>,
 }
 
-/// Whether `conn` draws segments: it was granted `view` and its
-/// declaration lists the `segment` surface.
-fn draws_segments(conn: &Conn) -> bool {
+/// Whether `conn` draws `surface` (`segment`, `decoration`, `row`): it
+/// was granted `view` and its declaration lists the surface.
+pub fn draws(conn: &Conn, surface: &str) -> bool {
     conn.has(caps::VIEW)
         && conn.info().is_some_and(|info| {
             (info.declaration.view.as_ref())
-                .is_some_and(|view| view.surfaces.iter().any(|s| s == "segment"))
+                .is_some_and(|view| view.surfaces.iter().any(|s| s == surface))
         })
+}
+
+/// Whether `conn` draws views in a transcript: decorations or custom rows.
+pub fn draws_rows(conn: &Conn) -> bool {
+    draws(conn, "decoration") || draws(conn, "row")
 }
 
 impl Surfaces {
@@ -206,7 +241,7 @@ impl Surfaces {
         let key = (plugin.to_string(), id.to_string());
         if inner.segments.remove(&key).is_some() {
             for window in inner.windows.values_mut() {
-                unmount(window, &key);
+                unmount(window, &key, |what| *what == What::Segment);
             }
         }
     }
@@ -216,38 +251,55 @@ impl Surfaces {
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn remove_plugin(&self, plugin: &str) {
         let mut inner = self.inner();
-        let gone: Vec<(String, String)> = (inner.segments.keys())
-            .filter(|(p, _)| p == plugin)
-            .cloned()
-            .collect();
-        for key in gone {
-            inner.segments.remove(&key);
-            for window in inner.windows.values_mut() {
-                unmount(window, &key);
+        inner.segments.retain(|(p, _), _| p != plugin);
+        inner.custom_rows.retain(|(p, _, _), _| p != plugin);
+        let decorated = inner.decorations.keys().any(|(p, _)| p == plugin);
+        inner.decorations.retain(|(p, _), _| p != plugin);
+        for window in inner.windows.values_mut() {
+            let gone: Vec<String> = (window.views.iter())
+                .filter(|(_, shown)| shown.of.0 == plugin)
+                .map(|(view, _)| view.clone())
+                .collect();
+            for view in gone {
+                drop_view(window, view);
             }
+        }
+        // A `replace` it won goes to the next in line.
+        if decorated {
+            rows::show_all_rows(&mut inner);
         }
     }
 
     /// A client said hello: if it draws segments, it is a window, and
     /// every segment is mounted on it.
     pub fn attach(&self, conn: &Conn) {
-        if !draws_segments(conn) {
+        let segments = draws(conn, "segment");
+        if !segments && !draws_rows(conn) {
             return;
         }
         let mut inner = self.inner();
         let mut window = Window {
             conn: conn.clone(),
             views: BTreeMap::new(),
+            thread: None,
         };
-        for segment in inner.segments.values() {
-            show(&mut window, segment);
+        if segments {
+            for segment in inner.segments.values() {
+                show(&mut window, segment);
+            }
         }
         inner.windows.insert(conn.id, window);
+        // It went on a thread before this: its rows are shown now.
+        if let Some(thread) = inner.early.remove(&conn.id) {
+            rows::set_thread(&mut inner, conn.id, Some(thread));
+        }
     }
 
     /// Client `conn_id` went away, and its views with it.
     pub fn detach(&self, conn_id: u64) {
-        self.inner().windows.remove(&conn_id);
+        let mut inner = self.inner();
+        inner.windows.remove(&conn_id);
+        inner.early.remove(&conn_id);
     }
 
     /// `view.resync`: `answer` is called (the `ok`), then view `view` of
@@ -264,14 +316,17 @@ impl Surfaces {
         Ok(())
     }
 
-    /// `view.event` on node `node` of view `view`, sent at `rev`. A
-    /// segment never takes the focus and has nothing to activate yet, so
-    /// a fresh event is taken and does nothing; a stale one says so.
+    /// `view.event` `kind` on node `node` of view `view`, sent at `rev`.
+    /// A fresh `activate` on a decoration calls its `OnActivate` with
+    /// the row (outside the lock), then renders it again. Anything else
+    /// fresh is taken and does nothing (a segment never takes the focus);
+    /// a stale event says so.
     pub fn event(
         &self,
         conn_id: u64,
         view: &str,
         node: &[u32],
+        kind: EventKind,
         rev: u64,
     ) -> Result<EventResult, ViewError> {
         let inner = self.inner();
@@ -280,10 +335,22 @@ impl Surfaces {
         let patches: Vec<(u64, Vec<Op>)> = shown.patches.iter().cloned().collect();
         let mounted = &shown.mounted;
         match view::event_target(&mounted.tree, mounted.rev, &patches, node, rev) {
-            EventTarget::Node(_) => Ok(EventResult::default()),
-            EventTarget::Stale => Ok(EventResult { stale: true }),
-            EventTarget::Missing => Err(ViewError::NoNode),
+            EventTarget::Node(_) => {}
+            EventTarget::Stale => return Ok(EventResult { stale: true }),
+            EventTarget::Missing => return Err(ViewError::NoNode),
         }
+        let call = match (&shown.what, kind) {
+            (What::Decoration(row), EventKind::Activate) => {
+                rows::activation(&inner, window, &shown.of, row)
+            }
+            _ => None,
+        };
+        drop(inner);
+        if let Some((activate, row)) = call {
+            activate(conn_id, &row);
+            self.refresh_decoration(&shown_key(view), &row.id);
+        }
+        Ok(EventResult::default())
     }
 
     /// The views window `conn_id` has, by id: for tests and `h7 debug`.
@@ -295,21 +362,37 @@ impl Surfaces {
     }
 }
 
+/// The plugin and id a view id starts with (`<plugin>/<id>#...`).
+fn shown_key(view: &str) -> (String, String) {
+    let (plugin, rest) = view.split_once('/').unwrap_or((view, ""));
+    let id = rest.split_once('#').map_or(rest, |(id, _)| id);
+    (plugin.to_string(), id.to_string())
+}
+
 /// Shows `segment` in `window` as it renders now: mounted, patched or
 /// unmounted.
 fn show(window: &mut Window, segment: &Segment) {
     let id = window.conn.id;
     let view = segment.view_id(id);
     let tree = (segment.render)(id);
-    let surface = segment.surface();
+    let of = (segment.plugin.clone(), segment.id.clone());
+    put(window, view, of, What::Segment, segment.surface(), tree);
+}
+
+/// Puts view `view` in `window` as `tree` draws it on `surface`:
+/// mounted, patched (the tree, the surface or both) or unmounted.
+fn put(
+    window: &mut Window,
+    view: String,
+    of: (String, String),
+    what: What,
+    surface: Surface,
+    tree: Option<Node>,
+) {
+    let id = window.conn.id;
     match (window.views.get_mut(&view), tree) {
         (None, None) => {}
-        (Some(_), None) => {
-            window.views.remove(&view);
-            window
-                .conn
-                .send(h7_protocol::ServerMessage::ViewUnmount { view });
-        }
+        (Some(_), None) => drop_view(window, view),
         (None, Some(tree)) => {
             let mounted = Mounted {
                 view: view.clone(),
@@ -321,7 +404,8 @@ fn show(window: &mut Window, segment: &Segment) {
             match window.conn.mount_view(&mounted) {
                 Ok(()) => {
                     let shown = Shown {
-                        of: (segment.plugin.clone(), segment.id.clone()),
+                        of,
+                        what,
                         mounted,
                         patches: VecDeque::new(),
                     };
@@ -357,19 +441,23 @@ fn show(window: &mut Window, segment: &Segment) {
     }
 }
 
-/// Unmounts the view of segment `key` from `window`, if it has one.
-#[cfg_attr(not(test), allow(dead_code))]
-fn unmount(window: &mut Window, key: &(String, String)) {
+/// Unmounts the views `key` drew in `window` that `what` picks.
+fn unmount(window: &mut Window, key: &(String, String), what: impl Fn(&What) -> bool) {
     let gone: Vec<String> = (window.views.iter())
-        .filter(|(_, shown)| &shown.of == key)
+        .filter(|(_, shown)| &shown.of == key && what(&shown.what))
         .map(|(view, _)| view.clone())
         .collect();
     for view in gone {
-        window.views.remove(&view);
-        window
-            .conn
-            .send(h7_protocol::ServerMessage::ViewUnmount { view });
+        drop_view(window, view);
     }
+}
+
+/// Unmounts `view` from `window`.
+fn drop_view(window: &mut Window, view: String) {
+    window.views.remove(&view);
+    window
+        .conn
+        .send(h7_protocol::ServerMessage::ViewUnmount { view });
 }
 
 /// A view not sent: logged. The plugin's problem (`h7/view_too_large`)
@@ -690,22 +778,28 @@ mod tests {
         let (conn, _lines) = window(1);
         surfaces.attach(&conn);
         assert_eq!(
-            surfaces.event(1, "p/s#w1", &[0], 1),
+            surfaces.event(1, "p/s#w1", &[0], EventKind::Activate, 1),
             Ok(EventResult::default())
         );
-        assert_eq!(surfaces.event(1, "p/s#w1", &[4], 1), Err(ViewError::NoNode));
+        assert_eq!(
+            surfaces.event(1, "p/s#w1", &[4], EventKind::Activate, 1),
+            Err(ViewError::NoNode)
+        );
         // The root replaced since rev 1: an event sent at rev 1 is stale.
         *label.lock().unwrap() = Node::new("Row").child(text("b"));
         surfaces.refresh("p", "s");
         assert_eq!(
-            surfaces.event(1, "p/s#w1", &[0], 1),
+            surfaces.event(1, "p/s#w1", &[0], EventKind::Activate, 1),
             Ok(EventResult { stale: true })
         );
         assert_eq!(
-            surfaces.event(1, "p/s#w1", &[0], 2),
+            surfaces.event(1, "p/s#w1", &[0], EventKind::Activate, 2),
             Ok(EventResult::default())
         );
-        assert_eq!(surfaces.event(1, "nope", &[0], 1), Err(ViewError::NoView));
+        assert_eq!(
+            surfaces.event(1, "nope", &[0], EventKind::Activate, 1),
+            Err(ViewError::NoView)
+        );
     }
 
     #[test]

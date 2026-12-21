@@ -249,8 +249,12 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
         // The id is cut in an error, so it fits a line however long the
         // request was.
         ClientMessage::ViewEvent {
-            view, node, rev, ..
-        } => match hub.surfaces.event(conn.id, &view, &node, rev) {
+            view,
+            node,
+            event,
+            rev,
+            ..
+        } => match hub.surfaces.event(conn.id, &view, &node, event, rev) {
             Ok(result) => Ok(json!(result)),
             Err(why) => Err(view_failure(&view, why)),
         },

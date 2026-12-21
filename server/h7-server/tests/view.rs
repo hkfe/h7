@@ -1,7 +1,8 @@
 //! Protocol 8: `view.*` requests. Without the `view` capability each is
 //! refused. A view no plugin mounted is not found. The test plugin's
 //! segments (`H7_TEST_SEGMENTS`) are mounted in every window that draws
-//! segments.
+//! segments, and its decorations (`H7_TEST_DECORATIONS`) on the rows of
+//! the thread a window shows.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -236,4 +237,95 @@ async fn a_client_without_view_gets_no_segment_view() {
         .filter(|m| m["type"].as_str().is_some_and(|t| t.starts_with("view.")))
         .collect();
     assert!(views.is_empty(), "{views:?}");
+}
+
+/// Reads messages until one `done` takes; the ones before it are pushed
+/// to `seen`.
+async fn read_until(
+    client: &mut Client,
+    seen: &mut Vec<Value>,
+    done: impl Fn(&Value) -> bool,
+) -> Value {
+    loop {
+        let message = client.next().await.expect("a message");
+        if done(&message) {
+            return message;
+        }
+        seen.push(message);
+    }
+}
+
+#[tokio::test]
+async fn a_tool_rows_replace_waits_for_its_approval_and_enter_activates_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("decorations.json");
+    let text = |s: &str| json!({"t":"Text","p":{"text":s}});
+    let decorations = json!([
+        {"plugin":"test","id":"card","rows":["tool"],"tool_kinds":["create"],"place":"replace",
+         "tree":text("card"),"activated":text("opened")},
+        {"plugin":"test","id":"note","rows":["tool"],"place":"below","tree":text("note")},
+    ]);
+    std::fs::write(&path, decorations.to_string()).unwrap();
+    let server = Server::start_with(&[("H7_TEST_DECORATIONS", path.to_str().unwrap())]);
+    let chat = server.folder("chat", "approval_allow.jsonl");
+    let mut client = Client::connect(&server.endpoint).await;
+    let mut declared = declaration(&["view"]);
+    declared["view"]["surfaces"] = json!(["decoration", "row"]);
+    let hello = client.hello_v8(declared).await.unwrap();
+    let window = hello["conn"].as_u64().unwrap();
+    let opened = client
+        .request(json!({"type":"session.open","cwd":chat}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].clone();
+    client
+        .request(json!({"type":"session.send","session_id":id,"text":"create a file"}))
+        .await
+        .unwrap();
+    // The Write row: its replace goes once the approval about it comes,
+    // and the note below it stays.
+    let card = |m: &Value| {
+        m["view"]
+            .as_str()
+            .is_some_and(|v| v.starts_with(&format!("test/card#w{window}#d:")))
+    };
+    let mut seen = Vec::new();
+    let gone = read_until(&mut client, &mut seen, |m| {
+        m["type"] == "view.unmount" && card(m)
+    })
+    .await;
+    let view = gone["view"].as_str().unwrap().to_string();
+    let row = view.rsplit_once("#d:").unwrap().1.to_string();
+    let note = (seen.iter())
+        .find(|m| m["view"] == format!("test/note#w{window}#d:{row}"))
+        .expect("the note on the row");
+    assert_eq!(
+        note["surface"],
+        json!({"kind":"decoration","session_id":id,"row":row,"place":"below"})
+    );
+    let asked = (seen.iter())
+        .find(|m| m["event"]["kind"] == "approval_needed")
+        .expect("the approval before the replace went")["event"]
+        .clone();
+    assert_eq!(asked["tool_use_id"], json!(row));
+    client
+        .request(json!({"type":"session.approve","session_id":id,
+                        "request_id":asked["request_id"],"decision":"allow"}))
+        .await
+        .unwrap();
+    // Answered: the replace comes back.
+    let mounted = read_until(&mut client, &mut seen, |m| {
+        m["type"] == "view.mount" && card(m)
+    })
+    .await;
+    assert_eq!(mounted["surface"]["place"], "replace");
+    assert_eq!(mounted["tree"]["p"]["text"], "card");
+    // Enter on it in transcript mode: OnActivate runs, and it draws again.
+    let event = json!({"type":"view.event","view":view,"node":[],"event":"activate","rev":1});
+    assert_eq!(client.request(event).await.unwrap(), json!({}));
+    let patch = read_until(&mut client, &mut seen, |m| {
+        m["type"] == "view.patch" && card(m)
+    })
+    .await;
+    assert_eq!(patch["ops"][0]["node"]["p"]["text"], "opened");
 }
