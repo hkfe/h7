@@ -13,6 +13,8 @@
 //! - [`check_set`] checks the plugins of one runtime together: API,
 //!   dependencies, conflicts and cycles, and the order to load them in.
 //! - [`to_json`] is the canonical JSON form (`h7-manifest json`).
+//! - [`types_gen`] writes a plugin's generated Luau types (settings, stores,
+//!   its dependencies' exports) under `<home>/types/plugins/<name>/`.
 //!
 //! The rules are in `docs/plugins/manifest.md` and
 //! `docs/plugins/contract.md`; the shared cases in `qa/fixtures/manifest/`.
@@ -25,6 +27,7 @@ mod problem;
 pub mod services;
 mod set;
 mod settings;
+pub mod types_gen;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

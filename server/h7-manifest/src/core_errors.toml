@@ -131,3 +131,8 @@ help = "See Profile in /plugins; the plugin may need fixing."
 level = "error"
 message = "The plugin was turned off after repeated errors or overruns."
 help = "Fix it, then turn it on again in /plugins."
+
+[exports_types]
+level = "warn"
+message = "A dependency's exports have no type here: it has no src/exports.luau, or that file holds more than types."
+help = "Ask the dependency's author to add `export type Exports` in src/exports.luau, with types only."

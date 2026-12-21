@@ -1,0 +1,495 @@
+//! Per-plugin types (spec 8.1, 8.2, 12.2): what `h7 plugin check` writes
+//! under `<home>/types/plugins/<name>/` for luau-lsp and the type check.
+//!
+//! - `settings.d.luau`: `SettingValues` (each declared setting's type) and
+//!   the keys each `Settings` getter reads (`BoolSettingKey`, ...).
+//! - `stores.d.luau`: `Store_<name>`, the value type of each declared
+//!   store, for `Storage:GetStore` and `Storage:GetRecord`.
+//! - `deps.d.luau`: `Exports_<dep>` for each dependency whose folder has a
+//!   `src/exports.luau`, copied with its types renamed ([`exports_types`]).
+//!
+//! A file is written only when it declares something. The files are
+//! generated, never checked in, and never part of the plugin folder.
+
+mod exports;
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use toml::{Table, Value};
+
+use crate::doc::Doc;
+use crate::problem::{Level, Problem};
+use crate::settings::{Kind, Setting};
+
+pub use exports::exports_types;
+
+/// The generated files, by name.
+pub const FILES: [&str; 3] = ["settings.d.luau", "stores.d.luau", "deps.d.luau"];
+
+/// What the types are made from: a plugin's name, settings, stores and
+/// dependencies.
+#[derive(Debug, Clone)]
+pub struct TypesInput {
+    pub name: String,
+    /// In file order.
+    pub settings: Vec<Setting>,
+    pub stores: BTreeMap<String, StoreDecl>,
+    /// The dependencies' names (optional ones too).
+    pub dependencies: Vec<String>,
+}
+
+/// A declared store (`[storage.stores.<name>]`): the parts the types need.
+#[derive(Debug, Clone)]
+pub struct StoreDecl {
+    /// `global`, `folder` or `thread`.
+    pub scope: String,
+    pub version: u32,
+    /// One value per target.
+    pub record: bool,
+    pub schema: StoreType,
+}
+
+/// A store's value type: `"string"`, `"number"`, `"boolean"` or `"any"`,
+/// with `[]` for a list and `?` for optional, or a table of them. The same
+/// shape as schema 3's `Store::schema` (M2.1).
+#[derive(Debug, Clone, PartialEq)]
+pub enum StoreType {
+    Atom {
+        base: String,
+        list: bool,
+        optional: bool,
+    },
+    Table(BTreeMap<String, StoreType>),
+}
+
+/// One generated file.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TypeFile {
+    /// One of [`FILES`].
+    pub name: &'static str,
+    pub text: String,
+}
+
+impl TypesInput {
+    /// Reads the parts the types need from a schema-3 `plugin.toml`.
+    ///
+    /// A stand-in until the schema-3 parser (M2.1) gives a `Manifest` with
+    /// stores: it checks nothing the manifest check does, and reads only
+    /// `name`, `[settings.*]`, `[storage.stores.*]` and `[dependencies]`.
+    pub fn from_toml(text: &str, file: &str) -> Result<TypesInput, String> {
+        let doc = Doc::parse(text, file).map_err(|e| e.message)?;
+        let t = &doc.table;
+        let name = t
+            .get("name")
+            .and_then(Value::as_str)
+            .ok_or("the manifest has no name")?
+            .to_string();
+        let mut settings = Vec::new();
+        if let Some(declared) = t.get("settings").and_then(Value::as_table) {
+            let mut keys: Vec<&String> = declared.keys().collect();
+            keys.sort_by_key(|k| doc.offset(&["settings".to_string(), (*k).clone()]));
+            for key in keys {
+                let s = declared[key].as_table().ok_or("a setting is a table")?;
+                settings.push(setting(key, s)?);
+            }
+        }
+        let mut stores = BTreeMap::new();
+        let declared = t
+            .get("storage")
+            .and_then(|s| s.get("stores"))
+            .and_then(Value::as_table);
+        for (key, s) in declared.into_iter().flatten() {
+            let s = s.as_table().ok_or("a store is a table")?;
+            let schema = store_type(s.get("schema").ok_or("a store needs a schema")?)?;
+            let flag = |k: &str| s.get(k).and_then(Value::as_bool).unwrap_or(false);
+            let store = StoreDecl {
+                scope: s
+                    .get("scope")
+                    .and_then(Value::as_str)
+                    .unwrap_or("global")
+                    .to_string(),
+                version: s.get("version").and_then(Value::as_integer).unwrap_or(1) as u32,
+                record: flag("record"),
+                schema,
+            };
+            stores.insert(key.clone(), store);
+        }
+        let dependencies = t
+            .get("dependencies")
+            .and_then(Value::as_table)
+            .map(|d| d.keys().cloned().collect())
+            .unwrap_or_default();
+        Ok(TypesInput {
+            name,
+            settings,
+            stores,
+            dependencies,
+        })
+    }
+}
+
+/// A setting with the kind the types need; the rest is left blank.
+fn setting(key: &str, s: &Table) -> Result<Setting, String> {
+    Ok(Setting {
+        key: key.to_string(),
+        kind: kind(s)?,
+        default: s.get("default").cloned(),
+        optional: s.get("optional").and_then(Value::as_bool).unwrap_or(false),
+        title: s
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or(key)
+            .to_string(),
+        help: s.get("help").and_then(Value::as_str).map(str::to_string),
+        group: None,
+        advanced: false,
+        secret: false,
+        reload: false,
+        deprecated: None,
+        renamed_from: None,
+        hosts: Vec::new(),
+    })
+}
+
+fn kind(s: &Table) -> Result<Kind, String> {
+    let ty = s
+        .get("type")
+        .and_then(Value::as_str)
+        .ok_or("a setting needs a type")?;
+    Ok(match ty {
+        "bool" => Kind::Bool,
+        "int" => Kind::Int {
+            min: None,
+            max: None,
+        },
+        "float" => Kind::Float {
+            min: None,
+            max: None,
+        },
+        "string" => Kind::String {
+            pattern: None,
+            min_len: None,
+            max_len: None,
+        },
+        "enum" => Kind::Enum {
+            values: s
+                .get("values")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect(),
+            labels: Vec::new(),
+        },
+        "list" => {
+            let item = match s.get("item") {
+                Some(Value::String(ty)) => {
+                    let mut t = Table::new();
+                    t.insert("type".into(), Value::String(ty.clone()));
+                    kind(&t)?
+                }
+                Some(Value::Table(t)) => kind(t)?,
+                _ => return Err("a list needs an item type".into()),
+            };
+            Kind::List {
+                item: Box::new(item),
+                min_items: None,
+                max_items: None,
+                unique: false,
+            }
+        }
+        "path" => Kind::Path {
+            dir: false,
+            must_exist: false,
+        },
+        "model" => Kind::Model,
+        other => return Err(format!("{other:?} is not a setting type")),
+    })
+}
+
+fn store_type(v: &Value) -> Result<StoreType, String> {
+    match v {
+        Value::String(text) => {
+            let (rest, optional) = match text.strip_suffix('?') {
+                Some(rest) => (rest, true),
+                None => (text.as_str(), false),
+            };
+            let (base, list) = match rest.strip_suffix("[]") {
+                Some(base) => (base, true),
+                None => (rest, false),
+            };
+            Ok(StoreType::Atom {
+                base: base.to_string(),
+                list,
+                optional,
+            })
+        }
+        Value::Table(t) => t
+            .iter()
+            .filter(|(k, _)| !k.starts_with("x-"))
+            .map(|(k, v)| Ok((k.clone(), store_type(v)?)))
+            .collect::<Result<_, String>>()
+            .map(StoreType::Table),
+        _ => Err("a store type is text or a table".into()),
+    }
+}
+
+/// The types of `input`; `exports` gives a dependency's `src/exports.luau`
+/// text, or `None` when it has none. A dependency without one is a warning
+/// (`h7/exports_types`) and gets no type; so is one whose file is not only
+/// types.
+pub fn generate(
+    input: &TypesInput,
+    exports: &dyn Fn(&str) -> Option<String>,
+) -> (Vec<TypeFile>, Vec<Problem>) {
+    let mut files = Vec::new();
+    let mut problems = Vec::new();
+    if !input.settings.is_empty() {
+        files.push(TypeFile {
+            name: FILES[0],
+            text: settings_file(input),
+        });
+    }
+    if !input.stores.is_empty() {
+        files.push(TypeFile {
+            name: FILES[1],
+            text: stores_file(input),
+        });
+    }
+    let mut deps = String::new();
+    for dep in &input.dependencies {
+        let warn = |why: String| {
+            Problem::core(&input.name, "exports_types", why)
+                .with_level(Level::Warn)
+                .with_key(vec!["dependencies".into(), dep.clone()])
+        };
+        let Some(src) = exports(dep) else {
+            problems.push(warn(format!(
+                "{dep} has no src/exports.luau, so there is no type Exports_{}",
+                ident(dep)
+            )));
+            continue;
+        };
+        match exports_types(dep, &src) {
+            Ok(text) => {
+                let _ = write!(deps, "\n-- {dep}: src/exports.luau\n{text}");
+            }
+            Err(why) => problems.push(warn(format!("{dep}'s src/exports.luau: {why}"))),
+        }
+    }
+    if !deps.is_empty() {
+        files.push(TypeFile {
+            name: FILES[2],
+            text: format!(
+                "{}{deps}",
+                header(
+                    &input.name,
+                    "plugin.toml and its dependencies' src/exports.luau"
+                )
+            ),
+        });
+    }
+    (files, problems)
+}
+
+/// [`generate`], reading each dependency's `src/exports.luau` from the
+/// folder `find` gives for it.
+pub fn generate_with(
+    input: &TypesInput,
+    find: &dyn Fn(&str) -> Option<PathBuf>,
+) -> (Vec<TypeFile>, Vec<Problem>) {
+    generate(input, &|dep| {
+        let dir = find(dep)?;
+        std::fs::read_to_string(dir.join("src").join("exports.luau")).ok()
+    })
+}
+
+/// Reads the plugin folder `dir`, generates its types and writes them
+/// ([`write`]): the folder they are in, and the warnings.
+pub fn generate_dir(
+    home: &Path,
+    dir: &Path,
+    find: &dyn Fn(&str) -> Option<PathBuf>,
+) -> io::Result<(PathBuf, Vec<Problem>)> {
+    let file = dir.join("plugin.toml");
+    let text = std::fs::read_to_string(&file)?;
+    let input = TypesInput::from_toml(&text, &file.to_string_lossy())
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    let (files, problems) = generate_with(&input, find);
+    Ok((write(home, &input.name, &files)?, problems))
+}
+
+/// Writes `files` into `<home>/types/plugins/<plugin>/`, removing the
+/// generated files it no longer has; other files there stay. The folder.
+pub fn write(home: &Path, plugin: &str, files: &[TypeFile]) -> io::Result<PathBuf> {
+    let dir = home.join("types").join("plugins").join(plugin);
+    std::fs::create_dir_all(&dir)?;
+    for name in FILES {
+        let path = dir.join(name);
+        match files.iter().find(|f| f.name == name) {
+            Some(f) => std::fs::write(&path, &f.text)?,
+            None => match std::fs::remove_file(&path) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            },
+        }
+    }
+    Ok(dir)
+}
+
+fn header(plugin: &str, from: &str) -> String {
+    format!("--!strict\n-- Generated by `h7 plugin check` from {plugin}'s {from}. Do not edit.\n")
+}
+
+/// A plugin or store name as part of a Luau name: `-` becomes `_`.
+pub(crate) fn ident(name: &str) -> String {
+    name.replace('-', "_")
+}
+
+const KEYWORDS: &[&str] = &[
+    "and", "break", "do", "else", "elseif", "end", "false", "for", "function", "if", "in", "local",
+    "nil", "not", "or", "repeat", "return", "then", "true", "until", "while",
+];
+
+/// A table type's field: the name, or `["name"]` for a keyword.
+fn field(name: &str) -> String {
+    if KEYWORDS.contains(&name) {
+        format!("[\"{name}\"]")
+    } else {
+        name.to_string()
+    }
+}
+
+/// One line of doc comment text.
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The getter a setting is read with (as the `setting_getter` lint has it).
+fn getter(s: &Setting) -> &'static str {
+    match &s.kind {
+        Kind::Bool => "Bool",
+        Kind::Int { .. } | Kind::Float { .. } => "Number",
+        Kind::List { .. } => "List",
+        _ if s.optional => "MaybeString",
+        _ => "String",
+    }
+}
+
+/// The Luau type a setting's value reads as.
+fn kind_type(kind: &Kind) -> String {
+    match kind {
+        Kind::Bool => "boolean".into(),
+        Kind::Int { .. } | Kind::Float { .. } => "number".into(),
+        Kind::Enum { values, .. } if !values.is_empty() => values
+            .iter()
+            .map(|v| format!("{v:?}"))
+            .collect::<Vec<_>>()
+            .join(" | "),
+        // Items other than enums come as their text (Settings:List).
+        Kind::List { item, .. } => match **item {
+            Kind::Enum { .. } => format!("{{ {} }}", kind_type(item)),
+            _ => "{ string }".into(),
+        },
+        _ => "string".into(),
+    }
+}
+
+fn settings_file(input: &TypesInput) -> String {
+    let mut out = header(&input.name, "plugin.toml");
+    let _ = writeln!(
+        out,
+        "\n--- {}'s settings by key, as their getters read them.\nexport type SettingValues = {{",
+        input.name
+    );
+    for s in &input.settings {
+        let doc = match &s.help {
+            Some(help) => format!("{}: {}", one_line(&s.title), one_line(help)),
+            None => one_line(&s.title),
+        };
+        let mut ty = kind_type(&s.kind);
+        if s.optional {
+            ty = if ty.contains(" | ") {
+                format!("({ty})?")
+            } else {
+                format!("{ty}?")
+            };
+        }
+        let _ = writeln!(out, "\t--- {doc}\n\t{}: {ty},", field(&s.key));
+    }
+    out.push_str("}\n\n--- The keys each Settings getter reads (never: none).\n");
+    for g in ["Bool", "Number", "String", "MaybeString", "List"] {
+        let keys: Vec<String> = input
+            .settings
+            .iter()
+            .filter(|s| getter(s) == g)
+            .map(|s| format!("{:?}", s.key))
+            .collect();
+        let keys = if keys.is_empty() {
+            "never".into()
+        } else {
+            keys.join(" | ")
+        };
+        let _ = writeln!(out, "export type {g}SettingKey = {keys}");
+    }
+    out
+}
+
+fn stores_file(input: &TypesInput) -> String {
+    let mut out = header(&input.name, "plugin.toml");
+    for (name, store) in &input.stores {
+        let ty = format!("Store_{}", ident(name));
+        let (holds, wrapper, getter) = if store.record {
+            let per = match store.scope.as_str() {
+                "thread" => "one value per thread",
+                "folder" => "one value per folder",
+                _ => "one value",
+            };
+            (per, "Record", "GetRecord")
+        } else {
+            ("keyed values", "Store", "GetStore")
+        };
+        let _ = writeln!(
+            out,
+            "\n--- Store {name:?} ({} scope, version {}): {holds}.\n---   local {}: {wrapper}<{ty}> = Storage:{getter}({name:?})\nexport type {ty} = {}",
+            store.scope,
+            store.version,
+            ident(name),
+            store_luau(&store.schema, 0)
+        );
+    }
+    out
+}
+
+/// A store type as Luau; a table spans lines, indented by `depth` tabs.
+fn store_luau(t: &StoreType, depth: usize) -> String {
+    match t {
+        StoreType::Atom {
+            base,
+            list,
+            optional,
+        } => {
+            let mut s = base.clone();
+            if *list {
+                s = format!("{{ {s} }}");
+            }
+            if *optional {
+                s.push('?');
+            }
+            s
+        }
+        StoreType::Table(fields) => {
+            let pad = "\t".repeat(depth + 1);
+            let mut s = String::from("{\n");
+            for (k, v) in fields {
+                let _ = writeln!(s, "{pad}{}: {},", field(k), store_luau(v, depth + 1));
+            }
+            s.push_str(&"\t".repeat(depth));
+            s.push('}');
+            s
+        }
+    }
+}
