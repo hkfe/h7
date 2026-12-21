@@ -113,6 +113,12 @@ test("List: measured, the widest item and its lead", () => {
   expect(measure(list(["a", "three"], {}, { a: { depth: 2 } }))).toBe(7)
 })
 
+test("List: empty, measured with its empty text, so in a Row the text is not cut", () => {
+  const empty = n("List", { items: [], empty: "no plugins" })
+  expect(measure(empty)).toBe(2 + 10)
+  expect(draw(n("Row", {}, [empty, txt("x")]), 20)[0]).toContain("  no plugins")
+})
+
 test("List keys: up and down move the selection, skipping headings, and send select", () => {
   const tree = list(["h", "a", "b", "c"], {}, { h: { heading: true } })
   const { tree: after, events } = press(tree, ["down", "down", "down", "up"])
@@ -230,6 +236,23 @@ test("Table: a column with no min is as wide as its widest cell, at most its max
   expect(draw(t({ max: 4 }), 20)[0]).toBe("▌    git     loa…   ")
   // With the header on, the title counts too.
   expect(measure(t({ title: "Loaded state" }, { header: true }))).toBe(5 + 6 + 2 + 12 + 1)
+})
+
+test("Table: a fixed column with a min still fits its widest cell, at most its max, and is measured as drawn", () => {
+  const tree = table({ columns: [{ key: "name", min: 6 }, { key: "state", min: 6, max: 12 }], rows: [{ id: "a", cells: { name: "a", state: "loaded-long" } }] })
+  const w = measure(tree)
+  expect(w).toBe(5 + 6 + 2 + 11 + 1)
+  expect(draw(tree, w)[0]).toContain("loaded-long")
+  const capped = table({ columns: [{ key: "name", min: 6 }, { key: "state", min: 6, max: 8 }], rows: [{ id: "a", cells: { name: "a", state: "loaded-long" } }] })
+  expect(measure(capped)).toBe(5 + 6 + 2 + 8 + 1)
+  expect(draw(capped, measure(capped))[0]).toContain("loaded-…")
+})
+
+test("Table: empty, measured with its empty text when that is wider than its columns", () => {
+  const empty = table({ rows: [], empty: "no plugins installed here yet, try Browse" })
+  expect(measure(empty)).toBe(2 + 41)
+  expect(draw(n("Row", {}, [empty, txt("x")]), 60)[0]).toContain("try Browse")
+  expect(measure(table({ rows: [], empty: "none" }))).toBe(5 + 12 + 2 + 7 + 2 + 3 + 1)
 })
 
 test("Table: a flex column with no min does not make others drop while they fit", () => {

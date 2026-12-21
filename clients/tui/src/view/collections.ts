@@ -152,6 +152,12 @@ function emptyRows(p: Props, w: number, h: number | undefined, max: number, env:
   return column(rows, w, h, env)
 }
 
+/** The columns the `empty` text wants, as `emptyRows` draws it. */
+function emptyWidth(p: Props): number {
+  const text = str(p.empty)
+  return text ? 2 + width(oneRow(text)) : 0
+}
+
 /** A `↑ N more` or `↓ N more` row. */
 function moreRow(arrow: string, n: number, w: number, env: Env): Drawn {
   return lineRow(cutSpans([span(`${" ".repeat(LEAD)}${arrow} ${n} more`, env.mono ? undefined : T3)], w), w)
@@ -283,8 +289,8 @@ function cellWidthOf(env: Env): CellWidth {
 }
 
 /**
- * A Table's columns. A fixed column with no `min` has its widest cell (and
- * its title, with the header on), at most its `max`; a flex one with no
+ * A Table's columns. A fixed column has its widest cell (and its title,
+ * with the header on), at most its `max`, and at least its `min`; a flex one with no
  * `min` has its title with the header on, else 1. A flex column's `min` is
  * at most half its `max`, so at its `max` it is never short of room.
  */
@@ -304,7 +310,9 @@ function columnsOf(p: Props, rows: TableRow[], cellWidth: CellWidth): Col[] {
     const widest = () => Math.max(1, p.header === true && title ? width(title) : 0, ...rows.map((r) => wantOf(r, key, k, cellWidth)))
     const flex = x.flex === true
     const given = cells(x.min) ?? (flex ? Math.max(1, p.header === true && title ? width(title) : 0) : undefined)
-    let min = given ?? Math.min(1000, most ?? Number.POSITIVE_INFINITY, widest())
+    const fits = () => Math.min(1000, most ?? Number.POSITIVE_INFINITY, widest())
+    // A fixed column is drawn exactly `min` wide, so it is at least what fits.
+    let min = given === undefined ? fits() : flex ? given : Math.max(given, fits())
     if (flex && most !== undefined) min = Math.max(1, Math.min(min, Math.floor(most / 2)))
     const col: Col = { key, min }
     if (title !== undefined) col.title = title
@@ -438,7 +446,8 @@ function measureTable(p: Props, env: Env): number {
     const least = col.flex ? 2 * col.min : col.min
     return Math.max(least, Math.min(col.max ?? Number.POSITIVE_INFINITY, want))
   })
-  return TABLE_LEAD + 2 + 1 + widths.reduce((a, b) => a + b, 0) + GAP * Math.max(0, cols.length - 1)
+  const drawn = TABLE_LEAD + 2 + 1 + widths.reduce((a, b) => a + b, 0) + GAP * Math.max(0, cols.length - 1)
+  return rows.length === 0 ? Math.max(drawn, emptyWidth(p)) : drawn
 }
 
 // Tabs
@@ -506,8 +515,11 @@ export function drawCollection(t: string, p: Props, w: number, h: number | undef
 /** The columns collection `t` wants when it has at most `rows` rows. */
 export function measureCollection(t: string, p: Props, rows: number, env: Env): number {
   switch (t) {
-    case "List":
-      return Math.max(0, ...itemsOf(p.items).map((i) => LEAD + 2 * i.depth + env.natural(i.index, 1)))
+    case "List": {
+      const items = itemsOf(p.items)
+      if (items.length === 0) return emptyWidth(p)
+      return Math.max(0, ...items.map((i) => LEAD + 2 * i.depth + env.natural(i.index, 1)))
+    }
     case "Tree":
       return Math.max(0, ...itemsOf(p.items).map((i) => LEAD + 2 * i.depth + 2 + env.natural(i.index, 1)))
     case "Table":
