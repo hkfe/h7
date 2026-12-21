@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Builds h7-server (release) and the TUI, and puts both executables in
 # dist/: h7 and h7-server (h7.exe and h7-server.exe on Windows), with the
-# plugin install handler next to them in dist/h7pkg/ and the updater
-# (h7 update) in dist/h7up/.
+# plugin install handler next to them in dist/h7pkg/, the updater
+# (h7 update) in dist/h7up/ and the web client (h7 web) in dist/web/.
 #
 #   scripts/build
 #
@@ -64,6 +64,13 @@ cargo "$cargo_build" --locked --release -p h7-server --target "$server_target" -
     node_modules/.bin/bun run build
 )
 
+# The web client: its gateway (web/gateway.js) and the app (web/app/).
+(
+    cd clients/web
+    npm ci --include=dev --no-audit --no-fund
+    npm run build
+)
+
 dist="${H7_DIST:-dist}"
 mkdir -p "$dist"
 rm -f "$dist/h7-server$exe" "$dist/h7$exe"
@@ -74,4 +81,6 @@ for tool in h7pkg h7up; do
     mkdir -p "$dist/$tool"
     cp tools/$tool/*.py "$dist/$tool/"
 done
-echo "built $dist/h7$exe, $dist/h7-server$exe, $dist/h7pkg and $dist/h7up"
+rm -rf "${dist:?}/web"
+cp -R clients/web/dist "$dist/web"
+echo "built $dist/h7$exe, $dist/h7-server$exe, $dist/h7pkg, $dist/h7up and $dist/web"

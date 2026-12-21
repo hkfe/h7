@@ -65,10 +65,12 @@ GROUPS = {
     "rust": RUST_INPUTS + ["plugin-registry/*", "tools/h7pkg/*", "clients/tui/src/protocol.ts", "qa/fixtures/*"],
     # The TUI, and the protocol it is generated from (ts-rs).
     # The snapshot corpus: the TUI's `.snap` writer must read and write it.
-    "tui": ["clients/tui/*", "protocol/rust/*", "tui/*", "devtools/h7-snap/tests/corpus/*"],
-    # The web client (typecheck, tests, build), and the TUI files its tests
-    # keep it equal to: the generated protocol.ts and the ember palette.
-    "web": ["clients/web/*", "clients/tui/src/protocol.ts", "clients/tui/src/ui/theme.ts"],
+    # protocol/ts: the pipe code the TUI and `h7 web` share.
+    "tui": ["clients/tui/*", "protocol/rust/*", "protocol/ts/*", "tui/*", "devtools/h7-snap/tests/corpus/*"],
+    # The web client (typecheck, tests, build), the TUI files its tests
+    # keep it equal to (the generated protocol.ts and the ember palette),
+    # and the pipe code its gateway shares with the TUI.
+    "web": ["clients/web/*", "clients/tui/src/protocol.ts", "clients/tui/src/ui/theme.ts", "protocol/ts/*"],
     # The TUI against the real server: any server or TUI code. The server is
     # every crate (they are all its dependencies or fake-claude), and it
     # seeds the default plugins.
@@ -128,6 +130,10 @@ GROUPS = {
         "clients/tui/package.json",
         "clients/tui/package-lock.json",
         "clients/tui/scripts/*",
+        # The web client ships in the archives (web/): its packages and its gateway's bundle.
+        "clients/web/package.json",
+        "clients/web/package-lock.json",
+        "clients/web/gateway/vite.config.ts",
         ".github/workflows/build.yml",
         # Packed into the server-only archives.
         "packaging/systemd/h7-server.service",

@@ -45,9 +45,14 @@ class PlanTest(unittest.TestCase):
 
     def test_web_client(self):
         self.assertEqual(runs(["clients/web/src/shell/App.tsx"]), {"web"})
-        self.assertEqual(runs(["clients/web/package-lock.json"]), {"web"})
+        # Its packages are also a build input: the archives ship web/.
+        self.assertEqual(runs(["clients/web/package-lock.json"]), {"web", "build"})
+        self.assertEqual(runs(["clients/web/gateway/bridge.ts"]), {"web"})
         # Its tests compare these with its own copies.
         self.assertEqual(runs(["clients/tui/src/ui/theme.ts"]), {"tui", "e2e", "snap", "web"})
+
+    def test_shared_pipe_code_runs_both_clients(self):
+        self.assertEqual(runs(["protocol/ts/address.ts"]), {"rust", "e2e", "qa", "snap", "tui", "web"})
 
     def test_plugin_registry(self):
         self.assertEqual(runs(["plugin-registry/motion/init.luau"]), {"rust", "e2e", "qa", "snap", "index", "luau"})
