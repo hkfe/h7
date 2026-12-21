@@ -10,10 +10,12 @@
 
 pub mod api;
 pub mod log;
+pub mod sessions;
 pub mod settings;
 pub mod storage;
 pub mod tasks;
 pub mod value;
+pub mod windows;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};

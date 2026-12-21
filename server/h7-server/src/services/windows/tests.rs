@@ -1,0 +1,288 @@
+#![allow(clippy::unwrap_used)]
+
+use super::*;
+use crate::services::FakeClock;
+use crate::services::sessions::tests::{FakePort as FakeSessions, snap};
+
+#[derive(Default)]
+struct FakePort {
+    list: Mutex<Vec<WindowSnap>>,
+    calls: Mutex<Vec<String>>,
+}
+
+impl FakePort {
+    fn set(&self, list: Vec<WindowSnap>) {
+        *self.list.lock().unwrap() = list;
+    }
+
+    fn call(&self, what: String) -> Result<(), String> {
+        self.calls.lock().unwrap().push(what);
+        Ok(())
+    }
+
+    fn calls(&self) -> Vec<String> {
+        self.calls.lock().unwrap().clone()
+    }
+}
+
+impl WindowPort for FakePort {
+    fn list(&self) -> Vec<WindowSnap> {
+        self.list.lock().unwrap().clone()
+    }
+
+    fn open_session(&self, window: u64, session: &str) -> Result<(), String> {
+        self.call(format!("{window} open {session}"))
+    }
+
+    fn open_agent(
+        &self,
+        window: u64,
+        session: &str,
+        agent: &str,
+        back: Option<&str>,
+    ) -> Result<(), String> {
+        self.call(format!("{window} agent {session} {agent} {back:?}"))
+    }
+
+    fn compose(&self, window: u64, text: &str) -> Result<(), String> {
+        self.call(format!("{window} compose {text}"))
+    }
+
+    fn new_chat(&self, window: u64, cwd: Option<&str>) -> Result<(), String> {
+        self.call(format!("{window} new {cwd:?}"))
+    }
+
+    fn resume(&self, window: u64) -> Result<(), String> {
+        self.call(format!("{window} resume"))
+    }
+}
+
+fn win(id: u64, session: Option<&str>, last_input_ms: u64) -> WindowSnap {
+    WindowSnap {
+        id,
+        client: ClientInfo {
+            kind: "tui".into(),
+            name: "h7".into(),
+            version: "0.5.0".into(),
+            host: Some("wezterm".into()),
+        },
+        columns: 120,
+        rows: 40,
+        session: session.map(str::to_string),
+        focused: true,
+        last_input_ms,
+    }
+}
+
+struct Kit {
+    port: Arc<FakePort>,
+    sessions_port: Arc<FakeSessions>,
+    sessions: SessionsService,
+    clock: FakeClock,
+    svc: WindowsService,
+    lua: Lua,
+    grant: Grant,
+}
+
+fn kit(grant: Grant) -> Kit {
+    let port = Arc::new(FakePort::default());
+    let sessions_port = Arc::new(FakeSessions::default());
+    let clock = FakeClock::at(10_000);
+    let sessions = SessionsService::new(sessions_port.clone(), Arc::new(clock.clone()));
+    let svc = WindowsService::new(port.clone(), Arc::new(clock.clone()), sessions.clone());
+    let lua = Lua::new();
+    Kit {
+        port,
+        sessions_port,
+        sessions,
+        clock,
+        svc,
+        lua,
+        grant,
+    }
+}
+
+impl Kit {
+    fn expose(&self) {
+        let t = self.lua.create_table().unwrap();
+        t.set("All", self.svc.all(&self.lua, &self.grant).unwrap())
+            .unwrap();
+        let focused = self.svc.focused(&self.lua, &self.grant).unwrap();
+        t.set("Focused", focused).unwrap();
+        for name in ["Opened", "Closed"] {
+            let signal = self.svc.signal(&self.lua, &self.grant, name.into());
+            t.set(name, signal.unwrap()).unwrap();
+        }
+        let (svc, grant) = (self.svc.clone(), self.grant.clone());
+        let get = (self.lua)
+            .create_function(move |lua, (_t, id): (Value, f64)| svc.get(lua, &grant, id))
+            .unwrap();
+        t.set("Get", get).unwrap();
+        let (svc, grant) = (self.svc.clone(), self.grant.clone());
+        let showing = (self.lua)
+            .create_function(move |lua, (_t, s): (Value, Value)| svc.showing(lua, &grant, s))
+            .unwrap();
+        t.set("Showing", showing).unwrap();
+        self.lua.globals().set("Windows", t).unwrap();
+        let (sessions, grant) = (self.sessions.clone(), self.grant.clone());
+        let get = (self.lua)
+            .create_function(move |lua, id: String| sessions.handle(lua, &grant, &id))
+            .unwrap();
+        self.lua.globals().set("session", get).unwrap();
+    }
+
+    fn run(&self, code: &str) {
+        self.lua.load(code).exec().unwrap();
+    }
+
+    fn eval<T: mlua::FromLua>(&self, code: &str) -> T {
+        self.lua.load(code).eval().unwrap()
+    }
+
+    fn pump(&self) {
+        let errors = self.svc.pump(&self.lua, &self.grant);
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+}
+
+#[test]
+fn windows_open_and_close_with_their_signals_and_ids_are_never_reused() {
+    let k = kit(Grant::new("demo"));
+    k.expose();
+    k.run(
+        "seen = {}
+         Windows.Opened:Connect(function(w) table.insert(seen, 'open ' .. w.Id) end)
+         Windows.Closed:Connect(function(w) table.insert(seen, 'close ' .. w.Id .. ' ' .. tostring(w.Open:Get())) end)",
+    );
+    k.port.set(vec![win(1, None, 0), win(2, None, 0)]);
+    k.svc.refresh();
+    assert_eq!(k.eval::<i64>("return #seen"), 0);
+    k.pump();
+    k.run("w1 = Windows:Get(1)");
+    assert!(k.eval::<bool>("return w1 == Windows:Get(1) and w1.Open:Get()"));
+    assert_eq!(k.eval::<String>("return w1.Client.Host"), "wezterm");
+    assert_eq!(k.eval::<i64>("return w1.Size:Get().Columns"), 120);
+
+    k.port.set(vec![win(2, None, 0)]);
+    k.svc.refresh();
+    k.pump();
+    // Id 1 coming back is ignored: the old handle stays closed.
+    k.port.set(vec![win(1, None, 0), win(2, None, 0)]);
+    k.svc.refresh();
+    k.pump();
+    let seen: Vec<String> = k.eval("return seen");
+    assert_eq!(seen, ["open 1", "open 2", "close 1 false"]);
+    assert!(k.eval::<bool>("return Windows:Get(1) == nil and not w1.Open:Get()"));
+    assert_eq!(k.eval::<i64>("return #Windows.All:Get()"), 1);
+}
+
+#[test]
+fn focused_is_the_window_with_the_latest_input_and_idle_counts_from_it() {
+    let k = kit(Grant::new("demo"));
+    k.expose();
+    k.port.set(vec![win(1, None, 0), win(2, None, 0)]);
+    k.svc.refresh();
+    assert!(k.eval::<bool>("return Windows.Focused:Get() == nil"));
+    k.port.set(vec![win(1, None, 9_000), win(2, None, 9_500)]);
+    k.svc.refresh();
+    assert_eq!(k.eval::<i64>("return Windows.Focused:Get().Id"), 2);
+    k.clock.advance(1_000);
+    assert_eq!(k.eval::<i64>("return Windows:Get(2).IdleMs:Get()"), 1_500);
+    let mut blurred = win(1, None, 9_000);
+    blurred.focused = false;
+    k.port.set(vec![blurred, win(2, None, 9_500)]);
+    k.svc.refresh();
+    assert!(!k.eval::<bool>("return Windows:Get(1).Focused:Get()"));
+}
+
+#[test]
+fn a_windows_session_needs_the_sessions_read_scope() {
+    let k = kit(Grant::new("demo").with("Sessions", &["read"]));
+    k.sessions_port.set(vec![snap("s1", 1)]);
+    k.sessions.refresh();
+    k.port.set(vec![
+        win(1, Some("s1"), 0),
+        win(2, None, 0),
+        win(3, Some("s1"), 0),
+    ]);
+    k.svc.refresh();
+    k.expose();
+    assert!(k.eval::<bool>("return Windows:Get(1).Session:Get() == session('s1')"));
+    assert!(k.eval::<bool>("return Windows:Get(2).Session:Get() == nil"));
+    let showing: Vec<i64> =
+        k.eval("local o = {} for _, w in Windows:Showing(session('s1')) do table.insert(o, w.Id) end return o");
+    assert_eq!(showing, [1, 3]);
+
+    let k = kit(Grant::new("demo"));
+    k.sessions_port.set(vec![snap("s1", 1)]);
+    k.sessions.refresh();
+    k.port.set(vec![win(1, Some("s1"), 0)]);
+    k.svc.refresh();
+    k.expose();
+    assert!(k.eval::<bool>("return Windows:Get(1).Session:Get() == nil"));
+}
+
+#[test]
+fn drive_methods_need_drive_and_do_nothing_on_a_closed_window() {
+    let k = kit(Grant::new("demo").with("Sessions", &["read"]));
+    k.sessions_port.set(vec![snap("s1", 1)]);
+    k.sessions.refresh();
+    k.port.set(vec![win(1, None, 0)]);
+    k.svc.refresh();
+    k.expose();
+    let err = k
+        .lua
+        .load("Windows:Get(1):Compose('x')")
+        .exec()
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("needs the drive scope of Windows"),
+        "{err}"
+    );
+
+    let k = kit(Grant::new("demo")
+        .with("Sessions", &["read"])
+        .with(SERVICE, &["drive"]));
+    k.sessions_port.set(vec![snap("s1", 1)]);
+    k.sessions.refresh();
+    k.port.set(vec![win(1, None, 0)]);
+    k.svc.refresh();
+    k.expose();
+    k.run(
+        "w = Windows:Get(1)
+         w:OpenSession(session('s1'))
+         w:OpenAgent(session('s1'), 'a7', { Back = 'agents.open' })
+         w:Compose('draft')
+         w:NewChat('/work/b')
+         w:NewChat()
+         w:Resume()",
+    );
+    let err = k.lua.load("w:OpenSession('s1')").exec().unwrap_err();
+    assert!(err.to_string().contains("expects a Session"), "{err}");
+    k.port.set(Vec::new());
+    k.svc.refresh();
+    k.run("w:Compose('after close')");
+    assert_eq!(
+        k.port.calls(),
+        [
+            "1 open s1",
+            "1 agent s1 a7 Some(\"agents.open\")",
+            "1 compose draft",
+            "1 new Some(\"/work/b\")",
+            "1 new None",
+            "1 resume",
+        ]
+    );
+}
+
+#[test]
+fn an_unloaded_plugin_gets_no_more_signals() {
+    let k = kit(Grant::new("demo"));
+    k.expose();
+    k.run("n = 0 Windows.Opened:Connect(function() n += 1 end)");
+    k.svc.unload("demo");
+    k.port.set(vec![win(1, None, 0)]);
+    k.svc.refresh();
+    k.pump();
+    assert_eq!(k.eval::<i64>("return n"), 0);
+}

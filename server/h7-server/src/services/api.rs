@@ -1,28 +1,86 @@
 //! Stand-in for the parts of h7-api (M1.4) these hosts use: `Grant`, the
-//! Json types and the `TasksHost`, `LogHost`, `SettingsHost` and
-//! `StorageHost` traits, with the same names and signatures as apigen
-//! writes them. Delete this file when h7-api lands, and import from
-//! `h7_api` instead. `Store` and `StoreType` stand in for manifest
-//! schema 3's (M2.1): import those from `h7_manifest` then.
+//! Json types and the `TasksHost`, `LogHost`, `SettingsHost`,
+//! `StorageHost`, `SessionsHost` and `WindowsHost` traits, with the same
+//! names and signatures as apigen writes them. Delete this file when
+//! h7-api lands, and import from `h7_api` instead. `Store` and
+//! `StoreType` stand in for manifest schema 3's (M2.1): import those from
+//! `h7_manifest` then.
 
-/// The calling plugin's grant. Only its name matters to Tasks and Log,
-/// which have no scopes.
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The calling plugin's grant: its name, and the scopes it holds of each
+/// service it declares (h7-api's `Grant`, same methods).
 #[derive(Debug, Clone)]
 pub struct Grant {
     plugin: String,
+    services: BTreeMap<String, BTreeSet<String>>,
 }
 
+/// What a named scope implies, from each `service.toml` (h7-api reads the
+/// registry instead).
+const IMPLIES: &[(&str, &str, &[&str])] = &[
+    ("Sessions", "drive", &["read"]),
+    ("Sessions", "bypass", &["drive"]),
+];
+
 impl Grant {
+    /// A plugin that declares nothing yet.
     pub fn new(plugin: impl Into<String>) -> Self {
         Self {
             plugin: plugin.into(),
+            services: BTreeMap::new(),
         }
     }
 
     pub fn plugin(&self) -> &str {
         &self.plugin
     }
+
+    /// Adds a declared service (by name: `Sessions`) with its scopes and
+    /// what they imply.
+    pub fn declare(&mut self, service: &str, scopes: &[&str]) {
+        let granted = self.services.entry(service.to_string()).or_default();
+        let mut todo: Vec<&str> = scopes.to_vec();
+        while let Some(scope) = todo.pop() {
+            if granted.insert(scope.to_string()) {
+                for (svc, name, implied) in IMPLIES {
+                    if *svc == service && *name == scope {
+                        todo.extend(implied.iter());
+                    }
+                }
+            }
+        }
+    }
+
+    /// [`Grant::declare`], for building a grant in one expression.
+    pub fn with(mut self, service: &str, scopes: &[&str]) -> Self {
+        self.declare(service, scopes);
+        self
+    }
+
+    /// Whether the plugin holds the scope, declared or implied.
+    pub fn has(&self, service: &str, scope: &str) -> bool {
+        (self.services.get(service)).is_some_and(|s| s.contains(scope))
+    }
+
+    /// What a scoped method checks before it does anything:
+    /// `h7/scope_denied`, naming the scope.
+    pub fn require(&self, service: &str, scope: &str) -> mlua::Result<()> {
+        if self.has(service, scope) {
+            return Ok(());
+        }
+        Err(thrown(
+            SCOPE_DENIED,
+            format!(
+                "{} needs the {scope} scope of {service}: add it to [services] {} in plugin.toml",
+                self.plugin,
+                service.to_lowercase()
+            ),
+        ))
+    }
 }
+
+pub const SCOPE_DENIED: &str = "h7/scope_denied";
 
 /// A Luau `JsonObject`.
 #[derive(Debug, Clone, PartialEq)]
@@ -250,4 +308,45 @@ pub enum StoreType {
         optional: bool,
     },
     Table(std::collections::BTreeMap<String, StoreType>),
+}
+
+/// What H7 does for `h7:GetService("Sessions")`. The `Session` handles
+/// it returns carry their own methods.
+pub trait SessionsHost: Send + Sync {
+    /// Every thread the server holds, dormant ones included.
+    fn all(&self, lua: &mlua::Lua, grant: &Grant) -> mlua::Result<mlua::Value>;
+
+    fn get(&self, lua: &mlua::Lua, grant: &Grant, id: String) -> mlua::Result<mlua::Value>;
+
+    /// The thread whose chat id (or earlier alias) is chatId.
+    fn by_chat(&self, lua: &mlua::Lua, grant: &Grant, chat_id: String)
+    -> mlua::Result<mlua::Value>;
+
+    /// One of the service's signals, by name (`Opened`, `TurnEnded`...).
+    /// apigen does not bind signals yet, so the stand-in reads them
+    /// through a method.
+    fn signal(&self, lua: &mlua::Lua, grant: &Grant, name: String) -> mlua::Result<mlua::Value>;
+}
+
+/// What H7 does for `h7:GetService("Windows")`. The `Window` handles it
+/// returns carry their own methods.
+pub trait WindowsHost: Send + Sync {
+    /// Every open window.
+    fn all(&self, lua: &mlua::Lua, grant: &Grant) -> mlua::Result<mlua::Value>;
+
+    /// The window that last had a key or click, if any.
+    fn focused(&self, lua: &mlua::Lua, grant: &Grant) -> mlua::Result<mlua::Value>;
+
+    fn get(&self, lua: &mlua::Lua, grant: &Grant, id: f64) -> mlua::Result<mlua::Value>;
+
+    /// Windows showing the thread.
+    fn showing(
+        &self,
+        lua: &mlua::Lua,
+        grant: &Grant,
+        session: mlua::Value,
+    ) -> mlua::Result<mlua::Value>;
+
+    /// `Opened` or `Closed`, as [`SessionsHost::signal`].
+    fn signal(&self, lua: &mlua::Lua, grant: &Grant, name: String) -> mlua::Result<mlua::Value>;
 }
