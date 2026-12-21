@@ -244,7 +244,10 @@ impl Backends {
             return (backend, None);
         }
         let table = format!("[backends.{id}]");
-        let why = match errors.iter().find(|e| e.starts_with(&format!("{table}:"))) {
+        // Its own table, or the whole [backends], cannot be used.
+        let broken =
+            |e: &&String| e.starts_with(&format!("{table}:")) || e.starts_with("backends ");
+        let why = match errors.iter().find(broken) {
             Some(error) => format!("default_backend {id:?} cannot be used: {error}"),
             None if self.by_id.contains_key(id) => {
                 format!("default_backend {id:?} is not enabled: set enabled = true under {table}")
@@ -461,6 +464,10 @@ mod tests {
             ),
             ("default_backend = 3\n", "must be a string"),
             ("default_backend = ['codex']\n", "must be a string"),
+            (
+                "default_backend = 'codex'\nbackends = 1\n",
+                "cannot be used: backends must be a table",
+            ),
         ] {
             let resolved = resolve(text);
             assert_eq!(resolved.default.id(), "claude", "{text}");
