@@ -99,6 +99,28 @@ export interface Label {
   style?: Style
 }
 
+/** What an item is, then `#` and what changes in it as more of it comes. */
+function markOf(item: Item): string {
+  switch (item.kind) {
+    case "user":
+    case "assistant":
+    case "notice":
+      return `${item.kind}#${item.text.length}`
+    // One that finished adds its row.
+    case "thinking":
+      return `${item.kind}#${item.text.length}:${item.done ? 1 : 0}`
+    // Its output while it runs; once done, its result only: a replay from
+    // the stored log has no output events, and is no new row.
+    case "tool":
+      return `tool:${item.tool.id}#${item.tool.result ? "done" : (item.tool.outputs ?? 0)}`
+    default:
+      return `${item.kind}#`
+  }
+}
+
+/** What an item is, from its mark (see `markOf`). */
+export const markKind = (mark: string) => mark.slice(0, mark.lastIndexOf("#"))
+
 /** A block: one item, or a batch of tools. */
 type Block = { kind: "item"; index: number } | { kind: "batch"; first: number; last: number; closed: boolean }
 
@@ -107,16 +129,19 @@ export class Transcript {
   /** Short labels scripts gave thoughts, by the thought's id, with their style (a fade in, say). */
   labels = new Map<string, Label>()
   private cache = new Map<Item, { key: string; lines: Line[] }>()
-  /** Counts what came: events, notices, records. Unfolding or a resize does not count. */
+  /** Counts what came: the chat's events, notices, records. Unfolding, a resize or a status does not count. */
   changes = 0
+  /** Items the window added (notices, help, records), not the server's: a replay of the chat lacks them. */
+  private own = new WeakSet<Item>()
 
   /** `cwd`: the folder paths are shown relative to. */
   constructor(public cwd = "") {}
 
   /** Applies a server event; `now` when it comes live, to time tools and thoughts. */
   apply(event: Event, now?: number) {
-    this.changes++
-    const last = this.items[this.items.length - 1]
+    // The server's last item: a notice of the window's own after a reply
+    // still streaming does not cut it in two.
+    const last = this.lastServer()
     switch (event.kind) {
       case "user":
         this.settle(now)
@@ -144,7 +169,7 @@ export class Transcript {
         break
       case "text": {
         this.finishThinking(now)
-        const current = this.items[this.items.length - 1]
+        const current = this.lastServer()
         if (current?.kind === "assistant" && !current.done) {
           current.text = event.text
           current.done = true
@@ -159,7 +184,10 @@ export class Transcript {
         break
       case "tool_output": {
         const tool = this.tool(event.id)
-        if (tool) tool.live = [...(tool.live ?? []), ...event.text.replace(/\r/g, "").replace(/\n$/, "").split("\n")].slice(-20)
+        if (tool) {
+          tool.live = [...(tool.live ?? []), ...event.text.replace(/\r/g, "").replace(/\n$/, "").split("\n")].slice(-20)
+          tool.outputs = (tool.outputs ?? 0) + 1
+        }
         break
       }
       case "tool_result": {
@@ -183,8 +211,16 @@ export class Transcript {
         this.items.push({ kind: "notice", text: event.reason, level: "info" })
         break
       default:
-        break
+        // Nothing of the chat changed (a status, usage).
+        return
     }
+    this.changes++
+  }
+
+  /** The server's last item: the window's own notices after it are not part of the chat's flow. */
+  lastServer(): Item | undefined {
+    for (let i = this.items.length - 1; i >= 0; i--) if (!this.own.has(this.items[i]!)) return this.items[i]
+    return undefined
   }
 
   private tool(id: string): Tool | undefined {
@@ -203,18 +239,91 @@ export class Transcript {
 
   notice(text: string, level: "info" | "warn" | "error" = "info") {
     this.changes++
-    this.items.push({ kind: "notice", text, level })
+    this.ownPush({ kind: "notice", text, level })
   }
 
   info(lines: Line[]) {
     this.changes++
-    this.items.push({ kind: "info", lines })
+    this.ownPush({ kind: "info", lines })
   }
 
   /** A record of what the user answered subagent `n`. */
   record(item: Omit<Extract<Item, { kind: "record" }>, "kind">) {
     this.changes++
-    this.items.push({ kind: "record", ...item })
+    this.ownPush({ kind: "record", ...item })
+  }
+
+  private ownPush(item: Item) {
+    this.own.add(item)
+    this.items.push(item)
+  }
+
+  /** The window's own items, each with how many of the server's come before it (see `putOwn`). */
+  ownItems(): { after: number; item: Item }[] {
+    const out: { after: number; item: Item }[] = []
+    let server = 0
+    for (const item of this.items) {
+      if (this.own.has(item)) out.push({ after: server, item })
+      else server++
+    }
+    return out
+  }
+
+  /**
+   * Puts back what `ownItems` took from this chat shown before: each after
+   * as many of the server's items as it followed, so the items and rows
+   * before a spot are the same as they were. `was`: the server's items'
+   * marks then (see `marks`): one the replay lacks (the server keeps no
+   * thought cut off short) is not counted, so what came after it stays after.
+   */
+  putOwn(kept: { after: number; item: Item }[], was?: string[]) {
+    if (kept.length === 0) return
+    if (was) {
+      const now = this.marks()
+      // How many of the first `n` items then are still there.
+      const still = [0]
+      let j = 0
+      for (const mark of was) {
+        const there = j < now.length && markKind(now[j]!) === markKind(mark)
+        if (there) j++
+        still.push(still.at(-1)! + (there ? 1 : 0))
+      }
+      kept = kept.map(({ after, item }) => ({ after: after < still.length ? still[after]! : after - was.length + still.at(-1)!, item }))
+    }
+    const out: Item[] = []
+    let server = 0
+    let k = 0
+    for (const item of this.items) {
+      while (k < kept.length && kept[k]!.after <= server) out.push(this.kept(kept[k++]!.item))
+      out.push(item)
+      if (!this.own.has(item)) server++
+    }
+    while (k < kept.length) out.push(this.kept(kept[k++]!.item))
+    this.items = out
+  }
+
+  private kept(item: Item): Item {
+    this.own.add(item)
+    return item
+  }
+
+  /**
+   * A mark of each of the server's items: one that differs later means
+   * messages came (a new item, a reply that went on streaming, output of
+   * any tool running), or one that is not there now went.
+   */
+  marks(): string[] {
+    return this.items.filter((item) => !this.own.has(item)).map(markOf)
+  }
+
+  /** Where the server's `n`th item is among all items (the window's own too). */
+  serverAt(n: number): number {
+    let server = 0
+    for (let i = 0; i < this.items.length; i++) {
+      if (this.own.has(this.items[i]!)) continue
+      if (server++ === n) return i
+    }
+    return this.items.length
   }
 
   /** Marks everything finished: streaming text, and tools that will get no result. */
@@ -224,7 +333,7 @@ export class Transcript {
   }
 
   private finishThinking(now?: number) {
-    const last = this.items[this.items.length - 1]
+    const last = this.lastServer()
     if (last?.kind === "thinking" && !last.done) {
       last.done = true
       if (last.ms === undefined && last.started !== undefined && now !== undefined) last.ms = now - last.started
@@ -233,7 +342,7 @@ export class Transcript {
 
   private settle(now?: number) {
     this.finishThinking(now)
-    const last = this.items[this.items.length - 1]
+    const last = this.lastServer()
     if (last?.kind === "assistant") last.done = true
   }
 
@@ -385,9 +494,11 @@ export function itemLines(
     case "notice": {
       const error = item.level === "error" || item.text.startsWith("error") || item.text.startsWith("could not")
       const warn = item.level === "warn"
-      if (!error && !warn) return wrap([span(item.text, T3)], columns)
+      // Each of its lines on rows of its own (a draft it shows has several).
+      const lines = item.text.split(/\r\n?|\n/)
+      if (!error && !warn) return lines.flatMap((text) => (text ? wrap([span(text, T3)], columns) : [[]]))
       const mark = error ? span("× ", { fg: "err" }) : span("! ", { fg: "accent" })
-      return wrapHanging([mark, span(item.text, T1)], columns)
+      return lines.flatMap((text, i) => (i === 0 ? wrapHanging([mark, span(text, T1)], columns) : wrapHanging([span("  "), span(text, T1)], columns)))
     }
     case "info":
       return item.lines.flatMap((line) => wrapHanging(line, columns))

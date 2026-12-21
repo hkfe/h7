@@ -244,7 +244,7 @@ function chatRows(app: App, w: number, height: number, now: number): { chat: Lin
   // A row to spare under the last line, so it never touches the input.
   const lines: Line[] = [[], ...all.lines, []]
   const owners: (number | undefined)[] = [undefined, ...all.owners, undefined]
-  const top = app.scroll.window(lines.length, height, app.transcript.changes)
+  const top = app.scroll.window(lines.length, height, app.transcript.changes, w)
   const chat: Line[] = []
   const shown: (number | undefined)[] = []
   for (let i = 0; i < height; i++) {

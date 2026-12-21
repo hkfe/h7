@@ -366,6 +366,10 @@ test("streamed text comes out at an even pace and catches up within ~150 ms", ()
   expect(reveal.behind(item, text)).toBe(false)
   // Answers never started (a stored chat) show whole.
   expect(reveal.shown({}, text, 0)).toBe(text)
+  // An answer the replay showed part of keeps that part shown.
+  const replayed = {}
+  reveal.start(replayed, 0, 300)
+  expect(reveal.shown(replayed, text, 1).length).toBeGreaterThanOrEqual(300)
   // Never half a surrogate pair.
   const emoji = new Reveal()
   emoji.start(item, 0)

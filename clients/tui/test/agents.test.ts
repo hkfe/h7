@@ -242,10 +242,13 @@ test("a draft is not sent to the chat a plugin switched to under the chat picker
     w.server.ui({ kind: "action", name: "open_session", arg: id })
     await waitFor(() => w!.app.session?.session_id === id, "the switch")
     expect(w.app.picker).toBeUndefined()
+    // The first chat's draft stayed with it (a draft per thread).
+    expect(w.app.composer.text()).toBe("")
+    w.app.composer.set("a draft here")
     // A reflex Enter meant for the picker does not send the draft here.
     press(w.app, "enter")
     expect(w.server.received.some((m) => m.type === "session.send")).toBe(false)
-    expect(w.app.composer.text()).toBe("meant for the first chat")
+    expect(w.app.composer.text()).toBe("a draft here")
     w.advance(GUARD_MS)
     press(w.app, "enter")
     await waitFor(() => w!.server.received.some((m) => m.type === "session.send"), "the send")
@@ -320,10 +323,13 @@ test("a draft is not sent to the chat switched to while Ctrl+R's list is on its 
     w.app.composer.set("meant for the first chat")
     const asked = w.app.openChatPicker()
     await switchTo(w, other.id)
+    // The first chat's draft stayed with it (a draft per thread).
+    expect(w.app.composer.text()).toBe("")
+    w.app.composer.set("a draft here")
     // A reflex Enter meant for the picker does not send the draft here.
     press(w.app, "enter")
     expect(w.server.received.some((m) => m.type === "session.send")).toBe(false)
-    expect(w.app.composer.text()).toBe("meant for the first chat")
+    expect(w.app.composer.text()).toBe("a draft here")
     give(true)
     await asked
     expect(w.app.picker).toBeUndefined()
@@ -354,11 +360,11 @@ test("keys held for the chat picker are dropped when it closes on a switch", asy
   w = await world()
   const other = await elsewhere(w)
   try {
-    w.app.composer.set("draft")
     await w.app.openChatPicker()
     // Typed faster than paste detection hands keys on (a Windows paste).
     for (const c of "query") w.app.input(char(c))
     await switchTo(w, other.id)
+    w.app.composer.set("draft")
     // The console hands on the paste's next chunk after the switch.
     for (const c of " more") w.app.input(char(c))
     w.advance(WINDOW_MS + 1)
@@ -379,9 +385,9 @@ test("Esc and Ctrl+C meant for the chat picker do not act on the chat switched t
   const other = await elsewhere(w)
   try {
     const interrupts = () => w!.server.received.filter((m) => m.type === "session.interrupt")
-    w.app.composer.set("draft")
     await w.app.openChatPicker()
     await switchTo(w, other.id)
+    w.app.composer.set("draft")
     // A busy chat is not interrupted, an idle one keeps its draft.
     w.app.session!.busy = true
     press(w.app, "escape")
@@ -404,13 +410,13 @@ test("Esc and Ctrl+C meant for the chat picker do not act on the chat switched t
 test("a second Enter after choosing a chat in the picker does not send the draft", async () => {
   w = await world()
   const sends = () => w!.server.received.filter((m) => m.type === "session.send")
-  w.app.composer.set("draft")
   press(w.app, ctrl("r"))
   await waitFor(() => w!.app.picker !== undefined, "the picker")
   press(w.app, "enter")
   // Before the chat opens, and once it is shown.
   press(w.app, "enter")
   await waitFor(() => w!.app.session?.chat_id === "chat-1", "the chat")
+  w.app.composer.set("draft")
   press(w.app, "enter")
   expect(sends()).toEqual([])
   expect(w.app.composer.text()).toBe("draft")
@@ -423,10 +429,10 @@ test("a short paste fragment after a switch from the chat picker stays out of th
   w = await world()
   const other = await elsewhere(w)
   try {
-    w.app.composer.set("draft")
     await w.app.openChatPicker()
     for (const c of "query") w.app.input(char(c))
     await switchTo(w, other.id)
+    w.app.composer.set("draft")
     // Two characters alone are not a paste: they come as keys.
     for (const c of "xy") w.app.input(char(c))
     w.advance(WINDOW_MS + 1)
@@ -476,7 +482,6 @@ function watchOpens(w: World, asked: string[] = []): Promise<unknown>[] {
 
 test("typing after choosing a chat in the picker goes into the draft", async () => {
   w = await world()
-  w.app.composer.set("draft")
   press(w.app, ctrl("r"))
   await waitFor(() => w!.app.picker !== undefined, "the picker")
   press(w.app, "enter")
@@ -484,7 +489,7 @@ test("typing after choosing a chat in the picker goes into the draft", async () 
   await waitFor(() => w!.app.session?.chat_id === "chat-1", "the chat")
   w.app.pasted(" not")
   type(w.app, " deploy")
-  expect(w.app.composer.text()).toBe("draft do not deploy")
+  expect(w.app.composer.text()).toBe(" do not deploy")
 })
 
 test("Enter is not held once the chosen chat's open is overtaken by one that fails", async () => {
@@ -617,7 +622,7 @@ test("typing for a chat chosen after a switch under the picker is not dropped", 
     type(w.app, " do")
     await waitFor(() => w!.app.session?.session_id !== other.id, "the chat")
     type(w.app, " not deploy")
-    expect(w.app.composer.text()).toBe("draft do not deploy")
+    expect(w.app.composer.text()).toBe(" do not deploy")
   } finally {
     other.close()
   }
@@ -629,7 +634,6 @@ test("Ctrl+R while a chosen chat opens asks for no list", async () => {
   w = await world()
   const lists = () => w!.server.received.filter((m) => m.type === "chats.list" && m.scope === "all")
   const give = holdOpens(w)
-  w.app.composer.set("draft")
   press(w.app, ctrl("r"))
   await waitFor(() => w!.app.picker !== undefined, "the picker")
   press(w.app, "enter")
@@ -642,7 +646,7 @@ test("Ctrl+R while a chosen chat opens asks for no list", async () => {
   expect(lists()).toHaveLength(1)
   expect(w.app.picker).toBeUndefined()
   type(w.app, " do not")
-  expect(w.app.composer.text()).toBe("draft do not")
+  expect(w.app.composer.text()).toBe(" do not")
 })
 
 // Every ask stayed good until a switch or a choice: a late list reset the
@@ -724,9 +728,9 @@ test("Ctrl+V and Alt+V meant for the chat picker attach nothing to the chat swit
   })
   const other = await elsewhere(w)
   try {
-    w.app.composer.set("draft")
     await w.app.openChatPicker()
     await switchTo(w, other.id)
+    w.app.composer.set("draft")
     press(w.app, ctrl("v"))
     press(w.app, char("v", { alt: true }))
     await Bun.sleep(20)
@@ -848,7 +852,6 @@ test("a Ctrl+R list still on its way when a chat is chosen does not open the pic
 
 test("typing after choosing a chat goes into the draft while a second Ctrl+R list is on its way", async () => {
   w = await world()
-  w.app.composer.set("draft")
   await w.app.openChatPicker()
   const give = holdChats(w)
   const again = w.app.openChatPicker()
@@ -856,7 +859,7 @@ test("typing after choosing a chat goes into the draft while a second Ctrl+R lis
   await waitFor(() => w!.app.session?.chat_id === "chat-1", "the chat")
   type(w.app, " do")
   w.app.pasted(" it")
-  expect(w.app.composer.text()).toBe("draft do it")
+  expect(w.app.composer.text()).toBe(" do it")
   give(true)
   await again
   expect(w.app.picker).toBeUndefined()
@@ -866,9 +869,9 @@ test("a paste that comes as keys in the switch guard stays out when it is handed
   w = await world()
   const other = await elsewhere(w)
   try {
-    w.app.composer.set("draft")
     await w.app.openChatPicker()
     await switchTo(w, other.id)
+    w.app.composer.set("draft")
     w.advance(GUARD_MS - 50)
     for (const c of "query") w.app.input(char(c))
     w.advance(WINDOW_MS + 60)
@@ -892,6 +895,9 @@ test("Enter waits while a chat chosen in the picker is still opening", async () 
   expect(w.app.composer.text()).toBe("draft")
   give(true)
   await waitFor(() => w!.app.session?.chat_id === "chat-1", "the chat")
+  // The draft stayed with the chat left (a draft per thread); this one gets its own.
+  expect(w.app.composer.text()).toBe("")
+  w.app.composer.set("draft")
   press(w.app, "enter")
   expect(w.app.composer.text()).toBe("draft")
   expect(sends()).toEqual([])
@@ -914,8 +920,9 @@ test("a chat that fails to open leaves no guard for the next switch", async () =
     w.advance(GUARD_MS)
     // Enter is not held any more, and an unrelated switch later does not guard.
     await switchTo(w, other.id)
+    // The draft stayed with the chat left (a draft per thread).
     w.app.pasted(" here")
-    expect(w.app.composer.text()).toBe("draft here")
+    expect(w.app.composer.text()).toBe(" here")
   } finally {
     other.close()
   }
@@ -947,8 +954,9 @@ test("choosing the chat already shown leaves no guard behind", async () => {
     w.advance(GUARD_MS)
     w.app.composer.set("draft")
     await switchTo(w, other.id)
+    // The draft stayed with the chat left (a draft per thread).
     w.app.pasted(" here")
-    expect(w.app.composer.text()).toBe("draft here")
+    expect(w.app.composer.text()).toBe(" here")
   } finally {
     other.close()
   }

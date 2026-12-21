@@ -351,6 +351,13 @@ describe("transcript", () => {
     expect(lines[lines.length - 1]![1]!.style?.fg).toBe("err")
   })
 
+  test("a notice of several lines shows each on rows of its own", () => {
+    const t = new Transcript()
+    t.apply({ kind: "notice", text: "kept:\nfirst\nsecond", level: "warn" })
+    t.apply({ kind: "notice", text: "one\ntwo", level: "info" })
+    expect(strings(t.rows(80).lines).filter(Boolean)).toEqual([" ! kept:", "   first", "   second", " one", " two"])
+  })
+
   test("tools read with their verbs", () => {
     const title = (name: string, input: unknown) => {
       const t = toolVerb(name, input, "/w")
@@ -584,4 +591,21 @@ describe("markdown tables", () => {
     expect(show(60).length).toBeGreaterThan(0)
     expect(markdownLines("a | b", 40).map((l) => plain(l))).toEqual(["a | b"])
   })
+})
+
+test("a tool's mark changes with each output, past the 20 lines it shows", () => {
+  const t = new Transcript()
+  t.apply({ kind: "tool_call", id: "1", name: "Bash", input: { command: "watch" } })
+  for (let i = 0; i < 25; i++) t.apply({ kind: "tool_output", id: "1", text: "tick\n" })
+  const before = t.marks()
+  t.apply({ kind: "tool_output", id: "1", text: "tick\n" })
+  expect(t.marks()).not.toEqual(before)
+})
+
+test("a thought's mark changes when it finishes, its text the same", () => {
+  const t = new Transcript()
+  t.apply({ kind: "thinking_delta", text: "an idea" }, 1000)
+  const before = t.marks()
+  t.apply({ kind: "thinking", id: "th1", text: "an idea", duration_ms: 1000 }, 2000)
+  expect(t.marks()).not.toEqual(before)
 })
