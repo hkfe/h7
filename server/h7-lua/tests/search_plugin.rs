@@ -1,4 +1,4 @@
-//! The default `search` plugin (`plugin-registry/search`): `/search`
+//! The default `search` plugin (`plugins/search`): `/search`
 //! indexes the chats once allowed, searches, and lists the hits; enter
 //! opens a chat.
 
@@ -44,7 +44,7 @@ impl FakeHistory {
 fn load(temp: &Path, history: &Arc<FakeHistory>) -> Scripts {
     let plugin = temp.join("scripts").join("search");
     fs::create_dir_all(&plugin).unwrap();
-    let registry = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin-registry/search");
+    let registry = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/search");
     for entry in fs::read_dir(&registry).unwrap() {
         let path = entry.unwrap().path();
         fs::copy(&path, plugin.join(path.file_name().unwrap())).unwrap();

@@ -16,6 +16,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Plugins moved from `plugin-registry/` to `plugins/`.** What a plugin's
+  author does not set (tier, `verified`, `default`, yanked versions) is in
+  `plugins/registry.toml`, and `devtools/registry/build_index.py` builds
+  `plugins/index.json` from the folders and that file. The v1 indexes
+  that 0.4 clients read stay at `plugin-registry/index.json` and
+  `index.v2.json`, unchanged, until 0.6.0.
 - **Ctrl+O opens the newest tool whole, in the pager; Alt+O unfolds
   tools.** Left and Right in the pager step through the tools. Alt+O is
   no longer kept from plugins.

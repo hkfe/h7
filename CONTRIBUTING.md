@@ -67,7 +67,7 @@ protocol/
 server/
   h7-server/     the server: connections, sessions, plugins, builtin.luau
                  (H7's own commands), seed.rs and build.rs (the defaults,
-                 embedded from plugin-registry/), pkg.rs
+                 embedded from plugins/), pkg.rs
   h7-core/       sessions and the core API
   h7-backend/    what every agent CLI driver shares: events, answers,
                  process trees (depends on no other H7 crate)
@@ -84,7 +84,8 @@ devtools/
   fake-claude/   a stand-in for `claude` in tests
   fuzz/          cargo-fuzz drivers and saved regressions
   h7-fuzz-targets/  fuzz targets, seed generation and regression tests
-plugin-registry/ every plugin, the defaults too: <name>/, index.json and index.v2.json
+plugins/         every plugin, the defaults too: <name>/ and registry.toml
+plugin-registry/ the frozen v1 indexes (index.json, index.v2.json) for 0.4 clients
 tools/h7pkg/     the plugin install handler (Python)
 tools/h7up/      install.py and h7 update (Python)
 install.py       builds and installs H7 from a clone (tools/h7up)
@@ -131,7 +132,7 @@ python -m unittest discover -s devtools/docs -t devtools/docs
 ```
 
 The plugin pages (`/docs/plugins`) come from `plugin-registry/index.json`
-and each `plugin.toml`. `site/docs.js` adds search (`/`, over
+(the frozen v1 index) and each `plugins/<name>/plugin.toml`. `site/docs.js` adds search (`/`, over
 `/docs/search.json`) and keys (`[` `]` previous and next page, `g` the
 index, `?` the keys). The link check also checks `#anchors` under
 `/docs`. The output, `site/docs/`, is not committed.
@@ -271,7 +272,9 @@ cancelled one fails it.
 | `devtools/h7-fuzz-targets/`, `devtools/fuzz/regressions/` | rust, e2e, qa, snap |
 | `protocol/rust/` | rust, e2e, qa, snap, tui |
 | `clients/tui/` | tui, e2e, snap (`clients/tui/src/protocol.ts`: rust too) |
-| `plugin-registry/` | rust, e2e, qa, snap, index, luau |
+| `plugins/` | rust, e2e, qa, snap, index, luau |
+| `plugin-registry/` (the frozen v1 indexes) | index |
+| `devtools/registry/` | python, index |
 | `tools/h7pkg/` | python, index, rust |
 | `tools/`, `install.py`, `.github/scripts/`, `scripts/registry.py`, `devtools/dev/`, `scripts/dev*` | python |
 | `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`, the pull request template, `pr-hygiene.yml` (the co-author check's tests read them) | python |
@@ -596,14 +599,14 @@ end)
   screen's or popup's `transition` (`motion.transition("dissolve",
   "generation")`). The TUI runs them on its own frame clock.
 
-The defaults (`default = true` in `plugin-registry/`) are full examples, and the
+The defaults (`default = true` in `plugins/registry.toml`) are full examples, and the
 spec's "Plugins" and "Plugin UI pieces" sections have the details.
 
 ## Publishing a plugin
 
 Plugins reach the registry by pull request to this repo:
 
-1. Add `plugin-registry/<name>/` with `init.luau`, any other files, and a
+1. Add `plugins/<name>/` with `init.luau`, any other files, and a
    `plugin.toml`:
 
    ```toml
@@ -620,28 +623,35 @@ Plugins reach the registry by pull request to this repo:
                                # the `--! run:` lines of its .luau files
    ```
 
-   H7's own plugins also say `default = true`: `h7-server` embeds them
-   at build time (`server/h7-server/build.rs`) and seeds them on first
-   start. A default may require only other defaults, and its `version`
-   is H7's (the workspace version in `Cargo.toml`): after raising H7's
-   version, `python scripts/registry.py bump` sets the defaults' `version`
-   and `min_h7` to it and rebuilds the index.
+2. Add it to `plugins/registry.toml` with `tier = "community"`. What the
+   author does not set lives there: the tier (`official` or `community`),
+   `verified`, `default` and yanked versions. A maintainer sets those.
 
-2. Add a `## <version>` section to the plugin's `CHANGELOG.md` when you
+   H7's own plugins are `default = true` there (and in their
+   `plugin.toml`, until manifests drop the key): `h7-server` embeds them
+   at build time (`server/h7-server/build.rs`) and seeds them on first
+   start. A default is official, may require only other defaults, and
+   its `version` is H7's (the workspace version in `Cargo.toml`): after
+   raising H7's version, `python scripts/registry.py bump` sets the
+   defaults' `version` and `min_h7` to it.
+
+3. Add a `## <version>` section to the plugin's `CHANGELOG.md` when you
    raise its version. Defaults can use H7's changelog.
-3. Run `python scripts/registry.py build` in a full checkout with release
-   tags. Commit both indexes with the plugin. `plugin-registry/index.json`
-   lists schema-1 plugins for older installers. `index.v2.json` includes
-   both schemas and the builds from each `v*` tag; `/plugin` and
-   `h7 plugin` read it, and read `index.json` from a registry without one.
-4. Check it: `python scripts/registry.py check` (both indexes are up to date,
-   names are unique, dependencies resolve without cycles) and
+4. Check it: `python scripts/registry.py check` (names are unique,
+   dependencies resolve without cycles, the frozen v1 indexes are
+   unchanged), `python devtools/registry/build_index.py check`
+   (`registry.toml` follows its schema and matches the folders) and
    `cargo test -p h7-server --test registry` (every Luau file loads next
    to the defaults, its commands run, and the server seeds exactly the
-   `default = true` plugins). CI runs both.
+   `default = true` plugins). CI runs all three.
 
-To try it before it is merged, point H7 at your copy:
-`h7 plugin install <name> --registry path/to/h7/plugin-registry`.
+`python devtools/registry/build_index.py build` writes `plugins/index.json`,
+the index H7 0.5 reads; it is generated, never committed or edited by
+hand. The v1 indexes in `plugin-registry/` stay frozen for 0.4 clients
+until 0.6.0: do not rebuild them.
 
-`plugin-registry/sparkle` (a module for other plugins) and `plugin-registry/celebrate`
+To try a plugin before it is merged, copy its folder into
+`<H7 home>/scripts/<name>/`.
+
+`plugins/sparkle` (a module for other plugins) and `plugins/celebrate`
 (a command that uses it) are small examples.

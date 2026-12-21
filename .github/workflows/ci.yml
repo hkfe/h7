@@ -596,9 +596,11 @@ jobs:
       - name: Run actionlint
         run: ./actionlint -color
 
-  # The plugin registry and the install handler: the index is up to date,
-  # names are unique, dependencies resolve without cycles
-  # (scripts/registry.py check), and the handler's tests pass.
+  # The plugin registry and the install handler: names are unique,
+  # dependencies resolve without cycles and the frozen v1 indexes are
+  # unchanged (scripts/registry.py check), plugins/registry.toml follows its
+  # schema and the index builds (devtools/registry/build_index.py check),
+  # and the handler's tests pass.
   index:
     needs: changes
     if: needs.changes.outputs.index == 'true'
@@ -627,6 +629,8 @@ jobs:
           echo "H7_MANIFEST=$PWD/target/debug/h7-manifest" >> "$GITHUB_ENV"
       - name: Registry index, names and dependencies
         run: python scripts/registry.py check --verify-history
+      - name: registry.toml and plugins/index.json
+        run: python devtools/registry/build_index.py check
       - name: Install handler and dispatch bot tests
         run: python -m unittest discover -s tools -v
 
@@ -651,18 +655,17 @@ jobs:
         run: cargo test --locked -p h7-server --test registry
       # Each plugin's tests/*.spec.luau (the parity gate counts markers in
       # these files only: qa/parity/coverage.py, PLUGIN_DIRS). The runner
-      # fails a spec that registers no test case. This fits the v1 layout
-      # (plugin-registry/<name>/, one plugin staged at a time): the pull
-      # request that moves plugins to plugins/<name>/ (M8, M9.1) must add
-      # plugins/ here and to PLUGIN_DIRS and switch to the v2 runner, which
-      # stages a plugin's dependencies.
+      # fails a spec that registers no test case. The folders moved to
+      # plugins/<name>/ (M9.1) with their v1 layout, one plugin staged at a
+      # time; the ports (M8) switch to the v2 runner, which stages a
+      # plugin's dependencies.
       - name: Plugin specs
         env:
           H7_HOME: ${{ runner.temp }}/h7-home
         run: |
           set -euo pipefail
           plugins=()
-          for dir in plugin-registry/*/; do
+          for dir in plugins/*/; do
             if compgen -G "${dir}tests/*.spec.luau" > /dev/null; then
               plugins+=("${dir%/}")
             fi

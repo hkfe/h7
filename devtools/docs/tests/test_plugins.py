@@ -21,9 +21,11 @@ class Fixture:
         reg = self.root / "plugin-registry"
         reg.mkdir()
         (reg / "index.json").write_text(json.dumps(index), encoding="utf-8")
+        folders = self.root / "plugins"
+        folders.mkdir()
         for name, text in (manifests or {}).items():
-            (reg / name).mkdir()
-            (reg / name / "plugin.toml").write_text(text, encoding="utf-8")
+            (folders / name).mkdir()
+            (folders / name / "plugin.toml").write_text(text, encoding="utf-8")
 
     def close(self):
         shutil.rmtree(self.root)
@@ -83,7 +85,7 @@ class PluginsTest(unittest.TestCase):
             {"format": 1, "plugins": {}},
             {"p": 'name = "p"\npermissions = ["model", "run"]  # why\nrun = ["gh"]\n[settings]\npermissions = ["no"]\n'},
         )
-        m = plugins.read_manifest(f.root / "plugin-registry" / "p" / "plugin.toml")
+        m = plugins.read_manifest(f.root / "plugins" / "p" / "plugin.toml")
         self.assertEqual(m, {"name": "p", "permissions": ["model", "run"], "run": ["gh"]})
 
     def test_permissions_requires_and_newer_fields_show(self):

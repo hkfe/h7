@@ -44,9 +44,12 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(runs(["clients/tui/src/protocol.ts"]), {"tui", "e2e", "snap", "rust"})
 
     def test_plugin_registry(self):
-        self.assertEqual(runs(["plugin-registry/motion/init.luau"]), {"rust", "e2e", "qa", "snap", "index", "luau"})
-        for path in ("plugin-registry/index.v2.json", "plugin-registry/yanked.toml", "server/h7-lua/src/api_version.rs"):
+        self.assertEqual(runs(["plugins/motion/init.luau"]), {"rust", "e2e", "qa", "snap", "index", "luau"})
+        for path in ("plugins/registry.toml", "plugin-registry/index.v2.json", "server/h7-lua/src/api_version.rs"):
             self.assertIn("index", runs([path]), path)
+        # The frozen v1 indexes are not plugins: only the index job reads them.
+        self.assertEqual(runs(["plugin-registry/index.json"]), {"index"})
+        self.assertEqual(runs(["devtools/registry/build_index.py"]), {"python", "index"})
 
     def test_the_luau_runtime_runs_the_plugin_specs(self):
         for path in ("server/h7-lua/src/runtime.rs", "server/h7-server/src/plugin_test.rs", "Cargo.lock"):
@@ -140,7 +143,7 @@ class PlanTest(unittest.TestCase):
             "clients/tui/snap/scenes/home.scene.ts",
             "clients/tui/src/ui/home.ts",
             "server/h7-server/src/hub.rs",
-            "plugin-registry/chats/init.luau",
+            "plugins/chats/init.luau",
             "devtools/fake-claude/src/main.rs",
             "devtools/h7-snap/src/render.rs",
         ]:

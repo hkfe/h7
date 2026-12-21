@@ -1,5 +1,5 @@
 /* h7.dev: one page, the H7 window first. Colours are the ember palette
-   (plugin-registry/themes/init.luau); the terminal's spans use its names. */
+   (plugins/themes/init.luau); the terminal's spans use its names. */
 
 :root {
   --bg: #0c0c0c;

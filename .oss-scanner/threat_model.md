@@ -18,7 +18,7 @@ Rust.
 - Clients: the full-screen TUI (`clients/tui`, TypeScript on Bun) and the
   `h7` launcher. The wire protocol is in `protocol/`.
 - Plugins are Luau source run by the server in a sandbox, with permissions
-  the user grants. They come from the registry (`plugin-registry/` in this
+  the user grants. They come from the registry (`plugins/` in this
   repository, via `h7 plugin install`) or from a trusted folder's
   `.h7/scripts`.
 - H7 holds no model credentials. Claude Code signs in and keeps its own;
@@ -138,7 +138,7 @@ h7-snap, fuzz), `site/`, `docs/`, `qa/`, test fixtures.
   `H7_SERVER=/src/target/debug/h7-server` and a temp `H7_HOME`, its
   end-to-end tests run against the real server.
 - Python tools: `python3 -m unittest discover -s tools`.
-- Example plugins: `plugin-registry/` and `server/h7-lua/tests`.
+- Example plugins: `plugins/` and `server/h7-lua/tests`.
 
 ## Out of scope
 

@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Build and check both indexes in ``plugin-registry/``.
+"""Check the plugins in ``plugins/`` and the frozen v1 indexes.
 
-    python scripts/registry.py build   # write index.json and index.v2.json
-    python scripts/registry.py check [--verify-history]  # check both, including release tags
-    python scripts/registry.py bump    # the defaults' versions to H7's, then build
+    python scripts/registry.py build   # check; the v1 indexes are frozen
+    python scripts/registry.py check [--verify-history]  # check
+    python scripts/registry.py bump    # the defaults' versions to H7's, then check
 
-Every plugin lives here, H7's defaults too. Each ``plugin-registry/<name>/`` holds ``init.luau``, any other files, and a
+Every plugin lives in ``plugins/``, H7's defaults too. Each ``plugins/<name>/`` holds ``init.luau``, any other files, and a
 ``plugin.toml``::
 
     name = "sparkle"
@@ -38,11 +38,21 @@ to H7's and rebuilds the index. h7-server embeds and seeds exactly the
 ``cargo test -p h7-server --test registry`` checks that, and that every
 Luau file loads.
 
+**The v1 indexes are frozen.** 0.4 clients read ``plugin-registry/index.json``
+and ``index.v2.json``; they stay at those paths, unchanged, until 0.6.0
+(``FROZEN`` pins their SHA-256, and ``check`` fails when either differs).
+The index H7 0.5 reads is ``plugins/index.json``, built by
+``devtools/registry/build_index.py`` from the folders and
+``plugins/registry.toml``. With ``FROZEN`` empty (the tests, on temporary
+registries) ``build`` still writes both v1 indexes into ``plugins/`` and
+``check`` compares them, as before the freeze.
+
 Standard library only (Python 3.11+, for ``tomllib``).
 """
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import os
@@ -53,7 +63,13 @@ import tempfile
 from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parent.parent
-REGISTRY = "plugin-registry"
+REGISTRY = "plugins"
+#: Where the frozen v1 indexes are, and their SHA-256 (of the LF text).
+FROZEN_DIR = "plugin-registry"
+FROZEN = {
+    "index.json": "23a9d1f3af318066f3946a1bcfae021f061f5c9e67489dd415548db7fa86fb86",
+    "index.v2.json": "2eae4c311f6e4a1b35d480652f78ed9d551351317bc1efd64f92835b9e1f3f3b",
+}
 sys.path.insert(0, str(ROOT / "tools"))
 
 from h7pkg import core  # noqa: E402
@@ -427,8 +443,8 @@ def dependency_problems(plugins: dict[str, dict]) -> list[str]:
 
 
 def embedding_problems(root: Path) -> list[str]:
-    """h7-server embeds and seeds the defaults from the manifests: its
-    build script reads ``default = true`` from ``plugin-registry``, and
+    """h7-server embeds and seeds the defaults: its build script reads
+    ``default = true`` from ``plugins`` (its ``registry.toml``), and
     nothing else may list or embed default plugins by hand."""
     problems = []
     server = root / "server/h7-server"
@@ -599,6 +615,7 @@ def add_build(plugins: dict, entry: dict, files: dict[str, bytes], changelog: st
 
 
 def apply_yanks(path: Path, plugins: dict) -> None:
+    """The v1 indexes' yanks (``yanked.toml``); 0.5's are in ``plugins/registry.toml``."""
     import tomllib
 
     if not path.exists():
@@ -677,6 +694,21 @@ def main(argv: list[str], root: Path = ROOT) -> int:
         return 1
 
 
+def frozen_problems(root: Path) -> list[str]:
+    """The frozen v1 indexes are where they were, unchanged."""
+    problems = []
+    for filename, digest in sorted(FROZEN.items()):
+        path = root / FROZEN_DIR / filename
+        try:
+            data = path.read_bytes().replace(b"\r\n", b"\n")
+        except OSError:
+            problems.append(f"{FROZEN_DIR}/{filename}: missing; the v1 index stays for 0.4 clients until 0.6.0")
+            continue
+        if hashlib.sha256(data).hexdigest() != digest:
+            problems.append(f"{FROZEN_DIR}/{filename}: changed; the v1 index is frozen until 0.6.0")
+    return problems
+
+
 def run(command: str, root: Path, *, report_history: bool) -> int:
     if command == "bump":
         for line in bump(root):
@@ -685,8 +717,13 @@ def run(command: str, root: Path, *, report_history: bool) -> int:
     problems += embedding_problems(root)
     problems += version_problems(root, index)
     problems += registry_problems(manifest_tool(root))
+    if FROZEN:
+        problems += frozen_problems(root)
     if problems:
         raise core.Failure("\n".join(problems))
+    if FROZEN:
+        print(f"registry ok: {len(current)} plugins; the v1 indexes are frozen")
+        return 0
     full = index_v2(root, current)
     indexes = {"index.json": index, "index.v2.json": full}
     for filename, contents in indexes.items():

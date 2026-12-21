@@ -1,5 +1,6 @@
 """The plugin directory, h7.dev/docs/plugins: one page per registry plugin,
-from `plugin-registry/index.json` and each plugin's `plugin.toml` alone.
+from the v1 index (`plugin-registry/index.json`, frozen for 0.4 clients) and
+each plugin's `plugins/<name>/plugin.toml` alone.
 Standard library only (Python 3.9: no tomllib, so plugin.toml is read with
 a small reader for its top-level `key = "text"` and `key = ["a", "b"]`
 lines; nothing else in it is needed here).
@@ -158,7 +159,7 @@ def plugin_body(name: str, entry: dict, manifest: Dict[str, object], names: set)
     if files:
         parts.append('<h2 id="files">Files</h2>')
         parts.append(
-            _list(files, lambda f: f'<a href="{GITHUB}/blob/staging/plugin-registry/{esc(name)}/{esc(f)}"><code>{esc(f)}</code></a>')
+            _list(files, lambda f: f'<a href="{GITHUB}/blob/staging/plugins/{esc(name)}/{esc(f)}"><code>{esc(f)}</code></a>')
         )
         if entry.get("hash"):
             parts.append(f'<p class="hash">Content hash <code>{esc(entry["hash"])}</code>, checked on install.</p>')
@@ -166,8 +167,8 @@ def plugin_body(name: str, entry: dict, manifest: Dict[str, object], names: set)
 
 
 def load_plugins(root: Path) -> Section:
-    registry = root / "plugin-registry"
-    index = load_index(registry)
+    index = load_index(root / "plugin-registry")
+    folders = root / "plugins"
     names = set(index)
     pages = [
         Page(
@@ -183,7 +184,7 @@ def load_plugins(root: Path) -> Section:
     rows = []
     for name in sorted(index, key=lambda n: (not index[n]["default"], n)):
         entry = index[name]
-        manifest = read_manifest(registry / name / "plugin.toml")
+        manifest = read_manifest(folders / name / "plugin.toml")
         pages.append(
             Page(
                 section="plugins",

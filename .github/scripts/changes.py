@@ -65,7 +65,7 @@ GROUPS = {
     # checks the TUI's generated protocol.ts.
     "rust": RUST_INPUTS
     + [
-        "plugin-registry/*",
+        "plugins/*",
         "tools/h7pkg/*",
         "tools/plugin-toolchain*",
         ".gitattributes",
@@ -78,11 +78,11 @@ GROUPS = {
     # The TUI against the real server: any server or TUI code. The server is
     # every crate (they are all its dependencies or fake-claude), and it
     # seeds the default plugins.
-    "e2e": RUST_INPUTS + ["plugin-registry/*", "clients/tui/*", "tui/*"],
+    "e2e": RUST_INPUTS + ["plugins/*", "clients/tui/*", "tui/*"],
     # The snapshot scenes (clients/tui/snap): whatever can change a frame
     # (the TUI, the server and its plugins, fake-claude) or how frames are
     # compared and drawn (h7-snap, which RUST_INPUTS has).
-    "snap": RUST_INPUTS + ["plugin-registry/*", "clients/tui/*"],
+    "snap": RUST_INPUTS + ["plugins/*", "clients/tui/*"],
     # install.py, tools/ (h7up, h7pkg, the tests of .github/scripts) and what
     # those tests read.
     "python": [
@@ -94,6 +94,8 @@ GROUPS = {
         "server/h7-claude/tests/fixtures/shape.json",
         ".github/scripts/*",
         "scripts/registry.py",
+        # plugins/registry.toml and the index (tools/test_registry_index.py).
+        "devtools/registry/*",
         # registry.py reads the schema-1 permissions from it.
         "server/h7-manifest/src/services.rs",
         ".github/workflows/dispatch-bot.yml",
@@ -126,17 +128,18 @@ GROUPS = {
     ],
     # h7-qa's scenarios against the real server: any server code, h7-qa,
     # fake-claude, the scenarios, and the default plugins the server seeds.
-    "qa": RUST_INPUTS + ["plugin-registry/*"],
-    # registry.py checks schema-2 manifests with h7-manifest and reads the plugin API version.
+    "qa": RUST_INPUTS + ["plugins/*"],
+    # registry.py checks schema-2 manifests with h7-manifest and reads the plugin API version;
+    # build_index.py checks plugins/registry.toml; plugin-registry/ keeps the frozen v1 indexes.
     "index": [
-        "plugin-registry/*", "scripts/registry.py", "tools/h7pkg/*",
+        "plugins/*", "plugin-registry/*", "scripts/registry.py", "devtools/registry/*", "tools/h7pkg/*",
         "server/h7-manifest/*", "server/h7-lua/src/api_version.rs",
     ],
     # The registry test and the plugin specs run the plugins on the server
     # and its Luau runtime (h7-lua, h7-server's plugin-test): the server's
     # crates and how they build, not the dev tools and scenarios.
     "luau": [
-        "plugin-registry/*", "server/*", "protocol/*", "crates/*",
+        "plugins/*", "server/*", "protocol/*", "crates/*",
         "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rust-toolchain", ".cargo/*",
     ],
     "actionlint": [".github/workflows/*", ".github/actions/*"],
