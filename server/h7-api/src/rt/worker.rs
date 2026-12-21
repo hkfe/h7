@@ -259,6 +259,27 @@ impl VmHandle {
         self.ask(|vm| vm.map_or(0, |vm| vm.heap()), 0)
     }
 
+    /// Runs the task slices queued on the VM ([`Vm::deliver`]): handlers,
+    /// waiting tasks, and the replies of calls to other plugins.
+    pub fn deliver(&self) -> Receiver<Vec<Fault>> {
+        self.ask(|vm| vm.map_or_else(Vec::new, Vm::deliver), Vec::new())
+    }
+
+    /// Whether `other` is a handle to the same VM.
+    pub(crate) fn same(&self, other: &VmHandle) -> bool {
+        self.id == other.id && Arc::ptr_eq(&self.name, &other.name)
+    }
+
+    /// Runs `f` with the VM on its worker, `None` once it is removed;
+    /// nothing answers. A job that never runs, since the worker stopped,
+    /// is dropped with what it holds.
+    pub(crate) fn post(&self, f: impl FnOnce(Option<&mut Vm>) + Send + 'static) {
+        let _ = self.tx.send(Msg::Run {
+            id: self.id,
+            job: Box::new(f),
+        });
+    }
+
     /// Runs `f` with the VM on its worker; `gone` when the worker stopped.
     fn ask<T: Send + 'static>(
         &self,

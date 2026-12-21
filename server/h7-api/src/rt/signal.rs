@@ -103,6 +103,9 @@ enum Delivery {
     Resume(Thread, u64, Vec<Value>),
 }
 
+/// What [`start`] runs when a slice of its task fails.
+pub(crate) type OnError = Box<dyn FnOnce(&mlua::Error)>;
+
 /// One VM's signals: the queue, the named host signals and the task that
 /// runs now.
 pub(crate) struct Scheduler {
@@ -121,6 +124,8 @@ pub(crate) struct Scheduler {
     resuming: Cell<bool>,
     wait: Function,
     closed: Cell<bool>,
+    /// The tasks [`start`] began, and what to run if one fails.
+    on_error: RefCell<HashMap<*const c_void, OnError>>,
 }
 
 /// Puts the scheduler in `lua`'s app data. [`super::Vm::new`] calls it.
@@ -173,6 +178,7 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
         resuming: Cell::new(false),
         wait,
         closed: Cell::new(false),
+        on_error: RefCell::default(),
     }));
     Ok(())
 }
@@ -396,19 +402,63 @@ pub(crate) fn step(lua: &Lua) -> mlua::Result<bool> {
             (task, true, args)
         }
     };
+    slice(&scheduler, task, resuming, args)?;
+    Ok(true)
+}
+
+/// Starts `task` as a new task and runs its first slice now, inside the
+/// caller's entry; if it waits, a later firing resumes it as any task.
+/// For a call from another VM, whose first slice runs under the call
+/// budget.
+/// `on_error` runs if a slice of the task fails; it is dropped unrun
+/// when the task returns, or when the VM unloads with the task parked.
+pub(crate) fn start(
+    lua: &Lua,
+    task: Thread,
+    args: MultiValue,
+    on_error: OnError,
+) -> mlua::Result<()> {
+    let scheduler = scheduler(lua)?;
+    if scheduler.closed.get() {
+        return Ok(());
+    }
+    (scheduler.on_error.borrow_mut()).insert(task.to_pointer(), on_error);
+    slice(&scheduler, task, false, args.into_vec())
+}
+
+/// Runs one slice of `task`, then parks it if it waited.
+fn slice(
+    scheduler: &Scheduler,
+    task: Thread,
+    resuming: bool,
+    args: Vec<Value>,
+) -> mlua::Result<()> {
     let outer = scheduler.current.replace(Some(task.clone()));
     scheduler.resuming.set(resuming);
     let out = task.resume::<MultiValue>(MultiValue::from_vec(args));
     scheduler.resuming.set(false);
     *scheduler.current.borrow_mut() = outer;
-    let out = out?;
-    if task.status() == ThreadStatus::Resumable && !park(&scheduler, &task, &out) {
-        return Err(thrown(
-            NOT_ASYNC,
-            "a task may yield only by waiting (Signal:Wait or a Future)",
-        ));
+    let ptr = task.to_pointer();
+    let out = out.and_then(|out| {
+        if task.status() == ThreadStatus::Resumable && !park(scheduler, &task, &out) {
+            return Err(thrown(
+                NOT_ASYNC,
+                "a task may yield only by waiting (Signal:Wait or a Future)",
+            ));
+        }
+        Ok(())
+    });
+    let ended = match &out {
+        Err(_) => true,
+        Ok(()) => task.status() != ThreadStatus::Resumable,
+    };
+    if ended {
+        let on_error = scheduler.on_error.borrow_mut().remove(&ptr);
+        if let (Some(on_error), Err(err)) = (on_error, &out) {
+            on_error(err);
+        }
     }
-    Ok(true)
+    out
 }
 
 /// Parks `task` if it yielded `out`, its own unused [`Ticket`], and only
@@ -471,6 +521,8 @@ pub fn unload(lua: &Lua) {
     scheduler.queue.borrow_mut().clear();
     scheduler.named.borrow_mut().clear();
     scheduler.parked.borrow_mut().clear();
+    let on_error = std::mem::take(&mut *scheduler.on_error.borrow_mut());
+    drop(on_error);
     for signal in scheduler.signals.borrow_mut().drain(..) {
         if let Some(signal) = signal.upgrade() {
             signal.drop_all();

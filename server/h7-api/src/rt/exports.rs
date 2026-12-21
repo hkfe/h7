@@ -1,0 +1,760 @@
+//! Exports between plugins (design spec 8.1), across VMs.
+//!
+//! A provider declares `[exports] version` and calls `Plugins:Export(api)`
+//! once, at load. A consumer declares the provider under `[dependencies]`
+//! and calls `Plugins:Get(name)`, which checks the version against the
+//! range and hands back a read-only table:
+//!
+//! - An exported function becomes a function that returns a [`Future`].
+//!   The call runs in the provider's VM, as a task whose first slice has
+//!   the call budget; if it waits, later slices run when the provider's
+//!   VM delivers. The reply goes back to the consumer's VM, and its
+//!   Future settles there (`Then` handlers and waiting tasks run when
+//!   that VM delivers).
+//! - An exported ReadValue is mirrored: the provider's value is copied
+//!   into a [`CoreValue`] whenever its `Changed` fires, and each consumer
+//!   holds a read-only proxy of it, brought up to date by an empty entry
+//!   on the consumer's VM.
+//! - Anything else exported is plain data, copied once.
+//!
+//! Arguments and results are deep copies of JSON data. Functions, live
+//! values, tables that hold themselves and tables that nest past
+//! [`COPY_DEPTH`] are refused. Calls a provider makes while serving a
+//! call count as nested: the call at depth [`MAX_NESTING`] fails with
+//! `h7/export_cycle`, which stops a cycle of awaits between plugins.
+//!
+//! The registry, [`Exports`], is shared by every worker. Each VM that
+//! takes part gets a link in its app data ([`Exports::link`]), which
+//! also returns the table the Plugins service hands out as `Plugins`.
+
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::rc::{Rc, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use mlua::{
+    AnyUserData, Function, Lua, MetaMethod, MultiValue, ObjectLike, Table, UserData,
+    UserDataMethods, UserDataRef, Value,
+};
+use semver::{Version, VersionReq};
+
+use super::budget::Entry;
+use super::reactive::{self, CoreValue, ReadValue};
+use super::signal::{self, OnError, Signal};
+use super::vm::Vm;
+use super::worker::VmHandle;
+use crate::error::{
+    CALL_FAILED, CANCELLED, DEP_MISSING, DEP_VERSION, EXPORT_CYCLE, bad_argument, thrown,
+};
+
+/// The call depth that fails with `h7/export_cycle`: a plugin's own call
+/// is depth 1, a call its provider makes while serving it is depth 2.
+pub const MAX_NESTING: usize = 8;
+
+/// How deep a copied table may nest.
+pub const COPY_DEPTH: usize = 32;
+
+/// How many values one copy may hold. The copy runs in Rust, where the
+/// budget cannot stop it.
+const COPY_ITEMS: usize = 65_536;
+
+/// Await, the handler `Then` connects, and the runner of a call's task.
+/// The runner has no `pcall`, which a task cannot wait inside: a failing
+/// slice reaches the scheduler, which runs the call's `on_error`.
+const HELPERS: &str = r#"
+local pending, signal_of, result = ...
+local function await(f)
+    if pending(f) then
+        signal_of(f):Wait()
+    end
+    return result(f)
+end
+local function after(f, fn)
+    return function()
+        fn(result(f))
+    end
+end
+local function runner(f, reply, ...)
+    reply(f(...))
+end
+return await, after, runner
+"#;
+
+/// A failed call: the code and the message.
+type Failure = (&'static str, String);
+
+/// What a call gives back, copied.
+type Answer = Result<serde_json::Value, Failure>;
+
+/// One provider's exports.
+struct Provider {
+    version: Version,
+    vm: VmHandle,
+    functions: BTreeSet<String>,
+    data: BTreeMap<String, serde_json::Value>,
+    values: BTreeMap<String, Mirror>,
+}
+
+/// An exported value, and the VMs that hold a proxy of it.
+struct Mirror {
+    core: CoreValue,
+    watchers: Vec<VmHandle>,
+}
+
+/// Every provider's exports, by plugin name. Shared by the workers.
+#[derive(Default)]
+pub struct Exports {
+    providers: Mutex<HashMap<String, Provider>>,
+}
+
+impl Exports {
+    pub fn new() -> Arc<Exports> {
+        Arc::new(Exports::default())
+    }
+
+    fn lock(&self) -> MutexGuard<'_, HashMap<String, Provider>> {
+        self.providers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Links the VM `me` (run this on its worker, as one entry): `version`
+    /// is its `[exports] version`, if any, and `deps` its
+    /// `[dependencies]`. Returns the table with `Export` and `Get`.
+    pub fn link(
+        self: &Arc<Self>,
+        lua: &Lua,
+        me: VmHandle,
+        version: Option<Version>,
+        deps: HashMap<String, VersionReq>,
+    ) -> mlua::Result<Table> {
+        let pending = lua.create_function(|_, f: UserDataRef<Future>| Ok(f.0.pending()))?;
+        let signal_of = lua.create_function(|_, f: UserDataRef<Future>| Ok(f.0.signal.clone()))?;
+        let result = lua.create_function(|_, f: UserDataRef<Future>| {
+            Ok((f.0.value.borrow().clone(), f.0.error.borrow().clone()))
+        })?;
+        let (await_fn, after, runner): (Function, Function, Function) = lua
+            .load(HELPERS)
+            .set_name("=h7")
+            .call((pending, signal_of, result))?;
+        let name = me.name().to_string();
+        lua.set_app_data(Rc::new(Link {
+            exports: Arc::clone(self),
+            me,
+            name,
+            version,
+            deps,
+            exported: Cell::new(false),
+            functions: RefCell::default(),
+            calls: RefCell::default(),
+            next: Cell::new(0),
+            chains: Rc::default(),
+            await_fn,
+            after,
+            runner,
+        }));
+        let plugins = lua.create_table()?;
+        plugins.raw_set(
+            "Export",
+            lua.create_function(|lua, (_, api): (Value, Table)| export(lua, api))?,
+        )?;
+        plugins.raw_set(
+            "Get",
+            lua.create_function(|lua, (_, name): (Value, String)| get(lua, &name))?,
+        )?;
+        plugins.set_readonly(true);
+        Ok(plugins)
+    }
+
+    /// Checks `deps` at load: each is exported, in a version its range
+    /// matches. The first problem, as `"h7/dep_missing: ..."`.
+    pub fn check(&self, deps: &HashMap<String, VersionReq>) -> Result<(), String> {
+        let providers = self.lock();
+        let mut names: Vec<&String> = deps.keys().collect();
+        names.sort();
+        for name in names {
+            let provider = providers.get(name.as_str());
+            if let Err((code, message)) = matches(name, &deps[name], provider) {
+                return Err(format!("{code}: {message}"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Drops `name`'s exports, when it unloads. Its mirrors keep their
+    /// last value.
+    pub fn remove(&self, name: &str) {
+        self.lock().remove(name);
+    }
+
+    /// The provider's exported value changed: copy it, and bring each
+    /// consumer's proxy up to date with an empty entry.
+    fn push(&self, provider: &str, key: &str, value: serde_json::Value) {
+        let watchers = {
+            let mut providers = self.lock();
+            let Some(mirror) = (providers.get_mut(provider)).and_then(|p| p.values.get_mut(key))
+            else {
+                return;
+            };
+            if !mirror.core.set(value) {
+                return;
+            }
+            mirror.watchers.clone()
+        };
+        for vm in watchers {
+            vm.post(|vm| {
+                if let Some(vm) = vm
+                    && let Err(fault) = vm.run(Entry::Event, |_| Ok(()))
+                {
+                    vm.keep(fault);
+                }
+            });
+        }
+    }
+}
+
+/// Whether `provider` exports a version `req` matches.
+fn matches(name: &str, req: &VersionReq, provider: Option<&Provider>) -> Result<(), Failure> {
+    let Some(provider) = provider else {
+        return Err((
+            DEP_MISSING,
+            format!("{name} is not loaded or exports nothing"),
+        ));
+    };
+    if !req.matches(&provider.version) {
+        return Err((
+            DEP_VERSION,
+            format!(
+                "{name} exports version {}, and this plugin asks for {req}",
+                provider.version
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// One VM's side of the exports, in its app data.
+struct Link {
+    exports: Arc<Exports>,
+    me: VmHandle,
+    name: String,
+    version: Option<Version>,
+    deps: HashMap<String, VersionReq>,
+    exported: Cell<bool>,
+    /// The functions this VM exports.
+    functions: RefCell<HashMap<String, Function>>,
+    /// This VM's calls waiting for a reply, by id.
+    calls: RefCell<HashMap<u64, Rc<FutureState>>>,
+    next: Cell<u64>,
+    /// The plugins each call task running here was called through, by
+    /// the task's thread.
+    chains: Rc<RefCell<HashMap<usize, Arc<[String]>>>>,
+    await_fn: Function,
+    after: Function,
+    runner: Function,
+}
+
+fn link(lua: &Lua) -> mlua::Result<Rc<Link>> {
+    lua.app_data_ref::<Rc<Link>>()
+        .map(|link| Rc::clone(&link))
+        .ok_or_else(|| mlua::Error::runtime("exports are not set up in this VM"))
+}
+
+/// `Plugins:Export(api)`.
+fn export(lua: &Lua, api: Table) -> mlua::Result<()> {
+    let link = link(lua)?;
+    let Some(version) = link.version.clone() else {
+        return Err(bad_argument(format!(
+            "{} has no [exports] version in plugin.toml",
+            link.name
+        )));
+    };
+    if link.exported.get() {
+        return Err(mlua::Error::runtime("Plugins:Export runs once, at load"));
+    }
+    let mut provider = Provider {
+        version,
+        vm: link.me.clone(),
+        functions: BTreeSet::new(),
+        data: BTreeMap::new(),
+        values: BTreeMap::new(),
+    };
+    let mut functions = HashMap::new();
+    for pair in api.pairs::<Value, Value>() {
+        let (key, value) = pair?;
+        let Value::String(key) = key else {
+            return Err(bad_argument("export names are strings"));
+        };
+        let key = key.to_str()?.to_string();
+        match value {
+            Value::Function(f) => {
+                provider.functions.insert(key.clone());
+                functions.insert(key, f);
+            }
+            Value::UserData(value) if value.is::<ReadValue>() => {
+                let now = copy_of(&value.call_method::<Value>("Get", ())?)
+                    .map_err(|err| bad_argument(format!("{key}: {err}")))?;
+                watch(lua, &link, &key, &value)?;
+                let mirror = Mirror {
+                    core: CoreValue::new(now),
+                    watchers: Vec::new(),
+                };
+                provider.values.insert(key, mirror);
+            }
+            value => {
+                let data = copy_of(&value).map_err(|err| bad_argument(format!("{key}: {err}")))?;
+                provider.data.insert(key, data);
+            }
+        }
+    }
+    link.exported.set(true);
+    *link.functions.borrow_mut() = functions;
+    link.exports.lock().insert(link.name.clone(), provider);
+    Ok(())
+}
+
+/// Copies the exported `value` into its mirror whenever it changes.
+fn watch(lua: &Lua, link: &Link, key: &str, value: &AnyUserData) -> mlua::Result<()> {
+    let exports = Arc::clone(&link.exports);
+    let (name, key) = (link.name.clone(), key.to_string());
+    let source = value.clone();
+    let push = lua.create_function(move |_, ()| {
+        let now = copy_of(&source.call_method::<Value>("Get", ())?)
+            .map_err(|err| bad_argument(format!("{key}: {err}")))?;
+        exports.push(&name, &key, now);
+        Ok(())
+    })?;
+    let changed = value.borrow::<ReadValue>()?.changed(lua)?;
+    changed.connect(lua, push, false)?;
+    Ok(())
+}
+
+/// `Plugins:Get(name)`.
+fn get(lua: &Lua, name: &str) -> mlua::Result<Table> {
+    let link = link(lua)?;
+    let Some(req) = link.deps.get(name) else {
+        return Err(bad_argument(format!(
+            "{name} is not under [dependencies] in plugin.toml"
+        )));
+    };
+    let (functions, data, values) = {
+        let mut providers = link.exports.lock();
+        let provider = providers.get_mut(name);
+        if let Err((code, message)) = matches(name, req, provider.as_deref()) {
+            return Err(thrown(code, message));
+        }
+        let Some(provider) = provider else {
+            return Err(thrown(DEP_MISSING, name));
+        };
+        let mut values = Vec::new();
+        for (key, mirror) in &mut provider.values {
+            if !mirror.watchers.iter().any(|vm| vm.same(&link.me)) {
+                mirror.watchers.push(link.me.clone());
+            }
+            values.push((key.clone(), mirror.core.clone()));
+        }
+        (provider.functions.clone(), provider.data.clone(), values)
+    };
+    let api = lua.create_table()?;
+    for function in functions {
+        let (provider, called) = (name.to_string(), function.clone());
+        let caller =
+            lua.create_function(move |lua, args: MultiValue| call(lua, &provider, &called, args))?;
+        api.raw_set(function, caller)?;
+    }
+    for (key, value) in data {
+        api.raw_set(key, reactive::from_json(lua, &value)?)?;
+    }
+    for (key, core) in values {
+        api.raw_set(key, reactive::proxy(lua, &core)?)?;
+    }
+    api.set_readonly(true);
+    Ok(api)
+}
+
+/// A call to `provider`'s `function`, from this VM.
+fn call(lua: &Lua, provider: &str, function: &str, args: MultiValue) -> mlua::Result<Future> {
+    let link = link(lua)?;
+    let mut copied = Vec::with_capacity(args.len());
+    for (index, arg) in args.iter().enumerate() {
+        let arg =
+            copy_of(arg).map_err(|err| bad_argument(format!("argument {}: {err}", index + 1)))?;
+        copied.push(arg);
+    }
+    let here = lua.current_thread().to_pointer() as usize;
+    let mut chain: Vec<String> = (link.chains.borrow().get(&here))
+        .map(|chain| chain.to_vec())
+        .unwrap_or_default();
+    chain.push(link.name.clone());
+    let id = link.next.get() + 1;
+    link.next.set(id);
+    let state = Rc::new(FutureState {
+        status: Cell::new(Status::Pending),
+        value: RefCell::new(Value::Nil),
+        error: RefCell::new(Value::Nil),
+        signal: Signal::new(lua)?,
+    });
+    if chain.len() >= MAX_NESTING {
+        let path = format!("{} -> {provider}", chain.join(" -> "));
+        let message = format!("calls between plugins nest {} deep: {path}", chain.len());
+        state.settle(lua, Err((EXPORT_CYCLE, message)))?;
+        return Ok(Future(state));
+    }
+    let target = (link.exports.lock().get(provider)).map(|p| p.vm.clone());
+    let Some(target) = target else {
+        let message = format!("{provider} is not loaded or exports nothing");
+        state.settle(lua, Err((DEP_MISSING, message)))?;
+        return Ok(Future(state));
+    };
+    link.calls.borrow_mut().insert(id, Rc::clone(&state));
+    let reply = Reply {
+        to: link.me.clone(),
+        id,
+        sent: false,
+    };
+    let (provider, function) = (provider.to_string(), function.to_string());
+    let chain: Arc<[String]> = chain.into();
+    target.post(move |vm| serve(vm, &provider, &function, copied, chain, reply));
+    Ok(Future(state))
+}
+
+/// On the provider's worker: starts the call's task. Its first slice runs
+/// now, under the call budget.
+fn serve(
+    vm: Option<&mut Vm>,
+    provider: &str,
+    function: &str,
+    args: Vec<serde_json::Value>,
+    chain: Arc<[String]>,
+    reply: Reply,
+) {
+    let Some(vm) = vm else {
+        reply.send(Err((DEP_MISSING, format!("{provider} is not running"))));
+        return;
+    };
+    let reply = Rc::new(RefCell::new(Some(reply)));
+    let held = Rc::clone(&reply);
+    let out = vm.run(Entry::Call, |lua| start(lua, function, args, chain, held));
+    if let Err(fault) = out
+        && let Some(reply) = reply.borrow_mut().take()
+    {
+        reply.send(Err((
+            CALL_FAILED,
+            format!("{provider}.{function}: {fault}"),
+        )));
+    }
+}
+
+fn start(
+    lua: &Lua,
+    function: &str,
+    args: Vec<serde_json::Value>,
+    chain: Arc<[String]>,
+    reply: Rc<RefCell<Option<Reply>>>,
+) -> mlua::Result<()> {
+    let link = link(lua)?;
+    let Some(f) = link.functions.borrow().get(function).cloned() else {
+        return Err(mlua::Error::runtime(format!(
+            "{} exports no function {function}",
+            link.name
+        )));
+    };
+    let task = lua.create_thread(link.runner.clone())?;
+    let key = task.to_pointer() as usize;
+    link.chains.borrow_mut().insert(key, Arc::clone(&chain));
+    let chained = Rc::new(RefCell::new(Some(Chained {
+        chains: Rc::downgrade(&link.chains),
+        key,
+        chain,
+    })));
+    let name = format!("{}.{function}", link.name);
+    // The task returned: its first value is the answer.
+    let answer = {
+        let (chained, reply, name) = (Rc::clone(&chained), Rc::clone(&reply), name.clone());
+        lua.create_function(move |_, value: Value| {
+            chained.borrow_mut().take();
+            let answer =
+                copy_of(&value).map_err(|err| (CALL_FAILED, format!("{name} returned {err}")));
+            if let Some(reply) = reply.borrow_mut().take() {
+                reply.send(answer);
+            }
+            Ok(())
+        })?
+    };
+    // A slice of the task failed: an error, an overrun, a bad yield.
+    let on_error: OnError = Box::new(move |err| {
+        chained.borrow_mut().take();
+        if let Some(reply) = reply.borrow_mut().take() {
+            reply.send(Err((CALL_FAILED, format!("{name}: {err}"))));
+        }
+    });
+    let mut call = vec![Value::Function(f), Value::Function(answer)];
+    for arg in &args {
+        call.push(reactive::from_json(lua, arg)?);
+    }
+    signal::start(lua, task, MultiValue::from_vec(call), on_error)
+}
+
+/// A call task's chain, dropped from the link when the call answers or
+/// its task is collected.
+struct Chained {
+    chains: Weak<RefCell<HashMap<usize, Arc<[String]>>>>,
+    key: usize,
+    chain: Arc<[String]>,
+}
+
+impl Drop for Chained {
+    fn drop(&mut self) {
+        if let Some(chains) = self.chains.upgrade() {
+            let mut chains = chains.borrow_mut();
+            if chains
+                .get(&self.key)
+                .is_some_and(|c| Arc::ptr_eq(c, &self.chain))
+            {
+                chains.remove(&self.key);
+            }
+        }
+    }
+}
+
+/// The way back to the caller. Dropped unsent (the provider's task
+/// stopped, or its VM went away), it fails the call.
+struct Reply {
+    to: VmHandle,
+    id: u64,
+    sent: bool,
+}
+
+impl Reply {
+    fn send(mut self, answer: Answer) {
+        self.sent = true;
+        let id = self.id;
+        self.to.post(move |vm| {
+            if let Some(vm) = vm
+                && let Err(fault) = vm.run(Entry::Event, |lua| resolve(lua, id, answer))
+            {
+                vm.keep(fault);
+            }
+        });
+    }
+}
+
+impl Drop for Reply {
+    fn drop(&mut self) {
+        if !self.sent {
+            let reply = Reply {
+                to: self.to.clone(),
+                id: self.id,
+                sent: false,
+            };
+            reply.send(Err((
+                CALL_FAILED,
+                "the call stopped before it answered".into(),
+            )));
+        }
+    }
+}
+
+/// On the caller's worker: settles call `id`.
+fn resolve(lua: &Lua, id: u64, answer: Answer) -> mlua::Result<()> {
+    let Some(state) = link(lua)?.calls.borrow_mut().remove(&id) else {
+        return Ok(());
+    };
+    let answer = match answer {
+        Ok(value) => Ok(reactive::from_json(lua, &value)?),
+        Err(failure) => Err(failure),
+    };
+    state.settle(lua, answer)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Status {
+    Pending,
+    Done,
+    Failed,
+    Cancelled,
+}
+
+impl Status {
+    fn word(self) -> &'static str {
+        match self {
+            Status::Pending => "pending",
+            Status::Done => "done",
+            Status::Failed => "failed",
+            Status::Cancelled => "cancelled",
+        }
+    }
+}
+
+struct FutureState {
+    status: Cell<Status>,
+    value: RefCell<Value>,
+    /// An H7Error table once failed or cancelled.
+    error: RefCell<Value>,
+    /// Fired once it settles: waiting tasks and `Then` handlers.
+    signal: Signal,
+}
+
+impl FutureState {
+    fn pending(&self) -> bool {
+        self.status.get() == Status::Pending
+    }
+
+    /// Sets the outcome, unless it already has one, and wakes what waits.
+    fn settle(&self, lua: &Lua, answer: Result<Value, Failure>) -> mlua::Result<()> {
+        if !self.pending() {
+            return Ok(());
+        }
+        match answer {
+            Ok(value) => {
+                *self.value.borrow_mut() = value;
+                self.status.set(Status::Done);
+            }
+            Err((code, message)) => {
+                *self.error.borrow_mut() = h7_error(lua, code, &message)?;
+                self.status.set(if code == CANCELLED {
+                    Status::Cancelled
+                } else {
+                    Status::Failed
+                });
+            }
+        }
+        self.signal.fire(lua, ())
+    }
+}
+
+/// An H7Error: `{ code = ..., message = ... }`.
+fn h7_error(lua: &Lua, code: &str, message: &str) -> mlua::Result<Value> {
+    let error = lua.create_table()?;
+    error.raw_set("code", code)?;
+    error.raw_set("message", message)?;
+    Ok(Value::Table(error))
+}
+
+/// A result that comes later (`Future<T>` in Core.d.luau): `Await`,
+/// `Then`, `Cancel` and `State`.
+pub struct Future(Rc<FutureState>);
+
+impl UserData for Future {
+    fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
+        methods.add_method("State", |_, this, ()| Ok(this.0.status.get().word()));
+        methods.add_method("Cancel", |lua, this, ()| {
+            this.0
+                .settle(lua, Err((CANCELLED, "the Future was cancelled".into())))
+        });
+        methods.add_function("Then", |lua, (future, f): (AnyUserData, Function)| {
+            let state = Rc::clone(&future.borrow::<Future>()?.0);
+            let handler: Function = link(lua)?.after.call((future.clone(), f))?;
+            state.signal.connect(lua, handler, true)?;
+            // Settled already: run it as a task all the same.
+            if !state.pending() {
+                state.signal.fire(lua, ())?;
+            }
+            Ok(future)
+        });
+        // `Await` is Luau, since it yields: look it up through `__index`.
+        methods.add_meta_method(MetaMethod::Index, |lua, _, key: String| {
+            if key == "Await" {
+                Ok(Value::Function(link(lua)?.await_fn.clone()))
+            } else {
+                Ok(Value::Nil)
+            }
+        });
+    }
+}
+
+/// A deep copy of `value` as JSON data, or why it cannot be copied.
+fn copy_of(value: &Value) -> Result<serde_json::Value, String> {
+    let mut items = 0;
+    copy(value, &mut Vec::new(), &mut items)
+}
+
+fn copy(
+    value: &Value,
+    path: &mut Vec<usize>,
+    items: &mut usize,
+) -> Result<serde_json::Value, String> {
+    *items += 1;
+    if *items > COPY_ITEMS {
+        return Err(format!("more than {COPY_ITEMS} values, too many to copy"));
+    }
+    Ok(match value {
+        Value::Nil => serde_json::Value::Null,
+        Value::Boolean(b) => serde_json::Value::Bool(*b),
+        Value::Integer(n) => serde_json::Value::from(*n),
+        Value::Number(n) => serde_json::Number::from_f64(*n)
+            .map(serde_json::Value::Number)
+            .ok_or("a number that is not finite")?,
+        Value::String(text) => match text.to_str() {
+            Ok(text) => serde_json::Value::String(text.to_string()),
+            Err(_) => return Err("a string that is not UTF-8".into()),
+        },
+        Value::Table(table) => {
+            let here = table.to_pointer() as usize;
+            if path.contains(&here) {
+                return Err("a table that holds itself, which cannot be copied".into());
+            }
+            if path.len() >= COPY_DEPTH {
+                return Err(format!("tables nested more than {COPY_DEPTH} deep"));
+            }
+            path.push(here);
+            let out = copy_table(table, path, items);
+            path.pop();
+            out?
+        }
+        Value::Function(_) => return Err("a function, which cannot be passed".into()),
+        Value::UserData(data) if data.is::<ReadValue>() => {
+            return Err("a live value, which only an export passes".into());
+        }
+        other => return Err(format!("a {}, which cannot be passed", other.type_name())),
+    })
+}
+
+/// A table of only string keys is an object; one of only keys 1..n, a
+/// list. Anything else is refused.
+fn copy_table(
+    table: &Table,
+    path: &mut Vec<usize>,
+    items: &mut usize,
+) -> Result<serde_json::Value, String> {
+    let mut named = serde_json::Map::new();
+    let mut listed: Vec<(usize, serde_json::Value)> = Vec::new();
+    for pair in table.pairs::<Value, Value>() {
+        let (key, value) = pair.map_err(|err| err.to_string())?;
+        let index = match key {
+            Value::Integer(n) => usize::try_from(n).ok(),
+            Value::Number(n) if n.fract() == 0.0 && n >= 1.0 && n <= u32::MAX as f64 => {
+                Some(n as usize)
+            }
+            Value::String(text) => {
+                let Ok(text) = text.to_str() else {
+                    return Err("a key that is not UTF-8".into());
+                };
+                named.insert(text.to_string(), copy(&value, path, items)?);
+                continue;
+            }
+            _ => None,
+        };
+        match index {
+            Some(index) if index >= 1 => listed.push((index, copy(&value, path, items)?)),
+            _ => return Err(format!("a {} key, which cannot be copied", key.type_name())),
+        }
+    }
+    if listed.is_empty() {
+        return Ok(serde_json::Value::Object(named));
+    }
+    if !named.is_empty() {
+        return Err("a table with both list items and named keys".into());
+    }
+    listed.sort_by_key(|(index, _)| *index);
+    if listed
+        .iter()
+        .enumerate()
+        .any(|(at, (index, _))| *index != at + 1)
+    {
+        return Err("a list with holes".into());
+    }
+    Ok(serde_json::Value::Array(
+        listed.into_iter().map(|(_, value)| value).collect(),
+    ))
+}

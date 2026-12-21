@@ -350,6 +350,15 @@ impl Vm {
         faults
     }
 
+    /// Keeps the fault of host work done for the plugin outside its
+    /// own entries (a call's reply, a mirror's update), for the next
+    /// [`Vm::deliver`].
+    pub(crate) fn keep(&mut self, fault: Fault) {
+        if fault != Fault::Dead {
+            self.stray.push(fault);
+        }
+    }
+
     /// How many task slices wait for [`Vm::deliver`].
     pub fn pending(&self) -> usize {
         self.lua.as_ref().map_or(0, signal::pending)

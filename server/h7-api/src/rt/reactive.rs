@@ -510,7 +510,7 @@ pub fn proxy(lua: &Lua, core: &CoreValue) -> mlua::Result<AnyUserData> {
     Ok(proxy)
 }
 
-fn from_json(lua: &Lua, json: &serde_json::Value) -> mlua::Result<Value> {
+pub(crate) fn from_json(lua: &Lua, json: &serde_json::Value) -> mlua::Result<Value> {
     let mut options = mlua::serde::SerializeOptions::new().set_array_metatable(false);
     options.serialize_none_to_null = false;
     options.serialize_unit_to_null = false;
@@ -1561,6 +1561,14 @@ fn live(lua: &Lua, value: &Value) -> mlua::Result<Option<(Rc<Graph>, NodeId)>> {
 pub struct ReadValue {
     id: NodeId,
     graph: Weak<Graph>,
+}
+
+impl ReadValue {
+    /// Its `Changed` signal, for host code (an export's mirror).
+    pub(crate) fn changed(&self, lua: &Lua) -> mlua::Result<Signal> {
+        let graph = own_graph(lua, &self.graph, "value")?;
+        changed_signal(lua, &graph, self.id)
+    }
 }
 
 impl UserData for ReadValue {

@@ -1,0 +1,437 @@
+//! Exports between plugins (design spec 8.1): a call runs in the
+//! provider's VM and gives a Future; arguments and results are deep
+//! copies; exported values are mirrored read-only; calls that nest too
+//! deep fail with `h7/export_cycle`; semver is checked.
+
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use h7_api::rt::{Budgets, Entry, Exports, Fault, MAX_NESTING, Pool, Signal, VmConfig, VmHandle};
+use mlua::MultiValue;
+use semver::{Version, VersionReq};
+
+const WAIT: Duration = Duration::from_secs(20);
+
+struct World {
+    pool: Pool,
+    exports: Arc<Exports>,
+    vms: Vec<VmHandle>,
+}
+
+fn deps(list: &[(&str, &str)]) -> HashMap<String, VersionReq> {
+    (list.iter())
+        .map(|(name, req)| (name.to_string(), VersionReq::parse(req).unwrap()))
+        .collect()
+}
+
+impl World {
+    fn new() -> World {
+        World {
+            pool: Pool::new(2),
+            exports: Exports::new(),
+            vms: Vec::new(),
+        }
+    }
+
+    /// A plugin with the globals `Plugins` (Export and Get), `signal(name)`
+    /// and `later(name, ...)`, which fires the signal `name`.
+    fn plugin(&mut self, name: &str, version: Option<&str>, needs: &[(&str, &str)]) -> VmHandle {
+        let mut budgets = Budgets::scaled(500);
+        budgets.heap = 16 << 20;
+        let vm = self.pool.spawn(name, VmConfig::new(budgets)).unwrap();
+        let (exports, me) = (Arc::clone(&self.exports), vm.clone());
+        let version = version.map(|v| Version::parse(v).unwrap());
+        let needs = deps(needs);
+        vm.run(Entry::Load, move |lua| {
+            let plugins = exports.link(lua, me, version, needs)?;
+            let signal = lua.create_function(|lua, name: String| Signal::named(lua, &name))?;
+            let later = lua.create_function(|lua, (name, args): (String, MultiValue)| {
+                Signal::named(lua, &name)?.fire(lua, args)
+            })?;
+            lua.load("Plugins, signal, later = ...")
+                .call::<()>((plugins, signal, later))
+        })
+        .recv_timeout(WAIT)
+        .unwrap()
+        .unwrap();
+        self.vms.push(vm.clone());
+        vm
+    }
+
+    /// Delivers on every VM until `check` holds in `vm`.
+    fn settle(&self, vm: &VmHandle, check: &str) {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            for each in &self.vms {
+                let faults = each.deliver().recv_timeout(WAIT).unwrap();
+                assert!(faults.is_empty(), "{}: {faults:?}", each.name());
+            }
+            if eval::<bool>(vm, check) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "never: {check}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+fn exec(vm: &VmHandle, source: &str) -> Result<(), Fault> {
+    vm.exec(Entry::Event, "init.luau", source)
+        .recv_timeout(WAIT)
+        .unwrap()
+}
+
+fn eval<T: mlua::FromLuaMulti + Send + 'static>(vm: &VmHandle, source: &str) -> T {
+    let source = source.to_string();
+    vm.run(Entry::Call, move |lua| lua.load(source).eval::<T>())
+        .recv_timeout(WAIT)
+        .unwrap()
+        .unwrap()
+}
+
+fn text(vm: &VmHandle, source: &str) -> String {
+    eval::<String>(vm, source)
+}
+
+/// A provider `p` 1.2.0 with a few functions, and a consumer `c`.
+fn pair(world: &mut World) -> (VmHandle, VmHandle) {
+    let p = world.plugin("p", Some("1.2.0"), &[]);
+    exec(
+        &p,
+        r#"
+        calls = 0
+        Plugins:Export({
+            Double = function(n) calls += 1 return n * 2 end,
+            Grow = function(t) t.n += 1 table.insert(t.list, "p") return t end,
+            Boom = function() error("it broke") end,
+            Give = function() return function() end end,
+            Slow = function() signal("Release"):Wait() return "late" end,
+            Spin = function() while true do end end,
+        })
+        "#,
+    )
+    .unwrap();
+    let c = world.plugin("c", None, &[("p", "^1.2")]);
+    exec(&c, r#"p = Plugins:Get("p")"#).unwrap();
+    (p, c)
+}
+
+#[test]
+fn a_call_runs_in_the_provider_and_its_future_gives_the_result() {
+    let mut world = World::new();
+    let (p, c) = pair(&mut world);
+    exec(
+        &c,
+        r#"
+        signal("Go"):Connect(function()
+            got, failed = p.Double(21):Await()
+            done = true
+        end)
+        later("Go")
+        "#,
+    )
+    .unwrap();
+    world.settle(&c, "return done == true");
+    assert_eq!(eval::<i64>(&c, "return got"), 42);
+    assert!(eval::<bool>(&c, "return failed == nil"));
+    assert_eq!(eval::<i64>(&p, "return calls"), 1);
+}
+
+#[test]
+fn then_runs_once_done_and_state_follows() {
+    let mut world = World::new();
+    let (_p, c) = pair(&mut world);
+    exec(
+        &c,
+        r#"
+        f = p.Double(4)
+        before = f:State()
+        same = rawequal(f:Then(function(v, err) first = v end), f)
+        "#,
+    )
+    .unwrap();
+    world.settle(&c, "return first ~= nil");
+    assert_eq!(text(&c, "return before"), "pending");
+    assert!(eval::<bool>(&c, "return same"));
+    assert_eq!(text(&c, "return f:State()"), "done");
+    assert_eq!(eval::<i64>(&c, "return first"), 8);
+    // Then on a Future that is already done still runs, as a task.
+    exec(&c, "f:Then(function(v) again = v end)").unwrap();
+    world.settle(&c, "return again ~= nil");
+    assert_eq!(eval::<i64>(&c, "return again"), 8);
+}
+
+#[test]
+fn arguments_and_results_are_deep_copies() {
+    let mut world = World::new();
+    let (_p, c) = pair(&mut world);
+    exec(
+        &c,
+        r#"
+        t = { n = 1, list = { "c" } }
+        p.Grow(t):Then(function(r) result = r end)
+        "#,
+    )
+    .unwrap();
+    world.settle(&c, "return result ~= nil");
+    assert_eq!(eval::<i64>(&c, "return t.n"), 1);
+    assert_eq!(eval::<i64>(&c, "return #t.list"), 1);
+    assert_eq!(eval::<i64>(&c, "return result.n"), 2);
+    assert_eq!(text(&c, "return result.list[2]"), "p");
+    assert!(!eval::<bool>(&c, "return rawequal(result, t)"));
+}
+
+#[test]
+fn functions_and_tables_that_hold_themselves_are_refused() {
+    let mut world = World::new();
+    let (p, c) = pair(&mut world);
+    let err = text(
+        &c,
+        "local ok, err = pcall(p.Double, function() end) return tostring(err)",
+    );
+    assert!(
+        err.contains("h7/bad_argument") && err.contains("function"),
+        "{err}"
+    );
+    let err = text(
+        &c,
+        "local t = {} t.me = { up = t } local ok, err = pcall(p.Double, t) return tostring(err)",
+    );
+    assert!(
+        err.contains("h7/bad_argument") && err.contains("itself"),
+        "{err}"
+    );
+    let err = text(
+        &c,
+        "local ok, err = pcall(p.Double, h7.Root:Value(1)) return tostring(err)",
+    );
+    assert!(err.contains("h7/bad_argument"), "{err}");
+    // Nothing was sent.
+    assert_eq!(eval::<i64>(&p, "return calls"), 0);
+    // A result that is a function fails the Future.
+    exec(&c, "p.Give():Then(function(v, err) gave = err end)").unwrap();
+    world.settle(&c, "return gave ~= nil");
+    assert_eq!(text(&c, "return gave.code"), "h7/call_failed");
+    assert!(text(&c, "return gave.message").contains("function"));
+}
+
+#[test]
+fn an_error_in_the_provider_fails_the_future() {
+    let mut world = World::new();
+    let (p, c) = pair(&mut world);
+    exec(&c, "p.Boom():Then(function(v, err) failed = err end)").unwrap();
+    world.settle(&c, "return failed ~= nil");
+    assert_eq!(text(&c, "return failed.code"), "h7/call_failed");
+    assert!(text(&c, "return failed.message").contains("it broke"));
+    // The provider goes on.
+    assert_eq!(eval::<i64>(&p, "return 1 + 1"), 2);
+}
+
+#[test]
+fn a_call_has_the_call_budget() {
+    let mut world = World::new();
+    let (p, c) = pair(&mut world);
+    exec(&c, "p.Spin():Then(function(v, err) failed = err end)").unwrap();
+    world.settle(&c, "return failed ~= nil");
+    assert_eq!(text(&c, "return failed.code"), "h7/call_failed");
+    assert!(text(&c, "return failed.message").contains("took longer"));
+    assert!(p.alive().recv_timeout(WAIT).unwrap());
+}
+
+#[test]
+fn a_provider_that_waits_answers_later() {
+    let mut world = World::new();
+    let (p, c) = pair(&mut world);
+    exec(&c, "slow = p.Slow() slow:Then(function(v) late = v end)").unwrap();
+    // The provider waits: the Future stays pending.
+    for _ in 0..3 {
+        for vm in &world.vms {
+            vm.deliver().recv_timeout(WAIT).unwrap();
+        }
+    }
+    assert_eq!(text(&c, "return slow:State()"), "pending");
+    exec(&p, r#"later("Release")"#).unwrap();
+    world.settle(&c, "return late ~= nil");
+    assert_eq!(text(&c, "return late"), "late");
+}
+
+#[test]
+fn await_works_only_inside_a_task() {
+    let mut world = World::new();
+    let (_p, c) = pair(&mut world);
+    let err = text(
+        &c,
+        "local ok, err = pcall(function() return p.Slow():Await() end) return tostring(err)",
+    );
+    assert!(err.contains("h7/not_async"), "{err}");
+}
+
+#[test]
+fn cancel_makes_await_give_cancelled() {
+    let mut world = World::new();
+    let (_p, c) = pair(&mut world);
+    exec(
+        &c,
+        r#"
+        signal("Go"):Connect(function()
+            local f = p.Slow()
+            waiting = f
+            got, failed = f:Await()
+            done = true
+        end)
+        later("Go")
+        "#,
+    )
+    .unwrap();
+    world.settle(&c, "return waiting ~= nil");
+    exec(&c, "waiting:Cancel()").unwrap();
+    world.settle(&c, "return done == true");
+    assert!(eval::<bool>(&c, "return got == nil"));
+    assert_eq!(text(&c, "return failed.code"), "h7/cancelled");
+    assert_eq!(text(&c, "return waiting:State()"), "cancelled");
+}
+
+#[test]
+fn calls_that_nest_too_deep_fail_with_export_cycle() {
+    let mut world = World::new();
+    let ping = |other: &str| {
+        format!(
+            r#"
+            Plugins:Export({{
+                Ping = function(n)
+                    local v, err = Plugins:Get("{other}").Ping(n + 1):Await()
+                    if err then return {{ at = n, code = err.code }} end
+                    return v
+                end,
+            }})
+            "#
+        )
+    };
+    let a = world.plugin("a", Some("1.0.0"), &[("b", "^1")]);
+    let b = world.plugin("b", Some("1.0.0"), &[("a", "^1")]);
+    exec(&a, &ping("b")).unwrap();
+    exec(&b, &ping("a")).unwrap();
+    exec(
+        &a,
+        r#"
+        signal("Go"):Connect(function() result = Plugins:Get("b").Ping(1):Await() end)
+        later("Go")
+        "#,
+    )
+    .unwrap();
+    world.settle(&a, "return result ~= nil");
+    assert_eq!(text(&a, "return result.code"), "h7/export_cycle");
+    // Call k is Ping(k); the call at depth MAX_NESTING fails, inside the
+    // one before it.
+    assert_eq!(eval::<usize>(&a, "return result.at"), MAX_NESTING - 1);
+}
+
+#[test]
+fn exported_values_are_mirrored_read_only() {
+    let mut world = World::new();
+    let p = world.plugin("p", Some("1.0.0"), &[]);
+    exec(
+        &p,
+        r#"
+        count = h7.Root:Value(1)
+        Plugins:Export({ Count = count, Name = "p", Tags = { "x", "y" } })
+        "#,
+    )
+    .unwrap();
+    let c = world.plugin("c", None, &[("p", "^1")]);
+    exec(
+        &c,
+        r#"
+        m = Plugins:Get("p")
+        first = m.Count:Get()
+        doubled = h7.Root:Computed(function(use) return use(m.Count) * 2 end)
+        seen = 0
+        m.Count.Changed:Connect(function() seen += 1 end)
+        "#,
+    )
+    .unwrap();
+    assert_eq!(eval::<i64>(&c, "return first"), 1);
+    assert_eq!(text(&c, "return m.Name"), "p");
+    assert_eq!(eval::<i64>(&c, "return #m.Tags"), 2);
+    let err = text(
+        &c,
+        "local ok, err = pcall(function() m.Count:Set(3) end) return tostring(err)",
+    );
+    assert!(err.contains("read-only"), "{err}");
+    exec(&p, "count:Set(5)").unwrap();
+    world.settle(&c, "return seen > 0");
+    assert_eq!(eval::<i64>(&c, "return m.Count:Get()"), 5);
+    assert_eq!(eval::<i64>(&c, "return doubled:Get()"), 10);
+    assert_eq!(eval::<i64>(&c, "return seen"), 1);
+    // The provider's own value is unchanged by any of this.
+    assert_eq!(eval::<i64>(&p, "return count:Get()"), 5);
+}
+
+#[test]
+fn semver_is_checked() {
+    let mut world = World::new();
+    let p = world.plugin("p", Some("1.2.0"), &[]);
+    exec(&p, "Plugins:Export({ One = function() return 1 end })").unwrap();
+    let c = world.plugin("c", None, &[("p", "^2"), ("q", "^1")]);
+    let err = text(
+        &c,
+        r#"local ok, err = pcall(function() return Plugins:Get("p") end) return tostring(err)"#,
+    );
+    assert!(err.contains("h7/dep_version"), "{err}");
+    let err = text(
+        &c,
+        r#"local ok, err = pcall(function() return Plugins:Get("q") end) return tostring(err)"#,
+    );
+    assert!(err.contains("h7/dep_missing"), "{err}");
+    let err = text(
+        &c,
+        r#"local ok, err = pcall(function() return Plugins:Get("z") end) return tostring(err)"#,
+    );
+    assert!(err.contains("[dependencies]"), "{err}");
+    // The same check for the loader.
+    assert!(world.exports.check(&deps(&[("p", "^1.1")])).is_ok());
+    let err = world.exports.check(&deps(&[("p", "^2")])).unwrap_err();
+    assert!(err.contains("h7/dep_version"), "{err}");
+    let err = world.exports.check(&deps(&[("q", "^1")])).unwrap_err();
+    assert!(err.contains("h7/dep_missing"), "{err}");
+}
+
+#[test]
+fn export_is_declared_and_once() {
+    let mut world = World::new();
+    let none = world.plugin("none", None, &[]);
+    let err = exec(&none, "Plugins:Export({ One = function() end })").unwrap_err();
+    assert!(err.to_string().contains("[exports]"), "{err}");
+    let p = world.plugin("p", Some("1.0.0"), &[]);
+    exec(&p, "Plugins:Export({ One = function() end })").unwrap();
+    let err = exec(&p, "Plugins:Export({ Two = function() end })").unwrap_err();
+    assert!(err.to_string().contains("once"), "{err}");
+    let q = world.plugin("q", Some("1.0.0"), &[]);
+    let err = exec(&q, "Plugins:Export({ [1] = function() end })").unwrap_err();
+    assert!(err.to_string().contains("h7/bad_argument"), "{err}");
+}
+
+#[test]
+fn a_provider_that_goes_away_fails_its_calls() {
+    let mut world = World::new();
+    let (p, c) = pair(&mut world);
+    exec(
+        &c,
+        "slow = p.Slow() slow:Then(function(v, err) gone = err end)",
+    )
+    .unwrap();
+    for vm in &world.vms {
+        vm.deliver().recv_timeout(WAIT).unwrap();
+    }
+    world.pool.remove(&p);
+    world.vms.retain(|vm| vm.name() != "p");
+    world.settle(&c, "return gone ~= nil");
+    assert_eq!(text(&c, "return gone.code"), "h7/call_failed");
+    // A new call to it fails at once.
+    exec(&c, "p.Double(1):Then(function(v, err) after = err end)").unwrap();
+    world.settle(&c, "return after ~= nil");
+    assert_eq!(text(&c, "return after.code"), "h7/dep_missing");
+}
