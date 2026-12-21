@@ -26,6 +26,10 @@ fn completed(turn: &str, text: &str) -> io::Result<()> {
 }
 
 pub fn run() -> io::Result<()> {
+    // The CODEX_HOME it was started with, so a test can check that the
+    // real ~/.codex is never the one a Codex backend gets.
+    let home = std::env::var_os("CODEX_HOME").unwrap_or_default();
+    std::fs::write("fake-codex.home", home.to_string_lossy().as_bytes())?;
     let mut log = OpenOptions::new()
         .create(true)
         .append(true)
