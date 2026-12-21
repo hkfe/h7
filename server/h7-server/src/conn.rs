@@ -336,7 +336,7 @@ impl Conn {
 
     /// Queues without waiting (see [`Backlog`]).
     fn queue(&self, outgoing: Outgoing) {
-        let record = if tap::listening() {
+        let record = if tap::wire_tapped() {
             self.tap_out(&outgoing)
         } else {
             None
@@ -586,7 +586,7 @@ async fn read_requests(
             log::write(format!("client {}: the server is stopping", conn.id));
             return false;
         }
-        if tap::listening()
+        if tap::wire_tapped()
             && let Some(record) = tap::wire(TapKind::WireIn, conn.id, conn.kind(), &line)
         {
             tap::emit(|| record);
@@ -789,11 +789,21 @@ async fn debug_request(
     }
     match message {
         ClientMessage::DebugTap { filter, .. } => {
+            let filter = filter.unwrap_or_default();
+            // Nothing gated by a capability the client did not get.
+            if filter.wants(TapKind::Lock) && !conn.has(caps::DEBUG_LOCK) {
+                conn.error(
+                    Some(id),
+                    ErrorCode::Forbidden,
+                    "the lock kind needs the debug.lock capability",
+                );
+                return None;
+            }
             // The old tap stops first: one stream per client, and no
             // record of it comes after this reply. Records of the new
             // one come after it.
             *tapping = None;
-            let mut started = tap::Tapping::start(conn.clone(), filter.unwrap_or_default());
+            let mut started = tap::Tapping::start(conn.clone(), filter);
             conn.ok(id, json!({}));
             started.go();
             *tapping = Some(started);

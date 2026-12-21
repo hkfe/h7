@@ -27,6 +27,7 @@ mod job;
 mod kept;
 mod listener;
 mod lock;
+mod lock_timing;
 mod log;
 mod net;
 mod notify;

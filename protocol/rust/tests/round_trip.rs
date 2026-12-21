@@ -273,6 +273,17 @@ fn client_messages() {
     );
     check(
         C::DebugTap {
+            id: 36,
+            filter: Some(debug::TapFilter {
+                kinds: vec![debug::TapKind::Lock, debug::TapKind::Plugin],
+                ..debug::TapFilter::default()
+            }),
+        },
+        json!({"type":"debug.tap","id":36,"filter":{"kinds":["lock","plugin"],"conns":[],
+               "client_kinds":[],"sessions":[],"types":[],"include_self":false}}),
+    );
+    check(
+        C::DebugTap {
             id: 33,
             filter: None,
         },
@@ -547,6 +558,26 @@ fn server_messages() {
         },
         json!({"type":"tap","record":{"ts_us":7,"kind":"wire_out","conn":2,"client_kind":"qa",
                "bytes":40,"sensitive":true,"body":{"type":"ok","id":1,"result":{}}}}),
+    );
+    check(
+        S::Tap {
+            record: debug::TapRecord {
+                ts_us: 8,
+                kind: debug::TapKind::Lock,
+                conn: None,
+                client_kind: None,
+                session: None,
+                bytes: None,
+                sensitive: false,
+                body: json!({"type":"lock.held","lock":"hub.state",
+                             "site":"server/h7-server/src/hub.rs:1363",
+                             "wait_ns":1200,"hold_ns":45000}),
+            },
+        },
+        json!({"type":"tap","record":{"ts_us":8,"kind":"lock","sensitive":false,
+               "body":{"type":"lock.held","lock":"hub.state",
+                       "site":"server/h7-server/src/hub.rs:1363",
+                       "wait_ns":1200,"hold_ns":45000}}}),
     );
 }
 

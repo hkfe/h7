@@ -95,6 +95,13 @@ client declares (`protocol/rust/src/caps.rs`).
   or `plugin.approval`, with `plugin` and `ms`), and each that failed
   (`plugin.error`) or overran its budget (`plugin.overrun`). Not
   sensitive: no text of the plugin's, nor its errors.
+- Tap kind `lock`, opt-in in the same way: each time a timed server lock
+  was taken and let go (`body.type` `lock.held`, with `lock`, `site` as
+  `file:line`, `wait_ns` and `hold_ns` in nanoseconds). The server reads no clock for
+  it unless such a tapper exists. Not sensitive. These records are
+  server-wide: a filter's `conns`, `client_kinds` and `sessions` do not
+  narrow them. A server that has them grants capability `debug.lock`;
+  a `debug.tap` naming `lock` without that grant is `forbidden`.
 - A client of kind `debug` is read-only: anything but `debug.*`,
   `sessions.list`, `chats.list` and `backends.list` is `forbidden`.
 - Capability `ui.form`: the `form` UI piece, typed fields (`toggle`,

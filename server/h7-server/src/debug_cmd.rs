@@ -42,7 +42,10 @@ filters (each but --grep may repeat, or take a comma-separated list):
                      stdin, stdout and stderr: the chat itself; shown
                      only when named), claude_in, claude_out, claude_err;
                      plugin (each plugin event, key, call and timer, its
-                     time, errors and overruns; only when named)
+                     time, errors and overruns; only when named);
+                     lock (each time a server lock was taken: where,
+                     its wait and hold; only when named; server-wide,
+                     so --conn, --session and --client-kind keep all)
   --type GLOB        message type: session.*, *error*
   --grep TEXT        records whose body contains TEXT (any case)
   --self             this command's own requests too
@@ -52,6 +55,10 @@ filters (each but --grep may repeat, or take a comma-separated list):
   --redact           keep only the type and ids of bodies that may hold
                      what a person typed or a model said
   --count N          stop after N records
+
+\"Only when named\" is for live tapping. Reading a recording (view, stats,
+chrome) keeps its plugin and lock records unless --kind names others;
+Claude's own lines still show only when named.
 
 chrome writes a recording as a Chrome trace for ui.perfetto.dev or
 chrome://tracing: each request a span from send to reply, the rest marks
@@ -225,6 +232,7 @@ fn kinds(name: &str) -> Result<Vec<TapKind>, String> {
         "claude_out" => vec![TapKind::ClaudeOut],
         "claude_err" => vec![TapKind::ClaudeErr],
         "plugin" => vec![TapKind::Plugin],
+        "lock" => vec![TapKind::Lock],
         other => return Err(format!("not a record kind: {other}")),
     })
 }
@@ -249,7 +257,7 @@ fn view(path: &Path, options: &Options) -> Result<(), String> {
         }
         let record: TapRecord = serde_json::from_str(&line)
             .map_err(|e| format!("{}:{}: not a tap record: {e}", path.display(), n + 1))?;
-        if options.filter.matches(&record, None) && !printer.show(record)? {
+        if crate::debug_stats::keeps(&options.filter, &record) && !printer.show(record)? {
             break;
         }
     }
@@ -290,6 +298,7 @@ fn live_command(action: Action) -> Result<(), String> {
 }
 
 async fn tap(server: &mut Link, options: &Options) -> Result<(), String> {
+    lock_tap_served(&options.filter, &server.caps)?;
     let mut printer = Printer::new(options, Some(server.conn))?;
     server
         .request(json!({"type":"debug.tap","filter":options.filter}))
@@ -313,6 +322,15 @@ async fn tap(server: &mut Link, options: &Options) -> Result<(), String> {
             return Ok(());
         }
     }
+}
+
+/// A server that started before lock taps existed takes `--kind lock`
+/// but never sends one: say so rather than wait forever.
+fn lock_tap_served(filter: &TapFilter, caps: &[Value]) -> Result<(), String> {
+    if filter.wants(TapKind::Lock) && !caps.contains(&json!(h7_protocol::caps::DEBUG_LOCK)) {
+        return Err("this server cannot time its locks: restart it on the updated H7".into());
+    }
+    Ok(())
 }
 
 /// Prints records, writes them to `--out`, counts them.
@@ -422,6 +440,24 @@ fn plugin(body: &Value) -> String {
     }
 }
 
+/// A lock hold: `hub.state hub.rs:429 wait 1.2 ms hold 0.035 ms`.
+fn lock(body: &Value) -> String {
+    let name = body["lock"].as_str().unwrap_or("?");
+    let site = body["site"].as_str().unwrap_or("?");
+    let site = site.rsplit('/').next().unwrap_or(site);
+    let ms = |key: &str| body[key].as_u64().map_or(0.0, |ns| ns as f64 / 1e6);
+    format!(
+        "{name} {site} wait {} ms hold {} ms",
+        round(ms("wait_ns")),
+        round(ms("hold_ns"))
+    )
+}
+
+/// To three decimals: a hold of a few microseconds is not 0.
+fn round(v: f64) -> f64 {
+    (v * 1000.0).round() / 1000.0
+}
+
 /// A line to or from `claude`: `claude 4242 stream_event {...}`.
 fn claude(body: &Value) -> String {
     let line = &body["line"];
@@ -469,6 +505,7 @@ fn pretty(record: &TapRecord, me: Option<u64>, width: Option<usize>, color: bool
         TapKind::ClaudeOut => ("<<", claude(&record.body)),
         TapKind::ClaudeErr => ("!>", claude(&record.body)),
         TapKind::Plugin => ("fn", plugin(&record.body)),
+        TapKind::Lock => ("lk", lock(&record.body)),
         TapKind::Other => ("??", record.body.to_string()),
     };
     let mut line = format!("{time}  {who:<10} {session:<10} {mark}  {what}");
@@ -585,6 +622,8 @@ struct Link {
     /// What came while waiting for a reply.
     queue: std::collections::VecDeque<Value>,
     conn: u64,
+    /// What the server granted.
+    caps: Vec<Value>,
     home: PathBuf,
 }
 
@@ -601,6 +640,7 @@ impl Link {
             next_id: 1,
             queue: Default::default(),
             conn: 0,
+            caps: Vec::new(),
             home: home.to_path_buf(),
         };
         // The server is up, so its key is there: reading it makes nothing.
@@ -617,7 +657,7 @@ impl Link {
                 runtime: Some("rust".into()),
                 terminal: None,
             },
-            caps: vec!["errors.v2".into(), "debug".into()],
+            caps: vec!["errors.v2".into(), "debug".into(), "debug.lock".into()],
             instance: nonce.clone(),
             pid: Some(std::process::id()),
             label: None,
@@ -641,6 +681,7 @@ impl Link {
             return Err("this server has no debug tap: update H7".into());
         }
         link.conn = reply["conn"].as_u64().unwrap_or(0);
+        link.caps = caps;
         Ok(link)
     }
 
@@ -865,6 +906,48 @@ mod tests {
     }
 
     #[test]
+    fn kind_lock_shows_each_hold_by_its_site() {
+        let Action::Tap(locks) = parse(&args("--kind lock")).unwrap() else {
+            panic!("not a tap");
+        };
+        assert_eq!(locks.filter.kinds, [TapKind::Lock]);
+        let held = record(
+            TapKind::Lock,
+            json!({"type": "lock.held", "lock": "hub.state",
+                   "site": "server/h7-server/src/hub.rs:429", "wait_ns": 1_200_000, "hold_ns": 35_000}),
+        );
+        let shown = pretty(&held, None, None, false);
+        assert!(
+            shown.ends_with("lk  hub.state hub.rs:429 wait 1.2 ms hold 0.035 ms"),
+            "{shown}"
+        );
+        let short = record(
+            TapKind::Lock,
+            json!({"type": "lock.held", "lock": "hub.state",
+                   "site": "server/h7-server/src/hub.rs:429", "wait_ns": 2_000, "hold_ns": 4_400}),
+        );
+        let shown = pretty(&short, None, None, false);
+        assert!(
+            shown.ends_with("lk  hub.state hub.rs:429 wait 0.002 ms hold 0.004 ms"),
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn a_lock_tap_needs_a_server_that_serves_it() {
+        let locks = TapFilter {
+            kinds: vec![TapKind::Lock],
+            ..TapFilter::default()
+        };
+        let old = [json!("errors.v2"), json!("debug")];
+        let why = lock_tap_served(&locks, &old).unwrap_err();
+        assert!(why.contains("restart"), "{why}");
+        assert!(lock_tap_served(&TapFilter::default(), &old).is_ok());
+        let new = [json!("debug"), json!("debug.lock")];
+        assert!(lock_tap_served(&locks, &new).is_ok());
+    }
+
+    #[test]
     fn view_does_not_write_over_its_recording() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("t.jsonl");
@@ -875,6 +958,44 @@ mod tests {
         };
         assert!(view(&path, &options).unwrap_err().contains("write over"));
         assert!(path.exists());
+    }
+
+    #[test]
+    fn view_file_alone_keeps_opt_in_kinds() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.jsonl");
+        let held = record(
+            TapKind::Lock,
+            json!({"type": "lock.held", "lock": "hub.state", "site": "hub.rs:7",
+                   "wait_ns": 0, "hold_ns": 10}),
+        );
+        let log = record(TapKind::Log, json!({"msg": "x"}));
+        let said = record(TapKind::ClaudeOut, json!({"pid": 9, "line": "hi"}));
+        let lines = [&held, &log, &said].map(|r| serde_json::to_string(r).unwrap());
+        std::fs::write(&path, lines.join("\n")).unwrap();
+        let read_back = |kinds: Vec<TapKind>| {
+            let out = dir.path().join("out.jsonl");
+            let options = Options {
+                out: Some(out.clone()),
+                filter: TapFilter {
+                    kinds,
+                    ..TapFilter::default()
+                },
+                ..Options::default()
+            };
+            view(&path, &options).unwrap();
+            let text = std::fs::read_to_string(out).unwrap();
+            text.lines()
+                .map(|l| serde_json::from_str::<TapRecord>(l).unwrap().kind)
+                .collect::<Vec<_>>()
+        };
+        // Claude's lines, the chat itself, still show only when named.
+        assert_eq!(read_back(vec![]), [TapKind::Lock, TapKind::Log]);
+        assert_eq!(read_back(vec![TapKind::ClaudeOut]), [TapKind::ClaudeOut]);
+        // Naming other kinds still leaves them out.
+        assert_eq!(read_back(vec![TapKind::Log]), [TapKind::Log]);
+        // And the help says so, apart from live tapping.
+        assert!(USAGE.contains("Reading a recording (view, stats,\nchrome) keeps"));
     }
 
     #[test]
