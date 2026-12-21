@@ -77,7 +77,7 @@ struct FutState {
 
 struct Task {
     id: u64,
-    /// When it started, in server milliseconds (for [`WALL_MS`]).
+    /// When it started, on [`Clock::mono_ms`] (for [`WALL_MS`]).
     started_ms: u64,
     thread: Thread,
     /// The future its result goes to (a spawned task's).
@@ -107,6 +107,7 @@ enum Action {
 }
 
 struct Timer {
+    /// When it fires, on [`Clock::mono_ms`].
     due: u64,
     every: Option<u64>,
     action: Action,
@@ -208,8 +209,9 @@ fn error_text(err: &mlua::Error) -> String {
 /// A future as Lua sees it: `Await`, `Then`, `Cancel`, `State`.
 struct FutureHandle(Fut);
 
-/// A timer as Lua sees it: `Remove`, `Next`.
-struct TimerHandle(u64);
+/// A timer as Lua sees it: `Remove`, `Next`. The clock turns its due
+/// time into server time for `Next`.
+struct TimerHandle(u64, Arc<dyn Clock>);
 
 const AWAIT: &str = "h7.tasks.await";
 const TOKEN: &str = "h7.tasks.token";
@@ -356,7 +358,13 @@ impl UserData for TimerHandle {
             Ok(())
         });
         methods.add_method("Next", |lua, this, ()| {
-            Ok(book(lua).borrow().timers.get(&this.0).map(|t| t.due as f64))
+            let due = book(lua).borrow().timers.get(&this.0).map(|t| t.due);
+            let clock = &this.1;
+            // Server time: now plus what is left.
+            Ok(due.map(|due| {
+                let left = due.saturating_sub(clock.mono_ms());
+                clock.now_ms().saturating_add(left) as f64
+            }))
         });
     }
 }
@@ -369,7 +377,7 @@ pub struct Pump {
     /// The errors tasks ended with, for the runtime's fault book and log;
     /// a task dropped past its wall cap ends with [`DEADLINE_EXCEEDED`].
     pub failed: Vec<mlua::Error>,
-    /// When to pump next, in server milliseconds: the next timer or wall
+    /// When to pump next, on [`Clock::mono_ms`]: the next timer or wall
     /// cap, or now when jobs are left over (past [`MAX_JOBS`]).
     pub next_due_ms: Option<u64>,
 }
@@ -389,7 +397,7 @@ impl TasksService {
     /// queue) up to a limit.
     pub fn pump(&self, lua: &Lua) -> mlua::Result<Pump> {
         let book = book(lua);
-        let now = self.clock.now_ms();
+        let now = self.clock.mono_ms();
         let mut pump = Pump::default();
         let late: Vec<Task> = {
             let mut b = book.borrow_mut();
@@ -592,19 +600,22 @@ impl TasksService {
         }
         let id = b.add(due, every, Action::Call(function));
         drop(b);
-        Ok(Value::UserData(lua.create_userdata(TimerHandle(id))?))
+        Ok(Value::UserData(lua.create_userdata(TimerHandle(
+            id,
+            Arc::clone(&self.clock),
+        ))?))
     }
 }
 
 impl TasksHost for TasksService {
     fn delay(&self, lua: &Lua, _: &Grant, ms: f64, fn_: Function) -> mlua::Result<Value> {
         let ms = wait_ms("Delay", ms, 0)?;
-        self.timer(lua, "Delay", self.clock.now_ms() + ms, None, fn_)
+        self.timer(lua, "Delay", self.clock.mono_ms() + ms, None, fn_)
     }
 
     fn every(&self, lua: &Lua, _: &Grant, ms: f64, fn_: Function) -> mlua::Result<Value> {
         let ms = wait_ms("Every", ms, MIN_EVERY_MS)?;
-        self.timer(lua, "Every", self.clock.now_ms() + ms, Some(ms), fn_)
+        self.timer(lua, "Every", self.clock.mono_ms() + ms, Some(ms), fn_)
     }
 
     fn spawn(&self, lua: &Lua, _: &Grant, fn_: Function) -> mlua::Result<Value> {
@@ -642,7 +653,7 @@ impl TasksHost for TasksService {
         }
         let fut = Fut::default();
         let timer = b.add(
-            self.clock.now_ms() + ms,
+            self.clock.mono_ms() + ms,
             None,
             Action::Resolve(Rc::clone(&fut)),
         );
@@ -667,7 +678,7 @@ impl TasksHost for TasksService {
                     format!("Tasks:Debounce: a plugin holds at most {MAX_TIMERS} timers"),
                 ));
             }
-            let id = b.add(clock.now_ms() + ms, None, Action::Call(fn_.clone()));
+            let id = b.add(clock.mono_ms() + ms, None, Action::Call(fn_.clone()));
             pending.set(Some(id));
             Ok(())
         })
@@ -922,6 +933,30 @@ mod tests {
         assert_eq!(pump.failed.len(), 1);
         assert!(pump.failed[0].to_string().contains(TOO_MANY), "{pump:?}");
         assert_eq!(book(&lua).borrow().parked.len(), MAX_PARKED);
+    }
+
+    #[test]
+    fn setting_the_wall_clock_moves_no_timer_or_wall_cap() {
+        let (lua, host, clock) = vm();
+        run(
+            &lua,
+            "out.n = 0
+             t = Tasks:Delay(100, function() out.n += 1 end)
+             f = Tasks:Spawn(function() Tasks:Sleep(86400000):Await() end)",
+        );
+        host.pump(&lua).unwrap();
+        // Forward by two wall caps: nothing fires, nothing is dropped.
+        clock.set_wall(1_000 + 2 * WALL_MS);
+        let pump = host.pump(&lua).unwrap();
+        assert!(pump.failed.is_empty(), "{pump:?}");
+        assert_eq!(out::<u32>(&lua, "out.n"), 0);
+        assert_eq!(out::<String>(&lua, "f:State()"), "pending");
+        assert_eq!(out::<f64>(&lua, "t:Next()"), (1_100 + 2 * WALL_MS) as f64);
+        // Back to zero: the timer still fires 100 ms after it was set.
+        clock.set_wall(0);
+        clock.advance(100);
+        host.pump(&lua).unwrap();
+        assert_eq!(out::<u32>(&lua, "out.n"), 1);
     }
 
     #[test]

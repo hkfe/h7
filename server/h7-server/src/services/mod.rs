@@ -12,13 +12,19 @@ pub mod api;
 pub mod log;
 pub mod tasks;
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::Instant;
 
-/// Server time in Unix milliseconds. Tasks and Log read it, so a test
-/// (and later `H7Test.Clock`) can move time by hand.
+/// What Tasks and Log read the time from, so a test (and later
+/// `H7Test.Clock`) can move time by hand.
 pub trait Clock: Send + Sync {
+    /// Server time in Unix milliseconds: `Tasks:Now`, log stamps.
     fn now_ms(&self) -> u64;
+    /// Milliseconds on a clock that only moves forward, from an arbitrary
+    /// start: timers and wall caps. Setting the system clock does not
+    /// move it.
+    fn mono_ms(&self) -> u64;
 }
 
 /// The real clock.
@@ -29,25 +35,49 @@ impl Clock for SystemClock {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
         now.map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
     }
+
+    fn mono_ms(&self) -> u64 {
+        static START: OnceLock<Instant> = OnceLock::new();
+        let elapsed = START.get_or_init(Instant::now).elapsed();
+        u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
+    }
 }
 
-/// A clock that moves only when told to.
+/// A clock that moves only when told to. [`FakeClock::advance`] moves
+/// both readings; [`FakeClock::set_wall`] moves only the wall clock, as
+/// when someone sets the system time.
 #[derive(Clone, Default)]
-pub struct FakeClock(Arc<AtomicU64>);
+pub struct FakeClock {
+    mono: Arc<AtomicU64>,
+    wall: Arc<AtomicU64>,
+}
 
 impl FakeClock {
+    /// Both readings at `ms`.
     pub fn at(ms: u64) -> Self {
-        Self(Arc::new(AtomicU64::new(ms)))
+        Self {
+            mono: Arc::new(AtomicU64::new(ms)),
+            wall: Arc::new(AtomicU64::new(ms)),
+        }
     }
 
     pub fn advance(&self, ms: u64) {
-        self.0.fetch_add(ms, Ordering::SeqCst);
+        self.mono.fetch_add(ms, Ordering::SeqCst);
+        self.wall.fetch_add(ms, Ordering::SeqCst);
+    }
+
+    pub fn set_wall(&self, ms: u64) {
+        self.wall.store(ms, Ordering::SeqCst);
     }
 }
 
 impl Clock for FakeClock {
     fn now_ms(&self) -> u64 {
-        self.0.load(Ordering::SeqCst)
+        self.wall.load(Ordering::SeqCst)
+    }
+
+    fn mono_ms(&self) -> u64 {
+        self.mono.load(Ordering::SeqCst)
     }
 }
 
@@ -95,6 +125,11 @@ mod tests {
         assert_eq!(clock.now_ms(), 1_000);
         clock.advance(250);
         assert_eq!(clock.now_ms(), 1_250);
+        assert_eq!(clock.mono_ms(), 1_250);
+        clock.set_wall(9_000);
+        assert_eq!((clock.now_ms(), clock.mono_ms()), (9_000, 1_250));
         assert!(SystemClock.now_ms() > 1_700_000_000_000);
+        let mono = SystemClock.mono_ms();
+        assert!(SystemClock.mono_ms() >= mono);
     }
 }

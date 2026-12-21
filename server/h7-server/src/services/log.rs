@@ -25,7 +25,7 @@ use std::time::{Duration, SystemTime};
 use h7_lua::Problem;
 use h7_manifest::ErrorDoc;
 use h7_protocol::Level;
-use mlua::{Lua, LuaSerdeExt, Value};
+use mlua::{Lua, Value};
 use serde_json::{Map, Value as Json};
 
 use super::api::{Grant, JsonObject, LogHost, bad_argument, thrown};
@@ -186,7 +186,7 @@ impl LogService {
         let plugin = grant.plugin();
         let own = own_code(plugin, code)?;
         let full = format!("{plugin}/{own}");
-        let map = vars_map(lua, vars.as_ref())?;
+        let map = vars_map(vars.as_ref())?;
         let doc = self.errors.doc(plugin, own);
         let message = match (map.get("message"), &doc) {
             // The plugin's own words for this time win over the manifest's.
@@ -273,22 +273,47 @@ fn own_code<'a>(plugin: &str, code: &'a str) -> mlua::Result<&'a str> {
     Ok(own)
 }
 
-/// A problem's vars: nil or a table of JSON values.
-fn vars_map(lua: &Lua, vars: Option<&Value>) -> mlua::Result<Map<String, Json>> {
-    match vars {
-        None | Some(Value::Nil) => Ok(Map::new()),
-        Some(table @ Value::Table(_)) => match lua.from_value::<Json>(table.clone()) {
-            Ok(Json::Object(map)) => Ok(map),
-            // An empty table reads as an empty list.
-            Ok(Json::Array(list)) if list.is_empty() => Ok(Map::new()),
-            Ok(_) => Err(bad_argument("vars is a table of names to values")),
-            Err(err) => Err(bad_argument(format!("vars: {err}"))),
-        },
-        Some(other) => Err(bad_argument(format!(
-            "vars is a table, not a {}",
-            other.type_name()
-        ))),
+/// A problem's vars: nil or a table keyed by names. Strings, numbers
+/// and booleans keep their value; anything else (a caught error, a
+/// function, a table with `__tostring`) is kept as its `tostring` text,
+/// so it can still fill `{name}`. A plain table is left out.
+fn vars_map(vars: Option<&Value>) -> mlua::Result<Map<String, Json>> {
+    let table = match vars {
+        None | Some(Value::Nil) => return Ok(Map::new()),
+        Some(Value::Table(table)) => table,
+        Some(other) => {
+            return Err(bad_argument(format!(
+                "vars is a table, not a {}",
+                other.type_name()
+            )));
+        }
+    };
+    let mut map = Map::new();
+    for pair in table.pairs::<Value, Value>() {
+        let (key, value) = pair?;
+        let Value::String(key) = key else {
+            return Err(bad_argument("vars is a table of names to values"));
+        };
+        let value = match value {
+            Value::String(s) => Json::String(s.to_string_lossy()),
+            Value::Boolean(b) => Json::Bool(b),
+            Value::Integer(n) => Json::from(n),
+            Value::Number(n) => serde_json::Number::from_f64(n)
+                .map_or_else(|| Json::String(n.to_string()), Json::Number),
+            Value::Table(t) if !has_tostring(&t) => continue,
+            other => match other.to_string() {
+                Ok(text) => Json::String(text),
+                Err(_) => continue,
+            },
+        };
+        map.insert(key.to_string_lossy(), value);
     }
+    Ok(map)
+}
+
+/// Whether `table` has a `__tostring` metamethod.
+fn has_tostring(table: &mlua::Table) -> bool {
+    (table.metatable()).is_some_and(|m| m.contains_key("__tostring").unwrap_or(false))
 }
 
 /// `text` on one line (line breaks and tabs become spaces), at most
@@ -597,6 +622,36 @@ mod tests {
         );
         assert_eq!(vm.host.problems("demo").len(), 1);
         assert_eq!(vm.seen.take().len(), 1);
+    }
+
+    #[test]
+    fn vars_may_hold_a_caught_error_or_a_function() {
+        let vm = vm();
+        // A host error caught by pcall is userdata, not a JSON value.
+        vm.lua
+            .create_function(|_, ()| Err::<(), _>(mlua::Error::runtime("disk full")))
+            .and_then(|f| vm.lua.globals().set("boom", f))
+            .unwrap();
+        let (message, same): (String, bool) = (vm.lua.load(
+            r#"local ok, err = pcall(boom)
+               local vars = {path = err, f = print, t = {1}}
+               local e = Log:Problem("no_repo", vars)
+               return e.message, e.vars == vars"#,
+        ))
+        .eval()
+        .unwrap();
+        assert!(message.starts_with("no repository in "), "{message}");
+        assert!(message.contains("disk full"), "{message}");
+        assert!(same);
+        assert_eq!(vm.host.problems("demo").len(), 1);
+        let err = (vm
+            .lua
+            .load(r#"local ok, err = pcall(boom); Log:Fail("oops", {message = err, f = print})"#))
+        .exec()
+        .unwrap_err();
+        assert!(err.to_string().contains("demo/oops: "), "{err}");
+        assert!(err.to_string().contains("disk full"), "{err}");
+        assert_eq!(vm.host.problems("demo").len(), 2);
     }
 
     #[test]
