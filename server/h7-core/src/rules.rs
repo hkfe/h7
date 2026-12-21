@@ -7,9 +7,10 @@
 //! or arbitrary code (`timeout`, `env`, `bash`, `python -c`, `git -C`),
 //! since that rule would allow anything behind it. A file tool's rule is
 //! the folder of the file it was approved for (never `.git`, `.h7`,
-//! `.claude` or `.ssh`), WebFetch's is the host, and MCP tools, plan
-//! approvals and questions get none. Any other tool's rule is the tool
-//! itself.
+//! `.claude` or `.ssh`), WebFetch's is the host, and other MCP servers'
+//! tools, plan approvals and questions get none. Any other tool's rule is
+//! the tool itself, H7's own tools (`mcp__h7__<plugin>_<tool>`) included:
+//! they pass the gate like any tool.
 //!
 //! Under every rule is a floor ([`floor_permits`]): requests no rule may
 //! ever allow, whatever a kept file or a plugin says. A rule that could
@@ -108,6 +109,23 @@ const CHECKPOINTS: &[&str] = &["ExitPlanMode", "AskUserQuestion"];
 /// Tools that read or write a file: their rule is about the folder it is in.
 const FILE_TOOLS: &[&str] = &["Read", "Edit", "MultiEdit", "Write", "NotebookEdit"];
 
+/// What Claude puts before each of H7's own tools (`mcp__h7__git_status`).
+pub const H7_TOOLS: &str = "mcp__h7__";
+
+/// The longest MCP tool name Claude takes, prefix included.
+const MAX_MCP_NAME: usize = 64;
+
+/// True for one of H7's own tools: the prefix, then a name of letters,
+/// digits, `_` and `-`, as long as Claude takes. Any other MCP tool is
+/// another server's: no rule covers it.
+pub fn h7_tool(tool: &str) -> bool {
+    tool.strip_prefix(H7_TOOLS).is_some_and(|name| {
+        !name.is_empty()
+            && tool.len() <= MAX_MCP_NAME
+            && (name.bytes()).all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    })
+}
+
 /// Folders a file rule never covers: Claude's, H7's and git's settings,
 /// hooks and scripts, and ssh keys. An edit in them is always asked.
 const PROTECTED: &[&str] = &[".git", ".h7", ".claude", ".ssh"];
@@ -151,7 +169,7 @@ impl Rule {
             });
         }
         if tool.starts_with("mcp__") {
-            return None;
+            return h7_tool(tool).then(|| Rule::Tool(tool.to_string()));
         }
         if !SHELLS.contains(&tool) {
             return (!tool.is_empty()).then(|| Rule::Tool(tool.to_string()));
@@ -164,9 +182,10 @@ impl Rule {
 
     /// The rule a written entry names (`[approvals] allow` in config.toml):
     /// `Bash(cargo test)`, `Edit(src)`, `WebFetch(docs.rs)` or a bare tool
-    /// such as `Glob`. Only a rule "don't ask again" could have made, saying
-    /// exactly what it covers: never a compound command, a wrapper, a
-    /// protected folder, an MCP tool, or more words than the rule keeps.
+    /// such as `Glob` or `mcp__h7__git_status`. Only a rule "don't ask
+    /// again" could have made, saying exactly what it covers: never a
+    /// compound command, a wrapper, a protected folder, another MCP
+    /// server's tool, or more words than the rule keeps.
     pub fn parse_spec(spec: &str) -> Result<Rule, String> {
         let spec = spec.trim();
         let refuse = |why: &str| Err(format!("{spec:?}: {why}"));
@@ -177,7 +196,8 @@ impl Rule {
             },
             None => (spec, None),
         };
-        if tool.is_empty() || !tool.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        let plain = tool.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if tool.is_empty() || !(plain || h7_tool(tool)) {
             return refuse("not a tool name");
         }
         let input = if SHELLS.contains(&tool) {
@@ -203,7 +223,7 @@ impl Rule {
         };
         let Some(rule) = Rule::for_request(tool, &input) else {
             return refuse(
-                "H7 keeps no rule for this (a compound command, a wrapper, a protected folder or an MCP tool)",
+                "H7 keeps no rule for this (a compound command, a wrapper, a protected folder or another MCP server's tool)",
             );
         };
         // It must cover what it says, not more.
@@ -249,12 +269,15 @@ impl Rule {
 
     /// True if this rule could have come from [`Rule::for_request`]:
     /// shells only by command, file tools only by folder, WebFetch only by
-    /// host, and no rule for MCP tools, plan approvals or questions. A
+    /// host, and no rule for other MCP servers' tools, plan approvals or
+    /// questions. A
     /// rule kept by an older build, or edited by hand, that is not valid
     /// allows nothing and is dropped when read.
     pub fn is_valid(&self) -> bool {
         let scoped = |tool: &str| {
-            !tool.is_empty() && !CHECKPOINTS.contains(&tool) && !tool.starts_with("mcp__")
+            !tool.is_empty()
+                && !CHECKPOINTS.contains(&tool)
+                && (!tool.starts_with("mcp__") || h7_tool(tool))
         };
         match self {
             Rule::Tool(tool) => {
@@ -316,9 +339,13 @@ impl Rule {
 /// whole word or runs other commands; for a file tool without a path, or
 /// with `..` or a protected folder (`.git`, `.h7`, `.claude`, `.ssh`, in
 /// any case) in it; for WebFetch without an http(s) host; and for every
-/// MCP tool.
+/// MCP tool but H7's own ([`h7_tool`]), whose input is the plugin's to
+/// check.
 pub fn floor_permits(tool: &str, input: &Value) -> bool {
-    if tool.is_empty() || CHECKPOINTS.contains(&tool) || tool.starts_with("mcp__") {
+    if tool.starts_with("mcp__") {
+        return h7_tool(tool);
+    }
+    if tool.is_empty() || CHECKPOINTS.contains(&tool) {
         return false;
     }
     if SHELLS.contains(&tool) {
@@ -857,6 +884,49 @@ mod tests {
         }
     }
 
+    // H7's own tools (`mcp__h7__<plugin>_<tool>`) go through the gate like
+    // any tool: their rule is the tool itself. Other MCP servers' tools
+    // still get none.
+    #[test]
+    fn h7_tools_get_a_tool_rule_and_other_mcp_tools_none() {
+        let status = Rule::for_request("mcp__h7__git_status", &json!({})).unwrap();
+        assert_eq!(status, Rule::Tool("mcp__h7__git_status".into()));
+        assert!(status.allows("mcp__h7__git_status", &json!({"any": "input"})));
+        assert!(!status.allows("mcp__h7__git_diff", &json!({})));
+        assert!(!status.allows("mcp__h7__git_status_x", &json!({})));
+        for tool in [
+            "mcp__github__create_issue",
+            "mcp__h7__",
+            "mcp__h7__a b",
+            "mcp__h7x__a",
+        ] {
+            assert!(Rule::for_request(tool, &json!({})).is_none(), "{tool}");
+        }
+        // Longer than Claude takes for an MCP tool's name: never H7's.
+        let long = format!("mcp__h7__{}", "a".repeat(64));
+        assert!(Rule::for_request(&long, &json!({})).is_none());
+    }
+
+    #[test]
+    fn a_written_rule_may_name_an_h7_tool() {
+        assert_eq!(
+            Rule::parse_spec("mcp__h7__git_status").unwrap(),
+            Rule::Tool("mcp__h7__git_status".into())
+        );
+        assert_eq!(
+            Rule::parse_spec("mcp__h7__lazygit-pane_open").unwrap(),
+            Rule::Tool("mcp__h7__lazygit-pane_open".into())
+        );
+        for bad in [
+            "mcp__github__create_issue",
+            "mcp__h7__git_status(x)",
+            "mcp__h7__",
+            "Glob-x",
+        ] {
+            assert!(Rule::parse_spec(bad).is_err(), "{bad}");
+        }
+    }
+
     #[test]
     fn plan_approvals_and_questions_never_get_a_rule() {
         for tool in ["ExitPlanMode", "AskUserQuestion"] {
@@ -919,6 +989,10 @@ mod tests {
             (Rule::Tool("Edit".into()), false),
             (Rule::Tool("WebFetch".into()), false),
             (Rule::Tool("mcp__x__y".into()), false),
+            (Rule::Tool("mcp__h7__git_status".into()), true),
+            (Rule::Tool("mcp__h7__lazygit-pane_open".into()), true),
+            (Rule::Tool("mcp__h7__".into()), false),
+            (Rule::Tool("mcp__h7__git status".into()), false),
             (Rule::Tool("ExitPlanMode".into()), false),
             (Rule::Tool(String::new()), false),
             (cmd("Bash", &["cargo", "test"]), true),
@@ -967,6 +1041,9 @@ mod tests {
             ("ExitPlanMode", json!({"plan": "x"}), false),
             ("AskUserQuestion", json!({}), false),
             ("mcp__github__create_issue", json!({}), false),
+            ("mcp__h7__git_status", json!({"path": "../.git"}), true),
+            ("mcp__h7__", json!({}), false),
+            ("mcp__h7__a.b", json!({}), false),
             ("Bash", json!({"command": "cargo test"}), true),
             ("Bash", json!({"command": "cargo test\n"}), false),
             ("Bash", json!({"command": "ls && rm x"}), false),

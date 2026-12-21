@@ -52,6 +52,20 @@ It must also hold that:
 **A plugin can turn any request into Ask or Deny. It can never turn
 anything into Allow.**
 
+Plugin tools (`mcp__h7__<plugin>_<tool>`) pass through the same gate.
+When the user accepts "Allow without asking" for a plugin's read-only
+tools at install, H7 writes ordinary user rules into `[approvals] allow`,
+tagged with the plugin:
+
+```toml
+[approvals]
+allow = [{ rule = "mcp__h7__git_status", by = "install:git" }]
+```
+
+Approvals hooks still apply to these tools. Removing the plugin removes
+the rules tagged with it; the user's own entries stay. Tools of other MCP
+servers never get a rule.
+
 Claude Code's own permission logic (`settings.json`, modes, hooks) runs
 before H7 and is never lowered by H7.
 

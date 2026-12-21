@@ -420,25 +420,96 @@ pub fn add_rule(home: &Path, at: RuleHome, rule: &Rule) -> io::Result<()> {
 
 /// `[approvals] allow` in the home's config.toml: the rules it names, and
 /// why each entry that names none was refused ([`Rule::parse_spec`]).
+///
+/// An entry is a rule (`"Bash(cargo test)"`), or a table naming one and
+/// who made it: `{ rule = "mcp__h7__git_status", by = "install:git" }`,
+/// written when the user accepted a plugin's read-only tools at install
+/// ([`crate::config::allow_install_rules`]). Such a rule is the user's all
+/// the same; the tag only lets removing the plugin take it away.
 pub fn config_allow(home: &Path) -> (Vec<Rule>, Vec<String>) {
-    let Some(value) = grant_setting(home, "approvals.allow") else {
-        return (Vec::new(), Vec::new());
-    };
-    let Some(list) = value.as_array() else {
-        return (
-            Vec::new(),
-            vec!["[approvals] allow is a list of rules".into()],
-        );
-    };
     let (mut rules, mut errors) = (Vec::new(), Vec::new());
-    for entry in list {
-        match entry.as_str().map(Rule::parse_spec) {
-            Some(Ok(rule)) => rules.push(rule),
-            Some(Err(why)) => errors.push(why),
-            None => errors.push(format!("{entry} is not a rule")),
+    for entry in config_entries(home, &mut errors) {
+        match entry {
+            Ok((rule, _)) => rules.push(rule),
+            Err(why) => errors.push(why),
         }
     }
     (rules, errors)
+}
+
+/// The tools whose rules in `[approvals] allow` were written for
+/// `plugin`'s install (`by = "install:<plugin>"`), in file order.
+pub fn install_rules(home: &Path, plugin: &str) -> Vec<String> {
+    let by = install_by(plugin);
+    (config_entries(home, &mut Vec::new()).into_iter())
+        .filter_map(|entry| match entry {
+            Ok((rule, Some(tag))) if tag == by => Some(rule.tool().to_string()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The `by` of a rule written for `plugin`'s install.
+pub(crate) fn install_by(plugin: &str) -> String {
+    format!("install:{plugin}")
+}
+
+/// `[approvals] allow`'s entries: each rule and its `by`, or why it names
+/// none. A value that is not a list is one error in `errors`.
+fn config_entries(
+    home: &Path,
+    errors: &mut Vec<String>,
+) -> Vec<Result<(Rule, Option<String>), String>> {
+    let Some(value) = grant_setting(home, "approvals.allow") else {
+        return Vec::new();
+    };
+    let Some(list) = value.as_array() else {
+        errors.push("[approvals] allow is a list of rules".into());
+        return Vec::new();
+    };
+    list.iter().map(allow_entry).collect()
+}
+
+/// One entry of `[approvals] allow`: a rule, or `{ rule, by }` where `by`
+/// is `install:<plugin>` and the rule is one of that plugin's tools.
+pub(crate) fn allow_entry(entry: &toml::Value) -> Result<(Rule, Option<String>), String> {
+    if let Some(spec) = entry.as_str() {
+        return Rule::parse_spec(spec).map(|rule| (rule, None));
+    }
+    let Some(table) = entry.as_table() else {
+        return Err(format!("{entry} is not a rule"));
+    };
+    if let Some(key) = table.keys().find(|k| *k != "rule" && *k != "by") {
+        return Err(format!(
+            "{entry}: unknown key {key:?} (an entry has rule and by)"
+        ));
+    }
+    let Some(spec) = table.get("rule").and_then(toml::Value::as_str) else {
+        return Err(format!("{entry}: rule is missing or not text"));
+    };
+    let rule = Rule::parse_spec(spec)?;
+    let Some(by) = table.get("by") else {
+        return Ok((rule, None));
+    };
+    let plugin = (by.as_str())
+        .and_then(|by| by.strip_prefix("install:"))
+        .filter(|p| valid_plugin(p));
+    let Some(plugin) = plugin else {
+        return Err(format!("{entry}: by is install:<plugin>"));
+    };
+    let own = (rule.tool().strip_prefix(crate::rules::H7_TOOLS))
+        .and_then(|name| name.strip_prefix(plugin))
+        .and_then(|rest| rest.strip_prefix('_'))
+        .is_some_and(|tool| !tool.is_empty());
+    if !matches!(rule, Rule::Tool(_)) || !own {
+        return Err(format!("{entry}: not one of {plugin}'s tools"));
+    }
+    Ok((rule, Some(install_by(plugin))))
+}
+
+/// A plugin name as H7's tools carry it: letters, digits, `_` and `-`.
+pub(crate) fn valid_plugin(name: &str) -> bool {
+    !name.is_empty() && (name.bytes()).all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
 /// What H7 keeps about a chat, keyed by Claude's session id in `chats.json`.
@@ -1798,6 +1869,38 @@ mod tests {
         // Made again, unreadable: the old settings do not come back.
         fs::write(&config, b"\xff\xfe").unwrap();
         assert_eq!(model(), None);
+    }
+
+    #[test]
+    fn config_allow_reads_install_rules_tagged_with_their_plugin() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        fs::write(
+            home.join("config.toml"),
+            "[approvals]\nallow = [\n  \"mcp__h7__git_diff\",\n  \
+             { rule = \"mcp__h7__git_status\", by = \"install:git\" },\n  \
+             { rule = \"mcp__h7__git_push\", by = \"install:other\" },\n  \
+             { rule = \"Bash(cargo test)\", by = \"install:git\" },\n  \
+             { rule = \"mcp__h7__git_log\", by = 3 },\n  \
+             { rule = \"mcp__h7__git_log\", by = \"me\" },\n  \
+             { rule = \"mcp__h7__git_log\", by = \"install:git\", scope = \"x\" },\n  \
+             { by = \"install:git\" },\n]\n",
+        )
+        .unwrap();
+        let (rules, errors) = config_allow(home);
+        assert_eq!(
+            rules,
+            vec![
+                Rule::Tool("mcp__h7__git_diff".into()),
+                Rule::Tool("mcp__h7__git_status".into()),
+            ]
+        );
+        assert_eq!(errors.len(), 6, "{errors:?}");
+        assert_eq!(
+            install_rules(home, "git"),
+            vec!["mcp__h7__git_status".to_string()]
+        );
+        assert!(install_rules(home, "other").is_empty());
     }
 
     #[test]

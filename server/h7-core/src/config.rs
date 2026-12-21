@@ -707,6 +707,84 @@ pub fn set_disabled(home: &Path, name: &str, off: bool) -> Result<Rev, ConfigErr
     })
 }
 
+/// Allows `plugin`'s read-only `tools` without asking, as the user agreed
+/// in its install prompt: one entry per tool in `[approvals] allow`,
+/// `{ rule = "mcp__h7__<plugin>_<tool>", by = "install:<plugin>" }`. They
+/// are ordinary user rules, so narrowers still apply to them. An entry
+/// already there is not doubled; a name no rule can be refuses them all.
+pub fn allow_install_rules(home: &Path, plugin: &str, tools: &[&str]) -> Result<(), ConfigError> {
+    let by = crate::home::install_by(plugin);
+    let mut wanted = Vec::with_capacity(tools.len());
+    for tool in tools {
+        let rule = format!("{}{plugin}_{tool}", crate::rules::H7_TOOLS);
+        let mut entry = toml::Table::new();
+        entry.insert("rule".into(), rule.clone().into());
+        entry.insert("by".into(), by.clone().into());
+        crate::home::allow_entry(&toml::Value::Table(entry)).map_err(ConfigError::Invalid)?;
+        wanted.push(rule);
+    }
+    edit(home, None, |doc| {
+        let approvals = table_at(doc, &["approvals"])?;
+        let item = approvals
+            .entry("allow")
+            .or_insert(Item::Value(toml_edit::Array::new().into()));
+        let Some(list) = item.as_array_mut() else {
+            return Err(ConfigError::NotATable("approvals.allow".into()));
+        };
+        for rule in wanted {
+            if !list.iter().any(|v| install_entry(v, &by, Some(&rule))) {
+                let mut entry = toml_edit::InlineTable::new();
+                entry.insert("rule", rule.into());
+                entry.insert("by", by.as_str().into());
+                list.push(entry);
+            }
+        }
+        Ok(())
+    })
+    .map(drop)
+}
+
+/// Takes back the rules written for `plugin`'s install: all of them when
+/// the plugin is removed (`tool` None), or one tool's, from the plugin's
+/// Permissions. The user's own entries, even for the same tools, stay.
+pub fn revoke_install_rules(
+    home: &Path,
+    plugin: &str,
+    tool: Option<&str>,
+) -> Result<(), ConfigError> {
+    let by = crate::home::install_by(plugin);
+    let rule = tool.map(|t| format!("{}{plugin}_{t}", crate::rules::H7_TOOLS));
+    let has = crate::home::install_rules(home, plugin);
+    if !has.iter().any(|t| rule.as_ref().is_none_or(|r| r == t)) {
+        return Ok(());
+    }
+    edit(home, None, |doc| {
+        let list = (doc.get_mut("approvals"))
+            .and_then(|a| a.get_mut("allow"))
+            .and_then(Item::as_array_mut);
+        if let Some(list) = list {
+            list.retain(|v| !install_entry(v, &by, rule.as_deref()));
+        }
+        Ok(())
+    })
+    .map(drop)
+}
+
+/// The tools `plugin`'s install allowed without asking, as
+/// `mcp__h7__<plugin>_<tool>`, for its Permissions.
+pub fn install_rules(home: &Path, plugin: &str) -> Vec<String> {
+    crate::home::install_rules(home, plugin)
+}
+
+/// True for an `[approvals] allow` entry tagged `by`, for `rule` if given.
+fn install_entry(value: &toml_edit::Value, by: &str, rule: Option<&str>) -> bool {
+    let Some(table) = value.as_inline_table() else {
+        return false;
+    };
+    let field = |key| table.get(key).and_then(toml_edit::Value::as_str);
+    field("by") == Some(by) && rule.is_none_or(|r| field("rule") == Some(r))
+}
+
 /// One setting of a plugin to save: its key, the older names it was read
 /// from (its `renamed_from`), and the value (`None`: back to the default).
 pub struct SettingChange {
@@ -790,6 +868,64 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    #[test]
+    fn read_only_tools_accepted_at_install_become_tagged_rules() {
+        let h = home("# mine\n[approvals]\nallow = [\"Bash(cargo test)\"] # kept\n");
+        allow_install_rules(h.path(), "git", &["status", "diff_summary"]).unwrap();
+        // Again: nothing doubles.
+        allow_install_rules(h.path(), "git", &["status"]).unwrap();
+        let (rules, errors) = crate::home::config_allow(h.path());
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(
+            rules,
+            vec![
+                crate::Rule::parse_spec("Bash(cargo test)").unwrap(),
+                crate::Rule::Tool("mcp__h7__git_status".into()),
+                crate::Rule::Tool("mcp__h7__git_diff_summary".into()),
+            ]
+        );
+        let written = text(&h);
+        assert!(written.starts_with("# mine\n"), "{written}");
+        assert!(written.contains("# kept"), "{written}");
+        assert!(written.contains("by = \"install:git\""), "{written}");
+        // A name no rule can be is refused, and nothing is written.
+        let before = text(&h);
+        assert!(allow_install_rules(h.path(), "git", &["a b"]).is_err());
+        assert!(allow_install_rules(h.path(), "g it", &["status"]).is_err());
+        assert_eq!(text(&h), before);
+    }
+
+    #[test]
+    fn removing_a_plugin_revokes_only_its_install_rules() {
+        let h = home("[approvals]\nallow = [\"mcp__h7__git_status\", \"Bash(cargo test)\"]\n");
+        allow_install_rules(h.path(), "git", &["status", "diff"]).unwrap();
+        allow_install_rules(h.path(), "gitx", &["status"]).unwrap();
+        // One tool, from the plugin's Permissions.
+        revoke_install_rules(h.path(), "git", Some("diff")).unwrap();
+        assert_eq!(
+            install_rules(h.path(), "git"),
+            vec!["mcp__h7__git_status".to_string()]
+        );
+        // The plugin removed: all of its own, never the user's own entry
+        // for the same tool, nor another plugin's.
+        revoke_install_rules(h.path(), "git", None).unwrap();
+        assert!(install_rules(h.path(), "git").is_empty());
+        let (rules, _) = crate::home::config_allow(h.path());
+        assert_eq!(
+            rules,
+            vec![
+                crate::Rule::Tool("mcp__h7__git_status".into()),
+                crate::Rule::parse_spec("Bash(cargo test)").unwrap(),
+                crate::Rule::Tool("mcp__h7__gitx_status".into()),
+            ]
+        );
+        // Nothing to revoke, or no file: fine.
+        revoke_install_rules(h.path(), "git", None).unwrap();
+        let empty = tempfile::tempdir().unwrap();
+        revoke_install_rules(empty.path(), "git", None).unwrap();
+        assert!(!empty.path().join("config.toml").exists());
+    }
 
     #[test]
     fn an_edit_that_finds_the_disk_full_says_so_and_that_nothing_changed() {

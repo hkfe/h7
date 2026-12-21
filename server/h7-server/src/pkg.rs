@@ -117,8 +117,33 @@ pub fn run_argv(home: &Path, words: &[String]) -> Output {
     }
     let argv = serde_json::to_string(words).unwrap_or_else(|_| "[]".into());
     match exchange(command, &argv) {
-        Ok(out) => read_result(&out),
+        Ok(out) => {
+            let mut out = read_result(&out);
+            if command_of(words) == Some("remove") {
+                revoke_removed(home, words, &mut out);
+            }
+            out
+        }
         Err(e) => Output::failed(format!("could not run {}: {e}", python.describe())),
+    }
+}
+
+/// After `/plugin remove`, takes back the rules written when the user
+/// allowed a removed plugin's read-only tools at install, so a later
+/// install asks again. A plugin whose folder is still there (the remove
+/// was refused) keeps them. A failure is said in `out`.
+fn revoke_removed(home: &Path, words: &[String], out: &mut Output) {
+    let names = reset_words(words);
+    for name in names.iter().filter(|w| !w.starts_with('-')) {
+        if home.join("scripts").join(name).exists() {
+            continue;
+        }
+        if let Err(e) = h7_core::config::revoke_install_rules(home, name, None) {
+            out.lines.push(format!(
+                "error: {name}'s tools are still allowed without asking: {e}"
+            ));
+            out.failed = true;
+        }
     }
 }
 
@@ -478,6 +503,30 @@ mod tests {
         let out = run(home.path(), "reset-defaults nope");
         assert!(out.failed);
         assert!(out.lines[0].starts_with("error: nope is not a default plugin"));
+    }
+
+    #[test]
+    fn a_removed_plugin_loses_its_install_rules() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        touch(&home.join("scripts/kept/plugin.toml"));
+        for plugin in ["gone", "kept"] {
+            h7_core::config::allow_install_rules(home, plugin, &["status"]).unwrap();
+        }
+        let words: Vec<String> = ["remove", "--force", "gone", "kept"]
+            .map(String::from)
+            .to_vec();
+        let mut out = Output {
+            lines: vec![],
+            failed: false,
+        };
+        revoke_removed(home, &words, &mut out);
+        assert!(out.lines.is_empty(), "{:?}", out.lines);
+        assert!(h7_core::config::install_rules(home, "gone").is_empty());
+        assert_eq!(
+            h7_core::config::install_rules(home, "kept"),
+            ["mcp__h7__kept_status"]
+        );
     }
 
     // Each `/plugin` ran on its own thread with no lock: two that overlapped
