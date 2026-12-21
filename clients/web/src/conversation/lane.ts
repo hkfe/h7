@@ -316,13 +316,16 @@ function makeLane(core: Core) {
       }),
     /** A new chat: the empty thread; the first message starts it. */
     newChat: () => run("Could not leave the chat", () => core.leave()),
-    /** Renames the open thread with the server's /rename (a plugin's). */
-    rename: (name: string) =>
+    /**
+     * Renames a thread with the server's /rename (a plugin's). The caller
+     * names the session: the open thread may have changed since the rename
+     * began, and the name must go to the thread it was typed for.
+     */
+    rename: (sessionId: string, name: string) =>
       run("Could not rename", async () => {
-        const thread = core.thread()
         const text = name.trim()
-        if (!thread || !text) return
-        const { handled } = await core.request({ type: "command.run", session_id: thread.session.session_id, cwd: cwd(), name: "rename", args: text })
+        if (!sessionId || !text) return
+        const { handled } = await core.request({ type: "command.run", session_id: sessionId, cwd: cwd(), name: "rename", args: text })
         if (!handled) throw new Error("this H7 has no /rename command (it comes with the chats plugin)")
       }),
     /**

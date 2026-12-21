@@ -307,6 +307,32 @@ it("renames the open thread with F2 through the server's /rename", async () => {
   await until(() => row(root, "Reconnect race") !== undefined)
 })
 
+it("keeps a rename on the thread it began on", async () => {
+  const { root, core, mock } = await app()
+  await until(() => rows(root).length === 4)
+  await core.open({ session_id: "s1" })
+  key(row(root, "flaky reconnect"), "F2")
+  const input = root.querySelector<HTMLInputElement>(".conv-rename")!
+  input.focus()
+  input.value = "Reconnect race"
+  // Alt+Down inside the rename box is the box's, not the page's.
+  key(input, "ArrowDown", { altKey: true })
+  await new Promise((r) => setTimeout(r, 50))
+  expect(core.thread()?.session.session_id).toBe("s1")
+  expect(root.querySelector(".conv-rename")).toBe(input)
+  // Another thread opens anyway: the box stays on s1's row (the new open
+  // thread gets none), and finishing it renames s1, not the open thread.
+  await core.open({ session_id: "s3" })
+  const s1Row = input.closest(".conv-thread")!
+  await until(() => s1Row.getAttribute("aria-selected") === "false")
+  expect(root.querySelectorAll(".conv-rename")).toHaveLength(1)
+  expect(s1Row.contains(input)).toBe(true)
+  input.dispatchEvent(new FocusEvent("blur"))
+  await until(() => sent(mock, "command.run").some((c) => c.name === "rename"))
+  expect(sent(mock, "command.run").find((c) => c.name === "rename")).toMatchObject({ session_id: "s1", args: "Reconnect race" })
+  expect(root.querySelector(".conv-rename")).toBeNull()
+})
+
 it("moves through the list with the keyboard and opens with Enter", async () => {
   const { root, core } = await app()
   await until(() => rows(root).length === 4)

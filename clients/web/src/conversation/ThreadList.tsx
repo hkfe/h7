@@ -26,7 +26,8 @@ export function ThreadList() {
   // The row that takes the list's tab stop, by key: rows come and go
   // and an index would then name another.
   const [focusKey, setFocusKey] = createSignal<string | undefined>()
-  const [renaming, setRenaming] = createSignal(false)
+  // The session being renamed: a rename belongs to the thread it began on.
+  const [renaming, setRenaming] = createSignal<string | undefined>()
   let list: HTMLUListElement | undefined
 
   const openId = () => core.thread()?.session.session_id
@@ -78,7 +79,7 @@ export function ThreadList() {
       case "F2":
         if (isOpen(entry)) {
           e.preventDefault()
-          setRenaming(true)
+          setRenaming(openId())
         }
         return
     }
@@ -88,6 +89,9 @@ export function ThreadList() {
   onMount(() => {
     const global = (e: KeyboardEvent) => {
       if (!e.altKey || e.ctrlKey || e.metaKey) return
+      // A text field keeps its keys (the rename box above all: switching
+      // threads under it would end the rename), except the composer's.
+      if (renaming() || typing(e.target)) return
       if (e.key === "n" || e.key === "N") {
         e.preventDefault()
         void lane.newChat().then(() => document.querySelector<HTMLTextAreaElement>(".conv-composer textarea")?.focus())
@@ -129,17 +133,19 @@ export function ThreadList() {
                     setFocusKey(entry.key)
                     open(entry)
                   }}
-                  onDblClick={() => isOpen(entry) && setRenaming(true)}
+                  onDblClick={() => isOpen(entry) && setRenaming(openId())}
                   onKeyDown={(e) => onKey(e, entry, i())}
                   onFocus={() => setFocusKey(entry.key)}
                 >
-                  <Show when={renaming() && isOpen(entry)} fallback={<span class="conv-thread-title">{entry.title}</span>}>
+                  <Show when={renaming() !== undefined && renaming() === entry.session?.session_id} fallback={<span class="conv-thread-title">{entry.title}</span>}>
                     <Rename
                       value={entry.title === "New chat" ? "" : entry.title}
                       done={(name) => {
-                        setRenaming(false)
-                        if (name !== undefined && name.trim() && name.trim() !== entry.title) void lane.rename(name)
-                        queueMicrotask(() => rows()[i()]?.focus())
+                        setRenaming(undefined)
+                        // The session this rename began on, not the open one.
+                        const id = entry.session?.session_id
+                        if (id && name !== undefined && name.trim() && name.trim() !== entry.title) void lane.rename(id, name)
+                        if (isOpen(entry)) queueMicrotask(() => rows()[i()]?.focus())
                       }}
                     />
                   </Show>
@@ -163,7 +169,7 @@ export function ThreadList() {
                       title="Rename (F2)"
                       onClick={(e) => {
                         e.stopPropagation()
-                        setRenaming(true)
+                        setRenaming(openId())
                       }}
                     >
                       Rename
@@ -177,6 +183,13 @@ export function ThreadList() {
       </Show>
     </div>
   )
+}
+
+/** True for a text field other than the composer's. */
+function typing(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false
+  if (target.closest(".conv-composer")) return false
+  return target.closest("input, textarea, select, [contenteditable]:not([contenteditable=false])") !== null
 }
 
 function Rename(props: { value: string; done: (name: string | undefined) => void }) {
