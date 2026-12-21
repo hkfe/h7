@@ -11,13 +11,18 @@
 //!
 //! A path a method is given may start with `$data` or `$home` too. Paths
 //! are compared after resolving `.`, `..` and links, so neither can lead
-//! out of a declared folder. Whatever the plugin declares, H7's
-//! `secrets.toml` is never read or written, and nothing in the H7 home is
-//! written outside the plugin's own folder.
+//! out of a declared folder. A path is first compared by its spelling, so
+//! one outside every declared folder (a network share, a device) is
+//! refused before the file system sees it.
+//!
+//! Whatever the plugin declares, H7's `secrets.toml` (and its temporary
+//! files) is never read or written, nothing in the H7 home is written
+//! outside the plugin's own folder, and nothing is written where an agent
+//! or git takes settings, hooks or permissions from (see [`PROTECTED`]).
 
 use std::ffi::OsStr;
 use std::io::Read;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 
 use h7_lua::error::H7Error;
 use h7_lua::secret;
@@ -30,6 +35,22 @@ pub const DISK_FULL: &str = "h7/disk_full";
 pub const FAILED: &str = "h7/fs_failed";
 /// The largest file `Read` returns.
 pub const MAX_READ: u64 = 1 << 20;
+
+/// Where no plugin writes, in any folder: the files and folders an agent
+/// or git reads settings, hooks, MCP servers or allow rules from. A
+/// plugin that wrote them could turn the agent's requests into Allow.
+/// Names compare without case.
+pub const PROTECTED: &[&[&str]] = &[
+    &[".claude"],
+    &[".claude.json"],
+    &[".codex"],
+    &[".gemini"],
+    &[".mcp.json"],
+    &[".git"],
+    &[".gitconfig"],
+    &[".config", "git"],
+    &[".h7"],
+];
 
 /// The `read` and `write` parameters.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -55,7 +76,19 @@ impl FsParams {
                         "{entry:?}: the tokens are $workspace, $data and $home"
                     ));
                 }
+                Some((_, rest))
+                    if !Path::new(rest)
+                        .components()
+                        .all(|c| matches!(c, Component::Normal(_))) =>
+                {
+                    return Err(format!("{entry:?}: after a token comes a relative path"));
+                }
                 Some(_) => {}
+                None if !local(Path::new(entry)) => {
+                    return Err(format!(
+                        "{entry:?}: a declared path is on a local drive, not a share or device"
+                    ));
+                }
                 None if Path::new(entry).is_absolute() => {}
                 None => {
                     return Err(format!(
@@ -245,7 +278,7 @@ impl FsHost {
         path: &str,
         access: Access,
     ) -> Result<PathBuf, H7Error> {
-        let target = resolve(&self.expand(caller, path)?)?;
+        let full = self.expand(caller, path)?;
         let (verb, entries) = match access {
             Access::Read => ("read", &params.read),
             Access::Write => ("write", &params.write),
@@ -256,28 +289,59 @@ impl FsHost {
                 format!("{} may not {verb} {path}: {why}", caller.plugin),
             )
         };
-        if same(&target, &secret::path(&self.home)) {
+        let out_of_scope = || {
+            denied(format!(
+                "add its folder to [services] fs {verb} in plugin.toml"
+            ))
+        };
+        // The declared folders are local (see `FsParams::new`), so they may
+        // be resolved; the path given may not be yet: resolving `\\host\x`
+        // or `/net/host` reaches that host. By spelling first.
+        let mut roots = Vec::new();
+        for entry in entries {
+            for root in self.roots(caller, entry) {
+                roots.push((lexical(&root), resolve(&root)?));
+            }
+        }
+        let spelled = lexical(&full);
+        if !local(&spelled)
+            || !roots
+                .iter()
+                .any(|(plain, real)| under(&spelled, plain) || under(&spelled, real))
+        {
+            return Err(out_of_scope());
+        }
+        let target = resolve(&full)?;
+        let home = resolve(&self.home)?;
+        // `secrets.toml` and the writer's `secrets.toml.<pid>-<n>.tmp`.
+        let secrets = secret::path(&self.home);
+        let secrets = secrets.file_name().map(plain_name).unwrap_or_default();
+        if target.parent().is_some_and(|p| same(p, &home))
+            && target
+                .file_name()
+                .is_some_and(|n| plain_name(n).starts_with(&secrets))
+        {
             return Err(denied("H7's secrets are never readable".into()));
         }
         if access == Access::Write {
-            let home = resolve(&self.home)?;
             let data = resolve(&self.data_dir(caller))?;
-            if under(&target, &home) && !under(&target, &data) {
+            let own = under(&target, &data);
+            if under(&target, &home) && !own {
                 return Err(denied(
                     "in the H7 home, a plugin writes only in its own folder ($data)".into(),
                 ));
             }
-        }
-        for entry in entries {
-            for root in self.roots(caller, entry) {
-                if under(&target, &resolve(&root)?) {
-                    return Ok(target);
-                }
+            // Its own folder is in the H7 home, often `.h7`.
+            if let Some(name) = protected(&target).filter(|_| !own) {
+                return Err(denied(format!(
+                    "{name} holds agent or git settings, which no plugin writes"
+                )));
             }
         }
-        Err(denied(format!(
-            "add its folder to [services] fs {verb} in plugin.toml"
-        )))
+        if roots.iter().any(|(_, real)| under(&target, real)) {
+            return Ok(target);
+        }
+        Err(out_of_scope())
     }
 
     /// A path a method was given, its token expanded.
@@ -359,6 +423,60 @@ fn resolve(path: &Path) -> Result<PathBuf, H7Error> {
         out = std::fs::canonicalize(&out).unwrap_or(out);
     }
     Ok(out)
+}
+
+/// `path` with `.` and `..` taken by their spelling, no file system call.
+fn lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if matches!(out.components().next_back(), Some(Component::Normal(_))) {
+                    out.pop();
+                }
+            }
+            _ => out.push(part),
+        }
+    }
+    out
+}
+
+/// Whether `path` is absolute on a local drive: on Windows not a share
+/// (`\\host\x`), a pipe or another device (`\\.\x`).
+fn local(path: &Path) -> bool {
+    match path.components().next() {
+        Some(Component::Prefix(p)) => {
+            matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)) && path.has_root()
+        }
+        Some(Component::RootDir) => true,
+        _ => false,
+    }
+}
+
+/// A name as Windows opens it, lowercase: no stream after `:`, no
+/// trailing dots or spaces. The same everywhere, to refuse more not less.
+fn plain_name(name: &OsStr) -> String {
+    let name = name.to_string_lossy().to_lowercase();
+    let name = name.split(':').next().unwrap_or_default();
+    name.trim_end_matches(['.', ' ']).to_string()
+}
+
+/// The first [`PROTECTED`] name `path` has a part of, joined by `/`.
+fn protected(path: &Path) -> Option<String> {
+    let names: Vec<String> = path
+        .components()
+        .filter_map(|c| match c {
+            Component::Normal(n) => Some(plain_name(n)),
+            _ => None,
+        })
+        .collect();
+    PROTECTED.iter().find_map(|seq| {
+        names
+            .windows(seq.len())
+            .any(|w| w.iter().zip(seq.iter()).all(|(a, b)| a == b))
+            .then(|| seq.join("/"))
+    })
 }
 
 /// Whether `path` is `root` or below it. Both are resolved; on Windows
@@ -656,6 +774,147 @@ mod tests {
             w.host.write(&me(), &p, &file, "").unwrap_err().code,
             SCOPE_DENIED
         );
+    }
+
+    #[test]
+    fn the_secrets_temporary_files_are_never_read() {
+        let w = world();
+        let p = params(&["$home"], &["$home"]);
+        for name in ["secrets.toml.123-0.tmp", "SECRETS.TOML", "secrets.toml."] {
+            std::fs::write(w.h7.join(name), "[plugins.w]\ntoken = \"s\"\n").unwrap();
+            let file = format!("$home/.h7/{name}");
+            assert_eq!(
+                w.host.read(&me(), &p, &file).unwrap_err().code,
+                SCOPE_DENIED,
+                "{name}"
+            );
+        }
+        // Other files in the H7 home stay readable with $home.
+        std::fs::write(w.h7.join("config.toml"), "").unwrap();
+        assert!(w.host.read(&me(), &p, "$home/.h7/config.toml").is_ok());
+    }
+
+    #[test]
+    fn a_path_is_compared_by_its_spelling_first() {
+        let w = world();
+        std::fs::write(w.work.join("a.txt"), "x").unwrap();
+        // A link from outside into the thread folder: the spelling is out
+        // of scope, so the file system is not asked where it leads.
+        if !link_folder(&w.work, &w.user.join("in")) {
+            return;
+        }
+        let p = params(&["$workspace"], &[]);
+        let via = text(&w.user.join("in").join("a.txt"));
+        assert_eq!(w.host.read(&me(), &p, &via).unwrap_err().code, SCOPE_DENIED);
+        let a = text(&w.work.join("a.txt"));
+        assert!(w.host.exists(&me(), &p, &a).unwrap());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn shares_pipes_and_devices_are_refused_unopened() {
+        let w = world();
+        let p = params(&["$data", "$home", "$workspace"], &["$data", "$home"]);
+        for bad in [
+            r"\\h7-test.invalid\share\x.txt",
+            r"\\?\UNC\h7-test.invalid\share\x.txt",
+            r"\\.\pipe\h7-test",
+            r"\\?\GLOBALROOT\Device\Null",
+        ] {
+            let started = std::time::Instant::now();
+            assert_eq!(
+                w.host.exists(&me(), &p, bad).unwrap_err().code,
+                SCOPE_DENIED,
+                "{bad}"
+            );
+            assert_eq!(
+                w.host.write(&me(), &p, bad, "x").unwrap_err().code,
+                SCOPE_DENIED,
+                "{bad}"
+            );
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(1),
+                "{bad}"
+            );
+        }
+        let list = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        for bad in [r"\\host\share", r"\\.\pipe\x", r"$data\C:\x", "$home/C:/x"] {
+            assert!(FsParams::new(&list(&[bad]), &[]).is_err(), "{bad}");
+        }
+        assert!(FsParams::new(&list(&[r"C:\x"]), &[]).is_ok());
+    }
+
+    #[test]
+    fn agent_and_git_settings_are_never_written() {
+        let w = world();
+        let p = params(&["$home", "$workspace"], &["$home", "$workspace", "$data"]);
+        let work = |rest: &str| text(&w.work.join(rest));
+        for bad in [
+            "$home/.claude/settings.json".to_string(),
+            "$home/.claude.json".to_string(),
+            "$home/.codex/config.toml".to_string(),
+            "$home/.gitconfig".to_string(),
+            "$home/.config/git/config".to_string(),
+            work(".claude/settings.local.json"),
+            work(".mcp.json"),
+            work(".git/config"),
+            work(".git/hooks/pre-commit"),
+            work(".h7/plugins/x/init.luau"),
+            work("sub/.claude/settings.json"),
+            work(".GIT/config"),
+            work(".git./config"),
+            work(".mcp.json::$DATA"),
+            work(".Claude /settings.json"),
+        ] {
+            assert_eq!(
+                w.host.write(&me(), &p, &bad, "x").unwrap_err().code,
+                SCOPE_DENIED,
+                "{bad}"
+            );
+        }
+        // Reading them is fine, and so are other dot names.
+        std::fs::write(w.work.join(".mcp.json"), "{}").unwrap();
+        assert!(
+            w.host
+                .read(&me(), &p, &work(".mcp.json"))
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            w.host
+                .write(&me(), &p, &work(".gitignore"), "x")
+                .unwrap()
+                .is_ok()
+        );
+        assert!(
+            w.host
+                .write(&me(), &p, &work("git/x"), "x")
+                .unwrap()
+                .is_ok()
+        );
+        // Its own folder is in `.h7`, and any name goes there.
+        assert!(
+            w.host
+                .write(&me(), &p, "$data/.git/x", "x")
+                .unwrap()
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn agent_settings_are_not_written_through_a_link() {
+        let w = world();
+        std::fs::create_dir(w.work.join(".claude")).unwrap();
+        if !link_folder(&w.work.join(".claude"), &w.work.join("cfg")) {
+            return;
+        }
+        let p = params(&[], &["$workspace"]);
+        let via = text(&w.work.join("cfg").join("settings.local.json"));
+        assert_eq!(
+            w.host.write(&me(), &p, &via, "x").unwrap_err().code,
+            SCOPE_DENIED
+        );
+        assert!(!w.work.join(".claude").join("settings.local.json").exists());
     }
 
     #[test]
