@@ -287,7 +287,10 @@ export async function startMock(options: MockOptions = {}): Promise<Mock> {
     event(id, { kind: "user", text })
     for (const step of script.reply ?? DEFAULT_REPLY) {
       await sleep(options.stepMs ?? 0)
-      const e = JSON.parse(JSON.stringify(step).replaceAll("$TEXT", text.replace(/["\\]/g, ""))) as Event
+      // The text goes in JSON-escaped (newlines, tabs, quotes and backslashes
+      // stay as they were sent); a function replacer, so "$&" in it is literal.
+      const escaped = JSON.stringify(text).slice(1, -1)
+      const e = JSON.parse(JSON.stringify(step).replaceAll("$TEXT", () => escaped)) as Event
       event(id, e)
       if (e.kind === "approval_needed") {
         await new Promise<void>((resolve) => approvals.set(e.request_id, resolve))
@@ -332,9 +335,11 @@ export async function startMock(options: MockOptions = {}): Promise<Mock> {
         return ok({ session: thread.session, transcript: thread.transcript, more: false, seq: seqs.get(id) ?? 0 })
       }
       case "session.send":
+        if (typeof (m as { text?: unknown }).text !== "string") return fail("bad_request", "session.send needs text")
         if (!threads.has(m.session_id)) return fail("not_found", "no such session")
         ok({})
-        void play(m.session_id, m.text)
+        // A failed reply is dropped, never an unhandled rejection that ends the process.
+        play(m.session_id, m.text).catch(() => {})
         return
       case "session.approve": {
         const go = approvals.get(m.request_id)
@@ -388,7 +393,12 @@ export async function startMock(options: MockOptions = {}): Promise<Mock> {
       if (!hello && m.type !== "hello") return ws.close(4001, "the first message must be hello")
       if (hello && m.type === "hello") return ws.close(4001, "hello was already said")
       hello = true
-      if (options.hold) void Promise.resolve(options.hold(m)).then(() => answer(ws, m))
+      const hold = options.hold
+      if (hold)
+        void Promise.resolve()
+          .then(() => hold(m))
+          .then(() => answer(ws, m))
+          .catch(() => {})
       else answer(ws, m)
     })
   }

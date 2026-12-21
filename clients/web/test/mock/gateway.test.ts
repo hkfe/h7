@@ -145,6 +145,43 @@ describe("mock gateway", () => {
     ws.close()
   })
 
+  it("plays back sent text exactly, newlines, tabs, quotes and $& included, and stays up", async () => {
+    mock = await startMock()
+    const ws = new WS(`ws://127.0.0.1:${mock.port}/ws`, ["h7.v1", `h7.token.${mock.token}`], { origin: `http://127.0.0.1:${mock.port}` })
+    const seen: { type: string; id?: number; code?: string; event?: { kind: string; text?: string; request_id?: string } }[] = []
+    ws.on("message", (d) => seen.push(JSON.parse(d.toString())))
+    await new Promise((r) => ws.once("open", r))
+    const wait = async <T,>(find: () => T | undefined): Promise<T> => {
+      const end = Date.now() + 3000
+      for (;;) {
+        const found = find()
+        if (found !== undefined) return found
+        if (Date.now() > end) throw new Error("no reply")
+        await new Promise((r) => setTimeout(r, 10))
+      }
+    }
+    const byId = (id: number) => wait(() => seen.find((m) => m.id === id && m.type !== "sessions_changed"))
+    ws.send(JSON.stringify({ type: "hello", id: 1, protocol: 7, client: "test", version: "0" }))
+    await byId(1)
+    ws.send(JSON.stringify({ type: "session.open", id: 2, cwd: "/tmp" }))
+    const opened = (await byId(2)) as unknown as { result: { session: { session_id: string } } }
+    const sid = opened.result.session.session_id
+    const text = 'a\nb\t"c" \\ $& $TEXT'
+    ws.send(JSON.stringify({ type: "session.send", id: 3, session_id: sid, text }))
+    expect((await byId(3)).type).toBe("ok")
+    const asked = await wait(() => seen.find((m) => m.event?.kind === "approval_needed"))
+    ws.send(JSON.stringify({ type: "session.approve", id: 4, session_id: sid, request_id: asked.event!.request_id, decision: "allow" }))
+    expect((await byId(4)).type).toBe("ok")
+    const said = await wait(() => seen.find((m) => m.event?.kind === "text" && m.event.text?.startsWith("You said: ")))
+    expect(said.event!.text).toBe(`You said: ${text}`)
+    // Text that is not a string is bad_request, not a crash.
+    ws.send(JSON.stringify({ type: "session.send", id: 5, session_id: sid, text: 42 }))
+    expect(await byId(5)).toMatchObject({ type: "error", code: "bad_request" })
+    ws.send(JSON.stringify({ type: "sessions.list", id: 6 }))
+    expect((await byId(6)).type).toBe("ok")
+    ws.close()
+  })
+
   it("closes with 1009 on a message over 16 MiB", async () => {
     mock = await startMock()
     const ws = new WS(`ws://127.0.0.1:${mock.port}/ws`, ["h7.v1", `h7.token.${mock.token}`], { origin: `http://127.0.0.1:${mock.port}` })
