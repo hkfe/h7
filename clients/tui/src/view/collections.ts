@@ -217,8 +217,12 @@ function openOf(v: unknown): Record<string, boolean> {
 
 const isOpen = (open: Record<string, boolean>, id: string) => Object.hasOwn(open, id) && open[id] === true
 
-/** A Tree's items that show: those under no closed node; and whether each has children. */
-function shownTree(p: Props): { items: Item[]; parents: Set<number> } {
+/**
+ * A Tree's items that show: those under no closed node; whether each has
+ * children; and the selected one. A selection hidden under a closed node
+ * is its closest shown parent.
+ */
+function shownTree(p: Props): { items: Item[]; parents: Set<number>; sel: number } {
   const all = itemsOf(p.items)
   const open = openOf(p.open)
   const parents = new Set<number>()
@@ -233,14 +237,24 @@ function shownTree(p: Props): { items: Item[]; parents: Set<number> } {
     items.push({ ...item, heading: false })
     if (parents.has(item.index) && !isOpen(open, item.id)) hideBelow = item.depth
   }
-  return { items, parents }
+  let id = p.selected
+  const at = all.findIndex((i) => i.id === id)
+  if (at >= 0 && !items.some((i) => i.id === id)) {
+    let depth = all[at]!.depth
+    for (let i = at - 1; i >= 0; i--) {
+      if (all[i]!.depth >= depth) continue
+      depth = all[i]!.depth
+      id = all[i]!.id
+      if (items.some((x) => x.id === id)) break
+    }
+  }
+  return { items, parents, sel: selectedAt(items, id) }
 }
 
 export function drawTree(p: Props, w: number, h: number | undefined, max: number, env: Env): Drawn {
-  const { items, parents } = shownTree(p)
+  const { items, parents, sel } = shownTree(p)
   if (items.length === 0) return column([], w, h, env)
   const open = openOf(p.open)
-  const sel = selectedAt(items, p.selected)
   const arrow = (item: Item): Line => {
     if (!parents.has(item.index)) return [span("  ")]
     return [span(isOpen(open, item.id) ? "▾" : "▸", env.mono ? undefined : T3), span(" ")]
@@ -268,7 +282,12 @@ function cellWidthOf(env: Env): CellWidth {
   return (c) => (c === undefined ? 0 : typeof c === "string" ? width(c) : env.natural(c.node))
 }
 
-/** A Table's columns. A column with no `min` has its widest cell (and its title, with the header on), at most its `max`. */
+/**
+ * A Table's columns. A fixed column with no `min` has its widest cell (and
+ * its title, with the header on), at most its `max`; a flex one with no
+ * `min` has its title with the header on, else 1. A flex column's `min` is
+ * at most half its `max`, so at its `max` it is never short of room.
+ */
 function columnsOf(p: Props, rows: TableRow[], cellWidth: CellWidth): Col[] {
   const v = p.columns
   if (!Array.isArray(v)) return []
@@ -283,12 +302,15 @@ function columnsOf(p: Props, rows: TableRow[], cellWidth: CellWidth): Col[] {
     const cells = (n: unknown) => (num(n) === undefined ? undefined : Math.min(1000, Math.max(0, Math.floor(num(n)!))))
     const most = cells(x.max)
     const widest = () => Math.max(1, p.header === true && title ? width(title) : 0, ...rows.map((r) => wantOf(r, key, k, cellWidth)))
-    const min = cells(x.min) ?? Math.min(1000, most ?? Number.POSITIVE_INFINITY, widest())
+    const flex = x.flex === true
+    const given = cells(x.min) ?? (flex ? Math.max(1, p.header === true && title ? width(title) : 0) : undefined)
+    let min = given ?? Math.min(1000, most ?? Number.POSITIVE_INFINITY, widest())
+    if (flex && most !== undefined) min = Math.max(1, Math.min(min, Math.floor(most / 2)))
     const col: Col = { key, min }
     if (title !== undefined) col.title = title
     if (x.align === "left" || x.align === "right") col.align = x.align
     if (most !== undefined) col.max = Math.max(min, most)
-    if (x.flex === true) col.flex = true
+    if (flex) col.flex = true
     const drop = num(x.drop)
     if (drop !== undefined) col.drop = drop
     return [col]
@@ -414,7 +436,7 @@ function measureTable(p: Props, env: Env): number {
   const widths = cols.map((col, k) => {
     const want = Math.max(p.header === true && col.title ? width(col.title) : 0, ...rows.map((r) => wantOf(r, col.key, k, cellWidth)))
     const least = col.flex ? 2 * col.min : col.min
-    return Math.min(col.max ?? Number.POSITIVE_INFINITY, Math.max(least, want))
+    return Math.max(least, Math.min(col.max ?? Number.POSITIVE_INFINITY, want))
   })
   return TABLE_LEAD + 2 + 1 + widths.reduce((a, b) => a + b, 0) + GAP * Math.max(0, cols.length - 1)
 }
@@ -618,8 +640,7 @@ function listKey(items: Item[], selected: unknown, key: string, page: number): D
 }
 
 function treeKey(p: Props, key: string, page: number): Did | undefined {
-  const { items, parents } = shownTree(p)
-  const sel = selectedAt(items, p.selected)
+  const { items, parents, sel } = shownTree(p)
   const item = items[sel]
   if (!item) return undefined
   const open = openOf(p.open)
@@ -644,7 +665,7 @@ function treeKey(p: Props, key: string, page: number): Did | undefined {
     case "space":
       return hasKids ? toggle(!on) : {}
     default:
-      return listKey(items, p.selected, key, page)
+      return listKey(items, item.id, key, page)
   }
 }
 

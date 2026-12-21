@@ -232,6 +232,25 @@ test("Table: a column with no min is as wide as its widest cell, at most its max
   expect(measure(t({ title: "Loaded state" }, { header: true }))).toBe(5 + 6 + 2 + 12 + 1)
 })
 
+test("Table: a flex column with no min does not make others drop while they fit", () => {
+  const long = "x".repeat(60)
+  const tree = n("Table", {
+    columns: [{ key: "title", flex: true }, { key: "age", min: 3, drop: 1 }],
+    rows: [{ id: "a", cells: { title: long, age: "4m" } }],
+  })
+  expect(draw(tree, 100)[0]).toContain("4m")
+})
+
+test("Table: drawn at its measured width, a flex column with a low max drops nothing", () => {
+  const tree = n("Table", {
+    columns: [{ key: "name", flex: true, min: 8, max: 12 }, { key: "age", min: 2, drop: 1 }],
+    rows: [{ id: "a", cells: { name: "alpha", age: "4m" } }],
+  })
+  const w = measure(tree)
+  expect(w).toBe(5 + 12 + 2 + 2 + 1)
+  expect(draw(tree, w)[0]).toContain("4m")
+})
+
 test("Table: a deep row is not cut at the Table's measured width", () => {
   const tree = n("Table", {
     columns: [{ key: "name" }],
@@ -282,8 +301,14 @@ test("Tree: closed nodes hide their children; open ones show them", () => {
   ])
 })
 
-test("Tree: an open node under a closed one stays hidden; a hidden selection shows its first item", () => {
+test("Tree: an open node under a closed one stays hidden; a hidden selection shows on its closest shown parent", () => {
   expect(draw(tree({ open: { view: true }, selected: "b.rs" }), 14)).toEqual(["▌ ▸ src       ", "    README    "])
+  const closed = tree({ open: { src: true }, selected: "b.rs" })
+  expect(draw(closed, 14)).toEqual(["  ▾ src       ", "      a.rs    ", "▌   ▸ view    ", "    README    "])
+  // Keys act on that parent too.
+  expect(viewKey(closed, "enter")?.event).toEqual({ event: "activate", value: "view" })
+  expect(press(closed, ["down"]).tree.p.selected).toBe("README")
+  expect(press(closed, ["left"]).tree.p.selected).toBe("src")
 })
 
 test("Tree keys: right opens, then goes to the first child; left closes, then goes to the parent", () => {
