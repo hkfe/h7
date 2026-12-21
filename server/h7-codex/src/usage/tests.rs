@@ -54,14 +54,12 @@ fn fake_app_server() {
         match message["method"].as_str().unwrap_or_default() {
             "initialize" if play == "silent" => {
                 // With a process of its own, like an MCP server.
-                let _child = Command::new(std::env::current_exe().unwrap())
+                let _ = Command::new(std::env::current_exe().unwrap())
                     .args(["--exact", "usage::tests::fake_app_server", "--nocapture"])
                     .env(PLAY, "sleep")
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
-                    .spawn()
-                    .unwrap();
-                thread::sleep(WAIT * 4);
+                    .status();
             }
             "initialize" => {
                 assert_eq!(message["params"]["clientInfo"]["name"], "h7");
