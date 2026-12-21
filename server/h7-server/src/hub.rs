@@ -967,7 +967,6 @@ impl Hub {
     /// was. Its permission mode (plan mode included) is copied, unless
     /// approvals are off; the model and effort are not, as they belong to
     /// a backend. No transcript is carried over. Its id.
-    #[expect(dead_code, reason = "session:new_thread, for plugins, calls it next")]
     pub fn switch_backend(
         self: &Arc<Self>,
         session_id: &str,
