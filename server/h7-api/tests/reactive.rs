@@ -67,6 +67,47 @@ fn changed_handlers_run_as_tasks_after_the_entry() {
 }
 
 #[test]
+fn a_value_set_back_in_one_entry_does_not_fire() {
+    let mut vm = vm();
+    exec(
+        &mut vm,
+        r#"
+        seen = {}
+        a = h7.Root:Value(1)
+        t = h7.Root:Value({ x = 1 })
+        a.Changed:Connect(function(x) table.insert(seen, x) end)
+        t.Changed:Connect(function(v) table.insert(seen, v.x * 10) end)
+        "#,
+    )
+    .unwrap();
+    exec(
+        &mut vm,
+        "a:Set(2) a:Set(1) t:Set({ x = 2 }) t:Set({ x = 1 })",
+    )
+    .unwrap();
+    vm.deliver();
+    assert!(eval::<Vec<i64>>(&mut vm, "return seen").is_empty());
+    exec(&mut vm, "a:Set(3) a:Set(4)").unwrap();
+    vm.deliver();
+    exec(&mut vm, "a:Set(1) a:Set(4)").unwrap();
+    vm.deliver();
+    assert_eq!(eval::<Vec<i64>>(&mut vm, "return seen"), vec![4]);
+}
+
+#[test]
+fn destroying_a_deep_chain_of_scopes_does_not_overflow_the_stack() {
+    let mut vm = vm();
+    exec(&mut vm, "cleaned = 0 top = h7.Root:Inner() s = top").unwrap();
+    // Several entries, so the time budget allows the chain.
+    for _ in 0..10 {
+        exec(&mut vm, "for _ = 1, 5000 do s = s:Inner() end").unwrap();
+    }
+    exec(&mut vm, "s:Cleanup(function() cleaned += 1 end)").unwrap();
+    exec(&mut vm, "top:Destroy()").unwrap();
+    assert_eq!(eval::<i64>(&mut vm, "return cleaned"), 1);
+}
+
+#[test]
 fn an_error_while_flushing_is_the_entry_fault() {
     let mut vm = vm();
     exec(

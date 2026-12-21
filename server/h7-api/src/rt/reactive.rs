@@ -153,6 +153,9 @@ struct Node {
     ran_at: u64,
     /// The change `Changed` last fired for.
     fired_at: u64,
+    /// The value `Changed` last fired with (at first, the first value):
+    /// a value set back to it in one entry does not fire.
+    fired: Value,
     running: bool,
     changed: Option<Signal>,
 }
@@ -339,6 +342,11 @@ pub fn flush(lua: &Lua) -> mlua::Result<()> {
                         return None;
                     }
                     node.fired_at = node.changed_at;
+                    // Set and set back in one entry: nothing changed.
+                    if same(&node.fired, &node.value).unwrap_or(false) {
+                        return None;
+                    }
+                    node.fired = node.value.clone();
                     (node.changed.clone()).map(|signal| (signal, node.value.clone()))
                 })
             };
@@ -581,6 +589,7 @@ fn new_node(
         id,
         Node {
             kind,
+            fired: value.clone(),
             value,
             state,
             deps: Vec::new(),
@@ -1269,10 +1278,53 @@ fn entries(list: &Value, pairs: bool) -> mlua::Result<Vec<(Ident, Value, Value)>
 /// Removes a node: unlinks it, closes its `Changed`, cleans its inner
 /// scope and, for a ForValues or ForPairs, its items.
 fn destroy_node(lua: &Lua, graph: &Rc<Graph>, id: NodeId) -> mlua::Result<()> {
+    destroy(lua, graph, Owned::Node(id))
+}
+
+/// Cleans a scope: everything it owns, newest first. Cleaning it again
+/// does nothing. The first error a cleanup raised, after all have run.
+fn destroy_scope(lua: &Lua, graph: &Rc<Graph>, id: ScopeId) -> mlua::Result<()> {
+    destroy(lua, graph, Owned::Scope(id))
+}
+
+/// Cleans `what` and everything under it, depth first in the order a
+/// recursive walk would take, but with a stack of its own: a deep chain
+/// of scopes must not overflow the native stack. The first error a
+/// cleanup raised, after all have run.
+fn destroy(lua: &Lua, graph: &Rc<Graph>, what: Owned) -> mlua::Result<()> {
+    let mut first = None;
+    let mut stack = vec![what];
+    while let Some(owned) = stack.pop() {
+        let out = match owned {
+            Owned::Node(id) => {
+                unlink_node(graph, id, &mut stack);
+                Ok(())
+            }
+            Owned::Scope(id) => {
+                unlink_scope(graph, id, &mut stack);
+                Ok(())
+            }
+            Owned::Cleanup(Value::Function(f)) => f.call::<()>(()),
+            Owned::Cleanup(what) => graph.cleanup_fn.call::<()>(what),
+            Owned::Observer(observer) => {
+                observer.close();
+                Ok(())
+            }
+        };
+        if let Err(err) = out {
+            keep(lua, &mut first, err);
+        }
+    }
+    first.map_or(Ok(()), Err)
+}
+
+/// Removes a node from the graph and closes its `Changed`; pushes its
+/// inner scope and items on `stack`, the first item on top.
+fn unlink_node(graph: &Graph, id: NodeId, stack: &mut Vec<Owned>) {
     let node = {
         let inner = &mut *graph.inner.borrow_mut();
         let Some(node) = inner.nodes.remove(&id) else {
-            return Ok(());
+            return;
         };
         inner.pending.remove(&id);
         for dep in &node.deps {
@@ -1295,53 +1347,28 @@ fn destroy_node(lua: &Lua, graph: &Rc<Graph>, id: NodeId) -> mlua::Result<()> {
     }
     match node.kind {
         Kind::Computed { scope: Some(s), .. } | Kind::Item { scope: Some(s), .. } => {
-            destroy_scope(lua, graph, s)
+            stack.push(Owned::Scope(s));
         }
         Kind::For { items, .. } => {
-            let mut first = None;
-            for slot in items {
-                if let Err(err) = destroy_node(lua, graph, slot.node) {
-                    keep(lua, &mut first, err);
-                }
-            }
-            first.map_or(Ok(()), Err)
+            stack.extend(items.into_iter().rev().map(|slot| Owned::Node(slot.node)));
         }
-        _ => Ok(()),
+        _ => {}
     }
 }
 
-/// Cleans a scope: everything it owns, newest first. Cleaning it again
-/// does nothing. The first error a cleanup raised, after all have run.
-fn destroy_scope(lua: &Lua, graph: &Rc<Graph>, id: ScopeId) -> mlua::Result<()> {
-    let state = {
-        let inner = &mut *graph.inner.borrow_mut();
-        let Some(state) = inner.scopes.remove(&id) else {
-            return Ok(());
-        };
-        if let Some(parent) = state.parent.and_then(|p| inner.scopes.get_mut(&p)) {
-            parent
-                .owned
-                .retain(|owned| !matches!(owned, Owned::Scope(s) if *s == id));
-        }
-        state
+/// Removes a scope and unlinks it from its parent; pushes what it owns
+/// on `stack`, the newest on top.
+fn unlink_scope(graph: &Graph, id: ScopeId, stack: &mut Vec<Owned>) {
+    let inner = &mut *graph.inner.borrow_mut();
+    let Some(state) = inner.scopes.remove(&id) else {
+        return;
     };
-    let mut first = None;
-    for owned in state.owned.into_iter().rev() {
-        let out = match owned {
-            Owned::Node(node) => destroy_node(lua, graph, node),
-            Owned::Scope(scope) => destroy_scope(lua, graph, scope),
-            Owned::Cleanup(Value::Function(f)) => f.call::<()>(()),
-            Owned::Cleanup(what) => graph.cleanup_fn.call::<()>(what),
-            Owned::Observer(observer) => {
-                observer.close();
-                Ok(())
-            }
-        };
-        if let Err(err) = out {
-            keep(lua, &mut first, err);
-        }
+    if let Some(parent) = state.parent.and_then(|p| inner.scopes.get_mut(&p)) {
+        parent
+            .owned
+            .retain(|owned| !matches!(owned, Owned::Scope(s) if *s == id));
     }
-    first.map_or(Ok(()), Err)
+    stack.extend(state.owned);
 }
 
 fn changed_signal(lua: &Lua, graph: &Graph, id: NodeId) -> mlua::Result<Signal> {
@@ -1614,6 +1641,7 @@ impl Scope {
         }
         if let Some(node) = graph.inner.borrow_mut().nodes.get_mut(&id) {
             node.fired_at = node.changed_at;
+            node.fired = node.value.clone();
         }
         Ok(self.value(graph, id))
     }
