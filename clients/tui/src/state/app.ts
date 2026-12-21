@@ -2968,7 +2968,9 @@ export class App {
     else if (key.name === "enter") {
       if (!this.held) this.submit()
     } else if (key.name === "escape" && this.editing !== undefined) this.endEdit()
-    else if (key.name === "escape" && this.session?.busy) this.interrupt()
+    // Idle, Esc still goes to the server: it cancels a wait to resume
+    // after a usage limit ("esc cancels"), which the TUI cannot see.
+    else if (key.name === "escape" && this.session) this.interrupt()
     else if (c !== undefined && !key.ctrl && !key.alt) {
       this.composer.insert(c)
       this.typed()
@@ -3485,6 +3487,11 @@ export class App {
   private interrupt() {
     const session = this.session
     if (!session) return
+    // The request could not go: idle there is nothing to say, busy says why.
+    if (this.reconnecting) {
+      if (session.busy) this.showToast("Reconnecting to h7-server: stop it once it is back")
+      return
+    }
     this.server
       .request({ type: "session.interrupt", session_id: session.session_id })
       .catch((error) => this.failed("could not interrupt", error, session.session_id))

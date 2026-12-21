@@ -10,6 +10,7 @@ pub mod config;
 pub mod gate;
 mod home;
 pub mod plugins_lock;
+pub mod resume;
 pub mod rules;
 pub mod run;
 mod session;
@@ -21,7 +22,7 @@ use std::sync::Arc;
 
 pub use agents::{Agent, AgentState, Change, Todo};
 pub use h7_backend::{
-    Approval, BackendFactory, Completion, Event, Image, Question, QuestionOption,
+    Approval, BackendFactory, Completion, Event, Image, Limits, Question, QuestionOption,
 };
 pub use h7_backend::McpServer;
 pub use h7_history::scan as history_scan;

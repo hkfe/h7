@@ -103,6 +103,28 @@ test("while Claude works, the first Ctrl+C stops the turn and does not quit", as
   expect(w.app.quit).toBe(false)
 })
 
+test("Esc in an idle thread asks the server to cancel a resume wait", async () => {
+  w = await world()
+  expect(w.app.session!.busy).toBe(false)
+  press(w.app, "escape")
+  await waitFor(() => sent(w, "session.interrupt").length === 1, "the interrupt")
+})
+
+test("Esc while reconnecting sends nothing and shows no error", async () => {
+  w = await world()
+  w.app.reconnecting = true
+  press(w.app, "escape")
+  await Bun.sleep(50)
+  expect(sent(w, "session.interrupt")).toEqual([])
+  expect(w.app.transcript.items.some((i) => i.kind === "notice" && i.level === "error")).toBe(false)
+  expect(w.app.toastText()).toBeUndefined()
+  // Busy, it says why the turn did not stop.
+  w.app.session!.busy = true
+  press(w.app, "escape")
+  expect(w.app.toastText()).toBe("Reconnecting to h7-server: stop it once it is back")
+  expect(sent(w, "session.interrupt")).toEqual([])
+})
+
 test("composer keys make new lines and recall sent messages", async () => {
   w = await world()
   type(w.app, "a")

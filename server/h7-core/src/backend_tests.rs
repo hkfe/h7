@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use h7_backend::fake::{Call, FakeBackend, Handle, Reply};
-use h7_backend::{Approval, Event};
+use h7_backend::{Approval, Event, Limits};
 use serde_json::json;
 
 use crate::gate::{GateRequest, Narrow, OfferChoice, Policy, Verdicts};
@@ -1312,4 +1312,148 @@ fn a_retry_after_a_failed_interrupt_waits_for_the_hooks_and_goes() {
         std::thread::sleep(Duration::from_millis(10));
     }
     assert!(!handle.calls().contains(&Call::Stop));
+/// Unix ms now.
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+}
+
+/// The turn of `fake`'s first process hits the usage limit, which resets
+/// at `resets_at_ms`, and ends refused (the session has seen its end).
+fn hit_the_limit(fake: &FakeBackend, events: &Receiver<Event>, resets_at_ms: u64) {
+    let handle = fake.handles()[0].clone();
+    handle.emit(Event::Text {
+        text: "working".into(),
+    });
+    handle.emit(Event::Limits(Limits {
+        session: Some(1.0),
+        weekly: Some(0.4),
+        resets_at_ms: Some(resets_at_ms),
+        limited: true,
+    }));
+    handle.emit(Event::TurnEnded {
+        usage: serde_json::Value::Null,
+        context_tokens: 0,
+        context_window: 0,
+        cost_usd: 0.0,
+        duration_ms: 0,
+        is_error: true,
+    });
+    until(
+        events,
+        |e| matches!(e, Event::Notice { text } if text.starts_with("limit reached")),
+    );
+    // The notice comes with the limit, while the turn still runs.
+    until(events, |e| matches!(e, Event::TurnEnded { .. }));
+}
+
+#[test]
+fn a_queued_message_is_the_resumed_run() {
+    let fake = FakeBackend::new("fake");
+    let session = on(&fake, None);
+    let events = session.subscribe();
+    session.send("fix it").unwrap();
+    session.send("and this").unwrap();
+    // The reset has passed: the wait is due when the turn ends, as the
+    // queued message is sent.
+    hit_the_limit(&fake, &events, now_ms() - 60_000);
+    until(
+        &events,
+        |e| matches!(e, Event::UserMessage { text } if text == "and this"),
+    );
+    std::thread::sleep(Duration::from_millis(100));
+    fake.handles()[0].emit(Event::TurnEnded {
+        usage: serde_json::Value::Null,
+        context_tokens: 0,
+        context_window: 0,
+        cost_usd: 0.0,
+        duration_ms: 0,
+        is_error: false,
+    });
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    std::thread::sleep(Duration::from_millis(100));
+    let continued = Call::Send {
+        text: "continue".into(),
+        images: 0,
+    };
+    assert!(!fake.handles()[0].calls().contains(&continued));
+}
+
+#[test]
+fn a_turn_the_limit_cut_continues_once_it_resets() {
+    let fake = FakeBackend::new("fake");
+    let session = on(&fake, None);
+    let events = session.subscribe();
+    session.send("fix it").unwrap();
+    // The reset has passed: it resumes at once.
+    hit_the_limit(&fake, &events, now_ms() - 60_000);
+    until(
+        &events,
+        |e| matches!(e, Event::Notice { text } if text == "limit reset · continuing"),
+    );
+    until(
+        &events,
+        |e| matches!(e, Event::UserMessage { text } if text == "continue"),
+    );
+    assert_eq!(
+        fake.handles()[0].calls().last(),
+        Some(&Call::Send {
+            text: "continue".into(),
+            images: 0
+        })
+    );
+}
+
+#[test]
+fn esc_cancels_the_wait_without_interrupting_claude() {
+    let fake = FakeBackend::new("fake");
+    let session = on(&fake, None);
+    let events = session.subscribe();
+    session.send("fix it").unwrap();
+    hit_the_limit(&fake, &events, now_ms() + 3_600_000);
+    session.interrupt().unwrap();
+    until(
+        &events,
+        |e| matches!(e, Event::Notice { text } if text == "auto-resume cancelled"),
+    );
+    assert!(!fake.handles()[0].calls().contains(&Call::Interrupt));
+}
+
+#[test]
+fn esc_in_an_idle_thread_does_not_reach_claude() {
+    let fake = FakeBackend::new("fake");
+    let session = on(&fake, None);
+    let events = session.subscribe();
+    session.send("go").unwrap();
+    fake.handles()[0].emit(Event::TurnEnded {
+        usage: serde_json::Value::Null,
+        context_tokens: 0,
+        context_window: 0,
+        cost_usd: 0.0,
+        duration_ms: 0,
+        is_error: false,
+    });
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    session.interrupt().unwrap();
+    assert!(!fake.handles()[0].calls().contains(&Call::Interrupt));
+}
+
+#[test]
+fn closing_the_session_ends_the_wait() {
+    let fake = FakeBackend::new("fake");
+    let session = on(&fake, None);
+    let events = session.subscribe();
+    session.send("fix it").unwrap();
+    hit_the_limit(&fake, &events, now_ms() + 3_600_000);
+    session.close();
+    // A message after the close is refused, and nothing waits any more.
+    assert!(session.send("again").is_err());
+    session.interrupt().unwrap();
+    assert!(
+        events
+            .try_iter()
+            .all(|e| !matches!(e, Event::Notice { text } if text == "auto-resume cancelled"))
+    );
 }

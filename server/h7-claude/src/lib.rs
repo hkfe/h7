@@ -14,7 +14,7 @@ mod wire;
 pub use backend::{ClaudeBackend, ClaudeOnly, catalog};
 pub use complete::Completion;
 pub use h7_backend::QUESTION_TOOL;
-pub use h7_backend::{Approval, Event, Image, Question, QuestionOption};
+pub use h7_backend::{Approval, Event, Image, Limits, Question, QuestionOption};
 pub use parse::{Parser, QUESTION_TOOL, content_text};
 pub use process::{
     Claude, ClaudeLine, Direction, Launch, STALL, STDIN_QUEUE, help_answer, help_has,
