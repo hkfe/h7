@@ -7,7 +7,7 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use h7_backend::fake::{Call, FakeBackend, Reply};
-use h7_backend::{Approval, Event};
+use h7_backend::{Approval, Backend, Caps, Catalog, Event, ModelInfo};
 use serde_json::json;
 
 use crate::session::Session;
@@ -45,6 +45,75 @@ fn interactive_defaults_and_plugin_sessions_remain_claude() {
             .backend_id(),
         "claude"
     );
+}
+
+#[test]
+fn a_default_backend_that_cannot_start_opens_claude_with_a_notice() {
+    let temp = tempfile::tempdir().unwrap();
+    let core = crate::Core::new(temp.path().into(), temp.path().join("claude")).unwrap();
+    let config = temp.path().join("config.toml");
+    for (text, why) in [
+        (
+            "default_backend = 'codx'\n",
+            "\"codx\" is not a backend H7 knows",
+        ),
+        (
+            "default_backend = 'codex'\n[backends.codex]\nenabled = false\n",
+            "set enabled = true under [backends.codex]",
+        ),
+        (
+            "default_backend = 'codex'\n[backends.codex]\nenabled = true\nmodel = 'gpt-5'\n",
+            "unknown field `model`",
+        ),
+        ("default_backend = true\n", "must be a string"),
+    ] {
+        std::fs::write(&config, text).unwrap();
+        let new = core.start_thread(temp.path().into(), None).unwrap();
+        assert_eq!(new.session.backend_id(), "claude", "{text}");
+        let notice = new.notice.clone().unwrap_or_default();
+        assert!(notice.contains(why), "{text}: {notice}");
+        assert!(notice.contains("Claude Code"), "{notice}");
+        assert!(new.log.contains(&notice), "{text}: {:?}", new.log);
+        // Logged once per configuration, shown on every new thread.
+        let again = core.start_thread(temp.path().into(), None).unwrap();
+        assert_eq!(again.notice, new.notice);
+        assert!(again.log.is_empty(), "{:?}", again.log);
+        assert_eq!(
+            core.new_thread(temp.path().into(), None)
+                .unwrap()
+                .backend_id(),
+            "claude"
+        );
+    }
+    std::fs::write(&config, "default_backend = 'claude'\n").unwrap();
+    let new = core.start_thread(temp.path().into(), None).unwrap();
+    assert!(new.notice.is_none() && new.log.is_empty());
+}
+
+#[test]
+fn listing_and_new_threads_agree_while_the_config_is_broken() {
+    let temp = tempfile::tempdir().unwrap();
+    let config = temp.path().join("config.toml");
+    std::fs::write(
+        &config,
+        "default_backend = 'codex'\n[backends.codex]\nenabled = true\n",
+    )
+    .unwrap();
+    let core = crate::Core::new(temp.path().into(), temp.path().join("claude")).unwrap();
+    std::fs::write(&config, "[").unwrap();
+    let listed = core.backends().registry.list();
+    assert!(
+        listed.iter().any(|b| b.id == "codex" && b.enabled),
+        "{listed:?}"
+    );
+    assert_eq!(
+        core.start_thread(temp.path().into(), None)
+            .unwrap()
+            .session
+            .backend_id(),
+        "codex"
+    );
+    assert!(core.backend_config_warning().is_some());
 }
 
 #[test]
@@ -213,14 +282,16 @@ fn an_explicit_unknown_backend_is_refused_by_name() {
     let error = refused(&core, temp.path(), Some("nonesuch"));
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
     assert_eq!(error.to_string(), "Unknown backend 'nonesuch'");
-    // The default's error still names the setting.
+    // Named only by default_backend, it falls back to Claude Code instead
+    // (see a_default_backend_that_cannot_start_opens_claude_with_a_notice).
     std::fs::write(
         temp.path().join("config.toml"),
         "default_backend = 'nonesuch'\n",
     )
     .unwrap();
-    let error = refused(&core, temp.path(), None);
-    assert_eq!(error.to_string(), "Unknown default_backend 'nonesuch'");
+    let new = core.start_thread(temp.path().into(), None).unwrap();
+    assert_eq!(new.session.backend_id(), "claude");
+    assert!(new.notice.is_some());
 }
 
 fn on(fake: &FakeBackend, mode: Option<&str>) -> Session {
@@ -339,7 +410,12 @@ fn a_backend_that_cannot_start_fails_the_send() {
 
 #[test]
 fn a_new_effort_restarts_the_driver_with_it_on_the_next_message() {
-    let fake = FakeBackend::new("fake").with_reply(Reply::Echo);
+    let fake = FakeBackend::new("fake")
+        .with_reply(Reply::Echo)
+        .with_catalog(Catalog {
+            efforts: vec!["high".into()],
+            ..Catalog::default()
+        });
     let session = on(&fake, None);
     let events = session.subscribe();
     session.send("one").unwrap();
@@ -428,4 +504,191 @@ fn dont_ask_again_from_a_window_without_scopes_allows_once_where_session_is_not_
     );
     assert!(session.rules().is_empty());
     assert!(!home.path().join("h7").join("rules.json").exists());
+}
+
+#[test]
+fn an_effort_is_one_its_backend_lists() {
+    let model = |efforts: &[&str]| ModelInfo {
+        id: "m".into(),
+        efforts: efforts.iter().map(|e| e.to_string()).collect(),
+        ..ModelInfo::default()
+    };
+    let fake = FakeBackend::new("fake").with_catalog(Catalog {
+        efforts: vec!["low".into()],
+        models: vec![model(&["low", "turbo"])],
+        ..Catalog::default()
+    });
+    let session = on(&fake, None);
+    session.set_effort("turbo").unwrap();
+    assert_eq!(session.status().effort.as_deref(), Some("turbo"));
+    let wrong = session.set_effort("max").unwrap_err();
+    assert_eq!(wrong.kind(), std::io::ErrorKind::InvalidInput);
+    assert!(wrong.to_string().contains("low, turbo"), "{wrong}");
+    session.set_effort("default").unwrap();
+    assert_eq!(session.status().effort, None);
+
+    // A backend that lists none takes only `default`.
+    let session = on(&FakeBackend::new("bare"), None);
+    let wrong = session.set_effort("high").unwrap_err();
+    assert!(wrong.to_string().contains("takes no effort"), "{wrong}");
+    session.set_effort("default").unwrap();
+}
+
+#[test]
+fn codex_takes_its_own_efforts_not_claudes() {
+    let session = Session::on(
+        Arc::new(h7_codex::CodexBackend::new("codex")),
+        PathBuf::from("."),
+        None,
+        None,
+        None,
+        Vec::new(),
+        0,
+    );
+    session.set_effort("minimal").unwrap();
+    assert_eq!(session.status().effort.as_deref(), Some("minimal"));
+    let wrong = session.set_effort("max").unwrap_err();
+    assert!(wrong.to_string().contains("not max"), "{wrong}");
+    // And a configured effort it does not take is left out.
+    let session = Session::on(
+        Arc::new(h7_codex::CodexBackend::new("codex")),
+        PathBuf::from("."),
+        None,
+        None,
+        None,
+        Vec::new(),
+        0,
+    )
+    .with_effort(Some("max".into()));
+    assert_eq!(session.status().effort, None);
+}
+
+#[test]
+fn a_session_has_its_backends_caps() {
+    let caps = Caps {
+        fork: true,
+        history: true,
+        ..Caps::default()
+    };
+    let fake = FakeBackend::new("fake").with_caps(caps.clone());
+    assert_eq!(on(&fake, None).caps(), caps);
+    let claude = h7_claude::ClaudeBackend::new("claude");
+    let session = Session::on(
+        Arc::new(claude.clone()),
+        PathBuf::from("."),
+        None,
+        None,
+        None,
+        Vec::new(),
+        0,
+    );
+    assert_eq!(session.caps(), claude.caps());
+}
+
+#[test]
+fn caps_of_configured_backends() {
+    let temp = tempfile::tempdir().unwrap();
+    let core = crate::Core::new(temp.path().into(), temp.path().join("claude")).unwrap();
+    let claude = core.backend_caps("claude").unwrap();
+    assert!(claude.fork && claude.history && claude.resume);
+    // Codex is known even while disabled.
+    let codex = core.backend_caps("codex").unwrap();
+    assert!(!codex.fork && !codex.history && codex.resume);
+    assert_eq!(core.backend_caps("future"), None);
+    std::fs::write(
+        temp.path().join("config.toml"),
+        "[backends.stub]\nkind = 'acp'\ncommand = ['stub-agent']\nenabled = true\n",
+    )
+    .unwrap();
+    assert!(!core.backend_caps("stub").unwrap().resume);
+}
+
+/// A session on `fake` that keeps rules in a home of its own, with an
+/// approval for `tool` open as `r1`.
+fn asking(
+    fake: &FakeBackend,
+    home: &std::path::Path,
+    tool: &str,
+    input: serde_json::Value,
+) -> (Session, h7_backend::fake::Handle) {
+    let session = on(fake, None).with_trust(home.join("h7"), home.join("claude"));
+    let events = session.subscribe();
+    session.send("go").unwrap();
+    let handle = fake.handles()[0].clone();
+    handle.emit(Event::ApprovalNeeded {
+        request_id: "r1".into(),
+        tool: tool.into(),
+        input,
+        tool_use_id: None,
+    });
+    until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    (session, handle)
+}
+
+#[test]
+fn a_codex_patch_is_offered_for_its_folder_but_never_everywhere() {
+    use crate::gate::RuleScope;
+    let home = tempfile::tempdir().unwrap();
+    let src = home.path().join("p").join("src");
+    let input = json!({"changes": [
+        {"path": src.join("a.rs"), "kind": {"type": "add"}, "diff": ""},
+        {"path": src.join("x").join("b.rs"), "kind": {"type": "add"}, "diff": ""},
+    ]});
+    let fake = FakeBackend::new("fake");
+    let (session, _) = asking(&fake, home.path(), "Patch", input);
+    // No hooks: the offer is core's.
+    assert_eq!(session.offer("r1"), None);
+    assert_eq!(
+        session.offer_scopes("r1"),
+        [RuleScope::Session, RuleScope::Folder]
+    );
+    assert!(session.approve_always_in("r1", RuleScope::Global).is_err());
+    assert!(!home.path().join("h7").join("rules.json").exists());
+    session.approve_always_in("r1", RuleScope::Folder).unwrap();
+    let kept = crate::home::read_rules(&home.path().join("h7")).unwrap();
+    assert_eq!(
+        kept.folders.values().flatten().collect::<Vec<_>>(),
+        [&crate::Rule::Files {
+            tool: "Patch".into(),
+            dir: src,
+        }]
+    );
+    assert!(kept.global.is_empty());
+}
+
+#[test]
+fn a_codex_patch_of_a_protected_file_or_a_permission_request_offers_nothing() {
+    use crate::gate::RuleScope;
+    let home = tempfile::tempdir().unwrap();
+    let src = home.path().join("p");
+    let patch = json!({"changes": [
+        {"path": src.join("a.rs"), "kind": {"type": "add"}, "diff": ""},
+        {"path": src.join(".git").join("config"), "kind": {"type": "update"}, "diff": ""},
+    ]});
+    let permissions = json!({"permissions": {"network": {"enabled": true}}});
+    for (tool, input) in [("Patch", patch), ("Permissions", permissions)] {
+        let fake = FakeBackend::new("fake");
+        let (session, handle) = asking(&fake, home.path(), tool, input);
+        assert!(session.offer_scopes("r1").is_empty(), "{tool}");
+        assert!(
+            session.approve_always_in("r1", RuleScope::Folder).is_err(),
+            "{tool}"
+        );
+        // "Always" with no rule to keep allows this one request.
+        session.approve_always("r1").unwrap();
+        assert_eq!(
+            handle.calls().last(),
+            Some(&Call::Approve {
+                request_id: "r1".into(),
+                approval: Approval::Allow,
+                then_mode: None,
+            }),
+            "{tool}"
+        );
+        assert!(session.rules().is_empty(), "{tool}");
+        assert!(
+            !home.path().join("h7").join("rules.json").exists(),
+            "{tool}"
+        );
+    }
 }

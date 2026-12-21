@@ -925,3 +925,44 @@ fn a_message_sent_mid_turn_waits_for_the_turn_and_busy_holds_until_it_is_answere
     assert_eq!(users(&dir), 2);
     session.close();
 }
+
+#[test]
+fn backends_claude_program_runs_every_claude_session() {
+    let world = World::new();
+    let h7 = world.core.h7_home().to_path_buf();
+    let missing = world.temp.path().join("no-such-claude");
+    fs::write(
+        h7.join("config.toml"),
+        format!(
+            "claude = {}\n[backends.claude]\nprogram = {}\n",
+            toml_string(&missing),
+            toml_string(&fake_claude())
+        ),
+    )
+    .unwrap();
+    let core = Core::new(h7, world.temp.path().join("claude")).unwrap();
+    assert_eq!(core.claude_program(), fake_claude());
+    let new = world.folder("new", "text.jsonl");
+    let old = world.folder("old", "resume.jsonl");
+    world.stored_chat(&old, "chat-1");
+    let sessions = [
+        ("new thread", core.new_thread(new.clone(), None).unwrap()),
+        ("open new", core.open(Open::New(new.clone())).unwrap()),
+        ("open chat", core.open(Open::Chat("chat-1".into())).unwrap()),
+        ("dormant", core.dormant("chat-1", old.clone())),
+        (
+            "restored",
+            core.restore_thread("claude", "chat-1", old.clone())
+                .unwrap(),
+        ),
+        ("fork", core.fork("chat-1", None).unwrap()),
+    ];
+    for (what, session) in sessions {
+        let events = session.subscribe();
+        session
+            .send("hello")
+            .unwrap_or_else(|e| panic!("{what}: {e}"));
+        until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+        session.close();
+    }
+}

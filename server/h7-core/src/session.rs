@@ -27,9 +27,6 @@ pub enum Update {
     Woke,
 }
 
-/// What `--effort` takes.
-pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
-
 /// The tool Claude calls to ask the user to approve its plan.
 const PLAN_TOOL: &str = "ExitPlanMode";
 
@@ -310,8 +307,22 @@ impl Session {
 
     /// The session with the effort its launch uses.
     pub(crate) fn with_effort(self, effort: Option<String>) -> Session {
-        self.state().status.effort = effort.filter(|e| EFFORTS.contains(&e.as_str()));
+        let efforts = self.efforts();
+        self.state().status.effort = effort.filter(|e| efforts.contains(e));
         self
+    }
+
+    /// The efforts its backend takes ([`h7_backend::Catalog::all_efforts`]):
+    /// none if it cannot list them.
+    fn efforts(&self) -> Vec<String> {
+        match self.inner.backend.catalog() {
+            Ok(catalog) => catalog
+                .all_efforts()
+                .into_iter()
+                .map(String::from)
+                .collect(),
+            Err(_) => Vec::new(),
+        }
     }
 
     /// Where its chat is stored, to read it again after it slept.
@@ -354,6 +365,13 @@ impl Session {
     /// The immutable driver id, available without taking the session lock.
     pub fn backend_id(&self) -> &str {
         self.inner.backend.id()
+    }
+
+    /// What its backend can do: what H7 does with the session (fork it,
+    /// keep it, put it to sleep, read its chat back) follows these, never
+    /// the backend's id.
+    pub fn caps(&self) -> h7_backend::Caps {
+        self.inner.backend.caps()
     }
 
     /// Where the session is now.
@@ -628,6 +646,17 @@ impl Session {
     /// Answers an approval. An error if it is not open (answered already,
     /// from another window, or withdrawn).
     pub fn approve(&self, request_id: &str, approval: Approval) -> io::Result<()> {
+        // Refused before the request is resolved, so it stays open to be
+        // allowed as it was asked or denied.
+        if matches!(approval, Approval::AllowEdited(_)) && !self.inner.backend.caps().edit_input {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                format!(
+                    "{} cannot run a call with changed input",
+                    self.inner.backend.name()
+                ),
+            ));
+        }
         let mut state = self.state();
         let (tool, input) = state.resolve(request_id)?;
         state.approve(request_id, &tool, &input, approval)
@@ -827,19 +856,25 @@ impl Session {
         }
     }
 
-    /// Sets how hard Claude thinks: `low`, `medium`, `high`, `xhigh` or
-    /// `max`, or `default` for no `--effort` (what the CLI picks). The CLI
-    /// takes it only at launch, so it applies from the next message: a
-    /// running `claude` restarts then, never in a turn.
+    /// Sets how hard the model thinks: one of the efforts its backend's
+    /// catalog lists (Claude's `low` to `max`, Codex's `minimal` to
+    /// `xhigh`), or `default` for none (what the CLI picks). It applies
+    /// from the next message: a running CLI restarts then, never in a turn.
     pub fn set_effort(&self, effort: &str) -> io::Result<()> {
-        if effort != "default" && !EFFORTS.contains(&effort) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
+        let efforts = self.efforts();
+        if effort != "default" && !efforts.iter().any(|e| e == effort) {
+            let why = if efforts.is_empty() {
+                format!(
+                    "{} takes no effort; only default",
+                    self.inner.backend.name()
+                )
+            } else {
                 format!(
                     "effort is default or one of {}, not {effort}",
-                    EFFORTS.join(", ")
-                ),
-            ));
+                    efforts.join(", ")
+                )
+            };
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
         }
         let wanted = (effort != "default").then(|| effort.to_string());
         let mut state = self.state();
@@ -1494,7 +1529,7 @@ impl State {
             Some(claude) => claude.send(&text, &images),
             None => Err(io::Error::new(
                 io::ErrorKind::NotConnected,
-                "claude is not running",
+                "the agent CLI is not running",
             )),
         };
         match sent {
@@ -1547,9 +1582,9 @@ impl State {
     }
 
     fn claude_mut(&mut self) -> io::Result<&mut Box<dyn Driver>> {
-        self.claude
-            .as_mut()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "claude is not running"))
+        self.claude.as_mut().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::NotConnected, "the agent CLI is not running")
+        })
     }
 }
 

@@ -26,6 +26,10 @@ fn completed(turn: &str, text: &str) -> io::Result<()> {
 }
 
 pub fn run() -> io::Result<()> {
+    // The CODEX_HOME it was started with, so a test can check that the
+    // real ~/.codex is never the one a Codex backend gets.
+    let home = std::env::var_os("CODEX_HOME").unwrap_or_default();
+    std::fs::write("fake-codex.home", home.to_string_lossy().as_bytes())?;
     let mut log = OpenOptions::new()
         .create(true)
         .append(true)
@@ -65,6 +69,23 @@ pub fn run() -> io::Result<()> {
                         json!({"id":900, "method":"item/commandExecution/requestApproval", "params":{
                             "threadId":"fake-codex-thread", "turnId":turn,
                             "itemId":"command", "command":"echo test", "cwd":"."
+                        }}),
+                    )?;
+                    pending = Some(turn);
+                } else if let Some(paths) = text.strip_prefix("patch:") {
+                    // `patch:["/a/b.rs", ...]`: a file change of those
+                    // paths that asks to be approved.
+                    let paths: Vec<String> = serde_json::from_str(paths)?;
+                    let changes: Vec<Value> = (paths.iter())
+                        .map(|path| json!({"path":path, "kind":{"type":"add"}, "diff":"new\n"}))
+                        .collect();
+                    emit(json!({"method":"item/started", "params":{
+                        "threadId":"fake-codex-thread", "turnId":turn,
+                        "item":{"id":"patch", "type":"fileChange", "status":"inProgress", "changes":changes}
+                    }}))?;
+                    emit(
+                        json!({"id":900, "method":"item/fileChange/requestApproval", "params":{
+                            "threadId":"fake-codex-thread", "turnId":turn, "itemId":"patch"
                         }}),
                     )?;
                     pending = Some(turn);
