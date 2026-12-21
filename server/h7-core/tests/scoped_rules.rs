@@ -7,9 +7,11 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
+use h7_claude::ClaudeOnly;
 use h7_core::gate::RuleScope;
 use h7_core::{Core, Event, Open, Rule, RuleHome, Session};
 
@@ -36,7 +38,7 @@ impl World {
         fs::create_dir_all(&h7).unwrap();
         let config = format!("claude = '{}'\n{extra}", fake_claude().display());
         fs::write(h7.join("config.toml"), config).unwrap();
-        let core = Core::new(h7, temp.path().join("claude")).unwrap();
+        let core = Core::new(h7, temp.path().join("claude"), Arc::new(ClaudeOnly)).unwrap();
         World { temp, core }
     }
 

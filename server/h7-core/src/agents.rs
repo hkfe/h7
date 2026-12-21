@@ -13,7 +13,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use h7_claude::Event;
+use h7_backend::Event;
 use serde::Serialize;
 use serde_json::{Value, json};
 

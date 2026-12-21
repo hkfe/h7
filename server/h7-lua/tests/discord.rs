@@ -67,7 +67,14 @@ impl World {
         let fixture =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../h7-claude/tests/fixtures/text.jsonl");
         fs::copy(fixture, chat.join("fake-claude.jsonl")).unwrap();
-        let core = Arc::new(Core::new(home.clone(), temp.path().join("claude")).unwrap());
+        let core = Arc::new(
+            Core::new(
+                home.clone(),
+                temp.path().join("claude"),
+                std::sync::Arc::new(h7_claude::ClaudeOnly),
+            )
+            .unwrap(),
+        );
         let session = core.open(Open::New(chat.clone())).unwrap();
         let cwd = session.status().cwd.to_string_lossy().into_owned();
         World {

@@ -517,10 +517,8 @@ dependencies = [
 name = "h7-core"
 version = "0.4.0"
 dependencies = [
- "h7-acp",
  "h7-backend",
  "h7-claude",
- "h7-codex",
  "h7-history",
  "proptest",
  "serde",
@@ -569,6 +567,7 @@ dependencies = [
 name = "h7-lua"
 version = "0.4.0"
 dependencies = [
+ "h7-claude",
  "h7-core",
  "h7-manifest",
  "h7-protocol",
@@ -642,6 +641,10 @@ version = "0.4.0"
 dependencies = [
  "flate2",
  "full_moon",
+ "h7-acp",
+ "h7-backend",
+ "h7-claude",
+ "h7-codex",
  "h7-core",
  "h7-discord",
  "h7-lua",

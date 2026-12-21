@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -72,8 +72,8 @@ pub struct Hub {
     epoch: u64,
     /// A client asked the server to stop: no other request is served.
     stopping: AtomicBool,
-    /// Whether `claude` can fork at a message, once asked.
-    forks_at: OnceLock<bool>,
+    /// Whether each `claude` can fork at a message, once asked.
+    forks_at: ForksAt,
     /// What the windows were last told of H7's health (a full disk, low
     /// memory): taken after the hub's lock, never before it.
     health: Mutex<health::Told>,
@@ -82,6 +82,41 @@ pub struct Hub {
     chats_failed: Mutex<Option<String>>,
     /// The same for a settings edit (config.toml).
     config_failed: Mutex<Option<String>>,
+}
+
+/// Whether each `claude` program can fork at a message
+/// (`--resume-session-at`): `None` while it is being asked. Kept by
+/// program, as `[backends.claude].program` can change while H7 runs.
+#[derive(Default)]
+struct ForksAt(Mutex<BTreeMap<PathBuf, Option<bool>>>);
+
+/// What [`ForksAt::get`] knows of a program.
+#[derive(Debug, PartialEq)]
+enum Probe {
+    Known(bool),
+    /// Being asked.
+    Asking,
+    /// Not asked yet: the caller asks it, then [`ForksAt::set`]s.
+    Ask,
+}
+
+impl ForksAt {
+    fn get(&self, program: &Path) -> Probe {
+        let mut known = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        match known.get(program) {
+            Some(Some(answer)) => Probe::Known(*answer),
+            Some(None) => Probe::Asking,
+            None => {
+                known.insert(program.to_path_buf(), None);
+                Probe::Ask
+            }
+        }
+    }
+
+    fn set(&self, program: &Path, answer: bool) {
+        let mut known = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        known.insert(program.to_path_buf(), Some(answer));
+    }
 }
 
 /// What a fork is (see [`Hub::fork`]).
@@ -329,7 +364,7 @@ impl Hub {
                 memory: TimedMutex::new("hub.memory", memory),
                 epoch: held.epoch,
                 stopping: AtomicBool::new(false),
-                forks_at: OnceLock::new(),
+                forks_at: ForksAt::default(),
                 health: Mutex::default(),
                 chats_failed: Mutex::default(),
                 config_failed: Mutex::default(),
@@ -541,7 +576,7 @@ impl Hub {
         thread::spawn(move || {
             if let Some(hub) = prober.upgrade() {
                 hub.core.start_claude_probe();
-                hub.probe_forks_at();
+                hub.probe_forks_at(hub.core.claude_program());
             }
         });
         // Claude's chats cannot be listed (its folder is missing or not
@@ -1006,12 +1041,15 @@ impl Hub {
         };
         let status = parent.status();
         let chat = status.session_id.clone().ok_or(ForkError::NoChat)?;
+        // Read once: the fork runs the `claude` that was checked.
+        let program = self.core.claude_program();
         if spec.at_entry.is_some() {
-            // Asked when the server started; never waited for here.
-            match self.forks_at.get() {
-                Some(true) => {}
-                Some(false) => return Err(ForkError::AtUnsupported),
-                None => {
+            // Asked when the server started, or for a `claude` set since
+            // in the background; never waited for here.
+            match self.probe_forks_at(program.clone()) {
+                Probe::Known(true) => {}
+                Probe::Known(false) => return Err(ForkError::AtUnsupported),
+                Probe::Asking | Probe::Ask => {
                     return Err(ForkError::Failed(
                         "still finding out what this claude can do: try again in a moment".into(),
                     ));
@@ -1019,7 +1057,7 @@ impl Hub {
             }
         }
         let fork = (self.core)
-            .fork(&chat, spec.at_entry)
+            .fork(&chat, spec.at_entry, program)
             .map_err(|e| ForkError::Failed(e.to_string()))?;
         // Approvals turned off are not copied.
         let mode = if status.mode == BYPASS {
@@ -1048,12 +1086,21 @@ impl Hub {
         Ok(self.add_with(fork, None, Some(naming), None, None))
     }
 
-    /// Whether this `claude` can fork at a message (`--resume-session-at`),
-    /// asked once.
-    fn probe_forks_at(&self) {
-        self.forks_at.get_or_init(|| {
-            h7_core::claude_help_has(&self.core.claude_program(), "--resume-session-at")
-        });
+    /// Whether `claude` program `program` can fork at a message
+    /// (`--resume-session-at`), as far as known. Not asked yet, it is
+    /// asked now, once, off every other thread.
+    fn probe_forks_at(self: &Arc<Self>, program: PathBuf) -> Probe {
+        let probe = self.forks_at.get(&program);
+        if probe == Probe::Ask {
+            let hub = Arc::downgrade(self);
+            thread::spawn(move || {
+                let answer = h7_claude::help_has(&program, "--resume-session-at");
+                if let Some(hub) = hub.upgrade() {
+                    hub.forks_at.set(&program, answer);
+                }
+            });
+        }
+        probe
     }
 
     /// The id chat `chat_id` has now: a thread that resumed it under a
@@ -2915,6 +2962,21 @@ mod tests {
 
     fn texts(log: &[Arc<Event>]) -> Vec<Event> {
         log.iter().map(|e| (**e).clone()).collect()
+    }
+
+    #[test]
+    fn whether_claude_forks_at_a_message_is_kept_per_program() {
+        let forks_at = ForksAt::default();
+        let (a, b) = (Path::new("/a/claude"), Path::new("/b/claude"));
+        assert_eq!(forks_at.get(a), Probe::Ask);
+        assert_eq!(forks_at.get(a), Probe::Asking);
+        forks_at.set(a, true);
+        assert_eq!(forks_at.get(a), Probe::Known(true));
+        // Another program set since is asked on its own.
+        assert_eq!(forks_at.get(b), Probe::Ask);
+        forks_at.set(b, false);
+        assert_eq!(forks_at.get(b), Probe::Known(false));
+        assert_eq!(forks_at.get(a), Probe::Known(true));
     }
 
     #[test]

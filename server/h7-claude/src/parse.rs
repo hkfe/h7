@@ -8,10 +8,7 @@ use std::collections::HashMap;
 
 use serde_json::Value;
 
-use h7_backend::{Event, Question, QuestionOption};
-
-/// The tool Claude uses to ask the user questions.
-pub const QUESTION_TOOL: &str = "AskUserQuestion";
+use h7_backend::{Event, QUESTION_TOOL, Question, QuestionOption};
 
 /// Parses one session's stdout, line by line.
 #[derive(Debug, Default)]

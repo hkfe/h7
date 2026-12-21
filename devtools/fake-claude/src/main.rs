@@ -56,7 +56,9 @@
 //!
 //! With `--fork-session` its `init` line reports the `--resume` id plus
 //! `-fork` as the chat's id. `--resume-session-at` is refused as an unknown
-//! option unless `FAKE_CLAUDE_FORK_AT=1`.
+//! option unless `FAKE_CLAUDE_FORK_AT=1`, and always by a copy named
+//! `old-claude` (an older CLI a test switches to). Asked `--help`, it
+//! appends its file name to the file `FAKE_CLAUDE_HELP_LOG` names, if set.
 //!
 //! With `--output-format json` (a one-off headless call, as `h7.complete`
 //! makes) it reads the prompt from stdin, logs it as
@@ -328,15 +330,34 @@ fn claude_vars() -> Vec<String> {
     names
 }
 
+/// Whether it takes `--resume-session-at`: with `FAKE_CLAUDE_FORK_AT=1`,
+/// unless this copy is named `old-claude`.
+fn forks_at() -> bool {
+    let old = (std::env::current_exe().ok())
+        .is_some_and(|exe| exe.file_stem().is_some_and(|s| s == "old-claude"));
+    !old && std::env::var_os("FAKE_CLAUDE_FORK_AT").is_some_and(|v| v == "1")
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    // Asked what it can do: it answers, and writes nothing.
+    // Asked what it can do: it answers, and writes only who was asked.
     if args == ["--help"] {
         let delay = std::env::var("FAKE_CLAUDE_HELP_DELAY_MS").ok();
         if let Some(ms) = delay.and_then(|ms| ms.parse().ok()) {
             std::thread::sleep(std::time::Duration::from_millis(ms));
         }
-        let at = std::env::var_os("FAKE_CLAUDE_FORK_AT").is_some_and(|v| v == "1");
+        if let (Some(log), Ok(exe)) = (
+            std::env::var_os("FAKE_CLAUDE_HELP_LOG"),
+            std::env::current_exe(),
+        ) {
+            let name = exe.file_stem().unwrap_or_default().to_string_lossy();
+            let _ = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(log)
+                .and_then(|mut file| writeln!(file, "{name}"));
+        }
+        let at = forks_at();
         println!("Usage: claude [options]\n  --resume <id>\n  --fork-session");
         if at {
             println!("  --resume-session-at <message id>");
@@ -394,9 +415,7 @@ fn main() {
         return headless(&mut fake, &args);
     }
     // Only a CLI that knows it takes `--resume-session-at`.
-    if args.iter().any(|a| a == "--resume-session-at")
-        && std::env::var_os("FAKE_CLAUDE_FORK_AT").is_none_or(|v| v != "1")
-    {
+    if args.iter().any(|a| a == "--resume-session-at") && !forks_at() {
         eprintln!("error: unknown option '--resume-session-at'");
         std::process::exit(1);
     }

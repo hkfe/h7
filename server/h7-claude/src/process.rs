@@ -487,7 +487,7 @@ pub(crate) fn start_error(program: &Path, e: io::Error) -> io::Error {
     if cfg!(windows) && e.kind() == io::ErrorKind::NotFound && program.extension().is_none() {
         why.push_str(&format!(
             " ({}.exe is not on PATH; for an npm install, which has only {0}.cmd, \
-             set `claude` in H7's config.toml to its full path)",
+             set `program` under `[backends.claude]` in H7's config.toml to its full path)",
             program.display()
         ));
     }

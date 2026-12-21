@@ -48,11 +48,21 @@ impl Config {
 
 /// A value of `config.toml` by its dotted key (`thinking.summary`), read
 /// now so edits apply without a restart. `None` when missing or the file
-/// is. While the file does not parse (an edit half done), the values of
-/// the last time it did: a typo must not switch settings back to their
-/// defaults.
+/// is. While the file does not parse (an edit half done) or cannot be read
+/// (not UTF-8, say), the values of the last time it did: a typo must not
+/// switch settings back to their defaults.
 pub fn setting(home: &Path, key: &str) -> Option<toml::Value> {
-    let table = config_table(home)?;
+    lookup(&config_table(home, true)?, key)
+}
+
+/// Like [`setting`], for keys that grant something (`plugins.allowed`,
+/// `[approvals] allow`, `[hooks] enabled`): while the file cannot be read,
+/// nothing, so a grant removed in a save H7 cannot read is not kept.
+fn grant_setting(home: &Path, key: &str) -> Option<toml::Value> {
+    lookup(&config_table(home, false)?, key)
+}
+
+fn lookup(table: &toml::Table, key: &str) -> Option<toml::Value> {
     let mut parts = key.split('.');
     let mut value = table.get(parts.next()?)?;
     for part in parts {
@@ -61,11 +71,23 @@ pub fn setting(home: &Path, key: &str) -> Option<toml::Value> {
     Some(value.clone())
 }
 
-/// `config.toml` as a table: the last one that parsed while it does not.
-fn config_table(home: &Path) -> Option<toml::Table> {
+/// `config.toml` as a table: the last one that parsed while it does not,
+/// or, if `keep_unreadable`, cannot be read. `None` once it is gone.
+fn config_table(home: &Path, keep_unreadable: bool) -> Option<toml::Table> {
     static LAST: Mutex<BTreeMap<PathBuf, toml::Table>> = Mutex::new(BTreeMap::new());
-    let text = config_text(home).ok()?;
+    let read = config_text(home);
     let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+    let text = match read {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            // Forgotten, so a file made again that does not parse brings
+            // nothing back.
+            last.remove(home);
+            return None;
+        }
+        Err(_) if keep_unreadable => return last.get(home).cloned(),
+        Err(_) => return None,
+    };
     match toml::from_str::<toml::Table>(&text) {
         Ok(table) => {
             last.insert(home.to_path_buf(), table.clone());
@@ -87,13 +109,14 @@ fn config_text(home: &Path) -> io::Result<String> {
 /// Whether config.toml's `[hooks] enabled` is true: new `claude`
 /// processes register Claude's hooks and tell plugins about each call.
 /// Off by default: the CLI's hook protocol is not a public contract.
+/// Off too while the file cannot be read, like a grant.
 pub fn hooks_enabled(home: &Path) -> bool {
-    setting(home, "hooks.enabled").and_then(|v| v.as_bool()) == Some(true)
+    grant_setting(home, "hooks.enabled").and_then(|v| v.as_bool()) == Some(true)
 }
 
 /// Whether config.toml's `[plugins.allowed]` lets `plugin` have `permission`.
 pub fn allowed(home: &Path, plugin: &str, permission: &str) -> bool {
-    setting(home, "plugins.allowed")
+    grant_setting(home, "plugins.allowed")
         .and_then(|t| t.get(plugin).and_then(|v| v.as_array().cloned()))
         .is_some_and(|list| list.iter().any(|v| v.as_str() == Some(permission)))
 }
@@ -398,7 +421,7 @@ pub fn add_rule(home: &Path, at: RuleHome, rule: &Rule) -> io::Result<()> {
 /// `[approvals] allow` in the home's config.toml: the rules it names, and
 /// why each entry that names none was refused ([`Rule::parse_spec`]).
 pub fn config_allow(home: &Path) -> (Vec<Rule>, Vec<String>) {
-    let Some(value) = setting(home, "approvals.allow") else {
+    let Some(value) = grant_setting(home, "approvals.allow") else {
         return (Vec::new(), Vec::new());
     };
     let Some(list) = value.as_array() else {
@@ -1754,6 +1777,51 @@ mod tests {
             Some("off")
         );
         assert_eq!(setting(dir.path(), "thinking.nope"), None);
+    }
+
+    #[test]
+    fn a_config_that_cannot_be_read_keeps_the_last_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.toml");
+        fs::write(&config, "model = 'haiku'\n").unwrap();
+        let model = || setting(dir.path(), "model").and_then(|v| v.as_str().map(str::to_owned));
+        assert_eq!(model().as_deref(), Some("haiku"));
+        // Saved as UTF-16 (Windows PowerShell): not UTF-8.
+        let utf16: Vec<u8> = (b"\xff\xfe".iter().copied())
+            .chain("model = 'opus'\n".encode_utf16().flat_map(u16::to_le_bytes))
+            .collect();
+        fs::write(&config, utf16).unwrap();
+        assert_eq!(model().as_deref(), Some("haiku"));
+        // Gone: no settings.
+        fs::remove_file(&config).unwrap();
+        assert_eq!(model(), None);
+        // Made again, unreadable: the old settings do not come back.
+        fs::write(&config, b"\xff\xfe").unwrap();
+        assert_eq!(model(), None);
+    }
+
+    #[test]
+    fn a_config_that_cannot_be_read_grants_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let config = home.join("config.toml");
+        fs::write(
+            &config,
+            "[plugins.allowed]\nx = [\"model\"]\n[approvals]\nallow = [\"Bash(cargo test)\"]\n\
+             [hooks]\nenabled = true\n",
+        )
+        .unwrap();
+        assert!(allowed(home, "x", "model"));
+        assert_eq!(config_allow(home).0, vec![cargo_test()]);
+        assert!(hooks_enabled(home));
+        // All grants removed, saved as UTF-16 (Windows PowerShell).
+        let utf16: Vec<u8> = (b"\xff\xfe".iter().copied())
+            .chain("model = 'opus'\n".encode_utf16().flat_map(u16::to_le_bytes))
+            .collect();
+        fs::write(&config, utf16).unwrap();
+        assert!(!allowed(home, "x", "model"));
+        assert_eq!(config_allow(home), (vec![], vec![]));
+        assert!(!hooks_enabled(home));
     }
 
     #[test]

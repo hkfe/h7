@@ -3,12 +3,13 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 use h7_backend::{
-    Approval, AskKind, Backend, Caps, Catalog, Driver, Effort, Event, Gate, H7Mode, Image,
-    ModeInfo, ModelInfo, Probe, Subagents, Thinking,
+    Approval, AskKind, Backend, BackendFactory, Caps, Catalog, Driver, Effort, Event, Gate, H7Mode,
+    Image, ModeInfo, ModelInfo, Probe, Subagents, Thinking,
 };
 use serde_json::Value;
 
@@ -274,6 +275,35 @@ impl Driver for Claude {
     }
 }
 
+/// A [`BackendFactory`] that builds Claude Code only: for tests and tools
+/// that run no other CLI. The server's own factory builds every driver.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ClaudeOnly;
+
+impl BackendFactory for ClaudeOnly {
+    fn default_backend(&self, program: PathBuf) -> Arc<dyn Backend> {
+        Arc::new(ClaudeBackend::new(program))
+    }
+
+    fn built_in(&self) -> &[&str] {
+        &[]
+    }
+
+    fn backend(&self, _id: &str, _program: Option<PathBuf>) -> Option<Arc<dyn Backend>> {
+        None
+    }
+
+    fn acp(
+        &self,
+        _id: &str,
+        _name: &str,
+        _command: &[String],
+        _env: &[(String, String)],
+    ) -> Option<Arc<dyn Backend>> {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -286,6 +316,16 @@ mod tests {
         };
         f(&mut launch);
         launch
+    }
+
+    #[test]
+    fn claude_only_builds_claude_and_nothing_else() {
+        let factory = ClaudeOnly;
+        let claude = factory.default_backend(PathBuf::from("/bin/claude"));
+        assert_eq!(claude.id(), "claude");
+        assert!(factory.built_in().is_empty());
+        assert!(factory.backend("codex", None).is_none());
+        assert!(factory.acp("x", "X", &["x".into()], &[]).is_none());
     }
 
     // The trait's launch gives exactly today's arguments.

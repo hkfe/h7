@@ -5,9 +5,11 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
+use h7_claude::ClaudeOnly;
 use h7_core::{Approval, Core, Event, Open, Phase, Scope};
 use serde_json::{Value, json};
 
@@ -47,7 +49,7 @@ impl World {
         fs::create_dir_all(&h7).unwrap();
         let config = format!("claude = {}\n", toml_string(&fake_claude()));
         fs::write(h7.join("config.toml"), config).unwrap();
-        let core = Core::new(h7, temp.path().join("claude")).unwrap();
+        let core = Core::new(h7, temp.path().join("claude"), Arc::new(ClaudeOnly)).unwrap();
         World { temp, core }
     }
 
@@ -792,6 +794,7 @@ fn a_new_effort_before_the_first_message_is_its_launch_and_config_sets_one() {
     let core = Core::new(
         world.temp.path().join("h7"),
         world.temp.path().join("claude"),
+        Arc::new(ClaudeOnly),
     )
     .unwrap();
     let dir = world.folder("configured", "text.jsonl");

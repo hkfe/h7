@@ -9,6 +9,7 @@ mod backend;
 mod caps;
 mod catalog;
 mod event;
+mod factory;
 #[cfg(any(test, feature = "fake"))]
 pub mod fake;
 pub mod proc;
@@ -17,7 +18,8 @@ pub mod tree;
 mod types;
 
 pub use backend::{Backend, Driver, Launch, Probe};
-pub use caps::{AskKind, Caps, Effort, Gate, Subagents, Thinking};
+pub use caps::{AskKind, Caps, Effort, Gate, QUESTION_TOOL, Subagents, Thinking};
 pub use catalog::{Catalog, H7Mode, ModeInfo, ModelInfo};
 pub use event::{Event, Question, QuestionOption};
-pub use types::{Approval, Image};
+pub use factory::BackendFactory;
+pub use types::{Approval, Completion, Image};

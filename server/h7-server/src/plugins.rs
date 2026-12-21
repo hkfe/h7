@@ -570,8 +570,8 @@ fn model_access(grants: &Grants, core: &Arc<Core>, hub: &Weak<Hub>, at: &At) -> 
             let (program, jobs, runtime) = (core.claude_program(), at.jobs.clone(), at.key.clone());
             let here = at.now();
             thread::spawn(move || {
-                let timeout = h7_core::complete::TIMEOUT;
-                let result = h7_core::complete::complete(&program, &folder, &completion, timeout);
+                let timeout = h7_claude::complete::TIMEOUT;
+                let result = h7_claude::complete::complete(&program, &folder, &completion, timeout);
                 if let Err(e) = &result {
                     log::write(format!("model call for a plugin: {e}"));
                 }
@@ -2990,7 +2990,14 @@ mod tests {
 
     fn grants(home: &Path, intact: &[&str]) -> Grants {
         std::fs::create_dir_all(home.join("h7")).unwrap();
-        let core = Arc::new(Core::new(home.join("h7"), home.join("claude")).unwrap());
+        let core = Arc::new(
+            Core::new(
+                home.join("h7"),
+                home.join("claude"),
+                Arc::new(crate::backends::Drivers),
+            )
+            .unwrap(),
+        );
         let defaults = DefaultCache::default();
         for name in intact {
             (defaults.0.lock().unwrap()).insert(name.to_string(), true);

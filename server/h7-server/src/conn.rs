@@ -1199,7 +1199,7 @@ fn hello_line(info: &ClientInfo, before: Option<u64>) -> String {
 /// line that is still not JSON is answered under the `id` at its start or
 /// end, so the client's request does not wait for ever.
 fn parse(line: &str) -> Result<ClientMessage, (Option<u64>, String)> {
-    let line = h7_core::lenient_json(line);
+    let line = h7_claude::json::lenient(line);
     let value: Value = serde_json::from_str(&line).map_err(|e| {
         (
             line_id(line.as_bytes(), line.as_bytes()),

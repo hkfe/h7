@@ -7,6 +7,10 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+h7-acp = { path = "../h7-acp" }
+h7-backend = { path = "../h7-backend" }
+h7-claude = { path = "../h7-claude" }
+h7-codex = { path = "../h7-codex" }
 h7-core = { path = "../h7-core" }
 h7-discord = { path = "../h7-discord", optional = true }
 h7-lua = { path = "../h7-lua", default-features = false }

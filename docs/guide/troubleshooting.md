@@ -12,7 +12,7 @@ description: When H7 does not start, a window waits, a plugin fails, or you want
 
 ## Claude
 
-H7 runs `claude` from your `PATH`, or the one `claude = ...` names in `config.toml`. If chats fail to start, run `claude` on its own first and check it is signed in.
+H7 runs the `claude` that `program` under `[backends.claude]` in `config.toml` names, else the one the top-level `claude = ...` names, else `claude` from your `PATH`. `[backends.claude]` is read again each time a chat opens; the top-level `claude` only when the server starts. If chats fail to start, run `claude` on its own first and check it is signed in.
 
 In a folder you have not trusted, Claude runs with only your user settings and no MCP servers. Trust the folder when H7 asks, and its own settings and `.mcp.json` apply.
 
