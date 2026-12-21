@@ -65,7 +65,7 @@ class World:
         self.git("init", "-q")
         server = self.root / "server/h7-server"
         (server / "src").mkdir(parents=True)
-        (server / "build.rs").write_text('let registry = "plugins";\n')
+        (server / "build.rs").write_text('let defaults = registry.join("registry.toml");\n')
         (server / "src/seed.rs").write_text('include!(concat!(env!("OUT_DIR"), "/defaults.rs"));\n')
         api = self.root / "server/h7-lua/src/api_version.rs"
         api.parent.mkdir(parents=True)
@@ -1293,6 +1293,10 @@ class RegistryScriptTest(Base):
         self.assertIn("extra.rs: embeds ../../../plugins/x/init.luau by hand", err)
         self.assertNotIn("plugins.rs", err)
         (src / "extra.rs").unlink()
+        build = self.w.root / "server/h7-server/build.rs"
+        build.write_text('let registry = "plugins";\n')
+        self.assertIn("build.rs: does not embed the defaults plugins/registry.toml marks", self.check()[1])
+        build.write_text('let defaults = registry.join("registry.toml");\n')
         (src / "seed.rs").write_text("pub const DEFAULTS: &[Default] = &[];\n")
         self.assertIn("seed.rs: does not seed the defaults build.rs embeds", self.check()[1])
 

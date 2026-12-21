@@ -502,8 +502,9 @@ async fn open(endpoint: &Path) -> std::io::Result<Box<dyn Io>> {
 }
 
 /// A registry folder as 0.4's installer (tools/h7pkg) reads one, made in
-/// `into`: the frozen v1 indexes (`plugin-registry/`) beside the plugin
-/// folders, which moved to `plugins/`.
+/// `into`: the frozen v1 indexes (`plugin-registry/`) beside the frozen
+/// copy of the folders they hash (`tests/fixtures/migrate-v1`), so the
+/// ports and cuts in `plugins/` do not break it.
 pub fn v1_registry(into: &Path) -> PathBuf {
     fn copy_dir(from: &Path, to: &Path) {
         fs::create_dir_all(to).unwrap();
@@ -523,7 +524,8 @@ pub fn v1_registry(into: &Path) -> PathBuf {
     for name in ["index.json", "index.v2.json"] {
         fs::copy(repo.join("plugin-registry").join(name), registry.join(name)).unwrap();
     }
-    for entry in fs::read_dir(repo.join("plugins")).unwrap() {
+    let folders = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/migrate-v1");
+    for entry in fs::read_dir(folders).unwrap() {
         let dir = entry.unwrap().path();
         if dir.is_dir() {
             copy_dir(&dir, &registry.join(dir.file_name().unwrap()));

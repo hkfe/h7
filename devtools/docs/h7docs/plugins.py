@@ -1,6 +1,8 @@
 """The plugin directory, h7.dev/docs/plugins: one page per registry plugin,
 from the v1 index (`plugin-registry/index.json`, frozen for 0.4 clients) and
-each plugin's `plugins/<name>/plugin.toml` alone.
+each plugin's `plugins/<name>/plugin.toml` alone. The frozen index does
+not follow the ports, so its hashes are not shown; its versions and file
+lists go stale too. M9.5 moves this page to `plugins/index.json`.
 Standard library only (Python 3.9: no tomllib, so plugin.toml is read with
 a small reader for its top-level `key = "text"` and `key = ["a", "b"]`
 lines; nothing else in it is needed here).
@@ -161,8 +163,6 @@ def plugin_body(name: str, entry: dict, manifest: Dict[str, object], names: set)
         parts.append(
             _list(files, lambda f: f'<a href="{GITHUB}/blob/staging/plugins/{esc(name)}/{esc(f)}"><code>{esc(f)}</code></a>')
         )
-        if entry.get("hash"):
-            parts.append(f'<p class="hash">Content hash <code>{esc(entry["hash"])}</code>, checked on install.</p>')
     return "\n".join(parts)
 
 
