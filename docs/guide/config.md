@@ -60,22 +60,31 @@ in Claude's `settings.json` run either way.
 
 ## Experimental Codex sessions
 
-Claude Code remains the default. To use the installed, signed-in Codex CLI
-for new interactive threads, put this in your H7 home's `config.toml`.
-The top-level setting belongs before any table headers.
+Codex support is experimental, and Claude Code remains the default. To use
+the installed, signed-in Codex CLI for new interactive threads, put this in
+your H7 home's `config.toml`. The top-level setting belongs before any table
+headers.
 
 ```toml
 default_backend = "codex"
 
 [backends.codex]
 enabled = true
-program = "codex" # optional; a full executable path also works
 ```
 
-On Windows, a full path can use a literal TOML string such as
-`program = 'C:\tools\codex.cmd'`. Install and sign in to Codex separately.
+With no `program`, H7 finds `codex` on your `PATH` (`codex.cmd` on Windows).
+To use another one, give its full path, on Windows as a literal TOML string
+such as `program = 'C:\tools\codex.cmd'`. A bare name is run as written,
+which on Windows misses npm's `codex.cmd`, so leave `program` out rather
+than writing `program = "codex"`.
+Install and sign in to Codex separately: see [Install](install.md#codex-experimental).
 A missing executable produces an error identifying the program and the
 configuration setting to check.
+
+If `default_backend` names a backend H7 cannot use (a typo, an unknown id,
+a backend that is not enabled, or a value that is not a string), new
+threads start on Claude instead, with a warning in `server.log` and a
+notice in the thread.
 
 Open a new thread after saving the configuration. Existing threads keep
 their backend, including after H7 restarts. Set `default_backend = "claude"`
@@ -89,10 +98,11 @@ continues to use `threads.json`. Older versions never read the other backend
 records, so downgrading cannot resume their IDs through Claude. Treat the
 transcript files as conversation data. H7 resumes Codex using its saved thread ID.
 
-The existing approval interface works with Codex. Forking Codex threads is
-not supported. Plugin-created background agents still use Claude. Plugin model calls
+The existing approval interface works with Codex, but its modes and
+remembered rules differ from Claude's. Forking Codex threads is not
+supported. Plugin-created background agents still use Claude. Plugin model calls
 associated with other backends return an unsupported error without starting Claude, and Claude history search does not index Codex transcripts.
-The existing Codex driver remains experimental.
+The full list is under [Codex limitations](https://github.com/hkfe/h7/blob/staging/docs/backends.md#codex-limitations).
 
 `default_backend` also accepts enabled Gemini, OpenCode, and custom ACP
 backend IDs from the backend registry. Existing sessions retain the executable
