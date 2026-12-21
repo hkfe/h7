@@ -13,6 +13,7 @@ use std::time::Duration;
 use mlua::{Function, Lua, LuaOptions, StdLib, Table, Value};
 
 use super::budget::{Budgets, Entry, Gate, check_heap};
+use super::signal::{self, MAX_DELIVERIES};
 use crate::{Grant, ServiceRegistry};
 
 /// Globals a plugin must not have: they read or replace another
@@ -180,6 +181,7 @@ impl Vm {
         let lua =
             Lua::new_with(StdLib::ALL_SAFE, options).map_err(|err| format!("{name}: {err}"))?;
         base(&lua, &gate, &oom, config.services).map_err(|err| format!("{name}: {err}"))?;
+        signal::install(&lua).map_err(|err| format!("{name}: {err}"))?;
         Gate::install(&gate, &lua);
         lua.set_app_data(OomMark(Rc::clone(&oom)));
         lua.set_memory_limit(heap)
@@ -263,11 +265,44 @@ impl Vm {
         result
     }
 
+    /// Runs the signal handlers and waiting tasks that firings queued,
+    /// each slice as its own event entry, at most [`MAX_DELIVERIES`]; the
+    /// rest stay queued. The faults of the slices that failed, in order;
+    /// it stops early if the VM dies.
+    pub fn deliver(&mut self) -> Vec<Fault> {
+        let mut faults = Vec::new();
+        for _ in 0..MAX_DELIVERIES {
+            if !self.alive() {
+                break;
+            }
+            match self.run(Entry::Event, signal::step) {
+                Ok(true) => {}
+                Ok(false) => break,
+                Err(fault) => faults.push(fault),
+            }
+        }
+        faults
+    }
+
+    /// How many task slices wait for [`Vm::deliver`].
+    pub fn pending(&self) -> usize {
+        self.lua.as_ref().map_or(0, signal::pending)
+    }
+
     /// Runs the chunk `source`, named `file` (`init.luau`), as one `entry`.
     pub fn exec(&mut self, entry: Entry, file: &str, source: &str) -> Result<(), Fault> {
         self.run(entry, |lua| {
             lua.load(source).set_name(format!("@{file}")).exec()
         })
+    }
+}
+
+impl Drop for Vm {
+    /// Unloading drops every connection, also those the host still holds.
+    fn drop(&mut self) {
+        if let Some(lua) = &self.lua {
+            signal::unload(lua);
+        }
     }
 }
 

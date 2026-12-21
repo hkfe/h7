@@ -5,6 +5,8 @@ use std::fmt::Display;
 
 /// A wrong argument: a missing field, a word not in a union.
 pub const BAD_ARGUMENT: &str = "h7/bad_argument";
+/// Waiting outside a task: `Signal:Wait()` in plain code.
+pub const NOT_ASYNC: &str = "h7/not_async";
 /// The method needs a scope the manifest did not declare.
 pub const SCOPE_DENIED: &str = "h7/scope_denied";
 /// `GetService` names a service the manifest did not declare.
