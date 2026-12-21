@@ -147,7 +147,12 @@ impl Backend for CodexBackend {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .spawn()?;
+            .spawn().map_err(|error| {
+                io::Error::new(error.kind(), format!(
+                    "Could not start Codex ({}): {error}. Check the Codex CLI installation and backends.codex.program in config.toml.",
+                    self.program.display(),
+                ))
+            })?;
         let tree = Tree::of(&child);
         let (Some(stdout), Some(stdin)) = (child.stdout.take(), child.stdin.take()) else {
             tree.kill();
@@ -160,6 +165,11 @@ impl Backend for CodexBackend {
     }
 }
 
+/// The reasoning efforts Codex takes (`model_reasoning_effort`), whatever
+/// the model; the app-server refuses one a model does not support at the
+/// turn that asks for it.
+pub const EFFORTS: [&str; 6] = ["none", "minimal", "low", "medium", "high", "xhigh"];
+
 fn catalog() -> Catalog {
     let mode = |h7: H7Mode, description: &str| ModeInfo {
         id: h7.id().into(),
@@ -170,14 +180,19 @@ fn catalog() -> Catalog {
     };
     Catalog {
         modes: vec![
+            // No Auto: Codex has nothing that classifies each action.
             mode(
                 H7Mode::Default,
-                "Use workspace access and ask for approval as needed",
+                "Read-only sandbox: ask before edits and commands that write",
             ),
-            mode(H7Mode::AcceptEdits, "Allow edits in the workspace"),
+            mode(
+                H7Mode::AcceptEdits,
+                "Edit in the workspace without asking; ask before anything beyond it",
+            ),
             mode(H7Mode::Plan, "Read and plan in a read-only sandbox"),
             mode(H7Mode::BypassPermissions, "Full access without approvals"),
         ],
+        efforts: EFFORTS.map(String::from).into(),
         ..Catalog::default()
     }
 }
@@ -207,6 +222,9 @@ mod tests {
         let backend = CodexBackend::new("codex");
         let catalog = backend.catalog().unwrap();
         assert!(catalog.models.is_empty());
+        // Codex's efforts, not Claude's: `minimal` is one, `max` is not.
+        assert_eq!(catalog.all_efforts(), EFFORTS);
+        assert!(!catalog.all_efforts().contains(&"max"));
         let modes = backend.caps().modes;
         assert_eq!(
             modes,
@@ -215,5 +233,6 @@ mod tests {
         for id in modes {
             assert_eq!(catalog.bypasses(&id), id == "bypassPermissions");
         }
+        assert!(!catalog.modes.iter().any(|m| m.h7 == Some(H7Mode::Auto)));
     }
 }

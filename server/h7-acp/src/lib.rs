@@ -225,6 +225,7 @@ impl Backend for AcpBackend {
             models: Vec::new(),
             modes: vec![mode(H7Mode::Default)],
             default_model: None,
+            efforts: Vec::new(),
         })
     }
 

@@ -348,6 +348,16 @@ List all sessions the server holds, including dormant ones.
 
 Since 1.0.
 
+### `h7.backends`
+
+```luau
+h7.backends: () -> {Backend}
+```
+
+List the coding agents a thread may run on, those turned off too.
+
+Since 1.1.
+
 ### `h7.clients`
 
 ```luau
@@ -2113,6 +2123,9 @@ export type SessionStatus = {
   --- Whether a turn is running.
   --- @since 1.0
   busy: boolean,
+  --- The coding agent it runs on, an id from h7.backends().
+  --- @since 1.1
+  backend: string,
 }
 ```
 
@@ -2314,6 +2327,12 @@ export type Session = {
   --- starts a chat of its own. Another plugin's thread needs sessions.
   --- @since 1.0
   fork: (self: Session, opts: ForkOptions?) -> ForkResult,
+  --- Open a new, empty thread on another coding agent in this thread's
+  --- folder. Nothing of this thread's chat is carried over; it is left as
+  --- it was. Its permission mode is copied unless approvals are off.
+  --- Another plugin's thread needs sessions.
+  --- @since 1.1
+  new_thread: (self: Session, opts: NewThreadOptions) -> NewThreadResult,
 }
 ```
 
@@ -2361,6 +2380,55 @@ export type ForkResult = {
 The new thread's id, or why there is none.
 
 Since 1.0.
+
+### `NewThreadOptions`
+
+```luau
+export type NewThreadOptions = {
+  --- The coding agent's id, as h7.backends() lists it.
+  backend: string,
+  --- The new thread's name, if any.
+  name: string?,
+}
+```
+
+What session:new_thread makes.
+
+Since 1.1.
+
+### `NewThreadResult`
+
+```luau
+export type NewThreadResult = {
+  session_id: string?,
+  error: string?,
+}
+```
+
+The new thread's id, or why there is none (such as a backend that is unknown or turned off).
+
+Since 1.1.
+
+### `Backend`
+
+```luau
+export type Backend = {
+  --- "claude", "codex", "gemini", "opencode", or a config.toml name.
+  id: string,
+  --- The name to show.
+  name: string,
+  --- Whether a thread may run on it.
+  enabled: boolean,
+  --- Its driver is not proven against the real CLI yet.
+  experimental: boolean,
+  --- Why it is off, if it is.
+  why: string?,
+}
+```
+
+A coding agent a thread may run on, from config.toml's [backends].
+
+Since 1.1.
 
 ### `Chat`
 

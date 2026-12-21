@@ -4,7 +4,8 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::process::Child;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -20,13 +21,24 @@ use crate::map::{COMMAND_APPROVAL, FILE_APPROVAL, Prompt};
 const GRACE: Duration = Duration::from_secs(1);
 const REVIEWER: &str = "user";
 
+/// How long a message may wait for Codex to read it before the session is
+/// taken as stuck, like Claude's `STALL`. [`Driver::set_stall_timeout`]
+/// overrides it.
+const STALL: Duration = Duration::from_secs(30);
+/// Codex answers each of our requests (initialize, thread/start and
+/// thread/resume, turn/start, turn/interrupt) within this many stall
+/// timeouts, or the session is taken as stuck.
+const ANSWER_STALLS: u32 = 2;
+/// The reason sent with `Ended` when the writer is stuck.
+const STOPPED_READING: &str = "codex stopped reading its input";
+
 /// The driver for one running Codex chat.
 pub struct CodexDriver {
     peer: Peer,
     session: Arc<Mutex<Session>>,
-    child: Option<(Child, Tree)>,
-    // The shared peer currently exposes a queue bound, no write timer.
-    _stall: Duration,
+    child: Arc<Mutex<Option<(Child, Tree)>>>,
+    /// The stall timeout in milliseconds, read by the watchdog.
+    stall: Arc<AtomicU64>,
 }
 
 /// The reader and the driver agree on open prompts, the active turn and
@@ -55,6 +67,7 @@ enum TurnStart {
 struct PendingReply {
     method: &'static str,
     reply: Receiver<Result<Value, RpcError>>,
+    sent: Instant,
 }
 
 impl CodexDriver {
@@ -66,6 +79,7 @@ impl CodexDriver {
         launch: &Launch,
         mut child: Option<(Child, Tree)>,
     ) -> io::Result<(Self, Receiver<Event>)> {
+        let mode = launch_mode(launch);
         let stderr = child
             .as_mut()
             .and_then(|(child, _)| child.stderr.take())
@@ -79,6 +93,11 @@ impl CodexDriver {
             },
         );
         let (events, receiver) = mpsc::channel();
+        if let Some(asked) = launch.mode.as_deref().filter(|asked| *asked != mode) {
+            let _ = events.send(Event::Notice {
+                text: format!("codex: Codex has no {asked} mode; starting in {mode}"),
+            });
+        }
         let (replies, pending) = mpsc::channel();
         let mut session = Session {
             events: Some(events),
@@ -95,38 +114,50 @@ impl CodexDriver {
         }
         // Keep overriding the resumed thread's policy on subsequent turns.
         if launch.resume.is_some() {
-            session.mode(launch.mode.as_deref().unwrap_or("default"));
+            session.mode(mode);
             if let Some(model) = &launch.model {
                 session.overrides.insert("model".into(), json!(model));
             }
         }
         let session = Arc::new(Mutex::new(session));
+        let child = Arc::new(Mutex::new(child));
+        let stall = Arc::new(AtomicU64::new(millis(STALL)));
         let driver = Self {
             peer: peer.clone(),
             session: Arc::clone(&session),
-            child,
-            _stall: Duration::from_secs(30),
+            child: Arc::clone(&child),
+            stall: Arc::clone(&stall),
         };
         listen(peer.clone(), Arc::clone(&session), incoming)?;
         let launch = launch.clone();
         thread::Builder::new().spawn(move || {
-            match handshake(&peer, &launch) {
+            let watch = Watch { peer, stall };
+            let peer = &watch.peer;
+            let stuck = match handshake(&watch, &launch, mode) {
                 Ok(started) => {
-                    lock(&session).started(&peer, started);
-                    for PendingReply { method, reply } in pending {
-                        if let Ok(result) = reply.recv() {
-                            lock(&session).replied(&peer, method, result);
-                        }
-                    }
+                    lock(&session).started(peer, started);
+                    answer_replies(&watch, &session, &pending).err()
                 }
-                Err(error) => lock(&session).emit(Event::Notice {
-                    text: format!("codex: {error}"),
-                }),
-            }
+                // The reason goes with Ended.
+                Err(error) if error.kind() == io::ErrorKind::TimedOut => Some(error.to_string()),
+                Err(error) => {
+                    lock(&session).emit(Event::Notice {
+                        text: format!("codex: {error}"),
+                    });
+                    None
+                }
+            };
             peer.close();
+            if stuck.is_some()
+                && let Some((child, tree)) = lock(&child).as_mut()
+            {
+                // Stop or drop reaps it.
+                let _ = child.kill();
+                tree.kill();
+            }
             let events = lock(&session).events.take();
             if let Some(events) = events {
-                let reason = exit_reason(stderr);
+                let reason = stuck.unwrap_or_else(|| exit_reason(stderr));
                 let _ = events.send(Event::Ended { reason });
             }
         })?;
@@ -134,8 +165,79 @@ impl CodexDriver {
     }
 }
 
-fn lock(session: &Mutex<Session>) -> MutexGuard<'_, Session> {
-    session.lock().unwrap_or_else(|e| e.into_inner())
+fn millis(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// Waits on the connection's channels, and notices when Codex is stuck:
+/// a message left unread for the stall timeout, or a request of ours left
+/// unanswered for [`ANSWER_STALLS`] of them.
+struct Watch {
+    peer: Peer,
+    stall: Arc<AtomicU64>,
+}
+
+impl Watch {
+    fn stall(&self) -> Duration {
+        Duration::from_millis(self.stall.load(Ordering::Relaxed))
+    }
+
+    /// The next value, `Ok(None)` once the channel closes, or why Codex is
+    /// stuck. `answer` names the request awaited and when it was sent.
+    fn wait<T>(
+        &self,
+        receiver: &Receiver<T>,
+        answer: Option<(&str, Instant)>,
+    ) -> Result<Option<T>, String> {
+        loop {
+            // Read each time: the timeout can change while waiting.
+            let stall = self.stall();
+            if self.peer.writing_for().is_some_and(|w| w >= stall) {
+                return Err(STOPPED_READING.into());
+            }
+            let mut tick = (stall / 4).clamp(Duration::from_millis(10), Duration::from_secs(1));
+            if let Some((method, sent)) = answer {
+                let limit = stall.saturating_mul(ANSWER_STALLS);
+                let left = limit.saturating_sub(sent.elapsed());
+                if left.is_zero() {
+                    return Err(format!(
+                        "codex did not answer {method} within {:.1}s",
+                        limit.as_secs_f64()
+                    ));
+                }
+                tick = tick.min(left);
+            }
+            match receiver.recv_timeout(tick) {
+                Ok(value) => return Ok(Some(value)),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return Ok(None),
+            }
+        }
+    }
+}
+
+/// Hands each reply to the session in the order the requests were sent,
+/// until the connection closes, or returns why Codex is stuck.
+fn answer_replies(
+    watch: &Watch,
+    session: &Mutex<Session>,
+    pending: &Receiver<PendingReply>,
+) -> Result<(), String> {
+    while let Some(PendingReply {
+        method,
+        reply,
+        sent,
+    }) = watch.wait(pending, None)?
+    {
+        if let Some(result) = watch.wait(&reply, Some((method, sent)))? {
+            lock(session).replied(&watch.peer, method, result);
+        }
+    }
+    Ok(())
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Codex can make a request while answering one of ours, even during
@@ -158,22 +260,62 @@ fn listen(
     Ok(())
 }
 
-/// Thread creation takes a SandboxMode, while turn overrides take a
-/// SandboxPolicy object. Keep both spellings next to their approval policy.
-fn policy(mode: &str) -> (&'static str, &'static str, &'static str) {
-    match mode {
-        "plan" => ("on-request", "read-only", "readOnly"),
+/// The approval policy and sandbox for each Codex mode, or `None` for a
+/// mode Codex does not have (such as H7's `auto`). Thread creation takes a
+/// SandboxMode, while turn overrides take a SandboxPolicy object. Keep both
+/// spellings next to their approval policy.
+fn policy(mode: &str) -> Option<(&'static str, &'static str, &'static str)> {
+    Some(match mode {
+        // The sandbox enforces these: nothing in H7 approves edits for
+        // Codex. In default, as in plan, every write goes through an
+        // approval, like Claude's default.
+        "default" | "plan" => ("on-request", "read-only", "readOnly"),
+        // Edits inside the workspace run unasked; anything beyond it asks.
+        "acceptEdits" => ("on-request", "workspace-write", "workspaceWrite"),
         "bypassPermissions" => ("never", "danger-full-access", "dangerFullAccess"),
-        // H7 handles acceptEdits above the driver.
-        _ => ("on-request", "workspace-write", "workspaceWrite"),
+        _ => return None,
+    })
+}
+
+/// Whether the SandboxPolicy Codex reports is as strict as the `expected`
+/// type. Read-only is also fine for a workspace-write thread, as more is
+/// asked: Codex falls back to it on Windows when its sandbox is off there.
+/// A workspace's extra roots and network come from the user's own Codex
+/// config; a read-only sandbox has no network.
+fn sandbox_holds(expected: &str, actual: &Value) -> bool {
+    match actual["type"].as_str() {
+        Some("readOnly") => {
+            matches!(expected, "readOnly" | "workspaceWrite") && actual["networkAccess"] != true
+        }
+        kind => kind == Some(expected),
     }
 }
 
-fn handshake(peer: &Peer, launch: &Launch) -> io::Result<Event> {
+/// The mode to launch in: the one asked for, or `default` if Codex has no
+/// such mode.
+fn launch_mode(launch: &Launch) -> &'static str {
+    let asked = launch.mode.as_deref().unwrap_or("default");
+    ["default", "acceptEdits", "plan", "bypassPermissions"]
+        .into_iter()
+        .find(|mode| *mode == asked)
+        .unwrap_or("default")
+}
+
+fn unknown_mode(mode: &str) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidInput,
+        format!("Codex has no {mode} mode: use default, acceptEdits, plan or bypassPermissions"),
+    )
+}
+
+fn handshake(watch: &Watch, launch: &Launch, mode: &str) -> io::Result<Event> {
+    let peer = &watch.peer;
     let request = |method: &str, params| {
-        peer.request(method, params)?
-            .recv()
-            .map_err(io::Error::other)?
+        let reply = peer.request(method, params)?;
+        watch
+            .wait(&reply, Some((method, Instant::now())))
+            .map_err(|stuck| io::Error::new(io::ErrorKind::TimedOut, stuck))?
+            .ok_or_else(|| io::Error::other(format!("{method}: connection closed")))?
             .map_err(|error| io::Error::other(format!("{method}: {}", error.message)))
     };
     request(
@@ -184,8 +326,7 @@ fn handshake(peer: &Peer, launch: &Launch) -> io::Result<Event> {
         }),
     )?;
     peer.notify("initialized", json!({}))?;
-    let mode = launch.mode.as_deref().unwrap_or("default");
-    let (approval, sandbox, _) = policy(mode);
+    let (approval, sandbox, expected) = policy(mode).ok_or_else(|| unknown_mode(mode))?;
     let mut params = json!({
         "cwd": launch.cwd.to_string_lossy(),
         "approvalPolicy": approval,
@@ -215,6 +356,17 @@ fn handshake(peer: &Peer, launch: &Launch) -> io::Result<Event> {
                 ),
             ));
         }
+    }
+    let actual = &result["sandbox"];
+    if !sandbox_holds(expected, actual) {
+        // Not the whole policy: its writable roots are the user's folders.
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "ending session: expected sandbox {expected}, got {} (network access: {})",
+                actual["type"], actual["networkAccess"]
+            ),
+        ));
     }
     let id = result["thread"]["id"]
         .as_str()
@@ -340,8 +492,11 @@ impl Session {
         }
     }
 
+    /// Callers check the mode with [`policy`] first.
     fn mode(&mut self, mode: &str) {
-        let (approval, _, sandbox) = policy(mode);
+        let Some((approval, _, sandbox)) = policy(mode) else {
+            return;
+        };
         self.overrides
             .insert("approvalPolicy".into(), json!(approval));
         self.overrides
@@ -392,7 +547,11 @@ impl Session {
         let replies = self.replies.as_ref().ok_or(io::ErrorKind::BrokenPipe)?;
         let reply = peer.request(method, params)?;
         replies
-            .send(PendingReply { method, reply })
+            .send(PendingReply {
+                method,
+                reply,
+                sent: Instant::now(),
+            })
             .map_err(|_| io::ErrorKind::BrokenPipe.into())
     }
 
@@ -436,6 +595,11 @@ impl Driver for CodexDriver {
                 ));
             }
         };
+        if let Some(mode) = then_mode
+            && policy(mode).is_none()
+        {
+            return Err(unknown_mode(mode));
+        }
         let mut session = lock(&self.session);
         let (id, prompt) = session
             .mapper
@@ -498,6 +662,9 @@ impl Driver for CodexDriver {
     }
 
     fn set_mode(&mut self, mode: &str) -> io::Result<()> {
+        if policy(mode).is_none() {
+            return Err(unknown_mode(mode));
+        }
         let mut session = lock(&self.session);
         session.mode(mode);
         session.emit(Event::ModeChanged { mode: mode.into() });
@@ -505,25 +672,24 @@ impl Driver for CodexDriver {
     }
 
     fn set_stall_timeout(&mut self, stall: Duration) {
-        self._stall = stall;
+        self.stall.store(millis(stall), Ordering::Relaxed);
     }
 
     fn stop(self: Box<Self>) {
         self.stop_within(GRACE);
     }
 
-    fn stop_within(mut self: Box<Self>, grace: Duration) -> bool {
+    fn stop_within(self: Box<Self>, grace: Duration) -> bool {
         self.peer.close();
-        self.child
-            .take()
-            .is_some_and(|(child, tree)| reap(child, tree, grace))
+        let child = lock(&self.child).take();
+        child.is_some_and(|(child, tree)| reap(child, tree, grace))
     }
 }
 
 impl Drop for CodexDriver {
     fn drop(&mut self) {
         self.peer.close();
-        if let Some((child, tree)) = self.child.take() {
+        if let Some((child, tree)) = lock(&self.child).take() {
             thread::spawn(move || reap(child, tree, GRACE));
         }
     }

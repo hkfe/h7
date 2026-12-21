@@ -1,8 +1,10 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, BufRead, BufReader, Read, Write};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use h7_backend::{Approval, Backend, Driver, Event, Image, Launch};
 use serde_json::{Value, json};
@@ -53,9 +55,39 @@ struct Server {
     output: Writer,
 }
 
+/// Stands for a Codex that stops reading its stdin once `stuck` is set:
+/// each write then waits until the test ends.
+struct Stuck {
+    writer: Writer,
+    stuck: Arc<AtomicBool>,
+    release: Receiver<()>,
+}
+
+impl Write for Stuck {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if self.stuck.load(Ordering::SeqCst) {
+            let _ = self.release.recv_timeout(WAIT);
+            return Err(io::ErrorKind::BrokenPipe.into());
+        }
+        self.writer.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 fn start(launch: &Launch) -> (CodexDriver, Receiver<Event>, Server) {
-    let (reader, output) = pipe();
     let (input, writer) = pipe();
+    start_over(launch, input, writer)
+}
+
+fn start_over(
+    launch: &Launch,
+    input: Reader,
+    writer: impl Write + Send + 'static,
+) -> (CodexDriver, Receiver<Event>, Server) {
+    let (reader, output) = pipe();
     let (driver, events) = CodexDriver::over(reader, writer, launch, None).unwrap();
     (
         driver,
@@ -114,16 +146,23 @@ impl Server {
 
     fn open_response(request: &Value) -> Value {
         let (approval, sandbox) = match request["params"]["sandbox"].as_str() {
-            Some("danger-full-access") => ("never", "dangerFullAccess"),
-            Some("read-only") => ("on-request", "readOnly"),
-            _ => ("on-request", "workspaceWrite"),
+            Some("danger-full-access") => ("never", json!({"type":"dangerFullAccess"})),
+            Some("read-only") => (
+                "on-request",
+                json!({"type":"readOnly", "networkAccess":false}),
+            ),
+            _ => (
+                "on-request",
+                json!({"type":"workspaceWrite", "writableRoots":[], "networkAccess":false,
+                    "excludeTmpdirEnvVar":false, "excludeSlashTmp":false}),
+            ),
         };
         json!({"id":request["id"], "result":{
             "thread":{"id":"th", "sessionId":"session", "cwd":"/work", "modelProvider":"openai",
                 "cliVersion":"0.178.0", "createdAt":0, "updatedAt":0, "ephemeral":false,
                 "preview":"", "projectId":null, "source":"appServer", "status":{"type":"idle"}, "turns":[]},
             "model":"current", "modelProvider":"openai", "cwd":"/work", "approvalPolicy":approval,
-            "approvalsReviewer":"user", "sandbox":{"type":sandbox}
+            "approvalsReviewer":"user", "sandbox":sandbox
         }})
     }
 
@@ -191,7 +230,7 @@ fn queued_message_then_approvals_interrupt_and_eof() {
         assert_eq!(open["params"]["model"], "alias");
         assert_eq!(open["params"]["approvalPolicy"], "on-request");
         assert_eq!(open["params"]["approvalsReviewer"], "user");
-        assert_eq!(open["params"]["sandbox"], "workspace-write");
+        assert_eq!(open["params"]["sandbox"], "read-only");
         server.opened(&open);
         let turn = server.turn();
         assert_eq!(turn["params"]["effort"], "high");
@@ -289,7 +328,7 @@ fn resume_with_turn_overrides_permissions_and_questions() {
     assert_eq!(resume["params"]["cwd"], "/work");
     assert_eq!(resume["params"]["approvalPolicy"], "on-request");
     assert_eq!(resume["params"]["approvalsReviewer"], "user");
-    assert_eq!(resume["params"]["sandbox"], "workspace-write");
+    assert_eq!(resume["params"]["sandbox"], "read-only");
     assert_eq!(resume["params"]["excludeTurns"], true);
     server.opened(&resume);
     assert!(matches!(next(&events), Event::Started { session_id, .. } if session_id == "th"));
@@ -603,6 +642,94 @@ fn a_different_policy_or_reviewer_ends_the_session_before_sending() {
     }
 }
 
+/// Opens a thread in `mode`, with `sandbox` as the one Codex reports.
+fn open_with_sandbox(
+    method: &str,
+    mode: &str,
+    sandbox: &Value,
+) -> (CodexDriver, Receiver<Event>, Server) {
+    let (mut driver, events, mut server) = start(&Launch {
+        resume: (method == "thread/resume").then(|| "th".into()),
+        mode: Some(mode.into()),
+        ..Launch::default()
+    });
+    driver.send("queued", &[]).unwrap();
+    server.initialize();
+    let open = server.request(method);
+    let mut response = Server::open_response(&open);
+    response["result"]["sandbox"] = sandbox.clone();
+    server.send(response);
+    (driver, events, server)
+}
+
+#[test]
+fn a_missing_or_wider_sandbox_ends_the_session_before_sending() {
+    let read_only = json!({"type":"readOnly", "networkAccess":false});
+    let read_only_online = json!({"type":"readOnly", "networkAccess":true});
+    let workspace =
+        json!({"type":"workspaceWrite", "writableRoots":["/home/me"], "networkAccess":false});
+    let external = json!({"type":"externalSandbox", "networkAccess":"restricted"});
+    let full = json!({"type":"dangerFullAccess"});
+    for method in ["thread/start", "thread/resume"] {
+        for (mode, sandbox) in [
+            ("default", &Value::Null),
+            ("default", &json!({})),
+            ("default", &json!("read-only")),
+            ("default", &workspace),
+            ("default", &external),
+            ("default", &full),
+            ("default", &read_only_online),
+            ("plan", &workspace),
+            ("plan", &read_only_online),
+            ("acceptEdits", &Value::Null),
+            ("acceptEdits", &external),
+            ("acceptEdits", &full),
+            ("acceptEdits", &read_only_online),
+            ("bypassPermissions", &Value::Null),
+            ("bypassPermissions", &read_only),
+        ] {
+            let (_driver, events, mut server) = open_with_sandbox(method, mode, sandbox);
+            let event = next(&events);
+            assert!(
+                matches!(&event, Event::Notice { text }
+                if text.contains("ending session: expected sandbox")
+                    && text.contains(&format!("got {} ", sandbox["type"]))
+                    && !text.contains("/home/me")),
+                "{method} {mode} {sandbox}: {event:?}"
+            );
+            assert!(matches!(next(&events), Event::Ended { .. }));
+            // Stdin is closed and the queued message was never sent.
+            assert_eq!(server.input.read_line(&mut String::new()).unwrap(), 0);
+        }
+    }
+}
+
+#[test]
+fn a_sandbox_as_strict_as_the_mode_opens_the_thread() {
+    let read_only = json!({"type":"readOnly", "networkAccess":false});
+    // The roots and network of a workspace are the user's Codex config.
+    let workspace = json!({"type":"workspaceWrite", "writableRoots":["/shared"],
+        "networkAccess":true, "excludeTmpdirEnvVar":false, "excludeSlashTmp":false});
+    for method in ["thread/start", "thread/resume"] {
+        for (mode, sandbox) in [
+            ("default", &read_only),
+            ("plan", &read_only),
+            ("acceptEdits", &workspace),
+            // Codex on Windows with its sandbox off, or a managed policy.
+            ("acceptEdits", &read_only),
+            ("bypassPermissions", &json!({"type":"dangerFullAccess"})),
+        ] {
+            let (_driver, events, mut server) = open_with_sandbox(method, mode, sandbox);
+            let event = next(&events);
+            assert!(
+                matches!(&event, Event::Started { permission_mode, .. } if permission_mode == mode),
+                "{method} {mode} {sandbox}: {event:?}"
+            );
+            assert_eq!(server.turn()["params"]["input"][0]["text"], "queued");
+        }
+    }
+}
+
 #[test]
 fn startup_failure_reports_the_error_and_ends_the_session() {
     let (_driver, events, mut server) = start(&Launch::default());
@@ -684,4 +811,176 @@ fn stop_and_drop_close_stdin_even_while_waiting_for_initialize() {
         }
         assert_eq!(server.input.read_line(&mut String::new()).unwrap(), 0);
     }
+}
+
+#[test]
+fn each_mode_maps_to_its_approval_policy_and_sandbox() {
+    let table = [
+        ("default", "on-request", "read-only", "readOnly"),
+        (
+            "acceptEdits",
+            "on-request",
+            "workspace-write",
+            "workspaceWrite",
+        ),
+        ("plan", "on-request", "read-only", "readOnly"),
+        (
+            "bypassPermissions",
+            "never",
+            "danger-full-access",
+            "dangerFullAccess",
+        ),
+    ];
+    for (mode, approval, sandbox, _) in table {
+        let (_driver, events, mut server) = start(&Launch {
+            mode: Some(mode.into()),
+            ..Launch::default()
+        });
+        server.initialize();
+        let open = server.request("thread/start");
+        assert_eq!(open["params"]["approvalPolicy"], approval, "{mode}");
+        assert_eq!(open["params"]["sandbox"], sandbox, "{mode}");
+        server.opened(&open);
+        assert!(
+            matches!(next(&events), Event::Started { permission_mode, .. }
+            if permission_mode == mode)
+        );
+    }
+    let (mut driver, events, mut server) = start_thread();
+    for (mode, approval, _, policy) in table {
+        driver.set_mode(mode).unwrap();
+        assert_eq!(next(&events), Event::ModeChanged { mode: mode.into() });
+        driver.send("hi", &[]).unwrap();
+        let turn = server.turn();
+        assert_eq!(turn["params"]["approvalPolicy"], approval, "{mode}");
+        assert_eq!(turn["params"]["sandboxPolicy"]["type"], policy, "{mode}");
+        server.send(json!({"method":"turn/completed", "params":{"threadId":"th",
+            "turn":{"id":"t1", "status":"completed", "items":[]}}}));
+        while !matches!(next(&events), Event::TurnEnded { .. }) {}
+    }
+}
+
+#[test]
+fn auto_is_refused_and_a_launch_in_it_starts_in_default() {
+    let (_driver, events, mut server) = start(&Launch {
+        mode: Some("auto".into()),
+        ..Launch::default()
+    });
+    assert!(matches!(next(&events), Event::Notice { text }
+        if text.contains("no auto mode") && text.contains("default")));
+    server.initialize();
+    let open = server.request("thread/start");
+    assert_eq!(open["params"]["approvalPolicy"], "on-request");
+    assert_eq!(open["params"]["sandbox"], "read-only");
+    server.opened(&open);
+    assert!(
+        matches!(next(&events), Event::Started { permission_mode, .. }
+        if permission_mode == "default")
+    );
+
+    let (mut driver, events, mut server) = start_thread();
+    let error = driver.set_mode("auto").unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    assert!(error.to_string().contains("no auto mode"), "{error}");
+    server.send(
+        json!({"id":7, "method":"item/commandExecution/requestApproval", "params":{
+            "threadId":"th", "turnId":"t1", "itemId":"shell", "startedAtMs":1,
+            "command":"ls", "networkApprovalContext":null
+        }}),
+    );
+    let Event::ApprovalNeeded {
+        request_id, input, ..
+    } = next(&events)
+    else {
+        panic!("expected an approval");
+    };
+    let error = driver
+        .approve(&request_id, &input, Approval::Allow, Some("auto"))
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    // Neither changed the mode, and the approval is still open.
+    driver.send("hi", &[]).unwrap();
+    let turn = server.request("turn/start");
+    assert!(turn["params"].get("approvalPolicy").is_none(), "{turn}");
+    driver
+        .approve(&request_id, &input, Approval::Allow, None)
+        .unwrap();
+    assert_eq!(server.read()["result"]["decision"], "accept");
+    assert!(events.try_recv().is_err());
+}
+
+fn ended(events: &Receiver<Event>) -> String {
+    loop {
+        if let Event::Ended { reason } = next(events) {
+            return reason;
+        }
+    }
+}
+
+#[test]
+fn a_codex_that_stops_reading_its_input_is_ended() {
+    let (input, writer) = pipe();
+    let stuck = Arc::new(AtomicBool::new(false));
+    let (_release, release) = mpsc::channel();
+    let writer = Stuck {
+        writer,
+        stuck: Arc::clone(&stuck),
+        release,
+    };
+    let (mut driver, events, mut server) = start_over(&Launch::default(), input, writer);
+    server.initialize();
+    let open = server.request("thread/start");
+    server.opened(&open);
+    assert!(matches!(next(&events), Event::Started { .. }));
+    driver.set_stall_timeout(Duration::from_millis(200));
+    // An idle session is not stuck.
+    thread::sleep(Duration::from_millis(500));
+    assert!(events.try_recv().is_err());
+    stuck.store(true, Ordering::SeqCst);
+    let sent = Instant::now();
+    driver.send("hi", &[]).unwrap();
+    assert_eq!(ended(&events), "codex stopped reading its input");
+    assert!(sent.elapsed() >= Duration::from_millis(200));
+    assert_eq!(
+        driver.send("again", &[]).unwrap_err().kind(),
+        io::ErrorKind::BrokenPipe
+    );
+}
+
+#[test]
+fn a_codex_that_never_answers_the_handshake_is_ended() {
+    for method in ["initialize", "thread/start", "thread/resume"] {
+        let (mut driver, events, mut server) = start(&Launch {
+            resume: (method == "thread/resume").then(|| "th".into()),
+            ..Launch::default()
+        });
+        driver.set_stall_timeout(Duration::from_millis(100));
+        if method == "initialize" {
+            server.request("initialize");
+        } else {
+            server.initialize();
+            server.request(method);
+        }
+        let reason = ended(&events);
+        assert!(
+            reason.contains(&format!("did not answer {method}")),
+            "{reason}"
+        );
+        // Stdin is closed.
+        assert_eq!(server.input.read_line(&mut String::new()).unwrap(), 0);
+    }
+}
+
+#[test]
+fn a_codex_that_never_answers_an_interrupt_is_ended() {
+    let (mut driver, events, mut server) = start_thread();
+    driver.set_stall_timeout(Duration::from_millis(100));
+    driver.send("hi", &[]).unwrap();
+    server.turn();
+    // Waiting for the turn itself is not a stall.
+    thread::sleep(Duration::from_millis(400));
+    driver.interrupt().unwrap();
+    server.request("turn/interrupt");
+    let reason = ended(&events);
+    assert!(reason.contains("did not answer turn/interrupt"), "{reason}");
 }

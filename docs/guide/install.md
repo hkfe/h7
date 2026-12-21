@@ -98,6 +98,16 @@ It builds into `~/.h7/versions/<version>-<commit>/`, points `~/.h7/bin` at it an
 
 Stop a running H7 (`h7 stop`) before installing over it.
 
+## Codex (experimental)
+
+H7 can run new threads on the OpenAI Codex CLI instead of Claude Code. This is experimental and off by default; Claude Code stays the default. To try it:
+
+1. Install the Codex CLI, for example `npm install -g @openai/codex`. H7 was built and tested against Codex CLI 0.178.0, and it needs a version with `codex app-server`; `codex app-server --help` should answer.
+2. Sign in: `codex login` (with ChatGPT, or an OpenAI API key). Run `codex` on its own once in the folder you will use to check it works.
+3. Turn it on in `config.toml` with `default_backend = "codex"` and `[backends.codex] enabled = true`: see [Configuration](config.md#experimental-codex-sessions).
+
+Codex starts only in a folder you trust. What it cannot do yet is listed under [Codex limitations](https://github.com/hkfe/h7/blob/staging/docs/backends.md#codex-limitations); problems are in [Troubleshooting](troubleshooting.md#codex).
+
 ## Next
 
 [Your first thread](first-thread.md), then [Keys](keys.md).

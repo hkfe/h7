@@ -158,6 +158,9 @@ impl<'a> Run<'a> {
                 fs::write(path, code).map_err(|e| e.to_string())?;
             }
         }
+        if scenario.trust_work {
+            spawn::trust(&sandbox.home, &sandbox.work)?;
+        }
         // Started once its chats and scripts are there.
         sandbox.spawn()?;
         let mut saved = BTreeMap::new();
