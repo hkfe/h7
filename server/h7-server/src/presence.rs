@@ -28,8 +28,6 @@ pub struct Presence;
 
 #[cfg(not(feature = "discord"))]
 impl Presence {
-    pub fn clear(&self) {}
-
     pub fn stop(&self, _wait: std::time::Duration) {}
 
     pub fn describe(&self) -> String {
