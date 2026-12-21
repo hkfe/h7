@@ -18,6 +18,8 @@ h7-manifest = { path = "../h7-manifest" }
 h7-notify = { path = "../h7-notify" }
 h7-protocol = { path = "../../protocol/rust" }
 h7-search = { path = "../h7-search" }
+# The v2 service hosts (src/services) bind to Luau.
+mlua.workspace = true
 # The toolchain's zip archives (toolchain.rs); ureq's gzip has it already.
 flate2 = "1"
 # `h7 plugin migrate`: a lossless Luau parser, to rewrite v1 plugins in place.
@@ -60,7 +62,6 @@ testkit = ["h7-core/testkit", "h7-lua/testkit"]
 toml.workspace = true
 
 [dev-dependencies]
-mlua.workspace = true
 proptest = { version = "1", default-features = false, features = ["std"] }
 tempfile.workspace = true
 
