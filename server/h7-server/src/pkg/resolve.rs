@@ -175,7 +175,7 @@ mod tests {
                 .map(|(d, r)| (d.to_string(), (*r).into()))
                 .collect();
             json["plugins"][name]["versions"][version] = serde_json::json!({
-                "tier": "community", "sha256": "00", "key": "k", "signature": "00",
+                "tier": "community", "sha256": "0".repeat(64), "key": "k", "signature": "00",
                 "dependencies": deps,
             });
         }

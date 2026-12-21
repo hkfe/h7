@@ -123,6 +123,19 @@ impl Index {
         if let Some(bad) = (index.plugins.keys()).find(|n| !h7_manifest::valid_name(n)) {
             return Err(format!("the plugin index names a bad plugin: {bad:?}"));
         }
+        // The hash names the build's file: anything but hex could leave
+        // the index's folder.
+        for (name, plugin) in &index.plugins {
+            for (version, build) in &plugin.versions {
+                if build.sha256.len() != 64 || !build.sha256.bytes().all(|b| b.is_ascii_hexdigit())
+                {
+                    return Err(format!(
+                        "the plugin index gives {name} {version} a bad sha256: {:?}",
+                        build.sha256
+                    ));
+                }
+            }
+        }
         Ok(index)
     }
 
@@ -161,9 +174,11 @@ mod tests {
         Index::parse(json.as_bytes()).unwrap()
     }
 
+    const SHA: &str = "0123456789abcdef0123456789abcdef0123456789ABCDEF0123456789abcdef";
+
     fn build(h7: &str) -> String {
         format!(
-            r#"{{"tier": "community", "sha256": "00", "key": "k", "signature": "00", "h7": "{h7}"}}"#
+            r#"{{"tier": "community", "sha256": "{SHA}", "key": "k", "signature": "00", "h7": "{h7}"}}"#
         )
     }
 
@@ -214,11 +229,11 @@ mod tests {
 
     #[test]
     fn what_the_manager_shows_is_read() {
-        let i = index(
-            r#"{"format": 3, "plugins": {"a": {"description": "A", "categories": ["git"],
-                "versions": {"1.0.0": {"tier": "verified", "sha256": "00", "key": "k",
-                "signature": "00", "services": {"Ui": "2.0"}}}}}}"#,
-        );
+        let i = index(&format!(
+            r#"{{"format": 3, "plugins": {{"a": {{"description": "A", "categories": ["git"],
+                "versions": {{"1.0.0": {{"tier": "verified", "sha256": "{SHA}", "key": "k",
+                "signature": "00", "services": {{"Ui": "2.0"}}}}}}}}}}}}"#
+        ));
         let a = &i.plugins["a"];
         assert_eq!(
             (a.description.as_str(), a.categories.as_slice()),
@@ -231,10 +246,24 @@ mod tests {
     }
 
     #[test]
-    fn another_format_or_a_bad_name_is_refused() {
+    fn another_format_a_bad_name_or_a_bad_hash_is_refused() {
         let old = Index::parse(br#"{"format": 2, "plugins": {}}"#).unwrap_err();
         assert!(old.contains("format 2"), "{old}");
         let bad = Index::parse(br#"{"format": 3, "plugins": {"../x": {"versions": {}}}}"#);
         assert!(bad.unwrap_err().contains("bad plugin"));
+        let bad = [
+            "00".to_string(),
+            r"..\..\x".to_string(),
+            "g".repeat(64),
+            format!("{}/", &SHA[1..]),
+        ];
+        for sha in bad {
+            let json = format!(
+                r#"{{"format": 3, "plugins": {{"a": {{"versions": {{"1.0.0": {{
+                    "tier": "community", "sha256": {sha:?}, "key": "k", "signature": "00"}}}}}}}}}}"#
+            );
+            let err = Index::parse(json.as_bytes()).unwrap_err();
+            assert!(err.contains("a 1.0.0 a bad sha256"), "{sha}: {err}");
+        }
     }
 }

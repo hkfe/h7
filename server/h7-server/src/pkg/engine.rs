@@ -198,7 +198,7 @@ impl Engine {
                 let _ = fs::remove_dir(self.home.join(".installing"));
             }
             lock.plugins.remove(name);
-            if entry.source == seed::FROM_DEFAULTS && !lock.removed.iter().any(|r| r == name) {
+            if is_default(name, &entry) && !lock.removed.iter().any(|r| r == name) {
                 lock.removed.push(name.into());
             }
             seed::write_lock(&self.home, &lock)
@@ -272,19 +272,22 @@ impl Engine {
             for pick in &picks {
                 self.check_replaceable(&lock, &pick.name)?;
             }
-            for (pick, files) in picks.iter().zip(unpacked) {
-                place(&self.home, &pick.name, &files)
-                    .map_err(|e| format!("cannot install {}: {e}", pick.name))?;
+            for (pick, files) in picks.iter().zip(&unpacked) {
                 let before = lock.plugins.get(&pick.name).map(|e| e.version.clone());
-                lock.record(pick.name.clone(), self.entry(&lock, pick, &files));
+                lock.record(pick.name.clone(), self.entry(&lock, pick, files));
                 lock.removed.retain(|r| r != &pick.name);
                 lines.push(match before {
                     Some(old) => format!("updated {} {old} -> {}", pick.name, pick.version),
                     None => format!("installed {} {}", pick.name, pick.version),
                 });
             }
-            seed::write_lock(&self.home, &lock)
-                .map_err(|e| format!("cannot write the lockfile: {e}"))?;
+            let named: Vec<(&str, &Files)> = (picks.iter().zip(&unpacked))
+                .map(|(p, f)| (p.name.as_str(), f.as_slice()))
+                .collect();
+            place_all(&self.home, &named, || {
+                seed::write_lock(&self.home, &lock)
+                    .map_err(|e| format!("cannot write the lockfile: {e}"))
+            })?;
         }
         job.step(Step::Loading);
         for pick in &picks {
@@ -331,6 +334,13 @@ impl Engine {
         );
         other.insert("dependencies".into(), deps.into());
         other.insert("registry".into(), self.source.describe().into());
+        if lock
+            .plugins
+            .get(&pick.name)
+            .is_some_and(|e| is_default(&pick.name, e))
+        {
+            other.insert(DEFAULT_FLAG.into(), true.into());
+        }
         Entry {
             version: pick.version.to_string(),
             hash: seed::hash_files(files),
@@ -339,6 +349,19 @@ impl Engine {
             other,
         }
     }
+}
+
+/// Marks the entry of a default updated from the registry: its source
+/// reads `registry` from then on, and removing it must still keep it
+/// removed.
+const DEFAULT_FLAG: &str = "default";
+
+/// A default plugin: seeding would bring it back unless `lock.removed`
+/// names it.
+fn is_default(name: &str, entry: &Entry) -> bool {
+    entry.source == seed::FROM_DEFAULTS
+        || entry.other.get(DEFAULT_FLAG).and_then(|v| v.as_bool()) == Some(true)
+        || seed::DEFAULTS.iter().any(|d| d.name == name)
 }
 
 fn read_lock(home: &Path) -> Result<Lock, String> {
@@ -447,42 +470,120 @@ fn check_manifest(pick: &Pick, files: &[(String, Vec<u8>)]) -> Result<(), String
     Ok(())
 }
 
-/// Writes `files` into a fresh folder outside the plugin folder, then
-/// swaps it in for `<home>/scripts/<name>`: the server never loads half a
-/// plugin, and a failed swap puts the old folder back.
-fn place(home: &Path, name: &str, files: &[(String, Vec<u8>)]) -> std::io::Result<()> {
-    let work = home.join(".installing");
-    let pid = std::process::id();
-    let staged = work.join(format!("{name}-{pid}"));
-    let old = work.join(format!("old-{name}-{pid}"));
-    let _ = fs::remove_dir_all(&staged);
-    let _ = fs::remove_dir_all(&old);
+/// A build's files: (`/`-separated path, bytes).
+type Files = [(String, Vec<u8>)];
+
+/// The swaps done: each plugin folder, and where its old folder waits.
+type Swapped = Vec<(PathBuf, Option<PathBuf>)>;
+
+/// Writes every plugin's files into a fresh folder outside the plugin
+/// folder, then swaps each in for `<home>/scripts/<name>`, then runs
+/// `commit` (the lockfile write). The old folders are kept until all of
+/// that succeeded: if any step fails, every folder swapped so far is put
+/// back, so the plugin folder and `lock.json` never disagree, and the
+/// server never loads half a plugin.
+fn place_all(
+    home: &Path,
+    plugins: &[(&str, &Files)],
+    commit: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let work = home
+        .join(".installing")
+        .join(std::process::id().to_string());
+    let _ = fs::remove_dir_all(&work);
+    let mut swapped: Swapped = Vec::new();
     let result = (|| {
-        for (rel, bytes) in files {
-            let path = staged.join(rel);
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            fs::write(path, bytes)?;
+        for (name, files) in plugins {
+            stage(&work.join("new").join(name), files)
+                .map_err(|e| format!("cannot install {name}: {e}"))?;
         }
-        fs::create_dir_all(&staged)?;
         let dir = seed::plugins_dir(home);
-        fs::create_dir_all(&dir)?;
-        let target = dir.join(name);
-        let had = target.exists();
-        if had {
-            seed::rename(&target, &old)?;
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        fs::create_dir_all(work.join("old")).map_err(|e| e.to_string())?;
+        for (name, _) in plugins {
+            let target = dir.join(name);
+            let old = work.join("old").join(name);
+            swap(
+                &work.join("new").join(name),
+                &target,
+                &old,
+                name,
+                &mut swapped,
+            )
+            .map_err(|e| format!("cannot install {name}: {e}"))?;
         }
-        seed::rename(&staged, &target).inspect_err(|_| {
-            if had {
-                let _ = seed::rename(&old, &target);
-            }
-        })
+        commit()
     })();
-    let _ = fs::remove_dir_all(&staged);
-    let _ = fs::remove_dir_all(&old);
-    let _ = fs::remove_dir(&work);
+    if result.is_err() {
+        for (target, old) in swapped.iter().rev() {
+            let _ = fs::remove_dir_all(target);
+            if let Some(old) = old {
+                let _ = seed::rename(old, target);
+            }
+        }
+    }
+    let _ = fs::remove_dir_all(&work);
+    let _ = fs::remove_dir(home.join(".installing"));
     result
+}
+
+fn stage(staged: &Path, files: &[(String, Vec<u8>)]) -> std::io::Result<()> {
+    fs::create_dir_all(staged)?;
+    for (rel, bytes) in files {
+        let path = staged.join(rel);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(path, bytes)?;
+    }
+    Ok(())
+}
+
+/// Moves `target` (if there) to `old`, then `staged` to `target`,
+/// recording the swap in `swapped` once `target` holds the new folder.
+fn swap(
+    staged: &Path,
+    target: &Path,
+    old: &Path,
+    name: &str,
+    swapped: &mut Swapped,
+) -> std::io::Result<()> {
+    let had = target.exists();
+    if had {
+        seed::rename(target, old)?;
+    }
+    let result = fail_point(name).and_then(|()| seed::rename(staged, target));
+    match result {
+        Ok(()) => {
+            swapped.push((target.to_path_buf(), had.then(|| old.to_path_buf())));
+            Ok(())
+        }
+        Err(e) => {
+            if had {
+                let _ = seed::rename(old, target);
+            }
+            Err(e)
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The plugin whose swap the tests make fail.
+    static FAIL_SWAP: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn fail_point(name: &str) -> std::io::Result<()> {
+    match FAIL_SWAP.with(|f| f.borrow().as_deref() == Some(name)) {
+        true => Err(std::io::Error::other("the test made it fail")),
+        false => Ok(()),
+    }
+}
+
+#[cfg(not(test))]
+fn fail_point(_: &str) -> std::io::Result<()> {
+    Ok(())
 }
 
 #[cfg(test)]

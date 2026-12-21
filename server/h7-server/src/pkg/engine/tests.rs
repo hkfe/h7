@@ -485,3 +485,65 @@ fn remove_waits_for_dependents_and_keeps_defaults_removed() {
     );
     assert!(fake.folder("own").exists());
 }
+
+#[test]
+fn a_failed_swap_puts_every_folder_back() {
+    let mut fake = Fake::new();
+    fake.add("lib", "1.0.0", Tier::Community, &[]);
+    fake.engine().install("lib", &Job::new("lib")).unwrap();
+    let before = fake.lock();
+    // app needs a newer lib: the install swaps lib in, then app.
+    fake.add("lib", "1.1.0", Tier::Community, &[]);
+    fake.add("app", "1.0.0", Tier::Community, &[("lib", "^1.1")]);
+    FAIL_SWAP.with(|f| *f.borrow_mut() = Some("app".into()));
+    let job = Job::new("app");
+    let err = fake.engine().install("app", &job);
+    FAIL_SWAP.with(|f| *f.borrow_mut() = None);
+    assert!(err.unwrap_err().contains("cannot install app"));
+    assert_eq!(job.state().step, Step::Failed);
+    // lib is back at 1.0.0, as the lockfile says; app is not there.
+    let code = fs::read_to_string(fake.folder("lib").join("src/init.luau")).unwrap();
+    assert!(code.contains("1.0.0"), "{code}");
+    assert_eq!(fake.lock(), before);
+    assert_eq!(
+        before.plugins["lib"].hash,
+        seed::hash_dir(&fake.folder("lib")).unwrap()
+    );
+    assert!(!fake.folder("app").exists());
+    assert!(!fake.home.path().join(".installing").exists());
+    // Nothing is left half done: the same install now works.
+    let lines = fake.engine().install("app", &Job::new("app")).unwrap();
+    assert_eq!(lines, ["updated lib 1.0.0 -> 1.1.0", "installed app 1.0.0"]);
+}
+
+#[test]
+fn a_default_updated_from_the_registry_stays_removed() {
+    // A default that needs none and that no other default needs.
+    let name = (seed::DEFAULTS.iter())
+        .find(|d| {
+            d.requires.is_empty() && !seed::DEFAULTS.iter().any(|o| o.requires.contains(&d.name))
+        })
+        .unwrap()
+        .name;
+    let mut fake = Fake::new();
+    // Seeded as a default, then updated from the registry.
+    seed::seed(fake.home.path()).unwrap();
+    let shipped = fake.lock().plugins[name].clone();
+    assert_eq!(shipped.source, seed::FROM_DEFAULTS);
+    fake.add(name, "99.0.0", Tier::Official, &[]);
+    let lines = fake.engine().update(name, &Job::new(name)).unwrap();
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.starts_with(&format!("updated {name}")))
+    );
+    let entry = &fake.lock().plugins[name];
+    assert_eq!(entry.source, FROM_REGISTRY);
+    assert_eq!(entry.other[DEFAULT_FLAG], true);
+    fake.engine().remove(name, &Job::new(name)).unwrap();
+    assert!(fake.lock().removed.iter().any(|r| r == name));
+    // The next start does not bring it back.
+    seed::seed(fake.home.path()).unwrap();
+    assert!(!fake.folder(name).exists());
+    assert!(!fake.lock().plugins.contains_key(name));
+}

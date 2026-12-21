@@ -27,6 +27,9 @@ pub fn unpack(gz: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
 
 fn read_tar(tar: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+    // Lowercased: on a disk that ignores case, two paths that differ only
+    // in case are one file.
+    let mut seen = std::collections::HashSet::new();
     let mut total = 0u64;
     let mut at = 0;
     loop {
@@ -56,7 +59,7 @@ fn read_tar(tar: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
                 if files.len() >= MAX_FILES {
                     return Err(format!("the build has over {MAX_FILES} files"));
                 }
-                if files.iter().any(|(p, _)| p == &rel) {
+                if !seen.insert(rel.to_lowercase()) {
                     return Err(format!("the build lists {rel} twice"));
                 }
                 files.push((rel, tar[at..at + size as usize].to_vec()));
@@ -215,6 +218,14 @@ mod tests {
         ] {
             let err = unpack(&pack(&[(path, b"x")])).unwrap_err();
             assert!(err.contains("will not write"), "{path}: {err}");
+        }
+    }
+
+    #[test]
+    fn a_path_listed_twice_in_any_case_is_refused() {
+        for (a, b) in [("src/a.luau", "src/a.luau"), ("src/a.luau", "SRC/A.luau")] {
+            let err = unpack(&pack(&[(a, b"1"), (b, b"2")])).unwrap_err();
+            assert!(err.contains("twice"), "{b}: {err}");
         }
     }
 
