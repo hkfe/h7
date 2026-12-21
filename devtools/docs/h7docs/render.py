@@ -1,4 +1,4 @@
-"""Pages to HTML files, in the landing page's terminal look: one bordered
+"""Pages to HTML files, inside the site header and footer (chrome.py): one bordered
 window per page, a title row (`h7 docs · <section> · <page>`, the version
 on the right), the nav on the left and the page on the right. Standard
 library only (Python 3.9). No external fonts, scripts or trackers: the
@@ -11,7 +11,7 @@ import re
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from . import markdown
+from . import chrome, markdown
 from .model import Page, Section
 
 GITHUB = "https://github.com/hkfe/h7"
@@ -104,7 +104,7 @@ def document(title: str, crumbs: List[str], version: str, sections: List[Section
     desc = esc(description or "H7's documentation: install, use, configure and extend H7.")
     edit = ""
     if current is not None and current.source is not None:
-        edit = f' · <a href="{GITHUB}/blob/staging/docs/{esc(current.section)}/{esc(current.slug)}.md">edit this page</a>'
+        edit = f' <a href="{GITHUB}/blob/staging/docs/{esc(current.section)}/{esc(current.slug)}.md">Edit this page on GitHub</a>.'
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -115,12 +115,13 @@ def document(title: str, crumbs: List[str], version: str, sections: List[Section
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#0c0c0c">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/img/apple-touch-icon.png">
 <link rel="stylesheet" href="/style.css">
 <link rel="stylesheet" href="/docs.css">
 {neighbours(sections, current)}<script src="/docs.js" defer></script>
 </head>
 <body class="docs">
-<a class="skip" href="#content">Skip to the page</a>
+{chrome.header("docs")}
 <div class="window">
 <header class="titlebar"><a class="name" href="/">h7</a> <a href="/docs">docs</a> · {trail}<span class="ver">v{esc(version)}</span></header>
 <div class="panes">
@@ -132,10 +133,7 @@ def document(title: str, crumbs: List[str], version: str, sections: List[Section
 </div>
 {KEYS}
 </div>
-<footer>
-<nav aria-label="Links"><a href="/">h7.dev</a> <a href="{GITHUB}">GitHub</a> <a href="{GITHUB}/releases/latest">Latest release</a> <a href="{GITHUB}/blob/staging/CHANGELOG.md">Changelog</a></nav>
-<p>Preview software, MIT licensed. Expect changes, including to the plugin API{edit}.</p>
-</footer>
+{chrome.footer(edit)}
 </body>
 </html>
 """

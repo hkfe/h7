@@ -1,0 +1,106 @@
+/* h7.dev's landing page: the H7 window playing a session (site.js), the
+   install command and the three facts. Owned by the landing lane
+   (docs/design/site.md); the tokens and the shared parts are in style.css. */
+
+main { font: 15px/1.6 var(--mono); }
+code { background: none; padding: 0; border: 0; }
+h2 { margin: 0 0 .4em; font-size: 15px; color: var(--t0); font-family: var(--mono); letter-spacing: 0; }
+p { margin: 0; }
+
+main { width: min(100% - 32px, 960px); margin: 0 auto; }
+
+/* --- The window ------------------------------------------------------- */
+
+.window { padding-top: 24px; }
+
+.term {
+  background: var(--bg);
+  border: 1px solid var(--hair);
+  border-radius: 6px;
+  box-shadow: 0 0 0 1px #000, 0 24px 60px -30px rgba(255, 143, 64, .18);
+  padding: 10px 0;
+  overflow-x: auto;
+}
+.nojs .term { display: none; }
+
+#screen {
+  margin: 0 auto;
+  width: max-content;
+  min-height: calc(30 * 1.22em);
+  /* 96 columns across the window, a monospace cell being about .6em wide */
+  font: max(8.5px, min(16px, calc((100vw - 60px) / 58.6)))/1.22 var(--mono);
+  color: var(--t1);
+  white-space: pre;
+  font-variant-ligatures: none;
+}
+
+.session-text { margin: 16px 0 0; color: var(--t2); }
+
+.caption { margin-top: 14px; color: var(--t2); display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; }
+.caption .name { color: var(--accent); font-weight: 700; }
+
+button {
+  font: inherit; color: var(--t1); background: none; cursor: pointer;
+  border: 1px solid var(--t4); border-radius: 4px; padding: 0 10px;
+}
+button:hover { border-color: var(--accent-dim); color: var(--t0); }
+#replay { margin-left: auto; color: var(--t2); }
+
+/* The palette, by the names the TUI uses. */
+#screen .t0 { color: #ececec; } #screen .t0b { color: #f2f2f2; } #screen .t1 { color: #cccccc; }
+#screen .t2 { color: #8c8c8c; } #screen .t3 { color: #5f5f5f; } #screen .t4 { color: #363636; }
+#screen .accent, #screen .edit { color: #ff8f40; } #screen .accent_dim { color: #a8602e; }
+#screen .user_fg { color: #fff4ea; } #screen .user_mark { color: #ff8f40; }
+#screen .assistant { color: #d2ccc6; } #screen .code { color: #ffb27a; }
+#screen .tool_text { color: #a8a29c; } #screen .look { color: #e2bf8a; } #screen .run { color: #a3cf8a; }
+#screen .agent { color: #e7a87c; } #screen .ok { color: #a3cf8a; } #screen .err { color: #ef7a68; }
+#screen .add_fg { color: #a3cf8a; } #screen .del_fg { color: #ef7a68; } #screen .lnum { color: #4a4440; }
+#screen .diff_txt { color: #d6d0ca; } #screen .meter_on { color: #ff8f40; } #screen .meter_off { color: #2e2a27; }
+/* the light along the composer's top edge: t4 mixed towards the accent */
+#screen .g1 { color: #684c38; } #screen .g2 { color: #9a623b; } #screen .g3 { color: #cd793e; }
+#screen .b { font-weight: 700; }
+#screen .Bu { background: #2a1d13; } #screen .Ba { background: #15200f; } #screen .Bd { background: #2a1512; }
+#screen .Bs { background: #2e2016; }
+#screen .Bm { background: #5a3018; color: #ffffff; }
+#screen .cur { background: #d0d0d0; animation: blink 1.06s steps(1) infinite; }
+@keyframes blink { 50% { background: transparent; } }
+
+/* --- Install ------------------------------------------------------------ */
+
+.install { margin-top: 44px; }
+
+.tabs { display: flex; gap: 4px; margin-bottom: -1px; }
+.tabs[hidden] { display: none; }
+.tabs button {
+  border-radius: 4px 4px 0 0; border-color: transparent; color: var(--t2); padding: 2px 12px;
+}
+.tabs button[aria-selected="true"] { border-color: var(--hair); border-bottom-color: var(--faint); background: var(--faint); color: var(--t0); }
+
+.cmd {
+  display: flex; align-items: center; gap: 12px;
+  background: var(--faint); border: 1px solid var(--hair); border-radius: 0 4px 4px 4px;
+  padding: 12px 14px; margin-bottom: 8px;
+}
+.nojs .cmd { border-radius: 4px; }
+.cmd[hidden] { display: none; }
+.cmd code { flex: 1; min-width: 0; color: var(--t0); overflow-x: auto; white-space: pre; font-size: 16px; }
+.cmd .prompt { color: var(--accent); user-select: none; }
+.copy { flex: none; }
+
+.note { color: var(--t2); margin-top: 10px; max-width: 78ch; }
+.status { color: var(--accent); min-height: 1.6em; }
+
+/* --- Facts and links ---------------------------------------------------- */
+
+.facts {
+  list-style: none; margin: 40px 0 0; padding: 0;
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 28px;
+}
+.facts li { border-top: 1px solid var(--hair); padding-top: 14px; }
+.facts h2::before { content: "\25CF  "; color: var(--accent); }
+.facts p { color: var(--t2); }
+
+
+@media (prefers-reduced-motion: reduce) {
+  #screen .cur { animation: none; }
+}

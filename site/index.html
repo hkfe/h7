@@ -8,11 +8,22 @@
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#0c0c0c">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/img/apple-touch-icon.png">
 <link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/landing.css">
 <script src="/site.js" defer></script>
 </head>
 <body>
-<main>
+<!-- site-header -->
+<a class="skip" href="#content">Skip to the content</a>
+<header class="site-header">
+<div class="wrap site-header-row">
+<a class="brand" href="/" aria-label="H7, home"><img src="/img/h7-mark.svg" alt="" width="34" height="22"></a>
+<nav aria-label="Site"><a href="/docs">Docs</a><a href="/docs/guide/install">Install</a><a href="https://github.com/hkfe/h7/blob/staging/CHANGELOG.md" class="wide">Changelog</a><a href="https://github.com/hkfe/h7">GitHub</a></nav>
+</div>
+</header>
+<!-- /site-header -->
+<main id="content">
   <h1 class="sr-only">H7, a full-screen terminal app for Claude Code</h1>
 
   <section class="window" aria-label="An H7 session">
@@ -74,14 +85,13 @@
   </ul>
 </main>
 
-<footer>
-  <nav aria-label="Links">
-    <a href="https://github.com/hkfe/h7">GitHub</a>
-    <a href="https://github.com/hkfe/h7/releases/latest">Latest release</a>
-    <a href="/docs">Docs</a>
-    <a href="https://github.com/hkfe/h7/blob/staging/CHANGELOG.md">Changelog</a>
-  </nav>
-  <p>Preview software, MIT licensed. Expect changes, including to the plugin API.</p>
+<!-- site-footer -->
+<footer class="site-footer">
+<div class="wrap site-footer-row">
+<nav aria-label="Footer"><a href="/docs">Docs</a><a href="https://github.com/hkfe/h7/releases/latest">Latest release</a><a href="https://github.com/hkfe/h7/blob/staging/CHANGELOG.md">Changelog</a><a href="https://github.com/hkfe/h7">GitHub</a><a href="https://github.com/hkfe/h7/blob/staging/LICENSE">MIT license</a></nav>
+<p>H7 is preview software. Expect changes, including to the plugin API.</p>
+</div>
 </footer>
+<!-- /site-footer -->
 </body>
 </html>

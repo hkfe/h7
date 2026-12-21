@@ -2,11 +2,7 @@
    bordered window per page: a title row, the nav on the left, the page on
    the right. Pages are built by devtools/docs/build.py. */
 
-.docs main, .docs footer { width: auto; margin: 0; }
-.docs footer { width: min(100% - 32px, 1180px); margin: 40px auto 0; }
-
-.skip { position: absolute; left: -9999px; top: 8px; }
-.skip:focus { left: 16px; background: var(--faint); padding: 4px 10px; z-index: 1; }
+.docs main { width: auto; margin: 0; }
 
 .docs .window {
   width: min(100% - 32px, 1180px);

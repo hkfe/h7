@@ -13,7 +13,7 @@ DOCS = Path(__file__).resolve().parents[1]
 ROOT = DOCS.parents[1]
 sys.path.insert(0, str(DOCS))
 
-from h7docs import markdown, model, render  # noqa: E402
+from h7docs import chrome, markdown, model, render  # noqa: E402
 
 
 class MarkdownTest(unittest.TestCase):
@@ -166,6 +166,43 @@ class SiteTest(unittest.TestCase):
         for path in self.written:
             text = path.read_text(encoding="utf-8")
             self.assertIsNone(re.search("[\u2500-\u257f]", text), path)
+
+
+class ChromeTest(unittest.TestCase):
+    """The shared header and footer (h7docs/chrome.py, docs/design/site.md)."""
+
+    STATIC = ["index.html", "design/specimen.html"]
+
+    def test_static_pages_hold_the_current_header_and_footer(self):
+        for name in self.STATIC:
+            text = (ROOT / "site" / name).read_text(encoding="utf-8")
+            self.assertEqual(len(chrome.BLOCK.findall(text)), 2, name)
+            self.assertEqual(chrome.fill(text), text, f"site/{name}: run python devtools/docs/h7docs/chrome.py site/{name}")
+
+    def test_filling_is_idempotent_and_marks_the_current_page(self):
+        page = "<!-- site-header current=docs -->\n<!-- /site-header -->\n<!-- site-footer -->\n<!-- /site-footer -->"
+        once = chrome.fill(page)
+        self.assertEqual(chrome.fill(once), once)
+        self.assertIn('<a href="/docs" aria-current="page">Docs</a>', once)
+        self.assertIn('<header class="site-header">', once)
+        self.assertIn('<footer class="site-footer">', once)
+
+    def test_docs_pages_use_it(self):
+        out = Path(tempfile.mkdtemp())
+        try:
+            render.write_site(out, [model.load_guide(ROOT)], "9.9.9")
+            text = (out / "guide" / "keys.html").read_text(encoding="utf-8")
+            self.assertIn(chrome.header("docs"), text)
+            self.assertIn("Edit this page on GitHub", text)
+            self.assertEqual(text.count('class="skip"'), 1)
+        finally:
+            shutil.rmtree(out)
+
+    def test_every_page_loads_the_base_stylesheet_first(self):
+        for name in self.STATIC:
+            text = (ROOT / "site" / name).read_text(encoding="utf-8")
+            sheets = re.findall(r'<link rel="stylesheet" href="([^"]+)"', text)
+            self.assertEqual(sheets[0], "/style.css", name)
 
 
 def luminance(hex_colour):
