@@ -11,7 +11,9 @@
 //! - **Budget.** A handler runs as a task of the plugin's VM, so it may
 //!   `Await`. It answers within its tool's `timeout_ms`
 //!   ([`DEFAULT_TIMEOUT_MS`], at most [`MAX_TIMEOUT_MS`]), or the call
-//!   fails. The per-slice budget is the VM runtime's (M3.1).
+//!   fails. The per-slice budget is the VM runtime's (M3.1). The
+//!   connection waits at most `timeout_ms` plus [`ANSWER_SLACK_MS`] from
+//!   when the call arrives, so a VM that stops pumping cannot hang it.
 //! - **Output.** At most [`MAX_OUTPUT`] bytes of text, cut with a note. A
 //!   handler that fails is an `isError` result with the plugin's problem
 //!   text, never a trace.
@@ -25,7 +27,9 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use mlua::{Function, Lua, LuaSerdeExt, Table, UserData, UserDataFields, UserDataMethods, Value};
 use serde_json::Value as Json;
@@ -40,6 +44,8 @@ use super::tasks::{self, Started, TASK_FAILED};
 pub const DEFAULT_TIMEOUT_MS: u64 = 30_000;
 /// The longest `timeout_ms`.
 pub const MAX_TIMEOUT_MS: u64 = 600_000;
+/// How long past `timeout_ms` the connection waits for the VM's answer.
+pub const ANSWER_SLACK_MS: u64 = 1_000;
 /// Bytes of text a call returns, the cut note included.
 pub const MAX_OUTPUT: usize = 256 * 1024;
 /// Characters of a handler's error the agent sees.
@@ -98,9 +104,10 @@ pub trait Runtime: Send + Sync {
     /// Loads `plugin` unless it is loaded; `trigger` is `tool:<name>`. An
     /// error is for the plugin's log; the agent sees a fixed sentence.
     fn load(&self, plugin: &str, trigger: &str) -> Result<(), String>;
-    /// Runs `call` in its plugin's VM ([`ToolsService::start_call`], then
-    /// pumps) and waits for the answer.
-    fn call(&self, call: Call) -> CallOutput;
+    /// Queues `call` for its plugin's VM ([`ToolsService::start_call`],
+    /// then pumps); the answer comes on the receiver. The caller stops
+    /// waiting after `timeout_ms` plus [`ANSWER_SLACK_MS`].
+    fn call(&self, call: Call) -> Receiver<CallOutput>;
 }
 
 #[derive(Default)]
@@ -566,6 +573,7 @@ impl<R: Runtime> ToolHost for ThreadTools<R> {
     }
 
     fn call(&self, name: &str, arguments: Json) -> Result<CallOutput, CallError> {
+        let arrived = Instant::now();
         let route = (self.service.route(name))
             .filter(|route| (self.enabled)(&route.plugin))
             .ok_or(CallError::UnknownTool)?;
@@ -578,9 +586,9 @@ impl<R: Runtime> ToolHost for ThreadTools<R> {
                 route.plugin
             )));
         }
-        Ok(self.runtime.call(Call {
-            plugin: route.plugin,
-            tool: route.tool,
+        let answer = self.runtime.call(Call {
+            plugin: route.plugin.clone(),
+            tool: route.tool.clone(),
             input: arguments,
             timeout_ms: route.timeout_ms,
             cx: CallContext {
@@ -588,7 +596,20 @@ impl<R: Runtime> ToolHost for ThreadTools<R> {
                 agent_id: None,
                 call_id: self.service.call_id(),
             },
-        }))
+        });
+        let deadline = arrived + Duration::from_millis(route.timeout_ms + ANSWER_SLACK_MS);
+        let wait = deadline.saturating_duration_since(Instant::now());
+        let (plugin, tool) = (&route.plugin, &route.tool);
+        Ok(match answer.recv_timeout(wait) {
+            Ok(output) => output,
+            Err(RecvTimeoutError::Timeout) => CallOutput::Error(format!(
+                "{plugin}: the tool {tool} did not answer within {} s",
+                route.timeout_ms.div_ceil(1_000)
+            )),
+            Err(RecvTimeoutError::Disconnected) => CallOutput::Error(format!(
+                "{plugin}: the tool {tool} stopped without an answer"
+            )),
+        })
     }
 }
 

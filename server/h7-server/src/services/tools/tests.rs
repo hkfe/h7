@@ -577,11 +577,54 @@ impl Runtime for OneVm {
         answer.recv().unwrap()
     }
 
-    fn call(&self, call: Call) -> CallOutput {
+    fn call(&self, call: Call) -> mpsc::Receiver<CallOutput> {
         let (reply, answer) = mpsc::channel();
         self.ask(Ask::Call(call, reply));
-        answer.recv().unwrap()
+        answer
     }
+}
+
+/// A runtime whose VM never pumps: every call stays queued.
+#[derive(Default)]
+struct Stuck {
+    queued: Mutex<Vec<mpsc::Sender<CallOutput>>>,
+}
+
+impl Runtime for Stuck {
+    fn load(&self, _: &str, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn call(&self, _: Call) -> mpsc::Receiver<CallOutput> {
+        let (reply, answer) = mpsc::channel();
+        self.queued.lock().unwrap().push(reply);
+        answer
+    }
+}
+
+#[test]
+fn a_call_answers_by_its_deadline_when_the_vm_never_pumps() {
+    let tools = Arc::new(ToolsService::new());
+    tools
+        .declare("git", vec![tool("status", Some(10))])
+        .unwrap();
+    let host = ThreadTools::new(
+        Arc::clone(&tools),
+        Stuck::default(),
+        "t7",
+        Box::new(|_: &str| true),
+    );
+    let started = std::time::Instant::now();
+    let output = host.call("git_status", json!({})).unwrap();
+    assert_eq!(
+        output,
+        CallOutput::Error("git: the tool status did not answer within 1 s".into())
+    );
+    let waited = started.elapsed().as_millis();
+    assert!(
+        (u128::from(10 + ANSWER_SLACK_MS)..5_000).contains(&waited),
+        "waited {waited} ms"
+    );
 }
 
 fn rpc(shim: &mut Shim, host: &impl ToolHost, message: Json) -> Json {
