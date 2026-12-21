@@ -24,7 +24,8 @@ import { type Line, type Style, clip, fill, span, wrap, wrapHanging } from "./te
 import { type Tool, dur, editStarts, outcome, running, serverCut, toolLine, toolRows } from "./tools"
 
 export type Item =
-  | { kind: "user"; text: string }
+  /** `context`: the sources of the context chips that went with it, as tags under it. */
+  | { kind: "user"; text: string; context?: string[] }
   | { kind: "assistant"; text: string; done: boolean }
   | {
       kind: "thinking"
@@ -156,7 +157,7 @@ export class Transcript {
     switch (event.kind) {
       case "user":
         this.settle(now)
-        this.items.push({ kind: "user", text: event.text })
+        this.items.push(userItem(event.text, event.context ?? []))
         break
       case "thinking_delta":
         if (last?.kind === "thinking" && !last.done) last.text += event.text
@@ -565,7 +566,7 @@ export function itemLines(
 ): Line[] {
   switch (item.kind) {
     case "user":
-      return userLines(item.text, columns + 1, open)
+      return [...userLines(item.text, columns + 1, open), ...contextTags(item.context ?? [], columns)]
     case "assistant": {
       const rows = markdownLines(item.text, Math.max(4, columns - 2))
       return rows.map((row, i) => (i === 0 ? [span("•", { fg: "accent" }), span(" "), ...row] : row.length > 0 ? [span("  "), ...row] : row))
@@ -597,6 +598,32 @@ export function itemLines(
         ),
       ]
   }
+}
+
+/**
+ * A user message: the text the user typed, without the `<context>`
+ * blocks of the chips that went with it (the server lists their sources).
+ */
+export function userItem(text: string, context: readonly string[]): Extract<Item, { kind: "user" }> {
+  const end = "\n</context>\n\n"
+  let rest = text
+  for (let i = 0; i < context.length; i++) {
+    const at = rest.startsWith('<context source="') ? rest.indexOf(end) : -1
+    if (at < 0) break
+    rest = rest.slice(at + end.length)
+  }
+  return context.length > 0 ? { kind: "user", text: rest, context: [...context] } : { kind: "user", text }
+}
+
+/** The tags under a message the chips went with: `[git: PR #212]`, dim. */
+function contextTags(context: readonly string[], columns: number): Line[] {
+  if (context.length === 0) return []
+  const line: Line = [span("  ")]
+  context.forEach((source, i) => {
+    if (i > 0) line.push(span(" "))
+    line.push(span(`[${source}]`, { fg: "t3" }))
+  })
+  return wrap(line, Math.max(4, columns))
 }
 
 /** Your message: a warm band the width of the chat, `▌` down its left; long ones fold unless `open`. */

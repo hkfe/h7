@@ -4,7 +4,8 @@
 import { createServer, type Server as NetServer, type Socket } from "node:net"
 
 import { encode, LineReader } from "../src/connection/lines"
-import { type Chat, type ClientMessage, type Command, type Event, MIN_PROTOCOL, PROTOCOL, type ServerMessage, type SessionInfo, type UiPiece, type ViewCaps } from "../src/protocol"
+import { userItem } from "../src/view/transcript"
+import { type Chat, type Chip, type ClientMessage, type Command, type Event, MIN_PROTOCOL, PROTOCOL, type ServerMessage, type SessionInfo, type UiPiece, type ViewCaps } from "../src/protocol"
 
 /** How often the server looks whether a held interrupt can go (`ASK_POLL`). */
 const ASK_POLL_MS = 50
@@ -91,6 +92,16 @@ interface Session {
   held: boolean
   /** The latest status and panel pieces, by kind and key, replayed on attach. */
   pieces: Map<string, UiPiece>
+  /** Context chips for the next message (see `attachChip`). */
+  chips: Chip[]
+  /** The sources of the chips each message sent with some took, until its turn shows it. */
+  contexts: Map<string, string[]>
+}
+
+/** As h7-core writes chips before a message: a `<context>` block each. */
+function withContext(chips: Chip[], text: string): string {
+  const attr = (s: string) => s.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+  return chips.map((c) => `<context source="${attr(`${c.plugin}: ${c.title}`)}">\n${c.body.replaceAll("</context>", "&lt;/context>")}\n</context>\n\n`).join("") + text
 }
 
 /** As h7-protocol reads a declaration's `view` (`ViewCaps`): why it cannot, if it cannot. Any protocol: the hello is read whole first. */
@@ -186,7 +197,7 @@ function cutId(id: string): string {
 }
 
 /** The capabilities the mock grants: h7-server's `caps::ALL` but `ui.form`, `debug` and `debug.lock` (it answers no `debug.*`). */
-const CAPS = ["ui.screen", "ui.keys", "ui.list", "images", "errors.v2", "lanes", "output.delta", "commands.claude", "update", "view"]
+const CAPS = ["ui.screen", "ui.keys", "ui.list", "images", "errors.v2", "lanes", "output.delta", "commands.claude", "update", "view", "chips"]
 
 /** What a debug client may ask, as h7-server: the lists (and `debug.*`, which the mock does not grant). */
 const READ_ONLY = new Set(["sessions.list", "chats.list", "backends.list"])
@@ -223,6 +234,7 @@ export class MockServer {
   /** Every `ui.key` request, in order. */
   readonly keys: Extract<ClientMessage, { type: "ui.key" }>[] = []
   private nextId = 1
+  private chipIds = 0
   private connections = new Set<Connection>()
   private segments = new Set<string>()
   /** The version `h7 update` waits to switch to, and its connection (`server.update_ready`). */
@@ -357,6 +369,21 @@ export class MockServer {
     for (const c of this.connections) if (c.helloDone) this.write(c, { type: "sessions_changed", sessions, removed })
   }
 
+  /** As a plugin's `Prompt:Attach`: a chip on thread `sessionId`, which every window on it shows. Its id. */
+  attachChip(sessionId: string, chip: Omit<Chip, "id">): number {
+    const s = this.sessions.get(sessionId)
+    if (!s) throw new Error(`no session ${sessionId}`)
+    const id = ++this.chipIds
+    s.chips.push({ ...chip, id })
+    this.showChips(s)
+    return id
+  }
+
+  /** The thread's chips, to each window on it that shows them. */
+  private showChips(s: Session) {
+    for (const c of s.clients) if (c.caps?.includes("chips")) this.write(c, { type: "chips", session_id: s.info.session_id, chips: s.chips })
+  }
+
   private emit(session: Session, event: Event) {
     session.seq++
     session.transcript.push(event)
@@ -467,6 +494,8 @@ export class MockServer {
           turn: 0,
           waiting: new Map(),
           queued: [],
+          chips: [],
+          contexts: new Map(),
           held: false,
           pieces: new Map(this.startPieces.map((piece) => [`${piece.kind}:${piece.key}`, piece])),
         }
@@ -495,13 +524,31 @@ export class MockServer {
         if (typeof text !== "string") return this.error(c, m.id, "bad_request", text.error)
         if (this.script.refuseSend?.includes(m.text)) return this.error(c, m.id, "bad_request", "refused")
         this.ok(c, m.id)
+        // As the server does: the chips go with it, and all but sticky ones go.
+        const sent = session!.chips
+        if (sent.length > 0) {
+          session!.chips = sent.filter((chip) => chip.sticky)
+          this.showChips(session!)
+        }
+        const withChips = withContext(sent, text)
+        const context = sent.map((chip) => `${chip.plugin}: ${chip.title}`)
+        if (context.length > 0) session!.contexts.set(withChips, context)
         // As the server does: a message sent during a turn waits for it to end.
         if (session!.info.busy) {
-          session!.queued.push(text)
+          session!.queued.push(withChips)
           this.emit(session!, { kind: "notice", text: "Queued: this message is sent when the current turn ends.", level: "info" })
           return
         }
-        return this.runTurn(session!, text)
+        return this.runTurn(session!, withChips)
+      }
+      case "session.chip_remove": {
+        if (!c.caps?.includes("chips")) return this.error(c, m.id, "bad_request", "session.chip_remove needs the chips capability")
+        if (!needSession()) return
+        const s = session!
+        if (!s.chips.some((chip) => chip.id === m.chip)) return this.error(c, m.id, "not_found", `no chip ${m.chip}`)
+        s.chips = s.chips.filter((chip) => chip.id !== m.chip)
+        this.ok(c, m.id)
+        return this.showChips(s)
       }
       case "session.approve":
       case "session.answer": {
@@ -635,6 +682,7 @@ export class MockServer {
         lines.push({ type: "ui", ui_id: `ui-${this.nextId++}`, session_id: s.info.session_id, piece })
       }
     }
+    if (c.caps?.includes("chips")) lines.push({ type: "chips", session_id: s.info.session_id, chips: s.chips })
     lines.push(...(this.after.shift() ?? []).map((event) => this.played(s, event, c)))
     if (!c.socket.destroyed) c.socket.write(lines.map(encode).join(""))
     if (!on) this.tell([s.info])
@@ -753,9 +801,12 @@ export class MockServer {
   private async runTurn(s: Session, text: string) {
     const turn = ++s.turn
     s.info.busy = true
-    this.emit(s, { kind: "user", text })
+    const context = s.contexts.get(text)
+    s.contexts.delete(text)
+    this.emit(s, { kind: "user", text, ...(context ? { context } : {}) })
     // As the server does: before a name, the first message is the title.
-    if (!s.info.title) this.update(s, { title: text.split("\n").find((l) => l.trim())?.trim() ?? "" })
+    const typed = userItem(text, context ?? []).text
+    if (!s.info.title) this.update(s, { title: typed.split("\n").find((l) => l.trim())?.trim() ?? "" })
     this.status(s)
     if (!s.started) {
       s.started = true

@@ -1,12 +1,12 @@
 // The TUI's state and what keys do. Everything it shows comes from the
 // server; it decides nothing but what to draw and which request to send.
 
-import type { Attached, ChatsChangedMessage, EventMessage, Request, Results, SessionsChangedMessage, UiMessage } from "../connection/client"
+import type { Attached, ChatsChangedMessage, ChipsMessage, EventMessage, Request, Results, SessionsChangedMessage, UiMessage } from "../connection/client"
 import { Burst, type Input } from "../input/burst"
 import { clipboardImage, filesIn, fuzzy, imageOf, mention, mentionAt, messageTooBig, pastedPath, readImage } from "../input/attach"
 import { Composer, type Draft, draftText, keptOf, unedited } from "../input/composer"
 import type { Key } from "../input/key"
-import type { Agent, ApproveScope, Chat, Command, Decision, Event, KeyBinding, SessionInfo, Transition, UiPiece } from "../protocol"
+import type { Agent, ApproveScope, Chat, Chip, Command, Decision, Event, KeyBinding, SessionInfo, Transition, UiPiece } from "../protocol"
 import { Reveal } from "../ui/reveal"
 import { Scroll, type ScrollSpot } from "../ui/scroll"
 import { FALLBACK, type Palette, themeColors } from "../ui/theme"
@@ -21,6 +21,7 @@ import { GROUPS, filter, origin, parseCommand, query, renamed, toClaude } from "
 import { Picker, chatPicker } from "./picker"
 import { type ApprovalAnswer, approvalOptions } from "../ui/cards"
 import { type Pager, approvalPage, toolPage } from "../ui/pager"
+import { chipPage } from "../ui/chips"
 import { exactAt, exactOnly, grouped } from "../ui/menu"
 import { Questions, type Step } from "./questions"
 
@@ -87,6 +88,8 @@ export interface Server {
   onChats?(handler: (message: ChatsChangedMessage) => void): void
   /** Every session the server holds, as they come, change and go. */
   onSessions?(handler: (message: SessionsChangedMessage) => void): void
+  /** A thread's context chips; older or fake servers may not have it. */
+  onChips?(handler: (message: ChipsMessage) => void): void
   /** The capabilities the server granted; none from an older or fake server. */
   readonly caps?: string[]
   /** The version `h7 update` waits to switch to (none: no longer); older or fake servers may not have it. */
@@ -308,6 +311,10 @@ export class App {
   selection: Selection | undefined
   /** The pager, over the whole window while it is open. */
   pager: Pager | undefined
+  /** Each thread's context chips, as the server last sent them (see `ui/chips`). */
+  private chipsOf = new Map<string, Chip[]>()
+  /** The chip `tab` moved to: the keys are on the chips until it goes. */
+  chipFocus: number | undefined
   /**
    * The tool the pager shows, by id and which of the tools with that id
    * (a CLI may use one twice): left and right step from it.
@@ -521,6 +528,7 @@ export class App {
     server.onUi((message) => this.ui(message))
     server.onChats?.((message) => this.chatChanged(message.chat))
     server.onSessions?.((message) => this.sessionsChanged(message))
+    server.onChips?.((message) => this.chipsChanged(message))
     server.onUpdate?.((version) => {
       this.updateReady = version
       this.changed()
@@ -2740,11 +2748,84 @@ export class App {
     if (entries && this.menuKey(key, entries)) return
     const files = entries ? undefined : this.mentions()
     if (files && this.mentionKey(key, files)) return
+    if (this.chipKey(key)) return
     if ((key.ctrl || key.alt) && key.name === "char" && key.char === "v") return this.pasteImage()
     this.inputKey(key)
     this.dropStalePick()
     // Typing put the highlight where typing puts it: a pick still standing keeps it.
     this.highlightPick()
+  }
+
+  /** The context chips of the thread shown, oldest first. */
+  chips(): Chip[] {
+    const id = this.session?.session_id
+    return (id !== undefined && this.chipsOf.get(id)) || []
+  }
+
+  private chipsChanged(message: ChipsMessage) {
+    if (message.chips.length > 0) this.chipsOf.set(message.session_id, message.chips)
+    else this.chipsOf.delete(message.session_id)
+    if (this.chipFocus !== undefined) {
+      const n = this.chips().length
+      this.chipFocus = n > 0 ? Math.min(this.chipFocus, n - 1) : undefined
+    }
+    this.changed()
+  }
+
+  /**
+   * A key for the chips over the composer: `tab` moves into them (and
+   * back); left and right go along them; Enter opens one in the pager; `x`
+   * or Delete removes it. Any other key leaves them for the composer.
+   */
+  private chipKey(key: Key): boolean {
+    const chips = this.chips()
+    const bare = !key.ctrl && !key.alt
+    if (this.chipFocus === undefined) {
+      if (key.name !== "tab" || key.shift || !bare || chips.length === 0 || this.editing !== undefined) return false
+      this.chipFocus = 0
+      return true
+    }
+    const chip = chips[this.chipFocus]
+    if (!chip) {
+      this.chipFocus = undefined
+      return false
+    }
+    switch (key.name) {
+      case "tab":
+      case "escape":
+        this.chipFocus = undefined
+        return true
+      case "left":
+        this.chipFocus = Math.max(0, this.chipFocus - 1)
+        return true
+      case "right":
+        this.chipFocus = Math.min(chips.length - 1, this.chipFocus + 1)
+        return true
+      case "enter":
+        this.openPager(chipPage(chip))
+        return true
+      case "delete":
+      case "backspace":
+        this.removeChip(chip)
+        return true
+      case "char":
+        if (key.char === "x" && bare) {
+          this.removeChip(chip)
+          return true
+        }
+    }
+    this.chipFocus = undefined
+    return false
+  }
+
+  /** The user removes a chip: the server tells every window, and the plugin hears it. */
+  private removeChip(chip: Chip) {
+    const session = this.session
+    if (!session) return
+    this.server.request({ type: "session.chip_remove", session_id: session.session_id, chip: chip.id }).catch((error) => {
+      // Gone already: sent, or removed in another window.
+      if ((error as { code?: string }).code !== "not_found") this.fail("could not remove the chip", error)
+    })
   }
 
   /**
