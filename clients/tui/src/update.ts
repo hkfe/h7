@@ -11,7 +11,7 @@ import { spawnSync } from "node:child_process"
 import { existsSync } from "node:fs"
 import { dirname, join } from "node:path"
 
-import { h7Home } from "./connection/address"
+import { h7Home } from "../../../protocol/ts/address"
 import { findPython, repoTool } from "./plugin"
 
 export const NO_PYTHON_UPDATE =

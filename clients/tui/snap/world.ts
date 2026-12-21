@@ -6,7 +6,7 @@
 import { mkdirSync, utimesSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 
-import { canonicalHome } from "../src/connection/address"
+import { canonicalHome } from "../../../protocol/ts/address"
 
 /** The clock every scene starts at: 2026-01-01T00:00:00Z. */
 export const BASE = Date.UTC(2026, 0, 1)

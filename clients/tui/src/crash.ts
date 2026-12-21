@@ -8,7 +8,7 @@ import { closeSync, mkdirSync, openSync, readdirSync, unlinkSync, writeSync } fr
 import { join } from "node:path"
 
 import { CLIENT_VERSION } from "./connection/client"
-import { encode } from "./connection/lines"
+import { encode } from "../../../protocol/ts/lines"
 import { PROTOCOL } from "./protocol"
 
 export const DIR = "crashes"

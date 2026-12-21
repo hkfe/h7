@@ -4,8 +4,8 @@ import { mkdtempSync, realpathSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { canonicalHome, h7Home, pipeName, serverAddress } from "../src/connection/address"
-import { encode, LineReader, MAX_LINE } from "../src/connection/lines"
+import { canonicalHome, h7Home, pipeName, serverAddress } from "../../../protocol/ts/address"
+import { encode, LineReader, MAX_LINE } from "../../../protocol/ts/lines"
 import type { ClientMessage, ServerMessage } from "../src/protocol"
 
 const client: ClientMessage[] = [

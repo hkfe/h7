@@ -3,7 +3,7 @@
 
 import { createServer, type Server as NetServer, type Socket } from "node:net"
 
-import { encode, LineReader } from "../src/connection/lines"
+import { encode, LineReader } from "../../../protocol/ts/lines"
 import { type Chat, type ClientMessage, type Command, type Event, MIN_PROTOCOL, PROTOCOL, type ServerMessage, type SessionInfo, type UiPiece } from "../src/protocol"
 
 export type Step = { delay: number } | { event: Event; denied?: Step[] }

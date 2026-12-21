@@ -13,7 +13,7 @@ import { spawnSync } from "node:child_process"
 import { existsSync, lstatSync, statSync } from "node:fs"
 import { delimiter, dirname, join } from "node:path"
 
-import { h7Home } from "./connection/address"
+import { h7Home } from "../../../protocol/ts/address"
 import { serverPath } from "./connection/start"
 
 /** The ways to start Python, in the order they are tried (as in h7-server's pkg.rs). */

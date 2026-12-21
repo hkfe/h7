@@ -7,7 +7,7 @@ import { join } from "node:path"
 
 import { type Args, parseArgs, USAGE } from "./args"
 import { runBug, runServer } from "./bug"
-import { h7Home, serverAddress, serverKey } from "./connection/address"
+import { h7Home, serverAddress, serverKey } from "../../../protocol/ts/address"
 import { CLIENT_VERSION, Client } from "./connection/client"
 import { Link } from "./connection/link"
 import { connectOrStart } from "./connection/start"
