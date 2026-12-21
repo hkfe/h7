@@ -4,6 +4,7 @@ link check over the result. Python 3.9: the index for this repo is built
 only where tomllib exists."""
 
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -206,7 +207,7 @@ class LibraryTest(unittest.TestCase):
                 },
             )
         )
-        self.f.folder("evil", {"README.md": "<script>x</script>\n\n[a](javascript:alert(1))\n"})
+        self.f.folder("evil", {"README.md": "<script>x</script>\n\n[a](javascript://x%0Aalert) [b](JavaScript:x) [c](data:text/html,x)\n"})
         self.build(idx)
         for rel in ("index.html", "evil.html"):
             page = self.f.page(rel)
@@ -214,7 +215,44 @@ class LibraryTest(unittest.TestCase):
             self.assertNotIn("<script>x", page)
             self.assertNotIn("<img src=x", page)
             self.assertNotIn("<b>", page)
-            self.assertNotIn("javascript:alert(1)\"", page.replace("&quot;", ""))
+        hrefs = re.findall(r'href="([^"]*)"', self.f.page("evil.html"))
+        self.assertTrue(hrefs)
+        for href in hrefs:
+            self.assertFalse(href.lower().startswith(("javascript:", "data:")), href)
+        self.assertIn(f'href="{library.GITHUB}/blob/staging/plugins/evil/javascript://x%0Aalert"', self.f.page("evil.html"))
+
+    def test_readme_and_notes_links_go_where_they_exist(self):
+        idx = index(
+            p=plugin(
+                "1.0.0",
+                {
+                    "1.0.0": version(
+                        files=["plugin.toml", "README.md", "assets/a.png"],
+                        notes="See [the log](CHANGELOG.md), [the shot](assets/a.png), [old](assets/old.png),"
+                        " [docs](/docs/guide.md), [site](https://h7.dev/) and [top](#versions).",
+                    )
+                },
+            )
+        )
+        self.f.folder("p", {"README.md": "[log](CHANGELOG.md) [root](/LICENSE) [shot](./assets/a.png)\n", "assets/a.png": PNG})
+        self.build(idx)
+        page = self.f.page("p.html")
+        blob = f"{library.GITHUB}/blob/staging"
+        readme, notes = page.split('id="versions"', 1)
+        self.assertIn(f'href="{blob}/plugins/p/CHANGELOG.md"', readme)
+        self.assertIn(f'href="{blob}/LICENSE"', readme)
+        self.assertIn('href="/plugins/p/assets/a.png"', readme)
+        self.assertIn(f'href="{blob}/plugins/p/CHANGELOG.md"', notes)
+        self.assertIn('href="/plugins/p/assets/a.png"', notes)
+        self.assertIn(f'href="{blob}/plugins/p/assets/old.png"', notes)
+        self.assertIn(f'href="{blob}/docs/guide.md"', notes)
+        self.assertIn('href="https://h7.dev/"', notes)
+        self.assertIn('href="#versions"', notes)
+
+    def test_library_page_names_are_reserved(self):
+        for name in ("index", "category"):
+            with self.subTest(name=name), self.assertRaises(library.LibraryError):
+                self.build(index(**{name: plugin("1.0.0", {"1.0.0": version()})}))
 
     def test_a_listed_screenshot_that_is_missing_fails(self):
         idx = index(p=plugin("1.0.0", {"1.0.0": version(files=["assets/a.png"])}))

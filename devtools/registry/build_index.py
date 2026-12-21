@@ -68,6 +68,8 @@ REGISTRY = f"{PLUGINS}/registry.toml"
 FORMAT = 3
 TIERS = ("official", "community")
 KEYS = {"tier", "default", "verified", "yanked", "removed"}
+#: Names h7.dev/plugins uses for its own pages (devtools/docs/h7docs/library.py).
+RESERVED = {"index", "category"}
 #: Manifest keys the index does not copy: the name is the index's key and
 #: registry.toml owns default. Schema 1's other keys become schema 2's.
 NOT_COPIED = {"name", "default"}
@@ -95,6 +97,8 @@ def read_registry(root: Path) -> tuple[dict, set[str], list[str]]:
             problems.append(f"{where} is not a table")
             continue
         found = []
+        if name in RESERVED:
+            found.append(f"{where} the name {name} is reserved for the plugin library's own pages")
         if "removed" in entry:
             removed = entry["removed"]
             if not isinstance(removed, str) or not removed.strip():

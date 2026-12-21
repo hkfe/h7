@@ -127,6 +127,25 @@ class SchemaTest(Base):
         self.t.registry('format = 1\n[plugins]\n')
         self.assertEqual(self.problems(), ["plugins/registry.toml: unknown key format"])
 
+    def test_library_page_names_are_reserved(self):
+        self.t.plugin("index", manifest_v1("index"))
+        self.t.plugin("category", manifest_v1("category"))
+        self.t.registry(
+            """\
+            [plugins.index]
+            tier = "community"
+
+            [plugins.category]
+            tier = "community"
+            """
+        )
+        found = self.problems()
+        for name in ("index", "category"):
+            self.assertIn(
+                f"plugins/registry.toml: [plugins.{name}] the name {name} is reserved for the plugin library's own pages",
+                found,
+            )
+
     def test_tier_is_required_and_known(self):
         self.t.plugin("a", manifest_v1("a"))
         self.t.plugin("b", manifest_v1("b"))

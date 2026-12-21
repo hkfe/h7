@@ -30,6 +30,10 @@ FORMAT = 3
 NAME = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 IMAGE = re.compile(r"^assets/[A-Za-z0-9][A-Za-z0-9._-]*\.(png|gif|jpg|jpeg|webp)$")
 OTHER = "other"
+#: Names a plugin cannot have: the library's own pages use them.
+RESERVED = {"index", "category"}
+#: Link targets a README or release note may keep as they are.
+SAFE = re.compile(r"^(https?://|mailto:|#)", re.IGNORECASE)
 
 
 class LibraryError(Exception):
@@ -146,6 +150,8 @@ def listed(index: dict) -> Dict[str, dict]:
     for name, plugin in sorted(plugins.items()):
         if not NAME.match(name):
             raise LibraryError(f"index.json: plugin name {name!r} is not lower-case letters, digits, - and _")
+        if name in RESERVED:
+            raise LibraryError(f"index.json: plugin name {name!r} is taken by the library's own pages")
         if not isinstance(plugin, dict) or "removed" in plugin:
             continue
         versions = plugin.get("versions")
@@ -223,21 +229,33 @@ def screenshots(version: dict) -> List[str]:
     return [f for f in version.get("files") or [] if isinstance(f, str) and IMAGE.match(f)]
 
 
-def readme_html(name: str, text: str) -> str:
-    """The README in the docs' Markdown subset. An image becomes a link to
-    the screenshot (they are shown above it); a link into the folder goes
-    to the copied asset or to GitHub."""
+def link_fixer(name: str, shots: List[str]):
+    """Rewrites a link in a plugin's README or release notes: http(s),
+    mailto and #anchors stay; a screenshot in `shots` goes to the copied
+    asset; a
+    /-rooted link goes to the repository on GitHub; anything else (a file
+    in the folder, or another scheme such as javascript:) goes to the
+    plugin's folder on GitHub."""
 
     def fix(url: str) -> str:
-        if "://" in url or url.startswith(("#", "mailto:", "/")):
+        if SAFE.match(url):
             return url
+        if url.startswith("/") and not url.startswith("//"):
+            return f"{GITHUB}/blob/staging{url}"
         path = url[2:] if url.startswith("./") else url
-        if IMAGE.match(path.split("#")[0]):
+        if path.split("#")[0] in shots:
             return f"/plugins/{name}/{path}"
-        return f"{GITHUB}/blob/staging/plugins/{name}/{path}"
+        return f"{GITHUB}/blob/staging/plugins/{name}/{path.lstrip('/')}"
 
+    return fix
+
+
+def readme_html(name: str, text: str, shots: List[str]) -> str:
+    """The README in the docs' Markdown subset. An image becomes a link to
+    the screenshot (they are shown above it); links go through
+    link_fixer."""
     text = re.sub(r"!\[([^\]]*)\]\(", lambda m: f"[{m.group(1) or 'image'}](", text)
-    body, _ = markdown.render(text, fix)
+    body, _ = markdown.render(text, link_fixer(name, shots))
     # The page has its own h1; the README's headings start at h2.
     return re.sub(r"<(/?)h1([ >])", r"<\1h2\2", body)
 
@@ -254,7 +272,7 @@ def install_html(name: str, plugin: dict) -> str:
     )
 
 
-def versions_html(plugin: dict) -> str:
+def versions_html(name: str, plugin: dict, shots: List[str]) -> str:
     yanked = plugin.get("yanked") if isinstance(plugin.get("yanked"), dict) else {}
     rows = []
     for version in sorted(plugin["versions"], key=version_key, reverse=True):
@@ -268,7 +286,7 @@ def versions_html(plugin: dict) -> str:
             rows.append(f"<p>Yanked: {esc(yanked[version])}</p>")
         notes = entry.get("notes")
         if isinstance(notes, str) and notes.strip():
-            body, _ = markdown.render(notes)
+            body, _ = markdown.render(notes, link_fixer(name, shots))
             rows.append(re.sub(r"<(/?)h[1-4]([ >])", r"<\1h4\2", body))
         else:
             rows.append("<p>No notes.</p>")
@@ -331,9 +349,9 @@ def plugin_page(name: str, plugin: dict, readme: Optional[str], names: set) -> s
         parts.append("</div>")
     if readme is not None:
         parts.append('<h2 id="readme">README</h2>')
-        parts.append(readme_html(name, readme))
+        parts.append(readme_html(name, readme, shots))
     parts.append('<h2 id="versions">Versions</h2>')
-    parts.append(versions_html(plugin))
+    parts.append(versions_html(name, plugin, shots))
     return "\n".join(parts)
 
 
