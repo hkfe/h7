@@ -222,7 +222,7 @@ async fn claude_thread(client: &mut Client, dir: &Path) -> Value {
 async fn slash_backend_switches_the_window_to_a_new_thread_on_that_backend() {
     let mut server = Server::start();
     configure_codex(&server, true);
-    let dir = server.folder("app", "text.jsonl");
+    let dir = server.trusted_folder("app", "text.jsonl");
     let mut client = server.client().await;
     let source = claude_thread(&mut client, &dir).await;
     let source_id = source.as_str().unwrap().to_string();

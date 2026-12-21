@@ -1,6 +1,8 @@
 # A window opens a thread on Codex, sends, and sees the turn through.
 # h7-qa points backends.codex.program at fake-claude's app-server mode.
 name = "codex-open-send"
+# Codex starts only in a folder the user trusted.
+trust_work = true
 
 [config]
 default_backend = "codex"

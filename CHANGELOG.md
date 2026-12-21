@@ -25,7 +25,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a broken `[backends.codex]` table) leaves new threads on Claude with a
   warning naming it, logged once to `server.log`. Existing threads keep
   their backend, and plugin sessions, background agents and forks of
-  Claude threads stay on Claude. What Codex cannot do yet is listed under
+  Claude threads stay on Claude. Codex, like an ACP agent, starts only in
+  a folder you trust, as it reads the folder's own settings. What Codex
+  cannot do yet is listed under
   [Codex limitations](docs/backends.md#codex-limitations); setup is in
   [Install](docs/guide/install.md#codex-experimental).
 - **Codex modes match Claude's meaning.** `default` asks on request in a
@@ -49,8 +51,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`/backend` switches coding agents.** `/backend` lists Claude Code,
   Codex, Gemini, OpenCode and your ACP agents; `/backend <id>` opens a
   new thread on that agent in the same folder and switches the window to
-  it. The previous thread stays in the threads list. Plugins get
-  `session:new_thread({ backend, name })` and `h7.backends()`.
+  it. The previous thread stays in the threads list. An agent starts in
+  `config.toml`'s `permission_mode` only if it offers that mode. Plugins
+  get `session:new_thread({ backend, name })` and `h7.backends()`.
 
 ### Changed
 

@@ -117,6 +117,7 @@ epoch (not its id or proof).
 ```toml
 name = "open-send"
 fake_claude = "text.jsonl"   # replayed in $WORK; qa/fixtures or h7-claude's fixtures
+trust_work = true            # $WORK trusted before the server starts (Codex and ACP need it)
 clients = ["a", "b"]         # default ["a"]; each connects and says hello first
 
 [client.b]

@@ -56,6 +56,11 @@ pub struct Scenario {
     /// Plugin files for `<home>/scripts`: file name to its code.
     #[serde(default)]
     pub scripts: BTreeMap<String, String>,
+    /// Trust `$WORK` as `/trust` would, before the server starts: an
+    /// agent other than Claude Code (Codex, ACP) starts only in a folder
+    /// the user trusted.
+    #[serde(default)]
+    pub trust_work: bool,
     #[serde(rename = "step", default)]
     pub steps: Vec<Step>,
     #[serde(default)]

@@ -301,22 +301,24 @@ impl Core {
             .with_store(self.claude_dir.clone())
             .with_trust(self.h7_home.clone(), self.claude_dir.clone())
         } else {
-            Session::on(
-                backend,
-                cwd,
-                None,
-                None,
-                self.config.permission_mode.clone(),
-                Vec::new(),
-                0,
-            )
-            .with_trust(self.h7_home.clone(), self.claude_dir.clone())
+            let mode = self.start_mode(backend.as_ref());
+            Session::on(backend, cwd, None, None, mode, Vec::new(), 0)
+                .with_trust(self.h7_home.clone(), self.claude_dir.clone())
         };
         Ok(NewThread {
             session,
             notice,
             log,
         })
+    }
+
+    /// The configured `permission_mode` for a session on `backend`, which
+    /// is not Claude Code's: it names a Claude mode, so only if `backend`
+    /// offers it. An ACP agent names its own modes, and one it refuses
+    /// ends its session before the first prompt.
+    fn start_mode(&self, backend: &dyn h7_backend::Backend) -> Option<String> {
+        let modes = backend.caps().modes;
+        (self.config.permission_mode.clone()).filter(|mode| modes.contains(mode))
     }
 
     /// Restore the backend saved with a thread, regardless of the default
@@ -337,12 +339,13 @@ impl Core {
                 format!("Unknown saved backend '{backend}'"),
             )
         })?;
+        let mode = self.start_mode(backend.as_ref());
         let session = Session::on(
             backend,
             cwd,
             Some(chat_id.into()),
             None,
-            self.config.permission_mode.clone(),
+            mode,
             Vec::new(),
             0,
         )

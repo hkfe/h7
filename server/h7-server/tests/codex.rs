@@ -69,7 +69,7 @@ fn has_text(events: &Value, text: &str) -> bool {
 async fn disabled_codex_restores_history_and_discards_old_approval_requests() {
     let mut server = Server::start();
     configure(&server, "codex", true);
-    let dir = server.folder("codex", "text.jsonl");
+    let dir = server.trusted_folder("codex", "text.jsonl");
     let mut client = server.client().await;
     let opened = open(&mut client, &dir).await;
     let id = opened["session"]["session_id"].clone();
@@ -130,7 +130,7 @@ async fn disabled_codex_restores_history_and_discards_old_approval_requests() {
 #[tokio::test]
 async fn codex_streams_reconnects_sleeps_and_resumes_after_restart() {
     let mut server = Server::start_with(&[("H7_IDLE_TIMEOUT_MS", "300")]);
-    let dir = server.folder("codex", "text.jsonl");
+    let dir = server.trusted_folder("codex", "text.jsonl");
     configure(&server, "codex", true);
     let mut client = server.client().await;
     let opened = open(&mut client, &dir).await;
@@ -221,7 +221,7 @@ async fn codex_streams_reconnects_sleeps_and_resumes_after_restart() {
 #[tokio::test]
 async fn a_default_backend_that_cannot_start_opens_claude_with_a_notice() {
     let server = Server::start();
-    let dir = server.folder("codex", "text.jsonl");
+    let dir = server.trusted_folder("codex", "text.jsonl");
     let mut client = server.client().await;
     for (backend, enabled, why) in [
         ("codex", false, "set enabled = true under [backends.codex]"),
@@ -262,7 +262,7 @@ async fn a_codex_fork_is_rejected_without_creating_a_claude_session() {
     configure(&server, "codex", true);
     // Autotitle's model call runs Claude after the first exchange.
     without_autotitle(&mut server);
-    let dir = server.folder("codex", "text.jsonl");
+    let dir = server.trusted_folder("codex", "text.jsonl");
     let scripts = server.home.join("scripts");
     fs::create_dir_all(&scripts).unwrap();
     fs::write(scripts.join("fork-check.luau"),
@@ -311,7 +311,7 @@ async fn a_codex_fork_is_rejected_without_creating_a_claude_session() {
 async fn codex_approvals_use_the_existing_session_api() {
     let server = Server::start();
     configure(&server, "codex", true);
-    let dir = server.folder("codex", "text.jsonl");
+    let dir = server.trusted_folder("codex", "text.jsonl");
     let mut client = server.client().await;
     let opened = open(&mut client, &dir).await;
     let id = opened["session"]["session_id"].clone();
@@ -356,7 +356,7 @@ fn logged(dir: &Path, method: &str) -> Vec<Value> {
 async fn codex_default_mode_asks_before_writing_and_auto_is_refused() {
     let server = Server::start();
     configure(&server, "codex", true);
-    let dir = server.folder("codex", "text.jsonl");
+    let dir = server.trusted_folder("codex", "text.jsonl");
     let mut client = server.client().await;
     let opened = open(&mut client, &dir).await;
     let id = opened["session"]["session_id"].clone();
@@ -413,7 +413,7 @@ async fn codex_works_with_claude_missing_even_when_a_plugin_requests_a_model() {
     let scripts = server.home.join("scripts");
     fs::create_dir_all(&scripts).unwrap();
     fs::write(scripts.join("model-check.luau"), "--! permissions: model\nh7.command('model-check', '', function(_, ctx) h7.complete({model='haiku', prompt='title', max_tokens=10}, function(answer) ctx.notify(answer.error or 'unexpected model response') end) end)").unwrap();
-    let dir = server.folder("codex-missing-claude", "text.jsonl");
+    let dir = server.trusted_folder("codex-missing-claude", "text.jsonl");
     server.restart();
     let mut client = server.client().await;
     let opened = open(&mut client, &dir).await;
@@ -462,7 +462,7 @@ async fn a_plugin_model_call_on_a_codex_thread_asks_claude() {
     let scripts = server.home.join("scripts");
     fs::create_dir_all(&scripts).unwrap();
     fs::write(scripts.join("model-check.luau"), "--! permissions: model\nh7.command('model-check', '', function(_, ctx) h7.complete({model='haiku', prompt='title', max_tokens=10}, function(answer) ctx.notify(answer.text or ('no: ' .. answer.error)) end) end)").unwrap();
-    let dir = server.folder("codex-titled", "text.jsonl");
+    let dir = server.trusted_folder("codex-titled", "text.jsonl");
     fs::write(
         dir.join("fake-claude.control.json"),
         r#"{"complete":"A Codex title"}"#,
@@ -509,7 +509,7 @@ async fn a_plugin_model_call_on_a_codex_thread_asks_claude() {
 #[tokio::test]
 async fn a_thread_on_a_backend_that_cannot_resume_is_not_held_again() {
     let mut server = Server::start();
-    let dir = server.folder("stub", "text.jsonl");
+    let dir = server.trusted_folder("stub", "text.jsonl");
     let config = server.home.join("config.toml");
     let mut text = fs::read_to_string(&config).unwrap();
     text.push_str("[backends.stub]\nkind = 'acp'\ncommand = ['stub-agent']\nenabled = true\n");
@@ -539,7 +539,7 @@ async fn a_thread_on_a_backend_that_cannot_resume_is_not_held_again() {
 #[tokio::test]
 async fn unknown_backend_and_damaged_history_survive_repeated_restarts() {
     let mut server = Server::start();
-    let dir = server.folder("retained", "text.jsonl");
+    let dir = server.trusted_folder("retained", "text.jsonl");
     let metadata = server.home.join("backend-threads.json");
     let records = json!({"epoch":20, "threads":[
         {"id":"s20-1", "backend":"future", "chat_id":"future", "cwd":dir, "newer_field":{"keep":true}},
@@ -581,7 +581,7 @@ fn declaration(caps: &[&str]) -> Value {
 async fn a_disabled_codex_is_forbidden_and_named_not_a_claude_failure() {
     let server = Server::start();
     configure(&server, "codex", true);
-    let dir = server.folder("codex", "text.jsonl");
+    let dir = server.trusted_folder("codex", "text.jsonl");
     let mut old = server.client().await;
     let mut v2 = Client::connect(&server.endpoint).await;
     v2.hello_v7(declaration(&["errors.v2"])).await.unwrap();
@@ -604,7 +604,7 @@ async fn a_disabled_codex_is_forbidden_and_named_not_a_claude_failure() {
 async fn an_edited_codex_approval_is_a_bad_request_and_stays_open() {
     let server = Server::start();
     configure(&server, "codex", true);
-    let dir = server.folder("codex", "text.jsonl");
+    let dir = server.trusted_folder("codex", "text.jsonl");
     let mut client = server.client().await;
     let opened = open(&mut client, &dir).await;
     let id = opened["session"]["session_id"].clone();
@@ -657,7 +657,7 @@ async fn a_missing_codex_program_is_a_named_cli_failure_not_a_missing_session() 
         ),
     )
     .unwrap();
-    let dir = server.folder("codex", "text.jsonl");
+    let dir = server.trusted_folder("codex", "text.jsonl");
     let mut client = server.client().await;
     let opened = open(&mut client, &dir).await;
     let id = opened["session"]["session_id"].clone();
@@ -693,7 +693,7 @@ async fn a_missing_claude_program_stays_an_unprefixed_claude_failure() {
         .replace('\\', "\\\\");
     let rest = before.lines().skip(1).collect::<Vec<_>>().join("\n");
     fs::write(&config, format!("claude = \"{missing}\"\n{rest}\n")).unwrap();
-    let dir = server.folder("claude-missing", "text.jsonl");
+    let dir = server.trusted_folder("claude-missing", "text.jsonl");
     server.restart();
     let mut client = server.client().await;
     let opened = open(&mut client, &dir).await;
@@ -730,7 +730,7 @@ async fn a_closed_codex_thread_is_listed_and_reopens_on_codex_after_a_restart() 
     configure(&server, "codex", true);
     // The title checked is the first message's, not autotitle's.
     without_autotitle(&mut server);
-    let dir = server.folder("codex", "text.jsonl");
+    let dir = server.trusted_folder("codex", "text.jsonl");
     let mut client = server.client().await;
     let opened = open(&mut client, &dir).await;
     let id = opened["session"]["session_id"].clone();
@@ -758,7 +758,7 @@ async fn a_closed_codex_thread_is_listed_and_reopens_on_codex_after_a_restart() 
     assert_eq!(found[0]["title"], "before close");
     assert!(found[0]["updated_at"].as_u64().unwrap() > 0);
     // Another folder's list leaves it out; the list of all has it.
-    let elsewhere = server.folder("elsewhere", "text.jsonl");
+    let elsewhere = server.trusted_folder("elsewhere", "text.jsonl");
     let here = client
         .request(json!({"type":"chats.list", "cwd":elsewhere, "scope":"here"}))
         .await
@@ -828,7 +828,7 @@ async fn a_closed_codex_thread_is_listed_and_reopens_on_codex_after_a_restart() 
 #[tokio::test]
 async fn a_closed_claude_thread_is_not_kept_in_the_closed_index() {
     let mut server = Server::start();
-    let dir = server.folder("claude", "text.jsonl");
+    let dir = server.trusted_folder("claude", "text.jsonl");
     let mut client = server.client().await;
     let opened = open(&mut client, &dir).await;
     let id = opened["session"]["session_id"].clone();
@@ -850,7 +850,7 @@ async fn a_closed_claude_thread_is_not_kept_in_the_closed_index() {
 async fn a_closed_codex_thread_reopens_without_its_lost_snapshot() {
     let mut server = Server::start();
     configure(&server, "codex", true);
-    let dir = server.folder("codex", "text.jsonl");
+    let dir = server.trusted_folder("codex", "text.jsonl");
     let mut client = server.client().await;
     let opened = open(&mut client, &dir).await;
     let id = opened["session"]["session_id"].clone();
@@ -894,7 +894,7 @@ async fn a_closed_codex_thread_reopens_without_its_lost_snapshot() {
 async fn a_codex_thread_closed_unused_is_not_listed() {
     let mut server = Server::start();
     configure(&server, "codex", true);
-    let dir = server.folder("codex", "text.jsonl");
+    let dir = server.trusted_folder("codex", "text.jsonl");
     let mut client = server.client().await;
     let opened = open(&mut client, &dir).await;
     let id = opened["session"]["session_id"].clone();
@@ -942,7 +942,7 @@ async fn a_codex_file_change_offers_a_folder_rule_and_none_for_a_protected_file(
     let mut server = Server::start();
     configure(&server, "codex", true);
     without_autotitle(&mut server);
-    let dir = server.folder("codex", "text.jsonl");
+    let dir = server.trusted_folder("codex", "text.jsonl");
     let mut client = server.client().await;
     let id = open(&mut client, &dir).await["session"]["session_id"].clone();
 
@@ -1082,7 +1082,7 @@ async fn claude_and_codex_threads_survive_a_restart_on_their_own_backends() {
     server.restart();
 
     // Claude's thread: a chat Claude stored for its folder.
-    let claude_dir = server.folder("claude-chat", "resume.jsonl");
+    let claude_dir = server.trusted_folder("claude-chat", "resume.jsonl");
     let project = (server.claude_dir().join("projects")).join(support::project_key(&claude_dir));
     fs::create_dir_all(&project).unwrap();
     let user = json!({"type":"user","message":{"role":"user","content":"earlier question"},
@@ -1094,7 +1094,7 @@ async fn claude_and_codex_threads_survive_a_restart_on_their_own_backends() {
         format!("{user}\n{reply}\n"),
     )
     .unwrap();
-    let codex_dir = server.folder("codex-chat", "text.jsonl");
+    let codex_dir = server.trusted_folder("codex-chat", "text.jsonl");
 
     let mut client = server.client().await;
     let codex = open(&mut client, &codex_dir).await["session"]["session_id"].clone();
@@ -1197,7 +1197,7 @@ async fn claude_and_codex_threads_survive_a_restart_on_their_own_backends() {
 
     // With no default_backend at all, a new thread is Claude's.
     mixed_config(&server, &claude, None);
-    let new_dir = server.folder("new-chat", "text.jsonl");
+    let new_dir = server.trusted_folder("new-chat", "text.jsonl");
     let fresh = open(&mut client, &new_dir).await["session"]["session_id"].clone();
     send(&mut client, &fresh, "ping").await;
     assert!(new_dir.join("fake-claude.log").exists());

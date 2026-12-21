@@ -514,15 +514,35 @@ pub fn write_with_closed(
     let referenced: std::collections::BTreeSet<_> = (other.iter().chain(&written_closed))
         .filter_map(|thread| thread.transcript_file.clone())
         .collect();
-    // Written first: the snapshots it names are never removed before it
-    // is on disk. No file for a home that never closed such a thread.
-    if !written_closed.is_empty() || !missing(&home.join(CLOSED))? {
-        let index = serde_json::json!({"threads":written_closed});
+    // A thread reopened since the last write leaves the closed list only
+    // once the held threads' files name it: a failure in between leaves it
+    // listed in both (a held chat is not listed as closed, see
+    // `Hub::closed_chats`), never in neither.
+    let had_closed = !missing(&home.join(CLOSED))?;
+    let same = |a: &Kept, b: &Kept| a.backend == b.backend && a.chat_id == b.chat_id;
+    let reopened: Vec<Kept> = if had_closed {
+        (read_closed(home).into_iter())
+            .filter(|t| threads.iter().any(|held| same(held, t)))
+            .filter(|t| !written_closed.iter().any(|c| same(c, t)))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let write_closed = |threads: &[Kept]| {
+        let index = serde_json::json!({"threads":threads});
         write_synced(
             home,
             CLOSED,
             &serde_json::to_vec_pretty(&index).map_err(io::Error::other)?,
-        )?;
+        )
+    };
+    // Written first: the snapshots it names are never removed before it
+    // is on disk, and a thread closed now is in it before it leaves the
+    // held threads' files. No file for a home that never closed a thread.
+    if !written_closed.is_empty() || had_closed {
+        let mut first = written_closed.clone();
+        first.extend(reopened.iter().cloned());
+        write_closed(&first)?;
     }
     let legacy = serde_json::json!({"epoch":epoch, "threads":claude});
     let modern = serde_json::json!({"epoch":epoch, "threads":other});
@@ -536,6 +556,10 @@ pub fn write_with_closed(
         FILE,
         &serde_json::to_vec_pretty(&legacy).map_err(io::Error::other)?,
     )?;
+    // The held threads' files name the reopened ones: now they may go.
+    if !reopened.is_empty() {
+        write_closed(&written_closed)?;
+    }
     // Metadata now references the new snapshots. Retire only snapshots
     // named by our content-hash scheme, after both metadata writes succeed.
     if let Ok(entries) = fs::read_dir(home) {
@@ -772,6 +796,46 @@ mod tests {
         write_with_closed(home.path(), 4, &[], &[]).unwrap();
         assert!(!home.path().join(&name).exists());
         assert!(read_closed(home.path()).is_empty());
+    }
+
+    // A reopened thread leaves the closed list only once the held threads'
+    // files name it: a write that fails in between loses it from neither.
+    #[test]
+    fn a_reopened_thread_stays_closed_until_it_is_held_on_disk() {
+        let home = tempfile::tempdir().unwrap();
+        for backend in ["claude", "codex"] {
+            let thread: Kept = serde_json::from_value(serde_json::json!({
+                "id":"s3-1", "chat_id":format!("{backend}-chat"), "cwd":"/work",
+                "backend":backend
+            }))
+            .unwrap();
+            write_with_closed(home.path(), 3, &[], std::slice::from_ref(&thread)).unwrap();
+            // The held threads' file for its backend cannot be replaced.
+            let file = if backend == "claude" {
+                FILE
+            } else {
+                "backend-threads.json"
+            };
+            let path = home.path().join(file);
+            let _ = fs::remove_file(&path);
+            fs::create_dir(&path).unwrap();
+            assert!(write_with_closed(home.path(), 3, std::slice::from_ref(&thread), &[]).is_err());
+            let closed = read_closed(home.path());
+            assert!(
+                closed.iter().any(|t| t.chat_id == thread.chat_id),
+                "{backend}: {closed:?}"
+            );
+            // Once it is written, it leaves the closed list.
+            fs::remove_dir(&path).unwrap();
+            write_with_closed(home.path(), 3, std::slice::from_ref(&thread), &[]).unwrap();
+            assert!(read_closed(home.path()).is_empty(), "{backend}");
+            let held = read(home.path()).unwrap();
+            assert!(
+                held.threads.iter().any(|t| t.chat_id == thread.chat_id),
+                "{backend}"
+            );
+            write(home.path(), 3, &[]).unwrap();
+        }
     }
 
     // No closed thread, no file: a home that never closed one is as before.

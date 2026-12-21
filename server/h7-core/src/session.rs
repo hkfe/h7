@@ -913,10 +913,15 @@ impl Session {
             mode: state.mode_known.then(|| state.status.mode.clone()),
             effort: state.status.effort.clone(),
             context_tokens: state.status.context_tokens,
+            // A folder with no Claude settings of its own is safe for
+            // Claude Code untrusted. Another agent reads its own (AGENTS.md,
+            // .codex, .gemini, MCP servers) that this cannot see: only a
+            // folder the user trusted.
             project_settings: state.trust.as_ref().is_none_or(|(h7_home, claude_dir)| {
                 let cwd = &state.status.cwd;
                 crate::home::trusted(h7_home, cwd)
-                    || !crate::home::brings_claude_config(claude_dir, cwd)
+                    || (self.inner.backend.id() == crate::backends::DEFAULT
+                        && !crate::home::brings_claude_config(claude_dir, cwd))
             }),
             fork: state.fork.is_some(),
             fork_at: state.fork.as_ref().and_then(|(_, at)| at.clone()),

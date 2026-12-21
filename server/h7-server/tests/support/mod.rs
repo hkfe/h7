@@ -85,6 +85,20 @@ impl Server {
         dir
     }
 
+    /// [`Server::folder`], trusted as `/trust` would: an agent other than
+    /// Claude Code starts only in a folder the user trusted.
+    pub fn trusted_folder(&self, name: &str, fixture: &str) -> PathBuf {
+        let dir = self.folder(name, fixture);
+        let path = self.home.join("trusted.json");
+        let mut trusted: Value = (fs::read_to_string(&path).ok())
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_else(|| json!({"version": 1, "folders": []}));
+        let folders = trusted["folders"].as_array_mut().unwrap();
+        folders.push(json!(h7_core::folder_key(&dir)));
+        fs::write(&path, trusted.to_string()).unwrap();
+        dir
+    }
+
     pub async fn client(&self) -> Client {
         let mut client = Client::connect(&self.endpoint).await;
         client.hello().await;

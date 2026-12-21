@@ -148,6 +148,7 @@ fn missing_codex_reports_the_program_and_configuration_key() {
     )
     .unwrap();
     let core = crate::Core::new(temp.path().into(), temp.path().join("claude")).unwrap();
+    core.trust_folder(temp.path()).unwrap();
     let session = core.new_thread(temp.path().into(), None).unwrap();
     let error = session.send("hello").unwrap_err();
     assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
@@ -292,6 +293,58 @@ fn an_explicit_unknown_backend_is_refused_by_name() {
     let new = core.start_thread(temp.path().into(), None).unwrap();
     assert_eq!(new.session.backend_id(), "claude");
     assert!(new.notice.is_some());
+}
+
+#[test]
+fn another_agent_needs_a_trusted_folder_even_without_claude_settings() {
+    let temp = tempfile::tempdir().unwrap();
+    let missing = temp.path().join("missing-codex");
+    std::fs::write(
+        temp.path().join("config.toml"),
+        format!(
+            "default_backend = 'codex'\n[backends.codex]\nenabled = true\nprogram = {:?}\n",
+            missing.to_string_lossy()
+        ),
+    )
+    .unwrap();
+    let core = crate::Core::new(temp.path().into(), temp.path().join("claude")).unwrap();
+    // No .claude settings and no .mcp.json: Claude Code could start here
+    // untrusted, but Codex reads the folder's own config.
+    let session = core.new_thread(temp.path().into(), None).unwrap();
+    let error = session.send("hello").unwrap_err();
+    assert_eq!(
+        error.kind(),
+        std::io::ErrorKind::PermissionDenied,
+        "{error}"
+    );
+    assert!(error.to_string().contains("trust"), "{error}");
+    // Trusted, it goes on to start Codex (missing here).
+    core.trust_folder(temp.path()).unwrap();
+    let session = core.new_thread(temp.path().into(), None).unwrap();
+    let error = session.send("hello").unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::NotFound, "{error}");
+}
+
+#[test]
+fn a_claude_permission_mode_reaches_only_backends_that_offer_it() {
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        temp.path().join("config.toml"),
+        "permission_mode = 'acceptEdits'\n[backends.codex]\nenabled = true\n[backends.custom]\nkind = 'acp'\ncommand = ['test-agent']\nenabled = true\n",
+    )
+    .unwrap();
+    let core = crate::Core::new(temp.path().into(), temp.path().join("claude")).unwrap();
+    let mode = |backend| {
+        let session = core.new_thread(temp.path().into(), Some(backend)).unwrap();
+        session.status().mode
+    };
+    assert_eq!(mode("claude"), "acceptEdits");
+    assert_eq!(mode("codex"), "acceptEdits");
+    // An ACP agent names its own modes: it starts in its default rather
+    // than refuse a Claude one before the first prompt.
+    assert_eq!(mode("custom"), "default");
+    let restored = (core.restore_thread("custom", "saved", temp.path().into())).unwrap();
+    assert_eq!(restored.status().mode, "default");
 }
 
 fn on(fake: &FakeBackend, mode: Option<&str>) -> Session {

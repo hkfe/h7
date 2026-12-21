@@ -215,6 +215,25 @@ impl Drop for TempRoot {
     }
 }
 
+/// Trusts folder `dir` in `home`'s `trusted.json`, keyed as h7-core's
+/// `folder_key` keys it: resolved, without Windows' `\\?\` prefix,
+/// lowercased on Windows.
+pub fn trust(home: &Path, dir: &Path) -> Result<(), String> {
+    let resolved = fs::canonicalize(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let text = resolved.to_string_lossy().into_owned();
+    let text = match text.strip_prefix(r"\\?\UNC\") {
+        Some(rest) => format!(r"\\{rest}"),
+        None => text.strip_prefix(r"\\?\").unwrap_or(&text).to_string(),
+    };
+    let key = if cfg!(windows) {
+        text.to_lowercase()
+    } else {
+        text
+    };
+    let trusted = serde_json::json!({"version": 1, "folders": [key]});
+    fs::write(home.join("trusted.json"), trusted.to_string()).map_err(|e| e.to_string())
+}
+
 /// A running server on a sandbox home.
 pub struct Sandbox {
     pub setup: Setup,
