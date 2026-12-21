@@ -72,7 +72,13 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
             ..
         } => match images(attachments.unwrap_or_default()) {
             Ok(images) => match claude_text(hub, conn, &session_id, text) {
-                Ok(text) => with_session(hub, &session_id, |s| s.send_with(&text, &images)),
+                // A window that never showed the chips does not send them.
+                Ok(text) if conn.has(caps::CHIPS) => {
+                    with_session(hub, &session_id, |s| s.send_with(&text, &images))
+                }
+                Ok(text) => {
+                    with_session(hub, &session_id, |s| s.send_without_chips(&text, &images))
+                }
                 Err(failure) => Err(failure),
             },
             Err(failure) => Err(failure),

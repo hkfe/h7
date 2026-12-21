@@ -627,16 +627,23 @@ impl Session {
 
     /// Sends a user message with images (see [`Session::send`]).
     pub fn send_with(&self, text: &str, images: &[Image]) -> io::Result<()> {
-        self.send_as(text, images, false)
+        self.send_as(text, images, true, false)
+    }
+
+    /// Sends a message that does not take the thread's chips: a plugin's
+    /// text, or one from a window that never showed them. They wait for the
+    /// next message.
+    pub fn send_without_chips(&self, text: &str, images: &[Image]) -> io::Result<()> {
+        self.send_as(text, images, false, false)
     }
 
     /// Sends [`resume::CONTINUE`] for "resume at", unless a message of the
     /// user's got there first: that one then is the resumed run.
     fn send_continue(&self) -> io::Result<()> {
-        self.send_as(resume::CONTINUE, &[], true)
+        self.send_as(resume::CONTINUE, &[], false, true)
     }
 
-    fn send_as(&self, text: &str, images: &[Image], resuming: bool) -> io::Result<()> {
+    fn send_as(&self, text: &str, images: &[Image], chips: bool, resuming: bool) -> io::Result<()> {
         let _transition = self.transition();
         let closed = || io::Error::new(io::ErrorKind::NotConnected, "the session is closed");
         // A sleeping session reads its chat again first.
@@ -690,7 +697,7 @@ impl Session {
         // The chips go with the user's messages, not with H7's "continue",
         // and not with a slash command: before it, the CLI would read the
         // command as a prompt. They wait for the next message.
-        let with_chips = !resuming && !text.starts_with('/');
+        let with_chips = chips && !resuming && !text.starts_with('/');
         // A turn runs: the message waits for it to end. Written now, the
         // CLI would queue it and answer it as a turn of its own after this
         // one's result, which ends `busy` while Claude still works.

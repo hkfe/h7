@@ -1408,7 +1408,8 @@ impl Drive {
 
     fn apply(self, session: &Session) -> Result<()> {
         match self {
-            Drive::Send(text) => session.send(&text),
+            // A plugin's text leaves the user's chips for the user's message.
+            Drive::Send(text) => session.send_without_chips(&text, &[]),
             Drive::Interrupt => session.interrupt(),
             Drive::Model(model) => session.set_model(&model),
             Drive::Mode(mode) => session.set_mode(&mode),

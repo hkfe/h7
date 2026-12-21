@@ -174,3 +174,38 @@ async fn a_window_without_chips_cannot_remove_one() {
         .unwrap_err();
     assert_eq!(refused["code"], "bad_request", "{refused}");
 }
+
+#[tokio::test]
+async fn a_window_without_chips_sends_without_them() {
+    let server = Server::start();
+    plugin(&server);
+    let dir = server.folder("unseen", "text.jsonl");
+    let mut a = window(&server, "0123456789abcdef").await;
+    let opened = a
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].clone();
+    assert_eq!(chips(&mut a).await, Vec::<Value>::new());
+    attach(&mut a, &id, &dir, "").await;
+    let chip = chips(&mut a).await[0]["id"].clone();
+
+    let mut old = server.client().await;
+    old.request(json!({"type":"session.open","session_id":id,"cwd":""}))
+        .await
+        .unwrap();
+    old.request(json!({"type":"session.send","session_id":id,"text":"fix them"}))
+        .await
+        .unwrap();
+    let events = old.events_until("turn_ended").await;
+    let user = (events.iter())
+        .find(|m| m["event"]["kind"] == "user")
+        .unwrap();
+    assert_eq!(user["event"]["text"], "fix them", "{user}");
+    let log = fs::read_to_string(dir.join("fake-claude.log")).unwrap();
+    assert!(!log.contains("error: tail"), "{log}");
+    // The chip waits for a message from a window that showed it.
+    a.request(json!({"type":"session.chip_remove","session_id":id,"chip":chip}))
+        .await
+        .unwrap();
+}

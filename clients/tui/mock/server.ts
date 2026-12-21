@@ -87,7 +87,7 @@ interface Session {
   /** Approvals and questions waiting for a reply. */
   waiting: Map<string, (reply: ClientMessage) => void>
   /** Messages sent during a turn, each run as a turn of its own after it. */
-  queued: string[]
+  queued: { text: string; withChips: boolean }[]
   /** An interrupt that came while an ask was open: as the server, it goes once the last one is answered. */
   held: boolean
   /** The latest status and panel pieces, by kind and key, replayed on attach. */
@@ -380,6 +380,17 @@ export class MockServer {
   }
 
   /** The thread's chips, to each window on it that shows them. */
+  /** As the server does: the message takes the chips, and all but the sticky ones go. */
+  private takeChips(s: Session, text: string, withChips: boolean): string {
+    if (!withChips || s.chips.length === 0) return text
+    const sent = s.chips
+    s.chips = sent.filter((chip) => chip.sticky)
+    this.showChips(s)
+    const full = withContext(sent, text)
+    s.contexts.set(full, sent.map((chip) => `${chip.plugin}: ${chip.title}`))
+    return full
+  }
+
   private showChips(s: Session) {
     for (const c of s.clients) if (c.caps?.includes("chips")) this.write(c, { type: "chips", session_id: s.info.session_id, chips: s.chips })
   }
@@ -524,22 +535,17 @@ export class MockServer {
         if (typeof text !== "string") return this.error(c, m.id, "bad_request", text.error)
         if (this.script.refuseSend?.includes(m.text)) return this.error(c, m.id, "bad_request", "refused")
         this.ok(c, m.id)
-        // As the server does: the chips go with it, and all but sticky ones go.
-        const sent = session!.chips
-        if (sent.length > 0) {
-          session!.chips = sent.filter((chip) => chip.sticky)
-          this.showChips(session!)
-        }
-        const withChips = withContext(sent, text)
-        const context = sent.map((chip) => `${chip.plugin}: ${chip.title}`)
-        if (context.length > 0) session!.contexts.set(withChips, context)
-        // As the server does: a message sent during a turn waits for it to end.
+        // As the server does: the chips go with a message from a window
+        // that shows them, not with a slash command.
+        const withChips = (c.caps?.includes("chips") ?? false) && !text.startsWith("/")
+        // As the server does: a message sent during a turn waits for it to
+        // end, and takes the chips only when it goes.
         if (session!.info.busy) {
-          session!.queued.push(withChips)
+          session!.queued.push({ text, withChips })
           this.emit(session!, { kind: "notice", text: "Queued: this message is sent when the current turn ends.", level: "info" })
           return
         }
-        return this.runTurn(session!, withChips)
+        return this.runTurn(session!, this.takeChips(session!, text, withChips))
       }
       case "session.chip_remove": {
         if (!c.caps?.includes("chips")) return this.error(c, m.id, "bad_request", "session.chip_remove needs the chips capability")
@@ -874,7 +880,7 @@ export class MockServer {
     this.status(s)
     // The next queued message, as the server sends it once a turn ends.
     const next = s.queued.shift()
-    if (next !== undefined) void this.runTurn(s, next)
+    if (next !== undefined) void this.runTurn(s, this.takeChips(s, next.text, next.withChips))
   }
 }
 

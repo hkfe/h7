@@ -38,7 +38,8 @@ const HANDLES: &str = "h7.prompt.handles";
 const WATCHERS: &str = "h7.prompt.watchers";
 
 /// Makes a stand-in signal: `Connect(fn)` and `Once(fn)` return a
-/// connection with `Disconnect`; `_fire(...)` calls them in order.
+/// connection with `Disconnect`; `_fire(...)` calls them in order. One
+/// that fails does not stop the rest: `_fire` returns the errors.
 const SIGNAL: &str = r#"
 return function()
   local fns = {}
@@ -57,10 +58,13 @@ return function()
   function signal.Connect(_, fn) return add(fn, false) end
   function signal.Once(_, fn) return add(fn, true) end
   function signal._fire(...)
+    local errors = {}
     for _, entry in table.clone(fns) do
       if entry.once then entry.c:Disconnect() end
-      entry.fn(...)
+      local ok, err = pcall(entry.fn, ...)
+      if not ok then table.insert(errors, tostring(err)) end
     end
+    return errors
   end
   return signal
 end
@@ -88,9 +92,13 @@ fn registry_table(lua: &Lua, key: &str) -> mlua::Result<Table> {
     Ok(table)
 }
 
-fn fire(signal: &Table) -> mlua::Result<()> {
+/// Fires `signal` with `args`, and logs each handler that failed.
+fn fire(signal: &Table, args: impl mlua::IntoLuaMulti) -> mlua::Result<()> {
     let fire: Function = signal.get("_fire")?;
-    fire.call(())
+    for error in fire.call::<Vec<String>>(args)? {
+        crate::log::write(format!("Prompt: a handler failed: {error}"));
+    }
+    Ok(())
 }
 
 /// The thread a `session` argument names: its id, or a table with `Id`.
@@ -165,14 +173,18 @@ impl PromptService {
             if !chips.iter().any(|chip| chip.id == id) {
                 handles.set(key(id), Value::Nil)?;
             }
-            if !fired.is_empty() {
-                fire(&handle.get(fired)?)?;
+            // One handle that fails does not keep the rest from hearing.
+            if !fired.is_empty()
+                && let Err(e) = handle
+                    .get(fired)
+                    .and_then(|signal: Table| fire(&signal, ()))
+            {
+                crate::log::write(format!("Prompt: {fired} failed: {e}"));
             }
         }
         let watchers = registry_table(lua, WATCHERS)?;
         if let Some(changed) = watchers.get::<Option<Table>>(session_id)? {
-            let fire: Function = changed.get("_fire")?;
-            fire.call::<()>(chip_list(lua, chips)?)?;
+            fire(&changed, chip_list(lua, chips)?)?;
         }
         Ok(())
     }
@@ -414,6 +426,29 @@ mod tests {
             .unwrap();
         assert_eq!(w.out::<u32>("out.sent"), 1);
         assert_eq!(w.out::<u32>("out.pinned"), 2);
+    }
+
+    #[test]
+    fn a_failing_handler_does_not_stop_the_others() {
+        let w = world();
+        w.run(
+            r#"out.sent = 0
+               out.changed = -1
+               a = Prompt:Attach("t1", {Title = "a", Body = "x"})
+               a.Sent:Connect(function() error("boom") end)
+               a.Sent:Connect(function() out.sent += 1 end)
+               b = Prompt:Attach("t1", {Title = "b", Body = "y"})
+               b.Sent:Connect(function() out.sent += 1 end)
+               Prompt:Chips("t1").Changed:Connect(function() error("boom") end)
+               Prompt:Chips("t1").Changed:Connect(function(list) out.changed = #list end)"#,
+        );
+        w.pump();
+        let ids: Vec<u64> = w.session.chips().iter().map(|c| c.id).collect();
+        w.host
+            .heard(&w.lua, "t1", &[], &ChipChange::Sent(ids))
+            .unwrap();
+        assert_eq!(w.out::<u32>("out.sent"), 2);
+        assert_eq!(w.out::<i32>("out.changed"), 0);
     }
 
     #[test]
