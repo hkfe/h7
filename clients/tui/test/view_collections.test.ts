@@ -232,6 +232,21 @@ test("Table: a column with no min is as wide as its widest cell, at most its max
   expect(measure(t({ title: "Loaded state" }, { header: true }))).toBe(5 + 6 + 2 + 12 + 1)
 })
 
+test("Table: a deep row is not cut at the Table's measured width", () => {
+  const tree = n("Table", {
+    columns: [{ key: "name" }],
+    rows: [
+      { id: "h", cells: { name: "Group" }, heading: true },
+      { id: "root", cells: { name: "root" } },
+      { id: "child", cells: { name: "child" }, depth: 1 },
+      { id: "child1", cells: { name: "child1" }, depth: 2 },
+    ],
+  })
+  const w = measure(tree)
+  expect(w).toBe(5 + 6 + 4 + 1)
+  expect(draw(tree, w)).toEqual(["   Group        ", "▌    root       ", "   ├   child    ", "     └   child1 "])
+})
+
 test("Table keys: as a List's", () => {
   expect(press(table(), ["down"]).events).toEqual([{ path: [], event: "select", value: "motion" }])
   expect(viewKey(table(), "enter")?.event).toEqual({ event: "activate", value: "git" })
@@ -346,6 +361,16 @@ test("Tabs keys: tab and shift+tab move between tabs, round", () => {
   expect(events.map((e) => (e as { value: unknown }).value)).toEqual(["browse", "logs", "installed", "logs"])
   expect(after.p.selected).toBe("logs")
   expect(viewKey(tabs(), "down")).toBeUndefined()
+})
+
+test("Keys: a repeated id is dropped, so the selection can move past it", () => {
+  const dup = list(["a", "a", "b"])
+  expect(draw(dup, 6)).toEqual(["▌ a   ", "  b   "])
+  expect(press(dup, ["down"]).events).toEqual([{ path: [], event: "select", value: "b" }])
+  const t = n("Table", { columns: [{ key: "name" }], rows: ["a", "a", "b"].map((id) => ({ id, cells: { name: id } })) })
+  expect(press(t, ["down"]).events).toEqual([{ path: [], event: "select", value: "b" }])
+  const tb = tabs({ tabs: [{ id: "a", title: "A" }, { id: "a", title: "A2" }, { id: "b", title: "B" }], selected: "a" })
+  expect(press(tb, ["tab", "tab"]).events.map((e) => (e as { value: unknown }).value)).toEqual(["b", "a"])
 })
 
 // Keys in a view with several collections

@@ -13,6 +13,9 @@
 //   heading?, dim?}]`; `{node: i}` draws child i in that place.
 // - Tabs: `tabs: [{id, title, badge?}]`; the first child is the content.
 //
+// Ids are unique within a collection: a later entry with an id already
+// seen is dropped.
+//
 // This differs from the Luau sketch (`apis/ui/View.d.luau`) on purpose: a
 // Tree's `Nodes` (each with `Content` and nested `Children`) go on the
 // wire flat, as `items` in order with a depth, the contents as children;
@@ -83,10 +86,16 @@ function itemOf(x: unknown, index: number): Item | undefined {
   return { id: x.id, index, depth: depthOf(x.depth), heading: x.heading === true, dim: x.dim === true }
 }
 
-/** A List's or Tree's items; an entry that is not an object with an id is skipped. */
+/** `list` with each id only once: a later entry with an id already seen is dropped, so a key can always move past it. */
+function unique<T extends { id: string }>(list: T[]): T[] {
+  const seen = new Set<string>()
+  return list.filter((x) => !seen.has(x.id) && seen.add(x.id))
+}
+
+/** A List's or Tree's items; an entry that is not an object with an id, or that repeats one, is skipped. */
 function itemsOf(v: unknown): Item[] {
   if (!Array.isArray(v)) return []
-  return v.flatMap((x, i) => itemOf(x, i) ?? [])
+  return unique(v.flatMap((x, i) => itemOf(x, i) ?? []))
 }
 
 /** The index of the selected item: the one `selected` names, else the first that is not a heading; -1 for none. */
@@ -263,13 +272,17 @@ function cellWidthOf(env: Env): CellWidth {
 function columnsOf(p: Props, rows: TableRow[], cellWidth: CellWidth): Col[] {
   const v = p.columns
   if (!Array.isArray(v)) return []
+  let first = true
   return v.flatMap((x): Col[] => {
     if (!isObj(x) || typeof x.key !== "string") return []
+    // The first column takes each row's indent, so counts it.
+    const k = first ? 0 : 1
+    first = false
     const key = x.key
     const title = str(x.title) === undefined ? undefined : oneRow(x.title as string)
     const cells = (n: unknown) => (num(n) === undefined ? undefined : Math.min(1000, Math.max(0, Math.floor(num(n)!))))
     const most = cells(x.max)
-    const widest = () => Math.max(1, p.header === true && title ? width(title) : 0, ...rows.map((r) => cellWidth(r.cells[key])))
+    const widest = () => Math.max(1, p.header === true && title ? width(title) : 0, ...rows.map((r) => wantOf(r, key, k, cellWidth)))
     const min = cells(x.min) ?? Math.min(1000, most ?? Number.POSITIVE_INFINITY, widest())
     const col: Col = { key, min }
     if (title !== undefined) col.title = title
@@ -299,7 +312,7 @@ interface TableRow extends Item {
 
 function rowsOf(v: unknown): TableRow[] {
   if (!Array.isArray(v)) return []
-  return v.flatMap((x, i): TableRow[] => {
+  const rows = v.flatMap((x, i): TableRow[] => {
     const item = itemOf(x, i)
     if (!item) return []
     const o = x as Obj
@@ -312,7 +325,18 @@ function rowsOf(v: unknown): TableRow[] {
     }
     return [{ ...item, cells, glyph: cellOf(o.glyph), mark: cellOf(o.mark) }]
   })
+  return unique(rows)
 }
+
+/** Whether a row has a glyph column: a heading has none unless it brings a glyph (a plan's todo). */
+const hasGlyph = (row: TableRow) => !row.heading || row.glyph !== undefined
+
+/** The cells a row's first column gives up to its indent, or gains when it has no glyph column. */
+const firstLead = (row: TableRow) => 2 * row.depth + (hasGlyph(row) ? 0 : -2)
+
+/** The columns column `k` (the first, or another) wants for `row`'s cell. */
+const wantOf = (row: TableRow, key: string, k: number, cellWidth: CellWidth) =>
+  Math.max(0, cellWidth(row.cells[key]) + (k === 0 ? firstLead(row) : 0))
 
 /** Between columns. */
 const GAP = 2
@@ -355,15 +379,14 @@ function tableRow(rows: TableRow[], i: number, placed: Placed[], w: number, sele
     env.place(out, lineRow([span(connector, env.mono ? undefined : { fg: "t4" })], width(connector)), x, 0)
     x += width(connector)
   }
-  // A heading has no glyph column unless it brings a glyph (a plan's todo).
-  const glyph = !row.heading || row.glyph !== undefined
+  const glyph = hasGlyph(row)
   if (glyph) {
     env.place(out, drawCell(row.glyph, 1, false, env), x, 0)
     x += 2
   }
   placed.forEach((pc, k) => {
     if (k > 0) x += GAP
-    const lead = k === 0 ? 2 * row.depth + (glyph ? 0 : -2) : 0
+    const lead = k === 0 ? firstLead(row) : 0
     const cw = Math.max(0, pc.width - lead)
     const col = pc.column as Col
     if (x < w) env.place(out, drawCell(row.cells[col.key], Math.min(cw, w - x), col.align === "right", env), x, 0)
@@ -388,8 +411,8 @@ function measureTable(p: Props, env: Env): number {
   const rows = rowsOf(p.rows)
   const cellWidth = cellWidthOf(env)
   const cols = columnsOf(p, rows, cellWidth)
-  const widths = cols.map((col) => {
-    const want = Math.max(p.header === true && col.title ? width(col.title) : 0, ...rows.map((r) => cellWidth(r.cells[col.key])))
+  const widths = cols.map((col, k) => {
+    const want = Math.max(p.header === true && col.title ? width(col.title) : 0, ...rows.map((r) => wantOf(r, col.key, k, cellWidth)))
     const least = col.flex ? 2 * col.min : col.min
     return Math.min(col.max ?? Number.POSITIVE_INFINITY, Math.max(least, want))
   })
@@ -406,11 +429,12 @@ interface Tab {
 
 function tabsOf(v: unknown): Tab[] {
   if (!Array.isArray(v)) return []
-  return v.flatMap((x): Tab[] => {
+  const tabs = v.flatMap((x): Tab[] => {
     if (!isObj(x) || typeof x.id !== "string" || typeof x.title !== "string") return []
     const badge = str(x.badge)
     return [{ id: x.id, title: oneRow(x.title), ...(badge ? { badge: oneRow(badge) } : {}) }]
   })
+  return unique(tabs)
 }
 
 function selectedTab(tabs: Tab[], selected: unknown): number {
