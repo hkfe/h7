@@ -133,7 +133,7 @@ impl NetHost {
         });
         (self.net)
             .submit(
-                &caller.plugin,
+                &caller.id().key(),
                 &caller.plugin,
                 params.hosts.clone(),
                 request,
@@ -228,7 +228,8 @@ impl NetHost {
             }
             HeaderValue::Secret(secret) => secret,
         };
-        if secret.owner != caller.plugin {
+        // A project folder's plugin of the same name is not the owner.
+        if secret.owner != caller.plugin || caller.folder_view() {
             return Err(bad_argument(format!(
                 "header {name}: the secret is the {} plugin's",
                 secret.owner
@@ -266,9 +267,11 @@ fn response(r: net::Response) -> Response {
 fn v2_error(e: H7Error) -> H7Error {
     let code = match e.code.as_str() {
         c if c == Code::BadArgument.as_str() => return e,
+        // PermDenied: a secret on its way to a host it does not list.
         c if c == Code::NetHostDenied.as_str()
             || c == Code::NetSchemeDenied.as_str()
-            || c == Code::NetPrivateAddress.as_str() =>
+            || c == Code::NetPrivateAddress.as_str()
+            || c == Code::PermDenied.as_str() =>
         {
             HOST_DENIED
         }
@@ -443,6 +446,39 @@ mod tests {
     }
 
     #[test]
+    fn a_secret_to_a_host_it_does_not_list_is_host_denied() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(
+            h7_lua::secret::path(home.path()),
+            "[plugins.w]\ntoken = \"s3cret\"\n",
+        )
+        .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (own, other) = (
+            "http://127.0.0.1:1".to_string(),
+            format!("http://127.0.0.1:{port}"),
+        );
+        let token = SecretHandle {
+            owner: "w".into(),
+            key: "token".into(),
+            renamed_from: None,
+            hosts: vec![own.clone()],
+            wrap: Default::default(),
+        };
+        let request = Request {
+            url: format!("{other}/"),
+            headers: vec![("X-Key".into(), HeaderValue::Secret(token))],
+            ..Request::default()
+        };
+        let p = params(&[&own, &other]);
+        let err = send(&host(home.path()), &Caller::new("w"), &p, request).unwrap_err();
+        assert_eq!(err.code, HOST_DENIED, "{err:?}");
+        listener.set_nonblocking(true).unwrap();
+        assert!(listener.accept().is_err(), "it connected");
+    }
+
+    #[test]
     fn a_secret_is_only_its_owners_and_needs_hosts_and_a_value() {
         let home = tempfile::tempdir().unwrap();
         let host = host(home.path());
@@ -493,10 +529,38 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_plugin_has_its_own_rate_limit() {
+        let home = tempfile::tempdir().unwrap();
+        let limits = net::Limits {
+            per_minute: 1,
+            ..net::Limits::default()
+        };
+        let host = NetHost::new(
+            Arc::new(net::Net::with_limits(limits)),
+            SecretsHost::new(home.path()),
+        );
+        let p = params(&["api.example.com"]);
+        let request = || Request {
+            url: "https://api.example.com/".into(),
+            timeout_ms: Some(1.0),
+            ..Request::default()
+        };
+        let folder = Caller {
+            origin: h7_lua::Origin::Folder("/repo".into()),
+            ..Caller::new("w")
+        };
+        let go = |caller: &Caller| host.request(caller, &p, request(), Box::new(|_| {}));
+        go(&Caller::new("w")).unwrap();
+        go(&folder).unwrap();
+        assert_eq!(go(&Caller::new("w")).unwrap_err().code, TOO_MANY);
+    }
+
+    #[test]
     fn server_errors_map_to_the_v2_codes() {
         let cases = [
             (Code::NetPrivateAddress, HOST_DENIED),
             (Code::NetSchemeDenied, HOST_DENIED),
+            (Code::PermDenied, HOST_DENIED),
             (Code::NetTimeout, TIMEOUT),
             (Code::NetTooMany, TOO_MANY),
             (Code::NetDns, FAILED),

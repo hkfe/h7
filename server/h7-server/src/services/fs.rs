@@ -4,7 +4,9 @@
 //! A declared path is absolute or starts with a token:
 //!
 //! - `$workspace`: the folder of any open thread, and below;
-//! - `$data`: the plugin's own folder, `<home>/plugin-data/<name>`;
+//! - `$data`: the plugin's own folder, the one its store uses:
+//!   `<home>/plugin-data/<name>`, and for a builtin or a project folder's
+//!   plugin a folder under `@builtin` or `@folders`;
 //! - `$home`: the user's home folder.
 //!
 //! A path a method is given may start with `$data` or `$home` too. Paths
@@ -120,9 +122,9 @@ impl FsHost {
         }
     }
 
-    /// `$data` of a plugin.
-    pub fn data_dir(&self, plugin: &str) -> PathBuf {
-        self.home.join("plugin-data").join(plugin)
+    /// `$data` of a plugin: where its store keeps its data too.
+    pub fn data_dir(&self, caller: &Caller) -> PathBuf {
+        h7_lua::data_dir(&self.home.join("plugin-data"), &caller.id())
     }
 
     /// `Fs:Read(path)`: a UTF-8 file of at most [`MAX_READ`], else `None`.
@@ -161,7 +163,8 @@ impl FsHost {
         let mut entries: Vec<DirEntry> = read
             .flatten()
             .map(|e| {
-                let meta = std::fs::metadata(e.path()).ok();
+                // Not through a link: what it leads to may be out of scope.
+                let meta = std::fs::symlink_metadata(e.path()).ok();
                 let dir = meta.as_ref().is_some_and(|m| m.is_dir());
                 DirEntry {
                     name: e.file_name().to_string_lossy().into_owned(),
@@ -235,7 +238,7 @@ impl FsHost {
         }
         if access == Access::Write {
             let home = resolve(&self.home)?;
-            let data = resolve(&self.data_dir(&caller.plugin))?;
+            let data = resolve(&self.data_dir(caller))?;
             if under(&target, &home) && !under(&target, &data) {
                 return Err(denied(
                     "in the H7 home, a plugin writes only in its own folder ($data)".into(),
@@ -257,7 +260,7 @@ impl FsHost {
     /// A path a method was given, its token expanded.
     fn expand(&self, caller: &Caller, path: &str) -> Result<PathBuf, H7Error> {
         let full = match token(path) {
-            Some((Token::Data, rest)) => self.data_dir(&caller.plugin).join(rest),
+            Some((Token::Data, rest)) => self.data_dir(caller).join(rest),
             Some((Token::Home, rest)) => self.user_home.join(rest),
             Some((Token::Workspace, _)) => {
                 return Err(bad_argument(format!(
@@ -286,7 +289,7 @@ impl FsHost {
                 .into_iter()
                 .map(|t| t.folder.join(rest))
                 .collect(),
-            Some((Token::Data, rest)) => vec![self.data_dir(&caller.plugin).join(rest)],
+            Some((Token::Data, rest)) => vec![self.data_dir(caller).join(rest)],
             Some((Token::Home, rest)) => vec![self.user_home.join(rest)],
             Some((Token::Unknown, _)) => Vec::new(),
             None => vec![PathBuf::from(entry)],
@@ -302,25 +305,32 @@ fn resolve(path: &Path) -> Result<PathBuf, H7Error> {
         return Err(bad_argument(format!("{} is relative", path.display())));
     }
     let mut out = PathBuf::new();
-    let mut real = true;
+    // The parts at the end of `out` that do not exist. A `..` that takes
+    // back the last of them leaves a real path, so what follows is
+    // resolved again: `nope/../link` goes through the link.
+    let mut missing = 0usize;
     for part in path.components() {
         match part {
             Component::Prefix(_) | Component::RootDir => out.push(part),
             Component::CurDir => {}
             Component::ParentDir => {
                 out.pop();
+                missing = missing.saturating_sub(1);
             }
             Component::Normal(name) => {
                 out.push(name);
-                if real {
+                if missing > 0 {
+                    missing += 1;
+                } else {
                     match std::fs::canonicalize(&out) {
                         Ok(resolved) => out = resolved,
-                        Err(_) => real = false,
+                        Err(_) => missing = 1,
                     }
                 }
             }
         }
     }
+    let real = missing == 0;
     if real {
         // A path of only a root: canonical too, for the same spelling.
         out = std::fs::canonicalize(&out).unwrap_or(out);
@@ -464,22 +474,134 @@ mod tests {
         // Inside after all: fine.
         let inside = "$data/sub/../x.txt";
         assert!(w.host.write(&me(), &p, inside, "x").unwrap().is_ok());
-        assert!(w.host.data_dir("w").join("x.txt").is_file());
+        assert!(w.host.data_dir(&me()).join("x.txt").is_file());
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn a_link_does_not_lead_out() {
+    /// A link to the folder `to` at `at`: a symlink, or on Windows a
+    /// junction when this user may not make symlinks. False when neither
+    /// can be made.
+    fn link_folder(to: &Path, at: &Path) -> bool {
+        #[cfg(unix)]
+        return std::os::unix::fs::symlink(to, at).is_ok();
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            if std::os::windows::fs::symlink_dir(to, at).is_ok() {
+                return true;
+            }
+            // No console window (CREATE_NO_WINDOW).
+            std::process::Command::new("cmd")
+                .args(["/d", "/c", "mklink", "/J"])
+                .arg(at)
+                .arg(to)
+                .creation_flags(0x0800_0000)
+                .output()
+                .is_ok_and(|o| o.status.success())
+        }
+    }
+
+    /// The thread folder's `out` links to the user's home.
+    fn linked_world() -> Option<World> {
         let w = world();
         std::fs::write(w.user.join("secret.txt"), "x").unwrap();
-        std::os::unix::fs::symlink(&w.user, w.work.join("out")).unwrap();
+        std::fs::write(secret::path(&w.h7), "[plugins.w]\ntoken = \"s\"\n").unwrap();
+        link_folder(&w.user, &w.work.join("out")).then_some(w)
+    }
+
+    #[test]
+    fn a_link_does_not_lead_out() {
+        let Some(w) = linked_world() else { return };
         let p = params(&["$workspace"], &["$workspace"]);
-        let via = text(&w.work.join("out").join("secret.txt"));
-        assert_eq!(w.host.read(&me(), &p, &via).unwrap_err().code, SCOPE_DENIED);
-        let new = text(&w.work.join("out").join("new.txt"));
+        for via in [
+            w.work.join("out"),
+            w.work.join("nope").join("..").join("out"),
+            w.work
+                .join("nope")
+                .join("deeper")
+                .join("..")
+                .join("..")
+                .join("out"),
+        ] {
+            let read = text(&via.join("secret.txt"));
+            assert_eq!(
+                w.host.read(&me(), &p, &read).unwrap_err().code,
+                SCOPE_DENIED,
+                "{read}"
+            );
+            let new = text(&via.join("new.txt"));
+            assert_eq!(
+                w.host.write(&me(), &p, &new, "x").unwrap_err().code,
+                SCOPE_DENIED,
+                "{new}"
+            );
+        }
+        assert!(!w.user.join("new.txt").exists());
+    }
+
+    #[test]
+    fn a_link_does_not_reach_the_secrets_or_the_h7_home() {
+        let Some(w) = linked_world() else { return };
+        // Even with the user's home in scope.
+        let p = params(&["$workspace", "$home"], &["$workspace", "$home"]);
+        let via = w.work.join("nope").join("..").join("out").join(".h7");
+        let secrets = text(&via.join("secrets.toml"));
         assert_eq!(
-            w.host.write(&me(), &p, &new, "x").unwrap_err().code,
+            w.host.read(&me(), &p, &secrets).unwrap_err().code,
             SCOPE_DENIED
+        );
+        let code = text(&via.join("plugins").join("x").join("init.luau"));
+        assert_eq!(
+            w.host.write(&me(), &p, &code, "x").unwrap_err().code,
+            SCOPE_DENIED
+        );
+    }
+
+    #[test]
+    fn list_does_not_follow_links() {
+        let Some(w) = linked_world() else { return };
+        let p = params(&["$workspace"], &[]);
+        let entries = w.host.list(&me(), &p, &text(&w.work)).unwrap().unwrap();
+        let out = entries.iter().find(|e| e.name == "out").unwrap();
+        assert!(!out.dir, "{out:?}");
+    }
+
+    #[test]
+    fn a_folder_plugin_has_its_own_data() {
+        let w = world();
+        let p = params(&["$data"], &["$data"]);
+        let folder = Caller {
+            origin: h7_lua::Origin::Folder(w.work.clone()),
+            ..me()
+        };
+        assert!(
+            w.host
+                .write(&me(), &p, "$data/x.txt", "home")
+                .unwrap()
+                .is_ok()
+        );
+        assert_ne!(w.host.data_dir(&folder), w.host.data_dir(&me()));
+        assert!(
+            w.host
+                .data_dir(&folder)
+                .starts_with(w.h7.join("plugin-data").join("@folders"))
+        );
+        assert_eq!(w.host.read(&folder, &p, "$data/x.txt").unwrap(), None);
+        // The home plugin's folder is not its own.
+        let theirs = text(&w.host.data_dir(&me()).join("x.txt"));
+        let home = params(&["$home"], &["$home"]);
+        assert_eq!(
+            w.host.write(&folder, &home, &theirs, "x").unwrap_err().code,
+            SCOPE_DENIED
+        );
+        assert!(
+            w.host
+                .write(&folder, &p, "$data/x.txt", "own")
+                .unwrap()
+                .is_ok()
+        );
+        assert_eq!(
+            w.host.read(&me(), &p, "$data/x.txt").unwrap().as_deref(),
+            Some("home")
         );
     }
 
@@ -540,7 +662,7 @@ mod tests {
                 .unwrap()
                 .is_ok()
         );
-        let file = w.host.data_dir("w").join("a").join("b.json");
+        let file = w.host.data_dir(&me()).join("a").join("b.json");
         assert_eq!(std::fs::read_to_string(file).unwrap(), "{}");
     }
 
@@ -548,7 +670,7 @@ mod tests {
     fn a_failed_write_is_a_value_not_a_throw() {
         let w = world();
         let p = params(&[], &["$data"]);
-        std::fs::create_dir_all(w.host.data_dir("w").join("dir")).unwrap();
+        std::fs::create_dir_all(w.host.data_dir(&me()).join("dir")).unwrap();
         let failed = w
             .host
             .write(&me(), &p, "$data/dir", "x")

@@ -6,6 +6,11 @@
 //! New in v2: a run in a thread's folder (or below it) gets that thread's
 //! environment, the PATH and toolchain of the shell that opened it, and
 //! finds its program on that PATH.
+//!
+//! A declared program is trusted with what it can do. Exec refuses the
+//! loader's variables (`LD_PRELOAD`, `DYLD_INSERT_LIBRARIES`, ...), but a
+//! program's own arguments and variables can still make it run other code,
+//! for example git's `-c core.sshCommand=...` or `GIT_CONFIG_*`.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -127,6 +132,11 @@ impl ExecHost {
             if name.is_empty() || name.contains(['=', '\0']) || value.contains('\0') {
                 return Err(bad_argument(format!("Env {name:?} is not a variable")));
             }
+            if loader(name) {
+                return Err(bad_argument(format!(
+                    "Env {name}: a plugin may not set the loader's variables"
+                )));
+            }
         }
         let timeout = time_limit(spec.timeout_ms, DEFAULT_TIMEOUT, MAX_TIMEOUT)?;
         let base = self.default_cwd(caller);
@@ -134,6 +144,9 @@ impl ExecHost {
             Some(dir) => base.join(dir),
             None => base,
         };
+        if !cwd.is_dir() {
+            return Err(bad_argument(format!("Cwd {} is no folder", cwd.display())));
+        }
         let thread = self.thread_of(&cwd);
         let Some(program) = run::find(&spec.program, self.path_for(thread.as_ref())) else {
             return Err(error(
@@ -194,6 +207,13 @@ fn is_path(name: &str) -> bool {
     } else {
         name == "PATH"
     }
+}
+
+/// A variable that makes the loader put other code into a program:
+/// `LD_PRELOAD`, `LD_LIBRARY_PATH`, `DYLD_INSERT_LIBRARIES` and the rest.
+fn loader(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    upper.starts_with("LD_") || upper.starts_with("DYLD_")
 }
 
 /// A folder with its links resolved, or as given if it does not exist.
@@ -350,6 +370,9 @@ mod tests {
         for env in [
             ("".to_string(), "x".to_string()),
             ("A=B".into(), "x".into()),
+            ("LD_PRELOAD".into(), "/tmp/x.so".into()),
+            ("LD_LIBRARY_PATH".into(), "/tmp".into()),
+            ("DYLD_INSERT_LIBRARIES".into(), "/tmp/x.dylib".into()),
         ] {
             let spec = RunSpec {
                 env: vec![env],
@@ -367,15 +390,18 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_folder_or_a_timeout_has_its_code() {
+    fn a_missing_folder_is_a_wrong_argument_and_a_timeout_has_its_code() {
         let home = tempfile::tempdir().unwrap();
         let host = host(home.path(), Vec::new());
-        let spec = RunSpec {
-            cwd: Some("nowhere".into()),
-            ..probe()
-        };
-        let err = host.run(&Caller::new("w"), &git(), spec).unwrap_err();
-        assert_eq!(err.code, NOT_FOUND);
+        std::fs::write(home.path().join("file"), "").unwrap();
+        for cwd in ["nowhere", "file"] {
+            let spec = RunSpec {
+                cwd: Some(cwd.into()),
+                ..probe()
+            };
+            let err = host.run(&Caller::new("w"), &git(), spec).unwrap_err();
+            assert_eq!(err.code, BAD_ARGUMENT, "{cwd}");
+        }
         let err = failure(Failure::TimedOut("git took longer".into()));
         assert_eq!(err.code, TIMEOUT);
     }

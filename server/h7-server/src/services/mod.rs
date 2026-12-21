@@ -25,6 +25,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use h7_lua::error::H7Error;
+use h7_lua::{Origin, PluginId};
 
 /// A method needs a scope or parameter the manifest did not declare.
 pub const SCOPE_DENIED: &str = "h7/scope_denied";
@@ -36,22 +37,37 @@ pub const TOO_MANY: &str = "h7/too_many";
 pub const UNAVAILABLE: &str = "h7/unavailable";
 
 /// The plugin calling a method.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Caller {
     /// Its name: `discord`.
     pub plugin: String,
+    /// Where it comes from. Two plugins of one name from different places
+    /// share no data folder and no rate limit.
+    pub origin: Origin,
     /// The folder of the thread the call is for, if any.
     pub thread: Option<PathBuf>,
-    /// A project folder's plugin: it gets no secrets.
-    pub folder_view: bool,
 }
 
 impl Caller {
+    /// One of the user's plugins.
     pub fn new(plugin: impl Into<String>) -> Caller {
         Caller {
             plugin: plugin.into(),
-            ..Caller::default()
+            origin: Origin::Home,
+            thread: None,
         }
+    }
+
+    pub fn id(&self) -> PluginId {
+        PluginId {
+            name: self.plugin.clone(),
+            origin: self.origin.clone(),
+        }
+    }
+
+    /// A project folder's plugin: it gets no secrets.
+    pub fn folder_view(&self) -> bool {
+        matches!(self.origin, Origin::Folder(_))
     }
 }
 

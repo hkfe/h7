@@ -92,7 +92,7 @@ impl SecretsHost {
                 caller.plugin
             )));
         };
-        if caller.folder_view {
+        if caller.folder_view() {
             return Ok(None);
         }
         let hosts = (setting.hosts.iter())
@@ -202,7 +202,7 @@ mod tests {
         let home = home_with("[plugins.w]\ntoken = \"s3cret\"\n");
         let host = SecretsHost::new(home.path());
         let caller = Caller {
-            folder_view: true,
+            origin: h7_lua::Origin::Folder("/repo".into()),
             ..Caller::new("w")
         };
         assert_eq!(host.get(&caller, &[token()], "token").unwrap(), None);
