@@ -378,7 +378,11 @@ fn dropping_the_vm_drops_its_connections() {
 
 #[test]
 fn a_vm_killed_by_out_of_memory_drops_its_connections() {
-    let mut vm = vm();
+    // Filling the heap can take longer than 100 ms on a slow runner.
+    let mut budgets = Budgets::scaled(100);
+    budgets.heap = 16 << 20;
+    budgets.event = Duration::from_secs(5);
+    let mut vm = Vm::new("p", VmConfig::new(budgets)).unwrap();
     hosted(&mut vm);
     exec(&mut vm, r#"signal("A"):Connect(function() end)"#).unwrap();
     let held: Signal = vm.run(Entry::Call, |lua| Signal::named(lua, "A")).unwrap();
