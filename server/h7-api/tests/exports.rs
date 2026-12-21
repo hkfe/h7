@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use h7_api::rt::exports::COPY_DEPTH;
+use h7_api::rt::exports::{COPY_BYTES, COPY_DEPTH};
 use h7_api::rt::{Budgets, Entry, Exports, Fault, MAX_NESTING, Pool, Signal, VmConfig, VmHandle};
 use mlua::MultiValue;
 use semver::{Version, VersionReq};
@@ -40,7 +40,17 @@ impl World {
     /// A plugin with the globals `Plugins` (Export and Get), `signal(name)`
     /// and `later(name, ...)`, which fires the signal `name`.
     fn plugin(&mut self, name: &str, version: Option<&str>, needs: &[(&str, &str)]) -> VmHandle {
-        let mut budgets = Budgets::scaled(500);
+        self.plugin_with(name, version, needs, Budgets::scaled(500))
+    }
+
+    /// [`World::plugin`] with its own budgets (the heap is 16 MiB).
+    fn plugin_with(
+        &mut self,
+        name: &str,
+        version: Option<&str>,
+        needs: &[(&str, &str)],
+        mut budgets: Budgets,
+    ) -> VmHandle {
         budgets.heap = 16 << 20;
         let vm = self.pool.spawn(name, VmConfig::new(budgets)).unwrap();
         let (exports, me) = (Arc::clone(&self.exports), vm.clone());
@@ -113,6 +123,7 @@ fn pair(world: &mut World) -> (VmHandle, VmHandle) {
             Spin = function() while true do end end,
             Hold = function() held = h7.Root:Inner() held:Value(0).Changed:Wait() end,
             Drop = function() held:Destroy() end,
+            Big = function(n) return string.rep("x", n) end,
         })
         "#,
     )
@@ -241,6 +252,18 @@ fn arguments_that_are_not_json_data_are_refused() {
         ("{ 1, nil, 3 }".to_string(), "a list with holes"),
         ("{ 1, x = 2 }".to_string(), "both list items and named keys"),
         ("many(65536)".to_string(), "too many to copy"),
+        (
+            format!(r#"string.rep("x", {})"#, COPY_BYTES + 1),
+            "too much to copy",
+        ),
+        (
+            format!(r#"{{ string.rep("x", {}), "yz" }}"#, COPY_BYTES - 1),
+            "too much to copy",
+        ),
+        (
+            format!(r#"{{ [string.rep("k", {})] = "v" }}"#, COPY_BYTES),
+            "too much to copy",
+        ),
     ];
     for (arg, why) in &refused {
         let (ok, err) = eval::<(bool, String)>(&c, &format!("return sent({arg})"));
@@ -251,7 +274,11 @@ fn arguments_that_are_not_json_data_are_refused() {
     }
     assert_eq!(eval::<i64>(&p, "return calls"), 0);
     // Right at the limits, it is sent.
-    for arg in [format!("nest({COPY_DEPTH})"), "many(65535)".to_string()] {
+    for arg in [
+        format!("nest({COPY_DEPTH})"),
+        "many(65535)".to_string(),
+        format!(r#"string.rep("x", {COPY_BYTES})"#),
+    ] {
         let (ok, err) = eval::<(bool, String)>(&c, &format!("return sent({arg})"));
         assert!(ok, "{arg}: {err}");
     }
@@ -278,6 +305,12 @@ fn an_error_in_the_provider_fails_the_future() {
     let mut world = World::new();
     let (p, c) = pair(&mut world);
     exec(&c, "p.Boom():Then(function(v, err) failed = err end)").unwrap();
+    // It counts against the provider, as an error after a wait does.
+    let faults = p.deliver().recv_timeout(WAIT).unwrap();
+    assert!(
+        matches!(faults.as_slice(), [Fault::Error(e)] if e.contains("it broke")),
+        "{faults:?}"
+    );
     world.settle(&c, "return failed ~= nil");
     assert_eq!(text(&c, "return failed.code"), "h7/call_failed");
     assert!(text(&c, "return failed.message").contains("it broke"));
@@ -300,6 +333,80 @@ fn a_call_has_the_call_budget() {
     assert_eq!(text(&c, "return failed.code"), "h7/call_failed");
     assert!(text(&c, "return failed.message").contains("took longer"));
     assert!(p.alive().recv_timeout(WAIT).unwrap());
+}
+
+#[test]
+fn a_result_with_too_much_text_fails_the_call() {
+    let mut world = World::new();
+    let (p, c) = pair(&mut world);
+    let n = COPY_BYTES + 1;
+    exec(
+        &c,
+        &format!("p.Big({n}):Then(function(v, err) big = err end)"),
+    )
+    .unwrap();
+    world.settle(&c, "return big ~= nil");
+    assert_eq!(text(&c, "return big.code"), "h7/call_failed");
+    assert!(text(&c, "return big.message").contains("too much to copy"));
+    assert!(p.alive().recv_timeout(WAIT).unwrap());
+}
+
+#[test]
+fn an_error_after_a_wait_counts_as_one_before_it() {
+    let mut world = World::new();
+    let p = world.plugin("p", Some("1.0.0"), &[]);
+    exec(
+        &p,
+        r#"
+        Plugins:Export({
+            Now = function() error("now") end,
+            Later = function() signal("Go"):Wait() error("later") end,
+        })
+        "#,
+    )
+    .unwrap();
+    let c = world.plugin("c", None, &[("p", "^1")]);
+    exec(&c, r#"p = Plugins:Get("p") p.Now() p.Later()"#).unwrap();
+    exec(&p, r#"later("Go")"#).unwrap();
+    let faults = p.deliver().recv_timeout(WAIT).unwrap();
+    let errors: Vec<bool> = (faults.iter())
+        .map(|fault| matches!(fault, Fault::Error(_)))
+        .collect();
+    assert_eq!(errors, [true, true], "{faults:?}");
+}
+
+#[test]
+fn a_call_keeps_the_call_budget_after_it_waits() {
+    let mut world = World::new();
+    // 200 ms of work: past the event budget, inside the call budget.
+    let mut budgets = Budgets::scaled(5000);
+    budgets.event = Duration::from_millis(50);
+    let p = world.plugin_with("p", Some("1.0.0"), &[], budgets);
+    exec(
+        &p,
+        r#"
+        Plugins:Export({
+            Work = function()
+                signal("Go"):Wait()
+                local start = os.clock()
+                while os.clock() - start < 0.2 do end
+                return "worked"
+            end,
+        })
+        "#,
+    )
+    .unwrap();
+    let c = world.plugin("c", None, &[("p", "^1")]);
+    exec(
+        &c,
+        r#"p = Plugins:Get("p") p.Work():Then(function(v, err) got, failed = v, err end)"#,
+    )
+    .unwrap();
+    exec(&p, r#"later("Go")"#).unwrap();
+    let faults = p.deliver().recv_timeout(WAIT).unwrap();
+    assert!(faults.is_empty(), "{faults:?}");
+    world.settle(&c, "return got ~= nil or failed ~= nil");
+    assert_eq!(text(&c, "return tostring(got)"), "worked");
 }
 
 #[test]
@@ -357,37 +464,46 @@ fn cancel_makes_await_give_cancelled() {
 
 #[test]
 fn calls_that_nest_too_deep_fail_with_export_cycle() {
-    let mut world = World::new();
-    let ping = |other: &str| {
-        format!(
+    // The second time, each call is made from a coroutine of the task.
+    for wrapped in [false, true] {
+        let mut world = World::new();
+        let ping = |other: &str| {
+            let call = format!(r#"function() return Plugins:Get("{other}").Ping(n + 1) end"#);
+            let future = if wrapped {
+                format!("coroutine.wrap({call})()")
+            } else {
+                format!("({call})()")
+            };
+            format!(
+                r#"
+                Plugins:Export({{
+                    Ping = function(n)
+                        local v, err = {future}:Await()
+                        if err then return {{ at = n, code = err.code }} end
+                        return v
+                    end,
+                }})
+                "#
+            )
+        };
+        let a = world.plugin("a", Some("1.0.0"), &[("b", "^1")]);
+        let b = world.plugin("b", Some("1.0.0"), &[("a", "^1")]);
+        exec(&a, &ping("b")).unwrap();
+        exec(&b, &ping("a")).unwrap();
+        exec(
+            &a,
             r#"
-            Plugins:Export({{
-                Ping = function(n)
-                    local v, err = Plugins:Get("{other}").Ping(n + 1):Await()
-                    if err then return {{ at = n, code = err.code }} end
-                    return v
-                end,
-            }})
-            "#
+            signal("Go"):Connect(function() result = Plugins:Get("b").Ping(1):Await() end)
+            later("Go")
+            "#,
         )
-    };
-    let a = world.plugin("a", Some("1.0.0"), &[("b", "^1")]);
-    let b = world.plugin("b", Some("1.0.0"), &[("a", "^1")]);
-    exec(&a, &ping("b")).unwrap();
-    exec(&b, &ping("a")).unwrap();
-    exec(
-        &a,
-        r#"
-        signal("Go"):Connect(function() result = Plugins:Get("b").Ping(1):Await() end)
-        later("Go")
-        "#,
-    )
-    .unwrap();
-    world.settle(&a, "return result ~= nil");
-    assert_eq!(text(&a, "return result.code"), "h7/export_cycle");
-    // Call k is Ping(k); the call at depth MAX_NESTING fails, inside the
-    // one before it.
-    assert_eq!(eval::<usize>(&a, "return result.at"), MAX_NESTING - 1);
+        .unwrap();
+        world.settle(&a, "return result ~= nil");
+        assert_eq!(text(&a, "return result.code"), "h7/export_cycle");
+        // Call k is Ping(k); the call at depth MAX_NESTING fails, inside
+        // the one before it.
+        assert_eq!(eval::<usize>(&a, "return result.at"), MAX_NESTING - 1);
+    }
 }
 
 #[test]

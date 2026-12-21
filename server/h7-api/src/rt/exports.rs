@@ -6,9 +6,9 @@
 //! range and hands back a read-only table:
 //!
 //! - An exported function becomes a function that returns a [`Future`].
-//!   The call runs in the provider's VM, as a task whose first slice has
-//!   the call budget; if it waits, later slices run when the provider's
-//!   VM delivers. The reply goes back to the consumer's VM, and its
+//!   The call runs in the provider's VM, as a task whose every slice has
+//!   the call budget: the first runs at once; if it waits, later slices
+//!   run when the provider's VM delivers. The reply goes back to the consumer's VM, and its
 //!   Future settles there (`Then` handlers and waiting tasks run when
 //!   that VM delivers).
 //! - An exported ReadValue is mirrored: the provider's value is copied
@@ -18,9 +18,10 @@
 //! - Anything else exported is plain data, copied once.
 //!
 //! Arguments and results are deep copies of JSON data. Functions, live
-//! values, tables that hold themselves and tables that nest past
-//! [`COPY_DEPTH`] are refused. Calls a provider makes while serving a
-//! call count as nested: the call at depth [`MAX_NESTING`] fails with
+//! values, tables that hold themselves, tables that nest past
+//! [`COPY_DEPTH`] and copies past [`COPY_BYTES`] of text are refused, in
+//! the VM that sends them. Calls a provider makes while serving a call,
+//! from any coroutine of the call's task, count as nested: the call at depth [`MAX_NESTING`] fails with
 //! `h7/export_cycle`, which stops a cycle of awaits between plugins.
 //!
 //! The registry, [`Exports`], is shared by every worker. Each VM that
@@ -41,7 +42,7 @@ use semver::{Version, VersionReq};
 use super::budget::Entry;
 use super::reactive::{self, CoreValue, ReadValue};
 use super::signal::{self, OnError, Signal};
-use super::vm::{Fault, Vm};
+use super::vm::Vm;
 use super::worker::VmHandle;
 use crate::error::{
     CALL_FAILED, CANCELLED, DEP_MISSING, DEP_VERSION, EXPORT_CYCLE, bad_argument, thrown,
@@ -57,6 +58,10 @@ pub const COPY_DEPTH: usize = 32;
 /// How many values one copy may hold. The copy runs in Rust, where the
 /// budget cannot stop it.
 const COPY_ITEMS: usize = 65_536;
+
+/// How many bytes of strings (keys and values) one copy may hold, so a
+/// copy cannot fill the heap of the VM that receives it.
+pub const COPY_BYTES: usize = 1 << 20;
 
 /// Await, the handler `Then` connects, and the runner of a call's task.
 /// The runner has no `pcall`, which a task cannot wait inside: a failing
@@ -391,10 +396,14 @@ fn call(lua: &Lua, provider: &str, function: &str, args: MultiValue) -> mlua::Re
             copy_of(arg).map_err(|err| bad_argument(format!("argument {}: {err}", index + 1)))?;
         copied.push(arg);
     }
-    let here = lua.current_thread();
-    let mut chain: Vec<String> = (link.chains.raw_get::<Option<UserDataRef<Chain>>>(here)?)
-        .map(|chain| chain.0.to_vec())
-        .unwrap_or_default();
+    // By the running task, not the running coroutine: a coroutine the
+    // call's task made, which can hand its Future back, is the same call.
+    let mut chain: Vec<String> = match signal::current(lua) {
+        Some(task) => (link.chains.raw_get::<Option<UserDataRef<Chain>>>(task)?)
+            .map(|chain| chain.0.to_vec())
+            .unwrap_or_default(),
+        None => Vec::new(),
+    };
     chain.push(link.name.clone());
     let id = link.next.get() + 1;
     link.next.set(id);
@@ -472,14 +481,8 @@ fn serve(
             format!("{provider}.{function}: {fault}"),
         )));
     }
-    // An overrun or a dead VM counts against the provider, as in a later
-    // slice. A plain error is the caller's to handle.
-    if matches!(
-        fault,
-        Fault::Timeout { .. } | Fault::OutOfMemory | Fault::Panic(_)
-    ) {
-        vm.keep(fault);
-    }
+    // It counts against the provider, as a fault in a later slice does.
+    vm.keep(fault);
 }
 
 fn start(
@@ -521,7 +524,7 @@ fn start(
     for arg in &args {
         call.push(reactive::from_json(lua, arg)?);
     }
-    signal::start(lua, task, MultiValue::from_vec(call), on_error)
+    signal::start(lua, task, MultiValue::from_vec(call), Entry::Call, on_error)
 }
 
 /// The plugins a call task was called through, kept under its thread.
@@ -681,17 +684,35 @@ impl UserData for Future {
 
 /// A deep copy of `value` as JSON data, or why it cannot be copied.
 fn copy_of(value: &Value) -> Result<serde_json::Value, String> {
-    let mut items = 0;
-    copy(value, &mut Vec::new(), &mut items)
+    copy(value, &mut Vec::new(), &mut Size::default())
+}
+
+/// What a copy holds so far.
+#[derive(Default)]
+struct Size {
+    items: usize,
+    bytes: usize,
+}
+
+impl Size {
+    fn text(&mut self, text: &str) -> Result<(), String> {
+        self.bytes += text.len();
+        if self.bytes > COPY_BYTES {
+            return Err(format!(
+                "more than {COPY_BYTES} bytes of text, too much to copy"
+            ));
+        }
+        Ok(())
+    }
 }
 
 fn copy(
     value: &Value,
     path: &mut Vec<usize>,
-    items: &mut usize,
+    size: &mut Size,
 ) -> Result<serde_json::Value, String> {
-    *items += 1;
-    if *items > COPY_ITEMS {
+    size.items += 1;
+    if size.items > COPY_ITEMS {
         return Err(format!("more than {COPY_ITEMS} values, too many to copy"));
     }
     Ok(match value {
@@ -702,7 +723,10 @@ fn copy(
             .map(serde_json::Value::Number)
             .ok_or("a number that is not finite")?,
         Value::String(text) => match text.to_str() {
-            Ok(text) => serde_json::Value::String(text.to_string()),
+            Ok(text) => {
+                size.text(&text)?;
+                serde_json::Value::String(text.to_string())
+            }
             Err(_) => return Err("a string that is not UTF-8".into()),
         },
         Value::Table(table) => {
@@ -714,7 +738,7 @@ fn copy(
                 return Err(format!("tables nested more than {COPY_DEPTH} deep"));
             }
             path.push(here);
-            let out = copy_table(table, path, items);
+            let out = copy_table(table, path, size);
             path.pop();
             out?
         }
@@ -731,7 +755,7 @@ fn copy(
 fn copy_table(
     table: &Table,
     path: &mut Vec<usize>,
-    items: &mut usize,
+    size: &mut Size,
 ) -> Result<serde_json::Value, String> {
     let mut named = serde_json::Map::new();
     let mut listed: Vec<(usize, serde_json::Value)> = Vec::new();
@@ -746,13 +770,14 @@ fn copy_table(
                 let Ok(text) = text.to_str() else {
                     return Err("a key that is not UTF-8".into());
                 };
-                named.insert(text.to_string(), copy(&value, path, items)?);
+                size.text(&text)?;
+                named.insert(text.to_string(), copy(&value, path, size)?);
                 continue;
             }
             _ => None,
         };
         match index {
-            Some(index) if index >= 1 => listed.push((index, copy(&value, path, items)?)),
+            Some(index) if index >= 1 => listed.push((index, copy(&value, path, size)?)),
             _ => return Err(format!("a {} key, which cannot be copied", key.type_name())),
         }
     }

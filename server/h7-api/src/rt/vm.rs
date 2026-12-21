@@ -328,7 +328,8 @@ impl Vm {
     }
 
     /// Runs the signal handlers and waiting tasks that firings queued,
-    /// each slice as its own event entry. It stops after
+    /// each slice as its own entry: an event, or a call for a slice of a
+    /// call's task. It stops after
     /// [`MAX_DELIVERIES`] slices, or once [`DELIVER_BUDGETS`] event
     /// budgets have passed, so a handler that keeps firing its own signal
     /// cannot hold the worker; the rest stay queued. The faults of
@@ -341,7 +342,8 @@ impl Vm {
             if !self.alive() || Instant::now() >= deadline {
                 break;
             }
-            match self.run(Entry::Event, signal::step) {
+            let entry = self.lua.as_ref().map_or(Entry::Event, signal::next_entry);
+            match self.run(entry, signal::step) {
                 Ok(true) => {}
                 Ok(false) => break,
                 Err(fault) => faults.push(fault),

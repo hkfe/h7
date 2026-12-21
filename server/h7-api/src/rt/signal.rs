@@ -4,8 +4,9 @@
 //! Delivery is deferred. Firing only queues: each connected handler
 //! becomes a task, and each task waiting on the signal is set to resume.
 //! [`Vm::deliver`](super::Vm::deliver) runs what is queued, every task
-//! slice as its own entry under the event budget, after the code that
-//! fired has returned.
+//! slice as its own entry, after the code that fired has returned. A
+//! slice runs under the event budget, unless its task was begun by
+//! [`start`] under another entry (a call's task keeps the call budget).
 //!
 //! A task is a Luau thread. It yields only by waiting (`:Wait()`), which
 //! parks it on the signal until the next firing; any other yield is an
@@ -28,6 +29,7 @@ use mlua::{
     UserDataFields, UserDataMethods, UserDataRef, Value,
 };
 
+use super::budget::Entry;
 use crate::error::{NOT_ASYNC, thrown};
 use mlua::thread::ThreadStatus;
 
@@ -106,9 +108,13 @@ enum Delivery {
 /// What [`start`] runs when a slice of its task fails.
 pub(crate) type OnError = Box<dyn FnOnce(&mlua::Error)>;
 
-/// A started task's [`OnError`], kept under the task in a weak-keyed
-/// table: a task that is dropped while it waits takes it along, unrun.
-struct Hook(RefCell<Option<OnError>>);
+/// A started task's [`OnError`] and the entry its slices run as, kept
+/// under the task in a weak-keyed table: a task that is dropped while it
+/// waits takes it along, unrun.
+struct Hook {
+    on_error: RefCell<Option<OnError>>,
+    entry: Entry,
+}
 
 impl UserData for Hook {}
 
@@ -151,7 +157,7 @@ impl Scheduler {
         let hook = self.on_error.raw_get::<Option<AnyUserData>>(task).ok()??;
         let _ = self.on_error.raw_set(task, Value::Nil);
         let hook = hook.borrow::<Hook>().ok()?;
-        hook.0.borrow_mut().take()
+        hook.on_error.borrow_mut().take()
     }
 
     /// A task dropped from `park` while parked: it is no longer parked,
@@ -424,9 +430,33 @@ pub(crate) fn pending(lua: &Lua) -> usize {
     scheduler(lua).map_or(0, |s| s.queue.borrow().len())
 }
 
+/// The task whose slice runs now, if any. Code in a coroutine the task
+/// made runs inside that slice, so it gets the task too.
+pub(crate) fn current(lua: &Lua) -> Option<Thread> {
+    scheduler(lua).ok()?.current.borrow().clone()
+}
+
+/// The entry the next queued slice runs as: the one its task was begun
+/// under by [`start`], or an event.
+pub(crate) fn next_entry(lua: &Lua) -> Entry {
+    let Ok(scheduler) = scheduler(lua) else {
+        return Entry::Event;
+    };
+    let queue = scheduler.queue.borrow();
+    let Some(Delivery::Resume(task, ..)) = queue.front() else {
+        return Entry::Event;
+    };
+    (scheduler
+        .on_error
+        .raw_get::<Option<UserDataRef<Hook>>>(task))
+    .ok()
+    .flatten()
+    .map_or(Entry::Event, |hook| hook.entry)
+}
+
 /// Runs the next queued task slice; false when nothing was queued. The
 /// caller sets the budget: [`Vm::deliver`](super::Vm::deliver) runs each
-/// slice as an event entry.
+/// slice as the entry [`next_entry`] gives.
 pub(crate) fn step(lua: &Lua) -> mlua::Result<bool> {
     let scheduler = scheduler(lua)?;
     let Some(delivery) = scheduler.queue.borrow_mut().pop_front() else {
@@ -462,9 +492,9 @@ pub(crate) fn step(lua: &Lua) -> mlua::Result<bool> {
 }
 
 /// Starts `task` as a new task and runs its first slice now, inside the
-/// caller's entry; if it waits, a later firing resumes it as any task.
-/// For a call from another VM, whose first slice runs under the call
-/// budget.
+/// caller's entry; if it waits, a later firing resumes it, and that slice
+/// runs as `entry` too. For a call from another VM, whose every slice
+/// runs under the call budget.
 /// `on_error` runs if a slice of the task fails, or if the task is
 /// dropped while it waits (its signal is closed or gone); it is dropped
 /// unrun when the task returns, or when the VM unloads with the task
@@ -473,13 +503,17 @@ pub(crate) fn start(
     lua: &Lua,
     task: Thread,
     args: MultiValue,
+    entry: Entry,
     on_error: OnError,
 ) -> mlua::Result<()> {
     let scheduler = scheduler(lua)?;
     if scheduler.closed.get() {
         return Ok(());
     }
-    let hook = Hook(RefCell::new(Some(on_error)));
+    let hook = Hook {
+        on_error: RefCell::new(Some(on_error)),
+        entry,
+    };
     scheduler.on_error.raw_set(&task, hook)?;
     slice(&scheduler, task, false, args.into_vec())
 }
@@ -603,7 +637,7 @@ pub fn unload(lua: &Lua) {
     let _ = scheduler.on_error.clear();
     for hook in hooks {
         if let Ok(hook) = hook.borrow::<Hook>() {
-            drop(hook.0.borrow_mut().take());
+            drop(hook.on_error.borrow_mut().take());
         }
     }
     for signal in scheduler.signals.borrow_mut().drain(..) {
@@ -683,7 +717,8 @@ mod tests {
         let ran = Rc::new(RefCell::new(None));
         let mine = Rc::clone(&ran);
         let on_error: OnError = Box::new(move |err| *mine.borrow_mut() = Some(err.to_string()));
-        start(&lua, task, MultiValue::new(), on_error).unwrap();
+        start(&lua, task, MultiValue::new(), Entry::Call, on_error).unwrap();
+        assert_eq!(next_entry(&lua), Entry::Event);
         assert_eq!(parked(&lua), 1);
         assert!(ran.borrow().is_none());
         // A destroyed value closes its signal: the task is dropped.
@@ -695,6 +730,24 @@ mod tests {
                 .is_some_and(|e| e.contains("dropped"))
         );
         assert_eq!(Rc::strong_count(&ran), 1);
+    }
+
+    #[test]
+    fn a_started_task_keeps_its_entry_when_it_resumes() {
+        let lua = lua();
+        let a = Signal::new(&lua).unwrap();
+        lua.globals().set("a", a.clone()).unwrap();
+        lua.load("a:Connect(function() end)").exec().unwrap();
+        let f: Function = lua.load("return function() a:Wait() end").eval().unwrap();
+        let task = lua.create_thread(f).unwrap();
+        start(&lua, task, MultiValue::new(), Entry::Call, Box::new(|_| {})).unwrap();
+        a.fire(&lua, ()).unwrap();
+        // The handler is an event; the started task resumes as a call.
+        assert_eq!(next_entry(&lua), Entry::Event);
+        assert!(step(&lua).unwrap());
+        assert_eq!(next_entry(&lua), Entry::Call);
+        assert!(step(&lua).unwrap());
+        assert_eq!(next_entry(&lua), Entry::Event);
     }
 
     #[test]
