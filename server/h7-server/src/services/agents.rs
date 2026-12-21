@@ -134,11 +134,15 @@ pub enum Fired {
     BackgroundEnded(String, TurnResult),
 }
 
-/// The hub's seam for starting a thread (D3).
+/// The hub's seam for starting a thread (D3). Two steps, so the host
+/// records who started the thread before its first turn can end.
 pub trait Starter: Send + Sync {
-    /// Opens a thread for `spec` and sends its prompt; the thread's id
-    /// once it exists. `from` names the plugin, for the threads list.
-    fn start(&self, from: &str, spec: &StartSpec) -> Result<String, String>;
+    /// Opens a thread for `spec` without sending its prompt: the thread's
+    /// id. `from` names the plugin, for the threads list.
+    fn open(&self, from: &str, spec: &StartSpec) -> Result<String, String>;
+    /// Sends the opened thread `id` its first prompt. On `Err` the hub
+    /// closes the thread.
+    fn send(&self, id: &str, prompt: &str) -> Result<(), String>;
 }
 
 /// One thread's subagents.
@@ -147,6 +151,8 @@ struct Thread {
     /// Per id; `None` while watched before H7 registered it.
     one: HashMap<String, watch::Sender<Option<Subagent>>>,
     finished: HashSet<String>,
+    /// Per plugin, the ids it watched before H7 registered them.
+    early: HashMap<PluginId, HashSet<String>>,
 }
 
 impl Thread {
@@ -155,13 +161,26 @@ impl Thread {
             list: watch::channel(Vec::new()).0,
             one: HashMap::new(),
             finished: HashSet::new(),
+            early: HashMap::new(),
         }
     }
 
-    /// Ids watched that H7 has not registered.
-    fn early(&self) -> usize {
-        self.one.values().filter(|v| v.borrow().is_none()).count()
+    /// Frees early slots: an id no one watches any more goes, and one H7
+    /// registered no longer counts.
+    fn prune_early(&mut self) {
+        (self.one).retain(|_, v| v.borrow().is_some() || v.receiver_count() > 0);
+        let one = &self.one;
+        for ids in self.early.values_mut() {
+            ids.retain(|id| one.get(id).is_some_and(|v| v.borrow().is_none()));
+        }
+        self.early.retain(|_, ids| !ids.is_empty());
     }
+}
+
+/// A value for a thread H7 does not know: it keeps its value and never
+/// changes, and nothing is stored for it.
+fn detached<T>(value: T) -> watch::Receiver<T> {
+    watch::channel(value).1
 }
 
 #[derive(Default)]
@@ -208,7 +227,8 @@ impl AgentsHost {
     }
 
     /// `Agents:For(session)`: its subagents in start order, live. A thread
-    /// with none yet (or one H7 does not know) is an empty list that fills.
+    /// with none yet is an empty list that fills; one H7 does not know is
+    /// an empty list that stays empty.
     pub fn for_(
         &self,
         caller: &Caller,
@@ -216,11 +236,11 @@ impl AgentsHost {
         session: &str,
     ) -> Result<watch::Receiver<Vec<Subagent>>, H7Error> {
         need_scope(caller, SERVICE, scopes, "read", IMPLIES, "Agents:For")?;
-        let mut inner = self.lock();
-        let thread = (inner.threads)
-            .entry(session.to_string())
-            .or_insert_with(Thread::new);
-        Ok(thread.list.subscribe())
+        let inner = self.lock();
+        Ok(match inner.threads.get(session) {
+            Some(thread) => thread.list.subscribe(),
+            None => detached(Vec::new()),
+        })
     }
 
     /// `Agents:Get(session, id)`.
@@ -238,7 +258,9 @@ impl AgentsHost {
     }
 
     /// `Agents:Watch(session, id)`: `None` until H7 has registered it (its
-    /// row can show first), then the subagent, live.
+    /// row can show first), then the subagent, live. In a thread H7 does
+    /// not know it stays `None`. Each plugin may watch at most
+    /// [`EARLY_WATCH_CAP`] ids per thread before they register.
     pub fn watch(
         &self,
         caller: &Caller,
@@ -251,18 +273,28 @@ impl AgentsHost {
             return Err(bad_argument("Agents:Watch needs a subagent id"));
         }
         let mut inner = self.lock();
-        let thread = (inner.threads)
-            .entry(session.to_string())
-            .or_insert_with(Thread::new);
+        let Some(thread) = inner.threads.get_mut(session) else {
+            return Ok(detached(None));
+        };
+        thread.prune_early();
         if let Some(value) = thread.one.get(id) {
             return Ok(value.subscribe());
         }
         let known = thread.list.borrow().iter().find(|a| a.id == id).cloned();
-        if known.is_none() && thread.early() >= EARLY_WATCH_CAP {
-            return Err(error(
-                TOO_MANY,
-                format!("at most {EARLY_WATCH_CAP} subagents are watched before they start"),
-            ));
+        if known.is_none() {
+            let plugin = caller.id();
+            let mine = thread.early.get(&plugin).map_or(0, HashSet::len);
+            if mine >= EARLY_WATCH_CAP {
+                return Err(error(
+                    TOO_MANY,
+                    format!("at most {EARLY_WATCH_CAP} subagents are watched before they start"),
+                ));
+            }
+            thread
+                .early
+                .entry(plugin)
+                .or_default()
+                .insert(id.to_string());
         }
         let value = watch::channel(known).0;
         let rx = value.subscribe();
@@ -316,8 +348,18 @@ impl AgentsHost {
                 "NotifySession is reserved: this H7 cannot send an answer back yet",
             ));
         }
-        let id = (self.starter.start(&caller.plugin, &spec)).map_err(|e| error(UNAVAILABLE, e))?;
-        self.lock().started.insert(id.clone(), caller.id());
+        let id = (self.starter.open(&caller.plugin, &spec)).map_err(|e| error(UNAVAILABLE, e))?;
+        {
+            // Recorded before the prompt goes out, so an end that comes
+            // at once still finds who started it.
+            let mut inner = self.lock();
+            inner.started.insert(id.clone(), caller.id());
+            inner.threads.entry(id.clone()).or_insert_with(Thread::new);
+        }
+        if let Err(e) = self.starter.send(&id, &spec.prompt) {
+            self.lock().started.remove(&id);
+            return Err(error(UNAVAILABLE, e));
+        }
         Ok(id)
     }
 
@@ -343,6 +385,17 @@ impl AgentsHost {
         let mut inner = self.lock();
         inner.queues.remove(&id);
         inner.started.retain(|_, by| *by != id);
+        for thread in inner.threads.values_mut() {
+            thread.early.remove(&id);
+        }
+    }
+
+    /// H7 opened thread `session` (the hub's seam): `For` and `Watch` of it
+    /// fill from now on. Threads H7 does not know store nothing.
+    pub fn opened(&self, session: &str) {
+        (self.lock().threads)
+            .entry(session.to_string())
+            .or_insert_with(Thread::new);
     }
 
     /// What thread `session`'s tracker changed (the hub's delivery seam).

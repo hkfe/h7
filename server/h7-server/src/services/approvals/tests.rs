@@ -50,7 +50,7 @@ fn request() -> GateRequest {
 }
 
 fn answering(v: Option<Verdict>) -> Narrower {
-    Arc::new(move |_: &ApprovalRequest| Ok(v.clone()))
+    Arc::new(move |_: &ApprovalRequest, _: Instant| Ok(v.clone()))
 }
 
 fn verdict(word: &str) -> Option<Verdict> {
@@ -180,7 +180,8 @@ fn the_first_deny_in_load_order_names_who_refused() {
 
 #[test]
 fn an_error_asks() {
-    let raises: Narrower = Arc::new(|_: &ApprovalRequest| Err("attempt to index nil".into()));
+    let raises: Narrower =
+        Arc::new(|_: &ApprovalRequest, _: Instant| Err("attempt to index nil".into()));
     let host = with(&[("broken", raises)]);
     let v = host.verdicts(&request(), WAIT);
     assert_eq!(v.missing, ["broken"]);
@@ -189,7 +190,7 @@ fn an_error_asks() {
 
 #[test]
 fn an_overrun_asks_and_later_narrowers_miss_the_deadline() {
-    let slow: Narrower = Arc::new(|_: &ApprovalRequest| {
+    let slow: Narrower = Arc::new(|_: &ApprovalRequest, _: Instant| {
         std::thread::sleep(Duration::from_millis(80));
         Ok(None)
     });
@@ -199,6 +200,23 @@ fn an_overrun_asks_and_later_narrowers_miss_the_deadline() {
     assert!(v.answers.is_empty());
     let got = gate::compose(&request().eligible, request().offer, Some(&v));
     assert!(is_ask(&got));
+}
+
+#[test]
+fn a_narrower_is_told_its_deadline() {
+    // One that keeps running until told to stop, as Luau's interrupt
+    // does, ends at the deadline and asks.
+    let looping: Narrower = Arc::new(|_: &ApprovalRequest, until: Instant| {
+        while Instant::now() <= until {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Err("ran past its budget".into())
+    });
+    let host = with(&[("loop", looping)]);
+    let started = Instant::now();
+    let v = host.verdicts(&request(), Duration::from_millis(30));
+    assert!(started.elapsed() < WAIT);
+    assert_eq!(v.missing, ["loop"]);
 }
 
 #[test]
@@ -253,7 +271,7 @@ fn the_offer_only_narrows() {
 fn narrowers_see_the_full_request() {
     let (tx, rx) = mpsc::channel();
     let tx = Mutex::new(tx);
-    let seeing: Narrower = Arc::new(move |req: &ApprovalRequest| {
+    let seeing: Narrower = Arc::new(move |req: &ApprovalRequest, _: Instant| {
         tx.lock().unwrap().send(req.clone()).unwrap();
         Ok(None)
     });
@@ -388,6 +406,34 @@ fn requested_and_resolved_reach_listeners() {
     assert_eq!(Outcome::Allowed.name(), "allowed");
     assert_eq!(Outcome::Denied.name(), "denied");
     assert_eq!(Outcome::Cancelled.name(), "cancelled");
+}
+
+#[test]
+fn signals_keep_the_order_the_list_changed_in() {
+    let host = ApprovalsHost::default();
+    let obs = Caller::new("notifications");
+    host.listen(&obs, OBSERVE).unwrap();
+    for round in 0..200 {
+        let id = format!("r{round}");
+        let (a, b) = (host.clone(), host.clone());
+        let ask = {
+            let id = id.clone();
+            std::thread::spawn(move || a.requested(pending(&id, 100)))
+        };
+        let answer = std::thread::spawn(move || {
+            while b.pending.borrow().iter().all(|p| p.id != id) {
+                std::thread::yield_now();
+            }
+            b.resolved(&id, Outcome::Allowed);
+        });
+        ask.join().unwrap();
+        answer.join().unwrap();
+        let got = host.take(&obs);
+        assert!(
+            matches!(got.as_slice(), [Fired::Requested(_), Fired::Resolved(..)]),
+            "round {round}: {got:?}"
+        );
+    }
 }
 
 #[test]

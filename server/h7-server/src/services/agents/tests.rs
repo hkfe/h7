@@ -3,21 +3,36 @@
 use super::*;
 use crate::services::BAD_ARGUMENT;
 
-/// Records what it was asked to start; refuses with `refuse`.
+/// Records what it was asked to start; refuses with `refuse`. With
+/// `ends_at_once`, the thread's process ends while its prompt is sent.
 #[derive(Default)]
 struct Starts {
     asked: Mutex<Vec<(String, StartSpec)>>,
+    sent: Mutex<Vec<(String, String)>>,
     refuse: Option<String>,
+    refuse_send: Option<String>,
+    ends_at_once: std::sync::OnceLock<AgentsHost>,
 }
 
 impl Starter for Starts {
-    fn start(&self, from: &str, spec: &StartSpec) -> Result<String, String> {
+    fn open(&self, from: &str, spec: &StartSpec) -> Result<String, String> {
         if let Some(why) = &self.refuse {
             return Err(why.clone());
         }
         let mut asked = self.asked.lock().unwrap();
         asked.push((from.to_string(), spec.clone()));
         Ok(format!("bg{}", asked.len()))
+    }
+
+    fn send(&self, id: &str, prompt: &str) -> Result<(), String> {
+        if let Some(why) = &self.refuse_send {
+            return Err(why.clone());
+        }
+        (self.sent.lock().unwrap()).push((id.to_string(), prompt.to_string()));
+        if let Some(host) = self.ends_at_once.get() {
+            host.process_ended(id);
+        }
+        Ok(())
     }
 }
 
@@ -77,6 +92,8 @@ fn reads_need_read_and_start_implies_it() {
 fn for_lists_a_threads_subagents_in_start_order_live() {
     let (host, _) = host();
     let p = Caller::new("agents");
+    host.opened("s1");
+    host.opened("s2");
     let list = host.for_(&p, READ, "s1").unwrap();
     assert!(list.borrow().is_empty());
     host.changed("s1", &[Change::Agent(agent("t1", 1, AgentState::Running))]);
@@ -110,6 +127,7 @@ fn get_finds_one_by_id() {
 fn watch_is_nil_until_registered_then_live() {
     let (host, _) = host();
     let p = Caller::new("agents-cards");
+    host.opened("s1");
     let one = host.watch(&p, READ, "s1", "t1").unwrap();
     assert_eq!(*one.borrow(), None);
     host.changed("s1", &[Change::Agent(agent("t1", 1, AgentState::Running))]);
@@ -132,11 +150,13 @@ fn watch_is_nil_until_registered_then_live() {
 }
 
 #[test]
-fn early_watches_are_capped() {
+fn early_watches_are_capped_per_plugin() {
     let (host, _) = host();
-    let p = Caller::new("p");
+    let (p, q) = (Caller::new("p"), Caller::new("q"));
+    host.opened("s1");
+    let mut held = Vec::new();
     for i in 0..EARLY_WATCH_CAP {
-        host.watch(&p, READ, "s1", &format!("t{i}")).unwrap();
+        held.push(host.watch(&p, READ, "s1", &format!("t{i}")).unwrap());
     }
     let err = host.watch(&p, READ, "s1", "one-more").unwrap_err();
     assert_eq!(err.code, TOO_MANY);
@@ -147,6 +167,33 @@ fn early_watches_are_capped() {
         &[Change::Agent(agent("known", 1, AgentState::Running))],
     );
     assert!(host.watch(&p, READ, "s1", "known").is_ok());
+    // Another plugin has slots of its own.
+    assert!(host.watch(&q, READ, "s1", "q0").is_ok());
+    // A registered id frees its slot.
+    host.changed("s1", &[Change::Agent(agent("t1", 2, AgentState::Running))]);
+    let _freed = host.watch(&p, READ, "s1", "freed-1").unwrap();
+    assert_eq!(
+        host.watch(&p, READ, "s1", "full-again").unwrap_err().code,
+        TOO_MANY
+    );
+    // So does one no one watches any more.
+    held.truncate(10);
+    assert!(host.watch(&p, READ, "s1", "freed-2").is_ok());
+}
+
+#[test]
+fn unknown_threads_store_nothing() {
+    let (host, _) = host();
+    let p = Caller::new("p");
+    let list = host.for_(&p, READ, "made-up").unwrap();
+    let one = host.watch(&p, READ, "made-up", "t1").unwrap();
+    assert!(list.borrow().is_empty());
+    assert_eq!(*one.borrow(), None);
+    assert!(host.lock().threads.is_empty());
+    // A thread H7 opens, or one with subagents, is known.
+    host.opened("s1");
+    host.changed("s2", &[Change::Agent(agent("t1", 1, AgentState::Running))]);
+    assert_eq!(host.lock().threads.len(), 2);
 }
 
 #[test]
@@ -210,6 +257,7 @@ fn start_needs_start_and_a_whole_spec() {
     let (host, starts) = host();
     let p = Caller::new("dispatch");
     let err = host.start(&p, READ, false, spec()).unwrap_err();
+    assert!(starts.sent.lock().unwrap().is_empty());
     assert_eq!(err.code, SCOPE_DENIED);
     for bad in [
         StartSpec {
@@ -238,6 +286,41 @@ fn start_needs_start_and_a_whole_spec() {
     let asked = starts.asked.lock().unwrap();
     assert_eq!(asked[0].0, "dispatch");
     assert_eq!(asked[0].1.prompt, "review the diff");
+    assert_eq!(
+        *starts.sent.lock().unwrap(),
+        [("bg1".to_string(), "review the diff".to_string())]
+    );
+    // Its subagents fill from the start.
+    host.changed("bg1", &[Change::Agent(agent("t1", 1, AgentState::Running))]);
+    assert_eq!(host.for_(&p, READ, "bg1").unwrap().borrow().len(), 1);
+}
+
+#[test]
+fn an_end_while_the_prompt_is_sent_still_reaches_the_starter() {
+    let (host, starts) = host();
+    starts.ends_at_once.set(host.clone()).ok().unwrap();
+    let p = Caller::new("dispatch");
+    host.listen(&p, &["start"]).unwrap();
+    let id = host.start(&p, &["start"], false, spec()).unwrap();
+    let got = host.take(&p);
+    assert!(
+        matches!(got.as_slice(), [Fired::BackgroundEnded(s, r)] if *s == id && r.is_error),
+        "{got:?}"
+    );
+}
+
+#[test]
+fn a_failed_send_is_unavailable_and_claims_nothing() {
+    let host = AgentsHost::new(Arc::new(Starts {
+        refuse_send: Some("pipe closed".into()),
+        ..Starts::default()
+    }));
+    let p = Caller::new("dispatch");
+    host.listen(&p, &["start"]).unwrap();
+    let err = host.start(&p, &["start"], false, spec()).unwrap_err();
+    assert_eq!(err.code, UNAVAILABLE);
+    assert!(err.message.contains("pipe closed"));
+    assert!(host.lock().started.is_empty());
 }
 
 #[test]

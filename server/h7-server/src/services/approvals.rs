@@ -133,8 +133,12 @@ pub struct Verdict {
     pub offer: Option<Vec<String>>,
 }
 
-/// A plugin's narrower: `Err` is an error it raised.
-pub type Narrower = Arc<dyn Fn(&ApprovalRequest) -> Result<Option<Verdict>, String> + Send + Sync>;
+/// A plugin's narrower: `Err` is an error it raised. The `Instant` is the
+/// deadline: an answer after it counts as Ask, and the runtime arms its
+/// Luau interrupt (h7-lua's budget) at it, so plugin code stops there
+/// instead of holding its thread.
+pub type Narrower =
+    Arc<dyn Fn(&ApprovalRequest, Instant) -> Result<Option<Verdict>, String> + Send + Sync>;
 
 /// `Approvals:Narrow`'s handle.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -321,7 +325,7 @@ impl ApprovalsHost {
                 verdicts.missing.push(plugin.name);
                 continue;
             }
-            let answer = narrower(&request);
+            let answer = narrower(&request, until);
             if Instant::now() > until {
                 crate::log::write(format!(
                     "approvals: {} answered after the deadline: counted as ask",
@@ -394,6 +398,9 @@ impl ApprovalsHost {
     /// is not added twice.
     pub fn requested(&self, mut approval: PendingApproval) {
         approval.seen = false;
+        // Held across the update and the signal, so listeners get
+        // Requested and Resolved in the order the list changed.
+        let mut inner = self.lock();
         let mut added = false;
         self.pending.send_if_modified(|list| {
             if list.iter().any(|p| p.id == approval.id) {
@@ -405,7 +412,7 @@ impl ApprovalsHost {
             true
         });
         if added {
-            self.lock().fire(Fired::Requested(approval));
+            inner.fire(Fired::Requested(approval));
         }
     }
 
@@ -424,6 +431,7 @@ impl ApprovalsHost {
 
     /// The request was answered or withdrawn.
     pub fn resolved(&self, id: &str, outcome: Outcome) {
+        let mut inner = self.lock();
         let mut ended = None;
         self.pending.send_if_modified(|list| {
             let at = list.iter().position(|p| p.id == id);
@@ -431,7 +439,7 @@ impl ApprovalsHost {
             ended.is_some()
         });
         if let Some(approval) = ended {
-            self.lock().fire(Fired::Resolved(approval, outcome));
+            inner.fire(Fired::Resolved(approval, outcome));
         }
     }
 }
@@ -485,6 +493,8 @@ fn checked(answer: Option<Verdict>, offered: &[&str]) -> Result<(Narrow, OfferCh
 /// The gate's [`Policy`]: every narrower, on a thread of its own, so the
 /// session's event pump never waits for plugin code. Core arms its own
 /// deadline too, so a narrower that never returns makes the request ask.
+/// The thread ends once the last narrower stops, which the deadline
+/// passed to each one bounds.
 #[derive(Clone)]
 pub struct ApprovalsPolicy {
     host: ApprovalsHost,
@@ -497,6 +507,9 @@ impl Policy for ApprovalsPolicy {
 
     fn decide(&self, req: GateRequest, deadline: Duration, done: Box<dyn FnOnce(Verdicts) + Send>) {
         let host = self.host.clone();
+        // TODO(M3.5): when the runtime wires `Approvals:Narrow`, arm the
+        // Luau interrupt at the narrower's deadline and test that a
+        // narrower stuck in a loop frees this thread.
         std::thread::spawn(move || done(host.verdicts(&req, deadline)));
     }
 }
