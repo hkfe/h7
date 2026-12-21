@@ -13,7 +13,7 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -38,6 +38,13 @@ use crate::requests::{self, Flow};
 use crate::tap;
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+/// The protocol that has plugin views (`view.*`): an older window gets
+/// core chrome and a notice instead.
+const VIEW_PROTOCOL: u32 = 8;
+
+/// The `ui_id` of the notice an older window gets in place of plugin UI.
+const UPDATE_NOTICE: &str = "h7/plugin-ui-update";
 
 /// Past this many bytes waiting for the client, it has [`STALL`] to get
 /// back under it.
@@ -232,6 +239,8 @@ pub struct Conn {
     outbox: mpsc::UnboundedSender<Outgoing>,
     backlog: Arc<Backlog>,
     info: Arc<OnceLock<ClientInfo>>,
+    /// Whether the client was told that plugin UI needs an update.
+    told_update: Arc<AtomicBool>,
 }
 
 impl Conn {
@@ -281,8 +290,32 @@ impl Conn {
         view_fits(&message, &line).map_err(ViewRefused::TooLarge)?;
         if self.has(caps::VIEW) {
             self.send_line(line.into());
+        } else if matches!(message, ServerMessage::ViewMount { .. }) {
+            self.tell_update();
         }
         Ok(())
+    }
+
+    /// Tells an older window (below protocol [`VIEW_PROTOCOL`]), once,
+    /// that plugin UI needs an update: it draws core chrome and today's
+    /// pieces, but no plugin view. A newer window without `view` chose
+    /// not to draw them, and a client that is not a window has no person
+    /// to tell.
+    fn tell_update(&self) {
+        let older = self
+            .info()
+            .is_some_and(|info| info.protocol < VIEW_PROTOCOL);
+        if !older || !self.is_window() || self.told_update.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        self.send(ServerMessage::Ui {
+            ui_id: UPDATE_NOTICE.into(),
+            session_id: None,
+            piece: UiPiece::Notice {
+                text: "plugin UI needs an update: run h7 update to see it here".into(),
+                level: h7_protocol::Level::Warn,
+            },
+        });
     }
 
     /// Why view message `message` is not for this client: a mount for
@@ -572,6 +605,7 @@ where
         outbox,
         backlog: Arc::clone(&backlog),
         info: Arc::default(),
+        told_update: Arc::default(),
     };
     let writer = tokio::spawn(write_all(write, queue, Arc::clone(&backlog)));
     log::write(format!("client {} connected", conn.id));
@@ -1901,6 +1935,7 @@ mod tests {
             outbox,
             backlog: Arc::clone(&backlog),
             info: Arc::default(),
+            told_update: Arc::default(),
         };
         let transcript: Vec<Arc<Event>> = (0..8).map(|_| Arc::new(text(1024 * 1024))).collect();
         conn.attach(Attach {
@@ -2228,6 +2263,16 @@ mod view_tests {
 
     /// A protocol-8 connection granted `caps`, and what is queued for it.
     fn viewer(caps: &[&str]) -> (Conn, mpsc::UnboundedReceiver<Outgoing>) {
+        connected("qa", 8, caps)
+    }
+
+    /// A `kind` client on protocol `protocol` granted `caps`, and what is
+    /// queued for it.
+    fn connected(
+        kind: &str,
+        protocol: u32,
+        caps: &[&str],
+    ) -> (Conn, mpsc::UnboundedReceiver<Outgoing>) {
         let (outbox, queue) = mpsc::unbounded_channel();
         let conn = Conn {
             id: 1,
@@ -2240,15 +2285,16 @@ mod view_tests {
                 stall: STALL,
             }),
             info: Arc::default(),
+            told_update: Arc::default(),
         };
         let declaration: ClientDeclaration = serde_json::from_value(json!({
-            "kind":"qa","name":"h7-qa","version":"0.5.0","caps":caps,
+            "kind":kind,"name":"h7-qa","version":"0.5.0","caps":caps,
             "instance":"0123456789abcdef","view":{"components":["Text"]}}))
         .unwrap();
         let info = ClientInfo {
             conn: 1,
             declaration,
-            protocol: 8,
+            protocol,
             caps: CapSet::grant(caps),
             connected_ms: 0,
         };
@@ -2338,6 +2384,71 @@ mod view_tests {
         assert_eq!(conn.patch_view(&view, vec![set()], None), Ok(next));
         conn.send(unmount());
         assert_eq!(sent(&mut queue).len(), 4);
+    }
+
+    /// The plugin-UI notices among `lines`.
+    fn told(lines: &[String]) -> usize {
+        lines
+            .iter()
+            .filter(|line| {
+                matches!(
+                    serde_json::from_str(line),
+                    Ok(ServerMessage::Ui {
+                        session_id: None,
+                        piece: UiPiece::Notice { level: h7_protocol::Level::Warn, ref text },
+                        ..
+                    }) if text.contains("plugin UI needs an update")
+                )
+            })
+            .count()
+    }
+
+    #[test]
+    fn an_older_window_is_told_once_that_plugin_ui_needs_an_update() {
+        let view = mounted_by(mount_of(1000));
+        let set = || view::Op::Set {
+            path: vec![],
+            props: [("text".to_string(), json!("y"))].into(),
+        };
+        for protocol in [6, 7] {
+            let (conn, mut queue) = connected("tui", protocol, &["lanes"]);
+            // An unmount alone, or a mount refused, says nothing.
+            conn.send(ServerMessage::ViewUnmount { view: "v".into() });
+            let refused = conn.mount_view(&mounted_by(mount_of(MAX_MOUNT_BYTES + 1)));
+            assert!(matches!(refused, Err(ViewRefused::TooLarge(_))));
+            assert!(sent(&mut queue).is_empty());
+            // The first mount it cannot draw tells it, once; no view
+            // message goes, and the view still moves on.
+            conn.send(mount_of(1000));
+            assert_eq!(conn.mount_view(&view), Ok(()));
+            assert_eq!(conn.patch_view(&view, vec![set()], None).unwrap().rev, 2);
+            conn.send(ServerMessage::ViewUnmount { view: "v".into() });
+            let lines = sent(&mut queue);
+            assert_eq!(lines.len(), 1, "protocol {protocol}: {lines:?}");
+            assert_eq!(told(&lines), 1, "protocol {protocol}: {lines:?}");
+            // Clones share the connection, so share the notice too.
+            conn.clone().send(mount_of(1000));
+            assert!(sent(&mut queue).is_empty());
+        }
+    }
+
+    #[test]
+    fn only_an_older_window_is_told_that_plugin_ui_needs_an_update() {
+        // A protocol-8 window without `view` chose not to draw plugin
+        // UI; a protocol-7 client that is not a window has no person to
+        // tell; one with `view` draws the view.
+        for (kind, protocol, caps, lines) in [
+            ("tui", 8, &["lanes"][..], 0),
+            ("qa", 7, &["lanes"][..], 0),
+            ("debug", 7, &["debug"][..], 0),
+            ("tui", 8, &["view"][..], 1),
+        ] {
+            let (conn, mut queue) = connected(kind, protocol, caps);
+            conn.send(mount_of(1000));
+            let sent = sent(&mut queue);
+            assert_eq!(sent.len(), lines, "{kind} {protocol}: {sent:?}");
+            assert_eq!(told(&sent), 0, "{kind} {protocol}: {sent:?}");
+        }
     }
 
     #[test]
