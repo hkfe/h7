@@ -840,6 +840,27 @@ fn a_subagents_request_alone_is_not_steered() {
     assert_eq!(sends(&handle), ["go", "also"]);
 }
 
+// A question the main agent asks is not an approval the fixtures prove:
+// the message waits for the turn's end.
+#[test]
+fn a_pending_question_is_not_steered() {
+    let fake = steering();
+    let session = on(&fake, None);
+    let events = session.subscribe();
+    session.send("go").unwrap();
+    let handle = fake.handles()[0].clone();
+    handle.emit(Event::Question {
+        request_id: "q1".into(),
+        questions: Vec::new(),
+        input: json!({"questions": []}),
+        tool_use_id: None,
+    });
+    until(&events, |e| matches!(e, Event::Question { .. }));
+    session.steer_with("now", &[]).unwrap();
+    assert_eq!(sends(&handle), ["go"]);
+    assert_eq!(queued_texts(&session), ["now"]);
+}
+
 /// Hooks that never answer: each request stays held for them.
 struct Silent;
 

@@ -69,9 +69,10 @@ pub enum ClientMessage {
         /// Images sent with the text (files go in the text as `@path`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         attachments: Option<Vec<Attachment>>,
-        /// Steer (`ctrl+enter`): while a turn runs, write it into that
-        /// turn where the CLI takes it; else it goes first in the queue,
-        /// and a notice says so. Idle, it is sent as any message.
+        /// Steer (`ctrl+enter`): write it into the running turn where
+        /// the CLI takes it and the main agent waits on an approval;
+        /// else it goes first in the queue, and a notice says so. Idle,
+        /// it is sent as any message.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[cfg_attr(test, ts(as = "Option<bool>", optional))]
         steer: bool,

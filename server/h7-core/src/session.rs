@@ -1703,18 +1703,16 @@ impl State {
     /// A running turn can take a message now: the main agent waits on
     /// an approval (shown, or held for the hooks), the one moment the
     /// steer fixtures prove. Not a subagent's request alone, which they
-    /// do not cover; not a turn the user stopped, nor while a queued
-    /// message a turn's end took waits to go. Steered as Claude writes its reply,
+    /// do not cover, nor a question; not a turn the user stopped, nor
+    /// while a queued message a turn's end took waits to go. Steered as Claude writes its reply,
     /// the line could end a turn of its own, and the first turn's end
     /// would send the next queued message too early.
     fn steerable(&self) -> bool {
         self.status.busy
             && self.claude.is_some()
-            && (self
-                .pending
-                .keys()
-                .any(|id| self.agents.for_request(id).is_none())
-                || self.gating.values().any(|held| held.agent_id.is_none()))
+            && (self.pending.iter().any(|(id, (tool, _))| {
+                tool != h7_claude::QUESTION_TOOL && self.agents.for_request(id).is_none()
+            }) || self.gating.values().any(|held| held.agent_id.is_none()))
             && !self.sending_taken
             && !self.interrupted
             && !self.queue_held
