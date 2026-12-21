@@ -250,18 +250,42 @@ fn await_function(lua: &Lua) -> mlua::Result<Function> {
             Ok((false, Value::Nil, Value::Nil))
         },
     )?;
+    // Only a pump may resume a parked task. One the plugin resumes itself
+    // (it kept `coroutine.running()`) ends here, with its future failed.
+    let check = lua.create_function(|lua, values: MultiValue| {
+        let book = book(lua);
+        let current = lua.current_thread();
+        let ours = (book.borrow().running.as_ref())
+            .is_some_and(|task| task.to_pointer() == current.to_pointer());
+        if ours {
+            return Ok(values);
+        }
+        let failure = thrown(NOT_ASYNC, "only H7 may resume a task waiting in Await");
+        let task = {
+            let mut b = book.borrow_mut();
+            let id = (b.parked.values())
+                .find(|t| t.thread.to_pointer() == current.to_pointer())
+                .map(|t| t.id);
+            id.and_then(|id| b.parked.remove(&id))
+        };
+        if let Some(task) = task {
+            let error = error_value(lua, NOT_ASYNC, &failure.to_string(), None)?;
+            finish(&book, &task, Value::Nil, error);
+        }
+        Err(failure)
+    })?;
     let f: Function = lua
         .load(
-            r#"local poll, token = ...
+            r#"local poll, check, token = ...
 local yield, isyieldable = coroutine.yield, coroutine.isyieldable
 return function(self)
   local done, value, err = poll(self, isyieldable())
   if done then return value, err end
-  return yield(token, self)
+  return check(yield(token, self))
 end"#,
         )
         .set_name("=Tasks")
-        .call((poll, token(lua)?))?;
+        .call((poll, check, token(lua)?))?;
     lua.set_named_registry_value(AWAIT, &f)?;
     Ok(f)
 }
@@ -416,6 +440,14 @@ impl TasksService {
                     };
                     (task, MultiValue::from_iter(args))
                 }
+                // Closed by the plugin while it waited: it ends here.
+                Job::Resume { task, .. } if task.thread.status() != ThreadStatus::Resumable => {
+                    let failure = thrown(NOT_ASYNC, "a task waiting in Await was closed");
+                    let error = error_value(lua, NOT_ASYNC, &failure.to_string(), None)?;
+                    finish(&book, &task, Value::Nil, error);
+                    pump.failed.push(failure);
+                    continue;
+                }
                 Job::Resume { task, value, error } => (task, MultiValue::from_iter([value, error])),
             };
             // A spawned task cancelled before it ran (or resumed) is gone.
@@ -498,7 +530,12 @@ fn step(
                     format!("a plugin has at most {MAX_PARKED} tasks waiting at once"),
                 ),
                 Some(fut) => {
-                    fut.borrow_mut().waiters.push(task.id);
+                    // Waiters dropped meanwhile (cancelled, past their
+                    // wall) go, so a long-pending future does not grow.
+                    let mut s = fut.borrow_mut();
+                    s.waiters.retain(|id| b.parked.contains_key(id));
+                    s.waiters.push(task.id);
+                    drop(s);
                     b.parked.insert(task.id, task);
                     return Ok(Ok(()));
                 }
@@ -957,6 +994,59 @@ mod tests {
         assert!(out::<bool>(&lua, "out.after"));
         assert!(out::<Option<bool>>(&lua, "out.woke").is_none());
         assert_eq!(book(&lua).borrow().spawned.len(), 1);
+    }
+
+    #[test]
+    fn a_task_resumed_by_the_plugin_ends_with_not_async() {
+        let (lua, host, clock) = vm();
+        run(
+            &lua,
+            "f = Tasks:Spawn(function() out.co = coroutine.running(); Tasks:Sleep(1000):Await(); return 'real' end)
+             g = Tasks:Spawn(function() out.cg = coroutine.running(); Tasks:Sleep(1000):Await(); return 'real' end)",
+        );
+        host.pump(&lua).unwrap();
+        run(
+            &lua,
+            "out.ok, out.err = coroutine.resume(out.co, 'fake')
+             coroutine.close(out.cg)",
+        );
+        assert!(!out::<bool>(&lua, "out.ok"));
+        assert!(out::<String>(&lua, "tostring(out.err)").contains(NOT_ASYNC));
+        assert_eq!(out::<String>(&lua, "f:State()"), "failed");
+        assert_eq!(out::<String>(&lua, "select(2, f:Await()).code"), NOT_ASYNC);
+        assert_eq!(book(&lua).borrow().parked.len(), 1);
+        // The closed one ends when its sleep resolves; neither runs again.
+        clock.advance(1_000);
+        let pump = host.pump(&lua).unwrap();
+        assert_eq!(pump.failed.len(), 1, "{pump:?}");
+        assert!(pump.failed[0].to_string().contains(NOT_ASYNC), "{pump:?}");
+        assert_eq!(out::<String>(&lua, "select(2, g:Await()).code"), NOT_ASYNC);
+        let b = book(&lua);
+        assert!(b.borrow().parked.is_empty() && b.borrow().spawned.is_empty());
+    }
+
+    #[test]
+    fn dropped_waiters_leave_a_pending_future() {
+        let (lua, host, clock) = vm();
+        run(
+            &lua,
+            "pending = Tasks:Sleep(86400000)
+             Tasks:Every(250, function() pending:Await() end)",
+        );
+        for _ in 0..5 {
+            clock.advance(WALL_MS);
+            host.pump(&lua).unwrap();
+        }
+        let pending: mlua::AnyUserData = lua.globals().get("pending").unwrap();
+        let waiters = pending
+            .borrow::<FutureHandle>()
+            .unwrap()
+            .0
+            .borrow()
+            .waiters
+            .len();
+        assert_eq!(waiters, 1);
+        assert_eq!(book(&lua).borrow().parked.len(), 1);
     }
 
     #[test]
