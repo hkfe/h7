@@ -31,6 +31,8 @@ pub mod job;
 #[cfg_attr(not(test), allow(dead_code))]
 pub mod keys;
 #[cfg_attr(not(test), allow(dead_code))]
+pub mod prompt;
+#[cfg_attr(not(test), allow(dead_code))]
 pub mod resolve;
 #[cfg_attr(not(test), allow(dead_code))]
 pub mod tarball;

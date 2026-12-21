@@ -4,11 +4,11 @@
 //! anything signed by a revoked key. A key compromise ships as a point
 //! release that marks the key `revoked`.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// A registry tier. Unverified is not one: it is a local folder, never
 /// from the index.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Tier {
     Official,

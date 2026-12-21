@@ -1,0 +1,890 @@
+//! The install and update prompts (spec §4.5, §9.2, §9.4): what a
+//! registry plugin may do, in plain words, before it is installed or
+//! updated. Nothing else asks: there are no runtime requests.
+//!
+//! The words come from the service catalogue (each service's `plain`
+//! text and its scopes' texts, filled with the parameters the plugin
+//! declares), and what a build declares comes from its `grants` in the
+//! signed index ([`Grants`]):
+//!
+//! - basic services share one line;
+//! - sensitive services get a line each, a row per scope, and the
+//!   plugin's `why`;
+//! - powerful services (and the `sessions.bypass` scope) get a line each,
+//!   are marked, and always show in an update;
+//! - a basic service declared with a named scope is shown like a
+//!   sensitive one, as the scope asks for more than the basics;
+//! - tools declared `read_only` are offered as "Allow without asking";
+//!   accepting writes ordinary user rules (plan M7.5).
+//!
+//! An update lists what changed since the installed version: added
+//! services, scopes and parameters (`+`), removed ones (`-`), and the
+//! powerful services kept. Only an addition needs the user's yes.
+//!
+//! The catalogue here is written by hand from `apis/*/service.toml`
+//! until the generated registry (plan M1.3) replaces it.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use semver::Version;
+use serde::{Deserialize, Serialize};
+
+use super::keys::Tier;
+
+/// How a service shows in the prompt (`apis.toml [sensitivity]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Sensitivity {
+    Basic,
+    Sensitive,
+    Powerful,
+}
+
+/// A named scope of a service.
+#[derive(Debug)]
+pub struct Scope {
+    pub name: &'static str,
+    pub plain: &'static str,
+    /// The scopes it grants too.
+    pub implies: &'static [&'static str],
+    /// Marked like a powerful service (`sessions.bypass`).
+    pub powerful: bool,
+}
+
+/// A service, as the prompt needs it.
+#[derive(Debug)]
+pub struct Service {
+    pub key: &'static str,
+    pub name: &'static str,
+    pub sensitivity: Sensitivity,
+    /// What it does; `{param}` is filled with the declared values.
+    pub plain: &'static str,
+    pub scopes: &'static [Scope],
+}
+
+const fn scope(name: &'static str, plain: &'static str, implies: &'static [&'static str]) -> Scope {
+    Scope {
+        name,
+        plain,
+        implies,
+        powerful: false,
+    }
+}
+
+const fn service(
+    key: &'static str,
+    name: &'static str,
+    sensitivity: Sensitivity,
+    plain: &'static str,
+    scopes: &'static [Scope],
+) -> Service {
+    Service {
+        key,
+        name,
+        sensitivity,
+        plain,
+        scopes,
+    }
+}
+
+use Sensitivity::{Basic, Powerful, Sensitive};
+
+/// Every service, in `apis.toml` order (the order the prompt lists them).
+pub const CATALOGUE: &[Service] = &[
+    service(
+        "ui",
+        "UI",
+        Basic,
+        "Draws bars, panels, floats, screens and chat-row decorations in H7's windows",
+        &[],
+    ),
+    service("input", "Input", Basic, "Adds commands and key maps", &[]),
+    service(
+        "theme",
+        "Theme",
+        Basic,
+        "Reads the colour theme and motion settings",
+        &[scope(
+            "define",
+            "Sets H7's colour palette and animation timings",
+            &[],
+        )],
+    ),
+    service(
+        "sessions",
+        "Sessions",
+        Sensitive,
+        "Sees your threads: their folder, model, state and what the agent does",
+        &[
+            scope(
+                "read",
+                "Sees your threads: their folder, model, state and what the agent does",
+                &[],
+            ),
+            scope(
+                "drive",
+                "Sends messages to your threads, stops them and changes their model or mode",
+                &["read"],
+            ),
+            Scope {
+                name: "bypass",
+                plain: "Can turn approvals off for a thread (bypassPermissions)",
+                implies: &["drive"],
+                powerful: true,
+            },
+        ],
+    ),
+    service(
+        "chat",
+        "Chat",
+        Sensitive,
+        "Reads and names your chats",
+        &[
+            scope("read", "Reads your chats' names and their messages", &[]),
+            scope("write", "Renames, pins and forks your chats", &["read"]),
+        ],
+    ),
+    service("settings", "Settings", Basic, "Reads its own settings", &[]),
+    service("storage", "Storage", Basic, "Keeps its own data", &[]),
+    service("net", "Net", Sensitive, "Connects to {hosts}", &[]),
+    service(
+        "exec",
+        "Exec",
+        Powerful,
+        "Runs these programs on your computer: {programs}",
+        &[],
+    ),
+    service(
+        "fs",
+        "Fs",
+        Sensitive,
+        "Reads files in {read}; writes files in {write}",
+        &[],
+    ),
+    service(
+        "secrets",
+        "Secrets",
+        Sensitive,
+        "Uses the secret settings you enter, sent only to the hosts each one lists",
+        &[],
+    ),
+    service(
+        "notify",
+        "Notify",
+        Sensitive,
+        "Shows notifications from your operating system",
+        &[],
+    ),
+    service(
+        "presence",
+        "Presence",
+        Sensitive,
+        "Shows what you do in H7 on your {providers} profile",
+        &[],
+    ),
+    service(
+        "clipboard",
+        "Clipboard",
+        Basic,
+        "Copies text to your clipboard",
+        &[scope(
+            "read",
+            "Reads your clipboard when you press a key it maps",
+            &[],
+        )],
+    ),
+    service(
+        "plugins",
+        "Plugins",
+        Basic,
+        "Uses the plugins it depends on",
+        &[scope(
+            "manage",
+            "Installs, updates, removes and turns plugins on or off",
+            &[],
+        )],
+    ),
+    service(
+        "tasks",
+        "Tasks",
+        Basic,
+        "Runs timers and background tasks",
+        &[],
+    ),
+    service("log", "Log", Basic, "Writes to its log", &[]),
+    service(
+        "agents",
+        "Agents",
+        Powerful,
+        "Sees subagents and starts background threads",
+        &[
+            scope("read", "Sees your threads' subagents and what they do", &[]),
+            scope(
+                "start",
+                "Starts new threads in the background, with your account",
+                &["read"],
+            ),
+        ],
+    ),
+    service(
+        "approvals",
+        "Approvals",
+        Powerful,
+        "Sees tool approvals and can make H7 ask or refuse (never allow)",
+        &[
+            scope(
+                "observe",
+                "Sees the tool approvals your threads ask for",
+                &[],
+            ),
+            scope(
+                "narrow",
+                "Can make H7 ask you, or refuse, before a tool runs (it can never allow one)",
+                &["observe"],
+            ),
+        ],
+    ),
+    service(
+        "history",
+        "History",
+        Powerful,
+        "Reads the chats stored on this computer",
+        &[
+            scope(
+                "usage",
+                "Reads token counts and costs of your stored chats (no text)",
+                &[],
+            ),
+            scope(
+                "read",
+                "Reads every stored chat on this computer, including its text",
+                &["usage"],
+            ),
+        ],
+    ),
+    service(
+        "model",
+        "Model",
+        Powerful,
+        "Asks AI models questions with your account (it may cost you money or usage)",
+        &[],
+    ),
+    service(
+        "tools",
+        "Tools",
+        Powerful,
+        "Gives the agent new tools: {tools}",
+        &[],
+    ),
+    service(
+        "prompt",
+        "Prompt",
+        Sensitive,
+        "Adds context to your next message, shown as a chip you can open or remove",
+        &[],
+    ),
+    service(
+        "workspace",
+        "Workspace",
+        Basic,
+        "Sees which folders and repositories your threads are in",
+        &[],
+    ),
+    service(
+        "git",
+        "Git",
+        Sensitive,
+        "Reads the git status of your threads' folders",
+        &[
+            scope(
+                "read",
+                "Reads the git status, branches and worktrees of your threads' folders",
+                &[],
+            ),
+            scope(
+                "write",
+                "Adds and removes git worktrees and branches, and fetches",
+                &["read"],
+            ),
+        ],
+    ),
+    service(
+        "backends",
+        "Backends",
+        Basic,
+        "Sees which agent CLIs are available and what they can do",
+        &[scope(
+            "hooks",
+            "Sees the raw hook events of the agent CLIs",
+            &[],
+        )],
+    ),
+    service(
+        "windows",
+        "Windows",
+        Basic,
+        "Sees which H7 windows are open and what they show",
+        &[scope(
+            "drive",
+            "Switches a window to another thread, opens a subagent or puts text in its input",
+            &[],
+        )],
+    ),
+];
+
+/// The catalogue entry for `key` (`net`, `Net`).
+pub fn service_of(key: &str) -> Option<&'static Service> {
+    CATALOGUE.iter().find(|s| s.key.eq_ignore_ascii_case(key))
+}
+
+/// What a build declares, as the index carries it (CI copies it from the
+/// plugin's `plugin.toml`, plan M9.1): its services with their scopes,
+/// parameters and reasons, and its tools.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct Grants {
+    /// By service key: `net`, `sessions`.
+    #[serde(default)]
+    pub services: BTreeMap<String, Grant>,
+    /// By tool name.
+    #[serde(default)]
+    pub tools: BTreeMap<String, ToolDecl>,
+}
+
+/// One declared service.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct Grant {
+    /// Named scopes: `["read"]`.
+    #[serde(default)]
+    pub scopes: Vec<String>,
+    /// Parameters: `{ "hosts": ["api.github.com"] }`.
+    #[serde(default)]
+    pub params: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    pub why: Option<String>,
+}
+
+/// One declared tool.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct ToolDecl {
+    #[serde(default)]
+    pub read_only: bool,
+}
+
+/// An install or an update.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Install,
+    Update,
+}
+
+/// How a line relates to the installed version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Change {
+    /// Unchanged (an update shows only powerful ones), or an install.
+    Same,
+    Added,
+    Removed,
+}
+
+/// One line of a plugin's part: a service, or the basic services.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Line {
+    /// The service's name; empty for the basic line.
+    pub service: String,
+    /// What it may do: one row per scope, or one row.
+    pub rows: Vec<String>,
+    pub why: Option<String>,
+    pub sensitivity: Sensitivity,
+    pub change: Change,
+}
+
+/// One plugin in the prompt: the one asked for first, then what it needs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Part {
+    pub name: String,
+    pub version: Version,
+    /// The installed version, for an update.
+    pub from: Option<Version>,
+    /// None: a local folder, not from the registry.
+    pub tier: Option<Tier>,
+    /// Asked for, not only needed by the one asked for.
+    pub explicit: bool,
+    pub lines: Vec<Line>,
+    /// Read-only tools offered to allow without asking (new ones only, in
+    /// an update).
+    pub read_only: Vec<String>,
+}
+
+/// The prompt: shown by the TUI's prompt card, and as text by `h7 plugin`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Prompt {
+    pub kind: Kind,
+    pub parts: Vec<Part>,
+    /// The user must say yes: an install, or an update that adds anything.
+    pub needed: bool,
+}
+
+/// One plugin to prompt for: what it will be, and what it was.
+pub struct Plan<'a> {
+    pub name: &'a str,
+    pub version: &'a Version,
+    pub tier: Option<Tier>,
+    pub grants: &'a Grants,
+    pub explicit: bool,
+    /// The installed version and its grants. Grants are None when the
+    /// index no longer has that version: everything then shows as added.
+    pub from: Option<(&'a Version, Option<&'a Grants>)>,
+}
+
+/// The prompt for `plans`; the explicit plugins come first.
+pub fn prompt(kind: Kind, plans: &[Plan]) -> Prompt {
+    let mut parts: Vec<Part> = plans.iter().map(part).collect();
+    parts.sort_by_key(|p| !p.explicit);
+    let needed = kind == Kind::Install
+        || parts.iter().any(|p| {
+            p.from.is_none()
+                || !p.read_only.is_empty()
+                || p.lines.iter().any(|l| l.change == Change::Added)
+        });
+    Prompt {
+        kind,
+        parts,
+        needed,
+    }
+}
+
+fn part(plan: &Plan) -> Part {
+    let empty = Grants::default();
+    let (lines, read_only) = match plan.from {
+        None => (lines_for(plan.grants, Change::Same), read_only(plan.grants)),
+        Some((_, old)) => {
+            let old = old.unwrap_or(&empty);
+            let was: BTreeSet<String> = read_only(old).into_iter().collect();
+            let fresh = (read_only(plan.grants).into_iter())
+                .filter(|t| !was.contains(t))
+                .collect();
+            (diff(old, plan.grants), fresh)
+        }
+    };
+    Part {
+        name: plan.name.to_string(),
+        version: plan.version.clone(),
+        from: plan.from.map(|(v, _)| v.clone()),
+        tier: plan.tier,
+        explicit: plan.explicit,
+        lines,
+        read_only,
+    }
+}
+
+fn read_only(grants: &Grants) -> Vec<String> {
+    if !grants
+        .services
+        .keys()
+        .any(|k| k.eq_ignore_ascii_case("tools"))
+    {
+        return Vec::new();
+    }
+    (grants.tools.iter())
+        .filter(|(_, t)| t.read_only)
+        .map(|(n, _)| n.clone())
+        .collect()
+}
+
+/// A service's effective scopes: the declared ones and what they imply.
+fn effective(svc: Option<&Service>, declared: &[String]) -> BTreeSet<String> {
+    let mut out: BTreeSet<String> = BTreeSet::new();
+    let mut todo: Vec<String> = declared.to_vec();
+    while let Some(s) = todo.pop() {
+        if out.insert(s.clone())
+            && let Some(sc) = svc.and_then(|v| v.scopes.iter().find(|x| x.name == s))
+        {
+            todo.extend(sc.implies.iter().map(|i| i.to_string()));
+        }
+    }
+    out
+}
+
+/// A declared service as the prompt sees it: effective scopes and
+/// parameters (Tools' `tools` from the declared tools).
+#[derive(Clone)]
+struct Seen<'a> {
+    key: &'a str,
+    svc: Option<&'static Service>,
+    scopes: BTreeSet<String>,
+    params: BTreeMap<String, BTreeSet<String>>,
+    why: Option<&'a str>,
+}
+
+fn seen<'a>(grants: &'a Grants) -> Vec<Seen<'a>> {
+    let mut out: Vec<Seen> = (grants.services.iter())
+        .map(|(key, g)| {
+            let svc = service_of(key);
+            let mut params: BTreeMap<String, BTreeSet<String>> = (g.params.iter())
+                .map(|(k, v)| (k.clone(), v.iter().cloned().collect()))
+                .collect();
+            if svc.is_some_and(|s| s.key == "tools") && !params.contains_key("tools") {
+                params.insert("tools".into(), grants.tools.keys().cloned().collect());
+            }
+            Seen {
+                key,
+                svc,
+                scopes: effective(svc, &g.scopes),
+                params,
+                why: g.why.as_deref().filter(|w| !w.trim().is_empty()),
+            }
+        })
+        .collect();
+    out.sort_by_key(|s| position(s.svc));
+    out
+}
+
+fn position(svc: Option<&Service>) -> usize {
+    svc.and_then(|s| CATALOGUE.iter().position(|c| c.key == s.key))
+        .unwrap_or(CATALOGUE.len())
+}
+
+/// The prompt's lines for everything `grants` declares.
+fn lines_for(grants: &Grants, change: Change) -> Vec<Line> {
+    lines(&seen(grants), change, |_| true)
+}
+
+/// Lines for `items`: the basic ones together first, then one each.
+fn lines(items: &[Seen], change: Change, keep: impl Fn(&Line) -> bool) -> Vec<Line> {
+    let mut basic: Vec<String> = Vec::new();
+    let mut out: Vec<Line> = Vec::new();
+    for item in items {
+        let line = line_of(item, change);
+        if line.sensitivity == Basic {
+            basic.extend(line.rows);
+        } else if keep(&line) {
+            out.push(line);
+        }
+    }
+    if !basic.is_empty() {
+        let joined = (basic.iter().enumerate())
+            .map(|(i, r)| if i == 0 { r.clone() } else { lower_first(r) })
+            .collect::<Vec<_>>()
+            .join("; ");
+        out.insert(
+            0,
+            Line {
+                service: String::new(),
+                rows: vec![joined],
+                why: None,
+                sensitivity: Basic,
+                change,
+            },
+        );
+    }
+    out
+}
+
+fn line_of(item: &Seen, change: Change) -> Line {
+    let Some(svc) = item.svc else {
+        return Line {
+            service: item.key.to_string(),
+            rows: vec!["A service this H7 does not know".into()],
+            why: item.why.map(str::to_string),
+            sensitivity: Sensitive,
+            change,
+        };
+    };
+    let mut sensitivity = svc.sensitivity;
+    let rows: Vec<String> = if item.scopes.is_empty() {
+        vec![fill(svc.plain, &item.params)]
+    } else {
+        if sensitivity == Basic {
+            sensitivity = Sensitive;
+        }
+        let mut rows: Vec<String> = Vec::new();
+        for sc in svc.scopes.iter().filter(|s| item.scopes.contains(s.name)) {
+            if sc.powerful {
+                sensitivity = Powerful;
+            }
+            rows.push(sc.plain.to_string());
+        }
+        for unknown in (item.scopes.iter()).filter(|s| !svc.scopes.iter().any(|x| x.name == *s)) {
+            rows.push(format!("{unknown}: a scope this H7 does not know"));
+        }
+        rows
+    };
+    Line {
+        service: svc.name.to_string(),
+        rows,
+        why: item.why.map(str::to_string),
+        sensitivity,
+        change,
+    }
+}
+
+/// `plain` with `{param}` filled. A `; `-separated clause whose
+/// parameters are all empty is left out: Fs with only `read` paths reads
+/// "Reads files in $workspace".
+fn fill(plain: &str, params: &BTreeMap<String, BTreeSet<String>>) -> String {
+    let value = |name: &str| -> Option<String> {
+        let values = params.get(name).filter(|v| !v.is_empty())?;
+        Some(
+            values
+                .iter()
+                .map(|v| show_value(v))
+                .collect::<Vec<_>>()
+                .join(", "),
+        )
+    };
+    let clauses: Vec<String> = (plain.split("; "))
+        .filter_map(|clause| {
+            let names = placeholders(clause);
+            if !names.is_empty() && names.iter().all(|n| value(n).is_none()) {
+                return None;
+            }
+            let mut text = clause.to_string();
+            for n in &names {
+                let v = value(n).unwrap_or_else(|| "nothing".into());
+                text = text.replace(&format!("{{{n}}}"), &v);
+            }
+            Some(text)
+        })
+        .collect();
+    if clauses.is_empty() {
+        // Every parameter is empty: say so rather than show nothing.
+        let mut text = plain.to_string();
+        for n in placeholders(plain) {
+            text = text.replace(&format!("{{{n}}}"), "nothing");
+        }
+        return text;
+    }
+    (clauses.iter().enumerate())
+        .map(|(i, c)| if i == 0 { upper_first(c) } else { c.clone() })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+fn placeholders(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find('{') {
+        let Some(len) = rest[start..].find('}') else {
+            break;
+        };
+        out.push(rest[start + 1..start + len].to_string());
+        rest = &rest[start + len + 1..];
+    }
+    out
+}
+
+/// A parameter value in plain words: Fs path tokens are spelled out.
+fn show_value(value: &str) -> String {
+    match value {
+        "$workspace" => "your threads' folders".into(),
+        "$data" => "its own data folder".into(),
+        "$home" => "your home folder".into(),
+        _ => match value.strip_prefix("$home/") {
+            Some(rest) => format!("~/{rest}"),
+            None => value.to_string(),
+        },
+    }
+}
+
+fn upper_first(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(c) => c.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
+fn lower_first(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        // "H7's" and "UI" keep their capitals.
+        Some(c) if chars.clone().next().is_some_and(|n| n.is_lowercase()) => {
+            c.to_lowercase().chain(chars).collect()
+        }
+        _ => text.to_string(),
+    }
+}
+
+/// What changed from `old` to `new`: added and removed services, scopes
+/// and parameter values, then the powerful services kept as they were.
+fn diff(old: &Grants, new: &Grants) -> Vec<Line> {
+    let before = seen(old);
+    let after = seen(new);
+    let find = |list: &[Seen], key: &str| -> Option<usize> {
+        list.iter().position(|s| s.key.eq_ignore_ascii_case(key))
+    };
+    let mut added: Vec<Seen> = Vec::new();
+    let mut removed: Vec<Seen> = Vec::new();
+    let mut kept: Vec<Seen> = Vec::new();
+    for a in &after {
+        match find(&before, a.key) {
+            None => added.push(a.clone()),
+            Some(i) => {
+                let b = &before[i];
+                let (plus, minus) = (minus(a, b), minus(b, a));
+                let changed = plus.is_some() || minus.is_some();
+                if let Some(p) = plus {
+                    added.push(p);
+                }
+                if let Some(m) = minus {
+                    removed.push(m);
+                }
+                if !changed {
+                    kept.push(a.clone());
+                }
+            }
+        }
+    }
+    for b in &before {
+        if find(&after, b.key).is_none() {
+            removed.push(b.clone());
+        }
+    }
+    let mut out = lines(&added, Change::Added, |_| true);
+    out.extend(lines(&removed, Change::Removed, |_| true));
+    // Powerful services always show; the basic line is dropped.
+    out.extend(
+        lines(&kept, Change::Same, |l| l.sensitivity == Powerful)
+            .into_iter()
+            .filter(|l| l.sensitivity == Powerful),
+    );
+    out
+}
+
+/// What `a` has that `b` does not, as a service of its own; None when
+/// nothing.
+fn minus<'a>(a: &Seen<'a>, b: &Seen<'a>) -> Option<Seen<'a>> {
+    let scopes: BTreeSet<String> = a.scopes.difference(&b.scopes).cloned().collect();
+    let params: BTreeMap<String, BTreeSet<String>> = (a.params.iter())
+        .map(|(k, v)| {
+            let had = b.params.get(k).cloned().unwrap_or_default();
+            (
+                k.clone(),
+                v.difference(&had).cloned().collect::<BTreeSet<_>>(),
+            )
+        })
+        .filter(|(_, v)| !v.is_empty())
+        .collect();
+    if scopes.is_empty() && params.is_empty() {
+        return None;
+    }
+    Some(Seen {
+        key: a.key,
+        svc: a.svc,
+        scopes,
+        params,
+        why: a.why,
+    })
+}
+
+impl Prompt {
+    /// The prompt as text, `allow_read_only` the read-only tools offer's
+    /// box. Every line of a part shares one name column.
+    pub fn text(&self, allow_read_only: bool) -> String {
+        let named = |l: &Line| -> String {
+            match (l.service.as_str(), l.sensitivity) {
+                ("", _) => String::new(),
+                (s, Powerful) => format!("{s} (powerful)"),
+                (s, _) => s.to_string(),
+            }
+        };
+        let column = (self.parts.iter())
+            .flat_map(|p| &p.lines)
+            .map(|l| named(l).chars().count())
+            .max()
+            .unwrap_or(0)
+            + 3;
+        let mut out = String::new();
+        for (i, part) in self.parts.iter().enumerate() {
+            // An update's lines say what changed.
+            let marks = part.from.is_some();
+            let head = head(self.kind, part, i == 0, self.parts.first());
+            out.push_str(&format!("  {head}\n"));
+            let indent = "    ";
+            for line in &part.lines {
+                let mark = match (marks, line.change) {
+                    (false, _) => "",
+                    (true, Change::Added) => "+ ",
+                    (true, Change::Removed) => "- ",
+                    (true, Change::Same) => "  ",
+                };
+                if line.service.is_empty() {
+                    out.push_str(&format!(
+                        "{indent}{mark}Basic: {}\n",
+                        lower_first(&line.rows[0])
+                    ));
+                    continue;
+                }
+                let name = named(line);
+                let pad = " ".repeat(column - name.chars().count());
+                let blank = " ".repeat(column + mark.len());
+                for (r, row) in line.rows.iter().enumerate() {
+                    if r == 0 {
+                        out.push_str(&format!("{indent}{mark}{name}{pad}{row}\n"));
+                    } else {
+                        out.push_str(&format!("{indent}{blank}{row}\n"));
+                    }
+                }
+                if let Some(why) = &line.why {
+                    out.push_str(&format!("{indent}{blank}why: {why:?}\n"));
+                }
+            }
+            if marks && !part.lines.iter().any(|l| l.change == Change::Added) {
+                out.push_str(&format!("{indent}No new permissions\n"));
+            } else if part.lines.is_empty() {
+                out.push_str(&format!("{indent}Asks for nothing\n"));
+            }
+            if !part.read_only.is_empty() {
+                let check = if allow_read_only { "x" } else { " " };
+                out.push_str(&format!(
+                    "{indent}Allow without asking: {} [{check}]\n",
+                    part.read_only.join(", ")
+                ));
+            }
+        }
+        let verb = match self.kind {
+            Kind::Install => "install",
+            Kind::Update => "update",
+        };
+        let toggle = if self.parts.iter().any(|p| !p.read_only.is_empty()) {
+            "   [space] allow without asking"
+        } else {
+            ""
+        };
+        out.push_str(&format!("  [enter] {verb}{toggle}   [esc] cancel\n"));
+        out
+    }
+}
+
+/// A part's first line: the question for the first, "Also ..." after.
+fn head(kind: Kind, part: &Part, first: bool, asked: Option<&Part>) -> String {
+    let tier = match part.tier {
+        Some(Tier::Official) => "Official".to_string(),
+        Some(Tier::Verified) => "Verified".to_string(),
+        Some(Tier::Community) => "Community".to_string(),
+        None => "unverified: not from the registry".to_string(),
+    };
+    let version = match &part.from {
+        Some(from) => format!("{from} → {}", part.version),
+        None => part.version.to_string(),
+    };
+    if first {
+        let verb = match kind {
+            Kind::Install => "Install",
+            Kind::Update => "Update",
+        };
+        return format!("{verb} {} {version} ({tier})?", part.name);
+    }
+    let verb = if part.from.is_some() {
+        "updates"
+    } else {
+        "installs"
+    };
+    let asked = asked.map(|a| a.name.as_str()).unwrap_or_default();
+    format!("Also {verb} {} {version} ({tier}), for {asked}:", part.name)
+}
+
+#[cfg(test)]
+mod tests;

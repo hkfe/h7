@@ -19,7 +19,12 @@
 //!           "signature": "<hex>",
 //!           "h7": ">=0.5.0",
 //!           "dependencies": { "groups": "^1.0" },
-//!           "services": { "Ui": "2.0" } } } } } }
+//!           "services": { "Ui": "2.0" },
+//!           "grants": {
+//!             "services": { "ui": {},
+//!                           "net": { "params": { "hosts": ["api.github.com"] },
+//!                                    "why": "reads your PRs" } },
+//!             "tools": { "status": { "read_only": true } } } } } } } }
 //! ```
 //!
 //! The tarball is `builds/<sha256>.tar.gz` beside the index.
@@ -31,6 +36,7 @@ use semver::{Version, VersionReq};
 use serde::Deserialize;
 
 use super::keys::{self, Keys, Tier};
+use super::prompt::Grants;
 
 /// The index format this H7 reads. 1 and 2 were the 0.4 registry's
 /// `index.json` and `index.v2.json`.
@@ -76,6 +82,10 @@ pub struct Build {
     /// H7 offers these, and [`Index::newest`] checks `h7`.
     #[serde(default)]
     pub services: BTreeMap<String, String>,
+    /// What it declares, for the install and update prompts
+    /// ([`super::prompt`]). Covered by the index's signature only.
+    #[serde(default)]
+    pub grants: Grants,
 }
 
 fn any() -> VersionReq {

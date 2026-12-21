@@ -1017,3 +1017,86 @@ fn updates_leave_out_pinned_plugins_and_shipped_defaults() {
     let lines = engine.update("a", &Job::new("a")).unwrap();
     assert_eq!(lines, ["updated a 1.0.0 -> 1.1.0"]);
 }
+
+fn grant(fake: &mut Fake, name: &str, version: &str, grants: Value) {
+    fake.index["plugins"][name]["versions"][version]["grants"] = grants;
+}
+
+#[test]
+fn the_install_prompt_covers_the_plugin_and_the_dependencies_it_installs() {
+    let mut fake = Fake::new();
+    fake.add("app", "1.0.0", Tier::Community, &[("lib", "^1")]);
+    fake.add("lib", "1.3.0", Tier::Official, &[]);
+    grant(
+        &mut fake,
+        "app",
+        "1.0.0",
+        json!({"services": {"notify": {}}}),
+    );
+    grant(
+        &mut fake,
+        "lib",
+        "1.3.0",
+        json!({"services": {"net": {"params": {"hosts": ["lib.dev"]}}}}),
+    );
+    let engine = fake.engine();
+    let p = engine.install_prompt("app").unwrap().unwrap();
+    assert_eq!(
+        p.text(false),
+        "  Install app 1.0.0 (Community)?
+    Notify   Shows notifications from your operating system
+  Also installs lib 1.3.0 (Official), for app:
+    Net      Connects to lib.dev
+  [enter] install   [esc] cancel
+"
+    );
+    // Asking writes nothing.
+    assert!(fake.lock().plugins.is_empty());
+    engine.install("app", &Job::new("app")).unwrap();
+    assert_eq!(engine.install_prompt("app").unwrap(), None);
+}
+
+#[test]
+fn the_update_prompt_diffs_against_the_installed_version() {
+    let mut fake = Fake::new();
+    fake.add("app", "1.0.0", Tier::Official, &[]);
+    grant(
+        &mut fake,
+        "app",
+        "1.0.0",
+        json!({"services": {"model": {}}}),
+    );
+    let engine = fake.engine();
+    engine.install("app", &Job::new("app")).unwrap();
+    assert_eq!(engine.update_prompt("app").unwrap(), None);
+    fake.add("app", "1.1.0", Tier::Official, &[]);
+    grant(
+        &mut fake,
+        "app",
+        "1.1.0",
+        json!({"services": {"model": {}, "net": {"params": {"hosts": ["a.dev"]}}}}),
+    );
+    let engine = fake.engine();
+    let p = engine.update_prompt("app").unwrap().unwrap();
+    assert!(p.needed);
+    assert_eq!(
+        p.text(false),
+        "  Update app 1.0.0 → 1.1.0 (Official)?
+    + Net                Connects to a.dev
+      Model (powerful)   Asks AI models questions with your account (it may cost you money or usage)
+  [enter] update   [esc] cancel
+"
+    );
+    let err = engine.update_prompt("other").unwrap_err();
+    assert_eq!(err, "other is not installed");
+}
+
+#[test]
+fn a_prompt_needs_a_signed_index() {
+    let mut fake = Fake::new();
+    fake.add("app", "1.0.0", Tier::Community, &[]);
+    let engine = fake.engine();
+    fs::write(fake.dir.path().join("index.json.sig"), "{}").unwrap();
+    let err = engine.install_prompt("app").unwrap_err();
+    assert!(err.starts_with("h7/signature:"), "{err}");
+}

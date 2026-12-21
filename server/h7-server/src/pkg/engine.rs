@@ -20,6 +20,7 @@ use sha2::{Digest, Sha256};
 use super::index::{Build, Index};
 use super::job::{Job, Step};
 use super::keys::{self, Keys};
+use super::prompt::{self, Kind, Plan, Prompt};
 use super::resolve::{self, Installed, Pick, Want};
 use super::tarball;
 use crate::seed::{self, Entry, Lock};
@@ -131,6 +132,63 @@ impl Engine {
             Err(e) => Err(format!("cannot read the lockfile: {e}")),
         };
         self.finish(job, result)
+    }
+
+    /// What [`Engine::install`] would ask (spec §4.5): `name` and the
+    /// dependencies it would install or update. None when nothing would
+    /// change.
+    pub fn install_prompt(&self, name: &str) -> Result<Option<Prompt>, String> {
+        let want = Want {
+            name: name.into(),
+            req: VersionReq::STAR,
+            upgrade: false,
+        };
+        self.prompt(want, Kind::Install)
+    }
+
+    /// What [`Engine::update`] would ask: what changed since the
+    /// installed version. None when it is the newest allowed.
+    pub fn update_prompt(&self, name: &str) -> Result<Option<Prompt>, String> {
+        if !read_lock(&self.home)?.plugins.contains_key(name) {
+            return Err(format!("{name} is not installed"));
+        }
+        let want = Want {
+            name: name.into(),
+            req: VersionReq::STAR,
+            upgrade: true,
+        };
+        self.prompt(want, Kind::Update)
+    }
+
+    fn prompt(&self, want: Want, kind: Kind) -> Result<Option<Prompt>, String> {
+        let index = self.index()?;
+        let have = installed(&self.home, &read_lock(&self.home)?);
+        let picks: Vec<Pick> = resolve::plan(&index, &have, std::slice::from_ref(&want), &self.h7)?
+            .into_iter()
+            .filter(|p| have.get(&p.name).is_none_or(|h| h.version != p.version))
+            .collect();
+        if picks.is_empty() {
+            return Ok(None);
+        }
+        // The installed version's grants, if the index still has it.
+        let was = |p: &Pick| {
+            let h = have.get(&p.name)?;
+            let old = (index.plugins.get(&p.name))
+                .and_then(|i| i.versions.get(&h.version))
+                .map(|b| &b.grants);
+            Some((&h.version, old))
+        };
+        let plans: Vec<Plan> = (picks.iter())
+            .map(|p| Plan {
+                name: &p.name,
+                version: &p.version,
+                tier: Some(p.build.tier),
+                grants: &p.build.grants,
+                explicit: p.explicit,
+                from: was(p),
+            })
+            .collect();
+        Ok(Some(prompt::prompt(kind, &plans)))
     }
 
     /// The registry plugins with a newer version allowed: (name, from,
