@@ -76,7 +76,9 @@ export type DrawChat = (w: number, h: number) => { chat: Line[]; owners: (number
 /**
  * The chat area, `columns` by `rows`, with the splits beside the chat
  * drawn by `drawChat`; the splits that do not fit come back, to be drawn
- * as floats. `at` is the chat's first column and width.
+ * as floats. `at` is the chat's first column and width. A bottom split's
+ * fractional size is a share of `windowRows`, so an overlay that shortens
+ * `rows` does not shrink it.
  */
 export function withSplits(
   app: App,
@@ -85,6 +87,7 @@ export function withSplits(
   rows: number,
   now: number,
   drawChat: DrawChat,
+  windowRows = rows,
 ): { chat: Line[]; owners: (number | string | undefined)[]; floating: SplitView[]; at: [number, number] } {
   if (splits.length === 0) return { ...drawChat(columns, rows), floating: [], at: [0, columns] }
   const floating: SplitView[] = []
@@ -104,7 +107,7 @@ export function withSplits(
   for (const view of splits) {
     const s = view.surface
     if (columns < (s.min_columns ?? 0) || s.side !== "bottom") continue
-    const size = Math.min(splitSize(s.size, rows, BOTTOM), h - CHAT_ROWS)
+    const size = Math.min(splitSize(s.size, windowRows, BOTTOM), h - CHAT_ROWS)
     if (size < MIN_BOTTOM) continue
     bottom.push({ view, h: size })
     h -= size

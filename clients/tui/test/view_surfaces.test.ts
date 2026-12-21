@@ -147,6 +147,29 @@ test("with a bottom split open, the slash menu keeps the newest chat rows in vie
   }
 })
 
+test("a fractional bottom split is a share of the window: the slash menu does not shrink it", async () => {
+  const w = await world()
+  try {
+    await waitFor(() => w.app.commands.length > 0, "the commands")
+    mount(w, "logs/tail#w1", SPLIT("bottom", { size: 0.25, title: "TAILBOX" }), text("BOTTOMSIDE"))
+    await waitFor(() => w.app.views.size === 1, "the mount")
+    const height = () => {
+      const rows = rowsOf(w, 100, 40)
+      const top = rows.findIndex((r) => r.includes("TAILBOX"))
+      const end = rows.findIndex((r, i) => i > top && r.includes("╰"))
+      expect(top).toBeGreaterThanOrEqual(0)
+      expect(end).toBeGreaterThan(top)
+      return end - top + 1
+    }
+    const closed = height()
+    type(w.app, "/")
+    expect(w.app.menu()?.length).toBeGreaterThan(0)
+    expect(height()).toBe(closed)
+  } finally {
+    await w.close()
+  }
+})
+
 test("a split's focus path goes with a new mount, and a lost connection drops the paths and the split focus", async () => {
   const toggle = (label: string): ViewNode => ({ t: "Toggle", p: { label, value: false } })
   const form = (): ViewNode => ({ t: "Form", p: { submit_label: "Save" }, c: [toggle("one"), toggle("two")] })
@@ -429,8 +452,15 @@ for (const [name, surface] of SURFACES) {
     const w = await world()
     try {
       const id = w.app.session!.session_id
-      mount(w, `evil/${name.replace(/[ .]/g, "-")}#w1`, surface(id), fat())
+      const view = `evil/${name.replace(/[ .]/g, "-")}#w1`
+      mount(w, view, surface(id), fat())
       await waitFor(() => w.app.views.size === 1, "the mount")
+      // A focused split has no guard and takes every key: the riskiest state.
+      const split = name.startsWith("split")
+      if (split) {
+        press(w.app, ctrl("w"))
+        expect(w.app.surfaceFocus()).toBe(view)
+      }
       w.app.cards.push({ kind: "approval", requestId: "r1", tool: "Bash", input: { command: "rm -rf build", description: "Remove the old build" } })
       w.app.changed()
       for (const [columns, rows] of [
@@ -459,6 +489,8 @@ for (const [name, surface] of SURFACES) {
       type(w.app, "1")
       await waitFor(() => w.server.received.some((m) => m.type === "session.approve"), "the answer")
       expect(events(w)).toEqual([])
+      // Answered, the focus is back on the split.
+      if (split) expect(w.app.surfaceFocus()).toBe(view)
     } finally {
       await w.close()
     }
@@ -470,8 +502,14 @@ for (const [name, surface] of SURFACES) {
     const w = await world()
     try {
       const id = w.app.session!.session_id
-      mount(w, `evil/${name.replace(/[ .]/g, "-")}#w1`, surface(id), fat())
+      const view = `evil/${name.replace(/[ .]/g, "-")}#w1`
+      mount(w, view, surface(id), fat())
       await waitFor(() => w.app.views.size === 1, "the mount")
+      const split = name.startsWith("split")
+      if (split) {
+        press(w.app, ctrl("w"))
+        expect(w.app.surfaceFocus()).toBe(view)
+      }
       const options = [
         { label: "Keep it", description: "leave the build" },
         { label: "Remove it", description: "start clean" },
@@ -497,9 +535,16 @@ for (const [name, surface] of SURFACES) {
       expect(w.app.surfaceFocus()).toBeUndefined()
       w.app.guardLeft()
       w.advance(GUARD_MS)
-      press(w.app, "down")
-      press(w.app, "enter")
-      press(w.app, "escape")
+      if (split) {
+        // 1 answers a single choice at once; then the focus is back on the split.
+        type(w.app, "1")
+        await waitFor(() => w.server.received.some((m) => m.type === "session.answer"), "the answer")
+        expect(w.app.surfaceFocus()).toBe(view)
+      } else {
+        press(w.app, "down")
+        press(w.app, "enter")
+        press(w.app, "escape")
+      }
       expect(events(w)).toEqual([])
     } finally {
       await w.close()
