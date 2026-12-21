@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- The site and docs are served at https://h7.adam.lol, and the install commands use https://h7.adam.lol/install.sh and /install.ps1. 🤖 Generated with [Claude Code](https://claude.com/claude-code) (#776)
+- The site and docs are served at https://h7.adam.lol, and the install commands use https://h7.adam.lol/install.sh and /install.ps1. (#776)
 
 ## [0.4.0] - 2026-12-19
 
