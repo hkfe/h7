@@ -41,6 +41,10 @@ function Field(props: { field: FormField; value: unknown; set: (v: unknown) => v
             step={kind.integer ? 1 : "any"}
             value={asText(props.value)}
             onInput={(e) => {
+              // Part of a number ("-", "1."): the browser reports "" and
+              // badInput. Leave it be until it is a number; writing "" back
+              // would wipe what is being typed.
+              if (e.currentTarget.validity.badInput) return
               const raw = e.currentTarget.value
               props.set(raw === "" ? null : Number(raw))
             }}

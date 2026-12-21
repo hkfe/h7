@@ -71,3 +71,22 @@ it("caps the dock and scrolls a long card's body, its title and buttons kept in 
   expect(find(".ctl-card-body")).toMatch(/min-height\s*:\s*0/)
   for (const fixed of [".ctl-card-head", ".ctl-card > .ctl-actions"]) expect(find(fixed)).toMatch(/flex\s*:\s*none/)
 })
+
+it("wraps a long always rule inside its button, so the scope and key stay in view", () => {
+  const find = (selector: string) => rules().filter((r) => r.selector.split(/\s*,\s*/).includes(selector)).map((r) => r.body).join("\n")
+  expect(find(".ctl-btn.ctl-always")).toMatch(/white-space\s*:\s*normal/)
+  expect(find(".ctl-btn.ctl-always")).toMatch(/max-width\s*:\s*100%/)
+  expect(find(".ctl-btn.ctl-always > span")).toMatch(/min-width\s*:\s*0/)
+  expect(find(".ctl-rule")).toMatch(/overflow-wrap\s*:\s*anywhere/)
+  expect(find(".ctl-btn kbd")).toMatch(/flex\s*:\s*none/)
+})
+
+it("keeps room for an input's values when a key is long", () => {
+  const find = (selector: string) => rules().filter((r) => r.selector.split(/\s*,\s*/).includes(selector)).map((r) => r.body).join("\n")
+  const columns = find(".ctl-fields").match(/grid-template-columns\s*:\s*([^;]+);/)![1]!
+  // The key column is capped, not as wide as the longest key.
+  expect(columns).not.toMatch(/max-content|auto\s/)
+  expect(columns).toMatch(/^fit-content\(\s*\d+%\s*\)/)
+  expect(find(".ctl-fields dt")).toMatch(/overflow-wrap\s*:\s*anywhere/)
+  expect(find(".ctl-fields dt")).toMatch(/min-width\s*:\s*0/)
+})

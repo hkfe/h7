@@ -209,7 +209,7 @@ function ApprovalCard(props: { ask: ApprovalEvent; controls: Controls; place: st
             <button
               type="button"
               class="ctl-btn"
-              classList={{ "ctl-primary": i === 0, "ctl-deny": option().answer === "deny" }}
+              classList={{ "ctl-primary": i === 0, "ctl-deny": option().answer === "deny", "ctl-always": option().rule !== undefined }}
               onClick={() => choose(option())}
               aria-label={option().label}
             >

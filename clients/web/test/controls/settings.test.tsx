@@ -169,3 +169,48 @@ it("shows a pick list and replies with the choice, or none", async () => {
   app.mock.push({ type: "ui", ui_id: "a1", piece: { kind: "answered", ui_id: "p3" } })
   await until(() => dialog() === null)
 })
+
+it("keeps a minus sign or a decimal point while a number is typed", async () => {
+  app = await mount()
+  app.mock.push({ type: "ui", ui_id: "f1", piece: themeForm("ember") })
+  await until(() => dialog()?.querySelector("form.ctl-form") != null)
+  const d = dialog()!
+  // As Chromium does: part of a number ("-", "1.") reads as "" with
+  // badInput set. Writes to the field are recorded, not applied.
+  let reported = ""
+  let bad = false
+  const written: string[] = []
+  let input!: HTMLInputElement
+  const stub = () => {
+    input = dialog()!.querySelector<HTMLInputElement>("input[type=number]")!
+    Object.defineProperty(input, "value", { configurable: true, get: () => reported, set: (v: string) => void written.push(v) })
+    Object.defineProperty(input, "validity", { configurable: true, get: () => ({ badInput: bad }) })
+  }
+  stub()
+  const type = (value: string, badInput = false) => {
+    reported = value
+    bad = badInput
+    input.dispatchEvent(new InputEvent("input", { bubbles: true }))
+  }
+
+  type("") // the 30 cleared
+  written.length = 0
+  type("", true) // "-"
+  type("-3")
+  expect(written).not.toContain("")
+  button(d, "Save").click()
+  await until(() => sent(app!.mock, "ui.form.reply").length === 1)
+  expect(sent(app.mock, "ui.form.reply")[0]).toMatchObject({ op: { kind: "save" }, values: { fps: -3 } })
+
+  app.mock.push({ type: "ui", ui_id: "f1", piece: themeForm("ember") })
+  await until(() => button(dialog()!, "Save").disabled)
+  stub() // the form came again, drawn anew
+  type("1")
+  written.length = 0
+  type("", true) // "1."
+  type("1.5")
+  expect(written).not.toContain("")
+  button(dialog()!, "Save").click()
+  await until(() => sent(app!.mock, "ui.form.reply").length === 2)
+  expect(sent(app.mock, "ui.form.reply")[1]).toMatchObject({ op: { kind: "save" }, values: { fps: 1.5 } })
+})

@@ -94,6 +94,8 @@ it("shows a bidi override in the always rule and the tool name by its code, isol
   expect(always.textContent).not.toContain("\u202e")
   expect(always.textContent).toContain("\\u202E")
   expect(always.textContent).toContain("everywhere")
+  // It wraps (controls.css .ctl-always), so a long rule keeps the scope in view.
+  expect(always.classList.contains("ctl-always")).toBe(true)
   expect(always.querySelectorAll("bdi .ctl-esc").length).toBe(1)
   expect(always.getAttribute("aria-label")).toBe("Always allow rm -rf /\\u202E*.txt everywhere")
   // The tool name and the title that uses it, likewise.

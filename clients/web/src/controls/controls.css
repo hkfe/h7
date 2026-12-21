@@ -21,6 +21,18 @@
   cursor: pointer;
 }
 
+/* An "always allow" button holds the rule, which can be long: it wraps
+   inside the card, so the scope words and the key stay in view. */
+.ctl-btn.ctl-always {
+  max-width: 100%;
+  white-space: normal;
+  text-align: left;
+}
+
+.ctl-btn.ctl-always > span {
+  min-width: 0;
+}
+
 .ctl-btn:hover:not(:disabled) {
   border-color: var(--h7-t4);
   background: var(--h7-sel-bg);
@@ -55,6 +67,7 @@
 }
 
 .ctl-btn kbd {
+  flex: none;
   font-size: 11px;
   line-height: 1;
   padding: 3px 5px;
@@ -196,6 +209,7 @@
 .ctl-rule {
   font-family: var(--h7-mono);
   font-size: 0.92em;
+  overflow-wrap: anywhere;
 }
 
 .ctl-who {
@@ -243,13 +257,17 @@
 
 .ctl-fields {
   display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
+  /* A long key may take at most part of the row and wraps, so the value
+     keeps room. */
+  grid-template-columns: fit-content(30%) minmax(0, 1fr);
   column-gap: 14px;
   row-gap: 6px;
   margin: 0;
 }
 
 .ctl-fields dt {
+  min-width: 0;
+  overflow-wrap: anywhere;
   font-family: var(--h7-mono);
   font-size: 12px;
   line-height: 1.6;
