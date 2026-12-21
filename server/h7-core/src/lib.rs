@@ -21,10 +21,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub use agents::{Agent, AgentState, Change, Todo};
+pub use h7_backend::McpServer;
 pub use h7_backend::{
     Approval, BackendFactory, Completion, Event, Image, Limits, Question, QuestionOption,
 };
-pub use h7_backend::McpServer;
 pub use h7_history::scan as history_scan;
 pub use h7_history::usage as history_usage;
 pub use h7_history::{
@@ -175,16 +175,6 @@ impl Core {
         program
             .or_else(|| self.config.claude.clone())
             .unwrap_or_else(default_claude)
-    }
-
-    /// Starts asking `claude --help` what launches may add, off this
-    /// thread (see [`h7_claude::ClaudeBackend::start_probe`]). Called once
-    /// at startup: building a backend never runs a program. Switched off,
-    /// it does nothing, not even look for `claude` on the PATH.
-    pub fn start_claude_probe(&self) {
-        if h7_claude::ClaudeBackend::subagent_text_on() {
-            h7_claude::ClaudeBackend::new(self.claude_program()).start_probe();
-        }
     }
 
     /// Chats, pinned first, then this folder's, newest first. A name given

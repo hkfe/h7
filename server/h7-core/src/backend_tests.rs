@@ -1312,6 +1312,8 @@ fn a_retry_after_a_failed_interrupt_waits_for_the_hooks_and_goes() {
         std::thread::sleep(Duration::from_millis(10));
     }
     assert!(!handle.calls().contains(&Call::Stop));
+}
+
 /// Unix ms now.
 fn now_ms() -> u64 {
     std::time::SystemTime::now()

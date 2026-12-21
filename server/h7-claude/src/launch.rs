@@ -88,7 +88,7 @@ pub fn takes_mcp_config(program: &Path) -> bool {
         return known;
     }
     // Not under the lock: `--help` can take seconds.
-    let probed = crate::process::help_answer(program, "--mcp-config");
+    let probed = crate::process::help_now(program, "--mcp-config");
     // A concurrent probe may have answered while this one ran: the first
     // answer kept is the one every launch uses, even if this probe got none.
     let answer = match ASKED.lock() {

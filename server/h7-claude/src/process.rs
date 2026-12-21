@@ -622,6 +622,13 @@ pub fn help_has(program: &Path, flag: &str) -> bool {
     help_text(program).is_some_and(|text| help_lists(&text, flag))
 }
 
+/// Like [`help_has`], but `None` when `--help` gave no answer: it could
+/// not be run, did not answer in 10 seconds, failed, or printed nothing.
+/// This waits for `--help`.
+pub(crate) fn help_now(program: &Path, flag: &str) -> Option<bool> {
+    help_text(program).map(|text| help_lists(&text, flag))
+}
+
 /// What `program --help` prints; `None` if it cannot be run, prints
 /// nothing, or does not read through and exit with success in 10 seconds.
 fn help_text(program: &Path) -> Option<String> {

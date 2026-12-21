@@ -593,7 +593,11 @@ impl Hub {
             let prober = Arc::downgrade(self);
             thread::spawn(move || {
                 if let Some(hub) = prober.upgrade() {
-                    hub.core.start_claude_probe();
+                    // Asks `claude --help` what launches may add. Switched
+                    // off, it does nothing, not even look for `claude`.
+                    if h7_claude::ClaudeBackend::subagent_text_on() {
+                        h7_claude::ClaudeBackend::new(hub.core.claude_program()).start_probe();
+                    }
                     hub.probe_forks_at(hub.core.claude_program());
                 }
             });

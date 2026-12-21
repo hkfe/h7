@@ -378,7 +378,14 @@ h7.command("where", "Status", function(args, ctx)
 end)"#,
         )
         .unwrap();
-        let core = Arc::new(Core::new(home, dir.path().join("claude")).unwrap());
+        let core = Arc::new(
+            Core::new(
+                home,
+                dir.path().join("claude"),
+                Arc::new(crate::backends::Drivers),
+            )
+            .unwrap(),
+        );
         let grants = Grants::new(&core, &crate::plugins::DefaultCache::default());
         let fake = Arc::new(Fake::default());
         let provider: Arc<dyn PresenceProvider> = fake.clone();

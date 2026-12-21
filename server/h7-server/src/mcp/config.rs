@@ -102,7 +102,9 @@ impl McpLaunch {
         private_dir(at.dir)?;
         write_new_private(
             &file,
-            h7_core::claude_mcp_config(&server).to_string().as_bytes(),
+            h7_claude::launch::mcp_config(&server)
+                .to_string()
+                .as_bytes(),
         )?;
         server.config_file = Some(file.clone());
         Ok(McpLaunch {

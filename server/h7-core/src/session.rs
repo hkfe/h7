@@ -858,7 +858,9 @@ impl Session {
     /// own (a turn that ends in time sends them). An interrupt that could
     /// not be sent is an error, and is watched too.
     /// Esc also cancels a wait to resume after a usage limit (the TUI
-    /// sends Esc in an idle thread too, for the wait it cannot see).
+    /// sends Esc in an idle thread too, for the wait it cannot see); with
+    /// no turn running, no ask open and no interrupt held, that is all it
+    /// does.
     pub fn interrupt(&self) -> io::Result<()> {
         let mut state = self.state();
         let cancelled = state.resume.cancel();
@@ -869,6 +871,11 @@ impl Session {
         }
         let busy = state.status.busy;
         let asked = state.asks_open();
+        // No turn, no ask and no interrupt held: nothing to stop, and
+        // `claude` is not told. One held for an ask that closed goes now.
+        if !busy && !asked && state.stopping.is_none() {
+            return Ok(());
+        }
         // Only an ask the user sees holds an interrupt that already went
         // again: a hook check alone keeps its clock.
         let shown = !state.pending.is_empty();
@@ -2051,8 +2058,8 @@ mod tests {
     // reset that may be days away.
     #[test]
     fn a_stale_resume_timer_ends_at_once() {
-        let session = Session::new(
-            PathBuf::from("claude"),
+        let session = Session::on(
+            Arc::new(h7_claude::ClaudeBackend::new("claude")),
             PathBuf::from("."),
             None,
             None,
@@ -2325,8 +2332,8 @@ mod tests {
     // turn's end does not leave it to a window that attaches later.
     #[test]
     fn a_failed_childs_request_is_withdrawn() {
-        let session = Session::new(
-            PathBuf::from("claude"),
+        let session = Session::on(
+            Arc::new(h7_claude::ClaudeBackend::new("claude")),
             PathBuf::from("."),
             None,
             None,

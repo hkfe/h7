@@ -338,7 +338,7 @@ export class MockServer {
   }
 
   /** As h7-server, for a hello it refuses or a line before hello it cannot read: the error, then the connection closes, unread lines and all. */
-  private refuse(c: Connection, id: unknown, message: string) {
+  private refuseHello(c: Connection, id: unknown, message: string) {
     this.error(c, id, "bad_request", message)
     c.closed = true
     c.socket.end()
@@ -371,7 +371,7 @@ export class MockServer {
     this.received.push(m)
     // As h7-server: a line without a `type` it knows is not a request.
     // Before hello, a line it cannot read is most likely a hello: refused, and the connection closes.
-    const unread = (why: string) => (c.helloDone ? this.error(c, (m as { id?: unknown } | null)?.id, "bad_request", why) : this.refuse(c, (m as { id?: unknown } | null)?.id, why))
+    const unread = (why: string) => (c.helloDone ? this.error(c, (m as { id?: unknown } | null)?.id, "bad_request", why) : this.refuseHello(c, (m as { id?: unknown } | null)?.id, why))
     if (typeof m !== "object" || m === null || typeof (m as { type?: unknown }).type !== "string") return unread("not a request: no type")
     if (m.type.startsWith("view.")) {
       const why = viewRequestError(m as unknown as Record<string, unknown>)
@@ -394,7 +394,7 @@ export class MockServer {
       const why = spoken >= 7 && !declared
         ? `a protocol-${spoken} hello needs a declaration`
         : (declared?.caps !== undefined ? capsError(declared.caps) : undefined) ?? viewError(declared?.view)
-      if (why) return this.refuse(c, m.id, why)
+      if (why) return this.refuseHello(c, m.id, why)
       c.helloDone = true
       c.protocol = spoken
       // Views are protocol 8, for a client that says what it draws; a debug client is read-only, so it gets none.

@@ -185,7 +185,7 @@ fn start(home: &Path, self_test: bool) -> ExitCode {
         Err(e) => return fail(format!("cannot lock {}: {e}", home.display())),
     };
     // MCP config files a crashed server left: their tokens died with it.
-    if let Err(e) = mcp::config::clear(&mcp::config::dir(&home)) {
+    if let Err(e) = mcp::config::clear(&mcp::config::dir(home)) {
         log::write(format!("cannot clear the old MCP config files: {e}"));
     }
     // The server outlives the window that started it: it does not keep
@@ -213,7 +213,11 @@ fn start(home: &Path, self_test: bool) -> ExitCode {
     // A self-test never lists the user's Claude chats: its Claude folder is
     // in its own home (and does not exist).
     let core = if self_test {
-        Core::new(home.to_path_buf(), home.join("claude"), Arc::new(backends::Drivers))
+        Core::new(
+            home.to_path_buf(),
+            home.join("claude"),
+            Arc::new(backends::Drivers),
+        )
     } else {
         Core::with_home(home.to_path_buf(), Arc::new(backends::Drivers))
     };
