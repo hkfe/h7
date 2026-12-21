@@ -1023,9 +1023,18 @@ impl Hub {
         let _opening = self.opening.lock().unwrap_or_else(|p| p.into_inner());
         // Its status now, read outside the hub's lock: a message may have
         // just been sent.
-        let Some(now) = self.session(session_id).map(|s| s.snapshot()) else {
+        let Some(session) = self.session(session_id) else {
             return false;
         };
+        let now = session.snapshot();
+        // A chat only H7 keeps stays listed, and can be reopened, once
+        // closed: its record and transcript move to the closed list in the
+        // same step that drops it from the held threads, so no save can
+        // write the one without the other (and remove its snapshot). The
+        // memory lock comes first, as in `save`.
+        let mut memory =
+            (session.backend_id() != h7_core::backends::DEFAULT).then(|| self.memory());
+        drop(session);
         let mut state = self.state();
         let Some(live) = state.sessions.get_mut(session_id) else {
             return false;
@@ -1041,7 +1050,27 @@ impl Hub {
         };
         state.removed.push(session_id.into());
         state.attached.retain(|_, on| on != session_id);
+        if let Some(memory) = memory.as_mut()
+            && let Some(mut thread) = kept_of(session_id, &live, &live.snapshot)
+        {
+            thread.interrupted = false;
+            thread.background = None;
+            thread.plugin_bypass = false;
+            thread.since_ms = Some(now_ms());
+            if thread.transcript_file.is_some() {
+                // Written as a snapshot of its content on the next save.
+                thread.transcript_file = None;
+            }
+            memory
+                .closed
+                .retain(|t| !(t.backend == thread.backend && t.chat_id == thread.chat_id));
+            memory.closed.push(thread);
+            let over = memory.closed.len().saturating_sub(kept::MAX_CLOSED);
+            memory.closed.drain(..over);
+            memory.closed_changed = true;
+        }
         drop(state);
+        drop(memory);
         self.news.wake();
         live.seq += 1;
         for conn in live.clients.values() {
@@ -1056,30 +1085,6 @@ impl Hub {
         match if_empty {
             true => log::write(format!("session {session_id}: empty, closed")),
             false => log::write(format!("session {session_id}: closed")),
-        }
-        // A chat only H7 keeps stays listed, and can be reopened, once
-        // closed: its record and transcript move to the closed list.
-        if live.session.backend_id() != h7_core::backends::DEFAULT
-            && let Some(mut thread) = kept_of(session_id, &live, &live.snapshot)
-        {
-            thread.interrupted = false;
-            thread.background = None;
-            thread.plugin_bypass = false;
-            thread.since_ms = Some(now_ms());
-            if thread.transcript_file.is_some() {
-                // Written as a snapshot of its content on the next save.
-                thread.transcript_file = None;
-            }
-            let mut memory = self.memory();
-            memory
-                .closed
-                .retain(|t| !(t.backend == thread.backend && t.chat_id == thread.chat_id));
-            memory.closed.push(thread);
-            let over = memory.closed.len().saturating_sub(kept::MAX_CLOSED);
-            memory.closed.drain(..over);
-            memory.closed_changed = true;
-            drop(memory);
-            self.news.wake();
         }
         let session = live.session.clone();
         drop(live);
