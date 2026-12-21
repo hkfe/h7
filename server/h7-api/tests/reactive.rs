@@ -238,6 +238,30 @@ fn a_computed_made_while_a_dependency_fails_is_kept() {
 }
 
 #[test]
+fn a_late_error_cut_off_by_an_overrun_does_not_fail_the_next_entry() {
+    let mut vm = vm();
+    exec(
+        &mut vm,
+        r#"
+        a = h7.Root:Value(1)
+        b = h7.Root:Computed(function(use)
+            if use(a) == 2 then error("b failed") end
+            return use(a)
+        end)
+        "#,
+    )
+    .unwrap();
+    let fault = exec(
+        &mut vm,
+        "a:Set(2) c = h7.Root:Computed(function(use) return use(b) + 10 end) while true do end",
+    )
+    .unwrap_err();
+    assert!(matches!(fault, Fault::Timeout { .. }), "{fault:?}");
+    let out = vm.run(Entry::Call, |lua| lua.load("return 42").eval::<i64>());
+    assert_eq!(out.unwrap(), 42);
+}
+
+#[test]
 fn a_leftover_cleanup_does_not_change_the_next_entry_result() {
     let mut vm = vm();
     exec(

@@ -193,7 +193,8 @@ struct Inner {
     /// last value; the outermost update returns it.
     fault: Option<mlua::Error>,
     /// Such an error from a node's first run, which made the node anyway
-    /// ([`Scope::make`]): the next flush returns it.
+    /// ([`Scope::make`]): the entry's flush returns it; the next
+    /// [`begin`] drops it if the flush did not run.
     late: Option<mlua::Error>,
     /// Each core value's proxy, by the core value's address. The weak
     /// reference in the node keeps that address from being reused while
@@ -311,11 +312,16 @@ pub fn clean(lua: &Lua) -> mlua::Result<()> {
 
 /// Starts a batch: brings the core proxies up to date, so an entry that
 /// delivers a core change reads the new value. [`super::Vm::run`] calls it
-/// before the entry runs.
+/// before the entry runs. A late error an earlier entry left unflushed (it
+/// overran) is dropped: it is not this entry's.
 pub fn begin(lua: &Lua) -> mlua::Result<()> {
     let Ok(graph) = graph(lua) else {
         return Ok(());
     };
+    let late = graph.inner.borrow_mut().late.take();
+    if let Some(err) = late {
+        Vm::note(lua, &err);
+    }
     if graph.inner.borrow().closed {
         return Ok(());
     }
