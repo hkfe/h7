@@ -689,7 +689,7 @@ export function viewKey(tree: ViewNode, key: string, options: KeyOptions = {}): 
     if (!node) continue
     if (t === "Form") {
       const fields = formFields(node, path, known, into).filter((f) => shown(f.path))
-      const out = formKey(path, fields, focus, key)
+      const out = formKey(path, fields, focus, key, props(node).cancel === true)
       if (out) return out
       continue
     }

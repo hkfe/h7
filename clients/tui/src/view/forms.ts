@@ -27,8 +27,8 @@
 // a Form is a stop too, and so are the fields it draws, after it; a Tabs
 // there switches with left and right, so tab moves on. ctrl+s sends
 // the Form's `submit` (its OnSubmit), as enter on the button does; esc
-// sends its `key` event with `esc` (its OnCancel). Enter in a one-line
-// field moves on.
+// sends its `key` event with `esc` (its OnCancel) when its `cancel` is
+// set, and otherwise is not the Form's. Enter in a one-line field moves on.
 
 import type { ViewNode } from "../protocol"
 import type { KeyResult } from "./collections"
@@ -216,10 +216,8 @@ export function formLabel(fields: Stop[], w = Number.MAX_SAFE_INTEGER): number {
   return Math.min(widest, MAX_LABEL, Math.max(MARK, Math.floor(w / 2)))
 }
 
-const HINTS: [string, string][] = [
-  ["ctrl+s", "submit"],
-  ["esc", "cancel"],
-]
+/** A Form's keys: esc only when it has a cancel. */
+const hintsOf = (p: Props): [string, string][] => [["ctrl+s", "submit"], ...(p.cancel === true ? [["esc", "cancel"] as [string, string]] : [])]
 
 /** A Form's last row: its submit button, then its keys, which go when there is no room. */
 export function footerLine(p: Props, focused: boolean, w: number, mono: boolean): Line {
@@ -230,9 +228,10 @@ export function footerLine(p: Props, focused: boolean, w: number, mono: boolean)
     span(button, focused ? { fg: "t0b", bg: "sel_bg", bold: true } : { fg: "t1", bg: "head_bg", bold: true }),
   ]
   const used = width(plain(head))
-  for (let n = HINTS.length; n > 0; n--) {
+  const all = hintsOf(p)
+  for (let n = all.length; n > 0; n--) {
     const hints: Line = [span("  ")]
-    HINTS.slice(0, n).forEach(([k, what], i) => {
+    all.slice(0, n).forEach(([k, what], i) => {
       if (i > 0) hints.push(span(" · ", T3))
       hints.push(span(k, { fg: "t1", bold: true }), span(` ${what}`, T3))
     })
@@ -318,7 +317,13 @@ export function fieldKey(t: string, p: Props, key: string): Did | undefined {
  * `focus`: a move of the focus, a submit or cancel, or the focused
  * field's edit; `undefined` if the Form does not take the key.
  */
-export function formKey(path: number[], fields: Stop[], focus: readonly number[] | undefined, key: string): KeyResult | undefined {
+export function formKey(
+  path: number[],
+  fields: Stop[],
+  focus: readonly number[] | undefined,
+  key: string,
+  cancel = false,
+): KeyResult | undefined {
   // The button, the Form itself, is the last stop.
   const stops = [...fields.map((f) => f.path), path]
   const last = stops.length - 1
@@ -326,12 +331,16 @@ export function formKey(path: number[], fields: Stop[], focus: readonly number[]
     case "ctrl+s":
       return { path, event: { event: "submit" } }
     case "esc":
-      return { path, event: { event: "key", value: "esc" } }
+      return cancel ? { path, event: { event: "key", value: "esc" } } : undefined
   }
-  // With no focus set the first field has it; with the focus inside the
-  // Form but on none of its stops, tab moves to the first stop and
-  // shift+tab to the last, and no field takes a key.
-  const at = focus === undefined ? 0 : stops.findIndex((s) => same(s, focus))
+  // With no focus set the first of its own fields has it, as it is drawn
+  // (not a collection, nor a field under one), else the button; with the
+  // focus inside the Form but on none of its stops, tab moves to the first
+  // stop and shift+tab to the last, and no field takes a key.
+  const own = (f: Stop, i: number) =>
+    FIELDS.includes(f.node.t) && !fields.slice(0, i).some((o) => o.path.length < f.path.length && same(o.path, f.path.slice(0, o.path.length)))
+  const first = fields.findIndex(own)
+  const at = focus === undefined ? (first < 0 ? last : first) : stops.findIndex((s) => same(s, focus))
   if (at < 0) {
     if (key === "tab") return { path, focus: stops[0]! }
     if (key === "shift+tab") return { path, focus: stops[last]! }

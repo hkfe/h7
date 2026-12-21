@@ -98,7 +98,7 @@ const GALLERY: [string, ViewNode][] = [
   ["Diff", n("Diff", { patch: "@@ -3,3 +3,3 @@\n let a = 1;\n-let b = 2;\n+let b = 3;\n let c = 4;", path: "src/main.rs" })],
   [
     "Form",
-    n("Form", { submit_label: "Save" }, [
+    n("Form", { submit_label: "Save", cancel: true }, [
       n("TextField", { label: "Name", value: "Ada", help: "As others see it." }),
       n("Toggle", { label: "Dark mode", value: true }),
     ]),

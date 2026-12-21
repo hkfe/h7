@@ -26,7 +26,7 @@ export interface Schema {
 }
 
 export const SCHEMA: Schema = {
-  "about": "The props of each view component, as data (design 6.2, 12.2). Written by hand from apis/ui/View.d.luau until devtools/apigen generates it (M1.2). clients/tui/src/view/components.ts holds the same data. The wire shape of the collections differs from the Luau sketch on purpose: a Tree's Nodes (Content, nested Children) go flat as items in order with a depth, their contents as children; a Tabs' Content is its first child (clients/tui/src/view/collections.ts). A Form's Fields are its children; its OnSubmit is a submit event and its OnCancel a key event esc (clients/tui/src/view/forms.ts). apigen must keep this mapping.",
+  "about": "The props of each view component, as data (design 6.2, 12.2). Written by hand from apis/ui/View.d.luau until devtools/apigen generates it (M1.2). clients/tui/src/view/components.ts holds the same data. The wire shape of the collections differs from the Luau sketch on purpose: a Tree's Nodes (Content, nested Children) go flat as items in order with a depth, their contents as children; a Tabs' Content is its first child (clients/tui/src/view/collections.ts). A Form's Fields are its children; its OnSubmit is a submit event and its OnCancel a key event esc, sent only when its cancel is true, which apigen sets when OnCancel is given (clients/tui/src/view/forms.ts). apigen must keep this mapping.",
   "version": 1,
   "types": [
     "string",
@@ -389,6 +389,9 @@ export const SCHEMA: Schema = {
       "props": {
         "submit_label": {
           "type": "string"
+        },
+        "cancel": {
+          "type": "boolean"
         }
       }
     },

@@ -25,7 +25,7 @@ const THEMES = [
 ]
 const theme = (p: Record<string, unknown> = {}) => n("Select", { label: "Theme", value: "ink", options: THEMES, ...p })
 const size = (p: Record<string, unknown> = {}) => n("NumberField", { label: "Size", value: 4, min: 1, max: 6, ...p })
-const form = (fields: ViewNode[], p: Record<string, unknown> = {}) => n("Form", { submit_label: "Save", ...p }, fields)
+const form = (fields: ViewNode[], p: Record<string, unknown> = {}) => n("Form", { submit_label: "Save", cancel: true, ...p }, fields)
 
 /** `tree` with `props` set on the node at `path`, as the client does with a key's result. */
 function set(tree: ViewNode, path: number[], props: Record<string, unknown>): ViewNode {
@@ -298,6 +298,27 @@ test("Form: with no focus set, keys go to the first field drawn with it, before 
   const list = n("List", { items: [{ id: "a" }, { id: "b" }] }, [n("Text", { text: "a" }), n("Text", { text: "b" })])
   const tree = form([name(), list])
   expect(viewKey(tree, "j")).toEqual({ path: [0], set: { value: "Adaj" }, event: { event: "change", value: "Adaj" } })
+})
+
+test("Form: with no focus set and a List first, keys go to the field drawn with the focus", () => {
+  const list = n("List", { items: [{ id: "a" }, { id: "b" }] }, [n("Text", { text: "a" }), n("Text", { text: "b" })])
+  const tree = form([list, name()])
+  expect(draw(tree, 40).slice(2, 3)).toEqual(["▌ Name  Ada"])
+  expect(viewKey(tree, "a")).toEqual({ path: [1], set: { value: "Adaa" }, event: { event: "change", value: "Adaa" } })
+  expect(viewKey(tree, "j")?.path).toEqual([1])
+  expect(press(tree, ["tab"]).focus).toEqual([])
+})
+
+test("Form: with no focus set and no field of its own, the button has it", () => {
+  const list = n("List", { items: [{ id: "a" }] }, [name()])
+  const tree = form([list])
+  expect(viewKey(tree, "enter")).toEqual({ path: [], event: { event: "submit" } })
+})
+
+test("Form: without cancel, esc is not its own and no esc hint is shown", () => {
+  const tree = form([name()], { cancel: undefined })
+  expect(viewKey(tree, "esc")).toBeUndefined()
+  expect(draw(tree, 40).at(-1)).toBe("   Save   ctrl+s submit")
 })
 
 test("A field outside a form takes keys only with the focus, as only then is it drawn with it", () => {
