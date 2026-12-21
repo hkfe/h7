@@ -1,0 +1,257 @@
+// @vitest-environment jsdom
+// The conversation lane in the app shell, against the mock gateway: the
+// thread list, the transcript and the composer, by mouse and keyboard.
+
+import { render } from "solid-js/web"
+import { afterEach, expect, it } from "vitest"
+
+import { Markdown } from "../../src/conversation/Markdown"
+import { Connection } from "../../src/core/connection"
+import { createCore, type Core } from "../../src/core/store"
+import { App } from "../../src/shell/App"
+import { type Mock, type MockScript, startMock } from "../../mock/gateway"
+import type { ClientMessage } from "../../src/protocol"
+import { socketsFor, until } from "../helpers"
+import { CWD, SCRIPT, THREADS } from "./fixture"
+
+let mock: Mock | undefined
+let dispose: (() => void) | undefined
+let connection: Connection | undefined
+
+afterEach(async () => {
+  connection?.close()
+  dispose?.()
+  await mock?.close()
+  mock = dispose = connection = undefined
+  document.body.innerHTML = ""
+})
+
+async function app(script: MockScript = SCRIPT, stepMs = 0): Promise<{ root: HTMLElement; core: Core; mock: Mock }> {
+  mock = await startMock({ script: structuredClone(script), stepMs })
+  connection = new Connection({ origin: `http://127.0.0.1:${mock.port}`, token: mock.token, socket: socketsFor(mock.port), fetch: globalThis.fetch })
+  const core = createCore(connection)
+  const root = document.createElement("div")
+  document.body.append(root)
+  dispose = render(() => <App core={core} />, root)
+  await core.start()
+  await until(() => core.status() === "open")
+  return { root, core, mock }
+}
+
+const rows = (root: HTMLElement) => [...root.querySelectorAll<HTMLElement>(".conv-thread")]
+const row = (root: HTMLElement, title: string) => rows(root).find((r) => r.textContent?.includes(title))!
+const sent = <T extends ClientMessage["type"]>(m: Mock, type: T) => m.received.filter((x): x is Extract<ClientMessage, { type: T }> => x.type === type)
+
+function key(target: Element, key: string, init: KeyboardEventInit = {}) {
+  target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init }))
+}
+
+function type(area: HTMLTextAreaElement, text: string) {
+  area.value = text
+  area.dispatchEvent(new InputEvent("input", { bubbles: true }))
+}
+
+it("lists the threads with what each is doing", async () => {
+  const { root } = await app()
+  await until(() => rows(root).length === 4)
+  expect(row(root, "dark theme").textContent).toContain("Working")
+  expect(row(root, "Release notes").textContent).toContain("Needs you")
+  expect(row(root, "flaky reconnect").getAttribute("aria-selected")).toBe("false")
+  expect(root.querySelector("[role=listbox]")?.getAttribute("aria-label")).toBe("Chats")
+})
+
+it("opens a thread and draws its messages, tools, diff and Markdown", async () => {
+  const { root, core } = await app()
+  await until(() => rows(root).length === 4)
+  row(root, "flaky reconnect").click()
+  await until(() => core.thread()?.session.session_id === "s1" && root.querySelectorAll(".conv-tool").length === 4)
+  expect(row(root, "flaky reconnect").getAttribute("aria-selected")).toBe("true")
+  expect(root.querySelector(".conv-user")?.textContent).toContain("fails about one run in five")
+  expect(root.querySelector(".conv-thinking")?.textContent).toContain("Thought for 3.4s")
+  // The thinking stays folded until asked.
+  expect(root.querySelector(".conv-thinking-body")).toBeNull()
+  // Tool rows: verb, target relative to the folder, outcome.
+  const tools = [...root.querySelectorAll(".conv-tool")].map((t) => t.querySelector(".conv-tool-head")!.textContent)
+  expect(tools[0]).toContain("Read")
+  expect(tools[0]).toContain("clients/tui/test/reconnect.test.ts")
+  expect(tools[0]).toContain("84 lines")
+  expect(tools[2]).toContain("+2 \u22121")
+  // A small edit shows its diff without opening.
+  const diff = root.querySelector(".conv-diff")!
+  expect(diff.querySelectorAll("[data-op=del]")).toHaveLength(1)
+  expect(diff.querySelectorAll("[data-op=add]")).toHaveLength(2)
+  // Markdown: a heading, code, a code block with its language.
+  const answer = [...root.querySelectorAll(".conv-assistant")].pop()!
+  expect(answer.querySelector("h4")?.textContent).toBe("What changed")
+  expect(answer.querySelector("strong")?.textContent).toBe("100 ms")
+  expect(answer.querySelector(".md-code .md-lang")?.textContent).toBe("ts")
+  expect(root.querySelector(".conv-todos")?.textContent).toContain("3 of 3 done")
+  expect(root.querySelector(".conv-turn")?.textContent).toBe("Worked for 48s")
+})
+
+it("opens a tool to show its input and folds long output", async () => {
+  const { root, core } = await app()
+  await core.open({ session_id: "s1" })
+  await until(() => root.querySelectorAll(".conv-tool").length === 4)
+  const run = [...root.querySelectorAll(".conv-tool")][3]!
+  const head = run.querySelector<HTMLButtonElement>(".conv-tool-head")!
+  expect(head.getAttribute("aria-expanded")).toBe("false")
+  head.click()
+  expect(head.getAttribute("aria-expanded")).toBe("true")
+  const [input, output] = [...run.querySelectorAll("pre.conv-code")]
+  expect(input!.textContent).toBe("npm test -- test/reconnect.test.ts")
+  expect(output!.textContent!.split("\n")).toHaveLength(12)
+  const more = run.querySelector<HTMLButtonElement>(".conv-more")!
+  expect(more.textContent).toBe("Show all 18 lines")
+  more.click()
+  expect(run.querySelectorAll("pre.conv-code")[1]!.textContent!.split("\n")).toHaveLength(18)
+})
+
+it("sends with Enter, keeps Shift+Enter for a new line, and streams the reply", async () => {
+  const { root, core, mock } = await app()
+  await core.open({ session_id: "s4" })
+  const area = root.querySelector<HTMLTextAreaElement>(".conv-composer textarea")!
+  type(area, "line one")
+  key(area, "Enter", { shiftKey: true })
+  expect(sent(mock, "session.send")).toHaveLength(0)
+  type(area, "Ship it")
+  key(area, "Enter")
+  await until(() => sent(mock, "session.send").length === 1)
+  expect(sent(mock, "session.send")[0]).toMatchObject({ session_id: "s4", text: "Ship it" })
+  expect(area.value).toBe("")
+  await until(() => root.textContent!.includes("You said: Ship it"))
+  const users = [...root.querySelectorAll(".conv-user-body")].map((u) => u.textContent)
+  expect(users).toContain("Ship it")
+  expect([...root.querySelectorAll(".conv-tool-head")].pop()?.textContent).toContain("npm run build")
+  await until(() => root.querySelector(".conv-working") === null)
+})
+
+it("starts a new chat with the first message", async () => {
+  const { root, core, mock } = await app({ cwd: CWD })
+  expect(root.textContent).toContain("Start a chat")
+  const area = root.querySelector<HTMLTextAreaElement>(".conv-composer textarea")!
+  type(area, "hello")
+  root.querySelector<HTMLFormElement>(".conv-composer")!.requestSubmit()
+  await until(() => sent(mock, "session.send").length === 1)
+  const open = sent(mock, "session.open")[0]!
+  expect(open.session_id).toBeUndefined()
+  expect(open.cwd).toBe(CWD)
+  expect(core.thread()?.session.session_id).toBe(sent(mock, "session.send")[0]!.session_id)
+})
+
+it("queues a message while a turn runs and stops the turn with Esc", async () => {
+  const { root, core, mock } = await app(SCRIPT, 40)
+  await core.open({ session_id: "s2" })
+  await until(() => root.querySelector(".conv-working") !== null)
+  const area = root.querySelector<HTMLTextAreaElement>(".conv-composer textarea")!
+  expect(area.placeholder).toBe("Queue a message for after this turn")
+  expect(root.querySelector(".conv-send")?.textContent).toBe("Queue")
+  key(area, "Escape")
+  await until(() => sent(mock, "session.interrupt").length === 1)
+  expect(sent(mock, "session.interrupt")[0]!.session_id).toBe("s2")
+  root.querySelector<HTMLButtonElement>(".conv-stop")!.click()
+  await until(() => sent(mock, "session.interrupt").length === 2)
+})
+
+it("shows a message sent during a turn as queued until the server plays it", async () => {
+  const { root, core, mock } = await app(SCRIPT, 40)
+  await core.open({ session_id: "s2" })
+  const area = root.querySelector<HTMLTextAreaElement>(".conv-composer textarea")!
+  await until(() => root.querySelector(".conv-working") !== null)
+  type(area, "and add a test")
+  key(area, "Enter")
+  await until(() => sent(mock, "session.send").length === 1)
+  // The mock plays it at once: its user event takes the queued row's place.
+  await until(() => root.querySelector(".conv-user.is-queued") === null)
+  expect([...root.querySelectorAll(".conv-user-body")].map((u) => u.textContent)).toContain("and add a test")
+})
+
+it("renames the open thread with F2 through the server's /rename", async () => {
+  const { root, core, mock } = await app()
+  await until(() => rows(root).length === 4)
+  await core.open({ session_id: "s1" })
+  const open = row(root, "flaky reconnect")
+  key(open, "F2")
+  const input = root.querySelector<HTMLInputElement>(".conv-rename")!
+  expect(input.value).toBe("Fix the flaky reconnect test")
+  input.value = "Reconnect race"
+  key(input, "Enter")
+  await until(() => sent(mock, "command.run").some((c) => c.name === "rename"))
+  expect(sent(mock, "command.run").find((c) => c.name === "rename")).toMatchObject({ session_id: "s1", args: "Reconnect race", cwd: CWD })
+  // The mock has no chats plugin: the page says so.
+  await until(() => root.querySelector(".conv-error") !== null)
+  expect(root.querySelector(".conv-error")?.textContent).toContain("no /rename")
+  // The server's rename comes back as a changed record.
+  mock.push({ type: "sessions_changed", sessions: [{ ...THREADS[0]!.session, name: "Reconnect race", title: "Reconnect race" }] })
+  await until(() => row(root, "Reconnect race") !== undefined)
+})
+
+it("moves through the list with the keyboard and opens with Enter", async () => {
+  const { root, core } = await app()
+  await until(() => rows(root).length === 4)
+  const list = rows(root)
+  expect(list.filter((r) => r.tabIndex === 0)).toHaveLength(1)
+  list[0]!.focus()
+  key(list[0]!, "ArrowDown")
+  expect(document.activeElement).toBe(list[1])
+  key(list[1]!, "Enter")
+  await until(() => core.thread()?.session.session_id === "s1")
+  // Alt+ArrowDown: the next thread, from anywhere.
+  key(document.body, "ArrowDown", { altKey: true })
+  await until(() => core.thread()?.session.session_id === "s3")
+  // Alt+N: a new chat (the empty thread).
+  key(document.body, "n", { altKey: true })
+  await until(() => core.thread() === undefined)
+})
+
+it("marks a thread that finished in the background as having news", async () => {
+  const { root, core, mock } = await app()
+  await core.open({ session_id: "s1" })
+  await until(() => rows(root).length === 4)
+  mock.push({ type: "sessions_changed", sessions: [{ ...THREADS[1]!.session, busy: false }] })
+  await until(() => row(root, "dark theme").textContent!.includes("New reply"))
+  await core.open({ session_id: "s2" })
+  await until(() => !row(root, "dark theme").textContent!.includes("New reply"))
+})
+
+it("lists stored chats of the folder and opens one by its chat id", async () => {
+  const { root, core, mock } = await app()
+  await until(() => rows(root).length === 4)
+  mock.push({ type: "chats_changed", chat: { id: "old-chat", title: "Port the installer to Rust", cwd: CWD, updated_at: Date.now() - 86400_000 * 3, pinned: false } })
+  await until(() => row(root, "Port the installer") !== undefined)
+  row(root, "Port the installer").click()
+  await until(() => sent(mock, "session.open").some((m) => m.chat_id === "old-chat"))
+  // The mock has no such chat: the page says it could not open it.
+  await until(() => root.querySelector(".conv-error") !== null)
+  expect(core.thread()).toBeUndefined()
+})
+
+it("offers the slash commands and completes one with Tab", async () => {
+  const { root, core } = await app()
+  await core.open({ session_id: "s1" })
+  const area = root.querySelector<HTMLTextAreaElement>(".conv-composer textarea")!
+  await until(() => {
+    type(area, "/mo")
+    return root.querySelector(".conv-menu") !== null
+  })
+  expect(root.querySelector(".conv-menu")?.textContent).toContain("/model")
+  key(area, "Tab")
+  expect(area.value).toBe("/model ")
+  expect(root.querySelector(".conv-menu")).toBeNull()
+})
+
+it("draws Markdown as nodes: no raw HTML, no unsafe links", () => {
+  const root = document.createElement("div")
+  document.body.append(root)
+  dispose = render(
+    () => <Markdown text={'<img src=x onerror="alert(1)"> [bad](javascript:alert(1)) [good](https://example.com) <b>bold</b>\n\n- [x] done'} />,
+    root,
+  )
+  expect(root.querySelector("img")).toBeNull()
+  expect(root.querySelector("b")).toBeNull()
+  expect(root.textContent).toContain("<b>bold</b>")
+  const links = [...root.querySelectorAll("a")]
+  expect(links.map((a) => a.getAttribute("href"))).toEqual(["https://example.com"])
+  expect(links[0]!.getAttribute("rel")).toBe("noopener noreferrer")
+  expect(root.querySelector("input[type=checkbox]")?.hasAttribute("checked") || (root.querySelector("input[type=checkbox]") as HTMLInputElement).checked).toBe(true)
+})
