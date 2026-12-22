@@ -187,7 +187,7 @@ fn dev_refuses_a_folder_that_is_no_plugin_and_bad_arguments() {
         &[],
     );
     assert_eq!(done.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&done.stderr).contains("no init.luau"));
+    assert!(String::from_utf8_lossy(&done.stderr).contains("no src/init.luau"));
     assert!(!home.join("config.toml").exists());
     for args in [
         &["dev"][..],

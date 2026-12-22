@@ -231,6 +231,31 @@ pub enum Origin {
     Loose,
 }
 
+/// The folder holding plugin folder `dir`'s `init.luau` and modules:
+/// `src` in the layout of spec 13.1 (what `h7 plugin migrate` and the
+/// installer write), else `dir` itself, today's layout; `None` when
+/// neither has an `init.luau`.
+pub fn code_dir(dir: &Path) -> Option<PathBuf> {
+    let src = dir.join("src");
+    if src.join("init.luau").is_file() {
+        return Some(src);
+    }
+    dir.join("init.luau").is_file().then(|| dir.to_path_buf())
+}
+
+/// The plugin folder whose code is in `code`, the folder of an
+/// `init.luau`: the one above a `src` beside a `plugin.toml`, else `code`.
+pub fn plugin_dir(code: &Path) -> &Path {
+    match code.parent() {
+        Some(up)
+            if code.file_name().is_some_and(|n| n == "src") && up.join("plugin.toml").is_file() =>
+        {
+            up
+        }
+        _ => code,
+    }
+}
+
 /// Every problem of a plugin folder: its manifest, its name against the
 /// folder's, and the lasting calls a lazy plugin may not make.
 pub fn check_dir(dir: &Path) -> Vec<Problem> {
@@ -257,7 +282,9 @@ pub fn check_dir(dir: &Path) -> Vec<Problem> {
         );
     }
     if m.load.lazy {
-        let init = dir.join("init.luau");
+        let init = code_dir(dir)
+            .unwrap_or_else(|| dir.to_path_buf())
+            .join("init.luau");
         let code = std::fs::read_to_string(&init).unwrap_or_default();
         for (line, call) in lazy_lasting(&code) {
             let mut p = Problem::core(

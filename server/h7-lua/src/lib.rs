@@ -190,10 +190,11 @@ pub struct Setup {
     /// earliest first: a later one's plugin replaces an earlier one's of
     /// the same name. Missing folders are fine.
     pub dirs: Vec<PathBuf>,
-    /// Plugin folders (`<dir>/init.luau`) an author works on, anywhere on
-    /// disk (`[plugins] dev`, `h7 plugin dev`). They load after `dirs`, as
-    /// the user's: each replaces the plugin of its folder's name, with all
-    /// its modules. A folder with no `init.luau` is left out.
+    /// Plugin folders (`<dir>/src/init.luau`, spec 13.1, or today's
+    /// `<dir>/init.luau`) an author works on, anywhere on disk (`[plugins]
+    /// dev`, `h7 plugin dev`). They load after `dirs`, as the user's: each
+    /// replaces the plugin of its folder's name, with all its modules. A
+    /// folder with neither is left out.
     pub dev: Vec<PathBuf>,
     /// Install `h7test` for [`Scripts::run_spec`]. Off in the server.
     pub testkit: bool,
@@ -4345,10 +4346,16 @@ fn found(path: PathBuf, name: String, file: String, entry: bool, origin: &Origin
     }
 }
 
-/// The files of plugin folder `plugin`: its `init.luau` and its modules.
-fn plugin_files(plugin: &Path, origin: &Origin, all: &mut Vec<Found>) {
+/// The files of plugin folder `plugin`, which are in `code` (the folder
+/// itself, or its `src`): its `init.luau` and its modules.
+fn plugin_files(plugin: &Path, code: &Path, origin: &Origin, all: &mut Vec<Found>) {
     let folder = file_name(plugin);
-    for path in luau_files(plugin) {
+    let shown = if code == plugin {
+        folder.clone()
+    } else {
+        format!("{folder}/{}", file_name(code))
+    };
+    for path in luau_files(code) {
         let file = file_name(&path);
         let entry = file == "init.luau";
         let name = if entry {
@@ -4356,7 +4363,7 @@ fn plugin_files(plugin: &Path, origin: &Origin, all: &mut Vec<Found>) {
         } else {
             format!("{folder}/{}", module_name(&file))
         };
-        all.push(found(path, name, format!("{folder}/{file}"), entry, origin));
+        all.push(found(path, name, format!("{shown}/{file}"), entry, origin));
     }
 }
 
@@ -4375,7 +4382,7 @@ fn scan(dirs: &[(PathBuf, Origin)], dev: &[PathBuf]) -> Vec<Found> {
             .collect();
         plugins.sort();
         for plugin in plugins {
-            plugin_files(&plugin, origin, &mut all);
+            plugin_files(&plugin, &plugin, origin, &mut all);
         }
         for path in luau_files(dir) {
             let file = file_name(&path);
@@ -4383,22 +4390,30 @@ fn scan(dirs: &[(PathBuf, Origin)], dev: &[PathBuf]) -> Vec<Found> {
             all.push(found(path, name, file, true, origin));
         }
     }
-    for plugin in dev.iter().filter(|p| p.join("init.luau").is_file()) {
+    // A dev folder may be in the layout of spec 13.1 (`src/init.luau`).
+    for plugin in dev {
+        let Some(code) = h7_manifest::code_dir(plugin) else {
+            continue;
+        };
         let folder = file_name(plugin);
         let inside = format!("{folder}/");
         all.retain(|f| f.name != folder && !f.name.starts_with(&inside));
-        plugin_files(plugin, &Origin::Dev(plugin.clone()), &mut all);
+        plugin_files(plugin, &code, &Origin::Dev(plugin.clone()), &mut all);
     }
     all
 }
 
 /// The script files and their change times.
-/// The `plugin.toml` beside each plugin folder's `init.luau`, and its
-/// change time.
+/// The `plugin.toml` of each plugin folder (beside its `init.luau`, or
+/// above its `src`), and its change time.
 fn manifest_stamps(found: &[Found]) -> Vec<(PathBuf, Option<SystemTime>)> {
     (found.iter())
         .filter(|f| f.entry && f.path.file_name().is_some_and(|n| n == "init.luau"))
-        .filter_map(|f| f.path.parent().map(|d| d.join("plugin.toml")))
+        .filter_map(|f| {
+            f.path
+                .parent()
+                .map(|d| h7_manifest::plugin_dir(d).join("plugin.toml"))
+        })
         .map(|p| {
             let time = fs::metadata(&p).and_then(|m| m.modified()).ok();
             (p, time)

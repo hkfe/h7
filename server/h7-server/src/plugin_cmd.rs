@@ -115,7 +115,7 @@ pub fn dev(args: &[OsString]) -> ExitCode {
             continue;
         }
         seen = now;
-        if !dir.join("init.luau").is_file() {
+        if h7_manifest::code_dir(&dir).is_none() {
             println!("{}: init.luau is gone: it does not load", name_of(&dir));
             continue;
         }
@@ -329,12 +329,13 @@ fn fake_claude() -> Option<PathBuf> {
 }
 
 /// `dir`, resolved, if it is a plugin folder a dev or play run may load:
-/// it has an `init.luau` and does not ask for `manage`.
+/// it has a `src/init.luau` (spec 13.1, what `h7 plugin migrate` writes)
+/// or today's `init.luau`, and does not ask for `manage`.
 fn plugin_folder(dir: &Path) -> Result<PathBuf, String> {
     let dir = resolved(dir).map_err(|e| format!("cannot open {}: {e}", dir.display()))?;
-    if !dir.join("init.luau").is_file() {
+    if h7_manifest::code_dir(&dir).is_none() {
         return Err(format!(
-            "{} is not a plugin folder: it has no init.luau",
+            "{} is not a plugin folder: it has no src/init.luau (or init.luau)",
             dir.display()
         ));
     }

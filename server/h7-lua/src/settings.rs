@@ -35,12 +35,12 @@ pub enum Read {
 }
 
 /// The manifest of plugin `name`, whose entry file is `entry`: a plugin
-/// folder's `init.luau` beside a `plugin.toml`.
+/// folder's `init.luau` beside a `plugin.toml`, or in its `src`.
 pub fn manifest_for(entry: &Path, name: &str) -> Read {
     if entry.file_name().is_none_or(|f| f != "init.luau") {
         return Read::Nothing;
     }
-    let Some(dir) = entry.parent() else {
+    let Some(dir) = entry.parent().map(h7_manifest::plugin_dir) else {
         return Read::Nothing;
     };
     let file = dir.join("plugin.toml");

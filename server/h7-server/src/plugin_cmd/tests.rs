@@ -107,7 +107,35 @@ fn a_dev_plugin_never_holds_manage() {
     assert!(plugin_folder(&v1).is_err());
     // No init.luau: no plugin.
     let e = plugin_folder(temp.path()).unwrap_err();
-    assert!(e.contains("no init.luau"), "{e}");
+    assert!(e.contains("no src/init.luau"), "{e}");
+}
+
+// `h7 plugin migrate` writes the layout of spec 13.1 (`src/init.luau`):
+// dev and play take what it writes, and still refuse `manage` there.
+#[test]
+fn a_migrated_folder_can_be_a_dev_plugin() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("hello");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("init.luau"), "h7.after(1, function() end)\n").unwrap();
+    let migrated = std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn({
+            let dir = dir.clone();
+            move || crate::migrate::migrate(&dir, None).map(|_| ())
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    migrated.unwrap();
+    assert!(dir.join("src/init.luau").is_file());
+    assert!(!dir.join("init.luau").exists());
+    assert_eq!(plugin_folder(&dir).unwrap(), resolved(&dir).unwrap());
+    let mut manifest = fs::read_to_string(dir.join("plugin.toml")).unwrap();
+    manifest.push_str("\n[services.plugins]\nscopes = [\"manage\"]\n");
+    fs::write(dir.join("plugin.toml"), manifest).unwrap();
+    let e = plugin_folder(&dir).unwrap_err();
+    assert!(e.contains("can never hold manage"), "{e}");
 }
 
 #[test]

@@ -489,11 +489,13 @@ pub fn may_bypass(core: &Core, cwd: &Path, plugin: &str) -> bool {
 }
 
 /// The dev folder (`plugins.dev`) that loads as plugin `plugin`, if one
-/// does: the last of that name with an `init.luau`, as the scripts load.
+/// does: the last of that name with an `init.luau` (or `src/init.luau`),
+/// as the scripts load.
 fn dev_folder(home: &Path, plugin: &str) -> Option<PathBuf> {
     let dev = crate::plugin_cmd::dev_in(home).unwrap_or_default();
-    (dev.into_iter().rev())
-        .find(|dir| dir.file_name().is_some_and(|n| n == plugin) && dir.join("init.luau").is_file())
+    (dev.into_iter().rev()).find(|dir| {
+        dir.file_name().is_some_and(|n| n == plugin) && h7_manifest::code_dir(dir).is_some()
+    })
 }
 
 /// Whether `cwd`'s `.h7/scripts` has a plugin named `plugin` that loads
