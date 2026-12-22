@@ -163,6 +163,34 @@ export async function endPlayground(ground: Playground, end: PlaygroundEnd, wait
   end.say(`h7: could not delete the playground at ${ground.root}: ${(error as Error).message}`)
 }
 
+/**
+ * `end`, run at most once however the playground ends (its window closes,
+ * a crash, a failed start, a signal): later calls get the first one's run.
+ */
+export function once(end: () => Promise<void>): () => Promise<void> {
+  let running: Promise<void> | undefined
+  return () => (running ??= end())
+}
+
+/** The signals that end a playground, with their numbers (exit code 128 + it). */
+const END_SIGNALS = [
+  ["SIGHUP", 1],
+  ["SIGINT", 2],
+  ["SIGTERM", 15],
+] as const
+
+/**
+ * On a hangup (the terminal closed), Ctrl+C before the window is up, or a
+ * kill: ends the playground, then exits 128 + the signal's number.
+ */
+export function endOnSignals(
+  end: () => Promise<void>,
+  on: (signal: NodeJS.Signals, handler: () => void) => void,
+  exit: (code: number) => void,
+): void {
+  for (const [signal, n] of END_SIGNALS) on(signal, () => void end().catch(() => {}).finally(() => exit(128 + n)))
+}
+
 /** Whether `h7 plugin play <argv>` opens a window: not to list the scenarios, record or show help. */
 export function playOpensWindow(argv: string[]): boolean {
   return !argv.some((a) => a === "--list" || a === "--record" || a === "--help" || a === "-h")

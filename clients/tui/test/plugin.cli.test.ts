@@ -7,9 +7,11 @@ import { join } from "node:path"
 import {
   CANDIDATES,
   candidates,
+  endOnSignals,
   endPlayground,
   handlerPath,
   NO_PYTHON,
+  once,
   parsePlayground,
   playOpensWindow,
   repoTool,
@@ -178,4 +180,46 @@ test("a playground is deleted only once its server is gone, and one that stays i
   locked = Number.POSITIVE_INFINITY
   await endPlayground(ground, end, 400)
   expect(said).toEqual(["h7: could not delete the playground at /tmp/h7-play-1: EBUSY"])
+})
+
+test("a playground ends once, from whichever way h7 leaves first", async () => {
+  let ends = 0
+  let finish = () => {}
+  const end = once(
+    () =>
+      new Promise<void>((done) => {
+        ends++
+        finish = done
+      }),
+  )
+  // The window closing and a crash at the same time: one end, both wait for it.
+  const first = end()
+  const second = end()
+  finish()
+  await Promise.all([first, second])
+  await end()
+  expect(ends).toBe(1)
+})
+
+test("a hangup, Ctrl+C or a kill ends the playground before h7 exits", async () => {
+  const handlers = new Map<string, () => void>()
+  const steps: string[] = []
+  let exited: (code: number) => void = () => {}
+  endOnSignals(
+    async () => {
+      steps.push("end")
+      throw new Error("EBUSY")
+    },
+    (signal, handler) => void handlers.set(signal, handler),
+    (code) => {
+      steps.push(`exit ${code}`)
+      exited(code)
+    },
+  )
+  expect([...handlers.keys()].sort()).toEqual(["SIGHUP", "SIGINT", "SIGTERM"])
+  const code = new Promise<number>((done) => (exited = done))
+  handlers.get("SIGHUP")?.()
+  expect(await code).toBe(129)
+  // A failed end still exits.
+  expect(steps).toEqual(["end", "exit 129"])
 })

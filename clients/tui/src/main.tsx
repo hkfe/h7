@@ -4,7 +4,7 @@ import { createCliRenderer, type CliRenderer, type PasteEvent } from "@opentui/c
 import { render } from "@opentui/solid"
 import { rmSync } from "node:fs"
 import { homedir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 
 import { type Args, parseArgs, USAGE } from "./args"
 import { runBug, runServer } from "./bug"
@@ -16,12 +16,15 @@ import { listening, stopServer } from "./connection/stop"
 import { installCrashHandlers, isCrashing } from "./crash"
 import { runDev } from "./dev"
 import { rememberChat, rememberedChat } from "./dev_window"
-import { endPlayground, makePlayground, playOpensWindow, runPlugin } from "./plugin"
+import { endOnSignals, endPlayground, makePlayground, once, playOpensWindow, runPlugin } from "./plugin"
 import { runUpdate, stopWhenIdle } from "./update"
 import { SYSTEM_CLIPBOARD } from "./input/clipboard"
 import { fromTerminal } from "./input/terminal"
 import { App } from "./state/app"
 import { Window } from "./ui/window"
+
+/** Ends the playground of `h7 plugin play`, if one is under way: `main` runs it when it fails. */
+let endPlay: (() => Promise<void>) | undefined
 
 /** Leaves the alternate screen: the terminal shows what it showed before `h7`. */
 async function shutdown(renderer: CliRenderer | undefined) {
@@ -42,10 +45,11 @@ async function run(args: Extract<Args, { kind: "run" }>, after?: () => Promise<v
   let renderer: CliRenderer | undefined
   // What is typed and not sent: none until the app exists.
   let unsent = () => ""
-  // An error nobody caught: recorded, the terminal put back, exit 1.
+  // An error nobody caught: recorded, the terminal put back, `after`
+  // done (a playground goes, with that record), exit 1.
   installCrashHandlers(() => h7Home(), {
     restore: () => Promise.race([shutdown(renderer), Bun.sleep(1_000)]),
-    exit: (code) => process.exit(code),
+    exit: (code) => void (after?.() ?? Promise.resolve()).catch(() => {}).finally(() => process.exit(code)),
     stderr: (text) => void process.stderr.write(text),
     unsent: () => unsent(),
   })
@@ -133,15 +137,24 @@ async function play(argv: string[]) {
   process.env.H7_HOME = ground.home
   process.chdir(ground.folder)
   const address = serverAddress(ground.home)
-  return run({ kind: "run", pick: false, continueNewest: false }, () =>
+  // Set before anything can fail: the window closing, a crash, a failed
+  // start (`main`) and a signal all end the playground, once.
+  const end = once(() =>
     endPlayground(ground, {
       stop: () => stopServer(address),
       listening: () => listening(address),
-      remove: () => rmSync(ground.root, { recursive: true, force: true }),
+      remove: () => {
+        // A folder that is the working directory cannot be deleted on Windows.
+        process.chdir(dirname(ground.root))
+        rmSync(ground.root, { recursive: true, force: true })
+      },
       sleep: (ms) => Bun.sleep(ms),
       say: (text) => void process.stderr.write(`${text}\n`),
     }),
   )
+  endPlay = end
+  endOnSignals(end, (signal, handler) => void process.on(signal, handler), (code) => process.exit(code))
+  return run({ kind: "run", pick: false, continueNewest: false }, end)
 }
 
 async function stop(args: Extract<Args, { kind: "stop" }>) {
@@ -180,7 +193,8 @@ async function main() {
   }
 }
 
-main().catch((error: Error) => {
+main().catch(async (error: Error) => {
   process.stderr.write(`h7: ${error.message}\n`)
+  await endPlay?.().catch(() => {})
   process.exit(1)
 })
