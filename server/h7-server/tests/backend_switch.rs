@@ -1471,7 +1471,15 @@ async fn slash_backend_leaves_an_agent_that_was_turned_off() {
     talk.swap("codex").await;
     talk.turn("two").await;
     talk.on_chat(CODEX_CHAT).await;
-    configure_talk(&talk.server, false, &["swap"]);
+    // Only that changes, at once: a script written again would be loaded
+    // again, and the notice of that taken for an answer.
+    let path = talk.server.home.join("config.toml");
+    let on = fs::read_to_string(&path).unwrap();
+    let off = on.replace("[backends.codex]\nenabled = true", "[backends.codex]\nenabled = false");
+    assert_ne!(on, off);
+    let new = path.with_extension("new");
+    fs::write(&new, off).unwrap();
+    fs::rename(new, path).unwrap();
     talk.swap("claude").await;
     talk.turn("three").await;
     talk.on_chat(CLAUDE_CHAT).await;
