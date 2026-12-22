@@ -18,11 +18,11 @@
 //! (M1.4), and until that crate lands here [`api`] holds the same traits;
 //! [`Caller`] holds what h7-api's `Grant` will, and [`Thread`] what the
 //! hub knows of each open thread, its folder and its environment (R6).
-//! Nothing calls the hosts yet: the per-plugin VM runtime (M3.1) wires
-//! them up.
+//! The v2 runtime ([`crate::plugins_v2`]) wires [`log`] and [`tasks`],
+//! whose tables apigen generates; the rest wait for their generated
+//! tables, and the capability hosts for the install consent record.
 
-// Wired up by M3.1 and the generated host traits (M1.4); until then only
-// the tests use these.
+// Only Log and Tasks are wired so far (see above); the tests use the rest.
 #![allow(dead_code)]
 
 pub mod agents;

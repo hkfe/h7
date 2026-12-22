@@ -66,3 +66,43 @@ fn an_option_is_a_usage_error() {
     let done = check(dir.path(), &["--fix"]);
     assert_eq!(done.status.code(), Some(2));
 }
+
+/// A schema 3 plugin (the plugin API v2's) in the fixed layout.
+fn plugin_v3(dir: &Path, name: &str, services: &str) {
+    let dir = dir.join(name);
+    fs::create_dir_all(dir.join("src")).unwrap();
+    fs::write(
+        dir.join("plugin.toml"),
+        format!(
+            "schema = 3\nname = \"{name}\"\nversion = \"0.5.0\"\n\
+             description = \"a v2 plugin\"\nauthors = [\"test\"]\n[h7]\nmin = \"0.5.0\"\n\
+             [services]\n{services}\n[commands.hi]\ndescription = \"Say hi\"\n"
+        ),
+    )
+    .unwrap();
+    fs::write(dir.join("src").join("init.luau"), "error('ran')").unwrap();
+}
+
+#[test]
+fn a_schema_3_plugin_is_checked_not_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    plugin_v3(dir.path(), "good", "ui = \"^2.0\"\ninput = \"^2.0\"");
+    plugin_v3(
+        dir.path(),
+        "scoped",
+        "sessions = { version = \"^2.0\", scopes = [\"steal\"] }",
+    );
+    plugin_v3(dir.path(), "rooted", "ui = \"^2.0\"");
+    fs::rename(
+        dir.path().join("rooted/src/init.luau"),
+        dir.path().join("rooted/init.luau"),
+    )
+    .unwrap();
+    let done = check(dir.path(), &["good", "scoped", "rooted"]);
+    let out = String::from_utf8_lossy(&done.stdout);
+    assert_eq!(done.status.code(), Some(1), "{out}");
+    assert!(!out.contains("is not one this H7 reads"), "{out}");
+    assert!(out.contains("ok ") && out.contains("good"), "{out}");
+    assert!(out.contains("steal is not a scope of sessions"), "{out}");
+    assert!(out.contains("move init.luau to src/init.luau"), "{out}");
+}

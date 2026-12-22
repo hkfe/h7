@@ -11,9 +11,9 @@
 //! its plugin unloaded) is unmounted everywhere.
 //!
 //! Until the server-side differ (M5.2), a changed tree is patched with one
-//! `replace` of the root. Until the v2 runtime (M3.1, M3.3), nothing in a
-//! release registers a segment: a test build reads test segments from the
-//! file `H7_TEST_SEGMENTS` names ([`test_segments`]).
+//! `replace` of the root. v2 plugins register segments through the UI
+//! service ([`crate::plugins_v2`]); a test build also reads test segments
+//! from the file `H7_TEST_SEGMENTS` names ([`test_segments`]).
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
@@ -220,8 +220,6 @@ impl Surfaces {
 
     /// Renders segment `id` of `plugin` again in every window: what
     /// changed is patched.
-    // The v2 runtime calls it when a segment's values change (M3.3).
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn refresh(&self, plugin: &str, id: &str) {
         let mut inner = self.inner();
         let Some(segment) = inner
@@ -237,8 +235,6 @@ impl Surfaces {
     }
 
     /// Removes segment `id` of `plugin`: unmounted in every window.
-    // The v2 runtime calls it when a plugin drops a segment (M3.1).
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn remove(&self, plugin: &str, id: &str) {
         let mut inner = self.inner();
         let key = (plugin.to_string(), id.to_string());
@@ -250,8 +246,6 @@ impl Surfaces {
     }
 
     /// Removes every segment of `plugin` (it was unloaded).
-    // The v2 runtime calls it when a plugin unloads (M3.1).
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn remove_plugin(&self, plugin: &str) {
         let mut inner = self.inner();
         inner.segments.retain(|(p, _), _| p != plugin);

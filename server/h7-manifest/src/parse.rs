@@ -1,4 +1,4 @@
-//! Reading `plugin.toml`: schema 2 strictly, schema 1 leniently.
+//! Reading `plugin.toml`: schemas 3 and 2 strictly, schema 1 leniently.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -104,6 +104,8 @@ fn command_name(name: &str) -> bool {
 macro_rules! path {
     ($($part:expr),* $(,)?) => { vec![$(String::from($part)),*] };
 }
+
+mod v3;
 
 /// The checker: collects problems as it reads, each at its key.
 struct Ck<'a> {
@@ -384,19 +386,22 @@ fn parse_as(text: &str, file: &str, headers_rule: bool) -> Result<Manifest, Vec<
         None => 1,
         Some(Value::Integer(1)) => 1,
         Some(Value::Integer(2)) => 2,
+        Some(Value::Integer(3)) => 3,
         Some(other) => {
             ck.bad(
                 path!["schema"],
-                format!("schema {other} is not one this H7 reads (1 or 2); update H7"),
+                format!("schema {other} is not one this H7 reads (1, 2 or 3); update H7"),
             );
             return Err(ck.problems);
         }
     };
-    let manifest = if schema == 1 {
-        ck.lenient = true;
-        v1(&mut ck)
-    } else {
-        v2(&mut ck)
+    let manifest = match schema {
+        1 => {
+            ck.lenient = true;
+            v1(&mut ck)
+        }
+        2 => v2(&mut ck),
+        _ => v3::v3(&mut ck),
     };
     finish(manifest, ck.problems)
 }
@@ -457,6 +462,7 @@ fn blank(name: String) -> Manifest {
         exports: None,
         storage: None,
         events: BTreeMap::new(),
+        services: BTreeMap::new(),
         warnings: Vec::new(),
     }
 }
@@ -838,6 +844,8 @@ fn v2(ck: &mut Ck<'_>) -> Option<Manifest> {
                         KeyDecl {
                             description,
                             after_ms,
+                            keys: Vec::new(),
+                            mode: None,
                         },
                     );
                 }

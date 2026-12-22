@@ -118,6 +118,16 @@ Bind a key or the special "idle" trigger.
 
 Since 1.0.
 
+### `h7.keys_for`
+
+```luau
+h7.keys_for: (action: string) -> {string}
+```
+
+The keys bound now to an action, such as "agents.threads": its h7.key key, or what config.toml [keys] moved it to. Empty when unbound.
+
+Since 1.1.
+
 ### `h7.config`
 
 ```luau
@@ -1726,6 +1736,26 @@ The chat's goal (Claude Code's /goal) changed. This event table is read-only, in
 
 Since 1.1.
 
+### `KeysChangedEvent`
+
+```luau
+export type KeysChangedEvent = {
+  --- Event name for h7.on.
+  --- @since 1.1
+  kind: "keys_changed",
+  --- When H7 passed the event on: Unix time in milliseconds.
+  --- @since 1.1
+  at_ms: number?,
+  --- H7 session id.
+  --- @since 1.1
+  session_id: string,
+}
+```
+
+config.toml [keys] changed, so h7.keys_for may give other keys now. Each open session hears it, so a key hint can be drawn again. This event table is read-only, including all nested tables.
+
+Since 1.1.
+
 ### `BackgroundEndedEvent`
 
 ```luau
@@ -1920,7 +1950,7 @@ export type WildcardEvent =
   | UsageEvent | ToolCallEvent | ToolOutputEvent | ToolResultEvent
   | ApprovalNeededEvent | QuestionEvent | ApprovalCancelledEvent | ApprovalResolvedEvent
   | TurnEndedEvent | StatusEvent | EndedEvent | NoticeEvent
-  | AgentEvent | TodosEvent | GoalEvent | BackgroundEndedEvent
+  | AgentEvent | TodosEvent | GoalEvent | BackgroundEndedEvent | KeysChangedEvent
 ```
 
 Events sent to "*" handlers. Check kind to narrow the fields. This event table is read-only, including all nested tables.
@@ -2709,7 +2739,9 @@ export type ActionOptions = {
   --- Switch to this session before opening the agent.
   --- @since 1.0
   session_id: string?,
-  --- Key sent to scripts when Esc closes the transcript.
+  --- What Esc runs when it closes the transcript: an action id such as
+  --- "agents.threads", or a key this plugin bound with h7.key. Esc sends
+  --- the action's key now, so a move in config.toml [keys] follows.
   --- @since 1.0
   back: string?,
 }
@@ -3261,6 +3293,7 @@ export type On =
   & ((kind: "todos", callback: Handler<TodosEvent>) -> Subscription)
   & ((kind: "goal", callback: Handler<GoalEvent>) -> Subscription)
   & ((kind: "background_ended", callback: Handler<BackgroundEndedEvent>) -> Subscription)
+  & ((kind: "keys_changed", callback: Handler<KeysChangedEvent>) -> Subscription)
   & ((kind: "claude.pre_tool_use", callback: Handler<ClaudeHook>) -> Subscription)
   & ((kind: "claude.post_tool_use", callback: Handler<ClaudeHook>) -> Subscription)
   & ((kind: "claude.user_prompt_submit", callback: Handler<ClaudeHook>) -> Subscription)

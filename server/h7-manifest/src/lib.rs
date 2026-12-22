@@ -6,7 +6,8 @@
 //! each, when it loads, its commands and keys, its typed settings and its
 //! error codes.
 //!
-//! - [`parse`] reads one `plugin.toml` (schema 2, or the old schema 1).
+//! - [`parse`] reads one `plugin.toml` (schema 3, the plugin API v2's;
+//!   schema 2; or the old schema 1).
 //! - [`parse_dir`] reads a plugin folder: its `plugin.toml`, or a stub from
 //!   its `--!` header lines when it has none.
 //! - [`effective_settings`] gives a plugin's settings from `config.toml`.
@@ -52,8 +53,11 @@ pub use settings::{
     Effective, Kind, Pattern, Setting, did_you_mean, effective_settings, validate_value,
 };
 
-/// The newest manifest schema.
+/// The newest manifest schema the v1 plugin API reads.
 pub const SCHEMA: u32 = 2;
+
+/// The plugin API v2's manifest schema (design spec 4.5, 7.3, 13.1).
+pub const SCHEMA_V2: u32 = 3;
 
 /// Names no plugin may take: H7's own config tables and words. h7-core
 /// keeps a copy (`config::PLUGIN_RESERVED`) that h7-server's tests check;
@@ -77,7 +81,8 @@ pub const RESERVED: &[&str] = &[
 /// A parsed manifest.
 #[derive(Debug, Clone)]
 pub struct Manifest {
-    /// 1 for an old manifest (or none), 2 for the current one.
+    /// 1 for an old manifest (or none), 2 for the v1 plugin API's, 3 for
+    /// the plugin API v2's.
     pub schema: u32,
     pub name: String,
     pub version: semver::Version,
@@ -105,6 +110,8 @@ pub struct Manifest {
     pub storage: Option<Storage>,
     /// `[events.<name>]`: events the plugin publishes.
     pub events: BTreeMap<String, EventDecl>,
+    /// Schema 3's `[services]`, by key (`sessions`).
+    pub services: BTreeMap<String, ServiceDecl>,
     /// Problems that do not stop the plugin (warnings and notes).
     pub warnings: Vec<Problem>,
 }
@@ -139,6 +146,22 @@ pub struct Decl {
 pub struct KeyDecl {
     pub description: String,
     pub after_ms: Option<u64>,
+    /// Schema 3: the action's default keys (`ctrl+b`, `<leader>g s`).
+    pub keys: Vec<String>,
+    /// Schema 3: `global`, `composer`, `transcript` or `surface`.
+    pub mode: Option<String>,
+}
+
+/// One service a schema 3 manifest declares under `[services]`.
+#[derive(Debug, Clone)]
+pub struct ServiceDecl {
+    /// The version range asked for; it matches the service H7 has.
+    pub range: semver::VersionReq,
+    /// The named scopes declared (not what they imply).
+    pub scopes: Vec<String>,
+    pub why: Option<String>,
+    /// Its parameters: `hosts`, `programs`, `read`, ...
+    pub params: BTreeMap<String, Vec<String>>,
 }
 
 /// What a plugin may ask for, each with the reason shown when it asks.
@@ -199,6 +222,12 @@ pub struct Load {
     pub events: Vec<String>,
     /// Globs matched at a folder's root when a session opens there.
     pub files: Vec<String>,
+    /// Schema 3: `[load] on`, the triggers (`command:wt`).
+    pub on: Vec<String>,
+    /// Schema 3: loads at start (`eager = true`, or a scope that forces it).
+    pub eager: bool,
+    /// Schema 3: `[load] memory` in bytes, if given.
+    pub memory: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -242,7 +271,8 @@ pub enum Origin {
 }
 
 /// Every problem of a plugin folder: its manifest, its name against the
-/// folder's, and the lasting calls a lazy plugin may not make.
+/// folder's, and the lasting calls a lazy plugin may not make; for schema
+/// 3, the entry point of the fixed layout (spec 13.1).
 pub fn check_dir(dir: &Path) -> Vec<Problem> {
     let m: Manifest = match parse_dir(dir) {
         Ok(m) => m,
@@ -266,6 +296,10 @@ pub fn check_dir(dir: &Path) -> Vec<Problem> {
             .with_key(vec!["name".into()]),
         );
     }
+    if m.schema >= SCHEMA_V2 {
+        out.extend(layout_v2(dir, &m.name));
+        return out;
+    }
     if m.load.lazy {
         let init = dir.join("init.luau");
         let code = std::fs::read_to_string(&init).unwrap_or_default();
@@ -278,6 +312,32 @@ pub fn check_dir(dir: &Path) -> Vec<Problem> {
             p.at = Some((init.to_string_lossy().into_owned(), line, 1));
             out.push(p);
         }
+    }
+    out
+}
+
+/// A schema 3 folder's entry point: `src/init.luau`, never a root
+/// `init.luau` (spec 13.1; `h7 plugin migrate` moves it).
+fn layout_v2(dir: &Path, name: &str) -> Vec<Problem> {
+    let mut out = Vec::new();
+    let at = |file: &str| (dir.join(file).to_string_lossy().into_owned(), 1u32, 1u32);
+    if !dir.join("src").join("init.luau").is_file() {
+        let mut p = Problem::core(
+            name,
+            "layout",
+            "a schema 3 plugin's entry point is src/init.luau, and it is missing",
+        );
+        p.at = Some(at("src/init.luau"));
+        out.push(p);
+    }
+    if dir.join("init.luau").is_file() {
+        let mut p = Problem::core(
+            name,
+            "layout",
+            "a schema 3 plugin keeps its code in src/: move init.luau to src/init.luau",
+        );
+        p.at = Some(at("init.luau"));
+        out.push(p);
     }
     out
 }

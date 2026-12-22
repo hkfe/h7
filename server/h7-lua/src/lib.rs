@@ -210,6 +210,16 @@ pub struct Setup {
     /// Plugins not to load, bundled or the user's, by name with or without
     /// `.luau`.
     pub disabled: Vec<String>,
+    /// Whether the user's plugin of that name is H7's default plugin as
+    /// H7 ships it (seeded into `<home>/scripts`, unedited). Only it, and
+    /// H7's built-in and bundled scripts, hold keys in the official tier: a
+    /// plugin's own `default = true` does not count. Without one, no home
+    /// plugin is official.
+    pub official: Option<Official>,
+    /// The schema 3 plugin folders the v2 runtime runs (h7-server): v1
+    /// skips each, and a loose script of its name. A schema 3 folder v2
+    /// refused is not in it, so a loose script of its name still runs.
+    pub v2: Option<V2Folders>,
     /// Gives scripts `h7.rename_chat`, `h7.pin_chat` and `h7.config`.
     pub core: Option<Arc<Core>>,
     /// Gives scripts `h7.sessions()`.
@@ -273,6 +283,13 @@ pub struct Setup {
     /// Where the runtime logs overruns and dropped events.
     pub log: Option<Log>,
 }
+
+/// Whether the user's plugin of a name is H7's default as shipped
+/// ([`Setup::official`]).
+pub type Official = Rc<dyn Fn(&str) -> bool>;
+
+/// The plugin folders the v2 runtime runs ([`Setup::v2`]).
+pub type V2Folders = Arc<BTreeSet<PathBuf>>;
 
 /// Writes a line to H7's log.
 pub type Log = Arc<dyn Fn(String) + Send + Sync>;
@@ -620,6 +637,9 @@ struct Registry {
     load_number: u64,
     /// The settings of every plugin that declares some, read now.
     settings: settings::Book,
+    /// `config.toml [keys]` as read with the settings: what clients were
+    /// sent and what keys run agree until the next read.
+    user_keys: Option<toml::Value>,
     /// The problems plugins raised (`ctx.problem`, `h7.fail`).
     problems: problems::Book,
     /// What each plugin costs (shared with [`Scripts`]'s).
@@ -1195,7 +1215,7 @@ impl Registered {
             }
         }
         for entry in self.keys {
-            if !(r.keys.iter()).any(|(b, ..)| b.key == entry.0.key) {
+            if !(r.keys.iter()).any(|(b, _, o, _)| b.key == entry.0.key && o.name == entry.2.name) {
                 r.keys.push(entry);
             }
         }
@@ -1278,6 +1298,9 @@ fn clean(error: &mlua::Error) -> String {
     }
 }
 
+/// An action's registered key and its plugin's name.
+type KeyOrigin = (String, String);
+
 impl Registry {
     /// The lazy plugins that have not loaded (nor failed to), with their
     /// manifests.
@@ -1304,12 +1327,14 @@ impl Registry {
             .map(|(b, _, owner, _)| (b.clone(), Rc::clone(owner)))
             .collect();
         for (name, m) in self.waiting() {
-            let owner = Rc::new(PluginId {
-                name,
-                origin: Origin::Home,
-            });
+            // Where it will load from, so its tier does not change when it does.
+            let origin = match self.sources.get(&name) {
+                Some(Source::Code(_, _, origin) | Source::Unreadable(_, origin)) => origin.clone(),
+                _ => Origin::Home,
+            };
+            let owner = Rc::new(PluginId { name, origin });
             for (key, decl) in &m.keys {
-                if !bindings.iter().any(|(b, _)| b.key == *key) {
+                if !(bindings.iter()).any(|(b, o)| b.key == *key && o.name == owner.name) {
                     let binding = KeyBinding {
                         key: key.clone(),
                         description: decl.description.clone(),
@@ -1326,7 +1351,8 @@ impl Registry {
     /// The key map over the keys registered here: each key without
     /// `after_ms` is an action `<plugin>.<description>`, which
     /// `config.toml [keys]` may move or unbind. Also each action's
-    /// registered key, which the v1 runtime finds its function by.
+    /// registered key and plugin, which the v1 runtime finds its function
+    /// by.
     ///
     /// An id must not change when a lazy plugin loads, or the user's
     /// `[keys]` stops finding it: a key the manifest declares is named by
@@ -1334,7 +1360,7 @@ impl Registry {
     /// `-3` in the order of the keys, not of registration. The manifest's
     /// keys take their names first, so a key that only loading adds never
     /// takes a name one of them had.
-    fn keymap(&self) -> (keymap::Keymap, BTreeMap<String, String>) {
+    fn keymap(&self) -> (keymap::Keymap, BTreeMap<String, KeyOrigin>) {
         let mut problems = Vec::new();
         let mut named: Vec<(KeyBinding, Rc<PluginId>, String, bool)> = Vec::new();
         for (b, owner) in self.registered() {
@@ -1380,14 +1406,14 @@ impl Registry {
         let mut actions: Vec<keymap::Action> = Vec::new();
         let mut origins = BTreeMap::new();
         for ((b, owner, ..), id) in named.into_iter().zip(ids) {
-            let shipped =
-                (self.settings.about.get(&owner.name)).is_some_and(|(_, shipped)| *shipped);
+            // Where it comes from decides, never what its manifest claims.
+            let shipped = |name: &str| (self.setup.official.as_ref()).is_some_and(|f| f(name));
             let tier = match owner.origin {
                 Origin::Builtin => keymap::Tier::Official,
-                Origin::Home if shipped => keymap::Tier::Official,
+                Origin::Home if shipped(&owner.name) => keymap::Tier::Official,
                 _ => keymap::Tier::Unverified,
             };
-            origins.insert(id.clone(), b.key.clone());
+            origins.insert(id.clone(), (b.key.clone(), owner.name.clone()));
             actions.push(keymap::Action {
                 id,
                 plugin: owner.name.clone(),
@@ -1397,17 +1423,21 @@ impl Registry {
                 keys: vec![b.key],
             });
         }
-        let setting = (self.setup.core.as_ref()).and_then(|core| core.setting("keys"));
-        let (user, read_problems) = match setting {
-            Some(table) => keymap::Overrides::read(&table),
-            None => (keymap::Overrides::default(), Vec::new()),
-        };
+        let (user, read_problems) = self.overrides();
         // A folder's `.h7/config.toml [keys]` comes with the v2 runtime's
         // per-window bindings; until then nothing narrows.
         let mut map = keymap::resolve(&actions, &user, &keymap::Overrides::default());
         map.problems
             .splice(0..0, read_problems.into_iter().chain(problems));
         (map, origins)
+    }
+
+    /// `config.toml [keys]` as read, and what is wrong in it.
+    fn overrides(&self) -> (keymap::Overrides, Vec<String>) {
+        match &self.user_keys {
+            Some(table) => keymap::Overrides::read(table),
+            None => (keymap::Overrides::default(), Vec::new()),
+        }
     }
 
     /// The keys bound here, as clients get them: each action's resolved
@@ -1430,22 +1460,49 @@ impl Registry {
         bindings
     }
 
-    /// The registered key that `key`, as a client sent it, runs: the
-    /// registered key of the action bound to it, or `key` itself. None
-    /// for a registered key the user moved or unbound in `[keys]`.
-    fn route(&self, key: &str) -> Option<String> {
+    /// The registered key that `key`, as a client sent it, runs, and the
+    /// plugin whose it is when the key map says: the registered key of
+    /// the action bound to it, or `key` itself. None for a registered key
+    /// the user moved or unbound in `[keys]`.
+    fn route(&self, key: &str) -> Option<(String, Option<String>)> {
         let (map, origins) = self.keymap();
         if let Some(b) = map
             .bindings
             .iter()
             .find(|b| b.keys.iter().any(|k| k == key))
         {
-            return origins.get(&b.action).cloned();
+            let (key, plugin) = origins.get(&b.action)?;
+            return Some((key.clone(), Some(plugin.clone())));
         }
         let moved = (map.bindings.iter()).any(|b| {
-            b.source != keymap::Source::Default && origins.get(&b.action).is_some_and(|k| k == key)
+            b.source != keymap::Source::Default
+                && origins.get(&b.action).is_some_and(|(k, _)| k == key)
         });
-        (!moved).then(|| key.to_string())
+        (!moved).then(|| (key.to_string(), None))
+    }
+
+    /// The keys bound now to action `id` (`agents.threads`), for hints.
+    fn keys_for(&self, id: &str) -> Vec<String> {
+        self.keymap().0.keys_for(id)
+    }
+
+    /// What `open_agent`'s `back` names, as the key the window sends on
+    /// Esc: an action id (`agents.threads`), or a key plugin `plugin`
+    /// registered (`ctrl+b`); either goes to the action's first key now.
+    /// None when that action has no key now. Anything else is kept.
+    fn back_key(&self, plugin: &str, back: String) -> Option<String> {
+        let (map, origins) = self.keymap();
+        let action = if origins.contains_key(&back) {
+            Some(back.clone())
+        } else {
+            let mine = (origins.iter()).find(|(_, (k, p))| *k == back && p == plugin);
+            let any = || (origins.iter()).find(|(_, (k, _))| *k == back);
+            mine.or_else(any).map(|(id, _)| id.clone())
+        };
+        match action {
+            Some(id) => map.keys_for(&id).into_iter().next(),
+            None => Some(back),
+        }
     }
 
     /// The entry file of plugin `name`, e.g. `chats/init.luau`.
@@ -1723,6 +1780,7 @@ impl Scripts {
     ) -> (settings::Book, Vec<String>, Vec<String>) {
         self.config_stamp = self.config_time();
         let core = self.setup.core.clone();
+        self.registry.borrow_mut().user_keys = core.as_ref().and_then(|core| core.setting("keys"));
         let mut book = settings::Book::default();
         let mut refused = Vec::new();
         let mut notices = Vec::new();
@@ -2156,17 +2214,17 @@ impl Scripts {
         self.registry.borrow().problems.recent(name)
     }
 
-    /// Whether `config.toml` changed since the plugins' settings were read
-    /// (and some plugin has settings).
+    /// Whether `config.toml` changed since the plugins' settings and
+    /// `[keys]` were read.
     pub fn settings_pending(&self) -> bool {
-        !self.registry.borrow().settings.plugins.is_empty()
-            && self.config_time() != self.config_stamp
+        self.config_time() != self.config_stamp
     }
 
     /// When `config.toml` changed: reads the plugins' settings again; one
     /// whose values changed gets `settings_changed` (`{ kind, keys }`), and
     /// all reload when a `reload = true` setting changed. A value newly
-    /// wrong is a notice.
+    /// wrong is a notice. A changed `[keys]` is read again
+    /// ([`SettingsPoll::Rebound`]).
     pub fn settings_if_changed(&mut self) -> SettingsPoll {
         if !self.settings_pending() {
             return SettingsPoll::Same;
@@ -2182,6 +2240,13 @@ impl Scripts {
             return SettingsPoll::Reloaded;
         }
         let mut poll = SettingsPoll::Same;
+        let keys = core.as_ref().and_then(|core| core.setting("keys"));
+        let rebound = {
+            let mut registry = self.registry.borrow_mut();
+            let rebound = registry.user_keys != keys;
+            registry.user_keys = keys;
+            rebound
+        };
         for (name, text) in said {
             let file = self.plugin_file(&name);
             self.registry.borrow_mut().show(UiPiece::Notice {
@@ -2230,7 +2295,7 @@ impl Scripts {
                 );
             }
         }
-        poll
+        if rebound { SettingsPoll::Rebound } else { poll }
     }
 
     /// How plugin `name`'s entry file is named in notices.
@@ -2245,12 +2310,12 @@ impl Scripts {
     /// Whether a script file changed since the scripts loaded (what
     /// [`Scripts::reload_if_changed`] would reload for).
     pub fn changed(&self) -> bool {
-        let found = scan(&self.dirs());
+        let found = scan(&self.dirs(), self.setup.v2.as_deref());
         stamps(&found) != self.stamps || manifest_stamps(&found) != self.manifest_stamps
     }
 
     pub fn reload_if_changed(&mut self) -> bool {
-        let found = scan(&self.dirs());
+        let found = scan(&self.dirs(), self.setup.v2.as_deref());
         if stamps(&found) == self.stamps && manifest_stamps(&found) == self.manifest_stamps {
             return false;
         }
@@ -2302,7 +2367,7 @@ impl Scripts {
             lost,
             ..Registry::default()
         }));
-        let found = scan(&self.dirs());
+        let found = scan(&self.dirs(), self.setup.v2.as_deref());
         self.registry.borrow_mut().store_generations = self.store.generations(&found);
         self.stamps = stamps(&found);
         self.manifest_stamps = manifest_stamps(&found);
@@ -2947,18 +3012,40 @@ impl Scripts {
 
     /// What is wrong in `config.toml [keys]`, one line each.
     pub fn keymap_problems(&self) -> Vec<String> {
-        self.registry.borrow().keymap().0.problems
+        Self::keymap_problems_over(self, None)
+    }
+
+    /// [`Scripts::keymap_problems`] for a window with `base`'s actions and
+    /// `over`'s: both read the home's `[keys]`, so an id is unknown only
+    /// when neither has the action, and a line both say is said once.
+    pub fn keymap_problems_over(base: &Scripts, over: Option<&Scripts>) -> Vec<String> {
+        let mut problems = Vec::new();
+        let mut ids = BTreeSet::new();
+        for scripts in std::iter::once(base).chain(over) {
+            let registry = scripts.registry.borrow();
+            let map = registry.keymap().0;
+            ids.extend(map.bindings.into_iter().map(|b| b.action));
+            for p in map.problems {
+                if !problems.contains(&p) {
+                    problems.push(p);
+                }
+            }
+        }
+        let user = base.registry.borrow().overrides().0;
+        problems.extend(keymap::unknown(&ids, &user, &keymap::Overrides::default()));
+        problems
     }
 
     /// A plugin here binds `key`.
     pub fn binds(&self, key: &str) -> bool {
         let registry = self.registry.borrow();
-        let Some(key) = registry.route(key) else {
+        let Some((key, plugin)) = registry.route(key) else {
             return false;
         };
         let key = key.as_str();
-        registry.keys.iter().any(|(b, ..)| b.key == key)
-            || (registry.waiting().iter()).any(|(_, m)| m.keys.contains_key(key))
+        let ours = |name: &str| plugin.as_deref().is_none_or(|p| p == name);
+        (registry.keys.iter()).any(|(b, _, o, _)| b.key == key && ours(&o.name))
+            || (registry.waiting().iter()).any(|(name, m)| ours(name) && m.keys.contains_key(key))
     }
 
     /// Screen or popup `view` is open here.
@@ -3002,15 +3089,16 @@ impl Scripts {
         session: Option<&Session>,
         size: Size,
     ) -> bool {
-        let Some(key) = self.registry.borrow().route(key) else {
+        let Some((key, plugin)) = self.registry.borrow().route(key) else {
             return false;
         };
         let key = key.as_str();
+        let ours = |name: &str| plugin.as_deref().is_none_or(|p| p == name);
         let lazy = {
             let r = self.registry.borrow();
-            let taken = r.keys.iter().any(|(b, ..)| b.key == key);
+            let taken = (r.keys.iter()).any(|(b, _, o, _)| b.key == key && ours(&o.name));
             (r.waiting().into_iter())
-                .find(|(_, m)| !taken && m.keys.contains_key(key))
+                .find(|(name, m)| !taken && ours(name) && m.keys.contains_key(key))
                 .map(|(plugin, _)| plugin)
         };
         if let Some(plugin) = &lazy {
@@ -3022,7 +3110,7 @@ impl Scripts {
             .keys
             .iter()
             .rev()
-            .find(|(b, ..)| b.key == key)
+            .find(|(b, _, o, _)| b.key == key && ours(&o.name))
             .map(|(_, script, owner, f)| (script.clone(), Rc::clone(owner), f.clone()));
         let Some((script, owner, function)) = found else {
             return lazy.is_some();
@@ -4433,6 +4521,9 @@ pub enum SettingsPoll {
     Raised,
     /// A `reload = true` setting changed: the scripts reloaded.
     Reloaded,
+    /// `[keys]` changed: as [`SettingsPoll::Raised`], and the keys
+    /// clients keep ([`Scripts::lasting`]) changed too.
+    Rebound,
 }
 
 /// Event kinds that were renamed: the new name, then the old one. A
@@ -4475,7 +4566,7 @@ fn luau_files(dir: &Path) -> Vec<PathBuf> {
 /// Every script in `dirs`, folder by folder in order: each plugin
 /// folder's files, then the loose scripts, which replace a plugin folder
 /// of the same name.
-fn scan(dirs: &[(PathBuf, Origin)]) -> Vec<Found> {
+fn scan(dirs: &[(PathBuf, Origin)], v2: Option<&BTreeSet<PathBuf>>) -> Vec<Found> {
     let mut all = Vec::new();
     for (dir, origin) in dirs {
         let found = |path: PathBuf, name: String, file: String, entry: bool| {
@@ -4489,11 +4580,15 @@ fn scan(dirs: &[(PathBuf, Origin)]) -> Vec<Found> {
                 time,
             }
         };
+        // A schema 3 plugin the v2 runtime runs wins over a v1 plugin or
+        // loose script of its name (h7-server logs it).
+        let runs = |p: &Path| v2.is_some_and(|v2| v2.contains(p));
         let mut plugins: Vec<PathBuf> = fs::read_dir(dir)
             .into_iter()
             .flatten()
             .filter_map(|e| e.ok().map(|e| e.path()))
             .filter(|p| p.join("init.luau").is_file())
+            .filter(|p| !runs(p))
             .collect();
         plugins.sort();
         for plugin in plugins {
@@ -4512,6 +4607,9 @@ fn scan(dirs: &[(PathBuf, Origin)]) -> Vec<Found> {
         for path in luau_files(dir) {
             let file = file_name(&path);
             let name = module_name(&file).to_string();
+            if runs(&dir.join(&name)) {
+                continue;
+            }
             all.push(found(path, name, file, true));
         }
     }

@@ -16,7 +16,7 @@ use super::budget::{Budgets, Entry, Gate, check_heap};
 use super::lazy::Cause;
 use super::profile::{Profile, Report};
 use super::reactive;
-use super::signal::{self, MAX_DELIVERIES};
+use super::signal::{self, MAX_DELIVERIES, Slice};
 use crate::{Grant, ServiceRegistry};
 
 /// Globals a plugin must not have: they read or replace another
@@ -262,21 +262,53 @@ impl Vm {
         name: &str,
         f: impl FnOnce(&Lua) -> mlua::Result<R>,
     ) -> Result<R, Fault> {
+        self.run_kept(entry, name, false, f)
+    }
+
+    /// [`Vm::run_as`] for host work done for the plugin (`reply`): the
+    /// profile keeps its row but leaves it out of the plugin's calls,
+    /// p95 and max.
+    pub(crate) fn run_host<R>(
+        &mut self,
+        entry: Entry,
+        name: &str,
+        f: impl FnOnce(&Lua) -> mlua::Result<R>,
+    ) -> Result<R, Fault> {
+        self.run_kept(entry, name, true, f)
+    }
+
+    fn run_kept<R>(
+        &mut self,
+        entry: Entry,
+        name: &str,
+        host: bool,
+        f: impl FnOnce(&Lua) -> mlua::Result<R>,
+    ) -> Result<R, Fault> {
         if !self.alive() {
             return Err(Fault::Dead);
         }
+        // Leftover cleanups are not this entry's time; if they kill the
+        // VM, `f` never runs and nothing is kept.
+        self.clean_leftover()?;
         let started = Instant::now();
-        let out = self.run_entry(entry, f);
+        let out = self.enter(entry, true, f);
+        self.record(entry, name, host, started);
+        out
+    }
+
+    /// Keeps in the profile one `entry`, named `name`, begun at `started`;
+    /// `host` for host work done for the plugin.
+    fn record(&mut self, entry: Entry, name: &str, host: bool, started: Instant) {
         let recomputes = self.lua.as_ref().map_or(0, reactive::recomputes);
         let now = Instant::now();
         self.profile.record(
             name,
             entry == Entry::Load,
+            host,
             now.duration_since(started),
             recomputes,
             now,
         );
-        out
     }
 
     /// Runs `f` as one `entry`, within the entry's budget. Cleanups an
@@ -302,22 +334,19 @@ impl Vm {
         self.run_as(entry, entry.label(), f)
     }
 
-    /// [`Vm::run`] without the profile.
-    fn run_entry<R>(
-        &mut self,
-        entry: Entry,
-        f: impl FnOnce(&Lua) -> mlua::Result<R>,
-    ) -> Result<R, Fault> {
+    /// Runs the cleanups an overrun left, within an event budget. Their
+    /// fault is kept for [`Vm::deliver`], unless it killed the VM, when
+    /// it is the result.
+    fn clean_leftover(&mut self) -> Result<(), Fault> {
         if self.lua.as_ref().is_some_and(reactive::leftover)
             && let Err(fault) = self.enter(Entry::Event, false, reactive::clean)
         {
-            // A fault that killed the VM is the caller's to see.
             if !self.alive() {
                 return Err(fault);
             }
             self.stray.push(fault);
         }
-        self.enter(entry, true, f)
+        Ok(())
     }
 
     /// [`Vm::run`] without the leftover cleanups; with `batch` false it
@@ -419,6 +448,13 @@ impl Vm {
     /// cannot hold the worker; the rest stay queued. The faults of
     /// leftover cleanups since the last call, then those of the slices
     /// that failed, in order; it stops early if the VM dies.
+    ///
+    /// The profile keeps each slice that ran under the name of the
+    /// signal whose firing started its task (`Sessions.TurnEnded`), even
+    /// when a later slice resumes from another signal, or under its kind
+    /// for an unnamed signal. A host handler's slice is kept as host work
+    /// under its own name (`export`). A stale delivery that is dropped
+    /// unrun is not kept.
     pub fn deliver(&mut self) -> Vec<Fault> {
         let mut faults = std::mem::take(&mut self.stray);
         let deadline = Instant::now() + self.budgets.of(Entry::Event) * DELIVER_BUDGETS;
@@ -426,12 +462,33 @@ impl Vm {
             if !self.alive() || Instant::now() >= deadline {
                 break;
             }
-            let entry = self.lua.as_ref().map_or(Entry::Event, signal::next_entry);
-            match self.run(entry, signal::step) {
-                Ok(true) => {}
-                Ok(false) => break,
+            if let Err(fault) = self.clean_leftover() {
+                faults.push(fault);
+                break;
+            }
+            let (entry, name, host) =
+                self.lua
+                    .as_ref()
+                    .map_or((Entry::Event, None, false), |lua| {
+                        (
+                            signal::next_entry(lua),
+                            signal::next_name(lua),
+                            signal::next_host(lua),
+                        )
+                    });
+            let started = Instant::now();
+            match self.enter(entry, true, signal::step) {
+                Ok(Slice::Empty) => break,
+                Ok(Slice::Skipped) => continue,
+                Ok(Slice::Ran) => {}
                 Err(fault) => faults.push(fault),
             }
+            self.record(
+                entry,
+                name.as_deref().unwrap_or(entry.label()),
+                host,
+                started,
+            );
         }
         faults
     }
@@ -443,6 +500,11 @@ impl Vm {
         if fault != Fault::Dead {
             self.stray.push(fault);
         }
+    }
+
+    /// Whether task slices or kept faults wait for [`Vm::deliver`].
+    pub fn has_work(&self) -> bool {
+        self.pending() > 0 || !self.stray.is_empty()
     }
 
     /// How many task slices wait for [`Vm::deliver`].
