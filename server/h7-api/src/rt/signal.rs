@@ -67,6 +67,9 @@ struct ConnState {
     once: bool,
     /// A `:Once` connection that has fired.
     fired: Cell<bool>,
+    /// For a host handler ([`Signal::connect_host`]), the name its
+    /// slices are profiled under, as host work.
+    host: Option<Rc<str>>,
 }
 
 impl ConnState {
@@ -346,11 +349,12 @@ impl Signal {
                 conn.function.borrow().clone()
             };
             if let Some(function) = function {
+                let name = conn.host.clone().or_else(|| self.state.name.clone());
                 queue.push_back(Delivery::Start(
                     Rc::clone(conn),
                     function,
                     args.clone(),
-                    self.state.name.clone(),
+                    name,
                 ));
             }
         }
@@ -388,11 +392,33 @@ impl Signal {
         function: Function,
         once: bool,
     ) -> mlua::Result<Connection> {
+        self.connect_as(lua, function, once, None)
+    }
+
+    /// Connects a host `function`, whose slices the profile keeps as
+    /// host work named `name` (`export`), not as the plugin's events.
+    pub(crate) fn connect_host(
+        &self,
+        lua: &Lua,
+        function: Function,
+        name: &str,
+    ) -> mlua::Result<Connection> {
+        self.connect_as(lua, function, false, Some(name.into()))
+    }
+
+    fn connect_as(
+        &self,
+        lua: &Lua,
+        function: Function,
+        once: bool,
+        host: Option<Rc<str>>,
+    ) -> mlua::Result<Connection> {
         let conn = Rc::new(ConnState {
             function: RefCell::new(Some(function)),
             connected: Cell::new(false),
             once,
             fired: Cell::new(false),
+            host,
         });
         // After unload a connection is born disconnected.
         if self.own(lua)?.is_some_and(|s| !s.closed.get()) {
@@ -503,6 +529,17 @@ pub(crate) fn next_name(lua: &Lua) -> Option<Rc<str>> {
             if number == park { name.clone() } else { None }
         }
     }
+}
+
+/// Whether the next slice is a host handler's first one
+/// ([`Signal::connect_host`]), which the profile keeps as host work.
+pub(crate) fn next_host(lua: &Lua) -> bool {
+    scheduler(lua).is_ok_and(|scheduler| {
+        matches!(
+            scheduler.queue.borrow().front(),
+            Some(Delivery::Start(conn, ..)) if conn.host.is_some()
+        )
+    })
 }
 
 /// Runs the next queued task slice. The caller sets the budget:

@@ -8,6 +8,11 @@
 //! calls. An entry's p95 is over its last [`SAMPLES`] runs, and the
 //! plugin's p95 over its last [`SAMPLES`] runs of any entry; counts and
 //! maxes are over all of them.
+//!
+//! Host work done for the plugin (`reply`, `export`) keeps its own row
+//! but stays out of the plugin's calls, p95 and max: it is short and
+//! frequent, and would hide the plugin's own runs. A `mirror` entry is
+//! counted, since the Computeds it flushes are the plugin's.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, Instant};
@@ -31,6 +36,8 @@ pub fn p95(samples: &mut [Duration]) -> Duration {
 
 #[derive(Debug, Default)]
 struct Stat {
+    /// Host work, kept out of the plugin's totals.
+    host: bool,
     count: u64,
     max: Duration,
     recent: VecDeque<Duration>,
@@ -68,11 +75,13 @@ impl Profile {
     }
 
     /// Keeps one entry that took `took`; a load entry adds to the load
-    /// time. `recomputes` is the VM's total so far.
+    /// time, and a `host` one keeps its row only. `recomputes` is the
+    /// VM's total so far.
     pub fn record(
         &mut self,
         name: &str,
         load: bool,
+        host: bool,
         took: Duration,
         recomputes: u64,
         now: Instant,
@@ -81,10 +90,13 @@ impl Profile {
             self.load += took;
         } else {
             let stat = self.entries.entry(name.to_string()).or_default();
+            stat.host = host;
             stat.count += 1;
             stat.max = stat.max.max(took);
             keep(&mut stat.recent, took);
-            keep(&mut self.recent, took);
+            if !host {
+                keep(&mut self.recent, took);
+            }
         }
         let new = recomputes.saturating_sub(self.recomputes);
         self.recomputes = self.recomputes.max(recomputes);
@@ -114,6 +126,7 @@ impl Profile {
             .collect();
         // Slowest first, by p95, then max, then name.
         entries.sort_by(|a, b| (b.p95, b.max, &a.name).cmp(&(a.p95, a.max, &b.name)));
+        let own = || self.entries.values().filter(|stat| !stat.host);
         let per_second = (self.rate.iter())
             .filter(|(at, _)| now.duration_since(*at) < RATE_WINDOW)
             .map(|(_, n)| n)
@@ -123,9 +136,9 @@ impl Profile {
             created: self.created,
             load: self.load,
             trigger: self.trigger.clone(),
-            calls: entries.iter().map(|e| e.count).sum(),
+            calls: own().map(|stat| stat.count).sum(),
             p95: p95(&mut self.recent.iter().copied().collect::<Vec<_>>()),
-            max: entries.iter().map(|e| e.max).max().unwrap_or_default(),
+            max: own().map(|stat| stat.max).max().unwrap_or_default(),
             heap,
             recomputes: self.recomputes,
             per_second,
@@ -152,10 +165,11 @@ pub struct Report {
     pub load: Duration,
     /// What loaded it (`start (eager)`, `command:/usage`), once known.
     pub trigger: Option<String>,
-    /// Entries run, not counting loads.
+    /// Entries run, not counting loads or host work.
     pub calls: u64,
-    /// Over the plugin's last runs, of any entry.
+    /// Over the plugin's last runs, of any entry but host work.
     pub p95: Duration,
+    /// Over all its entries but host work.
     pub max: Duration,
     /// The bytes its heap holds.
     pub heap: usize,
@@ -197,9 +211,9 @@ mod tests {
     fn p95_keeps_the_last_runs_but_max_and_count_keep_all() {
         let now = Instant::now();
         let mut profile = Profile::new(ms(1));
-        profile.record("event", false, ms(500), 0, now);
+        profile.record("event", false, false, ms(500), 0, now);
         for _ in 0..SAMPLES {
-            profile.record("event", false, ms(2), 0, now);
+            profile.record("event", false, false, ms(2), 0, now);
         }
         let report = profile.report("a", 0, now);
         let event = &report.entries[0];
@@ -215,9 +229,9 @@ mod tests {
         // 19 runs at the p95 and one at the max.
         for (name, p95, max) in [("b", 5, 7), ("c", 5, 9), ("a", 5, 9), ("d", 8, 8)] {
             for _ in 0..19 {
-                profile.record(name, false, ms(p95), 0, now);
+                profile.record(name, false, false, ms(p95), 0, now);
             }
-            profile.record(name, false, ms(max), 0, now);
+            profile.record(name, false, false, ms(max), 0, now);
         }
         let report = profile.report("p", 0, now);
         let seen: Vec<(&str, Duration, Duration)> = (report.entries.iter())
@@ -239,10 +253,10 @@ mod tests {
         let now = Instant::now();
         let mut profile = Profile::new(ms(1));
         for _ in 0..SAMPLES {
-            profile.record("command:/usage", false, ms(50), 0, now);
+            profile.record("command:/usage", false, false, ms(50), 0, now);
         }
         for _ in 0..1000 {
-            profile.record("event", false, ms(1), 0, now);
+            profile.record("event", false, false, ms(1), 0, now);
         }
         let report = profile.report("a", 0, now);
         assert_eq!(report.entries[0].p95, ms(50));
@@ -255,8 +269,8 @@ mod tests {
     fn recomputes_leave_the_rate_after_a_second() {
         let start = Instant::now();
         let mut profile = Profile::new(ms(1));
-        profile.record("event", false, ms(1), 4, start);
-        profile.record("event", false, ms(1), 6, start + ms(500));
+        profile.record("event", false, false, ms(1), 4, start);
+        profile.record("event", false, false, ms(1), 6, start + ms(500));
         assert_eq!(profile.report("a", 0, start + ms(600)).per_second, 6);
         let later = profile.report("a", 0, start + ms(1200));
         assert_eq!(later.per_second, 2);
@@ -265,11 +279,35 @@ mod tests {
     }
 
     #[test]
+    fn host_entries_keep_a_row_but_stay_out_of_the_totals() {
+        let now = Instant::now();
+        let mut profile = Profile::new(ms(1));
+        for _ in 0..10 {
+            profile.record("command:/usage", false, false, ms(40), 0, now);
+        }
+        for _ in 0..1000 {
+            profile.record("reply", false, true, Duration::ZERO, 0, now);
+            profile.record("export", false, true, ms(90), 0, now);
+        }
+        let report = profile.report("a", 0, now);
+        assert_eq!(report.calls, 10);
+        assert_eq!(report.p95, ms(40));
+        assert_eq!(report.max, ms(40));
+        let count = |name: &str| {
+            (report.entries.iter())
+                .find(|e| e.name == name)
+                .map(|e| e.count)
+        };
+        assert_eq!(count("reply"), Some(1000));
+        assert_eq!(count("export"), Some(1000));
+    }
+
+    #[test]
     fn loads_are_not_calls() {
         let now = Instant::now();
         let mut profile = Profile::new(ms(1));
-        profile.record("load", true, ms(3), 0, now);
-        profile.record("load", true, ms(4), 0, now);
+        profile.record("load", true, false, ms(3), 0, now);
+        profile.record("load", true, false, ms(4), 0, now);
         let report = profile.report("a", 0, now);
         assert_eq!(report.load, ms(7));
         assert_eq!(report.calls, 0);

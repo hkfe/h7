@@ -463,7 +463,7 @@ fn named<T: mlua::FromLuaMulti + Send + 'static>(vm: &VmHandle, source: &str) ->
 fn mirror_updates_and_replies_are_not_profiled_as_events() {
     let mut world = World::new();
     let p = world.plugin("p", Some("1.0.0"), &[]);
-    exec(
+    named::<()>(
         &p,
         r#"
         count = h7.Root:Value(0)
@@ -472,8 +472,7 @@ fn mirror_updates_and_replies_are_not_profiled_as_events() {
             Bump = function() count:Set(count:Get() + 1) return true end,
         })
         "#,
-    )
-    .unwrap();
+    );
     let c = world.plugin("c", None, &[("p", "^1")]);
     named::<()>(
         &c,
@@ -501,14 +500,35 @@ fn mirror_updates_and_replies_are_not_profiled_as_events() {
     assert_eq!(count("event"), None, "{report:?}");
     assert_eq!(count("reply"), Some(5), "{report:?}");
     assert_eq!(count("mirror"), Some(5), "{report:?}");
-    // The provider keeps each call under the function's name.
+    // Replies are host work: they keep their row but are not calls.
+    let own: u64 = (report.entries.iter())
+        .filter(|e| e.name != "reply")
+        .map(|e| e.count)
+        .sum();
+    assert_eq!(report.calls, own, "{report:?}");
+    // Run the provider's queued `Changed` handlers, which push each
+    // change of `Count` to its mirror.
+    for _ in 0..3 {
+        let faults = p.deliver().recv_timeout(WAIT).unwrap();
+        assert!(faults.is_empty(), "{faults:?}");
+    }
+    // The provider keeps each call under the function's name, and each
+    // push as host work named `export`, not as an event.
     let report = p.profile().recv_timeout(WAIT).unwrap().unwrap();
-    let bump = (report.entries.iter()).find(|e| e.name == "p.Bump");
-    assert_eq!(bump.map(|e| e.count), Some(5), "{report:?}");
-    assert!(
-        report.entries.iter().all(|e| e.name != "call"),
-        "{report:?}"
-    );
+    let count = |name: &str| {
+        (report.entries.iter())
+            .find(|e| e.name == name)
+            .map(|e| e.count)
+    };
+    assert_eq!(count("p.Bump"), Some(5), "{report:?}");
+    assert_eq!(count("event"), None, "{report:?}");
+    assert!(count("export").is_some_and(|n| n > 0), "{report:?}");
+    assert_eq!(count("call"), None, "{report:?}");
+    let own: u64 = (report.entries.iter())
+        .filter(|e| e.name != "export")
+        .map(|e| e.count)
+        .sum();
+    assert_eq!(report.calls, own, "{report:?}");
 }
 
 #[test]

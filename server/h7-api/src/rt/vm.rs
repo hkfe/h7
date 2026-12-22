@@ -262,6 +262,28 @@ impl Vm {
         name: &str,
         f: impl FnOnce(&Lua) -> mlua::Result<R>,
     ) -> Result<R, Fault> {
+        self.run_kept(entry, name, false, f)
+    }
+
+    /// [`Vm::run_as`] for host work done for the plugin (`reply`): the
+    /// profile keeps its row but leaves it out of the plugin's calls,
+    /// p95 and max.
+    pub(crate) fn run_host<R>(
+        &mut self,
+        entry: Entry,
+        name: &str,
+        f: impl FnOnce(&Lua) -> mlua::Result<R>,
+    ) -> Result<R, Fault> {
+        self.run_kept(entry, name, true, f)
+    }
+
+    fn run_kept<R>(
+        &mut self,
+        entry: Entry,
+        name: &str,
+        host: bool,
+        f: impl FnOnce(&Lua) -> mlua::Result<R>,
+    ) -> Result<R, Fault> {
         if !self.alive() {
             return Err(Fault::Dead);
         }
@@ -270,17 +292,19 @@ impl Vm {
         self.clean_leftover()?;
         let started = Instant::now();
         let out = self.enter(entry, true, f);
-        self.record(entry, name, started);
+        self.record(entry, name, host, started);
         out
     }
 
-    /// Keeps in the profile one `entry`, named `name`, begun at `started`.
-    fn record(&mut self, entry: Entry, name: &str, started: Instant) {
+    /// Keeps in the profile one `entry`, named `name`, begun at `started`;
+    /// `host` for host work done for the plugin.
+    fn record(&mut self, entry: Entry, name: &str, host: bool, started: Instant) {
         let recomputes = self.lua.as_ref().map_or(0, reactive::recomputes);
         let now = Instant::now();
         self.profile.record(
             name,
             entry == Entry::Load,
+            host,
             now.duration_since(started),
             recomputes,
             now,
@@ -428,8 +452,9 @@ impl Vm {
     /// The profile keeps each slice that ran under the name of the
     /// signal whose firing started its task (`Sessions.TurnEnded`), even
     /// when a later slice resumes from another signal, or under its kind
-    /// for an unnamed signal. A stale delivery that is dropped unrun is
-    /// not kept.
+    /// for an unnamed signal. A host handler's slice is kept as host work
+    /// under its own name (`export`). A stale delivery that is dropped
+    /// unrun is not kept.
     pub fn deliver(&mut self) -> Vec<Fault> {
         let mut faults = std::mem::take(&mut self.stray);
         let deadline = Instant::now() + self.budgets.of(Entry::Event) * DELIVER_BUDGETS;
@@ -441,9 +466,16 @@ impl Vm {
                 faults.push(fault);
                 break;
             }
-            let (entry, name) = self.lua.as_ref().map_or((Entry::Event, None), |lua| {
-                (signal::next_entry(lua), signal::next_name(lua))
-            });
+            let (entry, name, host) =
+                self.lua
+                    .as_ref()
+                    .map_or((Entry::Event, None, false), |lua| {
+                        (
+                            signal::next_entry(lua),
+                            signal::next_name(lua),
+                            signal::next_host(lua),
+                        )
+                    });
             let started = Instant::now();
             match self.enter(entry, true, signal::step) {
                 Ok(Slice::Empty) => break,
@@ -451,7 +483,12 @@ impl Vm {
                 Ok(Slice::Ran) => {}
                 Err(fault) => faults.push(fault),
             }
-            self.record(entry, name.as_deref().unwrap_or(entry.label()), started);
+            self.record(
+                entry,
+                name.as_deref().unwrap_or(entry.label()),
+                host,
+                started,
+            );
         }
         faults
     }
