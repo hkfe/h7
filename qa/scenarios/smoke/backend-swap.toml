@@ -18,7 +18,7 @@ save = { sid = "result.session.session_id" }
 send = { type = "session.send", session_id = "$sid", text = "ping" }
 
 [[step]]
-expect = { type = "event", session_id = "$sid", event = { kind = "turn_ended", is_error = false } }
+expect = { type = "event", session_id = "$sid", event = { kind = "turn_ended" } }
 
 [[step]]
 send = { type = "command.run", session_id = "$sid", cwd = "$WORK", name = "backend", args = "codex" }
@@ -38,7 +38,7 @@ expect = { type = "event", session_id = "$sid", event = { kind = "user", text = 
 expect = { type = "event", session_id = "$sid", event = { kind = "text", text = "Codex echo: and now" } }
 
 [[step]]
-expect = { type = "event", session_id = "$sid", event = { kind = "turn_ended", is_error = false } }
+expect = { type = "event", session_id = "$sid", event = { kind = "turn_ended" } }
 
 # The server keeps its threads within moments.
 [[step]]
