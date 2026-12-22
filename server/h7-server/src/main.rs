@@ -85,6 +85,8 @@ fn main() -> ExitCode {
                 Some("tools") => return toolchain::command(&rest[1..]),
                 Some("dev") => return plugin_cmd::dev(&rest[1..]),
                 Some("play") => return plugin_cmd::play(&rest[1..]),
+                Some("pack") => return plugin_cmd::pack(&rest[1..]),
+                Some("publish") => return plugin_cmd::publish(&rest[1..]),
                 _ => {}
             }
         }
@@ -473,7 +475,7 @@ fn plugin_check_command(args: impl Iterator<Item = std::ffi::OsString>) -> ExitC
 }
 
 fn plugin_command(args: &[String]) -> ExitCode {
-    let usage = "usage: h7-server plugin allow <name> <permission> | tools [--offline <dir>] | dev <dir> | play [dir]";
+    let usage = "usage: h7-server plugin allow <name> <permission> | tools [--offline <dir>] | dev <dir> | play [dir] | pack [dir] | publish [dir]";
     let [verb, name, permission] = args else {
         eprintln!("{usage}");
         return ExitCode::from(2);

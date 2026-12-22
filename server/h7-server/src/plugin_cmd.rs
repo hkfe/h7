@@ -1,5 +1,6 @@
 //! `h7-server plugin dev` and `h7-server plugin play` (`h7 plugin dev`,
-//! `h7 plugin play`, design spec 13.3 and 15.8).
+//! `h7 plugin play`, design spec 13.3 and 15.8); `pack` and `publish`
+//! are in [`pack`].
 //!
 //! `plugin dev <dir>` loads a plugin folder from where its author works on
 //! it into this H7 home: it goes into `[plugins] dev` in `config.toml`,
@@ -504,6 +505,9 @@ fn fail(e: String) -> ExitCode {
     eprintln!("h7-server: {e}");
     ExitCode::FAILURE
 }
+
+mod pack;
+pub use pack::{pack, publish};
 
 #[cfg(test)]
 mod tests;

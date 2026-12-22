@@ -1,0 +1,598 @@
+//! `h7-server plugin pack` and `h7-server plugin publish` (`h7 plugin
+//! pack`, `h7 plugin publish`, design spec 13.3 and 14.1).
+//!
+//! `pack [dir]` builds a plugin folder's registry build: a `.tar.gz` of
+//! the fixed layout (spec 13.1) named by its SHA-256. The same files give
+//! the same hash on every machine: the files go in by path, every header
+//! has the same mode, owner and time, and text files are packed with LF
+//! line endings, so a Windows checkout packs what CI packs.
+//!
+//! `publish [dir]` opens the pull request that adds or changes
+//! `plugins/<name>/` in `hkfe/h7` (decision D7), with `git` and `gh`, from
+//! a clean checkout given with `--repo`. `--dry-run` changes nothing: it
+//! writes the build and the `index.json` entry CI would make for it
+//! (unsigned: CI signs after the publish gates, spec 9.1), and prints the
+//! steps a real publish runs.
+
+use std::ffi::OsString;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
+
+use sha2::{Digest, Sha256};
+
+use super::{fail, resolved, usage};
+use crate::pkg::{index, keys, tarball};
+
+/// Where plugins are published.
+pub const UPSTREAM: &str = "hkfe/h7";
+/// The branch a publish pull request goes to.
+pub const BASE: &str = "staging";
+
+/// The largest screenshot, and all of them together (spec 13.1).
+const ASSET_BYTES: u64 = 2 << 20;
+const ASSETS_BYTES: u64 = 8 << 20;
+/// The longest path a build's ustar header holds.
+const PATH_BYTES: usize = 100;
+
+/// Tool files a plugin folder may hold that are never packed (spec 13.1).
+const TOOL_FILES: &[&str] = &[
+    ".luaurc",
+    ".vscode",
+    ".gitignore",
+    ".stylua.toml",
+    "selene.toml",
+];
+
+const PACK_USAGE: &str = "usage: h7-server plugin pack [dir] [--out <dir>] [--json]";
+const PUBLISH_USAGE: &str = "usage: h7-server plugin publish [dir] (--repo <checkout of hkfe/h7> | --dry-run [--out <dir>])";
+
+/// A packed plugin.
+#[derive(Debug)]
+pub struct Packed {
+    pub name: String,
+    pub version: semver::Version,
+    pub manifest: h7_manifest::Manifest,
+    /// The files packed, by path, as packed.
+    pub files: Vec<(String, Vec<u8>)>,
+    /// The `.tar.gz`.
+    pub build: Vec<u8>,
+    /// Its SHA-256, lowercase hex.
+    pub sha256: String,
+}
+
+impl Packed {
+    /// The build's file name: its hash.
+    pub fn file_name(&self) -> String {
+        format!("{}.tar.gz", self.sha256)
+    }
+}
+
+/// `h7-server plugin pack ...`.
+pub fn pack(args: &[OsString]) -> ExitCode {
+    let mut dir = None;
+    let mut out = None;
+    let mut json = false;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--json") => json = true,
+            Some("--out") => match args.next() {
+                Some(path) => out = Some(PathBuf::from(path)),
+                None => return usage(PACK_USAGE),
+            },
+            Some(a) if a.starts_with('-') => return usage(PACK_USAGE),
+            _ if dir.is_none() => dir = Some(PathBuf::from(arg)),
+            _ => return usage(PACK_USAGE),
+        }
+    }
+    let packed = match folder(dir).and_then(|dir| pack_dir(&dir).map(|p| (dir, p))) {
+        Ok(packed) => packed,
+        Err(e) => return fail(e),
+    };
+    let (dir, packed) = packed;
+    let out = out.unwrap_or_else(|| default_out(&dir));
+    let path = out.join(packed.file_name());
+    if let Err(e) = write_file(&path, &packed.build) {
+        return fail(e);
+    }
+    if json {
+        let shown = serde_json::json!({
+            "name": packed.name,
+            "version": packed.version.to_string(),
+            "sha256": packed.sha256,
+            "path": path,
+            "files": packed.files.iter().map(|(p, _)| p).collect::<Vec<_>>(),
+        });
+        println!("{shown}");
+    } else {
+        println!(
+            "{} {}: {} files, sha256 {}",
+            packed.name,
+            packed.version,
+            packed.files.len(),
+            packed.sha256
+        );
+        println!("  wrote {}", path.display());
+    }
+    ExitCode::SUCCESS
+}
+
+/// `h7-server plugin publish ...`.
+pub fn publish(args: &[OsString]) -> ExitCode {
+    let mut dir = None;
+    let (mut out, mut repo) = (None, None);
+    let mut dry = false;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--dry-run") => dry = true,
+            Some("--out") => match args.next() {
+                Some(path) => out = Some(PathBuf::from(path)),
+                None => return usage(PUBLISH_USAGE),
+            },
+            Some("--repo") => match args.next() {
+                Some(path) => repo = Some(PathBuf::from(path)),
+                None => return usage(PUBLISH_USAGE),
+            },
+            Some(a) if a.starts_with('-') => return usage(PUBLISH_USAGE),
+            _ if dir.is_none() => dir = Some(PathBuf::from(arg)),
+            _ => return usage(PUBLISH_USAGE),
+        }
+    }
+    if dry == repo.is_some() || (!dry && out.is_some()) {
+        return usage(PUBLISH_USAGE);
+    }
+    let (dir, packed) = match folder(dir).and_then(|dir| pack_dir(&dir).map(|p| (dir, p))) {
+        Ok(packed) => packed,
+        Err(e) => return fail(e),
+    };
+    if dry {
+        let out = out.unwrap_or_else(|| {
+            default_out(&dir).join(format!("h7-publish-{}-{}", packed.name, packed.version))
+        });
+        if let Err(e) = dry_run(&packed, &out) {
+            return fail(e);
+        }
+        println!(
+            "{} {} (sha256 {}): dry run, nothing was published",
+            packed.name, packed.version, packed.sha256
+        );
+        println!("  wrote {}", out.join("index.json").display());
+        println!(
+            "  wrote {}",
+            out.join("builds").join(packed.file_name()).display()
+        );
+        println!("a publish runs, in a clean checkout of {UPSTREAM} (--repo):");
+        let (before, after) = steps(&packed, "<you>");
+        for step in &before {
+            println!("  {}", step.join(" "));
+        }
+        println!("  (copy the packed files to plugins/{}/)", packed.name);
+        for step in &after {
+            println!("  {}", shown_step(step));
+        }
+        return ExitCode::SUCCESS;
+    }
+    match real(&packed, &repo.unwrap_or_default()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => fail(e),
+    }
+}
+
+/// `dir` (default: here), resolved.
+fn folder(dir: Option<PathBuf>) -> Result<PathBuf, String> {
+    let dir = dir.unwrap_or_else(|| PathBuf::from("."));
+    resolved(&dir).map_err(|e| format!("cannot open {}: {e}", dir.display()))
+}
+
+/// Where a build goes without `--out`: here, unless here is in the
+/// plugin folder (a build there would not be part of its layout), then
+/// beside the folder.
+fn default_out(dir: &Path) -> PathBuf {
+    let here = std::env::current_dir()
+        .ok()
+        .and_then(|h| resolved(&h).ok())
+        .unwrap_or_default();
+    if here.as_os_str().is_empty() || here.starts_with(dir) {
+        dir.parent().map(Path::to_path_buf).unwrap_or_default()
+    } else {
+        here
+    }
+}
+
+/// Packs plugin folder `dir`: its manifest must check without errors and
+/// its files must be the fixed layout (spec 13.1).
+pub fn pack_dir(dir: &Path) -> Result<Packed, String> {
+    let paths = layout(dir)?;
+    let errors: Vec<String> = (h7_manifest::check_dir(dir).into_iter())
+        .filter(|p| p.level == h7_manifest::Level::Error)
+        .map(|p| format!("  {p}"))
+        .collect();
+    if !errors.is_empty() {
+        return Err(format!(
+            "{} does not check (h7 plugin check):\n{}",
+            dir.display(),
+            errors.join("\n")
+        ));
+    }
+    let manifest = h7_manifest::parse_dir(dir).map_err(|problems| {
+        let first = problems.first().map(|p| p.to_string()).unwrap_or_default();
+        format!("{}: plugin.toml has errors: {first}", dir.display())
+    })?;
+    let mut files = Vec::with_capacity(paths.len());
+    for rel in paths {
+        let path = dir.join(&rel);
+        let bytes = fs::read(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        files.push((rel.clone(), as_packed(&rel, bytes)));
+    }
+    let listed: Vec<(&str, &[u8])> = (files.iter())
+        .map(|(p, b)| (p.as_str(), b.as_slice()))
+        .collect();
+    let build = tarball::pack(&listed);
+    // What the installer reads must be what was packed.
+    if tarball::unpack(&build)? != files {
+        return Err("the build does not read back as packed".into());
+    }
+    let sha256 = keys::to_hex(&Sha256::digest(&build));
+    Ok(Packed {
+        name: manifest.name.clone(),
+        version: manifest.version.clone(),
+        manifest,
+        files,
+        build,
+        sha256,
+    })
+}
+
+/// A text file with LF line endings; other files as they are.
+fn as_packed(rel: &str, bytes: Vec<u8>) -> Vec<u8> {
+    let text = [".luau", ".toml", ".md", ".txt"]
+        .iter()
+        .any(|ext| rel.ends_with(ext));
+    if !text || !bytes.contains(&b'\r') {
+        return bytes;
+    }
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut it = bytes.iter().peekable();
+    while let Some(&b) = it.next() {
+        if b == b'\r' && it.peek() == Some(&&b'\n') {
+            continue;
+        }
+        out.push(b);
+    }
+    out
+}
+
+/// The paths of the files `dir` packs, sorted, `/`-separated: the fixed
+/// layout of spec 13.1. Anything else in the folder is refused, but for
+/// the tool files, which are skipped.
+fn layout(dir: &Path) -> Result<Vec<String>, String> {
+    let mut found = Vec::new();
+    let mut problems = Vec::new();
+    let mut assets = 0u64;
+    for (name, kind) in entries(dir)? {
+        if TOOL_FILES.contains(&name.as_str()) {
+            continue;
+        }
+        match (name.as_str(), kind) {
+            ("plugin.toml" | "README.md" | "CHANGELOG.md", Kind::File(_)) => found.push(name),
+            ("init.luau", _) => problems.push(
+                "init.luau is in the folder's root: run h7 plugin migrate to move it to src/"
+                    .into(),
+            ),
+            ("src", Kind::Dir) => {
+                for (file, kind) in entries(&dir.join("src"))? {
+                    match kind {
+                        Kind::File(_) if file.ends_with(".luau") => {
+                            found.push(format!("src/{file}"));
+                        }
+                        _ => problems.push(format!(
+                            "src/{file}: src/ holds only .luau files, with no folders"
+                        )),
+                    }
+                }
+            }
+            ("tests", Kind::Dir) => {
+                for (file, kind) in entries(&dir.join("tests"))? {
+                    match (file.as_str(), kind) {
+                        (f, Kind::File(_)) if f.ends_with(".spec.luau") => {
+                            found.push(format!("tests/{file}"));
+                        }
+                        ("snapshots", Kind::Dir) => {
+                            for (snap, kind) in entries(&dir.join("tests").join("snapshots"))? {
+                                match kind {
+                                    Kind::File(_) if snap.ends_with(".txt") => {
+                                        found.push(format!("tests/snapshots/{snap}"));
+                                    }
+                                    _ => problems.push(format!(
+                                        "tests/snapshots/{snap}: snapshots are .txt files"
+                                    )),
+                                }
+                            }
+                        }
+                        _ => problems.push(format!(
+                            "tests/{file}: tests/ holds *.spec.luau files and snapshots/"
+                        )),
+                    }
+                }
+            }
+            ("assets", Kind::Dir) => {
+                for (file, kind) in entries(&dir.join("assets"))? {
+                    let image = file.ends_with(".png") || file.ends_with(".gif");
+                    match kind {
+                        Kind::File(size) if image => {
+                            if size > ASSET_BYTES {
+                                problems.push(format!(
+                                    "assets/{file} is over {} MiB",
+                                    ASSET_BYTES >> 20
+                                ));
+                            }
+                            assets += size;
+                            found.push(format!("assets/{file}"));
+                        }
+                        _ => problems.push(format!(
+                            "assets/{file}: assets/ holds .png and .gif screenshots"
+                        )),
+                    }
+                }
+            }
+            _ => problems.push(format!("{name} is not part of a plugin folder (spec 13.1)")),
+        }
+    }
+    if assets > ASSETS_BYTES {
+        problems.push(format!("assets/ is over {} MiB in all", ASSETS_BYTES >> 20));
+    }
+    let old_layout = dir.join("init.luau").exists();
+    for needed in ["plugin.toml", "src/init.luau", "README.md", "CHANGELOG.md"] {
+        if !found.iter().any(|f| f == needed) && !(old_layout && needed == "src/init.luau") {
+            problems.push(format!("{needed} is missing"));
+        }
+    }
+    if !found
+        .iter()
+        .any(|f| f.starts_with("tests/") && f.ends_with(".spec.luau"))
+    {
+        problems.push("tests/ needs at least one *.spec.luau".into());
+    }
+    if let Some(long) = found.iter().find(|f| f.len() > PATH_BYTES) {
+        problems.push(format!("{long}: a path may be at most {PATH_BYTES} bytes"));
+    }
+    if !problems.is_empty() {
+        problems.sort();
+        return Err(format!(
+            "{} cannot be packed:\n  {}",
+            dir.display(),
+            problems.join("\n  ")
+        ));
+    }
+    found.sort();
+    Ok(found)
+}
+
+enum Kind {
+    /// A regular file, and its size.
+    File(u64),
+    Dir,
+    /// A link or anything else: never packed.
+    Other,
+}
+
+/// The entries of `dir`, by name. A name that is not Unicode is an error.
+fn entries(dir: &Path) -> Result<Vec<(String, Kind)>, String> {
+    let read = fs::read_dir(dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
+    let mut out = Vec::new();
+    for entry in read {
+        let entry = entry.map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
+        let name = (entry.file_name().into_string())
+            .map_err(|n| format!("{}: a file name is not Unicode: {n:?}", dir.display()))?;
+        let meta = fs::symlink_metadata(entry.path())
+            .map_err(|e| format!("cannot read {}: {e}", entry.path().display()))?;
+        let kind = if meta.is_file() {
+            Kind::File(meta.len())
+        } else if meta.is_dir() {
+            Kind::Dir
+        } else {
+            Kind::Other
+        };
+        out.push((name, kind));
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(out)
+}
+
+/// The `index.json` CI makes for `packed` alone (spec 14.1, format 3),
+/// unsigned: `key` and `signature` stay empty until CI signs the build.
+pub fn index_entry(packed: &Packed) -> serde_json::Value {
+    let m = &packed.manifest;
+    let h7 = (m.h7.min.as_ref()).map_or_else(|| "*".to_string(), |min| format!(">={min}"));
+    let dependencies: serde_json::Map<String, serde_json::Value> = (m.dependencies.iter())
+        .filter(|(_, d)| !d.optional)
+        .map(|(n, d)| (n.clone(), d.req.to_string().into()))
+        .collect();
+    serde_json::json!({
+        "format": index::FORMAT,
+        "plugins": {
+            &packed.name: {
+                "description": m.description,
+                "categories": m.keywords,
+                "versions": {
+                    packed.version.to_string(): {
+                        "tier": keys::Tier::Community.as_str(),
+                        "sha256": packed.sha256,
+                        "key": "",
+                        "signature": "",
+                        "h7": h7,
+                        "dependencies": dependencies,
+                    }
+                }
+            }
+        }
+    })
+}
+
+/// A dry run: `out/index.json` and `out/builds/<sha256>.tar.gz`, as the
+/// index and its builds lie on h7.dev.
+pub fn dry_run(packed: &Packed, out: &Path) -> Result<(), String> {
+    let index = serde_json::to_string_pretty(&index_entry(packed))
+        .map_err(|e| format!("cannot write the index: {e}"))?;
+    write_file(&out.join("builds").join(packed.file_name()), &packed.build)?;
+    write_file(&out.join("index.json"), format!("{index}\n").as_bytes())
+}
+
+/// The publish branch of `packed`.
+pub fn branch(packed: &Packed) -> String {
+    format!("plugin/{}-{}", packed.name, packed.version)
+}
+
+/// The commands a publish runs in the checkout, by `login`: those before
+/// the packed files are copied into `plugins/<name>/`, then those after.
+pub fn steps(packed: &Packed, login: &str) -> (Vec<Vec<String>>, Vec<Vec<String>>) {
+    let words = |w: &[&str]| w.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let branch = branch(packed);
+    let folder = format!("plugins/{}", packed.name);
+    let title = format!("Plugins: publish {} {}", packed.name, packed.version);
+    let body = format!(
+        "Publishes {} {} (build sha256 {}), made with h7 plugin publish.",
+        packed.name, packed.version, packed.sha256
+    );
+    let before = vec![
+        words(&["gh", "repo", "fork", UPSTREAM, "--clone=false"]),
+        words(&[
+            "git",
+            "fetch",
+            &format!("https://github.com/{UPSTREAM}"),
+            BASE,
+        ]),
+        words(&["git", "switch", "-c", &branch, "FETCH_HEAD"]),
+    ];
+    let after = vec![
+        words(&["git", "add", "-A", "--", &folder]),
+        words(&["git", "commit", "-m", &title]),
+        words(&[
+            "git",
+            "push",
+            &format!("https://github.com/{login}/h7"),
+            &format!("HEAD:refs/heads/{branch}"),
+        ]),
+        words(&[
+            "gh",
+            "pr",
+            "create",
+            "--repo",
+            UPSTREAM,
+            "--base",
+            BASE,
+            "--head",
+            &format!("{login}:{branch}"),
+            "--title",
+            &title,
+            "--body",
+            &body,
+        ]),
+    ];
+    (before, after)
+}
+
+/// A step as a line to read, with words that have spaces quoted.
+fn shown_step(step: &[String]) -> String {
+    let shown: Vec<String> = (step.iter())
+        .map(|w| {
+            if w.contains(' ') {
+                format!("{w:?}")
+            } else {
+                w.clone()
+            }
+        })
+        .collect();
+    shown.join(" ")
+}
+
+/// Puts the packed files in `repo`'s `plugins/<name>/`, replacing what
+/// was there.
+pub fn place(packed: &Packed, repo: &Path) -> Result<(), String> {
+    let folder = repo.join("plugins").join(&packed.name);
+    if folder.exists() {
+        fs::remove_dir_all(&folder)
+            .map_err(|e| format!("cannot clear {}: {e}", folder.display()))?;
+    }
+    for (rel, bytes) in &packed.files {
+        write_file(&folder.join(rel), bytes)?;
+    }
+    Ok(())
+}
+
+/// A real publish from checkout `repo`.
+fn real(packed: &Packed, repo: &Path) -> Result<(), String> {
+    let repo = resolved(repo).map_err(|e| format!("cannot open {}: {e}", repo.display()))?;
+    let status = output(&repo, &["git", "status", "--porcelain"])?;
+    if !status.trim().is_empty() {
+        return Err(format!(
+            "{} has changes: publish needs a clean checkout of {UPSTREAM}",
+            repo.display()
+        ));
+    }
+    let login = output(&repo, &["gh", "api", "user", "--jq", ".login"])?;
+    let login = login.trim();
+    if login.is_empty() {
+        return Err("gh is not logged in: run gh auth login".into());
+    }
+    let (before, after) = steps(packed, login);
+    for step in &before {
+        run(&repo, step)?;
+    }
+    place(packed, &repo)?;
+    for step in &after {
+        run(&repo, step)?;
+    }
+    println!(
+        "{} {}: the pull request to {UPSTREAM} is open; CI runs the publish gates",
+        packed.name, packed.version
+    );
+    Ok(())
+}
+
+/// Runs `step` in `dir`, its output shown; an error when it fails.
+fn run(dir: &Path, step: &[String]) -> Result<(), String> {
+    println!("> {}", shown_step(step));
+    let (program, args) = step.split_first().ok_or("an empty step")?;
+    let done = Command::new(program)
+        .args(args)
+        .current_dir(dir)
+        .status()
+        .map_err(|e| format!("cannot run {program}: {e}"))?;
+    if done.success() {
+        Ok(())
+    } else {
+        Err(format!("{} failed ({done})", shown_step(step)))
+    }
+}
+
+/// What `words` print in `dir`; an error when it fails.
+fn output(dir: &Path, words: &[&str]) -> Result<String, String> {
+    let (program, args) = words.split_first().ok_or("an empty step")?;
+    let done = Command::new(program)
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .map_err(|e| format!("cannot run {program}: {e}"))?;
+    if !done.status.success() {
+        return Err(format!(
+            "{} failed: {}",
+            words.join(" "),
+            String::from_utf8_lossy(&done.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&done.stdout).into_owned())
+}
+
+/// Writes `bytes` to `path`, making its folder.
+fn write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("cannot make {}: {e}", parent.display()))?;
+    }
+    fs::write(path, bytes).map_err(|e| format!("cannot write {}: {e}", path.display()))
+}
+
+#[cfg(test)]
+mod tests;
