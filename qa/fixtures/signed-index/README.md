@@ -6,7 +6,8 @@ What `tools/sign_plugin.py publish` writes, made with test keys (seeds of
 (`pkg::engine::tests`) verify `published/` with `keys.toml`.
 
 - Inputs: `packed/` (as `h7-server plugin publish --dry-run` writes each
-  plugin), `registry.toml`, `stable-apis/`.
+  plugin), `plugins/` (the folders packed: each build must hold exactly
+  their files), `registry.toml`, `stable-apis/`.
 - Outputs: `signatures.toml` (the offline counter-signature of `hello`)
   and `published/` (`notes` signed by CI, `later` held for a later H7).
 

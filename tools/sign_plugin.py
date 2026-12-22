@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Sign registry builds and the plugin index (design spec 9.1, 14.1, 14.2).
 
-    python tools/sign_plugin.py publish --packed DIR --registry FILE --keys FILE
+    python tools/sign_plugin.py publish --packed DIR --plugins DIR --registry FILE --keys FILE
         --key-id ID (--key-file FILE | --key-env NAME) --out DIR
         [--signatures FILE] [--previous DIR]
         [--stable-version V --stable-apis DIR] [--next-version V --next-apis DIR]
@@ -14,8 +14,13 @@
 ``publish`` is the plugins-publish job (.github/workflows/plugins-publish.yml).
 ``--packed`` holds one folder per plugin as ``h7-server plugin publish <dir>
 --dry-run --out <folder>`` writes it: a one-plugin unsigned ``index.json``
-and ``builds/<sha256>.tar.gz``. ``--previous`` is the index last published
-(``index.json``, ``index.json.sig``, ``builds/``); it must verify. Every
+and ``builds/<sha256>.tar.gz``. The packing job runs cargo, so nothing it
+hands over is trusted: each build must hold exactly the files of
+``--plugins``/<name>/ (this commit's ``plugins/``) as the packer reads
+them, and the index lists only what its plugin.toml says (description,
+keywords, ``[h7] min``, required dependencies). ``--previous`` is the
+index last published (``index.json``, ``index.json.sig``, ``builds/``); it
+must verify. Every
 version not published yet is added:
 
 - its tier comes from ``registry.toml`` (``official``, or ``community``,
@@ -30,7 +35,8 @@ version not published yet is added:
   ``apis/`` of its tag) cannot satisfy is held as "waits for H7 x.y", where
   x.y is ``--next-version`` when its ``apis/`` (``--next-apis``) satisfies
   them. An official one is also listed in ``pending.json`` when it has no
-  counter-signature yet, so it can be counter-signed before that release.
+  counter-signature yet, or one ``--keys`` does not accept, so it can be
+  counter-signed before that release.
 
 Each published build lists its grants (services with scopes, parameters
 and reasons, and ``[tools.<name>]``), read from the plugin.toml inside it:
@@ -435,6 +441,78 @@ def build_contents(data: bytes, what: str) -> list[tuple]:
     return sorted(out)
 
 
+#: What `h7-server plugin pack` leaves out of a plugin folder
+#: (server/h7-server/src/plugin_cmd/pack.rs TOOL_FILES, at the top only,
+#: and OS_FILES, at every level), and the files it packs with LF endings.
+TOOL_FILES = (".luaurc", ".vscode", ".gitignore", ".stylua.toml", "selene.toml", ".git", ".github", ".h7-types")
+OS_FILES = (".DS_Store", "Thumbs.db", "desktop.ini")
+TEXT_FILES = (".luau", ".toml", ".md", ".txt")
+
+
+def source_files(folder: Path, what: str) -> dict[str, bytes]:
+    """The files the packer reads from plugin folder ``folder``, as it
+    packs them: by ``/``-separated path, text files with LF endings."""
+    if not folder.is_dir() or folder.is_symlink():
+        raise SignError(f"{what}: this commit has no folder plugins/{folder.name}/")
+    out = {}
+    for root, dirs, files in os.walk(folder):
+        here = Path(root).relative_to(folder)
+        top = here == Path(".")
+        dirs[:] = [d for d in dirs if d not in OS_FILES and not (top and d in TOOL_FILES)]
+        for name in files:
+            if name in OS_FILES or (top and name in TOOL_FILES):
+                continue
+            path, rel = Path(root) / name, (here / name).as_posix()
+            if path.is_symlink() or not path.is_file():
+                raise SignError(f"{what}: plugins/{folder.name}/{rel} is not a regular file")
+            data = path.read_bytes()
+            out[rel] = data.replace(b"\r\n", b"\n") if rel.endswith(TEXT_FILES) else data
+    return out
+
+
+def source_problem(data: bytes, folder: Path, what: str) -> str | None:
+    """Why a packed build is not what the packer makes of ``folder`` in
+    this commit: the sign job trusts no file the pack job hands it."""
+    want = source_files(folder, what)
+    got: dict[str, bytes] = {}
+    for name, kind, exec_bits, _, body in build_contents(data, what):
+        if kind not in (tarfile.REGTYPE, tarfile.AREGTYPE) or exec_bits or name in got:
+            return f"the build holds {name} as no packer writes it"
+        got[name] = body
+    extra = sorted(set(got) - set(want))
+    missing = sorted(set(want) - set(got))
+    changed = sorted(p for p in set(got) & set(want) if got[p] != want[p])
+    parts = [f"{label} {', '.join(paths)}" for label, paths in
+             (("adds", extra), ("lacks", missing), ("changes", changed)) if paths]
+    if parts:
+        return f"the build is not plugins/{folder.name}/ of this commit: it {'; '.join(parts)}"
+    return None
+
+
+def index_fields(manifest: dict, what: str) -> dict:
+    """What the index lists for a build, from its plugin.toml as
+    ``h7-server plugin publish --dry-run`` reads it (pack.rs index_entry)."""
+    description = manifest.get("description", "")
+    categories = manifest.get("keywords", [])
+    h7 = manifest.get("h7", {})
+    deps = manifest.get("dependencies", {})
+    if not isinstance(description, str) or not isinstance(h7, dict) or not isinstance(deps, dict):
+        raise SignError(f"{what}: plugin.toml's description, [h7] or [dependencies] is malformed")
+    if not isinstance(categories, list) or not all(isinstance(c, str) for c in categories):
+        raise SignError(f"{what}: plugin.toml's keywords is not a list of strings")
+    try:
+        h7_min = h7.get("min")
+        req = f">={semver.Version.parse(h7_min)}" if h7_min is not None else "*"
+        dependencies = {}
+        for dep, spec in deps.items():
+            if isinstance(spec, dict) and spec.get("optional") is True:
+                continue
+            dependencies[dep] = str(semver.Req.parse(spec.get("version") if isinstance(spec, dict) else spec))
+    except semver.SemverError as e:
+        raise SignError(f"{what}: plugin.toml: {e}") from None
+    return {"description": description, "categories": categories, "h7": req, "dependencies": dependencies}
+
+
 def build_services(data: bytes, what: str) -> dict[str, str]:
     """The ``[services]`` of the plugin.toml inside a build: key: requirement."""
     return services_of(build_manifest(data, what), what)
@@ -575,6 +653,12 @@ def _counter_signatures(path: Path | None) -> dict[tuple[str, str, str], dict]:
     return out
 
 
+def _counter_signed(keys: dict[str, Key], found: dict, tier: str, message: bytes) -> bool:
+    """An offline counter-signature that ``keys`` accepts for ``tier``."""
+    key = usable(keys, found["key"])
+    return key is not None and tier in key.tiers and signed(keys, found["key"], message, found["signature"])
+
+
 def _signer(keys: dict[str, Key], key_id: str, seed: bytes) -> Key:
     key = usable(keys, key_id)
     if key is None:
@@ -602,6 +686,7 @@ def _trusted_by_stable(stable_keys: dict[str, Key] | None, ci: Key) -> None:
 def publish(
     *,
     packed: Path,
+    sources: Path,
     registry: Path,
     signatures: Path | None,
     previous: Path | None,
@@ -616,7 +701,9 @@ def publish(
 ) -> dict:
     """Writes the signed index, its signature, its builds and
     ``pending.json`` to ``out``; returns what was published and held.
-    ``stable_keys`` is the latest stable H7's keys.toml, None if it has none."""
+    ``sources`` is this commit's ``plugins/``: each packed build must hold
+    exactly its folder's files. ``stable_keys`` is the latest stable H7's
+    keys.toml, None if it has none."""
     ci = _signer(keys, key_id, seed)
     if not ci.index:
         raise SignError(f"key {key_id} may not sign the index")
@@ -674,6 +761,19 @@ def publish(
         data = (folder / "builds" / f"{sha}.tar.gz").read_bytes()
         if hashlib.sha256(data).hexdigest() != sha:
             raise SignError(f"{what}: the packed build does not match its hash")
+        # The packed index and build come from the pack job, which runs
+        # cargo: only the files of this commit are signed, and the index
+        # lists only what their plugin.toml says.
+        problem = source_problem(data, sources / name, what)
+        if problem:
+            raise SignError(f"{what}: {problem}")
+        manifest = build_manifest(data, what)
+        try:
+            same = manifest.get("name") == name and str(semver.Version.parse(manifest.get("version"))) == version
+        except semver.SemverError:
+            same = False
+        if not same:
+            raise SignError(f"{what}: its plugin.toml names {manifest.get('name')} {manifest.get('version')}")
         known = index["plugins"].get(name, {}).get("versions", {}).get(version)
         if known is not None:
             old = known["sha256"].lower()
@@ -684,8 +784,8 @@ def publish(
             ):
                 raise SignError(f"{what} is already published with other contents; bump its version")
             continue
-        manifest = build_manifest(data, what)
         services = services_of(manifest, what)
+        fields = index_fields(manifest, what)
         grants = grants_of(manifest, what)
         if build.get("grants") is not None and build["grants"] != grants:
             raise SignError(f"{what}: the packed index's grants differ from its plugin.toml")
@@ -714,6 +814,14 @@ def publish(
             held[name] = {"version": version, "waits_for": waits, "services": missing}
             needs = ", ".join(f"{k} {v}" for k, v in missing.items())
             line = f"{what}: waits for {waits} ({needs})"
+            if tier == "official" and found is not None and not _counter_signed(keys, found, tier, message):
+                # Checked now, not on release day: the H7 that releases it
+                # is built with this keys.toml.
+                repacked = (
+                    f" (its counter-signature with key {found['key']} does not verify:"
+                    " counter-sign it again)"
+                )
+                found = None
             if tier == "official" and found is None:
                 # Counter-signed before the release, it is published by the
                 # first run after it.
@@ -727,9 +835,9 @@ def publish(
                 pending.append({"name": name, "version": version, "tier": tier, "sha256": sha})
                 report["held"].append(f"{what}: waits for counter-signing{repacked}")
                 continue
-            key = usable(keys, found["key"])
-            if key is None or tier not in key.tiers or not signed(keys, found["key"], message, found["signature"]):
+            if not _counter_signed(keys, found, tier, message):
                 raise SignError(f"{what}: its counter-signature does not verify")
+            key = usable(keys, found["key"])
             stable_key = usable(stable_keys, found["key"]) if stable_keys is not None else key
             if stable_key is None or stable_key.public != key.public or tier not in stable_key.tiers:
                 # A new release key reaches installed H7s only with a release.
@@ -743,15 +851,15 @@ def publish(
                 raise SignError(f"key {key_id} may not sign {tier} builds")
             key_used, signature = key_id, sign(seed, message).hex()
         plugin = index["plugins"].setdefault(name, {"versions": {}})
-        plugin["description"] = entry.get("description", "")
-        plugin["categories"] = entry.get("categories", [])
+        plugin["description"] = fields["description"]
+        plugin["categories"] = fields["categories"]
         plugin["versions"][version] = {
             "tier": tier,
             "sha256": sha,
             "key": key_used,
             "signature": signature,
-            "h7": h7_range(str(build.get("h7", "*")), services, stable, what, released),
-            "dependencies": build.get("dependencies", {}),
+            "h7": h7_range(fields["h7"], services, stable, what, released),
+            "dependencies": fields["dependencies"],
             "services": services,
             "grants": grants,
         }
@@ -882,6 +990,7 @@ def main(argv: list[str] | None = None, stdout: TextIO | None = None, stderr: Te
     sub = parser.add_subparsers(dest="command", required=True)
     p = sub.add_parser("publish")
     p.add_argument("--packed", type=Path, required=True)
+    p.add_argument("--plugins", type=Path, required=True)
     p.add_argument("--registry", type=Path, required=True)
     p.add_argument("--signatures", type=Path)
     p.add_argument("--previous", type=Path)
@@ -911,7 +1020,7 @@ def main(argv: list[str] | None = None, stdout: TextIO | None = None, stderr: Te
     try:
         if args.command == "publish":
             report = publish(
-                packed=args.packed, registry=args.registry, signatures=args.signatures,
+                packed=args.packed, sources=args.plugins, registry=args.registry, signatures=args.signatures,
                 previous=args.previous, keys=read_keys(args.keys), key_id=args.key_id, seed=_seed(args),
                 stable=Offer.read(args.stable_version, args.stable_apis),
                 next=Offer.read(args.next_version, args.next_apis), out=args.out,

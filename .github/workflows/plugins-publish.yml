@@ -26,7 +26,10 @@ name: Plugins publish
 # only checks the key is set; `pack` builds h7-server and packs (cargo
 # runs every crate's build script) with no key, no environment and a
 # read-only token kept out of .git/config; `sign` gets the key and runs
-# only this repo's Python and actions pinned by commit.
+# only this repo's Python and actions pinned by commit. `sign` trusts
+# nothing `pack` hands it: each build must hold exactly the files of
+# plugins/<name>/ in its own checkout, and the index entry comes from
+# that plugin.toml.
 on:
   push:
     branches: [staging]
@@ -191,7 +194,7 @@ jobs:
           [ -n "$STABLE" ] && args+=(--stable-version "$STABLE")
           [ -f "$RUNNER_TEMP/stable/keys.toml" ] && args+=(--stable-keys "$RUNNER_TEMP/stable/keys.toml")
           python tools/sign_plugin.py publish \
-            --packed "$RUNNER_TEMP/packed" --registry plugins/registry.toml \
+            --packed "$RUNNER_TEMP/packed" --plugins plugins --registry plugins/registry.toml \
             --signatures plugins/signatures.toml \
             --keys server/h7-server/src/pkg/keys.toml \
             --key-id "$PLUGINS_CI_KEY_ID" --key-env PLUGINS_CI_KEY \

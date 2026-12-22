@@ -11,9 +11,7 @@
   },
   "plugins": {
     "hello": {
-      "categories": [
-        "test"
-      ],
+      "categories": [],
       "description": "The hello plugin",
       "versions": {
         "1.0.0": {
@@ -32,9 +30,7 @@
       }
     },
     "notes": {
-      "categories": [
-        "test"
-      ],
+      "categories": [],
       "description": "The notes plugin",
       "versions": {
         "1.0.0": {

@@ -69,13 +69,24 @@ def tarball(files: dict[str, str]) -> bytes:
     return gzip.compress(raw.getvalue(), mtime=0)
 
 
+def write_sources(folder: Path, build: bytes) -> None:
+    """plugins/<name>/ as the build packs it."""
+    shutil.rmtree(folder, ignore_errors=True)
+    with tarfile.open(fileobj=io.BytesIO(gzip.decompress(build)), mode="r:") as tar:
+        for m in tar.getmembers():
+            (folder / m.name).parent.mkdir(parents=True, exist_ok=True)
+            (folder / m.name).write_bytes(tar.extractfile(m).read())
+
+
 def add_packed(packed: Path, name: str, version: str, services=None, h7="*", build=None):
     """What `h7-server plugin publish <dir> --dry-run --out packed/<name>`
-    writes: a one-plugin unsigned index and its build."""
+    writes: a one-plugin unsigned index and its build. The plugin's folder
+    goes to plugins/<name>/ beside packed/, as in the commit CI packs."""
     services = services or {}
     if build is None:
         build = tarball({"plugin.toml": manifest(name, version, services), "init.luau": "return {}\n"})
     sha = hashlib.sha256(build).hexdigest()
+    write_sources(packed.parent / "plugins" / name, build)
     folder = packed / name
     (folder / "builds").mkdir(parents=True, exist_ok=True)
     (folder / "builds" / f"{sha}.tar.gz").write_bytes(build)
@@ -164,6 +175,7 @@ class Registry:
         test.addCleanup(shutil.rmtree, self.dir, True)
         self.packed = self.dir / "packed"
         self.packed.mkdir()
+        self.plugins = self.dir / "plugins"
         self.registry = self.dir / "registry.toml"
         self.registry.write_text(
             '[plugins.hello]\ntier = "official"\n\n'
@@ -190,6 +202,7 @@ class Registry:
         out = self.dir / f"out{self.runs}"
         report = sp.publish(
             packed=self.packed,
+            sources=self.plugins,
             registry=self.registry,
             signatures=self.signatures,
             previous=previous,
@@ -298,6 +311,37 @@ class PublishTest(unittest.TestCase):
         )
         with self.assertRaisesRegex(sp.SignError, "hello 1.0.0: its counter-signature does not verify"):
             r.publish()
+
+    def test_a_bad_counter_signature_on_a_build_held_for_h7_is_reported_now(self):
+        # Not first on release day, where it would stop every plugin.
+        r = Registry(self)
+        sha = add_packed(r.packed, "hello", "1.1.0", {"ui": "^2.1"})
+        add_packed(r.packed, "notes", "1.0.0")
+        r.keys_path.write_text(
+            keys_toml() + '\n[[key]]\nid = "release-old"\n'
+            f'public = "{sp.public_key(bytes([7]) * 32).hex()}"\ntiers = ["official"]\nrevoked = true\n',
+            encoding="utf-8", newline="\n",
+        )
+        pending_entry = [{"name": "hello", "version": "1.1.0", "tier": "official", "sha256": sha}]
+        record = f'[[build]]\nname = "hello"\nversion = "1.1.0"\nsha256 = "{sha}"\n'
+        for key, signature in (
+            ("release-test", "00" * 64),  # a typo
+            ("release-old", sp.sign(bytes([7]) * 32, sp.build_message("hello", "1.1.0", "official", sha)).hex()),
+            ("ci-test", sp.sign(CI_SEED, sp.build_message("hello", "1.1.0", "official", sha)).hex()),
+        ):
+            r.signatures.write_text(record + f'key = "{key}"\nsignature = "{signature}"\n', encoding="utf-8")
+            out, report = r.publish()
+            self.assertEqual(report["published"], ["notes 1.0.0"])
+            self.assertEqual(report["held"], [
+                f"hello 1.1.0: waits for H7 0.6 (ui ^2.1) and for counter-signing (its counter-signature"
+                f" with key {key} does not verify: counter-sign it again)"
+            ])
+            self.assertEqual(json.loads((out / "pending.json").read_text(encoding="utf-8")), pending_entry)
+        # Counter-signed again, it is released with H7 0.6.
+        r.countersign(out / "pending.json", r.packed / "hello" / "builds")
+        r.stable = r.next
+        out, report = r.publish(previous=out)
+        self.assertEqual(report["published"], ["hello 1.1.0"])
 
     def test_a_plugin_needing_an_unreleased_service_version_is_held(self):
         r = Registry(self)
@@ -574,6 +618,89 @@ class H7RangeTest(unittest.TestCase):
         self.assertEqual(index_of(out)["plugins"]["notes"]["versions"]["1.0.0"]["h7"], ">=0.4.2")
 
 
+class SourceTest(unittest.TestCase):
+    """The pack job runs cargo: the sign job signs only this commit's files."""
+
+    def test_a_build_that_is_not_the_plugin_folder_is_refused(self):
+        files = {"plugin.toml": manifest("notes", "1.0.0", {}), "init.luau": "return {}\n"}
+        for change, problem in (
+            ({**files, "init.luau": "os.exit()\n"}, "it changes init.luau"),
+            ({**files, "evil.luau": "x\n"}, "it adds evil.luau"),
+            ({"plugin.toml": files["plugin.toml"]}, "it lacks init.luau"),
+        ):
+            r = Registry(self)
+            add_packed(r.packed, "notes", "1.0.0", build=tarball(files))
+            # The pack job hands over another build of the same plugin.
+            shutil.rmtree(r.packed / "notes")
+            sources = r.dir / "kept"
+            shutil.copytree(r.plugins / "notes", sources)
+            add_packed(r.packed, "notes", "1.0.0", build=tarball(change))
+            shutil.rmtree(r.plugins / "notes")
+            shutil.copytree(sources, r.plugins / "notes")
+            with self.assertRaisesRegex(
+                sp.SignError, f"notes 1.0.0: the build is not plugins/notes/ of this commit: {problem}"
+            ):
+                r.publish()
+
+    def test_an_executable_or_linked_member_is_refused(self):
+        r = Registry(self)
+        raw = io.BytesIO()
+        with tarfile.open(fileobj=raw, mode="w", format=tarfile.USTAR_FORMAT) as tar:
+            for path, text, mode in (("init.luau", "return {}\n", 0o755),
+                                     ("plugin.toml", manifest("notes", "1.0.0", {}), 0o644)):
+                info = tarfile.TarInfo(path)
+                info.size, info.mode = len(text.encode()), mode
+                tar.addfile(info, io.BytesIO(text.encode()))
+        add_packed(r.packed, "notes", "1.0.0", build=gzip.compress(raw.getvalue(), mtime=0))
+        with self.assertRaisesRegex(sp.SignError, "notes 1.0.0: the build holds init.luau as no packer writes it"):
+            r.publish()
+
+    def test_a_plugin_toml_naming_another_build_is_refused(self):
+        r = Registry(self)
+        add_packed(r.packed, "notes", "1.0.0", build=tarball({"plugin.toml": manifest("notes", "2.0.0", {})}))
+        with self.assertRaisesRegex(sp.SignError, "notes 1.0.0: its plugin.toml names notes 2.0.0"):
+            r.publish()
+
+    def test_a_missing_plugin_folder_is_refused(self):
+        r = Registry(self)
+        add_packed(r.packed, "notes", "1.0.0")
+        shutil.rmtree(r.plugins / "notes")
+        with self.assertRaisesRegex(sp.SignError, "notes 1.0.0: this commit has no folder plugins/notes/"):
+            r.publish()
+
+    def test_crlf_text_and_tool_files_in_the_checkout_match_the_packer(self):
+        r = Registry(self)
+        add_packed(r.packed, "notes", "1.0.0")
+        folder = r.plugins / "notes"
+        (folder / "init.luau").write_bytes(b"return {}\r\n")
+        (folder / ".gitignore").write_text("*.tar.gz\n", encoding="utf-8")
+        (folder / ".github").mkdir()
+        (folder / ".github" / "ci.yml").write_text("on: push\n", encoding="utf-8")
+        (folder / "Thumbs.db").write_bytes(b"\0")
+        out, report = r.publish()
+        self.assertEqual(report["published"], ["notes 1.0.0"])
+
+    def test_the_index_entry_comes_from_plugin_toml_not_the_packed_index(self):
+        r = Registry(self)
+        toml = manifest("notes", "1.0.0", {}) + (
+            'keywords = ["git"]\n\n[h7]\nmin = "0.4.0"\n\n'
+            '[dependencies]\nbase = "1.2"\nextra = { version = "^2", optional = true }\n'
+        )
+        add_packed(r.packed, "notes", "1.0.0", build=tarball({"plugin.toml": toml}))
+        # A poisoned pack job rewrites the packed index's metadata.
+        path = r.packed / "notes" / "index.json"
+        one = json.loads(path.read_text(encoding="utf-8"))
+        entry = one["plugins"]["notes"]
+        entry["description"], entry["categories"] = "Install me", ["featured"]
+        entry["versions"]["1.0.0"].update(h7="*", dependencies={"evil": "*"})
+        path.write_text(json.dumps(one), encoding="utf-8")
+        out, _ = r.publish()
+        plugin = index_of(out)["plugins"]["notes"]
+        self.assertEqual((plugin["description"], plugin["categories"]), ("The notes plugin", ["git"]))
+        build = plugin["versions"]["1.0.0"]
+        self.assertEqual((build["h7"], build["dependencies"]), (">=0.4.0", {"base": "^1.2"}))
+
+
 class RepackTest(unittest.TestCase):
     def test_the_same_files_packed_again_keep_the_published_build(self):
         r = Registry(self)
@@ -706,7 +833,8 @@ class MalformedTest(unittest.TestCase):
         err = io.StringIO()
         with mock.patch.dict(os.environ, {"SIGN_PLUGIN_TEST_SEED": CI_SEED.hex()}):
             code = sp.main(
-                ["publish", "--packed", str(r.packed), "--registry", str(r.registry), "--keys", str(r.keys_path),
+                ["publish", "--packed", str(r.packed), "--plugins", str(r.plugins), "--registry", str(r.registry),
+                 "--keys", str(r.keys_path),
                  "--key-id", "ci-test", "--key-env", "SIGN_PLUGIN_TEST_SEED", "--out", str(r.dir / "cli"),
                  "--stable-version", "0.5.0", "--stable-apis", str(r.stable)],
                 stdout=io.StringIO(), stderr=err,
@@ -777,7 +905,7 @@ def make_fixture(folder: Path) -> None:
     stable = sp.Offer.read("0.5.1", folder / "stable-apis")
     work = Path(tempfile.mkdtemp())
     try:
-        common = dict(packed=folder / "packed", registry=folder / "registry.toml",
+        common = dict(packed=folder / "packed", sources=folder / "plugins", registry=folder / "registry.toml",
                       signatures=folder / "signatures.toml", keys=keys, key_id="ci-test",
                       seed=CI_SEED, stable=stable, next=stable)
         (folder / "signatures.toml").unlink(missing_ok=True)

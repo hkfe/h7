@@ -1,0 +1,7 @@
+schema = 3
+name = "notes"
+version = "1.0.0"
+description = "The notes plugin"
+
+[services]
+ui = "^2.0"
