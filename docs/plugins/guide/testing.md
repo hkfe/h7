@@ -19,7 +19,8 @@ A spec file uses `describe`, `it`, `beforeEach` and `expect`. The matchers are `
 
 Pure modules need no harness at all. Require them from the spec and call them:
 
-```lua
+```luau
+-- tests/format.spec.luau
 local Format = require("../src/format")
 
 describe("Format.duration", function()
@@ -34,6 +35,7 @@ end)
 `H7Test.new()` loads your plugin's `src/init.luau` in a fresh VM, as H7 would. It gives a mock for every service the manifest declares and refuses the others, exactly as H7 does, so a missing `[services]` entry fails the test too.
 
 ```luau
+-- tests/waiting.spec.luau
 describe("the waiting list", function()
 	it("lists threads that wait, and opens one", function()
 		local h = H7Test.new()
@@ -66,7 +68,7 @@ end)
 
 The clock is fake. `h.Clock:Advance(ms)` moves it on and runs the timers that fall due, in order:
 
-```lua
+```luau-fragment
 h:Start()
 h.Clock:Advance(5 * 60_000)        -- five idle minutes pass
 expect(win:Front()):toContain("screensaver")

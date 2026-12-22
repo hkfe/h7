@@ -15,7 +15,7 @@ Anything with a current value is a `ReadValue`: a thread's `State` and `Model`, 
 
 State the plugin owns is a `Value`, made on a scope:
 
-```lua
+```luau-fragment
 local open = scope:Value(false)
 open:Set(true)            -- anything that used it recomputes
 local label = scope:Computed(function(use)

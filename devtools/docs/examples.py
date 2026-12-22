@@ -4,19 +4,30 @@ example type-checks in CI).
 
     python3 devtools/docs/examples.py extract --out DIR
     python3 devtools/docs/examples.py fetch --dest DIR     (Python 3.11+)
+    python3 devtools/docs/examples.py selftest --tools DIR
     python3 devtools/docs/examples.py check --tools DIR
 
-A ```luau block in docs/plugins/guide/*.md or docs/plugins/api/*.md is a
-whole file: it is written out as `<page>-<n>.luau` under `--!strict` and
-checked. A ```lua block is a fragment and is not.
+The blocks in docs/plugins/guide/*.md and docs/plugins/api/*.md:
 
-`check` type-checks the files with luau-lsp against the author bundle
-(server/h7-api/types/h7.d.luau and h7-test.d.luau, which apigen writes).
-Until that bundle exists it parses them with luau-compile instead, so a
-syntax error still fails. `fetch` downloads both tools at the versions
-pinned in tools/plugin-toolchain.toml and checks their SHA-256s.
+- ```luau is a whole file. It is written out as `<page>-<n>.luau` under
+  `--!strict`, parsed and type-checked. A block whose first line is
+  `-- tests/<name>.spec.luau` is a spec: only specs get the test globals.
+- ```luau-fragment is a few lines out of a file. It is wrapped in a
+  function and parsed, not type-checked (its names come from elsewhere).
+- ```lua is real Lua (a Neovim config), and is skipped.
 
-Standard library only; `extract` and `check` run on Python 3.9.
+`check` first runs `selftest`: luau-lsp against a stand-in definitions
+file, where a good example must pass and a bad one must fail. Then it
+parses every example with luau-compile 0.748, the Luau the server runs
+(luau-lsp has its own, newer Luau). Once the author bundle exists
+(server/h7-api/types/h7.d.luau and h7-test.d.luau, which apigen writes) it
+also type-checks the whole files with luau-lsp against it: luau-analyze
+cannot load definitions files. A relative `require` in an example gets an
+untyped stand-in module, since the module it names is not on the page.
+`fetch` downloads both tools at the versions pinned in
+tools/plugin-toolchain.toml and checks their SHA-256s.
+
+Standard library only; `extract`, `selftest` and `check` run on Python 3.9.
 """
 
 import argparse
@@ -32,12 +43,20 @@ import urllib.request
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 ROOT = Path(__file__).resolve().parents[2]
 FOLDERS = ("docs/plugins/guide", "docs/plugins/api")
 BUNDLE = "server/h7-api/types"
-_FENCE = re.compile(r"^```\s*([\w+-]*)\s*$")
+# The first word after ``` is the language; the rest of the line is ignored.
+_FENCE = re.compile(r"^```\s*(\S*)")
+_SPEC = re.compile(r"^--\s*tests/[\w./-]+\.spec\.luau\s*$")
+_REQUIRE = re.compile(r"""\brequire\(\s*["'](\.\.?/[^"']+)["']\s*\)""")
+FILE, FRAGMENT = "luau", "luau-fragment"
+
+
+class ExamplesError(Exception):
+    pass
 
 
 @dataclass
@@ -45,6 +64,17 @@ class Example:
     source: str  # "docs/plugins/guide/testing.md"
     line: int  # the first line of code
     code: str
+    kind: str = FILE  # FILE or FRAGMENT
+
+    @property
+    def spec(self) -> bool:
+        return self.kind == FILE and bool(_SPEC.match(self.code.split("\n", 1)[0]))
+
+
+@dataclass
+class Written:
+    path: Path
+    example: Example
 
 
 def find(root: Path) -> List[Example]:
@@ -59,35 +89,60 @@ def find(root: Path) -> List[Example]:
                 if not fence:
                     i += 1
                     continue
+                opened = i + 1
                 start = i + 1
                 i = start
                 while i < len(lines) and lines[i].strip() != "```":
                     i += 1
-                if fence.group(1) == "luau":
-                    found.append(Example(rel, start + 1, "".join(line + "\n" for line in lines[start:i])))
+                if i == len(lines):
+                    raise ExamplesError(f"{rel}:{opened}: this ``` fence is never closed")
+                if fence.group(1) in (FILE, FRAGMENT):
+                    code = "".join(line + "\n" for line in lines[start:i])
+                    found.append(Example(rel, start + 1, code, fence.group(1)))
                 i += 1
     return found
 
 
-def extract(root: Path, out: Path) -> List[Path]:
+def stub_requires(path: Path, code: str, out: Path) -> None:
+    """An untyped module for each relative require that resolves inside
+    `out` to a file that does not exist."""
+    for name in _REQUIRE.findall(code):
+        target = Path(os.path.normpath(path.parent / (name + ".luau")))
+        if out.resolve() in target.resolve().parents and not target.exists():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("return {} :: any\n", encoding="utf-8")
+
+
+def extract(root: Path, out: Path) -> List[Written]:
+    """Whole files under `out` (specs under `out/tests`, so `../src/x`
+    resolves inside `out`), fragments under `out/fragments`."""
     if out.exists():
         shutil.rmtree(out)
     out.mkdir(parents=True)
     counts: Dict[str, int] = {}
-    files = []
+    written = []
     for example in find(root):
         stem = Path(example.source).stem
         counts[stem] = counts.get(stem, 0) + 1
-        path = out / f"{stem}-{counts[stem]}.luau"
+        name = f"{stem}-{counts[stem]}.luau"
+        where = f"{example.source}:{example.line}"
         code = example.code
-        if code.startswith("--!strict\n"):
-            code = code[len("--!strict\n") :]
-        # The directive first, then where the block came from.
-        text = f"--!strict\n-- {example.source}:{example.line}\n{code}"
+        if example.kind == FRAGMENT:
+            path = out / "fragments" / name
+            text = f"-- {where}, a fragment: parsed inside a function\nreturn function(...)\n{code}end\n"
+        else:
+            path = out / "tests" / name if example.spec else out / name
+            if code.startswith("--!strict\n"):
+                code = code[len("--!strict\n") :]
+            # The directive first, then where the block came from.
+            text = f"--!strict\n-- {where}\n{code}"
+        path.parent.mkdir(parents=True, exist_ok=True)
         with open(path, "w", encoding="utf-8", newline="\n") as f:
             f.write(text)
-        files.append(path)
-    return files
+        if example.kind == FILE:
+            stub_requires(path, code, out)
+        written.append(Written(path, example))
+    return written
 
 
 def exe(name: str) -> str:
@@ -100,16 +155,29 @@ def bundle(root: Path) -> Optional[Tuple[Path, Path]]:
     return (main, test) if main.is_file() and test.is_file() else None
 
 
-def command(tools: Path, defs: Optional[Tuple[Path, Path]], files: List[Path]) -> List[str]:
+def lsp(tools: Path, definitions: Sequence[Tuple[str, Path]], files: Sequence[Path]) -> List[str]:
+    return (
+        [str(tools / exe("luau-lsp")), "analyze", "--platform=standard"]
+        + [f"--definitions=@{name}={path}" for name, path in definitions]
+        + [str(f) for f in files]
+    )
+
+
+def commands(tools: Path, defs: Optional[Tuple[Path, Path]], written: Sequence[Written]) -> List[List[str]]:
+    """luau-compile over every example, then (with the bundle) luau-lsp
+    over the plugin code and over the specs, which also get the test
+    globals."""
+    out = [[str(tools / exe("luau-compile")), "--null"] + [str(w.path) for w in written]]
     if defs is None:
-        return [str(tools / exe("luau-compile")), "--null"] + [str(f) for f in files]
-    return [
-        str(tools / exe("luau-lsp")),
-        "analyze",
-        "--platform=standard",
-        f"--definitions=@h7={defs[0]}",
-        f"--definitions=@h7test={defs[1]}",
-    ] + [str(f) for f in files]
+        return out
+    whole = [w for w in written if w.example.kind == FILE]
+    code = [w.path for w in whole if not w.example.spec]
+    specs = [w.path for w in whole if w.example.spec]
+    if code:
+        out.append(lsp(tools, [("h7", defs[0])], code))
+    if specs:
+        out.append(lsp(tools, [("h7", defs[0]), ("h7test", defs[1])], specs))
+    return out
 
 
 def passed(code: int, output: str) -> bool:
@@ -117,24 +185,77 @@ def passed(code: int, output: str) -> bool:
     return code == 0 and "Failed to read definitions file" not in output
 
 
+def run(cmd: List[str], cwd: Path) -> Tuple[bool, str]:
+    result = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
+    output = result.stdout + result.stderr
+    return passed(result.returncode, output), output
+
+
+# A stand-in for the author bundle, so the luau-lsp path runs before
+# apigen writes the real one.
+STAND_IN = 'declare h7: {\n\tAnswer: (self: any) -> number,\n}\n'
+STAND_IN_TEST = "declare function expect(value: any): any\n"
+# (file, code, spec, passes). Each runs on its own.
+SELFTEST = [
+    ("good.luau", "local n: number = h7:Answer()\nprint(n)\n", False, True),
+    ("bad.luau", "local s: string = h7:Answer()\nprint(s)\n", False, False),
+    ("uses-expect.luau", "expect(h7:Answer())\n", False, False),
+    ("tests/uses-expect.luau", "expect(h7:Answer())\n", True, True),
+    ("tests/requires.luau", 'local F = require("../src/format")\nexpect(F.duration(1))\n', True, True),
+]
+
+
+def selftest(tools: Path) -> List[str]:
+    """What is wrong with the luau-lsp path, checked against the stand-in:
+    empty when the good examples pass and the bad ones fail."""
+    work = Path(tempfile.mkdtemp())
+    problems = []
+    try:
+        main, test = work / "h7.d.luau", work / "h7-test.d.luau"
+        main.write_text(STAND_IN, encoding="utf-8")
+        test.write_text(STAND_IN_TEST, encoding="utf-8")
+        for name, code, spec, passes in SELFTEST:
+            path = work / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("--!strict\n" + code, encoding="utf-8")
+            stub_requires(path, code, work)
+            defs = [("h7", main), ("h7test", test)] if spec else [("h7", main)]
+            ok, output = run(lsp(tools, defs, [path]), work)
+            if ok != passes or (not passes and "TypeError" not in output):
+                want = "pass" if passes else "fail with a TypeError"
+                problems.append(f"selftest: {name} should {want}:\n{output}")
+    finally:
+        shutil.rmtree(work)
+    return problems
+
+
 def check(root: Path, tools: Path) -> int:
+    problems = selftest(tools)
+    if problems:
+        print("\n".join(problems), file=sys.stderr)
+        return 1
+    print(f"examples: the luau-lsp self-test passed ({len(SELFTEST)} cases)")
     work = Path(tempfile.mkdtemp())
     try:
-        files = extract(root, work)
-        if not files:
+        try:
+            written = extract(root, work)
+        except ExamplesError as e:
+            print(f"examples: {e}", file=sys.stderr)
+            return 1
+        if not written:
             print("examples: no ```luau blocks")
             return 0
         defs = bundle(root)
         if defs is None:
-            print(f"examples: no author bundle in {BUNDLE} yet: parsing {len(files)} examples only")
+            print(f"examples: no author bundle in {BUNDLE} yet: parsing {len(written)} examples only")
         else:
-            print(f"examples: type-checking {len(files)} examples against {BUNDLE}")
-        result = subprocess.run(command(tools, defs, files), cwd=work, capture_output=True, text=True)
-        output = result.stdout + result.stderr
-        print(output, end="")
-        if not passed(result.returncode, output):
-            print("examples: failed (each file's second line names its page and line)", file=sys.stderr)
-            return 1
+            print(f"examples: parsing {len(written)} examples, then type-checking the whole files against {BUNDLE}")
+        for cmd in commands(tools, defs, written):
+            ok, output = run(cmd, work)
+            print(output, end="")
+            if not ok:
+                print("examples: failed (each file's first comment names its page and line)", file=sys.stderr)
+                return 1
         return 0
     finally:
         shutil.rmtree(work)
@@ -179,16 +300,26 @@ def main(argv=None) -> int:
     p = sub.add_parser("fetch", help="download the pinned luau-compile and luau-lsp")
     p.add_argument("--dest", required=True)
     p.add_argument("--platform", default="linux-x86_64")
-    p = sub.add_parser("check", help="parse or type-check every example")
+    p = sub.add_parser("selftest", help="run luau-lsp against a stand-in definitions file")
+    p.add_argument("--tools", required=True, help="the folder holding luau-lsp")
+    p = sub.add_parser("check", help="the self-test, then parse and type-check every example")
     p.add_argument("--tools", required=True, help="the folder holding luau-compile and luau-lsp")
     args = parser.parse_args(argv)
     root = Path(args.root)
     if args.cmd == "extract":
-        files = extract(root, Path(args.out))
-        print(f"examples: wrote {len(files)} files to {args.out}")
+        try:
+            written = extract(root, Path(args.out))
+        except ExamplesError as e:
+            print(f"examples: {e}", file=sys.stderr)
+            return 1
+        print(f"examples: wrote {len(written)} files to {args.out}")
         return 0
     if args.cmd == "fetch":
         return fetch(root, Path(args.dest), args.platform)
+    if args.cmd == "selftest":
+        problems = selftest(Path(args.tools))
+        print("\n".join(problems) or f"examples: the luau-lsp self-test passed ({len(SELFTEST)} cases)")
+        return 1 if problems else 0
     return check(root, Path(args.tools))
 
 

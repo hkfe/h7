@@ -25,6 +25,18 @@ from .model import Page, Section, load_folder, load_page
 GALLERY_SNAPSHOT = "clients/tui/test/snapshots/view_gallery.txt"
 GUIDE_FOLDER = "docs/plugins/guide"
 API_FOLDER = "docs/plugins/api"
+#: The /docs/plugins pages that are not guides. A registry plugin's page is
+#: /docs/plugins/<name> too (plugins.py), so a plugin cannot take these
+#: names or a guide's: see reserved_names.
+PAGE_NAMES = ("index", "api", "components", "directory")
+
+
+def reserved_names(root: Path) -> List[str]:
+    """The names a registry plugin cannot take: every /docs/plugins page
+    that is not a plugin's. The one list; the publish gates
+    (devtools/registry/gates.py) and plugins.py read it."""
+    guides = {p.stem for p in (root / GUIDE_FOLDER).glob("*.md")}
+    return sorted(set(PAGE_NAMES) | guides)
 
 
 def esc(text: str) -> str:

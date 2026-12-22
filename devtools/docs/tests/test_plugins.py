@@ -112,6 +112,11 @@ class PluginsTest(unittest.TestCase):
         self.assertIn("turns between checks", page.body)
         self.assertIn("E_NO_GH", page.body)
 
+    def test_a_plugin_named_like_a_docs_page_is_refused_by_name(self):
+        f = self.fixture({"format": 1, "plugins": {"directory": {"version": "1.0.0"}}})
+        with self.assertRaisesRegex(model.DocsError, "the plugin directory would be at /docs/plugins/directory"):
+            plugins.load_plugins(f.root)
+
     def test_registry_text_is_escaped(self):
         evil = '<script>alert(1)</script>" onmouseover="x'
         f = self.fixture({"format": 1, "plugins": {"p": {"version": evil, "description": evil, "author": evil}}})

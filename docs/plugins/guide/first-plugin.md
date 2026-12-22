@@ -130,6 +130,7 @@ The segment's `Render` runs once per window. After that, `text` recomputes on it
 Specs run headless in a harness that fakes every service. `tests/turns.spec.luau`:
 
 ```luau
+-- tests/turns.spec.luau
 describe("turns", function()
 	it("counts finished turns per thread", function()
 		local h = H7Test.new()

@@ -143,6 +143,24 @@ class GoodTest(Base):
         self.assertEqual((result.problems, result.review), ([], []))
 
 
+class NameTest(Base):
+    def test_a_docs_page_name_is_refused(self):
+        guide = self.head.root / "docs" / "plugins" / "guide"
+        guide.mkdir(parents=True)
+        (guide / "testing.md").write_text("---\ntitle: T\n---\n", encoding="utf-8")
+        for name in ["testing", "directory", "api"]:
+            self.head.good(name)
+            self.assertEqual(
+                self.problems(name),
+                [f"{name}: name: /docs/plugins/{name} is a page of the author docs, so a plugin cannot be called {name}"],
+            )
+
+    def test_the_repo_guides_are_reserved(self):
+        names = gates.reserved_names(ROOT)
+        for name in ["testing", "first-plugin", "reactive-ui", "components", "directory", "api", "index"]:
+            self.assertIn(name, names)
+
+
 class DocsTest(Base):
     def test_no_readme(self):
         self.head.good("hello")

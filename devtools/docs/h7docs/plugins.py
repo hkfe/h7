@@ -1,6 +1,7 @@
 """The plugin directory, h7.dev/docs/plugins/directory: one page per
 registry plugin (at h7.dev/docs/plugins/<name>, beside the author docs;
-build.py refuses a name that clashes with a guide),
+the publish gates and this refuse a name in
+authoring.reserved_names),
 from the v1 index (`plugin-registry/index.json`, frozen for 0.4 clients) and
 each plugin's `plugins/<name>/plugin.toml` alone. The frozen index does
 not follow the ports, so its hashes are not shown; its versions and file
@@ -23,7 +24,8 @@ import re
 from pathlib import Path
 from typing import Dict, List
 
-from .model import Page, Section
+from .authoring import reserved_names
+from .model import DocsError, Page, Section
 
 GITHUB = "https://github.com/hkfe/h7"
 
@@ -174,6 +176,14 @@ def load_plugins(root: Path) -> Section:
     index = load_index(root / "plugin-registry")
     folders = root / "plugins"
     names = set(index)
+    clash = sorted(names & set(reserved_names(root)))
+    if clash:
+        name = clash[0]
+        raise DocsError(
+            root / "plugin-registry" / "index.json",
+            1,
+            f"the plugin {name} would be at /docs/plugins/{name}, which is a page of the author docs: rename it",
+        )
     pages = [
         Page(
             section="plugins",

@@ -26,6 +26,8 @@
 
 The gates here need no H7 build:
 
+- name: not a page of h7.dev/docs/plugins (a guide, the index, api,
+  components or directory), where the plugin's own page would also be;
 - tests: at least one tests/*.spec.luau (plugins.yml runs them);
 - docs: a README.md that mentions every setting, action (`[keys.*]`),
   command and tool the manifest declares;
@@ -312,6 +314,15 @@ def codeowners_problems(root: Path, name: str) -> list[str]:
     return [f"codeowners: {CODEOWNERS} has no /{PLUGINS}/{name}/ line for its author"]
 
 
+def reserved_names(root: Path) -> list[str]:
+    """The /docs/plugins page names a plugin cannot take. Imported here,
+    not at the top: the review job's sparse checkout has no devtools/docs."""
+    sys.path.insert(0, str(ROOT / "devtools" / "docs"))
+    from h7docs.authoring import reserved_names as names
+
+    return names(root)
+
+
 def gate(name: str, root: Path, base: Path) -> Result:
     """The gates for plugins/<name>/ of `root` against `base`."""
     result = Result()
@@ -331,6 +342,8 @@ def gate(name: str, root: Path, base: Path) -> Result:
         result.problems.append(f"{name}: manifest: no plugin.toml")
         return result
     problems = []
+    if name in reserved_names(root):
+        problems.append(f"name: /docs/plugins/{name} is a page of the author docs, so a plugin cannot be called {name}")
     if not any((folder / "tests").glob("*.spec.luau")):
         problems.append("tests: no tests/*.spec.luau")
     problems += readme_problems(folder, manifest)

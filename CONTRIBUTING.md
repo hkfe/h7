@@ -131,8 +131,16 @@ bash scripts/site-build.sh
 python -m unittest discover -s devtools/docs -t devtools/docs
 ```
 
-The plugin pages (`/docs/plugins`) come from `plugin-registry/index.json`
-(the frozen v1 index) and each `plugins/<name>/plugin.toml`. `site/docs.js` adds search (`/`, over
+`/docs/plugins` is for plugin authors: the guides in `docs/plugins/guide/`,
+the components gallery and, once apigen writes `docs/plugins/api/`, the API
+reference. In those pages a ```` ```luau ```` block is a whole file (a spec
+when its first line is `-- tests/<name>.spec.luau`), ```` ```luau-fragment ````
+is a few lines out of one, and ```` ```lua ```` is real Lua. CI parses every
+Luau block and type-checks the whole files (`devtools/docs/examples.py`).
+The plugin directory, `/docs/plugins/directory`, and a page per plugin at
+`/docs/plugins/<name>` come from `plugin-registry/index.json` (the frozen v1
+index) and each `plugins/<name>/plugin.toml`, so a plugin cannot take a
+guide's name. `site/docs.js` adds search (`/`, over
 `/docs/search.json`) and keys (`[` `]` previous and next page, `g` the
 index, `?` the keys). The link check also checks `#anchors` under
 `/docs`. The output, `site/docs/`, is not committed.
