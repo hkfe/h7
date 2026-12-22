@@ -193,7 +193,7 @@ impl Fake {
     fn read(&mut self) -> Option<Value> {
         let line = self.stdin.next()?.ok()?;
         if let Some(log) = &mut self.log {
-            let _ = writeln!(log, "{line}");
+            let _ = folder::log_line(log, &line);
         }
         let value = serde_json::from_str(&line).unwrap_or(Value::Null);
         if value["type"] == "control_response" {
@@ -330,7 +330,7 @@ fn headless(fake: &mut Fake, args: &[String]) {
     let prompt: Vec<String> = fake.stdin.by_ref().map_while(Result::ok).collect();
     let prompt = prompt.join("\n");
     if let Some(log) = &mut fake.log {
-        let _ = writeln!(log, "{}", json!({"prompt": prompt}));
+        let _ = folder::log_line(log, &json!({"prompt": prompt}).to_string());
     }
     let setup = control();
     if let Some(secs) = setup["complete_hang"].as_u64() {
@@ -363,7 +363,7 @@ fn finish(fake: &mut Fake, code: i32) -> ! {
         .unwrap_or(0);
     std::thread::sleep(std::time::Duration::from_millis(linger));
     if let Some(log) = &mut fake.log {
-        let _ = writeln!(log, "\"exit\"");
+        let _ = folder::log_line(log, "\"exit\"");
     }
     std::process::exit(code);
 }
@@ -484,7 +484,7 @@ fn main() {
     };
     if let Some(log) = &mut fake.log {
         let args: Vec<String> = std::env::args().skip(1).collect();
-        let _ = writeln!(log, "{}", json!(args));
+        let _ = folder::log_line(log, &json!(args).to_string());
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args

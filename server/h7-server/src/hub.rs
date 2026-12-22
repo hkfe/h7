@@ -744,8 +744,9 @@ impl Hub {
     /// Writes the threads to keep, if they changed since last written:
     /// each as its session is now (its status read outside the hub's
     /// lock), so a change its events have not brought to the hub yet is
-    /// kept too. Only the news thread calls it, after each change (see
-    /// [`tell`]), and [`Hub::shutdown`] once more.
+    /// kept too. The news thread calls it after each change (see [`tell`]),
+    /// [`Hub::shutdown`] once more, and [`Hub::follow_chat`] when a thread
+    /// that changed agent has a new chat, before its name moves there.
     ///
     /// What the list was taken from: the news sent next tells only that
     /// much (see [`Hub::tell`]). A session added or removed after the
@@ -2452,7 +2453,8 @@ fn idle_timeout_from(ms: Option<String>) -> Duration {
 
 /// Tells every client what changed in the sessions, and keeps the
 /// threads for the next server, at most once each [`COALESCE`], until the
-/// hub is gone: the one place threads.json is written while serving.
+/// hub is gone: the one place threads.json is written while serving, but
+/// for a thread that settles on another agent ([`Hub::follow_chat`]).
 fn tell(hub: Weak<Hub>, woken: Receiver<()>) {
     // The hub holds the sender: once it is gone, this ends.
     while woken.recv().is_ok() {

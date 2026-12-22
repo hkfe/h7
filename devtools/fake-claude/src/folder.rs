@@ -23,6 +23,13 @@ pub fn next_number(file: &str) -> io::Result<usize> {
         .ok_or_else(|| io::Error::other(format!("{file} was changed")))
 }
 
+/// Adds `line` to a log in one write: two processes that run in the folder
+/// at the same moment (a chat's, and a one-off call for its title) never
+/// write into each other's lines.
+pub fn log_line(log: &mut fs::File, line: &str) -> io::Result<()> {
+    log.write_all(format!("{line}\n").as_bytes())
+}
+
 /// The id of the `n`th new chat: `base` for the first, then `base-2`.
 pub fn numbered(base: &str, n: usize) -> String {
     match n {

@@ -204,7 +204,7 @@ pub fn run() -> io::Result<()> {
     let mut pending: Option<Turn> = None;
     for line in io::stdin().lock().lines() {
         let line = line?;
-        writeln!(log, "{line}")?;
+        folder::log_line(&mut log, &line)?;
         log.flush()?;
         let message: Value = serde_json::from_str(&line)?;
         let id = &message["id"];

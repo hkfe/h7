@@ -166,7 +166,10 @@ mod swapped {
         let sent = (log.iter().rev()).find(|l| l["type"] == "user").unwrap();
         let content = &sent["message"]["content"];
         let text = (content.as_str().map(String::from)).unwrap_or_else(|| content.to_string());
-        let args = log.iter().rev().find_map(Value::as_array).unwrap();
+        // Not those of a one-off call, such as the one for a title.
+        let args = (log.iter().rev().filter_map(Value::as_array))
+            .find(|args| args.iter().any(|a| a == "--input-format"))
+            .unwrap();
         let resumed = (args.windows(2))
             .find(|w| w[0] == "--resume")
             .map(|w| w[1].as_str().unwrap().into());
@@ -186,6 +189,19 @@ mod swapped {
             assert!(Instant::now() < deadline, "{file}: {text}");
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    /// How many messages (the user's and the agents') the transcript that
+    /// `record` names has. A record can say that a turn ended a moment
+    /// before its transcript has the turn's last text: a test that kills the
+    /// server waits for both.
+    fn messages(server: &Server, record: &Value) -> usize {
+        let file = record["transcript_file"].as_str().unwrap_or_default();
+        let text = fs::read_to_string(server.home.join(file)).unwrap_or_default();
+        let events: Value = serde_json::from_str(&text).unwrap_or_default();
+        (events.as_array().into_iter().flatten())
+            .filter(|e| e["kind"] == "user" || e["kind"] == "text")
+            .count()
     }
 
     /// Names and pins chat `chat`, as `/rename` and `/pin` keep it.
@@ -257,7 +273,10 @@ mod swapped {
             "pong",
         ];
         kept(&server, "backend-threads.json", |t| {
-            t["chat_id"] == FIRST && t["swap"]["pending"].is_null() && t["interrupted"].is_null()
+            t["chat_id"] == FIRST
+                && t["swap"]["pending"].is_null()
+                && t["interrupted"].is_null()
+                && messages(&server, t) == all.len()
         });
         server.restart();
         let mut client = server.client().await;
@@ -294,6 +313,7 @@ mod swapped {
         );
         kept(&server, "backend-threads.json", |t| {
             t["interrupted"].is_null()
+                && messages(&server, t) == 4
                 && (t["aliases"].as_array()).is_some_and(|a| a.contains(&json!(CODEX)))
         });
 
@@ -315,6 +335,76 @@ mod swapped {
         assert_eq!((started("thread/start"), started("thread/resume")), (2, 0));
         let now = on_chat(&mut client, &id, "fake-codex-thread-2").await;
         assert_eq!(now["aliases"], json!([CODEX, FIRST]));
+    }
+
+    /// The server restarts, and Claude's file of the thread is gone by
+    /// then: it is held all the same, and goes on in a new chat.
+    #[tokio::test]
+    async fn testkit_a_held_thread_whose_claude_chat_is_gone_goes_on() {
+        let mut server = Server::start();
+        let dir = ready(&server);
+        let file = claude_file(&server, &dir, FIRST);
+        claude_file(&server, &dir, "another");
+        let mut client = server.client().await;
+        let id = open(&mut client, &dir).await;
+        turn(&mut client, &id, "one").await;
+        swap(&mut client, &id, "codex").await.unwrap();
+        turn(&mut client, &id, "two").await;
+        swap(&mut client, &id, "claude").await.unwrap();
+        turn(&mut client, &id, "three").await;
+        kept(&server, "backend-threads.json", |t| {
+            t["chat_id"] == FIRST
+                && t["swap"]["pending"].is_null()
+                && t["interrupted"].is_null()
+                && messages(&server, t) == 6
+        });
+
+        fs::remove_file(file).unwrap();
+        server.restart();
+        let mut client = server.client().await;
+        let (found, texts) = said(&mut client, &dir, json!({"session_id": id})).await;
+        assert_eq!((found, texts.len()), (id.clone(), 6), "{texts:?}");
+        turn(&mut client, &id, "four").await;
+        let (text, resumed) = to_claude(&dir);
+        assert_eq!(resumed, None);
+        assert!(text.contains("> one") && text.contains("> three"), "{text}");
+        on_chat(&mut client, &id, "fake-claude-chat-2").await;
+    }
+
+    /// Claude died before it gave the thread a chat, and the first turn on
+    /// Codex fails: the thread is kept from then on, awake, asleep and over
+    /// a restart, with all that was said.
+    #[tokio::test]
+    async fn testkit_a_thread_that_never_had_a_chat_is_kept() {
+        let mut server = Server::start_with(&[("H7_IDLE_TIMEOUT_MS", "200")]);
+        let dir = ready(&server);
+        let dies = json!({"truncate_line":1}).to_string();
+        fs::write(dir.join("fake-claude.chaos.json"), dies).unwrap();
+        let mut client = server.client().await;
+        let id = open(&mut client, &dir).await;
+        client
+            .request(json!({"type":"session.send","session_id":id,"text":"one"}))
+            .await
+            .unwrap();
+        client.events_until("ended").await;
+        assert_eq!(session(&mut client, &id).await["chat_id"], Value::Null);
+
+        swap(&mut client, &id, "codex").await.unwrap();
+        turn(&mut client, &id, "fail").await;
+        on_chat(&mut client, &id, CODEX).await;
+        asleep(&mut client, &id).await;
+        kept(&server, "backend-threads.json", |t| {
+            t["chat_id"] == CODEX && messages(&server, t) == 2
+        });
+        server.restart();
+        let mut client = server.client().await;
+        let (found, texts) = said(&mut client, &dir, json!({"session_id": id})).await;
+        assert_eq!(found, id);
+        assert_eq!(texts[..2], ["one", "fail"], "{texts:?}");
+        turn(&mut client, &id, "again").await;
+        let last = to_codex(&dir).pop().unwrap();
+        assert!(last.contains("> one") && last.contains("> fail"), "{last}");
+        on_chat(&mut client, &id, "fake-codex-thread-2").await;
     }
 
     /// Closed on Claude, whose file is then removed: it is listed with the
@@ -400,7 +490,16 @@ mod swapped {
     /// what the command did is handed over with the next message.
     #[tokio::test]
     async fn testkit_a_command_first_is_part_of_the_next_handoff() {
-        let server = Server::start();
+        for between in ["mode", "effort", "sleep", "restart"] {
+            a_command_then(between).await;
+        }
+    }
+
+    /// What `between` does to the process before the next message must not
+    /// lose what the command did: none of it ends a turn or a process.
+    async fn a_command_then(between: &str) {
+        let idle = [("H7_IDLE_TIMEOUT_MS", "200")];
+        let mut server = Server::start_with(if between == "sleep" { &idle } else { &[] });
         let dir = ready(&server);
         let mut client = server.client().await;
         let id = open(&mut client, &dir).await;
@@ -413,14 +512,55 @@ mod swapped {
         turn(&mut client, &id, "/context").await;
         assert!(to_claude(&dir).0.contains("/context"));
         assert!(!to_claude(&dir).0.contains("h7-handoff"));
-        client
-            .request(json!({"type":"session.set_mode","session_id":id,"mode":"plan"}))
-            .await
-            .unwrap();
+        // The new chat the command was in is not gone on in when a new
+        // process starts.
+        let mut chat = "fake-claude-chat-2";
+        match between {
+            "mode" => {
+                client
+                    .request(json!({"type":"session.set_mode","session_id":id,"mode":"plan"}))
+                    .await
+                    .unwrap();
+                chat = FIRST;
+            }
+            "effort" => {
+                client
+                    .request(
+                        json!({"type":"command.run","cwd":dir,"session_id":id,"name":"model",
+                               "args":"opus high"}),
+                    )
+                    .await
+                    .unwrap();
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while session(&mut client, &id).await["effort"] != "high" {
+                    assert!(Instant::now() < deadline, "the effort did not change");
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            }
+            "sleep" => asleep(&mut client, &id).await,
+            _ => {
+                kept(&server, "backend-threads.json", |t| {
+                    t["interrupted"].is_null()
+                        && messages(&server, t) == 4
+                        && t["aliases"]
+                            .as_array()
+                            .is_some_and(|a| a.contains(&json!(FIRST)))
+                });
+                server.restart();
+                client = server.client().await;
+            }
+        }
+        if between == "sleep" || between == "restart" {
+            said(&mut client, &dir, json!({"session_id": id})).await;
+        }
         turn(&mut client, &id, "two").await;
-        let (text, _) = to_claude(&dir);
-        assert!(text.contains("one") && text.contains("/context"), "{text}");
-        on_chat(&mut client, &id, FIRST).await;
+        let (text, resumed) = to_claude(&dir);
+        assert!(
+            text.contains("> one") && text.contains("> /context"),
+            "{between}: {text}"
+        );
+        assert_eq!(resumed, None, "{between}");
+        on_chat(&mut client, &id, chat).await;
     }
 
     /// Back on Claude, and asleep: Claude's file is not read for it, as H7
@@ -476,6 +616,11 @@ mod swapped {
             let why = refused["message"].as_str().unwrap();
             assert!(why.contains("cannot be read"), "{refused}");
         }
+        // Nor with a window on it, which woke it.
+        said(&mut client, &dir, json!({"session_id": id})).await;
+        let refused = swap(&mut client, &id, "codex").await.unwrap_err();
+        let why = refused["message"].as_str().unwrap();
+        assert!(why.contains("cannot be read"), "{refused}");
         assert!(!dir.join("fake-codex.log").exists());
     }
 }
