@@ -269,9 +269,12 @@ pub fn pack_dir(dir: &Path) -> Result<Packed, String> {
     })
 }
 
+/// Files by path, as packed.
+type Files = Vec<(String, Vec<u8>)>;
+
 /// The files of plugin folder `dir` in the fixed layout, as packed, and
 /// their `.tar.gz`. Its plugin.toml is not checked: [`pack_dir`] does.
-fn pack_files(dir: &Path) -> Result<(Vec<(String, Vec<u8>)>, Vec<u8>), String> {
+fn pack_files(dir: &Path) -> Result<(Files, Vec<u8>), String> {
     let mut files = Vec::new();
     for rel in layout(dir)? {
         let path = dir.join(&rel);

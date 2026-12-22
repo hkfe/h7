@@ -124,7 +124,7 @@ fn the_signed_index_fixture_holds_this_packers_builds() {
             .collect();
         let stale = "is stale: run this test with H7_REGEN_SIGNED_INDEX=1, \
                      then python tools/test_sign_plugin.py regen";
-        assert_eq!(held, [file.clone()], "packed/{name} {stale}");
+        assert_eq!(held, std::slice::from_ref(&file), "packed/{name} {stale}");
         assert!(
             fs::read(builds.join(&file)).unwrap() == build,
             "packed/{name}/builds/{file} {stale}"
