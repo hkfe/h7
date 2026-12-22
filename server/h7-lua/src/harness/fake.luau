@@ -574,6 +574,125 @@ local function storeDecl(name: string)
 	return decl
 end
 
+-- Every colour token of apis/theme/Theme.d.luau: a palette gives each one.
+local TOKENS = {
+	"bg", "fg", "t0", "t0b", "t1", "t2", "t3", "t4", "hair", "faint", "cursor",
+	"accent", "accent_dim", "accent_deep", "ok", "warn", "err", "err_dim",
+	"user_bg", "user_mark", "user_fg", "assistant", "strong", "code", "heading",
+	"code_kw", "code_str", "lnum", "tool_text",
+	"look", "edit", "create", "run", "fail", "web", "mcp", "agent", "think", "think_txt", "plan",
+	"add_fg", "del_fg", "add_bg", "del_bg", "diff_txt", "sel_bg", "meter_on", "meter_off",
+	"agent_band", "agent_rail", "head_bg", "badge_bg", "badge_fg",
+	"src_h7", "src_claude", "src_user", "src_project", "src_skill", "src_plugin", "src_script",
+	"gold", "forge_1", "forge_2", "forge_3", "forge_4", "forge_light",
+}
+
+-- The motion tokens H7 knows before the motion plugin sets any.
+local BUILT_IN_MS = {
+	instant = 0, fast = 120, normal = 240, slow = 480, step = 80,
+	generation = 330, refresh = 1000, pulse = 1200, sweep = 2200, rest = 3800,
+}
+
+local function rgb(color): { number }?
+	if type(color) ~= "string" or not string.match(color, "^#%x%x%x%x%x%x$") then
+		return nil
+	end
+	return {
+		tonumber(string.sub(color, 2, 3), 16),
+		tonumber(string.sub(color, 4, 5), 16),
+		tonumber(string.sub(color, 6, 7), 16),
+	}
+end
+
+-- Relative luminance and contrast ratio (WCAG 2), as the Theme host works them out.
+local function luminance(c: { number }): number
+	local function channel(v: number): number
+		v /= 255
+		return if v <= 0.03928 then v / 12.92 else ((v + 0.055) / 1.055) ^ 2.4
+	end
+	return 0.2126 * channel(c[1]) + 0.7152 * channel(c[2]) + 0.0722 * channel(c[3])
+end
+
+local function contrast(a: { number }, b: { number }): number
+	local la, lb = luminance(a), luminance(b)
+	return (math.max(la, lb) + 0.05) / (math.min(la, lb) + 0.05)
+end
+
+-- A light palette: its bg contrasts more with black than with white.
+local function isLight(bg): boolean
+	local c = rgb(bg)
+	return c ~= nil and contrast(c, { 0, 0, 0 }) > contrast(c, { 255, 255, 255 })
+end
+
+-- Why Theme:Register refuses `palette`, or nil.
+local function paletteProblem(palette): string?
+	if type(palette) ~= "table" then
+		return "h7/theme_incomplete: a palette is a table of colours"
+	end
+	local missing = {}
+	for _, token in TOKENS do
+		if palette[token] == nil then
+			table.insert(missing, token)
+		end
+	end
+	if #missing > 0 then
+		return "h7/theme_incomplete: the palette has no " .. table.concat(missing, ", ") .. ": give every token"
+	end
+	for key, value in palette do
+		if rgb(value) == nil then
+			return "h7/theme_incomplete: " .. tostring(key) .. " is " .. tostring(value) .. ": a colour is \"#rrggbb\""
+		end
+	end
+	local ratio = contrast(rgb(palette.fg) :: any, rgb(palette.bg) :: any)
+	if ratio < 3 then
+		return string.format("h7/theme_contrast: fg on bg has a contrast of %.2f; a palette needs 3 or more", ratio)
+	end
+	return nil
+end
+
+-- Claude Code as Backends lists it: the choices H7's catalog gives.
+local function claudeBackend()
+	local function choice(id: string, label: string, description: string)
+		return { Id = id, Label = label, Description = description }
+	end
+	return {
+		Id = "claude",
+		Name = "Claude Code",
+		Enabled = true,
+		Experimental = false,
+		Caps = {
+			Steer = false,
+			Fork = true,
+			Resume = true,
+			Effort = true,
+			Plan = true,
+			Mcp = true,
+			Subagents = true,
+			UsageLimits = true,
+		},
+		Modes = {
+			choice("default", "default", "Ask before edits and commands"),
+			choice("acceptEdits", "acceptEdits", "Make edits without asking; ask before commands"),
+			choice("plan", "plan", "Read and plan only; change nothing"),
+			choice("auto", "auto", "Claude checks each action and runs the safe ones without asking"),
+			choice("bypassPermissions", "bypassPermissions", "Never ask (only where the CLI allows it)"),
+		},
+		Models = {
+			choice("default", "default", "Your account's default model"),
+			choice("opus", "opus", "The most capable, for complex work"),
+			choice("sonnet", "sonnet", "Fast and capable, for everyday tasks"),
+			choice("haiku", "haiku", "The fastest, for quick answers"),
+		},
+		Efforts = {
+			choice("low", "low", ""),
+			choice("medium", "medium", ""),
+			choice("high", "high", ""),
+			choice("xhigh", "xhigh", ""),
+			choice("max", "max", ""),
+		},
+	}
+end
+
 function H7TestHarness:_store(name: string)
 	local store = self._stores[name]
 	if not store then
@@ -814,8 +933,10 @@ local function newInstance(h)
 					return nil
 				end
 				h._chats[cid] = h._chats[cid] or {}
-				h._chats[cid].Name, h._chats[cid].NamedBy = name, PLUGIN
-				session.Name:Set(name)
+				-- "" removes the name.
+				local named = if name == "" then nil else name
+				h._chats[cid].Name, h._chats[cid].NamedBy = named, if named then PLUGIN else nil
+				session.Name:Set(named)
 				inst.signals.Chat.Changed:_fire(chatInfo(session))
 				return name
 			end,
@@ -1452,6 +1573,102 @@ local function newInstance(h)
 		})
 	end
 
+	-- Theme (apis/theme/Theme.d.luau): palettes and the motion spec land
+	-- in h.Theme, where specs read them.
+	function build.Theme()
+		local mock = h.Theme
+		return setmetatable({
+			Current = watched(h, inst, function()
+				local name = mock.Current
+				local palette = name and mock.Palettes[name]
+				return {
+					Name = name or "ember",
+					Light = palette ~= nil and isLight(palette.bg),
+				}
+			end),
+			Reduced = watched(h, inst, function()
+				local spec = mock.Motion
+				return mock._clientReduced == true or (spec ~= nil and spec.Reduced == true)
+			end),
+			Ms = function(_self, token)
+				if type(token) == "number" then
+					return token
+				end
+				local tokens = if mock.Motion then mock.Motion.Tokens or {} else {}
+				local ms = tokens[token] or BUILT_IN_MS[token]
+				if ms == nil then
+					error("h7/bad_argument: " .. tostring(token) .. " is not a motion token", 2)
+				end
+				return ms
+			end,
+			Register = function(_self, name, palette)
+				local problem = paletteProblem(palette)
+				if problem then
+					error(problem, 2)
+				end
+				mock.Palettes[name] = copy(palette)
+				refresh(h)
+				return handle(function()
+					mock.Palettes[name] = nil
+					refresh(h)
+				end)
+			end,
+			Use = function(_self, name)
+				if mock.Palettes[name] == nil then
+					error("h7/bad_argument: no palette " .. tostring(name) .. ": Theme:Register it first", 2)
+				end
+				mock.Current = name
+				refresh(h)
+			end,
+			SetMotion = function(_self, spec)
+				mock.Motion = copy(spec)
+				refresh(h)
+			end,
+		}, {
+			__index = function(_, key)
+				return missing("Theme", key)
+			end,
+		})
+	end
+
+	-- Backends (apis/backends/Backends.d.luau): h.Backends:Set adds or
+	-- replaces one; Claude Code is there from the start.
+	function build.Backends()
+		local mock = h.Backends
+		local function get(id)
+			for _, info in mock._all do
+				if info.Id == id then
+					return copy(info)
+				end
+			end
+			return nil
+		end
+		return withSignals("Backends", {
+			All = watched(h, inst, function()
+				return copy(mock._all)
+			end),
+			Get = function(_self, id)
+				return get(id)
+			end,
+			Of = function(_self, session)
+				local info = get(session.Backend)
+				if info == nil then
+					error("h7/bad_argument: no backend " .. tostring(session.Backend), 2)
+				end
+				return info
+			end,
+			ModelLabel = function(_self, backend, model)
+				local info = get(backend)
+				for _, choice in if info then info.Models else {} do
+					if choice.Id == model then
+						return choice.Label
+					end
+				end
+				return model
+			end,
+		})
+	end
+
 	function build.Input()
 		return setmetatable({
 			Leader = state(sched, "ctrl+space"),
@@ -1849,8 +2066,10 @@ function H7TestHarness:Window(spec)
 	function w.Compose(_self, text)
 		table.insert(w.Actions, "compose " .. text)
 	end
+	-- Without a cwd, the new chat starts in the thread's folder, as H7's does.
 	function w.NewChat(_self, cwd)
-		table.insert(w.Actions, "new " .. (cwd or ""))
+		local session = w.Session:Get()
+		table.insert(w.Actions, "new " .. (cwd or (session and session.Cwd) or ""))
 	end
 	function w.Resume(_self)
 		table.insert(w.Actions, "resume")
@@ -2191,6 +2410,12 @@ function H7TestHarness:NameOf(session): string?
 	return chat and chat.Name
 end
 
+function H7TestHarness:PinnedOf(session): boolean
+	local cid = session.ChatId:Get()
+	local chat = cid and self._chats[cid]
+	return chat ~= nil and chat.Pinned == true
+end
+
 function H7TestHarness:Store(name: string)
 	return copy(self:_store(name).data)
 end
@@ -2324,6 +2549,33 @@ local function newHarness()
 		_stubs = {},
 		Stub = function(self, url, response)
 			self._stubs[url] = response
+		end,
+	}
+	h.Theme = {
+		Palettes = {},
+		Current = nil,
+		Motion = nil,
+		SetClientReduced = function(self, reduced)
+			self._clientReduced = reduced
+			refresh(h)
+			if h._instance then
+				sched.settle()
+			end
+		end,
+	}
+	h.Backends = {
+		_all = { claudeBackend() },
+		Set = function(self, info)
+			assert(type(info) == "table" and type(info.Id) == "string", "Set needs a BackendInfo with an Id")
+			for i, had in self._all do
+				if had.Id == info.Id then
+					self._all[i] = copy(info)
+					refresh(h)
+					return
+				end
+			end
+			table.insert(self._all, copy(info))
+			refresh(h)
 		end,
 	}
 	h.Git = {

@@ -128,6 +128,25 @@ export type GitMock = {
 	SetStatus: (self: GitMock, folder: string, status: GitStatus?) -> (),
 }
 
+--- What the plugin did with Theme. Palettes and Motion are what it passed
+--- to Register and SetMotion; Current is the name it last passed to Use.
+--- @since 2.0
+export type ThemeMock = {
+	Palettes: { [string]: Palette },
+	Current: string?,
+	Motion: MotionSpec?,
+	--- The client asks for reduced motion (Theme.Reduced follows).
+	SetClientReduced: (self: ThemeMock, reduced: boolean) -> (),
+}
+
+--- @since 2.0
+export type BackendsMock = {
+	--- Add a backend, or replace the one with its Id. Claude Code ("claude")
+	--- is there from the start, with the models, modes and efforts H7's
+	--- catalog gives it.
+	Set: (self: BackendsMock, info: BackendInfo) -> (),
+}
+
 declare extern type H7TestHarness with
 	--- @since 2.0
 	Clock: FakeClock
@@ -139,6 +158,10 @@ declare extern type H7TestHarness with
 	Net: NetMock
 	--- @since 2.0
 	Git: GitMock
+	--- @since 2.0
+	Theme: ThemeMock
+	--- @since 2.0
+	Backends: BackendsMock
 	--- Log lines and problems the plugin wrote.
 	--- @since 2.0
 	Logs: { string }
@@ -174,6 +197,9 @@ declare extern type H7TestHarness with
 	--- The chat names set through Chat:Rename, by session id.
 	--- @since 2.0
 	function NameOf(self, session: Session): string?
+	--- Whether Chat:Pin pinned the thread's chat.
+	--- @since 2.0
+	function PinnedOf(self, session: Session): boolean
 	--- A store's raw contents: by key, or for a record store by target (a
 	--- thread's chat id, a folder path, "").
 	--- @since 2.0
