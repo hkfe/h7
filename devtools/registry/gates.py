@@ -342,7 +342,9 @@ def gate(name: str, root: Path, base: Path) -> Result:
         result.problems.append(f"{name}: manifest: no plugin.toml")
         return result
     problems = []
-    if name in reserved_names(root):
+    # A first publish only: an update to a plugin a later guide is named
+    # after must not be blocked.
+    if before is None and name in reserved_names(root):
         problems.append(f"name: /docs/plugins/{name} is a page of the author docs, so a plugin cannot be called {name}")
     if not any((folder / "tests").glob("*.spec.luau")):
         problems.append("tests: no tests/*.spec.luau")

@@ -132,10 +132,12 @@ python -m unittest discover -s devtools/docs -t devtools/docs
 
 `/docs/plugins` is for plugin authors: the guides in `docs/plugins/guide/`,
 the components gallery and, once apigen writes `docs/plugins/api/`, the API
-reference. In those pages a ```` ```luau ```` block is a whole file (a spec
+reference. In the guides a ```` ```luau ```` block is a whole file (a spec
 when its first line is `-- tests/<name>.spec.luau`), ```` ```luau-fragment ````
-is a few lines out of one, and ```` ```lua ```` is real Lua. CI parses every
-Luau block and type-checks the whole files (`devtools/docs/examples.py`).
+is a few lines out of one, and ```` ```lua ```` is real Lua. CI parses the
+guides' Luau blocks and type-checks the whole files
+(`devtools/docs/examples.py`); the reference's blocks are declarations, not
+checked.
 The plugin directory, `/docs/plugins/directory`, and a page per plugin at
 `/docs/plugins/<name>` come from `plugin-registry/index.json` (the frozen v1
 index) and each `plugins/<name>/plugin.toml`, so a plugin cannot take a
