@@ -620,10 +620,10 @@ class LayoutTest(unittest.TestCase):
             self.assertIn(words, example)
 
     def test_add_worktree_takes_a_starting_revision(self):
-        # dispatch runs `worktree add -b <branch> <path> origin/<base>`, so
-        # local unpushed commits stay out of the new branch.
-        self.assertIn('"worktree", "add", "-b", branch, path, "origin/" .. base',
-                      (ROOT / "plugins" / "dispatch" / "init.luau").read_text(encoding="utf-8"))
+        # dispatch adds its worktree from origin/<base>, so local unpushed
+        # commits stay out of the new branch.
+        self.assertIn('Git:AddWorktree(clone, branch, path, "origin/" .. issue.base)',
+                      (ROOT / "plugins" / "dispatch" / "src" / "agent.luau").read_text(encoding="utf-8"))
         self.assertIn("\tfunction AddWorktree(self, folder: string, branch: string, path: string, from: string?): Future<Worktree>",
                       block("git/Git.d.luau", "declare extern type Git with"))
         add = " ".join(line.removeprefix("--- ") for line in tags("git/Git.d.luau", "declare extern type Git with")["AddWorktree"])
@@ -1791,7 +1791,7 @@ class BundleTest(unittest.TestCase):
         # able to drive those paths.
         text = (APIS / "_test" / "H7Test.d.luau").read_text(encoding="utf-8")
         flat = " ".join(line.strip().removeprefix("--- ") for line in text.splitlines())
-        for words in ("Stub: (self: ExecMock, program: string, args: { string }?, result: RunResult | H7Error) -> (),",
+        for words in ("result: RunResult | H7Error | (RunSpec) -> RunResult | H7Error ) -> (),",
                       "An unstubbed program fails with h7/exec_not_found.",
                       "Exec:Has is true only for a stubbed program whose stub is not h7/exec_not_found.",
                       "response: { Status: number, Body: string, Headers: { [string]: string }? } | H7Error,",
@@ -1821,7 +1821,7 @@ class BundleTest(unittest.TestCase):
         self.assertEqual(sorted(probes), sorted([
             "describe", "it", "beforeEach", "expect", "H7Test",
             "Expectation", "FakeSessionSpec", "FakeSession", "FakeSubagent", "FakeWindow", "FakeClock",
-            "ModelMock", "ExecMock", "NetMock", "GitMock", "H7TestHarness",
+            "ModelMock", "ExecMock", "NetMock", "GitMock", "AgentsMock", "H7TestHarness",
         ]))
         for name in ("describe", "it", "beforeEach", "expect", "H7Test"):
             self.assertEqual(probes[name], f"--!strict\nlocal _ = {name}\n")

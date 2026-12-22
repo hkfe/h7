@@ -18,19 +18,16 @@ cancelled") and the command goes back in the input, to edit or send
 again. There is nothing to watch:
 no box, panel or sidebar. When the agent is done, one more toast gives
 the pull request's link ("Dispatch #123 done: https://...") or what went
-wrong. `/dispatch status` lists this folder's recent dispatches when you
-ask, and `/dispatch clean` removes finished ones (see "Cleanup" below).
+wrong. `/dispatch status` shows the recent dispatches in a table when you
+ask (Enter on a running one opens its thread), and `/dispatch clean`
+removes finished ones (see "Cleanup" below).
 
-The plugin keeps its dispatches in memory only. When H7 reloads the
-scripts (any plugin installed, updated or removed, or any script edited)
-while an agent runs, that dispatch's "done" or "failed" toast does not
-come, `/dispatch status` no longer lists it, and the pull request's Debug
-section counts only the tools and commands run after the reload. The
-agent itself goes on and its pull request still opens: find it on
-GitHub, from the `dispatch/<n>` branch.
+The plugin keeps its last 20 dispatches in its own store, so they outlast
+a restart. When H7 restarts while an agent runs, the pull request's Debug
+section counts only the tools and commands run after the restart.
 
 1. Picks the branch to fix (see "The base branch" below) and gathers
-   debug details: H7's version and the branch it was built from, the
+   debug details: H7's version and channel, the
    base and how your checkout compares with it, the system, the chat's model, mode and state, and its recent events.
    The events are only their kinds, tool names and sizes ("user: a
    prompt, 120 chars", "tool_call: Bash", "tool error"): none of your
@@ -50,7 +47,8 @@ GitHub, from the `dispatch/<n>` branch.
    applies. To file your own text instead, send `/dispatch edit`, the
    title, a blank line, then the body; it gets the same ask.
 4. Starts a Claude session of yours in the background, in a fresh git
-   worktree `<h7-home>/dispatch/worktrees/<n>` on branch `dispatch/<n>`
+   worktree `<clone>.worktrees/dispatch/<n>` beside your clone, on branch
+   `dispatch/<n>`
    (`<n>` is the issue number). The agent reads the issue and the code,
    fixes the problem with a test, reviews its own diff (at most 3 rounds)
    and runs the project's tests. It writes the pull request's title,
@@ -68,9 +66,9 @@ GitHub, from the `dispatch/<n>` branch.
    It never merges: the pull request merges once someone with write
    access approves it and CI passes (see "Approving and merging" below).
 5. When the agent's turn ends, H7 fills the pull request's `## Debug`
-   section with its run: H7's version and build branch, the system, the
+   section with its run: H7's version, the system, the
    worktree's HEAD and base, the agent's model, mode and effort, its
-   thread and chat ids, start, end and duration, tokens and cost, the
+   thread id, start, end and duration, tokens and cost, the
    tools and commands it ran (counts, then the full list and the failed
    ones in `<details>`), the test commands it ran and their results, and
    any errors. Home paths become `~` (the H7 home `<h7-home>`). Secrets
@@ -87,17 +85,18 @@ commands without asking, so a dispatch finishes while you are away. It
 works in its own worktree, but nothing stops a command from reaching
 outside it. Set `agent_mode = "acceptEdits"` to approve its commands.
 
-The first time, H7 asks whether the plugin may use the model, run `gh`
-and `git`, and start sessions (in `bypassPermissions` mode, which needs
-its own `bypass` permission); your answers are kept in `config.toml`.
+When you install it, H7 asks whether the plugin may use the model, run
+`gh` and `git`, add and remove worktrees, and start threads (in
+`bypassPermissions` mode, which needs the Sessions `bypass` scope).
 
 ## What you need
 
 - `gh`, signed in (`gh auth login`), and `git`.
-- A clone of `hkfe/h7` for the worktrees: `dispatch.clone`, else the
-  chat's folder if it is one, else H7 clones it once into
-  `<h7-home>/dispatch/hkfe-h7`. Worktrees go to
-  `<h7-home>/dispatch/worktrees/`; H7 removes them once they are done
+- A clone of `hkfe/h7` for the worktrees: the `clone` setting, else the
+  chat's folder if it is in one. Outside a clone, /dispatch says so and
+  files nothing (plugins reach only your threads' folders, so H7 no
+  longer clones the repo under its home). Worktrees go to
+  `<clone>.worktrees/dispatch/`; H7 removes them once they are done
   (below).
 
 ## The base branch
@@ -105,7 +104,7 @@ its own `bypass` permission); your answers are kept in `config.toml`.
 The agent's worktree starts from `origin/<base>`, where `<base>` is, in
 order:
 
-1. `dispatch.base`, if set.
+1. The `base` setting, if set.
 2. When the chat's folder is a clone of the repo (its `origin` URL ends in
    exactly `<owner>/<name>`, with or without `.git`), the
    current branch's upstream on `origin`
@@ -131,13 +130,10 @@ Nothing piles up: `/dispatch status` first cleans up finished
 dispatches, and `/dispatch clean` does it on demand and says in one toast
 what it removed and what it kept, and why ("Dispatch cleanup: removed
 #21; kept #22 (pull request open), #23 (uncommitted changes)"). It also
-runs once when the plugin loads, in the background and without a word,
-if you already let it run `gh` and `git` (it never asks from there).
+runs once when the plugin loads, in the background and without a word.
 
-For each worktree `<h7-home>/dispatch/worktrees/<n>` (found with
-`git worktree list` of the clones above: `dispatch.clone` or the chat's
-folder, and `<h7-home>/dispatch/<owner-repo>`; plugins cannot list a
-folder):
+For each worktree on a `dispatch/<n>` branch of the clones of the repo
+(the `clone` setting and the open folders whose `origin` is the repo):
 
 - `gh pr list --repo <repo> --head dispatch/<n> --state all` finds its
   pull request: one from the repo's own `dispatch/<n>` branch (the App
@@ -147,17 +143,17 @@ folder):
   it is empty, and neither the worktree's HEAD nor the branch
   `dispatch/<n>` has a commit that no pull request of the branch has
   (`git rev-list --count HEAD dispatch/<n> --not <head of each pull
-  request>`), H7 finds its clone from the worktree itself
-  (`git rev-parse --git-common-dir`) and there runs
-  `git worktree remove <path>`, `git branch -D dispatch/<n>` and
-  `git worktree prune`.
+  request>`), H7 removes the worktree, deletes the branch
+  `dispatch/<n>` and prunes the clone's worktree list.
 - With uncommitted changes, or commits its pull request does not have,
   it stays, and `/dispatch status` and `/dispatch clean` say so.
 
 ## Settings
 
+In `config.toml` (or `/plugins`):
+
 ```toml
-[dispatch]
+[plugins.dispatch]
 repo = "hkfe/h7"      # where issues and pull requests go
 base = "master"       # the branch to fix; default: see "The base branch"
 clone = "D:/src/h7"   # a clone of the repo for the worktrees

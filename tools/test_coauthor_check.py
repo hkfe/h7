@@ -1045,7 +1045,7 @@ class DocsTest(unittest.TestCase):
         self.assertIn("after a blank line", found[0])
 
     def test_the_docs_keep_dispatch_runs_without_the_line(self):
-        # plugins/dispatch/prompt.luau asks for no Co-Authored-By line.
+        # plugins/dispatch/src/prompt.luau asks for no Co-Authored-By line.
         for path in ("AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md"):
             self.assertIn("Dispatch runs", (ROOT / path).read_text(encoding="utf-8"), path)
 

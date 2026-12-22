@@ -387,8 +387,8 @@ area = "dispatch"
 given = "`/dispatch the login button is dead` in a clone of hkfe/h7"
 when = "confirm with Enter"
 then = "a scrubbed `[Dispatch] <title>` issue is filed with the banner and label; a background agent starts in worktree `dispatch/<n>`; toast \"Dispatched #n\""
-status = "open"
-prs = []
+status = "done"
+prs = [0]
 
 [[rows]]
 id = "P-DISPATCH-02"
@@ -396,8 +396,8 @@ area = "dispatch"
 given = "Esc at the one-line confirmation"
 when = ""
 then = "nothing filed; the command goes back to the input"
-status = "open"
-prs = []
+status = "done"
+prs = [0]
 
 [[rows]]
 id = "P-DISPATCH-03"
@@ -405,8 +405,8 @@ area = "dispatch"
 given = "the agent ends"
 when = ""
 then = "a toast with the PR link or the failure; the PR's Debug section filled"
-status = "open"
-prs = []
+status = "done"
+prs = [0]
 
 [[rows]]
 id = "P-DISPATCH-04"
@@ -414,8 +414,8 @@ area = "dispatch"
 given = "merged or closed dispatch PRs"
 when = "`/dispatch status` or `clean`"
 then = "their worktrees and branches removed unless dirty or unpushed (kept and reported)"
-status = "open"
-prs = []
+status = "done"
+prs = [0]
 
 [[rows]]
 id = "P-DISPATCH-05"
@@ -423,8 +423,8 @@ area = "dispatch"
 given = "events = default"
 when = "an issue"
 then = "only event kinds, tool names and sizes; no prompt, path or output"
-status = "open"
-prs = []
+status = "done"
+prs = [0]
 
 [[rows]]
 id = "P-CHATS-01"

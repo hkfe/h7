@@ -1,0 +1,17 @@
+# dispatch
+
+## 0.5.0
+
+- Plugin API v2. The 1,118-line `init.luau` is split into `src/gather`,
+  `src/file`, `src/agent`, `src/clean` and `src/status`.
+- Scrubbing is H7's own (`Secrets:Redact`); the plugin's copy of the
+  scrubber is gone.
+- Worktrees are added and removed through the Git service, from the
+  fetched base, beside the clone (`<repo>.worktrees/dispatch/<n>`) instead
+  of under the H7 home.
+- `/dispatch status` is a table; Enter on a running dispatch opens its
+  thread. Dispatches are kept across restarts (the last 20).
+- Outside a clone of the repository it now says so and files nothing: Git
+  reaches only your threads' folders, so H7 no longer clones the
+  repository under its home.
+- Settings are declared in `plugin.toml` (`[plugins.dispatch]`).

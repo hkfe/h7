@@ -45,6 +45,18 @@ fn the_agents_cards_sample_passes() {
     all_pass(&tests);
 }
 
+/// dispatch, ported to v2 (plan M8.4), passes its own specs here too, so a
+/// harness change that breaks it fails in this crate.
+#[test]
+fn dispatch_passes() {
+    // Named in full, so CI's change plan sees that this test reads it.
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/dispatch");
+    assert!(harness::is_v2(&dir));
+    let tests = harness::run(&dir, &Options::default()).unwrap();
+    assert_eq!(tests.len(), 33);
+    all_pass(&tests);
+}
+
 #[test]
 fn samples_are_schema_3() {
     assert!(harness::is_v2(&sample("git")));

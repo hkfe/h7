@@ -174,7 +174,7 @@ GROUPS = {
         "clients/tui/src/ui/theme.ts",
         "plugins/approvals/init.luau",
         "plugins/discord/plugin.toml",
-        "plugins/dispatch/init.luau",
+        "plugins/dispatch/src/agent.luau",
         "plugins/working/plugin.toml",
         "plugins/worktrees/init.luau",
         "server/h7-claude/src/complete.rs",
