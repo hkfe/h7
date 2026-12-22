@@ -59,7 +59,8 @@ async fn model_lists_what_claude_offers_in_this_chat_and_the_next() {
     let control = json!({"initialize": {
         "account": {"email": "PRIVATE_SENTINEL"},
         "models": [
-            {"value": "default", "displayName": "Default"},
+            {"value": "default", "displayName": "Default",
+             "supportsEffort": true, "supportedEffortLevels": ["low", "max"]},
             {"value": "model-large", "displayName": "Large", "description": "For complex work",
              "supportsEffort": true, "supportedEffortLevels": ["low", "high"]},
             {"value": "model-small", "displayName": "Small"},
@@ -88,6 +89,14 @@ async fn model_lists_what_claude_offers_in_this_chat_and_the_next() {
     let (title, labels, _) = next_pick(&mut client).await;
     assert_eq!(title, "effort");
     assert_eq!(labels, ["default", "low", "high"]);
+    // `default` has the efforts Claude gave it, though its entry is hidden.
+    let (_, pick) = model_pick(&mut client, &id, &first).await;
+    client
+        .request(json!({"type":"ui.reply","ui_id":pick,"value":0}))
+        .await
+        .unwrap();
+    let (_, labels, _) = next_pick(&mut client).await;
+    assert_eq!(labels, ["default", "low", "max"]);
 
     // Another chat has them before its own `claude` starts.
     let id = open(&mut client, &second).await;

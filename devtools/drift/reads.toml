@@ -59,7 +59,8 @@
     "type", "response", "response.request_id", "response.subtype", "response.error",
     "response.response", "response.response.model", "response.response.mode",
     # The answer to initialize. Nothing else in it is read: it can hold
-    # account details.
+    # account details. `drift.py record` does not send initialize, so only
+    # the hand-built fixture has it.
     "response.response.models", "response.response.models[]",
     "response.response.models[].value", "response.response.models[].displayName",
     "response.response.models[].description", "response.response.models[].supportsEffort",

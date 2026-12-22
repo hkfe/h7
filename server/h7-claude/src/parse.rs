@@ -436,33 +436,44 @@ impl Parser {
     }
 }
 
-/// The models in an `initialize` answer. `default` is left out: `/model`
-/// has a row of its own for it. Anything odd is skipped.
+/// The models in an `initialize` answer. `default` is hidden: `/model` has
+/// a row of its own for it, and takes its efforts from here. A list with no
+/// other model is no answer. Anything odd is skipped.
 fn models(list: &Value) -> Vec<ModelInfo> {
     let text = |value: &Value| value.as_str().unwrap_or_default().trim().to_owned();
-    (list.as_array().into_iter().flatten())
+    let entries = || list.as_array().into_iter().flatten();
+    // A CLI that says nothing of efforts for any model leaves them unknown,
+    // which is not the same as none.
+    let says_efforts = entries().any(|model| {
+        !model["supportsEffort"].is_null() || !model["supportedEffortLevels"].is_null()
+    });
+    let models: Vec<ModelInfo> = entries()
         .filter_map(|model| {
             let id = text(&model["value"]);
-            if id.is_empty() || id == "default" {
+            if id.is_empty() {
                 return None;
             }
             let name = text(&model["displayName"]);
             let mut efforts = strings(&model["supportedEffortLevels"]);
             // It takes efforts but does not say which: all we know.
-            if efforts.is_empty() && model["supportsEffort"] == true {
+            if efforts.is_empty() && (model["supportsEffort"] == true || !says_efforts) {
                 efforts = crate::backend::EFFORTS.map(String::from).into();
             }
             Some(ModelInfo {
                 name: if name.is_empty() { id.clone() } else { name },
-                id,
                 description: text(&model["description"]),
                 efforts,
                 default_effort: None,
                 images: true,
-                hidden: false,
+                hidden: id == "default",
+                id,
             })
         })
-        .collect()
+        .collect();
+    if models.iter().all(|model| model.hidden) {
+        return Vec::new();
+    }
+    models
 }
 
 /// Why a failed turn ended: the CLI's `errors`, else its `result` text,

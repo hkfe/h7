@@ -244,7 +244,7 @@ fn initialize_answer(response: Value) -> String {
 }
 
 #[test]
-fn the_initialize_answer_gives_the_models_but_default() {
+fn the_initialize_answer_gives_the_models_and_hides_default() {
     let model = |id: &str, name: &str, description: &str, efforts: &[&str]| ModelInfo {
         id: id.into(),
         name: name.into(),
@@ -257,6 +257,15 @@ fn the_initialize_answer_gives_the_models_but_default() {
     assert_eq!(
         listed_after("parse-tests/fixture", MODELS.trim()),
         [
+            ModelInfo {
+                hidden: true,
+                ..model(
+                    "default",
+                    "Default",
+                    "The recommended model",
+                    &["low", "max"]
+                )
+            },
             model("model-large", "Large", "For complex work", &["low", "high"]),
             // It says it takes an effort, not which.
             model(
@@ -286,6 +295,16 @@ fn a_model_needs_only_a_value() {
     assert!(models[0].efforts.is_empty());
     assert_eq!(models[1].name, "odd");
     assert_eq!(models[1].efforts, ["low"]);
+}
+
+#[test]
+fn a_list_that_never_mentions_efforts_leaves_them_all() {
+    let answer = initialize_answer(json!({"models": [
+        {"value": "default"}, {"value": "one"}, {"value": "two", "displayName": "Two"},
+    ]}));
+    for model in listed_after("parse-tests/no-efforts", &answer) {
+        assert_eq!(model.efforts, crate::backend::EFFORTS, "{}", model.id);
+    }
 }
 
 #[test]
