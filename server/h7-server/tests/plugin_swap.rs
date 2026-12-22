@@ -218,7 +218,7 @@ async fn a_plugin_sends_nothing_to_a_new_agent_that_was_turned_off() {
     const SAYS: &str = r#"
 h7.command("say", "Send a message", function(args, ctx)
   local ok, err = pcall(function() ctx.session:send(args) end)
-  ctx.notify(if ok then "sent" else `not sent: {err}`)
+  ctx.notify(if ok then "says: sent" else `says: not sent: {err}`)
 end)
 "#;
     let server = server();
@@ -233,16 +233,19 @@ end)
     let on = fs::read_to_string(&path).unwrap();
     fs::write(&path, on.replace("enabled = true", "enabled = false")).unwrap();
     command(&mut client, &id, "say", "two").await;
-    let answer = said(&mut client, "").await;
-    assert!(answer.starts_with("not sent: "), "{answer}");
+    let answer = said(&mut client, "says: ").await;
+    assert!(answer.starts_with("says: not sent: "), "{answer}");
     assert!(answer.contains("'codex' is disabled"), "{answer}");
     assert_eq!(to_codex(&dir), Vec::<String>::new());
 
     fs::write(&path, on).unwrap();
     command(&mut client, &id, "say", "three").await;
-    assert_eq!(said(&mut client, "").await, "sent");
+    assert_eq!(said(&mut client, "says: ").await, "says: sent");
     client.events_until("turn_ended").await;
     let sent = to_codex(&dir);
     assert_eq!(sent.len(), 1, "{sent:?}");
-    assert!(sent[0].starts_with("<h7-handoff>") && sent[0].ends_with("three"), "{sent:?}");
+    assert!(
+        sent[0].starts_with("<h7-handoff>") && sent[0].ends_with("three"),
+        "{sent:?}"
+    );
 }
