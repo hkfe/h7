@@ -869,6 +869,54 @@ class DependencyTest(unittest.TestCase):
             out, report = r.publish(previous=out)
             self.assertEqual(report["broken"], [])
 
+    def test_a_held_build_needing_a_removed_plugin_does_not_stop_the_yank(self):
+        r = Registry(self)
+        add_packed(r.packed, "boards", "1.0.0")
+        add_needing(r, "notes", "1.0.0", {"boards": "^1.0"})
+        out, _ = r.publish()
+        shutil.rmtree(r.packed / "notes")
+        add_needing(r, "notes", "1.1.0", {"boards": "^1.0"}, {"ui": "^2.1"})
+        out, report = r.publish(previous=out)
+        self.assertEqual(index_of(out)["held"]["notes"]["waits_for"], "H7 0.6")
+        shutil.rmtree(r.packed / "boards")
+        r.registry.write_text(
+            '[plugins.notes]\ntier = "community"\n\n[plugins.boards]\nremoved = "unmaintained"\n', encoding="utf-8"
+        )
+        out, report = r.publish(previous=out)
+        index = index_of(out)
+        self.assertEqual(index["plugins"]["boards"]["yanked"], ["1.0.0"])
+        self.assertEqual(
+            index["held"]["notes"],
+            {"version": "1.1.0", "waits_for": "boards, which was removed", "dependencies": {"boards": "^1.0"}},
+        )
+        self.assertEqual(
+            report["held"], ["notes 1.1.0: needs boards, which was removed from registry.toml; drop the dependency"]
+        )
+        self.assertEqual(report["broken"], [
+            "notes 1.0.0: no installable version of boards matches ^1.0; yank it or publish a matching boards"
+        ])
+        self.assertEqual(sp.verify_dir(out, r.keys()), [])
+
+    def test_a_yank_raises_the_floor_of_a_published_dependent(self):
+        r = Registry(self)
+        add_packed(r.packed, "boards", "1.0.0")
+        add_needing(r, "notes", "1.0.0", {"boards": "^1.0"})
+        out, _ = r.publish()
+        self.assertEqual(index_of(out)["plugins"]["notes"]["versions"]["1.0.0"]["h7"], "*")
+        shutil.rmtree(r.packed / "boards")
+        add_packed(r.packed, "boards", "1.1.0", {"ui": "^2.1"})
+        r.released = [sp.Offer.read("0.5.0", r.stable)]
+        r.stable, r.stable_version = r.next, "0.6.0"
+        with r.registry.open("a", encoding="utf-8") as f:
+            f.write('\n[plugins.boards.yanked]\n"1.0.0" = "broken"\n')
+        out, report = r.publish(previous=out)
+        plugins = index_of(out)["plugins"]
+        self.assertEqual(plugins["boards"]["versions"]["1.1.0"]["h7"], ">=0.6.0")
+        # Only boards 1.1.0 is left, so a 0.5 user must not pick notes 1.0.0.
+        self.assertEqual(plugins["notes"]["versions"]["1.0.0"]["h7"], ">=0.6.0")
+        self.assertEqual(report["broken"], [])
+        self.assertEqual(sp.verify_dir(out, r.keys()), [])
+
     def test_a_dependency_without_a_registry_entry_is_refused(self):
         for entry in ("", '\n[plugins.base]\nremoved = "unmaintained"\n'):
             r = Registry(self)

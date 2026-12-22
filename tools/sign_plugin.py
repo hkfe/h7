@@ -37,6 +37,11 @@ version not published yet is added:
   them. An official one is also listed in ``pending.json`` when it has no
   counter-signature yet, or one ``--keys`` does not accept, so it can be
   counter-signed before that release.
+- a build that needs a plugin which was published and then removed is
+  held, so the removal's yank still goes out.
+
+A dependent's ``h7`` floor follows the unyanked versions of its
+dependencies, published builds included, so a yank can raise it.
 
 Each published build lists its grants (services with scopes, parameters
 and reasons, and ``[tools.<name>]``), read from the plugin.toml inside it:
@@ -826,10 +831,22 @@ def publish(
             continue
         services = services_of(manifest, what)
         fields = index_fields(manifest, what)
-        for dep in fields["dependencies"]:
+        gone = None
+        for dep, req in fields["dependencies"].items():
             if dep not in plugins or "removed" in plugins[dep]:
-                # No later run can publish it: refused, not held.
-                raise SignError(f"{what} needs {dep}, which has no entry in {registry.name}")
+                if dep not in index["plugins"]:
+                    # Never published, and no later run can publish it:
+                    # refused, not held.
+                    raise SignError(f"{what} needs {dep}, which has no entry in {registry.name}")
+                # Published, then removed: holding it lets this run yank
+                # the removed plugin.
+                gone = (dep, req)
+                break
+        if gone is not None:
+            dep, req = gone
+            held[name] = {"version": version, "waits_for": f"{dep}, which was removed", "dependencies": {dep: req}}
+            report["held"].append(f"{what}: needs {dep}, which was removed from {registry.name}; drop the dependency")
+            continue
         grants = grants_of(manifest, what)
         if build.get("grants") is not None and build["grants"] != grants:
             raise SignError(f"{what}: the packed index's grants differ from its plugin.toml")
@@ -927,6 +944,7 @@ def publish(
         plugin["yanked"] = sorted(listed, key=semver.Version.parse)
         if not plugin["yanked"]:
             del plugin["yanked"]
+    _raise_floors(index)
     _check_published(index, report)
     if held:
         index["held"] = held
@@ -946,35 +964,24 @@ def _check_dependencies(index: dict, fresh: list, plugins: dict, held: dict, rep
     """Holds each new build in ``fresh`` (removing it from ``index`` and
     ``fresh``) while no unyanked version in ``index`` matches one of its
     dependencies: H7's resolver does not backtrack, so it would pick the
-    build and fail. A build that stays gets the lowest h7 floor among the
-    versions that match each dependency, so an older H7 does not pick it
-    over a version it can install. Repeats until nothing changes, as one
-    hold can strand another build."""
+    build and fail. Repeats until nothing changes, as one hold can strand
+    another build."""
     changed = True
     while changed:
         changed = False
         for item in list(fresh):
             name, version, _, _ = item
             build = index["plugins"][name]["versions"][version]
-            h7 = build["h7"]
             lacking = None
             for dep, req in build["dependencies"].items():
                 yanked = plugins[dep].get("yanked", {})
                 versions = index["plugins"].get(dep, {}).get("versions", {})
-                match = [
-                    v for v in versions
-                    if v not in yanked and semver.Req.parse(req).matches(semver.Version.parse(v))
-                ]
-                if not match:
+                if not any(
+                    v not in yanked and semver.Req.parse(req).matches(semver.Version.parse(v)) for v in versions
+                ):
                     lacking = (dep, req)
                     break
-                floors = [floor_of(versions[v]["h7"]) for v in match]
-                if all(f is not None for f in floors):
-                    h7 = raise_floor(h7, min(floors))
             if lacking is None:
-                if h7 != build["h7"]:
-                    build["h7"] = h7
-                    changed = True
                 continue
             dep, req = lacking
             other = held.get(dep)
@@ -991,6 +998,35 @@ def _check_dependencies(index: dict, fresh: list, plugins: dict, held: dict, rep
             if not index["plugins"][name]["versions"]:
                 del index["plugins"][name]
             changed = True
+
+
+def _raise_floors(index: dict) -> None:
+    """Gives each unyanked build the lowest h7 floor among the unyanked
+    versions that match each of its dependencies, so an older H7 does not
+    pick it over a version it can install. Runs on kept builds too: a yank
+    can leave only dependency versions that need a newer H7. The h7 range
+    is not in the build's signed message, so it can change in place.
+    Repeats until nothing changes, as one raise can raise another."""
+    changed = True
+    while changed:
+        changed = False
+        for plugin in index["plugins"].values():
+            for version, build in plugin["versions"].items():
+                if version in plugin.get("yanked", []):
+                    continue
+                h7 = build["h7"]
+                for dep, req in build["dependencies"].items():
+                    other = index["plugins"].get(dep, {})
+                    floors = [
+                        floor_of(b["h7"])
+                        for v, b in other.get("versions", {}).items()
+                        if v not in other.get("yanked", []) and semver.Req.parse(req).matches(semver.Version.parse(v))
+                    ]
+                    if floors and all(f is not None for f in floors):
+                        h7 = raise_floor(h7, min(floors))
+                if h7 != build["h7"]:
+                    build["h7"] = h7
+                    changed = True
 
 
 def _check_published(index: dict, report: dict) -> None:
