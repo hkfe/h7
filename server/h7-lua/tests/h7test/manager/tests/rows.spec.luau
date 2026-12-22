@@ -89,6 +89,23 @@ describe("updates", function()
 		})
 		expect(names(list)):toBe("agents discord")
 	end)
+
+	it("leaves out a registry version older than the installed one", function()
+		local list = Rows.updates({
+			entry("git", { Installed = "0.6.0", Version = "0.5.0" }),
+			entry("agents", { Installed = "0.10.0", Version = "0.9.0" }),
+			entry("usage", { Installed = "1.0.0-rc.1", Version = "1.0.0" }),
+		})
+		expect(names(list)):toBe("usage")
+	end)
+
+	it("compares versions as semver", function()
+		expect(Rows.newer("0.10.0", "0.9.0")):toBe(true)
+		expect(Rows.newer("0.9.0", "0.10.0")):toBe(false)
+		expect(Rows.newer("1.0.0", "1.0.0")):toBe(false)
+		expect(Rows.newer("1.0.0", "1.0.0-rc.1")):toBe(true)
+		expect(Rows.newer("1.0.0-rc.1", "1.0.0")):toBe(false)
+	end)
 end)
 
 describe("cells", function()

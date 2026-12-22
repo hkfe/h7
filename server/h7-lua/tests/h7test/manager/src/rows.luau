@@ -91,11 +91,42 @@ function M.filter<T>(list: { T }, words: string): { T }
 	return out
 end
 
---- The registry's entries for installed plugins with another version, by name.
+-- "1.2.3-rc.1" as { 1, 2, 3 } and "rc.1"; a missing part is 0.
+local function parts(v: string): ({ number }, string?)
+	local core, pre = string.match(v, "^([^-+]*)%-?([^+]*)")
+	local nums = {}
+	for n in string.gmatch(core or "", "[^.]+") do
+		table.insert(nums, tonumber(n) or 0)
+	end
+	return nums, if pre and pre ~= "" then pre else nil
+end
+
+--- True when version a is newer than b, by semver: numbers first, and a
+--- release is newer than its pre-releases.
+function M.newer(a: string, b: string): boolean
+	local na, pa = parts(a)
+	local nb, pb = parts(b)
+	for i = 1, math.max(#na, #nb) do
+		local x, y = na[i] or 0, nb[i] or 0
+		if x ~= y then
+			return x > y
+		end
+	end
+	if pa == pb then
+		return false
+	elseif pa == nil then
+		return true
+	elseif pb == nil then
+		return false
+	end
+	return pa > pb
+end
+
+--- The registry's entries for installed plugins with a newer version, by name.
 function M.updates(entries: { RegistryEntry }): { RegistryEntry }
 	local out = {}
 	for _, e in entries do
-		if e.Installed and e.Installed ~= e.Version then
+		if e.Installed and M.newer(e.Version, e.Installed) then
 			table.insert(out, e)
 		end
 	end

@@ -403,6 +403,13 @@ local function update(view: View)
 		return
 	end
 	local entries = registry:Get()
+	if tab == "installed" and not entries then
+		local err = registryError:Get()
+		note:Set(
+			if err then "The registry could not be read: " .. err .. ". r tries again." else "Reading the registry…"
+		)
+		return
+	end
 	if entries and tab == "installed" then
 		local newer = false
 		for _, e in Rows.updates(entries) do
@@ -484,7 +491,12 @@ local function key(desc: string, run: (view: View, win: Window) -> ()): { Desc: 
 		Desc = desc,
 		Run = function(win: Window)
 			local view = viewOf(win)
-			view.Confirm = nil
+			if view.Confirm then
+				if note:Get() == "x again removes " .. view.Confirm then
+					note:Set(nil)
+				end
+				view.Confirm = nil
+			end
 			run(view, win)
 		end,
 	}
