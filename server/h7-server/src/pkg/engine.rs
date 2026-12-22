@@ -91,8 +91,9 @@ pub struct Engine {
     /// The running H7: builds that need a newer one are skipped.
     pub h7: Version,
     pub reload: Reload,
-    /// The index last read, signature checked.
-    last: Mutex<Option<Index>>,
+    /// The newest index read: the index, signature checked, or why it
+    /// failed. Every read sets it, so a good read clears an old error.
+    last: Mutex<Option<Result<Index, String>>>,
 }
 
 impl Engine {
@@ -109,16 +110,15 @@ impl Engine {
 
     /// The index, its signature checked.
     pub fn index(&self) -> Result<Index, String> {
-        let bytes = self.source.get("index.json")?;
-        let sig = self.source.get("index.json.sig")?;
-        let index = Index::verified(&bytes, &sig, &self.keys)?;
-        *self.last.lock().unwrap_or_else(|p| p.into_inner()) = Some(index.clone());
-        Ok(index)
+        let read = self.read_index();
+        *self.last.lock().unwrap_or_else(|p| p.into_inner()) = Some(read.clone());
+        read
     }
 
-    /// The index last read, without fetching; None: none was read yet.
-    pub fn last_index(&self) -> Option<Index> {
-        self.last.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    fn read_index(&self) -> Result<Index, String> {
+        let bytes = self.source.get("index.json")?;
+        let sig = self.source.get("index.json.sig")?;
+        Index::verified(&bytes, &sig, &self.keys)
     }
 
     /// Installs `name` (and what it needs). The lines say what changed.
@@ -308,10 +308,19 @@ impl Engine {
         self.updates_in(&self.index()?)
     }
 
-    /// [`Engine::updates`] from the index last read, without fetching;
-    /// None: none was read yet.
+    /// [`Engine::updates`] from the newest index read, without fetching;
+    /// None: none was read yet. Err if that read failed, even when an
+    /// older one worked: its list may no longer be true.
     pub fn known_updates(&self) -> Option<Result<Vec<Found>, String>> {
-        Some(self.updates_in(&self.last_index()?))
+        let last = self
+            .last
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()?;
+        Some(match last {
+            Ok(index) => self.updates_in(&index),
+            Err(e) => Err(format!("could not read the registry: {e}")),
+        })
     }
 
     fn updates_in(&self, index: &Index) -> Result<Vec<Found>, String> {

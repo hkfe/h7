@@ -1,9 +1,12 @@
 //! Plugins (apis/plugins, design spec 5.4 and 15): the `manage` scope's
 //! methods, which the `/plugins` manager uses. Install, Update and Remove
 //! run the Rust package engine ([`crate::pkg::engine`]) as live Jobs on
-//! their own thread; Enable writes `plugins.disabled` in `config.toml`;
+//! their own thread (one `Update()` call: one thread for all its Jobs,
+//! in order); Enable writes `plugins.disabled` in `config.toml`;
 //! Reload, Costs, Log and Health ask the VM runtime. Nothing here reads
-//! the network or waits on the runtime on the VM's thread.
+//! the network or waits on the runtime on the VM's thread. Enable is the
+//! one wait there: it writes `config.toml` under its locks (see
+//! [`PluginsManage::enable`]).
 //!
 //! Every method here needs the `manage` scope. Only Official plugins may
 //! hold it (`apis/plugins/service.toml`); the loader refuses the others.
@@ -27,7 +30,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 
 use mlua::{Lua, LuaSerdeExt, UserData, UserDataMethods, Value};
 use serde::Serialize;
@@ -47,6 +50,8 @@ pub const DECLINED: &str = "h7/declined";
 pub const FAILED: &str = "h7/failed";
 /// `Update()` before the registry index was read: try again soon.
 pub const NOT_READY: &str = "h7/not_ready";
+/// The plugin already has a change running: try again when it ends.
+pub const BUSY: &str = "h7/busy";
 
 /// The scope every method here needs.
 pub const MANAGE: &str = "manage";
@@ -54,7 +59,9 @@ pub const MANAGE: &str = "manage";
 pub const MAX_LOG: usize = 500;
 /// `Log` without `n`.
 pub const DEFAULT_LOG: usize = 100;
-/// Install, update and remove jobs not yet finished, at once.
+/// Install, Update and Remove calls whose jobs are not all finished, at
+/// once. Each call has one thread, so an `Update()` of every plugin
+/// counts once, however many updates it has.
 pub const MAX_JOBS: usize = 16;
 /// Threads that run Reload, Health, Enable's reload and index reads.
 /// More work waits its turn.
@@ -170,6 +177,11 @@ impl HealthCheck {
 
 /// What the VM runtime tells the manager and does for it. A stand-in
 /// port until the runtime (M3.x) implements it.
+///
+/// `state`, `costs` and `log` are called on the VM's thread (Enable,
+/// Reload and Log check the name with `state`; Costs and Log read on
+/// each `Get`). They must answer from a snapshot and never wait: not on
+/// a reload, a load or the per-name order `reload` keeps.
 pub trait Runtime: Send + Sync {
     /// The plugin's state and why it is not loaded; None: no such plugin.
     fn state(&self, name: &str) -> Option<(PluginState, Option<String>)>;
@@ -195,8 +207,9 @@ pub trait Packages: Send + Sync {
     fn install_asked(&self, name: &str, asked: &Prompt, job: &Job) -> Result<Vec<String>, String>;
     fn update_prompt(&self, name: &str) -> Result<Option<Prompt>, String>;
     fn update_asked(&self, name: &str, asked: &Prompt, job: &Job) -> Result<Vec<String>, String>;
-    /// The plugins with an update allowed, by the index last read. Never
-    /// fetches. None: no index was read yet.
+    /// The plugins with an update allowed, by the newest index read (a
+    /// refresh, or the read an install or update plans from). Never
+    /// fetches. None: no index was read yet. Err: that read failed.
     fn known_updates(&self) -> Option<Result<Vec<String>, String>>;
     /// Reads the index again (from the network).
     fn refresh(&self) -> Result<(), String>;
@@ -244,19 +257,6 @@ pub fn reload_hook(runtime: Arc<dyn Runtime>) -> Reload {
 /// [`PluginsManage`] makes the calls one at a time, never at once.
 pub trait Asker: Send + Sync {
     fn ask(&self, prompt: &Prompt) -> bool;
-}
-
-/// Asks one prompt at a time: the prompt card shows one.
-struct OneAtATime {
-    asker: Arc<dyn Asker>,
-    turn: Mutex<()>,
-}
-
-impl Asker for OneAtATime {
-    fn ask(&self, prompt: &Prompt) -> bool {
-        let _turn = locked(&self.turn);
-        self.asker.ask(prompt)
-    }
 }
 
 /// Asks no one and says no: what runs until the prompt card is wired.
@@ -312,6 +312,73 @@ fn work_through(queue: &Mutex<Queue>) {
     }
 }
 
+/// Turns in the order they were taken. Each Install, Update and Remove
+/// call takes a ticket on the VM's thread; its own thread then waits for
+/// that ticket's turn. A plain lock would not keep that order.
+#[derive(Default)]
+struct Turns {
+    served: Mutex<Served>,
+    moved: Condvar,
+}
+
+#[derive(Default)]
+struct Served {
+    next: u64,
+    /// The ticket whose turn it is.
+    now: u64,
+    /// Later tickets that already ended, or were dropped unused.
+    ended: BTreeSet<u64>,
+}
+
+impl Turns {
+    fn take(self: &Arc<Self>) -> Ticket {
+        let mut served = locked(&self.served);
+        let number = served.next;
+        served.next += 1;
+        Ticket {
+            turns: self.clone(),
+            number,
+        }
+    }
+}
+
+/// A place in [`Turns`]. Dropping it ends its turn, or gives up a turn
+/// that never came, so a job that never ran holds no one up.
+struct Ticket {
+    turns: Arc<Turns>,
+    number: u64,
+}
+
+impl Ticket {
+    /// Waits for this ticket's turn. Returns at once while it has it.
+    fn wait(&self) {
+        let mut served = locked(&self.turns.served);
+        while served.now != self.number {
+            served = self
+                .turns
+                .moved
+                .wait(served)
+                .unwrap_or_else(|p| p.into_inner());
+        }
+    }
+}
+
+impl Drop for Ticket {
+    fn drop(&mut self) {
+        let mut served = locked(&self.turns.served);
+        served.ended.insert(self.number);
+        loop {
+            let now = served.now;
+            if !served.ended.remove(&now) {
+                break;
+            }
+            served.now += 1;
+        }
+        drop(served);
+        self.turns.moved.notify_all();
+    }
+}
+
 fn locked<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
@@ -327,25 +394,29 @@ pub struct PluginsManage {
     packages: Arc<dyn Packages>,
     runtime: Arc<dyn Runtime>,
     asker: Arc<dyn Asker>,
+    /// Install, update and remove jobs take turns, in the order they
+    /// were asked: each plans, asks and applies before the next starts.
+    /// So the prompt card shows one prompt, and no prompt is made from a
+    /// plan another job is changing.
+    turns: Arc<Turns>,
     spawn: Spawn,
-    jobs: Mutex<Vec<Job>>,
+    /// The jobs of each Install, Update and Remove call not yet ended.
+    jobs: Mutex<Vec<Vec<Job>>>,
     queue: Arc<Mutex<Queue>>,
     /// The registry index reads, at most one queued or running.
     index: Arc<IndexRead>,
 }
 
-/// The registry index reads `Update()` queues.
+/// The registry index reads `Update()` queues. What a read found, or
+/// why it failed, the package engine keeps ([`Packages::known_updates`]).
 #[derive(Default)]
 struct IndexRead {
     /// A read is queued or running: another is not queued.
     busy: AtomicBool,
-    /// Why the last read failed; None once one succeeds.
-    error: Mutex<Option<String>>,
 }
 
 impl IndexRead {
-    fn ended(&self, result: Result<(), String>) {
-        *locked(&self.error) = result.err();
+    fn ended(&self) {
         self.busy.store(false, Ordering::Release);
     }
 }
@@ -373,10 +444,8 @@ impl PluginsManage {
             home: home.to_path_buf(),
             packages,
             runtime,
-            asker: Arc::new(OneAtATime {
-                asker,
-                turn: Mutex::new(()),
-            }),
+            asker,
+            turns: Arc::default(),
             spawn,
             jobs: Mutex::new(Vec::new()),
             queue: Arc::default(),
@@ -400,11 +469,11 @@ impl PluginsManage {
         );
         self.queue(
             move || {
-                let result = catch_unwind(AssertUnwindSafe(|| packages.refresh()))
-                    .unwrap_or_else(|_| Err(internal("the registry read")));
-                index.ended(result);
+                // A failed read is kept by the engine; Update() reports it.
+                let _ = catch_unwind(AssertUnwindSafe(|| packages.refresh()));
+                index.ended();
             },
-            move |e| failed.ended(Err(e)),
+            move |_| failed.ended(),
         );
     }
 
@@ -438,31 +507,63 @@ impl PluginsManage {
         ))
     }
 
-    /// Counts `new` among the running jobs, unless that makes too many.
-    fn reserve(&self, new: &[Job]) -> mlua::Result<()> {
-        let mut jobs = locked(&self.jobs);
-        jobs.retain(|j| !j.state().step.finished());
-        if jobs.len() + new.len() > MAX_JOBS {
+    /// Counts `new` as one running call, and returns the jobs counted.
+    /// A plugin has one change at a time: a job for a plugin with one
+    /// running is refused, or with `skip` left out. Too many calls at
+    /// once are refused.
+    fn reserve(&self, method: &str, new: Vec<Job>, skip: bool) -> mlua::Result<Vec<Job>> {
+        let mut runs = locked(&self.jobs);
+        let running = |j: &Job| !j.state().step.finished();
+        runs.retain(|run| run.iter().any(running));
+        let busy = |job: &Job| {
+            runs.iter()
+                .flatten()
+                .any(|j| j.name == job.name && running(j))
+        };
+        let new: Vec<Job> = if skip {
+            new.into_iter().filter(|job| !busy(job)).collect()
+        } else if let Some(job) = new.iter().find(|job| busy(job)) {
+            return Err(thrown(
+                BUSY,
+                format!(
+                    "Plugins:{method}: {} is already being changed; try again when that ends",
+                    job.name
+                ),
+            ));
+        } else {
+            new
+        };
+        if new.is_empty() {
+            return Ok(new);
+        }
+        if runs.len() >= MAX_JOBS {
             return Err(thrown(
                 TOO_MANY,
                 format!("{MAX_JOBS} plugin changes at most run at once; try again when one ends"),
             ));
         }
-        jobs.extend(new.iter().cloned());
-        Ok(())
+        runs.push(new.clone());
+        Ok(new)
     }
 
-    /// Runs `work` as `job` off the VM's thread. A panic fails the job,
-    /// so it never holds its slot.
-    fn run(&self, job: &Job, work: impl FnOnce(&Job) + Send + 'static) {
-        let mine = job.clone();
+    /// Runs `work` for each of `jobs`, in order, on one thread off the
+    /// VM's. A panic fails that job, so it never holds its slot.
+    fn run(&self, jobs: &[Job], mut work: impl FnMut(&Job) + Send + 'static) {
+        if jobs.is_empty() {
+            return;
+        }
+        let mine = jobs.to_vec();
         let started = (self.spawn)(Box::new(move || {
-            if catch_unwind(AssertUnwindSafe(|| work(&mine))).is_err() {
-                mine.fail(internal("the change"));
+            for job in &mine {
+                if catch_unwind(AssertUnwindSafe(|| work(job))).is_err() {
+                    job.fail(internal("the change"));
+                }
             }
         }));
         if let Err(e) = started {
-            job.fail(format!("could not start: {e}"));
+            for job in jobs {
+                job.fail(format!("could not start: {e}"));
+            }
         }
     }
 
@@ -501,12 +602,17 @@ impl PluginsManage {
         }
     }
 
-    /// Starts `work` as a new job for `name`, unless too many run.
-    fn start(&self, name: &str, work: impl FnOnce(&Job) + Send + 'static) -> mlua::Result<Job> {
-        let job = Job::new(name);
-        self.reserve(std::slice::from_ref(&job))?;
-        self.run(&job, work);
-        Ok(job)
+    /// Starts `work` as a new job for `name`, unless `name` has one
+    /// running or too many run.
+    fn start(
+        &self,
+        method: &str,
+        name: &str,
+        work: impl FnMut(&Job) + Send + 'static,
+    ) -> mlua::Result<Job> {
+        let jobs = self.reserve(method, vec![Job::new(name)], false)?;
+        self.run(&jobs, work);
+        Ok(jobs[0].clone())
     }
 
     /// Runs `work` on a shared worker; its outcome resolves the Later.
@@ -533,9 +639,11 @@ impl PluginsManage {
     pub fn install(&self, grant: &Grant, name: &str) -> mlua::Result<Job> {
         Self::may(grant, "Install")?;
         Self::named("Install", name)?;
-        let (packages, asker) = (self.packages.clone(), self.asker.clone());
+        let (packages, asker, ticket) =
+            (self.packages.clone(), self.asker.clone(), self.turns.take());
         let owned = name.to_string();
-        self.start(name, move |job| {
+        self.start("Install", name, move |job| {
+            ticket.wait();
             let prompt = packages.install_prompt(&owned);
             let result = asked(&*asker, prompt, job, |p| {
                 packages.install_asked(&owned, p, job)
@@ -544,34 +652,28 @@ impl PluginsManage {
         })
     }
 
-    /// `Plugins:Update(name?)`: nil updates every plugin with an update.
-    /// Each update asks only when it adds anything.
+    /// `Plugins:Update(name?)`: nil updates every plugin with an update
+    /// and no change running. Each update asks only when it adds anything.
     pub fn update(&self, grant: &Grant, name: Option<&str>) -> mlua::Result<Vec<Job>> {
         Self::may(grant, "Update")?;
+        let skip = name.is_none();
         let names = match name {
             Some(name) => {
                 Self::named("Update", name)?;
                 vec![name.to_string()]
             }
-            // Never fetch on the VM's thread: use what the last read of
+            // Never fetch on the VM's thread: use what the newest read of
             // the index found, and read it again for the next call. A
-            // failed last read wins over an older list: that list may no
-            // longer be true, or no longer verify.
+            // failed newest read wins over an older list: that list may
+            // no longer be true, or no longer verify.
             None => {
                 let known = self.packages.known_updates();
-                let last_error = locked(&self.index.error).clone();
                 self.read_index();
-                match (known, last_error) {
-                    (_, Some(e)) => {
-                        return Err(thrown(
-                            FAILED,
-                            format!("Plugins:Update: could not read the registry: {e}"),
-                        ));
-                    }
-                    (Some(names), None) => {
+                match known {
+                    Some(names) => {
                         names.map_err(|e| thrown(FAILED, format!("Plugins:Update: {e}")))?
                     }
-                    (None, None) => {
+                    None => {
                         return Err(thrown(
                             NOT_READY,
                             "Plugins:Update: the registry is still being read; try again in a moment",
@@ -580,20 +682,19 @@ impl PluginsManage {
                 }
             }
         };
-        // All or none: a refused one would leave the others unseen.
-        let jobs: Vec<Job> = names.iter().map(Job::new).collect();
-        self.reserve(&jobs)?;
-        for job in &jobs {
-            let (packages, asker) = (self.packages.clone(), self.asker.clone());
-            let owned = job.name.clone();
-            self.run(job, move |job| {
-                let prompt = packages.update_prompt(&owned);
-                let result = asked(&*asker, prompt, job, |p| {
-                    packages.update_asked(&owned, p, job)
-                });
-                settle(job, result);
+        // One thread walks the jobs in order: they take turns anyway.
+        let jobs = self.reserve("Update", names.iter().map(Job::new).collect(), skip)?;
+        // One ticket for the call: its jobs keep the turn until all end.
+        let (packages, asker, ticket) =
+            (self.packages.clone(), self.asker.clone(), self.turns.take());
+        self.run(&jobs, move |job| {
+            ticket.wait();
+            let prompt = packages.update_prompt(&job.name);
+            let result = asked(&*asker, prompt, job, |p| {
+                packages.update_asked(&job.name, p, job)
             });
-        }
+            settle(job, result);
+        });
         Ok(jobs)
     }
 
@@ -606,15 +707,22 @@ impl PluginsManage {
                 "Plugins:Remove: a plugin cannot remove itself",
             ));
         }
-        let packages = self.packages.clone();
+        let (packages, ticket) = (self.packages.clone(), self.turns.take());
         let owned = name.to_string();
-        self.start(name, move |job| {
+        self.start("Remove", name, move |job| {
+            // A remove can change what an open install prompt needs.
+            ticket.wait();
             settle(job, packages.remove(&owned, job));
         })
     }
 
     /// `Plugins:Enable(name, on)`: writes `plugins.disabled`, then the
     /// runtime loads or unloads it.
+    ///
+    /// The write runs on the VM's thread and can block it: it waits for
+    /// any other `config.toml` write in this process (no time limit),
+    /// then for `config.toml.lock` (up to 5 s). Usually it takes
+    /// milliseconds.
     pub fn enable(&self, grant: &Grant, name: &str, on: &Value) -> mlua::Result<()> {
         Self::may(grant, "Enable")?;
         // A missing or "false" `on` never turns a plugin off by mistake.
