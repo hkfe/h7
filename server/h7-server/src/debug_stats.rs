@@ -31,9 +31,20 @@ struct Plugin {
     overruns: u64,
 }
 
+/// What one lock call site did (`h7 debug --kind lock` records).
+#[derive(Debug, Default, PartialEq)]
+struct LockSite {
+    /// Nanoseconds each caller waited for the lock.
+    waits: Vec<u64>,
+    /// Nanoseconds each caller held it.
+    holds: Vec<u64>,
+}
+
 #[derive(Debug, Default)]
 pub struct Stats {
     plugins: BTreeMap<String, Plugin>,
+    /// By lock and call site.
+    locks: BTreeMap<(String, String), LockSite>,
     records: u64,
     by_kind: BTreeMap<&'static str, u64>,
     requests: BTreeMap<String, Kind>,
@@ -111,6 +122,20 @@ impl Stats {
                     }
                 }
             }
+            TapKind::Lock => {
+                let (Some(lock), Some(site)) = (
+                    body.get("lock").and_then(Value::as_str),
+                    body.get("site").and_then(Value::as_str),
+                ) else {
+                    return;
+                };
+                let ns = |key: &str| body.get(key).and_then(Value::as_u64).unwrap_or(0);
+                let entry = (self.locks)
+                    .entry((lock.to_string(), site.to_string()))
+                    .or_default();
+                entry.waits.push(ns("wait_ns"));
+                entry.holds.push(ns("hold_ns"));
+            }
             _ => {}
         }
     }
@@ -185,7 +210,38 @@ impl Stats {
             "requests": requests,
             "unanswered": unanswered,
             "plugins": self.plugins_json(),
+            "locks": self.locks_json(),
         })
+    }
+
+    /// Per lock and call site, keyed `lock site`.
+    fn locks_json(&self) -> Value {
+        let locks: serde_json::Map<String, Value> = (self.locks.iter())
+            .map(|((lock, site), seen)| {
+                let mut waits = seen.waits.clone();
+                waits.sort_unstable();
+                let mut holds = seen.holds.clone();
+                holds.sort_unstable();
+                (
+                    format!("{lock} {site}"),
+                    json!({
+                        "lock": lock,
+                        "site": site,
+                        "count": holds.len(),
+                        // Nanoseconds: many holds are under a microsecond,
+                        // and the totals must still count them.
+                        "wait_p95_ns": percentile(&waits, 95),
+                        "wait_max_ns": waits.last(),
+                        "wait_total_ns": waits.iter().sum::<u64>(),
+                        "hold_p50_ns": percentile(&holds, 50),
+                        "hold_p95_ns": percentile(&holds, 95),
+                        "hold_max_ns": holds.last(),
+                        "hold_total_ns": holds.iter().sum::<u64>(),
+                    }),
+                )
+            })
+            .collect();
+        Value::Object(locks)
     }
 
     fn plugins_json(&self) -> Value {
@@ -236,11 +292,7 @@ impl Stats {
                 "request", "count", "answered", "p50 ms", "p95 ms", "max ms"
             ));
             for (name, row) in report["requests"].as_object().into_iter().flatten() {
-                let num = |key: &str| {
-                    row[key]
-                        .as_f64()
-                        .map_or_else(|| "-".to_string(), |v| format!("{v:.1}"))
-                };
+                let num = |key: &str| ms_cell(&row[key]);
                 let errors: Vec<String> = row["errors"]
                     .as_object()
                     .into_iter()
@@ -276,11 +328,7 @@ impl Stats {
                 total(b.1).total_cmp(&total(a.1)).then_with(|| a.0.cmp(b.0))
             });
             for (name, row) in rows {
-                let num = |key: &str| {
-                    row[key]
-                        .as_f64()
-                        .map_or_else(|| "-".to_string(), |v| format!("{v:.1}"))
-                };
+                let num = |key: &str| ms_cell(&row[key]);
                 out.push_str(&format!(
                     "{:<22} {:>7} {:>9} {:>9} {:>9} {:>10} {:>6} {:>8}\n",
                     name,
@@ -291,6 +339,48 @@ impl Stats {
                     num("total_ms"),
                     row["errors"].to_string(),
                     row["overruns"].to_string(),
+                ));
+            }
+        }
+        let locks = report["locks"].as_object().cloned().unwrap_or_default();
+        if !locks.is_empty() {
+            out.push_str(&format!(
+                "\n{:<12} {:<30} {:>6} {:>11} {:>11} {:>11} {:>11} {:>13}\n",
+                "lock",
+                "site",
+                "count",
+                "wait p95 ms",
+                "wait max ms",
+                "hold p95 ms",
+                "hold max ms",
+                "hold total ms"
+            ));
+            // The longest held first: where callers waited on each other.
+            let mut rows: Vec<&Value> = locks.values().collect();
+            rows.sort_by(|a, b| {
+                let total = |row: &Value| row["hold_total_ns"].as_u64().unwrap_or(0);
+                total(b).cmp(&total(a))
+            });
+            for row in rows {
+                // Nanoseconds, shown as ms to three decimals.
+                let num = |key: &str| {
+                    row[key]
+                        .as_u64()
+                        .map_or_else(|| "-".to_string(), |ns| format!("{:.3}", ns as f64 / 1e6))
+                };
+                let site = row["site"].as_str().unwrap_or("?");
+                // The file name and line: the path adds nothing here.
+                let site = site.rsplit('/').next().unwrap_or(site);
+                out.push_str(&format!(
+                    "{:<12} {:<30} {:>6} {:>11} {:>11} {:>11} {:>11} {:>13}\n",
+                    row["lock"].as_str().unwrap_or("?"),
+                    site,
+                    row["count"].to_string(),
+                    num("wait_p95_ns"),
+                    num("wait_max_ns"),
+                    num("hold_p95_ns"),
+                    num("hold_max_ns"),
+                    num("hold_total_ns"),
                 ));
             }
         }
@@ -325,8 +415,31 @@ fn percentile(sorted: &[u64], p: usize) -> Option<u64> {
     sorted.get(rank - 1).copied()
 }
 
+/// A cell of milliseconds (already rounded by [`ms`]), or `-`.
+fn ms_cell(value: &Value) -> String {
+    value
+        .as_f64()
+        .map_or_else(|| "-".to_string(), |v| format!("{v:.1}"))
+}
+
 fn ms(us: u64) -> f64 {
     (us as f64 / 100.0).round() / 10.0
+}
+
+/// Whether a reader of a recording (`view`, `stats`, `chrome`) keeps
+/// `record`. A recording holds only the kinds it was made with, so the
+/// opt-in plugin and lock kinds are kept unless the filter names other
+/// kinds: `view FILE` alone shows them. Claude's own lines (the chat
+/// itself) still show only when named, as live.
+pub(crate) fn keeps(filter: &TapFilter, record: &TapRecord) -> bool {
+    if filter.kinds.is_empty() && record.kind.opt_in() && !record.kind.is_claude() {
+        let named = TapFilter {
+            kinds: vec![record.kind],
+            ..filter.clone()
+        };
+        return named.matches(record, None);
+    }
+    filter.matches(record, None)
 }
 
 /// Reads a recording and reports on the records `filter` lets through.
@@ -340,8 +453,7 @@ pub fn stats(path: &Path, filter: &TapFilter, json_out: bool) -> Result<(), Stri
         }
         let record: TapRecord = serde_json::from_str(&line)
             .map_err(|e| format!("{}:{}: not a tap record: {e}", path.display(), n + 1))?;
-        let kept = filter.matches(&record, None);
-        stats.add(&record, kept);
+        stats.add(&record, keeps(filter, &record));
     }
     if json_out {
         println!("{}", stats.to_json());
@@ -399,6 +511,166 @@ mod tests {
         let git = text.find("\ngit ").unwrap();
         let motion = text.find("\nmotion ").unwrap();
         assert!(git < motion, "{text}");
+        // The times are shown in ms: p50 0.5, p95 and max 1.5, total 2.0.
+        let row: Vec<&str> = text[motion + 1..]
+            .lines()
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .collect();
+        assert_eq!(
+            row,
+            ["motion", "2", "0.5", "1.5", "1.5", "2.0", "0", "0"],
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn lock_holds_are_summed_per_site_longest_held_first() {
+        let mut stats = Stats::default();
+        let held = |ts, lock: &str, site: &str, wait_ns: u64, hold_ns: u64| {
+            record(
+                ts,
+                TapKind::Lock,
+                None,
+                json!({"type": "lock.held", "lock": lock, "site": site,
+                       "wait_ns": wait_ns, "hold_ns": hold_ns}),
+            )
+        };
+        for r in [
+            held(1, "hub.state", "hub.rs:429", 0, 100_000),
+            held(2, "hub.state", "hub.rs:429", 2_000_000, 300_000),
+            held(3, "hub.state", "hub.rs:1966", 0, 9_000_000),
+            held(4, "hub.memory", "hub.rs:669", 500_000, 1_000_000),
+        ] {
+            stats.add(&r, true);
+        }
+        let report = stats.to_json();
+        let site = &report["locks"]["hub.state hub.rs:429"];
+        assert_eq!(site["lock"], "hub.state");
+        assert_eq!(site["site"], "hub.rs:429");
+        assert_eq!(site["count"], 2);
+        assert_eq!(site["wait_max_ns"], 2_000_000);
+        assert_eq!(site["hold_p50_ns"], 100_000);
+        assert_eq!(site["hold_max_ns"], 300_000);
+        assert_eq!(site["hold_total_ns"], 400_000);
+        assert_eq!(
+            report["locks"]["hub.memory hub.rs:669"]["wait_total_ns"],
+            500_000
+        );
+        let text = stats.to_text();
+        let long = text.find("hub.rs:1966").unwrap();
+        let short = text.find("hub.rs:429").unwrap();
+        assert!(long < short, "{text}");
+        assert!(text.contains("hold max ms"), "{text}");
+    }
+
+    fn lock_held(ts: u64, site: &str, hold_ns: u64) -> TapRecord {
+        record(
+            ts,
+            TapKind::Lock,
+            None,
+            json!({"type": "lock.held", "lock": "hub.state", "site": site,
+                   "wait_ns": 0, "hold_ns": hold_ns}),
+        )
+    }
+
+    #[test]
+    fn short_holds_keep_their_microseconds() {
+        let mut stats = Stats::default();
+        // 35 + 35 = 70 us against 49 us: both 0.0 ms at a tenth of a ms.
+        for r in [
+            lock_held(1, "hub.rs:1", 49_000),
+            lock_held(2, "hub.rs:2", 35_000),
+            lock_held(3, "hub.rs:2", 35_000),
+        ] {
+            stats.add(&r, true);
+        }
+        let report = stats.to_json();
+        assert_eq!(
+            report["locks"]["hub.state hub.rs:2"]["hold_total_ns"],
+            70_000
+        );
+        assert_eq!(report["locks"]["hub.state hub.rs:1"]["hold_max_ns"], 49_000);
+        let text = stats.to_text();
+        let more = text.find("hub.rs:2").unwrap();
+        let less = text.find("hub.rs:1 ").unwrap();
+        assert!(more < less, "{text}");
+        assert!(text.contains("0.070"), "{text}");
+        assert!(text.contains("0.049"), "{text}");
+    }
+
+    #[test]
+    fn holds_under_a_microsecond_still_add_up() {
+        let mut stats = Stats::default();
+        // Three holds of 0.4 us outweigh one of 1 us.
+        for r in [
+            lock_held(1, "hub.rs:1", 1_000),
+            lock_held(2, "hub.rs:2", 400),
+            lock_held(3, "hub.rs:2", 400),
+            lock_held(4, "hub.rs:2", 400),
+        ] {
+            stats.add(&r, true);
+        }
+        let report = stats.to_json();
+        assert_eq!(
+            report["locks"]["hub.state hub.rs:2"]["hold_total_ns"],
+            1_200
+        );
+        let text = stats.to_text();
+        let more = text.find("hub.rs:2").unwrap();
+        let less = text.find("hub.rs:1 ").unwrap();
+        assert!(more < less, "{text}");
+    }
+
+    #[test]
+    fn stats_alone_counts_a_recording_of_lock_and_plugin_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("locks.jsonl");
+        let plugin = record(
+            2,
+            TapKind::Plugin,
+            None,
+            json!({"type": "plugin.event", "plugin": "motion", "ms": 0.5}),
+        );
+        let said = record(3, TapKind::ClaudeOut, None, json!({"pid": 9, "line": "hi"}));
+        let lines: Vec<String> = [lock_held(1, "hub.rs:7", 80_000), plugin, said]
+            .iter()
+            .map(|r| serde_json::to_string(r).unwrap())
+            .collect();
+        std::fs::write(&path, lines.join("\n")).unwrap();
+        let mut stats = Stats::default();
+        let none = TapFilter::default();
+        for r in read(&path) {
+            stats.add(&r, keeps(&none, &r));
+        }
+        let report = stats.to_json();
+        assert_eq!(report["locks"]["hub.state hub.rs:7"]["count"], 1);
+        assert!(report["plugins"]["motion"].is_object(), "{report}");
+        // Claude's lines, the chat itself, only when named.
+        let kept: Vec<TapKind> = (read(&path).into_iter())
+            .filter(|r| keeps(&none, r))
+            .map(|r| r.kind)
+            .collect();
+        assert_eq!(kept, [TapKind::Lock, TapKind::Plugin]);
+        let claude = TapFilter {
+            kinds: vec![TapKind::ClaudeOut],
+            ..TapFilter::default()
+        };
+        assert!(read(&path).iter().any(|r| keeps(&claude, r)));
+        // Naming other kinds still leaves them out.
+        let wire = TapFilter {
+            kinds: vec![TapKind::WireIn],
+            ..TapFilter::default()
+        };
+        assert!(read(&path).iter().all(|r| !keeps(&wire, r)));
+    }
+
+    fn read(path: &Path) -> Vec<TapRecord> {
+        let text = std::fs::read_to_string(path).unwrap();
+        text.lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
     }
 
     fn sample() -> Stats {
@@ -544,6 +816,17 @@ mod tests {
         assert!(text.contains("sessions.list"), "{text}");
         assert!(text.contains("busy 1"), "{text}");
         assert!(text.contains("conn 1 id 3 command.run"), "{text}");
+        // Its times in ms: p50 2.0, p95 and max 10.0, no errors.
+        let row: Vec<&str> = (text.lines())
+            .find(|l| l.starts_with("sessions.list "))
+            .unwrap()
+            .split_whitespace()
+            .collect();
+        assert_eq!(
+            row,
+            ["sessions.list", "2", "2", "2.0", "10.0", "10.0", "-"],
+            "{text}"
+        );
     }
 
     #[test]

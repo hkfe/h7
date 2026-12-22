@@ -17,11 +17,12 @@ export class Reveal {
   private progress = new WeakMap<object, Progress>()
 
   /**
-   * Starts revealing `item`'s text from what is already shown (nothing
-   * for a new answer). Answers never started are shown whole.
+   * Starts revealing `item`'s text from what is already shown: `from`
+   * characters (nothing for a new answer). Answers never started are
+   * shown whole.
    */
-  start(item: object, now: number) {
-    if (!this.progress.has(item)) this.progress.set(item, { shown: 0, at: now })
+  start(item: object, now: number, from = 0) {
+    if (!this.progress.has(item)) this.progress.set(item, { shown: from, at: now })
   }
 
   /** How much of `text` shows at `now`: all of it, or a prefix while catching up. */

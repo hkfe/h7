@@ -418,7 +418,8 @@ export type ToolOutputEvent = {
   --- Tool call id.
   --- @since 1.0
   id: string,
-  --- Output from the running tool.
+  --- What the running tool added to its output since the last event: it
+  --- may end mid-line, and the next event goes on with that line.
   --- @since 1.0
   text: string,
 }
@@ -1671,6 +1672,9 @@ export type Activity = {
   --- Up to two links.
   --- @since 1.0
   buttons: {PresenceButton}?,
+  --- The plugin's own Discord app id, 1 to 20 digits; absent or empty: H7's own.
+  --- @since 1.1
+  app_id: string?,
 }
 
 --- Status of the local Discord connection.

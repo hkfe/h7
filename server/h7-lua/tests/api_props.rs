@@ -13,9 +13,9 @@ use std::time::{Duration, Instant};
 
 use h7_core::Open;
 use h7_lua::{
-    About, AgentsAccess, Budgets, PERMISSIONS, RunAccess, Scripts, SessionInfo, SessionsAccess,
-    Setup,
+    About, AgentsAccess, Budgets, RunAccess, Scripts, SessionInfo, SessionsAccess, Setup,
 };
+use h7_manifest::services;
 use proptest::prelude::*;
 use proptest::test_runner::RngSeed;
 use support::{Recorder, World, notices};
@@ -152,8 +152,17 @@ struct Probe {
 
 impl Probe {
     fn new() -> Self {
-        // notify, history and index have no separate access hook in Setup.
-        let grants = PERMISSIONS.map(|p| if p == "run" { "run:fake-claude" } else { p });
+        // Every service a `--!` header can declare, as the registry lists
+        // them; notify and history have no separate access hook in Setup.
+        // `network` needs a schema-2 `hosts` list, so h7.http is tested
+        // with a plugin.toml elsewhere.
+        let keys: Vec<&str> = (services::SERVICES.iter())
+            .filter(|s| s.form != services::Form::Hosts)
+            .map(|s| s.key)
+            .collect();
+        let grants: Vec<&str> = (keys.iter())
+            .map(|&p| if p == "run" { "run:fake-claude" } else { p })
+            .collect();
         let world = World::with_config(&format!(
             "claude = 'fake-claude'\n[plugins.allowed]\nprobe = {grants:?}\n"
         ));
@@ -161,7 +170,7 @@ impl Probe {
             "probe.luau",
             &format!(
                 "--! permissions: {}\n--! run: fake-claude\n{PROBE}",
-                PERMISSIONS.join(", ")
+                keys.join(", ")
             ),
         );
         support::add_globals_probe(&world);

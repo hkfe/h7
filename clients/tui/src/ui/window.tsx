@@ -12,6 +12,7 @@ import { createEffect, createMemo, createSignal, onCleanup } from "solid-js"
 
 import type { App } from "../state/app"
 import type { Line } from "../view/text"
+import { seesAll } from "../view/tools"
 import { type Clipboard, NO_CLIPBOARD } from "../input/clipboard"
 import { FrameClock } from "./clock"
 import { tabTitle } from "./chrome"
@@ -174,11 +175,13 @@ export function Window(props: {
     if (cursor) renderer.setCursorPosition(cursor[0] + 1, cursor[1] + 1, true)
     else renderer.setCursorPosition(0, 0, false)
   })
-  // A click on a tool or a thought, without dragging a selection, folds or unfolds it.
+  // A click on a tool or a thought, without dragging a selection, folds or
+  // unfolds it; on the row under a tool H7 cut, it opens the pager.
   const click = (event: MouseEvent) => {
     if (event.button !== 0 || renderer.getSelection()?.getSelectedText()) return
-    const owner = current().owners[event.y - current().chatTop]
-    if (owner !== undefined) app.toggle(owner)
+    const row = event.y - current().chatTop
+    const owner = current().owners[row]
+    if (owner !== undefined) app.click(owner, seesAll(current().chat[row] ?? []))
   }
   return (
     <box
@@ -198,7 +201,7 @@ export function Window(props: {
         onMouseUp={click}
         // While text is selected the chat stays put, so the selection stays on its text.
         onMouseDown={() => app.scroll.release()}
-        onMouseDrag={() => app.scroll.hold()}
+        onMouseDrag={() => app.dragged()}
       />
       <Lines lines={current().overlay} palette={app.palette} />
       <Lines lines={current().bottom} palette={app.palette} />

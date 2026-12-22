@@ -1,0 +1,13 @@
+schema = 2
+name = "themes"
+version = "0.4.0"
+description = "The ember palette"
+authors = ["h7"]
+license = "MIT"
+repository = "https://github.com/hkfe/h7"
+default = true
+
+[h7]
+api = "^1.0"
+min = "0.3.0"
+

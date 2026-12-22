@@ -22,6 +22,7 @@ import {
   type SessionsListResult,
   type UiKeyResult,
   type UiLoadResult,
+  type ViewEventResult,
 } from "../protocol"
 import { serverProof } from "./address"
 import { declaration } from "./declare"
@@ -68,10 +69,14 @@ export interface Results {
   "ui.load": UiLoadResult
   "ui.key": UiKeyResult
   "server.stop": Record<string, never>
+  "server.update_ready": Record<string, never>
   "backends.list": BackendsListResult
   "debug.tap": Record<string, never>
   "debug.untap": { tapping: boolean }
   "debug.state": Record<string, unknown>
+  "view.event": ViewEventResult
+  "view.resync": Record<string, never>
+  "view.size": Record<string, never>
 }
 
 /** An `error` reply. */
@@ -136,8 +141,15 @@ export class Client {
   private sessionsHandlers: ((message: SessionsChangedMessage) => void)[] = []
   /** What was said of the sessions before anyone listened: the list comes right after hello. */
   private sessionsHeld: SessionsChangedMessage[] = []
+  private updateHandlers: ((version: string | undefined) => void)[] = []
   private closeHandlers: ((error?: Error) => void)[] = []
   private closed = false
+  /** Whether the connection has ended (closed here, or by the server). */
+  get isClosed(): boolean {
+    return this.closed
+  }
+  /** The version `h7 update` has ready while it waits for every thread to be idle (`update_ready`). */
+  updateReady: string | undefined
   serverVersion = ""
   /** The server process: a new one (a restart) has another. Empty from an older server. */
   /** The server's epoch, as `hello_ok` says: each new server has a higher one. */
@@ -146,6 +158,8 @@ export class Client {
   protocol = 0
   /** Protocol 7: the connection's number in the server's log. */
   conn: number | undefined
+  /** The capabilities the server granted, as `hello_ok` says: none from an older server. */
+  caps: string[] = []
   /** The server said it stops on purpose (`h7 stop`), not because it failed. */
   stopping = false
 
@@ -235,7 +249,7 @@ export class Client {
     }
   }
 
-  /** The protocol a server that refused the hello says it speaks: the lowest, "speaks protocol 6 to 7". */
+  /** The protocol a server that refused the hello says it speaks: the lowest, "speaks protocol 6 to 8". */
   private static spoken(error: unknown): number | undefined {
     if (!(error instanceof ServerError) || error.code !== "protocol_mismatch") return undefined
     const theirs = /speaks protocol (\d+)/.exec(error.message)
@@ -270,7 +284,7 @@ export class Client {
       version: CLIENT_VERSION,
       ...(nonce === undefined ? {} : { nonce }),
       ...declared,
-    })) as { protocol?: number; server_version: string; epoch: number; proof?: string; conn?: number }
+    })) as { protocol?: number; server_version: string; epoch: number; proof?: string; conn?: number; caps?: string[] }
     if (key !== undefined && nonce !== undefined && reply.proof !== serverProof(key, nonce)) {
       throw new Error(
         "the program listening on the H7 pipe is not your h7-server (it does not know your H7 home's server-key); " +
@@ -285,6 +299,7 @@ export class Client {
     this.serverEpoch = reply.epoch
     this.protocol = spoken
     this.conn = reply.conn
+    this.caps = Array.isArray(reply.caps) ? reply.caps : []
   }
 
   /** Sends a request; `attached` takes a session reply in wire order (see `Attached`). */
@@ -312,6 +327,12 @@ export class Client {
     const held = this.sessionsHeld
     this.sessionsHeld = []
     held.forEach((message) => handler(message))
+  }
+
+  /** `h7 update` waits to switch to a version (none: no longer); told at once of one that waits already. */
+  onUpdate(handler: (version: string | undefined) => void) {
+    this.updateHandlers.push(handler)
+    if (this.updateReady !== undefined) handler(this.updateReady)
   }
 
   onClose(handler: (error?: Error) => void) {
@@ -364,6 +385,9 @@ export class Client {
       case "server_stopping":
         this.stopping = true
         return
+      case "update_ready":
+        this.updateReady = message.version
+        return this.updateHandlers.forEach((handler) => handler(message.version))
       case "hello_ok":
         return this.settle(message.id, (p) => p.resolve(message))
       case "ok": {

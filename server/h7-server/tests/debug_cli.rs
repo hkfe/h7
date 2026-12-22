@@ -45,7 +45,7 @@ async fn state_names_the_server_and_its_clients() {
     let done = run(&server.home, &["state", "--json"]);
     assert!(done.status.success(), "{done:?}");
     let state: Value = serde_json::from_slice(&done.stdout).unwrap();
-    assert_eq!(state["server"]["protocol"], json!([6, 7]));
+    assert_eq!(state["server"]["protocol"], json!([6, 8]));
     let clients = state["clients"].as_array().unwrap();
     assert!(clients.iter().any(|c| c["name"] == "h7-qa"), "{state}");
     assert!(
@@ -138,4 +138,64 @@ async fn it_records_what_it_sees_and_views_the_recording() {
     assert_eq!(report["records"], 2, "{report}");
     assert_eq!(report["connections"], 1, "{report}");
     assert_eq!(report["lost"], 0, "{report}");
+}
+
+#[tokio::test]
+async fn a_lock_recording_names_each_hub_call_site() {
+    let (server, mut client) = up().await;
+    let out = server.temp.path().join("locks.jsonl");
+    let child = debug(&server.home)
+        .args(["--kind", "lock", "--count", "12", "--json", "--out"])
+        .arg(&out)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut child = Reaped(child);
+    let stderr = child.0.stderr.take().unwrap();
+    let (said, told) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let _ = BufReader::new(stderr).read_line(&mut line);
+        let _ = said.send(line);
+    });
+    let line = told.recv_timeout(Duration::from_secs(20)).unwrap();
+    assert!(line.contains("tapping"), "{line}");
+
+    // Clients come, say hello and list threads, until it has its holds.
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let mut n = 0u32;
+    while child.0.try_wait().unwrap().is_none() {
+        assert!(std::time::Instant::now() < deadline, "too few lock holds");
+        let mut other = Client::connect(&server.endpoint).await;
+        other
+            .hello_v7(json!({"kind":"tui","name":"h7-tui","version":"0.3.0",
+                             "caps":[],"instance":format!("{n:016x}")}))
+            .await
+            .unwrap();
+        client
+            .request(json!({"type":"sessions.list"}))
+            .await
+            .unwrap();
+        n += 1;
+    }
+    assert!(child.0.wait().unwrap().success());
+
+    let stats = run(&server.home, &["stats", out.to_str().unwrap(), "--json"]);
+    assert!(stats.status.success(), "{stats:?}");
+    let report: Value = serde_json::from_slice(&stats.stdout).unwrap();
+    let locks = report["locks"].as_object().unwrap();
+    // Each `Hub::state` caller is its own site, not the helper's one line.
+    let sites: std::collections::BTreeSet<&str> = locks
+        .values()
+        .filter(|l| l["lock"] == "hub.state")
+        .map(|l| l["site"].as_str().unwrap())
+        .collect();
+    assert!(sites.len() >= 2, "{report}");
+    assert!(sites.iter().all(|s| s.contains("src/")), "{report}");
+    for held in locks.values() {
+        assert!(held["count"].as_u64().unwrap() > 0, "{held}");
+        assert!(held["hold_total_ns"].is_u64(), "{held}");
+        assert!(held["wait_max_ns"].is_u64(), "{held}");
+    }
 }

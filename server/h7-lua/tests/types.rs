@@ -101,7 +101,12 @@ fn h7_and_context_names_match_both_ways() {
     // A core supplies the chat functions. Opening a session starts no process.
     let home = tempfile::tempdir().unwrap();
     fs::write(home.path().join("config.toml"), "claude = 'fake-claude'\n").unwrap();
-    let core = Core::new(home.path().into(), home.path().join("claude")).unwrap();
+    let core = Core::new(
+        home.path().into(),
+        home.path().join("claude"),
+        std::sync::Arc::new(h7_claude::ClaudeOnly),
+    )
+    .unwrap();
     let session = core.open(Open::New(home.path().into())).unwrap();
     let probe = r#"
 local function report(ctx, prefix, t)

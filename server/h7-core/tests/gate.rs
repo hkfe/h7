@@ -14,6 +14,7 @@ use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use h7_claude::ClaudeOnly;
 use h7_core::gate::{GATE_DEADLINE, GateRequest, Narrow, OfferChoice, Policy, Verdicts};
 use h7_core::{Approval, Core, Event, Open, Session};
 use serde_json::Value;
@@ -40,7 +41,7 @@ impl World {
         fs::create_dir_all(&h7).unwrap();
         let config = format!("claude = '{}'\n", fake_claude().display());
         fs::write(h7.join("config.toml"), config).unwrap();
-        let core = Core::new(h7, temp.path().join("claude")).unwrap();
+        let core = Core::new(h7, temp.path().join("claude"), Arc::new(ClaudeOnly)).unwrap();
         World { temp, core }
     }
 

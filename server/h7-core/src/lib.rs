@@ -2,6 +2,7 @@
 //! they never run `claude` or read Claude's files themselves.
 
 pub mod agents;
+pub mod atomic;
 #[cfg(test)]
 mod backend_tests;
 pub mod backends;
@@ -9,6 +10,7 @@ pub mod config;
 pub mod gate;
 mod home;
 pub mod plugins_lock;
+pub mod resume;
 pub mod rules;
 pub mod run;
 mod session;
@@ -16,15 +18,13 @@ pub mod testkit;
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 pub use agents::{Agent, AgentState, Change, Todo};
-pub use h7_claude::complete;
-pub use h7_claude::help_has as claude_help_has;
-pub use h7_claude::json::lenient as lenient_json;
-pub use h7_claude::set_line_tap as set_claude_tap;
-pub use h7_claude::set_log as set_claude_log;
-pub use h7_claude::{Approval, Completion, Event, Image, Question, QuestionOption};
-pub use h7_claude::{ClaudeLine, Direction as ClaudeDirection};
+pub use h7_backend::McpServer;
+pub use h7_backend::{
+    Approval, BackendFactory, Completion, Event, Image, Limits, Question, QuestionOption,
+};
 pub use h7_history::scan as history_scan;
 pub use h7_history::usage as history_usage;
 pub use h7_history::{
@@ -59,29 +59,44 @@ pub struct Core {
     h7_home: PathBuf,
     claude_dir: PathBuf,
     config: Config,
+    backends: Arc<dyn BackendFactory>,
+    /// The last `[backends.claude]` warning given, so each is given once.
+    warned: std::sync::Mutex<Option<String>>,
 }
 
 impl Core {
-    /// A core with H7's folder and Claude's folder given.
-    pub fn new(h7_home: PathBuf, claude_dir: PathBuf) -> io::Result<Core> {
+    /// A core with H7's folder and Claude's folder given. `backends` builds
+    /// the drivers its sessions run on: h7-core knows none of them.
+    pub fn new(
+        h7_home: PathBuf,
+        claude_dir: PathBuf,
+        backends: Arc<dyn BackendFactory>,
+    ) -> io::Result<Core> {
         let config = Config::load(&h7_home)?;
         Ok(Core {
             h7_home,
             claude_dir,
             config,
+            backends,
+            warned: std::sync::Mutex::default(),
         })
     }
 
     /// H7's folder from `$H7_HOME` (default `~/.h7`), Claude's from
     /// `$CLAUDE_CONFIG_DIR` (default `~/.claude`).
-    pub fn from_env() -> io::Result<Core> {
-        Core::with_home(env_dir("H7_HOME", ".h7"))
+    pub fn from_env(backends: Arc<dyn BackendFactory>) -> io::Result<Core> {
+        Core::with_home(env_dir("H7_HOME", ".h7"), backends)
     }
 
     /// A core with H7's folder given and Claude's from `$CLAUDE_CONFIG_DIR`
     /// (default `~/.claude`).
-    pub fn with_home(h7_home: PathBuf) -> io::Result<Core> {
-        Core::new(h7_home, env_dir("CLAUDE_CONFIG_DIR", ".claude"))
+    pub fn with_home(h7_home: PathBuf, backends: Arc<dyn BackendFactory>) -> io::Result<Core> {
+        Core::new(h7_home, env_dir("CLAUDE_CONFIG_DIR", ".claude"), backends)
+    }
+
+    /// What builds the drivers.
+    pub fn backends(&self) -> &Arc<dyn BackendFactory> {
+        &self.backends
     }
 
     pub fn h7_home(&self) -> &Path {
@@ -143,9 +158,23 @@ impl Core {
         home::trust(&self.h7_home, dir)
     }
 
-    /// The `claude` executable.
+    /// The `claude` executable: `[backends.claude].program`, read now,
+    /// else the top-level `claude`, else the one on the PATH. Why
+    /// `[backends.claude]` cannot be used is warned once until it changes.
     pub fn claude_program(&self) -> PathBuf {
-        self.config.claude.clone().unwrap_or_else(default_claude)
+        let mut why = None;
+        let program = backends_claude(&self.h7_home, |w| why = Some(w.to_string()));
+        let mut warned = (self.warned.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(why) = &why
+            && warned.as_ref() != Some(why)
+        {
+            self.backends.warn(why);
+        }
+        *warned = why;
+        drop(warned);
+        program
+            .or_else(|| self.config.claude.clone())
+            .unwrap_or_else(default_claude)
     }
 
     /// Chats, pinned first, then this folder's, newest first. A name given
@@ -203,13 +232,18 @@ impl Core {
 
     /// Opens a session. Nothing runs until its first message.
     pub fn open(&self, open: Open) -> io::Result<Session> {
-        let program = self.config.claude.clone().unwrap_or_else(default_claude);
+        self.open_on(open, self.claude_program())
+    }
+
+    /// [`Core::open`], running `claude` program `program`.
+    fn open_on(&self, open: Open, program: PathBuf) -> io::Result<Session> {
+        let backend = self.backends.default_backend(program);
         let model = self.config.model.clone();
         let mode = self.config.permission_mode.clone();
         match open {
             // Its chat is stored too once Claude writes it: read again if
             // it sleeps.
-            Open::New(dir) => Ok(Session::new(program, dir, None, model, mode, Vec::new(), 0)
+            Open::New(dir) => Ok(Session::on(backend, dir, None, model, mode, Vec::new(), 0)
                 .with_effort(self.config.effort.clone())
                 .with_store(self.claude_dir.clone())
                 .with_trust(self.h7_home.clone(), self.claude_dir.clone())),
@@ -228,8 +262,8 @@ impl Core {
                         return Err(io::Error::new(io::ErrorKind::NotFound, why));
                     }
                 };
-                Ok(Session::new(
-                    program,
+                Ok(Session::on(
+                    backend,
                     cwd,
                     Some(id),
                     model,
@@ -247,9 +281,10 @@ impl Core {
     /// A new thread that forks stored chat `chat_id`, ending at message
     /// `at` if given: its transcript is the chat's, and its first `claude`
     /// starts a new chat from it (`--fork-session`), leaving the chat as it
-    /// was. Plan mode is kept; approvals turned off are not.
-    pub fn fork(&self, chat_id: &str, at: Option<String>) -> io::Result<Session> {
-        let session = self.open(Open::Chat(chat_id.into()))?;
+    /// was. Plan mode is kept; approvals turned off are not. It runs
+    /// `program`, the [`Core::claude_program`] its caller checked.
+    pub fn fork(&self, chat_id: &str, at: Option<String>, program: PathBuf) -> io::Result<Session> {
+        let session = self.open_on(Open::Chat(chat_id.into()), program)?;
         if session.status().mode == "bypassPermissions" {
             session.set_mode("default")?;
         }
@@ -271,9 +306,8 @@ impl Core {
     /// transcript is read, and its `claude` started with `--resume`, only
     /// once something needs them (see [`Session::transition`]).
     pub fn dormant(&self, chat_id: &str, cwd: PathBuf) -> Session {
-        let program = self.config.claude.clone().unwrap_or_else(default_claude);
-        let session = Session::new(
-            program,
+        let session = Session::on(
+            self.backends.default_backend(self.claude_program()),
             cwd,
             Some(chat_id.into()),
             self.config.model.clone(),
@@ -381,6 +415,46 @@ impl Core {
         home::load_extras(&self.h7_home)
     }
 
+    /// From now on, a change to chats.json that finds the disk full is
+    /// kept in memory, read from there, and written by
+    /// [`Core::write_unwritten_chats`]: for the server, which lives on.
+    pub fn keep_unwritten_chats(&self) {
+        home::keep_unwritten_extras();
+    }
+
+    /// Writes the chats.json kept in memory for lack of room, if any; an
+    /// error while it still cannot be.
+    pub fn write_unwritten_chats(&self) -> io::Result<()> {
+        home::write_unwritten_extras(&self.h7_home)
+    }
+
+    /// [`Core::write_unwritten_chats`] at the server's stop: a write of
+    /// chats.json still at work is waited for first (a bounded time), as
+    /// it may yet keep a change; an error if it is still at work then.
+    pub fn write_unwritten_chats_last(&self) -> io::Result<()> {
+        home::write_unwritten_extras_last(&self.h7_home)
+    }
+
+    /// The change to chats.json kept in memory for lack of room (what was
+    /// shown), if it was dropped since the last call, the file having
+    /// changed on disk meanwhile (that change wins).
+    pub fn take_dropped_chats(&self) -> Option<home::AllExtras> {
+        home::take_dropped_extras(&self.h7_home)
+    }
+
+    /// From now on, a settings edit that finds the disk full is kept in
+    /// memory, read from there, and written by
+    /// [`Core::write_unwritten_config`]: for the server, which lives on.
+    pub fn keep_unwritten_config(&self) {
+        config::keep_unwritten();
+    }
+
+    /// Writes the settings edit kept in memory for lack of room, if any
+    /// (see [`config::write_unwritten`]).
+    pub fn write_unwritten_config(&self) -> Result<(), config::ConfigError> {
+        config::write_unwritten(&self.h7_home)
+    }
+
     fn update_extras(&self, id: &str, change: impl FnOnce(&mut ChatExtras)) -> io::Result<()> {
         home::update_extras(&self.h7_home, id, change)
     }
@@ -404,6 +478,24 @@ fn named(mut chat: ChatSummary, extras: &home::AllExtras) -> (ChatSummary, ChatE
         chat.title = name.clone();
     }
     (chat, extra)
+}
+
+/// `[backends.claude].program` in H7 home `home`, read now. While
+/// `config.toml` does not parse, the one of the last time it did: a typo
+/// must not switch sessions to another `claude`. A table H7 cannot use
+/// names none, and `warn` is told why.
+fn backends_claude(home: &Path, warn: impl FnOnce(&str)) -> Option<PathBuf> {
+    backends::claude_program(home::setting(home, "backends").as_ref()).unwrap_or_else(|why| {
+        warn(&format!("config.toml [backends]: {why}"));
+        None
+    })
+}
+
+/// The `claude` H7 home `home` names, as [`Core::claude_program`] picks
+/// it with the top-level `claude` read now: `[backends.claude].program`,
+/// else `claude`. `None` when it names none (the one on the PATH runs).
+pub fn configured_claude(home: &Path) -> Option<PathBuf> {
+    backends_claude(home, |_| {}).or_else(|| Config::load(home).ok().and_then(|c| c.claude))
 }
 
 /// The `claude` to run when config.toml names none: `claude` on the PATH.
@@ -491,6 +583,7 @@ fn entry_event(entry: Entry) -> Event {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use h7_backend::Backend;
 
     #[test]
     fn an_npm_install_of_claude_is_found_as_claude_cmd_on_windows() {
@@ -508,5 +601,119 @@ mod tests {
         let path = std::env::join_paths([&npm, &other]).ok();
         assert_eq!(claude_on_path(true, path), PathBuf::from("claude"));
         assert_eq!(claude_on_path(true, None), PathBuf::from("claude"));
+    }
+
+    /// Records the `claude` each session is given, and each warning.
+    #[derive(Default)]
+    struct Recording(
+        std::sync::Mutex<Vec<PathBuf>>,
+        std::sync::Mutex<Vec<String>>,
+    );
+
+    impl BackendFactory for Recording {
+        fn default_backend(&self, program: PathBuf) -> Arc<dyn Backend> {
+            self.0.lock().unwrap().push(program);
+            Arc::new(h7_backend::fake::FakeBackend::new("claude"))
+        }
+
+        fn built_in(&self) -> &[&str] {
+            &[]
+        }
+
+        fn backend(&self, _: &str, _: Option<PathBuf>) -> Option<Arc<dyn Backend>> {
+            None
+        }
+
+        fn acp(
+            &self,
+            _: &str,
+            _: &str,
+            _: &[String],
+            _: &[(String, String)],
+        ) -> Option<Arc<dyn Backend>> {
+            None
+        }
+
+        fn warn(&self, message: &str) {
+            self.1.lock().unwrap().push(message.into());
+        }
+    }
+
+    #[test]
+    fn sessions_run_the_claude_of_backends_claude() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("h7");
+        std::fs::create_dir_all(&home).unwrap();
+        let config = "claude = \"/top/claude\"\n[backends.claude]\nprogram = \"/opt/claude\"\n";
+        std::fs::write(home.join("config.toml"), config).unwrap();
+        let factory = Arc::new(Recording::default());
+        let core = Core::new(home.clone(), dir.path().join("claude"), factory.clone()).unwrap();
+        drop(core.open(Open::New(dir.path().to_path_buf())).unwrap());
+        drop(core.dormant("chat", dir.path().to_path_buf()));
+        let opt = PathBuf::from("/opt/claude");
+        assert_eq!(*factory.0.lock().unwrap(), [opt.clone(), opt.clone()]);
+        assert_eq!(configured_claude(&home), Some(opt.clone()));
+        // A config.toml that does not parse keeps the last program.
+        std::fs::write(home.join("config.toml"), "[backends.claude\n").unwrap();
+        assert_eq!(core.claude_program(), opt);
+        // Without it, the top-level `claude`.
+        std::fs::write(home.join("config.toml"), "claude = \"/top/claude\"\n").unwrap();
+        assert_eq!(core.claude_program(), PathBuf::from("/top/claude"));
+        assert_eq!(configured_claude(&home), Some(PathBuf::from("/top/claude")));
+        assert!(factory.1.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_backends_claude_h7_cannot_use_is_logged_when_a_session_opens() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("h7");
+        std::fs::create_dir_all(&home).unwrap();
+        let config = "claude = \"/top/claude\"\n[backends.claude]\nprogram = \" \"\n";
+        std::fs::write(home.join("config.toml"), config).unwrap();
+        let factory = Arc::new(Recording::default());
+        let core = Core::new(home.clone(), dir.path().join("claude"), factory.clone()).unwrap();
+        // No backends.list first: opening a session is enough.
+        drop(core.open(Open::New(dir.path().to_path_buf())).unwrap());
+        assert_eq!(*factory.0.lock().unwrap(), [PathBuf::from("/top/claude")]);
+        // Each open, dormant open and fork asks again: told once.
+        drop(core.dormant("chat", dir.path().to_path_buf()));
+        core.claude_program();
+        let warnings = factory.1.lock().unwrap().clone();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("program is empty"), "{warnings:?}");
+        // Told again once it changes.
+        let config = "[backends.claude]\nprogram = \"/opt/claude\"\nkind = \"acp\"\n";
+        std::fs::write(home.join("config.toml"), config).unwrap();
+        core.claude_program();
+        core.claude_program();
+        let warnings = factory.1.lock().unwrap().clone();
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert!(warnings[1].contains("built in"), "{warnings:?}");
+    }
+
+    #[test]
+    fn a_fork_runs_the_claude_it_was_given_not_one_read_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("h7");
+        let claude_dir = dir.path().join("claude");
+        let cwd = dir.path().join("work");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let key: String = (cwd.to_string_lossy().chars())
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        let project = claude_dir.join("projects").join(key);
+        std::fs::create_dir_all(&project).unwrap();
+        let user = serde_json::json!({"type": "user", "cwd": cwd, "sessionId": "chat-1",
+            "message": {"role": "user", "content": "hi"}});
+        std::fs::write(project.join("chat-1.jsonl"), format!("{user}\n")).unwrap();
+        // Saved after the caller checked its claude.
+        let config = "[backends.claude]\nprogram = \"/saved/since\"\n";
+        std::fs::write(home.join("config.toml"), config).unwrap();
+        let factory = Arc::new(Recording::default());
+        let core = Core::new(home, claude_dir, factory.clone()).unwrap();
+        let checked = PathBuf::from("/checked/claude");
+        drop(core.fork("chat-1", None, checked.clone()).unwrap());
+        assert_eq!(*factory.0.lock().unwrap(), [checked]);
     }
 }

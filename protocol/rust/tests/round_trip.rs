@@ -64,6 +64,7 @@ fn client_messages() {
                 instance: "7f3a9c1e7f3a9c1e".into(),
                 pid: None,
                 label: None,
+                view: None,
             })),
         },
         json!({"type":"hello","id":1,"protocol":7,"client":"h7-tui","version":"0.3.0","min_protocol":6,
@@ -85,6 +86,7 @@ fn client_messages() {
             session_id: None,
             chat_id: None,
             cwd: "/w".into(),
+            full: false,
         },
         json!({"type":"session.open","id":3,"cwd":"/w"}),
     );
@@ -94,6 +96,7 @@ fn client_messages() {
             session_id: None,
             chat_id: Some("c1".into()),
             cwd: "/w".into(),
+            full: false,
         },
         json!({"type":"session.open","id":3,"chat_id":"c1","cwd":"/w"}),
     );
@@ -103,8 +106,19 @@ fn client_messages() {
             session_id: Some("s2-1".into()),
             chat_id: Some("c1".into()),
             cwd: "/w".into(),
+            full: false,
         },
         json!({"type":"session.open","id":4,"session_id":"s2-1","chat_id":"c1","cwd":"/w"}),
+    );
+    check(
+        C::SessionOpen {
+            id: 5,
+            session_id: Some("s2-1".into()),
+            chat_id: None,
+            cwd: "/w".into(),
+            full: true,
+        },
+        json!({"type":"session.open","id":5,"session_id":"s2-1","cwd":"/w","full":true}),
     );
     // Gone in protocol 5: one `session.open` moves the window.
     assert!(
@@ -272,6 +286,17 @@ fn client_messages() {
     );
     check(
         C::DebugTap {
+            id: 36,
+            filter: Some(debug::TapFilter {
+                kinds: vec![debug::TapKind::Lock, debug::TapKind::Plugin],
+                ..debug::TapFilter::default()
+            }),
+        },
+        json!({"type":"debug.tap","id":36,"filter":{"kinds":["lock","plugin"],"conns":[],
+               "client_kinds":[],"sessions":[],"types":[],"include_self":false}}),
+    );
+    check(
+        C::DebugTap {
             id: 33,
             filter: None,
         },
@@ -351,6 +376,13 @@ fn client_messages() {
         C::ServerStop { id: 16 },
         json!({"type":"server.stop","id":16}),
     );
+    check(
+        C::ServerUpdateReady {
+            id: 17,
+            version: "0.5.1".into(),
+        },
+        json!({"type":"server.update_ready","id":17,"version":"0.5.1"}),
+    );
 }
 
 #[test]
@@ -413,6 +445,17 @@ fn server_messages() {
         json!({"max_line":16,"backlog":4,"max_backlog":64,"in_flight":64,"in_flight_bytes":32}),
     );
     check(S::ServerStopping {}, json!({"type":"server_stopping"}));
+    check(
+        S::UpdateReady {
+            version: Some("0.5.1".into()),
+        },
+        json!({"type":"update_ready","version":"0.5.1"}),
+    );
+    // No version: the update no longer waits.
+    check(
+        S::UpdateReady { version: None },
+        json!({"type":"update_ready"}),
+    );
     check(
         S::Ok {
             id: 7,
@@ -549,6 +592,26 @@ fn server_messages() {
         },
         json!({"type":"tap","record":{"ts_us":7,"kind":"wire_out","conn":2,"client_kind":"qa",
                "bytes":40,"sensitive":true,"body":{"type":"ok","id":1,"result":{}}}}),
+    );
+    check(
+        S::Tap {
+            record: debug::TapRecord {
+                ts_us: 8,
+                kind: debug::TapKind::Lock,
+                conn: None,
+                client_kind: None,
+                session: None,
+                bytes: None,
+                sensitive: false,
+                body: json!({"type":"lock.held","lock":"hub.state",
+                             "site":"server/h7-server/src/hub.rs:1363",
+                             "wait_ns":1200,"hold_ns":45000}),
+            },
+        },
+        json!({"type":"tap","record":{"ts_us":8,"kind":"lock","sensitive":false,
+               "body":{"type":"lock.held","lock":"hub.state",
+                       "site":"server/h7-server/src/hub.rs:1363",
+                       "wait_ns":1200,"hold_ns":45000}}}),
     );
 }
 
@@ -1182,10 +1245,25 @@ fn shapes_and_results() {
                 source: Source::Script,
                 detail: Some("hello.luau".into()),
                 runs: true,
+                sends: None,
             }],
         },
         json!({"commands":[{"name":"hello","description":"d","source":"script",
                "detail":"hello.luau","runs":true}]}),
+    );
+    check(
+        CommandsListResult {
+            commands: vec![Command {
+                name: "claude:usage".into(),
+                description: "d".into(),
+                source: Source::Claude,
+                detail: None,
+                runs: true,
+                sends: Some("usage".into()),
+            }],
+        },
+        json!({"commands":[{"name":"claude:usage","description":"d","source":"claude",
+               "runs":true,"sends":"usage"}]}),
     );
     for (source, name) in [
         (Source::H7, "h7"),
@@ -1216,4 +1294,293 @@ fn unknown_fields_are_ignored_and_a_missing_reply_value_is_null() {
         }
     );
     assert_eq!(message.id(), 1);
+}
+
+#[test]
+fn view_messages() {
+    use h7_protocol::view::{EventKind, Node, Op, Surface};
+    let tree = Node::new("Row").child(
+        Node::new("Text")
+            .key("branch")
+            .prop("text", json!("main"))
+            .prop("color", json!("accent")),
+    );
+    let wire = json!({"t":"Row","p":{},"c":[{"t":"Text","k":"branch","p":{"color":"accent","text":"main"}}]});
+    check(tree.clone(), wire.clone());
+    // `p` and `c` may be left out.
+    let bare: Node = serde_json::from_value(json!({"t":"Spacer"})).unwrap();
+    assert_eq!(bare, Node::new("Spacer"));
+
+    check(
+        ServerMessage::ViewMount {
+            view: "git/branch#w3".into(),
+            window: 3,
+            surface: Surface::Segment {
+                bar: "top".into(),
+                order: 100,
+            },
+            rev: 1,
+            tree: tree.clone(),
+        },
+        json!({"type":"view.mount","view":"git/branch#w3","window":3,
+               "surface":{"kind":"segment","bar":"top","order":100},"rev":1,"tree":wire}),
+    );
+    let node = Node::new("Badge").prop("text", json!("3"));
+    check(
+        ServerMessage::ViewPatch {
+            view: "git/branch#w3".into(),
+            rev: 2,
+            ops: vec![
+                Op::Set {
+                    path: vec![0, 2],
+                    props: [("text".to_string(), json!("main ●3"))].into(),
+                },
+                Op::Insert {
+                    path: vec![1],
+                    index: 4,
+                    node: node.clone(),
+                },
+                Op::Remove { path: vec![1, 4] },
+                Op::Move {
+                    path: vec![1],
+                    from: 2,
+                    to: 0,
+                },
+                Op::Replace {
+                    path: vec![0],
+                    node: node.clone(),
+                },
+            ],
+            surface: None,
+        },
+        json!({"type":"view.patch","view":"git/branch#w3","rev":2,"ops":[
+            {"op":"set","path":[0,2],"props":{"text":"main ●3"}},
+            {"op":"insert","path":[1],"index":4,"node":{"t":"Badge","p":{"text":"3"}}},
+            {"op":"remove","path":[1,4]},
+            {"op":"move","path":[1],"from":2,"to":0},
+            {"op":"replace","path":[0],"node":{"t":"Badge","p":{"text":"3"}}}]}),
+    );
+    // A new surface alone: a float's title changed, no node moved.
+    check(
+        ServerMessage::ViewPatch {
+            view: "git/log#w3".into(),
+            rev: 3,
+            ops: vec![],
+            surface: Some(Surface::Screen {
+                title: Some("Log (2)".into()),
+            }),
+        },
+        json!({"type":"view.patch","view":"git/log#w3","rev":3,"ops":[],
+               "surface":{"kind":"screen","title":"Log (2)"}}),
+    );
+    check(
+        ServerMessage::ViewUnmount {
+            view: "git/branch#w3".into(),
+        },
+        json!({"type":"view.unmount","view":"git/branch#w3"}),
+    );
+    for (surface, wire) in [
+        (
+            Surface::Decoration {
+                session_id: "s1".into(),
+                row: "e12".into(),
+                place: "below".into(),
+            },
+            json!({"kind":"decoration","session_id":"s1","row":"e12","place":"below"}),
+        ),
+        (
+            Surface::Row {
+                session_id: "s1".into(),
+                after: Some("e12".into()),
+            },
+            json!({"kind":"row","session_id":"s1","after":"e12"}),
+        ),
+        (
+            Surface::Split {
+                side: "right".into(),
+                size: Some(40.0),
+                min_columns: None,
+                title: None,
+            },
+            json!({"kind":"split","side":"right","size":40.0}),
+        ),
+        // A fraction of the window, and a float below 100 columns.
+        (
+            Surface::Split {
+                side: "bottom".into(),
+                size: Some(0.3),
+                min_columns: Some(100),
+                title: Some("Log".into()),
+            },
+            json!({"kind":"split","side":"bottom","size":0.3,"min_columns":100,"title":"Log"}),
+        ),
+        (
+            Surface::Float {
+                anchor: None,
+                width: None,
+                height: None,
+                title: Some("Agents".into()),
+                right: None,
+                footer: None,
+                focus: true,
+            },
+            json!({"kind":"float","title":"Agents","focus":true}),
+        ),
+        (
+            Surface::Float {
+                anchor: Some("bottom-right".into()),
+                width: Some(60),
+                height: Some(12),
+                title: Some("Agents".into()),
+                right: Some("3 running".into()),
+                footer: Some("esc closes".into()),
+                focus: false,
+            },
+            json!({"kind":"float","anchor":"bottom-right","width":60,"height":12,
+                   "title":"Agents","right":"3 running","footer":"esc closes","focus":false}),
+        ),
+        (Surface::Screen { title: None }, json!({"kind":"screen"})),
+    ] {
+        check(surface, wire);
+    }
+    // A surface kind from a newer server is read, not refused.
+    let newer: Surface = serde_json::from_value(json!({"kind":"hologram","depth":3})).unwrap();
+    assert_eq!(newer, Surface::Other);
+
+    check(
+        ClientMessage::ViewEvent {
+            id: 4,
+            view: "git/branch#w3".into(),
+            node: vec![1, 2],
+            event: EventKind::Select,
+            value: Some(json!(2)),
+            rev: 7,
+        },
+        json!({"type":"view.event","id":4,"view":"git/branch#w3","node":[1,2],
+               "event":"select","value":2,"rev":7}),
+    );
+    check(
+        ClientMessage::ViewEvent {
+            id: 5,
+            view: "v".into(),
+            node: vec![],
+            event: EventKind::Activate,
+            value: None,
+            rev: 1,
+        },
+        json!({"type":"view.event","id":5,"view":"v","node":[],"event":"activate","rev":1}),
+    );
+    // `value: null` and no `value` are the same: no value (a `change`
+    // without one clears the field), written without one.
+    let cleared = |value: Option<Value>| {
+        let mut event = json!({"type":"view.event","id":9,"view":"v","node":[0],
+                               "event":"change","rev":2});
+        if let Some(value) = value {
+            event["value"] = value;
+        }
+        serde_json::from_value::<ClientMessage>(event).unwrap()
+    };
+    assert_eq!(cleared(Some(Value::Null)), cleared(None));
+    let ClientMessage::ViewEvent { value, .. } = cleared(Some(Value::Null)) else {
+        unreachable!()
+    };
+    assert_eq!(value, None);
+    assert!(
+        serde_json::to_value(cleared(Some(Value::Null)))
+            .unwrap()
+            .get("value")
+            .is_none()
+    );
+    for (kind, name) in [
+        (EventKind::Activate, "activate"),
+        (EventKind::Select, "select"),
+        (EventKind::Toggle, "toggle"),
+        (EventKind::Submit, "submit"),
+        (EventKind::Change, "change"),
+        (EventKind::Key, "key"),
+    ] {
+        check(kind, json!(name));
+    }
+    check(
+        ClientMessage::ViewResync {
+            id: 6,
+            view: "v".into(),
+        },
+        json!({"type":"view.resync","id":6,"view":"v"}),
+    );
+    assert_eq!(
+        serde_json::from_value::<ClientMessage>(json!({"type":"view.resync","id":6,"view":"v"}))
+            .unwrap()
+            .id(),
+        6
+    );
+    // A key path is not a node: keys are free text, so `a/b` or `2` would
+    // read as another node.
+    assert!(
+        serde_json::from_value::<ClientMessage>(json!({"type":"view.event","id":7,"view":"v",
+            "node":"a/b","event":"activate","rev":1}))
+        .is_err()
+    );
+    let size = ClientMessage::ViewSize {
+        id: 8,
+        window: 3,
+        columns: 120,
+        rows: 40,
+    };
+    assert_eq!(size.id(), 8);
+    check(
+        size,
+        json!({"type":"view.size","id":8,"window":3,"columns":120,"rows":40}),
+    );
+}
+
+#[test]
+fn view_caps() {
+    use h7_protocol::view::{Color, ViewCaps};
+    let caps = ViewCaps {
+        components: vec!["Text".into(), "Row".into(), "Diff".into()],
+        surfaces: vec!["segment".into(), "float".into()],
+        anim: true,
+        color: Color::Truecolor,
+        min_columns: Some(50),
+    };
+    check(
+        caps.clone(),
+        json!({"components":["Text","Row","Diff"],"surfaces":["segment","float"],
+               "anim":true,"color":"truecolor","min_columns":50}),
+    );
+    for (color, name) in [
+        (Color::None, "none"),
+        (Color::Ansi16, "16"),
+        (Color::Ansi256, "256"),
+        (Color::Truecolor, "truecolor"),
+        (Color::Other, "other"),
+    ] {
+        check(color, json!(name));
+    }
+    // The declaration carries them; one without `view` still parses.
+    let declared: ClientDeclaration = serde_json::from_value(json!({
+        "kind":"tui","name":"h7-tui","version":"0.5.0","caps":["view"],"instance":"7f3a9c1e7f3a9c1e",
+        "view":{"components":["Text"],"surfaces":["segment"],"anim":false,"color":"256"}}))
+    .unwrap();
+    assert_eq!(declared.view.unwrap().components, ["Text"]);
+    let older: ClientDeclaration = serde_json::from_value(json!({
+        "kind":"tui","name":"h7-tui","version":"0.4.0","instance":"7f3a9c1e7f3a9c1e"}))
+    .unwrap();
+    assert_eq!(older.view, None);
+    // `view` is an object: a list (which serde reads as a struct's fields)
+    // or a string is not one; `null` is no view.
+    let with_view = |view: Value| {
+        serde_json::from_value::<ClientDeclaration>(json!({
+            "kind":"tui","name":"h7-tui","version":"0.5.0","instance":"7f3a9c1e7f3a9c1e",
+            "view":view}))
+    };
+    for view in [json!([]), json!([["Text"]]), json!("Text")] {
+        assert!(with_view(view.clone()).is_err(), "{view}");
+    }
+    assert_eq!(with_view(Value::Null).unwrap().view, None);
+    assert_eq!(
+        with_view(json!({})).unwrap().view,
+        Some(ViewCaps::default())
+    );
 }

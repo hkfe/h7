@@ -44,6 +44,7 @@ const sameStyle = (a?: Style, b?: Style): boolean =>
     !!a?.underline === !!b?.underline &&
     !!a?.strike === !!b?.strike &&
     a?.link === b?.link &&
+    a?.action === b?.action &&
     a?.anim === b?.anim)
 
 /** Cells back to spans, neighbours of one style joined. */

@@ -3,19 +3,19 @@
 
 import { expect, test } from "bun:test"
 
-import { MockServer } from "../mock/server"
+import { MockServer, type Script } from "../mock/server"
 import { Client } from "../src/connection/client"
 import { Link } from "../src/connection/link"
-import { App } from "../src/state/app"
+import { App, GUARD_MS } from "../src/state/app"
 import { statusLine } from "../src/ui/chrome"
 import { plain } from "../src/view/text"
 import { demo, freshAddress, hasReply, hasText, press, type, waitFor } from "./helpers"
 
-async function linked(options: { windowMs?: number } = {}) {
+async function linked(options: { windowMs?: number } = {}, script: Script = demo) {
   // A restarted server listens on a new pipe: Windows may hold the old
   // name a moment. The window finds it there, as it would the old one.
   let address = freshAddress()
-  let server = new MockServer(demo)
+  let server = new MockServer(script)
   await server.listen(address)
   const connect = () => Client.connect(address)
   const link = new Link(await connect(), { connect, ...options })
@@ -36,10 +36,10 @@ async function linked(options: { windowMs?: number } = {}) {
     gone: () => gone,
     server: () => server,
     advance: (ms: number) => (now += ms),
-    /** A new server on the same address, with nothing of the old one's sessions. */
-    restart: async () => {
+    /** A new server on the same address, with nothing of the old one's sessions; `caps`: what it grants. */
+    restart: async (options: { caps?: string[] } = {}) => {
       await server.close()
-      server = new MockServer(demo)
+      server = new MockServer(script, options)
       const next = freshAddress()
       await server.listen(next)
       address = next
@@ -427,6 +427,7 @@ test("a rejoin whose transcript does not show a message on its way gives it back
     await waitFor(() => !w.app.reconnecting, "the reconnect")
     expect(w.app.session!.session_id).toBe(id)
     await waitFor(() => w.app.composer.text() === "hello there", "the message back in the input")
+    w.advance(GUARD_MS)
     press(w.app, "enter")
     await waitFor(() => sends().length === 2, "the send again")
     expect(sends()[1]!.send_id).toBe(sends()[0]!.send_id)
@@ -460,6 +461,65 @@ test("a message queued on a thread still busy after a drop stays sent", async ()
     press(w.app, "escape")
     await waitFor(() => count(w.app, "user") === 2 && !w.app.session!.busy, "the queued turn")
     expect(w.app.composer.isEmpty()).toBe(true)
+  } finally {
+    await w.close()
+  }
+})
+
+test("tool output is joined mid-line through the link only while the server grants output.delta", async () => {
+  const w = await linked()
+  try {
+    await w.app.open()
+    expect(w.link.caps).toContain("output.delta")
+    const id = w.app.session!.session_id
+    const live = (tool: string) => {
+      const item = w.app.transcript.items.find((i) => i.kind === "tool" && i.tool.id === tool)
+      return item?.kind === "tool" ? item.tool.live : undefined
+    }
+    w.server().play(id, { kind: "tool_call", id: "t1", name: "Bash", input: { command: "make" } })
+    for (const text of ["working", " 50%"]) w.server().play(id, { kind: "tool_output", id: "t1", text })
+    await waitFor(() => live("t1")?.length === 1 && live("t1")![0] === "working 50%", "the joined line")
+
+    // An older server after a reconnect grants none: each event is whole lines.
+    await w.restart({ caps: [] })
+    await waitFor(() => w.lost() === 1, "the drop")
+    await waitFor(() => !w.app.reconnecting, "the reconnect")
+    expect(w.link.caps).toEqual([])
+    const again = w.app.session!.session_id
+    w.server().play(again, { kind: "tool_call", id: "t2", name: "Bash", input: { command: "make" } })
+    for (const text of ["working", "working 50%"]) w.server().play(again, { kind: "tool_output", id: "t2", text })
+    await waitFor(() => live("t2")?.length === 2, "the whole lines")
+    expect(live("t2")).toEqual(["working", "working 50%"])
+  } finally {
+    await w.close()
+  }
+})
+
+// The window's Link said nothing of the caps, so the app took every server
+// for one older than commands.claude: a shadowed row went to Claude.
+test("over a link the app knows the server names Claude's commands, before and after a reconnect", async () => {
+  const script = { ...demo, commands: [{ name: "pick", description: "A project's pick", source: "project" as const, runs: false }] }
+  const w = await linked({}, script)
+  try {
+    await w.app.open()
+    const shadowed = async () => {
+      await waitFor(() => w.app.commands.some((c) => c.name === "pick"), "the commands")
+      expect(w.link.caps).toContain("commands.claude")
+      expect(w.app.claudePicks()).toBe(false)
+      type(w.app, "/pick")
+      press(w.app, "down")
+      expect(w.app.menu()![w.app.menuSelected]!.source).toBe("project")
+      press(w.app, "enter")
+      expect(w.app.toastText()).toContain("shadowed")
+      w.app.composer.clear()
+      await Bun.sleep(20)
+      expect(w.server().received.filter((m) => m.type === "session.send")).toEqual([])
+    }
+    await shadowed()
+    await w.restart()
+    await waitFor(() => w.lost() === 1, "the drop")
+    await waitFor(() => !w.app.reconnecting, "the reconnect")
+    await shadowed()
   } finally {
     await w.close()
   }

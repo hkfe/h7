@@ -5,3 +5,9 @@ packaging/install/install.sh text eol=lf
 devtools/fuzz/regressions/** -text
 # Snapshot grids are compared byte for byte.
 *.snap text eol=lf
+# The plugin toolchain configs: plugins' copies must match them byte for byte.
+tools/plugin-toolchain.toml text eol=lf
+tools/plugin-toolchain/** text eol=lf
+# StyLua writes LF (tools/plugin-toolchain/stylua.toml), so its check
+# fails a CRLF Luau file.
+*.luau text eol=lf

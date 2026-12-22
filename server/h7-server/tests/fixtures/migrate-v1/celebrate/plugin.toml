@@ -1,0 +1,6 @@
+name = "celebrate"
+version = "0.1.0"
+description = "/celebrate <what>: a small popup that sparkles"
+author = "h7"
+requires = ["motion", "sparkle"]
+min_h7 = "0.2.0"

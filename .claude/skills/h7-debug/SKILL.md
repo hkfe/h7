@@ -17,7 +17,8 @@ description: Watch a running h7-server through its debug tap with `h7 debug` (or
 - A recording holds what was typed and what the model said (records
   marked `sensitive`). Read it before you share it, or record with
   `--redact`. Never commit a raw recording.
-- No attribution lines in commits or pull requests.
+- Commits and pull requests end with the h7-agent co-author line and no
+  other attribution (AGENTS.md).
 
 ## Run
 
@@ -51,11 +52,16 @@ not point `H7_SERVER` at one.
   timer, approval) with its plugin and time, and plugin errors and
   overruns. Use it when H7 feels slow or a plugin seems not to run. Use it when a turn's events look wrong
   and you need to know whether Claude or H7 is at fault.
+- `--kind lock` shows each time a timed server lock (`hub.state`,
+  `hub.memory`, `hub.opening`) was taken: where (file and line), how long
+  the caller waited and how long it held it. Locks are timed only while
+  such a tapper runs. Lock records are server-wide: `--conn`, `--session`
+  and `--client-kind` do not narrow them.
 - `--count N` stops after N records, so a background run ends by itself.
 - `--json` prints records as JSON lines, for tools.
 - `--out FILE` also records to FILE (JSON lines, flushed per record).
 - `debug view FILE [filters]` reads a recording back.
-- `debug stats FILE [filters] [--json]` sums a recording up: per request type the count, how many got a reply, p50/p95/max time and error codes; then requests with no reply, and records the recording lost. Start a slow or stuck request hunt here. A recording made with `--kind plugin` (alone or with others, e.g. `--kind wire,plugin`) also gets a plugin table, busiest first: entries, p50/p95/max/total ms, errors and overruns; start a "H7 feels slow" hunt there.
+- `debug stats FILE [filters] [--json]` sums a recording up: per request type the count, how many got a reply, p50/p95/max time and error codes; then requests with no reply, and records the recording lost. Start a slow or stuck request hunt here. A recording made with `--kind plugin` (alone or with others, e.g. `--kind wire,plugin`) also gets a plugin table, busiest first: entries, p50/p95/max/total ms, errors and overruns; start a "H7 feels slow" hunt there. A recording made with `--kind lock` gets a lock table per call site, longest held in total first: count, wait p95/max, hold p95/max/total ms; a site that holds long while others wait is the one to shorten.
 - `debug chrome FILE [filters] --out T.json` turns a recording into a
   Chrome trace: a track per connection with each request a slice from
   send to reply, plus Claude and plugin tracks. Point the user at
@@ -73,6 +79,7 @@ Each line is `time(UTC)  conn kind  thread  mark  message`:
 - `>>` a line H7 wrote to `claude` (by pid), `<<` one it printed, `!>` its
   stderr;
 - `fn` a plugin ran (`motion event 0.42 ms`), failed or overran.
+- `lk` a lock was held (`hub.state hub.rs:429 wait 1.2 ms hold 0.04 ms`).
 
 To find a bug, follow one request by its `#id` from `->` to its `<-`
 reply, and the events after it on the same thread. Quote at most 15

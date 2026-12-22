@@ -128,6 +128,13 @@ pub struct Command {
     pub detail: Option<String>,
     /// False when another command of the same name runs instead.
     pub runs: bool,
+    /// With `commands.claude`: a `claude:` name the server gave a Claude
+    /// command H7's side shadows, and the name Claude gets for it. When
+    /// that `claude:` name is a real command's, the row keeps its name,
+    /// `runs` is false and `sends` is the same name: picked, a client
+    /// sends it to Claude as typed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sends: Option<String>,
 }
 
 #[cfg_attr(test, derive(ts_rs::TS))]

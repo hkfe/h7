@@ -49,7 +49,12 @@ fn load(temp: &Path, world: &Arc<World>, config: &str) -> Scripts {
     let home = temp.join("h7");
     fs::create_dir_all(&home).unwrap();
     fs::write(home.join("config.toml"), config).unwrap();
-    let core = Core::new(home, temp.join("claude")).unwrap();
+    let core = Core::new(
+        home,
+        temp.join("claude"),
+        std::sync::Arc::new(h7_claude::ClaudeOnly),
+    )
+    .unwrap();
     let file =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin-registry/notifications/init.luau");
     let code: &'static str = Box::leak(fs::read_to_string(file).unwrap().into_boxed_str());
@@ -400,7 +405,12 @@ end)
     let mut scripts = Scripts::load_with(Setup {
         bundled: vec![("notifications.luau", code), ("probe.luau", probe)],
         core: Some(Arc::new(
-            Core::new(home, temp.path().join("claude")).unwrap(),
+            Core::new(
+                home,
+                temp.path().join("claude"),
+                std::sync::Arc::new(h7_claude::ClaudeOnly),
+            )
+            .unwrap(),
         )),
         ..Setup::default()
     });

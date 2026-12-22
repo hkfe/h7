@@ -123,6 +123,8 @@ The exit code is 1 for any breaking change, otherwise 0.
 
 `reads.toml` lists the paths H7 reads. A line gets its type's paths
 plus the matching entries, e.g. `system` and `system|subtype=init`.
+A `*` part in a listed path matches any one part, e.g. any window
+name in `rate_limit_info.unifiedWindows.*.resetsAt`.
 In mixed user messages H7 skips text blocks and reads tool results.
 Keep each entry in the form `"key" = ["path", ...]` with JSON arrays
 so Python 3.9 can read it. Update it with the parser. The Rust test
