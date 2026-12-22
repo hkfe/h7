@@ -7,8 +7,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`h7 plugin migrate [path]`** rewrites a v1 plugin for plugin API v2
+  (H7 0.5.0): the `src/` layout, a schema 3 manifest with `[services]`,
+  and the calls that have a direct v2 form. The rest is marked
+  `-- TODO(migrate): ...` and listed by file and line.
+
 ### Changed
 
+- **Ctrl+O opens the newest tool whole, in the pager; Alt+O unfolds
+  tools.** Left and Right in the pager step through the tools. Alt+O is
+  no longer kept from plugins.
+- **A plugin's `tool_output` event is what the tool added.** Its `text`
+  is the output since the last event, which may end mid-line; the next
+  event goes on with that line. For an ACP agent it was the whole output
+  so far, and each of Claude's progress lines now ends with a newline.
+- **A Claude command a plugin's shadows has a name of its own.** When a
+  plugin's command takes the name of a Claude command (a plugin's
+  `/usage` over Claude Code's), the `/` menu lists Claude's as
+  `/claude:usage`. Picked, typed or recalled, the server sends `/usage`
+  to Claude, so the row you pick is the one that runs. When
+  `/claude:usage` is already another command's name, Claude's row is
+  picked to run, as before. A shadowed row that cannot be reached is no
+  longer picked. (#684)
+- **Discord: the plugin passes your app id.** H7 no longer reads
+  `[plugins.discord] client_id` itself; the `discord` plugin 0.3.1 passes
+  it with each update. With an older `discord` plugin, a custom
+  `client_id` shows as the `h7.dev` app until you run
+  `h7 plugin update discord`; `/plugin info discord` and `server.log` say
+  so.
+- **Schema-1 plugins: names H7 does not take are left out, and said so.**
+  A `--! permissions:` name the service registry does not back (`index`,
+  `network`) and a `--! run:` name that is not a bare program name (one
+  that starts with `-`, such as `-helper`) are left out, with a notice
+  when the plugin loads. In a schema-2 `[permissions] run` such a name
+  is an error, and the manifest is refused. Header names are split on
+  commas and any ASCII whitespace, tabs too, and nothing else: other
+  Unicode whitespace (such as U+3000 after `git`) is no longer trimmed,
+  so it stays part of the name and the name is left out. The registry
+  check now reads the `--!` lines of every `.luau` file of a plugin, not
+  just `init.luau`, and reads a lone carriage return as H7 does. See
+  [Program names](docs/plugins/contract.md#program-names).
 - **Homebrew and Scoop install from hkfe/h7.** The formula is
   `HomebrewFormula/h7.rb` and the Scoop manifest
   `packaging/scoop/h7.json`, next to the winget manifests in

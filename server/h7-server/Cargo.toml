@@ -7,6 +7,10 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+h7-acp = { path = "../h7-acp" }
+h7-backend = { path = "../h7-backend" }
+h7-claude = { path = "../h7-claude" }
+h7-codex = { path = "../h7-codex" }
 h7-core = { path = "../h7-core" }
 h7-discord = { path = "../h7-discord", optional = true }
 h7-lua = { path = "../h7-lua", default-features = false }
@@ -14,6 +18,11 @@ h7-manifest = { path = "../h7-manifest" }
 h7-notify = { path = "../h7-notify" }
 h7-protocol = { path = "../../protocol/rust" }
 h7-search = { path = "../h7-search" }
+# The toolchain's zip archives (toolchain.rs); ureq's gzip has it already.
+flate2 = "1"
+# `h7 plugin migrate`: a lossless Luau parser, to rewrite v1 plugins in place.
+# Its default `serde` feature stays on: 3.2 does not build without it.
+full_moon = { version = "3.2", features = ["luau"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"
@@ -21,19 +30,24 @@ tokio.workspace = true
 toml.workspace = true
 # h7.http: a small blocking client; rustls with ring (no C toolchain
 # beyond cc), webpki roots, gzip. `~3.6`: the resolver used to pin
-# addresses is ureq's unversioned API.
+# addresses is ureq's unversioned API. socks-proxy (no extra crates):
+# ureq reads ALL_PROXY first, and a SOCKS proxy there must work.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-ureq = { version = "~3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"] }
+ureq = { version = "~3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip", "socks-proxy"] }
 url = "2.5"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_JobObjects", "Win32_System_Threading"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_Debug", "Win32_System_JobObjects", "Win32_System_SystemInformation", "Win32_System_Threading"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
 
 [features]
 default = ["discord"]
 # Discord Rich Presence (h7-discord). Without it the server never looks
-# for Discord, and plugins' `h7.presence` shows nothing.
-discord = ["dep:h7-discord", "h7-lua/discord"]
+# for Discord, and plugins' `h7.presence` shows nothing (the "off"
+# provider in presence.rs).
+discord = ["dep:h7-discord"]
 # Chaos test hooks (h7_core::testkit): faults, a fixed clock, seeded
 # plugins. Never in a release build; `--version` says `+testkit`.
 testkit = ["h7-core/testkit", "h7-lua/testkit"]
@@ -42,7 +56,7 @@ testkit = ["h7-core/testkit", "h7-lua/testkit"]
 toml.workspace = true
 
 [dev-dependencies]
-flate2 = "1"
+mlua.workspace = true
 proptest = { version = "1", default-features = false, features = ["std"] }
 tempfile.workspace = true
 

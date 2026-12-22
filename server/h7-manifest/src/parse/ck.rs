@@ -13,6 +13,9 @@ pub(super) struct Ck<'a> {
     pub(super) problems: Vec<Problem>,
     /// Schema 1: wrong values are warnings and are left out.
     pub(super) lenient: bool,
+    /// Schema 1 in a folder: the `--!` headers give the permissions, so
+    /// the `permissions` list's names are not checked (only its shape).
+    pub(super) headers_rule: bool,
 }
 
 impl Ck<'_> {

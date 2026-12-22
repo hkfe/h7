@@ -87,7 +87,7 @@ pub(super) fn event_name(name: &str) -> bool {
 }
 
 /// A bare program name, as `h7.run` takes it: `^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$`.
-pub(super) fn program_name(name: &str) -> bool {
+pub fn program_name(name: &str) -> bool {
     let b = name.as_bytes();
     !b.is_empty()
         && b.len() <= 64

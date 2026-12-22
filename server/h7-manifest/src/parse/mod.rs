@@ -23,9 +23,9 @@ mod v2;
 mod v3;
 
 use ck::Ck;
-pub use dir::{lazy_lasting, parse_dir, parse_loose};
+pub use dir::{header_separator, lazy_lasting, parse_dir, parse_loose};
 use names::{device_name, legacy_name, shaped_name};
-pub use names::{interface_name, valid_name};
+pub use names::{interface_name, program_name, valid_name};
 
 /// The largest `plugin.toml` read.
 const MAX_MANIFEST: usize = 256 << 10;
@@ -35,6 +35,12 @@ const MAX_PROBLEMS: usize = 100;
 /// Reads one `plugin.toml`. `file` names it in problems. Schema 1 (no
 /// `schema` key) is read leniently; schemas 2 and 3 strictly.
 pub fn parse(text: &str, file: &str) -> Result<crate::Manifest, Vec<Problem>> {
+    parse_as(text, file, false)
+}
+
+/// [`parse`]; with `headers_rule`, a schema-1 `permissions` list is only
+/// checked for its shape ([`parse_dir`] reads the headers instead).
+fn parse_as(text: &str, file: &str, headers_rule: bool) -> Result<Manifest, Vec<Problem>> {
     if text.len() > MAX_MANIFEST {
         return Err(vec![Problem::core(
             "",
@@ -71,6 +77,7 @@ pub fn parse(text: &str, file: &str) -> Result<crate::Manifest, Vec<Problem>> {
         plugin,
         problems: Vec::new(),
         lenient: false,
+        headers_rule,
     };
     let schema = match doc.table.get("schema") {
         None => 1,

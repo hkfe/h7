@@ -129,8 +129,13 @@ jobs:
             gh pr create --base staging --head "$branch" --label area:install \
               --title "Packages: ${TAG#v} formula and manifests" \
               --body "Copies the $TAG release's Homebrew formula (\`HomebrewFormula/h7.rb\`), Scoop manifest (\`packaging/scoop/h7.json\`) and winget manifests (\`packaging/winget/\`) into staging, where \`brew\` and \`scoop\` read them. It merges itself once \`ci\` is green. See docs/packages.md."
-            # Pushed with GITHUB_TOKEN, so no workflow started: start CI.
+            # Pushed with GITHUB_TOKEN, so no workflow started: start CI and Parity.
             gh workflow run ci.yml --ref "$branch"
+            # A branch cut before parity.yml existed (a hotfix from an old
+            # master) has no Parity to start.
+            if ! gh workflow run parity.yml --ref "$branch"; then
+              echo "::warning::Could not start Parity on $branch: start it by hand."
+            fi
           fi
           if ! gh pr merge "$branch" --auto --merge; then
             echo "::warning::Could not turn on auto-merge for the packages pull request: merge it by hand."
@@ -203,9 +208,15 @@ jobs:
               --title "Back-merge $TAG into staging" \
               --body "Brings the release commit of $TAG (version bump, CHANGELOG) back into staging. Merge with **Create a merge commit**, not squash or rebase, so master stays an ancestor of staging. It merges itself once \`ci\` is green, unless it conflicts. See RELEASING.md."
             # The push above was made with GITHUB_TOKEN, so it started no
-            # workflows: start CI, whose `ci` check staging and master require
-            # (it builds the archives too), on this branch's head commit.
+            # workflows: start CI (it builds the archives too) and Parity, whose
+            # `ci` and `parity` checks staging and master require, on this
+            # branch's head commit.
             gh workflow run ci.yml --ref "$branch"
+            # A branch cut before parity.yml existed (a hotfix from an old
+            # master) has no Parity to start.
+            if ! gh workflow run parity.yml --ref "$branch"; then
+              echo "::warning::Could not start Parity on $branch: start it by hand."
+            fi
           fi
           # It merges itself (a merge commit) once `ci` is green, unless it
           # conflicts: then a person resolves it on its branch. A re-run

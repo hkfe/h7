@@ -32,6 +32,12 @@ h7 plugin <command> [options]
                          manifest, layout, types, style, lint and docs
                          (default: current folder; h7-server runs it)
   types [path]           Copy H7's Luau definitions into .h7-types/
+  tools [--offline DIR]  Install the Luau tools for checking plugins into
+                         <home>/tools; --offline reads their release
+                         archives from DIR (h7 plugin tools --help
+                         lists each file, its URL and what it needs)
+  migrate [path]         Rewrite a v1 plugin for plugin API v2 in place and
+                         list what is left to do by hand (TODO(migrate))
 
 Options:
   --registry PATH|URL    Use this registry instead of GitHub's
@@ -111,6 +117,11 @@ def commands(args, env: dict[str, str]) -> tuple[int, list[str]]:
         if args.fix:
             return scaffold.run_server(server, "check", ["plugin", "check", "--fix", *paths])
         return scaffold.run_server(server, "check", ["plugin-check", *paths])
+    if args.command == "migrate":
+        options = args.dir is not None or args.features is not None or args.fix
+        if len(args.names) > 1 or options:
+            return 2, ["usage: h7 plugin migrate [path]"]
+        return scaffold.run_server(server, "migrate", ["plugin-migrate", *scaffold.as_paths(args.names or ["."])])
     if args.command in ("test", "types"):
         options = args.dir is not None or args.features is not None or args.fix
         if len(args.names) > 1 or options:

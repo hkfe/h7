@@ -11,8 +11,8 @@ use super::{blank, check_name};
 use crate::hosts::{normalize_host, parse_size};
 use crate::problem::{ErrorDoc, Level, valid_local_code};
 use crate::{
-    Conflict, Decl, Dep, EventDecl, Exports, HOOK_PERMISSIONS, KeyDecl, Listed, Manifest,
-    SIMPLE_PERMISSIONS, Storage, interface_name, valid_name,
+    Conflict, Decl, Dep, EventDecl, Exports, KeyDecl, Listed, Manifest, Storage, interface_name,
+    services as registry, valid_name,
 };
 
 pub(super) const QUOTA_DEFAULT: u64 = 1 << 20;
@@ -75,12 +75,11 @@ pub(super) fn v2(ck: &mut Ck<'_>) -> Option<Manifest> {
 
     // [permissions]
     if let Some(perms) = ck.table(t, &[], "permissions") {
-        let mut allowed: Vec<&str> = SIMPLE_PERMISSIONS.to_vec();
-        allowed.extend(["run", "network"]);
+        let allowed: Vec<&str> = registry::keys().collect();
         ck.only(perms, &["permissions".to_string()], &allowed);
         for (perm, v) in perms
             .iter()
-            .filter(|(k, _)| SIMPLE_PERMISSIONS.contains(&k.as_str()))
+            .filter(|(k, _)| registry::with_reason().any(|r| r == k.as_str()))
         {
             let p = path!["permissions", perm];
             match v {
@@ -129,9 +128,10 @@ pub(super) fn v2(ck: &mut Ck<'_>) -> Option<Manifest> {
             }
         }
         if m.load.lazy
-            && let Some(hook) = HOOK_PERMISSIONS
-                .iter()
-                .find(|h| m.permissions.simple.contains_key(**h))
+            && let Some(hook) = (registry::SERVICES.iter())
+                .filter(|s| s.hook)
+                .map(|s| s.key)
+                .find(|h| m.permissions.simple.contains_key(*h))
         {
             ck.bad(
                 at.iter().cloned().chain(["lazy".to_string()]).collect(),

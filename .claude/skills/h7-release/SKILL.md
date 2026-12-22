@@ -16,7 +16,8 @@ only when the owner asked for it.
   `ci` check is green. Never use an admin bypass.
 - Never delete or retag a published release (`RELEASING.md`, "Undoing a
   bad release" is the owner's call).
-- No attribution lines in commits or pull requests.
+- Commits and pull requests end with the h7-agent co-author line and no
+  other attribution (AGENTS.md).
 - No console windows and no browsers: use `gh` only.
 
 ## A release from staging

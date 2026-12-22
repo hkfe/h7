@@ -244,6 +244,13 @@ class PlaceTest(unittest.TestCase):
         self.assertEqual(self.init.read_bytes(), b"-- one\n")
 
 
+class UsageTest(unittest.TestCase):
+    def test_the_usage_lists_tools(self):
+        # h7 runs `tools` through h7-server, but `h7 plugin help` lists it.
+        self.assertIn("tools [--offline DIR]", cli.USAGE)
+        self.assertIn("h7 plugin tools --help", cli.USAGE)
+
+
 class HashTest(unittest.TestCase):
     def test_the_hash_matches_seed_rs(self):
         # The same vector is in server/h7-server/src/seed.rs.
@@ -1386,7 +1393,7 @@ class RegistryScriptTest(Base):
         code, err = self.check()
         self.assertEqual(code, 1)
         self.assertIn(
-            "plugin-registry/namer: plugin.toml's permissions ['model'] do not match init.luau's --! permissions line []",
+            "plugin-registry/namer: plugin.toml's permissions ['model'] do not match the .luau files' --! permissions lines []",
             err,
         )
         self.assertIn("plugin-registry/odd/plugin.toml: unknown permission root", err)
@@ -1398,13 +1405,97 @@ class RegistryScriptTest(Base):
         self.w.build()
         self.assertEqual(self.check(), (0, ""))
 
-    def test_check_accepts_the_notify_history_and_index_permissions(self):
-        self.w.plugin("finder", code="--! permissions: notify, history, index\nreturn nil\n")
+    def test_check_accepts_the_notify_history_and_guard_permissions(self):
+        self.w.plugin("finder", code="--! permissions: notify, history, guard\nreturn nil\n")
         (self.w.root / "plugin-registry/finder/plugin.toml").write_text(
-            manifest("finder") + 'permissions = ["notify", "history", "index"]\n'
+            manifest("finder") + 'permissions = ["notify", "history", "guard"]\n'
         )
         self.w.build()
         self.assertEqual(self.check(), (0, ""))
+
+    def test_schema_1_permissions_are_the_service_registry_less_network(self):
+        self.assertEqual(
+            registry_script.PERMISSIONS,
+            {"model", "presence", "run", "agents", "bypass", "sessions", "notify", "history", "manage", "guard"},
+        )
+
+    def test_header_words_match_h7_manifest(self):
+        # Read back from a file, as the check reads a plugin: a lone
+        # carriage return must stay inside its line, as in Rust.
+        cases = json.loads((REPO / "qa/fixtures/header-words.json").read_text(encoding="utf-8"))
+        folder = self.w.root / "probe"
+        folder.mkdir()
+        for rest, words in cases["cases"]:
+            with self.subTest(rest=rest):
+                self.assertEqual(registry_script.header_words(rest), words)
+                code = f"--! permissions:{rest}\n--! run:{rest}\nreturn nil\n"
+                (folder / "init.luau").write_bytes(code.encode("utf-8"))
+                self.assertEqual(registry_script.folder_headers(folder), (set(words), set(words)))
+
+    def test_check_reads_a_lone_carriage_return_as_rust_does(self):
+        # Luau ends the comment at the CR, so `notify` is declared too.
+        self.w.plugin("namer")
+        (self.w.registry / "namer/init.luau").write_bytes(b"--! permissions: model\r-- notify\nreturn nil\n")
+        (self.w.registry / "namer/plugin.toml").write_text(manifest("namer") + 'permissions = ["model"]\n')
+        code, err = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("plugin.toml's permissions ['model'] do not match the .luau files' --! permissions lines", err)
+        self.assertIn("['--', 'model', 'notify']", err)
+
+    def test_check_reads_the_headers_of_every_module(self):
+        # H7 adds each required module's `--!` names, as h7-manifest reads
+        # every .luau file of a schema-1 folder.
+        sub = "--! permissions: notify\n--! run: git\nreturn {}\n"
+        self.w.plugin("runner", code="--! permissions: run\n--! run: gh\nreturn nil\n", extra={"words.luau": sub})
+        toml = self.w.registry / "runner/plugin.toml"
+        toml.write_text(manifest("runner") + 'permissions = ["run"]\nrun = ["gh"]\n')
+        err = self.check()[1]
+        self.assertIn("plugin.toml's permissions ['run'] do not match the .luau files' --! permissions lines", err)
+        self.assertIn("plugin.toml's run ['gh'] does not match the .luau files' --! run lines ['gh', 'git']", err)
+        toml.write_text(manifest("runner") + 'permissions = ["notify", "run"]\nrun = ["gh", "git"]\n')
+        self.w.build()
+        self.assertEqual(self.check(), (0, ""))
+
+    def test_schema_1_permissions_fail_rather_than_drop_a_key(self):
+        table = (
+            "// reason(\"commented\"),\n"
+            "pub const SERVICES: &[Service] = &[\n"
+            "    reason(\"model\"), // reason(\"note\")\n"
+            "    reason(\"v2\"),\n"
+            "    Service {\n        key: \"web\",\n        form: Form::Hosts,\n        hook: false,\n    },\n"
+            "];\n"
+        )
+        self.assertEqual(registry_script.schema_1_permissions(table), {"model", "v2"})
+        for broken in (
+            "",
+            table.replace("SERVICES", "LIST"),
+            table.replace('reason("v2")', "reason(V2)"),
+            table.replace('reason("v2")', 'reason("Bad-Key")'),
+            table.replace("key: \"web\",", "name: \"web\","),
+        ):
+            with self.assertRaises(ValueError):
+                registry_script.schema_1_permissions(broken)
+
+    def test_check_fails_when_h7_manifest_lists_other_permissions(self):
+        fake = mock.Mock(returncode=0, stdout="model\nextra\n", stderr="")
+        with mock.patch.object(registry_script.subprocess, "run", return_value=fake):
+            problems = registry_script.registry_problems(Path("h7-manifest"))
+        self.assertEqual(len(problems), 1)
+        self.assertIn("h7-manifest has ['extra', 'model']", problems[0])
+        self.assertEqual(registry_script.registry_problems(None), [])
+
+    @unittest.skipUnless(registry_script.manifest_tool(REPO), "needs the h7-manifest binary (H7_MANIFEST)")
+    def test_schema_1_permissions_are_what_h7_manifest_says(self):
+        self.assertEqual(registry_script.registry_problems(registry_script.manifest_tool(REPO)), [])
+
+    def test_check_refuses_the_index_permission(self):
+        self.w.plugin("finder", code="--! permissions: index\nreturn nil\n")
+        (self.w.root / "plugin-registry/finder/plugin.toml").write_text(
+            manifest("finder") + 'permissions = ["index"]\n'
+        )
+        code, err = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("unknown permission index", err)
 
     def test_check_wants_run_programs_declared_both_ways(self):
         self.w.plugin("runner", code="--! permissions: run\n--! run: gh, git\nreturn nil\n")
@@ -1413,7 +1504,7 @@ class RegistryScriptTest(Base):
         code, err = self.check()
         self.assertEqual(code, 1)
         self.assertIn(
-            "plugin-registry/runner: plugin.toml's run ['gh'] does not match init.luau's --! run line ['gh', 'git']",
+            "plugin-registry/runner: plugin.toml's run ['gh'] does not match the .luau files' --! run lines ['gh', 'git']",
             err,
         )
         toml.write_text(manifest("runner") + 'permissions = ["run"]\n')

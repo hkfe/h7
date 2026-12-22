@@ -133,7 +133,14 @@ impl World {
         );
         fs::write(scripts.join("old.luau"), "-- an old plugin").unwrap();
         fs::write(home.join("config.toml"), "# mine\nmodel = \"opus\"\n").unwrap();
-        let core = Arc::new(Core::new(home.clone(), temp.path().join("claude")).unwrap());
+        let core = Arc::new(
+            Core::new(
+                home.clone(),
+                temp.path().join("claude"),
+                std::sync::Arc::new(h7_claude::ClaudeOnly),
+            )
+            .unwrap(),
+        );
         World {
             _temp: temp,
             home,

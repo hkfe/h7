@@ -25,6 +25,7 @@ pub mod hosts;
 mod json;
 mod parse;
 mod problem;
+pub mod services;
 mod set;
 mod settings;
 
@@ -32,7 +33,10 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 pub use json::{index_entry, to_json};
-pub use parse::{interface_name, lazy_lasting, parse, parse_dir, parse_loose, valid_name};
+pub use parse::{
+    header_separator, interface_name, lazy_lasting, parse, parse_dir, parse_loose, program_name,
+    valid_name,
+};
 pub use problem::{Code, ErrorDoc, Fix, Level, Problem, core_error, core_errors, valid_local_code};
 pub use set::{SetCheck, check_set};
 pub use settings::{
@@ -42,7 +46,9 @@ pub use settings::{
 /// The newest manifest schema.
 pub const SCHEMA: u32 = 3;
 
-/// Names no plugin may take: H7's own config tables and words.
+/// Names no plugin may take: H7's own config tables and words. h7-core
+/// keeps a copy (`config::PLUGIN_RESERVED`) that h7-server's tests check;
+/// `tools/h7pkg/scaffold.py` keeps one that `tests/fixtures.rs` checks.
 pub const RESERVED: &[&str] = &[
     "allowed",
     "disabled",
@@ -58,16 +64,6 @@ pub const RESERVED: &[&str] = &[
     "manager-core",
     "claude",
 ];
-
-/// Permissions that are a reason (or `true`): everything but `run` and
-/// `network`, which list what they allow.
-pub const SIMPLE_PERMISSIONS: &[&str] = &[
-    "model", "presence", "agents", "bypass", "sessions", "notify", "history", "manage", "guard",
-    "context", "prompt", "alter", "steer",
-];
-
-/// The hook permissions: a plugin holding one must load eagerly.
-pub const HOOK_PERMISSIONS: &[&str] = &["guard", "context", "prompt", "alter", "steer"];
 
 /// A parsed manifest.
 #[derive(Debug, Clone)]
@@ -175,7 +171,7 @@ pub struct ToolDecl {
 /// What a plugin may ask for, each with the reason shown when it asks.
 #[derive(Debug, Clone, Default)]
 pub struct Permissions {
-    /// The permissions of [`SIMPLE_PERMISSIONS`] it declares: the reason,
+    /// The services declared with a reason ([`services::Form::Reason`]): the reason,
     /// or `None` when it gave none (`= true`).
     pub simple: BTreeMap<String, Option<String>>,
     /// `run`: the programs.

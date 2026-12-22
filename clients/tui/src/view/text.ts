@@ -20,8 +20,12 @@ export interface Style {
   underline?: boolean
   /** A link the terminal can open (OSC 8). */
   link?: string
+  /** What a click on the span does, whatever row it wrapped to: `see-all` opens the tool in the pager. */
+  action?: "see-all"
   /** The span moves (a spinner, a pulse, a sweep, a fade): `ui/motion` draws it each frame. */
   anim?: Anim
+  /** For a client without colour: `anim` only spins or counts, and sets no colour. */
+  mono?: boolean
 }
 
 export interface Span {
@@ -32,6 +36,15 @@ export interface Span {
 export type Line = Span[]
 
 export const span = (text: string, style?: Style): Span => (style ? { text, style } : { text })
+
+/**
+ * `items` added to the end of `out`, one at a time: `push(...items)` passes
+ * each as an argument, and a huge list (a 750k-line edit) overflows the stack.
+ */
+export function append<T>(out: T[], items: readonly T[]): T[] {
+  for (const item of items) out.push(item)
+  return out
+}
 
 export const DIM: Style = { dim: true }
 export const BOLD: Style = { bold: true }
@@ -44,6 +57,19 @@ export const ink = (fg: Color, more: Style = {}): Style => ({ fg, ...more })
 export function plain(line: Line): string {
   return line.map((s) => s.text).join("")
 }
+
+/**
+ * Characters that draw as nothing, or as something they are not: tabs and
+ * other controls, bidi controls, zero-width and other format characters,
+ * variation selectors, Hangul fillers and all else Unicode says may be
+ * ignored, line and paragraph separators. Not those an emoji is drawn
+ * with: U+FE0F after a pictograph, and a joiner between two (as in 👨‍💻).
+ */
+export const UNSEEN =
+  /(?!(?<=\p{Extended_Pictographic})\uFE0F)(?!(?<=\p{Extended_Pictographic}\uFE0F?\p{Emoji_Modifier}?)\u200D(?=\p{Extended_Pictographic}))[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u2028\u2029]/gu
+
+/** True when `text` has a character that draws as nothing, or as something else. */
+export const hasUnseen = (text: string): boolean => new RegExp(UNSEEN.source, "u").test(text)
 
 /** Columns `text` takes in a terminal. */
 export function width(text: string): number {
@@ -136,13 +162,18 @@ export function wrap(line: Line, columns: number): Line[] {
   return wrapIndented(line, columns, 0)
 }
 
+/** Like `wrap`, but a space where a row breaks starts the next row: none is lost. */
+export function wrapKeep(line: Line, columns: number): Line[] {
+  return wrapIndented(line, columns, 0, true)
+}
+
 /** Like `wrap`, but rows after the first line up after the gutter span. */
 export function wrapHanging(line: Line, columns: number): Line[] {
   const hang = line.length >= 2 ? Math.min(width(line[0]!.text), Math.floor(columns / 2)) : 0
   return wrapIndented(line, columns, hang)
 }
 
-function wrapIndented(line: Line, columns: number, hang: number): Line[] {
+function wrapIndented(line: Line, columns: number, hang: number, keep = false): Line[] {
   columns = Math.max(1, columns)
   const cells: Cell[] = []
   for (const s of line) {
@@ -168,7 +199,7 @@ function wrapIndented(line: Line, columns: number, hang: number): Line[] {
     }
     let next = end
     if (end < cells.length && cells[end]!.c === " ") {
-      next = end + 1
+      next = keep ? end : end + 1
     } else if (end < cells.length && lastSpace > start) {
       end = lastSpace + 1
       next = end

@@ -7,8 +7,9 @@
 // Python 3.9 or later.
 //
 // Some commands need no Python and run h7-server instead (`serverArgs`):
-// `reset-defaults` (the default plugins ship in h7-server), and `new` and
-// `check` (h7-server makes and checks plugin folders).
+// `reset-defaults` (the default plugins ship in h7-server), `new` and
+// `check` (h7-server makes and checks plugin folders), and `tools`
+// (h7-server downloads the Luau toolchain).
 
 import { spawnSync } from "node:child_process"
 import { existsSync, lstatSync, statSync } from "node:fs"
@@ -110,7 +111,7 @@ function serverVersion(server: string): string | undefined {
 /** h7-server's arguments for `h7 plugin <argv>`, when h7-server runs it rather than h7pkg. */
 export function serverArgs(argv: string[]): [string, ...string[]] | undefined {
   if (argv[0] === "reset-defaults") return ["seed", "--reset", ...argv.slice(1)]
-  if (argv[0] === "new" || argv[0] === "check") return ["plugin", ...argv]
+  if (argv[0] === "new" || argv[0] === "check" || argv[0] === "tools") return ["plugin", ...argv]
   return undefined
 }
 

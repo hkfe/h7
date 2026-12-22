@@ -12,7 +12,8 @@ description: Change H7's client-server protocol (protocol/rust, h7-protocol) wit
 - Stop only processes you started, by pid.
 - One cargo build at a time, with `-j 2`, and no `bun` while it runs.
 - No console windows and no browsers.
-- No attribution lines in commits or pull requests.
+- Commits and pull requests end with the h7-agent co-author line and no
+  other attribution (AGENTS.md).
 
 ## Decide the kind of change
 
