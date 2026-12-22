@@ -195,7 +195,9 @@ impl Titles {
             "summary" => self.summary = self.summary.take().or(text(&value["summary"])),
             "user" if self.first_message.is_none() && value["isSidechain"] != true => {
                 if let Some(message) = user_text(&value) {
-                    self.first_message = Some(message);
+                    // What the user typed, not the chips that went with it.
+                    let typed = crate::context::split_context(&message).1;
+                    self.first_message = Some(typed.to_owned());
                     *cwd = value["cwd"].as_str().map(PathBuf::from);
                 } else if !self.any_user && value["isMeta"] != true {
                     *cwd = value["cwd"].as_str().map(PathBuf::from);

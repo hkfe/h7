@@ -6,6 +6,7 @@ pub mod atomic;
 #[cfg(test)]
 mod backend_tests;
 pub mod backends;
+pub mod chips;
 pub mod config;
 pub mod gate;
 mod home;
@@ -21,6 +22,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub use agents::{Agent, AgentState, Change, Todo};
+pub use chips::{Chip, ChipChange, ChipError, ChipKind, NewChip};
 pub use h7_backend::McpServer;
 pub use h7_backend::{
     Approval, BackendFactory, Completion, Event, Image, Limits, Question, QuestionOption,

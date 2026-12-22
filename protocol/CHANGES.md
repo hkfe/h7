@@ -91,6 +91,17 @@ behaviour within a protocol is gated by a capability a client declares
   instead (`ui_id` `h7/plugin-ui-update`, level `warn`): plugin UI
   needs an update. A protocol-8 window without `view` and a client
   that is not a window get no notice.
+- Context chips (design spec 10.4), with capability `chips`. `chips`
+  (`session_id`, `chips`) gives a thread's chips, all of them, oldest
+  first, to each window on it when they change and after each
+  `session.open` reply, even when there are none. A chip is `{id, plugin, title, body, kind,
+  sticky}`; `kind` is `text`, `diff` or `log`. `session.chip_remove`
+  (`session_id`, `chip`) removes one for the user (`not_found` if it is
+  gone). On send, each chip's body goes before the message as
+  `<context source="<plugin>: <title>">`, a newline, the body, and
+  `\n</context>\n\n`; then the chip goes, unless it is sticky. A `user`
+  event's new `context` lists the sources of the blocks its `text`
+  starts with (a stored chat's messages too), for tags under it.
 
 ## 7
 

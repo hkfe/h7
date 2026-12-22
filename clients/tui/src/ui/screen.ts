@@ -23,6 +23,7 @@
 import type { App } from "../state/app"
 import { type Line, type Style, clip, fill, plain, span, width, wrapHanging } from "../view/text"
 import { box } from "./box"
+import { chipsBox } from "./chips"
 import { agentScreen } from "./agent"
 import { agoNext, counts } from "./list"
 import { pluginScreen, popupBox } from "./plugin"
@@ -120,9 +121,11 @@ function layout(app: App, columns: number, rows: number, now: number): Screen {
   const inputRows = Math.max(1, Math.min(MAX_INPUT_ROWS, rows - 8))
   const input = ask ?? inputBox(app, columns, inputRows, now)
 
-  // Over it: the working line while a turn runs.
+  // Over it: the working line while a turn runs, and the context chips
+  // the next message takes (not over a card: they wait under it).
   const working = app.picker ? undefined : workingLine(app, now, columns)
-  const over: Line[] = working ? [working] : []
+  const chips = ask || app.picker ? [] : chipsBox(app.chips(), columns, app.chipFocus)
+  const over: Line[] = [...(working ? [working] : []), ...chips]
 
   // Plugin panels, over the rest, as many as fit leaving the chat some rows.
   let panelRows = indent(panels(app, bw))

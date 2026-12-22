@@ -1101,6 +1101,7 @@ fn lane(message: &ClientMessage) -> Lane {
         | SessionDetach { .. }
         | SessionClose { .. }
         | SessionSend { .. }
+        | SessionChipRemove { .. }
         | SessionApprove { .. }
         | SessionAnswer { .. }
         | SessionInterrupt { .. }

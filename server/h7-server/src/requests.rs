@@ -72,11 +72,20 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
             ..
         } => match images(attachments.unwrap_or_default()) {
             Ok(images) => match claude_text(hub, conn, &session_id, text) {
-                Ok(text) => with_session(hub, &session_id, |s| s.send_with(&text, &images)),
+                // A window that never showed the chips does not send them.
+                Ok(text) if conn.has(caps::CHIPS) => {
+                    with_session(hub, &session_id, |s| s.send_with(&text, &images))
+                }
+                Ok(text) => {
+                    with_session(hub, &session_id, |s| s.send_without_chips(&text, &images))
+                }
                 Err(failure) => Err(failure),
             },
             Err(failure) => Err(failure),
         },
+        ClientMessage::SessionChipRemove {
+            session_id, chip, ..
+        } => chip_remove(hub, conn, &session_id, chip),
         ClientMessage::SessionApprove {
             session_id,
             request_id,
@@ -374,6 +383,29 @@ fn settled(
 ) -> Result<serde_json::Value, Failure> {
     hub.settle();
     result
+}
+
+/// The user removes a context chip (`chips`): its plugin hears it was
+/// dismissed. `not_found` once it is gone (sent, or removed elsewhere).
+fn chip_remove(
+    hub: &Hub,
+    conn: &Conn,
+    session_id: &str,
+    chip: u64,
+) -> Result<serde_json::Value, Failure> {
+    if !conn.has(caps::CHIPS) {
+        return Err((
+            ErrorCode::BadRequest,
+            "session.chip_remove needs the chips capability".into(),
+        ));
+    }
+    let session = hub
+        .session(session_id)
+        .ok_or_else(|| no_session(session_id))?;
+    match session.dismiss_chip(chip) {
+        true => Ok(json!({})),
+        false => Err((ErrorCode::NotFound, format!("no chip {chip}"))),
+    }
 }
 
 fn with_session(

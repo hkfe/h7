@@ -253,6 +253,9 @@ struct Live {
     sent: SessionInfo,
     /// The chat's name, pin and Claude's title, read for this chat id.
     naming: Naming,
+    /// Its context chips as windows last got them: set with the send,
+    /// under the lock, so a window that comes meanwhile gets them too.
+    chips: Vec<h7_core::Chip>,
     /// Ids the chat had before, if Claude gave it a new one on resume.
     aliases: Vec<String>,
     /// A fork not started yet: the chat it forks. It has no chat id until
@@ -516,6 +519,7 @@ impl Hub {
         };
         let _ = thread.set(id.clone());
         let live = Live {
+            chips: session.chips(),
             session,
             snapshot,
             first_user,
@@ -1305,6 +1309,9 @@ impl Hub {
                 transcript: Vec::new(),
                 seq: seq_for(live, conn),
             });
+            if conn.has(caps::CHIPS) {
+                conn.send(chips_message(&session_id, &live.chips));
+            }
             self.send_health(conn);
             return Ok(());
         }
@@ -1322,6 +1329,10 @@ impl Hub {
         });
         for ui in live.ui.values() {
             conn.send(ui_message(&session_id, ui));
+        }
+        // Its chips, even none: what the window had of them may be old.
+        if conn.has(caps::CHIPS) {
+            conn.send(chips_message(&session_id, &live.chips));
         }
         // A window on a thread, once the disk filled: it hears what the
         // others heard, after the transcript that replaces what it shows
@@ -1775,6 +1786,26 @@ impl Hub {
                 _ => live.sent.clone(),
             })
             .collect()
+    }
+
+    /// Sends a thread's context chips to each window on it that shows
+    /// them (`chips`).
+    fn send_chips(&self, session_id: &str, chips: Vec<h7_core::Chip>) {
+        let mut state = self.state();
+        let Some(live) = state.sessions.get_mut(session_id) else {
+            return;
+        };
+        live.chips = chips;
+        let takers: Vec<&Conn> = (live.clients.values())
+            .filter(|conn| conn.has(caps::CHIPS))
+            .collect();
+        if takers.is_empty() {
+            return;
+        }
+        let line = conn::line(&chips_message(session_id, &live.chips));
+        for conn in takers {
+            conn.send_line(Arc::clone(&line));
+        }
     }
 
     /// Numbers, logs and sends events to the session's clients. A
@@ -2388,6 +2419,13 @@ impl Hub {
                     }
                     continue;
                 }
+                // Its context chips changed: every window on it shows them.
+                // (Plugins hear `Sent` and `Dismissed` once the v2 runtime
+                // hosts the Prompt service: services/prompt.rs.)
+                Update::Chips { chips, .. } => {
+                    self.send_chips(session_id, chips);
+                    continue;
+                }
                 // Its chat was read again: the log gets it, before what
                 // follows, and scripts hear it is awake.
                 Update::Woke => {
@@ -2789,6 +2827,23 @@ fn naming(core: &Core, chat_id: Option<String>) -> Naming {
     }
 }
 
+/// A thread's context chips, as windows get them.
+fn chips_message(session_id: &str, chips: &[h7_core::Chip]) -> ServerMessage {
+    ServerMessage::Chips {
+        session_id: session_id.into(),
+        chips: (chips.iter())
+            .map(|chip| h7_protocol::Chip {
+                id: chip.id,
+                plugin: chip.plugin.clone(),
+                title: chip.title.clone(),
+                body: chip.body.clone(),
+                kind: chip.kind.as_str().into(),
+                sticky: chip.sticky,
+            })
+            .collect(),
+    }
+}
+
 fn ui_message(session_id: &str, ui: &Ui) -> ServerMessage {
     ServerMessage::Ui {
         ui_id: ui.ui_id.clone(),
@@ -2856,10 +2911,11 @@ fn asks(event: &Event, id: &str) -> bool {
     matches!(event, Event::ApprovalNeeded { request_id, .. } | Event::Question { request_id, .. } if request_id == id)
 }
 
-/// The first user message's text, for a title.
+/// The first user message's text, for a title: what the user typed,
+/// without the context chips that went with it.
 fn first_user(event: &Event) -> Option<String> {
     match event {
-        Event::User { text } => Some(h7_core::one_line(text)),
+        Event::User { text, .. } => Some(h7_core::one_line(h7_core::chips::split_context(text).1)),
         _ => None,
     }
 }

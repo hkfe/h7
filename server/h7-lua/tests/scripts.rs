@@ -231,7 +231,10 @@ error("broken")"##,
             .any(|p| matches!(p, UiPiece::Theme { name, .. } if name.is_empty())),
         "{lasting:?}"
     );
-    let user = h7_protocol::Event::User { text: "hi".into() };
+    let user = h7_protocol::Event::User {
+        text: "hi".into(),
+        context: vec![],
+    };
     scripts.dispatch(&user, Some(&world.session));
     assert_eq!(pieces(&mut scripts), []);
 }
