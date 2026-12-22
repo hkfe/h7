@@ -169,22 +169,35 @@ impl Overrides {
                 }
                 continue;
             }
-            let keys = match value {
-                toml::Value::String(key) => Some(vec![key.clone()]),
-                toml::Value::Array(list) => list
-                    .iter()
-                    .map(|k| k.as_str().map(str::to_string))
-                    .collect::<Option<Vec<_>>>(),
-                _ => None,
-            };
-            match keys {
-                Some(keys) => {
-                    out.keys.insert(name.clone(), keys);
-                }
-                None => problems.push(format!("[keys] \"{name}\" must be a key or a list of keys")),
-            }
+            out.read_action(name.clone(), value, &mut problems);
         }
         (out, problems)
+    }
+
+    /// Reads one action's keys. An unquoted `agents.threads = ...` or a
+    /// `[keys.agents]` table is TOML for a nested table, so its names are
+    /// joined with `.` back into the action's id.
+    fn read_action(&mut self, id: String, value: &toml::Value, problems: &mut Vec<String>) {
+        let keys = match value {
+            toml::Value::Table(table) => {
+                for (name, value) in table {
+                    self.read_action(format!("{id}.{name}"), value, problems);
+                }
+                return;
+            }
+            toml::Value::String(key) => Some(vec![key.clone()]),
+            toml::Value::Array(list) => list
+                .iter()
+                .map(|k| k.as_str().map(str::to_string))
+                .collect::<Option<Vec<_>>>(),
+            _ => None,
+        };
+        match keys {
+            Some(keys) => {
+                self.keys.insert(id, keys);
+            }
+            None => problems.push(format!("[keys] \"{id}\" must be a key or a list of keys")),
+        }
     }
 }
 
@@ -462,8 +475,14 @@ pub fn resolve(actions: &[Action], user: &Overrides, folder: &Overrides) -> Keym
         };
         for key in &binding.keys {
             let first = key.split(' ').next().unwrap_or_default();
+            // Esc after the first key ends a pending chord in every
+            // client, so a chord with it could never run.
+            let esc_later = key
+                .split(' ')
+                .skip(1)
+                .any(|k| k == "esc" || k.ends_with("+esc"));
             // The bare leader only starts chords, in every mode.
-            if reserved(first, binding.mode) || *key == leader {
+            if reserved(first, binding.mode) || *key == leader || esc_later {
                 lose(key, H7);
                 continue;
             }
@@ -982,6 +1001,60 @@ mod tests {
             map.help(),
             [("ctrl+b, ctrl+space t".to_string(), "threads".to_string())]
         );
+    }
+
+    #[test]
+    fn unquoted_ids_and_sub_tables_name_the_action() {
+        let dotted = user("agents.threads = \"<leader>t\"\nleader = \"alt+k\"");
+        let table = user("[agents]\nthreads = [\"ctrl+b\"]\n[git.diff]\nshow = \"f5\"");
+        let actions = [
+            action("agents.threads", Tier::Official, Mode::Global, &["f2"]),
+            action("git.diff", Tier::Official, Mode::Global, &["f3"]),
+        ];
+        let map = resolve(&actions, &dotted, &none());
+        assert_eq!(map.keys_for("agents.threads"), ["alt+k t"]);
+        assert_eq!(table.keys.get("agents.threads").unwrap(), &["ctrl+b"]);
+        assert_eq!(table.keys.get("git.diff.show").unwrap(), &["f5"]);
+        let map = resolve(&actions, &table, &none());
+        assert_eq!(map.keys_for("agents.threads"), ["ctrl+b"]);
+        let (_, problems) = Overrides::read(&toml::Value::Table(
+            "[agents]\nthreads = 3".parse().unwrap(),
+        ));
+        assert_eq!(
+            problems,
+            ["[keys] \"agents.threads\" must be a key or a list of keys"]
+        );
+    }
+
+    #[test]
+    fn esc_after_a_chords_first_key_stays_h7s() {
+        let actions = [
+            action("git.go", Tier::Official, Mode::Global, &["<leader>g esc"]),
+            action(
+                "git.pane",
+                Tier::Official,
+                Mode::Surface,
+                &["g alt+esc", "g x"],
+            ),
+            action("git.user", Tier::Official, Mode::Global, &["f2"]),
+        ];
+        let map = resolve(&actions, &user("\"git.user\" = \"<leader>u esc\""), &none());
+        assert!(map.keys_for("git.go").is_empty());
+        assert_eq!(map.keys_for("git.pane"), ["g x"]);
+        assert!(map.keys_for("git.user").is_empty());
+        let lost: Vec<_> = (map.conflicts.iter())
+            .map(|c| (c.keys.as_str(), c.kept.as_str()))
+            .collect();
+        assert_eq!(
+            lost,
+            [
+                ("ctrl+space u esc", H7),
+                ("ctrl+space g esc", H7),
+                ("g alt+esc", H7)
+            ]
+        );
+        assert_eq!(map.problems.len(), 1, "{:?}", map.problems);
+        assert!(map.problems[0].contains("ctrl+space u esc"));
     }
 
     #[test]

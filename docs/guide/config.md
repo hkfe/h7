@@ -74,7 +74,9 @@ An action id is the plugin's name, a dot, and the key's description in
 lower case with each run of spaces or punctuation turned into `-`. A key
 described "Open the list" in plugin `agents` is `agents.open-the-list`. When
 two keys of one plugin get the same name, the second gets `-2`, the third `-3`.
-An id that names no action is ignored, so copy it with care.
+An id that names no action is ignored, so copy it with care. Quotes around
+an id are optional: `agents.threads = "<leader>t"` and a `[keys.agents]`
+table with `threads = "<leader>t"` mean the same.
 
 A chord is keys split by spaces; `<leader>` stands for the leader. A
 folder's `.h7/config.toml` `[keys]` may only unbind (`[]`); it cannot set the
@@ -84,4 +86,5 @@ Some keys are H7's and no action can take them: `ctrl+c`, `ctrl+d`, `ctrl+r`,
 `ctrl+j`, `ctrl+o`, `ctrl+v`, `alt+v`, `ctrl+w`, `ctrl+up`, `ctrl+down`,
 `ctrl+home` and `ctrl+end`. Outside a plugin's own screen, plain characters,
 Enter, Esc, Tab, the arrows, Home, End, Page Up, Page Down, Backspace and
-Delete are taken too.
+Delete are taken too. Esc cancels a chord, so a chord with Esc after its
+first key is never bound.
