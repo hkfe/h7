@@ -554,20 +554,22 @@ impl PluginsManage {
                 vec![name.to_string()]
             }
             // Never fetch on the VM's thread: use what the last read of
-            // the index found, and read it again for the next call.
+            // the index found, and read it again for the next call. A
+            // failed last read wins over an older list: that list may no
+            // longer be true, or no longer verify.
             None => {
                 let known = self.packages.known_updates();
                 let last_error = locked(&self.index.error).clone();
                 self.read_index();
                 match (known, last_error) {
-                    (Some(names), _) => {
-                        names.map_err(|e| thrown(FAILED, format!("Plugins:Update: {e}")))?
-                    }
-                    (None, Some(e)) => {
+                    (_, Some(e)) => {
                         return Err(thrown(
                             FAILED,
                             format!("Plugins:Update: could not read the registry: {e}"),
                         ));
+                    }
+                    (Some(names), None) => {
+                        names.map_err(|e| thrown(FAILED, format!("Plugins:Update: {e}")))?
                     }
                     (None, None) => {
                         return Err(thrown(
@@ -670,7 +672,7 @@ impl PluginsManage {
     /// `Plugins:Log(name, n?)`: its last n lines, oldest first.
     pub fn log(&self, grant: &Grant, name: &str, n: Option<f64>) -> mlua::Result<ReadValue> {
         Self::may(grant, "Log")?;
-        Self::named("Log", name)?;
+        self.known("Log", name)?;
         let n = match n {
             None => DEFAULT_LOG,
             Some(n) if n.fract() == 0.0 && (1.0..=MAX_LOG as f64).contains(&n) => n as usize,

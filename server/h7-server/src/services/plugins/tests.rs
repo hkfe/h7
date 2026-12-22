@@ -78,8 +78,8 @@ struct FakePackages {
     updates: Mutex<Option<Vec<String>>>,
     /// What a refresh finds; None: it leaves `updates` as it is.
     registry: Option<Vec<String>>,
-    /// Every refresh fails with this.
-    unreachable: Option<String>,
+    /// Every refresh fails with this, while it is set.
+    unreachable: Mutex<Option<String>>,
     refreshes: Mutex<usize>,
     calls: Mutex<Vec<String>>,
     /// The prompt each install or update was made after.
@@ -158,8 +158,8 @@ impl Packages for FakePackages {
 
     fn refresh(&self) -> Result<(), String> {
         *self.refreshes.lock().unwrap() += 1;
-        if let Some(e) = &self.unreachable {
-            return Err(e.clone());
+        if let Some(e) = self.unreachable.lock().unwrap().clone() {
+            return Err(e);
         }
         if let Some(found) = &self.registry {
             *self.updates.lock().unwrap() = Some(found.clone());
@@ -486,6 +486,8 @@ fn names_are_checked_before_anything_runs() {
         let err = vm.error(call);
         assert!(err.contains("h7/bad_argument"), "{call}: {err}");
     }
+    let err = vm.error(r#"Plugins:Log("nope")"#);
+    assert!(err.contains("h7/not_found"), "{err}");
     assert!(vm.calls().is_empty());
 }
 
@@ -975,7 +977,7 @@ fn the_first_update_after_a_start_finds_the_index() {
 fn a_failed_registry_read_says_why() {
     let held = Held::default();
     let packages = FakePackages {
-        unreachable: Some("registry.h7.dev: connection refused".into()),
+        unreachable: Mutex::new(Some("registry.h7.dev: connection refused".into())),
         ..FakePackages::default()
     };
     let vm = vm_with(
@@ -994,4 +996,33 @@ fn a_failed_registry_read_says_why() {
         held.run_all();
     }
     assert_eq!(*vm.packages.refreshes.lock().unwrap(), 3);
+}
+
+#[test]
+fn a_failed_read_after_a_good_one_still_says_why() {
+    let held = Held::default();
+    let packages = FakePackages {
+        registry: Some(vec!["discord".into()]),
+        ..FakePackages::prompting(prompt(Kind::Update, false))
+    };
+    let vm = vm_with(
+        packages,
+        FakeRuntime::with(&["manager"]),
+        FakeAsker::says(true),
+        held.spawn(),
+    );
+    held.run_all();
+    *vm.packages.unreachable.lock().unwrap() = Some("h7/signature: bad index".into());
+    // This call answers from the good read and queues one that fails.
+    let name: String = vm.out("return Plugins:Update()[1].Name");
+    assert_eq!(name, "discord");
+    held.run_all();
+    let err = vm.error("Plugins:Update()");
+    assert!(err.contains("h7/failed"), "{err}");
+    assert!(err.contains("bad index"), "{err}");
+    // Once a read works again, the list is offered again.
+    *vm.packages.unreachable.lock().unwrap() = None;
+    held.run_all();
+    let name: String = vm.out("return Plugins:Update()[1].Name");
+    assert_eq!(name, "discord");
 }
