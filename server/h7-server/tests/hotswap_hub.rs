@@ -588,6 +588,59 @@ mod swapped {
         assert_eq!(texts.len(), 6, "{texts:?}");
     }
 
+    /// Where the thread changed agent stays on its record: while the swap
+    /// back is pending, asleep, closed, reopened, and after a restart.
+    #[tokio::test]
+    async fn testkit_the_swaps_of_a_thread_stay_on_record() {
+        let mut server = Server::start_with(&[("H7_IDLE_TIMEOUT_MS", "200")]);
+        let dir = ready(&server);
+        claude_file(&server, &dir, FIRST);
+        let mut client = server.client().await;
+        let id = open(&mut client, &dir).await;
+        turn(&mut client, &id, "one").await;
+        swap(&mut client, &id, "codex").await.unwrap();
+        const HELD: &str = "backend-threads.json";
+        let waiting = kept(&server, HELD, |t| t["swap"]["pending"].is_object());
+        assert_eq!(waiting["swap"].get("points"), None, "not settled");
+        let start = &waiting["swap"]["pending"]["start"];
+        assert_eq!(
+            (&start["from"], &start["at"]),
+            (&json!("claude"), &json!(2))
+        );
+        turn(&mut client, &id, "two").await;
+        let there = json!({"from":"claude","to":"codex","at":2,"time_ms":start["time_ms"]});
+        let settled = kept(&server, HELD, |t| t["chat_id"] == CODEX);
+        assert_eq!(settled["swap"]["points"], json!([there]));
+
+        // Back, and all that can come before the next message.
+        swap(&mut client, &id, "claude").await.unwrap();
+        asleep(&mut client, &id).await;
+        client
+            .request(json!({"type":"session.close","session_id":id}))
+            .await
+            .unwrap();
+        let closed = kept(&server, "closed-threads.json", |t| t["chat_id"] == CODEX);
+        assert_eq!(closed["swap"]["points"], json!([there]));
+        let (id, _) = said(&mut client, &dir, json!({"chat_id": CODEX})).await;
+        client.request(json!({"type":"server.stop"})).await.unwrap();
+        server.wait_exit();
+        server.restart();
+        let mut client = server.client().await;
+        said(&mut client, &dir, json!({"session_id": id})).await;
+        turn(&mut client, &id, "three").await;
+        let back = kept(&server, HELD, |t| {
+            t["chat_id"] == FIRST && t["swap"].get("pending").is_none()
+        });
+        let points = back["swap"]["points"].as_array().unwrap();
+        assert_eq!((points.len(), &points[0]), (2, &there));
+        let last = &points[1];
+        assert_eq!(
+            json!([last["from"], last["to"], last["at"]]),
+            json!(["codex", "claude", 4])
+        );
+        assert!(last["time_ms"].as_u64() >= there["time_ms"].as_u64());
+    }
+
     /// Leaves thread `id`, and waits until it sleeps.
     async fn asleep(client: &mut Client, id: &str) {
         client

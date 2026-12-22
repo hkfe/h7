@@ -564,6 +564,150 @@ async fn testkit_a_thread_at_its_usage_limit_goes_on_with_codex() {
     let (record, message) = handed(&sent[0]);
     assert_eq!(message, "go on");
     assert!(quotes(record, "fix the bug"), "{record}");
+    // The answer before it is still the last one, not what the limit said.
+    assert!(quotes(record, "pong"), "{record}");
+    assert!(!record.contains("hit your limit"), "{record}");
+}
+
+/// The user tries again and again at the limit: Codex hears it once, and
+/// how often. The window still has every attempt.
+#[tokio::test]
+async fn testkit_attempts_at_the_limit_do_not_fill_the_handoff() {
+    let server = Server::start();
+    let dir = ready(&server, "text.jsonl");
+    let mut client = server.client().await;
+    let id = open(&mut client, &dir).await;
+    turn(&mut client, &id, "one").await;
+    // Whatever its words are.
+    let limit = json!({"chat_ids":true,"limit_turns":4,"limit_message":"Come back later"});
+    fs::write(dir.join("fake-claude.control.json"), limit.to_string()).unwrap();
+    for text in ["fix the bug", "fix the bug", "fix the bug", "please"] {
+        turn(&mut client, &id, text).await;
+    }
+    swap(&mut client, &id, "codex").await;
+    turn(&mut client, &id, "go on").await;
+    let sent = to_codex(&dir);
+    let (record, _) = handed(&sent[0]);
+    assert!(
+        record.ends_with(
+            "> pong\n\nUser:\n> fix the bug\n\
+             [H7 left out 2 earlier attempts to send this message.]\n\nUser:\n> please\n"
+        ),
+        "{record}"
+    );
+    let all = history(&server, &id).await;
+    assert_eq!(all.iter().filter(|t| *t == "fix the bug").count(), 3);
+    assert_eq!(all.iter().filter(|t| *t == "Come back later").count(), 4);
+}
+
+/// The limit was hit before H7 had the chat, or before it slept: the log
+/// comes from Claude's file, which does not say that the turn failed.
+#[tokio::test]
+async fn testkit_a_limit_in_a_stored_chat_is_no_answer() {
+    let server = Server::start();
+    let dir = ready(&server, "text.jsonl");
+    let project = server.claude_dir().join("projects").join(project_key(&dir));
+    let line = |kind: &str, text: &str| {
+        json!({"type":kind,"cwd":dir,"sessionId":"stored","message":{"role":kind,
+               "content":[{"type":"text","text":text}]}})
+    };
+    let limit = "You've hit your limit \u{b7} resets Jan 29 at 1pm (Europe/Berlin)";
+    let lines = [
+        line("user", "earlier question"),
+        line("assistant", "earlier answer"),
+        line("user", "fix the bug"),
+        line("assistant", limit),
+    ];
+    let file = lines.map(|l| format!("{l}\n")).concat();
+    fs::write(project.join("stored.jsonl"), file).unwrap();
+    let mut client = server.client().await;
+    let opened = client
+        .request(json!({"type":"session.open","chat_id":"stored","cwd":dir}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].as_str().unwrap();
+    swap(&mut client, id, "codex").await;
+    turn(&mut client, id, "go on").await;
+    let sent = to_codex(&dir);
+    let (record, _) = handed(&sent[0]);
+    let end = "> earlier answer\n\nUser:\n> fix the bug\n";
+    assert!(record.ends_with(end), "{record}");
+}
+
+/// What was said on Codex goes to Claude only with the user's next message:
+/// until a turn there worked, no plugin's model call takes it there, neither
+/// one of its own nor the title plugin's. Then titles come again.
+#[tokio::test]
+async fn testkit_no_plugin_sends_the_conversation_before_the_user_does() {
+    let mut server = Server::start();
+    let dir = ready(&server, "text.jsonl");
+    let config = server.home.join("config.toml");
+    let text = fs::read_to_string(&config).unwrap().replace(
+        "[plugins]\ndisabled = [\"autotitle\"]\n",
+        "[plugins.allowed]\nmodel-check = ['model']\n",
+    );
+    fs::write(&config, format!("default_backend = \"codex\"\n{text}")).unwrap();
+    let scripts = server.home.join("scripts");
+    fs::create_dir_all(&scripts).unwrap();
+    fs::write(
+        scripts.join("model-check.luau"),
+        "--! permissions: model\n\
+         h7.command('model-check', '', function(_, ctx)\n\
+           h7.complete({model='haiku', prompt='check', max_tokens=10}, function(answer)\n\
+             ctx.notify('model: ' .. (answer.text or ('no: ' .. answer.error)))\n\
+           end)\n\
+         end)\n",
+    )
+    .unwrap();
+    let control = |limit: u64| {
+        let control = json!({"chat_ids":true,"complete":"A Claude title","limit_turns":limit});
+        fs::write(dir.join("fake-claude.control.json"), control.to_string()).unwrap();
+    };
+    control(1);
+    server.restart();
+    // The prompts of one-off calls: Claude was asked for a plugin.
+    let prompts = || -> Vec<String> {
+        (log(&dir, "claude").iter())
+            .filter_map(|l| l["prompt"].as_str().map(String::from))
+            .collect()
+    };
+    let mut client = server.client().await;
+    let id = open(&mut client, &dir).await;
+    turn(&mut client, &id, "secret").await;
+    on_chat(&mut client, &id, CODEX).await;
+    swap(&mut client, &id, "claude").await;
+    let no = "model: no: Plugin model calls are unavailable for this backend";
+    assert_eq!(model_check(&mut client, &id, &dir).await, no);
+    // The first turn fails: Claude may not have it yet. The title plugin
+    // asked at its end, before the command ran.
+    let failed = turn(&mut client, &id, "two").await;
+    assert_eq!(failed.last().unwrap()["event"]["is_error"], true);
+    assert_eq!(model_check(&mut client, &id, &dir).await, no);
+    assert_eq!(prompts(), Vec::<String>::new());
+
+    turn(&mut client, &id, "three").await;
+    let named = when(&mut client, &id, "named", |s| s["name"] == "A Claude title").await;
+    assert_ne!(named["chat_id"], CODEX);
+    let asked = prompts();
+    assert!(asked.len() == 1 && asked[0].contains("three"), "{asked:?}");
+    let answer = model_check(&mut client, &id, &dir).await;
+    assert_eq!(answer, "model: A Claude title");
+
+    // On Codex again, it is refused again, also before a message.
+    swap(&mut client, &id, "codex").await;
+    assert_eq!(model_check(&mut client, &id, &dir).await, no);
+}
+
+/// What a model call of the `model-check` plugin from thread `id` answered.
+async fn model_check(client: &mut Client, id: &str, dir: &Path) -> String {
+    command(client, id, dir, "model-check", "").await;
+    loop {
+        let message = client.next().await.expect("connection closed");
+        let text = message["piece"]["text"].as_str().unwrap_or_default();
+        if message["type"] == "ui" && text.starts_with("model: ") {
+            return text.into();
+        }
+    }
 }
 
 /// A chat Claude had before H7 opened it: its history is handed over, and

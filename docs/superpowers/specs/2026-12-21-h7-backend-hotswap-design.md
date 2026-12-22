@@ -56,7 +56,8 @@ Bypass: `plugin_bypass` is cleared by the swap and never comes back.
 ```
 
 `State::swap: Option<SwapMemory>` in the session holds it all:
-`earlier` (one entry for each backend at most) and `pending`.
+`earlier` (one entry for each backend at most), `pending`, and `points`
+(see "Swap points").
 
 **Commit** of a swap from the current agent C to target T, all under one
 hold of the session's `state` lock:
@@ -296,6 +297,31 @@ turns on agents in between.
 
 Without its transcript a thread counts from 0 (`Kept::transcript_lost`).
 
+## Swap points
+
+`SwapMemory::points` has every swap that settled, in order: the agent left,
+the agent joined, the position and the time. No client sees it yet.
+
+- **Position**: the conversation events in the transcript when the user
+  changed the agent, counted as `EarlierAgent::seen`. Not when the swap
+  settled: messages sent in between, also those the new agent failed to
+  answer, were for it, and are in its part. The time is of that moment too.
+- **Written when the swap settles.** Until then `PendingSwap::start` holds
+  the agent left, the position and the time. A second swap before that keeps
+  the agent left (the one that last worked) and takes its own position and
+  time. If the thread settles on the agent it left, there is no point.
+- **A thread whose first agent never gave a chat** names that agent as left.
+  One in which nothing was said has no memory, and no point.
+- **A chat that is gone** (`chat_gone`) is pending on its own agent, with no
+  `start`: no point.
+- **The transcript is lost**: the points stay, all at position 0, as `seen`
+  does. They came before anything said from then on, so the last of them
+  tells whose part begins there. The same holds whenever two points have the
+  same position.
+- **Kept** as `swap.points`, and `swap.pending.start`. Missing, or in a shape
+  this version does not know, they read as empty; the thread is held all the
+  same. A pending swap without `start` settles without a point.
+
 ## The handoff text
 
 `handoff::build` is pure. Rules for the HANDOFF builder:
@@ -335,6 +361,23 @@ Without its transcript a thread counts from 0 (`Kept::transcript_lost`).
   with text, at most 200 characters. Whole outputs never go across.
 - Thinking, notices, approvals, subagents' own events and images are left
   out.
+- **A refused turn.** At a usage limit Claude Code writes its reason as if it
+  were the answer. The log then has `user`, `text` (the reason), `notice`
+  ("the turn failed: " and the same reason) and `turn_ended` with `is_error`.
+  Such a text is left out, so the message counts as unanswered. The last
+  text of a failed turn is one if the notice gives it as the reason, whatever
+  its words (other API errors too). The wording of the limit message alone
+  counts only if it is the whole text, and the turn failed or the log does
+  not say how it ended: a log read from Claude's file has no `turn_ended`.
+  A turn that succeeded never loses its text. Codex writes no text there,
+  only a notice. The counts (`seen`) include these texts as before.
+- The same message sent again right after a turn that failed with no answer
+  is there once, the last time, with a line that has the number of earlier
+  attempts. Other repeated messages are all there.
+- Unanswered messages do not take the room of the last answered turn: up to
+  half of what the latest turn leaves is kept for it. They share the rest,
+  and are cut if they do not fit, to 400 characters at the least. Only if
+  even that is too much does the gap begin there.
 
 `handoff::notice` names the new agent; says whether it goes on in its earlier
 chat, and whether it gets the conversation with the next message; and what
@@ -354,7 +397,8 @@ thread changed agent and the transcript is H7's own. Shape in the file:
 {"id": "s4-1", "chat_id": "A", "cwd": "/w", "model": "opus",
  "transcript_file": "transcript-<hash>.json", "aliases": [],
  "swap": {"earlier": [{"backend": "claude", "chat_id": "A", "seen": 12}],
-          "pending": {"backend": "codex"}}}
+          "pending": {"backend": "codex",
+                      "start": {"from": "claude", "at": 12, "time_ms": 1}}}}
 ```
 
 - **Pending**: `backend`, `chat_id`, `model` and `effort` are `pending.from`
@@ -517,7 +561,7 @@ For the integrator, in `hub.rs` unless another file is named. These test
 | `requests.rs`, `chats` | adds the closed ones | leaves out and replaces rows as above |
 | `kept.rs`, `write_with_closed` | `backend == DEFAULT` | `&& swap.is_none()` (PERSISTENCE) |
 | `session.rs`, `wake_held`, `sleep`, `start` | reads the store, clears history, resumes `session_id` | as above (SESSION) |
-| `plugins.rs`, model calls | `backend_id() != DEFAULT` | unchanged: it is about where the text may go now |
+| `plugins.rs`, model calls | `backend_id() != DEFAULT` | also refused while a swap is pending, from one `Snapshot`: the user's next message is what sends the conversation to Claude, not a plugin |
 | `session.rs`, `start`; `lib.rs`, `swap_target` | `DEFAULT` for folder settings and config | unchanged: about the agent |
 
 `set_effort` lists efforts before it takes the `state` lock: SESSION must

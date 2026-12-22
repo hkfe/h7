@@ -453,6 +453,7 @@ pub(super) fn on_agent(live: &Live, snapshot: &Snapshot) -> Option<OnAgent> {
             backend: std::mem::replace(&mut on.backend, from.backend),
             model: std::mem::replace(&mut on.model, from.model),
             effort: std::mem::replace(&mut on.effort, from.effort),
+            start: swap.start.clone(),
         });
         on.chat_id = from.chat_id;
     }
@@ -463,6 +464,7 @@ pub(super) fn on_agent(live: &Live, snapshot: &Snapshot) -> Option<OnAgent> {
     on.swap = Some(KeptSwap {
         earlier: memory.earlier.clone(),
         pending,
+        points: memory.points.clone(),
     });
     Some(on)
 }

@@ -17,8 +17,8 @@ use serde_json::json;
 use crate::agents::Agents;
 use crate::session::Session;
 use crate::swap::{
-    AgentChat, EarlierAgent, HandoffTexts, PendingSwap, Swap, SwapError, SwapMemory, SwapTarget,
-    Swapped, SwappedThread,
+    AgentChat, EarlierAgent, HandoffTexts, PendingSwap, Swap, SwapError, SwapMemory, SwapPoint,
+    SwapStart, SwapTarget, Swapped, SwappedThread,
 };
 use crate::{Agent, AgentState, Phase, Rule, Todo, Update};
 
@@ -201,6 +201,14 @@ impl Thread {
     fn chat(&self) -> Option<String> {
         self.session.status().session_id
     }
+
+    /// The swaps that settled: from, to and where.
+    fn points(&self) -> Vec<(&'static str, &'static str, u64)> {
+        let id = |id: &str| if id == "claude" { "claude" } else { "codex" };
+        (self.memory().points.iter())
+            .map(|p| (id(&p.from), id(&p.to), p.at))
+            .collect()
+    }
 }
 
 /// The hub's part: it keeps what was said, and renews a pending handoff
@@ -326,6 +334,9 @@ fn a_swap_keeps_the_thread_and_resets_only_what_was_the_old_agents() {
     assert_eq!(snapshot.phase, Phase::Idle);
     assert!(snapshot.rules.is_empty());
     assert!(thread.session.slash_commands().is_empty());
+    let start = thread.pending().unwrap().start;
+    let left = start.as_ref().map(|start| (start.from.as_str(), start.at));
+    assert_eq!(left, Some(("claude", 2)));
     let status = snapshot.status;
     assert_eq!(status.model.as_deref(), Some("big"));
     assert_eq!(status.mode, "plan");
@@ -347,7 +358,9 @@ fn a_swap_keeps_the_thread_and_resets_only_what_was_the_old_agents() {
                     effort: Some("high".into()),
                 }),
                 started: None,
+                start,
             }),
+            points: Vec::new(),
         }
     );
     // Listeners hear the swap last, and no `Ended` of the old process;
@@ -529,8 +542,10 @@ fn the_handoff_goes_once_and_only_the_agent_sees_it() {
         SwapMemory {
             earlier: vec![earlier("claude", "claude-1", 2)],
             pending: None,
+            points: thread.memory().points,
         }
     );
+    assert_eq!(thread.points(), [("claude", "codex", 2)]);
     thread.turn(&b, "three", false);
     assert_eq!(sent(&b), ["[one|ok]two", "three"]);
     assert!(!thread.session.renew_handoff(HandoffTexts::default()));
@@ -695,6 +710,51 @@ fn a_swap_taken_back_after_a_failed_turn_hands_that_turn_over() {
 }
 
 #[test]
+fn every_settled_swap_leaves_a_point_where_the_new_agents_part_begins() {
+    let (a, b) = (claude(), codex());
+    let thread = Thread::on(&a);
+    let before = crate::session::now_ms();
+    thread.turn(&a, "one", false);
+    thread.swap(&b).unwrap();
+    // Nothing yet: it has not settled.
+    assert_eq!(thread.points(), []);
+    let asked = thread.pending().unwrap().start.unwrap().time_ms;
+    assert!((before..=crate::session::now_ms()).contains(&asked));
+    // A turn that failed on the new agent is part of what it was asked.
+    thread.turn(&b, "two", true);
+    thread.turn(&b, "three", false);
+    assert_eq!(thread.points(), [("claude", "codex", 2)]);
+    assert_eq!(thread.memory().points[0].time_ms, asked);
+
+    // Taken back before and after a failed turn: no point of either.
+    thread.swap(&a).unwrap();
+    thread.swap(&b).unwrap();
+    thread.swap(&a).unwrap();
+    thread.turn(&a, "four", true);
+    thread.swap(&b).unwrap();
+    thread.turn(&b, "five", false);
+    assert_eq!(thread.pending(), None);
+    assert_eq!(thread.points(), [("claude", "codex", 2)]);
+
+    // To and fro before it settles: from the agent that last worked, and
+    // from where the last swap was.
+    thread.swap(&a).unwrap();
+    thread.turn(&a, "six", true);
+    thread.swap(&b).unwrap();
+    thread.turn(&b, "seven", true);
+    thread.swap(&a).unwrap();
+    let at = thread.kept.lock().unwrap().said.len() as u64;
+    thread.turn(&a, "eight", false);
+    let both = [("claude", "codex", 2), ("codex", "claude", at)];
+    assert_eq!(thread.points(), both);
+
+    // Kept while it sleeps, and by turns that change nothing.
+    assert!(thread.session.transition().sleep());
+    thread.turn(&a, "nine", false);
+    assert_eq!(thread.points(), both);
+}
+
+#[test]
 fn a_thread_nothing_was_said_in_just_becomes_a_new_one() {
     let (a, b) = (claude(), codex());
     let thread = Thread::on(&b);
@@ -719,7 +779,7 @@ fn a_thread_whose_agent_never_gave_a_chat_has_the_first_one_a_new_agent_gives() 
     last(&a).exit("died");
     thread.idle();
     thread.swap(&b).unwrap();
-    assert_eq!(thread.pending(), Some(PendingSwap::default()));
+    assert_eq!(thread.pending().unwrap().from, None);
     assert_eq!(thread.chat(), None);
     thread.turn(&b, "two", true);
     // It is kept from now on, but that chat is not resumed.
@@ -733,7 +793,9 @@ fn a_thread_whose_agent_never_gave_a_chat_has_the_first_one_a_new_agent_gives() 
     thread.turn(&b, "three", false);
     assert_eq!(last(&b).launch.resume, None);
     assert_eq!(sent(&b), ["[one|two|ok]three"]);
-    assert_eq!(thread.memory(), SwapMemory::default());
+    assert_eq!((thread.pending(), thread.memory().earlier), (None, vec![]));
+    // The point names the agent that never had a chat, not the first chat.
+    assert_eq!(thread.points(), [("claude", "codex", 1)]);
     assert_eq!(thread.chat().as_deref(), Some("codex-2"));
 }
 
@@ -1208,7 +1270,18 @@ fn a_swapped_thread_is_restored_asleep_on_the_agent_it_is_on() {
                 effort: None,
             }),
             started: Some("gone".into()),
+            start: Some(SwapStart {
+                from: "claude".into(),
+                at: 2,
+                time_ms: 5,
+            }),
         }),
+        points: vec![SwapPoint {
+            from: "codex".into(),
+            to: "claude".into(),
+            at: 1,
+            time_ms: 4,
+        }],
     };
     let kept = |backend: &str| SwappedThread {
         backend: backend.into(),
@@ -1247,6 +1320,7 @@ fn a_restored_pending_swap_hands_over_with_the_next_message() {
     let memory = SwapMemory {
         earlier: vec![earlier("claude", "c1", 1), earlier("codex", "x1", 0)],
         pending: Some(PendingSwap::default()),
+        points: Vec::new(),
     };
     let restored = |memory: &SwapMemory| {
         let agents = Agents::new(std::path::Path::new("."));
@@ -1258,9 +1332,16 @@ fn a_restored_pending_swap_hands_over_with_the_next_message() {
         }));
         session
     };
-    restored(&memory).send("go").unwrap();
+    let session = restored(&memory);
+    session.send("go").unwrap();
     assert_eq!(last(&b).launch.resume.as_deref(), Some("x1"));
     assert_eq!(sent(&b), ["[missed]go"]);
+    // Its record did not say where the swap was: it settles without a point.
+    last(&b).emit(started("x1"));
+    last(&b).emit(ended(false));
+    let settled = || session.snapshot().swap.unwrap();
+    wait_for("it settles", || settled().pending.is_none());
+    assert_eq!(settled().points, []);
     let mut fresh = memory;
     fresh.earlier.pop();
     restored(&fresh).send("go").unwrap();

@@ -39,6 +39,33 @@ pub struct EarlierAgent {
     pub seen: u64,
 }
 
+/// One change of agent that settled: where in the thread it was, and when.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SwapPoint {
+    /// The backend the thread left, and the one it joined: never the same.
+    pub from: String,
+    pub to: String,
+    /// Where the part of `to` begins: how many conversation events the
+    /// transcript had when the user changed to it, counted as
+    /// [`EarlierAgent::seen`]. Messages sent before the swap settled come
+    /// after it: they were for `to`, also those it failed to answer.
+    /// 0 if the transcript was lost since: the count starts again then.
+    pub at: u64,
+    /// When the user changed to it (Unix milliseconds).
+    pub time_ms: u64,
+}
+
+/// What a pending swap adds to the [`SwapPoint`]s if it settles.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SwapStart {
+    /// The backend the thread was on before the swap; with several swaps
+    /// before one settles, before the first of them.
+    pub from: String,
+    /// [`SwapPoint::at`] and [`SwapPoint::time_ms`], of the latest swap.
+    pub at: u64,
+    pub time_ms: u64,
+}
+
 /// The chat a thread last settled on, and what its agent ran with: what a
 /// kept thread names while a swap is pending. For a thread that had no chat
 /// at all when it was swapped, the first one a new agent gave.
@@ -63,6 +90,10 @@ pub struct PendingSwap {
     /// The hub makes it an alias of the thread, so that the chat still
     /// finds the thread and is not listed beside it.
     pub started: Option<String>,
+    /// Where and when the user changed the agent. None if nobody did (a
+    /// chat that is gone makes its own agent start a new one), and in a
+    /// record that does not say: no point is noted then.
+    pub start: Option<SwapStart>,
 }
 
 /// What a thread that ever changed agent remembers. H7's own transcript is
@@ -74,6 +105,11 @@ pub struct SwapMemory {
     /// pending, the target's own (if it has one) stays until it settles.
     pub earlier: Vec<EarlierAgent>,
     pub pending: Option<PendingSwap>,
+    /// Every change of agent that settled, in order. It only grows: a swap
+    /// that is given up before a turn succeeded leaves nothing in it. Of
+    /// two at the same position, nothing was said between them, or it is
+    /// lost: the later one tells whose part begins there.
+    pub points: Vec<SwapPoint>,
 }
 
 impl SwapMemory {

@@ -11,9 +11,10 @@ use std::time::{Duration, Instant};
 
 use h7_backend::{Backend, Event, H7Mode, Image};
 
-use super::{Current, Life, Phase, RELAUNCH_GRACE, Session, State, Transition, Update};
+use super::{Current, Life, Phase, RELAUNCH_GRACE, Session, State, Transition, Update, now_ms};
 use crate::swap::{
-    AgentChat, EarlierAgent, HandoffTexts, PendingSwap, RESUME_TRIES, Swap, SwapError, Swapped,
+    AgentChat, EarlierAgent, HandoffTexts, PendingSwap, RESUME_TRIES, Swap, SwapError, SwapPoint,
+    SwapStart, Swapped,
 };
 
 /// How long a message waits for the handoff before it to be up to date.
@@ -199,10 +200,19 @@ impl State {
     /// said since `to` was left.
     fn remember(&mut self, left: &str, to: &str, swap: &Swap) {
         let mut memory = self.swap.take().unwrap_or_default();
+        // The agent the point of this swap names as left.
+        let mut before = left.to_string();
         let from = match memory.pending.take() {
             // What the agent in between was sent never worked: the thread
             // is as if it had not been on it.
-            Some(pending) => pending.from,
+            Some(pending) => {
+                if let Some(start) = pending.start {
+                    before = start.from;
+                } else if let Some(from) = &pending.from {
+                    before = from.backend.clone();
+                }
+                pending.from
+            }
             None => self.status.session_id.clone().map(|chat_id| {
                 memory.earlier.retain(|e| e.backend != left);
                 memory.earlier.push(EarlierAgent {
@@ -231,6 +241,11 @@ impl State {
             memory.pending = Some(PendingSwap {
                 from,
                 started: None,
+                start: Some(SwapStart {
+                    from: before,
+                    at: swap.seen,
+                    time_ms: now_ms(),
+                }),
             });
         }
         self.swap = Some(memory);
@@ -364,9 +379,23 @@ impl State {
             return;
         }
         let Some(memory) = &mut self.swap else { return };
-        let Some(chat) = memory.pending.as_ref().and_then(|p| p.started.clone()) else {
+        let Some(pending) = &mut memory.pending else {
             return;
         };
+        let Some(chat) = pending.started.take() else {
+            return;
+        };
+        // Back on the agent it left, the thread changed nothing.
+        if let Some(start) = pending.start.take()
+            && start.from != handing.backend
+        {
+            memory.points.push(SwapPoint {
+                from: start.from,
+                to: handing.backend.clone(),
+                at: start.at,
+                time_ms: start.time_ms,
+            });
+        }
         memory.earlier.retain(|e| e.backend != handing.backend);
         memory.pending = None;
         self.handing = None;
