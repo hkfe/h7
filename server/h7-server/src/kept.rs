@@ -34,7 +34,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use h7_core::Rule;
-use h7_core::swap::{AgentChat, EarlierAgent, PendingSwap, SwapMemory};
+use h7_core::swap::{AgentChat, EarlierAgent, PendingSwap, SwapMemory, SwapPoint, SwapStart};
 use h7_protocol::Background;
 use serde::{Deserialize, Serialize};
 
@@ -157,6 +157,15 @@ pub struct KeptSwap {
     pub earlier: Vec<EarlierAgent>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending: Option<KeptPending>,
+    /// Every change of agent that settled ([`SwapMemory::points`]). Empty
+    /// if the record has none, or has them in a way this version does not
+    /// know: the thread works without them.
+    #[serde(
+        default,
+        deserialize_with = "or_default",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub points: Vec<SwapPoint>,
 }
 
 /// A swap that had not settled: the agent the thread was on, with what the
@@ -169,6 +178,13 @@ pub struct KeptPending {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    /// The point it adds if it settles ([`PendingSwap::start`]).
+    #[serde(
+        default,
+        deserialize_with = "or_default",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub start: Option<SwapStart>,
 }
 
 impl Kept {
@@ -187,7 +203,8 @@ impl Kept {
         let swap = self.swap.as_ref()?;
         Some(SwapMemory {
             earlier: swap.earlier.clone(),
-            pending: swap.pending.as_ref().map(|_| PendingSwap {
+            points: swap.points.clone(),
+            pending: swap.pending.as_ref().map(|to| PendingSwap {
                 from: Some(AgentChat {
                     backend: self.backend.clone(),
                     chat_id: self.chat_id.clone(),
@@ -195,6 +212,7 @@ impl Kept {
                     effort: self.effort.clone(),
                 }),
                 started: None,
+                start: to.start.clone(),
             }),
         })
     }
@@ -226,6 +244,8 @@ impl Kept {
             backend: self.backend.clone(),
             model: self.model.clone(),
             effort: self.effort.clone(),
+            // It stays with its agent.
+            start: None,
         });
         swap.earlier.retain(|e| e.backend != to.backend);
     }
@@ -269,12 +289,34 @@ impl Kept {
     }
 
     /// The transcript could not be read, and the thread goes on without
-    /// it: what the earlier agents have seen is counted from 0 again.
+    /// it: what the earlier agents have seen is counted from 0 again. The
+    /// swaps stay on record, at 0 too: they all came before anything that
+    /// is said from now on.
     pub fn transcript_lost(&mut self) {
-        for agent in self.swap.iter_mut().flat_map(|swap| &mut swap.earlier) {
+        let Some(swap) = &mut self.swap else {
+            return;
+        };
+        for agent in &mut swap.earlier {
             agent.seen = 0;
         }
+        for point in &mut swap.points {
+            point.at = 0;
+        }
+        if let Some(start) = swap.pending.as_mut().and_then(|to| to.start.as_mut()) {
+            start.at = 0;
+        }
     }
+}
+
+/// A field that is read as its default when it is not what this version
+/// knows, so that it does not cost the whole record.
+fn or_default<'de, D, T>(from: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Default + serde::de::DeserializeOwned,
+{
+    let value = serde_json::Value::deserialize(from)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
 fn claude_backend() -> String {
@@ -2453,7 +2495,8 @@ mod swap_tests {
             "model": "opus", "effort": "high", "mode": "plan", "cost_usd": 1.5,
             "swap": {
                 "earlier": [{"backend": "claude", "chat_id": "A", "seen": 2}],
-                "pending": {"backend": "codex", "model": "gpt", "effort": "low"}
+                "pending": {"backend": "codex", "model": "gpt", "effort": "low",
+                            "start": {"from": "claude", "at": 2, "time_ms": 70}}
             }
         }));
         said(thread, &["q1", "a1"])
@@ -2464,7 +2507,8 @@ mod swap_tests {
         let thread = record(json!({
             "id": "s3-1", "chat_id": "B", "cwd": "/work", "title": "The thread",
             "backend": "codex", "model": "gpt", "aliases": ["A"],
-            "swap": {"earlier": [{"backend": "claude", "chat_id": "A", "seen": 2}]}
+            "swap": {"earlier": [{"backend": "claude", "chat_id": "A", "seen": 2}],
+                     "points": [{"from": "claude", "to": "codex", "at": 2, "time_ms": 70}]}
         }));
         said(thread, &["q1", "a1", "q2", "a2"])
     }
@@ -2474,7 +2518,9 @@ mod swap_tests {
         let thread = record(json!({
             "id": "s3-1", "chat_id": "A", "cwd": "/work", "title": "The thread",
             "aliases": ["B"],
-            "swap": {"earlier": [{"backend": "codex", "chat_id": "B", "seen": 4}]}
+            "swap": {"earlier": [{"backend": "codex", "chat_id": "B", "seen": 4}],
+                     "points": [{"from": "claude", "to": "codex", "at": 2, "time_ms": 70},
+                                {"from": "codex", "to": "claude", "at": 4, "time_ms": 80}]}
         }));
         said(thread, &["q1", "a1", "q2", "a2", "q3", "a3"])
     }
@@ -2568,6 +2614,47 @@ mod swap_tests {
         assert_eq!(kept.memory().unwrap().pending, None);
         assert_eq!(kept.resumes(), Some("B"));
         assert_eq!(plain().memory(), None);
+    }
+
+    #[test]
+    fn the_swaps_of_a_thread_are_read_or_empty_but_never_cost_the_thread() {
+        let memory = on_claude().memory().unwrap();
+        let at = |points: &[SwapPoint]| points.iter().map(|p| p.at).collect::<Vec<_>>();
+        assert_eq!(at(&memory.points), [2, 4]);
+        let start = pending().memory().unwrap().pending.unwrap().start.unwrap();
+        assert_eq!(
+            (start.from.as_str(), start.at, start.time_ms),
+            ("claude", 2, 70)
+        );
+        // Without its transcript the thread counts from 0 again: all its
+        // swaps were before that.
+        let mut lost = on_claude();
+        lost.transcript_lost();
+        assert_eq!(at(&lost.memory().unwrap().points), [0, 0]);
+        let mut lost = pending();
+        lost.transcript_lost();
+        let start = lost.memory().unwrap().pending.unwrap().start.unwrap();
+        assert_eq!((start.at, start.time_ms), (0, 70));
+
+        // Missing, or as no version writes them so far.
+        for odd in [
+            None,
+            Some(json!(null)),
+            Some(json!(7)),
+            Some(json!([{"at": "x"}])),
+        ] {
+            let mut kept = serde_json::to_value(pending()).unwrap();
+            let swap = kept["swap"].as_object_mut().unwrap();
+            swap["pending"].as_object_mut().unwrap().remove("start");
+            if let Some(odd) = odd {
+                swap.insert("points".into(), odd.clone());
+                swap["pending"]["start"] = odd;
+            }
+            let memory = record(kept).memory().unwrap();
+            assert_eq!(memory.points, []);
+            assert_eq!(memory.earlier("claude").unwrap().seen, 2);
+            assert_eq!(memory.pending.unwrap().start, None);
+        }
     }
 
     // Swapped several times: only the chat of the agent it runs on is

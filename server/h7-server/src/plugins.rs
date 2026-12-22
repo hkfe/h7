@@ -530,7 +530,8 @@ fn sessions_access(grants: &Grants) -> SessionsAccess {
 /// A call runs the user's `claude` headless on its own thread, in the
 /// thread's folder (else the window's, else the H7 home), and its answer
 /// comes back to the plugin thread as a job. A call about a thread on
-/// another backend (Codex) is refused: its text is not sent to Claude.
+/// another backend (Codex) is refused: its text is not sent to Claude. So
+/// is one about a thread whose change of agent is pending ([`may_ask`]).
 fn model_access(grants: &Grants, core: &Arc<Core>, hub: &Weak<Hub>, at: &At) -> ModelAccess {
     let (a, b) = (grants.clone(), grants.clone());
     let allowed = move |id: &PluginId| a.allowed(id, "model");
@@ -539,7 +540,7 @@ fn model_access(grants: &Grants, core: &Arc<Core>, hub: &Weak<Hub>, at: &At) -> 
         let (core, hub, at) = (Arc::clone(core), hub.clone(), at.clone());
         move |id: u64, completion: Completion, session: Option<&Session>| {
             let session_id = session.and_then(|s| hub.upgrade().and_then(|hub| hub.id_of(s)));
-            if session.is_some_and(|s| s.backend_id() != h7_core::backends::DEFAULT) {
+            if session.is_some_and(|s| !may_ask(&s.snapshot())) {
                 let _ = at.jobs.send(Job::Completed {
                     runtime: at.key.clone(),
                     here: at.now(),
@@ -573,6 +574,16 @@ fn model_access(grants: &Grants, core: &Arc<Core>, hub: &Weak<Hub>, at: &At) -> 
         allow: Arc::new(allow),
         start: Arc::new(start),
     }
+}
+
+/// Whether text of a thread may go to Claude for a plugin: it is on Claude,
+/// and Claude has the conversation. After a swap from Codex it gets that
+/// only with the user's next message, so not while the swap is pending.
+/// `now` is one moment of the thread: a swap that settles, or a second one,
+/// cannot come between the two.
+fn may_ask(now: &h7_core::Snapshot) -> bool {
+    let pending = now.swap.as_ref().is_some_and(|swap| swap.pending.is_some());
+    now.backend == h7_core::backends::DEFAULT && !pending
 }
 
 /// How plugins of a runtime run programs (`h7.run`): a program the user

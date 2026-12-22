@@ -44,9 +44,15 @@ const FOLDER_MAX: usize = 1_000;
 const GAP_ROOM: usize = 200;
 /// Room kept for the line that shows what is missing in a turn.
 const STEPS_ROOM: usize = 100;
+/// The same for the line that counts attempts to send a message.
+const ATTEMPTS_ROOM: usize = 100;
 /// A message is not cut to fewer characters than this: the marker would be
 /// most of it.
 const CUT_MIN: usize = 400;
+/// How H7's notice of a failed Claude turn starts; the reason follows, at
+/// most [`REASON_MAX`] characters of it (`h7-claude`, `parse.rs`).
+const FAILED: &str = "the turn failed: ";
+const REASON_MAX: usize = 500;
 /// The least room in which the start and the end of a turn are worth it.
 const PART_MIN: usize = 2_000;
 
@@ -95,26 +101,148 @@ fn is_conversation(event: &Event) -> bool {
     )
 }
 
+/// What of a log can be handed over: its conversation events after the
+/// first `seen`, without the empty ones and the refusals ([`refusals`]).
+/// The same message sent again and again, with nothing but failures in
+/// between, is there once, the last time. With each event, how many such
+/// attempts there were before it.
+fn events(log: &[Arc<Event>], seen: usize) -> (Vec<&Event>, Vec<usize>) {
+    let mut events: Vec<&Event> = Vec::new();
+    let mut attempts: Vec<usize> = Vec::new();
+    let mut last_failed = false;
+    for (event, fate) in refusals(log).into_iter().skip(seen) {
+        let empty = matches!(event, Event::Text { text } if text.trim().is_empty());
+        if empty || fate == Fate::Refusal {
+            continue;
+        }
+        let mut before = 0;
+        if last_failed
+            && let (Some(Event::User { text: last }), Event::User { text }) = (events.last(), event)
+            && !text.trim().is_empty()
+            && last == text
+        {
+            events.pop();
+            before = attempts.pop().unwrap_or_default() + 1;
+        }
+        last_failed = fate == Fate::Failed;
+        events.push(event);
+        attempts.push(before);
+    }
+    (events, attempts)
+}
+
+/// What became of the turn a conversation event is in.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fate {
+    /// It worked, or the log does not say.
+    Fine,
+    /// The turn failed.
+    Failed,
+    /// The turn failed, and this text is the agent program's own word for
+    /// why, such as `You've hit your limit · resets 1pm`: no answer.
+    Refusal,
+}
+
+/// The conversation events of `log`, each with its [`Fate`].
+///
+/// Only the last text of a turn can be a refusal. What the log says of the
+/// turn decides: it ended in an error, and the text is the reason H7's
+/// notice gives for it. The wording ([`is_limit_message`]) counts only where
+/// the log gives no such reason: the turn failed for another one, or its end
+/// is not in the log, as in a chat read from Claude's own file.
+fn refusals(log: &[Arc<Event>]) -> Vec<(&Event, Fate)> {
+    /// Judges the turn that is `turn`, which ended with an error or not, or
+    /// in a way the log does not say.
+    fn judge(turn: &mut [(&Event, Fate)], failed: Option<bool>, notice: Option<&str>) {
+        if failed == Some(false) {
+            return;
+        }
+        let refused = match turn.last() {
+            Some((Event::Text { text }, _)) => {
+                failed == Some(true) && notice.is_some_and(|notice| is_reason(text, notice))
+                    || is_limit_message(text)
+            }
+            _ => false,
+        };
+        if failed == Some(true) || refused {
+            turn.iter_mut().for_each(|(_, fate)| *fate = Fate::Failed);
+        }
+        if refused && let Some((_, fate)) = turn.last_mut() {
+            *fate = Fate::Refusal;
+        }
+    }
+
+    let mut out: Vec<(&Event, Fate)> = Vec::new();
+    // Where the turn starts, and the last notice since its last event.
+    let mut start = 0;
+    let mut notice = None;
+    for event in log {
+        let ended = match &**event {
+            Event::Notice { text, .. } => {
+                notice = Some(text.as_str());
+                continue;
+            }
+            Event::TurnEnded { is_error, .. } => Some(Some(*is_error)),
+            Event::User { .. } | Event::Ended { .. } => Some(None),
+            _ => None,
+        };
+        if let Some(failed) = ended {
+            judge(&mut out[start..], failed, notice);
+            start = out.len();
+        }
+        if is_conversation(event) {
+            out.push((&**event, Fate::Fine));
+            notice = None;
+        }
+    }
+    judge(&mut out[start..], None, notice);
+    out
+}
+
+/// Whether `text` is what `notice` gives as the reason of a failed turn.
+fn is_reason(text: &str, notice: &str) -> bool {
+    let text = text.trim();
+    (notice.strip_prefix(FAILED)).is_some_and(|reason| {
+        text == reason || (chars(reason) == REASON_MAX && text.starts_with(reason))
+    })
+}
+
+/// Whether `text` is, as a whole, what Claude Code says when the plan is
+/// used up: `You've hit your limit · resets Jan 29 at 1pm (Europe/Berlin)`,
+/// or the same of a limit with a name (`your weekly limit`). No answer that
+/// only talks about limits is just that line.
+fn is_limit_message(text: &str) -> bool {
+    let text = text.trim().replace('\u{2019}', "'");
+    let Some((limit, resets)) = text
+        .strip_prefix("You've hit your ")
+        .and_then(|rest| rest.split_once(" \u{b7} "))
+    else {
+        return false;
+    };
+    text.lines().count() == 1
+        && chars(&text) <= 200
+        && (limit == "limit" || limit.ends_with(" limit"))
+        && limit.split(' ').count() <= 4
+        && resets.starts_with("resets ")
+}
+
 /// The handoff of `log` to `reader`, at most [`MAX_CHARS`]; `cwd` is the
 /// folder paths are shown relative to.
 ///
 /// A conversation that fits goes whole. Otherwise the room is given out in
 /// order: the user's first message (a new reader only), the latest turn,
-/// then turns from new to old until one does not fit.
+/// then turns from new to old until one does not fit. Messages that got no
+/// answer never take the room of the last turn that has one: they are cut
+/// if there are too many.
 pub fn build(log: &[Arc<Event>], reader: Reader, cwd: &Path) -> Handoff {
     let seen = match reader {
         Reader::New => 0,
         Reader::Returning { seen } => usize::try_from(seen).unwrap_or(usize::MAX),
     };
-    let events: Vec<&Event> = log
-        .iter()
-        .map(|event| &**event)
-        .filter(|event| is_conversation(event))
-        .skip(seen)
-        .filter(|event| !matches!(event, Event::Text { text } if text.trim().is_empty()))
-        .collect();
+    let (events, attempts) = events(log, seen);
     let record = Record {
         events: &events,
+        attempts: &attempts,
         cwd,
     };
     let turns = record.turns();
@@ -140,7 +268,8 @@ pub fn build(log: &[Arc<Event>], reader: Reader, cwd: &Path) -> Handoff {
         && let Some(at) = older.iter().position(|turn| record.opens(turn))
         && let Event::User { text } = events[older[at].start]
     {
-        let (text, cut) = message("User", text, FIRST_MAX);
+        let (mut text, cut) = message("User", text, FIRST_MAX);
+        text.push_str(&record.attempts(older[at].start));
         left_out.cut += usize::from(cut);
         room = room.saturating_sub(chars(&text));
         first = Some((at, text));
@@ -154,6 +283,24 @@ pub fn build(log: &[Arc<Event>], reader: Reader, cwd: &Path) -> Handoff {
     // Until an answer is in, the turn that has it is still a part of the
     // latest exchange: it is shortened, not dropped, if it does not fit.
     let mut answered = record.answered(latest);
+    // The messages between the two that got no answer share what is left
+    // beside that turn, if they do not fit whole.
+    let mut waiting = match answered {
+        true => 0,
+        false => (older.iter().rev())
+            .take_while(|turn| !record.answered(turn))
+            .count(),
+    };
+    let (before, run) = older.split_at(older.len() - waiting);
+    let kept = before.last().map_or(0, |turn| {
+        let whole = record.whole(turn.clone(), room / 2, true);
+        whole.map_or(room / 2, |text| chars(&text))
+    });
+    let mut share = room - kept;
+    let all_fit = match (run.first(), run.last()) {
+        (Some(from), Some(to)) => record.whole(from.start..to.end, share, true).is_some(),
+        _ => true,
+    };
     let mut gap = None;
     for (at, turn) in older.iter().enumerate().rev() {
         let message = first.as_ref().filter(|(first, _)| *first == at);
@@ -161,7 +308,23 @@ pub fn build(log: &[Arc<Event>], reader: Reader, cwd: &Path) -> Handoff {
             Some(_) => turn.start + 1..turn.end,
             None => turn.clone(),
         };
-        let text = if let Some(whole) = record.whole(rest.clone(), room, true) {
+        let text = if let Some(even) = share.checked_div(waiting) {
+            let each = match all_fit {
+                true => share,
+                false => even.max(CUT_MIN + ATTEMPTS_ROOM).min(share),
+            };
+            let text = if let Some(whole) = record.whole(rest.clone(), each, true) {
+                whole
+            } else if each >= CUT_MIN + ATTEMPTS_ROOM {
+                record.part(rest, each - ATTEMPTS_ROOM, each, &mut left_out)
+            } else {
+                gap = Some(at);
+                break;
+            };
+            waiting -= 1;
+            share = share.saturating_sub(chars(&text));
+            text
+        } else if let Some(whole) = record.whole(rest.clone(), room, true) {
             whole
         } else if let Some(bare) = record.whole(rest.clone(), room, false) {
             left_out.without_tools += 1;
@@ -204,6 +367,8 @@ pub fn build(log: &[Arc<Event>], reader: Reader, cwd: &Path) -> Handoff {
 /// The conversation events to hand over, and the folder they happened in.
 struct Record<'a> {
     events: &'a [&'a Event],
+    /// For each event, how often the user sent the same before in vain.
+    attempts: &'a [usize],
     cwd: &'a Path,
 }
 
@@ -224,6 +389,15 @@ impl Record<'_> {
     /// Whether `turn` starts with a message of the user.
     fn opens(&self, turn: &Range<usize>) -> bool {
         matches!(self.events[turn.start], Event::User { .. })
+    }
+
+    /// The line after the message at `at` that says how often it was sent
+    /// before; nothing for one that was sent once.
+    fn attempts(&self, at: usize) -> String {
+        match self.attempts[at] {
+            0 => String::new(),
+            n => attempts_line(n),
+        }
     }
 
     /// Whether the agent did anything in `turn`.
@@ -268,6 +442,7 @@ impl Record<'_> {
             let (text, cut) = message("User", text, message_max);
             left_out.cut += usize::from(cut);
             out = text;
+            out.push_str(&self.attempts(range.start));
             start += 1;
         }
         let mut left = room.saturating_sub(chars(&out) + STEPS_ROOM);
@@ -308,7 +483,11 @@ impl Record<'_> {
     /// The event at `at` as it stands in the record, if it fits in `max`.
     fn entry(&self, at: usize, max: usize) -> Option<String> {
         let line = match self.events[at] {
-            Event::User { text } => return uncut("User", &tidy(text), max),
+            Event::User { text } => {
+                let line = self.attempts(at);
+                let max = max.checked_sub(chars(&line))?;
+                return Some(uncut("User", &tidy(text), max)? + &line);
+            }
             Event::Text { text } => return uncut("Agent", &tidy(text), max),
             Event::ToolCall { name, input, .. } => {
                 format!("Tool: {}\n", self.call(name, input))
@@ -407,6 +586,12 @@ fn gap_line(turns: usize, only_message: bool) -> String {
 fn steps_line(steps: usize) -> String {
     let steps = count(steps, "earlier step");
     format!("\n[H7 left out {steps} of this turn.]\n")
+}
+
+/// The line that stands for `n` earlier messages with the same text.
+fn attempts_line(n: usize) -> String {
+    let attempts = count(n, "earlier attempt");
+    format!("[H7 left out {attempts} to send this message.]\n")
 }
 
 /// `1 turn`, `2 turns`.
@@ -665,6 +850,37 @@ mod tests {
             output: output.into(),
             is_error,
         })
+    }
+
+    fn ended(is_error: bool) -> Arc<Event> {
+        Arc::new(Event::TurnEnded {
+            usage: json!({}),
+            cost_usd: 0.0,
+            duration_ms: 0,
+            context_used: 0,
+            context_window: 0,
+            is_error,
+        })
+    }
+
+    fn told(text: &str) -> Arc<Event> {
+        Arc::new(Event::Notice {
+            text: text.into(),
+            level: h7_protocol::Level::Info,
+        })
+    }
+
+    const LIMIT: &str = "You've hit your limit \u{b7} resets Jan 29 at 1pm (Europe/Berlin)";
+
+    /// The log of a turn that Claude's program refused with `why`.
+    fn refused(ask: &str, why: &str) -> Vec<Arc<Event>> {
+        vec![
+            user(ask),
+            said(why),
+            told(&format!("the turn failed: {why}")),
+            ended(true),
+            told("the turn ended early"),
+        ]
     }
 
     fn cwd() -> &'static Path {
@@ -987,6 +1203,141 @@ mod tests {
     }
 
     #[test]
+    fn what_a_refused_turn_says_is_no_answer() {
+        // A limit in any words, and any other failure of the program.
+        for why in [LIMIT, "No more for today", "API Error: overloaded"] {
+            let mut log = vec![user("do it"), said("Done."), ended(false)];
+            log.extend(refused("and this", why));
+            let (text, _) = built(&log, Reader::New);
+            let all = "\nUser:\n> do it\n\nAgent:\n> Done.\n\nUser:\n> and this\n";
+            assert_eq!(body(&text), all);
+            // It still counts as an event of the conversation.
+            assert_eq!(conversation(&log), 4);
+            let (text, _) = built(&log, Reader::Returning { seen: 2 });
+            assert_eq!(body(&text), "\nUser:\n> and this\n");
+            assert_eq!(build(&log, Reader::Returning { seen: 3 }, cwd()).text, None);
+        }
+        // The notice has only the start of a long reason.
+        let long = format!("API Error: {}", "x".repeat(900));
+        let mut log = refused("go", &long);
+        log[2] = told(&format!("the turn failed: {}", &long[..500]));
+        assert_eq!(body(&built(&log, Reader::New).0), "\nUser:\n> go\n");
+        // What the agent did before the limit cut it off stays.
+        let mut log = refused("go", LIMIT);
+        log.splice(1..1, [said("First I look."), call("1", "ls")]);
+        let all = "\nUser:\n> go\n\nAgent:\n> First I look.\nTool: Bash ls\n";
+        assert_eq!(body(&built(&log, Reader::New).0), all);
+    }
+
+    #[test]
+    fn a_limit_in_a_chat_read_from_its_file_is_no_answer() {
+        // Such a log does not say how a turn ended.
+        let named = "You\u{2019}ve hit your weekly limit \u{b7} resets 3pm";
+        let log = [user("a"), said(LIMIT), user("b"), said(named), user("c")];
+        let (text, _) = built(&log, Reader::New);
+        assert_eq!(body(&text), "\nUser:\n> a\n\nUser:\n> b\n\nUser:\n> c\n");
+    }
+
+    #[test]
+    fn an_answer_about_limits_stays() {
+        for answer in [
+            "You've hit your limit",
+            "You've hit your stride \u{b7} resets are rare",
+            "You've hit your limit \u{b7} resets at 1pm.\nSo wait until then.",
+            "The text is: You've hit your limit \u{b7} resets 1pm",
+        ] {
+            // Its turn worked, failed for another reason, or is not told.
+            let failed = [told("the turn failed: error_max_turns"), ended(true)];
+            for end in [&[ended(false)][..], &failed, &[]] {
+                let mut log = vec![user("what does it say?"), said(answer)];
+                log.extend_from_slice(end);
+                assert!(
+                    built(&log, Reader::New).0.contains("\nAgent:\n> "),
+                    "{answer}"
+                );
+            }
+        }
+        // Even the very words, from a turn that worked, or not at its end.
+        let log = [user("quote it"), said(LIMIT), ended(false)];
+        assert!(built(&log, Reader::New).0.contains(LIMIT));
+        let log = [
+            user("quote it"),
+            said(LIMIT),
+            said("That is all."),
+            ended(true),
+        ];
+        assert!(built(&log, Reader::New).0.contains(LIMIT));
+    }
+
+    #[test]
+    fn the_same_message_refused_many_times_is_there_once() {
+        let ask = format!("try {}", "t".repeat(5_000));
+        let mut log = long(30, 1_000);
+        log.push(ended(false));
+        for _ in 0..50 {
+            log.extend(refused(&ask, LIMIT));
+        }
+        let (text, left_out) = built(&log, Reader::New);
+        assert_eq!(text.matches("> try ttt").count(), 1);
+        let end = "t\n[H7 left out 49 earlier attempts to send this message.]\n";
+        assert!(body(&text).ends_with(end));
+        assert!(text.contains("> answer 29 ") && text.contains("> answer 10 "));
+        assert_eq!(left_out.cut, 0);
+
+        // The one that got through at last has the count, too.
+        log.extend([user(ask), said("Here."), ended(false)]);
+        let (text, _) = built(&log, Reader::New);
+        let end = "t\n[H7 left out 50 earlier attempts to send this message.]\n\nAgent:\n> Here.\n";
+        assert!(body(&text).ends_with(end));
+    }
+
+    #[test]
+    fn a_message_repeated_for_other_reasons_is_there_each_time() {
+        let (go, ok) = (user("continue"), said("ok"));
+        let log = [&go, &ok, &ended(false), &go, &ok, &ended(false), &go, &go].map(Arc::clone);
+        let (text, _) = built(&log, Reader::New);
+        assert_eq!(text.matches("> continue\n").count(), 4);
+        // Refused, but not the same, or with an answer in part.
+        let mut log = refused("a", LIMIT);
+        log.extend(refused("b", LIMIT));
+        log.extend(refused("a", LIMIT));
+        log.extend([user("a"), said("half"), ended(true), user("a")]);
+        let (text, _) = built(&log, Reader::New);
+        assert_eq!(text.matches("> a\n").count(), 3);
+        assert_eq!(text.matches("1 earlier attempt to send").count(), 1);
+    }
+
+    #[test]
+    fn many_messages_without_an_answer_leave_room_for_the_last_answer() {
+        let mut log = long(5, 100);
+        log.extend([
+            user("the task"),
+            said(format!("DONE {}", "w".repeat(9_000))),
+        ]);
+        log.push(ended(false));
+        for n in 0..30 {
+            log.extend(refused(&format!("wish {n} {}", "p".repeat(6_000)), LIMIT));
+        }
+        let (text, left_out) = built(&log, Reader::New);
+        assert!(text.contains("> the task\n") && text.contains("> DONE www"));
+        for n in 0..30 {
+            assert!(text.contains(&format!("> wish {n} ")), "wish {n}");
+        }
+        // All but the latest are cut.
+        assert_eq!(left_out.cut, 29);
+        assert!(text.chars().count() > MAX_CHARS - 5_000);
+        // Those that fit beside the answer are not.
+        let mut log = long(40, 2_000);
+        for n in 0..5 {
+            log.extend(refused(&format!("wish {n} {}", "p".repeat(6_000)), LIMIT));
+        }
+        let (text, left_out) = built(&log, Reader::New);
+        assert_eq!(left_out.cut, 0);
+        assert_eq!(text.matches(&"p".repeat(6_000)).count(), 5);
+        assert!(text.contains("> answer 39 "));
+    }
+
+    #[test]
     fn a_returning_agent_gets_only_what_it_missed() {
         let mut log = long(2, 10);
         let seen = conversation(&log);
@@ -1049,6 +1400,7 @@ mod tests {
     fn the_marker_lines_fit_in_the_room_kept_for_them() {
         assert!(chars(&gap_line(usize::MAX, true)) <= GAP_ROOM);
         assert!(chars(&steps_line(usize::MAX)) <= STEPS_ROOM);
+        assert!(chars(&attempts_line(usize::MAX)) <= ATTEMPTS_ROOM);
     }
 
     #[test]
@@ -1115,6 +1467,8 @@ mod tests {
             3 => any_text().prop_map(said),
             3 => any_text().prop_map(|text| call("1", &text)),
             3 => (any_text(), any::<bool>()).prop_map(|(text, bad)| result("1", &text, bad)),
+            2 => any::<bool>().prop_map(ended),
+            1 => Just(user("again")),
         ]
     }
 
