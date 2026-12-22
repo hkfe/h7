@@ -80,11 +80,21 @@ type Page = {
 	Live: Value<Live?>,
 	-- The grant a first x picked; a second x revokes it.
 	Confirm: string?,
+	-- A dev plugin's state as last seen, to check it again when it reloads.
+	Seen: string?,
 }
 
 local pages: { [number]: Page } = {}
 local costs: ReadValue<{ [string]: PluginCost }>? = nil
 local pageScreen: Openable
+
+-- What changes in a dev plugin's entry when it reloads.
+local function devState(p: PluginInfo?): string?
+	if not p or not p.Dev then
+		return nil
+	end
+	return p.State .. "\n" .. tostring(p.LoadMs) .. "\n" .. (p.Why or "")
+end
 
 local function installedInfo(list: { PluginInfo }, name: string): PluginInfo?
 	for _, p in list do
@@ -746,7 +756,7 @@ local function renderPage(use: Use, page: Page): Node
 		elseif d then d.Version
 		elseif e then e.Version
 		else "?"
-	local tier = if p then p.Tier elseif e then e.Tier else nil
+	local tier = if p then (if p.Dev then "unverified" else p.Tier) elseif e then e.Tier else nil
 	local title = "h7 plugins › " .. page.Name .. " " .. version
 	if tier then
 		title ..= "  " .. Rows.tier(tier)
@@ -795,6 +805,7 @@ local function openPage(win: Window, name: string, version: string?, opts: PageO
 		RebindText = scope:Value(""),
 		Live = scope:Value(nil :: Live?),
 		Confirm = nil,
+		Seen = devState(installedInfo(Plugins.All:Get(), name)),
 	}
 	pages[win.Id] = page
 	if not costs then
@@ -814,7 +825,12 @@ local function openPage(win: Window, name: string, version: string?, opts: PageO
 			return
 		end
 		local moved = page.Version ~= nil and not p.Dev and p.Version ~= page.Version
-		if moved or not page.Live:Get() then
+		-- A dev plugin reloads when its folder is saved: core checks the
+		-- folder again, so show its checks (file:line errors) again.
+		local seen = devState(p)
+		local reloaded = seen ~= nil and seen ~= page.Seen
+		page.Seen = seen
+		if moved or reloaded or not page.Live:Get() then
 			refresh(page)
 		end
 	end))

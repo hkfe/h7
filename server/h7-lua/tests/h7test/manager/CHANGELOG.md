@@ -13,3 +13,9 @@
   (`l`). `u`, `d`, `r` and `i` act on the plugin from there.
 - The settings form shows each group under its heading, hides advanced settings until asked, and draws a list of
   enum items as a box per choice. A list's items are saved as their own type.
+- Profile: each plugin's load, trigger, calls, p95, max, heap and recomputes a second, under the startup time. `o`
+  sorts by load, total, p95 or heap; `enter` (or `p` on Installed) lists a plugin's slowest handlers.
+- Logs: every plugin's log lines interleaved, newest first, filtered by plugin or text with `/` and by level with `e`,
+  `w` and `i`. `enter` opens the line's plugin at its log; `l` does the same from Profile.
+- Dev plugins show as `dev` and `unverified` with "hot reload"; their detail page runs the checks again when they
+  reload, so check errors show in Health with file and line.
