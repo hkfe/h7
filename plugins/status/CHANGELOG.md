@@ -11,7 +11,6 @@
 - The `/goal` part is gone until Sessions carries the goal.
 - The `ctrl+b` and `ctrl+t` hints show the keys as `config.toml [keys]`
   binds them, and go when the action is unbound.
-- Loads at start (`[load] eager = true`).
 
 ## 0.3.0 (unreleased build)
 

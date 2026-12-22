@@ -11,10 +11,6 @@ default = true
 [h7]
 min = "0.5.0"
 
-[load]
-# Its keys and the subagent cards work from the start.
-eager = true
-
 [dependencies]
 # Group headings in the threads list, when installed.
 groups = { version = "^1.2", optional = true }

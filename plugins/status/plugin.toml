@@ -11,10 +11,6 @@ default = true
 [h7]
 min = "0.5.0"
 
-[load]
-# The status line has to show at start, before anything uses it.
-eager = true
-
 [services]
 ui = "^2.0"
 input = "^2.0"

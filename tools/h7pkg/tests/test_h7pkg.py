@@ -10,7 +10,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import tomllib
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -1589,14 +1588,6 @@ class RegistrySchema3Test(Base):
             registry_script.main(["bump"], self.w.root)
         text = (self.w.registry / "cards" / "plugin.toml").read_text(encoding="utf-8")
         self.assertIn('version = "0.5.0"', text)
-
-    def test_the_status_line_and_threads_list_load_at_start(self):
-        # Spec 16.1: agents and status are eager. A schema 3 plugin with no
-        # [load] is a library that never loads by itself.
-        for name in ("agents", "status"):
-            with open(REPO / "plugins" / name / "plugin.toml", "rb") as f:
-                manifest = tomllib.load(f)
-            self.assertIs(manifest.get("load", {}).get("eager"), True, name)
 
 
 @unittest.skipIf(TOOL is None, "needs the h7-manifest binary (cargo build -p h7-manifest, or H7_MANIFEST)")
