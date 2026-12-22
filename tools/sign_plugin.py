@@ -41,7 +41,9 @@ version not published yet is added:
   held, so the removal's yank still goes out.
 
 A dependent's ``h7`` floor follows the unyanked versions of its
-dependencies, published builds included, so a yank can raise it.
+dependencies, published builds included, so a yank can raise it and an
+unyank or a new dependency version can lower it again (``h7_base`` keeps
+the range it was raised from).
 
 Each published build lists its grants (services with scopes, parameters
 and reasons, and ``[tools.<name>]``), read from the plugin.toml inside it:
@@ -1006,7 +1008,15 @@ def _raise_floors(index: dict) -> None:
     pick it over a version it can install. Runs on kept builds too: a yank
     can leave only dependency versions that need a newer H7. The h7 range
     is not in the build's signed message, so it can change in place.
+    Each run raises from the range the build was published with, kept in
+    ``h7_base`` while it differs (H7 ignores the field), so a floor falls
+    again when an unyank or a new dependency version allows it.
     Repeats until nothing changes, as one raise can raise another."""
+    bases = []
+    for plugin in index["plugins"].values():
+        for build in plugin["versions"].values():
+            build["h7"] = build.pop("h7_base", build["h7"])
+            bases.append((build, build["h7"]))
     changed = True
     while changed:
         changed = False
@@ -1027,6 +1037,9 @@ def _raise_floors(index: dict) -> None:
                 if h7 != build["h7"]:
                     build["h7"] = h7
                     changed = True
+    for build, base in bases:
+        if build["h7"] != base:
+            build["h7_base"] = base
 
 
 def _check_published(index: dict, report: dict) -> None:

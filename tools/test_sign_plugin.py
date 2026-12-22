@@ -917,6 +917,30 @@ class DependencyTest(unittest.TestCase):
         self.assertEqual(report["broken"], [])
         self.assertEqual(sp.verify_dir(out, r.keys()), [])
 
+    def test_a_raised_floor_comes_back_down(self):
+        r = Registry(self)
+        add_packed(r.packed, "boards", "1.0.0")
+        add_needing(r, "notes", "1.0.0", {"boards": "^1.0"})
+        out, _ = r.publish()
+        shutil.rmtree(r.packed / "boards")
+        add_packed(r.packed, "boards", "1.1.0", {"ui": "^2.1"})
+        r.released = [sp.Offer.read("0.5.0", r.stable)]
+        r.stable, r.stable_version = r.next, "0.6.0"
+        yank = '\n[plugins.boards.yanked]\n"1.0.0" = "broken"\n'
+        with r.registry.open("a", encoding="utf-8") as f:
+            f.write(yank)
+        out, _ = r.publish(previous=out)
+        notes = index_of(out)["plugins"]["notes"]["versions"]["1.0.0"]
+        self.assertEqual((notes["h7"], notes["h7_base"]), (">=0.6.0", "*"))
+        # boards 1.0.0 comes back: notes runs on any H7 again.
+        r.registry.write_text(r.registry.read_text(encoding="utf-8").replace(yank, ""), encoding="utf-8")
+        out, report = r.publish(previous=out)
+        notes = index_of(out)["plugins"]["notes"]["versions"]["1.0.0"]
+        self.assertEqual(notes["h7"], "*")
+        self.assertNotIn("h7_base", notes)
+        self.assertEqual(report["broken"], [])
+        self.assertEqual(sp.verify_dir(out, r.keys()), [])
+
     def test_a_dependency_without_a_registry_entry_is_refused(self):
         for entry in ("", '\n[plugins.base]\nremoved = "unmaintained"\n'):
             r = Registry(self)

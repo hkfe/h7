@@ -365,8 +365,13 @@ against the keys in `server/h7-server/src/pkg/keys.toml` (design spec 9.1).
   waits for that H7 (the run after *Tag release* picks it up). A build
   waits too while no published, unyanked version matches one of its
   `[dependencies]`, and once one does, its H7 floor is raised to the
-  lowest one among them. A dependency missing from `registry.toml`, or
-  removed there, stops the run.
+  lowest one among them. Every run sets these floors again, published
+  builds included, so a yank can raise one and an unyank or a new
+  dependency version can lower it back. A new build that needs a plugin
+  removed from `registry.toml` is held so the removal's yank still goes
+  out; one that needs a plugin never published there stops the run. A
+  published build left with no installable dependency is listed in the
+  run summary as broken, not yanked: yank it or publish the dependency.
 - **Counter-signing Official builds**, at each release or when the run
   summary lists official builds waiting (also those held for the next
   H7, so they go out with the release). Download `pending.json` from the
