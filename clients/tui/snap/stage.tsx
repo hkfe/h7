@@ -3,7 +3,7 @@
 // fake-claude, in a fresh world (snap/world.ts) on a clock that only the
 // scene moves. Returns the frame as `.snap` text.
 
-import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 
@@ -91,6 +91,10 @@ export async function play(serverPath: string, scene: Scene): Promise<string> {
   let client: Client | undefined
   try {
     const world = acme(temp, fake)
+    // Codex's folder, for a scene that turns it on. The fake one works in it
+    // when it is asked for its usage, so it has to be there.
+    const codexHome = join(world.user, ".codex")
+    mkdirSync(codexHome, { recursive: true })
     client = await connectOrStart({
       address: serverAddress(world.home),
       server,
@@ -104,6 +108,7 @@ export async function play(serverPath: string, scene: Scene): Promise<string> {
             USERPROFILE: world.user,
             H7_HOME: world.home,
             CLAUDE_CONFIG_DIR: world.claudeDir,
+            CODEX_HOME: codexHome,
             // Never a real notification, nor a note in the parent's sink:
             // an empty sink shows nothing.
             H7_NOTIFY_SINK: "",
