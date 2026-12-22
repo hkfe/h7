@@ -1562,17 +1562,28 @@ async fn a_plugin_added_while_chats_are_open_starts_in_every_window() {
     ui_until(&mut client, |p| p["text"] == "Fixing the build").await;
 }
 
-// Item 8 end to end: after the first exchange the autotitle default asks
-// a small model (fake-claude headless) and names the chat; every window
-// hears it. H7's defaults are not asked about.
+// Item 8 end to end, now that autotitle is a v2 plugin (its specs cover
+// the titles): a script's model call from a turn's end runs the user's
+// claude headless, and the chat it names is named in every window.
 #[tokio::test]
-async fn autotitle_names_a_chat_after_its_first_exchange() {
+async fn a_script_names_a_chat_from_a_model_call_after_a_turn() {
     let server = Server::start();
-    only_bundled(&server, &["autotitle"]);
+    without_bundled(&server);
+    script(
+        &server,
+        "titler.luau",
+        r#"--! permissions: model
+           h7.on("turn_ended", function(_, ctx)
+             local chat = ctx.session:status().session_id
+             h7.complete({ model = "haiku", prompt = "Title: is ping ok?", max_tokens = 24 }, function(answer, _)
+               h7.rename_chat(chat, answer.text)
+             end)
+           end)"#,
+    );
     let dir = server.folder("chat", "text.jsonl");
     fs::write(
         dir.join("fake-claude.control.json"),
-        r#"{"complete":"\"Checking the ping test.\""}"#,
+        r#"{"complete":"Checking the ping test"}"#,
     )
     .unwrap();
     let mut client = server.client().await;
@@ -1589,7 +1600,10 @@ async fn autotitle_names_a_chat_after_its_first_exchange() {
     let chat = loop {
         assert!(Instant::now() < deadline, "the chat was not named");
         let message = client.next().await.expect("connection closed");
-        assert_ne!(message["piece"]["kind"], "pick", "{message}");
+        if message["piece"]["kind"] == "pick" {
+            let reply = json!({"type":"ui.reply","ui_id":message["ui_id"],"value":0});
+            client.request(reply).await.unwrap();
+        }
         if message["type"] == "chats_changed" {
             break message["chat"].clone();
         }
@@ -1602,15 +1616,7 @@ async fn autotitle_names_a_chat_after_its_first_exchange() {
         .expect("a headless call");
     let args: Vec<String> = serde_json::from_str(headless).unwrap();
     assert_eq!(args[..3], ["-p", "--model", "haiku"]);
-    let prompt = log.lines().find(|l| l.starts_with(r#"{"prompt""#)).unwrap();
-    let prompt: Value = serde_json::from_str(prompt).unwrap();
-    let prompt = prompt["prompt"].as_str().unwrap();
-    assert!(
-        prompt.ends_with("User: is ping ok?\n\nAssistant: pong"),
-        "{prompt}"
-    );
-    let config = fs::read_to_string(server.home.join("config.toml")).unwrap();
-    assert!(!config.contains("[plugins.allowed]"), "{config}");
+    assert!(log.contains(r#"{"prompt":"Title: is ping ok?"}"#), "{log}");
 }
 
 // Views were shared by every window: a screen one window opened with a key
