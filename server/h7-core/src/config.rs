@@ -707,6 +707,36 @@ pub fn set_disabled(home: &Path, name: &str, off: bool) -> Result<Rev, ConfigErr
     })
 }
 
+/// Puts plugin folder `dir` in `plugins.dev` (`on`), or takes it out
+/// (`h7 plugin dev`). `same` says whether two folders are one (case does
+/// not matter on Windows); the rest of the file stays as it is.
+pub fn set_dev(
+    home: &Path,
+    dir: &str,
+    on: bool,
+    same: impl Fn(&str, &str) -> bool,
+) -> Result<Rev, ConfigError> {
+    edit(home, None, |doc| {
+        let plugins = table_at(doc, &["plugins"])?;
+        let item = plugins
+            .entry("dev")
+            .or_insert(Item::Value(toml_edit::Array::new().into()));
+        let Some(list) = item.as_array_mut() else {
+            return Err(ConfigError::NotATable("plugins.dev".into()));
+        };
+        let is = |v: &toml_edit::Value| v.as_str().is_some_and(|s| same(s, dir));
+        let there = list.iter().any(is);
+        if on && !there {
+            list.push(dir);
+        } else if !on && there {
+            list.retain(|v| !is(v));
+            // The first item left would keep the space after `[`.
+            list.fmt();
+        }
+        Ok(())
+    })
+}
+
 /// One setting of a plugin to save: its key, the older names it was read
 /// from (its `renamed_from`), and the value (`None`: back to the default).
 pub struct SettingChange {
@@ -790,6 +820,28 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    #[test]
+    fn a_dev_folder_is_added_once_and_taken_out() {
+        let home = home("model = \"opus\"\n");
+        let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+        set_dev(home.path(), "/code/Hello", true, same).unwrap();
+        set_dev(home.path(), "/code/hello", true, same).unwrap();
+        set_dev(home.path(), "/code/other", true, same).unwrap();
+        assert_eq!(
+            get(home.path(), &["plugins", "dev"]).unwrap().unwrap(),
+            toml::Value::Array(vec!["/code/Hello".into(), "/code/other".into()])
+        );
+        set_dev(home.path(), "/CODE/HELLO", false, same).unwrap();
+        assert_eq!(
+            text(&home),
+            "model = \"opus\"\n\n[plugins]\ndev = [\"/code/other\"]\n"
+        );
+        // A `dev` that is no list is not replaced.
+        let odd = self::home("[plugins]\ndev = 3\n");
+        assert!(set_dev(odd.path(), "/code/x", true, same).is_err());
+        assert_eq!(text(&odd), "[plugins]\ndev = 3\n");
+    }
 
     #[test]
     fn an_edit_that_finds_the_disk_full_says_so_and_that_nothing_changed() {

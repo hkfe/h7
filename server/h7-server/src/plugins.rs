@@ -1541,6 +1541,9 @@ struct Host {
     /// `plugins.disabled` as config.toml last said it (kept while the file
     /// does not parse); every runtime is built with it.
     disabled: Vec<String>,
+    /// `plugins.dev` as config.toml last said it: plugin folders an author
+    /// works on (`h7 plugin dev`). Only the global runtime loads them.
+    dev: Vec<PathBuf>,
     budgets: Budgets,
     /// Each plugin's errors and overruns, across reloads and runtimes.
     faults: FaultBook,
@@ -1576,6 +1579,7 @@ impl Host {
         listed: Listed,
     ) -> Host {
         let disabled = disabled_plugins(&core).unwrap_or_default();
+        let dev = crate::plugin_cmd::dev_in(core.h7_home()).unwrap_or_default();
         let mut host = Host {
             hub,
             core,
@@ -1589,6 +1593,7 @@ impl Host {
             trust_picks: HashMap::new(),
             trust_asked: HashSet::new(),
             disabled,
+            dev,
             budgets: budgets(),
             faults: FaultBook::new(),
             stats: StatsBook::new(),
@@ -2472,13 +2477,14 @@ impl Host {
             here: Arc::clone(&self.here),
         };
         let disabled = self.disabled.clone();
-        let (folder, builtin) = match key {
-            RuntimeKey::Global => (None, Some(BUILTIN)),
-            RuntimeKey::Folder(folder) => (Some(folder.clone()), None),
+        let (folder, builtin, dev) = match key {
+            RuntimeKey::Global => (None, Some(BUILTIN), self.dev.clone()),
+            RuntimeKey::Folder(folder) => (Some(folder.clone()), None, Vec::new()),
         };
         Setup {
             // A folder's plugins may use the home ones as libraries.
             dirs: vec![core.h7_home().join("scripts")],
+            dev,
             testkit: false,
             folder_only: folder.is_some(),
             folder,
@@ -2697,9 +2703,10 @@ impl Host {
     }
 
     /// Reloads changed runtimes and tells the threads each shows to, once
-    /// each. Every runtime is built again when `plugins.disabled` in
-    /// config.toml changed; a folder's goes when its `.h7/scripts` went or
-    /// it is no longer trusted (one is made again when needed).
+    /// each. Every runtime is built again when `plugins.disabled` or
+    /// `plugins.dev` in config.toml changed; a folder's goes when its
+    /// `.h7/scripts` went or it is no longer trusted (one is made again
+    /// when needed).
     fn reload_changed(&mut self) {
         let Some(hub) = self.hub.upgrade() else {
             return;
@@ -2731,13 +2738,19 @@ impl Host {
         let Some(whole) = h7_core::plugins_lock::try_hold(self.core.h7_home()) else {
             return;
         };
-        let rebuild = match disabled_plugins(&self.core) {
-            Some(disabled) if disabled != self.disabled => {
-                self.disabled = disabled;
-                true
-            }
-            _ => false,
-        };
+        let mut rebuild = false;
+        if let Some(disabled) = disabled_plugins(&self.core)
+            && disabled != self.disabled
+        {
+            self.disabled = disabled;
+            rebuild = true;
+        }
+        if let Some(dev) = crate::plugin_cmd::dev_in(self.core.h7_home())
+            && dev != self.dev
+        {
+            self.dev = dev;
+            rebuild = true;
+        }
         // Whether a default is still H7's own is worked out again before
         // any changed code loads: the new code never runs on old trust.
         let mut changed = rebuild;
