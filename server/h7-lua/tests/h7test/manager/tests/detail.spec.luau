@@ -385,6 +385,21 @@ describe("detail page keys", function()
 		expect(h.Plugins.Calls[#h.Plugins.Calls]):toBe("SaveSettings git remote=fork r1")
 	end)
 
+	it("edits a list that has no value and no default", function()
+		local h = harness()
+		h.Plugins:SetSettings("git", {
+			Rev = "r1",
+			Fields = { field("ignore", { Type = "list", Title = "Ignore" }) },
+		})
+		local _, win = page("git", h)
+		win:Press("s")
+		expect(win:Front()).never:toContain("an item holds a comma")
+		win:Fill("Ignore", "target, *.log")
+		win:Submit()
+		expect(h.Plugins.Calls[#h.Plugins.Calls]):toBe("SaveSettings git ignore=target,*.log r1")
+		expect(win:Front()):toContain("git settings saved")
+	end)
+
 	it("picks a list of enum items with a box per choice", function()
 		local h = harness()
 		h.Plugins:SetSettings("git", {
@@ -525,10 +540,32 @@ describe("pages from the registry", function()
 		table.insert(list, info("lazygit-pane", { Version = "1.3.0", Tier = "verified" }))
 		h.Plugins:Set(list)
 		h.Plugins:Step("lazygit-pane", "done")
-		expect(h.Plugins.Calls):toEqual({ "Install lazygit-pane", "Health lazygit-pane" })
+		-- Once when the list shows it, again when the job ends.
+		expect(h.Plugins.Calls):toEqual({ "Install lazygit-pane", "Health lazygit-pane", "Health lazygit-pane" })
 		local front = win:Front()
 		expect(front):toContain("✓ lazygit found on PATH")
 		expect(front).never:toContain("checking…")
+	end)
+
+	it("follows a plugin another client installs", function()
+		local h = harness()
+		h.Plugins:SetDetail("lazygit-pane", {
+			Name = "lazygit-pane",
+			Version = "1.3.0",
+			Captures = {},
+			Permissions = { BASIC },
+		})
+		h.Plugins:SetHealth("lazygit-pane", { { Text = "lazygit found on PATH" } })
+		local _, win = page("browse lazygit", h)
+		expect(win:Front()):toContain("Not installed.")
+		local list = table.clone(INSTALLED)
+		table.insert(list, info("lazygit-pane", { Version = "1.3.0", Tier = "verified" }))
+		h.Plugins:Set(list)
+		expect(h.Plugins.Calls):toEqual({ "Health lazygit-pane" })
+		local front = win:Front()
+		expect(front).never:toContain("Not installed.")
+		expect(front):toContain("✓ lazygit found on PATH")
+		expect(front):toContain("s settings  u update")
 	end)
 
 	it("runs the checks again once an update ends", function()

@@ -155,18 +155,23 @@ local function check(page: Page)
 	end)
 end
 
+-- The plugin was installed or updated: describe and check what is there now.
+local function refresh(page: Page)
+	-- An installed page describes the version now installed.
+	local p = installedInfo(Plugins.All:Get(), page.Name)
+	if page.Version and p and not p.Dev then
+		page.Version = p.Version
+	end
+	follow(page)
+	loadDetail(page)
+	-- An install or update changes what the checks see.
+	check(page)
+end
+
 local function jobEnded(name: string)
 	for _, page in pages do
 		if page.Name == name then
-			-- An installed page describes the version now installed.
-			local p = installedInfo(Plugins.All:Get(), name)
-			if page.Version and p and not p.Dev then
-				page.Version = p.Version
-			end
-			follow(page)
-			loadDetail(page)
-			-- An install or update changes what the checks see.
-			check(page)
+			refresh(page)
 		end
 	end
 end
@@ -259,13 +264,18 @@ local function openEdit(page: Page, form: SettingsForm, err: string?, from: Sett
 				elseif f.Type == "list" then
 					-- Items sit between commas, so an item that holds one
 					-- cannot round-trip: the form shows that list read-only.
+					local comma = false
 					for _, item in if type(v) == "table" then v else {} do
 						if string.find(tostring(item), ",", 1, true) then
-							v = nil
+							comma = true
 							break
 						end
 					end
-					if v ~= nil then
+					if comma then
+						v = nil
+					elseif v == nil then
+						v = ""
+					else
 						v = Detail.value({ Type = "list", Value = v } :: any)
 						v = if v == "—" then "" else v
 					end
@@ -794,6 +804,14 @@ local function openPage(win: Window, name: string, version: string?, opts: PageO
 	follow(page)
 	loadDetail(page)
 	check(page)
+	-- The list can catch up after the job ends, or another client can
+	-- install the plugin: once it shows up, follow it. When the list is
+	-- first, the job's end checks once more; that costs one more check.
+	scope:Cleanup(Plugins.All.Changed:Connect(function(list: { PluginInfo })
+		if not page.Live:Get() and installedInfo(list, name) then
+			refresh(page)
+		end
+	end))
 	pageScreen:Open(win)
 	if opts and opts.Settings then
 		editSettings(page)
