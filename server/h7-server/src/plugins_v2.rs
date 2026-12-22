@@ -165,7 +165,8 @@ impl Runtime {
                 state: Mutex::default(),
             }
         });
-        let (found, refused) = discover(&home.join("scripts"));
+        let disabled = crate::plugins::disabled_in(home).unwrap_or_default();
+        let (found, refused) = discover(&home.join("scripts"), &disabled);
         let eager = inner.add(found, refused);
         let runner = Arc::downgrade(&inner);
         thread::Builder::new()
@@ -514,15 +515,22 @@ impl Inner {
     /// Logs `fault` of `plugin`'s VM `vm`, records it in the plugin's
     /// fault book and acts on the verdict (spec 7.4): a VM that died is
     /// made again; a plugin turned off loses its VM and its segments, and
-    /// one notice says so. The verdict.
+    /// one notice says so. A late fault of a VM that is no longer the
+    /// plugin's (it was made again since) is only logged. The verdict.
     fn fault(&self, plugin: &str, vm: &VmHandle, fault: &Fault) -> Verdict {
         log::write(format!("plugins v2: {plugin}: {fault}"));
+        if !self.is_current(plugin, vm) {
+            log::write(format!(
+                "plugins v2: {plugin}: that VM is gone already; ignored"
+            ));
+            return Verdict::Ignored;
+        }
         let verdict = self.record(plugin, fault);
         match &verdict {
             Verdict::Reload => self.reload(plugin, vm),
             Verdict::Off(notice) => {
                 log::write(format!("plugins v2: {notice}"));
-                self.stop(plugin, vm);
+                self.stop(plugin);
                 self.notice(notice.clone(), Level::Error);
             }
             Verdict::Logged | Verdict::Ignored => {}
@@ -540,22 +548,39 @@ impl Inner {
         found.book.record(fault, || stamps(&dir), Instant::now())
     }
 
-    /// Takes `plugin`'s VM `vm` away, and its segments.
-    fn stop(&self, plugin: &str, vm: &VmHandle) {
-        self.pool.remove(vm);
-        if let Some(found) = self.state().plugins.get_mut(plugin) {
-            found.vm = None;
+    /// Whether `vm` is `plugin`'s VM now.
+    fn is_current(&self, plugin: &str, vm: &VmHandle) -> bool {
+        let state = self.state();
+        let found = state.plugins.get(plugin).and_then(|p| p.vm.as_ref());
+        found.is_some_and(|now| now.same(vm))
+    }
+
+    /// Takes `plugin`'s VM away, whichever it is now, and its segments.
+    fn stop(&self, plugin: &str) {
+        let vm = (self.state().plugins.get_mut(plugin)).and_then(|found| found.vm.take());
+        if let Some(vm) = vm {
+            self.pool.remove(&vm);
         }
         self.unmount(plugin);
     }
 
     /// Makes `plugin`'s VM again after `vm` died. Calls meanwhile wait
-    /// for it, as for a load.
+    /// for it, as for a load. Nothing happens when `vm` is no longer the
+    /// plugin's VM: another caller made it again already, or it is off.
     fn reload(&self, plugin: &str, vm: &VmHandle) {
-        if let Some(found) = self.state().plugins.get_mut(plugin) {
+        {
+            let mut state = self.state();
+            let Some(found) = state.plugins.get_mut(plugin) else {
+                return;
+            };
+            if !found.vm.as_ref().is_some_and(|now| now.same(vm)) {
+                return;
+            }
+            found.vm = None;
             found.reloading = true;
         }
-        self.stop(plugin, vm);
+        self.pool.remove(vm);
+        self.unmount(plugin);
         let cause = (self.state().lazy.cause(plugin).cloned()).unwrap_or(Cause::Start);
         let made = self.boot(plugin, &cause);
         let mut state = self.state();
@@ -599,12 +624,13 @@ impl Inner {
         );
     }
 
-    /// Posts the handlers queued on each loaded VM, then its tasks that
-    /// are due, without waiting: each answer is taken on a later tick, so
-    /// a busy plugin holds up no other. `posted` is what is not answered
-    /// yet, by plugin.
-    fn pump(&self, posted: &mut BTreeMap<String, Posted>) {
-        posted.retain(|plugin, p| {
+    /// Posts the handlers queued on each loaded VM, then its tasks when
+    /// they may be due, without waiting: each answer is taken on a later
+    /// tick, so a busy plugin holds up no other. A VM with nothing queued,
+    /// no timer due and no job run on it since its last tasks pump gets
+    /// no job. `pumped` is what the pump knows of each plugin's VM.
+    fn pump(&self, pumped: &mut BTreeMap<String, Pumped>) {
+        for (plugin, p) in pumped.iter_mut() {
             if let Some(answer) = &p.handlers {
                 match answer.try_recv() {
                     Ok(faults) => {
@@ -619,43 +645,52 @@ impl Inner {
             }
             if let Some(answer) = &p.tasks {
                 match answer.try_recv() {
-                    Ok(Ok(failed)) => {
+                    Ok(Ok(ran)) => {
                         p.tasks = None;
-                        for why in failed {
+                        p.seen = Some(ran.jobs + 1);
+                        p.due_ms = ran.next_due_ms;
+                        for why in ran.failed {
                             self.fault(plugin, &p.vm, &Fault::Error(why));
                         }
                     }
                     Ok(Err(fault)) => {
                         p.tasks = None;
+                        p.seen = None;
                         self.fault(plugin, &p.vm, &fault);
                     }
                     Err(TryRecvError::Empty) => {}
                     Err(TryRecvError::Disconnected) => p.tasks = None,
                 }
             }
-            p.handlers.is_some() || p.tasks.is_some()
-        });
-        let loaded: Vec<(String, VmHandle)> = (self.state().plugins.iter())
+        }
+        let loaded: BTreeMap<String, VmHandle> = (self.state().plugins.iter())
             .filter_map(|(name, p)| Some((name.clone(), p.vm.clone()?)))
             .collect();
+        pumped.retain(|plugin, p| loaded.get(plugin).is_some_and(|vm| vm.same(&p.vm)));
+        let now = self.tasks.mono_ms();
         for (plugin, vm) in loaded {
-            if posted.contains_key(&plugin) {
+            let p = pumped.entry(plugin).or_insert_with(|| Pumped::new(vm));
+            if p.handlers.is_some() || p.tasks.is_some() {
                 continue;
             }
-            let handlers = vm.deliver();
+            if p.vm.queued() {
+                p.handlers = Some(p.vm.deliver());
+            }
+            let due = p.due_ms.is_some_and(|due| due <= now);
+            if p.handlers.is_none() && p.seen == Some(p.vm.jobs()) && !due {
+                continue;
+            }
             let tasks = Arc::clone(&self.tasks);
-            let pumped = vm.run_as(Entry::Event, "tasks", move |lua| {
+            let me = p.vm.clone();
+            p.tasks = Some(p.vm.run_as(Entry::Event, "tasks", move |lua| {
+                let jobs = me.jobs();
                 let pump = tasks.pump(lua)?;
-                Ok((pump.failed.iter())
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>())
-            });
-            let jobs = Posted {
-                vm,
-                handlers: Some(handlers),
-                tasks: Some(pumped),
-            };
-            posted.insert(plugin, jobs);
+                Ok(TasksRan {
+                    jobs,
+                    next_due_ms: pump.next_due_ms,
+                    failed: pump.failed.iter().map(ToString::to_string).collect(),
+                })
+            }));
         }
     }
 
@@ -738,11 +773,37 @@ fn wait<T>(answer: Receiver<Result<T, Fault>>) -> Result<T, Waited> {
     }
 }
 
-/// The pump's jobs on one VM, not answered yet.
-struct Posted {
+/// What the pump knows of one plugin's VM.
+struct Pumped {
     vm: VmHandle,
+    /// Its jobs not answered yet.
     handlers: Option<Receiver<Vec<Fault>>>,
-    tasks: Option<Receiver<Result<Vec<String>, Fault>>>,
+    tasks: Option<Receiver<Result<TasksRan, Fault>>>,
+    /// [`VmHandle::jobs`] right after its last tasks pump: a job run on
+    /// it since may have queued a task.
+    seen: Option<u64>,
+    /// When its next timer or wall cap is due, from its last tasks pump.
+    due_ms: Option<u64>,
+}
+
+impl Pumped {
+    fn new(vm: VmHandle) -> Pumped {
+        Pumped {
+            vm,
+            handlers: None,
+            tasks: None,
+            seen: None,
+            due_ms: None,
+        }
+    }
+}
+
+/// One tasks pump on a VM.
+struct TasksRan {
+    /// [`VmHandle::jobs`] as it started.
+    jobs: u64,
+    next_due_ms: Option<u64>,
+    failed: Vec<String>,
 }
 
 /// The files of the plugin at `dir` and when they changed: one that is
@@ -853,14 +914,14 @@ fn run(inner: Weak<Inner>, eager: Vec<String>) {
             me.load(&name);
         }
     }
-    let mut posted = BTreeMap::new();
+    let mut pumped = BTreeMap::new();
     loop {
         thread::sleep(PUMP);
         let Some(me) = inner.upgrade() else { return };
         if me.hub.upgrade().is_none() {
             return;
         }
-        me.pump(&mut posted);
+        me.pump(&mut pumped);
     }
 }
 
@@ -870,8 +931,10 @@ fn on(manifest: &Manifest) -> Vec<&str> {
 
 /// Every schema 3 plugin in `scripts`, its manifest read and its grant
 /// made, and the folders left out because they cannot be read (each has
-/// its log lines).
-fn discover(scripts: &Path) -> (Vec<Plugin>, Vec<String>) {
+/// its log lines). A folder named in `disabled` (`config.toml [plugins]
+/// disabled`) is skipped with a log line: v1 does not run it either, as
+/// it has no top-level `init.luau`.
+fn discover(scripts: &Path, disabled: &[String]) -> (Vec<Plugin>, Vec<String>) {
     let mut dirs: Vec<PathBuf> = fs::read_dir(scripts)
         .into_iter()
         .flatten()
@@ -886,6 +949,12 @@ fn discover(scripts: &Path) -> (Vec<Plugin>, Vec<String>) {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
+        if disabled.contains(&folder) {
+            log::write(format!(
+                "plugins v2: {folder}: in [plugins] disabled; not loaded"
+            ));
+            continue;
+        }
         let manifest = match h7_manifest::parse_dir(&dir) {
             Ok(m) => m,
             Err(problems) => {
@@ -962,7 +1031,7 @@ mod tests {
         // A v1 plugin is not v2's.
         fs::create_dir_all(scripts.join("old")).unwrap();
         fs::write(scripts.join("old/init.luau"), "").unwrap();
-        let (found, refused) = discover(scripts);
+        let (found, refused) = discover(scripts, &[]);
         let names: Vec<&str> = found.iter().map(|p| p.manifest.name.as_str()).collect();
         assert_eq!(names, ["good"]);
         assert_eq!(refused, ["broken", "other"]);
@@ -970,6 +1039,28 @@ mod tests {
         assert!(good.grant.declares("UI") && good.grant.declares("Input"));
         assert!(!good.grant.declares("Sessions"));
         assert!(good.manifest.commands.contains_key("hi"));
+    }
+
+    #[test]
+    fn a_plugin_in_plugins_disabled_is_not_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let scripts = dir.path().join("scripts");
+        let command = "[commands.hi]\ndescription = \"Hi\"\n";
+        plugin(&scripts, "off", command);
+        plugin(&scripts, "on", "");
+        fs::write(
+            dir.path().join("config.toml"),
+            "[plugins]\ndisabled = [\"off\"]\n",
+        )
+        .unwrap();
+        let runtime = Runtime::start(Weak::new(), dir.path());
+        let state = runtime.inner.state();
+        let names: Vec<&str> = state.plugins.keys().map(String::as_str).collect();
+        assert_eq!(names, ["on"]);
+        assert!(state.commands.is_empty());
+        drop(state);
+        assert!(runtime.take_notices().is_empty());
+        assert_eq!(runtime.run_command("hi", "", 1), None);
     }
 
     #[test]
@@ -1117,6 +1208,77 @@ mod tests {
             runtime.run_command("ok", "", 1),
             Some(Ran::Failed("eater is turned off".to_string()))
         );
+    }
+
+    #[test]
+    fn a_late_fault_of_a_vm_made_again_leaves_the_new_vm_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let scripts = dir.path().join("scripts");
+        let init = "local Input = h7:GetService(\"Input\")\n\
+             Input:Command({ Name = \"ok\", Run = function() end })\n";
+        let manifest = "[load]\non = [\"command:ok\"]\n[commands.ok]\ndescription = \"o\"\n";
+        coded(&scripts, "late", manifest, init);
+        let runtime = Runtime::start(Weak::new(), dir.path());
+        assert_eq!(runtime.run_command("ok", "", 1), Some(Ran::Done));
+        let current = || runtime.inner.state().plugins["late"].vm.clone().unwrap();
+        let old = current();
+        let crash = Fault::Panic("boom".to_string());
+        assert!(matches!(
+            runtime.inner.fault("late", &old, &crash),
+            Verdict::Reload
+        ));
+        let new = current();
+        assert!(!new.same(&old));
+        // The old VM's fault comes again, late (from the pump, say): the
+        // new VM stays, and the plugin is not turned off.
+        assert!(matches!(
+            runtime.inner.fault("late", &old, &crash),
+            Verdict::Ignored
+        ));
+        runtime.inner.reload("late", &old);
+        assert!(current().same(&new));
+        assert!(!runtime.inner.state().plugins["late"].book.is_off());
+        assert_eq!(runtime.run_command("ok", "", 1), Some(Ran::Done));
+    }
+
+    #[test]
+    fn the_pump_posts_no_job_to_an_idle_vm_but_runs_a_timer_when_due() {
+        let dir = tempfile::tempdir().unwrap();
+        let scripts = dir.path().join("scripts");
+        let init = "local Input = h7:GetService(\"Input\")\n\
+             local Tasks = h7:GetService(\"Tasks\")\n\
+             Input:Command({ Name = \"soon\", Run = function()\n\
+               Tasks:Delay(30, function() error(\"tick\") end)\n\
+             end })\n";
+        let manifest = "tasks = \"^2.0\"\n[load]\non = [\"command:soon\"]\n\
+             [commands.soon]\ndescription = \"s\"\n";
+        coded(&scripts, "idle", manifest, init);
+        let runtime = Runtime::start(Weak::new(), dir.path());
+        assert_eq!(runtime.run_command("soon", "", 1), Some(Ran::Done));
+        let vm = runtime.inner.state().plugins["idle"].vm.clone().unwrap();
+        // The timer's error lands in the plugin's fault book.
+        let fired = || !runtime.inner.state().plugins["idle"].book.log().is_empty();
+        let mut pumped = BTreeMap::new();
+        let since = Instant::now();
+        while !fired() {
+            assert!(
+                since.elapsed() < Duration::from_secs(5),
+                "the timer never ran"
+            );
+            runtime.inner.pump(&mut pumped);
+            thread::sleep(Duration::from_millis(5));
+        }
+        // Take the last answers; from then on the VM is idle.
+        for _ in 0..3 {
+            runtime.inner.pump(&mut pumped);
+            thread::sleep(Duration::from_millis(20));
+        }
+        let jobs = vm.jobs();
+        for _ in 0..5 {
+            runtime.inner.pump(&mut pumped);
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(vm.jobs(), jobs);
     }
 
     #[test]

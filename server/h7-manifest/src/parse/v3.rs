@@ -140,8 +140,9 @@ pub(super) fn v3(ck: &mut Ck<'_>) -> Option<Manifest> {
         ck.only(h7, &["h7".to_string()], &["min"]);
     }
     services(ck, t, &mut m);
-    load(ck, t, &mut m);
+    // Keys first: a `key:` trigger names one of them.
     keys(ck, t, &mut m);
+    load(ck, t, &mut m);
     for key in ["tools", "storage", "exports"] {
         ck.table(t, &[], key);
     }
@@ -318,11 +319,8 @@ fn load(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
         let p = path!["load", "on", i.to_string()];
         match trigger.split_once(':') {
             Some((kind, value)) if TRIGGERS.contains(&kind) && !value.is_empty() => {
-                if kind == "command" && !m.commands.contains_key(value) {
-                    ck.bad(
-                        p,
-                        format!("{trigger}: /{value} is not declared in [commands.{value}]"),
-                    );
+                if let Some(why) = trigger_problem(kind, value, m) {
+                    ck.bad(p, format!("{trigger}: {why}"));
                 }
             }
             _ => ck.bad(
@@ -345,6 +343,46 @@ fn load(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
     }
     // Schema 2's flag, for the code that reads it: not loaded at start.
     m.load.lazy = !m.load.eager;
+}
+
+/// What is wrong with trigger `kind:value` (its kind known, its value not
+/// empty), by the rules the server's lazy loader (`h7_api::rt::lazy`)
+/// keeps: the server drops a plugin whose trigger breaks one.
+fn trigger_problem(kind: &str, value: &str, m: &Manifest) -> Option<String> {
+    match kind {
+        "command" if value.starts_with('/') => Some(format!(
+            "name the command without its /, as command:{}",
+            value.trim_start_matches('/')
+        )),
+        "command" if !m.commands.contains_key(value) => {
+            Some(format!("/{value} is not declared in [commands.{value}]"))
+        }
+        "file" if value.contains(['/', '\\', ':']) || value == ".." || value == "." => {
+            Some("a file trigger is a name at the folder's root (one level)".to_string())
+        }
+        "folder" if value.split(['/', '\\']).any(|part| part == "..") => {
+            Some("a folder glob may not hold ..".to_string())
+        }
+        "folder" if value.trim_end_matches(['/', '\\']).is_empty() => {
+            Some("a folder glob needs a name or path".to_string())
+        }
+        "key" => {
+            let action = (value.strip_prefix(m.name.as_str()))
+                .and_then(|rest| rest.strip_prefix('.'))
+                .filter(|action| !action.is_empty());
+            match action {
+                None => Some(format!(
+                    "a key trigger names one of this plugin's actions, as key:{}.<name>",
+                    m.name
+                )),
+                Some(action) if !m.keys.contains_key(action) => {
+                    Some(format!("{action} is not declared in [keys.{action}]"))
+                }
+                Some(_) => None,
+            }
+        }
+        _ => None,
+    }
 }
 
 /// `[keys.<action>]`: `keys`, `description`, `mode`.

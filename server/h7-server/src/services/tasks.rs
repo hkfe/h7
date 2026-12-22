@@ -447,6 +447,11 @@ impl TasksService {
         Self { clock }
     }
 
+    /// Now on the clock [`Pump::next_due_ms`] is on.
+    pub fn mono_ms(&self) -> u64 {
+        self.clock.mono_ms()
+    }
+
     /// Drops the parked tasks past their wall cap, fires the timers due
     /// now, then runs every queued task slice (including those the slices
     /// queue) up to a limit.
