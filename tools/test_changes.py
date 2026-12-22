@@ -74,9 +74,11 @@ class PlanTest(unittest.TestCase):
     def test_a_plugin_rust_tests_read_runs_rust(self):
         # h7-lua's isolation.rs include_str!s plugins/discord; h7-server's
         # tests/dispatch.rs loads plugins/dispatch.
+        # tools/test_apis_bundle.py reads plugins/dispatch/init.luau too.
         for name in ("discord", "dispatch", "models"):
             got = runs([f"plugins/{name}/init.luau"], read_by_rust=["discord", "dispatch", "models"])
-            self.assertEqual(got, {"plugins", "index", "rust"}, name)
+            python = {"python"} if name == "dispatch" else set()
+            self.assertEqual(got, {"plugins", "index", "rust"} | python, name)
         self.assertNotIn("rust", runs(["plugins/celebrate/init.luau"], read_by_rust=["discord"]))
 
     def test_the_repo_lists_the_plugins_rust_tests_read(self):
@@ -129,10 +131,10 @@ class PlanTest(unittest.TestCase):
         # test_tokens_cover_the_tui_palette reads the TUI palette.
         self.assertEqual(runs(["clients/tui/src/ui/theme.ts"]), {"tui", "e2e", "snap", "python"})
         # test_apis_bundle.py also reads these.
-        self.assertIn("python", runs(["plugin-registry/approvals/init.luau"]))
+        self.assertIn("python", runs(["plugins/approvals/init.luau"]))
         self.assertEqual(runs(["CONTRIBUTING.md"]), {"python"})
-        self.assertEqual(runs(["server/h7-lua/src/settings_form.rs"]), {"rust", "e2e", "qa", "snap", "python"})
-        self.assertEqual(runs(["server/h7-lua/src/http.rs"]), {"rust", "e2e", "qa", "snap", "python"})
+        self.assertEqual(runs(["server/h7-lua/src/settings_form.rs"]), {"rust", "e2e", "qa", "snap", "python", "luau"})
+        self.assertEqual(runs(["server/h7-lua/src/http.rs"]), {"rust", "e2e", "qa", "snap", "python", "luau"})
         # test_apis_bundle.py reads api.rs (v1 path rule) and store.rs (Storage's files).
         self.assertIn("python", runs(["server/h7-lua/src/api.rs"]))
         self.assertIn("python", runs(["server/h7-lua/src/store.rs"]))
@@ -143,7 +145,7 @@ class PlanTest(unittest.TestCase):
         # and the v1 Notify limits (notify.rs, h7-notify).
         self.assertIn("python", runs(["server/h7-server/src/notify.rs"]))
         self.assertIn("python", runs(["server/h7-notify/src/lib.rs"]))
-        self.assertIn("python", runs(["plugin-registry/discord/plugin.toml"]))
+        self.assertIn("python", runs(["plugins/discord/plugin.toml"]))
 
     def test_apigen(self):
         # devtools/apigen's tests run in the python job; `--check` and the
@@ -157,8 +159,8 @@ class PlanTest(unittest.TestCase):
             "server/h7-api/src/gen/registry.rs",
             "server/h7-api/types/h7.d.luau",
             "server/h7-manifest/src/gen/services.rs",
-            "protocol/rust/src/view/components.json",
-            "clients/tui/src/view/components.ts",
+            "protocol/rust/src/view/components.v2.json",
+            "clients/tui/src/view/components.v2.ts",
             "docs/plugins/api/tasks.md",
         ]:
             self.assertIn("apis", runs([path]), path)

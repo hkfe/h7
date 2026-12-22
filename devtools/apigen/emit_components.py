@@ -1,8 +1,12 @@
-"""Writes the UI component schema: protocol/rust/src/view/components.json and
-its TypeScript mirror clients/tui/src/view/components.ts (design spec 6.2,
-12.2, 12.3 #1). The wire stays one generic Node; this data says which
-components there are and what props each takes, for client caps and the
-renderer's prop validation.
+"""Writes the UI component schema: protocol/rust/src/view/components.v2.json
+and its TypeScript mirror clients/tui/src/view/components.v2.ts (design
+spec 6.2, 12.2, 12.3 #1). The wire stays one generic Node; this data says
+which components there are and what props each takes, for client caps and
+the renderer's prop validation.
+
+The `.v2` names sit beside the hand-written components.json/.ts the server
+and the TUI read today (the wire's props); they take those names once the
+renderer reads this schema.
 
 A component is a field of `declare extern type UI` typed
 `(props: <Props>) -> Node` (or `<Props>?`). Its props are the fields of
@@ -28,8 +32,8 @@ from emit_common import doc_text
 from gen import Api, ApiError
 from luau_subset import STRING, Field, TypeDecl, parse
 
-JSON_PATH = "protocol/rust/src/view/components.json"
-TS_PATH = "clients/tui/src/view/components.ts"
+JSON_PATH = "protocol/rust/src/view/components.v2.json"
+TS_PATH = "clients/tui/src/view/components.v2.ts"
 COMPONENT = re.compile(r"^\(props: (\w+)\??\) -> Node$")
 NAME = re.compile(r"^[A-Za-z_]\w*$")
 ORIGIN = "devtools/apigen from apis/ui/"

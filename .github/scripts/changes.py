@@ -94,7 +94,7 @@ GROUPS = {
     # The TUI, and the protocol it is generated from (ts-rs).
     # The snapshot corpus: the TUI's `.snap` writer must read and write it.
     # The shared row id cases: the TUI's tests read them too; apis/ui: the
-    # generated components.ts (design spec 12.4).
+    # generated components.v2.ts (design spec 12.4).
     "tui": ["clients/tui/*", "protocol/rust/*", "tui/*", "devtools/h7-snap/tests/corpus/*", "qa/fixtures/row-ids.json", "apis/*"],
     # The TUI against the real server: any server or TUI code. The server is
     # every crate (they are all its dependencies or fake-claude).
@@ -147,8 +147,8 @@ GROUPS = {
         "devtools/apigen/*",
         "server/h7-api/*",
         "server/h7-manifest/src/gen/*",
-        "protocol/rust/src/view/components.json",
-        "clients/tui/src/view/components.ts",
+        "protocol/rust/src/view/components.v2.json",
+        "clients/tui/src/view/components.v2.ts",
         "docs/plugins/api/*",
         "scripts/dev",
         "scripts/dev.cmd",
@@ -209,8 +209,8 @@ GROUPS = {
         "server/h7-api/src/gen/*",
         "server/h7-api/types/*",
         "server/h7-manifest/src/gen/*",
-        "protocol/rust/src/view/components.json",
-        "clients/tui/src/view/components.ts",
+        "protocol/rust/src/view/components.v2.json",
+        "clients/tui/src/view/components.v2.ts",
         "docs/plugins/api/*",
     ],
     # The registry test and every plugin's specs on the server and its Luau
