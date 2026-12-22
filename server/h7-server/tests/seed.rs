@@ -35,7 +35,12 @@ async fn the_server_seeds_the_defaults_which_then_load_from_the_home() {
         "notifications",
         "search",
     ] {
-        assert!(plugins.join(name).join("init.luau").is_file(), "{name}");
+        // A ported default (schema 3) keeps its entry point in src/.
+        let dir = plugins.join(name);
+        assert!(
+            dir.join("init.luau").is_file() || dir.join("src/init.luau").is_file(),
+            "{name}"
+        );
         assert!(plugins.join(name).join("plugin.toml").is_file(), "{name}");
     }
     let lock: Value =

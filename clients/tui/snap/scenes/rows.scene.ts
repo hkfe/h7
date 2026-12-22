@@ -26,7 +26,7 @@ export default {
   async play(s) {
     await s.until(() => s.app.recent.length === 4, "the recent chats")
     await s.send("Tokens that expire at exactly `exp` are still accepted. Fix it.")
-    await s.until(() => s.app.title() === "Fake answer", "the chat's title")
+    await s.until(() => s.app.worked !== undefined, "the end of the turn")
     await s.until(() => s.app.views.size >= 4, "the decorations")
     s.advance(60_000)
     s.press({ name: "escape" })
