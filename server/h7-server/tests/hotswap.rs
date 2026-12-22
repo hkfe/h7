@@ -698,6 +698,46 @@ async fn testkit_no_plugin_sends_the_conversation_before_the_user_does() {
     assert_eq!(model_check(&mut client, &id, &dir).await, no);
 }
 
+/// The title plugin may still wait for its answer when the thread changes
+/// agent and chat: the title is the thread's all the same, and the plugin
+/// goes on with it.
+#[tokio::test]
+async fn testkit_a_title_that_comes_after_the_swap_is_the_thread_s() {
+    let mut server = Server::start();
+    let dir = ready(&server, "text.jsonl");
+    let config = server.home.join("config.toml");
+    let text = (fs::read_to_string(&config).unwrap())
+        .replace("disabled = [\"autotitle\"]", "disabled = []");
+    fs::write(&config, format!("{text}[autotitle]\nevery = 1\n")).unwrap();
+    let control = |title: &str, secs: u64| {
+        let control = json!({"chat_ids":true,"complete":title,"complete_hang":secs});
+        fs::write(dir.join("fake-claude.control.json"), control.to_string()).unwrap();
+    };
+    control("First title", 4);
+    server.restart();
+    let mut client = server.client().await;
+    let id = open(&mut client, &dir).await;
+    turn(&mut client, &id, "one").await;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !log(&dir, "claude").iter().any(|l| l["prompt"].is_string()) {
+        assert!(Instant::now() < deadline, "no title was asked for");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    swap(&mut client, &id, "codex").await;
+    turn(&mut client, &id, "two").await;
+    let settled = on_chat(&mut client, &id, CODEX).await;
+    assert_ne!(settled["name"], "First title", "the title came too early");
+    let named = when(&mut client, &id, "named", |s| s["name"] == "First title").await;
+    assert_eq!(named["chat_id"], CODEX);
+
+    // It is not taken for a name of the user's: back on Claude, the plugin
+    // still looks after it.
+    control("Second title", 0);
+    swap(&mut client, &id, "claude").await;
+    turn(&mut client, &id, "three").await;
+    when(&mut client, &id, "named again", |s| s["name"] == "Second title").await;
+}
+
 /// What a model call of the `model-check` plugin from thread `id` answered.
 async fn model_check(client: &mut Client, id: &str, dir: &Path) -> String {
     command(client, id, dir, "model-check", "").await;
