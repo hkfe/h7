@@ -77,7 +77,7 @@ local Sessions = h7:GetService("Sessions")
 local Storage = h7:GetService("Storage")
 
 type Count = { count: number }
-local turns: Record<Count> = Storage:GetRecord("turns")
+local turns = Storage:GetRecord<<Count>>("turns")
 
 local function label(count: number): string
 	return if count == 1 then "1 turn" else `{count} turns`

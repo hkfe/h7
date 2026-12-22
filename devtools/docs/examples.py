@@ -272,12 +272,15 @@ def check(root: Path, tools: Path) -> int:
             print(f"examples: no author bundle in {BUNDLE} yet: parsing {len(written)} examples only")
         else:
             print(f"examples: parsing {len(written)} examples, then type-checking the whole files against {BUNDLE}")
+        # Run every command, so a plugin code failure still type-checks the specs.
+        failed = False
         for cmd in commands(tools, defs, written):
             ok, output = run(cmd, work)
             print(output, end="")
-            if not ok:
-                print("examples: failed (each file's first comment names its page and line)", file=sys.stderr)
-                return 1
+            failed = failed or not ok
+        if failed:
+            print("examples: failed (each file's first comment names its page and line)", file=sys.stderr)
+            return 1
         return 0
     finally:
         shutil.rmtree(work)

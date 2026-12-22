@@ -150,6 +150,22 @@ class CommandTest(unittest.TestCase):
             ],
         )
 
+    def test_a_failing_command_does_not_skip_the_rest(self):
+        cmds = [["parse"], ["code"], ["specs"]]
+        seen = []
+
+        def fake_run(cmd, _cwd):
+            seen.append(cmd)
+            return cmd != ["code"], ""
+
+        with mock.patch.object(examples, "selftest", return_value=[]), mock.patch.object(
+            examples, "extract", return_value=self.written
+        ), mock.patch.object(examples, "bundle", return_value=None), mock.patch.object(
+            examples, "commands", return_value=cmds
+        ), mock.patch.object(examples, "run", side_effect=fake_run):
+            self.assertEqual(examples.check(Path("."), self.tools), 1)
+        self.assertEqual(seen, cmds)
+
     def test_a_definitions_file_that_fails_to_load_fails_the_check(self):
         # luau-lsp exits 0 when it cannot read a definitions file.
         self.assertFalse(examples.passed(0, "[ERROR] Failed to read definitions file h7.d.luau."))
