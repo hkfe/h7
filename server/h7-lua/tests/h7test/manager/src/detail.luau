@@ -5,7 +5,8 @@
 --   Git (read)  Reads the git status, branches and worktrees
 --   since 0.4.0: + Git (read)  − Fs (read)
 --   ✓ loaded in 1.2 ms
---   heap 0.6 / 64 MiB · 3 recomputes/s
+--   heap 0.6 / 64 MiB · 3 recomputes/min
+--   events: Sessions.Opened 14
 
 local Rows = require("./rows")
 
@@ -89,15 +90,44 @@ function M.health(p: PluginInfo, checks: { HealthCheck }?, cost: PluginCost?): {
 		table.insert(out, {
 			Glyph = "",
 			Text = string.format(
-				"heap %s / %s MiB · %d recomputes/s",
+				"heap %s / %s MiB · %d recomputes/min",
 				mib(cost.MemoryBytes),
 				mib(cost.MemoryLimit),
-				math.floor(cost.RecomputesPerSec + 0.5)
+				math.floor(cost.RecomputesPerSec * 60 + 0.5)
 			),
 			Color = "t2",
 		})
+		local events = M.events(cost.Entries)
+		if events then
+			table.insert(out, { Glyph = "", Text = events, Color = "t2" })
+		end
 	end
 	return out
+end
+
+--- "events: Sessions.Opened 14, Git.Changed 3": the events the plugin
+--- handled most, at most three; nil when it handled none.
+function M.events(entries: { EntryCost }): string?
+	local list: { EntryCost } = {}
+	for _, e in entries do
+		if e.Kind == "event" and e.Count > 0 then
+			table.insert(list, e)
+		end
+	end
+	if #list == 0 then
+		return nil
+	end
+	table.sort(list, function(a: EntryCost, b: EntryCost): boolean
+		if a.Count ~= b.Count then
+			return a.Count > b.Count
+		end
+		return a.Name < b.Name
+	end)
+	local parts = {}
+	for i = 1, math.min(#list, 3) do
+		table.insert(parts, list[i].Name .. " " .. tostring(list[i].Count))
+	end
+	return "events: " .. table.concat(parts, ", ")
 end
 
 --- A setting's value as the page lists it: [x] or [ ] for a bool, the
@@ -128,6 +158,52 @@ function M.value(f: SettingField): string
 		end
 	end
 	return tostring(v)
+end
+
+--- A list setting's text as its items, each of itemType ("int", "float",
+--- "bool" or a text type), with why when one is not.
+function M.items(text: string, itemType: string): ({ any }, string?)
+	local items: { any } = {}
+	for item in string.gmatch(text, "[^,]+") do
+		local trimmed = string.match(item, "^%s*(.-)%s*$") or ""
+		if trimmed ~= "" then
+			local v: any = trimmed
+			if itemType == "int" then
+				v = tonumber(trimmed)
+				if v == nil or v ~= math.floor(v) then
+					return items, '"' .. trimmed .. '" is not a whole number'
+				end
+			elseif itemType == "float" then
+				v = tonumber(trimmed)
+				if v == nil then
+					return items, '"' .. trimmed .. '" is not a number'
+				end
+			elseif itemType == "bool" then
+				if trimmed ~= "true" and trimmed ~= "false" then
+					return items, '"' .. trimmed .. '" is not true or false'
+				end
+				v = trimmed == "true"
+			end
+			table.insert(items, v)
+		end
+	end
+	return items, nil
+end
+
+--- What the settings form says when config.toml changed under it: titles
+--- are the settings whose edits its new values replaced.
+function M.stale(titles: { string }): string
+	local lead = "config.toml changed while you edited; the form shows it now"
+	if #titles == 0 then
+		return lead .. ", with your changes. Save again."
+	end
+	local verb = if #titles == 1 then "holds" else "hold"
+	return lead
+		.. ". "
+		.. table.concat(titles, ", ")
+		.. " now "
+		.. verb
+		.. " config.toml's value, not yours. Save again."
 end
 
 --- What a rebind field asks for: "default" (back to the plugin's own

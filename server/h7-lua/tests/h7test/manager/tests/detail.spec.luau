@@ -166,10 +166,13 @@ describe("the detail page", function()
 				LoadMs = 1.2,
 				Calls = 10,
 				TotalMs = 5,
-				RecomputesPerSec = 3,
+				RecomputesPerSec = 0.05,
 				MemoryBytes = 629146,
 				MemoryLimit = 67108864,
-				Entries = {},
+				Entries = {
+					{ Kind = "event", Name = "Sessions.Opened", Count = 14, MaxMs = 1, TotalMs = 3 },
+					{ Kind = "key", Name = "git.panel", Count = 20, MaxMs = 1, TotalMs = 2 },
+				},
 				Errors = 0,
 				Overruns = 0,
 			},
@@ -180,7 +183,9 @@ describe("the detail page", function()
 		expect(front):toContain("✓ loaded in 1.2 ms")
 		expect(front):toContain("✓ git found on PATH (2.47)")
 		expect(front):toContain("✓ 0 errors, 0 overruns since start")
-		expect(front):toContain("heap 0.6 / 64 MiB · 3 recomputes/s")
+		expect(front):toContain("heap 0.6 / 64 MiB · 3 recomputes/min")
+		expect(front):toContain("events: Sessions.Opened 14")
+		expect(front).never:toContain("git.panel 20")
 		expect(h.Plugins.Calls):toEqual({ "Health git" })
 	end)
 
@@ -309,12 +314,100 @@ describe("detail page keys", function()
 		})
 		win:Submit()
 		local front = win:Front()
-		expect(front):toContain("config.toml changed while you edited; the form shows it now. Save again.")
+		expect(front):toContain("config.toml changed while you edited; the form shows it now, with your changes. Save again.")
 		expect(front):toContain("[ ] Count changed files")
-		win:Fill("Remote", "upstream")
+		expect(front):toContain("Remote upstream")
 		win:Submit()
 		expect(h.Plugins.Calls[#h.Plugins.Calls]):toBe("SaveSettings git remote=upstream r2")
 		expect(win:Front()):toContain("git settings saved")
+	end)
+
+	it("says when config.toml replaced an edit", function()
+		local h, win = page("git")
+		win:Press("s")
+		win:Fill("Remote", "upstream")
+		h.Plugins:SetSettings("git", {
+			Rev = "r2",
+			Fields = {
+				field("count", { Title = "Count changed files", Default = true }),
+				field("remote", { Type = "string", Title = "Remote", Default = "origin", Value = "fork", IsSet = true }),
+			},
+		})
+		win:Submit()
+		local front = win:Front()
+		expect(front):toContain("Remote now holds config.toml's value, not yours. Save again.")
+		expect(front):toContain("Remote fork")
+	end)
+
+	it("saves a list of numbers as numbers", function()
+		local h = harness()
+		h.Plugins:SetSettings("git", {
+			Rev = "r1",
+			Fields = { field("widths", { Type = "list", Title = "Widths", Item = { Type = "int" }, Default = { 1, 2 } }) },
+		})
+		local _, win = page("git", h)
+		win:Press("s")
+		win:Fill("Widths", "3, x")
+		win:Submit()
+		expect(win:Front()):toContain('Widths: "x" is not a whole number')
+		expect(h.Plugins.Calls[#h.Plugins.Calls]):toBe("Health git")
+		win:Fill("Widths", "3, 40")
+		win:Submit()
+		expect(h.Plugins.Calls[#h.Plugins.Calls]):toBe("SaveSettings git widths=3,40 r1")
+		expect(win:Front()):toContain("git settings saved")
+	end)
+
+	it("picks a list of enum items with a box per choice", function()
+		local h = harness()
+		h.Plugins:SetSettings("git", {
+			Rev = "r1",
+			Fields = {
+				field("show", {
+					Type = "list",
+					Title = "Show",
+					Item = {
+						Type = "enum",
+						Choices = { { Value = "ahead", Label = "Ahead" }, { Value = "behind", Label = "Behind" } },
+					},
+					Default = { "ahead" },
+				}),
+			},
+		})
+		local _, win = page("git", h)
+		win:Press("s")
+		local front = win:Front()
+		expect(front):toContain("[x] Show: Ahead")
+		expect(front):toContain("[ ] Show: Behind")
+		win:Fill("Show: Behind", true)
+		win:Submit()
+		expect(h.Plugins.Calls[#h.Plugins.Calls]):toBe("SaveSettings git show=ahead,behind r1")
+		expect(win:Front()):toContain("git settings saved")
+	end)
+
+	it("puts settings under their group and hides advanced ones", function()
+		local h = harness()
+		h.Plugins:SetSettings("git", {
+			Rev = "r1",
+			Fields = {
+				field("count", { Title = "Count changed files", Group = "Status line" }),
+				field("remote", { Type = "string", Title = "Remote", Default = "origin" }),
+				field("poll", { Type = "int", Title = "Poll seconds", Default = 5, Advanced = true }),
+			},
+		})
+		local _, win = page("git", h)
+		win:Press("s")
+		local front = win:Front()
+		expect(front):toContain("Status line")
+		expect(front):toContain("[ ] Show advanced settings")
+		expect(front).never:toContain("Poll seconds")
+		local remoteAt = string.find(front, "Remote origin", 1, true) or 0
+		local groupAt = string.find(front, "Status line", 1, true) or 0
+		expect(remoteAt < groupAt):toBe(true)
+		win:Fill("Show advanced settings", true)
+		expect(win:Front()):toContain("Poll seconds 5")
+		win:Fill("Poll seconds", 9)
+		win:Submit()
+		expect(h.Plugins.Calls[#h.Plugins.Calls]):toBe("SaveSettings git poll=9 r1")
 	end)
 
 	it("says when a plugin has no settings", function()
@@ -387,6 +480,41 @@ describe("pages from the registry", function()
 		win:Press("i")
 		expect(h.Plugins.Calls):toEqual({ "Install lazygit-pane" })
 		expect(win:Front()):toContain("installing lazygit-pane")
+	end)
+
+	it("runs the checks once an install from the page ends", function()
+		local h = harness()
+		h.Plugins:SetDetail("lazygit-pane", {
+			Name = "lazygit-pane",
+			Version = "1.3.0",
+			Captures = {},
+			Permissions = { BASIC },
+		})
+		h.Plugins:SetHealth("lazygit-pane", { { Text = "lazygit found on PATH" } })
+		local _, win = page("browse lazygit", h)
+		win:Press("i")
+		local list = table.clone(INSTALLED)
+		table.insert(list, info("lazygit-pane", { Version = "1.3.0", Tier = "verified" }))
+		h.Plugins:Set(list)
+		h.Plugins:Step("lazygit-pane", "done")
+		expect(h.Plugins.Calls):toEqual({ "Install lazygit-pane", "Health lazygit-pane" })
+		local front = win:Front()
+		expect(front):toContain("✓ lazygit found on PATH")
+		expect(front).never:toContain("checking…")
+	end)
+
+	it("runs the checks again once an update ends", function()
+		local h = harness()
+		h.Plugins:SetDetail("agents", { Name = "agents", Version = "0.5.0", Installed = "0.5.0", Captures = {}, Permissions = {} })
+		h.Plugins:SetHealth("agents", { { Text = "old check" } })
+		local _, win = page("agents", h)
+		win:Press("u")
+		h.Plugins:SetHealth("agents", { { Text = "new check" } })
+		h.Plugins:Step("agents", "done")
+		expect(h.Plugins.Calls[#h.Plugins.Calls]):toBe("Health agents")
+		local front = win:Front()
+		expect(front):toContain("✓ new check")
+		expect(front).never:toContain("old check")
 	end)
 
 	it("shows an update's notes and its new permissions", function()

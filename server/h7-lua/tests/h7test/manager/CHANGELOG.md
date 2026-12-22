@@ -11,3 +11,5 @@
 - `enter` opens a plugin's detail page: README, text captures, a live settings form (`s`), keys with their conflicts
   and rebinding (`enter`), permissions and their diff, allowed tools (`x` twice revokes), health (`c`) and its log
   (`l`). `u`, `d`, `r` and `i` act on the plugin from there.
+- The settings form shows each group under its heading, hides advanced settings until asked, and draws a list of
+  enum items as a box per choice. A list's items are saved as their own type.

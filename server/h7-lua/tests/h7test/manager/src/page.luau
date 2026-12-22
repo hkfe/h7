@@ -36,15 +36,19 @@ local registry: Value<{ RegistryEntry }?>
 local band: (use: Use) -> { Node }
 local actions: Ctx
 
--- The settings form while it is open: a Value per field, and what each
--- held when the form opened, so only changed keys are saved.
+-- The settings form while it is open: a Value per field (a list of enum
+-- items has a Value per choice in Picks instead), and what each held when
+-- the form opened, so only changed keys are saved.
 type SettingsEdit = {
 	Scope: Scope,
 	Rev: string,
 	Fields: { SettingField },
 	Values: { [string]: Value<any> },
+	Picks: { [string]: { [string]: Value<boolean> } },
 	Start: { [string]: any },
 	Error: Value<string?>,
+	-- Shows the fields plugin.toml marks advanced.
+	ShowAdvanced: Value<boolean>,
 }
 
 -- What an installed plugin's page follows live.
@@ -161,6 +165,8 @@ local function jobEnded(name: string)
 			end
 			follow(page)
 			loadDetail(page)
+			-- An install or update changes what the checks see.
+			check(page)
 		end
 	end
 end
@@ -175,11 +181,54 @@ local function closeEdit(page: Page)
 	end
 end
 
--- Open the form on form's values; err says why it opened again.
-local function openEdit(page: Page, form: SettingsForm, err: string?)
-	closeEdit(page)
+-- The choices of a list of enum items; nil for any other field.
+local function pickChoices(f: SettingField): { SettingChoice }?
+	if f.Type == "list" and f.Item and f.Item.Type == "enum" then
+		return f.Item.Choices or {}
+	end
+	return nil
+end
+
+-- What f holds in the form, comparable with ==: a list of enum items
+-- gives its picked values in choice order, one per line.
+local function current(edit: SettingsEdit, f: SettingField): any
+	local picks = edit.Picks[f.Key]
+	if picks then
+		local on = {}
+		for _, c in pickChoices(f) or {} do
+			local pick = picks[c.Value]
+			if pick and pick:Get() then
+				table.insert(on, c.Value)
+			end
+		end
+		return table.concat(on, "\n")
+	end
+	local value = edit.Values[f.Key]
+	return if value then value:Get() else nil
+end
+
+local function setCurrent(edit: SettingsEdit, f: SettingField, v: any)
+	local picks = edit.Picks[f.Key]
+	if picks then
+		local on = {}
+		for item in string.gmatch(v, "[^\n]+") do
+			on[item] = true
+		end
+		for value, pick in picks do
+			pick:Set(on[value] == true)
+		end
+	elseif edit.Values[f.Key] then
+		edit.Values[f.Key]:Set(v)
+	end
+end
+
+-- Open the form on form's values; err says why it opened again. from is
+-- the form it replaces: its changes carry over where form left the
+-- value as it was, and the titles of those form overrode come back.
+local function openEdit(page: Page, form: SettingsForm, err: string?, from: SettingsEdit?): { string }
 	local scope = page.Scope:Inner()
 	local values: { [string]: Value<any> } = {}
+	local picks: { [string]: { [string]: Value<boolean> } } = {}
 	local start: { [string]: any } = {}
 	for _, f in form.Fields do
 		if f.Type ~= "secret" then
@@ -187,31 +236,66 @@ local function openEdit(page: Page, form: SettingsForm, err: string?)
 			if v == nil then
 				v = f.Default
 			end
-			if f.Type == "bool" then
-				v = v == true
-			elseif f.Type == "int" or f.Type == "float" then
-				v = tonumber(v) or 0
-			elseif f.Type == "list" then
-				v = Detail.value({ Type = "list", Value = v } :: any)
-				v = if v == "—" then "" else v
-			elseif f.Type == "enum" and v == nil then
-				local first = f.Choices and f.Choices[1]
-				v = if first then first.Value else ""
+			local choices = pickChoices(f)
+			if choices then
+				local on = {}
+				for _, item in if type(v) == "table" then v else {} do
+					on[tostring(item)] = true
+				end
+				local list = {}
+				picks[f.Key] = {}
+				for _, c in choices do
+					picks[f.Key][c.Value] = scope:Value(on[c.Value] == true)
+					if on[c.Value] then
+						table.insert(list, c.Value)
+					end
+				end
+				start[f.Key] = table.concat(list, "\n")
 			else
-				v = if v == nil then "" else tostring(v)
+				if f.Type == "bool" then
+					v = v == true
+				elseif f.Type == "int" or f.Type == "float" then
+					v = tonumber(v) or 0
+				elseif f.Type == "list" then
+					v = Detail.value({ Type = "list", Value = v } :: any)
+					v = if v == "—" then "" else v
+				elseif f.Type == "enum" and v == nil then
+					local first = f.Choices and f.Choices[1]
+					v = if first then first.Value else ""
+				else
+					v = if v == nil then "" else tostring(v)
+				end
+				values[f.Key] = scope:Value(v)
+				start[f.Key] = v
 			end
-			values[f.Key] = scope:Value(v)
-			start[f.Key] = v
 		end
 	end
-	page.Edit:Set({
+	local edit: SettingsEdit = {
 		Scope = scope,
 		Rev = form.Rev,
 		Fields = form.Fields,
 		Values = values,
+		Picks = picks,
 		Start = start,
 		Error = scope:Value(err),
-	})
+		ShowAdvanced = scope:Value(if from then from.ShowAdvanced:Get() else false),
+	}
+	local overridden: { string } = {}
+	if from then
+		for _, f in from.Fields do
+			local now = current(from, f)
+			if now ~= nil and now ~= from.Start[f.Key] and start[f.Key] ~= nil then
+				if start[f.Key] == from.Start[f.Key] then
+					setCurrent(edit, f, now)
+				else
+					table.insert(overridden, f.Title)
+				end
+			end
+		end
+	end
+	closeEdit(page)
+	page.Edit:Set(edit)
+	return overridden
 end
 
 local function editSettings(page: Page)
@@ -238,17 +322,20 @@ local function saveSettings(page: Page)
 	local values: { [string]: any } = {}
 	local changed = false
 	for _, f in edit.Fields do
-		local value = edit.Values[f.Key]
-		local now = if value then value:Get() else nil
-		if value and now ~= edit.Start[f.Key] then
+		local now = current(edit, f)
+		if now ~= nil and now ~= edit.Start[f.Key] then
 			changed = true
-			if f.Type == "list" then
+			if edit.Picks[f.Key] then
 				local items = {}
-				for item in string.gmatch(now, "[^,]+") do
-					local trimmed = string.match(item, "^%s*(.-)%s*$")
-					if trimmed and trimmed ~= "" then
-						table.insert(items, trimmed)
-					end
+				for item in string.gmatch(now, "[^\n]+") do
+					table.insert(items, item)
+				end
+				values[f.Key] = h7:Array(items)
+			elseif f.Type == "list" then
+				local items, bad = Detail.items(now, if f.Item then f.Item.Type else "string")
+				if bad then
+					edit.Error:Set(f.Title .. ": " .. bad)
+					return
 				end
 				values[f.Key] = h7:Array(items)
 			elseif f.Type == "int" then
@@ -274,42 +361,103 @@ local function saveSettings(page: Page)
 			closeEdit(page)
 			note:Set(name .. " settings saved")
 		elseif err and err.code == "h7/stale_form" then
-			openEdit(
-				page,
-				live.Settings:Get(),
-				"config.toml changed while you edited; the form shows it now. Save again."
-			)
+			local function reopen(form: SettingsForm)
+				local overridden = openEdit(page, form, nil, edit)
+				local now = page.Edit:Get()
+				if now then
+					now.Error:Set(Detail.stale(overridden))
+				end
+			end
+			local form = live.Settings:Get()
+			if form.Rev ~= edit.Rev then
+				reopen(form)
+				return
+			end
+			-- The live form has not caught up with config.toml yet.
+			edit.Error:Set("config.toml changed while you edited; reading it again…")
+			edit.Scope:Cleanup(live.Settings.Changed:Connect(function(newer: SettingsForm)
+				if newer.Rev ~= edit.Rev and page.Edit:Get() == edit then
+					reopen(newer)
+				end
+			end))
 		else
 			edit.Error:Set(if err then err.message or err.code else "not saved")
 		end
 	end)
 end
 
+-- The form's nodes for one field.
+local function fieldNodes(edit: SettingsEdit, f: SettingField, into: { Node })
+	local value = edit.Values[f.Key]
+	local picks = edit.Picks[f.Key]
+	if f.Type == "secret" then
+		table.insert(into, UI.Text({ Text = f.Title .. "  set it with H7's secret prompt", Color = "t3" }))
+	elseif picks then
+		table.insert(into, UI.Text({ Text = f.Title .. (if f.Help then "  " .. f.Help else "") }))
+		for _, c in pickChoices(f) or {} do
+			table.insert(into, UI.Toggle({ Label = f.Title .. ": " .. c.Label, Value = picks[c.Value] }))
+		end
+	elseif f.Type == "bool" then
+		table.insert(into, UI.Toggle({ Label = f.Title, Help = f.Help, Value = value }))
+	elseif f.Type == "int" or f.Type == "float" then
+		table.insert(
+			into,
+			UI.NumberField({
+				Label = f.Title,
+				Help = f.Help,
+				Value = value,
+				Min = f.Min,
+				Max = f.Max,
+				Step = if f.Type == "int" then 1 else nil,
+			})
+		)
+	elseif f.Type == "enum" then
+		table.insert(into, UI.Select({ Label = f.Title, Help = f.Help, Value = value, Options = f.Choices or {} }))
+	else
+		local help = if f.Type == "list" then "items between commas" else f.Help
+		table.insert(into, UI.TextField({ Label = f.Title, Help = help, Value = value }))
+	end
+end
+
+-- The fields that are (or are not) advanced: those with no group first,
+-- then each group under its heading, groups in the order they first come.
+local function grouped(edit: SettingsEdit, advanced: boolean, into: { Node })
+	local order: { string } = {}
+	local byGroup: { [string]: { SettingField } } = {}
+	for _, f in edit.Fields do
+		if f.Advanced == advanced then
+			local g = f.Group or ""
+			if not byGroup[g] then
+				byGroup[g] = {}
+				if g ~= "" then
+					table.insert(order, g)
+				end
+			end
+			table.insert(byGroup[g], f)
+		end
+	end
+	for _, f in byGroup[""] or {} do
+		fieldNodes(edit, f, into)
+	end
+	for _, g in order do
+		table.insert(into, UI.Text({ Text = g, Bold = true }))
+		for _, f in byGroup[g] do
+			fieldNodes(edit, f, into)
+		end
+	end
+end
+
 local function settingsForm(use: Use, edit: SettingsEdit, page: Page): Node
 	local fields: { Node } = {}
+	grouped(edit, false, fields)
+	local anyAdvanced = false
 	for _, f in edit.Fields do
-		local value = edit.Values[f.Key]
-		if f.Type == "secret" then
-			table.insert(fields, UI.Text({ Text = f.Title .. "  set it with H7's secret prompt", Color = "t3" }))
-		elseif f.Type == "bool" then
-			table.insert(fields, UI.Toggle({ Label = f.Title, Help = f.Help, Value = value }))
-		elseif f.Type == "int" or f.Type == "float" then
-			table.insert(
-				fields,
-				UI.NumberField({
-					Label = f.Title,
-					Help = f.Help,
-					Value = value,
-					Min = f.Min,
-					Max = f.Max,
-					Step = if f.Type == "int" then 1 else nil,
-				})
-			)
-		elseif f.Type == "enum" then
-			table.insert(fields, UI.Select({ Label = f.Title, Help = f.Help, Value = value, Options = f.Choices or {} }))
-		else
-			local help = if f.Type == "list" then "items between commas" else f.Help
-			table.insert(fields, UI.TextField({ Label = f.Title, Help = help, Value = value }))
+		anyAdvanced = anyAdvanced or f.Advanced
+	end
+	if anyAdvanced then
+		table.insert(fields, UI.Toggle({ Label = "Show advanced settings", Value = edit.ShowAdvanced }))
+		if use(edit.ShowAdvanced) then
+			grouped(edit, true, fields)
 		end
 	end
 	local children: { Node } = {

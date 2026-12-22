@@ -459,9 +459,10 @@ export type PluginsMock = {
 	--- first and narrows them by its query.
 	SetLog: (self: PluginsMock, lines: { LogEntry }) -> (),
 	--- What Plugins:SettingsOf holds for name. SaveSettings fails with
-	--- h7/stale_form unless its rev is the form's Rev; otherwise it sets
-	--- each value (removing one equal to its default, and each key in
-	--- reset) and changes the Rev.
+	--- h7/stale_form unless its rev is the form's Rev, and with
+	--- h7/setting_invalid when a value's type is not its field's (a list's
+	--- items checked by Item.Type); otherwise it sets each value (removing
+	--- one equal to its default, and each key in reset) and changes the Rev.
 	SetSettings: (self: PluginsMock, name: string, form: SettingsForm) -> (),
 	--- What Plugins:KeysOf holds for name. Rebind sets an action's Keys
 	--- ({} unbinds; nil leaves them as they are) and its Source "user".

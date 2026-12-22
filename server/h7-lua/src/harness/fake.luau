@@ -285,6 +285,31 @@ local function failed(sched, code: string, message: string)
 	return f
 end
 
+-- Does v fit a setting of type kind (item: a list's item rules)? h7.null
+-- fits any: SaveSettings' unset rules are not checked here.
+local function fits(kind: string?, item: any, v: any): boolean
+	if type(v) == "table" and tostring(v) == "null" then
+		return true
+	elseif kind == "bool" then
+		return type(v) == "boolean"
+	elseif kind == "int" then
+		return type(v) == "number" and v == math.floor(v)
+	elseif kind == "float" then
+		return type(v) == "number"
+	elseif kind == "list" then
+		if type(v) ~= "table" then
+			return false
+		end
+		for _, x in v do
+			if not fits(if item then item.Type else "string", nil, x) then
+				return false
+			end
+		end
+		return true
+	end
+	return type(v) == "string"
+end
+
 function Future:_settle(value, err, state: string?)
 	if self._state ~= "pending" then
 		return
@@ -1585,6 +1610,12 @@ local function newInstance(h)
 				local form = h._pluginSettings[name]
 				if form == nil or form.Rev ~= rev then
 					return failed(sched, "h7/stale_form", "config.toml changed since the form was read")
+				end
+				for _, f in form.Fields do
+					local v = values[f.Key]
+					if v ~= nil and not fits(f.Type, f.Item, v) then
+						return failed(sched, "h7/setting_invalid", tostring(f.Key) .. " is not a " .. tostring(f.Type))
+					end
 				end
 				for _, f in form.Fields do
 					local v = values[f.Key]
