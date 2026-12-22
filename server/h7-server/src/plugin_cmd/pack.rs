@@ -242,7 +242,7 @@ fn default_out_from(here: &Path, dir: &Path) -> PathBuf {
 /// Packs plugin folder `dir`: its manifest must check without errors and
 /// its files must be the fixed layout (spec 13.1).
 pub fn pack_dir(dir: &Path) -> Result<Packed, String> {
-    let paths = layout(dir)?;
+    let (files, build) = pack_files(dir)?;
     let errors: Vec<String> = (h7_manifest::check_dir(dir).into_iter())
         .filter(|p| p.level == h7_manifest::Level::Error)
         .map(|p| format!("  {p}"))
@@ -258,20 +258,6 @@ pub fn pack_dir(dir: &Path) -> Result<Packed, String> {
         let first = problems.first().map(|p| p.to_string()).unwrap_or_default();
         format!("{}: plugin.toml has errors: {first}", dir.display())
     })?;
-    let mut files = Vec::with_capacity(paths.len());
-    for rel in paths {
-        let path = dir.join(&rel);
-        let bytes = fs::read(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-        files.push((rel.clone(), as_packed(&rel, bytes)));
-    }
-    let listed: Vec<(&str, &[u8])> = (files.iter())
-        .map(|(p, b)| (p.as_str(), b.as_slice()))
-        .collect();
-    let build = tarball::pack(&listed);
-    // What the installer reads must be what was packed.
-    if tarball::unpack(&build)? != files {
-        return Err("the build does not read back as packed".into());
-    }
     let sha256 = keys::to_hex(&Sha256::digest(&build));
     Ok(Packed {
         name: manifest.name.clone(),
@@ -281,6 +267,27 @@ pub fn pack_dir(dir: &Path) -> Result<Packed, String> {
         build,
         sha256,
     })
+}
+
+/// The files of plugin folder `dir` in the fixed layout, as packed, and
+/// their `.tar.gz`. Its plugin.toml is not checked: [`pack_dir`] does.
+fn pack_files(dir: &Path) -> Result<(Vec<(String, Vec<u8>)>, Vec<u8>), String> {
+    let mut files = Vec::new();
+    for rel in layout(dir)? {
+        let path = dir.join(&rel);
+        let bytes = fs::read(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        let bytes = as_packed(&rel, bytes);
+        files.push((rel, bytes));
+    }
+    let listed: Vec<(&str, &[u8])> = (files.iter())
+        .map(|(p, b)| (p.as_str(), b.as_slice()))
+        .collect();
+    let build = tarball::pack(&listed);
+    // What the installer reads must be what was packed.
+    if tarball::unpack(&build)? != files {
+        return Err("the build does not read back as packed".into());
+    }
+    Ok((files, build))
 }
 
 /// A text file with LF line endings; other files as they are.

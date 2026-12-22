@@ -470,11 +470,32 @@ def source_files(folder: Path, what: str) -> dict[str, bytes]:
     return out
 
 
+def _odd_header(data: bytes) -> str | None:
+    """The first entry whose header the packer never writes: no ``ustar``
+    magic, or a ustar prefix. H7 (tarball.rs path_of) reads the prefix
+    only after the magic, Python's tarfile always: they could disagree on
+    the path."""
+    try:
+        raw = gzip.decompress(data)
+        with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as tar:
+            members = tar.getmembers()
+    except (OSError, tarfile.TarError, EOFError):
+        return None  # build_contents reports it
+    for m in members:
+        header = raw[m.offset:m.offset + 512]
+        if header[257:263] != b"ustar\0" or any(header[345:500]):
+            return m.name
+    return None
+
+
 def source_problem(data: bytes, folder: Path, what: str) -> str | None:
     """Why a packed build is not what the packer makes of ``folder`` in
     this commit: the sign job trusts no file the pack job hands it."""
     want = source_files(folder, what)
     got: dict[str, bytes] = {}
+    odd = _odd_header(data)
+    if odd:
+        return f"the build holds {odd} as no packer writes it"
     for name, kind, exec_bits, _, body in build_contents(data, what):
         if kind not in (tarfile.REGTYPE, tarfile.AREGTYPE) or exec_bits or name in got:
             return f"the build holds {name} as no packer writes it"
@@ -867,7 +888,13 @@ def publish(
         report["published"].append(what)
 
     for name, plugin in index["plugins"].items():
-        yanked = plugins.get(name, {}).get("yanked", {})
+        entry = plugins.get(name)
+        if entry is None or "removed" in entry:
+            # A removed or deleted entry lists no yanks, and H7 has no
+            # removed field: yank every published version so none installs.
+            yanked = list(plugin["versions"])
+        else:
+            yanked = entry.get("yanked", {})
         listed = [v for v in yanked if v in plugin["versions"]]
         plugin["yanked"] = sorted(listed, key=semver.Version.parse)
         if not plugin["yanked"]:

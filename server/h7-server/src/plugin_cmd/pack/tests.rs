@@ -99,6 +99,39 @@ fn a_plugin_kept_in_its_own_repo_packs_to_the_same_hash() {
     );
 }
 
+/// qa/fixtures/signed-index/packed holds what this packer makes of the
+/// fixture's plugins/ folders, so `tools/sign_plugin.py` is tested on
+/// real builds. `H7_REGEN_SIGNED_INDEX=1` rewrites them; then run
+/// `python tools/test_sign_plugin.py regen`. The fixture's plugin.toml is
+/// schema 3, which `pack_dir` checks only once H7 reads it (M2.1).
+#[test]
+fn the_signed_index_fixture_holds_this_packers_builds() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../qa/fixtures/signed-index");
+    let regen = std::env::var_os("H7_REGEN_SIGNED_INDEX").is_some();
+    let plugins = entries(&fixture.join("plugins")).unwrap();
+    assert_eq!(plugins.len(), 3);
+    for (name, _) in plugins {
+        let (_, build) = pack_files(&fixture.join("plugins").join(&name)).unwrap();
+        let file = format!("{}.tar.gz", keys::to_hex(&Sha256::digest(&build)));
+        let builds = fixture.join("packed").join(&name).join("builds");
+        if regen {
+            let _ = fs::remove_dir_all(&builds);
+            fs::create_dir_all(&builds).unwrap();
+            fs::write(builds.join(&file), &build).unwrap();
+        }
+        let held: Vec<String> = (entries(&builds).unwrap().into_iter())
+            .map(|(n, _)| n)
+            .collect();
+        let stale = "is stale: run this test with H7_REGEN_SIGNED_INDEX=1, \
+                     then python tools/test_sign_plugin.py regen";
+        assert_eq!(held, [file.clone()], "packed/{name} {stale}");
+        assert!(
+            fs::read(builds.join(&file)).unwrap() == build,
+            "packed/{name}/builds/{file} {stale}"
+        );
+    }
+}
+
 #[test]
 fn the_build_holds_the_layout_by_path_and_unpacks_as_packed() {
     let temp = tempfile::tempdir().unwrap();

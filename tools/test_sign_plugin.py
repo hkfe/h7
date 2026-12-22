@@ -423,6 +423,28 @@ class PublishTest(unittest.TestCase):
         out, _ = r.publish(previous=out)
         self.assertEqual(index_of(out)["plugins"]["notes"]["yanked"], ["1.0.0"])
 
+    def test_a_removed_or_deleted_entry_yanks_every_version(self):
+        # build_index.py keeps only `removed` on a removed entry: its yanks
+        # must not come back, and no published version may install again.
+        for removed in ('[plugins.notes]\nremoved = "unmaintained"\n', ""):
+            r = Registry(self)
+            add_packed(r.packed, "notes", "1.0.0")
+            out, _ = r.publish()
+            shutil.rmtree(r.packed / "notes")
+            add_packed(r.packed, "notes", "1.1.0")
+            out, _ = r.publish(previous=out)
+            with r.registry.open("a", encoding="utf-8") as f:
+                f.write('\n[plugins.notes.yanked]\n"1.0.0" = "breaks the chat list"\n')
+            out, _ = r.publish(previous=out)
+            self.assertEqual(index_of(out)["plugins"]["notes"]["yanked"], ["1.0.0"])
+            shutil.rmtree(r.packed / "notes")
+            r.registry.write_text(
+                '[plugins.hello]\ntier = "official"\n\n' + removed, encoding="utf-8"
+            )
+            out, _ = r.publish(previous=out)
+            self.assertEqual(index_of(out)["plugins"]["notes"]["yanked"], ["1.0.0", "1.1.0"])
+            self.assertEqual(sp.verify_dir(out, r.keys()), [])
+
     def test_a_tampered_previous_index_stops_the_publish(self):
         r = Registry(self)
         add_packed(r.packed, "notes", "1.0.0")
@@ -654,6 +676,21 @@ class SourceTest(unittest.TestCase):
         add_packed(r.packed, "notes", "1.0.0", build=gzip.compress(raw.getvalue(), mtime=0))
         with self.assertRaisesRegex(sp.SignError, "notes 1.0.0: the build holds init.luau as no packer writes it"):
             r.publish()
+
+    def test_a_header_h7_and_tarfile_could_read_differently_is_refused(self):
+        # H7 reads a ustar prefix only after the magic; tarfile always.
+        long = "tests/snapshots/" + "x" * 95 + ".txt"
+        for fmt, path in ((tarfile.USTAR_FORMAT, long), (tarfile.GNU_FORMAT, "init.luau")):
+            r = Registry(self)
+            raw = io.BytesIO()
+            with tarfile.open(fileobj=raw, mode="w", format=fmt) as tar:
+                for name, text in ((path, "x\n"), ("plugin.toml", manifest("notes", "1.0.0", {}))):
+                    info = tarfile.TarInfo(name)
+                    info.size, info.mode = len(text.encode()), 0o644
+                    tar.addfile(info, io.BytesIO(text.encode()))
+            add_packed(r.packed, "notes", "1.0.0", build=gzip.compress(raw.getvalue(), mtime=0))
+            with self.assertRaisesRegex(sp.SignError, f"notes 1.0.0: the build holds {path} as no packer writes it"):
+                r.publish()
 
     def test_a_plugin_toml_naming_another_build_is_refused(self):
         r = Registry(self)
@@ -903,6 +940,15 @@ def make_fixture(folder: Path) -> None:
     the publish H7's Rust tests verify (published/)."""
     keys = sp.parse_keys(keys_toml())
     stable = sp.Offer.read("0.5.1", folder / "stable-apis")
+    # packed/*/builds/ come from h7-server's packer (pack::tests,
+    # H7_REGEN_SIGNED_INDEX=1): each index.json names its build.
+    for packed in sorted(p for p in (folder / "packed").iterdir() if p.is_dir()):
+        (build,) = (packed / "builds").glob("*.tar.gz")
+        index = json.loads((packed / "index.json").read_text(encoding="utf-8"))
+        for entry in index["plugins"].values():
+            for version in entry["versions"].values():
+                version["sha256"] = build.name.removesuffix(".tar.gz")
+        (packed / "index.json").write_text(json.dumps(index, indent=2) + "\n", encoding="utf-8", newline="\n")
     work = Path(tempfile.mkdtemp())
     try:
         common = dict(packed=folder / "packed", sources=folder / "plugins", registry=folder / "registry.toml",

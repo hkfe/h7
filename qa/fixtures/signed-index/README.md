@@ -11,5 +11,8 @@ What `tools/sign_plugin.py publish` writes, made with test keys (seeds of
 - Outputs: `signatures.toml` (the offline counter-signature of `hello`)
   and `published/` (`notes` signed by CI, `later` held for a later H7).
 
-Remake it with `python tools/test_sign_plugin.py regen`. The files are
-compared byte for byte (`-text` in `.gitattributes`).
+`packed/*/builds/` are what h7-server's packer makes of `plugins/`
+(`plugin_cmd::pack::tests` checks it). After a change to `plugins/` or
+to the packer, run that test with `H7_REGEN_SIGNED_INDEX=1` to rewrite
+them, then remake the rest with `python tools/test_sign_plugin.py regen`.
+The files are compared byte for byte (`-text` in `.gitattributes`).

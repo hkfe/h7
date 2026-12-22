@@ -23,8 +23,8 @@
           "h7": "*",
           "key": "release-test",
           "services": {},
-          "sha256": "37da38179928773bb9d6970f653af5b2328f04eb3228c48ea91ad34abe59c09b",
-          "signature": "9fee49383b768265f5505027334d9688df96ab63a521ed3c308b16aa321ed253592fd7a00334b8e2257d06d55f8648792ce2e88e59165ad9ee197baded903c00",
+          "sha256": "18192fff46c03cd3168910236c9e27a9e80cf7c8146bf972f4f3a6f5fdabd01b",
+          "signature": "b5e4a542ea760c38922253e071e52a232cd44735d1a715082c9cc5a3ef83957098cc6182864189903daac5258aaf2b19c6112d88c65801e0a3c5780d271a930b",
           "tier": "official"
         }
       }
@@ -46,8 +46,8 @@
           "services": {
             "ui": "^2.0"
           },
-          "sha256": "ded5418788f78becc338af24b4fece178df181ef089c3e48002ca03778fb5e4a",
-          "signature": "add0d894dab45fd971d75adb41a92058b7e02b34d9d3d69a45970a5175bb0535f7ba1a2ac5c2be26f345c07f7b6134ea349cf7fe2ea580b57af87e2309a90000",
+          "sha256": "7d24d29d44483952a755eeb2b9af27eac879a3c73b2f6c13370d3c188496f715",
+          "signature": "7798d72472215b104d47beb390363fd12610c2c26f35e836edbf77791f0283f17f70d78e88a7bbca20929bffd639e57214c584609818784a82662bdc6626060e",
           "tier": "community"
         }
       }
