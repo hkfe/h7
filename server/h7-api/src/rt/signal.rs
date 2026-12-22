@@ -86,6 +86,9 @@ struct SignalState {
     /// Parked tasks, in the order they started waiting, each with its
     /// park number.
     waiters: RefCell<Vec<(Thread, u64)>>,
+    /// The name of a [`Signal::named`] signal, which names the slices it
+    /// queues in the VM's profile.
+    name: Option<Rc<str>>,
 }
 
 impl SignalState {
@@ -97,12 +100,24 @@ impl SignalState {
     }
 }
 
-/// What a firing queued.
+/// What a firing queued, with the name of the signal that fired.
 enum Delivery {
     /// A handler's first slice, unless it was disconnected since.
-    Start(Rc<ConnState>, Function, Vec<Value>),
+    Start(Rc<ConnState>, Function, Vec<Value>, Option<Rc<str>>),
     /// A parked task, its park number and the firing's arguments.
-    Resume(Thread, u64, Vec<Value>),
+    Resume(Thread, u64, Vec<Value>, Option<Rc<str>>),
+}
+
+/// What [`step`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Slice {
+    /// Nothing was queued.
+    Empty,
+    /// The next delivery was stale (a disconnected handler, a task no
+    /// longer parked for it) and was dropped unrun.
+    Skipped,
+    /// A slice ran.
+    Ran,
 }
 
 /// What [`start`] runs when a slice of its task fails.
@@ -256,8 +271,15 @@ impl Signal {
     /// A new signal in `lua`. A handler that captures the signal stays
     /// alive until it is disconnected or the VM is unloaded.
     pub fn new(lua: &Lua) -> mlua::Result<Signal> {
+        Signal::make(lua, None)
+    }
+
+    fn make(lua: &Lua, name: Option<Rc<str>>) -> mlua::Result<Signal> {
         let scheduler = scheduler(lua)?;
-        let state = Rc::new(SignalState::default());
+        let state = Rc::new(SignalState {
+            name,
+            ..SignalState::default()
+        });
         let mut signals = scheduler.signals.borrow_mut();
         signals.retain(|s| s.strong_count() > 0);
         signals.push(Rc::downgrade(&state));
@@ -287,7 +309,7 @@ impl Signal {
         if let Some(signal) = scheduler.named.borrow().get(name) {
             return Ok(signal.clone());
         }
-        let signal = Signal::new(lua)?;
+        let signal = Signal::make(lua, Some(name.into()))?;
         if !scheduler.closed.get() {
             (scheduler.named.borrow_mut()).insert(name.to_string(), signal.clone());
         }
@@ -317,12 +339,22 @@ impl Signal {
                 conn.function.borrow().clone()
             };
             if let Some(function) = function {
-                queue.push_back(Delivery::Start(Rc::clone(conn), function, args.clone()));
+                queue.push_back(Delivery::Start(
+                    Rc::clone(conn),
+                    function,
+                    args.clone(),
+                    self.state.name.clone(),
+                ));
             }
         }
         conns.retain(|conn| conn.live());
         for (task, park) in self.state.waiters.borrow_mut().drain(..) {
-            queue.push_back(Delivery::Resume(task, park, args.clone()));
+            queue.push_back(Delivery::Resume(
+                task,
+                park,
+                args.clone(),
+                self.state.name.clone(),
+            ));
         }
         Ok(())
     }
@@ -454,22 +486,32 @@ pub(crate) fn next_entry(lua: &Lua) -> Entry {
     .map_or(Entry::Event, |hook| hook.entry)
 }
 
-/// Runs the next queued task slice; false when nothing was queued. The
-/// caller sets the budget: [`Vm::deliver`](super::Vm::deliver) runs each
-/// slice as the entry [`next_entry`] gives.
-pub(crate) fn step(lua: &Lua) -> mlua::Result<bool> {
+/// The name of the signal whose firing queued the next slice, for the
+/// profile; `None` for an unnamed signal or an empty queue.
+pub(crate) fn next_name(lua: &Lua) -> Option<Rc<str>> {
+    let scheduler = scheduler(lua).ok()?;
+    let queue = scheduler.queue.borrow();
+    match queue.front()? {
+        Delivery::Start(.., name) | Delivery::Resume(.., name) => name.clone(),
+    }
+}
+
+/// Runs the next queued task slice. The caller sets the budget:
+/// [`Vm::deliver`](super::Vm::deliver) runs each slice as the entry
+/// [`next_entry`] gives.
+pub(crate) fn step(lua: &Lua) -> mlua::Result<Slice> {
     let scheduler = scheduler(lua)?;
     let Some(delivery) = scheduler.queue.borrow_mut().pop_front() else {
-        return Ok(false);
+        return Ok(Slice::Empty);
     };
     let (task, resuming, args) = match delivery {
-        Delivery::Start(conn, function, args) => {
+        Delivery::Start(conn, function, args, _) => {
             if !conn.connected.get() {
-                return Ok(true);
+                return Ok(Slice::Skipped);
             }
             (lua.create_thread(function)?, false, args)
         }
-        Delivery::Resume(task, park, args) => {
+        Delivery::Resume(task, park, args, _) => {
             // Skip it unless it is still parked for this firing: the
             // plugin may have resumed or closed it since. A closed task
             // leaves its park here too.
@@ -477,18 +519,18 @@ pub(crate) fn step(lua: &Lua) -> mlua::Result<bool> {
             {
                 let mut parked = scheduler.parked.borrow_mut();
                 if parked.get(&ptr) != Some(&park) {
-                    return Ok(true);
+                    return Ok(Slice::Skipped);
                 }
                 parked.remove(&ptr);
             }
             if task.status() != ThreadStatus::Resumable {
-                return Ok(true);
+                return Ok(Slice::Skipped);
             }
             (task, true, args)
         }
     };
     slice(&scheduler, task, resuming, args)?;
-    Ok(true)
+    Ok(Slice::Ran)
 }
 
 /// Starts `task` as a new task and runs its first slice now, inside the
@@ -608,7 +650,7 @@ fn parked(lua: &Lua) -> usize {
 /// Fails if more than [`MAX_DELIVERIES`] run.
 pub fn drain(lua: &Lua) -> mlua::Result<()> {
     for _ in 0..MAX_DELIVERIES {
-        if !step(lua)? {
+        if step(lua)? == Slice::Empty {
             return Ok(());
         }
     }
@@ -663,7 +705,7 @@ mod tests {
         let lua = lua();
         Signal::new(&lua).unwrap().fire(&lua, (1, 2)).unwrap();
         assert_eq!(pending(&lua), 0);
-        assert!(!step(&lua).unwrap());
+        assert_eq!(step(&lua).unwrap(), Slice::Empty);
     }
 
     #[test]
@@ -699,11 +741,11 @@ mod tests {
             .exec()
             .unwrap();
         a.fire(&lua, ()).unwrap();
-        assert!(step(&lua).unwrap());
+        assert_eq!(step(&lua).unwrap(), Slice::Ran);
         assert_eq!(parked(&lua), 1);
         lua.load("coroutine.close(task)").exec().unwrap();
         b.fire(&lua, ()).unwrap();
-        assert!(step(&lua).unwrap());
+        assert_eq!(step(&lua).unwrap(), Slice::Skipped);
         assert_eq!(parked(&lua), 0);
     }
 
@@ -744,9 +786,9 @@ mod tests {
         a.fire(&lua, ()).unwrap();
         // The handler is an event; the started task resumes as a call.
         assert_eq!(next_entry(&lua), Entry::Event);
-        assert!(step(&lua).unwrap());
+        assert_eq!(step(&lua).unwrap(), Slice::Ran);
         assert_eq!(next_entry(&lua), Entry::Call);
-        assert!(step(&lua).unwrap());
+        assert_eq!(step(&lua).unwrap(), Slice::Ran);
         assert_eq!(next_entry(&lua), Entry::Event);
     }
 

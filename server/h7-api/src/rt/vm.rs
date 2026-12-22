@@ -16,7 +16,7 @@ use super::budget::{Budgets, Entry, Gate, check_heap};
 use super::lazy::Cause;
 use super::profile::{Profile, Report};
 use super::reactive;
-use super::signal::{self, MAX_DELIVERIES};
+use super::signal::{self, MAX_DELIVERIES, Slice};
 use crate::{Grant, ServiceRegistry};
 
 /// Globals a plugin must not have: they read or replace another
@@ -267,6 +267,12 @@ impl Vm {
         }
         let started = Instant::now();
         let out = self.run_entry(entry, f);
+        self.record(entry, name, started);
+        out
+    }
+
+    /// Keeps in the profile one `entry`, named `name`, begun at `started`.
+    fn record(&mut self, entry: Entry, name: &str, started: Instant) {
         let recomputes = self.lua.as_ref().map_or(0, reactive::recomputes);
         let now = Instant::now();
         self.profile.record(
@@ -276,7 +282,6 @@ impl Vm {
             recomputes,
             now,
         );
-        out
     }
 
     /// Runs `f` as one `entry`, within the entry's budget. Cleanups an
@@ -419,6 +424,11 @@ impl Vm {
     /// cannot hold the worker; the rest stay queued. The faults of
     /// leftover cleanups since the last call, then those of the slices
     /// that failed, in order; it stops early if the VM dies.
+    ///
+    /// The profile keeps each slice that ran under the name of the
+    /// signal that fired it (`Sessions.TurnEnded`), or under its kind
+    /// for an unnamed signal. A stale delivery that is dropped unrun is
+    /// not kept.
     pub fn deliver(&mut self) -> Vec<Fault> {
         let mut faults = std::mem::take(&mut self.stray);
         let deadline = Instant::now() + self.budgets.of(Entry::Event) * DELIVER_BUDGETS;
@@ -426,12 +436,17 @@ impl Vm {
             if !self.alive() || Instant::now() >= deadline {
                 break;
             }
-            let entry = self.lua.as_ref().map_or(Entry::Event, signal::next_entry);
-            match self.run(entry, signal::step) {
-                Ok(true) => {}
-                Ok(false) => break,
+            let (entry, name) = self.lua.as_ref().map_or((Entry::Event, None), |lua| {
+                (signal::next_entry(lua), signal::next_name(lua))
+            });
+            let started = Instant::now();
+            match self.run_entry(entry, signal::step) {
+                Ok(Slice::Empty) => break,
+                Ok(Slice::Skipped) => continue,
+                Ok(Slice::Ran) => {}
                 Err(fault) => faults.push(fault),
             }
+            self.record(entry, name.as_deref().unwrap_or(entry.label()), started);
         }
         faults
     }

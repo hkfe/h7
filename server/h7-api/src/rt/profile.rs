@@ -142,7 +142,7 @@ pub struct Report {
     pub created: Duration,
     /// The time its files took to load.
     pub load: Duration,
-    /// What loaded it (`start (eager)`, `command:usage`), once known.
+    /// What loaded it (`start (eager)`, `command:/usage`), once known.
     pub trigger: Option<String>,
     /// Entries run, not counting loads.
     pub calls: u64,

@@ -7,7 +7,8 @@
 use std::time::Duration;
 
 use h7_api::rt::lazy::{Cause, Trigger};
-use h7_api::rt::{Budgets, Entry, Pool, Vm, VmConfig};
+use h7_api::rt::{Budgets, Entry, Pool, Signal, Vm, VmConfig};
+use mlua::MultiValue;
 
 fn config() -> VmConfig {
     VmConfig::new(Budgets::scaled(2000))
@@ -40,7 +41,7 @@ fn load_time_and_the_trigger_that_loaded_it() {
     vm.exec(Entry::Load, "util.luau", "x = 1").unwrap();
     let report = vm.profile();
     assert!(report.load >= Duration::from_millis(5), "{:?}", report.load);
-    assert_eq!(report.trigger.as_deref(), Some("command:usage"));
+    assert_eq!(report.trigger.as_deref(), Some("command:/usage"));
     // Loading is not a call.
     assert_eq!(report.calls, 0);
 
@@ -79,6 +80,63 @@ fn each_entry_counts_with_its_p95_and_max_slowest_first() {
     assert_eq!(report.entries[1].count, 2);
     assert_eq!(report.max, usage.max);
     assert!(report.p95 <= report.max);
+}
+
+/// Loads `signal(name)` and `later(name, ...)`, which fires the host
+/// signal `name`. Loads are not calls, so the profile stays empty.
+fn hosted(vm: &mut Vm) {
+    vm.run(Entry::Load, |lua| {
+        let signal_fn = lua.create_function(|lua, name: String| Signal::named(lua, &name))?;
+        let later = lua.create_function(|lua, (name, args): (String, MultiValue)| {
+            Signal::named(lua, &name)?.fire(lua, args)
+        })?;
+        lua.load("signal, later = ...")
+            .call::<()>((signal_fn, later))
+    })
+    .unwrap();
+}
+
+#[test]
+fn delivering_nothing_records_nothing() {
+    let mut vm = Vm::new("a", config()).unwrap();
+    assert!(vm.deliver().is_empty());
+    assert!(vm.deliver().is_empty());
+    let report = vm.profile();
+    assert_eq!(report.calls, 0);
+    assert!(report.entries.is_empty());
+}
+
+#[test]
+fn delivered_slices_are_named_by_their_signal_and_stale_ones_are_not_kept() {
+    let mut vm = Vm::new("a", config()).unwrap();
+    hosted(&mut vm);
+    vm.exec(
+        Entry::Load,
+        "init.luau",
+        r#"
+        signal("Sessions.TurnEnded"):Connect(function() end)
+        gone = signal("Sessions.TurnEnded"):Connect(function() end)
+        n = h7.Root:Value(0)
+        n.Changed:Connect(function() end)
+        later("Sessions.TurnEnded")
+        n:Set(1)
+        "#,
+    )
+    .unwrap();
+    // Disconnected after the firing: its slice is dropped unrun.
+    vm.exec(Entry::Load, "init.luau", "gone:Disconnect()")
+        .unwrap();
+    assert_eq!(vm.pending(), 3);
+    assert!(vm.deliver().is_empty());
+
+    let report = vm.profile();
+    let mut seen: Vec<(&str, u64)> = (report.entries.iter())
+        .map(|e| (e.name.as_str(), e.count))
+        .collect();
+    seen.sort_unstable();
+    // An unnamed signal (`Changed`) keeps the slice's kind.
+    assert_eq!(seen, [("Sessions.TurnEnded", 1), ("event", 1)]);
+    assert_eq!(report.calls, 2);
 }
 
 #[test]
@@ -120,6 +178,19 @@ fn the_pool_hands_out_a_report_while_the_vm_lives() {
         .expect("a live VM reports");
     assert_eq!(report.trigger.as_deref(), Some("start (eager)"));
     assert!(report.load > Duration::ZERO);
+    vm.run_as(Entry::Key, "command:/usage", |lua| lua.load("y = 2").exec())
+        .recv_timeout(Duration::from_secs(20))
+        .unwrap()
+        .unwrap();
+    let report = vm
+        .profile()
+        .recv_timeout(Duration::from_secs(20))
+        .unwrap()
+        .expect("a live VM reports");
+    let names: Vec<(&str, u64)> = (report.entries.iter())
+        .map(|e| (e.name.as_str(), e.count))
+        .collect();
+    assert_eq!(names, [("command:/usage", 1)]);
     pool.remove(&vm);
     assert!(
         vm.profile()
