@@ -10,9 +10,11 @@ library only (Python 3.9).
   half repeats the same renders, so only the first half is shown.
 - **The reference:** `docs/plugins/api/<service>.md`, which apigen writes
   from `apis/`, at `/docs/plugins/api/<service>`. A page's title is its
-  front matter `title` or else its first `# ` line. The order is
-  `apis/apis.toml`'s `[sets]`, then the file name. Without that folder
-  there is no reference section.
+  front matter `title` or else its first `# ` line, after apigen's leading
+  `<!-- @generated ... -->` comment, which is dropped. apigen's `index.md`
+  is the section's index page; without one a list of the pages is. The
+  order is `apis/apis.toml`'s `[sets]`, then the file name. Without that
+  folder there is no reference section.
 """
 
 import html
@@ -115,12 +117,20 @@ def service_order(root: Path) -> List[str]:
     return names
 
 
+_LEADING_COMMENT = re.compile(r"\s*<!--.*?-->[ \t]*\n?", re.S)
+
+
 def reference_page(path: Path, rel: str) -> Page:
-    text = path.read_text(encoding="utf-8")
+    text = path.read_text(encoding="utf-8").replace("\r\n", "\n")
     if text.lstrip().startswith("---"):
         return load_page(path, "plugins/api", rel)
+    while True:
+        m = _LEADING_COMMENT.match(text)
+        if not m:
+            break
+        text = text[m.end() :]
     title = path.stem
-    lines = text.replace("\r\n", "\n").split("\n")
+    lines = text.split("\n")
     for i, line in enumerate(lines):
         if line.startswith("# "):
             title = line[2:].strip()
@@ -137,9 +147,15 @@ def load_reference(root: Path) -> Optional[Section]:
     if not files:
         return None
     order = service_order(root)
-    pages = [reference_page(p, f"{API_FOLDER}/{p.name}") for p in files]
+    pages = [reference_page(p, f"{API_FOLDER}/{p.name}") for p in files if p.stem != "index"]
     rank = {name: i for i, name in enumerate(order)}
     pages.sort(key=lambda p: (rank.get(p.slug, len(rank)), p.order, p.slug))
+    generated = folder / "index.md"
+    if generated.is_file():
+        index = reference_page(generated, f"{API_FOLDER}/index.md")
+        index.order = 0
+        index.description = index.description or "The reference, generated from apis/."
+        return Section("api", "Plugin API", [index] + pages)
     rows = "".join(
         f'<li><a href="{esc(p.url)}">{esc(p.title)}</a>' + (f" <span>{esc(p.description)}</span>" if p.description else "") + "</li>"
         for p in pages

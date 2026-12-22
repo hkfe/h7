@@ -68,6 +68,12 @@ class ExtractTest(unittest.TestCase):
         (self.guide / "x.md").write_text("```luau title\na()\n```\n\n```text x\nb\n```\n\n```luau\nc()\n```\n", encoding="utf-8")
         self.assertEqual([e.code for e in examples.find(self.root)], ["a()\n", "c()\n"])
 
+    def test_the_reference_pages_are_not_examples(self):
+        # apigen's pages show declarations (`Id: string`) that do not parse.
+        api = self.root / "docs" / "plugins" / "api"
+        shutil.copytree(Path(__file__).resolve().parent / "fixtures" / "apigen-api", api)
+        self.assertEqual({e.source for e in examples.find(self.root)}, {"docs/plugins/guide/x.md"})
+
     def test_an_unclosed_fence_fails(self):
         (self.guide / "x.md").write_text("```luau\na()\n", encoding="utf-8")
         with self.assertRaisesRegex(examples.ExamplesError, r"x\.md:1: .*never closed"):

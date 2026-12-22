@@ -16,6 +16,9 @@ sys.path.insert(0, str(DOCS))
 import build  # noqa: E402
 from h7docs import authoring, model, render  # noqa: E402
 
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
+APIGEN_GOLDEN = ROOT / "devtools/apigen/tests/golden/apis-ui/docs/plugins/api"
+
 GUIDES = ["first-plugin", "reactive-ui", "testing", "publishing", "editors", "migrating"]
 
 GALLERY = """# Components gallery, 40 columns
@@ -101,6 +104,44 @@ class AuthoringTest(unittest.TestCase):
         self.assertNotIn("# Git", git.body)
         self.assertEqual(git.repo_path, "docs/plugins/api/git.md")
         self.assertIn('href="/docs/plugins/api/git"', section.pages[0].body)
+
+    def apigen_root(self, api):
+        """A repo whose docs/plugins/api is apigen's output in `api`."""
+        f = self.fixture()
+        shutil.copytree(api, f.root / authoring.API_FOLDER)
+        f.write(authoring.GALLERY_SNAPSHOT, GALLERY)
+        return f.root
+
+    def check_apigen_pages(self, root):
+        section = authoring.load_reference(root)
+        slugs = [p.slug for p in section.pages]
+        # apigen's index.md is the section index, not a second page there.
+        self.assertEqual(slugs.count("index"), 1)
+        index = section.pages[0]
+        self.assertEqual((index.slug, index.title, index.url), ("index", "Plugin API reference", "/docs/plugins/api"))
+        ui = next(p for p in section.pages if p.slug == "ui")
+        self.assertEqual(ui.title, "UI")
+        self.assertIsNone(re.search(r"^# UI$", ui.body, re.M))
+        for page in section.pages:
+            self.assertNotIn("@generated", page.body)
+        # The site builds with them (one page per URL), and the index's links resolve.
+        out = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, out)
+        sections = [authoring.load_authoring(root), section]
+        model.check_unique_urls(sections)
+        written = {p.relative_to(out).as_posix(): p for p in render.write_site(out, sections, "9.9.9")}
+        index_html = written["plugins/api/index.html"].read_text(encoding="utf-8")
+        self.assertIn('href="/docs/plugins/api/ui"', index_html)
+        self.assertNotIn("&lt;!--", written["plugins/api/ui.html"].read_text(encoding="utf-8"))
+
+    def test_apigen_pages_build(self):
+        # A copy of apigen's golden docs/plugins/api (PR #738,
+        # devtools/apigen/tests/golden/apis-ui).
+        self.check_apigen_pages(self.apigen_root(FIXTURES / "apigen-api"))
+
+    @unittest.skipUnless(APIGEN_GOLDEN.is_dir(), "apigen is not on this branch yet")
+    def test_apigen_golden_pages_build(self):
+        self.check_apigen_pages(self.apigen_root(APIGEN_GOLDEN))
 
     def test_the_overview_links_every_page(self):
         f = self.fixture()

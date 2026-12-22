@@ -7,7 +7,7 @@ example type-checks in CI).
     python3 devtools/docs/examples.py selftest --tools DIR
     python3 devtools/docs/examples.py check --tools DIR
 
-The blocks in docs/plugins/guide/*.md and docs/plugins/api/*.md:
+The blocks in docs/plugins/guide/*.md (not the apigen reference pages):
 
 - ```luau is a whole file. It is written out as `<page>-<n>.luau` under
   `--!strict`, parsed and type-checked. A block whose first line is
@@ -46,7 +46,10 @@ from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
 ROOT = Path(__file__).resolve().parents[2]
-FOLDERS = ("docs/plugins/guide", "docs/plugins/api")
+# Only the guides: the reference pages (docs/plugins/api, apigen's) show
+# declarations such as `Id: string` in ```luau blocks, which do not parse
+# as code. The author bundle apigen writes is type-checked instead.
+FOLDERS = ("docs/plugins/guide",)
 BUNDLE = "server/h7-api/types"
 # The first word after ``` is the language; the rest of the line is ignored.
 _FENCE = re.compile(r"^```\s*(\S*)")
