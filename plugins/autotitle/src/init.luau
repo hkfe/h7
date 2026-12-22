@@ -48,10 +48,12 @@ local function stateOf(session: Session): Title.State
 end
 
 -- The chat as checked now, also when no title came of it: the next check
--- waits for a new prompt, so an idle chat costs nothing.
-local function checked(session: Session, first: string): Title.State
+-- waits for a new prompt, so an idle chat costs nothing. `seen` is the
+-- prompt count when the check began: a prompt sent while the model wrote
+-- still makes the chat due.
+local function checked(session: Session, first: string, seen: number): Title.State
 	local latest = stateOf(session)
-	latest.by_prompt = latest.prompts
+	latest.by_prompt = seen
 	latest.at_ms = Tasks:Now()
 	if (latest.first or "") == "" then
 		latest.first = first
@@ -82,6 +84,7 @@ local function retitle(session: Session)
 		return
 	end
 	asking[session.Id] = true
+	local seen = state.prompts
 	Tasks:Spawn(function()
 		local first = state.first or ""
 		-- No read, or no text to title from: a title from nothing could
@@ -89,7 +92,7 @@ local function retitle(session: Session)
 		local function skip(why: string)
 			asking[session.Id] = nil
 			Log:Problem("no_excerpt", { why = why })
-			save(session, checked(session, first))
+			save(session, checked(session, first, seen))
 		end
 		-- The newest entries, and the chat's first exchange: read once in
 		-- full (the default limit), then kept in the store, as a long chat's
@@ -115,14 +118,14 @@ local function retitle(session: Session)
 		local title = if answer then Title.clean(answer.Text) else nil
 		if not title then
 			Log:Problem("no_answer", { why = if err then err.message else "empty answer" })
-			save(session, checked(session, first))
+			save(session, checked(session, first, seen))
 			return
 		end
 		-- You may have renamed it while the model wrote.
 		if namedByYou(session) then
 			return
 		end
-		local latest = checked(session, first)
+		local latest = checked(session, first, seen)
 		if title ~= latest.title then
 			latest.title = Chat:Rename(session, title) or title
 		end

@@ -224,6 +224,24 @@ describe("the plugin", function()
 		expect(h:NameOf(s)):toBe("Login button and session cookies")
 	end)
 
+	it("counts a prompt sent while the model wrote as new", function()
+		h:SetSetting("every_prompts", 0)
+		h:SetSetting("every_minutes", 30)
+		local sent = false
+		h.Model:Reply(function(_spec: CompleteSpec): string
+			if not sent then
+				sent = true
+				send("now the cookie")
+			end
+			return table.remove(replies, 1) or "!no more replies"
+		end)
+		prompt("the login button does nothing")
+		expect(#h.Model.Calls):toBe(1)
+		h.Clock:Advance(30 * 60000)
+		expect(#h.Model.Calls):toBe(2)
+		expect(h:NameOf(s)):toBe("Login button and session cookies")
+	end)
+
 	-- parity: P-AUTOTITLE-04
 	it("keeps a name you gave before it asked", function()
 		h:RenameAsUser(s, "mine")
