@@ -47,6 +47,9 @@ export type FakeSession = Session & {
 	Set: (self: FakeSession, field: string, value: any) -> (),
 	--- What plugins sent with Send/Steer, in order.
 	Sent: { string },
+	--- The chips on the thread (Prompt:Attach), oldest first. Send takes the
+	--- ones not Sticky, as a message does in H7.
+	Chips: { Block },
 	--- Add a subagent (Agents mock); returns it, with settable values.
 	AddAgent: (self: FakeSession, spec: { Id: string, Name: string, State: SubagentState? }) -> FakeSubagent,
 }
@@ -147,9 +150,10 @@ declare extern type H7TestHarness with
 	--- OS notifications sent.
 	--- @since 2.0
 	Notes: { Note }
-	--- Settings, as config.toml would set them.
+	--- Settings, as config.toml would set them; with folder, as that
+	--- folder's .h7/config.toml would (Settings:For).
 	--- @since 2.0
-	function SetSetting(self, key: string, value: any): ()
+	function SetSetting(self, key: string, value: any, folder: string?): ()
 	--- @since 2.0
 	function Session(self, spec: FakeSessionSpec): FakeSession
 	--- @since 2.0
@@ -196,6 +200,10 @@ declare extern type H7TestHarness with
 	--- error or an overrun in the narrower gives { Verdict = "ask" }, as in H7.
 	--- @since 2.0
 	function Approve(self, req: ApprovalRequest): Verdict?
+	--- Whether this plugin has a narrower set now (Approvals:Narrow, not yet
+	--- removed).
+	--- @since 2.0
+	function Narrowing(self): boolean
 	--- Call one of this plugin's tools (Tools:Register) as the agent would,
 	--- past the approval gate, and run it to the end like Fire. session
 	--- defaults to a fresh FakeSession; ToolContext.CallId is generated.

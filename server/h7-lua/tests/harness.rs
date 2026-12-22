@@ -1299,3 +1299,53 @@ end)
     );
     all_pass(&run(dir.path()));
 }
+
+#[test]
+fn a_narrower_that_raises_yields_or_overruns_asks() {
+    let dir = plugin(
+        "approvals = { version = \"^2.0\", scopes = [\"narrow\"] }",
+        r#"
+local Approvals = h7:GetService("Approvals")
+Approvals:Narrow(function(req)
+    local how = req.Tool.Input.how
+    if how == "raise" then
+        error("broken")
+    elseif how == "yield" then
+        coroutine.yield()
+    elseif how == "loop" then
+        while true do end
+    elseif how == "bad" then
+        return { Verdict = "allow" }
+    elseif how == "deny" then
+        return { Verdict = "deny", Reason = "no" }
+    end
+    return nil
+end)
+"#,
+        r#"
+local function ask(how)
+    local h = H7Test.new()
+    h:Start()
+    return h:Approve({ Tool = { Name = "Bash", Input = { how = how, command = "ls" } } })
+end
+it("asks", function()
+    expect(ask("raise")):toEqual({ Verdict = "ask" })
+    expect(ask("yield")):toEqual({ Verdict = "ask" })
+    expect(ask("loop")):toEqual({ Verdict = "ask" })
+    expect(ask("bad")):toEqual({ Verdict = "ask" })
+end)
+it("passes and denies", function()
+    expect(ask("pass")):toBeNil()
+    expect(ask("deny")):toEqual({ Verdict = "deny", Reason = "no" })
+end)
+it("has its narrower set", function()
+    local h = H7Test.new()
+    h:Start()
+    expect(h:Narrowing()):toBe(true)
+end)
+"#,
+    );
+    let tests = run(dir.path());
+    assert_eq!(tests.len(), 3);
+    all_pass(&tests);
+}

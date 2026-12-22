@@ -77,10 +77,10 @@ Since 2.0.
 ### `H7TestHarness:SetSetting`
 
 ```luau
-function SetSetting(self, key: string, value: any): ()
+function SetSetting(self, key: string, value: any, folder: string?): ()
 ```
 
-Settings, as config.toml would set them.
+Settings, as config.toml would set them; with folder, as that folder's .h7/config.toml would (Settings:For).
 
 Since 2.0.
 
@@ -190,6 +190,16 @@ Ask this plugin's narrower (Approvals:Narrow) about req, as core does before it 
 
 Since 2.0.
 
+### `H7TestHarness:Narrowing`
+
+```luau
+function Narrowing(self): boolean
+```
+
+Whether this plugin has a narrower set now (Approvals:Narrow, not yet removed).
+
+Since 2.0.
+
 ### `H7TestHarness:CallTool`
 
 ```luau
@@ -294,6 +304,9 @@ export type FakeSession = Session & {
 	Set: (self: FakeSession, field: string, value: any) -> (),
 	--- What plugins sent with Send/Steer, in order.
 	Sent: { string },
+	--- The chips on the thread (Prompt:Attach), oldest first. Send takes the
+	--- ones not Sticky, as a message does in H7.
+	Chips: { Block },
 	--- Add a subagent (Agents mock); returns it, with settable values.
 	AddAgent: (self: FakeSession, spec: { Id: string, Name: string, State: SubagentState? }) -> FakeSubagent,
 }

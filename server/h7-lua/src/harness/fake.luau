@@ -77,6 +77,11 @@ local SIGNALS = {
 	Windows = { "Opened", "Closed" },
 }
 
+-- Scopes that imply another: `service.scope` -> the implied scope.
+local IMPLIES = {
+	["approvals.narrow"] = "observe",
+}
+
 local declared = {}
 for key in manifest.services or {} do
 	declared[string.lower(key)] = true
@@ -746,6 +751,7 @@ local function newInstance(h)
 	end
 
 	local build = {}
+	local granted
 
 	function build.Sessions()
 		return withSignals("Sessions", {
@@ -887,14 +893,21 @@ local function newInstance(h)
 			end
 			return {
 				Bool = getter("Bool"),
+				MaybeBool = getter("MaybeBool"),
 				Number = getter("Number"),
+				MaybeNumber = getter("MaybeNumber"),
 				String = getter("String"),
 				MaybeString = getter("MaybeString"),
 				List = getter("List"),
+				MaybeList = getter("MaybeList"),
 			}
 		end
 		local t = getters(nil)
 		function t.For(_self, folder)
+			-- A Session stands for its thread's folder.
+			if type(folder) == "table" then
+				folder = folder.Cwd
+			end
 			return getters(folder)
 		end
 		return withSignals("Settings", t)
@@ -1222,7 +1235,12 @@ local function newInstance(h)
 	function build.Notify()
 		return setmetatable({
 			Send = function(_self, note)
-				table.insert(h.Notes, copy(note))
+				-- The thread a click opens is a handle: kept, not copied.
+				local kept = table.clone(note)
+				kept.Session = nil
+				kept = copy(kept)
+				kept.Session = note.Session
+				table.insert(h.Notes, kept)
 				return true
 			end,
 		}, {
@@ -1230,6 +1248,21 @@ local function newInstance(h)
 				return missing("Notify", key)
 			end,
 		})
+	end
+
+	-- Whether plugin.toml declares `scope` of `service`, or a scope that
+	-- implies it.
+	function granted(service: string, scope: string): boolean
+		for key, decl in manifest.services or {} do
+			if string.lower(key) == service and type(decl) == "table" then
+				for _, s in decl.scopes or {} do
+					if s == scope or IMPLIES[service .. "." .. s] == scope then
+						return true
+					end
+				end
+			end
+		end
+		return false
 	end
 
 	-- The programs plugin.toml lists under [services] exec, and only those.
@@ -1249,7 +1282,12 @@ local function newInstance(h)
 		end
 		return setmetatable({
 			Run = function(_self, spec)
-				table.insert(h.Exec.Calls, copy(spec))
+				-- The thread is a handle: kept as it is, not copied.
+				local call = table.clone(spec)
+				call.Session = nil
+				call = copy(call)
+				call.Session = spec.Session
+				table.insert(h.Exec.Calls, call)
 				if not allowed(spec.Program) then
 					return failed(sched, "h7/exec_denied", tostring(spec.Program) .. " is not in plugin.toml's exec programs")
 				end
@@ -1395,6 +1433,75 @@ local function newInstance(h)
 			__index = function(_, key)
 				return missing("Git", key)
 			end,
+		})
+	end
+
+	-- Prompt: chips on a fake session (FakeSession.Chips); Send takes the
+	-- ones not Sticky, as H7 does.
+	local MAX_CHIPS = 8
+	local MAX_BODY = 64 * 1024
+	function build.Prompt()
+		return setmetatable({
+			Attach = function(_self, session, block)
+				if type(session) ~= "table" or session.Chips == nil then
+					error("h7/bad_argument: Prompt:Attach needs a session", 2)
+				end
+				if type(block) ~= "table" or type(block.Title) ~= "string" or type(block.Body) ~= "string" then
+					error("h7/bad_argument: Prompt:Attach takes { Title = ..., Body = ... }", 2)
+				end
+				if #session.Chips >= MAX_CHIPS or #block.Body > MAX_BODY then
+					return nil, h7error("h7/prompt_full", "at most 8 chips per thread and 64 KiB per body")
+				end
+				local entry = {
+					Title = block.Title,
+					Body = block.Body,
+					Kind = block.Kind or "text",
+					Sticky = block.Sticky == true,
+					Plugin = PLUGIN,
+				}
+				local chip = handle(removeFrom(session.Chips, entry))
+				chip.Dismissed = newSignal(sched)
+				chip.Sent = newSignal(sched)
+				session._chips[entry] = chip
+				table.insert(session.Chips, entry)
+				return chip, nil
+			end,
+			Chips = function(_self, session)
+				return derived(sched, function()
+					local out = {}
+					for _, c in session.Chips do
+						table.insert(out, { Plugin = c.Plugin, Title = c.Title, Sticky = c.Sticky })
+					end
+					return out
+				end)
+			end,
+		}, {
+			__index = function(_, key)
+				return missing("Prompt", key)
+			end,
+		})
+	end
+
+	function build.Approvals()
+		local function narrow(_self, fn)
+			if not granted("approvals", "narrow") then
+				error("h7/scope_denied: Approvals:Narrow needs the narrow scope of approvals in plugin.toml", 2)
+			end
+			if type(fn) ~= "function" then
+				error("h7/bad_argument: Approvals:Narrow takes a function", 2)
+			end
+			-- A second call replaces the first.
+			local mine = { fn = fn }
+			inst.narrower = mine
+			return handle(function()
+				if inst.narrower == mine then
+					inst.narrower = nil
+				end
+			end)
+		end
+		return withSignals("Approvals", {
+			Pending = state(sched, {}),
+			Narrow = narrow,
 		})
 	end
 
@@ -1632,7 +1739,14 @@ local function newInstance(h)
 			return "null"
 		end }),
 		About = function(_self)
-			return { Version = "0.5.0-test", Channel = "test", System = "test" }
+			return {
+				Version = "0.5.0-test",
+				Channel = "test",
+				System = "test",
+				Os = "linux",
+				Arch = "x86_64",
+				Home = "/home/test/.h7",
+			}
 		end,
 		Array = function(_self, t)
 			return t or {}
@@ -1698,6 +1812,8 @@ function H7TestHarness:Session(spec)
 		Cwd = spec.Cwd,
 		Backend = spec.Backend or "claude",
 		Sent = {},
+		Chips = {},
+		_chips = {},
 		_entries = copy(spec.Transcript or {}),
 		_rows = {},
 	}
@@ -1716,6 +1832,17 @@ function H7TestHarness:Session(spec)
 	settable(s, live, "a session")
 	function s.Send(_self, text)
 		table.insert(s.Sent, text)
+		-- The message takes the chips that are not Sticky.
+		for i = #s.Chips, 1, -1 do
+			local entry = s.Chips[i]
+			if not entry.Sticky then
+				table.remove(s.Chips, i)
+				local chip = s._chips[entry]
+				if chip then
+					chip.Sent:_fire()
+				end
+			end
+		end
 	end
 	function s.Steer(_self, text)
 		table.insert(s.Sent, text)
@@ -2175,6 +2302,150 @@ function H7TestHarness:SetSetting(key: string, value, folder: string?)
 		end
 		self._sched.settle()
 	end
+end
+
+------------------------------------------------------------------------
+-- Approvals
+
+-- How long a narrower may run, as core's gate deadline (gate.rs).
+local NARROW_MS = 250
+
+-- A tool's kind and verb, and the input field of its target, as core's
+-- canonical view gives them (h7-server services/approvals.rs ToolCall::of).
+local TOOLS = {
+	Bash = { "run", "Run", "command" },
+	PowerShell = { "run", "Run", "command" },
+	Read = { "look", "Read", "file_path" },
+	Grep = { "look", "Search", "pattern" },
+	Glob = { "look", "Search", "pattern" },
+	Edit = { "edit", "Edit", "file_path" },
+	MultiEdit = { "edit", "Edit", "file_path" },
+	NotebookEdit = { "edit", "Edit", "notebook_path" },
+	Write = { "create", "Write", "file_path" },
+	WebFetch = { "web", "Fetch", "url" },
+	WebSearch = { "web", "Search", "query" },
+	Task = { "agent", "Task", "description" },
+	Agent = { "agent", "Task", "description" },
+	Skill = { "agent", "Skill", "skill" },
+	TodoWrite = { "plan", "Plan" },
+	ExitPlanMode = { "plan", "Plan" },
+}
+
+local FILE_TOOLS = { Read = true, Edit = true, MultiEdit = true, Write = true, NotebookEdit = true }
+
+-- What approval patterns match (Sessions' ToolCall.Subjects): a command,
+-- then each part of it; a file tool's path with `\` read as `/`; a web
+-- fetch's host, lowercased. The harness runs as Linux: no lowercased paths.
+local function subjects(name: string, input): { string }
+	if type(input) ~= "table" then
+		return {}
+	end
+	if (name == "Bash" or name == "PowerShell") and type(input.command) == "string" then
+		local all = { input.command }
+		for part in string.gmatch(input.command, "[^;&|\n]+") do
+			local trimmed = string.match(part, "^%s*(.-)%s*$")
+			if trimmed ~= "" and trimmed ~= input.command then
+				table.insert(all, trimmed)
+			end
+		end
+		return all
+	end
+	if FILE_TOOLS[name] then
+		local file = if name == "NotebookEdit" then input.notebook_path else input.file_path
+		if type(file) ~= "string" then
+			return {}
+		end
+		return { (string.gsub(file, "\\", "/")) }
+	end
+	if name == "WebFetch" and type(input.url) == "string" then
+		local host = string.match(input.url, "^%a[%w+.%-]*://([^/?#]+)")
+		if host then
+			host = string.gsub(host, "^.*@", "")
+			host = string.gsub(host, ":%d+$", "")
+			return { string.lower(host) }
+		end
+	end
+	return {}
+end
+
+-- The request as core sends it: a test may give only Tool.Name and
+-- Tool.Input.
+local function approvalRequest(req)
+	req = copy(req or {})
+	local tool = req.Tool or {}
+	req.Tool = tool
+	local name = tostring(tool.Name or "")
+	tool.Name = name
+	tool.Input = if tool.Input == nil then {} else tool.Input
+	local known = TOOLS[name]
+	local kind = if known then known[1] elseif string.sub(name, 1, 5) == "mcp__" then "mcp" else "other"
+	tool.Kind = tool.Kind or kind
+	tool.Verb = tool.Verb or (if known then known[2] else name)
+	if tool.Target == nil then
+		local field = known and known[3]
+		local value = field and type(tool.Input) == "table" and tool.Input[field]
+		tool.Target = if type(value) == "string" then (string.match(value, "^[^\n]*")) else ""
+	end
+	tool.Subjects = tool.Subjects or subjects(name, tool.Input)
+	tool.Id = tool.Id or "call-1"
+	tool.AtMs = tool.AtMs or 0
+	req.Id = req.Id or "approval-1"
+	req.Offer = req.Offer or { "session", "folder", "global" }
+	return req
+end
+
+local VERDICTS = { ask = true, deny = true }
+local SCOPES = { session = true, folder = true, global = true }
+
+-- The narrower's answer as the host checks it (approvals.rs `checked`):
+-- nil passes, anything else that is not a Verdict asks.
+local function checkedVerdict(v)
+	if v == nil then
+		return true, nil
+	end
+	if type(v) ~= "table" then
+		return false
+	end
+	if v.Verdict ~= nil and not VERDICTS[v.Verdict] then
+		return false
+	end
+	if v.Reason ~= nil and type(v.Reason) ~= "string" then
+		return false
+	end
+	if v.Offer ~= nil then
+		if type(v.Offer) ~= "table" then
+			return false
+		end
+		for _, scope in v.Offer do
+			if not SCOPES[scope] then
+				return false
+			end
+		end
+	end
+	return true, copy(v)
+end
+
+function H7TestHarness:Approve(req)
+	local inst = self._instance
+	local narrower = inst and inst.narrower
+	if not narrower then
+		return nil
+	end
+	-- It runs as core runs it: at once, with no yield, within the deadline.
+	local ok, answer = native.within(NARROW_MS, narrower.fn, approvalRequest(req))
+	if not ok then
+		return { Verdict = "ask" }
+	end
+	local valid, verdict = checkedVerdict(answer)
+	if not valid then
+		return { Verdict = "ask" }
+	end
+	return verdict
+end
+
+function H7TestHarness:Narrowing(): boolean
+	local inst = self._instance
+	return inst ~= nil and inst.narrower ~= nil
 end
 
 function H7TestHarness:RenameAsUser(session, name: string)
