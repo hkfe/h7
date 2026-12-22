@@ -95,6 +95,48 @@ describe("the agent", function()
 		expect(w.Toasts[2]):toBe("Dispatch #12 failed: could not check its pull request: exit 1: HTTP 401: Bad credentials")
 	end)
 
+	it("finishes at load a dispatch whose agent ended while H7 was off", function()
+		local world, agent = dispatched()
+		local h, w = world.h, world.w
+		agent:Set("State", "dormant")
+		h:Restart()
+		expect(w.Toasts[#w.Toasts]):toBe("Dispatch #12 done: " .. World.PR)
+		expect(h:Store("dispatches")["12"].state):toBe("done")
+		-- A late BackgroundEnded does not toast it again.
+		local toasts = #w.Toasts
+		h:Fire("Agents.BackgroundEnded", agent, { Reason = "ended" })
+		expect(#w.Toasts):toBe(toasts)
+	end)
+
+	it("finishes in /dispatch status a dispatch whose agent's thread ended unseen", function()
+		local world, agent = dispatched()
+		local h, w = world.h, world.w
+		world.gh["pr list"] = function(args: { string }): RunResult
+			if string.find(args[#args], ".url", 1, true) then
+				return World.result("\n")
+			end
+			return World.result("[]")
+		end
+		agent:Set("State", "ended")
+		w:Command("/dispatch status")
+		expect(w.Toasts[#w.Toasts]):toBe("Dispatch #12 failed: no pull request was opened")
+		expect(h:Store("dispatches")["12"].state):toBe("failed")
+	end)
+
+	it("keeps a dispatch running while its agent works, or its pull request cannot be checked", function()
+		local world, agent = dispatched()
+		local h, w = world.h, world.w
+		w:Command("/dispatch status")
+		expect(h:Store("dispatches")["12"].state):toBe("running")
+		world.gh["pr list"] = function(): RunResult
+			return World.result("", 1, "HTTP 401: Bad credentials")
+		end
+		agent:Set("State", "dormant")
+		h:Restart()
+		expect(h:Store("dispatches")["12"].state):toBe("running")
+		expect(w.Toasts[#w.Toasts]):toBe("Dispatched #12")
+	end)
+
 	it("leaves another chat in the worktree alone", function()
 		local world = dispatched()
 		local h = world.h

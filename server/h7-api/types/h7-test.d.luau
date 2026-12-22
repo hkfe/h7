@@ -3129,7 +3129,9 @@ export type GitMock = {
 	--- Set the worktrees of the repository at repo: Git:Worktrees for any
 	--- folder in one of them gives this list, and the write calls change it
 	--- (AddWorktree adds a clean one; RemoveWorktree refuses a Dirty one
-	--- with h7/git_dirty; PruneWorktrees drops the Prunable ones).
+	--- with h7/git_dirty; PruneWorktrees drops the Prunable ones). Both
+	--- check Git.d.luau's worktree roots: $workspace, <MainRoot>.worktrees/,
+	--- $data (<Home>/plugin-data/<name>/files) and the `dir` setting.
 	SetWorktrees: (self: GitMock, repo: string, trees: { Worktree }) -> (),
 	--- The next call of a write method ("AddWorktree", "RemoveWorktree",
 	--- "PruneWorktrees", "DeleteBranch", "Fetch") fails with err.

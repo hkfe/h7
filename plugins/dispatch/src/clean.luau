@@ -106,20 +106,39 @@ local function clean_one(repo: string, folder: string, tree: Worktree, n: number
 		return keep("uncommitted changes")
 	end
 	-- The commits of the worktree and its branch that no pull request of
-	-- the branch has: work never pushed, which removing them would lose.
-	local unpushed = { "rev-list", "--count", "HEAD", "refs/heads/" .. branch, "--not" }
+	-- the branch has: work never pushed, which removing them would lose. A
+	-- Prunable worktree's folder is gone: only its branch is left, read
+	-- from the clone's folder.
+	local gone = tree.Prunable == true
+	local unpushed = { "rev-list", "--count" }
+	if not gone then
+		table.insert(unpushed, "HEAD")
+	end
+	table.insert(unpushed, "refs/heads/" .. branch)
+	table.insert(unpushed, "--not")
+	local heads = #unpushed
 	for oid in string.gmatch(listed, '"headRefOid"%s*:%s*"(%x+)"') do
 		table.insert(unpushed, oid)
 	end
-	if #unpushed == 5 then
+	if #unpushed == heads then
 		return keep("its pull request has no head commit")
 	end
-	local counted = Shared.run("git", unpushed, { cwd = tree.Path })
+	local counted = Shared.run("git", unpushed, { cwd = if gone then folder else tree.Path })
 	local count = tonumber(string.match(Shared.out(counted) or "", "^(%d+)$"))
 	if count == nil then
 		return keep("could not compare it with its pull request: " .. Shared.why(counted))
 	elseif count > 0 then
 		return keep(count .. (if count == 1 then " commit" else " commits") .. " not in its pull request")
+	end
+	if gone then
+		-- git keeps the branch while it records the worktree: prune first.
+		local _, err = Git:PruneWorktrees(folder):Await()
+		if err then
+			return keep("git worktree prune failed: " .. Shared.because(err))
+		end
+		table.insert(result.removed, n)
+		Git:DeleteBranch(folder, branch, true):Await()
+		return
 	end
 	local _, err = Git:RemoveWorktree(folder, tree.Path):Await()
 	if err then

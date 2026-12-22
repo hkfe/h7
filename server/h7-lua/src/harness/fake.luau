@@ -667,17 +667,42 @@ local function inWorkspace(h, path: string): boolean
 	return false
 end
 
+--- path is strictly below root, as keys.
+local function below(path: string, root: string): boolean
+	local kp, kr = keyOf(path), keyOf(root)
+	return string.sub(kp, 1, #kr + 1) == kr .. "/"
+end
+
 --- path is in a worktree root of the repository with trees, as
---- Git:AddWorktree checks it: $workspace, or <MainRoot>.worktrees/. ($data
---- and the plugin's dir setting are not modelled.)
+--- Git:AddWorktree checks it: $workspace; <MainRoot>.worktrees/; the
+--- plugin's $data (<Home>/plugin-data/<name>/files, Home as h7:About
+--- gives it); or the folder the plugin's `dir` setting names (relative to
+--- the main repository), when the plugin declares one and it is set.
 local function inWorktreeRoot(h, trees, path: string): boolean
 	if inWorkspace(h, path) then
 		return true
 	end
+	local home = h._about.Home or "/home/tester/.h7"
+	if below(path, home .. "/plugin-data/" .. PLUGIN .. "/files") then
+		return true
+	end
 	for _, t in trees do
 		if t.Main then
-			local root = keyOf(t.Path) .. ".worktrees"
-			return string.sub(keyOf(path), 1, #root + 1) == root .. "/"
+			if below(path, t.Path .. ".worktrees") then
+				return true
+			end
+			local decl = (manifest.settings or {}).dir
+			local dir = if decl then h:_setting("dir") else nil
+			if type(dir) == "string" and dir ~= "" then
+				local absolute = string.match(dir, "^/") or string.match(dir, "^\\") or string.match(dir, "^%a:[/\\]")
+				local root = if absolute then dir else t.Path .. "/" .. dir
+				-- Never the user's home or a folder holding it.
+				local user = string.match(home, "^(.*)[/\\]") or home
+				if not under(user, root) and below(path, root) then
+					return true
+				end
+			end
+			return false
 		end
 	end
 	return false

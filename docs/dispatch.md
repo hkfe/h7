@@ -24,7 +24,11 @@ removes finished ones (see "Cleanup" below).
 
 The plugin keeps its last 20 dispatches in its own store, so they outlast
 a restart. When H7 restarts while an agent runs, the pull request's Debug
-section counts only the tools and commands run after the restart.
+section counts only the tools and commands run after the restart. A
+dispatch whose agent ended while H7 was off (its thread is gone, ended or
+dormant) is finished when the plugin loads or on `/dispatch status`: the
+done or failed toast comes then. If its pull request cannot be looked up,
+it stays running until the next try.
 
 1. Picks the branch to fix (see "The base branch" below) and gathers
    debug details: H7's version and channel, the
@@ -147,6 +151,10 @@ For each worktree on a `dispatch/<n>` branch of the clones of the repo
   `dispatch/<n>` and prunes the clone's worktree list.
 - With uncommitted changes, or commits its pull request does not have,
   it stays, and `/dispatch status` and `/dispatch clean` say so.
+- A worktree whose folder is gone (git lists it as prunable) is checked
+  by its branch alone, from the clone (`git rev-list --count
+  dispatch/<n> --not ...`); then H7 prunes the clone's worktree list and
+  deletes the branch.
 
 ## Settings
 

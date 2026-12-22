@@ -124,6 +124,7 @@ Input:Command({
 		if message == "" then
 			UI:Toast(inv.Window, USAGE, "warn")
 		elseif message == "status" then
+			Agent.settle()
 			Status.open(inv.Window, Clean.summary(Clean.run(), false))
 		elseif message == "clean" then
 			UI:Toast(inv.Window, "Dispatch cleanup: " .. (Clean.summary(Clean.run(), true) or "no worktrees to clean"))
@@ -140,6 +141,10 @@ Input:Command({
 
 -- At load, in the background and quietly: what finished while H7 was off.
 Tasks:Spawn(function()
+	local settled, why = pcall(Agent.settle)
+	if not settled then
+		Log:Warn("settling dispatches at load failed", { error = tostring(why) })
+	end
 	local ok, err = pcall(Clean.run)
 	if not ok then
 		Log:Warn("cleanup at load failed", { error = tostring(err) })

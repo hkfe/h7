@@ -11,7 +11,11 @@
   of under the H7 home. It works from a chat in a linked worktree too, and
   when the agent cannot start, its worktree and branch go again.
 - `/dispatch status` is a table; Enter on a running dispatch opens its
-  thread. Dispatches are kept across restarts (the last 20).
+  thread. Dispatches are kept across restarts (the last 20). One whose
+  agent ended while H7 was off is finished at load or by `/dispatch
+  status`, with its done or failed toast.
+- Cleanup also clears a dispatch worktree whose folder is gone: it prunes
+  git's record of it and deletes its branch.
 - Outside a clone of the repository it now says so and files nothing: Git
   reaches only your threads' folders, so H7 no longer clones the
   repository under its home.

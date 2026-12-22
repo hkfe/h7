@@ -39,6 +39,74 @@ fn the_git_sample_passes() {
 }
 
 #[test]
+fn worktrees_may_also_go_in_data_and_the_dir_setting() {
+    // Git.d.luau's other roots: the plugin's $data, and the folder its
+    // dir setting names (relative to the main repository), never one
+    // holding the user's home.
+    let dir = plugin(
+        "agents = { version = \"^2.0\", scopes = [\"start\"], why = \"x\" }\n\
+         git = { version = \"^2.0\", scopes = [\"write\"], why = \"x\" }\n\
+         log = \"^2.0\"\nsettings = \"^2.0\"\nsessions = \"^2.0\"",
+        r#"
+local Agents = h7:GetService("Agents")
+local Git = h7:GetService("Git")
+local Log = h7:GetService("Log")
+local function try(name, f)
+    local _, err = f:Await()
+    Log:Info(name .. " " .. (if err then err.code else "ok"))
+end
+-- "<case> <branch> <path>": add the worktree, then start a thread in it.
+h7:GetService("Sessions").UserSent:Connect(function(_, m)
+    local name, branch, path = string.match(m.Text, "^(%S+) (%S+) (%S+)$")
+    try("add " .. name, Git:AddWorktree("/w/repo", branch, path))
+    try("start " .. name, Agents:Start({ Cwd = path, Prompt = "p", Name = "n" }))
+end)
+"#,
+        r#"
+it("allows $data and the dir setting", function()
+    local h = H7Test.new()
+    h.Git:SetWorktrees("/w/repo", {
+        { Path = "/w/repo", Branch = "main", Head = "a", Main = true, Locked = false, Prunable = false },
+    })
+    local s = h:Session({ Cwd = "/w/repo" })
+    h:Start()
+    local function go(name, branch, path)
+        h:Fire("Sessions.UserSent", s, { Text = name .. " " .. branch .. " " .. path, From = "user", Attachments = 0 })
+    end
+    go("data", "a", "/home/tester/.h7/plugin-data/probe/files/a")
+    go("other-data", "b", "/home/tester/.h7/plugin-data/other/files/b")
+    go("unset-dir", "c", "/trees/c")
+    h:SetSetting("dir", "/trees")
+    go("dir", "c", "/trees/c")
+    h:SetSetting("dir", "../wt")
+    go("relative-dir", "d", "/w/wt/repo/d")
+    h:SetSetting("dir", "/home")
+    go("home", "e", "/home/e")
+    expect(h.Logs):toEqual({
+        "info: add data ok",
+        "info: start data ok",
+        "info: add other-data h7/git_denied",
+        "info: start other-data h7/agents_denied",
+        "info: add unset-dir h7/git_denied",
+        "info: start unset-dir h7/agents_denied",
+        "info: add dir ok",
+        "info: start dir ok",
+        "info: add relative-dir ok",
+        "info: start relative-dir ok",
+        "info: add home h7/git_denied",
+        "info: start home h7/agents_denied",
+    })
+end)
+"#,
+    );
+    let toml = dir.path().join("plugin.toml");
+    let mut manifest = fs::read_to_string(&toml).unwrap();
+    manifest.push_str("\n[settings.dir]\ntype = \"string\"\ndefault = \"\"\n");
+    fs::write(&toml, manifest).unwrap();
+    all_pass(&run(dir.path()));
+}
+
+#[test]
 fn the_agents_cards_sample_passes() {
     let tests = harness::run(&sample("agents-cards"), &Options::default()).unwrap();
     assert_eq!(tests.len(), 6);
@@ -53,7 +121,7 @@ fn dispatch_passes() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/dispatch");
     assert!(harness::is_v2(&dir));
     let tests = harness::run(&dir, &Options::default()).unwrap();
-    assert_eq!(tests.len(), 37);
+    assert_eq!(tests.len(), 41);
     all_pass(&tests);
 }
 

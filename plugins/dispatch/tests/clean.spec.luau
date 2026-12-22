@@ -95,6 +95,33 @@ describe("cleanup", function()
 		})
 	end)
 
+	it("prunes a finished worktree whose folder is gone, and deletes its branch", function()
+		local world = World.new()
+		local h, w = world.h, world.w
+		finished(world)
+		h.Git:SetWorktrees(World.CLONE, {
+			{ Path = World.CLONE, Branch = "fix/resume", Head = "abc", Main = true, Locked = false, Prunable = false },
+			tree(12, { Prunable = true }),
+		})
+		h.Exec:Stub("git", nil, function(spec: RunSpec): RunResult
+			-- The folder is gone: git cannot run in it.
+			if spec.Cwd ~= World.CLONE then
+				return World.result("", 128, "fatal: cannot change to " .. tostring(spec.Cwd))
+			end
+			return World.result("0\n")
+		end)
+		w:Command("/dispatch clean")
+		expect(w.Toasts):toEqual({ "Dispatch cleanup: removed #12" })
+		expect(World.call(h, "git rev-list --count refs/heads/dispatch/12 --not abc123")):toBeTruthy()
+		expect(h.Git.Calls):toEqual({
+			"prune C:/src/h7",
+			"delete C:/src/h7 dispatch/12 force",
+		})
+		-- Gone for good: the next status has nothing to report.
+		w:Command("/dispatch clean")
+		expect(w.Toasts[2]):toBe("Dispatch cleanup: no worktrees to clean")
+	end)
+
 	it("runs when the plugin loads", function()
 		local world = World.new(false)
 		local h = world.h

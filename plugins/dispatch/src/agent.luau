@@ -6,6 +6,7 @@
 
 local Agents = h7:GetService("Agents")
 local Git = h7:GetService("Git")
+local Sessions = h7:GetService("Sessions")
 local Prompt = require("./prompt")
 local Shared = require("./shared")
 
@@ -282,36 +283,34 @@ local function fill(run: Run, session: Session, turn: TurnResult)
 	run.filling = false
 end
 
---- The agent's thread ended a turn, or its process: fill the pull request,
---- or say how it went.
-function M.ended(session: Session, finish: BackgroundEnd)
-	local run = run_of(session)
-	if not run then
+-- Dispatches being finished, so a late BackgroundEnded and a settle do not
+-- both toast.
+local finishing: { [number]: boolean } = {}
+
+-- Marks running dispatch `record` done with its pull request, or failed
+-- (`text` is the backend's reason, if any), with one toast. `settling`: a
+-- pull request that cannot be checked leaves it running.
+local function finish(record: Shared.Record, text: string?, settling: boolean)
+	if record.state ~= "running" or finishing[record.number] then
 		return
 	end
-	if finish.Reason == "turn_ended" then
-		-- Every turn's end: a later one (the user says "continue") adds to it.
-		fill(run, session, (finish :: any).Turn)
-		return
-	elseif finish.Reason ~= "ended" then
-		return
-	end
-	local text: string? = (finish :: any).Text
-	if text and text ~= "" and #run.errors < COMMANDS then
-		table.insert(run.errors, "ended: " .. Prompt.one_line(Shared.redact(text), 200))
-	end
-	local record = Shared.record(run.number)
-	if not record or record.state ~= "running" then
+	finishing[record.number] = true
+	local found = Shared.dispatch_prs(record.repo, Prompt.branch(record.number), "url", ' | .[0].url // ""')
+	finishing[record.number] = nil
+	-- Read again: it may have changed while gh ran.
+	local now = Shared.record(record.number)
+	if not now or now.state ~= "running" then
 		return
 	end
-	local repo = record.repo
-	local found = Shared.dispatch_prs(repo, Prompt.branch(record.number), "url", ' | .[0].url // ""')
+	record = now
 	local url = string.match(Shared.out(found) or "", "https://%S+")
 	if url then
 		record.state = "done"
 		record.pr = url
 		Shared.save(record)
 		Shared.toast(record.origin, "Dispatch #" .. record.number .. " done: " .. url)
+		return
+	elseif settling and not Shared.ok(found) then
 		return
 	end
 	local reason = if text and text ~= ""
@@ -322,6 +321,46 @@ function M.ended(session: Session, finish: BackgroundEnd)
 	record.error = Shared.scrub(reason)
 	Shared.save(record)
 	Shared.toast(record.origin, "Dispatch #" .. record.number .. " failed: " .. record.error, "error")
+end
+
+--- The agent's thread ended a turn, or its process: fill the pull request,
+--- or say how it went.
+function M.ended(session: Session, ending: BackgroundEnd)
+	local run = run_of(session)
+	if not run then
+		return
+	end
+	if ending.Reason == "turn_ended" then
+		-- Every turn's end: a later one (the user says "continue") adds to it.
+		fill(run, session, (ending :: any).Turn)
+		return
+	elseif ending.Reason ~= "ended" then
+		return
+	end
+	local text: string? = (ending :: any).Text
+	if text and text ~= "" and #run.errors < COMMANDS then
+		table.insert(run.errors, "ended: " .. Prompt.one_line(Shared.redact(text), 200))
+	end
+	local record = Shared.record(run.number)
+	if record then
+		finish(record, text, false)
+	end
+end
+
+--- Dispatches still marked running whose agent's thread is gone, ended or
+--- dormant: H7 was off or reloaded when it ended, so no BackgroundEnded
+--- came. Each is finished now, as its pull request says; one whose pull
+--- request cannot be checked stays running for the next try.
+function M.settle()
+	for _, record in Shared.records() do
+		if record.state == "running" then
+			local session = if record.session then Sessions:Get(record.session) else nil
+			local state = if session then session.State:Get() else nil
+			if not session or state == "ended" or state == "dormant" then
+				finish(record, nil, true)
+			end
+		end
+	end
 end
 
 --- Forgets the run of a thread that went away.
