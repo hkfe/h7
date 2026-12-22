@@ -1475,7 +1475,10 @@ async fn slash_backend_leaves_an_agent_that_was_turned_off() {
     // again, and the notice of that taken for an answer.
     let path = talk.server.home.join("config.toml");
     let on = fs::read_to_string(&path).unwrap();
-    let off = on.replace("[backends.codex]\nenabled = true", "[backends.codex]\nenabled = false");
+    let off = on.replace(
+        "[backends.codex]\nenabled = true",
+        "[backends.codex]\nenabled = false",
+    );
     assert_ne!(on, off);
     let new = path.with_extension("new");
     fs::write(&new, off).unwrap();
