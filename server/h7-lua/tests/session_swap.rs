@@ -1,16 +1,17 @@
 //! `session:swap`: another coding agent under a thread. The host does it
 //! elsewhere and answers later; whose thread a plugin may change is the
-//! rule of `session:new_thread`.
+//! rule of `session:new_thread`, and the user is asked once per plugin.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use h7_core::{Core, Open, Session};
-use h7_lua::{Origin, PluginId, Scripts, SessionsAccess, Setup, Ui, UiPiece};
+use h7_lua::{Origin, PluginId, Scripts, SessionsAccess, Setup, SwapAccess, Ui, UiPiece};
 
 /// What the host was asked: the call's id, the thread, the backend, and the
 /// thread the script ran for.
@@ -24,6 +25,9 @@ struct World {
     two: Session,
     /// Whether the user let the plugin drive other threads.
     allowed: bool,
+    /// Whether the user let the plugin change agents: they did, unless a
+    /// test is about the question.
+    let_swap: Arc<AtomicBool>,
     asked: Asked,
 }
 
@@ -46,6 +50,7 @@ impl World {
             one,
             two,
             allowed: false,
+            let_swap: Arc::new(AtomicBool::new(true)),
             asked: Arc::default(),
         }
     }
@@ -54,13 +59,18 @@ impl World {
     fn scripts(&self) -> Scripts {
         let (asked, one) = (Arc::clone(&self.asked), self.one.clone());
         let named = move |s: &Session| if s.same(&one) { "s1" } else { "s2" }.to_string();
+        let (may, allow) = (Arc::clone(&self.let_swap), Arc::clone(&self.let_swap));
         self.load(Setup {
-            swap: Some(Arc::new(
-                move |id, session: &Session, backend, origin: Option<&Session>| {
-                    let call = (id, named(session), backend, origin.map(&named));
-                    asked.lock().unwrap().push(call);
-                },
-            )),
+            swap: Some(SwapAccess {
+                allowed: Arc::new(move |_| may.load(Ordering::Relaxed)),
+                allow: Arc::new(move |_| allow.store(true, Ordering::Relaxed)),
+                start: Arc::new(
+                    move |id, session: &Session, backend, origin: Option<&Session>| {
+                        let call = (id, named(session), backend, origin.map(&named));
+                        asked.lock().unwrap().push(call);
+                    },
+                ),
+            }),
             ..Setup::default()
         })
     }
@@ -101,7 +111,7 @@ fn notices(scripts: &mut Scripts) -> Vec<String> {
 
 /// `/own` and `/other` change the agent of thread one and two with a
 /// callback, `/wait` that of thread one as a future.
-const SWAPPER: &str = r#"--! permissions: sessions
+const SWAPPER: &str = r#"--! permissions: sessions, swap
 local function change(ctx, session, backend)
   local ok, why = pcall(function()
     session:swap({ backend = backend }, function(result, ctx)
@@ -121,7 +131,7 @@ h7.command("has", "Feature", function(_, ctx) ctx.notify(tostring(h7.api.has("se
 
 #[test]
 fn the_answer_comes_later_to_the_callback_or_the_future() {
-    let world = World::new(&SWAPPER.replace("--! permissions: sessions", ""));
+    let world = World::new(&SWAPPER.replace("sessions, ", ""));
     let mut scripts = world.scripts();
     assert_eq!(world.run(&mut scripts, "has", ""), ["true"]);
     let one = || Some("s1".to_string());
@@ -174,7 +184,7 @@ fn another_thread_needs_the_permission_and_the_users_yes() {
     let refused = "session:swap: the swapper plugin may change the agent of only the thread its event or command is about";
     // Allowed but not declared, then declared but not allowed.
     for (code, allowed) in [
-        (SWAPPER.replace("--! permissions: sessions", ""), true),
+        (SWAPPER.replace("sessions, ", ""), true),
         (SWAPPER.to_string(), false),
     ] {
         let mut world = World::new(&code);
@@ -208,7 +218,8 @@ fn without_a_hub_or_a_backend_it_raises() {
 /// thread, and in a timer, which is about none.
 #[test]
 fn a_session_kept_for_later_is_another_threads() {
-    let code = r#"local kept
+    let code = r#"--! permissions: swap
+local kept
 h7.command("keep", "Keep the session", function(_, ctx)
   kept = ctx.session
   h7.after(1, function(ctx)
@@ -253,7 +264,8 @@ end)"#;
 /// What is no backend raises, and the thread is not taken for changing.
 #[test]
 fn a_call_that_makes_no_sense_raises_and_starts_nothing() {
-    let code = r#"local function try(ctx, call)
+    let code = r#"--! permissions: swap
+local function try(ctx, call)
   local ok, why = pcall(call)
   ctx.notify(if ok then "asked" else "raised: " .. tostring(why))
 end
@@ -314,7 +326,8 @@ fn an_answer_for_a_plugin_that_was_reloaded_goes_nowhere() {
 /// the next one is taken.
 #[test]
 fn a_callback_that_fails_does_not_leave_the_thread_busy() {
-    let code = r#"h7.command("own", "Own thread", function(args, ctx)
+    let code = r#"--! permissions: swap
+h7.command("own", "Own thread", function(args, ctx)
   ctx.session:swap({ backend = args }, function(result, ctx)
     ctx.notify("heard " .. result.backend)
     error("on purpose")
@@ -329,4 +342,163 @@ end)"#;
         let said = notices(&mut scripts);
         assert!(said.contains(&"heard codex".into()), "{said:?}");
     }
+}
+
+/// The questions among `shown`: ui id, title and what each option says.
+fn questions(scripts: &mut Scripts) -> Vec<(String, String, Vec<String>)> {
+    (scripts.take_output().into_iter())
+        .filter_map(|ui: Ui| match ui.piece {
+            UiPiece::Pick { title, options } => {
+                let said = |o: h7_protocol::PickOption| {
+                    format!("{}: {}", o.label, o.description.unwrap_or_default())
+                };
+                Some((ui.ui_id, title, options.into_iter().map(said).collect()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// [`SWAPPER`] of a user who was not asked yet, and may drive any thread.
+fn unasked() -> World {
+    let mut world = World::new(SWAPPER);
+    world.allowed = true;
+    world.let_swap = Arc::default();
+    world
+}
+
+const DENIED: &str =
+    "error: you did not let the swapper plugin change a thread's agent (until H7 restarts)";
+
+/// Everything asked for while the question is open waits for one answer.
+/// Of two swaps of one thread the second finds the first under way.
+#[test]
+fn the_first_swap_asks_the_user_once() {
+    let world = unasked();
+    let mut scripts = world.scripts();
+    assert!(scripts.run_command("own", "codex", Some(&world.one)));
+    let shown = questions(&mut scripts);
+    let [(ui_id, title, options)] = &shown[..] else {
+        panic!("{shown:?}");
+    };
+    assert_eq!(
+        title,
+        "Let the swapper plugin change which agent your threads use?"
+    );
+    assert_eq!(
+        options[..],
+        [
+            "Allow: it may from now on; the conversation is then sent to the other agent's provider (saved in config.toml)",
+            "Don't allow: until H7 restarts",
+        ]
+    );
+    for name in ["other", "wait"] {
+        assert!(scripts.run_command(name, "codex", Some(&world.one)));
+        // The same question, shown again: a window may have closed on it.
+        assert_eq!(questions(&mut scripts), shown);
+    }
+    assert!(world.asked().is_empty(), "started before the answer");
+
+    assert!(scripts.reply(ui_id, Some(0)));
+    let busy = "error: busy: this thread is already changing its agent";
+    assert_eq!(notices(&mut scripts), [busy]);
+    let started = world.asked();
+    let of: Vec<(&str, Option<&str>)> = (started.iter())
+        .map(|(_, thread, _, origin)| (thread.as_str(), origin.as_deref()))
+        .collect();
+    assert_eq!(of, [("s1", Some("s1")), ("s2", Some("s1"))]);
+    for (id, ..) in started {
+        assert!(scripts.swapped(id, Ok("codex".into())));
+        assert_eq!(notices(&mut scripts), ["codex"]);
+    }
+    // Never asked again.
+    assert!(scripts.run_command("own", "claude", Some(&world.one)));
+    assert!(questions(&mut scripts).is_empty());
+    assert_eq!(world.asked().len(), 3);
+}
+
+/// Don't allow, or closing the list, ends every waiting swap with the
+/// reason, and the later ones without a question.
+#[test]
+fn a_no_ends_the_callback_and_the_future() {
+    for answer in [Some(1), None] {
+        let world = unasked();
+        let mut scripts = world.scripts();
+        assert!(scripts.run_command("own", "codex", Some(&world.one)));
+        assert!(scripts.run_command("wait", "codex", Some(&world.one)));
+        let ui_id = questions(&mut scripts).remove(0).0;
+        assert!(scripts.reply(&ui_id, answer));
+        assert_eq!(notices(&mut scripts), [DENIED, DENIED]);
+
+        assert_eq!(world.run(&mut scripts, "own", "codex"), ["asked", DENIED]);
+        assert!(scripts.run_command("wait", "codex", Some(&world.one)));
+        let shown = scripts.take_output();
+        assert_eq!(shown.len(), 1, "{shown:?}");
+        assert!(world.asked().is_empty());
+    }
+}
+
+/// A plugin cannot pile up swaps behind the question.
+#[test]
+fn only_some_swaps_wait_for_the_answer() {
+    let world = unasked();
+    let mut scripts = world.scripts();
+    for _ in 0..8 {
+        assert_eq!(world.run(&mut scripts, "own", "codex"), ["asked"]);
+    }
+    let said = world.run(&mut scripts, "own", "codex");
+    assert_eq!(said[0], "asked");
+    assert!(said[1].starts_with("error: busy: 8 changes"), "{said:?}");
+}
+
+/// The plugin is loaded again with the question open: what waited is gone
+/// with the old code, and the new code's swap waits on the same question.
+#[test]
+fn a_question_open_across_a_reload_is_asked_again_not_twice() {
+    let world = unasked();
+    let mut scripts = world.scripts();
+    assert!(scripts.run_command("own", "codex", Some(&world.one)));
+    let first = questions(&mut scripts);
+    let script = world.scripts.join("swapper.luau");
+    fs::write(script, format!("{SWAPPER}\n-- newer")).unwrap();
+    assert!(scripts.reload_if_changed());
+    scripts.take_output();
+    assert!(scripts.run_command("own", "codex", Some(&world.one)));
+    assert_eq!(questions(&mut scripts), first);
+    assert!(scripts.reply(&first[0].0, Some(0)));
+    assert_eq!(world.asked().len(), 1);
+}
+
+#[test]
+fn an_undeclared_swap_raises_and_asks_nothing() {
+    let mut world = World::new(&SWAPPER.replace(", swap", ""));
+    world.let_swap = Arc::default();
+    let mut scripts = world.scripts();
+    let said = world.run(&mut scripts, "own", "codex");
+    let why = "session:swap is only for plugins that ask for it: add `--! permissions: swap` to swapper.luau";
+    assert!(said[0].contains(why), "{said:?}");
+    assert!(world.asked().is_empty());
+}
+
+/// A folder's plugin never may, whatever the host says.
+#[test]
+fn a_folders_plugin_may_not_swap() {
+    let world = World::new("");
+    let project = tempfile::tempdir().unwrap();
+    let own = project.path().join(".h7").join("scripts");
+    fs::create_dir_all(&own).unwrap();
+    fs::write(own.join("mine.luau"), SWAPPER).unwrap();
+    let mut scripts = world.load(Setup {
+        folder: Some(project.path().to_path_buf()),
+        folder_only: true,
+        swap: Some(SwapAccess {
+            allowed: Arc::new(|_| true),
+            allow: Arc::new(|_| {}),
+            start: Arc::new(|_, _, _, _| panic!("a folder's plugin changed the agent")),
+        }),
+        ..Setup::default()
+    });
+    let said = world.run(&mut scripts, "own", "codex");
+    let why = "a folder's plugins may not change a thread's agent; install it in H7's home";
+    assert!(said[0].contains(why), "{said:?}");
 }

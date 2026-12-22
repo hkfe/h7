@@ -1,3 +1,4 @@
+--! permissions: swap
 -- /backend [id] [--new]: carry on in this thread with another coding
 -- agent, or in a new thread on it.
 --

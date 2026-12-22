@@ -58,7 +58,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   other than `default`, `acceptEdits` and `plan`. Your next message sends
   the earlier conversation, up to 60,000 characters, to the other
   provider: see [Backends](docs/backends.md#switch-backends). Only Claude
-  Code and Codex can do this. Plugins get `session:swap({ backend })`.
+  Code and Codex can do this. Plugins get `session:swap({ backend })`,
+  with the new `swap` permission: H7 asks you once per plugin.
 - **`/backend <id> --new` starts a thread on another coding agent.**
   It opens a new, empty thread on Claude Code, Codex, Gemini, OpenCode or
   one of your ACP agents in the same folder and switches the window to

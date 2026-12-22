@@ -60,7 +60,9 @@ The handler checks each plugin against the content hash in the registry's index,
 
 ## Permissions
 
-A plugin that asks a model (`model`), shows your activity on Discord (`presence`), runs programs (`run`, only those it names) or starts Claude sessions in the background (`agents`) says so in its manifest. A plugin you install, edit or replace asks you once before it may, and your answer is kept under `[plugins.allowed]`. H7's own default plugins, as they ship, have these without asking. The exception is `history` (reading every Claude Code chat on the computer): H7 asks you once before even its own copy may use it.
+A plugin that asks a model (`model`), shows your activity on Discord (`presence`), runs programs (`run`, only those it names), starts Claude sessions in the background (`agents`) or changes which agent a thread uses (`swap`) says so in its manifest. A plugin you install, edit or replace asks you once before it may, and your answer is kept under `[plugins.allowed]`. H7's own default plugins, as they ship, have these without asking. The exception is `history` (reading every Claude Code chat on the computer): H7 asks you once before even its own copy may use it.
+
+`swap` lets a plugin do what [`/backend`](../backends.md#switch-backends) does: another agent takes over the thread, and its conversation is sent to that agent's provider with your next message. Until you answer, nothing changes. If you choose **Don't allow**, the plugin cannot change an agent until H7 restarts. A plugin in a project's `.h7/scripts` can never do this.
 
 > `run` checks the program, not its arguments: a plugin allowed to run `git`, `gh` or a shell can run any command as you. Otherwise a plugin runs with the whole plugin API, so read one before you install it, as you would any script.
 

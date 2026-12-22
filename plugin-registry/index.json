@@ -50,7 +50,7 @@
         "init.luau",
         "plugin.toml"
       ],
-      "hash": "8e4922b63b9dfabcdad103cdb06386c4a5233f55a8bcbe741c9bc95dc1de3351",
+      "hash": "a0a08bb00042f0f17e40af61db4d25b9cc7db93ce6d835a0e99872285c36f389",
       "min_h7": "0.4.0",
       "requires": [],
       "version": "0.4.0"
