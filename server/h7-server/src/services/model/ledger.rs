@@ -125,14 +125,20 @@ impl Ledger {
 
     /// [`Ledger::read`]'s rows, and how many lines the file has.
     fn sums(&self) -> io::Result<(Vec<Row>, usize)> {
-        let text = match fs::read_to_string(&self.path) {
-            Ok(text) => text,
+        // Bytes, not text: a line cut inside a character is not UTF-8,
+        // and it must cost only that line.
+        let bytes = match fs::read(&self.path) {
+            Ok(bytes) => bytes,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((Vec::new(), 0)),
             Err(e) => return Err(e),
         };
+        let lines: Vec<&[u8]> = bytes
+            .split(|b| *b == b'\n')
+            .filter(|l| !l.is_empty())
+            .collect();
         let mut rows: BTreeMap<_, Row> = BTreeMap::new();
-        for line in text.lines() {
-            let Ok(row) = serde_json::from_str::<Row>(line) else {
+        for line in &lines {
+            let Ok(row) = serde_json::from_slice::<Row>(line) else {
                 continue;
             };
             match rows.get_mut(&row.key()) {
@@ -142,7 +148,7 @@ impl Ledger {
                 }
             }
         }
-        Ok((rows.into_values().collect(), text.lines().count()))
+        Ok((rows.into_values().collect(), lines.len()))
     }
 }
 

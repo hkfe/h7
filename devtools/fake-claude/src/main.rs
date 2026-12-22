@@ -77,9 +77,9 @@
 //! With `--output-format json` (a one-off headless call, as `h7.complete`
 //! makes) it reads the prompt from stdin, logs it as
 //! `{"prompt": ...}` (with `"system"`, the text of `--system-prompt-file`,
-//! and `"max_output_tokens"`, `CLAUDE_CODE_MAX_OUTPUT_TOKENS`, when it
-//! has them), and prints one result: `fake-claude.control.json`'s
-//! `complete` text (default `Fake answer`), its `complete_error` as an
+//! `"max_output_tokens"`, `CLAUDE_CODE_MAX_OUTPUT_TOKENS`, and
+//! `"max_thinking_tokens"`, `MAX_THINKING_TOKENS`, when it has them), and
+//! prints one result: `fake-claude.control.json`'s `complete` text (default `Fake answer`), its `complete_error` as an
 //! error, or nothing for `complete_hang` seconds first. Without
 //! `--settings {"disableAllHooks":true}` it answers with an error instead:
 //! the user's hooks would run for a call they never see.
@@ -272,6 +272,9 @@ fn headless(fake: &mut Fake, args: &[String]) {
     }
     if let Ok(most) = std::env::var("CLAUDE_CODE_MAX_OUTPUT_TOKENS") {
         logged["max_output_tokens"] = json!(most);
+    }
+    if let Ok(most) = std::env::var("MAX_THINKING_TOKENS") {
+        logged["max_thinking_tokens"] = json!(most);
     }
     if let Some(log) = &mut fake.log {
         let _ = writeln!(log, "{logged}");

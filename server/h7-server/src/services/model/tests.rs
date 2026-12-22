@@ -408,3 +408,37 @@ fn the_ledger_sums_by_day_and_skips_cut_lines() {
     assert_eq!(ledger::day(1_700_000_000), "2023-11-14");
     assert_eq!(ledger::origin_name(&Origin::Folder("/w".into())), "/w");
 }
+
+#[test]
+fn a_line_cut_inside_a_character_costs_only_that_line() {
+    let home = tempfile::tempdir().unwrap();
+    let ledger = Ledger::new(home.path());
+    let row = |origin: &str| Row {
+        day: "2026-12-20".into(),
+        plugin: "p".into(),
+        origin: origin.into(),
+        backend: "claude".into(),
+        model: "m".into(),
+        calls: 1,
+        input_tokens: 10,
+        output_tokens: 1,
+        cost_usd: None,
+    };
+    ledger.record(&row("/home/zoë")).unwrap();
+    // A full disk cut the next line inside the two bytes of "ë".
+    let line = serde_json::to_string(&row("/home/zoë")).unwrap();
+    let cut = &line.as_bytes()[..line.find('ë').unwrap() + 1];
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(ledger.path())
+        .unwrap()
+        .write_all(cut)
+        .unwrap();
+    ledger.record(&row("/home/zoë")).unwrap();
+    let rows = ledger.read().unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!((rows[0].origin.as_str(), rows[0].calls), ("/home/zoë", 2));
+    ledger.compact().unwrap();
+    assert_eq!(ledger.read().unwrap(), rows);
+    assert!(std::fs::read_to_string(ledger.path()).is_ok());
+}

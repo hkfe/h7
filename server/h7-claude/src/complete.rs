@@ -165,6 +165,10 @@ impl std::fmt::Display for AskError {
 
 /// The variable that caps the tokens the model may write.
 pub const MAX_OUTPUT_TOKENS: &str = "CLAUDE_CODE_MAX_OUTPUT_TOKENS";
+/// The variable that caps thinking. An ask sets it to 0: the user's
+/// settings may turn thinking on, and it would spend the small
+/// [`MAX_OUTPUT_TOKENS`] budget and leave no text.
+pub const MAX_THINKING_TOKENS: &str = "MAX_THINKING_TOKENS";
 
 /// The arguments for `ask`: those of [`args`] without the cost cap, and
 /// `--system-prompt-file` when `system` holds its system prompt.
@@ -210,7 +214,10 @@ pub fn ask(program: &Path, cwd: &Path, ask: &Ask, timeout: Duration) -> Result<R
         None => None,
     };
     let args = ask_args(ask, system.as_ref().map(SystemFile::path));
-    let env = [(MAX_OUTPUT_TOKENS, ask.max_tokens.max(1).to_string())];
+    let env = [
+        (MAX_OUTPUT_TOKENS, ask.max_tokens.max(1).to_string()),
+        (MAX_THINKING_TOKENS, "0".to_string()),
+    ];
     let out = run(program, cwd, args, &env, &ask.prompt, timeout)?;
     let mut reply = reply(&out)?;
     reply.text = cut(reply.text, ask.max_tokens);
@@ -233,7 +240,8 @@ impl Drop for SystemFile {
     }
 }
 
-/// A new [`SystemFile`] holding `text`. A name left over from an
+/// A new [`SystemFile`] holding `text`, readable by this user only on
+/// Unix (the temp folder may be shared). A name left over from an
 /// earlier process with the same id is skipped.
 fn system_file(text: &str) -> std::io::Result<SystemFile> {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -241,7 +249,11 @@ fn system_file(text: &str) -> std::io::Result<SystemFile> {
     loop {
         let n = NEXT.fetch_add(1, Ordering::SeqCst);
         let path = std::env::temp_dir().join(format!("h7-system-{}-{n}.txt", std::process::id()));
-        let mut out = match (std::fs::OpenOptions::new().write(true).create_new(true)).open(&path) {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let mut out = match options.open(&path) {
             Ok(out) => out,
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && tries < 100 => {
                 tries += 1;

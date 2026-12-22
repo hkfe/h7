@@ -553,6 +553,8 @@ fn an_ask_answers_with_its_cost_and_times_out() {
     assert_eq!(asked["system"], "One line.");
     // The model may write no more than MaxTokens.
     assert_eq!(asked["max_output_tokens"], "30");
+    // Thinking the user's settings turn on must not spend that budget.
+    assert_eq!(asked["max_thinking_tokens"], "0");
     let log = std::fs::read_to_string(dir.path().join("fake-claude.log")).unwrap();
     assert!(log.contains("--system-prompt-file"), "{log}");
     assert!(!log.contains("--max-budget-usd"), "{log}");
