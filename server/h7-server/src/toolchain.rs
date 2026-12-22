@@ -653,7 +653,7 @@ fn executable(_: &Path) -> io::Result<()> {
 
 /// The body of `url`, following redirects (GitHub's release assets
 /// redirect to its storage).
-fn download(url: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn download(url: &str) -> Result<Vec<u8>, String> {
     let tls = ureq::tls::TlsConfig::builder()
         .unversioned_rustls_crypto_provider(crate::net::crypto())
         .build();

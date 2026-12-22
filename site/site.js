@@ -3,7 +3,7 @@
 // The rows are laid out as the TUI lays them out (tui/src/ui/screen.ts,
 // composer.ts, cards.ts, chrome.ts, tui/src/view/tools.ts and
 // transcript.ts; the agents plugin's ctrl+b screen), in the ember palette's
-// colour names (plugin-registry/themes). Each span is [text, classes];
+// colour names (plugins/themes). Each span is [text, classes];
 // style.css gives each palette name its colour.
 //
 // With prefers-reduced-motion it shows the finished session at once.

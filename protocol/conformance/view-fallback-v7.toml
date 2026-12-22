@@ -1,0 +1,56 @@
+# A protocol-7 window, as 0.4.x is, on a protocol-8 server: it keeps the
+# core chrome, drawn with today's pieces, and gets no view message even
+# when it declares `view`. When a plugin mounts a
+# view it cannot draw, it is told once that plugin UI needs an update
+# (server/h7-server/src/conn.rs tests: no plugin mounts a view yet).
+name = "view-fallback-v7"
+clients = ["old"]
+
+[client.old]
+no_hello = true
+
+[scripts]
+"chrome.luau" = '''
+h7.command("chrome", "Show a status and a notice", function(args, ctx)
+  ctx.status("2/5 tasks")
+  ctx.notify("hi " .. args)
+end)
+'''
+
+[[step]]
+client = "old"
+send = { type = "hello", protocol = 7, min_protocol = 6, client = "h7-tui", version = "0.4.9", declaration = { kind = "tui", name = "h7-tui", version = "0.4.9", caps = ["view", "ui.screen", "ui.list"], instance = "0123456789abcdef", view = { components = ["Text"], surfaces = ["segment"] } } }
+expect = { type = "hello_ok", protocol = 7, caps = { "$all" = ["ui.screen", "ui.list"] } }
+expect_absent = ["caps.2"]
+
+[[step]]
+client = "old"
+expect = { type = "sessions_changed", full = true }
+
+# The status and notice steps below hold only while plugins use the v1
+# ctx API (chrome.luau is v1). Rewrite them when v1 is removed: a v2
+# plugin's Segment and Toast are views, which this window does not get.
+[[step]]
+client = "old"
+send = { type = "command.run", cwd = "$WORK", name = "chrome", args = "there" }
+expect = { type = "ok", result = { handled = true } }
+
+[[step]]
+client = "old"
+expect = { type = "ui", piece = { kind = "status", text = "2/5 tasks" } }
+
+[[step]]
+client = "old"
+expect = { type = "ui", piece = { kind = "notice", text = "hi there" } }
+
+# Views are not served on protocol 7.
+[[step]]
+client = "old"
+send = { type = "view.size", window = 1, columns = 120, rows = 40 }
+expect = { type = "error", code = "bad_request" }
+
+# TODO(M5.7): once a test plugin can mount a segment, mount twice and
+# expect the h7/plugin-ui-update notice exactly once; move it out of
+# `never` below and keep view.mount and view.patch there.
+[assert]
+never = [{ type = "view.mount" }, { type = "view.patch" }, { type = "ui", ui_id = "h7/plugin-ui-update" }]

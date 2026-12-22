@@ -130,9 +130,13 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git switch -c "$branch"
           # Either layout (tui/ before v0.3, clients/tui/ after): a hotfix from
-          # master can predate the move. plugin-registry holds the default
-          # plugins that release.py set-version bumps.
-          git add -u -- Cargo.toml Cargo.lock CHANGELOG.md plugin-registry \
+          # master can predate the move. plugins/ (plugin-registry/ before
+          # 0.5) holds the default plugins that release.py set-version bumps.
+          paths=(Cargo.toml Cargo.lock CHANGELOG.md)
+          for dir in plugins plugin-registry; do
+            if [ -d "$dir" ]; then paths+=("$dir"); fi
+          done
+          git add -u -- "${paths[@]}" \
             ':(glob)**/package.json' ':(glob)**/package-lock.json'
           git diff --cached --name-only
           git commit -m "Release v$NEXT"

@@ -1,0 +1,16 @@
+# The ed25519 public keys H7 trusts for registry builds (spec §9.1).
+#
+# One [[key]] per key:
+#   id      = the name the index uses for it
+#   public  = the 32-byte public key, hex
+#   tiers   = the tiers it may sign builds for ("official", "verified",
+#             "community")
+#   index   = true when it may sign index.json as a whole
+#   revoked = true after a compromise: nothing it signed is accepted
+#
+# The offline release key signs Official builds; the registry CI key
+# (the plugins-publish environment) signs Verified and Community builds
+# and the index. List the next key before rotating to it.
+#
+# Empty until those keys exist (plan M9.3): until then H7 refuses every
+# registry install.

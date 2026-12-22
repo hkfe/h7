@@ -1,4 +1,4 @@
-//! The opt-in `usage` plugin (`plugin-registry/usage`): `/usage [days]`
+//! The opt-in `usage` plugin (`plugins/usage`): `/usage [days]`
 //! combines history by day and model with costs recorded for each thread.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
@@ -26,7 +26,7 @@ type Started = Arc<Mutex<Vec<(u64, HistoryJob)>>>;
 fn load(temp: &Path) -> (Scripts, Started) {
     let plugin = temp.join("scripts").join("usage");
     fs::create_dir_all(&plugin).unwrap();
-    let registry = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin-registry/usage");
+    let registry = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/usage");
     for entry in fs::read_dir(&registry).unwrap() {
         let path = entry.unwrap().path();
         fs::copy(&path, plugin.join(path.file_name().unwrap())).unwrap();

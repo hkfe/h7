@@ -38,7 +38,14 @@ export async function world(script: Script = demo, cwd = "/work/demo", options: 
   // The app's clock stands still until the test moves it, so no key steps over a guard by chance.
   let now = 1_000_000
   // Never the real clipboard: a test that wants one gives a fake.
-  const app = new App(client, { cwd, version: "0.1.0", now: () => now, clipboard: async () => undefined, ...options })
+  const app = new App(client, {
+    cwd,
+    version: "0.1.0",
+    now: () => now,
+    clipboard: async () => undefined,
+    clipboardText: async () => undefined,
+    ...options,
+  })
   let turns = 0
   client.onEvent((m) => {
     if (m.event.kind === "turn_ended") turns++

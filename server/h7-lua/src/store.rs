@@ -375,6 +375,23 @@ fn directory_name(name: &str) -> String {
     format!("~{hex}")
 }
 
+/// A plugin's own folder under `root` (`<home>/plugin-data`): the user's
+/// plugins by name, builtins under `@builtin`, a project folder's under
+/// `@folders/<hash of the folder>`, so none can reach another's.
+pub fn data_dir(root: &Path, id: &PluginId) -> PathBuf {
+    let mut dir = root.to_path_buf();
+    match &id.origin {
+        Origin::Home => {}
+        Origin::Builtin => dir.push("@builtin"),
+        Origin::Folder(folder) => {
+            dir.push("@folders");
+            dir.push(stable_hash(&folder.to_string_lossy()));
+        }
+    }
+    dir.push(directory_name(&id.name));
+    dir
+}
+
 const PURGING: &str = ".purging-";
 
 fn marker(dir: &Path, renames: u64) -> io::Result<Generation> {
@@ -501,17 +518,7 @@ impl StoreBook {
     }
 
     fn directory(&self, id: &PluginId) -> PathBuf {
-        let mut dir = self.0.root.clone().unwrap_or_default();
-        match &id.origin {
-            Origin::Home => {}
-            Origin::Builtin => dir.push("@builtin"),
-            Origin::Folder(folder) => {
-                dir.push("@folders");
-                dir.push(stable_hash(&folder.to_string_lossy()));
-            }
-        }
-        dir.push(directory_name(&id.name));
-        dir
+        data_dir(self.0.root.as_deref().unwrap_or(Path::new("")), id)
     }
 
     /// With this directory's opening lock held, invalidate the cache

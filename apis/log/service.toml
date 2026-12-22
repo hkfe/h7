@@ -1,0 +1,8 @@
+name = "Log"
+key = "log"
+version = "2.0.0"
+stability = "stable"
+set = "plugin"
+sensitivity = "basic"
+plain = "Writes to its log"
+primitive = "server/h7-lua/src/stats.rs log ring + problems.rs (exist; write API to build)"

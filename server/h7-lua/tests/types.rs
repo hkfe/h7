@@ -225,6 +225,11 @@ h7.on("client_left", report)
             None,
         );
     }
+    // And this one when config.toml [keys] changes.
+    scripts.dispatch(
+        &json!({"kind": "keys_changed", "session_id": "s1", "at_ms": 1}),
+        None,
+    );
     // Global plugins hear windows join and leave.
     for kind in ["client_joined", "client_left"] {
         scripts.dispatch(&json!({"kind": kind, "client": {"conn": 1}}), None);
@@ -278,7 +283,10 @@ fn protocol_events() -> Vec<Event> {
             mcp_servers: vec![],
             slash_commands: vec![],
         },
-        Event::User { text: "hi".into() },
+        Event::User {
+            text: "hi".into(),
+            context: vec![],
+        },
         Event::TextDelta { text: "a".into() },
         Event::ThinkingDelta { text: "b".into() },
         Event::Text {
