@@ -316,9 +316,9 @@ pub struct PluginsManage {
     packages: Arc<dyn Packages>,
     runtime: Arc<dyn Runtime>,
     asker: Arc<dyn Asker>,
-    /// Install and update jobs take turns: each plans, asks and applies
-    /// before the next plans. So the prompt card shows one prompt, and
-    /// no prompt is made from a plan another job is changing.
+    /// Install, update and remove jobs take turns: each plans, asks and
+    /// applies before the next starts. So the prompt card shows one
+    /// prompt, and no prompt is made from a plan another job is changing.
     turn: Arc<Mutex<()>>,
     spawn: Spawn,
     jobs: Mutex<Vec<Job>>,
@@ -624,9 +624,11 @@ impl PluginsManage {
                 "Plugins:Remove: a plugin cannot remove itself",
             ));
         }
-        let packages = self.packages.clone();
+        let (packages, turn) = (self.packages.clone(), self.turn.clone());
         let owned = name.to_string();
         self.start("Remove", name, move |job| {
+            // A remove can change what an open install prompt needs.
+            let _turn = locked(&turn);
             settle(job, packages.remove(&owned, job));
         })
     }

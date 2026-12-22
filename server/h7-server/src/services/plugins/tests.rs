@@ -1114,3 +1114,28 @@ fn a_prompt_is_planned_after_the_one_before_it_is_applied() {
         assert_eq!(pair[1], format!("install {name}"));
     }
 }
+
+#[test]
+fn a_remove_waits_for_an_open_install_prompt() {
+    let (open, gate) = mpsc::channel();
+    let asker = Arc::new(GatedAsker {
+        asked: Mutex::new(0),
+        gate: Mutex::new(gate),
+    });
+    let vm = vm_with(
+        FakePackages::prompting(prompt(Kind::Install, true)),
+        FakeRuntime::with(&["manager"]),
+        asker.clone(),
+        thread_spawn(),
+    );
+    vm.run(r#"install = Plugins:Install("a")"#);
+    wait_until(|| *asker.asked.lock().unwrap() == 1);
+    vm.run(r#"remove = Plugins:Remove("b")"#);
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    // Nothing is removed while the install prompt is open.
+    assert_eq!(vm.calls(), ["install_prompt a"]);
+    open.send(()).unwrap();
+    wait_until(|| vm.out(r#"return remove.Step:Get() == "done""#));
+    assert_eq!(vm.calls(), ["install_prompt a", "install a", "remove b"]);
+    assert_eq!(vm.out::<String>("return install.Step:Get()"), "done");
+}
