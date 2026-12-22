@@ -1300,6 +1300,21 @@ end)
     all_pass(&run(dir.path()));
 }
 
+/// approvals and git, ported to v2 (plan M8.2), pass their own specs here
+/// too, so a harness change that breaks them fails in this crate.
+#[test]
+fn the_approvals_and_git_ports_pass() {
+    for name in ["approvals", "git"] {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../plugins")
+            .join(name);
+        assert!(harness::is_v2(&dir), "{name}");
+        let tests = harness::run(&dir, &Options::default()).unwrap();
+        assert!(!tests.is_empty(), "{name}");
+        all_pass(&tests);
+    }
+}
+
 #[test]
 fn a_narrower_that_raises_yields_or_overruns_asks() {
     let dir = plugin(
