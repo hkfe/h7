@@ -1773,14 +1773,37 @@ end)"#,
     );
     let dir = server.folder("chat", "text.jsonl");
     let mut client = server.client().await;
+    // The script is loaded and its key published before [keys] changes:
+    // one that loads after the edit reads the new keys, with nothing to tell.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let loaded = client
+            .request(json!({"type":"ui.load","cwd":dir}))
+            .await
+            .unwrap();
+        let pieces = loaded["pieces"].as_array().unwrap();
+        if (pieces.iter()).any(|p| {
+            (p["piece"]["bindings"].as_array())
+                .is_some_and(|b| b.iter().any(|b| b["action"] == "hint.threads"))
+        }) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the script never loaded");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
     client
         .request(json!({"type":"session.open","cwd":dir}))
         .await
         .unwrap();
     let config = server.home.join("config.toml");
+    let before = fs::metadata(&config).and_then(|m| m.modified()).unwrap();
     let mut text = fs::read_to_string(&config).unwrap_or_default();
     text.push_str("\n[keys]\n\"hint.threads\" = [\"ctrl+g\"]\n");
     fs::write(&config, text).unwrap();
+    // A change time the server cannot take for the one it read.
+    let file = fs::File::options().write(true).open(&config).unwrap();
+    file.set_modified(before + Duration::from_secs(2)).unwrap();
+    drop(file);
     let texts = notices_until(&mut client, |t| t.starts_with("keys")).await;
     assert_eq!(texts.last().unwrap(), "keys true ctrl+g");
 }
