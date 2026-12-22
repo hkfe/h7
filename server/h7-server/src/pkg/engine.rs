@@ -81,6 +81,9 @@ impl Source for Folder {
 /// reloads or unloads it there (the Plugins service, plan M6.3).
 pub type Reload = Box<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
 
+/// An update [`Engine::updates`] found: (name, from, to).
+pub type Found = (String, Version, Version);
+
 pub struct Engine {
     pub home: PathBuf,
     pub source: Box<dyn Source>,
@@ -301,17 +304,17 @@ impl Engine {
     /// to). A pinned one is left out (naming it to [`Engine::update`]
     /// still updates it), and so is a default as H7 shipped it (it
     /// updates with H7).
-    pub fn updates(&self) -> Result<Vec<(String, Version, Version)>, String> {
+    pub fn updates(&self) -> Result<Vec<Found>, String> {
         self.updates_in(&self.index()?)
     }
 
     /// [`Engine::updates`] from the index last read, without fetching;
     /// None: none was read yet.
-    pub fn known_updates(&self) -> Option<Result<Vec<(String, Version, Version)>, String>> {
+    pub fn known_updates(&self) -> Option<Result<Vec<Found>, String>> {
         Some(self.updates_in(&self.last_index()?))
     }
 
-    fn updates_in(&self, index: &Index) -> Result<Vec<(String, Version, Version)>, String> {
+    fn updates_in(&self, index: &Index) -> Result<Vec<Found>, String> {
         let lock = read_lock(&self.home)?;
         let installed = installed(&self.home, &lock);
         let mut found = Vec::new();

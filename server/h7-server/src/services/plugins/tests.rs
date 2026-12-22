@@ -201,7 +201,9 @@ fn inline() -> Spawn {
 
 /// Holds work until the test runs it: what a busy machine looks like.
 #[derive(Clone, Default)]
-struct Held(Arc<Mutex<Vec<Box<dyn FnOnce() + Send>>>>);
+struct Held(Arc<Mutex<Vec<Work>>>);
+
+type Work = Box<dyn FnOnce() + Send>;
 
 impl Held {
     fn spawn(&self) -> Spawn {
