@@ -50,6 +50,9 @@ fn a_playground_has_its_own_home_with_fake_claude_and_the_plugin() {
     let ground = make_playground(temp.path(), &hello, &scenarios(), "long", &fake).unwrap();
     assert!(ground.home.starts_with(resolved(&ground.root).unwrap()));
     assert!(ground.folder.starts_with(&ground.root));
+    // Its own Claude config folder, empty: the user's chats stay out.
+    assert!(ground.claude.starts_with(&ground.root));
+    assert_eq!(fs::read_dir(&ground.claude).unwrap().count(), 0);
     let claude = h7_core::config::get(&ground.home, &["claude"]).unwrap();
     assert_eq!(claude.unwrap().as_str(), fake.to_str());
     assert_eq!(dev_in(&ground.home), Some(vec![hello]));

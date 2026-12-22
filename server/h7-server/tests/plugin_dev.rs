@@ -249,9 +249,9 @@ async fn play_renders_a_scenario_with_the_plugin_loaded() {
     assert!(!nowhere.exists(), "play leaves H7_HOME alone");
     let home = PathBuf::from(ground["home"].as_str().unwrap());
     let folder = PathBuf::from(ground["folder"].as_str().unwrap());
-
-    let claude = temp.path().join("claude");
-    fs::create_dir_all(&claude).unwrap();
+    // The playground's own Claude config folder, which h7 points CLAUDE_CONFIG_DIR at.
+    let claude = PathBuf::from(ground["claude"].as_str().unwrap());
+    assert!(claude.is_dir(), "{}", claude.display());
     let _server = Reaped(support::spawn(&home, &claude, &[]));
     let mut client = Client::connect(&transport::endpoint(&home)).await;
     client.hello().await;

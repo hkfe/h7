@@ -18,7 +18,7 @@ import { delimiter, dirname, join } from "node:path"
 
 import { runServer } from "./bug"
 import { h7Home } from "./connection/address"
-import { serverPath } from "./connection/start"
+import { type Started, serverPath } from "./connection/start"
 
 /** The ways to start Python, in the order they are tried (as in h7-server's pkg.rs). */
 export const CANDIDATES: [string, string[]][] = [
@@ -124,6 +124,20 @@ export interface Playground {
   home: string
   /** The chat folder, where fake-claude reads the scenario. */
   folder: string
+  /** Its Claude config folder (CLAUDE_CONFIG_DIR): the user's own chats stay out. */
+  claude: string
+}
+
+/**
+ * Points `env` at playground `ground`: its home and its Claude config
+ * folder, so the user's chats stay out. Returns the user's home, where a
+ * crash is still recorded (the playground is deleted as h7 leaves).
+ */
+export function enterPlayground(ground: Playground, env: NodeJS.ProcessEnv = process.env): string {
+  const own = h7Home(env)
+  env.H7_HOME = ground.home
+  env.CLAUDE_CONFIG_DIR = ground.claude
+  return own
 }
 
 /** What ending a playground does, step by step (a test gives its own). */
@@ -132,6 +146,12 @@ export interface PlaygroundEnd {
   stop: () => Promise<{ code: number; text: string }>
   /** Whether a server still listens at its address. */
   listening: () => Promise<boolean>
+  /**
+   * Ends the server this window started if it still runs, and waits for
+   * it: one that does not listen yet hears no stop, and would make the
+   * home again once the folder is gone.
+   */
+  kill: () => Promise<void>
   /** Deletes the playground's folder; throws when it cannot. */
   remove: () => void
   sleep: (ms: number) => Promise<void>
@@ -149,6 +169,7 @@ export async function endPlayground(ground: Playground, end: PlaygroundEnd, wait
   const stopped = await end.stop()
   if (stopped.code !== 0 && stopped.text) end.say(stopped.text)
   for (let waited = 0; waited < waitMs && (await end.listening()); waited += 100) await end.sleep(100)
+  await end.kill()
   let error: unknown
   for (let waited = 0; ; waited += 200) {
     try {
@@ -161,6 +182,20 @@ export async function endPlayground(ground: Playground, end: PlaygroundEnd, wait
     await end.sleep(200)
   }
   end.say(`h7: could not delete the playground at ${ground.root}: ${(error as Error).message}`)
+}
+
+/**
+ * Kills `started` if it has not exited, then waits up to `waitMs` for it
+ * to exit. Nothing started is nothing to do.
+ */
+export async function killStarted(
+  started: Started | undefined,
+  sleep: (ms: number) => Promise<void>,
+  waitMs = 5_000,
+): Promise<void> {
+  if (!started || started.exited() !== undefined) return
+  started.kill?.()
+  for (let waited = 0; waited < waitMs && started.exited() === undefined; waited += 50) await sleep(50)
 }
 
 /**
@@ -200,9 +235,9 @@ export function playOpensWindow(argv: string[]): boolean {
 export function parsePlayground(stdout: string): Playground | undefined {
   try {
     const made = JSON.parse(stdout.split("\n")[0] ?? "") as Partial<Record<keyof Playground, unknown>>
-    const { root, home, folder } = made
+    const { root, home, folder, claude } = made
     const text = (v: unknown): v is string => typeof v === "string"
-    if (text(root) && text(home) && text(folder)) return { root, home, folder }
+    if (text(root) && text(home) && text(folder) && text(claude)) return { root, home, folder, claude }
   } catch {}
   return undefined
 }

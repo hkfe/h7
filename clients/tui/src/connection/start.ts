@@ -63,6 +63,8 @@ export interface StartOptions {
 /** A server that was started: why it exited, once it has. */
 export interface Started {
   exited(): string | undefined
+  /** Ends it at once, if it still runs (a playground that goes before its server listens). */
+  kill?(): void
 }
 
 /** Starts `path` hidden and detached. A bare name (no folder) is looked up on PATH. */
@@ -77,7 +79,7 @@ export function startDetached(path: string): Started {
   child.on("exit", (code, signal) => (exit = signal ? `it was stopped (${signal})` : `it exited with code ${code}`))
   child.on("error", (error) => (exit = `cannot start ${path}: ${error.message}`))
   child.unref()
-  return { exited: () => exit }
+  return { exited: () => exit, kill: () => void child.kill() }
 }
 
 /** The last line of the server's log, without its time, if it was written since `since`. */

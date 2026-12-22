@@ -184,6 +184,7 @@ pub fn play(args: &[OsString]) -> ExitCode {
                     "home": ground.home,
                     "folder": ground.folder,
                     "root": ground.root,
+                    "claude": ground.claude,
                     "plugin": dir,
                     "scenario": scenario,
                 });
@@ -191,8 +192,11 @@ pub fn play(args: &[OsString]) -> ExitCode {
             } else {
                 println!("playground for {} ({scenario}):", name_of(&dir));
                 println!("  home    {}", ground.home.display());
+                println!("  claude  {}", ground.claude.display());
                 println!("  folder  {}", ground.folder.display());
-                println!("open it: set H7_HOME to the home and run h7 in the folder");
+                println!(
+                    "open it: set H7_HOME to the home and CLAUDE_CONFIG_DIR to claude, and run h7 in the folder"
+                );
             }
             print_check(&dir);
             ExitCode::SUCCESS
@@ -210,11 +214,15 @@ pub struct Playground {
     pub home: PathBuf,
     /// The chat folder, where fake-claude reads the scenario.
     pub folder: PathBuf,
+    /// Its Claude config folder (`CLAUDE_CONFIG_DIR`), empty: the chat
+    /// list and `h7.history` never see the user's own chats.
+    pub claude: PathBuf,
 }
 
 /// Makes a playground in a new folder of `parent`: a home whose `claude`
 /// is `fake` and that loads `plugin` as a dev folder, and a chat folder
-/// with scenario `scenario` from `scenarios`.
+/// with scenario `scenario` from `scenarios`, and an empty Claude config
+/// folder.
 pub fn make_playground(
     parent: &Path,
     plugin: &Path,
@@ -237,6 +245,8 @@ pub fn make_playground(
         .map_err(|e| format!("cannot make the playground's home: {e}"))?;
     let folder = root.join("chat");
     fs::create_dir_all(&folder).map_err(|e| format!("cannot make {}: {e}", folder.display()))?;
+    let claude = root.join("claude");
+    fs::create_dir_all(&claude).map_err(|e| format!("cannot make {}: {e}", claude.display()))?;
     for file in SCENARIO_FILES {
         let from = source.join(file);
         if from.is_file() {
@@ -251,7 +261,12 @@ pub fn make_playground(
     );
     fs::write(home.join("config.toml"), config)
         .map_err(|e| format!("cannot write the playground's config.toml: {e}"))?;
-    Ok(Playground { root, home, folder })
+    Ok(Playground {
+        root,
+        home,
+        folder,
+        claude,
+    })
 }
 
 /// `text` as a TOML string.

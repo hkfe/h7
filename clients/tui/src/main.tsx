@@ -11,12 +11,12 @@ import { runBug, runServer } from "./bug"
 import { h7Home, serverAddress, serverKey } from "./connection/address"
 import { CLIENT_VERSION, Client } from "./connection/client"
 import { Link } from "./connection/link"
-import { connectOrStart } from "./connection/start"
+import { connectOrStart, type Started, startDetached } from "./connection/start"
 import { listening, stopServer } from "./connection/stop"
 import { installCrashHandlers, isCrashing } from "./crash"
 import { runDev } from "./dev"
 import { rememberChat, rememberedChat } from "./dev_window"
-import { endOnSignals, endPlayground, makePlayground, once, playOpensWindow, runPlugin } from "./plugin"
+import { endOnSignals, endPlayground, enterPlayground, killStarted, makePlayground, once, playOpensWindow, runPlugin } from "./plugin"
 import { runUpdate, stopWhenIdle } from "./update"
 import { SYSTEM_CLIPBOARD } from "./input/clipboard"
 import { fromTerminal } from "./input/terminal"
@@ -39,15 +39,25 @@ async function newestChatHere(client: Link, cwd: string): Promise<string | undef
   return newest?.id
 }
 
-/** `after`: what to do once the window is gone, before leaving (a playground goes). */
-async function run(args: Extract<Args, { kind: "run" }>, after?: () => Promise<void>) {
+/** How `h7 plugin play` runs the window. */
+interface PlayOptions {
+  /** What to do once the window is gone, before leaving: the playground goes. */
+  after: () => Promise<void>
+  /** Starts the server, so the playground can end one that never listened. */
+  start: (path: string) => Started
+  /** Where a crash is recorded: the user's home, not the playground that goes with it. */
+  crashHome: string
+}
+
+async function run(args: Extract<Args, { kind: "run" }>, playground?: PlayOptions) {
+  const after = playground?.after
   // The window is drawn later: until then leaving has no screen to put back.
   let renderer: CliRenderer | undefined
   // What is typed and not sent: none until the app exists.
   let unsent = () => ""
-  // An error nobody caught: recorded, the terminal put back, `after`
-  // done (a playground goes, with that record), exit 1.
-  installCrashHandlers(() => h7Home(), {
+  // An error nobody caught: recorded (a playground's in the user's home,
+  // as the playground goes), the terminal put back, `after` done, exit 1.
+  installCrashHandlers(() => playground?.crashHome ?? h7Home(), {
     restore: () => Promise.race([shutdown(renderer), Bun.sleep(1_000)]),
     exit: (code) => void (after?.() ?? Promise.resolve()).catch(() => {}).finally(() => process.exit(code)),
     stderr: (text) => void process.stderr.write(text),
@@ -60,7 +70,7 @@ async function run(args: Extract<Args, { kind: "run" }>, after?: () => Promise<v
   // A dropped connection comes back the way the first came: the server is
   // started (hidden) if none listens. After `h7 stop` none is started: the
   // window waits for one (an upgrade), or leaves.
-  const connect = () => connectOrStart({ address, key, log: join(h7Home(), "server.log") })
+  const connect = () => connectOrStart({ address, key, log: join(h7Home(), "server.log"), start: playground?.start })
   const find = () => Client.connect(address, undefined, key)
   const client = new Link(await connect(), { connect, find })
   const app = new App(client, { cwd, version: CLIENT_VERSION, home: homedir() })
@@ -127,22 +137,24 @@ async function run(args: Extract<Args, { kind: "run" }>, after?: () => Promise<v
 }
 
 /**
- * `h7 plugin play`: a window on a new playground (its own home, fake-claude
- * and the plugin loaded as a dev folder). Its server stops and the
+ * `h7 plugin play`: a window on a new playground (its own home and Claude
+ * config folder, fake-claude and the plugin loaded as a dev folder). Its server stops and the
  * playground is deleted when the window closes.
  */
 async function play(argv: string[]) {
   const ground = makePlayground(argv)
   if (typeof ground === "number") return process.exit(ground)
-  process.env.H7_HOME = ground.home
+  const crashHome = enterPlayground(ground)
   process.chdir(ground.folder)
   const address = serverAddress(ground.home)
+  let started: Started | undefined
   // Set before anything can fail: the window closing, a crash, a failed
   // start (`main`) and a signal all end the playground, once.
   const end = once(() =>
     endPlayground(ground, {
       stop: () => stopServer(address),
       listening: () => listening(address),
+      kill: () => killStarted(started, (ms) => Bun.sleep(ms)),
       remove: () => {
         // A folder that is the working directory cannot be deleted on Windows.
         process.chdir(dirname(ground.root))
@@ -154,7 +166,8 @@ async function play(argv: string[]) {
   )
   endPlay = end
   endOnSignals(end, (signal, handler) => void process.on(signal, handler), (code) => process.exit(code))
-  return run({ kind: "run", pick: false, continueNewest: false }, end)
+  const start = (path: string) => (started = startDetached(path))
+  return run({ kind: "run", pick: false, continueNewest: false }, { after: end, start, crashHome })
 }
 
 async function stop(args: Extract<Args, { kind: "stop" }>) {
