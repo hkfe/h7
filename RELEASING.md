@@ -394,10 +394,16 @@ against the keys in `server/h7-server/src/pkg/keys.toml` (design spec 9.1).
   any published build uses it: every run checks what was published
   against this commit's `keys.toml`, so dropping a key that published
   builds still use stops all publishing (the run says which key). Old
-  CI-signed builds keep their key; drop it only with a full re-sign. After a compromise, ship a point release that marks the
-  key `revoked = true`, make a new one, and counter-sign or publish again:
+  CI-signed builds keep their key; drop it only with a full re-sign.
+  After a compromise, ship a point release that marks the key
+  `revoked = true`, make a new one, and counter-sign or publish again:
   the job refuses a published index that no longer verifies, so clear the
-  `plugin-index` branch for a full re-sign.
+  `plugin-index` branch for a full re-sign. A full re-sign starts a new
+  index with only the version in each `plugins/<name>/`: every older
+  version leaves the index, including ones users have installed or
+  pinned. An Official build waits for counter-signing again only if its
+  `signatures.toml` entry used the compromised key; entries signed with a
+  key that is still trusted publish in the same run.
 
 ## Files
 
