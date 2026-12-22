@@ -28,8 +28,8 @@ pub use h7_backend::{
 pub use h7_history::scan as history_scan;
 pub use h7_history::usage as history_usage;
 pub use h7_history::{
-    ChatSummary, IndexProgress, Kind, ScanBatch, ScanItem, SearchHit, SlashCommand, Source,
-    UsageRow, one_line, with_cli_commands,
+    ChatSummary, Kind, ScanBatch, ScanItem, SlashCommand, Source, UsageRow, one_line,
+    with_cli_commands,
 };
 pub use home::{AllExtras, ChatExtras, Config, RuleHome, RulesFile, folder_key, write_replacing};
 pub use rules::Rule;

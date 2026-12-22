@@ -1,6 +1,7 @@
 //! Stand-in for the parts of h7-api (M1.4) these hosts use: `Grant`, the
 //! Json types and the `TasksHost`, `LogHost`, `SettingsHost`,
-//! `StorageHost`, `SessionsHost` and `WindowsHost` traits, with the same
+//! `StorageHost`, `SessionsHost`, `WindowsHost`, `ChatHost` and
+//! `HistoryHost` traits, with the same
 //! names and signatures as apigen writes them. Delete this file when
 //! h7-api lands, and import from `h7_api` instead. `Store` and
 //! `StoreType` stand in for manifest schema 3's (M2.1): import those from
@@ -21,6 +22,8 @@ pub struct Grant {
 const IMPLIES: &[(&str, &str, &[&str])] = &[
     ("Sessions", "drive", &["read"]),
     ("Sessions", "bypass", &["drive"]),
+    ("Chat", "write", &["read"]),
+    ("History", "read", &["usage"]),
 ];
 
 impl Grant {
@@ -349,4 +352,88 @@ pub trait WindowsHost: Send + Sync {
 
     /// `Opened` or `Closed`, as [`SessionsHost::signal`].
     fn signal(&self, lua: &mlua::Lua, grant: &Grant, name: String) -> mlua::Result<mlua::Value>;
+}
+
+/// What H7 does for `h7:GetService("Chat")`. A `session` argument is a
+/// Session handle from Sessions.
+pub trait ChatHost: Send + Sync {
+    fn get(&self, lua: &mlua::Lua, grant: &Grant, chat_id: String) -> mlua::Result<mlua::Value>;
+
+    /// The chat behind a thread, once it has an id.
+    fn of(&self, lua: &mlua::Lua, grant: &Grant, session: mlua::Value)
+    -> mlua::Result<mlua::Value>;
+
+    /// The thread's stored entries, oldest first (at most `limit`, default
+    /// 500, the newest kept): a `Future<{Entry}>`.
+    fn transcript(
+        &self,
+        lua: &mlua::Lua,
+        grant: &Grant,
+        session: mlua::Value,
+        limit: Option<f64>,
+    ) -> mlua::Result<mlua::Value>;
+
+    /// Name it; "" removes the name. Returns the cleaned name.
+    fn rename(
+        &self,
+        lua: &mlua::Lua,
+        grant: &Grant,
+        session: mlua::Value,
+        name: String,
+    ) -> mlua::Result<Option<String>>;
+
+    fn pin(
+        &self,
+        lua: &mlua::Lua,
+        grant: &Grant,
+        session: mlua::Value,
+        pinned: bool,
+    ) -> mlua::Result<()>;
+
+    /// A new thread with this thread's transcript: a `Future<Session>`.
+    fn fork(
+        &self,
+        lua: &mlua::Lua,
+        grant: &Grant,
+        session: mlua::Value,
+        opts: Option<mlua::Table>,
+    ) -> mlua::Result<mlua::Value>;
+
+    /// The `Changed` signal, as [`SessionsHost::signal`].
+    fn changed(&self, lua: &mlua::Lua, grant: &Grant) -> mlua::Result<mlua::Value>;
+}
+
+/// What H7 does for `h7:GetService("History")`. Every method returns a
+/// `Future`.
+pub trait HistoryHost: Send + Sync {
+    fn usage(
+        &self,
+        lua: &mlua::Lua,
+        grant: &Grant,
+        opts: Option<mlua::Table>,
+    ) -> mlua::Result<mlua::Value>;
+
+    fn plugin_usage(
+        &self,
+        lua: &mlua::Lua,
+        grant: &Grant,
+        opts: Option<mlua::Table>,
+    ) -> mlua::Result<mlua::Value>;
+
+    /// One batch of chat summaries after cursor.
+    fn scan(
+        &self,
+        lua: &mlua::Lua,
+        grant: &Grant,
+        cursor: Option<String>,
+    ) -> mlua::Result<mlua::Value>;
+
+    /// A stored chat's entries.
+    fn read(
+        &self,
+        lua: &mlua::Lua,
+        grant: &Grant,
+        chat_id: String,
+        limit: Option<f64>,
+    ) -> mlua::Result<mlua::Value>;
 }

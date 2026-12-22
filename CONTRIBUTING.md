@@ -75,7 +75,6 @@ server/
   h7-codex/      drives the Codex CLI's app-server (experimental)
   h7-acp/        drives ACP agents: Gemini CLI, OpenCode (experimental)
   h7-history/    reads Claude Code's files: chats, transcripts, commands
-  h7-search/     indexes and searches Claude Code's stored chats with SQLite FTS5
   h7-lua/        the Luau runtime for plugins
   h7-discord/    Discord Rich Presence over its local pipe (the presence permission)
 clients/
@@ -552,9 +551,8 @@ end)
   `.h7/scripts` brings never gets them: `notify` (OS notifications;
   H7's defaults have it) and `history` (read every Claude Code chat on
   the computer; always asked, H7's defaults too). `index` is not a
-  permission: the one full-text index is H7's shared chat index
-  (`index/chats.sqlite` in H7's home), which comes with `history`
-  (`h7.history.index` and `h7.history.search`). Do not declare `index`.
+  permission: the full-text chat index was removed in 0.5. Do not
+  declare `index`.
 - `h7.history.scan(cursor, fn(batch, ctx))`, with `history`: what was
   added to Claude's stored chats since `cursor` (nil: everything), at
   most 4 MiB of chat lines a call, read off the plugin thread. `batch` is
@@ -572,21 +570,6 @@ end)
   however many lines or chats repeat it, with the most tokens any of its
   lines reports. `since_ms` is whole milliseconds since 1970
   (`h7.now_ms()`). It shares the one-at-a-time limit with `scan`.
-- `h7.history.index(fn(progress, ctx))` updates the shared full-text
-  index at `<h7-home>/index/chats.sqlite` by one scan batch. The callback
-  gets the totals `{items, chats, done}` or `{error}`. Call again until
-  `done` to catch up before searching. All `h7.history` calls require
-  `history` and share the one-at-a-time limit per plugin.
-- `h7.history.search(query, {limit}?, fn(hits, ctx))` searches the
-  indexed items. All whitespace-separated terms must match, the last
-  as a prefix. An empty query finds nothing. The query can be up to
-  512 bytes and `limit` is an integer from 1 to 200 (default 50).
-  The callback gets a list of `{chat_id, cwd, entry_id, at_ms, role,
-  snippet, score}` or `{error}`. Lower BM25 scores come first and
-  square brackets mark matches in each snippet.
-- `h7.history.purge(fn(result, ctx))` deletes the shared index for all
-  plugins. Claude's chat files stay intact. The callback gets
-  `{ok = true}` or `{error}`.
 - `h7.require(name)` returns another plugin's module (what its file
   returns), loading it first: `local motion = h7.require("motion")`.
   Inside a plugin folder, `h7.require("sparkle/palette")` loads

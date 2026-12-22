@@ -9,6 +9,8 @@
 #![cfg_attr(not(test), allow(dead_code))]
 
 pub mod api;
+pub mod chat;
+pub mod history;
 pub mod log;
 pub mod sessions;
 pub mod settings;

@@ -615,6 +615,32 @@ fn step(
     Ok(Err(failure))
 }
 
+/// A future a host settles later, on the VM's thread: work done off the
+/// VM (a History read) hands its result back through
+/// [`Promise::resolve`] or [`Promise::fail`]. The waiting tasks run at the
+/// next [`TasksService::pump`]. Settling a cancelled one does nothing.
+pub struct Promise(Fut);
+
+/// A pending future for Lua, and the promise that settles it.
+pub fn promise(lua: &Lua) -> mlua::Result<(Value, Promise)> {
+    let fut = Fut::default();
+    let value = Value::UserData(lua.create_userdata(FutureHandle(Rc::clone(&fut)))?);
+    Ok((value, Promise(fut)))
+}
+
+impl Promise {
+    pub fn resolve(&self, lua: &Lua, value: Value) {
+        resolve(&mut book(lua).borrow_mut(), &self.0, value, Value::Nil);
+    }
+
+    /// Fails it with the error value `{code, message}`.
+    pub fn fail(&self, lua: &Lua, code: &str, message: &str) -> mlua::Result<()> {
+        let error = error_value(lua, code, message, None)?;
+        resolve(&mut book(lua).borrow_mut(), &self.0, Value::Nil, error);
+        Ok(())
+    }
+}
+
 /// A task ended: its future gets the result, and a spawned one frees its
 /// place.
 fn finish(book: &Rc<RefCell<Book>>, task: &Task, value: Value, error: Value) {
@@ -820,6 +846,34 @@ mod tests {
         clock.advance(1_000);
         host.pump(&lua).unwrap();
         assert_eq!(out::<u32>(&lua, "out.n"), 2);
+    }
+
+    #[test]
+    fn a_promise_settles_its_future_and_wakes_its_waiters_at_the_next_pump() {
+        let (lua, host, _) = vm();
+        let (ok, ok_promise) = promise(&lua).unwrap();
+        let (bad, bad_promise) = promise(&lua).unwrap();
+        let (gone, gone_promise) = promise(&lua).unwrap();
+        lua.globals().set("ok", ok).unwrap();
+        lua.globals().set("bad", bad).unwrap();
+        lua.globals().set("gone", gone).unwrap();
+        run(
+            &lua,
+            "Tasks:Spawn(function() out.v = ok:Await() end)
+             bad:Then(function(_, e) out.code = e.code end)
+             gone:Cancel()",
+        );
+        host.pump(&lua).unwrap();
+        assert_eq!(out::<String>(&lua, "ok:State()"), "pending");
+        ok_promise.resolve(&lua, Value::Integer(7));
+        bad_promise.fail(&lua, "h7/not_found", "no chat x").unwrap();
+        gone_promise.resolve(&lua, Value::Integer(1));
+        assert!(out::<Option<i64>>(&lua, "out.v").is_none());
+        host.pump(&lua).unwrap();
+        assert_eq!(out::<i64>(&lua, "out.v"), 7);
+        assert_eq!(out::<String>(&lua, "out.code"), "h7/not_found");
+        assert_eq!(out::<String>(&lua, "bad:State()"), "failed");
+        assert_eq!(out::<String>(&lua, "gone:State()"), "cancelled");
     }
 
     #[test]

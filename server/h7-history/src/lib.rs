@@ -7,7 +7,6 @@
 mod chats;
 mod commands;
 mod scan;
-mod search_types;
 mod transcript;
 mod usage;
 
@@ -16,7 +15,6 @@ use std::path::Path;
 pub use chats::{ChatSummary, chat_ids, find_chat, list_chats, list_folder_chats, one_line};
 pub use commands::{Kind, SlashCommand, Source, find_commands, with_cli_commands};
 pub use scan::{ScanBatch, ScanItem, scan};
-pub use search_types::{IndexProgress, SearchHit};
 pub use transcript::{Entry, last_context, load_timed_transcript, load_transcript, rfc3339_ms};
 pub use usage::{UsageRow, usage};
 
