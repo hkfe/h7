@@ -23,7 +23,9 @@ version not published yet is added:
 - a community or verified build is signed with the CI key;
 - an official build takes its offline counter-signature from
   ``--signatures`` (``plugins/signatures.toml``). Until it has one it is held,
-  listed in ``pending.json`` for ``countersign``;
+  listed in ``pending.json`` for ``countersign``. With ``--stable-keys``
+  (the latest stable H7's ``keys.toml``) it is also held while that H7 does
+  not trust its key for the official tier, as after a key rotation;
 - a build whose ``[services]`` the latest stable H7 (``--stable-apis``, the
   ``apis/`` of its tag) cannot satisfy is held as "waits for H7 x.y", where
   x.y is ``--next-version`` when its ``apis/`` (``--next-apis``) satisfies
@@ -233,17 +235,22 @@ def parse_keys(text: str) -> dict[str, Key]:
     except tomllib.TOMLDecodeError as e:
         raise SignError(f"keys.toml: {e}") from None
     keys: dict[str, Key] = {}
-    for raw in data.get("key", []):
+    raws = data.get("key", [])
+    if not isinstance(raws, list) or not all(isinstance(raw, dict) for raw in raws):
+        raise SignError("keys.toml: key is not a list of [[key]] tables")
+    for raw in raws:
+        if not isinstance(raw.get("id"), str):
+            raise SignError("keys.toml: a [[key]] has no id")
         try:
             public = bytes.fromhex(raw["public"])
-        except (KeyError, ValueError):
+        except (KeyError, ValueError, TypeError):
             raise SignError(f"keys.toml: key {raw.get('id')} has no hex public key") from None
         if len(public) != 32:
             raise SignError(f"keys.toml: key {raw.get('id')} is not 32 bytes")
-        tiers = tuple(raw.get("tiers", []))
-        if any(t not in TIERS for t in tiers):
+        tiers = raw.get("tiers", [])
+        if not isinstance(tiers, list) or any(t not in TIERS for t in tiers):
             raise SignError(f"keys.toml: key {raw.get('id')} names an unknown tier")
-        keys[raw["id"]] = Key(raw["id"], public, tiers, bool(raw.get("index")), bool(raw.get("revoked")))
+        keys[raw["id"]] = Key(raw["id"], public, tuple(tiers), bool(raw.get("index")), bool(raw.get("revoked")))
     return keys
 
 
@@ -275,7 +282,7 @@ def signed(keys: dict[str, Key], key_id: str, message: bytes, signature_hex: str
     key = usable(keys, key_id)
     try:
         signature = bytes.fromhex(signature_hex)
-    except ValueError:
+    except (ValueError, TypeError):
         return False
     return key is not None and verify(key.public, message, signature)
 
@@ -355,7 +362,10 @@ class Offer:
         services: dict[str, str] = {}
         if apis is not None and apis.is_dir():
             for path in sorted(apis.glob("*/service.toml")):
-                data = tomllib.loads(path.read_text(encoding="utf-8"))
+                try:
+                    data = tomllib.loads(path.read_text(encoding="utf-8"))
+                except tomllib.TOMLDecodeError as e:
+                    raise SignError(f"{path.parent.name}/service.toml: {e}") from None
                 key = str(data.get("key", path.parent.name)).lower()
                 if "version" in data:
                     services[key] = str(data["version"])
@@ -539,16 +549,26 @@ def _tier(entry: dict) -> str:
     return "verified" if entry.get("verified") is True else "community"
 
 
+COUNTER_FIELDS = ("name", "version", "sha256", "key", "signature")
+
+
 def _counter_signatures(path: Path | None) -> dict[tuple[str, str, str], dict]:
     if path is None or not path.is_file():
         return {}
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
-        return {(b["name"], b["version"], b["sha256"].lower()): b for b in data.get("build", [])}
     except tomllib.TOMLDecodeError as e:
         raise SignError(f"{path.name}: {e}") from None
-    except (KeyError, TypeError, AttributeError) as e:
-        raise SignError(f"{path.name}: a [[build]] is malformed ({e})") from None
+    builds = data.get("build", [])
+    if not isinstance(builds, list):
+        raise SignError(f"{path.name}: build is not a list of [[build]] tables")
+    out = {}
+    for b in builds:
+        bad = [f for f in COUNTER_FIELDS if not isinstance(b, dict) or not isinstance(b.get(f), str)]
+        if bad:
+            raise SignError(f"{path.name}: a [[build]] is malformed (no {', '.join(bad)})")
+        out[(b["name"], b["version"], b["sha256"].lower())] = b
+    return out
 
 
 def _signer(keys: dict[str, Key], key_id: str, seed: bytes) -> Key:
@@ -695,6 +715,13 @@ def publish(
             key = usable(keys, found["key"])
             if key is None or tier not in key.tiers or not signed(keys, found["key"], message, found["signature"]):
                 raise SignError(f"{what}: its counter-signature does not verify")
+            stable_key = usable(stable_keys, found["key"]) if stable_keys is not None else key
+            if stable_key is None or stable_key.public != key.public or tier not in stable_key.tiers:
+                # A new release key reaches installed H7s only with a release.
+                waits = f"an H7 that trusts key {found['key']}"
+                held[name] = {"version": version, "waits_for": waits}
+                report["held"].append(f"{what}: waits for {waits}")
+                continue
             key_used, signature = found["key"], found["signature"]
         else:
             if tier not in ci.tiers:

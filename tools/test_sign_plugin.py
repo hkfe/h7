@@ -15,12 +15,14 @@ import gzip
 import hashlib
 import io
 import json
+import os
 import shutil
 import sys
 import tarfile
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
@@ -417,6 +419,28 @@ class PublishTest(unittest.TestCase):
         out, report = r.publish()
         self.assertEqual(report["published"], ["notes 1.0.0"])
 
+    def test_a_counter_signature_needs_a_key_the_stable_h7_trusts(self):
+        # A rotated release key on staging but in no released H7 yet.
+        r = Registry(self)
+        sha = add_packed(r.packed, "hello", "1.0.0")
+        out, _ = r.publish()
+        r.countersign(out / "pending.json", r.packed / "hello" / "builds")
+        waits = {"version": "1.0.0", "waits_for": "an H7 that trusts key release-test"}
+        for stable in (
+            keys_toml(release=bytes([9]) * 32),
+            keys_toml().replace('tiers = ["official"]', 'tiers = ["community"]'),
+            keys_toml().replace('id = "release-test"', 'id = "release-old"'),
+        ):
+            r.stable_keys = sp.parse_keys(stable)
+            out2, report = r.publish(previous=out)
+            self.assertNotIn("hello", index_of(out2)["plugins"])
+            self.assertEqual(index_of(out2)["held"]["hello"], waits)
+            self.assertEqual(report["held"], ["hello 1.0.0: waits for an H7 that trusts key release-test"])
+            self.assertEqual(json.loads((out2 / "pending.json").read_text(encoding="utf-8")), [])
+        r.stable_keys = sp.parse_keys(keys_toml())
+        out2, report = r.publish(previous=out)
+        self.assertEqual(index_of(out2)["plugins"]["hello"]["versions"]["1.0.0"]["sha256"], sha)
+
     def test_a_plugin_missing_from_registry_toml_is_refused(self):
         r = Registry(self)
         add_packed(r.packed, "stray", "1.0.0")
@@ -590,6 +614,49 @@ class MalformedTest(unittest.TestCase):
         r.signatures.write_text('[[build]]\nname = "hello"\n', encoding="utf-8")
         with self.assertRaisesRegex(sp.SignError, "a \\[\\[build\\]\\] is malformed"):
             r.publish()
+
+
+    def test_a_counter_signature_record_missing_a_field_is_refused(self):
+        r = Registry(self)
+        sha = add_packed(r.packed, "hello", "1.0.0")
+        head = f'[[build]]\nname = "hello"\nversion = "1.0.0"\nsha256 = "{sha}"\n'
+        for body, missing in (("", "key, signature"), ('key = "release-test"\n', "signature"),
+                              ('key = "release-test"\nsignature = 7\n', "signature")):
+            r.signatures.write_text(head + body, encoding="utf-8")
+            with self.assertRaisesRegex(sp.SignError, f"a \\[\\[build\\]\\] is malformed \\(no {missing}\\)"):
+                r.publish()
+        r.signatures.write_text("build = 1\n", encoding="utf-8")
+        with self.assertRaisesRegex(sp.SignError, "build is not a list"):
+            r.publish()
+
+    def test_a_malformed_keys_toml_is_a_sign_error(self):
+        for text, message in (
+            ('[[key]]\npublic = "00"\n', "a \\[\\[key\\]\\] has no id"),
+            ('[[key]]\nid = "x"\npublic = 5\n', "key x has no hex public key"),
+            ('[[key]]\nid = "x"\npublic = "' + "00" * 32 + '"\ntiers = "official"\n', "unknown tier"),
+            ("key = 1\n", "not a list"),
+        ):
+            with self.assertRaisesRegex(sp.SignError, message):
+                sp.parse_keys(text)
+        keys = sp.parse_keys(keys_toml())
+        self.assertFalse(sp.signed(keys, "ci-test", b"m", 7))
+
+    def test_a_malformed_service_toml_is_a_clean_failure(self):
+        r = Registry(self)
+        add_packed(r.packed, "notes", "1.0.0")
+        (r.stable / "ui" / "service.toml").write_text("version = \n", encoding="utf-8")
+        with self.assertRaisesRegex(sp.SignError, "ui/service.toml"):
+            sp.Offer.read("0.5.0", r.stable)
+        err = io.StringIO()
+        with mock.patch.dict(os.environ, {"SIGN_PLUGIN_TEST_SEED": CI_SEED.hex()}):
+            code = sp.main(
+                ["publish", "--packed", str(r.packed), "--registry", str(r.registry), "--keys", str(r.keys_path),
+                 "--key-id", "ci-test", "--key-env", "SIGN_PLUGIN_TEST_SEED", "--out", str(r.dir / "cli"),
+                 "--stable-version", "0.5.0", "--stable-apis", str(r.stable)],
+                stdout=io.StringIO(), stderr=err,
+            )
+        self.assertEqual(code, 1)
+        self.assertIn("ui/service.toml", err.getvalue())
 
 
 class CliTest(unittest.TestCase):
