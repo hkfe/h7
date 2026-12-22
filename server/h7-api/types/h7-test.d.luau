@@ -3116,6 +3116,33 @@ export type NetMock = {
 export type GitMock = {
 	--- Set the status Git:Watch/Status return for folder (nil: not a repo).
 	SetStatus: (self: GitMock, folder: string, status: GitStatus?) -> (),
+	--- Set the worktrees of the repository at repo: Git:Worktrees for any
+	--- folder in one of them gives this list, and the write calls change it
+	--- (AddWorktree adds a clean one; RemoveWorktree refuses a Dirty one
+	--- with h7/git_dirty; PruneWorktrees drops the Prunable ones).
+	SetWorktrees: (self: GitMock, repo: string, trees: { Worktree }) -> (),
+	--- The next call of a write method ("AddWorktree", "RemoveWorktree",
+	--- "PruneWorktrees", "DeleteBranch", "Fetch") fails with err.
+	Fail: (self: GitMock, method: string, err: H7Error) -> (),
+	--- The write calls, in order: "add <folder> <branch> <path> [from]",
+	--- "remove <folder> <path>", "prune <folder>", "delete <folder>
+	--- <branch> [force]", "fetch <folder> [remote]".
+	Calls: { string },
+}
+
+--- @since 2.0
+export type ChatMock = {
+	--- Each Chat:Fork: the thread forked, the new one, its name, AtEntry
+	--- and how many entries it got.
+	Forks: { { From: string, To: string, Name: string, AtEntry: string?, Entries: number } },
+}
+
+--- @since 2.0
+export type AgentsMock = {
+	--- Each Agents:Start spec, in order. A started thread is a FakeSession.
+	Started: { StartSpec },
+	--- Every Start fails with err from now on; nil starts threads again.
+	Fail: (self: AgentsMock, err: H7Error?) -> (),
 }
 
 declare extern type H7TestHarness with
@@ -3129,6 +3156,10 @@ declare extern type H7TestHarness with
 	Net: NetMock
 	--- @since 2.0
 	Git: GitMock
+	--- @since 2.0
+	Chat: ChatMock
+	--- @since 2.0
+	Agents: AgentsMock
 	--- Log lines and problems the plugin wrote.
 	--- @since 2.0
 	Logs: { string }
@@ -3198,6 +3229,10 @@ declare extern type H7TestHarness with
 	--- A dependency with no Provide acts as one that is not installed.
 	--- @since 2.0
 	function Provide(self, plugin: string, api: {}): ()
+	--- What this plugin gave Plugins:Export, as a consumer gets it: its
+	--- functions return Futures, its live values stay live.
+	--- @since 2.0
+	function Exported(self): any
 end
 
 declare H7Test: {

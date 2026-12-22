@@ -259,8 +259,18 @@ function BLOCK.Table(ctx, node, _width): { string }
 	for _, row in ctx.use(node.props.Rows) or {} do
 		row = ctx.use(row)
 		local cells = {}
-		for _, cell in ctx.use(row.Cells) or row do
-			table.insert(cells, tostring(ctx.use(cell)))
+		local columns = ctx.use(node.props.Columns)
+		local values = ctx.use(row.Cells) or row
+		if columns then
+			-- In column order; a missing cell is empty.
+			for _, column in columns do
+				local cell = values[column.Key]
+				table.insert(cells, if cell == nil then "" else tostring(ctx.use(cell)))
+			end
+		else
+			for _, cell in values do
+				table.insert(cells, tostring(ctx.use(cell)))
+			end
 		end
 		table.insert(out, table.concat(cells, "  "))
 	end
