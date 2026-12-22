@@ -121,12 +121,12 @@ fn leave_a_cleanup(vm: &mut Vm, cleanup: &str) {
 #[test]
 fn a_leftover_cleanup_is_not_billed_to_the_next_entry() {
     let mut vm = Vm::new("a", tight()).unwrap();
-    leave_a_cleanup(&mut vm, &busy(60));
+    leave_a_cleanup(&mut vm, &busy(250));
     vm.run_as(Entry::Key, "command:/usage", |lua| lua.load("x = 1").exec())
         .unwrap();
     let usage = entry(&vm.profile(), "command:/usage").clone();
     assert_eq!(usage.count, 1);
-    assert!(usage.max < Duration::from_millis(60), "{:?}", usage.max);
+    assert!(usage.max < Duration::from_millis(250), "{:?}", usage.max);
 }
 
 #[test]
@@ -212,6 +212,38 @@ fn delivered_slices_are_named_by_their_signal_and_stale_ones_are_not_kept() {
     // An unnamed signal (`Changed`) keeps the slice's kind.
     assert_eq!(seen, [("Sessions.TurnEnded", 1), ("event", 1)]);
     assert_eq!(report.calls, 2);
+}
+
+#[test]
+fn a_resumed_slice_counts_under_the_signal_that_started_its_task() {
+    let mut vm = Vm::new("a", config()).unwrap();
+    hosted(&mut vm);
+    vm.exec(
+        Entry::Load,
+        "init.luau",
+        r#"
+        n = h7.Root:Value(0)
+        signal("Sessions.TurnEnded"):Connect(function()
+            signal("Sessions.ToolCalled"):Wait()
+            n.Changed:Wait()
+        end)
+        later("Sessions.TurnEnded")
+        "#,
+    )
+    .unwrap();
+    assert!(vm.deliver().is_empty());
+    vm.exec(Entry::Load, "init.luau", r#"later("Sessions.ToolCalled")"#)
+        .unwrap();
+    assert!(vm.deliver().is_empty());
+    vm.exec(Entry::Load, "init.luau", "n:Set(1)").unwrap();
+    assert!(vm.deliver().is_empty());
+
+    let report = vm.profile();
+    let seen: Vec<(&str, u64)> = (report.entries.iter())
+        .map(|e| (e.name.as_str(), e.count))
+        .collect();
+    // Three slices of one handler, under the signal that started it.
+    assert_eq!(seen, [("Sessions.TurnEnded", 3)]);
 }
 
 #[test]

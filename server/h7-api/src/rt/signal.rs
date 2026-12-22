@@ -100,13 +100,20 @@ impl SignalState {
     }
 }
 
-/// What a firing queued, with the name of the signal that fired.
+/// What a firing queued.
 enum Delivery {
-    /// A handler's first slice, unless it was disconnected since.
+    /// A handler's first slice, unless it was disconnected since, with
+    /// the name of the signal that fired.
     Start(Rc<ConnState>, Function, Vec<Value>, Option<Rc<str>>),
-    /// A parked task, its park number and the firing's arguments.
-    Resume(Thread, u64, Vec<Value>, Option<Rc<str>>),
+    /// A parked task, its park number and the firing's arguments. Its
+    /// name is the one its first slice ran under, kept in
+    /// [`Scheduler::parked`].
+    Resume(Thread, u64, Vec<Value>),
 }
+
+/// A parked task's park number, and the name its first slice ran under
+/// (the signal that started it), which names its later slices too.
+type Park = (u64, Option<Rc<str>>);
 
 /// What [`step`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,9 +159,9 @@ pub(crate) struct Scheduler {
     named: RefCell<HashMap<String, Signal>>,
     /// The task whose slice runs now.
     current: RefCell<Option<Thread>>,
-    /// Parked tasks, by thread, with the number of their park. Only a
-    /// task in here is resumed, and only for that park.
-    parked: RefCell<HashMap<*const c_void, u64>>,
+    /// Parked tasks, by thread, with the number of their park and their
+    /// name. Only a task in here is resumed, and only for that park.
+    parked: RefCell<HashMap<*const c_void, Park>>,
     next_park: Cell<u64>,
     /// Set by `step` just before it resumes a parked task; `unpark`
     /// takes it.
@@ -181,7 +188,7 @@ impl Scheduler {
         let ptr = task.to_pointer();
         {
             let mut parked = self.parked.borrow_mut();
-            if parked.get(&ptr) != Some(&park) {
+            if parked.get(&ptr).map(|p| p.0) != Some(park) {
                 return;
             }
             parked.remove(&ptr);
@@ -349,12 +356,7 @@ impl Signal {
         }
         conns.retain(|conn| conn.live());
         for (task, park) in self.state.waiters.borrow_mut().drain(..) {
-            queue.push_back(Delivery::Resume(
-                task,
-                park,
-                args.clone(),
-                self.state.name.clone(),
-            ));
+            queue.push_back(Delivery::Resume(task, park, args.clone()));
         }
         Ok(())
     }
@@ -486,13 +488,20 @@ pub(crate) fn next_entry(lua: &Lua) -> Entry {
     .map_or(Entry::Event, |hook| hook.entry)
 }
 
-/// The name of the signal whose firing queued the next slice, for the
-/// profile; `None` for an unnamed signal or an empty queue.
+/// The name the next slice is profiled under: the signal whose firing
+/// started its task, so every slice of a handler counts under one name;
+/// `None` for an unnamed signal, a task [`start`] began, or an empty
+/// queue.
 pub(crate) fn next_name(lua: &Lua) -> Option<Rc<str>> {
     let scheduler = scheduler(lua).ok()?;
     let queue = scheduler.queue.borrow();
     match queue.front()? {
-        Delivery::Start(.., name) | Delivery::Resume(.., name) => name.clone(),
+        Delivery::Start(.., name) => name.clone(),
+        Delivery::Resume(task, park, _) => {
+            let parked = scheduler.parked.borrow();
+            let (number, name) = parked.get(&task.to_pointer())?;
+            if number == park { name.clone() } else { None }
+        }
     }
 }
 
@@ -504,32 +513,32 @@ pub(crate) fn step(lua: &Lua) -> mlua::Result<Slice> {
     let Some(delivery) = scheduler.queue.borrow_mut().pop_front() else {
         return Ok(Slice::Empty);
     };
-    let (task, resuming, args) = match delivery {
-        Delivery::Start(conn, function, args, _) => {
+    let (task, resuming, args, name) = match delivery {
+        Delivery::Start(conn, function, args, name) => {
             if !conn.connected.get() {
                 return Ok(Slice::Skipped);
             }
-            (lua.create_thread(function)?, false, args)
+            (lua.create_thread(function)?, false, args, name)
         }
-        Delivery::Resume(task, park, args, _) => {
+        Delivery::Resume(task, park, args) => {
             // Skip it unless it is still parked for this firing: the
             // plugin may have resumed or closed it since. A closed task
             // leaves its park here too.
             let ptr = task.to_pointer();
-            {
+            let name = {
                 let mut parked = scheduler.parked.borrow_mut();
-                if parked.get(&ptr) != Some(&park) {
+                if parked.get(&ptr).map(|p| p.0) != Some(park) {
                     return Ok(Slice::Skipped);
                 }
-                parked.remove(&ptr);
-            }
+                parked.remove(&ptr).and_then(|(_, name)| name)
+            };
             if task.status() != ThreadStatus::Resumable {
                 return Ok(Slice::Skipped);
             }
-            (task, true, args)
+            (task, true, args, name)
         }
     };
-    slice(&scheduler, task, resuming, args)?;
+    slice(&scheduler, task, resuming, args, name)?;
     Ok(Slice::Ran)
 }
 
@@ -557,15 +566,16 @@ pub(crate) fn start(
         entry,
     };
     scheduler.on_error.raw_set(&task, hook)?;
-    slice(&scheduler, task, false, args.into_vec())
+    slice(&scheduler, task, false, args.into_vec(), None)
 }
 
-/// Runs one slice of `task`, then parks it if it waited.
+/// Runs one slice of `task`, then parks it under `name` if it waited.
 fn slice(
     scheduler: &Scheduler,
     task: Thread,
     resuming: bool,
     args: Vec<Value>,
+    name: Option<Rc<str>>,
 ) -> mlua::Result<()> {
     let outer = scheduler.current.replace(Some(task.clone()));
     scheduler.resuming.set(resuming);
@@ -575,7 +585,7 @@ fn slice(
     let mut dropped = false;
     let out = out.and_then(|out| {
         if task.status() == ThreadStatus::Resumable {
-            match park(scheduler, &task, &out) {
+            match park(scheduler, &task, &out, name) {
                 Parked::Yes => {}
                 Parked::Dropped => dropped = true,
                 Parked::Bad => {
@@ -613,9 +623,9 @@ enum Parked {
     Bad,
 }
 
-/// Parks `task` if it yielded `out`, its own unused [`Ticket`], and only
-/// that.
-fn park(scheduler: &Scheduler, task: &Thread, out: &MultiValue) -> Parked {
+/// Parks `task` under `name` if it yielded `out`, its own unused
+/// [`Ticket`], and only that.
+fn park(scheduler: &Scheduler, task: &Thread, out: &MultiValue, name: Option<Rc<str>>) -> Parked {
     let (1, Some(Value::UserData(ticket))) = (out.len(), out.front()) else {
         return Parked::Bad;
     };
@@ -630,11 +640,11 @@ fn park(scheduler: &Scheduler, task: &Thread, out: &MultiValue) -> Parked {
     };
     let park = scheduler.next_park.get() + 1;
     scheduler.next_park.set(park);
-    (scheduler.parked.borrow_mut()).insert(task.to_pointer(), park);
+    (scheduler.parked.borrow_mut()).insert(task.to_pointer(), (park, name));
     let parked = scheduler.parked.borrow();
     let mut waiters = signal.waiters.borrow_mut();
     // Drop the tasks that are no longer parked here.
-    waiters.retain(|(t, p)| parked.get(&t.to_pointer()) == Some(p));
+    waiters.retain(|(t, p)| parked.get(&t.to_pointer()).map(|q| q.0) == Some(*p));
     waiters.push((task.clone(), park));
     Parked::Yes
 }

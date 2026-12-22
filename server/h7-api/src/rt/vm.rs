@@ -426,7 +426,8 @@ impl Vm {
     /// that failed, in order; it stops early if the VM dies.
     ///
     /// The profile keeps each slice that ran under the name of the
-    /// signal that fired it (`Sessions.TurnEnded`), or under its kind
+    /// signal whose firing started its task (`Sessions.TurnEnded`), even
+    /// when a later slice resumes from another signal, or under its kind
     /// for an unnamed signal. A stale delivery that is dropped unrun is
     /// not kept.
     pub fn deliver(&mut self) -> Vec<Fault> {
