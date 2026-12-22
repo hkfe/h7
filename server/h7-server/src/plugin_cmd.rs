@@ -459,8 +459,10 @@ fn name_of(dir: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// Each file under `dir` (not in hidden folders) and its change time and
-/// size: what changes when one is saved, added or removed.
+/// Each `.luau` file and `plugin.toml` under `dir` (not hidden, not in
+/// hidden folders) and its change time and size: what the server reloads
+/// for when one is saved, added or removed. Editor swap and backup files
+/// and other files are skipped, and do not count toward the cap.
 fn stamps(dir: &Path) -> BTreeMap<PathBuf, (Option<SystemTime>, u64)> {
     let mut found = BTreeMap::new();
     let mut todo = vec![(dir.to_path_buf(), 0)];
@@ -478,12 +480,19 @@ fn stamps(dir: &Path) -> BTreeMap<PathBuf, (Option<SystemTime>, u64)> {
                 if !hidden && depth < WATCH_DEPTH {
                     todo.push((path, depth + 1));
                 }
-            } else {
+            } else if !hidden && watched(&path) {
                 found.insert(path, (meta.modified().ok(), meta.len()));
             }
         }
     }
     found
+}
+
+/// Whether a change to `path` reloads the plugin: a `.luau` file or the
+/// `plugin.toml`.
+fn watched(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e == "luau")
+        || path.file_name().is_some_and(|n| n == "plugin.toml")
 }
 
 fn usage(text: &str) -> ExitCode {

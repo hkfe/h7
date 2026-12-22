@@ -147,6 +147,15 @@ fn saving_adding_or_removing_a_file_changes_the_stamps() {
     fs::create_dir_all(hello.join(".git")).unwrap();
     fs::write(hello.join(".git").join("index"), "x").unwrap();
     assert_eq!(stamps(&hello), first, "hidden folders are not watched");
+    fs::write(hello.join(".init.luau.swp"), "x").unwrap();
+    fs::write(hello.join("#init.luau#"), "x").unwrap();
+    fs::write(hello.join("init.luau~"), "x").unwrap();
+    fs::write(hello.join("notes.md"), "x").unwrap();
+    assert_eq!(
+        stamps(&hello),
+        first,
+        "only .luau files and plugin.toml are watched"
+    );
     fs::create_dir_all(hello.join("ui")).unwrap();
     fs::write(hello.join("ui").join("card.luau"), "").unwrap();
     let added = stamps(&hello);
