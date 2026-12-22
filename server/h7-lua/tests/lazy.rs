@@ -416,7 +416,7 @@ fn a_folder_key_drops_the_home_keys_it_overlaps() {
         &home,
         "homed",
         "",
-        "h7.key(\"ctrl+b\", \"threads\", function() end)\nh7.key(\"ctrl+g\", \"go\", function() end)\nh7.key(\"ctrl+n\", \"next\", function() end)",
+        "h7.key(\"ctrl+b\", \"threads\", function() end)\nh7.key(\"ctrl+g\", \"go\", function() end)\nh7.key(\"ctrl+e\", \"next\", function() end)",
     );
     plugin(
         &folder.join(".h7").join("scripts"),
@@ -444,8 +444,8 @@ fn a_folder_key_drops_the_home_keys_it_overlaps() {
     held.sort();
     let want = [
         ("ctrl+b x", "local.run"),
+        ("ctrl+e", "homed.next"),
         ("ctrl+g", "local.git"),
-        ("ctrl+n", "homed.next"),
     ];
     let want: Vec<(String, String)> = (want.iter())
         .map(|(k, a)| (k.to_string(), a.to_string()))

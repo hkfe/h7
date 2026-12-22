@@ -2061,6 +2061,12 @@ impl Host {
             folder: None,
             builtin: Some(BUILTIN),
             disabled,
+            // H7's default plugins as it ships them hold keys in the official tier.
+            official: Some(Rc::new({
+                let core = Arc::clone(core);
+                let defaults = self.defaults.clone();
+                move |name: &str| defaults.intact(core.h7_home(), name)
+            })),
             core: Some(Arc::clone(core)),
             bundled: Vec::new(),
             manifests: Vec::new(),
@@ -2126,6 +2132,43 @@ impl Host {
             consent: Some(self.consent.clone()),
             store: Some(self.store.clone()),
             log: Some(Arc::new(|line: String| log::write(line))),
+        }
+    }
+
+    /// Sends the theme, motion, words and keys again to every thread.
+    fn resend_lasting(&mut self, hub: &Hub) {
+        for session_id in hub.all_session_ids() {
+            if hub.session(&session_id).is_none() {
+                continue;
+            }
+            let ui = self.lasting();
+            hub.deliver(
+                None,
+                Shown {
+                    session_id: Some(session_id),
+                    ui,
+                    ..Shown::default()
+                },
+            );
+        }
+    }
+
+    /// Tells the scripts, in each thread, that `config.toml [keys]`
+    /// changed (`keys_changed`).
+    fn keys_changed(&self, hub: &Hub) {
+        for session_id in hub.all_session_ids() {
+            let Some(session) = hub.session(&session_id) else {
+                continue;
+            };
+            let cwd = session.status().cwd;
+            let event = serde_json::json!({
+                "kind": "keys_changed", "session_id": session_id, "at_ms": now_ms(),
+            });
+            let _ = self.jobs.send(Job::About {
+                cwd: Some(cwd),
+                session: Some((session_id, session)),
+                event,
+            });
         }
     }
 
@@ -2242,6 +2285,20 @@ impl Host {
                 h7_lua::SettingsPoll::Reloaded => {}
                 h7_lua::SettingsPoll::Raised => {
                     self.flush();
+                    drop(whole);
+                    self.fan_out();
+                    self.forget_dropped();
+                    self.listen();
+                    return;
+                }
+                h7_lua::SettingsPoll::Rebound => {
+                    self.flush();
+                    // `[keys]` changed: open windows get the keys now read,
+                    // so what they send is what runs.
+                    self.resend_lasting(&hub);
+                    // And the scripts hear it in each thread, so a key hint
+                    // they draw (the status line's) is redrawn.
+                    self.keys_changed(&hub);
                     drop(whole);
                     self.fan_out();
                     self.forget_dropped();

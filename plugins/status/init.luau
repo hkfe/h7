@@ -8,6 +8,15 @@
 
 local motion = h7.require("motion")
 
+-- The key that runs `action` (`agents.threads`) now, for a hint: where
+-- config.toml [keys] moved it, else `default`. Nil when it is unbound.
+local function key_of(action, default)
+  if not h7.keys_for then
+    return default
+  end
+  return h7.keys_for(action)[1]
+end
+
 -- "claude-opus-5-5[1m]" -> "opus 5.5", "claude-3-5-haiku-20241022" -> "haiku 3.5".
 local function short(model: string?): string
   if not model or model == "" then
@@ -110,7 +119,10 @@ local function agents_part(agents, chat: string)
       table.insert(spans, s(if i == 1 then " " else " · ", if i == 1 then "t1" else "t4"))
       append(spans, part)
     end
-    append(spans, { s("  ", "t1"), s("ctrl+b", "t3") })
+    local threads = key_of("agents.threads", "ctrl+b")
+    if threads then
+      append(spans, { s("  ", "t1"), s(threads, "t3") })
+    end
     return spans
   end
   if next(batch.ids) == nil then
@@ -208,12 +220,13 @@ local function show(ctx)
         done += 1
       end
     end
-    table.insert(parts, {
-      s(done .. "/" .. #todos, "t1"),
-      s(" tasks", "t2"),
-      s("  ", "t1"),
-      s("ctrl+t", "t3"),
-    })
+    local part = { s(done .. "/" .. #todos, "t1"), s(" tasks", "t2") }
+    local plan = key_of("agents.plan", "ctrl+t")
+    if plan then
+      table.insert(part, s("  ", "t1"))
+      table.insert(part, s(plan, "t3"))
+    end
+    table.insert(parts, part)
   end
   local goal = goal_part(status.session_id or "")
   if goal then
@@ -239,7 +252,8 @@ local function show(ctx)
   end
 end
 
-for _, kind in { "started", "status", "turn_ended", "todos", "agent" } do
+-- keys_changed: config.toml [keys] moved a key the hints show.
+for _, kind in { "started", "status", "turn_ended", "todos", "agent", "keys_changed" } do
   h7.on(kind, function(_, ctx)
     show(ctx)
   end)
