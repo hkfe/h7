@@ -1,8 +1,9 @@
 //! A plugin starts a thread on another coding agent
 //! (`session:new_thread`) in the same folder, and lists the agents
 //! (`h7.backends()`). The thread it starts from is left as it was.
-//! The bundled `/backend` plugin (`plugin-registry/backend`) does that
-//! for the user, end to end.
+//! The bundled `/backend` plugin (`plugin-registry/backend`), end to end:
+//! `/backend <id>` changes the thread's agent in place, and with `--new`
+//! it starts such a thread.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -257,8 +258,8 @@ async fn claude_thread(client: &mut Client, dir: &Path) -> Value {
     id
 }
 
-/// The bundled `/backend` plugin: `/backend codex` opens a Codex thread in
-/// the same folder and shows it, the Claude thread stays listed, and both
+/// The bundled `/backend` plugin: `/backend codex --new` opens a Codex thread
+/// in the same folder and shows it, the Claude thread stays listed, and both
 /// are still there after a restart.
 #[tokio::test]
 async fn slash_backend_switches_the_window_to_a_new_thread_on_that_backend() {
@@ -275,7 +276,8 @@ async fn slash_backend_switches_the_window_to_a_new_thread_on_that_backend() {
         .to_string();
     let codex = backend_name(&mut client, "codex").await;
 
-    let (text, level, opened) = run_seen(&mut client, &source, &dir, "backend", "codex").await;
+    let (text, level, opened) =
+        run_seen(&mut client, &source, &dir, "backend", "codex --new").await;
     assert_ne!(level, "warn", "{text}");
     let id = opened.unwrap_or_else(|| panic!("no open_session before {text:?}"));
     assert_ne!(id, source_id);
@@ -345,7 +347,8 @@ async fn slash_backend_switches_the_window_to_a_new_thread_on_that_backend() {
     assert!(has_text(&reopened["transcript"], "Codex echo: on codex"));
 }
 
-/// `/backend claude` on a Claude thread says so and starts nothing.
+/// `/backend claude` on a Claude thread, with `--new` or without, says so
+/// and starts nothing.
 #[tokio::test]
 async fn slash_backend_to_the_same_backend_does_nothing() {
     let server = Server::start();
@@ -355,10 +358,12 @@ async fn slash_backend_to_the_same_backend_does_nothing() {
     let source = claude_thread(&mut client, &dir).await;
     let before = sessions(&mut client).await;
 
-    let (text, level, opened) = run_seen(&mut client, &source, &dir, "backend", "claude").await;
-    assert_eq!(opened, None, "{text}");
-    assert_ne!(level, "warn", "{text}");
-    assert!(text.contains("already"), "{text}");
+    for args in ["claude --new", "claude"] {
+        let (text, level, opened) = run_seen(&mut client, &source, &dir, "backend", args).await;
+        assert_eq!(opened, None, "{text}");
+        assert_ne!(level, "warn", "{text}");
+        assert!(text.contains("already"), "{text}");
+    }
     let after = sessions(&mut client).await;
     assert_eq!(after.len(), before.len(), "{after:?}");
     assert_eq!(
@@ -367,7 +372,8 @@ async fn slash_backend_to_the_same_backend_does_nothing() {
     );
 }
 
-/// `/backend codex` with Codex turned off warns and starts nothing.
+/// `/backend codex` with Codex turned off, with `--new` or without, warns and
+/// starts nothing.
 #[tokio::test]
 async fn slash_backend_to_a_disabled_backend_warns_and_starts_nothing() {
     let server = Server::start();
@@ -377,10 +383,319 @@ async fn slash_backend_to_a_disabled_backend_warns_and_starts_nothing() {
     let source = claude_thread(&mut client, &dir).await;
     let before = sessions(&mut client).await;
 
-    let (text, level, opened) = run_seen(&mut client, &source, &dir, "backend", "codex").await;
-    assert_eq!(opened, None, "{text}");
-    assert_eq!(level, "warn", "{text}");
-    assert!(text.contains("off"), "{text}");
+    for args in ["codex --new", "codex"] {
+        let (text, level, opened) = run_seen(&mut client, &source, &dir, "backend", args).await;
+        assert_eq!(opened, None, "{text}");
+        assert_eq!(level, "warn", "{text}");
+        assert!(text.contains("off"), "{text}");
+    }
     assert_eq!(sessions(&mut client).await.len(), before.len());
     assert!(!dir.join("fake-codex.log").exists());
+}
+
+/// Adds an enabled ACP agent named Stub, whose program does not exist.
+fn configure_stub(server: &Server) {
+    let path = server.home.join("config.toml");
+    let mut text = fs::read_to_string(&path).unwrap();
+    text.push_str(
+        "[backends.stub]\nkind = 'acp'\nname = 'Stub'\ncommand = ['stub-agent']\nenabled = true\n",
+    );
+    fs::write(path, text).unwrap();
+}
+
+/// The backend thread `id` runs on, as a plugin sees it (needs [`SWITCHER`]).
+async fn runs_on(client: &mut Client, id: &Value, dir: &Path) -> String {
+    let agents = run(client, id, dir, "agents", "").await;
+    agents.split(':').next().unwrap().to_string()
+}
+
+fn add_switcher(server: &Server) {
+    let scripts = server.home.join("scripts");
+    fs::create_dir_all(&scripts).unwrap();
+    fs::write(scripts.join("switcher.luau"), SWITCHER).unwrap();
+}
+
+/// Runs `/backend args` once the plugin is loaded.
+async fn backend(client: &mut Client, id: &Value, dir: &Path, args: &str) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let run = json!({"type":"command.run","cwd":dir,"name":"backend","args":args,"session_id":id});
+    while client.request(run.clone()).await.unwrap()["handled"] != true {
+        assert!(Instant::now() < deadline, "/backend was not loaded");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// The list `/backend args` opens.
+async fn pick(client: &mut Client, id: &Value, dir: &Path, args: &str) -> Value {
+    backend(client, id, dir, args).await;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let message = client.next_within(left).await.expect("a list in time");
+        if message["type"] == "ui" && message["piece"]["kind"] == "pick" {
+            return message;
+        }
+    }
+}
+
+/// Chooses the option of `list` labelled `label`.
+async fn choose(client: &mut Client, list: &Value, label: &str) {
+    let options = list["piece"]["options"].as_array().unwrap();
+    let index = (options.iter()).position(|o| o["label"] == label).unwrap();
+    client
+        .request(json!({"type":"ui.reply","ui_id":list["ui_id"],"value":index}))
+        .await
+        .unwrap();
+}
+
+fn description(list: &Value, label: &str) -> String {
+    let options = list["piece"]["options"].as_array().unwrap();
+    let option = (options.iter()).find(|o| o["label"] == label).unwrap();
+    option["description"].as_str().unwrap_or("").to_string()
+}
+
+/// Waits for the thread's own notice that starts with `start`. The plugin
+/// must not have said or opened anything before it.
+async fn told_once(client: &mut Client, start: &str) {
+    for message in client.events_until("notice").await {
+        let piece = &message["piece"];
+        assert!(
+            piece["kind"] != "notice" && piece["name"] != "open_session",
+            "{message}"
+        );
+        if message["event"]["kind"] == "notice" {
+            let text = message["event"]["text"].as_str().unwrap();
+            assert!(text.starts_with(start), "{text}");
+        }
+    }
+}
+
+/// `/backend codex` changes the agent under the thread: the same thread and
+/// history, no other one, and Codex gets the conversation. H7's notice in
+/// the thread is all that is said about it. `/backend claude` goes back.
+#[tokio::test]
+async fn slash_backend_changes_the_agent_in_place_and_back() {
+    let server = Server::start();
+    configure_codex(&server, true);
+    add_switcher(&server);
+    let dir = server.trusted_folder("app", "text.jsonl");
+    let mut client = server.client().await;
+    let id = claude_thread(&mut client, &dir).await;
+    let before = sessions(&mut client).await;
+    let codex = backend_name(&mut client, "codex").await;
+    let claude = backend_name(&mut client, "claude").await;
+
+    backend(&mut client, &id, &dir, "codex").await;
+    told_once(&mut client, &format!("This thread is on {codex} now.")).await;
+    assert_eq!(runs_on(&mut client, &id, &dir).await, "codex");
+    let after = sessions(&mut client).await;
+    assert_eq!(after.len(), before.len(), "{after:?}");
+    let (old, new) = (
+        listed(&before, id.as_str().unwrap()),
+        listed(&after, id.as_str().unwrap()),
+    );
+    assert_eq!(new["title"], old["title"]);
+    assert_eq!(new["attached_clients"], 1);
+
+    client
+        .request(json!({"type":"session.send","session_id":id,"text":"on codex"}))
+        .await
+        .unwrap();
+    // The message waited for the swap to be over: /backend said nothing then
+    // either.
+    for message in client.events_until("turn_ended").await {
+        assert_ne!(message["piece"]["kind"], "notice", "{message}");
+    }
+    let sent = fs::read_to_string(dir.join("fake-codex.log")).unwrap();
+    assert!(sent.contains("<h7-handoff>") && sent.contains("hello"));
+    // What another window that comes to the thread is shown.
+    let mut other = server.client().await;
+    let shown = other
+        .request(json!({"type":"session.open","session_id":id,"cwd":dir}))
+        .await
+        .unwrap();
+    drop(other);
+    let transcript = shown["transcript"].as_array().unwrap();
+    let said: Vec<&Value> = (transcript.iter())
+        .filter(|e| e["kind"] == "user")
+        .map(|e| &e["text"])
+        .collect();
+    assert_eq!(said, ["hello", "on codex"]);
+
+    backend(&mut client, &id, &dir, "claude").await;
+    told_once(&mut client, &format!("This thread is on {claude} now.")).await;
+    assert_eq!(runs_on(&mut client, &id, &dir).await, "claude");
+    assert_eq!(sessions(&mut client).await.len(), before.len());
+}
+
+/// `--new` may come first, and a flag there is none of is not taken for an
+/// agent or left out silently.
+#[tokio::test]
+async fn slash_backend_takes_new_in_either_order_and_names_an_unknown_flag() {
+    let server = Server::start();
+    configure_codex(&server, true);
+    let dir = server.trusted_folder("app", "text.jsonl");
+    let mut client = server.client().await;
+    let id = claude_thread(&mut client, &dir).await;
+    let before = sessions(&mut client).await.len();
+
+    for args in ["codex --fresh", "--fresh codex", "codex --new -x"] {
+        let (text, level, opened) = run_seen(&mut client, &id, &dir, "backend", args).await;
+        assert_eq!((level.as_str(), opened), ("warn", None), "{text}");
+        assert!(
+            text.contains("unknown flag") && text.contains("--new"),
+            "{text}"
+        );
+    }
+    assert_eq!(sessions(&mut client).await.len(), before);
+
+    let (text, _, opened) = run_seen(&mut client, &id, &dir, "backend", "--new codex").await;
+    assert_ne!(opened.expect(&text), id.as_str().unwrap());
+    assert_eq!(sessions(&mut client).await.len(), before + 1);
+}
+
+/// What cannot be done in place is refused in words, and changes nothing:
+/// another agent than Claude and Codex (which points to `--new`), and a
+/// thread that works.
+#[tokio::test]
+async fn slash_backend_says_why_it_cannot_change_the_agent() {
+    let server = Server::start();
+    configure_codex(&server, true);
+    configure_stub(&server);
+    add_switcher(&server);
+    let dir = server.trusted_folder("app", "text.jsonl");
+    let mut client = server.client().await;
+    let id = claude_thread(&mut client, &dir).await;
+    let before = sessions(&mut client).await.len();
+
+    let (text, level, opened) = run_seen(&mut client, &id, &dir, "backend", "stub").await;
+    assert_eq!((level.as_str(), opened), ("warn", None), "{text}");
+    assert!(text.contains("/backend stub --new"), "{text}");
+
+    // Another thread, whose Claude stops in the middle of its first turn.
+    let busy = server.trusted_folder("busy", "text.jsonl");
+    let pause = json!({"pause_after_lines":2}).to_string();
+    fs::write(busy.join("fake-claude.chaos.json"), pause).unwrap();
+    let working = client
+        .request(json!({"type":"session.open","cwd":busy}))
+        .await
+        .unwrap()["session"]["session_id"]
+        .clone();
+    client
+        .request(json!({"type":"session.send","session_id":working,"text":"hello"}))
+        .await
+        .unwrap();
+    let (text, level, opened) = run_seen(&mut client, &working, &busy, "backend", "codex").await;
+    assert_eq!((level.as_str(), opened), ("warn", None), "{text}");
+    assert!(text.contains("a turn is running"), "{text}");
+    assert_eq!(runs_on(&mut client, &working, &busy).await, "claude");
+    fs::write(busy.join("fake-claude.go"), "").unwrap();
+    client.events_until("turn_ended").await;
+
+    assert_eq!(runs_on(&mut client, &id, &dir).await, "claude");
+    assert_eq!(sessions(&mut client).await.len(), before + 1);
+}
+
+/// A thread on another agent than Claude and Codex cannot change it: the
+/// command points to `--new`, and the list offers new threads only.
+#[tokio::test]
+async fn slash_backend_on_a_thread_of_another_agent_points_to_new() {
+    let server = Server::start();
+    configure_codex(&server, true);
+    configure_stub(&server);
+    let path = server.home.join("config.toml");
+    let config = fs::read_to_string(&path).unwrap();
+    fs::write(&path, format!("default_backend = 'stub'\n{config}")).unwrap();
+    let dir = server.trusted_folder("app", "text.jsonl");
+    let mut client = server.client().await;
+    let id = client
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap()["session"]["session_id"]
+        .clone();
+
+    let (text, level, opened) = run_seen(&mut client, &id, &dir, "backend", "codex").await;
+    assert_eq!((level.as_str(), opened), ("warn", None), "{text}");
+    assert!(
+        text.contains("a thread on Stub") && text.contains("/backend codex --new"),
+        "{text}"
+    );
+    let list = pick(&mut client, &id, &dir, "").await;
+    let codex = backend_name(&mut client, "codex").await;
+    assert!(description(&list, &codex).contains("new, empty thread"));
+}
+
+/// The list says what each choice does, and does that: Codex takes over the
+/// thread, an ACP agent opens a new one. `/backend --new` offers new ones
+/// only.
+#[tokio::test]
+async fn the_backend_list_does_what_it_says() {
+    let server = Server::start();
+    configure_codex(&server, true);
+    configure_stub(&server);
+    add_switcher(&server);
+    let dir = server.trusted_folder("app", "text.jsonl");
+    let mut client = server.client().await;
+    let id = claude_thread(&mut client, &dir).await;
+    let before = sessions(&mut client).await.len();
+    let codex = backend_name(&mut client, "codex").await;
+
+    let list = pick(&mut client, &id, &dir, "--new").await;
+    assert!(description(&list, &codex).contains("new, empty thread"));
+    let list = pick(&mut client, &id, &dir, "").await;
+    assert!(description(&list, &codex).contains("takes over this thread"));
+    assert!(description(&list, "Stub").contains("new, empty thread"));
+
+    choose(&mut client, &list, &codex).await;
+    told_once(&mut client, &format!("This thread is on {codex} now.")).await;
+    assert_eq!(runs_on(&mut client, &id, &dir).await, "codex");
+    assert_eq!(sessions(&mut client).await.len(), before);
+
+    let list = pick(&mut client, &id, &dir, "").await;
+    choose(&mut client, &list, "Stub").await;
+    loop {
+        let message = client.next().await.expect("a notice");
+        if message["piece"]["kind"] == "notice" {
+            let text = message["piece"]["text"].as_str().unwrap();
+            assert!(text.starts_with("now on Stub"), "{text}");
+            break;
+        }
+    }
+    assert_eq!(sessions(&mut client).await.len(), before + 1);
+    assert_eq!(runs_on(&mut client, &id, &dir).await, "codex");
+}
+
+/// On an H7 without `session:swap` the command says so and points to
+/// `--new`, and the list offers new threads.
+#[tokio::test]
+async fn slash_backend_on_an_older_h7_points_to_new() {
+    let mut server = Server::start();
+    configure_codex(&server, true);
+    let script = server.home.join("scripts/backend/init.luau");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !script.exists() {
+        assert!(Instant::now() < deadline, "/backend was not installed");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // The plugin asks for a feature this H7 does not have either.
+    let text = fs::read_to_string(&script).unwrap();
+    let older = text.replace("\"session.swap\"", "\"not.there\"");
+    assert_ne!(older, text);
+    fs::write(&script, older).unwrap();
+    server.restart();
+    let dir = server.trusted_folder("app", "text.jsonl");
+    let mut client = server.client().await;
+    let id = claude_thread(&mut client, &dir).await;
+    let codex = backend_name(&mut client, "codex").await;
+
+    let (text, level, opened) = run_seen(&mut client, &id, &dir, "backend", "codex").await;
+    assert_eq!((level.as_str(), opened), ("warn", None), "{text}");
+    assert!(
+        text.contains("update it") && text.contains("/backend codex --new"),
+        "{text}"
+    );
+    let list = pick(&mut client, &id, &dir, "").await;
+    assert!(description(&list, &codex).contains("new, empty thread"));
+    let (text, _, opened) = run_seen(&mut client, &id, &dir, "backend", "codex --new").await;
+    assert!(opened.is_some(), "{text}");
 }
