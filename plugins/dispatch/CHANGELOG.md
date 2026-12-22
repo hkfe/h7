@@ -8,7 +8,8 @@
   scrubber is gone.
 - Worktrees are added and removed through the Git service, from the
   fetched base, beside the clone (`<repo>.worktrees/dispatch/<n>`) instead
-  of under the H7 home.
+  of under the H7 home. It works from a chat in a linked worktree too, and
+  when the agent cannot start, its worktree and branch go again.
 - `/dispatch status` is a table; Enter on a running dispatch opens its
   thread. Dispatches are kept across restarts (the last 20).
 - Outside a clone of the repository it now says so and files nothing: Git

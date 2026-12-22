@@ -9,6 +9,7 @@ local Git = h7:GetService("Git")
 local Sessions = h7:GetService("Sessions")
 local Workspace = h7:GetService("Workspace")
 local Tasks = h7:GetService("Tasks")
+local Agent = require("./agent")
 local Prompt = require("./prompt")
 local Shared = require("./shared")
 
@@ -23,27 +24,39 @@ local function same_path(path: string): string
 	return (string.gsub(p, "/+$", ""))
 end
 
---- The clones dispatch worktrees come from: the clone setting, and the
---- main repository of every folder your threads run in that is a clone of
---- the repo.
-function M.clones(repo: string): { string }
-	local out: { string } = {}
-	local seen: { [string]: boolean } = {}
-	local function add(path: string)
-		local key = same_path(path)
-		if not seen[key] then
-			seen[key] = true
-			table.insert(out, path)
+--- The clones dispatch worktrees come from, one per main repository: the
+--- clone setting, and every folder your threads run in that is in a clone
+--- of the repo. Each is given to Git by that folder (in $workspace), not by
+--- its main repository, which is outside it for a chat in a linked worktree.
+--- An agent's own worktree is used only when no other folder is: cleanup
+--- may remove it.
+function M.clones(repo: string): { Agent.Clone }
+	local out: { Agent.Clone } = {}
+	local seen: { [string]: Agent.Clone } = {}
+	local function agents_own(folder: string, main: string): boolean
+		local prefix = same_path(main) .. ".worktrees/dispatch/"
+		return string.sub(same_path(folder), 1, #prefix) == prefix
+	end
+	local function add(folder: string, main: string)
+		local key = same_path(main)
+		local had = seen[key]
+		if not had then
+			local clone = { folder = folder, main = main }
+			seen[key] = clone
+			table.insert(out, clone)
+		elseif agents_own(had.folder, main) and not agents_own(folder, main) then
+			had.folder = folder
 		end
 	end
 	local configured = Shared.maybe("clone")
 	if configured then
-		add(configured)
+		local status = Git:Status(configured):Await()
+		add(configured, if status then status.MainRoot or status.Root else configured)
 	end
 	for _, folder in Workspace.Folders:Get() do
 		local status = Git:Status(folder.Path):Await()
 		if status and Prompt.same_repo(status.Remote, repo) then
-			add(status.MainRoot or status.Root)
+			add(folder.Path, status.MainRoot or status.Root)
 		end
 	end
 	return out
@@ -66,7 +79,7 @@ end
 
 -- Checks one dispatch worktree and removes it, and its branch, when it
 -- may go; adds what it did to `result`.
-local function clean_one(repo: string, clone: string, tree: Worktree, n: number, result: Result)
+local function clean_one(repo: string, folder: string, tree: Worktree, n: number, result: Result)
 	local branch = Prompt.branch(n)
 	local function keep(why: string)
 		table.insert(result.kept, { n = n, why = why })
@@ -108,13 +121,13 @@ local function clean_one(repo: string, clone: string, tree: Worktree, n: number,
 	elseif count > 0 then
 		return keep(count .. (if count == 1 then " commit" else " commits") .. " not in its pull request")
 	end
-	local _, err = Git:RemoveWorktree(clone, tree.Path):Await()
+	local _, err = Git:RemoveWorktree(folder, tree.Path):Await()
 	if err then
 		return keep("git worktree remove failed: " .. Shared.because(err))
 	end
 	table.insert(result.removed, n)
-	Git:DeleteBranch(clone, branch, true):Await()
-	Git:PruneWorktrees(clone):Await()
+	Git:DeleteBranch(folder, branch, true):Await()
+	Git:PruneWorktrees(folder):Await()
 end
 
 -- One cleanup at a time: callers that come while it runs wait for its result.
@@ -125,12 +138,12 @@ local function work(): Result
 	local repo = Shared.repo()
 	local seen: { [number]: boolean } = {}
 	for _, clone in M.clones(repo) do
-		local trees = Git:Worktrees(clone):Await()
+		local trees = Git:Worktrees(clone.folder):Await()
 		for _, tree in trees or {} do
 			local n = tonumber(string.match(tree.Branch or "", "^dispatch/(%d+)$"))
 			if n and not seen[n] and not tree.Main then
 				seen[n] = true
-				clean_one(repo, clone, tree, n, result)
+				clean_one(repo, clone.folder, tree, n, result)
 			end
 		end
 	end

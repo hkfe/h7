@@ -59,6 +59,23 @@ describe("/dispatch", function()
 		expect(record.session):toBe(h.Agents.Threads[1].Id)
 	end)
 
+	-- parity: P-DISPATCH-01
+	it("works from a chat in a linked worktree, through the chat's folder", function()
+		-- Git reaches only $workspace: the main repository is outside it
+		-- here, so Git is given the chat's folder, and the worktree still
+		-- goes beside the main repository.
+		local world = World.new(true, World.LINKED)
+		local h, w = world.h, world.w
+		w:Command("/dispatch the login button is dead")
+		w:Press("enter")
+		expect(h.Git.Calls):toEqual({
+			"fetch " .. World.LINKED .. " origin",
+			"add " .. World.LINKED .. " dispatch/12 " .. World.WORKTREE .. " origin/staging",
+		})
+		expect(h.Agents.Started[1].Cwd):toBe(World.WORKTREE)
+		expect(w.Toasts):toEqual({ "Dispatched #12" })
+	end)
+
 	-- parity: P-DISPATCH-02
 	it("files nothing on Esc and puts the command back in the input", function()
 		local world = World.new()
@@ -166,6 +183,35 @@ describe("/dispatch", function()
 		expect(comment.Input):toContain("so no fix is being worked on from this dispatch")
 		expect(h:Store("dispatches")["12"].state):toBe("failed")
 		expect(#h.Agents.Started):toBe(0)
+	end)
+
+	it("removes the worktree and branch again when the agent does not start", function()
+		local world = World.new()
+		local h, w = world.h, world.w
+		h.Agents:Fail({ code = "h7/agents_denied", message = "no thread there" })
+		w:Command("/dispatch it broke")
+		w:Press("enter")
+		expect(w.Toasts[1]):toBe("Dispatch #12 failed: the agent: no thread there")
+		expect(h.Git.Calls):toEqual({
+			"fetch C:/src/h7 origin",
+			"add C:/src/h7 dispatch/12 " .. World.WORKTREE .. " origin/staging",
+			"remove C:/src/h7 " .. World.WORKTREE,
+			"delete C:/src/h7 dispatch/12 force",
+		})
+		expect(World.call(h, "gh issue comment 12")):toBeTruthy()
+		expect(h:Store("dispatches")["12"].state):toBe("failed")
+	end)
+
+	it("says what stays when the worktree cannot go after a failed start", function()
+		local world = World.new()
+		local h, w = world.h, world.w
+		h.Agents:Fail({ code = "h7/agents_denied", message = "no thread there" })
+		h.Git:Fail("RemoveWorktree", { code = "h7/git_dirty", message = "it has changes" })
+		w:Command("/dispatch it broke")
+		w:Press("enter")
+		expect(w.Toasts[1]):toBe(
+			"Dispatch #12 failed: the agent: no thread there; its worktree " .. World.WORKTREE .. " stays: it has changes"
+		)
 	end)
 
 	it("keeps one dispatch per chat while it is filed", function()

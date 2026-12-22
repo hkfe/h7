@@ -879,10 +879,13 @@ class LayoutTest(unittest.TestCase):
                        for line in block("agents/Agents.d.luau", "export type StartSpec = {")
                        if line.strip().startswith("---"))
         for words in ("Must be in $workspace", "compared as Fs compares paths", "h7/agents_denied",
-                      "~/.ssh or the Startup folder"):
+                      "~/.ssh or the Startup folder",
+                      # A worktree beside a repository in $workspace, as /dispatch makes.
+                      "or be a linked worktree (as Git:Worktrees lists it) of a repository in $workspace",
+                      "in a worktree root, as for Git:AddWorktree"):
             self.assertIn(words, cwd)
         start = " ".join(line.removeprefix("--- ") for line in tags("agents/Agents.d.luau", "declare extern type Agents with")["Start"])
-        self.assertIn("Fails with h7/agents_denied when spec.Cwd is outside $workspace.", start)
+        self.assertIn("Fails with h7/agents_denied when spec.Cwd is neither in $workspace nor a worktree StartSpec.Cwd allows.", start)
         new_chat = " ".join(line.removeprefix("--- ") for line in tags("windows/Windows.d.luau", "declare extern type Window with")["NewChat"])
         for words in ("A cwd outside $workspace", "is never used as given", "H7 asks the user in that window to confirm the folder",
                       "does nothing if they say no"):

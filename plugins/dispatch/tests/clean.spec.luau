@@ -77,6 +77,24 @@ describe("cleanup", function()
 		expect(#h.Git.Calls):toBe(0)
 	end)
 
+	-- parity: P-DISPATCH-04
+	it("cleans up from a chat in a linked worktree, through the chat's folder", function()
+		local world = World.new(false, World.LINKED)
+		local h = world.h
+		finished(world)
+		h.Git:SetWorktrees(World.CLONE, {
+			{ Path = World.CLONE, Branch = "fix/resume", Head = "abc", Main = true, Locked = false, Prunable = false },
+			{ Path = World.LINKED, Branch = "docs", Head = "abc", Main = false, Locked = false, Prunable = false },
+			tree(12),
+		})
+		h:Start()
+		expect(h.Git.Calls):toEqual({
+			"remove " .. World.LINKED .. " C:/src/h7.worktrees/dispatch/12",
+			"delete " .. World.LINKED .. " dispatch/12 force",
+			"prune " .. World.LINKED,
+		})
+	end)
+
 	it("runs when the plugin loads", function()
 		local world = World.new(false)
 		local h = world.h

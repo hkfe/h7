@@ -649,8 +649,66 @@ local function worktreesOf(h, folder: string)
 	return nil
 end
 
+--- a is b or below it, as keys.
+local function under(a: string, b: string): boolean
+	local ka, kb = keyOf(a), keyOf(b)
+	return ka == kb or string.sub(ka, 1, #kb + 1) == kb .. "/"
+end
+
+--- path is in $workspace: a live thread's folder (neither dormant nor
+--- ended) or below it.
+local function inWorkspace(h, path: string): boolean
+	for _, s in h._sessions do
+		local st = s.State:Get()
+		if st ~= "ended" and st ~= "dormant" and under(path, s.Cwd) then
+			return true
+		end
+	end
+	return false
+end
+
+--- path is in a worktree root of the repository with trees, as
+--- Git:AddWorktree checks it: $workspace, or <MainRoot>.worktrees/. ($data
+--- and the plugin's dir setting are not modelled.)
+local function inWorktreeRoot(h, trees, path: string): boolean
+	if inWorkspace(h, path) then
+		return true
+	end
+	for _, t in trees do
+		if t.Main then
+			local root = keyOf(t.Path) .. ".worktrees"
+			return string.sub(keyOf(path), 1, #root + 1) == root .. "/"
+		end
+	end
+	return false
+end
+
+--- The rule of StartSpec.Cwd: in $workspace, or a linked worktree of a
+--- repository in $workspace that is in one of its worktree roots.
+local function mayStartIn(h, cwd: string): boolean
+	if inWorkspace(h, cwd) then
+		return true
+	end
+	for _, repo in h._worktrees do
+		local listed, reached = false, false
+		for _, t in repo.trees do
+			if not t.Main and keyOf(t.Path) == keyOf(cwd) then
+				listed = true
+			end
+			if inWorkspace(h, t.Path) then
+				reached = true
+			end
+		end
+		if listed and reached and inWorktreeRoot(h, repo.trees, cwd) then
+			return true
+		end
+	end
+	return false
+end
+
 --- A Git write: recorded in h.Git.Calls, then failed as h.Git:Fail asked,
---- else applied to the folder's worktree list by fn.
+--- else applied to the folder's worktree list by fn. A folder outside
+--- $workspace fails with h7/git_denied, as in Git.d.luau.
 local function gitWrite(h, method: string, call: string, fn, folder: string)
 	local sched = h._sched
 	table.insert(h.Git.Calls, call)
@@ -658,6 +716,9 @@ local function gitWrite(h, method: string, call: string, fn, folder: string)
 	if err then
 		h.Git._fails[method] = nil
 		return failed(sched, err.code, err.message)
+	end
+	if not inWorkspace(h, folder) then
+		return failed(sched, "h7/git_denied", folder .. " is outside $workspace")
 	end
 	local trees = worktreesOf(h, folder)
 	if not trees then
@@ -1457,6 +1518,9 @@ local function newInstance(h)
 				return future(statusFor(h, folder))
 			end,
 			Worktrees = function(_self, folder)
+				if not inWorkspace(h, folder) then
+					return failed(sched, "h7/git_denied", tostring(folder) .. " is outside $workspace")
+				end
 				local trees = worktreesOf(h, folder)
 				if not trees then
 					return failed(sched, "h7/git_failed", tostring(folder) .. " is not in a git repository")
@@ -1465,6 +1529,9 @@ local function newInstance(h)
 			end,
 			AddWorktree = function(_self, folder, branch, path, from)
 				return gitWrite(h, "AddWorktree", "add " .. folder .. " " .. branch .. " " .. path .. (if from then " " .. from else ""), function(trees)
+					if not inWorktreeRoot(h, trees, path) then
+						return nil, h7error("h7/git_denied", path .. " is not in a worktree root")
+					end
 					for _, t in trees do
 						if keyOf(t.Path) == keyOf(path) then
 							return nil, h7error("h7/git_failed", path .. " already exists")
@@ -1490,6 +1557,9 @@ local function newInstance(h)
 			end,
 			RemoveWorktree = function(_self, folder, path)
 				return gitWrite(h, "RemoveWorktree", "remove " .. folder .. " " .. path, function(trees)
+					if not inWorktreeRoot(h, trees, path) then
+						return nil, h7error("h7/git_denied", path .. " is not in a worktree root")
+					end
 					for i, t in trees do
 						if keyOf(t.Path) == keyOf(path) then
 							if t.Main then
@@ -1645,12 +1715,16 @@ local function newInstance(h)
 				end)
 			end,
 			-- A new thread in spec.Cwd, named spec.Name; h.Agents.Started
-			-- keeps each spec.
+			-- keeps each spec. A Cwd StartSpec does not allow fails with
+			-- h7/agents_denied.
 			Start = function(_self, spec)
 				table.insert(h.Agents.Started, copy(spec))
 				if h.Agents._fail then
 					local err = h.Agents._fail
 					return failed(sched, err.code, err.message)
+				end
+				if not mayStartIn(h, spec.Cwd) then
+					return failed(sched, "h7/agents_denied", tostring(spec.Cwd) .. " is outside $workspace")
 				end
 				local s = h:Session({ Cwd = spec.Cwd, Name = spec.Name, Model = spec.Model, Mode = spec.Mode })
 				table.insert(h.Agents.Threads, s)

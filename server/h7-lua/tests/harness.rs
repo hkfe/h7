@@ -53,7 +53,7 @@ fn dispatch_passes() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/dispatch");
     assert!(harness::is_v2(&dir));
     let tests = harness::run(&dir, &Options::default()).unwrap();
-    assert_eq!(tests.len(), 33);
+    assert_eq!(tests.len(), 37);
     all_pass(&tests);
 }
 
@@ -1306,6 +1306,56 @@ it("gives the due time while live, then nil", function()
     h.Clock:Advance(300)
     h:Fire("Sessions.UserSent", s, { Text = "x", From = "user", Attachments = 0 })
     expect(h.Logs):toEqual({ "info: next 100 300", "info: later nil 600 nil", "info: removed nil" })
+end)
+"#,
+    );
+    all_pass(&run(dir.path()));
+}
+
+#[test]
+fn git_and_agents_reach_only_the_workspace_and_its_worktree_roots() {
+    // A chat in a linked worktree: its main repository is outside
+    // $workspace, but a worktree beside it may be made and run in.
+    let dir = plugin(
+        "agents = { version = \"^2.0\", scopes = [\"start\"], why = \"x\" }\n\
+         git = { version = \"^2.0\", scopes = [\"write\"], why = \"x\" }\nlog = \"^2.0\"",
+        r#"
+local Agents = h7:GetService("Agents")
+local Git = h7:GetService("Git")
+local Log = h7:GetService("Log")
+local function try(name, f)
+    local _, err = f:Await()
+    Log:Info(name .. " " .. (if err then err.code else "ok"))
+end
+local here = "/w/repo.worktrees/docs"
+try("fetch main", Git:Fetch("/w/repo", "origin"))
+try("list main", Git:Worktrees("/w/repo"))
+try("fetch here", Git:Fetch(here, "origin"))
+try("add away", Git:AddWorktree(here, "b", "/w/away/b"))
+try("start beside", Agents:Start({ Cwd = "/w/repo.worktrees/b", Prompt = "p", Name = "n" }))
+try("add beside", Git:AddWorktree(here, "b", "/w/repo.worktrees/b"))
+try("start away", Agents:Start({ Cwd = "/w/away", Prompt = "p", Name = "n" }))
+try("start beside", Agents:Start({ Cwd = "/w/repo.worktrees/b", Prompt = "p", Name = "n" }))
+"#,
+        r#"
+it("refuses folders outside $workspace and worktrees outside a root", function()
+    local h = H7Test.new()
+    h.Git:SetWorktrees("/w/repo", {
+        { Path = "/w/repo", Branch = "main", Head = "a", Main = true, Locked = false, Prunable = false },
+        { Path = "/w/repo.worktrees/docs", Branch = "docs", Head = "a", Main = false, Locked = false, Prunable = false },
+    })
+    h:Session({ Cwd = "/w/repo.worktrees/docs" })
+    h:Start()
+    expect(h.Logs):toEqual({
+        "info: fetch main h7/git_denied",
+        "info: list main h7/git_denied",
+        "info: fetch here ok",
+        "info: add away h7/git_denied",
+        "info: start beside h7/agents_denied",
+        "info: add beside ok",
+        "info: start away h7/agents_denied",
+        "info: start beside ok",
+    })
 end)
 "#,
     );

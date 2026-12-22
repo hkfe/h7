@@ -8,6 +8,8 @@ local M = {}
 M.HOME = "C:/Users/alice/.h7"
 M.CLONE = "C:/src/h7"
 M.WORKTREE = "C:/src/h7.worktrees/dispatch/12"
+-- A linked worktree of the clone a chat may run in, as /wt makes them.
+M.LINKED = "C:/src/h7.worktrees/docs"
 M.ISSUE = "https://github.com/hkfe/h7/issues/12"
 M.PR = "https://github.com/hkfe/h7/pull/34"
 M.MODEL = "TITLE: Crash when resuming a chat in C:\\Users\\alice\\proj\nKIND: fix\nSUMMARY: H7 crashes on resume. Mail alice@example.com."
@@ -111,14 +113,16 @@ export type World = {
 	gh: Gh,
 }
 
---- A started plugin with a chat in the clone, shown in a window.
-function M.new(start: boolean?): World
+--- A started plugin with a chat in the clone (or in cwd), shown in a window.
+function M.new(start: boolean?, cwd: string?): World
 	local h = H7Test.new()
 	h:SetAbout({ Home = M.HOME, Os = "windows", Arch = "x86_64" })
 	h.Git:SetStatus(M.CLONE, M.status(M.CLONE))
 	h.Git:SetStatus(M.WORKTREE, M.status(M.WORKTREE, { Branch = "dispatch/12", Upstream = "origin/dispatch/12", MainRoot = M.CLONE }))
+	h.Git:SetStatus(M.LINKED, M.status(M.LINKED, { Branch = "docs", MainRoot = M.CLONE }))
 	h.Git:SetWorktrees(M.CLONE, {
 		{ Path = M.CLONE, Branch = "fix/resume", Head = "abcdef1", Main = true, Locked = false, Prunable = false },
+		{ Path = M.LINKED, Branch = "docs", Head = "abcdef1", Main = false, Locked = false, Prunable = false },
 	})
 	h.Model:Reply(function(): string
 		return M.MODEL
@@ -135,7 +139,7 @@ function M.new(start: boolean?): World
 	h.Exec:Stub("git", nil, function(): RunResult
 		return M.result("0\n")
 	end)
-	local s = h:Session({ Cwd = M.CLONE, Model = "opus", Mode = "default" })
+	local s = h:Session({ Cwd = cwd or M.CLONE, Model = "opus", Mode = "default" })
 	local w = h:Window({ Session = s })
 	if start ~= false then
 		h:Start()

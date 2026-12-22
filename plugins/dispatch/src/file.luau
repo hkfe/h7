@@ -26,7 +26,7 @@ type Filing = {
 local filing: { [string]: Filing } = {}
 
 --- What Enter files in a window, and what Esc puts back.
-type Pending = { filing: Filing, issue: Agent.Issue, clone: string, again: string }
+type Pending = { filing: Filing, issue: Agent.Issue, clone: Agent.Clone, again: string }
 
 local pending: { [number]: Pending } = {}
 
@@ -185,7 +185,7 @@ question.Closed:Connect(function(win: Window)
 end)
 
 -- One line before anything goes public.
-local function confirm(inv: Invocation, f: Filing, issue: Agent.Issue, clone: string, again: string)
+local function confirm(inv: Invocation, f: Filing, issue: Agent.Issue, clone: Agent.Clone, again: string)
 	-- A newer /dispatch from this chat took over while this one was made.
 	if filing[f.key] ~= f then
 		return

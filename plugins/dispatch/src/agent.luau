@@ -88,26 +88,34 @@ end
 
 -- ---------------------------------------------------------------- the clone
 
---- The clone to make worktrees in: the clone setting, else the main
---- repository of the chat's folder when it is a clone of the repo. Git
---- reaches only your threads' folders, so H7 can no longer clone one of its
---- own under its home: the second value says what to do instead.
-function M.clone(session: Session?, repo: string): (string?, string?)
+--- Where dispatch worktrees come from. `folder` is what Git is given: a
+--- folder in $workspace (Git reaches only your threads' folders), so the
+--- chat's own folder even in a linked worktree. `main` is the main
+--- repository, beside which the worktrees go.
+export type Clone = { folder: string, main: string }
+
+--- The clone to make worktrees in: the clone setting, else the chat's
+--- folder when it is in a clone of the repo. Git reaches only your
+--- threads' folders, so H7 can no longer clone one of its own under its
+--- home: the second value says what to do instead.
+function M.clone(session: Session?, repo: string): (Clone?, string?)
 	local configured = Shared.maybe("clone")
 	if configured then
-		return configured, nil
+		local status = Git:Status(configured):Await()
+		local main = if status then status.MainRoot or status.Root else configured
+		return { folder = configured, main = main }, nil
 	end
 	local status = if session then Git:Status(session):Await() else nil
-	if status and Prompt.same_repo(status.Remote, repo) then
-		return status.MainRoot or status.Root, nil
+	if session and status and Prompt.same_repo(status.Remote, repo) then
+		return { folder = session.Cwd, main = status.MainRoot or status.Root }, nil
 	end
 	return nil, "run it in a chat inside a clone of " .. repo .. ", or set dispatch's clone setting"
 end
 
 --- Where issue n's worktree goes: beside the main repository, as /wt puts
 --- its own.
-function M.worktree(clone: string, number: number): string
-	return (string.gsub(clone, "[/\\]+$", "")) .. ".worktrees/dispatch/" .. tostring(number)
+function M.worktree(main: string, number: number): string
+	return (string.gsub(main, "[/\\]+$", "")) .. ".worktrees/dispatch/" .. tostring(number)
 end
 
 -- ---------------------------------------------------------------- start
@@ -122,16 +130,18 @@ export type Issue = {
 }
 
 --- Fetches, makes the worktree on dispatch/<n> from origin/<base> and
---- starts the agent there. Gives the agent's thread, or why not.
-function M.start(record: Shared.Record, issue: Issue, clone: string): (Session?, string?)
+--- starts the agent there. Gives the agent's thread, or why not. When the
+--- agent does not start, the worktree and branch go again: nothing would
+--- ever clean them, as no pull request comes.
+function M.start(record: Shared.Record, issue: Issue, clone: Clone): (Session?, string?)
 	local n = record.number
 	local branch = Prompt.branch(n)
-	local path = M.worktree(clone, n)
-	local fetched, err = Git:Fetch(clone, "origin"):Await()
+	local path = M.worktree(clone.main, n)
+	local fetched, err = Git:Fetch(clone.folder, "origin"):Await()
 	if not fetched then
 		return nil, "git fetch: " .. Shared.because(err)
 	end
-	local _, added = Git:AddWorktree(clone, branch, path, "origin/" .. issue.base):Await()
+	local _, added = Git:AddWorktree(clone.folder, branch, path, "origin/" .. issue.base):Await()
 	if added then
 		return nil, "git worktree add: " .. Shared.because(added)
 	end
@@ -153,7 +163,16 @@ function M.start(record: Shared.Record, issue: Issue, clone: string): (Session?,
 		Mode = Shared.setting("agent_mode"),
 	}):Await()
 	if not session then
-		return nil, "the agent: " .. Shared.because(failed)
+		local why = "the agent: " .. Shared.because(failed)
+		local _, removed = Git:RemoveWorktree(clone.folder, path):Await()
+		if removed then
+			return nil, why .. "; its worktree " .. path .. " stays: " .. Shared.because(removed)
+		end
+		local _, deleted = Git:DeleteBranch(clone.folder, branch, true):Await()
+		if deleted then
+			return nil, why .. "; its branch " .. branch .. " stays: " .. Shared.because(deleted)
+		end
+		return nil, why
 	end
 	runs[session.Id] = new_run(n, Shared.now())
 	return session, nil
