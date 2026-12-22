@@ -15,6 +15,11 @@ use serde_json::Value;
 use crate::agents::{Agent, Agents, Change, Todo};
 use crate::gate::{self, Eligible, Final, GateRequest, Offer, Policy, RuleScope, Verdicts};
 use crate::rules::Rule;
+use crate::swap::{Fence, HandoffTexts, SwapMemory, Swapped};
+
+mod swapping;
+
+use swapping::Handing;
 
 /// What a session's listeners hear: its events, and what they changed
 /// about its subagents and todos.
@@ -25,6 +30,11 @@ pub enum Update {
     /// A dormant session woke: its stored transcript ([`Session::history`])
     /// was read again.
     Woke,
+    /// The thread changed agent in place ([`Transition::swap`]).
+    Swapped(Swapped),
+    /// Whoever keeps the transcript calls [`Fence::reach`] on it once the
+    /// updates before it are in the transcript ([`Transition::fence`]).
+    Fence(Fence),
 }
 
 /// The tool Claude calls to ask the user to approve its plan.
@@ -38,6 +48,9 @@ const RELAUNCH_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
 #[derive(Debug, Clone, PartialEq)]
 pub struct Status {
     pub cwd: PathBuf,
+    /// The thread's chat: its agent's own id for it. While a change of
+    /// agent is pending ([`crate::swap`]), still the chat of the agent it
+    /// last settled on.
     pub session_id: Option<String>,
     pub model: Option<String>,
     pub mode: String,
@@ -94,6 +107,13 @@ pub struct Snapshot {
     pub version: u64,
     /// Its "don't ask again" rules.
     pub rules: Vec<Rule>,
+    /// The backend it is on, read together with the rest: what is kept of a
+    /// thread takes it from here, not from [`Session::backend_id`], which
+    /// may already be the next one.
+    pub backend: String,
+    /// What it remembers of its earlier agents: none if it never changed
+    /// agent. Some means H7's own transcript is the thread's history.
+    pub swap: Option<SwapMemory>,
 }
 
 impl Snapshot {
@@ -122,8 +142,11 @@ pub struct Session {
 struct Inner {
     /// Unique in the process: see [`Session::key`].
     key: u64,
-    /// The agent CLI the chat runs on.
-    backend: Arc<dyn Backend>,
+    /// The agent the thread is on. A leaf lock: held only to copy from it
+    /// or set it, never while taking another lock or calling the backend,
+    /// so it is safe to read with any lock held (the hub's too). Written
+    /// only by [`Transition::swap`], with `state` held.
+    current: Mutex<Current>,
     /// Held across every change of [`Phase`] that starts or stops
     /// `claude` (a message, a wake, a sleep; see [`Session::transition`]),
     /// so a relaunch that waits for the old process to exit never races
@@ -132,6 +155,13 @@ struct Inner {
     /// holding it.
     launch: Mutex<()>,
     state: Mutex<State>,
+}
+
+/// The agent a thread is on: see [`Inner::current`].
+struct Current {
+    backend: Arc<dyn Backend>,
+    /// Whether the thread ever changed agent: as [`State::swap`] is some.
+    swapped: bool,
 }
 
 static NEXT_KEY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -149,7 +179,8 @@ struct State {
     pending: HashMap<String, (String, Value)>,
     /// Messages sent while a turn ran: each is written when the turn
     /// before it ends, so one message is one turn and `busy` holds until
-    /// the last one is answered. Never filled while idle.
+    /// the last one is answered. Never filled while idle, but for a pending
+    /// change of agent: there it waits for [`Session::renew_handoff`].
     queued: VecDeque<(String, Vec<Image>)>,
     /// What "don't ask again" allowed for the rest of the session.
     rules: Vec<Rule>,
@@ -204,6 +235,11 @@ struct State {
     /// at. Until Claude gives it its own id, each launch forks again: a
     /// plain resume would continue the chat it forks.
     fork: Option<(String, Option<String>)>,
+    /// The agents it was on before, and a change of agent that is pending.
+    swap: Option<SwapMemory>,
+    /// What a pending change of agent hands over: some exactly while
+    /// `swap` has a pending one.
+    handing: Option<Handing>,
 }
 
 impl Session {
@@ -290,11 +326,16 @@ impl Session {
             store: None,
             trust: None,
             fork: None,
+            swap: None,
+            handing: None,
         };
         Session {
             inner: Arc::new(Inner {
                 key: NEXT_KEY.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-                backend,
+                current: Mutex::new(Current {
+                    backend,
+                    swapped: false,
+                }),
                 launch: Mutex::new(()),
                 state: Mutex::new(state),
             }),
@@ -314,22 +355,9 @@ impl Session {
 
     /// The session with the effort its launch uses.
     pub(crate) fn with_effort(self, effort: Option<String>) -> Session {
-        let efforts = self.efforts();
+        let efforts = efforts(self.backend().as_ref());
         self.state().status.effort = effort.filter(|e| efforts.contains(e));
         self
-    }
-
-    /// The efforts its backend takes ([`h7_backend::Catalog::all_efforts`]):
-    /// none if it cannot list them.
-    fn efforts(&self) -> Vec<String> {
-        match self.inner.backend.catalog() {
-            Ok(catalog) => catalog
-                .all_efforts()
-                .into_iter()
-                .map(String::from)
-                .collect(),
-            Err(_) => Vec::new(),
-        }
     }
 
     /// Where its chat is stored, to read it again after it slept.
@@ -364,21 +392,65 @@ impl Session {
         self.state().fork.as_ref().map(|(chat, _)| chat.clone())
     }
 
+    /// Makes the session one that changed agent before, as it was kept: what
+    /// it remembers, and the subagents and todos its transcript shows. The
+    /// texts of a pending change come with [`Session::renew_handoff`].
+    pub(crate) fn with_swap(self, mut memory: SwapMemory, agents: Agents) -> Session {
+        // No process of it runs.
+        if let Some(pending) = &mut memory.pending {
+            pending.started = None;
+        }
+        {
+            let mut state = self.state();
+            let backend = self.backend();
+            state.handing = (memory.pending.as_ref())
+                .map(|_| Handing::new(backend.as_ref(), HandoffTexts::default()));
+            state.swap = Some(memory);
+            state.agents = agents;
+            self.current().swapped = true;
+        }
+        self
+    }
+
     /// Marks a session made with no transcript as asleep.
     pub(crate) fn doze(&self) {
         self.state().life = Life::Asleep;
     }
 
-    /// The immutable driver id, available without taking the session lock.
-    pub fn backend_id(&self) -> &str {
-        self.inner.backend.id()
+    /// The agent the thread is on now, copied out of its leaf lock.
+    fn backend(&self) -> Arc<dyn Backend> {
+        Arc::clone(&self.current().backend)
+    }
+
+    fn current(&self) -> MutexGuard<'_, Current> {
+        (self.inner.current.lock()).unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// The id of the backend the thread is on now. It never takes the
+    /// session's lock, so it can be asked with the hub's lock held; what
+    /// must agree with the status comes from [`Session::snapshot`].
+    pub fn backend_id(&self) -> String {
+        self.backend().id().into()
+    }
+
+    /// Whether H7's own transcript is the thread's history: its backend
+    /// cannot read chats back, or the thread changed agent at least once.
+    /// Then the transcript is kept by H7, stays in memory while the thread
+    /// sleeps, and is never read again from the agent's files. As
+    /// [`Session::backend_id`], it never takes the session's lock.
+    pub fn owns_transcript(&self) -> bool {
+        let (backend, swapped) = {
+            let current = self.current();
+            (Arc::clone(&current.backend), current.swapped)
+        };
+        swapped || !backend.caps().history
     }
 
     /// What its backend can do: what H7 does with the session (fork it,
     /// keep it, put it to sleep, read its chat back) follows these, never
     /// the backend's id.
     pub fn caps(&self) -> h7_backend::Caps {
-        self.inner.backend.caps()
+        self.backend().caps()
     }
 
     /// Where the session is now.
@@ -389,7 +461,7 @@ impl Session {
     /// The models, modes and efforts this session's agent offers: what a
     /// picker lists (the `models` plugin's `/model`).
     pub fn catalog(&self) -> io::Result<Catalog> {
-        self.inner.backend.catalog()
+        self.backend().catalog()
     }
 
     /// Installs the plugin hooks approvals go through (see [`gate`]):
@@ -431,8 +503,10 @@ impl Session {
 
     /// Reads the chat of a sleeping session again, with the launch lock
     /// held (outside the session's lock); its listeners hear
-    /// [`Update::Woke`]. True if it was asleep.
+    /// [`Update::Woke`]. True if it was asleep. Nothing is read if H7 owns
+    /// the transcript ([`Session::owns_transcript`]): it was never let go.
     fn wake_held(&self) -> io::Result<bool> {
+        let owned = self.owns_transcript();
         let (store, id) = {
             let state = self.state();
             if state.life != Life::Asleep {
@@ -441,7 +515,7 @@ impl Session {
             (state.store.clone(), state.status.session_id.clone())
         };
         let stored = match (store, id) {
-            (Some(store), Some(id)) => match crate::load_chat(&store, &id) {
+            (Some(store), Some(id)) if !owned => match crate::load_chat(&store, &id) {
                 Ok(stored) => Some(stored),
                 // Not written yet: it goes on with no transcript.
                 Err(e) if e.kind() == io::ErrorKind::NotFound => None,
@@ -539,18 +613,26 @@ impl Session {
 
     /// The status and phase, at one moment.
     pub fn snapshot(&self) -> Snapshot {
+        // A swap sets the backend with this lock held.
         let state = self.state();
         Snapshot {
             status: state.status.clone(),
             phase: state.phase(),
             version: state.version,
             rules: state.rules.clone(),
+            backend: self.backend_id(),
+            swap: state.swap.clone(),
         }
     }
 
     /// Ends the session for good: `claude` stops (this waits for it, up to
     /// a moment before it is killed), listeners hear `Ended`, and later
     /// messages are refused. Handles kept elsewhere cannot start it again.
+    /// A relaunch or a change of agent in progress is waited for too: once
+    /// this returns, no process of the thread writes its chat any more, so
+    /// another thread may resume it.
+    ///
+    /// Never call it with a [`Transition`] of the session held.
     pub fn close(&self) {
         let claude = {
             let mut state = self.state();
@@ -573,6 +655,9 @@ impl Session {
         if let Some(claude) = claude {
             claude.stop();
         }
+        // An old process that is being replaced belongs to whoever holds
+        // the launch lock, not to the state any more.
+        drop(self.transition());
     }
 
     /// Slash commands the CLI reported when it started.
@@ -586,13 +671,15 @@ impl Session {
         self.send_with(text, &[])
     }
 
-    /// Sends a user message with images (see [`Session::send`]).
+    /// Sends a user message with images (see [`Session::send`]). While a
+    /// change of agent is pending, the conversation so far goes before it,
+    /// for the agent only.
     pub fn send_with(&self, text: &str, images: &[Image]) -> io::Result<()> {
-        let _transition = self.transition();
+        let transition = self.transition();
         let closed = || io::Error::new(io::ErrorKind::NotConnected, "the session is closed");
         // A sleeping session reads its chat again first.
         self.wake_held()?;
-        let mut state = self.state();
+        let mut state = transition.ready()?;
         if state.life == Life::Closed {
             return Err(closed());
         }
@@ -620,7 +707,7 @@ impl Session {
                 state.relaunch = false;
                 state.relaunch_told = false;
                 state.broadcast(Event::Notice {
-                    text: "Restarting Claude for the new setting…".into(),
+                    text: format!("Restarting {} for the new setting…", self.backend().name()),
                 });
                 state.status.running = false;
                 // Its last events (its exit) are not passed on.
@@ -650,10 +737,7 @@ impl Session {
         }
         // Shown as sent only once it is on its way: a message `claude`
         // could not take is not in the chat (the window gives it back).
-        state.claude_mut()?.send(text, images)?;
-        state.broadcast(Event::UserMessage { text: text.into() });
-        state.status.busy = true;
-        Ok(())
+        state.deliver(text, images)
     }
 
     /// Answers an approval. An error if it is not open (answered already,
@@ -661,12 +745,12 @@ impl Session {
     pub fn approve(&self, request_id: &str, approval: Approval) -> io::Result<()> {
         // Refused before the request is resolved, so it stays open to be
         // allowed as it was asked or denied.
-        if matches!(approval, Approval::AllowEdited(_)) && !self.inner.backend.caps().edit_input {
+        if matches!(approval, Approval::AllowEdited(_)) && !self.caps().edit_input {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 format!(
                     "{} cannot run a call with changed input",
-                    self.inner.backend.name()
+                    self.backend().name()
                 ),
             ));
         }
@@ -849,7 +933,7 @@ impl Session {
     pub fn set_mode(&self, mode: &str) -> io::Result<()> {
         let mut state = self.state();
         if state.claude.is_some()
-            && (self.inner.backend).mode_at_launch(state.launched_mode.as_deref(), mode)
+            && (self.backend()).mode_at_launch(state.launched_mode.as_deref(), mode)
         {
             state.relaunch = true;
             state.status.mode = mode.into();
@@ -874,13 +958,11 @@ impl Session {
     /// `xhigh`), or `default` for none (what the CLI picks). It applies
     /// from the next message: a running CLI restarts then, never in a turn.
     pub fn set_effort(&self, effort: &str) -> io::Result<()> {
-        let efforts = self.efforts();
+        let backend = self.backend();
+        let efforts = efforts(backend.as_ref());
         if effort != "default" && !efforts.iter().any(|e| e == effort) {
             let why = if efforts.is_empty() {
-                format!(
-                    "{} takes no effort; only default",
-                    self.inner.backend.name()
-                )
+                format!("{} takes no effort; only default", backend.name())
             } else {
                 format!(
                     "effort is default or one of {}, not {effort}",
@@ -891,6 +973,13 @@ impl Session {
         }
         let wanted = (effort != "default").then(|| effort.to_string());
         let mut state = self.state();
+        // Another agent has efforts of its own.
+        if self.backend_id() != backend.id() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the thread changed agent meanwhile: set the effort again",
+            ));
+        }
         if state.status.effort == wanted {
             return Ok(());
         }
@@ -903,10 +992,11 @@ impl Session {
     }
 
     fn start(&self, state: &mut State) -> io::Result<()> {
+        let backend = self.backend();
+        state.forget_started();
         let launch = Launch {
             cwd: state.status.cwd.clone(),
-            resume: (state.fork.as_ref().map(|(chat, _)| chat.clone()))
-                .or_else(|| state.status.session_id.clone()),
+            resume: state.resumes(),
             model: state.status.model.clone(),
             // Always once known, `default` too: without the flag Claude
             // starts in its settings' `defaultMode`, not the chat's.
@@ -920,7 +1010,7 @@ impl Session {
             project_settings: state.trust.as_ref().is_none_or(|(h7_home, claude_dir)| {
                 let cwd = &state.status.cwd;
                 crate::home::trusted(h7_home, cwd)
-                    || (self.inner.backend.id() == crate::backends::DEFAULT
+                    || (backend.id() == crate::backends::DEFAULT
                         && !crate::home::brings_claude_config(claude_dir, cwd))
             }),
             fork: state.fork.is_some(),
@@ -928,7 +1018,7 @@ impl Session {
             hooks: (state.trust.as_ref())
                 .is_some_and(|(h7_home, _)| crate::home::hooks_enabled(h7_home)),
         };
-        let (claude, events) = self.inner.backend.spawn(&launch)?;
+        let (claude, events) = backend.spawn(&launch)?;
         state.claude = Some(claude);
         state.launched_mode = launch.mode;
         // Requests of an earlier process are not answered any more.
@@ -998,7 +1088,9 @@ fn follow(inner: &Arc<Inner>, generation: u64, mut event: Event) -> bool {
     let turn_ended = matches!(event, Event::TurnEnded { .. });
     state.broadcast(event);
     state.tell(changes);
-    if turn_ended {
+    // One that left a change of agent pending: the queue waits for the new
+    // handoff ([`Session::renew_handoff`]).
+    if turn_ended && !state.swap_pending() {
         state.send_queued();
     }
     true
@@ -1139,6 +1231,19 @@ fn regated(inner: &Weak<Inner>, request_id: &str, attempt: u64, verdicts: Option
     }
 }
 
+/// The efforts `backend` takes ([`h7_backend::Catalog::all_efforts`]):
+/// none if it cannot list them.
+fn efforts(backend: &dyn Backend) -> Vec<String> {
+    match backend.catalog() {
+        Ok(catalog) => catalog
+            .all_efforts()
+            .into_iter()
+            .map(String::from)
+            .collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
 /// The question of `asked` that `question` is, if it was cut to be shown
 /// (the text cut, then `\n[N more bytes cut]`); else `question`.
 fn asked_as(asked: &[&str], question: String) -> String {
@@ -1212,16 +1317,19 @@ impl Transition<'_> {
     }
 
     /// Puts an idle session to sleep: its `claude` stops (this waits for
-    /// it, up to a moment) and its transcript is let go, but the session
-    /// stays, with its settings and rules. False, and nothing changes,
-    /// unless it is [`Phase::Idle`] with a chat and no subagent still
-    /// working (it would be cut off).
+    /// it, up to a moment) and its transcript is let go (unless H7 owns it:
+    /// [`Session::owns_transcript`]), but the session stays, with its
+    /// settings and rules. False, and nothing changes, unless it is
+    /// [`Phase::Idle`] with a chat, no message waiting to be sent and no
+    /// subagent still working (it would be cut off).
     pub fn sleep(&self) -> bool {
+        let owned = self.session.owns_transcript();
         let claude = {
             let mut state = self.session.state();
             if state.phase() != Phase::Idle
                 || state.agents.active()
                 || !state.gating.is_empty()
+                || !state.queued.is_empty()
                 || state.status.session_id.is_none()
             {
                 return false;
@@ -1230,8 +1338,10 @@ impl Transition<'_> {
             // Events of the process that goes are not passed on.
             state.generation += 1;
             state.status.running = false;
-            state.history = Vec::new();
-            state.stamps = Vec::new();
+            if !owned {
+                state.history = Vec::new();
+                state.stamps = Vec::new();
+            }
             state.version += 1;
             state.claude.take()
         };
@@ -1243,6 +1353,33 @@ impl Transition<'_> {
 
     pub fn phase(&self) -> Phase {
         self.session.phase()
+    }
+
+    /// Waits until every event the session sent so far is in the
+    /// transcript of the listener that keeps it ([`Update::Fence`]). The
+    /// session's version when the fence was sent: every event up to it is
+    /// in. An error if the listener does not get there within `timeout`.
+    /// With no listener nobody keeps a transcript: nothing is waited for.
+    ///
+    /// Call it with none of the listener's locks held.
+    pub fn fence(&self, timeout: Duration) -> io::Result<u64> {
+        let fence = Fence::default();
+        let version = {
+            let mut state = self.session.state();
+            let update = Update::Fence(fence.clone());
+            state.listeners.retain(|s| s.send(update.clone()).is_ok());
+            if state.listeners.is_empty() {
+                return Ok(state.version);
+            }
+            state.version
+        };
+        if fence.wait(timeout) {
+            return Ok(version);
+        }
+        Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "the thread's events were not all taken in",
+        ))
     }
 }
 
@@ -1452,11 +1589,11 @@ impl State {
                 {
                     self.fork = None;
                 }
-                status.session_id = Some(session_id.clone());
                 status.model = Some(model.clone());
                 status.mode = permission_mode.clone();
                 self.mode_known = true;
                 self.slash_commands = slash_commands.clone();
+                self.chat_started(session_id);
             }
             Event::ApprovalNeeded {
                 request_id,
@@ -1498,6 +1635,7 @@ impl State {
                 context_tokens,
                 context_window,
                 cost_usd,
+                is_error,
                 ..
             } => {
                 status.busy = false;
@@ -1520,6 +1658,7 @@ impl State {
                     self.regating.remove(&id);
                     self.vetoed.remove(&id);
                 }
+                self.turn_over(*is_error);
             }
             Event::Ended { .. } => {
                 status.busy = false;
@@ -1530,37 +1669,25 @@ impl State {
                 if !self.queued.is_empty() {
                     self.queued.clear();
                     self.broadcast(Event::Notice {
-                        text: "Claude stopped: the queued messages were not sent.".into(),
+                        text: "The agent stopped: the queued messages were not sent.".into(),
                     });
                 }
+                self.process_over();
             }
             _ => {}
         }
     }
 
-    /// After a turn ends, starts the next queued message's turn.
+    /// Once no turn runs, starts the next queued message's turn.
     fn send_queued(&mut self) {
         let Some((text, images)) = self.queued.pop_front() else {
             return;
         };
-        let sent = match self.claude.as_mut() {
-            Some(claude) => claude.send(&text, &images),
-            None => Err(io::Error::new(
-                io::ErrorKind::NotConnected,
-                "the agent CLI is not running",
-            )),
-        };
-        match sent {
-            Ok(()) => {
-                self.broadcast(Event::UserMessage { text: text.clone() });
-                self.status.busy = true;
-            }
-            Err(error) => {
-                self.queued.clear();
-                self.broadcast(Event::Notice {
-                    text: format!("The queued message was not sent: {error}"),
-                });
-            }
+        if let Err(error) = self.deliver(&text, &images) {
+            self.queued.clear();
+            self.broadcast(Event::Notice {
+                text: format!("The queued message was not sent: {error}"),
+            });
         }
     }
 
@@ -1619,6 +1746,65 @@ mod tests {
         assert_eq!(asked_as(&asked, cut), long);
         assert_eq!(asked_as(&asked, "Other\n[x]".into()), "Other\n[x]");
         assert_eq!(asked_as(&asked, "Unknown".into()), "Unknown");
+    }
+
+    fn on_fake() -> Session {
+        let backend = Arc::new(h7_backend::fake::FakeBackend::new("codex"));
+        Session::on(backend, PathBuf::from("."), None, None, None, Vec::new(), 0)
+    }
+
+    #[test]
+    fn a_fence_is_passed_once_the_listener_took_in_what_came_before() {
+        let session = on_fake();
+        let transition = session.transition();
+        // Nobody keeps a transcript.
+        assert!(transition.fence(Duration::ZERO).is_ok());
+        let updates = session.listen();
+        let late = transition.fence(Duration::from_millis(10)).unwrap_err();
+        assert_eq!(late.kind(), io::ErrorKind::TimedOut);
+        session.state().broadcast(Event::ThinkingStarted);
+        let version = session.snapshot().version;
+        let listening = thread::spawn(move || {
+            let mut heard = Vec::new();
+            for update in updates {
+                match update {
+                    Update::Fence(fence) => {
+                        fence.reach();
+                        if !heard.is_empty() {
+                            return heard;
+                        }
+                    }
+                    update => heard.push(update),
+                }
+            }
+            heard
+        });
+        let fenced = transition.fence(Duration::from_secs(10)).unwrap();
+        assert_eq!(fenced, version);
+        let heard = listening.join().unwrap();
+        assert_eq!(heard, [Update::Event(Event::ThinkingStarted)]);
+    }
+
+    #[test]
+    fn closing_waits_for_a_process_that_is_being_replaced() {
+        let session = on_fake();
+        let replacing = session.transition();
+        let (done, closed) = mpsc::channel();
+        let closing = {
+            let session = session.clone();
+            thread::spawn(move || {
+                session.close();
+                let _ = done.send(());
+            })
+        };
+        // It is closed at once, so whoever replaces it starts nothing new.
+        while session.phase() != Phase::Closed {
+            thread::yield_now();
+        }
+        assert!(closed.recv_timeout(Duration::from_millis(50)).is_err());
+        drop(replacing);
+        closed.recv_timeout(Duration::from_secs(10)).unwrap();
+        closing.join().unwrap();
     }
 
     // A turn H7 did not send (Claude starts one after a background task,

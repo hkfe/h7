@@ -19,6 +19,7 @@ mod debug_chrome;
 mod debug_cmd;
 mod debug_stats;
 mod events;
+mod handoff;
 mod hub;
 mod job;
 mod kept;

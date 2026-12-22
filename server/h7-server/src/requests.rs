@@ -276,16 +276,7 @@ fn chats(hub: &Hub, cwd: String, scope: Scope) -> ChatsListResult {
         Scope::Here => CoreScope::Here(cwd),
         Scope::All => CoreScope::All(cwd),
     };
-    let mut listed = hub.core.chats(scope.clone());
-    // Closed threads of backends whose chats only H7 keeps (Codex): ordered
-    // in with Claude's, this folder's first, each group newest first, the
-    // pinned ones before all.
-    let closed = hub.closed_chats(&scope);
-    if !closed.is_empty() {
-        listed.extend(closed);
-        listed.sort_by(|(a, _), (b, _)| b.here.cmp(&a.here).then(b.modified.cmp(&a.modified)));
-        listed.sort_by_key(|(_, e)| !e.pinned);
-    }
+    let listed = hub.chats(&scope);
     let chats = listed.into_iter().map(|(c, e)| chat(c, e)).collect();
     ChatsListResult { chats }
 }
@@ -330,7 +321,7 @@ fn with_session(
     run(&session).map(|()| json!({})).map_err(|e| {
         let backend = session.backend_id();
         log::write(format!("session {session_id} ({backend}): {e}"));
-        session_failure(backend, &e)
+        session_failure(&backend, &e)
     })
 }
 
@@ -433,6 +424,13 @@ fn run_command(
         None => PathBuf::from(cwd),
     };
     let args = args.trim().to_string();
+    // Tests change a thread's agent with it: never in a normal build.
+    #[cfg(feature = "testkit")]
+    if name == "testkit-swap" {
+        let (id, _) = session.ok_or_else(|| no_session("given"))?;
+        hub.swap_backend(&id, &args)?;
+        return Ok(json!(CommandRunResult { handled: true }));
+    }
     if name == PLUGIN {
         plugin_command(hub, conn, session.map(|(id, _)| id), args);
         return Ok(json!(CommandRunResult { handled: true }));
