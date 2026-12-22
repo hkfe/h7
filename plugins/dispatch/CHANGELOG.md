@@ -18,5 +18,7 @@
   git's record of it and deletes its branch.
 - Outside a clone of the repository it now says so and files nothing: Git
   reaches only your threads' folders, so H7 no longer clones the
-  repository under its home.
+  repository under its home. A `clone` setting that is not a clone of the
+  repository Git reaches is refused the same way, and cleanup leaves it
+  alone.
 - Settings are declared in `plugin.toml` (`[plugins.dispatch]`).

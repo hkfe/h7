@@ -132,6 +132,27 @@ describe("cleanup", function()
 		expect(#world.w.Toasts):toBe(0)
 	end)
 
+	it("leaves alone the worktrees of a clone setting of another repository", function()
+		local world = World.new(false)
+		local h, w = world.h, world.w
+		finished(world)
+		h.Git:SetWorktrees(World.CLONE, {
+			{ Path = World.CLONE, Branch = "fix/resume", Head = "abc", Main = true, Locked = false, Prunable = false },
+		})
+		h.Git:SetStatus("C:/src/other", World.status("C:/src/other", { Remote = "https://github.com/someone/other.git" }))
+		h.Git:SetWorktrees("C:/src/other", {
+			{ Path = "C:/src/other", Branch = "main", Head = "abc", Main = true, Locked = false, Prunable = false },
+			tree(12, { Path = "C:/src/other.worktrees/dispatch/12" }),
+		})
+		-- A thread works in the other clone, so Git reaches it.
+		h:Session({ Cwd = "C:/src/other" })
+		h:SetSetting("clone", "C:/src/other")
+		h:Start()
+		w:Command("/dispatch clean")
+		expect(w.Toasts):toEqual({ "Dispatch cleanup: no worktrees to clean" })
+		expect(#h.Git.Calls):toBe(0)
+	end)
+
 	it("says when there is nothing to clean", function()
 		local world = World.new()
 		world.w:Command("/dispatch clean")

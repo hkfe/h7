@@ -95,16 +95,28 @@ end
 --- repository, beside which the worktrees go.
 export type Clone = { folder: string, main: string }
 
+--- The clone setting's folder when Git reaches it and it is a clone of
+--- `repo`, else nil: a wrong one must not file an issue no agent can work
+--- on, nor let cleanup touch another repository's worktrees.
+function M.configured(repo: string): (Clone?, string?)
+	local configured = Shared.maybe("clone")
+	if not configured then
+		return nil, nil
+	end
+	local status = Git:Status(configured):Await()
+	if not status or not Prompt.same_repo(status.Remote, repo) then
+		return nil, "dispatch's clone setting is not a clone of " .. repo .. " in your workspace"
+	end
+	return { folder = configured, main = status.MainRoot or status.Root }, nil
+end
+
 --- The clone to make worktrees in: the clone setting, else the chat's
 --- folder when it is in a clone of the repo. Git reaches only your
 --- threads' folders, so H7 can no longer clone one of its own under its
 --- home: the second value says what to do instead.
 function M.clone(session: Session?, repo: string): (Clone?, string?)
-	local configured = Shared.maybe("clone")
-	if configured then
-		local status = Git:Status(configured):Await()
-		local main = if status then status.MainRoot or status.Root else configured
-		return { folder = configured, main = main }, nil
+	if Shared.maybe("clone") then
+		return M.configured(repo)
 	end
 	local status = if session then Git:Status(session):Await() else nil
 	if session and status and Prompt.same_repo(status.Remote, repo) then
@@ -288,8 +300,9 @@ end
 local finishing: { [number]: boolean } = {}
 
 -- Marks running dispatch `record` done with its pull request, or failed
--- (`text` is the backend's reason, if any), with one toast. `settling`: a
--- pull request that cannot be checked leaves it running.
+-- (`text` is the backend's reason, if any), with one toast. A pull
+-- request that cannot be checked leaves it running when `settling` or the
+-- backend gave no reason.
 local function finish(record: Shared.Record, text: string?, settling: boolean)
 	if record.state ~= "running" or finishing[record.number] then
 		return
@@ -310,7 +323,8 @@ local function finish(record: Shared.Record, text: string?, settling: boolean)
 		Shared.save(record)
 		Shared.toast(record.origin, "Dispatch #" .. record.number .. " done: " .. url)
 		return
-	elseif settling and not Shared.ok(found) then
+	elseif not Shared.ok(found) and (settling or not text or text == "") then
+		-- The next settle looks again: the agent may have opened one.
 		return
 	end
 	local reason = if text and text ~= ""

@@ -172,6 +172,43 @@ describe("/dispatch", function()
 		expect(#h.Model.Calls):toBe(0)
 	end)
 
+	it("makes the worktree in the clone setting's clone, from a chat elsewhere", function()
+		local world = World.new(false, "C:/src/notes")
+		local h, w = world.h, world.w
+		-- A thread runs in the clone, so Git reaches it.
+		h:Session({ Cwd = World.CLONE })
+		h:SetSetting("clone", World.CLONE)
+		h:Start()
+		w:Command("/dispatch it broke")
+		w:Press("enter")
+		expect(w.Toasts):toEqual({ "Dispatched #12" })
+		expect(h.Git.Calls[2]):toBe("add C:/src/h7 dispatch/12 " .. World.WORKTREE .. " origin/staging")
+	end)
+
+	it("files nothing when the clone setting is outside the workspace", function()
+		local world = World.new(false)
+		local h, w = world.h, world.w
+		h:SetSetting("clone", "D:/elsewhere/h7")
+		h:Start()
+		w:Command("/dispatch it broke")
+		expect(w.Toasts[1]):toContain("dispatch's clone setting is not a clone of hkfe/h7")
+		expect(#h.Model.Calls):toBe(0)
+		expect(World.call(h, "gh issue create")):toBeNil()
+		expect(#h.Git.Calls):toBe(0)
+	end)
+
+	it("files nothing when the clone setting is a clone of another repository", function()
+		local world = World.new(false)
+		local h, w = world.h, world.w
+		h.Git:SetStatus("C:/src/other", World.status("C:/src/other", { Remote = "https://github.com/someone/other.git" }))
+		h:SetSetting("clone", "C:/src/other")
+		h:Start()
+		w:Command("/dispatch it broke")
+		expect(w.Toasts[1]):toContain("dispatch's clone setting is not a clone of hkfe/h7")
+		expect(#h.Model.Calls):toBe(0)
+		expect(World.call(h, "gh issue create")):toBeNil()
+	end)
+
 	it("says so on the issue when the agent cannot start", function()
 		local world = World.new()
 		local h, w = world.h, world.w

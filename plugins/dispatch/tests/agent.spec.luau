@@ -85,14 +85,32 @@ describe("the agent", function()
 		expect(h:Store("dispatches")["12"].error):toBe("no pull request was opened")
 	end)
 
-	it("says why when it cannot look the pull request up", function()
+	it("keeps it running when it cannot look the pull request up, and finishes it later", function()
+		local world, agent = dispatched()
+		local h, w = world.h, world.w
+		local lookup = world.gh["pr list"]
+		world.gh["pr list"] = function(): RunResult
+			return World.result("", 1, "HTTP 401: Bad credentials")
+		end
+		h:Fire("Agents.BackgroundEnded", agent, { Reason = "ended" })
+		expect(w.Toasts):toEqual({ "Dispatched #12" })
+		expect(h:Store("dispatches")["12"].state):toBe("running")
+		-- gh works again: the next settle finds the pull request.
+		world.gh["pr list"] = lookup
+		agent:Set("State", "ended")
+		w:Command("/dispatch status")
+		expect(w.Toasts[#w.Toasts]):toBe("Dispatch #12 done: " .. World.PR)
+		expect(h:Store("dispatches")["12"].state):toBe("done")
+	end)
+
+	it("toasts the backend's reason when it cannot look the pull request up", function()
 		local world, agent = dispatched()
 		local h, w = world.h, world.w
 		world.gh["pr list"] = function(): RunResult
 			return World.result("", 1, "HTTP 401: Bad credentials")
 		end
-		h:Fire("Agents.BackgroundEnded", agent, { Reason = "ended" })
-		expect(w.Toasts[2]):toBe("Dispatch #12 failed: could not check its pull request: exit 1: HTTP 401: Bad credentials")
+		h:Fire("Agents.BackgroundEnded", agent, { Reason = "ended", Text = "the backend crashed" })
+		expect(w.Toasts[2]):toBe("Dispatch #12 failed: the backend crashed")
 	end)
 
 	it("finishes at load a dispatch whose agent ended while H7 was off", function()

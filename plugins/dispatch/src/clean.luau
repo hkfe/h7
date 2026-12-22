@@ -48,10 +48,9 @@ function M.clones(repo: string): { Agent.Clone }
 			had.folder = folder
 		end
 	end
-	local configured = Shared.maybe("clone")
+	local configured = Agent.configured(repo)
 	if configured then
-		local status = Git:Status(configured):Await()
-		add(configured, if status then status.MainRoot or status.Root else configured)
+		add(configured.folder, configured.main)
 	end
 	for _, folder in Workspace.Folders:Get() do
 		local status = Git:Status(folder.Path):Await()
