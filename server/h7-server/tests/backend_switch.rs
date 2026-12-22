@@ -802,7 +802,9 @@ impl Talk {
     /// `/backend args`, which must change the agent; H7's notice of it. A
     /// change right after another waits until that one is over.
     async fn swap(&mut self, args: &str) -> String {
+        let deadline = Instant::now() + Duration::from_secs(20);
         loop {
+            assert!(Instant::now() < deadline, "/backend {args} stays refused");
             backend(&mut self.client, &self.id, &self.dir, args).await;
             loop {
                 let message = self.client.next().await.expect("connection closed");
