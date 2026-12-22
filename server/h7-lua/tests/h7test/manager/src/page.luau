@@ -82,6 +82,8 @@ type Page = {
 	Confirm: string?,
 	-- A dev plugin's state as last seen, to check it again when it reloads.
 	Seen: string?,
+	-- Counts health checks asked for; only the newest one's answer shows.
+	Checks: number,
 }
 
 local pages: { [number]: Page } = {}
@@ -152,8 +154,10 @@ local function check(page: Page)
 		return
 	end
 	page.Health:Set(nil)
+	page.Checks += 1
+	local asked = page.Checks
 	Plugins:Health(page.Name):Then(function(checks: { HealthCheck }?, err: H7Error?)
-		if not isOpen(page) then
+		if not isOpen(page) or asked ~= page.Checks then
 			return
 		end
 		if err or not checks then
@@ -806,6 +810,7 @@ local function openPage(win: Window, name: string, version: string?, opts: PageO
 		Live = scope:Value(nil :: Live?),
 		Confirm = nil,
 		Seen = devState(installedInfo(Plugins.All:Get(), name)),
+		Checks = 0,
 	}
 	pages[win.Id] = page
 	if not costs then

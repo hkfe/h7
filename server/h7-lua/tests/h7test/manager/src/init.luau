@@ -44,7 +44,8 @@ local HELP = {
 	"r  reload (Installed) or read the registry again   i  install (Browse)",
 	"enter  the detail page   s  settings   c  check   l  log   p  profile",
 	"o  sort Profile   e / w / i  only errors, warnings or info (Logs)",
-	"q or esc  close",
+	"esc  end the filter, leave the slowest handlers, or close",
+	"q  close",
 }
 
 -- A Job's steps before it ends, for its progress bar.
@@ -149,11 +150,12 @@ local function viewOf(win: Window): View
 	return view
 end
 
--- The log a level shows ("all" or a Level), read once per view.
+-- The log a level shows ("all" or a Level), read once per view: the
+-- newest 500 lines (the most a LogQuery gives), which / then filters.
 local function logOf(view: View, level: string): ReadValue<{ LogEntry }>
 	local log = view.Logs[level]
 	if not log then
-		log = Plugins:Log(if level == "all" then nil else { Level = level :: Level })
+		log = Plugins:Log(if level == "all" then { Limit = 500 } else { Level = level :: Level, Limit = 500 })
 		view.Logs[level] = log
 	end
 	return log

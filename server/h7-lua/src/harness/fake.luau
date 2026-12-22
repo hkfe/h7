@@ -1551,6 +1551,16 @@ local function newInstance(h)
 			Health = function(_self, name)
 				call("Health " .. tostring(name))
 				local checks = h._health[name] or {}
+				if mock._healthHeld then
+					-- Answered on HoldHealth(false), with the checks as they are now.
+					local f = newFuture(sched)
+					local answer = if checks.code ~= nil then nil else copy(checks)
+					local err = if checks.code ~= nil then h7error(checks.code, checks.message or checks.code) else nil
+					table.insert(mock._healthWaiting, function()
+						f:_settle(answer, err)
+					end)
+					return f
+				end
 				if checks.code ~= nil then
 					return failed(sched, checks.code, checks.message or checks.code)
 				end
@@ -2794,6 +2804,19 @@ local function newHarness()
 				self._waiting = {}
 				for _, answer in waiting do
 					answer()
+				end
+				sched.settle()
+			end
+		end,
+		_healthHeld = false,
+		_healthWaiting = {},
+		HoldHealth = function(self, on)
+			self._healthHeld = on == true
+			if not self._healthHeld then
+				local waiting = self._healthWaiting
+				self._healthWaiting = {}
+				for i = #waiting, 1, -1 do
+					waiting[i]()
 				end
 				sched.settle()
 			end
