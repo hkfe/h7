@@ -305,7 +305,7 @@ impl Fence {
     }
 
     /// Waits up to `timeout` for [`Fence::reach`]; false if it did not come.
-    pub(crate) fn wait(&self, timeout: Duration) -> bool {
+    pub fn wait(&self, timeout: Duration) -> bool {
         let (reached, wake) = &*self.0;
         let deadline = Instant::now() + timeout;
         let mut reached = reached.lock().unwrap_or_else(|p| p.into_inner());

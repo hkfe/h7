@@ -33,7 +33,7 @@ this design adds to it:
 
 | Question | Answer |
 |---|---|
-| Permission mode | `default`, `acceptEdits` and `plan` carry. Any other (`auto`, `dontAsk`, bypass) becomes `default`, never the mode in `config.toml`, which could allow more. If the target does not take the mode, the swap fails. |
+| Permission mode | `default`, `acceptEdits` and `plan` carry. Any other (`auto`, `dontAsk`, bypass) becomes `default`, never the mode in `config.toml`, which could allow more. If the target does not take the mode, the swap fails. While the old agent has not confirmed the last mode the user chose (`Snapshot::asked_mode`), the stricter of the two carries. |
 | Model, effort | What a new thread on the target gets from `config.toml`. |
 | Slash command as the first message to Claude | Sent as it is, without the handoff. The swap stays pending, and a notice says that the next ordinary message brings the conversation along. |
 | Images with the message | Sent with it, unchanged. Images of earlier messages are not in the transcript and are not handed over. |
@@ -536,7 +536,16 @@ replaces the Claude row with the same id.
   out. The hub keeps the log.
 - **Close**: the record, pending or not, goes to the closed list and comes
   back from it as from a restart. If its snapshot is gone, call
-  `transcript_lost()`.
+  `transcript_lost()`. If it is there and cannot be read now, the thread is
+  not opened and stays closed: held without it, the next save would remove it.
+- **The folder is gone** at a start: a thread whose transcript only H7 has goes
+  to the closed list; any other is not kept, as before.
+- **A save** pairs each owned transcript with a snapshot that is not newer
+  than it (`Hub::caught_up`, by a fence): a record must not say that a turn
+  ended while the turn's last text is not in the log yet. `end` does the same.
+  `follow_chat` saves on the forwarder, which cannot wait for itself, so
+  `read_status` does not take in that a swap settled before the log has the
+  end of that turn (`settles_early`).
 
 ### Every place that must ask "does H7 own the transcript"
 

@@ -59,6 +59,17 @@ local function names(list): string
   return table.concat(out, ", ")
 end
 
+-- Whether the thread is still on agent `backend`, whose models or efforts
+-- an open list shows: another window may have changed it since, and the new
+-- agent would be started with a name it does not know. Says so if not.
+local function still_on(session, backend: string?, ctx): boolean
+  if session:status().backend == backend then
+    return true
+  end
+  ctx.notify("the thread changed agent meanwhile: run /model again", "warn")
+  return false
+end
+
 -- What the thread's agent offers, or nil from a server too old to say.
 local function catalog_of(session)
   local ok, catalog = pcall(function()
@@ -173,11 +184,12 @@ h7.command("model", "Switch the model", function(args, ctx)
     local agent = if catalog then catalog.backend else "this agent"
     return ctx.notify(agent .. " lists no models: /model <name> sets one", "warn")
   end
-  local current = model_of(session:status().model)
+  local status = session:status()
+  local current = model_of(status.model)
   local models = model_list(catalog)
   ctx.pick("model", choices(models, current), function(index, ctx)
     local chosen = models[index]
-    if not chosen then
+    if not chosen or not still_on(session, status.backend, ctx) then
       return
     end
     if chosen.name ~= current then
@@ -193,7 +205,7 @@ h7.command("model", "Switch the model", function(args, ctx)
     local effort = session:status().effort or "default"
     ctx.pick("effort", choices(efforts, effort), function(index, ctx)
       local picked = efforts[index]
-      if picked then
+      if picked and still_on(session, status.backend, ctx) then
         set_effort(session, picked.name, ctx)
       end
     end)

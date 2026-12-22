@@ -107,6 +107,11 @@ pub struct Snapshot {
     pub version: u64,
     /// Its "don't ask again" rules.
     pub rules: Vec<Rule>,
+    /// The mode the running agent was asked for and has not confirmed:
+    /// `status.mode` is still the one before it.
+    pub asked_mode: Option<String>,
+    /// How many turns have ended since the session was made.
+    pub turns: u64,
     /// The backend it is on, read together with the rest: what is kept of a
     /// thread takes it from here, not from [`Session::backend_id`], which
     /// may already be the next one.
@@ -223,6 +228,11 @@ struct State {
     /// every launch passes it. Until then Claude starts in its own
     /// settings' mode.
     mode_known: bool,
+    /// See [`Snapshot::asked_mode`]. One that was refused stays here until
+    /// the agent next says which mode it is in.
+    asked_mode: Option<String>,
+    /// See [`Snapshot::turns`].
+    turns: u64,
     /// Counts the events sent: see [`Snapshot::version`].
     version: u64,
     life: Life,
@@ -321,6 +331,8 @@ impl Session {
             relaunch_told: false,
             launched_mode: None,
             mode_known: mode.is_some(),
+            asked_mode: None,
+            turns: 0,
             version: 0,
             life: Life::Awake,
             store: None,
@@ -613,16 +625,34 @@ impl Session {
 
     /// The status and phase, at one moment.
     pub fn snapshot(&self) -> Snapshot {
+        self.snapshot_of(&self.state())
+    }
+
+    fn snapshot_of(&self, state: &State) -> Snapshot {
         // A swap sets the backend with this lock held.
-        let state = self.state();
         Snapshot {
             status: state.status.clone(),
             phase: state.phase(),
             version: state.version,
             rules: state.rules.clone(),
+            asked_mode: state.asked_mode.clone(),
+            turns: state.turns,
             backend: self.backend_id(),
             swap: state.swap.clone(),
         }
+    }
+
+    /// [`Session::snapshot`], and a fence sent at the same moment: once it
+    /// is reached ([`Fence::wait`]), the transcript of the listener that
+    /// keeps it has everything the snapshot tells of. No fence if nobody
+    /// listens.
+    pub fn fenced_snapshot(&self) -> (Snapshot, Option<Fence>) {
+        let mut state = self.state();
+        let fence = Fence::default();
+        let update = Update::Fence(fence.clone());
+        state.listeners.retain(|s| s.send(update.clone()).is_ok());
+        let fence = (!state.listeners.is_empty()).then_some(fence);
+        (self.snapshot_of(&state), fence)
     }
 
     /// Ends the session for good: `claude` stops (this waits for it, up to
@@ -938,12 +968,19 @@ impl Session {
             state.relaunch = true;
             state.status.mode = mode.into();
             state.mode_known = true;
+            state.asked_mode = None;
             state.broadcast(Event::ModeChanged { mode: mode.into() });
             return Ok(());
         }
         match state.claude.as_mut() {
             // It changes when Claude confirms it.
-            Some(claude) => claude.set_mode(mode),
+            Some(claude) => {
+                claude.set_mode(mode)?;
+                state.asked_mode = Some(mode.into());
+                // A change of agent made ready before this starts over.
+                state.version += 1;
+                Ok(())
+            }
             None => {
                 state.status.mode = mode.into();
                 state.mode_known = true;
@@ -1021,6 +1058,7 @@ impl Session {
         let (claude, events) = backend.spawn(&launch)?;
         state.claude = Some(claude);
         state.launched_mode = launch.mode;
+        state.asked_mode = None;
         // Requests of an earlier process are not answered any more.
         state.forget_gating();
         state.cost_base = state.status.cost_usd;
@@ -1363,18 +1401,9 @@ impl Transition<'_> {
     ///
     /// Call it with none of the listener's locks held.
     pub fn fence(&self, timeout: Duration) -> io::Result<u64> {
-        let fence = Fence::default();
-        let version = {
-            let mut state = self.session.state();
-            let update = Update::Fence(fence.clone());
-            state.listeners.retain(|s| s.send(update.clone()).is_ok());
-            if state.listeners.is_empty() {
-                return Ok(state.version);
-            }
-            state.version
-        };
-        if fence.wait(timeout) {
-            return Ok(version);
+        let (snapshot, fence) = self.session.fenced_snapshot();
+        if fence.is_none_or(|fence| fence.wait(timeout)) {
+            return Ok(snapshot.version);
         }
         Err(io::Error::new(
             io::ErrorKind::TimedOut,
@@ -1592,6 +1621,7 @@ impl State {
                 status.model = Some(model.clone());
                 status.mode = permission_mode.clone();
                 self.mode_known = true;
+                self.asked_mode = None;
                 self.slash_commands = slash_commands.clone();
                 self.chat_started(session_id);
             }
@@ -1622,6 +1652,8 @@ impl State {
             Event::ModeChanged { mode } => {
                 status.mode = mode.clone();
                 self.mode_known = true;
+                // Not the answer to an earlier wish than the last one.
+                self.asked_mode.take_if(|asked| asked == mode);
             }
             // Claude works: a turn runs, also one it started itself (after
             // a background task) or one that follows another.
@@ -1658,6 +1690,7 @@ impl State {
                     self.regating.remove(&id);
                     self.vetoed.remove(&id);
                 }
+                self.turns += 1;
                 self.turn_over(*is_error);
             }
             Event::Ended { .. } => {

@@ -210,3 +210,42 @@ async fn a_plugin_that_waits_for_the_swap_does_not_deadlock_it() {
     assert!(sent[0].starts_with("<h7-handoff>"), "{sent:?}");
     assert!(sent[0].ends_with("from the plugin"), "{sent:?}");
 }
+
+/// The user turned Codex off again before anything was sent to it: no
+/// plugin's message starts it, which would hand it the conversation.
+#[tokio::test]
+async fn a_plugin_sends_nothing_to_a_new_agent_that_was_turned_off() {
+    const SAYS: &str = r#"
+h7.command("say", "Send a message", function(args, ctx)
+  local ok, err = pcall(function() ctx.session:send(args) end)
+  ctx.notify(if ok then "says: sent" else `says: not sent: {err}`)
+end)
+"#;
+    let server = server();
+    fs::write(server.home.join("scripts/says.luau"), SAYS).unwrap();
+    let dir = server.trusted_folder("app", "text.jsonl");
+    let mut client = server.client().await;
+    let id = thread(&mut client, &dir).await;
+    command(&mut client, &id, "backend", "codex").await;
+    client.events_until("notice").await;
+
+    let path = server.home.join("config.toml");
+    let on = fs::read_to_string(&path).unwrap();
+    fs::write(&path, on.replace("enabled = true", "enabled = false")).unwrap();
+    command(&mut client, &id, "say", "two").await;
+    let answer = said(&mut client, "says: ").await;
+    assert!(answer.starts_with("says: not sent: "), "{answer}");
+    assert!(answer.contains("'codex' is disabled"), "{answer}");
+    assert_eq!(to_codex(&dir), Vec::<String>::new());
+
+    fs::write(&path, on).unwrap();
+    command(&mut client, &id, "say", "three").await;
+    assert_eq!(said(&mut client, "says: ").await, "says: sent");
+    client.events_until("turn_ended").await;
+    let sent = to_codex(&dir);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(
+        sent[0].starts_with("<h7-handoff>") && sent[0].ends_with("three"),
+        "{sent:?}"
+    );
+}
