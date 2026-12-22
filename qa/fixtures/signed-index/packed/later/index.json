@@ -1,0 +1,21 @@
+{
+  "format": 3,
+  "plugins": {
+    "later": {
+      "description": "The later plugin",
+      "categories": [
+        "test"
+      ],
+      "versions": {
+        "0.1.0": {
+          "tier": "community",
+          "sha256": "d5629e03330f136589ab45067af5f7bdaffe6d55fc9ff7db9ebc615af1e9b1cb",
+          "key": "",
+          "signature": "",
+          "h7": "*",
+          "dependencies": {}
+        }
+      }
+    }
+  }
+}

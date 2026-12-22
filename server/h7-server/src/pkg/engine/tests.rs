@@ -1283,3 +1283,62 @@ fn an_update_after_a_prompt_is_refused_when_only_the_installed_grants_changed() 
     assert!(err.starts_with("the plugin index changed"), "{err}");
     assert_eq!(fake.lock().plugins["app"].version, "1.0.0");
 }
+
+/// What `tools/sign_plugin.py` publishes with test keys
+/// (qa/fixtures/signed-index, remade by `python tools/test_sign_plugin.py
+/// regen`): H7 verifies the index, and each build's hash, signature and
+/// tier, as it does for h7.dev.
+#[test]
+fn an_index_signed_by_sign_plugin_py_verifies() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../qa/fixtures/signed-index");
+    let keys = Keys::parse(&fs::read_to_string(fixture.join("keys.toml")).unwrap()).unwrap();
+    // The script derives the same public keys as ring from the test seeds.
+    assert_eq!(
+        keys.usable("release-test").unwrap().public,
+        pair(1).public_key().as_ref()
+    );
+    assert_eq!(
+        keys.usable("ci-test").unwrap().public,
+        pair(2).public_key().as_ref()
+    );
+    let published = fixture.join("published");
+    let bytes = fs::read(published.join("index.json")).unwrap();
+    let sig = fs::read(published.join("index.json.sig")).unwrap();
+    let index = Index::verified(&bytes, &sig, &keys).unwrap();
+    let mut seen = Vec::new();
+    for (name, plugin) in &index.plugins {
+        for (version, build) in &plugin.versions {
+            let tarball = fs::read(
+                published
+                    .join("builds")
+                    .join(format!("{}.tar.gz", build.sha256)),
+            );
+            verify(&keys, name, version, build, &tarball.unwrap()).unwrap();
+            seen.push(format!("{name} {version} {}", build.tier.as_str()));
+        }
+    }
+    assert_eq!(seen, ["hello 1.0.0 official", "notes 1.0.0 community"]);
+    // The held plugin is not installable.
+    assert!(!index.plugins.contains_key("later"));
+    // One changed byte in the index, or a CI-signed build claiming official,
+    // is refused.
+    let mut changed = bytes.clone();
+    let at = changed.iter().position(|b| *b == b'n').unwrap();
+    changed[at] = b'N';
+    assert!(
+        Index::verified(&changed, &sig, &keys)
+            .unwrap_err()
+            .starts_with("h7/signature")
+    );
+    let notes = &index.plugins["notes"];
+    let (version, build) = notes.versions.iter().next().unwrap();
+    let mut claimed = build.clone();
+    claimed.tier = Tier::Official;
+    let tarball = fs::read(
+        published
+            .join("builds")
+            .join(format!("{}.tar.gz", build.sha256)),
+    )
+    .unwrap();
+    assert!(verify(&keys, "notes", version, &claimed, &tarball).is_err());
+}

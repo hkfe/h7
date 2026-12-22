@@ -1,0 +1,21 @@
+{
+  "format": 3,
+  "plugins": {
+    "hello": {
+      "description": "The hello plugin",
+      "categories": [
+        "test"
+      ],
+      "versions": {
+        "1.0.0": {
+          "tier": "community",
+          "sha256": "37da38179928773bb9d6970f653af5b2328f04eb3228c48ea91ad34abe59c09b",
+          "key": "",
+          "signature": "",
+          "h7": "*",
+          "dependencies": {}
+        }
+      }
+    }
+  }
+}

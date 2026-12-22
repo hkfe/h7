@@ -1,0 +1,50 @@
+{
+  "format": 3,
+  "held": {
+    "later": {
+      "services": {
+        "ui": "^3.0"
+      },
+      "version": "0.1.0",
+      "waits_for": "a later H7"
+    }
+  },
+  "plugins": {
+    "hello": {
+      "categories": [
+        "test"
+      ],
+      "description": "The hello plugin",
+      "versions": {
+        "1.0.0": {
+          "dependencies": {},
+          "h7": "*",
+          "key": "release-test",
+          "services": {},
+          "sha256": "37da38179928773bb9d6970f653af5b2328f04eb3228c48ea91ad34abe59c09b",
+          "signature": "9fee49383b768265f5505027334d9688df96ab63a521ed3c308b16aa321ed253592fd7a00334b8e2257d06d55f8648792ce2e88e59165ad9ee197baded903c00",
+          "tier": "official"
+        }
+      }
+    },
+    "notes": {
+      "categories": [
+        "test"
+      ],
+      "description": "The notes plugin",
+      "versions": {
+        "1.0.0": {
+          "dependencies": {},
+          "h7": ">=0.5.0",
+          "key": "ci-test",
+          "services": {
+            "ui": "^2.0"
+          },
+          "sha256": "ded5418788f78becc338af24b4fece178df181ef089c3e48002ca03778fb5e4a",
+          "signature": "add0d894dab45fd971d75adb41a92058b7e02b34d9d3d69a45970a5175bb0535f7ba1a2ac5c2be26f345c07f7b6134ea349cf7fe2ea580b57af87e2309a90000",
+          "tier": "community"
+        }
+      }
+    }
+  }
+}

@@ -331,12 +331,51 @@ These live in GitHub, not in files, so the workflows cannot set them.
      require `hygiene`, `dispatch-link` or `dispatch-ci`: they skip forks
      and non-dispatch PRs.
    - no bypass for GitHub Actions: the workflows never push to `master` or
-     `staging`, only to `release/*`, `back-merge/*` and `packages/*`
-     branches and tags.
+     `staging`, only to `release/*`, `back-merge/*`, `packages/*` and
+     `plugin-index` branches and tags.
 5. **Tags** (optional): a tag ruleset on `v*` restricting deletion and
    update. Do not restrict creation, or *Tag release* cannot push tags.
 6. **Private vulnerability reporting** on (*Settings → Security*):
    [SECURITY.md](SECURITY.md) relies on it.
+7. **The `plugins-publish` environment** (*Settings → Environments*):
+   deployment branches `staging` only, the secret `PLUGINS_CI_KEY` and the
+   variable `PLUGINS_CI_KEY_ID` (see [Plugin signing](#plugin-signing)).
+   Optional: the secret `H7_SITE_DEPLOY_HOOK`, a Vercel deploy hook for
+   h7.dev's production branch, so a new index is served at once.
+
+## Plugin signing
+
+H7 installs a registry plugin only when its build and the index verify
+against the keys in `server/h7-server/src/pkg/keys.toml` (design spec 9.1).
+`tools/sign_plugin.py` makes and uses them; its docstring has the details.
+
+- **The keys, once.** On an offline machine:
+  `python tools/sign_plugin.py keygen --id release-2027 --tiers official --out release.key`.
+  For CI:
+  `python tools/sign_plugin.py keygen --id ci-2027 --tiers community,verified --index --out ci.key`.
+  Each prints its `[[key]]` entry for `keys.toml`; add both in a pull
+  request. Put the content of `ci.key` in the `PLUGINS_CI_KEY` secret and
+  `ci-2027` in `PLUGINS_CI_KEY_ID`, then delete `ci.key`. Keep
+  `release.key` offline, with a backup.
+- **Publishing.** *Plugins publish* (`.github/workflows/plugins-publish.yml`)
+  runs after a merge to `staging` that touches `plugins/`, daily, and by
+  hand. It signs new community and verified builds and the index, and
+  pushes them to the `plugin-index` branch, which h7.dev serves at
+  `/plugins/`. A build whose services the latest stable H7 lacks waits for
+  that H7 (the daily run picks it up after the release).
+- **Counter-signing Official builds**, at each release or when the run
+  summary lists official builds waiting. Download `pending.json` from the
+  run's `plugin-index` artifact, pack each listed plugin yourself
+  (`h7-server plugin pack plugins/<name> --out builds`; packing is
+  reproducible, so you sign what you built), then
+  `python tools/sign_plugin.py countersign --pending pending.json --builds builds --keys server/h7-server/src/pkg/keys.toml --key-id release-2027 --key-file release.key --signatures plugins/signatures.toml`.
+  Open a pull request with `plugins/signatures.toml`; the next run
+  publishes the builds.
+- **Rotation and compromise.** List the next key in `keys.toml` before
+  switching to it. After a compromise, ship a point release that marks the
+  key `revoked = true`, make a new one, and counter-sign or publish again:
+  the job refuses a published index that no longer verifies, so clear the
+  `plugin-index` branch for a full re-sign.
 
 ## Files
 
@@ -349,6 +388,8 @@ These live in GitHub, not in files, so the workflows cannot set them.
 - `.github/workflows/nightly.yml`: *Nightly* (scheduled, or manual).
 - `.github/workflows/preview.yml`: *Preview* (pull requests labelled `preview`).
 - `.github/workflows/prepare-release.yml`: *Prepare release* (manual).
+- `.github/workflows/plugins-publish.yml`: *Plugins publish* (push to
+  `staging` under `plugins/`, daily, or manual).
 - `.github/workflows/tag-release.yml`: *Tag release* (push to `master`).
 - `.github/workflows/release.yml`: *Release* (called by *Tag release*;
   manual for retries).

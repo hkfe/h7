@@ -14,6 +14,10 @@ __pycache__/
 /site/install.ps1
 # Built by scripts/site-build.sh (devtools/docs/build.py)
 /site/docs/
+# Fetched by scripts/site-build.sh from the plugin-index branch
+/site/plugins/index.json
+/site/plugins/index.json.sig
+/site/plugins/builds/
 
 # Raw QA captures (h7-qa record): private until reviewed
 /qa/private/

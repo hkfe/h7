@@ -1,0 +1,695 @@
+#!/usr/bin/env python3
+"""Sign registry builds and the plugin index (design spec 9.1, 14.1, 14.2).
+
+    python tools/sign_plugin.py publish --packed DIR --registry FILE --keys FILE
+        --key-id ID (--key-file FILE | --key-env NAME) --out DIR
+        [--signatures FILE] [--previous DIR]
+        [--stable-version V --stable-apis DIR] [--next-version V --next-apis DIR]
+        [--summary FILE]
+    python tools/sign_plugin.py countersign --pending FILE --builds DIR --keys FILE
+        --key-id ID (--key-file FILE | --key-env NAME) --signatures FILE
+    python tools/sign_plugin.py verify --dir DIR --keys FILE
+    python tools/sign_plugin.py keygen --id ID --tiers T[,T] [--index] --out FILE
+
+``publish`` is the plugins-publish job (.github/workflows/plugins-publish.yml).
+``--packed`` holds one folder per plugin as ``h7-server plugin publish <dir>
+--dry-run --out <folder>`` writes it: a one-plugin unsigned ``index.json``
+and ``builds/<sha256>.tar.gz``. ``--previous`` is the index last published
+(``index.json``, ``index.json.sig``, ``builds/``); it must verify. Every
+version not published yet is added:
+
+- its tier comes from ``registry.toml`` (``official``, or ``community``,
+  which is ``verified`` when ``verified = true``);
+- a community or verified build is signed with the CI key;
+- an official build takes its offline counter-signature from
+  ``--signatures`` (``plugins/signatures.toml``). Until it has one it is held,
+  listed in ``pending.json`` for ``countersign``;
+- a build whose ``[services]`` the latest stable H7 (``--stable-apis``, the
+  ``apis/`` of its tag) cannot satisfy is held as "waits for H7 x.y", where
+  x.y is ``--next-version`` when its ``apis/`` (``--next-apis``) satisfies
+  them.
+
+Held builds are listed under ``held`` in the index (H7 ignores the key; the
+site shows it) and tried again on the next run. A version published before
+with another build is refused. The index is then signed as a whole with the
+CI key, and the CI key must be listed in ``--keys`` (the ``keys.toml`` H7
+embeds) with the right to sign the index, or nothing is written.
+
+``countersign`` runs offline, on the maintainer's machine, with the release
+key. ``--builds`` must hold each pending build, packed there with
+``h7-server plugin pack <dir> --out DIR`` (packing is reproducible), so the
+maintainer signs what they built, not what CI says. It adds the signatures
+to ``plugins/signatures.toml``, which goes to ``staging`` in a pull request.
+
+``verify`` checks a published folder the way H7 does (server/h7-server/src/
+pkg/index.rs and engine.rs): the index signature, then each build's hash,
+signature and tier. ``keygen`` makes a key and prints its ``keys.toml``
+entry.
+
+A key file holds the 32-byte ed25519 seed as hex. Ed25519 is RFC 8032's
+reference algorithm in plain Python: the standard library has none, and CI
+runs this with no packages installed. It is not constant time, which is
+fine for signing on a CI runner or offline, never for a server.
+
+Standard library only (Python 3.11+, for ``tomllib``).
+"""
+
+from __future__ import annotations
+
+import argparse
+import gzip
+import hashlib
+import io
+import json
+import os
+import re
+import secrets
+import shutil
+import sys
+import tarfile
+import tomllib
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TextIO
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from h7pkg import semver  # noqa: E402
+
+#: index.json's format (server/h7-server/src/pkg/index.rs FORMAT).
+FORMAT = 3
+#: What a whole-index signature covers: this, then the file's bytes.
+INDEX_CONTEXT = b"h7-index\n"
+TIERS = ("official", "verified", "community")
+NAME = re.compile(r"^[a-z][a-z0-9-]{0,63}$")
+SHA = re.compile(r"^[0-9a-f]{64}$")
+
+
+class SignError(Exception):
+    """Something that stops a publish or a counter-signature."""
+
+
+# ---------------------------------------------------------------- ed25519
+# RFC 8032 section 5.1, in extended coordinates.
+
+_P = 2**255 - 19
+_L = 2**252 + 27742317777372353535851937790883648493
+_D = -121665 * pow(121666, _P - 2, _P) % _P
+_SQRT_M1 = pow(2, (_P - 1) // 4, _P)
+
+
+def _recover_x(y: int, sign: int) -> int | None:
+    if y >= _P:
+        return None
+    x2 = (y * y - 1) * pow(_D * y * y + 1, _P - 2, _P) % _P
+    if x2 == 0:
+        return None if sign else 0
+    x = pow(x2, (_P + 3) // 8, _P)
+    if (x * x - x2) % _P:
+        x = x * _SQRT_M1 % _P
+    if (x * x - x2) % _P:
+        return None
+    if (x & 1) != sign:
+        x = _P - x
+    return x
+
+
+_GY = 4 * pow(5, _P - 2, _P) % _P
+_GX = _recover_x(_GY, 0)
+_G = (_GX, _GY, 1, _GX * _GY % _P)
+_ZERO = (0, 1, 1, 0)
+
+
+def _add(p, q):
+    a = (p[1] - p[0]) * (q[1] - q[0]) % _P
+    b = (p[1] + p[0]) * (q[1] + q[0]) % _P
+    c = 2 * p[3] * q[3] * _D % _P
+    d = 2 * p[2] * q[2] % _P
+    e, f, g, h = b - a, d - c, d + c, b + a
+    return (e * f % _P, g * h % _P, f * g % _P, e * h % _P)
+
+
+def _mul(s: int, p):
+    q = _ZERO
+    while s > 0:
+        if s & 1:
+            q = _add(q, p)
+        p = _add(p, p)
+        s >>= 1
+    return q
+
+
+def _equal(p, q) -> bool:
+    return (p[0] * q[2] - q[0] * p[2]) % _P == 0 and (p[1] * q[2] - q[1] * p[2]) % _P == 0
+
+
+def _compress(p) -> bytes:
+    zinv = pow(p[2], _P - 2, _P)
+    x, y = p[0] * zinv % _P, p[1] * zinv % _P
+    return int.to_bytes(y | ((x & 1) << 255), 32, "little")
+
+
+def _decompress(data: bytes):
+    if len(data) != 32:
+        return None
+    y = int.from_bytes(data, "little")
+    sign = y >> 255
+    y &= (1 << 255) - 1
+    x = _recover_x(y, sign)
+    return None if x is None else (x, y, 1, x * y % _P)
+
+
+def _hash_int(*parts: bytes) -> int:
+    return int.from_bytes(hashlib.sha512(b"".join(parts)).digest(), "little") % _L
+
+
+def _expand(seed: bytes) -> tuple[int, bytes]:
+    if len(seed) != 32:
+        raise SignError("an ed25519 key is a 32-byte seed")
+    h = hashlib.sha512(seed).digest()
+    a = int.from_bytes(h[:32], "little")
+    a &= (1 << 254) - 8
+    a |= 1 << 254
+    return a, h[32:]
+
+
+def public_key(seed: bytes) -> bytes:
+    """The 32-byte public key of a 32-byte seed."""
+    a, _ = _expand(seed)
+    return _compress(_mul(a, _G))
+
+
+def sign(seed: bytes, message: bytes) -> bytes:
+    """The 64-byte ed25519 signature of ``message``."""
+    a, prefix = _expand(seed)
+    public = _compress(_mul(a, _G))
+    r = _hash_int(prefix, message)
+    big_r = _compress(_mul(r, _G))
+    s = (r + _hash_int(big_r, public, message) * a) % _L
+    return big_r + int.to_bytes(s, 32, "little")
+
+
+def verify(public: bytes, message: bytes, signature: bytes) -> bool:
+    """Whether ``signature`` is ``public``'s signature of ``message``."""
+    if len(public) != 32 or len(signature) != 64:
+        return False
+    a = _decompress(public)
+    r = _decompress(signature[:32])
+    if a is None or r is None:
+        return False
+    s = int.from_bytes(signature[32:], "little")
+    if s >= _L:
+        return False
+    h = _hash_int(signature[:32], public, message)
+    return _equal(_mul(s, _G), _add(r, _mul(h, a)))
+
+
+# ---------------------------------------------------------------- keys
+
+
+@dataclass(frozen=True)
+class Key:
+    id: str
+    public: bytes
+    tiers: tuple[str, ...]
+    index: bool
+    revoked: bool
+
+
+def parse_keys(text: str) -> dict[str, Key]:
+    """A ``keys.toml`` (server/h7-server/src/pkg/keys.toml), by key id."""
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as e:
+        raise SignError(f"keys.toml: {e}") from None
+    keys: dict[str, Key] = {}
+    for raw in data.get("key", []):
+        try:
+            public = bytes.fromhex(raw["public"])
+        except (KeyError, ValueError):
+            raise SignError(f"keys.toml: key {raw.get('id')} has no hex public key") from None
+        if len(public) != 32:
+            raise SignError(f"keys.toml: key {raw.get('id')} is not 32 bytes")
+        tiers = tuple(raw.get("tiers", []))
+        if any(t not in TIERS for t in tiers):
+            raise SignError(f"keys.toml: key {raw.get('id')} names an unknown tier")
+        keys[raw["id"]] = Key(raw["id"], public, tiers, bool(raw.get("index")), bool(raw.get("revoked")))
+    return keys
+
+
+def read_keys(path: Path) -> dict[str, Key]:
+    return parse_keys(path.read_text(encoding="utf-8"))
+
+
+def usable(keys: dict[str, Key], key_id: str) -> Key | None:
+    key = keys.get(key_id)
+    return key if key and not key.revoked else None
+
+
+def read_seed(text: str) -> bytes:
+    try:
+        seed = bytes.fromhex(text.strip())
+    except ValueError:
+        raise SignError("the key is not hex") from None
+    if len(seed) != 32:
+        raise SignError("the key is not a 32-byte ed25519 seed")
+    return seed
+
+
+def build_message(name: str, version: str, tier: str, sha256: str) -> bytes:
+    """What a build's signature covers (pkg/engine.rs build_message)."""
+    return f"h7-build\n{name}\n{version}\n{tier}\n{sha256}\n".encode()
+
+
+def signed(keys: dict[str, Key], key_id: str, message: bytes, signature_hex: str) -> bool:
+    key = usable(keys, key_id)
+    try:
+        signature = bytes.fromhex(signature_hex)
+    except ValueError:
+        return False
+    return key is not None and verify(key.public, message, signature)
+
+
+def build_problem(keys: dict[str, Key], name: str, version: str, build: dict, data: bytes) -> str | None:
+    """Why H7 would refuse this build, or None (pkg/engine.rs verify)."""
+    what = f"{name} {version}"
+    if hashlib.sha256(data).hexdigest() != str(build.get("sha256", "")).lower():
+        return f"{what}: the build does not match its hash"
+    tier, key_id = build.get("tier"), build.get("key", "")
+    message = build_message(name, version, str(tier), hashlib.sha256(data).hexdigest())
+    if not signed(keys, key_id, message, str(build.get("signature", ""))):
+        return f"{what}: the signature does not match (key {key_id})"
+    if tier not in keys[key_id].tiers:
+        return f"{what}: it claims tier {tier}, which key {key_id} may not sign"
+    return None
+
+
+def index_problem(keys: dict[str, Key], data: bytes, sig: bytes) -> str | None:
+    """Why H7 would refuse this index, or None (pkg/index.rs verified)."""
+    try:
+        detached = json.loads(sig)
+        key_id, signature = detached["key"], detached["signature"]
+    except (ValueError, KeyError, TypeError):
+        return "index.json.sig is malformed"
+    key = usable(keys, key_id)
+    if key is None:
+        return f"index.json: key {key_id} is not trusted"
+    if not key.index:
+        return f"index.json: key {key_id} may not sign the index"
+    if not signed(keys, key_id, INDEX_CONTEXT + data, signature):
+        return "index.json: the signature does not match"
+    return None
+
+
+def verify_dir(folder: Path, keys: dict[str, Key]) -> list[str]:
+    """Every reason H7 would refuse the index in ``folder`` or a build in it."""
+    try:
+        data = (folder / "index.json").read_bytes()
+        sig = (folder / "index.json.sig").read_bytes()
+    except OSError as e:
+        return [f"cannot read the index: {e}"]
+    problems = [p for p in [index_problem(keys, data, sig)] if p]
+    index = json.loads(data)
+    if index.get("format") != FORMAT:
+        problems.append(f"index.json: format {index.get('format')}, not {FORMAT}")
+    for name, plugin in sorted(index.get("plugins", {}).items()):
+        for version, build in sorted(plugin.get("versions", {}).items()):
+            sha = str(build.get("sha256", ""))
+            path = folder / "builds" / f"{sha}.tar.gz"
+            if not SHA.match(sha) or not path.is_file():
+                problems.append(f"{name} {version}: no build {sha}.tar.gz")
+                continue
+            problem = build_problem(keys, name, version, build, path.read_bytes())
+            if problem:
+                problems.append(problem)
+    return problems
+
+
+# ---------------------------------------------------------------- services
+
+
+@dataclass(frozen=True)
+class Offer:
+    """An H7's version and the service versions it offers, from its apis/."""
+
+    version: str | None
+    services: dict[str, str]
+
+    @staticmethod
+    def read(version: str | None, apis: Path | None) -> "Offer":
+        services: dict[str, str] = {}
+        if apis is not None and apis.is_dir():
+            for path in sorted(apis.glob("*/service.toml")):
+                data = tomllib.loads(path.read_text(encoding="utf-8"))
+                key = str(data.get("key", path.parent.name)).lower()
+                if "version" in data:
+                    services[key] = str(data["version"])
+        return Offer(version, services)
+
+    def missing(self, wanted: dict[str, str]) -> dict[str, str]:
+        """The services in ``wanted`` (key: requirement) it cannot satisfy."""
+        out = {}
+        for key, req in wanted.items():
+            have = self.services.get(key.lower())
+            if have is None or not semver.Req.parse(req).matches(semver.Version.parse(have)):
+                out[key] = req
+        return out
+
+    def short(self) -> str | None:
+        if not self.version:
+            return None
+        v = semver.Version.parse(self.version)
+        return f"{v.major}.{v.minor}"
+
+
+def build_services(data: bytes, what: str) -> dict[str, str]:
+    """The ``[services]`` of the plugin.toml inside a build: key: requirement."""
+    try:
+        with tarfile.open(fileobj=io.BytesIO(gzip.decompress(data)), mode="r:") as tar:
+            member = tar.extractfile("plugin.toml")
+            text = member.read().decode("utf-8") if member else ""
+    except (OSError, KeyError, tarfile.TarError, UnicodeDecodeError, EOFError) as e:
+        raise SignError(f"{what}: cannot read plugin.toml from the build: {e}") from None
+    try:
+        services = tomllib.loads(text).get("services", {})
+    except tomllib.TOMLDecodeError as e:
+        raise SignError(f"{what}: plugin.toml: {e}") from None
+    out = {}
+    for key, spec in services.items():
+        req = spec.get("version") if isinstance(spec, dict) else spec
+        if not isinstance(req, str):
+            raise SignError(f"{what}: service {key} has no version")
+        try:
+            semver.Req.parse(req)
+        except semver.SemverError as e:
+            raise SignError(f"{what}: service {key}: {e}") from None
+        out[key] = req
+    return out
+
+
+# ---------------------------------------------------------------- publish
+
+
+def _registry(path: Path) -> dict[str, dict]:
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError) as e:
+        raise SignError(f"{path.name}: {e}") from None
+    return data.get("plugins", {})
+
+
+def _tier(entry: dict) -> str:
+    if entry.get("tier") == "official":
+        return "official"
+    return "verified" if entry.get("verified") is True else "community"
+
+
+def _counter_signatures(path: Path | None) -> dict[tuple[str, str, str], dict]:
+    if path is None or not path.is_file():
+        return {}
+    data = tomllib.loads(path.read_text(encoding="utf-8"))
+    return {(b["name"], b["version"], b["sha256"].lower()): b for b in data.get("build", [])}
+
+
+def _signer(keys: dict[str, Key], key_id: str, seed: bytes) -> Key:
+    key = usable(keys, key_id)
+    if key is None:
+        raise SignError(f"key {key_id} is not in keys.toml or is revoked")
+    if key.public != public_key(seed):
+        raise SignError(f"key {key_id} in keys.toml is not this key")
+    return key
+
+
+def publish(
+    *,
+    packed: Path,
+    registry: Path,
+    signatures: Path | None,
+    previous: Path | None,
+    keys: dict[str, Key],
+    key_id: str,
+    seed: bytes,
+    stable: Offer,
+    next: Offer,
+    out: Path,
+) -> dict:
+    """Writes the signed index, its signature, its builds and
+    ``pending.json`` to ``out``; returns what was published and held."""
+    ci = _signer(keys, key_id, seed)
+    if not ci.index:
+        raise SignError(f"key {key_id} may not sign the index")
+    plugins = _registry(registry)
+    counter = _counter_signatures(signatures)
+    index: dict = {"format": FORMAT, "plugins": {}}
+    old_builds = None
+    if previous is not None and (previous / "index.json").is_file():
+        data = (previous / "index.json").read_bytes()
+        sig = (previous / "index.json.sig").read_bytes() if (previous / "index.json.sig").is_file() else b""
+        problem = index_problem(keys, data, sig)
+        if problem:
+            raise SignError(f"the published index does not verify: {problem}")
+        index = json.loads(data)
+        index.pop("held", None)
+        old_builds = previous / "builds"
+    if out.exists() and any(out.iterdir()):
+        raise SignError(f"{out} is not empty")
+    (out / "builds").mkdir(parents=True, exist_ok=True)
+
+    held: dict[str, dict] = {}
+    pending: list[dict] = []
+    report: dict[str, list[str]] = {"published": [], "held": []}
+
+    # What was published stays, as long as H7 still accepts it.
+    for name, plugin in index["plugins"].items():
+        for version, build in plugin["versions"].items():
+            sha = build["sha256"].lower()
+            path = old_builds / f"{sha}.tar.gz" if old_builds else None
+            if path is None or not path.is_file():
+                raise SignError(f"{name} {version}: the published build {sha}.tar.gz is missing")
+            problem = build_problem(keys, name, version, build, path.read_bytes())
+            if problem:
+                raise SignError(f"the published index does not verify: {problem}")
+            shutil.copyfile(path, out / "builds" / path.name)
+
+    for folder in sorted(p for p in packed.iterdir() if p.is_dir()):
+        one = json.loads((folder / "index.json").read_text(encoding="utf-8"))
+        ((name, entry),) = one["plugins"].items()
+        ((version, build),) = entry["versions"].items()
+        what = f"{name} {version}"
+        if not NAME.match(name):
+            raise SignError(f"{name!r} is not a plugin name")
+        if name not in plugins or "removed" in plugins[name]:
+            raise SignError(f"{name} has no entry in {registry.name}")
+        sha = build["sha256"].lower()
+        data = (folder / "builds" / f"{sha}.tar.gz").read_bytes()
+        if hashlib.sha256(data).hexdigest() != sha:
+            raise SignError(f"{what}: the packed build does not match its hash")
+        known = index["plugins"].get(name, {}).get("versions", {}).get(version)
+        if known is not None:
+            if known["sha256"].lower() != sha:
+                raise SignError(f"{what} is already published with another build; bump its version")
+            continue
+        services = build_services(data, what)
+        missing = stable.missing(services)
+        if missing:
+            later = next.short() if not next.missing(services) else None
+            waits = f"H7 {later}" if later else "a later H7"
+            held[name] = {"version": version, "waits_for": waits, "services": missing}
+            needs = ", ".join(f"{k} {v}" for k, v in missing.items())
+            report["held"].append(f"{what}: waits for {waits} ({needs})")
+            continue
+        tier = _tier(plugins[name])
+        message = build_message(name, version, tier, sha)
+        if tier == "official":
+            found = counter.get((name, version, sha))
+            if found is None:
+                held[name] = {"version": version, "waits_for": "counter-signing"}
+                pending.append({"name": name, "version": version, "tier": tier, "sha256": sha})
+                report["held"].append(f"{what}: waits for counter-signing")
+                continue
+            key = usable(keys, found["key"])
+            if key is None or tier not in key.tiers or not signed(keys, found["key"], message, found["signature"]):
+                raise SignError(f"{what}: its counter-signature does not verify")
+            key_used, signature = found["key"], found["signature"]
+        else:
+            if tier not in ci.tiers:
+                raise SignError(f"key {key_id} may not sign {tier} builds")
+            key_used, signature = key_id, sign(seed, message).hex()
+        plugin = index["plugins"].setdefault(name, {"versions": {}})
+        plugin["description"] = entry.get("description", "")
+        plugin["categories"] = entry.get("categories", [])
+        plugin["versions"][version] = {
+            "tier": tier,
+            "sha256": sha,
+            "key": key_used,
+            "signature": signature,
+            "h7": build.get("h7", "*"),
+            "dependencies": build.get("dependencies", {}),
+            "services": services,
+        }
+        (out / "builds" / f"{sha}.tar.gz").write_bytes(data)
+        report["published"].append(what)
+
+    for name, plugin in index["plugins"].items():
+        yanked = plugins.get(name, {}).get("yanked", {})
+        listed = [v for v in yanked if v in plugin["versions"]]
+        plugin["yanked"] = sorted(listed, key=semver.Version.parse)
+        if not plugin["yanked"]:
+            del plugin["yanked"]
+    if held:
+        index["held"] = held
+
+    text = (json.dumps(index, indent=2, sort_keys=True, ensure_ascii=False) + "\n").encode()
+    (out / "index.json").write_bytes(text)
+    detached = {"key": key_id, "signature": sign(seed, INDEX_CONTEXT + text).hex()}
+    (out / "index.json.sig").write_text(json.dumps(detached) + "\n", encoding="utf-8")
+    (out / "pending.json").write_text(json.dumps(pending, indent=2) + "\n", encoding="utf-8")
+    problems = verify_dir(out, keys)
+    if problems:
+        raise SignError("the new index does not verify: " + "; ".join(problems))
+    return report
+
+
+# ---------------------------------------------------------------- countersign
+
+
+def countersign(
+    *, pending: Path, builds: Path, seed: bytes, key_id: str, keys: dict[str, Key], signatures: Path
+) -> list[str]:
+    """Signs each pending official build found in ``builds`` with the
+    release key and adds it to ``signatures``. Returns what it signed."""
+    key = _signer(keys, key_id, seed)
+    if "official" not in key.tiers:
+        raise SignError(f"key {key_id} may not sign official builds")
+    records = _counter_signatures(signatures)
+    done = []
+    for item in json.loads(pending.read_text(encoding="utf-8")):
+        name, version, sha = item["name"], item["version"], item["sha256"].lower()
+        what = f"{name} {version}"
+        if not NAME.match(name) or not SHA.match(sha):
+            raise SignError(f"{what}: the pending entry is malformed")
+        semver.Version.parse(version)
+        path = builds / f"{sha}.tar.gz"
+        if not path.is_file():
+            raise SignError(f"{what}: no build {sha}.tar.gz in {builds}; pack it there first")
+        if hashlib.sha256(path.read_bytes()).hexdigest() != sha:
+            raise SignError(f"{what}: {path.name} does not match its hash")
+        signature = sign(seed, build_message(name, version, "official", sha)).hex()
+        records[(name, version, sha)] = {
+            "name": name, "version": version, "sha256": sha, "key": key_id, "signature": signature,
+        }
+        done.append(what)
+    lines = [
+        "# Offline counter-signatures of Official builds (design spec 9.1), made",
+        "# with `python tools/sign_plugin.py countersign`. The plugins-publish job",
+        "# adds each build to the index when its hash matches. Never edit by hand.",
+    ]
+    for _, record in sorted(records.items()):
+        lines += ["", "[[build]]"]
+        lines += [f'{k} = "{record[k]}"' for k in ("name", "version", "sha256", "key", "signature")]
+    signatures.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return done
+
+
+# ---------------------------------------------------------------- cli
+
+
+def _seed(args) -> bytes:
+    if args.key_env:
+        value = os.environ.get(args.key_env, "")
+        if not value:
+            raise SignError(f"${args.key_env} is empty")
+        return read_seed(value)
+    return read_seed(Path(args.key_file).read_text(encoding="utf-8"))
+
+
+def _key_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--keys", type=Path, required=True)
+    p.add_argument("--key-id", required=True)
+    group = p.add_mutually_exclusive_group(required=True)
+    group.add_argument("--key-file")
+    group.add_argument("--key-env")
+
+
+def main(argv: list[str] | None = None, stdout: TextIO | None = None, stderr: TextIO | None = None) -> int:
+    stdout, stderr = stdout or sys.stdout, stderr or sys.stderr
+    parser = argparse.ArgumentParser(prog="sign_plugin.py", description=__doc__.split("\n")[0])
+    sub = parser.add_subparsers(dest="command", required=True)
+    p = sub.add_parser("publish")
+    p.add_argument("--packed", type=Path, required=True)
+    p.add_argument("--registry", type=Path, required=True)
+    p.add_argument("--signatures", type=Path)
+    p.add_argument("--previous", type=Path)
+    p.add_argument("--stable-version")
+    p.add_argument("--stable-apis", type=Path)
+    p.add_argument("--next-version")
+    p.add_argument("--next-apis", type=Path)
+    p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--summary", type=Path)
+    _key_args(p)
+    p = sub.add_parser("countersign")
+    p.add_argument("--pending", type=Path, required=True)
+    p.add_argument("--builds", type=Path, required=True)
+    p.add_argument("--signatures", type=Path, required=True)
+    _key_args(p)
+    p = sub.add_parser("verify")
+    p.add_argument("--dir", type=Path, required=True)
+    p.add_argument("--keys", type=Path, required=True)
+    p = sub.add_parser("keygen")
+    p.add_argument("--id", required=True)
+    p.add_argument("--tiers", required=True)
+    p.add_argument("--index", action="store_true")
+    p.add_argument("--out", type=Path, required=True)
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "publish":
+            report = publish(
+                packed=args.packed, registry=args.registry, signatures=args.signatures,
+                previous=args.previous, keys=read_keys(args.keys), key_id=args.key_id, seed=_seed(args),
+                stable=Offer.read(args.stable_version, args.stable_apis),
+                next=Offer.read(args.next_version, args.next_apis), out=args.out,
+            )
+            lines = [f"- published {w}" for w in report["published"]]
+            lines += [f"- held {w}" for w in report["held"]]
+            text = "\n".join(lines or ["- nothing new to publish"])
+            print(text, file=stdout)
+            if args.summary:
+                with args.summary.open("a", encoding="utf-8") as f:
+                    f.write(f"### Plugin index\n\n{text}\n")
+        elif args.command == "countersign":
+            done = countersign(
+                pending=args.pending, builds=args.builds, seed=_seed(args), key_id=args.key_id,
+                keys=read_keys(args.keys), signatures=args.signatures,
+            )
+            print("\n".join(f"counter-signed {w}" for w in done) or "nothing pending", file=stdout)
+        elif args.command == "verify":
+            problems = verify_dir(args.dir, read_keys(args.keys))
+            for problem in problems:
+                print(problem, file=stderr)
+            if problems:
+                return 1
+            print(f"{args.dir}: the index and every build verify", file=stdout)
+        else:
+            tiers = [t.strip() for t in args.tiers.split(",") if t.strip()]
+            if not tiers or any(t not in TIERS for t in tiers):
+                raise SignError(f"--tiers takes {', '.join(TIERS)}")
+            if args.out.exists():
+                raise SignError(f"{args.out} exists; a key is never overwritten")
+            seed = secrets.token_bytes(32)
+            fd = os.open(args.out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(seed.hex() + "\n")
+            print("[[key]]", file=stdout)
+            print(f'id = "{args.id}"', file=stdout)
+            print(f'public = "{public_key(seed).hex()}"', file=stdout)
+            print("tiers = [" + ", ".join(f'"{t}"' for t in tiers) + "]", file=stdout)
+            if args.index:
+                print("index = true", file=stdout)
+    except (SignError, OSError, semver.SemverError) as e:
+        print(f"sign_plugin: {e}", file=stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,436 @@
+"""tools/sign_plugin.py: signing and publishing registry builds (spec 9.1, 14.1).
+
+Round trips with test keys: the CI key signs community and verified builds
+and the index, the offline release key counter-signs official ones, and
+`verify` reads back what H7 checks (server/h7-server/src/pkg). A plugin
+whose services the latest stable H7 cannot satisfy is held.
+
+The shared fixture qa/fixtures/signed-index is what H7's Rust tests verify
+(pkg::engine::tests). `python tools/test_sign_plugin.py regen` remakes it.
+"""
+
+from __future__ import annotations
+
+import gzip
+import hashlib
+import io
+import json
+import shutil
+import sys
+import tarfile
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tools"))
+
+import sign_plugin as sp  # noqa: E402
+
+FIXTURE = ROOT / "qa" / "fixtures" / "signed-index"
+
+# The same seeds as the Rust tests' test keys (pkg::engine::tests).
+RELEASE_SEED = bytes([1]) * 32
+CI_SEED = bytes([2]) * 32
+
+
+def keys_toml(release=RELEASE_SEED, ci=CI_SEED, revoked_ci=False) -> str:
+    return (
+        "[[key]]\n"
+        'id = "release-test"\n'
+        f'public = "{sp.public_key(release).hex()}"\n'
+        'tiers = ["official"]\n'
+        "\n[[key]]\n"
+        'id = "ci-test"\n'
+        f'public = "{sp.public_key(ci).hex()}"\n'
+        'tiers = ["community", "verified"]\n'
+        "index = true\n" + ("revoked = true\n" if revoked_ci else "")
+    )
+
+
+def manifest(name: str, version: str, services: dict[str, str]) -> str:
+    text = f'schema = 3\nname = "{name}"\nversion = "{version}"\ndescription = "The {name} plugin"\n'
+    if services:
+        text += "\n[services]\n" + "".join(f'{k} = "{v}"\n' for k, v in services.items())
+    return text
+
+
+def tarball(files: dict[str, str]) -> bytes:
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w", format=tarfile.USTAR_FORMAT) as tar:
+        for path, text in sorted(files.items()):
+            data = text.encode()
+            info = tarfile.TarInfo(path)
+            info.size, info.mode, info.mtime = len(data), 0o644, 0
+            tar.addfile(info, io.BytesIO(data))
+    return gzip.compress(raw.getvalue(), mtime=0)
+
+
+def add_packed(packed: Path, name: str, version: str, services=None, h7="*", build=None):
+    """What `h7-server plugin publish <dir> --dry-run --out packed/<name>`
+    writes: a one-plugin unsigned index and its build."""
+    services = services or {}
+    if build is None:
+        build = tarball({"plugin.toml": manifest(name, version, services), "init.luau": "return {}\n"})
+    sha = hashlib.sha256(build).hexdigest()
+    folder = packed / name
+    (folder / "builds").mkdir(parents=True, exist_ok=True)
+    (folder / "builds" / f"{sha}.tar.gz").write_bytes(build)
+    entry = {
+        "format": 3,
+        "plugins": {
+            name: {
+                "description": f"The {name} plugin",
+                "categories": ["test"],
+                "versions": {
+                    version: {
+                        "tier": "community",
+                        "sha256": sha,
+                        "key": "",
+                        "signature": "",
+                        "h7": h7,
+                        "dependencies": {},
+                    }
+                },
+            }
+        },
+    }
+    (folder / "index.json").write_text(json.dumps(entry, indent=2) + "\n", encoding="utf-8")
+    return sha
+
+
+def apis(folder: Path, versions: dict[str, str]) -> Path:
+    for key, version in versions.items():
+        (folder / key).mkdir(parents=True, exist_ok=True)
+        (folder / key / "service.toml").write_text(
+            f'name = "{key.upper()}"\nkey = "{key}"\nversion = "{version}"\n', encoding="utf-8"
+        )
+    return folder
+
+
+class Ed25519Test(unittest.TestCase):
+    # RFC 8032 section 7.1, tests 1 and 2.
+    VECTORS = [
+        (
+            "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+            "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+            "",
+            "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155"
+            "5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b",
+        ),
+        (
+            "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb",
+            "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+            "72",
+            "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da"
+            "085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00",
+        ),
+    ]
+
+    def test_rfc_8032_vectors(self):
+        for seed, public, message, signature in self.VECTORS:
+            seed, message = bytes.fromhex(seed), bytes.fromhex(message)
+            self.assertEqual(sp.public_key(seed).hex(), public)
+            self.assertEqual(sp.sign(seed, message).hex(), signature)
+            self.assertTrue(sp.verify(bytes.fromhex(public), message, bytes.fromhex(signature)))
+
+    def test_a_changed_message_or_signature_does_not_verify(self):
+        public = sp.public_key(CI_SEED)
+        signature = sp.sign(CI_SEED, b"h7")
+        self.assertTrue(sp.verify(public, b"h7", signature))
+        self.assertFalse(sp.verify(public, b"h8", signature))
+        bad = bytes([signature[0] ^ 1]) + signature[1:]
+        self.assertFalse(sp.verify(public, b"h7", bad))
+        self.assertFalse(sp.verify(public, b"h7", signature[:63]))
+        self.assertFalse(sp.verify(sp.public_key(RELEASE_SEED), b"h7", signature))
+
+    def test_the_build_message_is_the_one_h7_checks(self):
+        # server/h7-server/src/pkg/engine.rs build_message.
+        self.assertEqual(
+            sp.build_message("git", "1.2.0", "official", "ab" * 32),
+            b"h7-build\ngit\n1.2.0\nofficial\n" + b"ab" * 32 + b"\n",
+        )
+
+
+class Registry:
+    """A temporary registry: packed builds, registry.toml, signatures.toml,
+    keys.toml, and the stable and next H7's apis/."""
+
+    def __init__(self, test: unittest.TestCase):
+        self.dir = Path(tempfile.mkdtemp())
+        test.addCleanup(shutil.rmtree, self.dir, True)
+        self.packed = self.dir / "packed"
+        self.packed.mkdir()
+        self.registry = self.dir / "registry.toml"
+        self.registry.write_text(
+            '[plugins.hello]\ntier = "official"\n\n'
+            '[plugins.notes]\ntier = "community"\n\n'
+            '[plugins.boards]\ntier = "community"\nverified = true\n',
+            encoding="utf-8",
+        )
+        self.signatures = self.dir / "signatures.toml"
+        self.keys_path = self.dir / "keys.toml"
+        self.keys_path.write_text(keys_toml(), encoding="utf-8")
+        self.stable = apis(self.dir / "stable-apis", {"ui": "2.0.0", "net": "2.0.0"})
+        self.next = apis(self.dir / "next-apis", {"ui": "2.1.0", "net": "2.0.0"})
+        self.runs = 0
+
+    def keys(self):
+        return sp.read_keys(self.keys_path)
+
+    def publish(self, previous: Path | None = None, seed=CI_SEED, key_id="ci-test") -> tuple[Path, dict]:
+        self.runs += 1
+        out = self.dir / f"out{self.runs}"
+        report = sp.publish(
+            packed=self.packed,
+            registry=self.registry,
+            signatures=self.signatures,
+            previous=previous,
+            keys=self.keys(),
+            key_id=key_id,
+            seed=seed,
+            stable=sp.Offer.read("0.5.0", self.stable),
+            next=sp.Offer.read("0.6.0-pre.1", self.next),
+            out=out,
+        )
+        return out, report
+
+    def countersign(self, pending: Path, builds: Path, seed=RELEASE_SEED):
+        sp.countersign(
+            pending=pending,
+            builds=builds,
+            seed=seed,
+            key_id="release-test",
+            keys=self.keys(),
+            signatures=self.signatures,
+        )
+
+
+def index_of(out: Path) -> dict:
+    return json.loads((out / "index.json").read_text(encoding="utf-8"))
+
+
+class PublishTest(unittest.TestCase):
+    def test_round_trip_ci_signed_builds_and_the_index(self):
+        r = Registry(self)
+        notes = add_packed(r.packed, "notes", "1.0.0", {"ui": "^2.0"})
+        boards = add_packed(r.packed, "boards", "0.3.0")
+        out, report = r.publish()
+        self.assertEqual(sp.verify_dir(out, r.keys()), [])
+        index = index_of(out)
+        build = index["plugins"]["notes"]["versions"]["1.0.0"]
+        self.assertEqual((build["tier"], build["key"], build["sha256"]), ("community", "ci-test", notes))
+        self.assertEqual(build["services"], {"ui": "^2.0"})
+        self.assertEqual(index["plugins"]["boards"]["versions"]["0.3.0"]["tier"], "verified")
+        self.assertTrue((out / "builds" / f"{boards}.tar.gz").is_file())
+        self.assertEqual(sorted(report["published"]), ["boards 0.3.0", "notes 1.0.0"])
+        sig = json.loads((out / "index.json.sig").read_text(encoding="utf-8"))
+        self.assertEqual(sig["key"], "ci-test")
+
+    def test_a_tampered_build_or_index_fails_verify(self):
+        r = Registry(self)
+        sha = add_packed(r.packed, "notes", "1.0.0")
+        out, _ = r.publish()
+        (out / "builds" / f"{sha}.tar.gz").write_bytes(b"other")
+        self.assertIn("notes 1.0.0: the build does not match its hash", sp.verify_dir(out, r.keys()))
+        out, _ = r.publish()
+        text = (out / "index.json").read_text(encoding="utf-8").replace("The notes", "A notes")
+        (out / "index.json").write_text(text, encoding="utf-8")
+        self.assertIn("index.json: the signature does not match", sp.verify_dir(out, r.keys()))
+
+    def test_an_official_build_waits_for_its_counter_signature(self):
+        r = Registry(self)
+        sha = add_packed(r.packed, "hello", "1.0.0")
+        out, report = r.publish()
+        self.assertNotIn("hello", index_of(out)["plugins"])
+        self.assertEqual(index_of(out)["held"]["hello"], {"version": "1.0.0", "waits_for": "counter-signing"})
+        pending = json.loads((out / "pending.json").read_text(encoding="utf-8"))
+        self.assertEqual(pending, [{"name": "hello", "version": "1.0.0", "tier": "official", "sha256": sha}])
+        self.assertEqual(report["held"], ["hello 1.0.0: waits for counter-signing"])
+        # The maintainer packs the same build and counter-signs it offline.
+        r.countersign(out / "pending.json", r.packed / "hello" / "builds")
+        self.assertIn(sha, r.signatures.read_text(encoding="utf-8"))
+        out, report = r.publish(previous=out)
+        build = index_of(out)["plugins"]["hello"]["versions"]["1.0.0"]
+        self.assertEqual((build["tier"], build["key"]), ("official", "release-test"))
+        self.assertNotIn("held", index_of(out))
+        self.assertEqual(json.loads((out / "pending.json").read_text(encoding="utf-8")), [])
+        self.assertEqual(sp.verify_dir(out, r.keys()), [])
+
+    def test_countersign_refuses_a_build_it_cannot_match(self):
+        r = Registry(self)
+        add_packed(r.packed, "hello", "1.0.0")
+        out, _ = r.publish()
+        other = r.dir / "mine"
+        other.mkdir()
+        with self.assertRaisesRegex(sp.SignError, "hello 1.0.0: no build .* in"):
+            r.countersign(out / "pending.json", other)
+        sha = json.loads((out / "pending.json").read_text(encoding="utf-8"))[0]["sha256"]
+        (other / f"{sha}.tar.gz").write_bytes(b"not it")
+        with self.assertRaisesRegex(sp.SignError, "does not match"):
+            r.countersign(out / "pending.json", other)
+        with self.assertRaisesRegex(sp.SignError, "may not sign official"):
+            sp.countersign(
+                pending=out / "pending.json",
+                builds=r.packed / "hello" / "builds",
+                seed=CI_SEED,
+                key_id="ci-test",
+                keys=r.keys(),
+                signatures=r.signatures,
+            )
+
+    def test_a_bad_counter_signature_stops_the_publish(self):
+        r = Registry(self)
+        sha = add_packed(r.packed, "hello", "1.0.0")
+        r.signatures.write_text(
+            f'[[build]]\nname = "hello"\nversion = "1.0.0"\nsha256 = "{sha}"\n'
+            f'key = "release-test"\nsignature = "{"00" * 64}"\n',
+            encoding="utf-8",
+        )
+        with self.assertRaisesRegex(sp.SignError, "hello 1.0.0: its counter-signature does not verify"):
+            r.publish()
+
+    def test_a_plugin_needing_an_unreleased_service_version_is_held(self):
+        r = Registry(self)
+        add_packed(r.packed, "notes", "1.1.0", {"ui": "^2.1"})
+        add_packed(r.packed, "boards", "1.0.0", {"ui": "^2.0", "clipboard": "^2.0"})
+        out, report = r.publish()
+        index = index_of(out)
+        self.assertNotIn("notes", index["plugins"])
+        self.assertEqual(
+            index["held"]["notes"],
+            {"version": "1.1.0", "waits_for": "H7 0.6", "services": {"ui": "^2.1"}},
+        )
+        # No H7, released or not, offers clipboard.
+        self.assertEqual(
+            index["held"]["boards"],
+            {"version": "1.0.0", "waits_for": "a later H7", "services": {"clipboard": "^2.0"}},
+        )
+        self.assertIn("notes 1.1.0: waits for H7 0.6 (ui ^2.1)", report["held"])
+        self.assertEqual(sp.verify_dir(out, r.keys()), [])
+        # Once 0.6 is the latest stable H7, it is published.
+        r.stable = r.next
+        out, _ = r.publish(previous=out)
+        self.assertIn("1.1.0", index_of(out)["plugins"]["notes"]["versions"])
+
+    def test_previous_versions_are_kept_and_a_reused_version_is_refused(self):
+        r = Registry(self)
+        first = add_packed(r.packed, "notes", "1.0.0")
+        out, _ = r.publish()
+        shutil.rmtree(r.packed / "notes")
+        add_packed(r.packed, "notes", "1.1.0")
+        out, report = r.publish(previous=out)
+        versions = index_of(out)["plugins"]["notes"]["versions"]
+        self.assertEqual(sorted(versions), ["1.0.0", "1.1.0"])
+        self.assertTrue((out / "builds" / f"{first}.tar.gz").is_file())
+        self.assertEqual(report["published"], ["notes 1.1.0"])
+        # Published again unchanged: nothing new.
+        out, report = r.publish(previous=out)
+        self.assertEqual(report["published"], [])
+        shutil.rmtree(r.packed / "notes")
+        add_packed(r.packed, "notes", "1.1.0", build=tarball({"plugin.toml": manifest("notes", "1.1.0", {})}))
+        with self.assertRaisesRegex(sp.SignError, "notes 1.1.0 is already published with another build"):
+            r.publish(previous=out)
+
+    def test_yanked_versions_come_from_registry_toml(self):
+        r = Registry(self)
+        add_packed(r.packed, "notes", "1.0.0")
+        out, _ = r.publish()
+        with r.registry.open("a", encoding="utf-8") as f:
+            f.write('\n[plugins.notes.yanked]\n"1.0.0" = "breaks the chat list"\n')
+        out, _ = r.publish(previous=out)
+        self.assertEqual(index_of(out)["plugins"]["notes"]["yanked"], ["1.0.0"])
+
+    def test_a_tampered_previous_index_stops_the_publish(self):
+        r = Registry(self)
+        add_packed(r.packed, "notes", "1.0.0")
+        out, _ = r.publish()
+        (out / "index.json").write_text(
+            (out / "index.json").read_text(encoding="utf-8").replace("ci-test", "ci-tist"), encoding="utf-8"
+        )
+        with self.assertRaisesRegex(sp.SignError, "the published index does not verify"):
+            r.publish(previous=out)
+
+    def test_a_key_h7_would_not_trust_is_refused_before_signing(self):
+        r = Registry(self)
+        add_packed(r.packed, "notes", "1.0.0")
+        with self.assertRaisesRegex(sp.SignError, "key ci-test in keys.toml is not this key"):
+            r.publish(seed=bytes([9]) * 32)
+        with self.assertRaisesRegex(sp.SignError, "key release-test may not sign the index"):
+            r.publish(seed=RELEASE_SEED, key_id="release-test")
+        r.keys_path.write_text(keys_toml(revoked_ci=True), encoding="utf-8")
+        with self.assertRaisesRegex(sp.SignError, "key ci-test is not in keys.toml or is revoked"):
+            r.publish()
+
+    def test_a_plugin_missing_from_registry_toml_is_refused(self):
+        r = Registry(self)
+        add_packed(r.packed, "stray", "1.0.0")
+        with self.assertRaisesRegex(sp.SignError, "stray has no entry in"):
+            r.publish()
+
+
+class CliTest(unittest.TestCase):
+    def test_keygen_writes_a_seed_and_prints_its_keys_toml_entry(self):
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder, True)
+        out = io.StringIO()
+        code = sp.main(["keygen", "--id", "ci-2027", "--tiers", "community,verified", "--index",
+                        "--out", str(folder / "ci.key")], stdout=out)
+        self.assertEqual(code, 0)
+        seed = sp.read_seed((folder / "ci.key").read_text(encoding="utf-8"))
+        keys = sp.parse_keys(out.getvalue())
+        self.assertEqual(keys["ci-2027"].public, sp.public_key(seed))
+        self.assertEqual(keys["ci-2027"].tiers, ("community", "verified"))
+        self.assertTrue(keys["ci-2027"].index)
+        # Never overwrites a key.
+        self.assertEqual(sp.main(["keygen", "--id", "x", "--tiers", "official", "--out",
+                                  str(folder / "ci.key")], stdout=io.StringIO(), stderr=io.StringIO()), 1)
+
+
+def make_fixture(folder: Path) -> None:
+    """qa/fixtures/signed-index from its inputs (packed/, registry.toml):
+    a publish that holds the official build, its counter-signature, then
+    the publish H7's Rust tests verify (published/)."""
+    keys = sp.parse_keys(keys_toml())
+    stable = sp.Offer.read("0.5.0", folder / "stable-apis")
+    work = Path(tempfile.mkdtemp())
+    try:
+        common = dict(packed=folder / "packed", registry=folder / "registry.toml",
+                      signatures=folder / "signatures.toml", keys=keys, key_id="ci-test",
+                      seed=CI_SEED, stable=stable, next=stable)
+        (folder / "signatures.toml").unlink(missing_ok=True)
+        sp.publish(previous=None, out=work / "first", **common)
+        sp.countersign(pending=work / "first" / "pending.json", builds=folder / "packed" / "hello" / "builds",
+                       seed=RELEASE_SEED, key_id="release-test", keys=keys,
+                       signatures=folder / "signatures.toml")
+        shutil.rmtree(folder / "published", ignore_errors=True)
+        sp.publish(previous=work / "first", out=folder / "published", **common)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    (folder / "keys.toml").write_text(keys_toml(), encoding="utf-8")
+
+
+class FixtureTest(unittest.TestCase):
+    def test_the_shared_fixture_is_up_to_date_and_verifies(self):
+        copy = Path(tempfile.mkdtemp()) / "fixture"
+        self.addCleanup(shutil.rmtree, copy.parent, True)
+        shutil.copytree(FIXTURE, copy)
+        make_fixture(copy)
+        for path in sorted(p for p in copy.rglob("*") if p.is_file()):
+            rel = path.relative_to(copy)
+            self.assertEqual(path.read_bytes(), (FIXTURE / rel).read_bytes(),
+                             f"{rel} is stale: run python tools/test_sign_plugin.py regen")
+        published = FIXTURE / "published"
+        self.assertEqual(sp.verify_dir(published, sp.read_keys(FIXTURE / "keys.toml")), [])
+        index = index_of(published)
+        self.assertEqual(index["plugins"]["hello"]["versions"]["1.0.0"]["tier"], "official")
+        self.assertEqual(index["plugins"]["notes"]["versions"]["1.0.0"]["tier"], "community")
+        self.assertEqual(index["held"]["later"]["waits_for"], "a later H7")
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["regen"]:
+        make_fixture(FIXTURE)
+        print(f"wrote {FIXTURE}")
+    else:
+        unittest.main()
