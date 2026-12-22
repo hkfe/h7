@@ -523,7 +523,8 @@ pub fn push_url(fork: &str, protocol: &str) -> String {
 /// `plugins/<name>/`, then those after. The branch is made with `-C` and
 /// pushed with `--force`, so a publish that failed part way runs again.
 /// `git rm` clears only the files git tracks in `plugins/<name>/`: files
-/// the author's gitignore hides there stay. The last step opens the pull
+/// the author's gitignore hides there stay, and only the packed files are
+/// added back. The last step opens the pull
 /// request; [`publish_in`] skips it when [`pr_step`] finds one open.
 pub fn steps(packed: &Packed, fork: &str, url: &str) -> (Vec<Vec<String>>, Vec<Vec<String>>) {
     let words = |w: &[&str]| w.iter().map(|s| s.to_string()).collect::<Vec<_>>();
@@ -545,8 +546,17 @@ pub fn steps(packed: &Packed, fork: &str, url: &str) -> (Vec<Vec<String>>, Vec<V
         words(&["git", "switch", "-C", &branch, "FETCH_HEAD"]),
         words(&["git", "rm", "-r", "-q", "--ignore-unmatch", "--", &folder]),
     ];
+    // Each packed file is added by path with `-f`, so a pattern in the
+    // author's gitignore or info/exclude cannot leave one out of the
+    // commit. The deletions are already staged by `git rm`.
+    let mut add = words(&["git", "add", "-f", "--"]);
+    let packed_paths = packed
+        .files
+        .iter()
+        .map(|(rel, _)| format!("{folder}/{rel}"));
+    add.extend(packed_paths);
     let after = vec![
-        words(&["git", "add", "-A", "--", &folder]),
+        add,
         words(&["git", "commit", "-m", &title]),
         words(&[
             "git",

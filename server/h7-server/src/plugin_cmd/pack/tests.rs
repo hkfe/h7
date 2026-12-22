@@ -253,7 +253,12 @@ fn a_publish_opens_a_pull_request_to_staging_from_the_fork() {
             "git rm -r -q --ignore-unmatch -- plugins/hello",
         ]
     );
-    assert_eq!(line(&after[0]), "git add -A -- plugins/hello");
+    let mut add = "git add -f --".to_string();
+    for (rel, _) in &packed.files {
+        add.push_str(&format!(" plugins/hello/{rel}"));
+    }
+    assert_eq!(line(&after[0]), add);
+    assert!(add.contains(" plugins/hello/assets/shot.png"), "{add}");
     assert_eq!(
         line(&after[1]),
         "git commit -m Plugins: publish hello 1.2.0"
@@ -573,15 +578,31 @@ fn placing_replaces_the_tracked_files_and_keeps_the_ignored_ones() {
     git(&repo, &["add", "-A"]);
     git(&repo, &["commit", "-q", "-m", "one"]);
     // The author's ignored files, as a global gitignore would hide them.
-    fs::write(repo.join(".git/info/exclude"), ".vscode/\nnotes.md\n").unwrap();
+    // `*.png` matches a packed file, which must still be committed.
+    fs::write(
+        repo.join(".git/info/exclude"),
+        ".vscode/\nnotes.md\n*.png\n",
+    )
+    .unwrap();
     fs::create_dir_all(repo.join("plugins/hello/.vscode")).unwrap();
     fs::write(repo.join("plugins/hello/.vscode/settings.json"), "{}").unwrap();
     fs::write(repo.join("plugins/hello/notes.md"), "mine").unwrap();
 
-    let (before, _) = steps(&packed, "someone/h7-1", "url");
+    let (before, after) = steps(&packed, "someone/h7-1", "url");
     let rm = before.iter().find(|s| s[..2] == ["git", "rm"]).unwrap();
     System.run(&repo, rm).unwrap();
     place(&packed, &repo).unwrap();
+    let add = after.iter().find(|s| s[..2] == ["git", "add"]).unwrap();
+    System.run(&repo, add).unwrap();
+    let ls = ["git", "ls-files", "--", "plugins/hello"].map(String::from);
+    let staged = System.output(&repo, &ls).unwrap();
+    let mut staged: Vec<&str> = staged.lines().collect();
+    staged.sort_unstable();
+    let mut want: Vec<String> = (packed.files.iter())
+        .map(|(rel, _)| format!("plugins/hello/{rel}"))
+        .collect();
+    want.sort_unstable();
+    assert_eq!(staged, want);
     assert!(!repo.join("plugins/hello/src/gone.luau").exists());
     assert!(repo.join("plugins/other/plugin.toml").is_file());
     assert!(repo.join("plugins/hello/.vscode/settings.json").is_file());
