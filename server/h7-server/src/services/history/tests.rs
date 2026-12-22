@@ -504,12 +504,45 @@ fn a_read_from_before_a_reload_does_not_start_a_second_read() {
 }
 
 #[test]
-fn claude_entries_join_results_and_number_text_by_place() {
+fn a_read_that_cannot_be_handed_over_fails_alone() {
+    let mut big = FakePort::new("claude");
+    big.entries.insert(
+        "big".into(),
+        vec![Entry::Text {
+            id: "1".into(),
+            text: "x".repeat(4 << 20),
+            at_ms: None,
+        }],
+    );
+    big.usage = vec![UsageRow::default()];
+    let manual = Arc::new(Manual::default());
+    let k = kit_with(vec![Arc::new(big)], manual.clone(), &["read"]);
+    k.run(
+        "History:Read('big'):Then(function(e, err) out.big = err and err.code end)
+         History:Usage():Then(function(rows) out.usage = #rows end)",
+    );
+    while manual.run() > 0 {}
+    // Too little memory for the big answer, enough for the rest.
+    k.lua
+        .set_memory_limit(k.lua.used_memory() + (1 << 20))
+        .unwrap();
+    k.svc.pump(&k.lua, &k.grant).unwrap();
+    k.lua.set_memory_limit(0).unwrap();
+    let pump = k.tasks.pump(&k.lua).unwrap();
+    assert!(pump.failed.is_empty(), "{:?}", pump.failed);
+    assert_eq!(k.eval::<String>("out.big"), FAILED);
+    assert_eq!(k.eval::<i64>("out.usage"), 1);
+}
+
+#[test]
+fn claude_entries_join_results_and_take_their_message_ids() {
     use h7_history::Entry as E;
+    let line = |id: Option<&str>| id.map(str::to_string);
     let entries = claude_entries(vec![
-        (Some(1), E::User("hi".into())),
+        (Some(1), line(Some("u1")), E::User("hi".into())),
         (
             Some(2),
+            line(Some("a1")),
             E::ToolCall {
                 id: "t".into(),
                 name: "Read".into(),
@@ -518,6 +551,7 @@ fn claude_entries_join_results_and_number_text_by_place() {
         ),
         (
             Some(3),
+            line(Some("u2")),
             E::ToolResult {
                 id: "t".into(),
                 output: "x".into(),
@@ -526,20 +560,23 @@ fn claude_entries_join_results_and_number_text_by_place() {
         ),
         (
             None,
+            line(None),
             E::ToolResult {
                 id: "unknown".into(),
                 output: "y".into(),
                 is_error: false,
             },
         ),
-        (Some(4), E::Text("ok".into())),
-        (Some(5), E::Compacted),
+        (Some(4), line(Some("a2")), E::Text("ok".into())),
+        (Some(4), line(Some("a2")), E::Text("and more".into())),
+        (Some(5), line(None), E::Compacted),
+        (Some(6), line(None), E::Text("no uuid".into())),
     ]);
-    assert_eq!(entries.len(), 4);
+    assert_eq!(entries.len(), 6);
     assert_eq!(
         entries[0],
         Entry::User {
-            id: "1".into(),
+            id: "u1".into(),
             text: "hi".into(),
             at_ms: Some(1)
         }
@@ -555,7 +592,15 @@ fn claude_entries_join_results_and_number_text_by_place() {
             is_error: true
         })
     );
-    assert!(matches!(&entries[2], Entry::Text { id, .. } if id == "5"));
+    let ids: Vec<&str> = (entries.iter())
+        .filter_map(|e| match e {
+            Entry::Text { id, .. } => Some(id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ids, ["a2", "a2#2", "8"]);
+    assert_eq!(message_of("a2#2"), "a2");
+    assert_eq!(message_of("a2"), "a2");
 }
 
 #[test]
@@ -583,7 +628,7 @@ fn claude_history_reads_its_folder() {
     assert_eq!(chats[0].cwd, "/work/a");
     let entries = port.read("chat-1").unwrap().unwrap();
     assert!(matches!(&entries[0], Entry::User { text, .. } if text == "hello there"));
-    assert!(matches!(&entries[1], Entry::Text { text, .. } if text == "hi"));
+    assert!(matches!(&entries[1], Entry::Text { id, text, .. } if id == "a1" && text == "hi"));
     assert!(port.read("missing").unwrap().is_none());
     // An id that climbs out of the projects folder reads nothing.
     std::fs::copy(

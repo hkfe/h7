@@ -8,8 +8,8 @@ use std::time::{Duration, SystemTime};
 
 use h7_history::{
     Entry, Kind, Source, chat_ids, find_chat, find_commands, last_context, list_chats,
-    list_folder_chats, load_timed_transcript, load_transcript, one_line, project_key, rfc3339_ms,
-    with_cli_commands,
+    list_folder_chats, load_marked_transcript, load_timed_transcript, load_transcript, one_line,
+    project_key, rfc3339_ms, with_cli_commands,
 };
 use serde_json::json;
 
@@ -808,6 +808,21 @@ fn a_line_without_a_timestamp_has_none() {
         .map(|(at, _)| at)
         .collect();
     assert_eq!(times, [Some(1_796_292_000_000), None, None]);
+}
+
+#[test]
+fn marked_entries_carry_their_message_uuid() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("chat.jsonl");
+    let user = json!({"type":"user","uuid":"u1","message":{"role":"user","content":"one"}});
+    let reply = json!({"type":"assistant","uuid":"a1","parentUuid":"u1",
+        "message":{"role":"assistant","content":[{"type":"text","text":"two"}]}});
+    let bare = json!({"type":"system","subtype":"compact_boundary"});
+    fs::write(&path, format!("{user}\n{reply}\n{bare}\n")).unwrap();
+    let ids: Vec<Option<String>> = (load_marked_transcript(&path).unwrap().into_iter())
+        .map(|(_, id, _)| id)
+        .collect();
+    assert_eq!(ids, [Some("u1".into()), Some("a1".into()), None]);
 }
 
 #[test]

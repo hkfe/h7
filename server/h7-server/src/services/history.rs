@@ -199,23 +199,48 @@ impl HistoryPort for ClaudeHistory {
         let Some(chat) = h7_history::find_chat(&self.dir, chat_id) else {
             return Ok(None);
         };
-        let timed = h7_history::load_timed_transcript(&chat.path)?;
-        Ok(Some(claude_entries(timed)))
+        let marked = h7_history::load_marked_transcript(&chat.path)?;
+        Ok(Some(claude_entries(marked)))
     }
 }
 
 /// Claude's entries as History's: a tool result joins its call. A user or
-/// text entry's id is its place in the whole transcript, so it stays the
-/// same however many entries a read keeps.
-pub fn claude_entries(timed: Vec<(Option<u64>, h7_history::Entry)>) -> Vec<Entry> {
+/// text entry's id is its message's `uuid`, which `Chat:Fork`'s `AtEntry`
+/// hands to `claude --resume-session-at`; a later block of the same
+/// message gets `#2`, `#3`... after it (see [`message_of`]). A line with no
+/// uuid gives its place in the whole transcript, the same however many
+/// entries a read keeps.
+pub fn claude_entries(marked: Vec<h7_history::MarkedEntry>) -> Vec<Entry> {
     use h7_history::Entry as E;
-    let mut out: Vec<Entry> = Vec::with_capacity(timed.len());
+    let mut out: Vec<Entry> = Vec::with_capacity(marked.len());
     let mut calls: BTreeMap<String, usize> = BTreeMap::new();
-    for (n, (at_ms, entry)) in timed.into_iter().enumerate() {
-        let id = (n + 1).to_string();
+    // The last message given an id, and how many of its blocks had one.
+    let mut last: Option<(String, usize)> = None;
+    for (n, (at_ms, uuid, entry)) in marked.into_iter().enumerate() {
+        let mut id = || match &uuid {
+            Some(uuid) => match &mut last {
+                Some((seen, count)) if seen == uuid => {
+                    *count += 1;
+                    format!("{uuid}#{count}")
+                }
+                _ => {
+                    last = Some((uuid.clone(), 1));
+                    uuid.clone()
+                }
+            },
+            None => (n + 1).to_string(),
+        };
         match entry {
-            E::User(text) => out.push(Entry::User { id, text, at_ms }),
-            E::Text(text) => out.push(Entry::Text { id, text, at_ms }),
+            E::User(text) => out.push(Entry::User {
+                id: id(),
+                text,
+                at_ms,
+            }),
+            E::Text(text) => out.push(Entry::Text {
+                id: id(),
+                text,
+                at_ms,
+            }),
             E::ToolCall { id, name, input } => {
                 calls.insert(id.clone(), out.len());
                 out.push(Entry::Tool {
@@ -247,6 +272,14 @@ pub fn claude_entries(timed: Vec<(Option<u64>, h7_history::Entry)>) -> Vec<Entry
         }
     }
     out
+}
+
+/// The message an entry id names: the id without a `#n` block number.
+/// A fork ends at a whole message.
+pub fn message_of(entry_id: &str) -> &str {
+    entry_id
+        .split_once('#')
+        .map_or(entry_id, |(message, _)| message)
 }
 
 /// What a finished read hands back.
@@ -390,16 +423,28 @@ impl HistoryService {
             Some(queue) => std::mem::take(&mut queue.done),
             None => return Ok(()),
         };
+        let mut first = None;
         for (id, result) in done {
             let promise =
                 (lua.app_data_ref::<Pending>()).and_then(|p| p.0.borrow_mut().remove(&id));
             let Some(promise) = promise else { continue };
-            match result {
-                Ok(answer) => promise.resolve(lua, answer_value(lua, answer)?),
-                Err((code, message)) => promise.fail(lua, code, &message)?,
+            // One read that cannot be handed over fails alone; the
+            // others still settle.
+            let failed = match result.map(|answer| answer_value(lua, answer)) {
+                Ok(Ok(value)) => {
+                    promise.resolve(lua, value);
+                    None
+                }
+                Ok(Err(err)) => Some((FAILED, err.to_string())),
+                Err(failure) => Some(failure),
+            };
+            if let Some((code, message)) = failed
+                && let Err(err) = promise.fail(lua, code, &message)
+            {
+                first.get_or_insert(err);
             }
         }
-        Ok(())
+        first.map_or(Ok(()), Err)
     }
 
     /// The plugin unloaded: its waiting reads go, and a running one's

@@ -5,9 +5,11 @@
 //!   fork verb: both reached through [`ChatPort`].
 //! - `Transcript` reads the thread's backend's files through History's
 //!   per-backend ports and per-plugin queue, off the VM.
-//! - `Changed` fires for every rename or pin, by anyone: the hub calls
-//!   [`ChatService::chat_changed`], and so do this service's own `Rename` and
-//!   `Pin`. Signals run at [`ChatService::pump`], after the entry.
+//! - `Changed` fires for every rename or pin, by anyone, once: this
+//!   service's own `Rename` and `Pin` call [`ChatService::chat_changed`],
+//!   and the hub calls it for the rest (the UI, the CLI), never for a
+//!   write made through [`ChatPort`]. Signals run at [`ChatService::pump`],
+//!   after the entry.
 //! - `read` covers names and messages; `write` (renames, pins, forks)
 //!   implies it.
 //! - Per-plugin data about a chat lives in Storage's thread scope; Chat
@@ -20,7 +22,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use mlua::{Lua, Table, Value};
 
 use super::api::{ChatHost, Grant, bad_argument, thrown};
-use super::history::HistoryService;
+use super::history::{HistoryService, message_of};
 use super::sessions::{SessionsService, UNAVAILABLE};
 use super::tasks::promise;
 use super::value::Signal;
@@ -49,13 +51,18 @@ pub trait ChatPort: Send + Sync {
     fn get(&self, chat_id: &str) -> Option<ChatRecord>;
 
     /// Names the chat ("" removes the name), recording `by`. The cleaned
-    /// name, `None` once removed.
+    /// name, `None` once removed. It must not fire `Changed` itself (the
+    /// hub must not call [`ChatService::chat_changed`] for it): the service
+    /// does, once.
     fn rename(&self, chat_id: &str, name: &str, by: &str) -> Result<Option<String>, String>;
 
+    /// Pins or unpins the chat. As for [`ChatPort::rename`], `Changed` is
+    /// the service's to fire.
     fn pin(&self, chat_id: &str, pinned: bool) -> Result<(), String>;
 
     /// A new thread with session `session_id`'s transcript, named `name`,
-    /// ending at entry `at_entry` where the backend can. Its session id.
+    /// ending at message `at_entry` where the backend can (for Claude, the
+    /// `uuid` `--resume-session-at` takes). Its session id.
     /// Runs on the plugin's VM thread, so it must not copy a long
     /// transcript before it returns (M4.5a).
     fn fork(&self, session_id: &str, name: &str, at_entry: Option<&str>) -> Result<String, String>;
@@ -189,12 +196,13 @@ impl ChatService {
     }
 }
 
-/// A `ChatInfo` table.
+/// A `ChatInfo` table. A name with no plugin behind it is the user's.
 fn info(lua: &Lua, record: &ChatRecord) -> mlua::Result<Table> {
     let t = lua.create_table()?;
     t.set("Id", record.id.as_str())?;
     t.set("Name", record.name.as_deref())?;
-    t.set("NamedBy", record.named_by.as_deref())?;
+    let named_by = (record.name.as_ref()).map(|_| record.named_by.as_deref().unwrap_or("user"));
+    t.set("NamedBy", named_by)?;
     t.set("Pinned", record.pinned)?;
     t.set("Cwd", record.cwd.as_str())?;
     t.set("UpdatedAtMs", record.updated_at_ms)?;
@@ -289,7 +297,10 @@ impl ChatHost for ChatService {
             format!("fork: {}", current.unwrap_or_else(|| thread.title.clone()))
         });
         let (future, promise) = promise(lua)?;
-        match self.port.fork(&thread.id, &name, at_entry.as_deref()) {
+        // An entry id from `Transcript` names its message, a later block
+        // of it with `#n` after: the fork ends at the whole message.
+        let at_message = at_entry.as_deref().map(message_of);
+        match self.port.fork(&thread.id, &name, at_message) {
             Ok(id) => {
                 self.sessions.refresh();
                 match self.sessions.handle(lua, grant, &id) {
