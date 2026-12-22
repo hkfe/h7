@@ -36,6 +36,18 @@ export const CLIENT_VERSION: string = process.env.H7_BUILD_VERSION ?? "dev"
 /** How long connecting and saying hello may take by default. */
 export const HANDSHAKE_MS = 15_000
 
+/** The server asks this window to copy or read its clipboard (capability `clipboard`). */
+export type ClipboardRequest = Extract<ServerMessage, { type: "clipboard.copy" | "clipboard.read" }>
+
+/** What the window answers: `ok` false when it could not; `text` is what a read found. */
+export interface ClipboardAnswer {
+  ok: boolean
+  text?: string
+}
+
+/** Copies or reads for the server; none answers `ok: false`. */
+export type ClipboardHandler = (request: ClipboardRequest) => ClipboardAnswer | Promise<ClipboardAnswer>
+
 type Omit_<T, K extends keyof T> = T extends unknown ? Omit<T, K> : never
 
 /** A request as the caller writes it: the client adds the `id`. */
@@ -77,6 +89,7 @@ export interface Results {
   "view.event": ViewEventResult
   "view.resync": Record<string, never>
   "view.size": Record<string, never>
+  "clipboard.reply": Record<string, never>
 }
 
 /** An `error` reply. */
@@ -124,11 +137,43 @@ export class ServerError extends Error {
  */
 export type Attached = (reply: SessionResult) => void
 
-type Pending = { resolve: (result: unknown) => void; reject: (error: Error) => void; attached?: Attached }
+type Pending = {
+  resolve: (result: unknown) => void
+  reject: (error: Error) => void
+  attached?: Attached
+  /** The request as sent, to send again when the server was too busy. */
+  message: ClientMessage
+  /** How often the server refused it as `overloaded`. */
+  refusals: number
+}
+
+/**
+ * How many requests the server queues for a window without lanes
+ * (h7-server's IN_FLIGHT). The client writes no more than this ahead of
+ * their replies, so the queue does not overflow and its order holds.
+ */
+export const IN_FLIGHT = 64
+
+/** How often one request is sent again after `overloaded` before it fails. */
+export const MAX_REFUSALS = 25
+
+/** Requests the server answers outside its queue: they never wait behind it. */
+function unqueued(message: ClientMessage): boolean {
+  return message.type === "hello" || message.type === "chats.list" || message.type === "clipboard.reply"
+}
 
 export class Client {
   private nextId = 1
   private pending = new Map<number, Pending>()
+  /** Queued requests on the wire without a reply, by id. */
+  private queued = new Set<number>()
+  /** Requests not yet written, in order: behind a full queue or a refused request. */
+  private outbox: ClientMessage[] = []
+  /** Requests the server refused as `overloaded` and that have no reply yet: later ones wait. */
+  private held = new Set<number>()
+  /** Refused requests waiting for `retryTimer` to go again. */
+  private refused: number[] = []
+  private retryTimer: ReturnType<typeof setTimeout> | undefined
   /**
    * Session and agent replies whose earlier events are still coming, by
    * request id; `key` is the list they go before (`transcript` or `events`).
@@ -143,6 +188,7 @@ export class Client {
   /** What was said of the sessions before anyone listened: the list comes right after hello. */
   private sessionsHeld: SessionsChangedMessage[] = []
   private updateHandlers: ((version: string | undefined) => void)[] = []
+  private clipboardHandler: ClipboardHandler | undefined
   private closeHandlers: ((error?: Error) => void)[] = []
   private closed = false
   /** Whether the connection has ended (closed here, or by the server). */
@@ -345,6 +391,11 @@ export class Client {
     this.closeHandlers.push(handler)
   }
 
+  /** Copies or reads the clipboard when the server asks (one handler; a later one replaces it). */
+  onClipboard(handler: ClipboardHandler) {
+    this.clipboardHandler = handler
+  }
+
   close() {
     this.socket.end()
     this.shut()
@@ -353,9 +404,52 @@ export class Client {
   private send(message: ClientMessage, attached?: Attached): Promise<unknown> {
     if (this.closed) return Promise.reject(new Error("the server connection is closed"))
     return new Promise((resolve, reject) => {
-      this.pending.set(message.id, { resolve, reject, attached })
-      this.socket.write(encode(message))
+      this.pending.set(message.id, { resolve, reject, attached, message, refusals: 0 })
+      if (unqueued(message)) return void this.socket.write(encode(message))
+      if (this.held.size > 0 || this.outbox.length > 0 || this.queued.size >= IN_FLIGHT) return void this.outbox.push(message)
+      this.write(message)
     })
+  }
+
+  /** Writes a queued request and counts it as in the server's queue. */
+  private write(message: ClientMessage) {
+    this.queued.add(message.id)
+    this.socket.write(encode(message))
+  }
+
+  /** Writes what waits, in order, while nothing refused is unanswered and the queue has room. */
+  private pump() {
+    if (this.closed) return
+    while (this.held.size === 0 && this.outbox.length > 0 && this.queued.size < IN_FLIGHT) {
+      const message = this.outbox.shift()!
+      if (this.pending.has(message.id)) this.write(message)
+    }
+  }
+
+  /**
+   * The server's queue was full: send `id` again after `afterMs`, and hold
+   * every later request until it has its reply, so they run in order.
+   */
+  private refuse(id: number, afterMs: number | undefined): boolean {
+    const pending = this.pending.get(id)
+    if (!pending || unqueued(pending.message) || pending.refusals >= MAX_REFUSALS) return false
+    pending.refusals++
+    this.queued.delete(id)
+    this.held.add(id)
+    this.refused.push(id)
+    if (this.retryTimer === undefined) {
+      this.retryTimer = setTimeout(() => {
+        this.retryTimer = undefined
+        const again = this.refused.sort((a, b) => a - b)
+        this.refused = []
+        if (this.closed) return
+        for (const each of again) {
+          const waiting = this.pending.get(each)
+          if (waiting) this.write(waiting.message)
+        }
+      }, afterMs ?? 200)
+    }
+    return true
   }
 
   private data(chunk: Buffer) {
@@ -396,6 +490,9 @@ export class Client {
       case "update_ready":
         this.updateReady = message.version
         return this.updateHandlers.forEach((handler) => handler(message.version))
+      case "clipboard.copy":
+      case "clipboard.read":
+        return void this.answerClipboard(message)
       case "hello_ok":
         return this.settle(message.id, (p) => p.resolve(message))
       case "ok": {
@@ -426,6 +523,7 @@ export class Client {
       }
       case "error": {
         const error = new ServerError(message.code, message.message, message.retry ?? false, message.after_ms, message.details)
+        if (message.id !== undefined && error.code === "overloaded" && error.retry && this.refuse(message.id, message.after_ms)) return
         if (message.id !== undefined) return this.settle(message.id, (p) => p.reject(error))
         // A line the server could not read, so it has no id. With one request waiting, it was that one.
         if (this.pending.size === 1) return this.settle([...this.pending.keys()][0]!, (p) => p.reject(error))
@@ -434,11 +532,28 @@ export class Client {
     }
   }
 
+  /** Answers `clipboard.reply`: what the handler did, or `ok: false` without one or when it fails. */
+  private async answerClipboard(request: ClipboardRequest) {
+    let answer: ClipboardAnswer = { ok: false }
+    try {
+      if (this.clipboardHandler) answer = await this.clipboardHandler(request)
+    } catch {
+      answer = { ok: false }
+    }
+    if (this.closed) return
+    const text = answer.ok && answer.text !== undefined ? { text: answer.text } : {}
+    // The server answers `ok`, or `not_found` once it stopped waiting: nothing to do either way.
+    this.send({ type: "clipboard.reply", id: this.nextId++, req: request.req, ok: answer.ok, ...text }).catch(() => undefined)
+  }
+
   private settle(id: number, how: (pending: Pending) => void) {
     const pending = this.pending.get(id)
     if (!pending) return
     this.pending.delete(id)
+    this.queued.delete(id)
+    this.held.delete(id)
     how(pending)
+    this.pump()
   }
 
   private shut(error?: Error) {
@@ -448,6 +563,12 @@ export class Client {
     for (const pending of this.pending.values()) pending.reject(reason)
     this.pending.clear()
     this.assembling.clear()
+    this.queued.clear()
+    this.held.clear()
+    this.outbox = []
+    this.refused = []
+    clearTimeout(this.retryTimer)
+    this.retryTimer = undefined
     this.closeHandlers.forEach((handler) => handler(error))
   }
 }

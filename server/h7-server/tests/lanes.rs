@@ -384,6 +384,32 @@ async fn a_client_without_lanes_is_served_one_at_a_time() {
     assert_eq!(second["type"], "ok", "{second}");
 }
 
+// Without lanes a full queue refuses, so the reader goes on reading
+// (a clipboard reply must still reach a script that waits on it).
+#[tokio::test]
+async fn a_full_queue_without_lanes_is_overloaded() {
+    let (_server, mut client, dir) = setup(&["errors.v2"]).await;
+    client.send_line(&encode(&slow(100, &dir))).await;
+    // 100 runs; the next 64 wait in the queue.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    for id in 101..165 {
+        client.send_line(&encode(&slow(id, &dir))).await;
+    }
+    client
+        .send_line(&encode(&json!({"id":200,"type":"sessions.list"})))
+        .await;
+    let error = reply(&mut client).await;
+    assert_eq!(error["id"], 200, "{error}");
+    assert_eq!(error["code"], "overloaded", "{error}");
+    assert_eq!(error["retry"], true, "{error}");
+    assert_eq!(error["after_ms"], 200, "{error}");
+    fs::write(dir.join("release"), "").unwrap();
+    for id in 100..165 {
+        let message = reply(&mut client).await;
+        assert_eq!(message["id"], id, "{message}");
+    }
+}
+
 #[tokio::test]
 async fn server_stop_replies_and_stops_with_lanes() {
     let mut server = Server::start();

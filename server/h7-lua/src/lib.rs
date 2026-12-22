@@ -80,7 +80,7 @@ pub use problems::{Problem, SHOWN as PROBLEMS_SHOWN};
 pub use scrub::{ScrubError, Scrubber};
 pub use settings_form::{FormAnswer, form_key};
 pub use stats::{PluginStats, StatsBook, Times};
-pub use store::{StoreBook, StoreWrite};
+pub use store::{StoreBook, StoreWrite, data_dir};
 pub use task::{MAX_PARKED, MAX_TASKS, WALL};
 pub use testkit::TestResult;
 

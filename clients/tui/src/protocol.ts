@@ -36,6 +36,7 @@ export type ClientMessage =
   | { "type": "view.event", id: number, view: string, node: Array<number>, event: ViewEventKind, value?: unknown, rev: number }
   | { "type": "view.resync", id: number, view: string }
   | { "type": "view.size", id: number, window: number, columns: number, rows: number }
+  | { "type": "clipboard.reply", id: number, req: number, ok: boolean, text?: string }
 
 export type ServerMessage =
   | { "type": "hello_ok", id: number, protocol: number, server_version: string, epoch: number, proof?: string, conn?: number, caps?: Array<string>, limits?: Limits }
@@ -53,6 +54,8 @@ export type ServerMessage =
   | { "type": "view.mount", view: string, window: number, surface: ViewSurface, rev: number, tree: ViewNode }
   | { "type": "view.patch", view: string, rev: number, ops: Array<ViewOp>, surface?: ViewSurface }
   | { "type": "view.unmount", view: string }
+  | { "type": "clipboard.copy", req: number, text: string }
+  | { "type": "clipboard.read", req: number }
 
 export type Event =
   | { "kind": "started", session_id: string, model: string, cwd: string, tools: Array<string>, mcp_servers: Array<string>, slash_commands: Array<string> }

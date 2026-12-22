@@ -350,3 +350,33 @@ async fn a_qa_client_watching_a_thread_is_not_a_window_on_it() {
     let listed = qa.request(json!({"type":"sessions.list"})).await.unwrap();
     assert_eq!(attached(&listed), Some(json!(1)), "{listed}");
 }
+
+#[tokio::test]
+async fn clipboard_is_granted_to_windows_and_replies_need_a_request() {
+    let server = Server::start();
+    let mut window = connect(&server).await;
+    let decl = declaration("tui", "0123456789abcdef", &["clipboard"]);
+    let hello = window.hello_v7(decl).await.unwrap();
+    assert_eq!(hello["caps"], json!(["clipboard"]));
+    // No plugin asked this window for anything.
+    let stray = window
+        .request(json!({"type":"clipboard.reply","req":1,"ok":true}))
+        .await
+        .unwrap_err();
+    assert_eq!(stray["code"], "not_found", "{stray}");
+
+    let mut without = connect(&server).await;
+    let decl = declaration("tui", "0123456789abcdef", &[]);
+    without.hello_v7(decl).await.unwrap();
+    let refused = without
+        .request(json!({"type":"clipboard.reply","req":1,"ok":true}))
+        .await
+        .unwrap_err();
+    assert_eq!(refused["code"], "bad_request", "{refused}");
+
+    // Read-only, a debug client could never answer one.
+    let mut debug = connect(&server).await;
+    let decl = declaration("debug", "0123456789abcdef", &["clipboard", "debug"]);
+    let hello = debug.hello_v7(decl).await.unwrap();
+    assert_eq!(hello["caps"], json!(["debug"]));
+}

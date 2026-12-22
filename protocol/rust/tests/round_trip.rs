@@ -1606,3 +1606,39 @@ fn view_caps() {
         Some(ViewCaps::default())
     );
 }
+
+#[test]
+fn clipboard_messages() {
+    check(
+        ServerMessage::ClipboardCopy {
+            req: 4,
+            text: "hello".into(),
+        },
+        json!({"type":"clipboard.copy","req":4,"text":"hello"}),
+    );
+    check(
+        ServerMessage::ClipboardRead { req: 5 },
+        json!({"type":"clipboard.read","req":5}),
+    );
+    let copied = ClientMessage::ClipboardReply {
+        id: 9,
+        req: 4,
+        ok: true,
+        text: None,
+    };
+    assert_eq!(copied.id(), 9);
+    check(
+        copied,
+        json!({"type":"clipboard.reply","id":9,"req":4,"ok":true}),
+    );
+    check(
+        ClientMessage::ClipboardReply {
+            id: 10,
+            req: 5,
+            ok: true,
+            text: Some("pasted".into()),
+        },
+        json!({"type":"clipboard.reply","id":10,"req":5,"ok":true,"text":"pasted"}),
+    );
+    assert!(caps::ALL.contains(&caps::CLIPBOARD));
+}

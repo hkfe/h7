@@ -197,7 +197,7 @@ function cutId(id: string): string {
 }
 
 /** The capabilities the mock grants: h7-server's `caps::ALL` but `ui.form`, `debug` and `debug.lock` (it answers no `debug.*`). */
-const CAPS = ["ui.screen", "ui.keys", "ui.list", "images", "errors.v2", "lanes", "output.delta", "commands.claude", "update", "view", "chips"]
+const CAPS = ["ui.screen", "ui.keys", "ui.list", "images", "errors.v2", "lanes", "output.delta", "commands.claude", "update", "view", "chips", "clipboard"]
 
 /** What a debug client may ask, as h7-server: the lists (and `debug.*`, which the mock does not grant). */
 const READ_ONLY = new Set(["sessions.list", "chats.list", "backends.list"])
@@ -299,6 +299,25 @@ export class MockServer {
   /** Tells every client a chat changed, open or not. */
   chatsChanged(chat: Chat) {
     for (const c of this.connections) this.write(c, { type: "chats_changed", chat })
+  }
+
+  /** Clipboard requests sent and not answered yet, by `req`, with the window asked. */
+  private clipboardAsked = new Map<number, Connection>()
+
+  /**
+   * Asks one window to copy `text`, or (without) to read, as the server asks
+   * the window a key was pressed in: the newest granted `clipboard`. The
+   * request's `req`.
+   */
+  clipboard(text?: string): number {
+    const req = this.nextId++
+    const message: ServerMessage = text === undefined ? { type: "clipboard.read", req } : { type: "clipboard.copy", req, text }
+    const target = [...this.connections].filter((c) => c.caps?.includes("clipboard")).at(-1)
+    if (target) {
+      this.clipboardAsked.set(req, target)
+      this.write(target, message)
+    }
+    return req
   }
 
   /** Sends a plugin UI piece to every client. */
@@ -440,7 +459,12 @@ export class MockServer {
       const caps =
         spoken >= 7
           ? (this.options.caps ?? CAPS).filter(
-              (cap) => (declared?.caps ?? []).includes(cap) && !this.script.without?.includes(cap) && (cap !== "view" || draws),
+              (cap) =>
+                (declared?.caps ?? []).includes(cap) &&
+                !this.script.without?.includes(cap) &&
+                (cap !== "view" || draws) &&
+                // Read-only, a debug client could not answer a clipboard request.
+                (cap !== "clipboard" || declared?.kind !== "debug"),
             )
           : []
       c.caps = caps
@@ -648,6 +672,13 @@ export class MockServer {
         if (m.type === "view.size") return m.window === c.id ? this.ok(c, m.id, {}) : this.error(c, m.id, "not_found", `no window ${m.window}`)
         return this.error(c, m.id, "not_found", `no view ${cutId(m.view)}`)
       }
+      case "clipboard.reply":
+        if (c.debug) return this.error(c, m.id, refused, "a debug client is read-only")
+        if (!c.caps?.includes("clipboard")) return this.error(c, m.id, "bad_request", "needs the clipboard capability")
+        // As the server does: only the window asked answers, once.
+        if (this.clipboardAsked.get(m.req) !== c) return this.error(c, m.id, "not_found", `no clipboard request ${m.req}`)
+        this.clipboardAsked.delete(m.req)
+        return this.ok(c, m.id)
       case "backends.list":
         return this.ok(c, m.id, { backends: [{ id: "claude", name: "Claude Code", enabled: true, experimental: false }] })
       case "server.update_ready":

@@ -3,7 +3,17 @@
 // letting a window go that stopped reading). The app's handlers stay on
 // the link, so they hear every connection.
 
-import type { Attached, ChatsChangedMessage, Client, EventMessage, Request, Results, SessionsChangedMessage, UiMessage } from "./client"
+import type {
+  Attached,
+  ChatsChangedMessage,
+  Client,
+  ClipboardHandler,
+  EventMessage,
+  Request,
+  Results,
+  SessionsChangedMessage,
+  UiMessage,
+} from "./client"
 
 /** How long the link tries to get a connection back before it gives up. */
 export const RECONNECT_MS = 10_000
@@ -43,6 +53,7 @@ export class Link {
   /** What was said of the sessions before anyone listened (the list that follows hello). */
   private sessionsHeld: SessionsChangedMessage[] = []
   private updateHandlers: ((version: string | undefined) => void)[] = []
+  private clipboardHandler: ClipboardHandler | undefined
   private lostHandlers: ((stopped: boolean) => void)[] = []
   private backHandlers: (() => void)[] = []
   private goneHandlers: ((error: Error) => void)[] = []
@@ -109,6 +120,11 @@ export class Link {
     if (this.client?.updateReady !== undefined) handler(this.client.updateReady)
   }
 
+  /** Copies or reads the clipboard when the server asks, on every connection. */
+  onClipboard(handler: ClipboardHandler) {
+    this.clipboardHandler = handler
+  }
+
   /**
    * The connection dropped: the link tries to get one back. `stopped`: the
    * server was stopped on purpose, so it only waits for one to appear.
@@ -145,6 +161,7 @@ export class Link {
       this.sessionsHandlers.forEach((h) => h(m))
     })
     client.onUpdate((version) => this.updateHandlers.forEach((h) => h(version)))
+    client.onClipboard((request) => this.clipboardHandler?.(request) ?? { ok: false })
     client.onClose(() => {
       if (this.client !== client) return
       this.client = undefined

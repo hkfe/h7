@@ -6,7 +6,7 @@ import { join } from "node:path"
 
 import { MockServer, viewRequestError } from "../mock/server"
 import { KEY_FILE, serverKey, serverProof } from "../src/connection/address"
-import { Client, type EventMessage, ServerError } from "../src/connection/client"
+import { Client, type EventMessage, IN_FLIGHT, ServerError } from "../src/connection/client"
 import { CAPS, clip, terminal } from "../src/connection/declare"
 import { encode, LineReader } from "../src/connection/lines"
 import { MIN_PROTOCOL, PROTOCOL, type ViewEventResult } from "../src/protocol"
@@ -447,7 +447,7 @@ describe("protocol 7", () => {
       const declared = hello.declaration
       expect(declared.kind).toBe("tui")
       expect(declared.name).toBe("h7-tui")
-      expect(declared.caps).toEqual(["ui.screen", "ui.keys", "ui.list", "images", "errors.v2", "ui.form", "output.delta", "commands.claude", "update", "chips"])
+      expect(declared.caps).toEqual(["ui.screen", "ui.keys", "ui.list", "images", "errors.v2", "ui.form", "output.delta", "commands.claude", "update", "chips", "clipboard"])
       expect(declared.instance).toMatch(/^[0-9a-f]{16}$/)
       expect(declared.pid).toBe(process.pid)
       expect((declared.platform as { os: string }).os).not.toBe("")
@@ -573,6 +573,49 @@ test("half a surrogate pair goes as U+FFFD, so the server can read the line", ()
   expect(line).not.toContain("\\ud")
 })
 
+test("the server's clipboard requests are answered, ok: false without a handler or when it fails", async () => {
+  const { address, server } = await mock()
+  const client = await Client.connect(address)
+  const replies = () => server.received.filter((m) => m.type === "clipboard.reply")
+  try {
+    const req = server.clipboard("x")
+    await waitFor(() => replies().length === 1, "the first answer")
+    expect(replies()[0]).toMatchObject({ req, ok: false })
+    client.onClipboard(() => {
+      throw new Error("no clipboard here")
+    })
+    server.clipboard()
+    await waitFor(() => replies().length === 2, "the second answer")
+    expect(replies()[1]).toMatchObject({ ok: false })
+    expect(replies()[1]).not.toHaveProperty("text")
+    client.onClipboard((request) => (request.type === "clipboard.read" ? { ok: true, text: "pasted" } : { ok: true }))
+    server.clipboard()
+    await waitFor(() => replies().length === 3, "the third answer")
+    expect(replies()[2]).toMatchObject({ ok: true, text: "pasted" })
+  } finally {
+    client.close()
+    await server.close()
+  }
+})
+
+test("a clipboard request goes to one window, which alone answers it", async () => {
+  const { address, server } = await mock()
+  const first = await Client.connect(address)
+  const second = await Client.connect(address)
+  const replies = () => server.received.filter((m) => m.type === "clipboard.reply")
+  try {
+    const one = server.clipboard("x")
+    await waitFor(() => replies().length === 1, "the first answer")
+    const two = server.clipboard("y")
+    await waitFor(() => replies().length === 2, "the second answer")
+    expect(replies().map((m) => (m as { req: number }).req)).toEqual([one, two])
+  } finally {
+    first.close()
+    second.close()
+    await server.close()
+  }
+})
+
 test("an error with no id ends the one request waiting", async () => {
   const address = freshAddress()
   const server = createServer((socket) => {
@@ -598,6 +641,100 @@ test("an error with no id ends the one request waiting", async () => {
     client.close()
     server.close()
   }
+})
+
+/** A server that greets, then hands each other request to `answer` with a way to reply. */
+async function rawServer(answer: (message: { type: string; id: number; text?: string }, reply: (line: object) => void) => void) {
+  const address = freshAddress()
+  const server = createServer((socket) => {
+    let buffer = ""
+    socket.on("data", (chunk) => {
+      buffer += chunk.toString()
+      const lines = buffer.split("\n")
+      buffer = lines.pop() ?? ""
+      for (const line of lines) {
+        const message = JSON.parse(line)
+        if (message.type === "hello") socket.write(encode({ type: "hello_ok", id: message.id, protocol: message.protocol, server_version: "x", epoch: 1 }))
+        else answer(message, (reply) => socket.write(encode(reply)))
+      }
+    })
+  })
+  await new Promise<void>((r) => server.listen(address, () => r()))
+  return { address, server }
+}
+
+describe("a full server queue", () => {
+  test("an overloaded request goes again after after_ms, and later ones wait behind it", async () => {
+    const seen: string[] = []
+    const ran: string[] = []
+    let refusals = 0
+    const { address, server } = await rawServer((message, reply) => {
+      seen.push(message.text ?? "")
+      // The first two lines find the queue full.
+      if (refusals < 2) {
+        refusals++
+        return reply({ type: "error", id: message.id, code: "overloaded", message: "too many requests in flight", retry: true, after_ms: 20 })
+      }
+      ran.push(message.text ?? "")
+      reply({ type: "ok", id: message.id, result: {} })
+    })
+    const client = await Client.connect(address)
+    try {
+      const send = (text: string) => client.request({ type: "session.send", session_id: "s", text })
+      const first = [send("a"), send("b")]
+      await waitFor(() => refusals === 2, "both to be refused")
+      const third = send("c")
+      await Promise.all([...first, third])
+      expect(ran).toEqual(["a", "b", "c"])
+      // "c" was held until "a" and "b" had their replies.
+      expect(seen).toEqual(["a", "b", "a", "b", "c"])
+    } finally {
+      client.close()
+      server.close()
+    }
+  })
+
+  test("a request refused too often fails with overloaded", async () => {
+    const { address, server } = await rawServer((message, reply) =>
+      reply({ type: "error", id: message.id, code: "overloaded", message: "full", retry: true, after_ms: 1 }),
+    )
+    const client = await Client.connect(address)
+    try {
+      const error = await client.request({ type: "session.interrupt", session_id: "s" }).catch((e) => e)
+      expect(error).toBeInstanceOf(ServerError)
+      expect((error as ServerError).code).toBe("overloaded")
+    } finally {
+      client.close()
+      server.close()
+    }
+  })
+
+  test("no more than the queue holds is written ahead of the replies", async () => {
+    const waiting: (() => void)[] = []
+    const seen: string[] = []
+    let open = false
+    const { address, server } = await rawServer((message, reply) => {
+      seen.push(message.text ?? "")
+      const answer = () => reply({ type: "ok", id: message.id, result: {} })
+      if (open) answer()
+      else waiting.push(answer)
+    })
+    const client = await Client.connect(address)
+    try {
+      const texts = Array.from({ length: IN_FLIGHT + 6 }, (_, i) => String(i))
+      const replies = texts.map((text) => client.request({ type: "session.send", session_id: "s", text }))
+      await waitFor(() => seen.length === IN_FLIGHT, "the queue to fill")
+      await new Promise((r) => setTimeout(r, 50))
+      expect(seen.length).toBe(IN_FLIGHT)
+      open = true
+      waiting.splice(0).forEach((answer) => answer())
+      await Promise.all(replies)
+      expect(seen).toEqual(texts)
+    } finally {
+      client.close()
+      server.close()
+    }
+  })
 })
 
 describe("starting the server", () => {

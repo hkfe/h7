@@ -102,6 +102,14 @@ behaviour within a protocol is gated by a capability a client declares
   `\n</context>\n\n`; then the chip goes, unless it is sticky. A `user`
   event's new `context` lists the sources of the blocks its `text`
   starts with (a stored chat's messages too), for tags under it.
+- Capability `clipboard`: the server asks a window to copy
+  (`clipboard.copy`: `req`, `text`) or to read its clipboard
+  (`clipboard.read`: `req`, only while a key or command the user pressed
+  runs). The window answers `clipboard.reply` (`req`, `ok`, and `text`
+  for a read), which gets `ok`; a `req` the server did not send to this
+  window is `not_found`. A client may answer `ok: false` to anything it
+  cannot or will not do. Without the capability the server sends
+  neither, and `clipboard.reply` is `bad_request`.
 
 ## 7
 
