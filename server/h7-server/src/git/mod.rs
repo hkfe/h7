@@ -151,8 +151,9 @@ impl Git {
         let Some(layout) = Layout::find(dir).filter(|l| self.trusted(l)) else {
             return Ok(None);
         };
+        let read_no = self.lock().start_read();
         let status = self.read(&layout)?;
-        self.lock().publish(&layout, Some(status.clone()));
+        self.lock().publish(&layout, read_no, Some(status.clone()));
         Ok(Some(status))
     }
 

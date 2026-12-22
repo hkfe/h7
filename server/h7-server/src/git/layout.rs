@@ -80,7 +80,7 @@ impl Layout {
     }
 
     /// What changes when git changes the repository: `HEAD`, the index,
-    /// the refs it points at, its `upstream` (`origin/main`, as the last
+    /// the refs it points at (or the reftable stack), its `upstream` (`origin/main`, as the last
     /// status named it) and an operation starting or ending. Cheap (a few
     /// `stat`s and one small read), so it can be taken often. Edits to
     /// tracked files do not show here; the turn-end refresh and the poll
@@ -97,6 +97,10 @@ impl Layout {
             self.git_dir.join("BISECT_LOG"),
             self.git_dir.join("rebase-merge"),
             self.git_dir.join("rebase-apply"),
+            // A reftable repository writes every ref update here instead;
+            // a linked worktree keeps its own stack for HEAD.
+            self.common_dir.join("reftable").join("tables.list"),
+            self.git_dir.join("reftable").join("tables.list"),
         ];
         let text = String::from_utf8_lossy(&head);
         if let Some(branch) = text.trim().strip_prefix("ref: ") {

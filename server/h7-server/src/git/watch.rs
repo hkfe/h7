@@ -13,7 +13,9 @@
 //!
 //! A run happens off that thread, one at a time per repository; a change
 //! seen during a run is run again after it. A failed run keeps the last
-//! value. A repository no one holds a value of is dropped at the next
+//! value. Reads are numbered as they start, and a value from a read
+//! older than the one already published (by a run or `Git::status`) is
+//! dropped. A repository no one holds a value of is dropped at the next
 //! tick, and the thread ends with the last one.
 //!
 //! A folder that is not in a repository yet is watched too, with no
@@ -90,6 +92,8 @@ pub struct Repo {
     schedule: Schedule,
     fingerprint: Fingerprint,
     running: bool,
+    /// The read the value came from (see [`Watchers::start_read`]).
+    published: u64,
     /// Runs started (tests).
     runs: usize,
 }
@@ -110,6 +114,8 @@ impl Repo {
 pub struct Watchers {
     pub(super) repos: Repos,
     pub(super) ticking: bool,
+    /// Reads started, by `Git::status` or a watcher run.
+    reads: u64,
 }
 
 /// The key a watcher of `dir` is kept under: its repository's root, or
@@ -139,6 +145,7 @@ impl Watchers {
             schedule: Schedule::default(),
             fingerprint: Fingerprint::default(),
             running: false,
+            published: 0,
             runs: 0,
         });
         if repo.layout.is_none() {
@@ -175,10 +182,17 @@ impl Watchers {
             .sum()
     }
 
-    /// `status` is `layout`'s now, if anyone watches it.
-    pub fn publish(&mut self, layout: &Layout, status: Option<GitStatus>) {
-        for repo in self.repos.values().filter(|r| r.is(layout)) {
-            send(repo, status.clone());
+    /// A read starts: its number, which orders what it publishes.
+    pub fn start_read(&mut self) -> u64 {
+        self.reads += 1;
+        self.reads
+    }
+
+    /// `status`, from read number `read`, is `layout`'s now, if anyone
+    /// watches it and no later read has published yet.
+    pub fn publish(&mut self, layout: &Layout, read: u64, status: Option<GitStatus>) {
+        for repo in self.repos.values_mut().filter(|r| r.is(layout)) {
+            send(repo, read, status.clone());
         }
     }
 
@@ -199,7 +213,13 @@ impl Watchers {
     }
 }
 
-fn send(repo: &Repo, status: Option<GitStatus>) {
+/// `status` from read number `read`, dropped when a later read already
+/// published: that one saw the disk after this one did.
+fn send(repo: &mut Repo, read: u64, status: Option<GitStatus>) {
+    if read < repo.published {
+        return;
+    }
+    repo.published = read;
     repo.value.send_if_modified(|value| {
         let changed = *value != status;
         *value = status;
@@ -269,9 +289,11 @@ impl Git {
     /// One run of the watcher kept under `key`: its value updates unless
     /// git failed. One waiting for a repository looks for it again.
     fn run_watcher(&self, key: &str) {
-        let Some((dir, had)) =
-            (self.lock().repos.get(key)).map(|r| (r.dir.clone(), r.layout.clone()))
-        else {
+        let Some((dir, had, read_no)) = ({
+            let mut watchers = self.lock();
+            let read_no = watchers.start_read();
+            (watchers.repos.get(key)).map(|r| (r.dir.clone(), r.layout.clone(), read_no))
+        }) else {
             return;
         };
         let found = match &had {
@@ -302,7 +324,7 @@ impl Git {
             return;
         };
         let upstream = status.as_ref().and_then(|s| s.upstream.clone());
-        send(repo, status);
+        send(repo, read_no, status);
         match (had, found, fresh) {
             // Found at last: watched from now on.
             (None, Some(layout), Some(fresh)) => {

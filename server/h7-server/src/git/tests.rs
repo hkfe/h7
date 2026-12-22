@@ -396,6 +396,16 @@ fn the_watcher_follows_git_changes_and_turn_ends() {
 
 #[test]
 fn the_watcher_sees_a_push_to_the_upstream() {
+    a_push_is_seen(&[]);
+}
+
+#[test]
+fn the_watcher_sees_a_push_in_a_reftable_repository() {
+    // A ref update there rewrites only reftable/tables.list.
+    a_push_is_seen(&["--ref-format=reftable"]);
+}
+
+fn a_push_is_seen(format: &[&str]) {
     let temp = tempfile::tempdir().unwrap();
     let origin = repo(temp.path(), "origin");
     let bare = temp.path().join("origin.git");
@@ -405,11 +415,14 @@ fn the_watcher_sees_a_push_to_the_upstream() {
         temp.path(),
         &["clone", "-q", "--bare", origin_text, bare_text],
     );
-    sh(
-        temp.path(),
-        &["clone", "-q", bare_text, clone.to_str().unwrap()],
-    );
+    let mut args = vec!["clone", "-q"];
+    args.extend_from_slice(format);
+    args.extend([bare_text, clone.to_str().unwrap()]);
+    sh(temp.path(), &args);
     let clone = plain(&clone);
+    if !format.is_empty() {
+        assert!(clone.join(".git/reftable/tables.list").is_file());
+    }
     let git = git().with_timing(fast());
 
     let value = git.watch(&clone);
@@ -473,6 +486,31 @@ fn a_new_watcher_runs_once_when_the_branch_has_an_upstream() {
     }
     std::thread::sleep(Duration::from_millis(200));
     assert_eq!(git.lock().runs(&layout), 1, "git status ran again");
+}
+
+#[test]
+fn an_older_read_does_not_overwrite_a_newer_one() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = repo(temp.path(), "r");
+    let layout = Layout::find(&dir).unwrap();
+    let mut watchers = watch::Watchers::default();
+    let key = watch::key_of(&dir, Some(&layout));
+    let (value, _) = watchers.watch(key, dir.clone(), Some(layout.clone()));
+    let clean = GitStatus::default();
+    let dirty = GitStatus {
+        dirty: true,
+        ..GitStatus::default()
+    };
+
+    // A watcher run starts, then a Status read starts and publishes first.
+    let (older, newer) = (watchers.start_read(), watchers.start_read());
+    watchers.publish(&layout, newer, Some(dirty.clone()));
+    watchers.publish(&layout, older, Some(clean.clone()));
+    assert_eq!(*value.borrow(), Some(dirty));
+    // A later read still publishes.
+    let later = watchers.start_read();
+    watchers.publish(&layout, later, Some(clean.clone()));
+    assert_eq!(*value.borrow(), Some(clean));
 }
 
 #[test]
