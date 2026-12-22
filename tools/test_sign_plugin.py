@@ -841,6 +841,34 @@ class DependencyTest(unittest.TestCase):
         self.assertNotIn("notes", index_of(out)["plugins"])
         self.assertEqual(index_of(out)["held"]["notes"]["waits_for"], "boards ^1.0")
 
+    def test_a_dependency_yanked_or_removed_after_publishing_is_reported(self):
+        # Both published; then the dependency goes: notes stays unyanked
+        # (the owner decides), but the run says it no longer installs.
+        notes = '[plugins.notes]\ntier = "community"\n\n'
+        for boards in (
+            '[plugins.boards]\ntier = "community"\n\n[plugins.boards.yanked]\n"1.0.0" = "broken"\n',
+            '[plugins.boards]\nremoved = "unmaintained"\n',
+            "",
+        ):
+            r = Registry(self)
+            add_packed(r.packed, "boards", "1.0.0")
+            add_needing(r, "notes", "1.0.0", {"boards": "^1.0"})
+            out, report = r.publish()
+            self.assertEqual(sorted(report["published"]), ["boards 1.0.0", "notes 1.0.0"])
+            self.assertEqual(report["broken"], [])
+            shutil.rmtree(r.packed / "boards")
+            r.registry.write_text(notes + boards, encoding="utf-8")
+            out, report = r.publish(previous=out)
+            self.assertNotIn("yanked", index_of(out)["plugins"]["notes"])
+            self.assertEqual(report["broken"], [
+                "notes 1.0.0: no installable version of boards matches ^1.0; yank it or publish a matching boards"
+            ])
+            # Yanked by its owner: no longer reported.
+            yank = '[plugins.notes.yanked]\n"1.0.0" = "needs boards"\n\n'
+            r.registry.write_text(notes + yank + boards, encoding="utf-8")
+            out, report = r.publish(previous=out)
+            self.assertEqual(report["broken"], [])
+
     def test_a_dependency_without_a_registry_entry_is_refused(self):
         for entry in ("", '\n[plugins.base]\nremoved = "unmaintained"\n'):
             r = Registry(self)

@@ -767,7 +767,7 @@ def publish(
     held: dict[str, dict] = {}
     pending: list[dict] = []
     fresh: list[tuple[str, str, dict, bytes]] = []  # name, version, fields, build
-    report: dict[str, list[str]] = {"published": [], "held": []}
+    report: dict[str, list[str]] = {"published": [], "held": [], "broken": []}
 
     # What was published stays, as long as H7 still accepts it.
     for name, plugin in index["plugins"].items():
@@ -927,6 +927,7 @@ def publish(
         plugin["yanked"] = sorted(listed, key=semver.Version.parse)
         if not plugin["yanked"]:
             del plugin["yanked"]
+    _check_published(index, report)
     if held:
         index["held"] = held
 
@@ -990,6 +991,27 @@ def _check_dependencies(index: dict, fresh: list, plugins: dict, held: dict, rep
             if not index["plugins"][name]["versions"]:
                 del index["plugins"][name]
             changed = True
+
+
+def _check_published(index: dict, report: dict) -> None:
+    """Reports each unyanked published version that no longer installs: a
+    yank or a removal left no unyanked version matching one of its
+    dependencies. It is not yanked here: the owner decides whether to yank
+    it or publish a matching dependency."""
+    for name, plugin in sorted(index["plugins"].items()):
+        for version, build in sorted(plugin["versions"].items()):
+            if version in plugin.get("yanked", []):
+                continue
+            for dep, req in sorted(build["dependencies"].items()):
+                other = index["plugins"].get(dep, {})
+                if not any(
+                    v not in other.get("yanked", []) and semver.Req.parse(req).matches(semver.Version.parse(v))
+                    for v in other.get("versions", {})
+                ):
+                    report["broken"].append(
+                        f"{name} {version}: no installable version of {dep} matches {req};"
+                        f" yank it or publish a matching {dep}"
+                    )
 
 
 def _unlisted(keys: dict[str, Key], key_id: object) -> str:
@@ -1135,6 +1157,7 @@ def main(argv: list[str] | None = None, stdout: TextIO | None = None, stderr: Te
             )
             lines = [f"- published {w}" for w in report["published"]]
             lines += [f"- held {w}" for w in report["held"]]
+            lines += [f"- broken {w}" for w in report["broken"]]
             text = "\n".join(lines or ["- nothing new to publish"])
             print(text, file=stdout)
             if args.summary:
