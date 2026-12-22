@@ -551,8 +551,8 @@ area = "wt"
 given = "in a repo"
 when = "`/wt new feat/x fix the parser`"
 then = "a worktree at `<repo>.worktrees/feat-x` (or under `dir`), a thread started there with the task and opened"
-status = "open"
-prs = []
+status = "done"
+prs = [826]
 
 [[rows]]
 id = "P-WT-02"
@@ -560,8 +560,8 @@ area = "wt"
 given = ""
 when = "`/wt`"
 then = "a list of worktrees with their live threads; Enter opens a live one"
-status = "open"
-prs = []
+status = "done"
+prs = [826]
 
 [[rows]]
 id = "P-WT-03"
@@ -569,8 +569,8 @@ area = "wt"
 given = "a dirty worktree / one with a live thread / one holding a nested worktree"
 when = "`/wt rm <branch>`"
 then = "refused, with the reason"
-status = "open"
-prs = []
+status = "done"
+prs = [826]
 
 [[rows]]
 id = "P-WT-04"
@@ -578,8 +578,8 @@ area = "wt"
 given = "a clean worktree"
 when = "`/wt rm <branch>`"
 then = "removed; the branch deleted, or kept with the reason"
-status = "open"
-prs = []
+status = "done"
+prs = [826]
 
 [[rows]]
 id = "P-FORK-01"
@@ -587,8 +587,8 @@ area = "fork"
 given = "a thread named \"api\""
 when = "`/fork` / `/fork try2`"
 then = "a new thread \"fork: api\" / \"try2\" with the transcript, opened"
-status = "open"
-prs = []
+status = "done"
+prs = [826]
 
 [[rows]]
 id = "P-GROUPS-01"
@@ -596,8 +596,8 @@ area = "groups"
 given = ""
 when = "`/group by folder`, `/group by default`, `/group`"
 then = "grouping kept across restarts; back to config; a description incl. this thread's group and tags"
-status = "open"
-prs = []
+status = "done"
+prs = [826]
 
 [[rows]]
 id = "P-GROUPS-02"
@@ -605,8 +605,8 @@ area = "groups"
 given = "a chat"
 when = "`/tag api`, `/tag -api`, a 9th tag"
 then = "tagged; untagged; refused (at most 8)"
-status = "open"
-prs = []
+status = "done"
+prs = [826]
 
 [[rows]]
 id = "P-GROUPS-03"
@@ -614,8 +614,8 @@ area = "groups"
 given = "a linked worktree"
 when = "grouping by repo"
 then = "grouped with its main repository, labelled `owner/name` from origin"
-status = "open"
-prs = []
+status = "done"
+prs = [826]
 
 [[rows]]
 id = "P-USAGE-01"
