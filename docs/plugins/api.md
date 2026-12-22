@@ -118,6 +118,16 @@ Bind a key or the special "idle" trigger.
 
 Since 1.0.
 
+### `h7.keys_for`
+
+```luau
+h7.keys_for: (action: string) -> {string}
+```
+
+The keys bound now to an action, such as "agents.threads": its h7.key key, or what config.toml [keys] moved it to. Empty when unbound.
+
+Since 1.1.
+
 ### `h7.config`
 
 ```luau
@@ -2739,7 +2749,9 @@ export type ActionOptions = {
   --- Switch to this session before opening the agent.
   --- @since 1.0
   session_id: string?,
-  --- Key sent to scripts when Esc closes the transcript.
+  --- What Esc runs when it closes the transcript: an action id such as
+  --- "agents.threads", or a key this plugin bound with h7.key. Esc sends
+  --- the action's key now, so a move in config.toml [keys] follows.
   --- @since 1.0
   back: string?,
 }

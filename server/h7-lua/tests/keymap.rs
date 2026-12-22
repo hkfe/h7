@@ -277,3 +277,147 @@ fn an_id_in_either_runtime_is_not_unknown() {
     let alone = home_runtime.keymap_problems();
     assert!(alone.iter().any(|p| p.contains("repo.build")), "{alone:?}");
 }
+
+/// The threads list and the plan as the agents plugin opens a subagent
+/// from them: Esc there sends `back`, the key that opened the list.
+const OPENS_AGENTS: &str = r#"h7.key("ctrl+b", "threads", function(ctx)
+  ctx.notify("threads")
+  ctx.action("open_agent", "a1", { back = "ctrl+b" })
+end)
+h7.key("ctrl+t", "plan", function(ctx)
+  ctx.notify("plan")
+  ctx.action("open_agent", "a2", { back = "agents.plan" })
+end)
+h7.key("ctrl+r", "keys", function(ctx)
+  ctx.notify(table.concat(h7.keys_for("agents.threads"), ",") .. "|"
+    .. table.concat(h7.keys_for("agents.plan"), ","))
+end)"#;
+
+fn load_with(
+    config: &str,
+    bundled: Vec<(&'static str, &'static str)>,
+    dirs: Vec<std::path::PathBuf>,
+) -> (tempfile::TempDir, Scripts) {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("h7");
+    fs::create_dir_all(&home).unwrap();
+    fs::write(home.join("config.toml"), config).unwrap();
+    let core = Core::new(
+        home,
+        temp.path().join("claude"),
+        Arc::new(h7_claude::ClaudeOnly),
+    )
+    .unwrap();
+    let scripts = Scripts::load_with(Setup {
+        bundled,
+        dirs,
+        core: Some(Arc::new(core)),
+        ..Setup::default()
+    });
+    (temp, scripts)
+}
+
+/// The notices said and the `back` of each `open_agent` shown.
+fn said_and_back(scripts: &mut Scripts) -> (Vec<String>, Vec<Option<String>>) {
+    let (mut said, mut back) = (Vec::new(), Vec::new());
+    for ui in scripts.take_output() {
+        match ui.piece {
+            UiPiece::Notice { text, .. } => said.push(text),
+            UiPiece::Action { back: b, .. } => back.push(b),
+            _ => {}
+        }
+    }
+    (said, back)
+}
+
+#[test]
+fn esc_from_a_subagent_goes_back_to_the_list_after_a_remap() {
+    // The threads list moved to ctrl+g, and the plan took its old ctrl+b.
+    let (_temp, mut scripts) = load_with(
+        "[keys]\n\"agents.threads\" = [\"ctrl+g\"]\n\"agents.plan\" = [\"ctrl+b\"]\n",
+        vec![("agents.luau", OPENS_AGENTS)],
+        Vec::new(),
+    );
+    assert!(scripts.key("ctrl+g", None, size()));
+    let (said, back) = said_and_back(&mut scripts);
+    assert_eq!(said, ["threads"]);
+    assert_eq!(
+        back,
+        [Some("ctrl+g".to_string())],
+        "back is the list's key now"
+    );
+    // Esc in the subagent sends it: the list opens, not the plan.
+    assert!(scripts.key("ctrl+g", None, size()));
+    assert_eq!(said_and_back(&mut scripts).0, ["threads"]);
+
+    // The plan's back names its action: it follows the plan to ctrl+b.
+    assert!(scripts.key("ctrl+b", None, size()));
+    let (said, back) = said_and_back(&mut scripts);
+    assert_eq!(said, ["plan"]);
+    assert_eq!(back, [Some("ctrl+b".to_string())]);
+
+    // h7.keys_for says where each went.
+    assert!(scripts.key("ctrl+r", None, size()));
+    assert_eq!(said_and_back(&mut scripts).0, ["ctrl+g|ctrl+b"]);
+}
+
+#[test]
+fn esc_from_a_subagent_only_closes_it_when_the_list_is_unbound() {
+    let (_temp, mut scripts) = load_with(
+        "[keys]\n\"agents.plan\" = []\n",
+        vec![("agents.luau", OPENS_AGENTS)],
+        Vec::new(),
+    );
+    // Without a move, back stays the key it was.
+    assert!(scripts.key("ctrl+b", None, size()));
+    assert_eq!(said_and_back(&mut scripts).1, [Some("ctrl+b".to_string())]);
+    assert!(scripts.key("ctrl+r", None, size()));
+    assert_eq!(said_and_back(&mut scripts).0, ["ctrl+b|"]);
+}
+
+#[test]
+fn two_plugins_on_one_key_go_by_tier_then_name() {
+    let dir = tempfile::tempdir().unwrap();
+    // A user's plugin that sorts first and loads last still loses the
+    // key to the bundled one, which is official.
+    fs::write(
+        dir.path().join("aaa.luau"),
+        r#"h7.key("ctrl+b", "threads", function(ctx) ctx.notify("aaa") end)"#,
+    )
+    .unwrap();
+    let mine = r#"h7.key("ctrl+b", "threads", function(ctx) ctx.notify("agents") end)"#;
+    let (_temp, mut scripts) = load_with("", vec![("agents.luau", mine)], vec![dir.path().into()]);
+    let published: Vec<_> = (keys(&scripts).into_iter())
+        .filter_map(|b| Some((b.action?, b.key)))
+        .collect();
+    assert_eq!(
+        published,
+        [("agents.threads".to_string(), "ctrl+b".to_string())]
+    );
+    assert!(scripts.key("ctrl+b", None, size()));
+    assert_eq!(said(&mut scripts), ["agents"]);
+
+    // The one that lost keeps its action: the user can give it a key.
+    let (_temp, mut scripts) = load_with(
+        "[keys]\n\"aaa.threads\" = [\"ctrl+g\"]\n",
+        vec![("agents.luau", mine)],
+        vec![dir.path().into()],
+    );
+    assert!(scripts.key("ctrl+g", None, size()));
+    assert_eq!(said(&mut scripts), ["aaa"]);
+    assert!(scripts.key("ctrl+b", None, size()));
+    assert_eq!(said(&mut scripts), ["agents"]);
+
+    // Two of one tier: the name decides, not the order they load in.
+    let two = tempfile::tempdir().unwrap();
+    for name in ["zed", "bee"] {
+        fs::write(
+            two.path().join(format!("{name}.luau")),
+            format!(r#"h7.key("ctrl+b", "go", function(ctx) ctx.notify("{name}") end)"#),
+        )
+        .unwrap();
+    }
+    let (_temp, mut scripts) = load_with("", Vec::new(), vec![two.path().into()]);
+    assert!(scripts.key("ctrl+b", None, size()));
+    assert_eq!(said(&mut scripts), ["bee"]);
+}

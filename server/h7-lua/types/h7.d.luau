@@ -1517,7 +1517,9 @@ export type ActionOptions = {
   --- Switch to this session before opening the agent.
   --- @since 1.0
   session_id: string?,
-  --- Key sent to scripts when Esc closes the transcript.
+  --- What Esc runs when it closes the transcript: an action id such as
+  --- "agents.threads", or a key this plugin bound with h7.key. Esc sends
+  --- the action's key now, so a move in config.toml [keys] follows.
   --- @since 1.0
   back: string?,
 }
@@ -2148,6 +2150,10 @@ declare h7: {
   --- Bind a key or the special "idle" trigger.
   --- @since 1.0
   key: (key: string, description: string, callback: (ctx: Context) -> (), opts: KeyOptions?) -> (),
+  --- The keys bound now to an action, such as "agents.threads": its
+  --- h7.key key, or what config.toml [keys] moved it to. Empty when unbound.
+  --- @since 1.1
+  keys_for: (action: string) -> {string},
   --- Read a dotted key from config.toml. Returns nil when missing.
   --- @since 1.0
   config: (key: string) -> any,

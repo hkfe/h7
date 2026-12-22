@@ -1206,7 +1206,7 @@ impl Registered {
             }
         }
         for entry in self.keys {
-            if !(r.keys.iter()).any(|(b, ..)| b.key == entry.0.key) {
+            if !(r.keys.iter()).any(|(b, _, o, _)| b.key == entry.0.key && o.name == entry.2.name) {
                 r.keys.push(entry);
             }
         }
@@ -1289,6 +1289,9 @@ fn clean(error: &mlua::Error) -> String {
     }
 }
 
+/// An action's registered key and its plugin's name.
+type KeyOrigin = (String, String);
+
 impl Registry {
     /// The lazy plugins that have not loaded (nor failed to), with their
     /// manifests.
@@ -1320,7 +1323,7 @@ impl Registry {
                 origin: Origin::Home,
             });
             for (key, decl) in &m.keys {
-                if !bindings.iter().any(|(b, _)| b.key == *key) {
+                if !(bindings.iter()).any(|(b, o)| b.key == *key && o.name == owner.name) {
                     let binding = KeyBinding {
                         key: key.clone(),
                         description: decl.description.clone(),
@@ -1337,7 +1340,8 @@ impl Registry {
     /// The key map over the keys registered here: each key without
     /// `after_ms` is an action `<plugin>.<description>`, which
     /// `config.toml [keys]` may move or unbind. Also each action's
-    /// registered key, which the v1 runtime finds its function by.
+    /// registered key and plugin, which the v1 runtime finds its function
+    /// by.
     ///
     /// An id must not change when a lazy plugin loads, or the user's
     /// `[keys]` stops finding it: a key the manifest declares is named by
@@ -1345,7 +1349,7 @@ impl Registry {
     /// `-3` in the order of the keys, not of registration. The manifest's
     /// keys take their names first, so a key that only loading adds never
     /// takes a name one of them had.
-    fn keymap(&self) -> (keymap::Keymap, BTreeMap<String, String>) {
+    fn keymap(&self) -> (keymap::Keymap, BTreeMap<String, KeyOrigin>) {
         let mut problems = Vec::new();
         let mut named: Vec<(KeyBinding, Rc<PluginId>, String, bool)> = Vec::new();
         for (b, owner) in self.registered() {
@@ -1398,7 +1402,7 @@ impl Registry {
                 Origin::Home if shipped => keymap::Tier::Official,
                 _ => keymap::Tier::Unverified,
             };
-            origins.insert(id.clone(), b.key.clone());
+            origins.insert(id.clone(), (b.key.clone(), owner.name.clone()));
             actions.push(keymap::Action {
                 id,
                 plugin: owner.name.clone(),
@@ -1445,22 +1449,49 @@ impl Registry {
         bindings
     }
 
-    /// The registered key that `key`, as a client sent it, runs: the
-    /// registered key of the action bound to it, or `key` itself. None
-    /// for a registered key the user moved or unbound in `[keys]`.
-    fn route(&self, key: &str) -> Option<String> {
+    /// The registered key that `key`, as a client sent it, runs, and the
+    /// plugin whose it is when the key map says: the registered key of
+    /// the action bound to it, or `key` itself. None for a registered key
+    /// the user moved or unbound in `[keys]`.
+    fn route(&self, key: &str) -> Option<(String, Option<String>)> {
         let (map, origins) = self.keymap();
         if let Some(b) = map
             .bindings
             .iter()
             .find(|b| b.keys.iter().any(|k| k == key))
         {
-            return origins.get(&b.action).cloned();
+            let (key, plugin) = origins.get(&b.action)?;
+            return Some((key.clone(), Some(plugin.clone())));
         }
         let moved = (map.bindings.iter()).any(|b| {
-            b.source != keymap::Source::Default && origins.get(&b.action).is_some_and(|k| k == key)
+            b.source != keymap::Source::Default
+                && origins.get(&b.action).is_some_and(|(k, _)| k == key)
         });
-        (!moved).then(|| key.to_string())
+        (!moved).then(|| (key.to_string(), None))
+    }
+
+    /// The keys bound now to action `id` (`agents.threads`), for hints.
+    fn keys_for(&self, id: &str) -> Vec<String> {
+        self.keymap().0.keys_for(id)
+    }
+
+    /// What `open_agent`'s `back` names, as the key the window sends on
+    /// Esc: an action id (`agents.threads`), or a key plugin `plugin`
+    /// registered (`ctrl+b`); either goes to the action's first key now.
+    /// None when that action has no key now. Anything else is kept.
+    fn back_key(&self, plugin: &str, back: String) -> Option<String> {
+        let (map, origins) = self.keymap();
+        let action = if origins.contains_key(&back) {
+            Some(back.clone())
+        } else {
+            let mine = (origins.iter()).find(|(_, (k, p))| *k == back && p == plugin);
+            let any = || (origins.iter()).find(|(_, (k, _))| *k == back);
+            mine.or_else(any).map(|(id, _)| id.clone())
+        };
+        match action {
+            Some(id) => map.keys_for(&id).into_iter().next(),
+            None => Some(back),
+        }
     }
 
     /// The entry file of plugin `name`, e.g. `chats/init.luau`.
@@ -2997,12 +3028,13 @@ impl Scripts {
     /// A plugin here binds `key`.
     pub fn binds(&self, key: &str) -> bool {
         let registry = self.registry.borrow();
-        let Some(key) = registry.route(key) else {
+        let Some((key, plugin)) = registry.route(key) else {
             return false;
         };
         let key = key.as_str();
-        registry.keys.iter().any(|(b, ..)| b.key == key)
-            || (registry.waiting().iter()).any(|(_, m)| m.keys.contains_key(key))
+        let ours = |name: &str| plugin.as_deref().is_none_or(|p| p == name);
+        (registry.keys.iter()).any(|(b, _, o, _)| b.key == key && ours(&o.name))
+            || (registry.waiting().iter()).any(|(name, m)| ours(name) && m.keys.contains_key(key))
     }
 
     /// Screen or popup `view` is open here.
@@ -3046,15 +3078,16 @@ impl Scripts {
         session: Option<&Session>,
         size: Size,
     ) -> bool {
-        let Some(key) = self.registry.borrow().route(key) else {
+        let Some((key, plugin)) = self.registry.borrow().route(key) else {
             return false;
         };
         let key = key.as_str();
+        let ours = |name: &str| plugin.as_deref().is_none_or(|p| p == name);
         let lazy = {
             let r = self.registry.borrow();
-            let taken = r.keys.iter().any(|(b, ..)| b.key == key);
+            let taken = (r.keys.iter()).any(|(b, _, o, _)| b.key == key && ours(&o.name));
             (r.waiting().into_iter())
-                .find(|(_, m)| !taken && m.keys.contains_key(key))
+                .find(|(name, m)| !taken && ours(name) && m.keys.contains_key(key))
                 .map(|(plugin, _)| plugin)
         };
         if let Some(plugin) = &lazy {
@@ -3066,7 +3099,7 @@ impl Scripts {
             .keys
             .iter()
             .rev()
-            .find(|(b, ..)| b.key == key)
+            .find(|(b, _, o, _)| b.key == key && ours(&o.name))
             .map(|(_, script, owner, f)| (script.clone(), Rc::clone(owner), f.clone()));
         let Some((script, owner, function)) = found else {
             return lazy.is_some();
