@@ -6,9 +6,10 @@
 
 use std::fs;
 use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 
 use h7_core::Core;
-use h7_lua::{KeyBinding, Scripts, Setup, Size, UiPiece};
+use h7_lua::{KeyBinding, Scripts, SettingsPoll, Setup, Size, UiPiece};
 
 const AGENTS: &str = r#"h7.key("ctrl+b", "threads", function(ctx) ctx.notify("threads") end)
 h7.key("ctrl+o", "fine", function(ctx) ctx.notify("fine") end)
@@ -196,4 +197,83 @@ fn a_lazy_plugins_action_id_stays_when_it_loads() {
     let problems = scripts.keymap_problems();
     assert_eq!(problems.len(), 1, "{problems:?}");
     assert!(problems[0].contains("Go there"), "{problems:?}");
+}
+
+/// Writes the home's config.toml with a later change time.
+fn edit_config(temp: &tempfile::TempDir, text: &str) {
+    let path = temp.path().join("h7").join("config.toml");
+    let before = fs::metadata(&path).and_then(|m| m.modified()).ok();
+    fs::write(&path, text).unwrap();
+    let file = fs::File::options().write(true).open(&path).unwrap();
+    let later = before.unwrap_or(SystemTime::now()) + Duration::from_secs(2);
+    file.set_modified(later).unwrap();
+}
+
+fn action_keys(scripts: &Scripts) -> Vec<String> {
+    (keys(scripts).into_iter())
+        .filter(|b| b.action.is_some())
+        .map(|b| b.key)
+        .collect()
+}
+
+#[test]
+fn editing_keys_while_running_moves_published_keys_and_key_together() {
+    let (temp, mut scripts) = load("");
+    // No plugin has settings, yet an edit to [keys] is seen.
+    edit_config(&temp, "[keys]\n\"agents.threads\" = [\"ctrl+g\"]\n");
+    // Until it is read, what runs is what clients were sent.
+    assert_eq!(action_keys(&scripts), ["ctrl+b"]);
+    assert!(scripts.key("ctrl+b", None, size()));
+    assert_eq!(said(&mut scripts), ["threads"]);
+
+    assert!(scripts.settings_pending());
+    assert_eq!(scripts.settings_if_changed(), SettingsPoll::Rebound);
+    assert_eq!(action_keys(&scripts), ["ctrl+g"]);
+    assert!(scripts.key("ctrl+g", None, size()));
+    assert_eq!(said(&mut scripts), ["threads"]);
+    assert!(!scripts.key("ctrl+b", None, size()));
+    assert_eq!(said(&mut scripts), Vec::<String>::new());
+
+    // Another edit that leaves [keys] as it was: nothing to send.
+    edit_config(
+        &temp,
+        "# moved\n[keys]\n\"agents.threads\" = [\"ctrl+g\"]\n",
+    );
+    assert_eq!(scripts.settings_if_changed(), SettingsPoll::Same);
+}
+
+#[test]
+fn an_id_in_either_runtime_is_not_unknown() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("h7");
+    fs::create_dir_all(&home).unwrap();
+    fs::write(
+        home.join("config.toml"),
+        "[keys]\n\"agents.threads\" = [\"ctrl+g\"]\n\"repo.build\" = [\"<leader>b\"]\n\"nobody.here\" = []\n",
+    )
+    .unwrap();
+    let core = Arc::new(
+        Core::new(
+            home,
+            temp.path().join("claude"),
+            Arc::new(h7_claude::ClaudeOnly),
+        )
+        .unwrap(),
+    );
+    let home_runtime = Scripts::load_with(Setup {
+        bundled: vec![("agents.luau", AGENTS)],
+        core: Some(Arc::clone(&core)),
+        ..Setup::default()
+    });
+    let folder_runtime = Scripts::load_with(Setup {
+        bundled: vec![("repo.luau", "h7.key(\"ctrl+r\", \"build\", function() end)")],
+        core: Some(core),
+        ..Setup::default()
+    });
+    let problems = Scripts::keymap_problems_over(&home_runtime, Some(&folder_runtime));
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].contains("nobody.here"), "{problems:?}");
+    // Alone, each runtime does not know the other's id.
+    let alone = home_runtime.keymap_problems();
+    assert!(alone.iter().any(|p| p.contains("repo.build")), "{alone:?}");
 }

@@ -105,6 +105,26 @@ test("a chord goes to the scripts as one key once its last key comes; esc or a s
   expect(w.app.composer.text()).toBe("hit")
 })
 
+test("after a stray leader, Enter sends and Ctrl+C and Ctrl+D do their job", async () => {
+  w = await world(chords)
+  await waitFor(() => w!.app.bindings.length > 0, "the bindings")
+  type(w.app, "hi")
+  press(w.app, space)
+  press(w.app, "enter")
+  await waitFor(() => w!.server.received.some((m) => m.type === "session.send"), "the send")
+  expect(w.app.composer.text()).toBe("")
+  // Ctrl+C stops the turn as it does with no chord.
+  w.app.session!.busy = true
+  press(w.app, space)
+  press(w.app, char("c", { ctrl: true }))
+  await waitFor(() => w!.server.received.some((m) => m.type === "session.interrupt"), "the interrupt")
+  w.app.session!.busy = false
+  press(w.app, space)
+  press(w.app, char("d", { ctrl: true }))
+  expect(w.app.quit).toBe(true)
+  expect(keysSent(w)).toEqual([])
+})
+
 test("which-key shows the next keys 400 ms after the leader, over the input, and follows the chord", async () => {
   w = await world(chords)
   await waitFor(() => w!.app.bindings.length > 0, "the bindings")

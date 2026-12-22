@@ -2755,8 +2755,10 @@ export class App {
       this.chordKeys = { keys: next.keys, at: now }
       return
     }
-    // A chord no binding has: its last key goes nowhere either.
-    if (pending) return
+    // A chord no binding has: its last key goes nowhere either, but for
+    // H7's own Ctrl+C and Ctrl+D and Enter, which end it and do their job.
+    const ctrlD = key.ctrl && key.name === "char" && key.char === "d"
+    if (pending && !ctrlC && !ctrlD && key.name !== "enter") return
     // Just switched away from the chat picker: an Esc, a Ctrl+C or typing
     // meant for it (the rest of a paste that comes as keys) does not
     // interrupt the chat now shown, answer its pick or change its draft.

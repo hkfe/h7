@@ -628,6 +628,9 @@ struct Registry {
     load_number: u64,
     /// The settings of every plugin that declares some, read now.
     settings: settings::Book,
+    /// `config.toml [keys]` as read with the settings: what clients were
+    /// sent and what keys run agree until the next read.
+    user_keys: Option<toml::Value>,
     /// The problems plugins raised (`ctx.problem`, `h7.fail`).
     problems: problems::Book,
     /// What each plugin costs (shared with [`Scripts`]'s).
@@ -1405,17 +1408,21 @@ impl Registry {
                 keys: vec![b.key],
             });
         }
-        let setting = (self.setup.core.as_ref()).and_then(|core| core.setting("keys"));
-        let (user, read_problems) = match setting {
-            Some(table) => keymap::Overrides::read(&table),
-            None => (keymap::Overrides::default(), Vec::new()),
-        };
+        let (user, read_problems) = self.overrides();
         // A folder's `.h7/config.toml [keys]` comes with the v2 runtime's
         // per-window bindings; until then nothing narrows.
         let mut map = keymap::resolve(&actions, &user, &keymap::Overrides::default());
         map.problems
             .splice(0..0, read_problems.into_iter().chain(problems));
         (map, origins)
+    }
+
+    /// `config.toml [keys]` as read, and what is wrong in it.
+    fn overrides(&self) -> (keymap::Overrides, Vec<String>) {
+        match &self.user_keys {
+            Some(table) => keymap::Overrides::read(table),
+            None => (keymap::Overrides::default(), Vec::new()),
+        }
     }
 
     /// The keys bound here, as clients get them: each action's resolved
@@ -1731,6 +1738,7 @@ impl Scripts {
     ) -> (settings::Book, Vec<String>, Vec<String>) {
         self.config_stamp = self.config_time();
         let core = self.setup.core.clone();
+        self.registry.borrow_mut().user_keys = core.as_ref().and_then(|core| core.setting("keys"));
         let mut book = settings::Book::default();
         let mut refused = Vec::new();
         let mut notices = Vec::new();
@@ -2164,17 +2172,17 @@ impl Scripts {
         self.registry.borrow().problems.recent(name)
     }
 
-    /// Whether `config.toml` changed since the plugins' settings were read
-    /// (and some plugin has settings).
+    /// Whether `config.toml` changed since the plugins' settings and
+    /// `[keys]` were read.
     pub fn settings_pending(&self) -> bool {
-        !self.registry.borrow().settings.plugins.is_empty()
-            && self.config_time() != self.config_stamp
+        self.config_time() != self.config_stamp
     }
 
     /// When `config.toml` changed: reads the plugins' settings again; one
     /// whose values changed gets `settings_changed` (`{ kind, keys }`), and
     /// all reload when a `reload = true` setting changed. A value newly
-    /// wrong is a notice.
+    /// wrong is a notice. A changed `[keys]` is read again
+    /// ([`SettingsPoll::Rebound`]).
     pub fn settings_if_changed(&mut self) -> SettingsPoll {
         if !self.settings_pending() {
             return SettingsPoll::Same;
@@ -2190,6 +2198,13 @@ impl Scripts {
             return SettingsPoll::Reloaded;
         }
         let mut poll = SettingsPoll::Same;
+        let keys = core.as_ref().and_then(|core| core.setting("keys"));
+        let rebound = {
+            let mut registry = self.registry.borrow_mut();
+            let rebound = registry.user_keys != keys;
+            registry.user_keys = keys;
+            rebound
+        };
         for (name, text) in said {
             let file = self.plugin_file(&name);
             self.registry.borrow_mut().show(UiPiece::Notice {
@@ -2238,7 +2253,7 @@ impl Scripts {
                 );
             }
         }
-        poll
+        if rebound { SettingsPoll::Rebound } else { poll }
     }
 
     /// How plugin `name`'s entry file is named in notices.
@@ -2955,7 +2970,28 @@ impl Scripts {
 
     /// What is wrong in `config.toml [keys]`, one line each.
     pub fn keymap_problems(&self) -> Vec<String> {
-        self.registry.borrow().keymap().0.problems
+        Self::keymap_problems_over(self, None)
+    }
+
+    /// [`Scripts::keymap_problems`] for a window with `base`'s actions and
+    /// `over`'s: both read the home's `[keys]`, so an id is unknown only
+    /// when neither has the action, and a line both say is said once.
+    pub fn keymap_problems_over(base: &Scripts, over: Option<&Scripts>) -> Vec<String> {
+        let mut problems = Vec::new();
+        let mut ids = BTreeSet::new();
+        for scripts in std::iter::once(base).chain(over) {
+            let registry = scripts.registry.borrow();
+            let map = registry.keymap().0;
+            ids.extend(map.bindings.into_iter().map(|b| b.action));
+            for p in map.problems {
+                if !problems.contains(&p) {
+                    problems.push(p);
+                }
+            }
+        }
+        let user = base.registry.borrow().overrides().0;
+        problems.extend(keymap::unknown(&ids, &user, &keymap::Overrides::default()));
+        problems
     }
 
     /// A plugin here binds `key`.
@@ -4444,6 +4480,9 @@ pub enum SettingsPoll {
     Raised,
     /// A `reload = true` setting changed: the scripts reloaded.
     Reloaded,
+    /// `[keys]` changed: as [`SettingsPoll::Raised`], and the keys
+    /// clients keep ([`Scripts::lasting`]) changed too.
+    Rebound,
 }
 
 /// Event kinds that were renamed: the new name, then the old one. A

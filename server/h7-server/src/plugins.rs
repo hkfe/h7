@@ -2569,6 +2569,25 @@ impl Host {
         }
     }
 
+    /// Sends the theme, motion, words and keys again to the threads
+    /// runtime `key` shows to.
+    fn resend_lasting(&mut self, hub: &Hub, key: &RuntimeKey) {
+        for session_id in Host::threads_of(hub, key) {
+            let Some(cwd) = hub.session(&session_id).map(|s| s.status().cwd) else {
+                continue;
+            };
+            let ui = self.lasting(&cwd);
+            hub.deliver(
+                None,
+                Shown {
+                    session_id: Some(session_id),
+                    ui,
+                    ..Shown::default()
+                },
+            );
+        }
+    }
+
     /// When the next timer of any runtime is due.
     fn next_timer(&self) -> Option<Instant> {
         let all = std::iter::once(&self.global).chain(self.folders.values().map(|r| &r.scripts));
@@ -2806,6 +2825,14 @@ impl Host {
                     h7_lua::SettingsPoll::Raised => {
                         ran_scripts = true;
                         self.flush(&key);
+                        continue;
+                    }
+                    h7_lua::SettingsPoll::Rebound => {
+                        ran_scripts = true;
+                        self.flush(&key);
+                        // `[keys]` changed: open windows get the keys now
+                        // read, so what they send is what runs.
+                        self.resend_lasting(&hub, &key);
                         continue;
                     }
                     h7_lua::SettingsPoll::Same => continue,

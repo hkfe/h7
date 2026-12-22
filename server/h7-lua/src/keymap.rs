@@ -16,7 +16,7 @@
 //! `server/h7-api/src/rt/keymap.rs` until the h7-api crate (M1.4) is on
 //! this branch; it has no Lua in it, so it moves as it is.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The leader when `[keys] leader` is not set (decision D4).
 pub const DEFAULT_LEADER: &str = "ctrl+space";
@@ -347,6 +347,23 @@ fn reserved(first: &str, mode: Mode) -> bool {
     mode != Mode::Surface && (INPUT_KEYS.contains(&first) || first.chars().count() == 1)
 }
 
+/// The ids `[keys]` names that are none of `ids`, one line each. Kept
+/// out of [`resolve`]: the home's `[keys]` serves the actions of every
+/// runtime, so it is checked once against all of them.
+pub fn unknown(ids: &BTreeSet<String>, user: &Overrides, folder: &Overrides) -> Vec<String> {
+    let mut problems = Vec::new();
+    for (table, o) in [("[keys]", user), ("a folder's [keys]", folder)] {
+        for id in o.keys.keys() {
+            if !ids.contains(id) {
+                problems.push(format!(
+                    "{table} \"{id}\" names no action, so it is ignored"
+                ));
+            }
+        }
+    }
+    problems
+}
+
 /// True if one chord is the other or starts it.
 pub fn overlaps(a: &str, b: &str) -> bool {
     let (short, long) = if a.len() <= b.len() { (a, b) } else { (b, a) };
@@ -376,15 +393,6 @@ pub fn resolve(actions: &[Action], user: &Overrides, folder: &Overrides) -> Keym
         }
         None => DEFAULT_LEADER.to_string(),
     };
-    for (table, o) in [("[keys]", user), ("a folder's [keys]", folder)] {
-        for id in o.keys.keys() {
-            if !actions.iter().any(|a| a.id == *id) {
-                problems.push(format!(
-                    "{table} \"{id}\" names no action, so it is ignored"
-                ));
-            }
-        }
-    }
     let mut wanted: Vec<Binding> = Vec::new();
     for action in actions {
         let (written, source) = match user.keys.get(&action.id) {
@@ -883,15 +891,18 @@ mod tests {
             Mode::Global,
             &["ctrl+b"],
         )];
-        let map = resolve(
-            &actions,
-            &user("\"agents.thread\" = \"ctrl+t\""),
-            &user("\"git.nope\" = []"),
+        let (mine, folder) = (
+            user("\"agents.thread\" = \"ctrl+t\""),
+            user("\"git.nope\" = []"),
         );
+        let map = resolve(&actions, &mine, &folder);
         assert_eq!(map.keys_for("agents.threads"), ["ctrl+b"]);
-        assert_eq!(map.problems.len(), 2, "{:?}", map.problems);
-        assert!(map.problems[0].contains("\"agents.thread\" names no action"));
-        assert!(map.problems[1].contains("folder") && map.problems[1].contains("git.nope"));
+        assert!(map.problems.is_empty(), "{:?}", map.problems);
+        let ids = actions.iter().map(|a| a.id.clone()).collect();
+        let problems = unknown(&ids, &mine, &folder);
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        assert!(problems[0].contains("\"agents.thread\" names no action"));
+        assert!(problems[1].contains("folder") && problems[1].contains("git.nope"));
     }
 
     #[test]
