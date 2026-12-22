@@ -903,13 +903,19 @@ def publish(
             report["held"].append(line)
             continue
         if tier == "official":
+            if found is not None and not _counter_signed(keys, found, tier, message):
+                # Held, not fatal: a revoked key or a typo must not stop
+                # other plugins' builds, yanks and removals.
+                repacked = (
+                    f" (its counter-signature with key {found['key']} does not verify:"
+                    " counter-sign it again)"
+                )
+                found = None
             if found is None:
                 held[name] = {"version": version, "waits_for": "counter-signing"}
                 pending.append({"name": name, "version": version, "tier": tier, "sha256": sha})
                 report["held"].append(f"{what}: waits for counter-signing{repacked}")
                 continue
-            if not _counter_signed(keys, found, tier, message):
-                raise SignError(f"{what}: its counter-signature does not verify")
             key = usable(keys, found["key"])
             stable_key = usable(stable_keys, found["key"]) if stable_keys is not None else key
             if stable_key is None or stable_key.public != key.public or tier not in stable_key.tiers:

@@ -301,16 +301,36 @@ class PublishTest(unittest.TestCase):
                 signatures=r.signatures,
             )
 
-    def test_a_bad_counter_signature_stops_the_publish(self):
+    def test_a_bad_counter_signature_holds_the_build_and_the_run_goes_on(self):
         r = Registry(self)
+        add_packed(r.packed, "notes", "1.0.0")
+        out, _ = r.publish()
         sha = add_packed(r.packed, "hello", "1.0.0")
         r.signatures.write_text(
             f'[[build]]\nname = "hello"\nversion = "1.0.0"\nsha256 = "{sha}"\n'
             f'key = "release-test"\nsignature = "{"00" * 64}"\n',
             encoding="utf-8",
         )
-        with self.assertRaisesRegex(sp.SignError, "hello 1.0.0: its counter-signature does not verify"):
-            r.publish()
+        with r.registry.open("a", encoding="utf-8") as f:
+            f.write('\n[plugins.notes.yanked]\n"1.0.0" = "breaks the chat list"\n')
+        out, report = r.publish(previous=out)
+        self.assertEqual(report["held"], [
+            "hello 1.0.0: waits for counter-signing (its counter-signature with key release-test"
+            " does not verify: counter-sign it again)"
+        ])
+        index = index_of(out)
+        self.assertNotIn("hello", index["plugins"])
+        self.assertEqual(index["held"]["hello"], {"version": "1.0.0", "waits_for": "counter-signing"})
+        self.assertEqual(index["plugins"]["notes"]["yanked"], ["1.0.0"])
+        self.assertEqual(
+            json.loads((out / "pending.json").read_text(encoding="utf-8")),
+            [{"name": "hello", "version": "1.0.0", "tier": "official", "sha256": sha}],
+        )
+        self.assertEqual(sp.verify_dir(out, r.keys()), [])
+        # Counter-signing again replaces the bad record.
+        r.countersign(out / "pending.json", r.packed / "hello" / "builds")
+        out, report = r.publish(previous=out)
+        self.assertEqual(report["published"], ["hello 1.0.0"])
 
     def test_a_bad_counter_signature_on_a_build_held_for_h7_is_reported_now(self):
         # Not first on release day, where it would stop every plugin.
