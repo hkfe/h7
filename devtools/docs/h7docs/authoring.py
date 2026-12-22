@@ -11,8 +11,9 @@ library only (Python 3.9).
 - **The reference:** `docs/plugins/api/<service>.md`, which apigen writes
   from `apis/`, at `/docs/plugins/api/<service>`. A page's title is its
   front matter `title` or else its first `# ` line. The order is
-  `apis/apis.toml`'s `[sets]`, then the file name. Without that folder
-  there is no reference section.
+  `apis/apis.toml`'s `[sets]`, then the file name. apigen's own
+  `index.md` is left out: the section's index is written here. Without
+  that folder there is no reference section.
 """
 
 import html
@@ -133,7 +134,7 @@ def reference_page(path: Path, rel: str) -> Page:
 
 def load_reference(root: Path) -> Optional[Section]:
     folder = root / API_FOLDER
-    files = sorted(folder.glob("*.md")) if folder.is_dir() else []
+    files = sorted(p for p in folder.glob("*.md") if p.stem != "index") if folder.is_dir() else []
     if not files:
         return None
     order = service_order(root)
