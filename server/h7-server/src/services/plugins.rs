@@ -2,7 +2,8 @@
 //! methods, which the `/plugins` manager uses. Install, Update and Remove
 //! run the Rust package engine ([`crate::pkg::engine`]) as live Jobs on
 //! their own thread; Enable writes `plugins.disabled` in `config.toml`;
-//! Reload, Costs, Log and Health ask the VM runtime.
+//! Reload, Costs, Log and Health ask the VM runtime. Nothing here reads
+//! the network or waits on the runtime on the VM's thread.
 //!
 //! Every method here needs the `manage` scope. Only Official plugins may
 //! hold it (`apis/plugins/service.toml`); the loader refuses the others.
@@ -22,7 +23,8 @@
 //!
 //! `Export`, `Get`, `All` and `Registry` are M4.10.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -42,6 +44,8 @@ pub const NOT_ASYNC: &str = "h7/not_async";
 pub const DECLINED: &str = "h7/declined";
 /// A Future that failed without a code of its own.
 pub const FAILED: &str = "h7/failed";
+/// `Update()` before the registry index was read: try again soon.
+pub const NOT_READY: &str = "h7/not_ready";
 
 /// The scope every method here needs.
 pub const MANAGE: &str = "manage";
@@ -51,6 +55,9 @@ pub const MAX_LOG: usize = 500;
 pub const DEFAULT_LOG: usize = 100;
 /// Install, update and remove jobs not yet finished, at once.
 pub const MAX_JOBS: usize = 16;
+/// Threads that run Reload, Health, Enable's reload and index reads.
+/// More work waits its turn.
+pub const MAX_WORKERS: usize = 4;
 /// A plugin's load budget (spec 7.1), as Health reports it.
 pub const LOAD_BUDGET_MS: f64 = 1000.0;
 /// Health warns from this share of the heap limit.
@@ -184,8 +191,11 @@ pub trait Packages: Send + Sync {
     fn install_asked(&self, name: &str, asked: &Prompt, job: &Job) -> Result<Vec<String>, String>;
     fn update_prompt(&self, name: &str) -> Result<Option<Prompt>, String>;
     fn update_asked(&self, name: &str, asked: &Prompt, job: &Job) -> Result<Vec<String>, String>;
-    /// The plugins with an update allowed.
-    fn updates(&self) -> Result<Vec<String>, String>;
+    /// The plugins with an update allowed, by the index last read. Never
+    /// fetches. None: no index was read yet.
+    fn known_updates(&self) -> Option<Result<Vec<String>, String>>;
+    /// Reads the index again (from the network).
+    fn refresh(&self) -> Result<(), String>;
     fn remove(&self, name: &str, job: &Job) -> Result<Vec<String>, String>;
 }
 
@@ -206,8 +216,12 @@ impl Packages for Engine {
         Engine::update_asked(self, name, asked, job)
     }
 
-    fn updates(&self) -> Result<Vec<String>, String> {
-        Ok(Engine::updates(self)?.into_iter().map(|u| u.0).collect())
+    fn known_updates(&self) -> Option<Result<Vec<String>, String>> {
+        Engine::known_updates(self).map(|r| r.map(|u| u.into_iter().map(|u| u.0).collect()))
+    }
+
+    fn refresh(&self) -> Result<(), String> {
+        self.index().map(|_| ())
     }
 
     fn remove(&self, name: &str, job: &Job) -> Result<Vec<String>, String> {
@@ -223,8 +237,22 @@ pub fn reload_hook(runtime: Arc<dyn Runtime>) -> Reload {
 
 /// Shows a prompt in core (the TUI's prompt card) and waits for the
 /// user's answer. Called on a job's thread, never on a VM's.
+/// [`PluginsManage`] makes the calls one at a time, never at once.
 pub trait Asker: Send + Sync {
     fn ask(&self, prompt: &Prompt) -> bool;
+}
+
+/// Asks one prompt at a time: the prompt card shows one.
+struct OneAtATime {
+    asker: Arc<dyn Asker>,
+    turn: Mutex<()>,
+}
+
+impl Asker for OneAtATime {
+    fn ask(&self, prompt: &Prompt) -> bool {
+        let _turn = locked(&self.turn);
+        self.asker.ask(prompt)
+    }
 }
 
 /// Asks no one and says no: what runs until the prompt card is wired.
@@ -249,6 +277,46 @@ pub fn thread_spawn() -> Spawn {
     })
 }
 
+/// Work for the shared workers, and what to do if none can start.
+struct Task {
+    run: Box<dyn FnOnce() + Send>,
+    fail: Box<dyn FnOnce(String) + Send>,
+}
+
+/// The shared workers' queue.
+#[derive(Default)]
+struct Queue {
+    tasks: VecDeque<Task>,
+    workers: usize,
+}
+
+/// A worker: runs queued tasks until there are none.
+fn work_through(queue: &Mutex<Queue>) {
+    loop {
+        let task = {
+            let mut q = locked(queue);
+            match q.tasks.pop_front() {
+                Some(task) => task,
+                None => {
+                    q.workers -= 1;
+                    return;
+                }
+            }
+        };
+        // Each task settles its own panic; this keeps the worker going.
+        let _ = catch_unwind(AssertUnwindSafe(task.run));
+    }
+}
+
+fn locked<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// What a panicking job or Future ends with.
+fn internal(what: &str) -> String {
+    format!("{FAILED}: {what} stopped on an internal error")
+}
+
 /// The host of the manage methods, shared by every plugin's VM.
 pub struct PluginsManage {
     home: PathBuf,
@@ -257,6 +325,7 @@ pub struct PluginsManage {
     asker: Arc<dyn Asker>,
     spawn: Spawn,
     jobs: Mutex<Vec<Job>>,
+    queue: Arc<Mutex<Queue>>,
 }
 
 fn thrown(code: &str, message: impl std::fmt::Display) -> mlua::Error {
@@ -282,9 +351,13 @@ impl PluginsManage {
             home: home.to_path_buf(),
             packages,
             runtime,
-            asker,
+            asker: Arc::new(OneAtATime {
+                asker,
+                turn: Mutex::new(()),
+            }),
             spawn,
             jobs: Mutex::new(Vec::new()),
+            queue: Arc::default(),
         }
     }
 
@@ -320,7 +393,7 @@ impl PluginsManage {
 
     /// Counts `new` among the running jobs, unless that makes too many.
     fn reserve(&self, new: &[Job]) -> mlua::Result<()> {
-        let mut jobs = self.jobs.lock().unwrap_or_else(|p| p.into_inner());
+        let mut jobs = locked(&self.jobs);
         jobs.retain(|j| !j.state().step.finished());
         if jobs.len() + new.len() > MAX_JOBS {
             return Err(thrown(
@@ -332,11 +405,52 @@ impl PluginsManage {
         Ok(())
     }
 
-    /// Runs `work` as `job` off the VM's thread.
+    /// Runs `work` as `job` off the VM's thread. A panic fails the job,
+    /// so it never holds its slot.
     fn run(&self, job: &Job, work: impl FnOnce(&Job) + Send + 'static) {
         let mine = job.clone();
-        if let Err(e) = (self.spawn)(Box::new(move || work(&mine))) {
+        let started = (self.spawn)(Box::new(move || {
+            if catch_unwind(AssertUnwindSafe(|| work(&mine))).is_err() {
+                mine.fail(internal("the change"));
+            }
+        }));
+        if let Err(e) = started {
             job.fail(format!("could not start: {e}"));
+        }
+    }
+
+    /// Queues `run` for the shared workers, starting one if fewer than
+    /// [`MAX_WORKERS`] run. `fail` gets why if none could start.
+    fn queue(
+        &self,
+        run: impl FnOnce() + Send + 'static,
+        fail: impl FnOnce(String) + Send + 'static,
+    ) {
+        let mut q = locked(&self.queue);
+        q.tasks.push_back(Task {
+            run: Box::new(run),
+            fail: Box::new(fail),
+        });
+        if q.workers >= MAX_WORKERS {
+            return;
+        }
+        q.workers += 1;
+        drop(q);
+        let queue = self.queue.clone();
+        let Err(e) = (self.spawn)(Box::new(move || work_through(&queue))) else {
+            return;
+        };
+        let stranded: Vec<Task> = {
+            let mut q = locked(&self.queue);
+            q.workers -= 1;
+            // A running worker still takes them.
+            if q.workers > 0 {
+                return;
+            }
+            q.tasks.drain(..).collect()
+        };
+        for task in stranded {
+            (task.fail)(format!("could not start: {e}"));
         }
     }
 
@@ -348,24 +462,23 @@ impl PluginsManage {
         Ok(job)
     }
 
-    /// Runs `work` off the VM's thread; its outcome resolves the Later.
+    /// Runs `work` on a shared worker; its outcome resolves the Later.
+    /// A panic fails it.
     fn later(&self, work: impl FnOnce() -> Outcome + Send + 'static) -> Later {
         let slot: Arc<Mutex<Option<Outcome>>> = Arc::new(Mutex::new(None));
-        let fill = slot.clone();
-        let started = (self.spawn)(Box::new(move || {
-            let outcome = work();
-            *fill.lock().unwrap_or_else(|p| p.into_inner()) = Some(outcome);
-        }));
-        if let Err(e) = started {
-            *slot.lock().unwrap_or_else(|p| p.into_inner()) =
-                Some(Err(format!("could not start: {e}")));
-        }
-        Later(Box::new(move || {
-            match &*slot.lock().unwrap_or_else(|p| p.into_inner()) {
-                None => Poll::Pending,
-                Some(Ok(v)) => Poll::Done(v.clone()),
-                Some(Err(e)) => Poll::Failed(e.clone()),
-            }
+        let (fill, failed) = (slot.clone(), slot.clone());
+        self.queue(
+            move || {
+                let outcome =
+                    catch_unwind(AssertUnwindSafe(work)).unwrap_or_else(|_| Err(internal("it")));
+                *locked(&fill) = Some(outcome);
+            },
+            move |e| *locked(&failed) = Some(Err(e)),
+        );
+        Later(Box::new(move || match &*locked(&slot) {
+            None => Poll::Pending,
+            Some(Ok(v)) => Poll::Done(v.clone()),
+            Some(Err(e)) => Poll::Failed(e.clone()),
         }))
     }
 
@@ -393,12 +506,29 @@ impl PluginsManage {
                 Self::named("Update", name)?;
                 vec![name.to_string()]
             }
-            // Reads the index in the call: the runtime's Future (M3.3)
-            // should move this off the VM's thread.
-            None => self
-                .packages
-                .updates()
-                .map_err(|e| thrown(FAILED, format!("Plugins:Update: {e}")))?,
+            // Never fetch on the VM's thread: use what the last read of
+            // the index found, and read it again for the next call.
+            None => {
+                let known = self.packages.known_updates();
+                let packages = self.packages.clone();
+                self.queue(
+                    move || {
+                        let _ = packages.refresh();
+                    },
+                    |_| {},
+                );
+                match known {
+                    Some(names) => {
+                        names.map_err(|e| thrown(FAILED, format!("Plugins:Update: {e}")))?
+                    }
+                    None => {
+                        return Err(thrown(
+                            NOT_READY,
+                            "Plugins:Update: the registry is still being read; try again in a moment",
+                        ));
+                    }
+                }
+            }
         };
         // All or none: a refused one would leave the others unseen.
         let jobs: Vec<Job> = names.iter().map(Job::new).collect();

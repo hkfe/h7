@@ -12,6 +12,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use h7_manifest::printable;
@@ -87,6 +88,8 @@ pub struct Engine {
     /// The running H7: builds that need a newer one are skipped.
     pub h7: Version,
     pub reload: Reload,
+    /// The index last read, signature checked.
+    last: Mutex<Option<Index>>,
 }
 
 impl Engine {
@@ -97,6 +100,7 @@ impl Engine {
             keys,
             h7: Version::parse(env!("CARGO_PKG_VERSION")).unwrap_or(Version::new(0, 0, 0)),
             reload: Box::new(|_| Ok(())),
+            last: Mutex::new(None),
         }
     }
 
@@ -104,7 +108,14 @@ impl Engine {
     pub fn index(&self) -> Result<Index, String> {
         let bytes = self.source.get("index.json")?;
         let sig = self.source.get("index.json.sig")?;
-        Index::verified(&bytes, &sig, &self.keys)
+        let index = Index::verified(&bytes, &sig, &self.keys)?;
+        *self.last.lock().unwrap_or_else(|p| p.into_inner()) = Some(index.clone());
+        Ok(index)
+    }
+
+    /// The index last read, without fetching; None: none was read yet.
+    pub fn last_index(&self) -> Option<Index> {
+        self.last.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
     /// Installs `name` (and what it needs). The lines say what changed.
@@ -291,7 +302,16 @@ impl Engine {
     /// still updates it), and so is a default as H7 shipped it (it
     /// updates with H7).
     pub fn updates(&self) -> Result<Vec<(String, Version, Version)>, String> {
-        let index = self.index()?;
+        self.updates_in(&self.index()?)
+    }
+
+    /// [`Engine::updates`] from the index last read, without fetching;
+    /// None: none was read yet.
+    pub fn known_updates(&self) -> Option<Result<Vec<(String, Version, Version)>, String>> {
+        Some(self.updates_in(&self.last_index()?))
+    }
+
+    fn updates_in(&self, index: &Index) -> Result<Vec<(String, Version, Version)>, String> {
         let lock = read_lock(&self.home)?;
         let installed = installed(&self.home, &lock);
         let mut found = Vec::new();
@@ -304,7 +324,7 @@ impl Engine {
                 req: VersionReq::STAR,
                 upgrade: true,
             }];
-            if let Ok(picks) = resolve::plan(&index, &installed, &want, &self.h7)
+            if let Ok(picks) = resolve::plan(index, &installed, &want, &self.h7)
                 && let Some(pick) = picks.iter().find(|p| &p.name == name)
                 && pick.version > have.version
             {

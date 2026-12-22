@@ -448,11 +448,14 @@ fn update_takes_the_newest_allowed_and_keeps_explicit() {
     assert_eq!(lines, ["a 1.0.0 is the newest"]);
     fake.add("a", "1.1.0", Tier::Community, &[]);
     let engine = fake.engine();
+    // Nothing read yet: the known updates wait for a fetch.
+    assert!(engine.known_updates().is_none());
     let found = engine.updates().unwrap();
     assert_eq!(
         found,
         [("a".into(), Version::new(1, 0, 0), Version::new(1, 1, 0))]
     );
+    assert_eq!(engine.known_updates().unwrap().unwrap(), found);
     let lines = engine.update("a", &Job::new("a")).unwrap();
     assert_eq!(lines, ["updated a 1.0.0 -> 1.1.0"]);
     let entry = &fake.lock().plugins["a"];

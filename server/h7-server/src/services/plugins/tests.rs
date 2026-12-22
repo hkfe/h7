@@ -48,6 +48,7 @@ impl Runtime for FakeRuntime {
 
     fn reload(&self, name: &str) -> Result<(), String> {
         self.reloaded.lock().unwrap().push(name.into());
+        assert_ne!(name, "crash", "a runtime bug");
         if self.broken.lock().unwrap().contains(name) {
             return Err("h7/load_failed: src/init.luau:3: oops".into());
         }
@@ -73,7 +74,11 @@ fn prompt(kind: Kind, needed: bool) -> Prompt {
 struct FakePackages {
     /// What a prompt returns; None: nothing would change.
     prompt: Mutex<Option<Prompt>>,
-    updates: Vec<String>,
+    /// What the index last read says; None: none read yet.
+    updates: Mutex<Option<Vec<String>>>,
+    /// What a refresh finds.
+    registry: Vec<String>,
+    refreshes: Mutex<usize>,
     calls: Mutex<Vec<String>>,
     /// The prompt each install or update was made after.
     applied: Mutex<Vec<Prompt>>,
@@ -81,6 +86,8 @@ struct FakePackages {
     fail: Option<String>,
     /// Each change waits for a message here, after moving to verifying.
     gate: Option<Mutex<mpsc::Receiver<()>>>,
+    /// Each change panics.
+    panics: bool,
 }
 
 impl FakePackages {
@@ -102,6 +109,7 @@ impl FakePackages {
             self.applied.lock().unwrap().push(p.clone());
         }
         job.step(Step::Verifying);
+        assert!(!self.panics, "an engine bug");
         if let Some(gate) = &self.gate {
             gate.lock().unwrap().recv().unwrap();
         }
@@ -142,8 +150,14 @@ impl Packages for FakePackages {
         self.change(format!("update {name}"), Some(asked), job)
     }
 
-    fn updates(&self) -> Result<Vec<String>, String> {
-        Ok(self.updates.clone())
+    fn known_updates(&self) -> Option<Result<Vec<String>, String>> {
+        self.updates.lock().unwrap().clone().map(Ok)
+    }
+
+    fn refresh(&self) -> Result<(), String> {
+        *self.refreshes.lock().unwrap() += 1;
+        *self.updates.lock().unwrap() = Some(self.registry.clone());
+        Ok(())
     }
 
     fn remove(&self, name: &str, job: &Job) -> Result<Vec<String>, String> {
@@ -183,6 +197,39 @@ fn inline() -> Spawn {
         work();
         Ok(())
     })
+}
+
+/// Holds work until the test runs it: what a busy machine looks like.
+#[derive(Clone, Default)]
+struct Held(Arc<Mutex<Vec<Box<dyn FnOnce() + Send>>>>);
+
+impl Held {
+    fn spawn(&self) -> Spawn {
+        let held = self.0.clone();
+        Arc::new(move |work| {
+            held.lock().unwrap().push(work);
+            Ok(())
+        })
+    }
+
+    fn len(&self) -> usize {
+        self.0.lock().unwrap().len()
+    }
+
+    fn run_all(&self) {
+        let work = std::mem::take(&mut *self.0.lock().unwrap());
+        for w in work {
+            w();
+        }
+    }
+}
+
+fn wait_until(mut done: impl FnMut() -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !done() {
+        assert!(std::time::Instant::now() < deadline, "timed out");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
 }
 
 struct Vm {
@@ -375,7 +422,7 @@ fn an_update_asks_only_when_it_adds_something() {
 #[test]
 fn update_all_starts_a_job_per_update() {
     let packages = FakePackages {
-        updates: vec!["agents".into(), "discord".into()],
+        updates: Mutex::new(Some(vec!["agents".into(), "discord".into()])),
         ..FakePackages::prompting(prompt(Kind::Update, false))
     };
     let vm = vm(packages, FakeAsker::says(true));
@@ -746,11 +793,135 @@ fn health_names_each_state_that_is_not_loaded() {
 #[test]
 fn update_all_starts_all_or_none() {
     let packages = FakePackages {
-        updates: (0..=MAX_JOBS).map(|i| format!("p{i}")).collect(),
+        updates: Mutex::new(Some((0..=MAX_JOBS).map(|i| format!("p{i}")).collect())),
         ..FakePackages::prompting(prompt(Kind::Update, false))
     };
     let vm = vm(packages, FakeAsker::says(true));
     let err = vm.error("Plugins:Update()");
     assert!(err.contains("h7/too_many"), "{err}");
     assert!(vm.calls().is_empty());
+}
+
+#[test]
+fn update_all_never_reads_the_registry_on_the_vm_thread() {
+    let held = Held::default();
+    let packages = FakePackages {
+        registry: vec!["discord".into()],
+        ..FakePackages::prompting(prompt(Kind::Update, false))
+    };
+    let vm = vm_with(
+        packages,
+        FakeRuntime::with(&["manager"]),
+        FakeAsker::says(true),
+        held.spawn(),
+    );
+    // No index read yet: refused at once, and the read is left to a worker.
+    let err = vm.error("Plugins:Update()");
+    assert!(err.contains("h7/not_ready"), "{err}");
+    assert_eq!(*vm.packages.refreshes.lock().unwrap(), 0);
+    held.run_all();
+    assert_eq!(*vm.packages.refreshes.lock().unwrap(), 1);
+    // Now it answers from what that read found, and reads again later.
+    let name: String = vm.out("return Plugins:Update()[1].Name");
+    assert_eq!(name, "discord");
+    assert_eq!(*vm.packages.refreshes.lock().unwrap(), 1);
+    held.run_all();
+    assert_eq!(*vm.packages.refreshes.lock().unwrap(), 2);
+}
+
+/// Says yes slowly, and records the most prompts shown at once.
+#[derive(Default)]
+struct SlowAsker {
+    now: Mutex<usize>,
+    most: Mutex<usize>,
+}
+
+impl Asker for SlowAsker {
+    fn ask(&self, _: &Prompt) -> bool {
+        {
+            let mut now = self.now.lock().unwrap();
+            *now += 1;
+            let mut most = self.most.lock().unwrap();
+            *most = (*most).max(*now);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        *self.now.lock().unwrap() -= 1;
+        true
+    }
+}
+
+#[test]
+fn prompts_are_asked_one_at_a_time() {
+    let asker = Arc::new(SlowAsker::default());
+    let vm = vm_with(
+        FakePackages::prompting(prompt(Kind::Install, true)),
+        FakeRuntime::with(&["manager"]),
+        asker.clone(),
+        thread_spawn(),
+    );
+    vm.run(r#"jobs = { Plugins:Install("a"), Plugins:Install("b"), Plugins:Install("c") }"#);
+    wait_until(|| {
+        vm.out(r#"for _, j in ipairs(jobs) do if j.Step:Get() ~= "done" then return false end end return true"#)
+    });
+    assert_eq!(*asker.most.lock().unwrap(), 1);
+}
+
+#[test]
+fn a_panicking_change_fails_and_frees_its_slot() {
+    let packages = FakePackages {
+        panics: true,
+        ..FakePackages::default()
+    };
+    let vm = vm(packages, FakeAsker::says(true));
+    for _ in 0..=MAX_JOBS {
+        vm.run(
+            r#"
+            local job = Plugins:Remove("git")
+            assert(job.Step:Get() == "failed", job.Step:Get())
+            assert(string.find(job.Error:Get(), "h7/failed", 1, true))
+            assert(job.Done:Await() == false)
+            "#,
+        );
+    }
+}
+
+#[test]
+fn a_panicking_future_fails() {
+    let vm = vm_with(
+        FakePackages::default(),
+        FakeRuntime::with(&["manager", "crash", "git"]),
+        FakeAsker::says(true),
+        thread_spawn(),
+    );
+    vm.run(r#"crashed = Plugins:Reload("crash")"#);
+    wait_until(|| vm.out::<String>("return crashed:State()") != "pending");
+    vm.run(
+        r#"
+        assert(crashed:State() == "failed")
+        local ok, err = crashed:Await()
+        assert(ok == nil and err.code == "h7/failed", err.message)
+        "#,
+    );
+    // The worker kept going.
+    vm.run(r#"after = Plugins:Reload("git")"#);
+    wait_until(|| vm.out::<String>("return after:State()") == "done");
+}
+
+#[test]
+fn futures_share_a_few_workers() {
+    let held = Held::default();
+    let vm = vm_with(
+        FakePackages::default(),
+        FakeRuntime::with(&["manager", "git"]),
+        FakeAsker::says(true),
+        held.spawn(),
+    );
+    vm.run(r#"later = {} for i = 1, 10 do later[i] = Plugins:Reload("git") end"#);
+    assert_eq!(held.len(), MAX_WORKERS);
+    held.run_all();
+    vm.run(r#"for i = 1, 10 do assert(later[i]:State() == "done") end"#);
+    assert_eq!(vm.runtime.reloaded.lock().unwrap().len(), 10);
+    // The workers ended with the queue; new work starts one again.
+    vm.run(r#"Plugins:Reload("git")"#);
+    assert_eq!(held.len(), 1);
 }
