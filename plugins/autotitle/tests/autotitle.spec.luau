@@ -165,6 +165,18 @@ describe("the plugin", function()
 		expect(h.Model.Calls[1].Prompt):toContain("User: the login button does nothing on Safari")
 	end)
 
+	-- parity: P-AUTOTITLE-01
+	it("counts a new chat's first message, sent before the chat had an id", function()
+		local fresh = h:Session({ Cwd = "/repo", ChatId = "chat-new" })
+		fresh:Set("ChatId", nil)
+		h:Fire("Sessions.UserSent", fresh, { Text = "the login button does nothing", Attachments = 0, From = "user" })
+		fresh:Set("ChatId", "chat-new")
+		h:Fire("Sessions.TurnEnded", fresh, { Id = "t", AtMs = 0, IsError = false, Interrupted = false })
+		expect(#h.Model.Calls):toBe(1)
+		expect(h:NameOf(fresh)):toBe("Fix the login button")
+		expect(h:Store("titles")["chat-new"].prompts):toBe(1)
+	end)
+
 	it("cuts a long answer to six words", function()
 		replies = { "\"Fixing the broken login button on Safari today.\"" }
 		prompt("the login button does nothing on Safari")

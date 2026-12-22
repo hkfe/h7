@@ -57,20 +57,29 @@ describe("the plugin", function()
 	it("asks a small model with summary = model, one call at a time per thread", function()
 		h:SetSetting("summary", "model")
 		h:SetSetting("model", "haiku")
-		local calls = 0
+		local replies = { "Parsing the command line.", "Checking the tests." }
+		local out, most = 0, 0
 		h.Model:Reply(function(_spec: CompleteSpec): string
-			calls += 1
-			if calls == 1 then
-				-- A second block ends while the first call is out.
+			out += 1
+			most = math.max(most, out)
+			if #h.Model.Calls == 1 then
+				-- Two more blocks end while the first call is out.
 				think("th2", "Let me check the flags too.")
+				think("th3", "Now I should run the tests.")
 			end
-			return "Parsing the command line."
+			out -= 1
+			return table.remove(replies, 1) or "!no more replies"
 		end)
 		think("th1", "I need to parse argv first.")
-		expect(#h.Model.Calls):toBe(1)
+		expect(most):toBe(1)
+		expect(#h.Model.Calls):toBe(2)
 		expect(h.Model.Calls[1].Model):toBe("haiku")
 		expect(h.Model.Calls[1].Prompt):toContain("I need to parse argv first.")
-		expect(w:Transcript()):toBe("Thinking  about Parsing the command line\nThinking  about check the flags too")
+		-- The newest block that waited is asked for when the call returns.
+		expect(h.Model.Calls[2].Prompt):toContain("Now I should run the tests.")
+		expect(w:Transcript()):toBe(
+			"Thinking  about Parsing the command line\nThinking  about check the flags too\nThinking  about Checking the tests"
+		)
 	end)
 
 	-- parity: P-THINKING-02

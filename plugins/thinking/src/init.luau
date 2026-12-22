@@ -39,8 +39,11 @@ local function slot(id: string): Value<string?>
 end
 
 -- Threads with a model call out: one at a time each, so a turn full of
--- thinking blocks does not start a call per block.
+-- thinking blocks does not start a call per block. A block that ends while
+-- a call is out waits; a newer one replaces it, and the newest is asked
+-- for when the call returns.
 local asking: { [string]: boolean } = {}
+local waiting: { [string]: ThinkingBlock } = {}
 
 UI:Decorate({
 	Id = "about",
@@ -68,18 +71,28 @@ UI:Decorate({
 })
 
 Sessions.ThinkingFinished:Connect(function(session: Session, block: ThinkingBlock)
-	if summary:Get() ~= "model" or block.Text == "" or asking[session.Id] then
+	if summary:Get() ~= "model" or block.Text == "" then
+		return
+	end
+	if asking[session.Id] then
+		waiting[session.Id] = block
 		return
 	end
 	asking[session.Id] = true
-	local answer = Model:Complete({
-		Model = model:Get(),
-		Prompt = Words.prompt(block.Text),
-		MaxTokens = 20,
-	}):Await()
-	asking[session.Id] = nil
-	local words = if answer then Words.fromModel(answer.Text) else ""
-	if words ~= "" then
-		slot(block.Id):Set(words)
+	local current: ThinkingBlock? = block
+	while current ~= nil and summary:Get() == "model" do
+		local answer = Model:Complete({
+			Model = model:Get(),
+			Prompt = Words.prompt(current.Text),
+			MaxTokens = 20,
+		}):Await()
+		local words = if answer then Words.fromModel(answer.Text) else ""
+		if words ~= "" then
+			slot(current.Id):Set(words)
+		end
+		current = waiting[session.Id]
+		waiting[session.Id] = nil
 	end
+	waiting[session.Id] = nil
+	asking[session.Id] = nil
 end)

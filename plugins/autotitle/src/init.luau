@@ -25,12 +25,26 @@ end)
 -- Chats with a model call out, by session id: one at a time each.
 local asking: { [string]: boolean } = {}
 
-local function stateOf(session: Session): Title.State
-	return titles.get(session) or Title.fresh()
-end
+-- Your prompts sent before the chat had an id, by session id. H7 tells of a
+-- new chat's first message before the backend names the chat, and the store
+-- keys a chat by its id: they are folded in once it has one.
+local early: { [string]: number } = {}
 
 local function save(session: Session, state: Title.State)
 	titles.set(session, state)
+end
+
+-- The chat's state, with the prompts sent before it had an id. Only for a
+-- chat with an id.
+local function stateOf(session: Session): Title.State
+	local state = titles.get(session) or Title.fresh()
+	local count = early[session.Id]
+	if count ~= nil then
+		early[session.Id] = nil
+		state.prompts += count
+		save(session, state)
+	end
+	return state
 end
 
 -- The chat as checked now, also when no title came of it: the next check
@@ -120,9 +134,18 @@ Sessions.UserSent:Connect(function(session: Session, message: UserMessage)
 	if message.From ~= "user" then
 		return
 	end
+	if session.ChatId:Get() == nil then
+		early[session.Id] = (early[session.Id] or 0) + 1
+		return
+	end
 	local state = stateOf(session)
 	state.prompts += 1
 	save(session, state)
+end)
+
+-- A chat that ended before it had an id.
+Sessions.Ended:Connect(function(session: Session, _why: string)
+	early[session.Id] = nil
 end)
 
 -- The first title, and the every-N-prompts check, after a turn.

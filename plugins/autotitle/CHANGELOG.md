@@ -10,6 +10,7 @@
 - A failed title is asked again only after your next message, not every minute.
 - No model call when there is nothing to title from (the chat could not be read, or has no text yet), so a good title is never replaced by one from nothing.
 - A full store no longer stops titling: titles are kept until H7 restarts, and a warning says so. The quota is 1MB.
+- A new chat's first message counts, also when it comes before the chat has an id, so the first title comes after the first turn.
 
 ## 0.4.0
 
