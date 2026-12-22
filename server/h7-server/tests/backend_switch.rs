@@ -1671,6 +1671,16 @@ async fn slash_backend_with_two_windows() {
     talk.on_chat(CLAUDE_CHAT).await;
     let changed = [point("claude", "codex", 2), point("codex", "claude", 4)];
     assert_eq!(talk.points(CLAUDE_CHAT).await, changed);
+
+    // What H7 refuses is told to the window that asked, and to no other.
+    talk.swap("codex").await;
+    talk.send("approve").await;
+    talk.when("waiting", |s| s["waiting"] == true).await;
+    let open = "backend: an approval or question is open: answer it first";
+    talk.refused("claude", open).await;
+    backend(&mut other, &talk.id, &talk.dir, "nope").await;
+    let told = plugin_says(&mut other).await;
+    assert!(told.starts_with("backend: unknown 'nope'"), "{told}");
 }
 
 /// Both windows type `/backend codex` at once: the agent changes once, and

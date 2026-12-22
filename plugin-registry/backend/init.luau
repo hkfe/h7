@@ -119,11 +119,12 @@ local function swap(session, backends, backend, ctx)
     ctx.notify("backend: " .. why .. ". /backend " .. backend.id .. " --new opens a new, empty thread", "warn")
     return
   end
-  session:swap({ backend = backend.id }, function(result, ctx)
-    if result.error then
-      ctx.notify("backend: " .. result.error, "warn")
-    end
-  end)
+  -- Awaited, not with a callback: the `ctx` here is of the window that asked,
+  -- a callback's is of every window on the thread.
+  local result, err = session:swap({ backend = backend.id }):await()
+  if not result then
+    ctx.notify("backend: " .. err.message, "warn")
+  end
 end
 
 -- A new, empty thread on another agent, shown in place of this one.
