@@ -225,6 +225,40 @@ fn a_worktree_never_goes_in_the_hooks_folder() {
         .unwrap();
 }
 
+#[test]
+fn a_worktree_never_goes_in_a_bare_repository() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = repo(temp.path(), "r");
+    let t = temp.path().join("t");
+    fs::create_dir_all(&t).unwrap();
+    // No template: the bare repository has no hooks folder yet, and a
+    // push to it would run the branch's pre-receive.
+    sh(&t, &["init", "-q", "--bare", "--template=", "remote.git"]);
+    let (h, _) = host(&[&dir, &t]);
+    let hooks = t.join("remote.git").join("hooks");
+    let err = h
+        .add_worktree(&me(), WRITE, &text(&dir), "evil", &text(&hooks))
+        .unwrap_err();
+    assert_eq!(err.code, BAD_ARGUMENT);
+    assert!(!hooks.exists());
+}
+
+#[test]
+fn a_worktree_never_goes_in_another_repository() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = repo(temp.path(), "r");
+    // Another thread's repository, whose hooks folder is in its worktree.
+    let other = repo(temp.path(), "t2");
+    sh(&other, &["config", "core.hooksPath", ".githooks"]);
+    let (h, _) = host(&[&dir, &other]);
+    let hooks = other.join(".githooks");
+    let err = h
+        .add_worktree(&me(), WRITE, &text(&dir), "evil", &text(&hooks))
+        .unwrap_err();
+    assert_eq!(err.code, BAD_ARGUMENT);
+    assert!(!hooks.exists());
+}
+
 /// A link to the folder `to` at `at`; false where links are not allowed
 /// (Windows without developer mode).
 fn link(to: &Path, at: &Path) -> bool {

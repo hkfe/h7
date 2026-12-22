@@ -24,8 +24,9 @@
 //!   runs an agent with their account in that repository.
 //! - A new worktree goes in the repository, beside it in
 //!   `<repo>.worktrees`, or in a thread's folder; nowhere else on disk,
-//!   and never in a `.git` folder or the folder `core.hooksPath` names
-//!   (git would run the branch's hooks).
+//!   and never in a git folder (a `.git` or a bare repository), in
+//!   another repository, or in the folder `core.hooksPath` names (git
+//!   would run the branch's hooks).
 //! - The methods that return a Future block: the Luau glue runs them off
 //!   the plugin's thread.
 
@@ -153,15 +154,23 @@ impl GitHost {
 
     /// Whether a new worktree may go at `target` (resolved): in the
     /// repository, in `<repo>.worktrees` beside it, or in a thread's
-    /// folder; never in a git folder, where git would run hooks taken
-    /// from the branch.
+    /// folder; never in a git folder (bare repositories too) or in
+    /// another repository, where git would run hooks taken from the
+    /// branch (only `repo`'s `core.hooksPath` is checked).
     fn may_place(&self, repo: &Layout, target: &Path) -> bool {
         let key = layout::key(target);
         let git_dirs = [&repo.git_dir, &repo.common_dir];
-        if in_git_folder(target) || git_dirs.iter().any(|d| inside(&key, &layout::key(d))) {
+        if in_git_folder(target)
+            || git_dirs.iter().any(|d| inside(&key, &layout::key(d)))
+            || target.ancestors().any(is_git_dir)
+        {
             return false;
         }
-        let mut roots = vec![layout::key(&repo.main_root)];
+        let main = layout::key(&repo.main_root);
+        if Layout::find(target).is_some_and(|other| layout::key(&other.main_root) != main) {
+            return false;
+        }
+        let mut roots = vec![main];
         roots.extend((self.threads)().iter().map(|t| layout::key(&t.folder)));
         roots
             .iter()
@@ -263,7 +272,7 @@ impl GitHost {
         let target = layout::resolve(&target);
         if !self.may_place(&repo, &target) {
             return Err(bad_argument(format!(
-                "{method}: {path:?} is in a .git folder, or outside the repository, its .worktrees folder and your threads' folders"
+                "{method}: {path:?} is in a git folder or another repository, or outside the repository, its .worktrees folder and your threads' folders"
             )));
         }
         if self.in_hooks(&repo, &target)? {
@@ -471,6 +480,12 @@ fn in_git_folder(path: &Path) -> bool {
             name == ".git"
         }
     })
+}
+
+/// Whether `dir` is a git folder: a `HEAD` file beside `objects` and
+/// `refs` folders, as in `.git` or a bare repository.
+fn is_git_dir(dir: &Path) -> bool {
+    dir.join("HEAD").is_file() && dir.join("objects").is_dir() && dir.join("refs").is_dir()
 }
 
 /// Whether folder key `a` is `b` or inside it.
