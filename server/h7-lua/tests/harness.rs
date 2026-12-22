@@ -45,6 +45,21 @@ fn the_agents_cards_sample_passes() {
     all_pass(&tests);
 }
 
+/// The defaults ported to v2 (plan M8) pass their own specs here too, so a
+/// harness change that breaks them fails in this crate.
+#[test]
+fn the_ported_defaults_pass() {
+    for name in ["agents", "status"] {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../plugins")
+            .join(name);
+        assert!(harness::is_v2(&dir), "{name}");
+        let tests = harness::run(&dir, &Options::default()).unwrap();
+        assert!(!tests.is_empty(), "{name}");
+        all_pass(&tests);
+    }
+}
+
 #[test]
 fn samples_are_schema_3() {
     assert!(harness::is_v2(&sample("git")));

@@ -24,6 +24,11 @@ Schema-2 plugins are left out of ``index.json`` (format 1), which older
 installers read: they would not check what such a plugin needs. A
 schema-2 plugin keeps a ``CHANGELOG.md`` with a section for its version.
 
+A schema-3 plugin (the plugin API v2, ``src/init.luau``) is checked by
+``h7 plugin check`` and the publish gates (``devtools/registry/gates.py``).
+Here only its name, version and dependencies count: it keeps its own
+version, not H7's, and the v1 indexes leave it out.
+
 ``index.v2.json`` includes both schemas, from release tags (v*) and the
 working tree. Build and check need a full checkout. While the v1 indexes
 are frozen (below) neither is rebuilt, so there is no history to verify and
@@ -246,6 +251,32 @@ def check_v2(folder: Path, tool: Path | None, where: str) -> tuple[dict | None, 
     return v2_entry(folder, tool, where), problems
 
 
+def is_v3(manifest: dict) -> bool:
+    """A plugin API v2 manifest (schema 3): ``h7 plugin check`` and the
+    publish gates (devtools/registry/gates.py) check it, and the frozen
+    v1 indexes never list it."""
+    schema = manifest.get("schema")
+    return type(schema) is int and schema >= 3
+
+
+def v3_problems(folder: Path, manifest: dict, where: str) -> tuple[list[str], dict]:
+    """What this file checks of a schema-3 plugin: its name and version,
+    and its required dependencies for the graph. It keeps its own version
+    (the publish gates' semver rule), not H7's."""
+    problems = []
+    if manifest.get("name") != folder.name:
+        problems.append(f"{where}/plugin.toml: name {manifest.get('name')!r} is not the folder's name")
+    if not core.VERSION.match(str(manifest.get("version", ""))):
+        problems.append(f"{where}/plugin.toml: version is not MAJOR.MINOR.PATCH")
+    deps = manifest.get("dependencies") or {}
+    required = sorted(
+        name for name, spec in (deps.items() if isinstance(deps, dict) else [])
+        if not (isinstance(spec, dict) and spec.get("optional") is True)
+    )
+    default = manifest.get("default") is True
+    return problems, {"version": str(manifest.get("version", "")), "requires": required, "default": default}
+
+
 def load(root: Path) -> tuple[dict, dict, list[str]]:
     """Format 1, all current manifests and files for format 2, and problems."""
     try:
@@ -267,17 +298,23 @@ def load(root: Path) -> tuple[dict, dict, list[str]]:
         if not manifest_path.is_file():
             problems.append(f"{where}: no plugin.toml")
             continue
-        if not (folder / "init.luau").is_file():
-            problems.append(f"{where}: no init.luau")
         try:
             manifest = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
         except (ValueError, UnicodeDecodeError) as e:
             problems.append(f"{where}/plugin.toml: {e}")
             continue
+        entry_file = "src/init.luau" if is_v3(manifest) else "init.luau"
+        if not (folder / entry_file).is_file():
+            problems.append(f"{where}: no {entry_file}")
         if manifest.get("schema") is not None and manifest.get("schema") != 1:
             if folder.name.lower() in seen:
                 problems.append(f"{where}: the name is taken by {REGISTRY}/{seen[folder.name.lower()]}")
             seen[folder.name.lower()] = folder.name
+            if is_v3(manifest):
+                found, entry = v3_problems(folder, manifest, where)
+                problems += found + file_problems(folder, where, entry["default"])
+                newer[folder.name] = entry
+                continue
             tool = tool or manifest_tool(root)
             canonical, found = check_v2(folder, tool, where)
             problems += found
@@ -520,7 +557,7 @@ def bump(root: Path) -> list[str]:
             manifest = tomllib.loads(text)
         except (OSError, ValueError, UnicodeDecodeError):
             continue
-        if manifest.get("default") is not True:
+        if manifest.get("default") is not True or is_v3(manifest):
             continue
         name = folder.name
         entry = {"version": manifest.get("version")}

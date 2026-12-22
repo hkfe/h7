@@ -88,7 +88,7 @@ end
 function INLINE.Time(ctx, node): string
 	local at = prop(ctx, node, "AtMs") or 0
 	local format = prop(ctx, node, "Format") or "elapsed"
-	if format == "relative" then
+	if format == "ago" or format == "relative" then
 		return relative(ctx.now - at)
 	elseif format == "clock" then
 		local s = math.floor(at / 1000)
@@ -242,27 +242,68 @@ function BLOCK.Diff(ctx, node, _width): { string }
 	return string.split(tostring(prop(ctx, node, "Text") or ""), "\n")
 end
 
+-- The first line of a node or a string, for a cell, a glyph or a mark.
+local function inline(ctx, value): string
+	value = ctx.use(value)
+	if value == nil then
+		return ""
+	elseif type(value) == "table" and value._node then
+		return lines(ctx, value, math.huge)[1] or ""
+	end
+	return tostring(value)
+end
+
+-- A picker row: "› " on the selected one, two spaces of indent per depth,
+-- then its mark, its glyph and its text; "(dim)" after a dimmed row.
+local function pickerLine(ctx, item, selected, text: string): string
+	local parts = {}
+	for _, key in { "Mark", "Glyph" } do
+		local shown = inline(ctx, item[key])
+		if shown ~= "" then
+			table.insert(parts, shown)
+		end
+	end
+	table.insert(parts, text)
+	local line = string.rep("  ", item.Depth or 0) .. table.concat(parts, " ")
+	if item.Dim then
+		line ..= " (dim)"
+	end
+	local mark = if selected ~= nil and selected == item.Id then "› " else "  "
+	return mark .. line
+end
+
 function BLOCK.List(ctx, node, _width): { string }
 	local out = {}
 	local selected = prop(ctx, node, "Selected")
 	for _, item in ctx.use(node.props.Items) or {} do
 		item = ctx.use(item)
-		local text = tostring(ctx.use(item.Text) or item.Id or "")
-		local mark = if selected ~= nil and selected == item.Id then "› " else "  "
-		table.insert(out, mark .. text)
+		local text = if item.Content ~= nil then inline(ctx, item.Content) else tostring(ctx.use(item.Text) or item.Id or "")
+		table.insert(out, pickerLine(ctx, item, selected, text))
+	end
+	if #out == 0 and prop(ctx, node, "Empty") then
+		return { tostring(prop(ctx, node, "Empty")) }
 	end
 	return out
 end
 
+-- Cells in column order, empty ones left out, two spaces apart.
 function BLOCK.Table(ctx, node, _width): { string }
 	local out = {}
+	local selected = prop(ctx, node, "Selected")
+	local columns = node.props.Columns or {}
 	for _, row in ctx.use(node.props.Rows) or {} do
 		row = ctx.use(row)
 		local cells = {}
-		for _, cell in ctx.use(row.Cells) or row do
-			table.insert(cells, tostring(ctx.use(cell)))
+		for _, column in columns do
+			local text = inline(ctx, (row.Cells or {})[column.Key])
+			if text ~= "" then
+				table.insert(cells, text)
+			end
 		end
-		table.insert(out, table.concat(cells, "  "))
+		table.insert(out, pickerLine(ctx, row, selected, table.concat(cells, "  ")))
+	end
+	if #out == 0 and prop(ctx, node, "Empty") then
+		return { tostring(prop(ctx, node, "Empty")) }
 	end
 	return out
 end
