@@ -1,0 +1,410 @@
+--!strict
+-- The detail page (spec 15.3): enter on a list opens it. README and text
+-- captures, settings, keys, permissions with their diff, install grants,
+-- health and the last log lines; s, u, d, r, c, l and i act on its plugin.
+-- Parity rows: the c, l and s half of P-MANAGER-02, and the permission
+-- diff of P-MANAGER-04 as the page shows it.
+
+local function info(name: string, over: { [string]: any }?): PluginInfo
+	local p: { [string]: any } = {
+		Name = name,
+		Version = "0.5.0",
+		Description = name .. " does things",
+		Tier = "official",
+		State = "loaded",
+		Dev = false,
+		Services = {},
+		LoadMs = 1.2,
+	}
+	for k, v in over or {} do
+		p[k] = v
+	end
+	return (p :: any) :: PluginInfo
+end
+
+local function entry(name: string, over: { [string]: any }?): RegistryEntry
+	local e: { [string]: any } = {
+		Name = name,
+		Version = "0.5.0",
+		Description = name .. " from the registry",
+		Tier = "community",
+		Categories = {},
+		Services = {},
+	}
+	for k, v in over or {} do
+		e[k] = v
+	end
+	return (e :: any) :: RegistryEntry
+end
+
+local function perm(service: string, scopes: { string }, text: string): Permission
+	return {
+		Service = service,
+		Scopes = scopes,
+		Text = text,
+		Sensitivity = if service == "basic" then "basic" else "sensitive",
+	}
+end
+
+local BASIC = perm("basic", {}, "draws UI, reads its own settings")
+local GIT_READ = perm("git", { "read" }, "Reads the git status of your threads' folders")
+local FS_READ = perm("fs", { "read" }, "Reads files")
+local NET = perm("net", { "api.example.com" }, "Talks to api.example.com")
+
+local INSTALLED = {
+	info("git", { Description = "branch, changes, ahead/behind" }),
+	info("agents", { Description = "threads list, plan, subagent cards", LoadMs = 4.1 }),
+	info("my-weather", { Version = "0.2.1", Tier = "community", State = "off", Why = "repeated errors", LoadMs = nil }),
+}
+
+local REGISTRY = {
+	entry("git", { Tier = "official", Installed = "0.5.0" }),
+	entry("agents", { Tier = "official", Installed = "0.5.0", Version = "0.5.1", Note = "fix: cards flicker" }),
+	entry("lazygit-pane", { Version = "1.3.0", Tier = "verified", Description = "lazygit-style status split" }),
+}
+
+local GIT_DETAIL: PluginDetail = {
+	Name = "git",
+	Version = "0.5.0",
+	Installed = "0.5.0",
+	Readme = "# git\n\nThe folder's git branch at the right of the top line.",
+	Captures = { { Name = "dirty.txt", Text = "feature/login ●3 ↑2" } },
+	Permissions = { BASIC, GIT_READ },
+	Previous = "0.4.0",
+	PreviousDiff = {
+		{ Change = "added", Permission = GIT_READ },
+		{ Change = "removed", Permission = FS_READ },
+	},
+}
+
+local function field(key: string, over: { [string]: any }): SettingField
+	local f: { [string]: any } = {
+		Key = key,
+		Type = "bool",
+		Title = key,
+		Advanced = false,
+		IsSet = false,
+		Optional = false,
+		Folder = false,
+	}
+	for k, v in over do
+		f[k] = v
+	end
+	return (f :: any) :: SettingField
+end
+
+local GIT_SETTINGS: SettingsForm = {
+	Rev = "r1",
+	Fields = {
+		field("count", { Title = "Count changed files", Default = true }),
+		field("remote", { Type = "string", Title = "Remote", Default = "origin" }),
+	},
+}
+
+local GIT_KEYS: { Binding } = {
+	{
+		Action = "git.panel",
+		Keys = { "ctrl+g" },
+		Mode = "chat",
+		Desc = "git panel",
+		Source = "default",
+		Conflicts = { "lazygit.open" },
+	},
+}
+
+local function harness(): H7TestHarness
+	local h = H7Test.new()
+	h.Plugins:Set(INSTALLED)
+	h.Plugins:SetRegistry(REGISTRY)
+	h.Plugins:SetDetail("git", GIT_DETAIL)
+	h.Plugins:SetHealth("git", { { Text = "git found on PATH (2.47)" } })
+	h.Plugins:SetSettings("git", GIT_SETTINGS)
+	h.Plugins:SetKeys("git", GIT_KEYS)
+	h.Plugins:SetLog({
+		{ AtMs = 43260000, Seq = 1, Level = "info", Plugin = "git", Text = "watching /work/h7 (main)" },
+		{ AtMs = 43320000, Seq = 2, Level = "warn", Plugin = "git", Text = "slow status" },
+		{ AtMs = 43330000, Seq = 3, Level = "info", Plugin = "agents", Text = "not this one" },
+	})
+	return h
+end
+
+-- /plugins with args, then enter on the first row: the page.
+local function page(args: string, h: H7TestHarness?): (H7TestHarness, FakeWindow)
+	local hh = h or harness()
+	local win = hh:Window({ Columns = 100 })
+	hh:Start()
+	win:Command("/plugins " .. args)
+	win:Press("enter")
+	return hh, win
+end
+
+describe("the detail page", function()
+	it("opens on enter with the README, a capture and the plugin's header", function()
+		local _, win = page("git")
+		local front = win:Front()
+		expect(front):toContain("h7 plugins › git 0.5.0  ◆ official")
+		expect(front):toContain("README")
+		expect(front):toContain("The folder's git branch at the right of the top line.")
+		expect(front):toContain("screenshot assets/dirty.txt")
+		expect(front):toContain("feature/login ●3 ↑2")
+		expect(front):toContain("s settings  u update  d on/off  r reload  c check  l log  tab next pane  esc back")
+	end)
+
+	it("shows the permissions and what changed since the previous version", function()
+		local _, win = page("git")
+		local front = win:Front()
+		expect(front):toContain("Permissions")
+		expect(front):toContain("Basic  draws UI, reads its own settings")
+		expect(front):toContain("Git (read)  Reads the git status of your threads' folders")
+		expect(front):toContain("since 0.4.0: + Git (read)  − Fs (read)")
+	end)
+
+	it("shows the health checks and the cost counters", function()
+		local h = harness()
+		h.Plugins:SetCosts({
+			git = {
+				LoadMs = 1.2,
+				Calls = 10,
+				TotalMs = 5,
+				RecomputesPerSec = 3,
+				MemoryBytes = 629146,
+				MemoryLimit = 67108864,
+				Entries = {},
+				Errors = 0,
+				Overruns = 0,
+			},
+		})
+		local _, win = page("git", h)
+		local front = win:Front()
+		expect(front):toContain("Health  c to re-run")
+		expect(front):toContain("✓ loaded in 1.2 ms")
+		expect(front):toContain("✓ git found on PATH (2.47)")
+		expect(front):toContain("✓ 0 errors, 0 overruns since start")
+		expect(front):toContain("heap 0.6 / 64 MiB · 3 recomputes/s")
+		expect(h.Plugins.Calls):toEqual({ "Health git" })
+	end)
+
+	it("says why a plugin is off, and marks failed checks", function()
+		local h = harness()
+		h.Plugins:SetDetail("my-weather", { Name = "my-weather", Version = "0.2.1", Captures = {}, Permissions = {} })
+		h.Plugins:SetHealth("my-weather", {
+			{ Level = "warn", Text = "no API key" },
+			{ Level = "error", Text = "the forecast host is down", Code = "net" },
+		})
+		local _, win = page("my-weather", h)
+		local front = win:Front()
+		expect(front):toContain("✗ off: repeated errors")
+		expect(front):toContain("! no API key")
+		expect(front):toContain("✗ the forecast host is down")
+		expect(front):toContain("No README.")
+	end)
+
+	it("re-runs the checks on c", function()
+		local h, win = page("git")
+		h.Plugins:SetHealth("git", { { Level = "error", Text = "git not found" } })
+		win:Press("c")
+		expect(h.Plugins.Calls):toEqual({ "Health git", "Health git" })
+		expect(win:Front()):toContain("✗ git not found")
+	end)
+
+	it("shows the last log lines, and all of them on l", function()
+		local _, win = page("git")
+		local front = win:Front()
+		expect(front):toContain("Log (last 5)  l for all")
+		expect(front):toContain("12:02 warn: slow status")
+		expect(front):toContain("12:01 watching /work/h7 (main)")
+		expect(front).never:toContain("not this one")
+		win:Press("l")
+		expect(win:Front()):toContain("Log  l for the last 5")
+	end)
+
+	it("opens at the log on l from the list", function()
+		local h = harness()
+		local win = h:Window({ Columns = 100 })
+		h:Start()
+		win:Command("/plugins git")
+		win:Press("l")
+		expect(win:Front()):toContain("Log  l for the last 5")
+	end)
+
+	it("lists the plugin's keys with their conflicts, and its settings", function()
+		local _, win = page("git")
+		local front = win:Front()
+		expect(front):toContain("Keys  enter to rebind")
+		expect(front):toContain("ctrl+g  git panel  conflicts with lazygit.open")
+		expect(front):toContain("Settings  s to change")
+		expect(front):toContain("Count changed files  [x]")
+		expect(front):toContain("Remote  origin")
+	end)
+
+	it("goes back to the list on esc", function()
+		local _, win = page("git")
+		win:Press("esc")
+		expect(win:Front()):toContain("[Installed 3]")
+	end)
+
+	it("says when the details cannot be read", function()
+		local h = harness()
+		h.Plugins:SetDetail("git", h7:Error("detail_failed", { why = "gone" }))
+		local _, win = page("git", h)
+		expect(win:Front()):toContain("The details could not be read: detail_failed.")
+	end)
+end)
+
+describe("detail page keys", function()
+	it("turns the plugin off and reloads it", function()
+		local h, win = page("git")
+		win:Press("d")
+		win:Press("r")
+		expect(h.Plugins.Calls):toEqual({ "Health git", "Enable git false", "Reload git" })
+		expect(win:Front()):toContain("git reloaded")
+	end)
+
+	it("updates from the page and shows the job", function()
+		local h = harness()
+		h.Plugins:SetDetail("agents", {
+			Name = "agents",
+			Version = "0.5.0",
+			Installed = "0.5.0",
+			Captures = {},
+			Permissions = { BASIC },
+		})
+		local _, win = page("agents", h)
+		win:Press("u")
+		expect(h.Plugins.Calls[#h.Plugins.Calls]):toBe("Update agents")
+		expect(win:Front()):toContain("updating agents")
+	end)
+
+	it("saves the settings form with s", function()
+		local h, win = page("git")
+		win:Press("s")
+		win:Fill("Count changed files", false)
+		win:Fill("Remote", "upstream")
+		win:Submit()
+		expect(h.Plugins.Calls[#h.Plugins.Calls]):toBe("SaveSettings git count=false remote=upstream r1")
+		local front = win:Front()
+		expect(front):toContain("git settings saved")
+		expect(front):toContain("Count changed files  [ ]")
+		expect(front):toContain("Remote  upstream")
+	end)
+
+	it("sends only the changed settings", function()
+		local h, win = page("git")
+		win:Press("s")
+		win:Fill("Remote", "upstream")
+		win:Submit()
+		expect(h.Plugins.Calls[#h.Plugins.Calls]):toBe("SaveSettings git remote=upstream r1")
+	end)
+
+	it("shows the new values when config.toml changed while editing", function()
+		local h, win = page("git")
+		win:Press("s")
+		win:Fill("Remote", "upstream")
+		h.Plugins:SetSettings("git", {
+			Rev = "r2",
+			Fields = {
+				field("count", { Title = "Count changed files", Default = true, Value = false, IsSet = true }),
+				field("remote", { Type = "string", Title = "Remote", Default = "origin" }),
+			},
+		})
+		win:Submit()
+		local front = win:Front()
+		expect(front):toContain("config.toml changed while you edited; the form shows it now. Save again.")
+		expect(front):toContain("[ ] Count changed files")
+		win:Fill("Remote", "upstream")
+		win:Submit()
+		expect(h.Plugins.Calls[#h.Plugins.Calls]):toBe("SaveSettings git remote=upstream r2")
+		expect(win:Front()):toContain("git settings saved")
+	end)
+
+	it("says when a plugin has no settings", function()
+		local h = harness()
+		h.Plugins:SetDetail("agents", { Name = "agents", Version = "0.5.0", Captures = {}, Permissions = {} })
+		local _, win = page("agents", h)
+		win:Press("s")
+		expect(win:Front()):toContain("agents has no settings")
+	end)
+
+	it("rebinds the selected action on enter", function()
+		local h, win = page("git")
+		win:Press("enter")
+		expect(win:Front()):toContain("keys for git panel")
+		win:Type("ctrl+shift+g")
+		win:Submit()
+		expect(h.Plugins.Calls[#h.Plugins.Calls]):toBe("Rebind git.panel ctrl+shift+g")
+		expect(win:Front()):toContain("ctrl+shift+g  git panel")
+	end)
+
+	it("unbinds on none and goes back to the default on default", function()
+		local h, win = page("git")
+		win:Press("enter")
+		win:Type("none")
+		win:Submit()
+		expect(h.Plugins.Calls[#h.Plugins.Calls]):toBe("Rebind git.panel none")
+		win:Press("enter")
+		win:Type("default")
+		win:Submit()
+		expect(h.Plugins.Calls[#h.Plugins.Calls]):toBe("Rebind git.panel default")
+	end)
+
+	it("lists install grants and revokes one after a second x", function()
+		local h = harness()
+		h.Plugins:SetGrants("git", {
+			{ Rule = "mcp__h7__git_status", Tool = "status", Scope = "global" },
+		})
+		local _, win = page("git", h)
+		expect(win:Front()):toContain("Allowed without asking  x to revoke")
+		expect(win:Front()):toContain("status  mcp__h7__git_status")
+		win:Press("x")
+		expect(h.Plugins.Calls[#h.Plugins.Calls]):toBe("Health git")
+		win:Press("tab")
+		win:Press("x")
+		expect(win:Front()):toContain("x again revokes status")
+		win:Press("x")
+		expect(h.Plugins.Calls[#h.Plugins.Calls]):toBe("Revoke git mcp__h7__git_status")
+		expect(win:Front()).never:toContain("mcp__h7__git_status")
+	end)
+end)
+
+describe("pages from the registry", function()
+	it("shows an uninstalled plugin with i to install", function()
+		local h = harness()
+		h.Plugins:SetDetail("lazygit-pane", {
+			Name = "lazygit-pane",
+			Version = "1.3.0",
+			Readme = "lazygit in a split",
+			Captures = {},
+			Permissions = { BASIC, NET },
+		})
+		local _, win = page("browse lazygit", h)
+		local front = win:Front()
+		expect(front):toContain("h7 plugins › lazygit-pane 1.3.0  ✓ verified")
+		expect(front):toContain("lazygit in a split")
+		expect(front):toContain("Net (api.example.com)  Talks to api.example.com")
+		expect(front):toContain("Not installed.")
+		expect(front):toContain("i install  esc back")
+		expect(front).never:toContain("Health")
+		win:Press("i")
+		expect(h.Plugins.Calls):toEqual({ "Install lazygit-pane" })
+		expect(win:Front()):toContain("installing lazygit-pane")
+	end)
+
+	it("shows an update's notes and its new permissions", function()
+		local h = harness()
+		h.Plugins:SetDetail("agents", {
+			Name = "agents",
+			Version = "0.5.1",
+			Installed = "0.5.0",
+			Captures = {},
+			Permissions = { BASIC, NET },
+			PermissionDiff = { { Change = "added", Permission = NET } },
+			Notes = "## 0.5.1\n\n- fix: cards flicker on resize",
+		})
+		local _, win = page("updates", h)
+		local front = win:Front()
+		expect(front):toContain("h7 plugins › agents 0.5.0 → 0.5.1  ◆ official")
+		expect(front):toContain("What's new")
+		expect(front):toContain("- fix: cards flicker on resize")
+		expect(front):toContain("in 0.5.1: + Net (api.example.com)  new permissions: H7 asks before it updates")
+	end)
+end)

@@ -8,3 +8,6 @@
 - `/` filters every list as you type, `enter` ends it; `/plugins [tab] [words]` opens a tab with a filter.
 - `d` turns a plugin on or off, `u` and `U` update, `x` removes after a second `x`, `r` reloads, `i` installs from Browse.
   Installs, updates and removes show their progress in a band under the list.
+- `enter` opens a plugin's detail page: README, text captures, a live settings form (`s`), keys with their conflicts
+  and rebinding (`enter`), permissions and their diff, allowed tools (`x` twice revokes), health (`c`) and its log
+  (`l`). `u`, `d`, `r` and `i` act on the plugin from there.

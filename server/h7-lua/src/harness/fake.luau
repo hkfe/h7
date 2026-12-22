@@ -1513,6 +1513,132 @@ local function newInstance(h)
 				call("Reload " .. tostring(name))
 				return future(true)
 			end,
+			Detail = function(_self, name, _version)
+				local d = h._details[name]
+				if d == nil then
+					return failed(sched, "h7/plugin_unknown", "no detail for " .. tostring(name) .. " (h.Plugins:SetDetail)")
+				elseif d.code ~= nil and d.Name == nil then
+					return failed(sched, d.code, d.message or d.code)
+				end
+				return future(copy(d))
+			end,
+			Health = function(_self, name)
+				call("Health " .. tostring(name))
+				local checks = h._health[name] or {}
+				if checks.code ~= nil then
+					return failed(sched, checks.code, checks.message or checks.code)
+				end
+				return future(copy(checks))
+			end,
+			Costs = function(_self)
+				return watched(h, inst, function()
+					return copy(h._costs)
+				end)
+			end,
+			Log = function(_self, query)
+				query = query or {}
+				return watched(h, inst, function()
+					local out = {}
+					for _, line in h._log do
+						if
+							(query.Plugin == nil or line.Plugin == query.Plugin)
+							and (query.Level == nil or line.Level == query.Level)
+						then
+							table.insert(out, copy(line))
+						end
+					end
+					table.sort(out, function(a, b)
+						if a.AtMs ~= b.AtMs then
+							return a.AtMs > b.AtMs
+						end
+						return a.Seq > b.Seq
+					end)
+					local limit = math.min(query.Limit or 200, 500)
+					while #out > limit do
+						table.remove(out)
+					end
+					return out
+				end)
+			end,
+			SettingsOf = function(_self, name)
+				return watched(h, inst, function()
+					return copy(h._pluginSettings[name] or { Rev = "", Fields = {} })
+				end)
+			end,
+			SaveSettings = function(_self, name, values, rev, reset)
+				local keys = {}
+				for k in values do
+					table.insert(keys, k)
+				end
+				table.sort(keys)
+				local parts = { "SaveSettings", tostring(name) }
+				for _, k in keys do
+					local v = values[k]
+					local list = type(v) == "table" and tostring(v) ~= "null"
+					table.insert(parts, k .. "=" .. (if list then table.concat(v, ",") else tostring(v)))
+				end
+				for _, k in reset or {} do
+					table.insert(parts, "-" .. k)
+				end
+				table.insert(parts, tostring(rev))
+				call(table.concat(parts, " "))
+				local form = h._pluginSettings[name]
+				if form == nil or form.Rev ~= rev then
+					return failed(sched, "h7/stale_form", "config.toml changed since the form was read")
+				end
+				for _, f in form.Fields do
+					local v = values[f.Key]
+					if table.find(reset or {}, f.Key) then
+						f.Value, f.IsSet = nil, false
+					elseif v ~= nil then
+						if type(v) == "table" and tostring(v) == "null" then
+							v = ""
+						end
+						if v == f.Default then
+							f.Value, f.IsSet = nil, false
+						else
+							f.Value, f.IsSet = copy(v), true
+						end
+					end
+				end
+				form.Rev = form.Rev .. "'"
+				refresh(h)
+				return future(true)
+			end,
+			KeysOf = function(_self, name, _win)
+				return watched(h, inst, function()
+					return copy(h._pluginKeys[name] or {})
+				end)
+			end,
+			Rebind = function(_self, action, keys)
+				local said = if keys == nil then "default" elseif #keys == 0 then "none" else table.concat(keys, " ")
+				call("Rebind " .. tostring(action) .. " " .. said)
+				for _, list in h._pluginKeys do
+					for _, b in list do
+						if b.Action == action and keys ~= nil then
+							b.Keys, b.Source = copy(keys), "user"
+						end
+					end
+				end
+				refresh(h)
+				return future(true)
+			end,
+			Grants = function(_self, name)
+				return watched(h, inst, function()
+					return copy(h._grants[name] or {})
+				end)
+			end,
+			Revoke = function(_self, name, rule)
+				call("Revoke " .. tostring(name) .. " " .. tostring(rule))
+				for i, g in h._grants[name] or {} do
+					if g.Rule == rule then
+						table.remove(h._grants[name], i)
+						refresh(h)
+						return future(true)
+					end
+				end
+				return failed(sched, "h7/grant_unknown", tostring(rule) .. " is not an install grant of " .. tostring(name))
+			end,
 		}, {
 			__index = function(_, key)
 				return missing("Plugins", key)
@@ -2145,6 +2271,73 @@ function H7TestHarness:Window(spec)
 		sched.settle()
 	end
 
+	-- The first visible node in a tree that test(node) accepts, depth first.
+	local function findNode(node, test)
+		node = use(node)
+		if type(node) ~= "table" or not node._node or use(node.props.Visible) == false then
+			return nil
+		end
+		if test(node) then
+			return node
+		end
+		for _, key in { "Children", "Content", "Fields" } do
+			local inner = use(node.props[key])
+			if type(inner) == "table" and inner._node then
+				inner = { inner }
+			end
+			for _, child in if type(inner) == "table" then inner else {} do
+				local found = findNode(child, test)
+				if found then
+					return found
+				end
+			end
+		end
+		return nil
+	end
+
+	-- Run fn on the top-most front's tree, rendered once.
+	local function withFront(what, fn)
+		local front = w._fronts[#w._fronts]
+		if not front then
+			error(what .. " needs an open float or screen", 3)
+		end
+		local scope = newScope(sched)
+		local ok, err = pcall(fn, front.spec.Render(scope, w, front.props))
+		scope:Destroy()
+		if not ok then
+			error(err, 3)
+		end
+	end
+
+	local FIELDS = { TextField = true, NumberField = true, Toggle = true, Select = true }
+
+	function w.Fill(_self, label, value)
+		withFront("Fill", function(tree)
+			local field = findNode(tree, function(node)
+				return FIELDS[node._node] and node.props.Label == label
+			end)
+			if not field then
+				error("no field " .. tostring(label) .. " to fill", 0)
+			end
+			field.props.Value:Set(value)
+		end)
+		sched.settle()
+	end
+
+	function w.Submit(_self)
+		local form
+		withFront("Submit", function(tree)
+			form = findNode(tree, function(node)
+				return node._node == "Form"
+			end)
+			if not form then
+				error("no form to submit", 0)
+			end
+		end)
+		sched.spawn(form.props.OnSubmit)
+		sched.settle()
+	end
+
 	function w.Screen(self)
 		local parts = {}
 		for _, text in { self:Bar("top"), self:Transcript(), self:Front(), self:Bar("status") } do
@@ -2452,6 +2645,13 @@ local function newHarness()
 		_git = {},
 		_plugins = {},
 		_registry = {},
+		_details = {},
+		_health = {},
+		_costs = {},
+		_log = {},
+		_pluginSettings = {},
+		_pluginKeys = {},
+		_grants = {},
 		_settings = {},
 		_folderSettings = {},
 		_stores = {},
@@ -2511,6 +2711,47 @@ local function newHarness()
 		end,
 		SetRegistry = function(_self, entries)
 			h._registry = copy(entries)
+		end,
+		SetDetail = function(_self, name, detail)
+			h._details[name] = copy(detail)
+		end,
+		SetHealth = function(_self, name, checks)
+			h._health[name] = copy(checks)
+		end,
+		SetCosts = function(_self, costs)
+			h._costs = copy(costs)
+			refresh(h)
+			if h._instance then
+				sched.settle()
+			end
+		end,
+		SetLog = function(_self, lines)
+			h._log = copy(lines)
+			refresh(h)
+			if h._instance then
+				sched.settle()
+			end
+		end,
+		SetSettings = function(_self, name, form)
+			h._pluginSettings[name] = copy(form)
+			refresh(h)
+			if h._instance then
+				sched.settle()
+			end
+		end,
+		SetKeys = function(_self, name, bindings)
+			h._pluginKeys[name] = copy(bindings)
+			refresh(h)
+			if h._instance then
+				sched.settle()
+			end
+		end,
+		SetGrants = function(_self, name, grants)
+			h._grants[name] = copy(grants)
+			refresh(h)
+			if h._instance then
+				sched.settle()
+			end
 		end,
 		_held = false,
 		_waiting = {},

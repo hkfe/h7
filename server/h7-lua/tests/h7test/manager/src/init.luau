@@ -10,13 +10,15 @@
 --   updating agents  ▰▰▱▱▱▱ verifying
 --   u update  U update all  x remove  d on/off  r reload  / filter  ? help  q close
 --
--- This part has the tabs and the lists (Installed, Browse, Updates) with
--- their keys. The detail page, Profile, Logs and dev mode come next.
+-- This part has the tabs, the lists (Installed, Browse, Updates) with
+-- their keys, and each plugin's detail page. Profile, Logs and dev mode
+-- come next.
 
 local UI = h7:GetService("UI")
 local Input = h7:GetService("Input")
 local Plugins = h7:GetService("Plugins")
 local Rows = require("./rows")
+local Page = require("./page")
 
 local TABS = { "installed", "browse", "updates", "profile", "logs" }
 local TITLES: { [string]: string } = {
@@ -27,9 +29,9 @@ local TITLES: { [string]: string } = {
 	logs = "Logs",
 }
 local FOOTERS: { [string]: string } = {
-	installed = "u update  U update all  x remove  d on/off  r reload  / filter  ? help  q close",
-	browse = "i install  r refresh  / filter  ? help  q close",
-	updates = "u update  U update all  / filter  ? help  q close",
+	installed = "enter details  u update  U update all  x remove  d on/off  r reload  / filter  ? help  q close",
+	browse = "enter details  i install  r refresh  / filter  ? help  q close",
+	updates = "enter notes  u update  U update all  / filter  ? help  q close",
 	profile = "? help  q close",
 	logs = "? help  q close",
 }
@@ -38,6 +40,7 @@ local HELP = {
 	"/  filter as you type, enter ends it",
 	"d  turn on or off   u / U  update one / all   x x  remove",
 	"r  reload (Installed) or read the registry again   i  install (Browse)",
+	"enter  the detail page   s  settings   c  check   l  log",
 	"q or esc  close",
 }
 
@@ -53,6 +56,7 @@ type Running = { Verb: string, Job: Job }
 
 type View = {
 	Scope: Scope,
+	Win: Window,
 	Tab: Value<string>,
 	Filter: Value<string>,
 	Filtering: Value<boolean>,
@@ -74,6 +78,10 @@ local jobs: Value<{ Running }> = h7.Root:Value({} :: { Running })
 local note: Value<string?> = h7.Root:Value(nil :: string?)
 
 local views: { [number]: View } = {}
+
+type PageOpts = Page.PageOpts
+-- Set below: open the selected item's detail page.
+local openFrom: (view: View, opts: PageOpts?) -> ()
 
 local function readRegistry()
 	if reading then
@@ -111,6 +119,7 @@ local function viewOf(win: Window): View
 		end
 		view = {
 			Scope = scope,
+			Win = win,
 			Tab = scope:Value("installed"),
 			Filter = scope:Value(""),
 			Filtering = scope:Value(false),
@@ -183,6 +192,7 @@ local function track(verb: string, name: string, job: Job)
 			note:Set(name .. " " .. words.Not .. ": " .. why)
 		end
 		readRegistry()
+		Page.jobEnded(name)
 	end)
 end
 
@@ -327,6 +337,10 @@ local function list(use: Use, view: View, tab: string): Node
 		Columns = columns,
 		Rows = rows,
 		Selected = view.Selected[tab],
+		OnActivate = function(id: string)
+			view.Selected[tab]:Set(id)
+			openFrom(view)
+		end,
 		Empty = emptyText(use, view, tab),
 	})
 end
@@ -413,36 +427,41 @@ local function onTab(view: View, tab: string, fn: (item: any) -> ())
 	end
 end
 
-local function update(view: View)
-	local tab = view.Tab:Get()
-	if tab ~= "installed" and tab ~= "updates" then
-		return
-	end
-	local item = current(view)
-	if not item then
-		return
-	end
+-- Update name. listed: it comes from the Updates list, so the registry
+-- has a newer version; otherwise check that first.
+local function updateNamed(name: string, listed: boolean)
 	local entries = registry:Get()
-	if tab == "installed" and not entries then
+	if not listed and not entries then
 		local err = registryError:Get()
 		note:Set(
 			if err then "The registry could not be read: " .. err .. ". r tries again." else "Reading the registry…"
 		)
 		return
 	end
-	if entries and tab == "installed" then
+	if entries and not listed then
 		local newer = false
 		for _, e in Rows.updates(entries) do
-			newer = newer or e.Name == item.Name
+			newer = newer or e.Name == name
 		end
 		if not newer then
-			note:Set(item.Name .. " has no update")
+			note:Set(name .. " has no update")
 			return
 		end
 	end
-	start("Update", item.Name, function()
-		return Plugins:Update(item.Name)
+	start("Update", name, function()
+		return Plugins:Update(name)
 	end)
+end
+
+local function update(view: View)
+	local tab = view.Tab:Get()
+	if tab ~= "installed" and tab ~= "updates" then
+		return
+	end
+	local item = current(view)
+	if item then
+		updateNamed(item.Name, tab == "updates")
+	end
 end
 
 local function updateAll()
@@ -476,12 +495,23 @@ local function remove(view: View)
 	end)
 end
 
+local function toggleInfo(p: PluginInfo)
+	local on = p.State == "disabled" or p.State == "off"
+	Plugins:Enable(p.Name, on)
+	note:Set(p.Name .. (if on then " turned on" else " turned off"))
+end
+
 local function toggle(view: View)
-	onTab(view, "installed", function(p: PluginInfo)
-		local on = p.State == "disabled" or p.State == "off"
-		Plugins:Enable(p.Name, on)
-		note:Set(p.Name .. (if on then " turned on" else " turned off"))
-	end)
+	onTab(view, "installed", toggleInfo)
+end
+
+local function reloadNamed(name: string)
+	local ok, err = Plugins:Reload(name):Await()
+	if ok then
+		note:Set(name .. " reloaded")
+	else
+		note:Set(name .. " did not reload: " .. (if err then err.message or err.code else "it failed"))
+	end
 end
 
 local function reload(view: View)
@@ -491,30 +521,59 @@ local function reload(view: View)
 		return
 	end
 	onTab(view, "installed", function(p: PluginInfo)
-		local ok, err = Plugins:Reload(p.Name):Await()
-		if ok then
-			note:Set(p.Name .. " reloaded")
-		else
-			note:Set(p.Name .. " did not reload: " .. (if err then err.message or err.code else "it failed"))
-		end
+		reloadNamed(p.Name)
+	end)
+end
+
+local function installEntry(e: RegistryEntry)
+	if e.Installed then
+		note:Set(e.Name .. " is installed")
+		return
+	end
+	start("Install", e.Name, function()
+		return Plugins:Install(e.Name)
 	end)
 end
 
 local function install(view: View)
-	onTab(view, "browse", function(e: RegistryEntry)
-		if e.Installed then
-			note:Set(e.Name .. " is installed")
-			return
-		end
-		start("Install", e.Name, function()
-			return Plugins:Install(e.Name)
-		end)
-	end)
+	onTab(view, "browse", installEntry)
 end
 
 local function move(view: View, by: number)
 	local at = table.find(TABS, view.Tab:Get()) or 1
 	view.Tab:Set(TABS[(at - 1 + by) % #TABS + 1])
+end
+
+Page.setup({
+	Note = note,
+	Registry = registry,
+	Band = band,
+	Update = function(name: string)
+		updateNamed(name, false)
+	end,
+	Toggle = toggleInfo,
+	Reload = reloadNamed,
+	Install = installEntry,
+})
+
+-- From a list: the selected item's page.
+openFrom = function(view: View, opts: PageOpts?)
+	local tab = view.Tab:Get()
+	if tab ~= "installed" and tab ~= "browse" and tab ~= "updates" then
+		return
+	end
+	if opts and tab ~= "installed" then
+		return
+	end
+	local item = current(view)
+	if not item then
+		return
+	end
+	local version: string? = nil
+	if tab == "installed" and not item.Dev then
+		version = item.Version
+	end
+	Page.open(view.Win, item.Name, version, opts)
 end
 
 -- Every key but x forgets a pending remove.
@@ -544,8 +603,12 @@ local keys: SurfaceKeys = {
 	["/"] = key("filter", function(view: View)
 		view.Filtering:Set(true)
 	end),
-	enter = key("end the filter", function(view: View)
-		view.Filtering:Set(false)
+	enter = key("details, or end the filter", function(view: View)
+		if view.Filtering:Get() then
+			view.Filtering:Set(false)
+		else
+			openFrom(view)
+		end
 	end),
 	backspace = key("delete a filter character", function(view: View)
 		if view.Filtering:Get() then
@@ -569,6 +632,15 @@ local keys: SurfaceKeys = {
 	},
 	r = key("reload, or read the registry again", reload),
 	i = key("install", install),
+	l = key("log", function(view: View)
+		openFrom(view, { Log = true })
+	end),
+	s = key("settings", function(view: View)
+		openFrom(view, { Settings = true })
+	end),
+	c = key("check", function(view: View)
+		openFrom(view, {})
+	end),
 	["?"] = key("help", function(view: View)
 		view.Help:Set(not view.Help:Get())
 	end),
@@ -645,6 +717,7 @@ Input:Command({
 		view.Confirm = nil
 		note:Set(nil)
 		readRegistry()
+		Page.close(win)
 		screen:Open(win)
 	end,
 })

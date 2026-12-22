@@ -3073,6 +3073,12 @@ export type FakeWindow = Window & {
 	--- screen, as the user would once it has the focus: the text goes on
 	--- the end of its Value.
 	Type: (self: FakeWindow, text: string) -> (),
+	--- Set the Value of the visible field (TextField, NumberField, Toggle or
+	--- Select) with this Label in the top-most float or screen.
+	Fill: (self: FakeWindow, label: string, value: any) -> (),
+	--- Submit the first visible Form of the top-most float or screen, as
+	--- ctrl+s does: its OnSubmit runs.
+	Submit: (self: FakeWindow) -> (),
 }
 
 --- @since 2.0
@@ -3137,12 +3143,36 @@ export type PluginsMock = {
 	--- and a removed plugin leaves All; "failed" and "declined" resolve it
 	--- false.
 	Step: (self: PluginsMock, name: string, step: string, err: string?) -> (),
+	--- What Plugins:Detail returns for name, at any version. An H7Error
+	--- makes it fail with it; a name with none fails h7/plugin_unknown.
+	SetDetail: (self: PluginsMock, name: string, detail: PluginDetail | H7Error) -> (),
+	--- What Plugins:Health returns for name (default: no checks). An
+	--- H7Error makes it fail with it.
+	SetHealth: (self: PluginsMock, name: string, checks: { HealthCheck } | H7Error) -> (),
+	--- What Plugins:Costs holds, by plugin name.
+	SetCosts: (self: PluginsMock, costs: { [string]: PluginCost }) -> (),
+	--- Every plugin's log lines, in any order: Plugins:Log sorts them newest
+	--- first and narrows them by its query.
+	SetLog: (self: PluginsMock, lines: { LogEntry }) -> (),
+	--- What Plugins:SettingsOf holds for name. SaveSettings fails with
+	--- h7/stale_form unless its rev is the form's Rev; otherwise it sets
+	--- each value (removing one equal to its default, and each key in
+	--- reset) and changes the Rev.
+	SetSettings: (self: PluginsMock, name: string, form: SettingsForm) -> (),
+	--- What Plugins:KeysOf holds for name. Rebind sets an action's Keys
+	--- ({} unbinds; nil leaves them as they are) and its Source "user".
+	SetKeys: (self: PluginsMock, name: string, bindings: { Binding }) -> (),
+	--- What Plugins:Grants holds for name. Revoke removes the rule, or
+	--- fails with h7/grant_unknown.
+	SetGrants: (self: PluginsMock, name: string, grants: { InstallGrant }) -> (),
 	--- What the plugin asked, in order: "Enable git false", "Install x",
 	--- "Update x", "Update" (all: a Job for each registry entry whose
 	--- version is newer than the installed one, by semver), "Remove x",
-	--- "Reload x". Enable
-	--- sets the plugin's State to "loaded" or "disabled"; Reload resolves
-	--- true.
+	--- "Reload x", "Health x", "SaveSettings x a=1 b=on <rev>" (keys
+	--- sorted, a list joined by commas, reset keys as -key), "Rebind
+	--- x.action ctrl+g" ("none" for {}, "default" for nil) and "Revoke x
+	--- <rule>". Enable sets the plugin's State to "loaded" or "disabled";
+	--- Reload resolves true.
 	Calls: { string },
 }
 

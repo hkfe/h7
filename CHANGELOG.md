@@ -21,6 +21,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `h.Plugins` fakes the plugin list, the registry and install, update
   and remove jobs; `win:Type` types into a surface's text field; and
   windows draw `Table`, `Tabs` and `TextField` as the TUI lays them out.
+  `h.Plugins` also fakes detail pages, health checks, costs, logs,
+  settings forms, key bindings and install grants; `win:Fill` sets a
+  form field and `win:Submit` submits a form.
 
 ### Changed
 
