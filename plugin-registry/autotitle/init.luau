@@ -205,6 +205,8 @@ h7.on("turn_ended", function(_, ctx)
       return
     end
     state.at = turns
+    -- The thread may be on another chat by now: its agent was changed.
+    local chat = session:status().session_id or chat
     -- The user may have renamed it while the model thought.
     if name_of(chat) ~= state.named then
       state.off = true
