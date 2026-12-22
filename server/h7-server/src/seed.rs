@@ -755,7 +755,11 @@ mod tests {
         let mut names: Vec<String> = fs::read_dir(plugins_dir(home))
             .unwrap()
             .filter_map(|e| e.ok())
-            .filter(|e| e.path().join("init.luau").is_file())
+            // A ported default (schema 3) keeps its entry point in src/.
+            .filter(|e| {
+                let dir = e.path();
+                dir.join("init.luau").is_file() || dir.join("src/init.luau").is_file()
+            })
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .collect();
         names.sort();
