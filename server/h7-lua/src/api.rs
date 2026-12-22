@@ -444,6 +444,13 @@ pub fn plugin_h7(
             to_lua(lua, &list)
         })?,
     )?;
+    let (r, owner, usage) = (Rc::clone(registry), Rc::clone(&id), setup.usage.clone());
+    h7.set(
+        "backend_usage",
+        lua.create_function(move |lua, backend: String| {
+            crate::usage::ask(lua, &r, &owner, usage.as_ref(), backend)
+        })?,
+    )?;
     let (sessions, by_id) = (setup.sessions.clone(), setup.session_by_id.clone());
     h7.set(
         "sessions",

@@ -26,12 +26,13 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use h7_core::gate::{GateRequest, Narrow, Policy, Verdicts};
-use h7_core::{Completion, Core, Session};
+use h7_core::{Completion, Core, LimitState, Session, UsageLimit};
 use h7_lua::{
-    AgentStart, AgentsAccess, Budgets, BypassAccess, Check, ClientView, Consent, FaultBook,
-    FormAnswer, HistoryAccess, HistoryAnswer, HistoryJob, HttpRequest, HttpResponse, ModelAccess,
-    NetAccess, Origin, PluginId, Run, RunAccess, RunOutput, ScriptCommand, Scripts, SessionsAccess,
-    Setup, Size, StatsBook, StoreBook, Ui, UiPiece, bus, next_ui_id,
+    AgentStart, AgentsAccess, AskUsage, BackendUsage, Budgets, BypassAccess, Check, ClientView,
+    Consent, FaultBook, FormAnswer, HistoryAccess, HistoryAnswer, HistoryJob, HttpRequest,
+    HttpResponse, ModelAccess, NetAccess, Origin, PluginId, Run, RunAccess, RunOutput,
+    ScriptCommand, Scripts, SessionsAccess, Setup, Size, StatsBook, StoreBook, Ui, UiPiece, bus,
+    next_ui_id,
 };
 use h7_protocol::{ClientKind, Event, Level};
 
@@ -632,6 +633,32 @@ fn run_access(grants: &Grants, hub: &Weak<Hub>, at: &At) -> RunAccess {
     }
 }
 
+/// How plugins of a runtime ask how much of its plan an agent has left
+/// (`h7.backend_usage`). It needs no permission: an agent's program runs
+/// only if the user enabled the agent, and does nothing but answer. Each
+/// call waits on a thread of its own, and its answer comes back to the
+/// plugin thread as a job.
+fn ask_usage(core: &Arc<Core>, hub: &Weak<Hub>, at: &At) -> AskUsage {
+    let (core, hub, at) = (Arc::clone(core), hub.clone(), at.clone());
+    Arc::new(move |id: u64, backend: String| {
+        let (core, hub) = (Arc::clone(&core), hub.clone());
+        let (jobs, runtime, here) = (at.jobs.clone(), at.key.clone(), at.now());
+        thread::spawn(move || {
+            // Gone only when H7 stops, and the plugins with it.
+            let Some(limits) = hub.upgrade().map(|hub| Arc::clone(&hub.limits)) else {
+                return;
+            };
+            let usage = limits.ask(&core, &backend);
+            let _ = jobs.send(Job::UsageRead {
+                runtime,
+                here,
+                id,
+                usage,
+            });
+        });
+    })
+}
+
 /// All plugin runtimes share one chat index. Hold the lock from opening
 /// through closing it so a purge cannot remove an open database.
 fn history_job(job: HistoryJob, claude_dir: &Path, path: &Path) -> std::io::Result<HistoryAnswer> {
@@ -999,6 +1026,14 @@ enum Job {
         id: u64,
         result: Result<HttpResponse, h7_lua::error::H7Error>,
     },
+    /// What `h7.backend_usage` call `id` of a script asked for.
+    UsageRead {
+        runtime: RuntimeKey,
+        /// The folder of the job that asked.
+        here: Option<PathBuf>,
+        id: u64,
+        usage: BackendUsage,
+    },
     /// A scan of Claude's chats a script started has its batch.
     Scanned {
         runtime: RuntimeKey,
@@ -1301,8 +1336,47 @@ impl Plugins {
     /// it is still listed with `dormant`) and `woke` (a dormant one read
     /// its chat again: a window opened it or a message came).
     pub fn told(&self, session_id: &str, session: Session, kind: &str) {
+        self.told_with(session_id, session, kind, serde_json::Map::new());
+    }
+
+    /// Tells the scripts that `agent`, which the thread is on, is near its
+    /// plan's usage limit or reached it: `{kind = "limit_warning"}` or
+    /// `{kind = "limit_reached"}` with `cwd`, `backend` and, if known,
+    /// `used_percent`, `resets_at_ms` and `window`. Which signals of the
+    /// agent get here is up to [`crate::limits`].
+    pub fn limit(&self, session_id: &str, session: Session, agent: &str, limit: &UsageLimit) {
+        let kind = match limit.state {
+            LimitState::Ok => return,
+            LimitState::Warning => "limit_warning",
+            LimitState::Reached => "limit_reached",
+        };
+        let mut facts = serde_json::Map::new();
+        facts.insert("backend".into(), agent.into());
+        if let Some(used) = limit.used_percent {
+            facts.insert("used_percent".into(), used.into());
+        }
+        if let Some(at) = limit.resets_at {
+            facts.insert("resets_at_ms".into(), at.saturating_mul(1000).into());
+        }
+        if let Some(window) = &limit.window {
+            facts.insert("window".into(), window.as_str().into());
+        }
+        self.told_with(session_id, session, kind, facts);
+    }
+
+    /// [`Plugins::told`] with `facts` added to the event.
+    fn told_with(
+        &self,
+        session_id: &str,
+        session: Session,
+        kind: &str,
+        facts: serde_json::Map<String, serde_json::Value>,
+    ) {
         let cwd = session.status().cwd.to_string_lossy().into_owned();
-        let event = serde_json::json!({"kind": kind, "cwd": cwd, "at_ms": now_ms()});
+        let mut event = serde_json::json!({"kind": kind, "cwd": cwd, "at_ms": now_ms()});
+        if let Some(fields) = event.as_object_mut() {
+            fields.extend(facts);
+        }
         let session_id = session_id.into();
         let _ = (self.jobs).send(Job::Event {
             session_id,
@@ -1690,6 +1764,18 @@ impl Host {
                 };
                 scripts.fetched(id, result);
                 self.flush(&runtime);
+            }
+            Job::UsageRead {
+                runtime,
+                here,
+                id,
+                usage,
+            } => {
+                self.at(here.as_deref());
+                if let Some(scripts) = self.runtime(&runtime) {
+                    scripts.usage_read(id, &usage);
+                    self.flush(&runtime);
+                }
             }
             Job::Scanned {
                 runtime,
@@ -2347,6 +2433,7 @@ impl Host {
                 let hub = hub.clone();
                 move || hub.upgrade().map(|hub| hub.backends()).unwrap_or_default()
             })),
+            usage: Some(ask_usage(core, &hub, &at)),
             chat_changed: Some(Arc::new({
                 let hub = hub.clone();
                 move |id: &str| {
