@@ -169,6 +169,9 @@ local function goal_part(chat: string)
   return { s("✓", "ok", { anim = fade }), s(" goal met", "t2", { anim = fade }) }
 end
 
+-- The threads whose status line has something in it, by session:key().
+local shown = {}
+
 local function show(ctx)
   local session = ctx.session
   if not session then
@@ -234,8 +237,12 @@ local function show(ctx)
     end
     append(spans, agent_spans)
   end
-  if #spans > 0 then
+  -- With nothing left to say (a new agent that has not named its model and
+  -- spent nothing) the old line goes.
+  local key = session:key()
+  if #spans > 0 or shown[key] then
     ctx.status(spans)
+    shown[key] = if #spans > 0 then true else nil
   end
 end
 
@@ -244,6 +251,12 @@ for _, kind in { "started", "status", "turn_ended", "todos", "agent" } do
     show(ctx)
   end)
 end
+
+h7.on("closed", function(_, ctx)
+  if ctx.session then
+    shown[ctx.session:key()] = nil
+  end
+end)
 
 h7.on("goal", function(event, ctx)
   local session = ctx.session

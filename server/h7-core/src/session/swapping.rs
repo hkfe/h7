@@ -271,6 +271,7 @@ impl State {
         self.status.effort = swapped.effort.clone();
         self.status.mode = swapped.mode.clone();
         self.mode_known = true;
+        self.asked_mode = None;
         self.status.context_tokens = 0;
         self.status.context_window = 0;
         self.version += 1;

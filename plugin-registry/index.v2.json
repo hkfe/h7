@@ -1,7 +1,7 @@
 {
   "api": "1.0.0",
   "format": 2,
-  "generated_from": "8e5996bec83e76423f8d138a2a5699a6cbeef402",
+  "generated_from": "aebdd70fb5eb282e7f835788d6ffe25838ddd0ba",
   "plugins": {
     "agents": {
       "authors": [
@@ -1286,7 +1286,7 @@
                 "init.luau",
                 "plugin.toml"
               ],
-              "hash": "e39a8d7f692c5d302b91aa71ad4b6cfc07b71f9c71801aae80d7d6d0525a587a"
+              "hash": "9e6edff6de022f6b4dae56d4a23a9025078f0b006a98932192621734898e69d7"
             }
           ],
           "conflicts": {},
@@ -1835,7 +1835,7 @@
                 "init.luau",
                 "plugin.toml"
               ],
-              "hash": "c2f7996df24e1c26f0988edb153ea91a5e0cfcfd61fbda7bee8e31b71db7db00"
+              "hash": "5feaaef3389d8942ac85bcb6639a1006a7a4179dc4e3bc11e352e56ca92283c3"
             }
           ],
           "conflicts": {},

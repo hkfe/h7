@@ -16,6 +16,7 @@
 //!
 //! Points: `kept.write`, `kept.rename`, `home.write`, `log.write`, `request.panic`,
 //! `conn.write`, `hub.carry_mode` (a mode carried to another agent),
+//! `hub.user` (a message of the user, before it is in the thread's transcript),
 //! `hub.settled` (a thread that changed agent is on its new chat, before its
 //! record is saved) and `hub.move_chat` (after that, before its name and pin
 //! move to the chat).
