@@ -5,10 +5,11 @@
 //! skipped; a line that is not JSON becomes a [`Event::Notice`].
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use h7_backend::{Event, Question, QuestionOption};
+use h7_backend::{Event, ModelInfo, Question, QuestionOption, live};
 
 /// The tool Claude uses to ask the user questions.
 pub const QUESTION_TOOL: &str = "AskUserQuestion";
@@ -33,10 +34,13 @@ pub struct Parser {
     /// Lines to write back to the CLI's stdin: the answers to control
     /// requests H7 does not handle (see [`Parser::take_replies`]).
     replies: Vec<String>,
-    /// Waiting for the answer to this process's optional `initialize`.
+    /// Waiting for the answer to this process's `initialize`.
     initializing: bool,
     /// The hooks that `initialize` registered: H7 answers only their calls.
     hooks: Vec<crate::wire::HookEvent>,
+    /// The program whose models the answer to `initialize` lists. None
+    /// learns nothing (a replay).
+    learn_into: Option<PathBuf>,
     /// The condition of the goal `/goal` set, while it is on.
     goal: Option<String>,
     /// The CLI ended this turn over its Stop hooks' block (they blocked it
@@ -57,6 +61,21 @@ impl Parser {
             context_tokens,
             ..Self::default()
         }
+    }
+
+    /// This parser reads `program`'s own output: keep the models it says
+    /// it offers, for [`ClaudeBackend::catalog`](crate::ClaudeBackend).
+    pub(crate) fn learning(mut self, program: &Path) -> Self {
+        self.learn_into = Some(program.to_path_buf());
+        self
+    }
+
+    /// Whether `line` is, or may be a broken piece of, the answer to
+    /// `initialize`, which can hold private account details.
+    pub(crate) fn may_hold_account(&self, line: &str) -> bool {
+        self.initializing
+            && (line.contains(crate::wire::INITIALIZE_ID)
+                || serde_json::from_str::<serde::de::IgnoredAny>(line).is_err())
     }
 
     /// Lines the CLI must be sent, in order, since the last call: each
@@ -181,7 +200,14 @@ impl Parser {
     fn control_response(&mut self, response: &Value) -> Vec<Event> {
         if self.initializing && response["request_id"] == crate::wire::INITIALIZE_ID {
             self.initializing = false;
-            // The payload can include account details. Log only the outcome.
+            // The payload can include account details. Read only its models,
+            // and log only the outcome.
+            if let Some(program) = &self.learn_into
+                && response["subtype"] == "success"
+            {
+                let offered = models(&response["response"]["models"]);
+                live::learn(crate::backend::ID, program, offered, None);
+            }
             crate::log(match response["subtype"].as_str() {
                 Some("success") => "claude initialize: success",
                 Some("error") => "claude initialize: error",
@@ -408,6 +434,35 @@ impl Parser {
             text: format!("claude asked for something H7 cannot answer: {subtype}"),
         }]
     }
+}
+
+/// The models in an `initialize` answer. `default` is left out: `/model`
+/// has a row of its own for it. Anything odd is skipped.
+fn models(list: &Value) -> Vec<ModelInfo> {
+    let text = |value: &Value| value.as_str().unwrap_or_default().trim().to_owned();
+    (list.as_array().into_iter().flatten())
+        .filter_map(|model| {
+            let id = text(&model["value"]);
+            if id.is_empty() || id == "default" {
+                return None;
+            }
+            let name = text(&model["displayName"]);
+            let mut efforts = strings(&model["supportedEffortLevels"]);
+            // It takes efforts but does not say which: all we know.
+            if efforts.is_empty() && model["supportsEffort"] == true {
+                efforts = crate::backend::EFFORTS.map(String::from).into();
+            }
+            Some(ModelInfo {
+                name: if name.is_empty() { id.clone() } else { name },
+                id,
+                description: text(&model["description"]),
+                efforts,
+                default_effort: None,
+                images: true,
+                hidden: false,
+            })
+        })
+        .collect()
 }
 
 /// Why a failed turn ended: the CLI's `errors`, else its `result` text,

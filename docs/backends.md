@@ -53,6 +53,13 @@ enabled = true
 - A table H7 cannot use is left out whole, and the reason goes to `server.log`: an unknown key, `kind` or `command` on a built-in backend, an empty program, or an id that is not letters, digits, `-` and `_`.
 - The file is read each time a window asks, so a change needs no restart.
 
+## Claude's models
+
+`/model` on a Claude thread lists the models your `claude` says it offers. H7 asks when it starts one: the first line it sends is an `initialize` request, and it reads only the models from the answer. Until a chat has started, after H7 starts, `/model` shows H7's own list (`opus`, `sonnet` and `haiku`), and it keeps that list with a `claude` too old to answer. A model that is not listed can still be typed: `/model <name>`.
+
+- The list is kept per `claude` program, not per folder: models a folder's own settings add or remove can show in another folder until a chat starts there.
+- To not ask, set the environment variable `H7_CLAUDE_INITIALIZE=0` for H7's server. With `[hooks] enabled = true` the request is sent anyway: it registers the hooks.
+
 ## Switch backends
 
 `/backend` lists the backends, the current one marked and each one that is off with its reason. `/backend codex` switches straight to Codex.

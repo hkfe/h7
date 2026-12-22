@@ -57,7 +57,14 @@
 "control_cancel_request" = ["type", "request_id"]
 "control_response" = [
     "type", "response", "response.request_id", "response.subtype", "response.error",
-    "response.response", "response.response.model", "response.response.mode"
+    "response.response", "response.response.model", "response.response.mode",
+    # The answer to initialize. Nothing else in it is read: it can hold
+    # account details.
+    "response.response.models", "response.response.models[]",
+    "response.response.models[].value", "response.response.models[].displayName",
+    "response.response.models[].description", "response.response.models[].supportsEffort",
+    "response.response.models[].supportedEffortLevels",
+    "response.response.models[].supportedEffortLevels[]"
 ]
 "control_request" = ["type", "request_id", "request", "request.subtype"]
 "control_request|request=can_use_tool" = [
