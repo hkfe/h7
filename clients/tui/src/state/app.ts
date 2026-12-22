@@ -261,7 +261,7 @@ export class App {
   private ticked = new Map<string, number>()
   private uiLoaded = false
   /** `ui.load` notices not shown yet: the thread opened next shows them. */
-  private held: { text: string; level: "info" | "warn" | "error" }[] = []
+  private heldNotices: { text: string; level: "info" | "warn" | "error" }[] = []
   quit = false
   /** What takes the keys (see `front`), and the card on top, as last seen. */
   private frontKey = ""
@@ -845,7 +845,7 @@ export class App {
     try {
       const { pieces } = await this.server.request({ type: "ui.load", cwd: this.cwd })
       for (const item of pieces) {
-        if (item.piece.kind === "notice") this.held.push({ text: item.piece.text, level: item.piece.level })
+        if (item.piece.kind === "notice") this.heldNotices.push({ text: item.piece.text, level: item.piece.level })
         else this.piece({ type: "ui", ui_id: item.ui_id, piece: item.piece })
       }
       this.changed()
@@ -856,8 +856,8 @@ export class App {
 
   /** Shows the held `ui.load` notices in the transcript shown now. */
   private tellHeld() {
-    if (this.held.length === 0) return
-    for (const { text, level } of this.held.splice(0)) this.transcript.notice(text, level)
+    if (this.heldNotices.length === 0) return
+    for (const { text, level } of this.heldNotices.splice(0)) this.transcript.notice(text, level)
     this.changed()
   }
 
