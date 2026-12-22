@@ -538,8 +538,6 @@ local function watched(h, owner, fn)
 	return value
 end
 
---- Fire Changed on every kept value whose result differs from the last one.
---- A restarted instance's values are dropped.
 -- True when version a is newer than b, by semver: numbers first, a
 -- release above its pre-releases, then the pre-release identifiers one by
 -- one (numbers as numbers and below words).
@@ -581,6 +579,8 @@ local function newer(a: string, b: string): boolean
 	return false
 end
 
+--- Fire Changed on every kept value whose result differs from the last one.
+--- A restarted instance's values are dropped.
 local function refresh(h)
 	local kept = {}
 	for _, w in h._watches do

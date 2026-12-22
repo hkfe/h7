@@ -186,6 +186,26 @@ local function track(verb: string, name: string, job: Job)
 	end)
 end
 
+-- What a running job does to name, or nil when none runs for it.
+local function busy(name: string): string?
+	for _, running in jobs:Get() do
+		if running.Job.Name == name then
+			return VERBS[running.Verb].Doing
+		end
+	end
+	return nil
+end
+
+-- Starts a job for name unless one already runs for it.
+local function start(verb: string, name: string, begin: () -> Job)
+	local doing = busy(name)
+	if doing then
+		note:Set("Still " .. doing .. " " .. name)
+		return
+	end
+	track(verb, name, begin())
+end
+
 -- Cells ----------------------------------------------------------------
 
 local INSTALLED_COLUMNS: { Column } = {
@@ -420,10 +440,18 @@ local function update(view: View)
 			return
 		end
 	end
-	track("Update", item.Name, Plugins:Update(item.Name))
+	start("Update", item.Name, function()
+		return Plugins:Update(item.Name)
+	end)
 end
 
 local function updateAll()
+	for _, running in jobs:Get() do
+		if running.Verb == "Update" then
+			note:Set("Still updating " .. running.Job.Name .. "; U works when it is done")
+			return
+		end
+	end
 	local started: { Job } = Plugins:Update()
 	for _, job in started do
 		track("Update", job.Name, job)
@@ -438,7 +466,9 @@ local function remove(view: View)
 		if view.Confirm == p.Name then
 			view.Confirm = nil
 			note:Set(nil)
-			track("Remove", p.Name, Plugins:Remove(p.Name))
+			start("Remove", p.Name, function()
+				return Plugins:Remove(p.Name)
+			end)
 		else
 			view.Confirm = p.Name
 			note:Set("x again removes " .. p.Name)
@@ -476,7 +506,9 @@ local function install(view: View)
 			note:Set(e.Name .. " is installed")
 			return
 		end
-		track("Install", e.Name, Plugins:Install(e.Name))
+		start("Install", e.Name, function()
+			return Plugins:Install(e.Name)
+		end)
 	end)
 end
 
@@ -610,6 +642,7 @@ Input:Command({
 			view.Filter:Set(inv.Args)
 		end
 		view.Filtering:Set(false)
+		view.Confirm = nil
 		note:Set(nil)
 		readRegistry()
 		screen:Open(win)
