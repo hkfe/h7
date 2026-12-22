@@ -126,7 +126,7 @@ What differs from Claude, and may never match:
 | Slash commands, skills, `/goal`, hooks | Claude-only. Claude's hooks never fire for a Codex thread. |
 | Fork | Codex threads cannot be forked, nor can a thread that [changed its agent](#in-this-thread). |
 | Background agents | Run on Claude. |
-| Plugin model calls | Refused when made from an event or command of a thread that is not on Claude, Gemini, OpenCode and other ACP threads included, so there are no automatic titles. A plugin you allowed to use the model can still send text it saved from such a thread later, from a timer. |
+| Plugin model calls | Refused when made from an event or command of a thread that is not on Claude, Gemini, OpenCode and other ACP threads included, so there are no automatic titles. After a change from Codex to Claude they are refused until Claude has answered your next message. A plugin you allowed to use the model can still send text it saved from such a thread later, from a timer. |
 | History search | Claude's history search does not index Codex transcripts. |
 | Folder trust | Codex starts only in a folder you trust in H7, and Codex keeps its own trust list in `~/.codex/config.toml`: both apply. |
 | Storage | H7 keeps a Codex thread's backend in `backend-threads.json` and its displayed transcript in `transcript-*.json` in the H7 home. Older H7 versions ignore these, so after a downgrade those threads do not reopen. Treat the transcript files as conversation data. If a thread list is damaged, H7 keeps a copy of it (`<list>.bad`), and if one is damaged or missing, every transcript it may have named. `transcripts.bad` lists the ones kept so; delete that file to let H7 clean them up. |
