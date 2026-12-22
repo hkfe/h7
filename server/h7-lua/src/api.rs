@@ -1489,9 +1489,19 @@ impl Drive {
         }
     }
 
-    fn apply(self, session: &Session) -> Result<()> {
+    fn apply(self, core: Option<&h7_core::Core>, session: &Session) -> Result<()> {
         match self {
-            Drive::Send(text) => session.send(&text),
+            Drive::Send(text) => {
+                // With a change of agent pending, the message brings the
+                // conversation to an agent that never had it: not to one the
+                // user has turned off since.
+                let pending = (session.snapshot().swap).is_some_and(|swap| swap.pending.is_some());
+                match core.filter(|_| pending) {
+                    Some(core) => core.check_backend_enabled(session),
+                    None => Ok(()),
+                }
+                .and_then(|()| session.send(&text))
+            }
             Drive::Interrupt => session.interrupt(),
             Drive::Model(model) => session.set_model(&model),
             Drive::Mode(mode) => session.set_mode(&mode),
@@ -1511,8 +1521,9 @@ fn sessions_allowed(registry: &Registry, plugin: &PluginId) -> bool {
 /// (asked once; the call waits for the answer). Only from the plugin's
 /// own code, with its own handle.
 fn drive(lua: &Lua, this: &LuaSession, action: Drive) -> Result<()> {
+    let core = this.registry.borrow().setup.core.clone();
     if this.own() {
-        return action.apply(&this.session);
+        return action.apply(core.as_deref(), &this.session);
     }
     let (registry, owner, session) = (&this.registry, &this.owner, &this.session);
     let verb = action.verb();
@@ -1541,7 +1552,7 @@ fn drive(lua: &Lua, this: &LuaSession, action: Drive) -> Result<()> {
     };
     if (access.allowed)(owner) {
         drop(r);
-        return action.apply(session);
+        return action.apply(core.as_deref(), session);
     }
     if r.consent.denied(owner, "sessions") {
         return Err(mlua::Error::runtime(format!(
@@ -1592,7 +1603,7 @@ fn drive(lua: &Lua, this: &LuaSession, action: Drive) -> Result<()> {
         (access.allow)(&id);
         drop(r);
         for (session, action) in waiting {
-            action.apply(&session)?;
+            action.apply(core.as_deref(), &session)?;
         }
         Ok(())
     })?;
