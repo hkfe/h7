@@ -17,7 +17,7 @@ mod ts;
 mod ui;
 
 pub use client::{ClientDeclaration, ClientKind, Platform};
-pub use event::{Event, Level, Question, QuestionOption};
+pub use event::{Event, GoalState, Level, Question, QuestionOption};
 pub use message::{
     AgentResult, ApproveScope, Attachment, BackendEntry, BackendsListResult, ChatsListResult,
     ClientMessage, CommandRunResult, CommandsListResult, Decision, ErrorCode, FormOp, Limits,

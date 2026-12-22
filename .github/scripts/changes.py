@@ -146,6 +146,10 @@ NO_JOB = [
     "site/*",
     "vercel.json",
     "packaging/*",
+    # Read by Anthropic's OSS Scanner, which builds it; no CI job runs it.
+    ".oss-scanner/*",
+    # The Homebrew formula: hkfe/h7 is its own tap, and brew reads it there.
+    "HomebrewFormula/*",
     "LICENSE",
     ".gitignore",
     ".gitattributes",
@@ -154,6 +158,8 @@ NO_JOB = [
     "scripts/pr-label.sh",
     ".github/pull_request_template.md",
     ".github/ISSUE_TEMPLATE/*",
+    # Who reviews what: read by GitHub, not by any build or test.
+    ".github/CODEOWNERS",
 ]
 
 # A change to CI itself runs every test job on its pull request (not the

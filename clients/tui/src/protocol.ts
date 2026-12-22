@@ -67,6 +67,7 @@ export type Event =
   | { "kind": "agent", agent: Agent }
   | { "kind": "agent_event", agent_id: string, index: number, event: Event }
   | { "kind": "todos", todos: Array<Todo> }
+  | { "kind": "goal", condition: string, state: GoalState, reason?: string }
 
 export type UiPiece =
   | { "kind": "status", key: string, text: string, style?: Style, spans?: Array<Span>, slot?: Slot }
@@ -173,6 +174,8 @@ export type QuestionOption = {
 };
 
 export type Level = "info" | "warn" | "error";
+
+export type GoalState = "set" | "unmet" | "met" | "cleared";
 
 export type PickOption = {
   label: string,

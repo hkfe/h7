@@ -42,7 +42,8 @@ The recorder sends the next message only after a `success` result
 without an error. Each `tools.Write = "allow"` or `tools.Bash = "deny"`
 entry adds the tool to `--tools` and sets its response to
 `can_use_tool`. The run is inconclusive if any listed tool never requests
-permission. The recorder denies unlisted tools and Read or Write requests
+permission. `tools.Read = "auto"` is allowed if asked but may run without
+asking, as Claude 2.1.353 does for reads in its own folder. The recorder denies unlisted tools and Read or Write requests
 outside the scratch folder. These also make the run inconclusive.
 
 ### Local output and report
@@ -56,9 +57,14 @@ scenario's files under `devtools/drift/out/<version>/` on a rerun.
 - `<name>.jsonl` preserves JSON types. The recorder replaces the scratch
   folder with `REDACTED_PATH`, the home folder with `~` and UUIDs with
   `uuid-1`, `uuid-2`, etc. in first-seen order across the run. It scrubs
-  keys and values together, then checks each block's joined text and
-  partial JSON. If a UUID or either path remains, the run is inconclusive
-  and the recorder skips writing the scrubbed file.
+  keys and values together; plain field names such as
+  `cacheCreationEphemeral5mInputTokens` skip the secret check, which would
+  otherwise turn two of them into the same `<secret>`. Claude streams a
+  tool's input in pieces, so when a block's joined text or partial JSON
+  holds a UUID or either path, the whole text moves into the block's first
+  delta and the rest become empty, so it is masked. If anything still
+  remains, the run is inconclusive and the recorder skips writing the
+  scrubbed file.
 
 Git ignores these files. Review even the scrubbed copy for private text,
 partial tool inputs, signatures and local inventories. The recorder

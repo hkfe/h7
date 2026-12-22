@@ -7,6 +7,11 @@ client declares (`protocol/rust/src/caps.rs`).
 
 ## 7
 
+- Event `goal`: the chat's goal (Claude Code's `/goal`) changed.
+  `condition` is the goal, `state` is `set`, `unmet` (a check at the end
+  of a turn found it not met yet; `reason` says why), `met` or
+  `cleared`. Every client gets it; one that does not know the kind
+  skips it, as the TUI does.
 - `hello` gains `min_protocol` (the lowest the client speaks; `protocol`
   is its highest) and `declaration`: who the client is (`kind`, `name`,
   `version`, `platform`, `caps`, `instance`, `pid`, `label`). The

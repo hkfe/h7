@@ -9,10 +9,9 @@ use std::time::UNIX_EPOCH;
 use h7_core::{Approval, Image, Scope as CoreScope, Session};
 use h7_lua::{Check, Level, Ui, UiPiece, next_ui_id};
 use h7_protocol::{
-    ApproveScope, Attachment, BackendEntry, BackendsListResult, Chat, ChatsListResult,
-    ClientMessage, Command, CommandRunResult, CommandsListResult, Decision, ErrorCode,
-    MAX_IMAGE_BYTES, MAX_IMAGES, Scope, SessionsListResult, Source, UiItem, UiKeyResult,
-    UiLoadResult,
+    ApproveScope, Attachment, BackendsListResult, Chat, ChatsListResult, ClientMessage, Command,
+    CommandRunResult, CommandsListResult, Decision, ErrorCode, MAX_IMAGE_BYTES, MAX_IMAGES, Scope,
+    SessionsListResult, Source, UiItem, UiKeyResult, UiLoadResult,
 };
 use serde_json::json;
 
@@ -69,7 +68,13 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
             attachments,
             ..
         } => match images(attachments.unwrap_or_default()) {
-            Ok(images) => with_session(hub, &session_id, |s| s.send_with(&text, &images)),
+            Ok(images) => with_session(hub, &session_id, |s| {
+                let enabled = hub.core.check_backend_enabled(s);
+                if let Some(warning) = hub.core.backend_config_warning() {
+                    log::write(warning);
+                }
+                enabled.and_then(|()| s.send_with(&text, &images).map_err(not_started))
+            }),
             Err(failure) => Err(failure),
         },
         ClientMessage::SessionApprove {
@@ -258,25 +263,11 @@ fn reply(conn: &Conn, id: u64, result: Result<serde_json::Value, Failure>) -> Fl
     Flow::Continue
 }
 
-/// The backends `config.toml` names, read each time: a change needs no
-/// restart. A broken table lists Claude Code alone.
+/// The backends `config.toml` names (see [`Hub::backends`]).
 fn backends(hub: &Hub) -> BackendsListResult {
-    let table = h7_core::config::get(hub.core.h7_home(), &["backends"]).unwrap_or_default();
-    let (backends, warnings) =
-        h7_core::backends::Backends::from_table(&hub.core.claude_program(), table.as_ref());
-    for warning in warnings {
-        log::write(format!("config.toml [backends]: {warning}"));
+    BackendsListResult {
+        backends: hub.backends(),
     }
-    let backends = (backends.list().into_iter())
-        .map(|b| BackendEntry {
-            id: b.id,
-            name: b.name,
-            enabled: b.enabled,
-            experimental: b.experimental,
-            why: b.why,
-        })
-        .collect();
-    BackendsListResult { backends }
 }
 
 fn chats(hub: &Hub, cwd: String, scope: Scope) -> ChatsListResult {
@@ -285,12 +276,17 @@ fn chats(hub: &Hub, cwd: String, scope: Scope) -> ChatsListResult {
         Scope::Here => CoreScope::Here(cwd),
         Scope::All => CoreScope::All(cwd),
     };
-    let chats = hub
-        .core
-        .chats(scope)
-        .into_iter()
-        .map(|(c, e)| chat(c, e))
-        .collect();
+    let mut listed = hub.core.chats(scope.clone());
+    // Closed threads of backends whose chats only H7 keeps (Codex): ordered
+    // in with Claude's, this folder's first, each group newest first, the
+    // pinned ones before all.
+    let closed = hub.closed_chats(&scope);
+    if !closed.is_empty() {
+        listed.extend(closed);
+        listed.sort_by(|(a, _), (b, _)| b.here.cmp(&a.here).then(b.modified.cmp(&a.modified)));
+        listed.sort_by_key(|(_, e)| !e.pinned);
+    }
+    let chats = listed.into_iter().map(|(c, e)| chat(c, e)).collect();
     ChatsListResult { chats }
 }
 
@@ -332,13 +328,39 @@ fn with_session(
         .session(session_id)
         .ok_or_else(|| no_session(session_id))?;
     run(&session).map(|()| json!({})).map_err(|e| {
-        log::write(format!("session {session_id}: {e}"));
-        let code = match e.kind() {
-            io::ErrorKind::NotFound => ErrorCode::NotFound,
-            _ => ErrorCode::ClaudeFailed,
-        };
-        (code, e.to_string())
+        let backend = session.backend_id();
+        log::write(format!("session {session_id} ({backend}): {e}"));
+        session_failure(backend, &e)
     })
+}
+
+/// What a session's error is sent as. Wire codes stay the ones clients
+/// know: `claude_failed` is "the agent CLI failed", whichever backend it
+/// is, so a non-Claude backend names itself in the message.
+fn session_failure(backend: &str, e: &io::Error) -> Failure {
+    let code = match e.kind() {
+        // A request or approval that is not (or no longer) open.
+        io::ErrorKind::NotFound => ErrorCode::NotFound,
+        // A disabled backend, or a folder it may not run in yet.
+        io::ErrorKind::PermissionDenied => ErrorCode::Forbidden,
+        // Something this backend cannot do, or a value it does not take.
+        io::ErrorKind::Unsupported | io::ErrorKind::InvalidInput => ErrorCode::BadRequest,
+        _ => ErrorCode::ClaudeFailed,
+    };
+    let message = match backend {
+        h7_core::backends::DEFAULT => e.to_string(),
+        other => format!("{other}: {e}"),
+    };
+    (code, message)
+}
+
+/// A send's error, where its CLI could not be found: that is a failure to
+/// start it, not a request for something missing (the session was there).
+fn not_started(e: io::Error) -> io::Error {
+    match e.kind() {
+        io::ErrorKind::NotFound => io::Error::other(e.to_string()),
+        _ => e,
+    }
 }
 
 /// H7's and Claude's commands; with a session, those of its folder and its
@@ -776,5 +798,51 @@ mod info_tests {
         assert_eq!(name("info --registry=r pipe").as_deref(), Some("pipe"));
         assert_eq!(name("install pipe"), None);
         assert_eq!(name("info"), None);
+    }
+}
+
+#[cfg(test)]
+mod failure_tests {
+    use std::io;
+
+    use h7_protocol::ErrorCode;
+
+    use super::{not_started, session_failure};
+
+    fn failure(backend: &str, kind: io::ErrorKind) -> (ErrorCode, String) {
+        session_failure(backend, &io::Error::new(kind, "why"))
+    }
+
+    #[test]
+    fn each_kind_gets_a_code_clients_already_know() {
+        for (kind, code) in [
+            (io::ErrorKind::NotFound, ErrorCode::NotFound),
+            (io::ErrorKind::PermissionDenied, ErrorCode::Forbidden),
+            (io::ErrorKind::Unsupported, ErrorCode::BadRequest),
+            (io::ErrorKind::InvalidInput, ErrorCode::BadRequest),
+            (io::ErrorKind::BrokenPipe, ErrorCode::ClaudeFailed),
+            (io::ErrorKind::NotConnected, ErrorCode::ClaudeFailed),
+        ] {
+            for backend in ["claude", "codex"] {
+                assert_eq!(failure(backend, kind).0, code, "{backend} {kind:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_failure_names_its_backend_unless_it_is_claude() {
+        let claude = failure("claude", io::ErrorKind::BrokenPipe).1;
+        assert_eq!(claude, "why");
+        let codex = failure("codex", io::ErrorKind::BrokenPipe).1;
+        assert_eq!(codex, "codex: why");
+    }
+
+    #[test]
+    fn a_cli_that_cannot_be_found_is_a_failure_to_start_it() {
+        let e = not_started(io::Error::new(io::ErrorKind::NotFound, "no codex"));
+        assert_eq!(session_failure("codex", &e).0, ErrorCode::ClaudeFailed);
+        assert_eq!(e.to_string(), "no codex");
+        let e = not_started(io::Error::new(io::ErrorKind::PermissionDenied, "off"));
+        assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
     }
 }

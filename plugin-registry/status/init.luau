@@ -1,10 +1,10 @@
 -- The status line's right side:
---   opus 5.5 high · ────── 21% · $1.84 · 2/14 tasks  ctrl+t   │   ⠹ 9 running · 2 waiting  ctrl+b
+--   opus 5.5 high · ────── 21% · $1.84 · 2/14 tasks  ctrl+t · ◎ goal   │   ⠹ 9 running · 2 waiting  ctrl+b
 -- the model and the effort H7 set, how full the context is, the chat's cost, the todo list's
--- progress, and the subagents running or waiting now (then, briefly,
--- `✓ 15 done` for that batch). Parts with nothing to say are left
--- out. The agents' spinner turns and the waiting count pulses, as the
--- motion plugin says.
+-- progress, whether a /goal is on (then, briefly, `✓ goal met`), and
+-- the subagents running or waiting now (then, briefly, `✓ 15 done` for
+-- that batch). Parts with nothing to say are left out. The agents'
+-- spinner turns and the waiting count pulses, as the motion plugin says.
 
 local motion = h7.require("motion")
 
@@ -144,6 +144,31 @@ local function agents_part(agents, chat: string)
   return spans, fade
 end
 
+-- Each chat's /goal, from its `goal` events: `{state, condition, at}`.
+local goals = {}
+
+-- `◎ goal` while a goal is on; then, for a few seconds, `✓ goal met`,
+-- fading out; nothing once it is cleared.
+local function goal_part(chat: string)
+  local goal = goals[chat]
+  if not goal then
+    return nil
+  end
+  if goal.state == "set" or goal.state == "unmet" then
+    return { s("◎", "accent"), s(" goal", "t2") }
+  end
+  -- Shown once at least, then until its time is up.
+  local left = goal.at + done_seconds() - os.time()
+  if goal.state ~= "met" or (goal.shown and left <= 0) then
+    goals[chat] = nil
+    return nil
+  end
+  goal.shown = true
+  local fade = motion.anim("fade_out")
+  fade.delay_ms = math.max(0, left * 1000 - (fade.ms or 240))
+  return { s("✓", "ok", { anim = fade }), s(" goal met", "t2", { anim = fade }) }
+end
+
 local function show(ctx)
   local session = ctx.session
   if not session then
@@ -190,6 +215,10 @@ local function show(ctx)
       s("ctrl+t", "t3"),
     })
   end
+  local goal = goal_part(status.session_id or "")
+  if goal then
+    table.insert(parts, goal)
+  end
   local spans = {}
   for i, part in parts do
     if i > 1 then
@@ -215,3 +244,13 @@ for _, kind in { "started", "status", "turn_ended", "todos", "agent" } do
     show(ctx)
   end)
 end
+
+h7.on("goal", function(event, ctx)
+  local session = ctx.session
+  if not session then
+    return
+  end
+  local chat = session:status().session_id or ""
+  goals[chat] = { state = event.state, condition = event.condition, at = os.time() }
+  show(ctx)
+end)

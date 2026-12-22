@@ -36,6 +36,7 @@ fn generate() -> String {
         Question::decl(&cfg),
         QuestionOption::decl(&cfg),
         Level::decl(&cfg),
+        GoalState::decl(&cfg),
         PickOption::decl(&cfg),
         Span::decl(&cfg),
         Style::decl(&cfg),

@@ -185,6 +185,43 @@ def warn_if_shadowed(bin_dir: Path, path: Optional[str], say: Say, pathext: str 
     )
 
 
+def stale_terminal_hint(env: dict[str, str]) -> str:
+    """What to do so a terminal finds ``h7`` once the user's Path has it, for
+    the program this runs in, which keeps the PATH it started with."""
+    if core._env_get(env, "TERM_PROGRAM") == "vscode":
+        return (
+            "VS Code keeps the PATH it started with, so its terminals find h7 only after "
+            "you quit VS Code (every window) and start it again"
+        )
+    if core._env_get(env, "WT_SESSION"):
+        return "open a new Windows Terminal tab to use it"
+    return (
+        "open a new terminal window to use it; a program started before now "
+        "(VS Code, an app launcher) needs a restart first"
+    )
+
+
+def check_new_terminals(home: Home, registry: core.UserEnvironment, system: System, say: Say) -> None:
+    """Says which ``h7`` a terminal started from now on runs, read from the
+    registry as Windows does, and what to do when this terminal's program
+    keeps an older PATH (VS Code, Flow Launcher and the like never reread
+    it, so a new terminal in them still has no h7)."""
+    bin_dir = home.bin
+    pathext = core._env_get(system.env, "PATHEXT")
+    fresh = core.new_terminal_path(registry)
+    found = core.first_on_path("h7", fresh, core.WINDOWS, pathext)
+    if found is None:
+        say(f"warning: a new terminal would still not find h7: {bin_dir} holds no h7.cmd")
+        return
+    if not core.on_path(bin_dir, str(found.parent), ";"):
+        warn_if_shadowed(bin_dir, fresh, say, pathext)
+        return
+    if core.on_path(bin_dir, core._env_get(system.env, "PATH"), ";"):
+        say(f"new terminals run h7 from {bin_dir}")
+        return
+    say(f"new terminals run h7 from {bin_dir}: {stale_terminal_hint(system.env)}")
+
+
 def put_on_path(home: Home, system: System, say: Say, ask: Ask, yes: bool, skip: bool) -> None:
     bin_dir = home.bin
     if skip:
@@ -193,17 +230,10 @@ def put_on_path(home: Home, system: System, say: Say, ask: Ask, yes: bool, skip:
     if core.WINDOWS:
         registry = system.registry()
         value = registry.get_path()[0] if registry else None
-
-        def check() -> None:
-            # A new terminal's PATH: the machine's, then the user's.
-            assert registry is not None
-            full = ";".join(p for p in (registry.get_system_path(), registry.get_path()[0]) if p)
-            warn_if_shadowed(bin_dir, full, say, core._env_get(system.env, "PATHEXT"))
-
         if core.on_path(bin_dir, value, ";"):
             say(f"{bin_dir} is on your PATH")
             if registry is not None:
-                check()
+                check_new_terminals(home, registry, system, say)
             return
         if registry is None:
             say(f"{bin_dir} is not on your PATH; add it to run h7 from anywhere")
@@ -212,8 +242,8 @@ def put_on_path(home: Home, system: System, say: Say, ask: Ask, yes: bool, skip:
             say(f"left your PATH alone; run h7 as {bin_dir / 'h7.cmd'}, or run install.py again with --yes")
             return
         core.add_to_user_path(bin_dir, registry)
-        say(f"added {bin_dir} to your PATH; open a new terminal to use it")
-        check()
+        say(f"added {bin_dir} to your PATH (HKCU\\Environment)")
+        check_new_terminals(home, registry, system, say)
         return
     if core.on_path(bin_dir, system.env.get("PATH")):
         say(f"{bin_dir} is on your PATH")

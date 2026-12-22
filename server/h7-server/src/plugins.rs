@@ -529,7 +529,8 @@ fn sessions_access(grants: &Grants) -> SessionsAccess {
 /// may; others once the user said so (`[plugins.allowed]` in config.toml).
 /// A call runs the user's `claude` headless on its own thread, in the
 /// thread's folder (else the window's, else the H7 home), and its answer
-/// comes back to the plugin thread as a job.
+/// comes back to the plugin thread as a job. A call about a thread on
+/// another backend (Codex) is refused: its text is not sent to Claude.
 fn model_access(grants: &Grants, core: &Arc<Core>, hub: &Weak<Hub>, at: &At) -> ModelAccess {
     let (a, b) = (grants.clone(), grants.clone());
     let allowed = move |id: &PluginId| a.allowed(id, "model");
@@ -538,6 +539,16 @@ fn model_access(grants: &Grants, core: &Arc<Core>, hub: &Weak<Hub>, at: &At) -> 
         let (core, hub, at) = (Arc::clone(core), hub.clone(), at.clone());
         move |id: u64, completion: Completion, session: Option<&Session>| {
             let session_id = session.and_then(|s| hub.upgrade().and_then(|hub| hub.id_of(s)));
+            if session.is_some_and(|s| s.backend_id() != h7_core::backends::DEFAULT) {
+                let _ = at.jobs.send(Job::Completed {
+                    runtime: at.key.clone(),
+                    here: at.now(),
+                    session_id,
+                    id,
+                    result: Err("Plugin model calls are unavailable for this backend".into()),
+                });
+                return;
+            }
             let folder = base(session, &at.here).unwrap_or_else(|| core.h7_home().to_path_buf());
             let (program, jobs, runtime) = (core.claude_program(), at.jobs.clone(), at.key.clone());
             let here = at.now();
@@ -2324,6 +2335,18 @@ impl Host {
                         .map_err(|e| e.to_string())
                 }
             })),
+            new_thread: Some(Arc::new({
+                let hub = hub.clone();
+                move |session: &Session, backend: String, name: Option<String>| {
+                    let hub = hub.upgrade().ok_or("H7 is stopping")?;
+                    let id = hub.id_of(session).ok_or("the thread is closed")?;
+                    (hub.switch_backend(&id, &backend, name)).map_err(|(_, why)| why)
+                }
+            })),
+            backends: Some(Arc::new({
+                let hub = hub.clone();
+                move || hub.upgrade().map(|hub| hub.backends()).unwrap_or_default()
+            })),
             chat_changed: Some(Arc::new({
                 let hub = hub.clone();
                 move |id: &str| {
@@ -2624,7 +2647,8 @@ impl Host {
             for session_id in threads {
                 // What a script that is gone showed leaves every window.
                 hub.forget_scripts(&session_id, &loaded);
-                let status = hub.session(&session_id).map(|s| s.status());
+                let session = hub.session(&session_id);
+                let status = session.as_ref().map(|s| s.status());
                 let mut ui = ui.clone();
                 let chat = status.as_ref().is_some_and(|s| s.session_id.is_some());
                 ui.extend(status.map(|s| self.lasting(&s.cwd)).unwrap_or_default());
@@ -2643,11 +2667,27 @@ impl Host {
                 hub.deliver(
                     None,
                     Shown {
-                        session_id: Some(session_id),
+                        session_id: Some(session_id.clone()),
                         ui,
                         ..Shown::default()
                     },
                 );
+                // The new scripts have not seen this thread open: they hear
+                // it now, as when it opened, so a plugin just installed
+                // starts (and asks what it asks) without a restart (#290).
+                if let Some(session) = session {
+                    let cwd = session.status().cwd;
+                    let event = serde_json::json!({
+                        "kind": "opened", "cwd": cwd.to_string_lossy(),
+                        "session_id": session_id, "at_ms": now_ms(),
+                    });
+                    let _ = self.jobs.send(Job::About {
+                        runtime: key.clone(),
+                        cwd: Some(cwd),
+                        session: Some((session_id, session)),
+                        event,
+                    });
+                }
             }
         }
         drop(whole);

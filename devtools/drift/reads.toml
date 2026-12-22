@@ -12,6 +12,8 @@
     "compact_metadata", "compact_metadata.pre_tokens", "compact_metadata.post_tokens"
 ]
 "system|subtype=task_notification" = ["task_id", "tool_use_id", "status", "summary"]
+# The CLI ended a turn over its Stop hooks: a /goal was not met.
+"system|subtype=notification" = ["key"]
 
 "stream_event" = ["type", "parent_tool_use_id", "event", "event.type"]
 "stream_event|event=message_start" = ["event.message", "event.message.id"]
@@ -26,7 +28,8 @@
     "type", "parent_tool_use_id", "message", "message.model", "message.id",
     "message.usage", "message.usage.input_tokens", "message.usage.output_tokens",
     "message.usage.cache_creation_input_tokens", "message.usage.cache_read_input_tokens",
-    "message.content", "message.content[]", "message.content[].type"
+    "message.content", "message.content[]", "message.content[].type",
+    "local_command_run", "local_command_run.command"
 ]
 "assistant|block=text" = ["message.content[].text"]
 "assistant|block=thinking" = ["message.content[].thinking"]
@@ -34,9 +37,10 @@
     "message.content[].id", "message.content[].name", "message.content[].input"
 ]
 
+# goal_not_met: a /goal's Stop hook feedback.
 "user" = [
     "type", "parent_tool_use_id", "message",
-    "message.content", "message.content[]", "message.content[].type"
+    "message.content", "message.content[]", "message.content[].type", "goal_not_met"
 ]
 "user|block=text" = ["message.content[].text"]
 "user|block=tool_result" = [

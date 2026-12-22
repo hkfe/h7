@@ -69,6 +69,7 @@ while IFS= read -r path; do
             add area:backend-codex ;;
         server/h7-server/*) add area:server ;;
         devtools/*) add area:devtools ;;
+        packaging/* | HomebrewFormula/*) add area:install ;;
         .github/* | scripts/*) add area:ci ;;
         server/* | Cargo.toml | Cargo.lock | clippy.toml | rustfmt.toml) add area:core ;;
     esac

@@ -37,6 +37,11 @@ pub struct Parser {
     initializing: bool,
     /// The hooks that `initialize` registered: H7 answers only their calls.
     hooks: Vec<crate::wire::HookEvent>,
+    /// The condition of the goal `/goal` set, while it is on.
+    goal: Option<String>,
+    /// The CLI ended this turn over its Stop hooks' block (they blocked it
+    /// too many times in a row): the goal was not met.
+    goal_capped: bool,
 }
 
 impl Parser {
@@ -95,7 +100,7 @@ impl Parser {
                 None => stream_event(&value),
             },
             "assistant" => self.assistant(&value),
-            "user" => nest(&value, user_line(&value)),
+            "user" => self.user(&value),
             "control_request" => self.control_request(&value),
             "control_cancel_request" => vec![Event::ApprovalCancelled {
                 request_id: string(&value["request_id"]),
@@ -143,6 +148,10 @@ impl Parser {
                     pre_tokens: meta["pre_tokens"].as_u64().unwrap_or(0),
                     post_tokens: post_tokens.unwrap_or(0),
                 }]
+            }
+            "notification" if value["key"] == "stop-hook-block-cap" => {
+                self.goal_capped = true;
+                Vec::new()
             }
             "task_notification" => vec![Event::TaskEnded {
                 task_id: string(&value["task_id"]),
@@ -219,7 +228,64 @@ impl Parser {
                 self.context_tokens = tokens;
             }
         }
-        assistant_blocks(value)
+        let mut events = assistant_blocks(value);
+        events.extend(self.goal_command(value));
+        events
+    }
+
+    /// What `/goal` said, in the message the CLI makes for its output
+    /// (`local_command_run` names the command): `Goal set: <condition>`
+    /// or `Goal cleared: <condition>`. Anything else (its usage) changes
+    /// nothing.
+    fn goal_command(&mut self, value: &Value) -> Option<Event> {
+        if value["local_command_run"]["command"] != "goal" {
+            return None;
+        }
+        let text = (blocks(value))
+            .filter_map(|block| block["text"].as_str())
+            .collect::<String>();
+        let text = text.trim();
+        let (state, condition) = match text.strip_prefix("Goal set:") {
+            Some(rest) => ("set", rest.trim()),
+            None => ("cleared", text.strip_prefix("Goal cleared:")?.trim()),
+        };
+        self.goal = (state == "set").then(|| condition.to_string());
+        Some(Event::Goal {
+            condition: condition.to_string(),
+            state: state.into(),
+            reason: None,
+        })
+    }
+
+    /// A `user` line. One the CLI marks `goal_not_met` is the goal's
+    /// Stop hook keeping the turn going: `Stop hook feedback:\n[<goal>]:
+    /// <why>`. A goal this parser did not see set (one of a resumed chat)
+    /// is read from it.
+    fn user(&mut self, value: &Value) -> Vec<Event> {
+        if value["goal_not_met"] != true || value["parent_tool_use_id"].is_string() {
+            return nest(value, user_line(value));
+        }
+        let text = content_text(&value["message"]["content"]);
+        let feedback = text.trim();
+        let feedback = (feedback.strip_prefix("Stop hook feedback:"))
+            .unwrap_or(feedback)
+            .trim();
+        let goal = match &self.goal {
+            Some(goal) => goal.clone(),
+            None => match feedback.strip_prefix('[').and_then(|f| f.split_once("]:")) {
+                Some((goal, _)) => goal.to_string(),
+                None => return Vec::new(),
+            },
+        };
+        self.goal = Some(goal.clone());
+        let reason = (feedback.strip_prefix(&format!("[{goal}]:")))
+            .unwrap_or(feedback)
+            .trim();
+        vec![Event::Goal {
+            condition: goal,
+            state: "unmet".into(),
+            reason: (!reason.is_empty()).then(|| reason.to_string()),
+        }]
     }
 
     /// A subagent's streaming event. Its text and thinking deltas are
@@ -284,6 +350,21 @@ impl Parser {
             .as_object()
             .and_then(|models| self.context_window(models))
             .unwrap_or(0);
+        // The goal's Stop hook lets a turn end only once the goal is met,
+        // and the CLI then drops it: a turn that ends well while a goal is
+        // on met it, unless the CLI overrode the hook.
+        let capped = std::mem::take(&mut self.goal_capped);
+        if !is_error
+            && !capped
+            && value["subtype"] == "success"
+            && let Some(condition) = self.goal.take()
+        {
+            events.push(Event::Goal {
+                condition,
+                state: "met".into(),
+                reason: None,
+            });
+        }
         events.push(Event::TurnEnded {
             usage: value["usage"].clone(),
             context_tokens: self.context_tokens,

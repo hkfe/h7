@@ -3,7 +3,7 @@
 use std::time::Instant;
 
 use h7_core::Event as Core;
-use h7_protocol::{Agent, AgentState, Event, Level, Question, QuestionOption, Todo};
+use h7_protocol::{Agent, AgentState, Event, GoalState, Level, Question, QuestionOption, Todo};
 
 /// The largest event clients get, as JSON. A larger one (a huge tool
 /// result, say) has its long texts cut: see [`fit`].
@@ -204,6 +204,21 @@ fn convert_whole(event: &Core) -> Option<Event> {
         Core::ApprovalCancelled { request_id } => Event::ApprovalCancelled { request_id },
         Core::ApprovalResolved { request_id } => Event::ApprovalResolved { request_id },
         Core::Compacted { .. } => notice("conversation compacted", Level::Info),
+        Core::Goal {
+            condition,
+            state,
+            reason,
+        } => Event::Goal {
+            condition,
+            state: match state.as_str() {
+                "set" => GoalState::Set,
+                "unmet" => GoalState::Unmet,
+                "met" => GoalState::Met,
+                "cleared" => GoalState::Cleared,
+                _ => return None,
+            },
+            reason,
+        },
         Core::Notice { text } => notice(&text, Level::Info),
         Core::TurnEnded {
             usage,
@@ -464,6 +479,36 @@ mod tests {
             panic!("no thinking event");
         };
         assert!(duration_ms.unwrap() < 300, "{duration_ms:?}");
+    }
+
+    #[test]
+    fn a_goal_reaches_clients_with_its_state() {
+        let goal = |state: &str| Core::Goal {
+            condition: "tests pass".into(),
+            state: state.into(),
+            reason: Some("one fails".into()),
+        };
+        assert_eq!(
+            convert(&goal("unmet")),
+            Some(Event::Goal {
+                condition: "tests pass".into(),
+                state: GoalState::Unmet,
+                reason: Some("one fails".into()),
+            })
+        );
+        let states = ["set", "met", "cleared"].map(|s| match convert(&goal(s)) {
+            Some(Event::Goal { state, .. }) => Some(state),
+            _ => None,
+        });
+        assert_eq!(
+            states,
+            [
+                Some(GoalState::Set),
+                Some(GoalState::Met),
+                Some(GoalState::Cleared)
+            ]
+        );
+        assert_eq!(convert(&goal("someday")), None);
     }
 
     #[test]

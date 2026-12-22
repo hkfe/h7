@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 
 import { BUILTINS } from "../mock/server"
-import { filter, parseCommand, query, tag } from "../src/state/menu"
+import { filter, parseCommand, query, tag, toClaude } from "../src/state/menu"
 import { exactAt, grouped } from "../src/ui/menu"
 import type { Command } from "../src/protocol"
 
@@ -48,6 +48,27 @@ test("a shared name lists both and marks the one that runs", () => {
     "skill · user · runs",
     "project · shadowed",
     "h7",
+  ])
+})
+
+// #684: a plugin's /usage took the name of Claude Code's, which could not be reached.
+test("a Claude command a plugin's takes the name of is reached by picking it; one H7's takes is not", () => {
+  const all = [
+    command("clear", "h7"),
+    command("usage", "script", { detail: "usage" }),
+    command("clear", "claude", { runs: false }),
+    command("usage", "claude", { runs: false }),
+    command("review", "skill", { detail: "user" }),
+    command("review", "project", { runs: false }),
+  ]
+  expect(all.map((c) => toClaude(c, all))).toEqual([false, false, false, true, false, false])
+  expect(all.map((c) => tag(c, all))).toEqual([
+    "h7 · runs",
+    "script · usage · runs",
+    "claude · shadowed",
+    "claude · pick to run",
+    "skill · user · runs",
+    "project · shadowed",
   ])
 })
 

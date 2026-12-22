@@ -182,21 +182,53 @@ fn qa_home(dir: &Path, user: &Path) -> io::Result<PathBuf> {
     transport::canonical_home(dir)
 }
 
-/// A home the REPL may drive: its `config.toml` sets `claude` to
-/// fake-claude. A server reads its config when it starts, so one started
-/// with a real `claude` and changed since is not caught.
+/// A home the REPL may drive: its `config.toml` runs fake-claude for
+/// every backend a thread can start on. `claude` (and any
+/// `backends.claude.program`) is fake-claude; an enabled Codex's
+/// `program` is fake-claude too; no other backend is enabled, as none
+/// has a fake. A server reads its config when it starts, so one started
+/// with a real program and changed since is not caught.
 fn fakes_claude(home: &Path) -> Result<(), String> {
     let text =
         fs::read_to_string(home.join("config.toml")).map_err(|e| format!("config.toml: {e}"))?;
     let config: toml::Table = toml::from_str(&text).map_err(|e| format!("config.toml: {e}"))?;
-    let claude = config
-        .get("claude")
-        .and_then(toml::Value::as_str)
-        .unwrap_or("");
-    match Path::new(claude).file_stem().and_then(|s| s.to_str()) {
-        Some("fake-claude") => Ok(()),
-        _ => Err("its config.toml does not set claude to fake-claude; the REPL never drives a real claude".into()),
+    let is_fake = |program: Option<&toml::Value>| {
+        let program = program.and_then(toml::Value::as_str).unwrap_or("");
+        Path::new(program).file_stem().and_then(|s| s.to_str()) == Some("fake-claude")
+    };
+    if !is_fake(config.get("claude")) {
+        return Err("its config.toml does not set claude to fake-claude; the REPL never drives a real claude".into());
     }
+    let Some(backends) = config.get("backends") else {
+        return Ok(());
+    };
+    let backends =
+        (backends.as_table()).ok_or("its config.toml has a `backends` that is not a table")?;
+    for (id, backend) in backends {
+        let Some(backend) = backend.as_table() else {
+            return Err(format!(
+                "its config.toml has a `backends.{id}` that is not a table"
+            ));
+        };
+        let enabled = backend.get("enabled").and_then(toml::Value::as_bool) == Some(true);
+        match id.as_str() {
+            // Always enabled: its program, if named, overrides `claude`.
+            "claude" if backend.contains_key("program") && !is_fake(backend.get("program")) => {
+                return Err("its config.toml sets backends.claude.program to a program that is not fake-claude".into());
+            }
+            "claude" => {}
+            "codex" if enabled && !is_fake(backend.get("program")) => {
+                return Err("its config.toml enables codex without program = fake-claude; the REPL never drives a real codex".into());
+            }
+            _ if enabled && id != "codex" => {
+                return Err(format!(
+                    "its config.toml enables backends.{id}, which has no fake; the REPL never drives a real one"
+                ));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// With `--home`, the server already listening there (never one started
@@ -549,6 +581,37 @@ mod tests {
         )
         .unwrap();
         assert!(fakes_claude(home).is_ok());
+    }
+
+    #[test]
+    fn only_a_home_whose_enabled_backends_are_fake_is_driven() {
+        let root = TempRoot::new().unwrap();
+        let home = &root.path;
+        let fake = "claude = \"/x/fake-claude\"\n";
+        for (rest, ok) in [
+            ("[backends.codex]\nenabled = false\n", true),
+            (
+                "[backends.codex]\nenabled = true\nprogram = \"/x/fake-claude\"\n",
+                true,
+            ),
+            ("[backends.codex]\nenabled = true\n", false),
+            (
+                "[backends.codex]\nenabled = true\nprogram = \"/usr/bin/codex\"\n",
+                false,
+            ),
+            ("[backends.claude]\nprogram = \"/usr/bin/claude\"\n", false),
+            ("[backends.claude]\nprogram = \"/x/fake-claude\"\n", true),
+            ("[backends.gemini]\nenabled = true\n", false),
+            (
+                "[backends.custom]\nkind = \"acp\"\ncommand = [\"a\"]\nenabled = true\n",
+                false,
+            ),
+            ("[backends.gemini]\nenabled = false\n", true),
+            ("backends = 1\n", false),
+        ] {
+            fs::write(home.join("config.toml"), format!("{fake}{rest}")).unwrap();
+            assert_eq!(fakes_claude(home).is_ok(), ok, "{rest}");
+        }
     }
 
     #[test]

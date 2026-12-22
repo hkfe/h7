@@ -15,6 +15,8 @@ const ASK: &str = include_str!("../../tests/fixtures/ask_user_question.jsonl");
 const CONTROL: &str = include_str!("../../tests/fixtures/control_responses.jsonl");
 const COMPACT: &str = include_str!("../../tests/fixtures/compact.jsonl");
 const SLASH: &str = include_str!("../../tests/fixtures/slash_command.jsonl");
+const GOAL_MET: &str = include_str!("../../tests/fixtures/goal_met.jsonl");
+const GOAL_UNMET: &str = include_str!("../../tests/fixtures/goal_unmet.jsonl");
 
 #[test]
 fn init_becomes_started_with_its_inventory() {
@@ -622,4 +624,134 @@ fn a_hook_h7_did_not_register_gets_an_error_and_is_not_told() {
     let other = line.replace("h7-PreToolUse", "h7-SessionEnd");
     assert!(parser.line(&other).is_empty());
     assert_eq!(parser.take_replies().len(), 1);
+}
+
+fn goals(events: &[Event]) -> Vec<(String, String, Option<String>)> {
+    (events.iter())
+        .filter_map(|e| match e {
+            Event::Goal {
+                condition,
+                state,
+                reason,
+            } => Some((state.clone(), condition.clone(), reason.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_goal_is_set_then_met_when_its_turn_ends() {
+    let events = parse_all(GOAL_MET);
+    let cond = "you have replied with the word hi".to_string();
+    assert_eq!(
+        goals(&events),
+        [
+            ("set".into(), cond.clone(), None),
+            ("met".into(), cond, None)
+        ]
+    );
+    // What /goal printed still shows; the goal is met before the turn ends.
+    assert!(events.contains(&Event::Text {
+        text: "Goal set: you have replied with the word hi".into()
+    }));
+    let met = events
+        .iter()
+        .position(|e| matches!(e, Event::Goal { state, .. } if state == "met"));
+    let ended = events
+        .iter()
+        .position(|e| matches!(e, Event::TurnEnded { .. }));
+    assert!(met.unwrap() < ended.unwrap(), "{events:?}");
+}
+
+#[test]
+fn a_goal_not_met_says_why_and_a_capped_turn_does_not_meet_it() {
+    let events = parse_all(GOAL_UNMET);
+    let goals = goals(&events);
+    let states: Vec<&str> = goals.iter().map(|(s, ..)| s.as_str()).collect();
+    // The CLI overrode the goal's hook to end the turn: still not met.
+    assert_eq!(states, ["set", "unmet", "unmet"]);
+    let (_, condition, reason) = &goals[1];
+    assert!(condition.starts_with("you have run the Bash command `echo one`"));
+    let reason = reason.as_deref().unwrap();
+    assert!(
+        reason.starts_with("Only `echo one` has been run"),
+        "{reason}"
+    );
+    // The hook's text is no chat message.
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, Event::Notice { text } if text.contains("Stop hook")))
+    );
+}
+
+#[test]
+fn a_cleared_goal_is_not_met_by_the_next_turn() {
+    let goal = |text: &str| {
+        json!({"type": "assistant", "parent_tool_use_id": null,
+               "local_command_run": {"command": "goal", "args": "x"},
+               "message": {"model": "<synthetic>", "role": "assistant",
+                           "content": [{"type": "text", "text": text}]}})
+        .to_string()
+    };
+    let result = json!({"type": "result", "subtype": "success", "is_error": false}).to_string();
+    let mut parser = Parser::new();
+    let mut events = Vec::new();
+    for line in [
+        goal("Goal set: tests pass"),
+        goal("Goal cleared: tests pass"),
+        result,
+    ] {
+        events.extend(parser.line(&line));
+    }
+    let cond = "tests pass".to_string();
+    assert_eq!(
+        goals(&events),
+        [
+            ("set".into(), cond.clone(), None),
+            ("cleared".into(), cond, None)
+        ]
+    );
+    // Its usage, or the same text from anything but /goal, is no goal.
+    let usage = goal("No goal set. Usage: `/goal <condition>`");
+    assert!(goals(&parser.line(&usage)).is_empty());
+    let plain = json!({"type": "assistant", "message": {"model": "claude-haiku-5-5",
+        "content": [{"type": "text", "text": "Goal set: nothing"}]}});
+    assert!(goals(&parser.line(&plain.to_string())).is_empty());
+}
+
+#[test]
+fn the_goal_of_a_resumed_chat_is_read_from_its_feedback_and_then_met() {
+    let mut parser = Parser::new();
+    let feedback = json!({"type": "user", "goal_not_met": true, "parent_tool_use_id": null,
+        "message": {"role": "user", "content": [{"type": "text",
+            "text": "Stop hook feedback:\n[tests pass]: two fail"}]}});
+    assert_eq!(
+        goals(&parser.line(&feedback.to_string())),
+        [("unmet".into(), "tests pass".into(), Some("two fail".into()))]
+    );
+    let ok = json!({"type": "result", "subtype": "success", "is_error": false});
+    assert_eq!(
+        goals(&parser.line(&ok.to_string())),
+        [("met".into(), "tests pass".into(), None)]
+    );
+    // Feedback in another shape is no goal.
+    let odd = json!({"type": "user", "goal_not_met": true,
+        "message": {"role": "user", "content": "Stop hook feedback:\nno goal here"}});
+    assert!(parser.line(&odd.to_string()).is_empty());
+}
+
+#[test]
+fn a_failed_turn_leaves_the_goal_on() {
+    let mut parser = Parser::new();
+    let set = json!({"type": "assistant", "local_command_run": {"command": "goal"},
+        "message": {"model": "<synthetic>", "content": [{"type": "text", "text": "Goal set: g"}]}});
+    parser.line(&set.to_string());
+    let failed = json!({"type": "result", "subtype": "error_during_execution", "is_error": true});
+    assert!(goals(&parser.line(&failed.to_string())).is_empty());
+    let ok = json!({"type": "result", "subtype": "success", "is_error": false});
+    assert_eq!(
+        goals(&parser.line(&ok.to_string())),
+        [("met".into(), "g".into(), None)]
+    );
 }
