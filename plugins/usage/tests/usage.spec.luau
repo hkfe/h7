@@ -46,6 +46,42 @@ describe("report", function()
 		expect(table.concat(Report.oldest(times, 2, nil), ",")):toBe("resumed,a")
 		expect(#Report.oldest(times, 50, "resumed")):toBe(3)
 	end)
+
+	-- A store that holds at most room keys.
+	local function store(room: number)
+		local data: { [string]: any } = {}
+		local s: any = { room = room }
+		function s.Set(_self: any, key: string, value: any): (boolean, H7Error?)
+			local count = 0
+			for k in data do
+				count += if k == key then 0 else 1
+			end
+			if count >= s.room then
+				return false, { code = "h7/store_quota", message = "the plugin's store would exceed its quota" }
+			end
+			data[key] = value
+			return true, nil
+		end
+		return s, data
+	end
+
+	it("makes room once when the store is full", function()
+		local s, data = store(1)
+		expect(Report.setOrMakeRoom(s, "a", 1, function() end)):toBe(true)
+		local made = 0
+		expect(Report.setOrMakeRoom(s, "b", 2, function()
+			made += 1
+			data.a = nil
+		end)):toBe(true)
+		expect(made):toBe(1)
+		expect(data.b):toBe(2)
+		-- No room made: false, and the store keeps what it had.
+		expect(Report.setOrMakeRoom(s, "c", 3, function()
+			made += 1
+		end)):toBe(false)
+		expect(made):toBe(2)
+		expect(data.c):toBeNil()
+	end)
 end)
 
 describe("the plugin", function()

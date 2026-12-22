@@ -45,7 +45,7 @@ end
 local MAX = 6000
 local MAX_TEXT = 1500
 -- Each line of the stored first exchange: small, as every chat keeps one.
-local MAX_FIRST = 300
+local MAX_FIRST = 200
 
 -- Whether byte at of text is inside a UTF-8 character, not its start.
 local function inside(text: string, at: number): boolean
@@ -74,13 +74,14 @@ local function tail(text: string, most: number): string
 	return string.sub(text, start)
 end
 
--- The user and assistant lines of entries; tool entries are left out.
+-- The user and assistant lines of entries; tool entries and blank ones are
+-- left out.
 local function lines(entries: { Entry }, most: number): { string }
 	local out = {}
 	for _, entry in entries do
-		if entry.Type == "user" then
+		if entry.Type == "user" and string.find(entry.Text, "%S") then
 			table.insert(out, "User: " .. head(entry.Text, most))
-		elseif entry.Type == "text" then
+		elseif entry.Type == "text" and string.find(entry.Text, "%S") then
 			table.insert(out, "Assistant: " .. head(entry.Text, most))
 		end
 	end

@@ -12,22 +12,37 @@ local Storage = h7:GetService("Storage")
 local Tasks = h7:GetService("Tasks")
 local Log = h7:GetService("Log")
 local Title = require("./title")
+local Keep = require("./keep")
 
 local model = Settings:String("model")
 local everyPrompts = Settings:Number("every_prompts")
 local everyMinutes = Settings:Number("every_minutes")
 
-local titles: Record<Title.State> = Storage:GetRecord("titles")
+local titles = Keep.new(Storage:GetRecord("titles"), function(err: H7Error)
+	Log:Problem("store_full", { why = err.message })
+end)
 
 -- Chats with a model call out, by session id: one at a time each.
 local asking: { [string]: boolean } = {}
 
 local function stateOf(session: Session): Title.State
-	return titles:Get(session) or Title.fresh()
+	return titles.get(session) or Title.fresh()
 end
 
 local function save(session: Session, state: Title.State)
-	titles:Set(session, state)
+	titles.set(session, state)
+end
+
+-- The chat as checked now, also when no title came of it: the next check
+-- waits for a new prompt, so an idle chat costs nothing.
+local function checked(session: Session, first: string): Title.State
+	local latest = stateOf(session)
+	latest.by_prompt = latest.prompts
+	latest.at_ms = Tasks:Now()
+	if (latest.first or "") == "" then
+		latest.first = first
+	end
+	return latest
 end
 
 -- Whether you named the chat (now or before autotitle saw it).
@@ -54,13 +69,28 @@ local function retitle(session: Session)
 	end
 	asking[session.Id] = true
 	Tasks:Spawn(function()
+		local first = state.first or ""
+		-- No read, or no text to title from: a title from nothing could
+		-- replace a good one.
+		local function skip(why: string)
+			asking[session.Id] = nil
+			Log:Problem("no_excerpt", { why = why })
+			save(session, checked(session, first))
+		end
 		-- The newest entries, and the chat's first exchange: read once in
 		-- full (the default limit), then kept in the store, as a long chat's
 		-- newest entries no longer hold it.
-		local first = state.first or ""
-		local entries = Chat:Transcript(session, if first == "" then nil else 60):Await() or {}
+		local entries, readErr = Chat:Transcript(session, if first == "" then nil else 60):Await()
+		if entries == nil then
+			skip(if readErr then readErr.message else "no answer")
+			return
+		end
 		if first == "" then
 			first = Title.first(entries)
+		end
+		if first == "" then
+			skip("it has no text yet")
+			return
 		end
 		local answer, err = Model:Complete({
 			Model = model:Get(),
@@ -71,18 +101,14 @@ local function retitle(session: Session)
 		local title = if answer then Title.clean(answer.Text) else nil
 		if not title then
 			Log:Problem("no_answer", { why = if err then err.message else "empty answer" })
+			save(session, checked(session, first))
 			return
 		end
 		-- You may have renamed it while the model wrote.
 		if namedByYou(session) then
 			return
 		end
-		local latest = stateOf(session)
-		latest.by_prompt = latest.prompts
-		latest.at_ms = Tasks:Now()
-		if (latest.first or "") == "" then
-			latest.first = first
-		end
+		local latest = checked(session, first)
 		if title ~= latest.title then
 			latest.title = Chat:Rename(session, title) or title
 		end
@@ -94,11 +120,9 @@ Sessions.UserSent:Connect(function(session: Session, message: UserMessage)
 	if message.From ~= "user" then
 		return
 	end
-	titles:Update(session, function(old: Title.State?): Title.State?
-		local state = old or Title.fresh()
-		state.prompts += 1
-		return state
-	end)
+	local state = stateOf(session)
+	state.prompts += 1
+	save(session, state)
 end)
 
 -- The first title, and the every-N-prompts check, after a turn.

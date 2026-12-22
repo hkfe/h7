@@ -1,5 +1,6 @@
 --!strict
--- The pure parts: rows summed by day, model or plugin, and how numbers read.
+-- The pure parts: rows summed by day, model or plugin, and how numbers read;
+-- and a store write that makes room when the store is full.
 
 local Prices = require("./prices")
 
@@ -146,6 +147,17 @@ function M.oldest(times: { [string]: number }, count: number, keep: string?): { 
 		return a < b
 	end)
 	return table.move(keys, 1, math.min(count, #keys), 1, {})
+end
+
+--- store:Set(key, value). A full store (h7/store_quota) gets makeRoom() and
+--- one more try. false if the value still did not fit.
+function M.setOrMakeRoom<T>(store: Store<T>, key: string, value: T, makeRoom: () -> ()): boolean
+	local ok, err = store:Set(key, value)
+	if not ok and err and err.code == "h7/store_quota" then
+		makeRoom()
+		ok = store:Set(key, value)
+	end
+	return ok
 end
 
 return M

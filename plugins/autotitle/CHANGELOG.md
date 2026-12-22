@@ -7,6 +7,9 @@
 - `every_prompts` replaces `every`, and counts your prompts, not turns. The old key still works.
 - Titles survive a restart (a thread record store), so a reopened chat is not titled again until it is due.
 - A long chat keeps its first exchange in the title prompt: it is kept in the store, as the newest entries no longer hold it.
+- A failed title is asked again only after your next message, not every minute.
+- No model call when there is nothing to title from (the chat could not be read, or has no text yet), so a good title is never replaced by one from nothing.
+- A full store no longer stops titling: titles are kept until H7 restarts, and a warning says so. The quota is 1MB.
 
 ## 0.4.0
 

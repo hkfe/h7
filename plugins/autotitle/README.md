@@ -15,7 +15,7 @@ every_prompts = 6
 every_minutes = 30
 ```
 
-A chat you named with `/rename` keeps its name: autotitle stops naming it, also when you rename it while a title is being written. Titles survive a restart, so a reopened chat is not titled again until it is due.
+A chat you named with `/rename` keeps its name: autotitle stops naming it, also when you rename it while a title is being written. Titles survive a restart, so a reopened chat is not titled again until it is due. If a title fails, autotitle asks again after your next message. If its store is full, chats are still titled, but those titles are kept only until H7 restarts, and a warning says so.
 
 Each title is one short model call. `/usage` shows them under autotitle on its Plugins tab.
 

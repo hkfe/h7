@@ -1,5 +1,6 @@
 --!strict
 local Title = require("../src/title")
+local Keep = require("../src/keep")
 
 local RULES = { EveryPrompts = 6, EveryMinutes = 30 }
 
@@ -81,6 +82,52 @@ describe("clean", function()
 			{ Type = "text", Id = "t1", Text = "Looking at the handler." },
 		}
 		expect(Title.excerpt(whole, first)):toBe(first)
+	end)
+
+	it("leaves blank lines out", function()
+		local blank: { Entry } = { { Type = "user", Id = "u1", Text = " \n" } }
+		expect(Title.first(blank)):toBe("")
+		table.insert(blank, { Type = "text", Id = "t1", Text = "Looking." })
+		expect(Title.first(blank)):toBe("Assistant: Looking.")
+	end)
+end)
+
+describe("keep", function()
+	-- A record store that refuses writes while full is true.
+	local function record()
+		local data: { [string]: Title.State } = {}
+		local r: any = { full = false }
+		function r.Get(_self: any, session: Session): Title.State?
+			return data[session.Id]
+		end
+		function r.Set(_self: any, session: Session, value: Title.State): (boolean, H7Error?)
+			if r.full then
+				return false, { code = "h7/store_quota", message = "the plugin's store would exceed its quota" }
+			end
+			data[session.Id] = value
+			return true, nil
+		end
+		return r, data
+	end
+
+	it("holds what a full store refuses for this run, and says so once", function()
+		local r, data = record()
+		local told: { string } = {}
+		local keep = Keep.new(r :: any, function(err: H7Error)
+			table.insert(told, err.code)
+		end)
+		local s = { Id = "s1" } :: any
+		r.full = true
+		local state = Title.fresh()
+		state.prompts = 1
+		keep.set(s, state)
+		keep.set(s, state)
+		expect(data.s1):toBeNil()
+		expect(keep.get(s)):toBe(state)
+		expect(table.concat(told, ",")):toBe("h7/store_quota")
+		r.full = false
+		keep.set(s, state)
+		expect(data.s1):toBe(state)
 	end)
 end)
 
@@ -194,6 +241,34 @@ describe("the plugin", function()
 		expect(h:NameOf(s)):toBeNil()
 		expect(h.Problems[1]):toMatch("^autotitle/no_answer")
 		prompt("still broken")
+		expect(h:NameOf(s)):toBe("Fix the login button")
+	end)
+
+	it("asks again after a failed title only once you sent something new", function()
+		h:SetSetting("every_prompts", 0)
+		h:SetSetting("every_minutes", 30)
+		replies = { "Fix the login button", "!rate limited", "Login button and session cookies" }
+		prompt("the login button does nothing")
+		send("now the cookie")
+		h.Clock:Advance(30 * 60000)
+		expect(#h.Model.Calls):toBe(2)
+		expect(h.Problems[1]):toMatch("^autotitle/no_answer")
+		-- An idle chat costs nothing, also after a failure.
+		h.Clock:Advance(120 * 60000)
+		expect(#h.Model.Calls):toBe(2)
+		send("and the session")
+		h.Clock:Advance(30 * 60000)
+		expect(#h.Model.Calls):toBe(3)
+		expect(h:NameOf(s)):toBe("Login button and session cookies")
+	end)
+
+	it("does not ask the model when the chat has no text yet", function()
+		prompt(" ")
+		expect(#h.Model.Calls):toBe(0)
+		expect(h.Problems[1]):toMatch("^autotitle/no_excerpt")
+		expect(h:NameOf(s)):toBeNil()
+		prompt("the login button does nothing")
+		expect(#h.Model.Calls):toBe(1)
 		expect(h:NameOf(s)):toBe("Fix the login button")
 	end)
 

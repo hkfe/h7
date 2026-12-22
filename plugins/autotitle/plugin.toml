@@ -47,7 +47,7 @@ title = "Re-title every N minutes"
 help = "Check the title again after this long, if you sent something since. 0: never by time."
 
 [storage]
-quota = "256KB"
+quota = "1MB"
 
 [storage.stores.titles]
 scope = "thread"
@@ -58,4 +58,14 @@ schema = { title = "string", by_prompt = "number", at_ms = "number", prompts = "
 [errors.no_answer]
 level = "info"
 message = "The model gave no title: {why}"
-help = "autotitle tries again at the next check."
+help = "autotitle tries again after your next message."
+
+[errors.no_excerpt]
+level = "info"
+message = "autotitle could not read the chat to title it: {why}"
+help = "autotitle tries again after your next message."
+
+[errors.store_full]
+level = "warn"
+message = "autotitle's store is full, so titles are kept only until H7 restarts: {why}"
+help = "New chats are still titled. Each chat keeps a small record, so the store fills after many chats."

@@ -7,6 +7,7 @@
 - Plugins: model calls per plugin, with tokens and costs.
 - Limits: the 5-hour and weekly windows with their resets.
 - Thread costs live in a thread store, so they follow a renamed or resumed chat.
+- A full store makes room for a new thread's name, else drops its totals, so none are kept that the Thread tab and the cleanup never reach.
 
 ## 0.2.0
 

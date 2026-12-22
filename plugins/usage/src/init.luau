@@ -133,7 +133,16 @@ local function record(session: Session, result: TurnResult)
 		return
 	end
 	local fresh = chats:Get(chat) == nil
-	chats:Set(chat, { name = nameOf(session), last_ms = at })
+	local entry: Entry = { name = nameOf(session), last_ms = at }
+	if not Report.setOrMakeRoom(chats, chat, entry, function()
+		dropOldest(50, chat)
+	end) then
+		-- Totals with no "chats" entry are never shown or cleaned up.
+		if fresh then
+			turns:Remove(session)
+		end
+		return
+	end
 	if fresh then
 		local count = #chats:Keys()
 		if count > MAX_CHATS then
