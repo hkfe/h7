@@ -88,7 +88,6 @@ pub struct Request {
 /// What a call that got no answer used, as the backend tells it.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Spent {
-    pub model: Option<String>,
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub cost_usd: Option<f64>,
@@ -146,7 +145,6 @@ impl Completer for ClaudeCompleter {
             Err(AskError::Billed(why, usage)) => Err(Failure::Billed(
                 why,
                 Spent {
-                    model: usage.model,
                     input_tokens: usage.input_tokens,
                     output_tokens: usage.output_tokens,
                     cost_usd: usage.cost_usd,
@@ -250,8 +248,12 @@ impl ModelHost {
         if spec.backend.as_deref().is_some_and(|b| b.trim().is_empty()) {
             return Err(bad_argument("Backend is a backend id, not empty"));
         }
+        // No Backend given: the thread's, if it can answer, else Claude Code.
         let backend = (spec.backend.clone())
-            .or_else(|| session.and_then(|s| self.backends.backend_of(s)))
+            .or_else(|| {
+                (session.and_then(|s| self.backends.backend_of(s)))
+                    .filter(|b| (self.completers)(b).is_some())
+            })
             .unwrap_or_else(|| h7_core::backends::DEFAULT.to_string());
         let Some(info) = self.backends.get(&backend) else {
             return Err(bad_argument(format!("no backend {backend:?}")));
@@ -286,7 +288,6 @@ impl ModelHost {
         let result = completer.complete(&request);
         let spent = match &result {
             Ok(answer) => Some(Spent {
-                model: Some(answer.model.clone()),
                 input_tokens: answer.input_tokens,
                 output_tokens: answer.output_tokens,
                 cost_usd: answer.cost_usd,
@@ -308,15 +309,15 @@ impl ModelHost {
         })
     }
 
-    /// Records one call of `caller` in the ledger, under the model that
-    /// answered, else the one `asked`.
+    /// Records one call of `caller` in the ledger, under the model it
+    /// `asked` for: an answer and a failure of one call share a row.
     fn record(&self, caller: &Caller, backend: String, asked: &str, spent: Spent) {
         let row = Row {
             day: ledger::day(now_secs()),
             plugin: caller.plugin.clone(),
             origin: ledger::origin_name(&caller.origin),
             backend,
-            model: spent.model.unwrap_or_else(|| asked.to_string()),
+            model: asked.to_string(),
             calls: 1,
             input_tokens: spent.input_tokens,
             output_tokens: spent.output_tokens,
