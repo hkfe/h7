@@ -1,0 +1,184 @@
+//! Where a repository keeps its files, read from the disk without running
+//! git: what Workspace's `Describe` needs (cheap, no process) and what the
+//! watcher looks at between runs of `git status`.
+
+use std::fs;
+use std::path::{Component, Path, PathBuf, Prefix};
+use std::time::SystemTime;
+
+/// The repository a folder is in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Layout {
+    /// The worktree's own root: the folder holding `.git`.
+    pub root: PathBuf,
+    /// Its git folder: `.git`, or for a linked worktree the folder its
+    /// `.git` file names (`<main>/.git/worktrees/<name>`).
+    pub git_dir: PathBuf,
+    /// The folder shared by every worktree (refs, packed-refs, config).
+    pub common_dir: PathBuf,
+    /// The main worktree's root; `root` itself unless this is a linked
+    /// worktree.
+    pub main_root: PathBuf,
+}
+
+/// A repository operation in progress, as `GitStatus.Operation` names it.
+pub fn operation(git_dir: &Path) -> Option<&'static str> {
+    if git_dir.join("rebase-merge").is_dir() || git_dir.join("rebase-apply").is_dir() {
+        Some("rebase")
+    } else if git_dir.join("MERGE_HEAD").is_file() {
+        Some("merge")
+    } else if git_dir.join("CHERRY_PICK_HEAD").is_file() {
+        Some("cherry-pick")
+    } else if git_dir.join("BISECT_LOG").is_file() {
+        Some("bisect")
+    } else {
+        None
+    }
+}
+
+impl Layout {
+    /// The repository containing `dir` (or `dir` itself), if any. A folder
+    /// on a network share is never looked at (see [`local`]).
+    pub fn find(dir: &Path) -> Option<Layout> {
+        if !local(dir) {
+            return None;
+        }
+        let dir = plain(dir);
+        for folder in dir.ancestors().filter(|d| !d.as_os_str().is_empty()) {
+            let dot_git = folder.join(".git");
+            let git_dir = if dot_git.is_dir() {
+                dot_git
+            } else if dot_git.is_file() {
+                match linked(folder, &dot_git) {
+                    Some(git_dir) => git_dir,
+                    None => continue,
+                }
+            } else {
+                continue;
+            };
+            if !git_dir.join("HEAD").is_file() {
+                continue;
+            }
+            let common_dir = common(&git_dir);
+            let main_root = match common_dir.file_name() {
+                // A linked worktree's common folder is the main one's .git;
+                // a submodule's (`.git/modules/x`) is its own.
+                Some(name) if name == ".git" && common_dir != git_dir => {
+                    common_dir.parent().map(Path::to_path_buf)
+                }
+                _ => None,
+            };
+            let root = folder.to_path_buf();
+            return Some(Layout {
+                main_root: main_root.unwrap_or_else(|| root.clone()),
+                root,
+                git_dir,
+                common_dir,
+            });
+        }
+        None
+    }
+
+    /// What changes when git changes the repository: `HEAD`, the index,
+    /// the refs it points at and an operation starting or ending. Cheap
+    /// (a few `stat`s and one small read), so it can be taken often.
+    /// Edits to tracked files do not show here; the turn-end refresh and
+    /// the poll cover those.
+    pub fn fingerprint(&self) -> Fingerprint {
+        let head = fs::read(self.git_dir.join("HEAD")).unwrap_or_default();
+        let mut files: Vec<PathBuf> = vec![
+            self.git_dir.join("index"),
+            self.git_dir.join("logs").join("HEAD"),
+            self.common_dir.join("packed-refs"),
+            self.common_dir.join("FETCH_HEAD"),
+            self.git_dir.join("MERGE_HEAD"),
+            self.git_dir.join("CHERRY_PICK_HEAD"),
+            self.git_dir.join("BISECT_LOG"),
+            self.git_dir.join("rebase-merge"),
+            self.git_dir.join("rebase-apply"),
+        ];
+        let text = String::from_utf8_lossy(&head);
+        if let Some(branch) = text.trim().strip_prefix("ref: ") {
+            files.push(self.common_dir.join(branch));
+        }
+        let stats = files.iter().map(|f| stat(f)).collect();
+        Fingerprint { head, stats }
+    }
+}
+
+/// See [`Layout::fingerprint`]. Two equal fingerprints mean git has not
+/// visibly touched the repository in between.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Fingerprint {
+    head: Vec<u8>,
+    stats: Vec<Option<(u64, Option<SystemTime>)>>,
+}
+
+fn stat(path: &Path) -> Option<(u64, Option<SystemTime>)> {
+    let meta = fs::metadata(path).ok()?;
+    Some((meta.len(), meta.modified().ok()))
+}
+
+/// The git folder a linked worktree's (or submodule's) `.git` file names:
+/// `gitdir: <path>`, relative to the folder holding it.
+fn linked(folder: &Path, dot_git: &Path) -> Option<PathBuf> {
+    let text = fs::read_to_string(dot_git).ok()?;
+    let named = text.lines().next()?.strip_prefix("gitdir:")?.trim();
+    let named = PathBuf::from(named);
+    let path = if named.is_absolute() {
+        named
+    } else {
+        folder.join(named)
+    };
+    (local(&path) && path.is_dir()).then(|| plain(&path))
+}
+
+/// The folder shared by every worktree: `commondir` in `git_dir` names it.
+fn common(git_dir: &Path) -> PathBuf {
+    let named = fs::read_to_string(git_dir.join("commondir")).ok();
+    let Some(named) = named
+        .map(|n| n.trim().to_string())
+        .filter(|n| !n.is_empty())
+    else {
+        return git_dir.to_path_buf();
+    };
+    let named = PathBuf::from(named);
+    let path = if named.is_absolute() {
+        named
+    } else {
+        git_dir.join(named)
+    };
+    if local(&path) && path.is_dir() {
+        plain(&path)
+    } else {
+        git_dir.to_path_buf()
+    }
+}
+
+/// `path` resolved (no `.`, `..` or links) when it exists, without
+/// Windows' `\\?\` prefix; else as given.
+pub fn plain(path: &Path) -> PathBuf {
+    let Ok(resolved) = fs::canonicalize(path) else {
+        return path.to_path_buf();
+    };
+    let text = resolved.to_string_lossy();
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) if !rest.starts_with("UNC\\") => PathBuf::from(rest),
+        _ => resolved,
+    }
+}
+
+/// Whether H7 may look at `path` on its own: on Windows not a network
+/// share (`\\host\share`, where opening a file connects to that computer
+/// with the user's credentials and can hang), a `\\?\` or `\\.\` device
+/// path, or a drive-relative `C:x`. The same rule as `h7.fs.read`.
+pub fn local(path: &Path) -> bool {
+    let mut parts = path.components();
+    match parts.next() {
+        Some(Component::Prefix(prefix)) => {
+            matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+                && matches!(parts.next(), Some(Component::RootDir))
+        }
+        _ => true,
+    }
+}

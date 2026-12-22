@@ -1,0 +1,408 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::fs;
+use std::process::Command;
+use std::time::Instant;
+
+use super::layout::plain;
+use super::status::{parse_status, parse_worktrees, scrub_remote};
+use super::testing::{commit, repo, sh};
+use super::watch::Schedule;
+use super::*;
+
+// What git prints, read without git.
+
+#[test]
+fn porcelain_v2_counts_each_kind_of_change() {
+    let out = [
+        "# branch.oid 1111111111111111111111111111111111111111",
+        "# branch.head main",
+        "# branch.upstream origin/main",
+        "# branch.ab +2 -1",
+        "1 M. N... 100644 100644 100644 a b staged.txt",
+        "1 .M N... 100644 100644 100644 a b edited.txt",
+        "1 MM N... 100644 100644 100644 a b both.txt",
+        "2 R. N... 100644 100644 100644 a b R100 new name.txt",
+        "old name.txt",
+        "u UU N... 100644 100644 100644 100644 a b c conflict.txt",
+        "? new.txt",
+        "? 1 M. looks like an entry.txt",
+        "! ignored.txt",
+        "",
+    ]
+    .join("\0");
+    let status = parse_status(&out);
+    assert_eq!(status.branch.as_deref(), Some("main"));
+    assert_eq!(status.head, "1".repeat(40));
+    assert!(!status.detached);
+    assert_eq!(status.upstream.as_deref(), Some("origin/main"));
+    assert_eq!((status.ahead, status.behind), (2, 1));
+    // staged.txt, both.txt and the rename; edited.txt and both.txt.
+    assert_eq!((status.staged, status.unstaged), (3, 2));
+    assert_eq!((status.untracked, status.conflicted), (2, 1));
+    assert!(status.dirty);
+}
+
+#[test]
+fn porcelain_v2_detached_and_before_the_first_commit() {
+    let detached = "# branch.oid abc\0# branch.head (detached)\0";
+    let status = parse_status(detached);
+    assert!(status.detached);
+    assert_eq!(status.branch, None);
+    assert_eq!(status.head, "abc");
+    assert!(!status.dirty);
+
+    let initial = "# branch.oid (initial)\0# branch.head main\0";
+    let status = parse_status(initial);
+    assert_eq!(status.head, "");
+    assert_eq!(status.branch.as_deref(), Some("main"));
+    assert_eq!(status.upstream, None);
+}
+
+#[test]
+fn worktree_list_main_first_with_flags() {
+    let out = [
+        "worktree /src/repo",
+        "HEAD aaa",
+        "branch refs/heads/main",
+        "",
+        "worktree /src/repo.worktrees/feat-x",
+        "HEAD bbb",
+        "branch refs/heads/feat/x",
+        "locked",
+        "",
+        "worktree /src/gone",
+        "HEAD ccc",
+        "detached",
+        "prunable gitdir file points to non-existent location",
+        "",
+        "",
+    ]
+    .join("\0");
+    let list = parse_worktrees(&out);
+    assert_eq!(list.len(), 3);
+    assert!(list[0].main && !list[1].main && !list[2].main);
+    assert_eq!(list[0].path, status::native("/src/repo"));
+    assert_eq!(list[1].branch.as_deref(), Some("feat/x"));
+    assert!(list[1].locked && !list[1].prunable);
+    assert_eq!(list[2].branch, None);
+    assert_eq!(list[2].head, "ccc");
+    assert!(list[2].prunable);
+
+    let bare = "worktree /srv/repo.git\0bare\0\0worktree /src/w\0HEAD d\0branch refs/heads/w\0\0";
+    let list = parse_worktrees(bare);
+    assert_eq!(list.len(), 1);
+    assert!(!list[0].main, "a bare main repository is not listed");
+}
+
+#[test]
+fn remotes_lose_users_and_passwords() {
+    let cases = [
+        (
+            "https://github.com/hkfe/h7.git",
+            "https://github.com/hkfe/h7.git",
+        ),
+        (
+            "https://user:ghp_secret@github.com/a/b",
+            "https://github.com/a/b",
+        ),
+        ("https://token@github.com/a/b", "https://github.com/a/b"),
+        ("ssh://git@host:22/a/b.git", "ssh://host:22/a/b.git"),
+        ("git@github.com:a/b.git", "github.com:a/b.git"),
+        ("/srv/git/repo.git", "/srv/git/repo.git"),
+        (r"C:\repos\x", r"C:\repos\x"),
+        ("https://host/path@v2", "https://host/path@v2"),
+    ];
+    for (url, want) in cases {
+        assert_eq!(scrub_remote(url), want, "{url}");
+    }
+}
+
+// The watcher's schedule, with a made-up clock.
+
+#[test]
+fn a_change_is_debounced_and_the_poll_is_the_fallback() {
+    let poll = Duration::from_secs(30);
+    let debounce = Duration::from_millis(300);
+    let t0 = Instant::now();
+    let mut s = Schedule::default();
+    assert!(s.due(t0, poll), "never ran: due at once");
+    s.ran(t0);
+    assert!(!s.due(t0 + Duration::from_secs(1), poll));
+
+    // A change at 1 s, another at 1.2 s: one run, 300 ms after the first.
+    s.want(t0 + Duration::from_secs(1) + debounce);
+    s.want(t0 + Duration::from_millis(1200) + debounce);
+    assert!(!s.due(t0 + Duration::from_millis(1299), poll));
+    assert!(s.due(t0 + Duration::from_millis(1300), poll));
+    s.ran(t0 + Duration::from_millis(1300));
+    assert!(!s.due(t0 + Duration::from_millis(1600), poll));
+
+    // Nothing asked: the poll, 30 s after the last run.
+    assert!(!s.due(t0 + Duration::from_millis(31_299), poll));
+    assert!(s.due(t0 + Duration::from_millis(31_300), poll));
+}
+
+// Against temporary repositories, with the real git.
+
+fn git() -> Git {
+    let git = Git::from_env();
+    assert!(git.available(), "these tests need git on PATH");
+    git
+}
+
+/// Waits up to 10 s for `value` to pass `ok`.
+fn wait_for(
+    value: &live::Receiver<Option<GitStatus>>,
+    what: &str,
+    ok: impl Fn(&GitStatus) -> bool,
+) -> GitStatus {
+    let until = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(status) = value.borrow().clone().filter(|s| ok(s)) {
+            return status;
+        }
+        assert!(Instant::now() < until, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn status_of_a_clean_then_changed_repository() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = repo(temp.path(), "r");
+    let git = git();
+
+    let clean = git.status(&dir.join(".")).unwrap().unwrap();
+    assert_eq!(clean.root, dir);
+    assert_eq!(clean.branch.as_deref(), Some("main"));
+    assert_eq!(clean.head, sh(&dir, &["rev-parse", "HEAD"]));
+    assert!(!clean.dirty && !clean.detached);
+    assert_eq!((clean.operation, clean.main_root.clone()), (None, None));
+    assert_eq!(clean.remote, None);
+
+    fs::create_dir(dir.join("sub")).unwrap();
+    fs::write(dir.join("a.txt"), "changed\n").unwrap();
+    fs::write(dir.join("b.txt"), "b\n").unwrap();
+    sh(&dir, &["add", "b.txt"]);
+    fs::write(dir.join("sub").join("new.txt"), "new\n").unwrap();
+    sh(
+        &dir,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://me:hunter2@example.com/r.git",
+        ],
+    );
+
+    // From a folder below the root.
+    let changed = git.status(&dir.join("sub")).unwrap().unwrap();
+    assert_eq!(changed.root, dir);
+    assert_eq!(
+        (changed.staged, changed.unstaged, changed.untracked),
+        (1, 1, 1)
+    );
+    assert!(changed.dirty);
+    assert_eq!(changed.remote.as_deref(), Some("https://example.com/r.git"));
+}
+
+#[test]
+fn ahead_and_behind_follow_the_upstream() {
+    let temp = tempfile::tempdir().unwrap();
+    let origin = repo(temp.path(), "origin");
+    let clone = temp.path().join("clone");
+    sh(
+        temp.path(),
+        &[
+            "clone",
+            "-q",
+            origin.to_str().unwrap(),
+            clone.to_str().unwrap(),
+        ],
+    );
+    commit(&origin, "o.txt", "o\n");
+    commit(&clone, "c1.txt", "1\n");
+    commit(&clone, "c2.txt", "2\n");
+    sh(&clone, &["fetch", "-q"]);
+
+    let status = git().status(&clone).unwrap().unwrap();
+    assert_eq!(status.upstream.as_deref(), Some("origin/main"));
+    assert_eq!((status.ahead, status.behind), (2, 1));
+    assert!(!status.dirty);
+}
+
+#[test]
+fn detached_head_and_a_merge_in_progress() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = repo(temp.path(), "r");
+    let git = git();
+
+    let head = sh(&dir, &["rev-parse", "HEAD"]);
+    sh(&dir, &["checkout", "-q", "--detach"]);
+    let status = git.status(&dir).unwrap().unwrap();
+    assert!(status.detached);
+    assert_eq!((status.branch, status.head), (None, head));
+
+    sh(&dir, &["checkout", "-q", "main"]);
+    sh(&dir, &["checkout", "-q", "-b", "side"]);
+    commit(&dir, "a.txt", "side\n");
+    sh(&dir, &["checkout", "-q", "main"]);
+    commit(&dir, "a.txt", "main\n");
+    let merge = Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        .args(["merge", "-q", "side"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(!merge.status.success(), "the merge conflicts");
+
+    let status = git.status(&dir).unwrap().unwrap();
+    assert_eq!(status.operation, Some("merge"));
+    assert_eq!(status.conflicted, 1);
+    assert!(status.dirty);
+}
+
+#[test]
+fn a_linked_worktree_knows_its_main_repository() {
+    let temp = tempfile::tempdir().unwrap();
+    let main = repo(temp.path(), "main");
+    let linked = temp.path().join("linked");
+    sh(
+        &main,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "feat",
+            linked.to_str().unwrap(),
+        ],
+    );
+    let linked = plain(&linked);
+    let git = git();
+
+    let layout = Layout::find(&linked).unwrap();
+    assert_eq!(layout.root, linked);
+    assert_eq!(layout.main_root, main);
+    assert_eq!(layout.common_dir, plain(&main.join(".git")));
+    assert_eq!(Layout::find(&main).unwrap().main_root, main);
+
+    let status = git.status(&linked).unwrap().unwrap();
+    assert_eq!(status.branch.as_deref(), Some("feat"));
+    assert_eq!(status.main_root, Some(main.clone()));
+
+    let list = git.worktrees(&linked).unwrap();
+    assert_eq!(list.len(), 2);
+    assert!(list[0].main);
+    assert_eq!(
+        h7_core::folder_key(&list[0].path),
+        h7_core::folder_key(&main)
+    );
+    assert_eq!(
+        h7_core::folder_key(&list[1].path),
+        h7_core::folder_key(&linked)
+    );
+    assert_eq!(list[1].branch.as_deref(), Some("feat"));
+}
+
+#[test]
+fn outside_a_repository_or_without_git_there_is_no_status() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = repo(temp.path(), "r");
+    let outside = temp.path().join("plain");
+    fs::create_dir(&outside).unwrap();
+
+    let git = git();
+    assert_eq!(git.status(&outside).unwrap(), None);
+    assert_eq!(*git.watch(&outside).borrow(), None);
+    assert_eq!(git.watched(), 0);
+    assert_eq!(git.health(), None);
+
+    let missing = Git::new(None);
+    assert_eq!(missing.status(&dir).unwrap(), None);
+    assert_eq!(*missing.watch(&dir).borrow(), None);
+    assert!(missing.health().unwrap().contains("git was not found"));
+}
+
+fn fast() -> Timing {
+    Timing {
+        tick: Duration::from_millis(20),
+        debounce: Duration::from_millis(50),
+        // Long: only changes and turns may wake the watcher here.
+        poll: Duration::from_secs(3600),
+    }
+}
+
+#[test]
+fn the_watcher_follows_git_changes_and_turn_ends() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = repo(temp.path(), "r");
+    let git = git().with_timing(fast());
+
+    let value = git.watch(&dir);
+    let first = wait_for(&value, "the first value", |_| true);
+    assert_eq!(first.branch.as_deref(), Some("main"));
+
+    // Two plugins watching one repository share one watcher.
+    let again = git.watch(&dir.join("."));
+    assert_eq!(git.watched(), 1);
+
+    // A branch switch (HEAD) and a commit (refs, index) are seen alone.
+    sh(&dir, &["checkout", "-q", "-b", "feat"]);
+    wait_for(&value, "the new branch", |s| {
+        s.branch.as_deref() == Some("feat")
+    });
+    commit(&dir, "b.txt", "b\n");
+    let head = sh(&dir, &["rev-parse", "HEAD"]);
+    wait_for(&again, "the new commit", |s| s.head == head);
+    // Runs the commit's later writes asked for end before the edit.
+    std::thread::sleep(Duration::from_millis(300));
+
+    // An edit to a file is not: the turn ending shows it.
+    fs::write(dir.join("a.txt"), "edited\n").unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!value.borrow().as_ref().unwrap().dirty);
+    git.turn_ended(&dir);
+    wait_for(&value, "the edit after the turn", |s| s.unstaged == 1);
+}
+
+#[test]
+fn a_watcher_stops_when_no_one_holds_its_value() {
+    let temp = tempfile::tempdir().unwrap();
+    let one = repo(temp.path(), "one");
+    let two = repo(temp.path(), "two");
+    let git = git().with_timing(fast());
+
+    let a = git.watch(&one);
+    let b = git.watch(&two);
+    assert_eq!(git.watched(), 2);
+    wait_for(&a, "one", |_| true);
+    drop(a);
+    let until = Instant::now() + Duration::from_secs(10);
+    while git.watched() > 1 {
+        assert!(Instant::now() < until, "the unwatched repository stays");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    drop(b);
+    while git.watched() > 0 || git.lock().ticking {
+        assert!(Instant::now() < until, "the thread does not end");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // Watching again starts it again.
+    let c = git.watch(&one);
+    wait_for(&c, "one again", |s| s.root == one);
+}
+
+#[test]
+fn reading_the_status_leaves_the_index_alone() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = repo(temp.path(), "r");
+    // A stale stat in the index: a plain `git status` would rewrite it.
+    fs::write(dir.join("a.txt"), "a\n").unwrap();
+    let layout = Layout::find(&dir).unwrap();
+    let before = layout.fingerprint();
+    std::thread::sleep(Duration::from_millis(50));
+    git().status(&dir).unwrap().unwrap();
+    assert_eq!(layout.fingerprint(), before);
+}

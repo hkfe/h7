@@ -4,8 +4,9 @@
 //! its scope and parameter checks. So far the capability set of task
 //! M4.3: [`net`], [`exec`], [`fs`] and [`secrets`]; of M4.4:
 //! [`theme`], [`notify`] and [`clipboard`]; the power set's
-//! [`agents`] and [`approvals`] of M4.7; and M4.8's [`model`] and
-//! [`backends`].
+//! [`agents`] and [`approvals`] of M4.7; M4.8's [`model`] and
+//! [`backends`]; and M4.9's [`workspace`] and [`git`] (over the
+//! per-repository watcher in [`crate::git`]).
 //!
 //! Every method takes the calling plugin's [`Caller`] and its declared
 //! parameters, and returns `Err(H7Error)` for a failure. The Luau glue
@@ -25,11 +26,13 @@ pub mod backends;
 pub mod clipboard;
 pub mod exec;
 pub mod fs;
+pub mod git;
 pub mod model;
 pub mod net;
 pub mod notify;
 pub mod secrets;
 pub mod theme;
+pub mod workspace;
 
 use std::path::PathBuf;
 use std::sync::Arc;

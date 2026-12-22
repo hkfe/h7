@@ -1,0 +1,349 @@
+//! Git (apis/git, design spec 5): repository state, computed once per
+//! repository by H7 and shared by every plugin.
+//!
+//! - The primitive is [`crate::git`]: one watcher per repository, `git
+//!   status --porcelain=v2`, debounced, refreshed after each turn.
+//! - Scope `read` gives `Watch`, `Status` and `Worktrees`; `write` (which
+//!   implies `read`) adds `AddWorktree`, `RemoveWorktree`, `DeleteBranch`
+//!   and `Fetch`.
+//! - The folder must be in the repository of one of the user's threads
+//!   (any of its worktrees), or inside a thread's folder: "your threads'
+//!   folders", as the install prompt says. A folder in no repository just
+//!   has no status.
+//! - The methods that return a Future block: the Luau glue runs them off
+//!   the plugin's thread.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use h7_lua::error::H7Error;
+use tokio::sync::watch;
+
+use super::{Caller, SCOPE_DENIED, Threads, UNAVAILABLE, bad_argument, error, need_scope};
+use crate::git::{Git, GitStatus, Layout, SHORT_TIMEOUT, Worktree, layout};
+
+/// The service's key in plugin.toml.
+pub const SERVICE: &str = "git";
+/// `write` implies `read` (apis/git/service.toml).
+const IMPLIES: &[(&str, &str)] = &[("write", "read")];
+
+/// git ran and failed.
+pub const FAILED: &str = "h7/git_failed";
+/// The worktree has changes or untracked files.
+pub const DIRTY: &str = "h7/git_dirty";
+/// The branch has commits no other branch has (`force` deletes it).
+pub const UNMERGED: &str = "h7/git_unmerged";
+
+/// How long a fetch may take.
+const FETCH_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// The Git host.
+#[derive(Clone)]
+pub struct GitHost {
+    git: Git,
+    threads: Threads,
+}
+
+impl GitHost {
+    pub fn new(git: Git, threads: Threads) -> GitHost {
+        GitHost { git, threads }
+    }
+
+    /// The primitive, for the hub (turn ends, health).
+    pub fn git(&self) -> &Git {
+        &self.git
+    }
+
+    /// `folder` once the caller may look at it with `scope`.
+    fn folder(
+        &self,
+        caller: &Caller,
+        scopes: &[&str],
+        scope: &str,
+        method: &str,
+        folder: &str,
+    ) -> Result<PathBuf, H7Error> {
+        need_scope(caller, SERVICE, scopes, scope, IMPLIES, method)?;
+        let path = PathBuf::from(folder);
+        if !path.is_absolute() || !layout::local(&path) {
+            return Err(bad_argument(format!(
+                "{method} takes a full local folder path, not {folder:?}"
+            )));
+        }
+        if !self.reaches(&path) {
+            return Err(error(
+                SCOPE_DENIED,
+                format!(
+                    "{} may not call {method} on {folder}: it is in no repository or folder of your threads",
+                    caller.plugin
+                ),
+            ));
+        }
+        Ok(path)
+    }
+
+    /// Whether `path` is inside a thread's folder or in the repository of
+    /// one (any of its worktrees). A folder in no repository has nothing
+    /// to show, so it is never refused.
+    fn reaches(&self, path: &Path) -> bool {
+        let Some(repo) = Layout::find(path) else {
+            return true;
+        };
+        let main = h7_core::folder_key(&repo.main_root);
+        let key = h7_core::folder_key(path);
+        (self.threads)().iter().any(|thread| {
+            let folder = h7_core::folder_key(&thread.folder);
+            inside(&key, &folder)
+                || Layout::find(&thread.folder)
+                    .is_some_and(|l| h7_core::folder_key(&l.main_root) == main)
+        })
+    }
+
+    /// The repository `folder` is in, for the write methods.
+    fn repo(&self, folder: &Path, method: &str) -> Result<Layout, H7Error> {
+        if !self.git.available() {
+            return Err(error(UNAVAILABLE, "git was not found on PATH"));
+        }
+        Layout::find(folder).ok_or_else(|| {
+            bad_argument(format!(
+                "{method}: {} is in no git repository",
+                folder.display()
+            ))
+        })
+    }
+
+    /// `Git:Watch(folder)`: live, nil outside a repository or without git.
+    pub fn watch(
+        &self,
+        caller: &Caller,
+        scopes: &[&str],
+        folder: &str,
+    ) -> Result<watch::Receiver<Option<GitStatus>>, H7Error> {
+        let path = self.folder(caller, scopes, "read", "Git:Watch", folder)?;
+        Ok(self.git.watch(&path))
+    }
+
+    /// `Git:Status(folder)`: a fresh read now.
+    pub fn status(
+        &self,
+        caller: &Caller,
+        scopes: &[&str],
+        folder: &str,
+    ) -> Result<Option<GitStatus>, H7Error> {
+        let path = self.folder(caller, scopes, "read", "Git:Status", folder)?;
+        self.git.status(&path).map_err(|why| error(FAILED, why))
+    }
+
+    /// `Git:Worktrees(folder)`: the main worktree first; none outside a
+    /// repository.
+    pub fn worktrees(
+        &self,
+        caller: &Caller,
+        scopes: &[&str],
+        folder: &str,
+    ) -> Result<Vec<Worktree>, H7Error> {
+        let path = self.folder(caller, scopes, "read", "Git:Worktrees", folder)?;
+        if !self.git.available() {
+            return Err(error(UNAVAILABLE, "git was not found on PATH"));
+        }
+        self.git.worktrees(&path).map_err(|why| error(FAILED, why))
+    }
+
+    /// `Git:AddWorktree(folder, branch, path)`: `branch` checked out at
+    /// `path` (relative to `folder`), the branch made from HEAD when it
+    /// does not exist.
+    pub fn add_worktree(
+        &self,
+        caller: &Caller,
+        scopes: &[&str],
+        folder: &str,
+        branch: &str,
+        path: &str,
+    ) -> Result<Worktree, H7Error> {
+        let method = "Git:AddWorktree";
+        let dir = self.folder(caller, scopes, "write", method, folder)?;
+        let repo = self.repo(&dir, method)?;
+        self.check_branch(&repo, branch)?;
+        let target = dir.join(path);
+        if path.trim().is_empty() || !layout::local(&target) {
+            return Err(bad_argument(format!(
+                "{method}: {path:?} is not a local folder"
+            )));
+        }
+        let target_text = target.to_string_lossy().into_owned();
+        let exists = format!("refs/heads/{branch}");
+        let known = self.git.run(
+            &repo.root,
+            &["show-ref", "--verify", "--quiet", &exists],
+            SHORT_TIMEOUT,
+        );
+        let known = known.is_ok_and(|out| out.code == Some(0));
+        let args: Vec<&str> = if known {
+            vec!["worktree", "add", "--quiet", &target_text, branch]
+        } else {
+            vec!["worktree", "add", "--quiet", "-b", branch, &target_text]
+        };
+        (self.git.ok(&repo.root, &args, SHORT_TIMEOUT)).map_err(|why| error(FAILED, why))?;
+        self.git.refresh(&repo.root);
+        let key = h7_core::folder_key(&target);
+        let list = self
+            .git
+            .worktrees(&repo.root)
+            .map_err(|why| error(FAILED, why))?;
+        (list.into_iter())
+            .find(|w| h7_core::folder_key(&w.path) == key)
+            .ok_or_else(|| error(FAILED, format!("git did not list {target_text}")))
+    }
+
+    /// `Git:RemoveWorktree(folder, path)`: refuses the main worktree and
+    /// one with changes or untracked files.
+    pub fn remove_worktree(
+        &self,
+        caller: &Caller,
+        scopes: &[&str],
+        folder: &str,
+        path: &str,
+    ) -> Result<bool, H7Error> {
+        let method = "Git:RemoveWorktree";
+        let dir = self.folder(caller, scopes, "write", method, folder)?;
+        let repo = self.repo(&dir, method)?;
+        let target = dir.join(path);
+        let key = h7_core::folder_key(&target);
+        let list = self
+            .git
+            .worktrees(&repo.root)
+            .map_err(|why| error(FAILED, why))?;
+        let Some(tree) = list.iter().find(|w| h7_core::folder_key(&w.path) == key) else {
+            return Err(bad_argument(format!(
+                "{method}: {path} is not a worktree of this repository"
+            )));
+        };
+        if tree.main {
+            return Err(bad_argument(format!(
+                "{method}: {path} is the main worktree"
+            )));
+        }
+        if !tree.path.is_dir() {
+            // Its folder is gone: only git's record of it is left.
+            let pruned = self
+                .git
+                .ok(&repo.root, &["worktree", "prune"], SHORT_TIMEOUT);
+            pruned.map_err(|why| error(FAILED, why))?;
+            return Ok(true);
+        }
+        let changes = self.git.ok(
+            &tree.path,
+            &[
+                "--no-optional-locks",
+                "status",
+                "--porcelain",
+                "--untracked-files=normal",
+            ],
+            SHORT_TIMEOUT,
+        );
+        if !changes.map_err(|why| error(FAILED, why))?.trim().is_empty() {
+            return Err(error(
+                DIRTY,
+                format!("{path} has changes or untracked files; it was kept"),
+            ));
+        }
+        let tree_text = tree.path.to_string_lossy().into_owned();
+        let removed = self.git.ok(
+            &repo.root,
+            &["worktree", "remove", &tree_text],
+            SHORT_TIMEOUT,
+        );
+        removed.map_err(|why| error(FAILED, why))?;
+        self.git.refresh(&repo.root);
+        Ok(true)
+    }
+
+    /// `Git:DeleteBranch(folder, branch, force)`: false when there is no
+    /// such branch. Without `force`, an unmerged branch is kept
+    /// (`h7/git_unmerged`).
+    pub fn delete_branch(
+        &self,
+        caller: &Caller,
+        scopes: &[&str],
+        folder: &str,
+        branch: &str,
+        force: Option<bool>,
+    ) -> Result<bool, H7Error> {
+        let method = "Git:DeleteBranch";
+        let dir = self.folder(caller, scopes, "write", method, folder)?;
+        let repo = self.repo(&dir, method)?;
+        self.check_branch(&repo, branch)?;
+        let flag = if force == Some(true) { "-D" } else { "-d" };
+        let out = (self
+            .git
+            .run(&repo.root, &["branch", flag, "--", branch], SHORT_TIMEOUT))
+        .map_err(|why| error(FAILED, why))?;
+        if out.code == Some(0) {
+            self.git.refresh(&repo.root);
+            return Ok(true);
+        }
+        let why = out.stderr.trim().to_string();
+        if why.contains("not fully merged") {
+            Err(error(UNMERGED, why))
+        } else if why.contains("not found") {
+            Ok(false)
+        } else {
+            Err(error(FAILED, why))
+        }
+    }
+
+    /// `Git:Fetch(folder, remote)`: the default remote when none.
+    pub fn fetch(
+        &self,
+        caller: &Caller,
+        scopes: &[&str],
+        folder: &str,
+        remote: Option<&str>,
+    ) -> Result<bool, H7Error> {
+        let method = "Git:Fetch";
+        let dir = self.folder(caller, scopes, "write", method, folder)?;
+        let repo = self.repo(&dir, method)?;
+        let mut args = vec!["fetch", "--quiet"];
+        if let Some(remote) = remote {
+            let names = (self.git.ok(&repo.root, &["remote"], SHORT_TIMEOUT))
+                .map_err(|why| error(FAILED, why))?;
+            if remote.starts_with('-') || !names.lines().any(|n| n.trim() == remote) {
+                return Err(bad_argument(format!("{method}: no remote {remote:?}")));
+            }
+            args.extend(["--", remote]);
+        }
+        (self.git.ok(&repo.root, &args, FETCH_TIMEOUT)).map_err(|why| error(FAILED, why))?;
+        self.git.refresh(&repo.root);
+        Ok(true)
+    }
+
+    /// A branch name git takes, that cannot pass for an option.
+    fn check_branch(&self, repo: &Layout, branch: &str) -> Result<(), H7Error> {
+        let plain = !branch.is_empty() && !branch.starts_with('-') && !branch.contains("@{");
+        let valid = plain
+            && self
+                .git
+                .run(
+                    &repo.root,
+                    &["check-ref-format", "--branch", branch],
+                    SHORT_TIMEOUT,
+                )
+                .is_ok_and(|out| out.code == Some(0));
+        if valid {
+            Ok(())
+        } else {
+            Err(bad_argument(format!("{branch:?} is not a branch name")))
+        }
+    }
+}
+
+/// Whether folder key `a` is `b` or inside it.
+pub fn inside(a: &str, b: &str) -> bool {
+    let sep = std::path::MAIN_SEPARATOR;
+    a == b
+        || (b.ends_with(sep) && a.starts_with(b))
+        || (a.starts_with(b) && a[b.len()..].starts_with(sep))
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,212 @@
+//! Repository state, computed once per repository and shared by every
+//! plugin (design spec 5, the Git service's primitive).
+//!
+//! - [`Git::status`] runs `git status --porcelain=v2 --branch -z` with
+//!   optional locks off, so reading never rewrites the index (which would
+//!   wake the watcher again).
+//! - [`Git::watch`] shares one watcher per repository (a worktree's root):
+//!   it runs again when `HEAD`, the index or the refs change, when a turn
+//!   ends in a thread there ([`Git::turn_ended`]), and every 30 s as a
+//!   fallback, debounced at 300 ms (see [`watch`]).
+//! - Without git on PATH, `watch` and `status` give None and
+//!   [`Git::health`] says why.
+//! - git runs through h7-core's `run`: no window, no prompt, a time limit,
+//!   and the C locale, so its messages can be read.
+
+// Wired to the hub and the Git service's glue once h7-api lands (M1.4).
+#![allow(dead_code)]
+
+pub mod layout;
+pub mod status;
+mod watch;
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use h7_core::run::{self, Output, Run};
+use tokio::sync::watch as live;
+
+pub use self::layout::Layout;
+pub use self::status::{GitStatus, Worktree};
+pub use self::watch::Timing;
+
+/// How long one `git status` may take.
+const STATUS_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long the other short commands may take.
+pub const SHORT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The git primitive: runs git and keeps the watchers.
+#[derive(Clone)]
+pub struct Git {
+    program: Option<PathBuf>,
+    timing: Timing,
+    inner: Arc<Mutex<watch::Watchers>>,
+}
+
+impl Git {
+    /// git as `program`; None when it is not installed.
+    pub fn new(program: Option<PathBuf>) -> Git {
+        Git {
+            program,
+            timing: Timing::default(),
+            inner: Arc::default(),
+        }
+    }
+
+    /// git as found on the server's PATH.
+    pub fn from_env() -> Git {
+        Git::new(run::find("git", std::env::var_os("PATH")))
+    }
+
+    /// Other intervals (tests).
+    pub fn with_timing(mut self, timing: Timing) -> Git {
+        self.timing = timing;
+        self
+    }
+
+    fn lock(&self) -> MutexGuard<'_, watch::Watchers> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Whether git can run.
+    pub fn available(&self) -> bool {
+        self.program.is_some()
+    }
+
+    /// What health shows about git: why it cannot run, if so.
+    pub fn health(&self) -> Option<String> {
+        (self.program.is_none())
+            .then(|| "git was not found on PATH: plugins see no git status".to_string())
+    }
+
+    /// Runs git with `args` in `dir`.
+    pub fn run(&self, dir: &Path, args: &[&str], timeout: Duration) -> Result<Output, String> {
+        let Some(program) = &self.program else {
+            return Err("git was not found on PATH".to_string());
+        };
+        let spec = Run {
+            cmd: "git".to_string(),
+            args: args.iter().map(|a| a.to_string()).collect(),
+            cwd: dir.to_path_buf(),
+            timeout,
+            input: None,
+        };
+        // The C locale: messages in English, so callers can tell them apart.
+        let env = [("LC_ALL".to_string(), "C".to_string())];
+        run::run_with(program, &spec, &env)
+            .map(|ran| ran.output)
+            .map_err(|failed| failed.to_string())
+    }
+
+    /// Runs git and gives its output when it exits with 0, else its error.
+    pub fn ok(&self, dir: &Path, args: &[&str], timeout: Duration) -> Result<String, String> {
+        let out = self.run(dir, args, timeout)?;
+        if out.code == Some(0) {
+            Ok(out.stdout)
+        } else {
+            let why = out.stderr.trim();
+            Err(if why.is_empty() {
+                format!("git {} failed", args.first().copied().unwrap_or(""))
+            } else {
+                why.to_string()
+            })
+        }
+    }
+
+    /// A fresh read of the repository containing `dir`: None outside one
+    /// or without git. Watchers of that repository get it too.
+    pub fn status(&self, dir: &Path) -> Result<Option<GitStatus>, String> {
+        if !self.available() {
+            return Ok(None);
+        }
+        let Some(layout) = Layout::find(dir) else {
+            return Ok(None);
+        };
+        let status = self.read(&layout)?;
+        self.lock().publish(&layout, Some(status.clone()));
+        Ok(Some(status))
+    }
+
+    /// Reads `layout`'s repository now.
+    fn read(&self, layout: &Layout) -> Result<GitStatus, String> {
+        let args = [
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v2",
+            "--branch",
+            "-z",
+        ];
+        let out = self.ok(&layout.root, &args, STATUS_TIMEOUT)?;
+        let mut status = status::parse_status(&out);
+        status.root = layout.root.clone();
+        status.operation = layout::operation(&layout.git_dir);
+        status.main_root = (layout.main_root != layout.root).then(|| layout.main_root.clone());
+        let remote = ["config", "--get", "remote.origin.url"];
+        status.remote = (self.ok(&layout.root, &remote, SHORT_TIMEOUT).ok())
+            .map(|url| status::scrub_remote(&url))
+            .filter(|url| !url.is_empty());
+        Ok(status)
+    }
+
+    /// Live status of the repository containing `dir`: one watcher per
+    /// repository, shared, which stops when no one holds its value. None
+    /// outside a repository or without git.
+    pub fn watch(&self, dir: &Path) -> live::Receiver<Option<GitStatus>> {
+        let layout = (self.available()).then(|| Layout::find(dir)).flatten();
+        let Some(layout) = layout else {
+            return live::channel(None).1;
+        };
+        let (value, start) = self.lock().watch(layout);
+        if start {
+            let git = self.clone();
+            let spawned = std::thread::Builder::new()
+                .name("h7-git-watch".to_string())
+                .spawn(move || git.tick_until_unwatched());
+            if spawned.is_err() {
+                self.lock().ticking = false;
+            }
+        }
+        value
+    }
+
+    /// A turn ended in a thread in `dir`: its repository's watcher runs
+    /// again (debounced).
+    pub fn turn_ended(&self, dir: &Path) {
+        self.refresh(dir);
+    }
+
+    /// Something changed `dir`'s repository: its watcher runs again
+    /// (debounced). Nothing when no one watches it.
+    pub fn refresh(&self, dir: &Path) {
+        if let Some(layout) = Layout::find(dir) {
+            let debounce = self.timing.debounce;
+            self.lock().poke(&layout, debounce);
+        }
+    }
+
+    /// `git worktree list` of the repository containing `dir`, the main
+    /// worktree first.
+    pub fn worktrees(&self, dir: &Path) -> Result<Vec<Worktree>, String> {
+        let Some(layout) = Layout::find(dir) else {
+            return Ok(Vec::new());
+        };
+        let args = ["worktree", "list", "--porcelain", "-z"];
+        let out = self.ok(&layout.root, &args, SHORT_TIMEOUT)?;
+        Ok(status::parse_worktrees(&out))
+    }
+
+    /// The repositories being watched (tests, debug).
+    pub fn watched(&self) -> usize {
+        self.lock().repos.len()
+    }
+}
+
+/// Repositories by their root's key, for the watchers.
+type Repos = HashMap<String, watch::Repo>;
+
+#[cfg(test)]
+pub mod testing;
+#[cfg(test)]
+mod tests;
