@@ -18,4 +18,4 @@
 - Logs: every plugin's log lines interleaved, newest first, filtered by plugin or text with `/` and by level with `e`,
   `w` and `i`. `enter` opens the line's plugin at its log; `l` does the same from Profile.
 - Dev plugins show as `dev` and `unverified` with "hot reload"; their detail page runs the checks again when they
-  reload, so check errors show in Health with file and line.
+  reload or fail to load again, so check errors show in Health with file and line.

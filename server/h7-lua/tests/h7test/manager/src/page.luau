@@ -82,6 +82,8 @@ type Page = {
 	Confirm: string?,
 	-- A dev plugin's state as last seen, to check it again when it reloads.
 	Seen: string?,
+	-- The newest Seq in the plugin's own log, to spot a new line.
+	LogSeq: number,
 	-- Counts health checks asked for; only the newest one's answer shows.
 	Checks: number,
 }
@@ -120,19 +122,44 @@ local function isOpen(page: Page): boolean
 	return pages[page.Win.Id] == page
 end
 
+local function newestSeq(lines: { LogEntry }): number
+	local seq = 0
+	for _, line in lines do
+		seq = math.max(seq, line.Seq)
+	end
+	return seq
+end
+
+local check: (page: Page) -> ()
+
 -- Follow an installed plugin's settings, keys, grants and log.
 local function follow(page: Page)
 	if page.Live:Get() or not installedInfo(Plugins.All:Get(), page.Name) then
 		return
 	end
 	local name = page.Name
+	local all = Plugins:Log({ Plugin = name })
+	page.LogSeq = newestSeq(all:Get())
 	page.Live:Set({
 		Settings = Plugins:SettingsOf(name),
 		Keys = Plugins:KeysOf(name, page.Win),
 		Grants = Plugins:Grants(name),
 		Last = Plugins:Log({ Plugin = name, Limit = 5 }),
-		All = Plugins:Log({ Plugin = name }),
+		All = all,
 	})
+	-- A failed dev plugin runs nothing, so a new line in its log is a save
+	-- that failed again. Its entry may not change, so check it here.
+	page.Scope:Cleanup(all.Changed:Connect(function(lines: { LogEntry })
+		local seq = newestSeq(lines)
+		if seq <= page.LogSeq then
+			return
+		end
+		page.LogSeq = seq
+		local p = installedInfo(Plugins.All:Get(), name)
+		if p and p.Dev and p.State == "failed" then
+			check(page)
+		end
+	end))
 end
 
 local function loadDetail(page: Page)
@@ -149,7 +176,7 @@ local function loadDetail(page: Page)
 	end)
 end
 
-local function check(page: Page)
+check = function(page: Page)
 	if not installedInfo(Plugins.All:Get(), page.Name) then
 		return
 	end
@@ -810,6 +837,7 @@ local function openPage(win: Window, name: string, version: string?, opts: PageO
 		Live = scope:Value(nil :: Live?),
 		Confirm = nil,
 		Seen = devState(installedInfo(Plugins.All:Get(), name)),
+		LogSeq = 0,
 		Checks = 0,
 	}
 	pages[win.Id] = page

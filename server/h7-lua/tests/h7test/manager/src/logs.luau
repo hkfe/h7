@@ -3,15 +3,8 @@
 
 local M = {}
 
-local LEVELS: { [string]: Level } = { e = "error", w = "warn", i = "info" }
-
 --- What each level is called on the tab: "only errors".
 M.NAMES = { error = "errors", warn = "warnings", info = "info" } :: { [string]: string }
-
---- The level a key picks (e, w or i), or nil.
-function M.level(key: string): Level?
-	return LEVELS[key]
-end
 
 --- The key that picks level.
 function M.key(level: string): string

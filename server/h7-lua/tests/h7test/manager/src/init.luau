@@ -834,6 +834,10 @@ local keys: SurfaceKeys = {
 		move(view, -1)
 	end),
 	["/"] = key("filter", function(view: View)
+		-- The slowest handlers are not filtered: / waits until esc.
+		if view.Tab:Get() == "profile" and view.Handlers:Get() then
+			return
+		end
 		view.Filtering:Set(true)
 	end),
 	enter = key("details, or end the filter", function(view: View)
