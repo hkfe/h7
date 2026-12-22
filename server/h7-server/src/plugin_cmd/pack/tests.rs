@@ -278,6 +278,42 @@ fn a_publish_opens_a_pull_request_to_staging_from_the_fork() {
     );
 }
 
+#[test]
+fn os_files_at_any_level_do_not_change_the_hash() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = plugin(&temp.path().join("a"), "hello", "\n");
+    for folder in ["", "src/", "tests/", "tests/snapshots/", "assets/"] {
+        for os in [".DS_Store", "Thumbs.db", "desktop.ini"] {
+            fs::write(dir.join(format!("{folder}{os}")), "junk").unwrap();
+        }
+    }
+    let packed = pack_dir(&dir).unwrap();
+    assert_eq!(
+        packed.sha256,
+        "49ef0c61c2c700d5a263f55e7a2f8ad6f82a34aa85c03924d9af915b77a5b91c"
+    );
+}
+
+#[test]
+fn a_default_build_never_lands_in_a_git_work_tree() {
+    let temp = tempfile::tempdir().unwrap();
+    // A plugin in its own folder: run inside it, the build goes beside it.
+    let own = plugin(&temp.path().join("own"), "hello", "\n");
+    assert_eq!(default_out_from(&own, &own), temp.path().join("own"));
+    // From elsewhere, it goes there.
+    let other = temp.path().join("other");
+    fs::create_dir_all(&other).unwrap();
+    assert_eq!(default_out_from(&other, &own), other);
+    // In plugins/ of a checkout, it goes to the temp folder, so the
+    // checkout stays clean for publish.
+    let checkout = temp.path().join("h7");
+    fs::create_dir_all(checkout.join(".git")).unwrap();
+    let inside = plugin(&checkout.join("plugins"), "hello", "\n");
+    let out = std::env::temp_dir().join("h7-pack");
+    assert_eq!(default_out_from(&inside, &inside), out);
+    assert_eq!(default_out_from(&checkout, &inside), out);
+}
+
 /// A fake `git` and `gh`: what each call was, and whether the packed
 /// files were in place when it ran.
 struct Fake {
@@ -288,8 +324,8 @@ struct Fake {
     fails: Option<&'static str>,
     /// What `gh pr list` prints: the open pull request's URL, or nothing.
     open: &'static str,
-    /// What `git rev-parse --show-toplevel` prints.
-    top: String,
+    /// What `git rev-parse --show-cdup` prints.
+    top: &'static str,
     /// What `git branch --show-current` prints.
     current: &'static str,
     placed: PathBuf,
@@ -306,7 +342,7 @@ impl Fake {
             protocol: "https\n",
             fails: None,
             open: "",
-            top: format!("{}\n", repo.display()),
+            top: "\n",
             current: "main\n",
             placed: repo.join("plugins/hello/plugin.toml"),
             calls: Vec::new(),
@@ -335,7 +371,7 @@ impl Shell for Fake {
         self.calls.push((line.clone(), self.placed.exists()));
         self.dirs.push(dir.to_path_buf());
         Ok(match line.as_str() {
-            "git rev-parse --show-toplevel" => &self.top,
+            "git rev-parse --show-cdup" => self.top,
             "git branch --show-current" => self.current,
             "git rev-parse HEAD" => "1234abc\n",
             "git status --porcelain" => self.status,
@@ -358,7 +394,7 @@ fn a_publish_runs_its_steps_in_order_with_the_files_placed_between() {
     fake.protocol = "ssh\n";
     assert_eq!(publish_in(&packed, &repo, &mut fake).unwrap(), None);
     let mut want = vec![
-        "git rev-parse --show-toplevel".to_string(),
+        "git rev-parse --show-cdup".to_string(),
         "git status --porcelain".to_string(),
         fork_step().join(" "),
         "gh config get git_protocol".to_string(),
@@ -433,7 +469,7 @@ fn a_dirty_checkout_or_no_fork_runs_nothing() {
     assert!(err.contains("has changes"), "{err}");
     assert_eq!(
         dirty.lines(),
-        ["git rev-parse --show-toplevel", "git status --porcelain"]
+        ["git rev-parse --show-cdup", "git status --porcelain"]
     );
 
     let mut no_fork = Fake::new(&repo);
@@ -468,6 +504,7 @@ fn a_repo_given_as_a_subfolder_publishes_from_the_checkout_root() {
     let repo = temp.path().join("repo");
     fs::create_dir_all(repo.join("server")).unwrap();
     let mut fake = Fake::new(&repo);
+    fake.top = "../\n";
     fake.fails = Some("git commit");
     let err = publish_in(&packed, &repo.join("server"), &mut fake).unwrap_err();
     assert!(repo.join("plugins/hello/plugin.toml").is_file());

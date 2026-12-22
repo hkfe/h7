@@ -5,7 +5,11 @@
 //! the fixed layout (spec 13.1) named by its SHA-256. The same files give
 //! the same hash on every machine: the files go in by path, every header
 //! has the same mode, owner and time, and text files are packed with LF
-//! line endings, so a Windows checkout packs what CI packs.
+//! line endings, so a Windows checkout packs what CI packs. The hash is
+//! of this writer's bytes (flate2 at its best level): another gzip, such
+//! as Python's zlib, gives other bytes for the same files. So the index
+//! builder (M9.1) and the publish gates (M9.3) must make builds with
+//! `h7-server plugin pack`, not their own tar and gzip.
 //!
 //! `publish [dir]` opens the pull request that adds or changes
 //! `plugins/<name>/` in `hkfe/h7` (decision D7), with `git` and `gh`, from
@@ -16,7 +20,7 @@
 
 use std::ffi::OsString;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use sha2::{Digest, Sha256};
@@ -49,6 +53,10 @@ const TOOL_FILES: &[&str] = &[
     ".github",
     ".h7-types",
 ];
+
+/// Files the OS writes into any folder (Finder, Explorer): skipped at
+/// every level, never packed and never refused.
+const OS_FILES: &[&str] = &[".DS_Store", "Thumbs.db", "desktop.ini"];
 
 const PACK_USAGE: &str = "usage: h7-server plugin pack [dir] [--out <dir>] [--json]";
 const PUBLISH_USAGE: &str = "usage: h7-server plugin publish [dir] (--repo <checkout of hkfe/h7> | --dry-run [--out <dir>])";
@@ -203,18 +211,31 @@ fn folder(dir: Option<PathBuf>) -> Result<PathBuf, String> {
     resolved(&dir).map_err(|e| format!("cannot open {}: {e}", dir.display()))
 }
 
-/// Where a build goes without `--out`: here, unless here is in the
-/// plugin folder (a build there would not be part of its layout), then
-/// beside the folder.
+/// Where a build goes without `--out`: see [`default_out_from`].
 fn default_out(dir: &Path) -> PathBuf {
     let here = std::env::current_dir()
         .ok()
         .and_then(|h| resolved(&h).ok())
         .unwrap_or_default();
-    if here.as_os_str().is_empty() || here.starts_with(dir) {
+    default_out_from(&here, dir)
+}
+
+/// Where a build of `dir` goes without `--out`, run from `here`: here,
+/// unless here is in the plugin folder (a build there would not be part
+/// of its layout), then beside the folder. When that is inside a git work
+/// tree, such as `plugins/` of a checkout of hkfe/h7, the build would
+/// leave the checkout unclean (and stop the next publish), so it goes to
+/// `h7-pack` in the temp folder instead.
+fn default_out_from(here: &Path, dir: &Path) -> PathBuf {
+    let out = if here.as_os_str().is_empty() || here.starts_with(dir) {
         dir.parent().map(Path::to_path_buf).unwrap_or_default()
     } else {
-        here
+        here.to_path_buf()
+    };
+    if out.ancestors().any(|a| a.join(".git").exists()) {
+        std::env::temp_dir().join("h7-pack")
+    } else {
+        out
     }
 }
 
@@ -397,7 +418,8 @@ enum Kind {
     Other,
 }
 
-/// The entries of `dir`, by name. A name that is not Unicode is an error.
+/// The entries of `dir`, by name, but for the OS files. A name that is
+/// not Unicode is an error.
 fn entries(dir: &Path) -> Result<Vec<(String, Kind)>, String> {
     let read = fs::read_dir(dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
     let mut out = Vec::new();
@@ -405,6 +427,9 @@ fn entries(dir: &Path) -> Result<Vec<(String, Kind)>, String> {
         let entry = entry.map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
         let name = (entry.file_name().into_string())
             .map_err(|n| format!("{}: a file name is not Unicode: {n:?}", dir.display()))?;
+        if OS_FILES.contains(&name.as_str()) {
+            continue;
+        }
         let meta = fs::symlink_metadata(entry.path())
             .map_err(|e| format!("cannot read {}: {e}", entry.path().display()))?;
         let kind = if meta.is_file() {
@@ -672,9 +697,26 @@ pub fn publish_in(
 ) -> Result<Option<String>, String> {
     let words = |w: &[&str]| w.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     // `--repo` may name a folder inside the checkout: every step runs in
-    // its root, where plugins/ is.
-    let top = shell.output(repo, &words(&["git", "rev-parse", "--show-toplevel"]))?;
-    let top = PathBuf::from(top.trim());
+    // its root, where plugins/ is. `--show-cdup` is relative (`../../`),
+    // so it reads the same from every git; `--show-toplevel` is `/c/...`
+    // from MSYS2 git, which a Windows path does not read.
+    let cdup = shell.output(repo, &words(&["git", "rev-parse", "--show-cdup"]))?;
+    let mut top = repo.to_path_buf();
+    for part in Path::new(cdup.trim()).components() {
+        match part {
+            Component::ParentDir => {
+                top.pop();
+            }
+            Component::CurDir => {}
+            _ => {
+                return Err(format!(
+                    "git rev-parse --show-cdup printed {:?}: cannot find the root of {}",
+                    cdup.trim(),
+                    repo.display()
+                ));
+            }
+        }
+    }
     let repo = top.as_path();
     let status = shell.output(repo, &words(&["git", "status", "--porcelain"]))?;
     if !status.trim().is_empty() {
