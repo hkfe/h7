@@ -265,8 +265,11 @@ impl Vm {
         if !self.alive() {
             return Err(Fault::Dead);
         }
+        // Leftover cleanups are not this entry's time; if they kill the
+        // VM, `f` never runs and nothing is kept.
+        self.clean_leftover()?;
         let started = Instant::now();
-        let out = self.run_entry(entry, f);
+        let out = self.enter(entry, true, f);
         self.record(entry, name, started);
         out
     }
@@ -307,22 +310,19 @@ impl Vm {
         self.run_as(entry, entry.label(), f)
     }
 
-    /// [`Vm::run`] without the profile.
-    fn run_entry<R>(
-        &mut self,
-        entry: Entry,
-        f: impl FnOnce(&Lua) -> mlua::Result<R>,
-    ) -> Result<R, Fault> {
+    /// Runs the cleanups an overrun left, within an event budget. Their
+    /// fault is kept for [`Vm::deliver`], unless it killed the VM, when
+    /// it is the result.
+    fn clean_leftover(&mut self) -> Result<(), Fault> {
         if self.lua.as_ref().is_some_and(reactive::leftover)
             && let Err(fault) = self.enter(Entry::Event, false, reactive::clean)
         {
-            // A fault that killed the VM is the caller's to see.
             if !self.alive() {
                 return Err(fault);
             }
             self.stray.push(fault);
         }
-        self.enter(entry, true, f)
+        Ok(())
     }
 
     /// [`Vm::run`] without the leftover cleanups; with `batch` false it
@@ -436,11 +436,15 @@ impl Vm {
             if !self.alive() || Instant::now() >= deadline {
                 break;
             }
+            if let Err(fault) = self.clean_leftover() {
+                faults.push(fault);
+                break;
+            }
             let (entry, name) = self.lua.as_ref().map_or((Entry::Event, None), |lua| {
                 (signal::next_entry(lua), signal::next_name(lua))
             });
             let started = Instant::now();
-            match self.run_entry(entry, signal::step) {
+            match self.enter(entry, true, signal::step) {
                 Ok(Slice::Empty) => break,
                 Ok(Slice::Skipped) => continue,
                 Ok(Slice::Ran) => {}

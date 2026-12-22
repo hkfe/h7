@@ -5,13 +5,14 @@
 //!
 //! An entry is named by what ran (`command:/usage`), or by its kind
 //! (`event`) when the host gave no name. Loading is kept apart from the
-//! calls. A p95 is over each entry's last [`SAMPLES`] runs; its count and
-//! max are over all of them.
+//! calls. An entry's p95 is over its last [`SAMPLES`] runs, and the
+//! plugin's p95 over its last [`SAMPLES`] runs of any entry; counts and
+//! maxes are over all of them.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, Instant};
 
-/// Runs kept per entry for its p95.
+/// Runs kept per entry, and per plugin, for a p95.
 pub const SAMPLES: usize = 256;
 /// The window recomputes per second are counted over.
 const RATE_WINDOW: Duration = Duration::from_secs(1);
@@ -42,6 +43,8 @@ pub(crate) struct Profile {
     load: Duration,
     trigger: Option<String>,
     entries: BTreeMap<String, Stat>,
+    /// The plugin's last runs of any entry, newest last.
+    recent: VecDeque<Duration>,
     recomputes: u64,
     /// Recomputes per entry that had any, newest last.
     rate: VecDeque<(Instant, u64)>,
@@ -54,6 +57,7 @@ impl Profile {
             load: Duration::ZERO,
             trigger: None,
             entries: BTreeMap::new(),
+            recent: VecDeque::new(),
             recomputes: 0,
             rate: VecDeque::new(),
         }
@@ -79,10 +83,8 @@ impl Profile {
             let stat = self.entries.entry(name.to_string()).or_default();
             stat.count += 1;
             stat.max = stat.max.max(took);
-            if stat.recent.len() == SAMPLES {
-                stat.recent.pop_front();
-            }
-            stat.recent.push_back(took);
+            keep(&mut stat.recent, took);
+            keep(&mut self.recent, took);
         }
         let new = recomputes.saturating_sub(self.recomputes);
         self.recomputes = self.recomputes.max(recomputes);
@@ -99,10 +101,8 @@ impl Profile {
 
     /// What the profile holds at `now`, with the VM's heap.
     pub fn report(&self, plugin: &str, heap: usize, now: Instant) -> Report {
-        let mut all = Vec::new();
         let mut entries: Vec<EntryReport> = (self.entries.iter())
             .map(|(name, stat)| {
-                all.extend(stat.recent.iter().copied());
                 let mut recent: Vec<Duration> = stat.recent.iter().copied().collect();
                 EntryReport {
                     name: name.clone(),
@@ -124,7 +124,7 @@ impl Profile {
             load: self.load,
             trigger: self.trigger.clone(),
             calls: entries.iter().map(|e| e.count).sum(),
-            p95: p95(&mut all),
+            p95: p95(&mut self.recent.iter().copied().collect::<Vec<_>>()),
             max: entries.iter().map(|e| e.max).max().unwrap_or_default(),
             heap,
             recomputes: self.recomputes,
@@ -132,6 +132,14 @@ impl Profile {
             entries,
         }
     }
+}
+
+/// Pushes `took` onto `recent`, dropping the oldest past [`SAMPLES`].
+fn keep(recent: &mut VecDeque<Duration>, took: Duration) {
+    if recent.len() == SAMPLES {
+        recent.pop_front();
+    }
+    recent.push_back(took);
 }
 
 /// A plugin's row in Profile.
@@ -146,7 +154,7 @@ pub struct Report {
     pub trigger: Option<String>,
     /// Entries run, not counting loads.
     pub calls: u64,
-    /// Over every entry's recent runs.
+    /// Over the plugin's last runs, of any entry.
     pub p95: Duration,
     pub max: Duration,
     /// The bytes its heap holds.
@@ -198,6 +206,49 @@ mod tests {
         assert_eq!(event.count, SAMPLES as u64 + 1);
         assert_eq!(event.max, ms(500));
         assert_eq!(event.p95, ms(2));
+    }
+
+    #[test]
+    fn entries_sort_by_p95_then_max_then_name() {
+        let now = Instant::now();
+        let mut profile = Profile::new(ms(1));
+        // 19 runs at the p95 and one at the max.
+        for (name, p95, max) in [("b", 5, 7), ("c", 5, 9), ("a", 5, 9), ("d", 8, 8)] {
+            for _ in 0..19 {
+                profile.record(name, false, ms(p95), 0, now);
+            }
+            profile.record(name, false, ms(max), 0, now);
+        }
+        let report = profile.report("p", 0, now);
+        let seen: Vec<(&str, Duration, Duration)> = (report.entries.iter())
+            .map(|e| (e.name.as_str(), e.p95, e.max))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("d", ms(8), ms(8)),
+                ("a", ms(5), ms(9)),
+                ("c", ms(5), ms(9)),
+                ("b", ms(5), ms(7)),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_plugin_p95_is_over_its_last_runs_of_any_entry() {
+        let now = Instant::now();
+        let mut profile = Profile::new(ms(1));
+        for _ in 0..SAMPLES {
+            profile.record("command:/usage", false, ms(50), 0, now);
+        }
+        for _ in 0..1000 {
+            profile.record("event", false, ms(1), 0, now);
+        }
+        let report = profile.report("a", 0, now);
+        assert_eq!(report.entries[0].p95, ms(50));
+        assert_eq!(report.p95, ms(1));
+        assert_eq!(report.max, ms(50));
+        assert_eq!(report.calls, SAMPLES as u64 + 1000);
     }
 
     #[test]

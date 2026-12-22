@@ -7,11 +7,24 @@
 use std::time::Duration;
 
 use h7_api::rt::lazy::{Cause, Trigger};
-use h7_api::rt::{Budgets, Entry, Pool, Signal, Vm, VmConfig};
+use h7_api::rt::{Budgets, Entry, EntryReport, Fault, Pool, Report, Signal, Vm, VmConfig};
 use mlua::MultiValue;
 
 fn config() -> VmConfig {
     VmConfig::new(Budgets::scaled(2000))
+}
+
+/// A 300 ms budget, so an overrun ends soon, and a 16 MiB heap.
+fn tight() -> VmConfig {
+    let mut budgets = Budgets::scaled(300);
+    budgets.heap = 16 << 20;
+    VmConfig::new(budgets)
+}
+
+fn entry<'a>(report: &'a Report, name: &str) -> &'a EntryReport {
+    (report.entries.iter())
+        .find(|e| e.name == name)
+        .unwrap_or_else(|| panic!("no {name} in {report:?}"))
 }
 
 /// Luau that runs for at least `ms` milliseconds.
@@ -71,15 +84,77 @@ fn each_entry_counts_with_its_p95_and_max_slowest_first() {
 
     let report = vm.profile();
     assert_eq!(report.calls, 6);
-    let names: Vec<&str> = report.entries.iter().map(|e| e.name.as_str()).collect();
-    assert_eq!(names, ["command:/usage", "event"]);
-    let usage = &report.entries[0];
+    assert_eq!(report.entries.len(), 2);
+    let usage = entry(&report, "command:/usage");
     assert_eq!(usage.count, 4);
     assert!(usage.max >= Duration::from_millis(20), "{:?}", usage.max);
     assert_eq!(usage.p95, usage.max);
-    assert_eq!(report.entries[1].count, 2);
+    assert_eq!(entry(&report, "event").count, 2);
+    // Which is slower depends on the machine; the order follows p95.
+    assert!(
+        (report.entries.windows(2)).all(|w| w[0].p95 >= w[1].p95),
+        "{:?}",
+        report.entries
+    );
     assert_eq!(report.max, usage.max);
     assert!(report.p95 <= report.max);
+}
+
+/// Loads a scope whose newest cleanup overruns and leaves `cleanup`.
+fn leave_a_cleanup(vm: &mut Vm, cleanup: &str) {
+    vm.exec(
+        Entry::Load,
+        "init.luau",
+        &format!(
+            "s = h7.Root:Inner()
+             s:Cleanup(function() {cleanup} end)
+             s:Cleanup(function() while true do end end)"
+        ),
+    )
+    .unwrap();
+    let fault = vm
+        .exec(Entry::Event, "init.luau", "s:Destroy()")
+        .unwrap_err();
+    assert!(matches!(fault, Fault::Timeout { .. }), "{fault:?}");
+}
+
+#[test]
+fn a_leftover_cleanup_is_not_billed_to_the_next_entry() {
+    let mut vm = Vm::new("a", tight()).unwrap();
+    leave_a_cleanup(&mut vm, &busy(60));
+    vm.run_as(Entry::Key, "command:/usage", |lua| lua.load("x = 1").exec())
+        .unwrap();
+    let usage = entry(&vm.profile(), "command:/usage").clone();
+    assert_eq!(usage.count, 1);
+    assert!(usage.max < Duration::from_millis(60), "{:?}", usage.max);
+}
+
+#[test]
+fn a_slice_a_leftover_cleanup_kept_from_running_is_not_kept() {
+    let mut vm = Vm::new("a", tight()).unwrap();
+    hosted(&mut vm);
+    vm.exec(
+        Entry::Load,
+        "init.luau",
+        r#"signal("Sessions.TurnEnded"):Connect(function() end)"#,
+    )
+    .unwrap();
+    vm.exec(Entry::Event, "init.luau", r#"later("Sessions.TurnEnded")"#)
+        .unwrap();
+    // The cleanup fills the heap and kills the VM before the slice runs.
+    leave_a_cleanup(&mut vm, "local _ = string.rep('x', 64 * 1024 * 1024)");
+    assert_eq!(vm.pending(), 1);
+    assert_eq!(vm.deliver(), [Fault::OutOfMemory]);
+    assert!(!vm.alive());
+    let report = vm.profile();
+    assert!(
+        report
+            .entries
+            .iter()
+            .all(|e| e.name != "Sessions.TurnEnded"),
+        "{:?}",
+        report.entries
+    );
 }
 
 /// Loads `signal(name)` and `later(name, ...)`, which fires the host
