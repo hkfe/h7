@@ -30,6 +30,7 @@ PERMISSIONS = {
     "bypass": "may turn every approval off (bypassPermissions): Claude then runs any tool without asking",
     "history": "reads and searches the Claude chats on this computer",
     "notify": "shows OS notifications",
+    "swap": "changes which agent a thread uses: its conversation then goes to that agent's provider",
     "manage": "lists, checks and turns other plugins on and off; never asked for in the app (H7's own plugins have it)",
 }
 

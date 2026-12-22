@@ -17,7 +17,7 @@ use support::{Client, Server};
 /// `/swap <backend>` says `now <backend>` or `refused: <why>`. After
 /// `/poke`, the plugin sends a message to the thread as soon as it hears
 /// the notice of the swap: while the old agent is still being stopped.
-const SWAPPER: &str = r#"
+const SWAPPER: &str = r#"--! permissions: swap
 local poke = false
 h7.command("swap", "Change the agent", function(args, ctx)
   local result, err = ctx.session:swap({ backend = args }):await()
@@ -42,8 +42,19 @@ end)
 /// less than the 5 s it is given.
 const LINGER: Duration = Duration::from_millis(3000);
 
-/// Codex, run by fake-claude, turned on, and the plugin.
+/// Codex, run by fake-claude, turned on, and the plugin, which the user let
+/// change agents.
 fn server() -> Server {
+    let server = asking();
+    let path = server.home.join("config.toml");
+    let config = fs::read_to_string(&path).unwrap();
+    let allowed = "[plugins.allowed]\nswapper = [\"swap\"]\n";
+    fs::write(path, format!("{config}{allowed}")).unwrap();
+    server
+}
+
+/// The same, but the user was not asked about the plugin yet.
+fn asking() -> Server {
     let server = Server::start();
     let path = server.home.join("config.toml");
     let claude = fs::read_to_string(&path).unwrap();
@@ -209,4 +220,178 @@ async fn a_plugin_that_waits_for_the_swap_does_not_deadlock_it() {
     let sent = to_codex(&dir);
     assert!(sent[0].starts_with("<h7-handoff>"), "{sent:?}");
     assert!(sent[0].ends_with("from the plugin"), "{sent:?}");
+}
+
+const TITLE: &str = "Let the swapper plugin change which agent your threads use?";
+
+/// The next question `client` is shown.
+async fn question(client: &mut Client) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let message = client.next_within(left).await.expect("a question in time");
+        if message["piece"]["kind"] == "pick" {
+            return message;
+        }
+    }
+}
+
+async fn reply(client: &mut Client, question: &Value, option: u64) {
+    client
+        .request(json!({"type":"ui.reply","ui_id":question["ui_id"],"value":option}))
+        .await
+        .unwrap();
+}
+
+/// Runs `/name args`, which must show no question; what the plugin or H7
+/// says that starts with `start`.
+async fn unasked(client: &mut Client, id: &str, name: &str, args: &str, start: &str) -> String {
+    command(client, id, name, args).await;
+    loop {
+        let message = client.next().await.expect("connection closed");
+        assert_ne!(message["piece"]["kind"], "pick", "{message}");
+        let texts = [&message["piece"]["text"], &message["event"]["text"]];
+        if let Some(text) = (texts.iter()).find_map(|t| t.as_str().filter(|t| t.starts_with(start)))
+        {
+            return text.into();
+        }
+    }
+}
+
+async fn agent_of(client: &mut Client, id: &str) -> Value {
+    let all = client
+        .request(json!({"type":"sessions.list"}))
+        .await
+        .unwrap();
+    (all["sessions"].as_array().unwrap().iter())
+        .find(|s| s["session_id"] == id)
+        .map(|s| s["backend"].clone())
+        .unwrap()
+}
+
+/// Two threads ask at once: one question, nothing changes before the
+/// answer, and Allow changes both. It is kept: nobody is asked again.
+#[tokio::test]
+async fn the_user_is_asked_once_and_allow_starts_what_waited() {
+    let mut server = asking();
+    let dir = server.trusted_folder("app", "text.jsonl");
+    let other = server.trusted_folder("other", "text.jsonl");
+    let mut client = server.client().await;
+    let mut second = server.client().await;
+    let id = thread(&mut client, &dir).await;
+    let elsewhere = thread(&mut second, &other).await;
+
+    command(&mut client, &id, "swap", "codex").await;
+    let asked = question(&mut client).await;
+    assert_eq!(asked["piece"]["title"], TITLE);
+    command(&mut second, &elsewhere, "swap", "codex").await;
+    assert_eq!(question(&mut second).await["ui_id"], asked["ui_id"]);
+    let before = agent_of(&mut client, &id).await;
+    assert_ne!(before, "codex");
+    assert_eq!(agent_of(&mut client, &elsewhere).await, before);
+
+    reply(&mut client, &asked, 0).await;
+    assert_eq!(said(&mut client, "now ").await, "now codex codex");
+    assert_eq!(said(&mut second, "now ").await, "now codex codex");
+    let config = fs::read_to_string(server.home.join("config.toml")).unwrap();
+    assert!(config.contains("[plugins.allowed]") && config.contains("swapper"));
+
+    server.restart();
+    let mut client = server.client().await;
+    let id = thread(&mut client, &dir).await;
+    let now = unasked(&mut client, &id, "swap", "codex", "now ").await;
+    assert_eq!(now, "now codex codex");
+}
+
+#[tokio::test]
+async fn dont_allow_changes_nothing_and_sends_nothing() {
+    let server = asking();
+    let dir = server.trusted_folder("app", "text.jsonl");
+    // Claude answers two messages.
+    let script = dir.join("fake-claude.jsonl");
+    let turn = fs::read_to_string(&script).unwrap();
+    fs::write(&script, format!("{}\n", turn.trim_end()).repeat(2)).unwrap();
+    let mut client = server.client().await;
+    let id = thread(&mut client, &dir).await;
+    let no =
+        "refused: you did not let the swapper plugin change a thread's agent (until H7 restarts)";
+
+    command(&mut client, &id, "swap", "codex").await;
+    let asked = question(&mut client).await;
+    reply(&mut client, &asked, 1).await;
+    assert_eq!(said(&mut client, "refused: ").await, no);
+    let again = unasked(&mut client, &id, "swap", "codex", "refused: ").await;
+    assert_eq!(again, no);
+
+    assert_ne!(agent_of(&mut client, &id).await, "codex");
+    client
+        .request(json!({"type":"session.send","session_id":id,"text":"two"}))
+        .await
+        .unwrap();
+    client.events_until("turn_ended").await;
+    assert!(!dir.join("fake-codex.log").exists(), "Codex ran");
+    let config = fs::read_to_string(server.home.join("config.toml")).unwrap();
+    assert!(!config.contains("[plugins.allowed]"), "{config}");
+}
+
+/// A swap that waited is checked when it starts: a turn began meanwhile.
+#[tokio::test]
+async fn a_swap_that_waited_is_checked_when_it_starts() {
+    let server = asking();
+    let dir = server.trusted_folder("app", "approval_allow.jsonl");
+    let mut client = server.client().await;
+    let opened = client
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    command(&mut client, &id, "swap", "codex").await;
+    let asked = question(&mut client).await;
+    client
+        .request(json!({"type":"session.send","session_id":id,"text":"one"}))
+        .await
+        .unwrap();
+    client.events_until("approval_needed").await;
+    reply(&mut client, &asked, 0).await;
+    let refused = said(&mut client, "refused: ").await;
+    assert!(refused.contains("approval"), "{refused}");
+    assert_ne!(agent_of(&mut client, &id).await, "codex");
+}
+
+/// The `/backend` H7 ships needs no answer; a copy the user edited is not
+/// H7's own and does.
+#[tokio::test]
+async fn only_an_edited_backend_plugin_is_asked() {
+    let mut server = asking();
+    let dir = server.trusted_folder("app", "text.jsonl");
+    let mut client = server.client().await;
+    let id = thread(&mut client, &dir).await;
+    unasked(
+        &mut client,
+        &id,
+        "backend",
+        "codex",
+        "This thread is on Codex",
+    )
+    .await;
+
+    let script = server.home.join("scripts/backend/init.luau");
+    let text = fs::read_to_string(&script).unwrap();
+    fs::write(&script, format!("{text}\n-- mine\n")).unwrap();
+    server.restart();
+    let mut client = server.client().await;
+    let id = thread(&mut client, &dir).await;
+    command(&mut client, &id, "backend", "codex").await;
+    let asked = question(&mut client).await;
+    assert_eq!(asked["piece"]["title"], TITLE.replace("swapper", "backend"));
+    assert_ne!(agent_of(&mut client, &id).await, "codex");
+    reply(&mut client, &asked, 1).await;
+    let refused = said(&mut client, "backend: ").await;
+    assert!(
+        refused.contains("you did not let the backend plugin"),
+        "{refused}"
+    );
 }

@@ -17,7 +17,7 @@ use crate::{
     AGENT_MODES, Activity, AgentStart, AgentsAccess, BUILTIN, BYPASS_MODE, Button, HistoryAccess,
     HistoryJob, IndexProgress, ModelAccess, NotifyAccess, Origin, OsNote, Pick, PluginId,
     PresenceAccess, Registry, Run, RunAccess, SESSION_MODES, ScanBatch, ScriptCommand, SearchHit,
-    Setup, Size, Source, UsageRow, View, plugin_of, require, to_lua, ui,
+    Setup, Size, Source, SwapAccess, UsageRow, View, plugin_of, require, to_lua, ui,
 };
 use h7_core::Completion;
 use h7_protocol::PickOption;
@@ -1397,8 +1397,11 @@ fn new_thread(lua: &Lua, this: &LuaSession, opts: Table) -> Result<Table> {
 
 /// `session:swap({backend}, fn(result, ctx)?)`: another coding agent under
 /// this thread, in place (see the hub's `swap_backend`). The same rule as
-/// `session:fork`. It takes seconds, so the answer, `{backend}` or
-/// `{error}`, comes later: to the callback, or without one as a future.
+/// `session:fork`, and only for a plugin that declares `swap` and the user
+/// lets (asked once; the call waits for the answer), as the conversation
+/// goes to another provider. Never for a folder's plugin. It takes seconds,
+/// so the answer, `{backend}` or `{error}`, comes later: to the callback,
+/// or without one as a future.
 fn swap(
     lua: &Lua,
     this: &LuaSession,
@@ -1408,39 +1411,172 @@ fn swap(
     let Some(backend) = backend.filter(|b| !b.trim().is_empty()) else {
         return Err(mlua::Error::runtime("session:swap: backend is required"));
     };
-    let start = {
+    let access = {
         let r = this.registry.borrow();
         may_open_from(&r, this, "session:swap", "change the agent of")?;
+        let plugin = &this.owner.name;
+        if !(r.declared.get(plugin)).is_some_and(|d| d.contains("swap")) {
+            return Err(undeclared(
+                &r,
+                plugin,
+                format!(
+                    "session:swap is only for plugins that ask for it: add `--! permissions: swap` to {}",
+                    script_of(&r, &this.owner)
+                ),
+            ));
+        }
+        if matches!(this.owner.origin, Origin::Folder(_)) {
+            return Err(mlua::Error::runtime(
+                "session:swap: a folder's plugins may not change a thread's agent; install it in H7's home",
+            ));
+        }
         r.setup.swap.clone()
     };
-    let Some(start) = start else {
+    let Some(access) = access else {
         return Err(mlua::Error::runtime(
             "session:swap: a thread's agent cannot be changed here",
         ));
     };
     let (function, future) = callback_or_future(lua, &this.registry, function)?;
-    let mut r = this.registry.borrow_mut();
-    let waiting = Pick {
-        script: script_of(&r, &this.owner),
-        owner: Rc::clone(&this.owner),
-        function,
-        session: r.session.clone(),
+    let waiting = {
+        let r = this.registry.borrow();
+        Pick {
+            script: script_of(&r, &this.owner),
+            owner: Rc::clone(&this.owner),
+            function,
+            session: r.session.clone(),
+        }
     };
+    let session = this.session.clone();
+    if (access.allowed)(&this.owner) {
+        start_swap(lua, &this.registry, &access, session, backend, waiting)?;
+    } else {
+        ask_swap(lua, &this.registry, access, session, backend, waiting)?;
+    }
+    Ok(future)
+}
+
+/// A swap of a plugin the user has not let change agents: refused if they
+/// said no, else it waits for their answer, which is asked for once.
+fn ask_swap(
+    lua: &Lua,
+    registry: &Rc<RefCell<Registry>>,
+    access: SwapAccess,
+    session: Session,
+    backend: String,
+    waiting: Pick,
+) -> Result<()> {
+    let id = Rc::clone(&waiting.owner);
+    let plugin = id.name.clone();
+    let mut r = registry.borrow_mut();
+    if r.consent.denied(&id, "swap") {
+        drop(r);
+        return refuse_swap(lua, registry, waiting, &not_let_swap(&id));
+    }
+    if let Some(queue) = r.swap_asking.get_mut(&plugin) {
+        if queue.len() >= MAX_SWAPS_ASKING {
+            drop(r);
+            let why = format!(
+                "busy: {MAX_SWAPS_ASKING} changes of agent of this plugin are waiting for your answer"
+            );
+            return refuse_swap(lua, registry, waiting, &why);
+        }
+        queue.push((session, backend, waiting));
+        ask_again(&mut r, &id, "swap");
+        return Ok(());
+    }
+    let title = format!(
+        "Let the {} plugin change which agent your threads use?",
+        id.label()
+    );
+    let options = vec![
+        PickOption {
+            label: "Allow".into(),
+            description: Some(
+                "it may from now on; the conversation is then sent to the other agent's provider \
+                 (saved in config.toml)"
+                    .into(),
+            ),
+            current: None,
+        },
+        PickOption {
+            label: "Don't allow".into(),
+            description: Some("until H7 restarts".into()),
+            current: None,
+        },
+    ];
+    (r.swap_asking).insert(plugin.clone(), vec![(session, backend, waiting.clone())]);
+    let ui_id = ask(&mut r, &id, "swap", vec!["swap".into()], title, options);
+    let (reg, asked) = (Rc::clone(registry), ui_id.clone());
+    let answered = lua.create_function(move |lua, (index, _ctx): (Option<u64>, Table)| {
+        reg.borrow().consent.settle(&asked);
+        let queue = (reg.borrow_mut().swap_asking.remove(&plugin)).unwrap_or_default();
+        if index == Some(1) {
+            (access.allow)(&id);
+            return each(queue, |(session, backend, waiting)| {
+                start_swap(lua, &reg, &access, session, backend, waiting)
+            });
+        }
+        reg.borrow().consent.deny(&id, "swap");
+        each(queue, |(_, _, waiting)| {
+            refuse_swap(lua, &reg, waiting, &not_let_swap(&id))
+        })
+    })?;
+    r.picks.insert(
+        ui_id,
+        Pick {
+            function: answered,
+            ..waiting
+        },
+    );
+    Ok(())
+}
+
+/// Most swaps of one plugin that wait for the user's answer.
+const MAX_SWAPS_ASKING: usize = 8;
+
+fn not_let_swap(id: &PluginId) -> String {
+    format!(
+        "you did not let the {} plugin change a thread's agent (until H7 restarts)",
+        id.label()
+    )
+}
+
+/// Calls back a swap that was not started with `{error}`.
+fn refuse_swap(
+    lua: &Lua,
+    registry: &Rc<RefCell<Registry>>,
+    waiting: Pick,
+    why: &str,
+) -> Result<()> {
+    let answer = lua.create_table_from([("error", why)])?;
+    call_back(lua, registry, waiting, answer)
+}
+
+/// Starts a swap the user lets the plugin do, unless one of that thread is
+/// under way.
+fn start_swap(
+    lua: &Lua,
+    registry: &Rc<RefCell<Registry>>,
+    access: &SwapAccess,
+    session: Session,
+    backend: String,
+    waiting: Pick,
+) -> Result<()> {
+    let mut r = registry.borrow_mut();
     // Each waits on a thread of its own: a plugin that asks again and again
     // does not pile them up.
-    if (r.swaps.values()).any(|(session, _)| session.same(&this.session)) {
+    if (r.swaps.values()).any(|(other, _)| other.same(&session)) {
         drop(r);
         let why = "busy: this thread is already changing its agent";
-        let answer = lua.create_table_from([("error", why)])?;
-        call_back(lua, &this.registry, waiting, answer)?;
-        return Ok(future);
+        return refuse_swap(lua, registry, waiting, why);
     }
     let id = crate::next_call_id();
     let origin = waiting.session.clone();
-    r.swaps.insert(id, (this.session.clone(), waiting));
+    r.swaps.insert(id, (session.clone(), waiting));
     drop(r);
-    start(id, &this.session, backend, origin.as_ref());
-    Ok(future)
+    (access.start)(id, &session, backend, origin.as_ref());
+    Ok(())
 }
 
 /// Whether the plugin running may open a thread from `this`, or change its

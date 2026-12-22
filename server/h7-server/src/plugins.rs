@@ -31,7 +31,7 @@ use h7_lua::{
     AgentStart, AgentsAccess, Budgets, BypassAccess, Check, ClientView, Consent, FaultBook,
     FormAnswer, HistoryAccess, HistoryAnswer, HistoryJob, HttpRequest, HttpResponse, ModelAccess,
     NetAccess, Origin, PluginId, Run, RunAccess, RunOutput, ScriptCommand, Scripts, SessionsAccess,
-    Setup, Size, StatsBook, StoreBook, Ui, UiPiece, bus, next_ui_id,
+    Setup, Size, StatsBook, StoreBook, SwapAccess, Ui, UiPiece, bus, next_ui_id,
 };
 use h7_protocol::{ClientKind, Event, Level};
 
@@ -367,8 +367,8 @@ const ALWAYS_ASK: &[&str] = &["history"];
 
 /// Permissions a plugin a folder's `.h7/scripts` brings never gets: they
 /// reach past the folder (OS notifications, every chat, a database in
-/// H7's home).
-const HOME_ONLY: &[&str] = &["notify", "history", "index"];
+/// H7's home, the conversation to another provider).
+const HOME_ONLY: &[&str] = &["notify", "history", "index", "swap"];
 
 /// Permissions every home plugin has without asking: `index` touches only
 /// the plugin's own database.
@@ -648,8 +648,18 @@ fn run_access(grants: &Grants, hub: &Weak<Hub>, at: &At) -> RunAccess {
 /// stop and for the forwarder, while every plugin, approval hook and window
 /// waits for the plugin thread. Nothing in a swap waits for the plugin
 /// thread, so a plugin that waits for the swap cannot hold it up. How it
-/// went comes back to the plugin thread as a job.
-fn swap_access(hub: &Weak<Hub>, at: &At) -> h7_lua::StartSwap {
+/// went comes back to the plugin thread as a job. H7's default plugins may;
+/// others once the user said so (`swap` under `[plugins.allowed]`).
+fn swap_access(grants: &Grants, hub: &Weak<Hub>, at: &At) -> SwapAccess {
+    let (a, b) = (grants.clone(), grants.clone());
+    SwapAccess {
+        allowed: Arc::new(move |id: &PluginId| a.allowed(id, "swap")),
+        allow: Arc::new(move |id: &PluginId| b.allow(id, "swap", "change a thread's agent")),
+        start: start_swap(hub, at),
+    }
+}
+
+fn start_swap(hub: &Weak<Hub>, at: &At) -> h7_lua::StartSwap {
     let (hub, at) = (hub.clone(), at.clone());
     Arc::new(move |id, session, backend, origin| {
         let session_id = origin.and_then(|s| hub.upgrade().and_then(|hub| hub.id_of(s)));
@@ -2424,7 +2434,7 @@ impl Host {
                     (hub.switch_backend(&id, &backend, name)).map_err(|(_, why)| why)
                 }
             })),
-            swap: Some(swap_access(&hub, &at)),
+            swap: Some(swap_access(&grants, &hub, &at)),
             backends: Some(Arc::new({
                 let hub = hub.clone();
                 move || hub.upgrade().map(|hub| hub.backends()).unwrap_or_default()
@@ -2913,7 +2923,7 @@ mod tests {
         // Trusted: else a folder plugin gets nothing at all.
         grants.core.trust_folder(&dir).unwrap();
         let folder = id("notify", Origin::Folder(dir.clone()));
-        for permission in ["notify", "history", "index"] {
+        for permission in ["notify", "history", "index", "swap"] {
             // Not even after an answer was recorded for it.
             grants.allow(&folder, permission, permission);
             assert!(!grants.allowed(&folder, permission), "{permission}");
@@ -2950,6 +2960,7 @@ mod tests {
         let other = id("someone-elses", Origin::Home);
         assert!(grants.allowed(&other, "index"));
         assert!(!grants.allowed(&other, "notify"));
+        assert!(!grants.allowed(&other, "swap"));
         assert!(!grants.allowed(&other, "history"));
     }
 }

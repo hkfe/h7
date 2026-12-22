@@ -9,7 +9,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use h7_core::{Core, Open, Session};
-use h7_lua::{Level, Scripts, Setup, UiPiece};
+use h7_lua::{Level, Scripts, Setup, SwapAccess, UiPiece};
 use h7_protocol::{Action, BackendEntry};
 
 /// What the plugin did, in order.
@@ -62,10 +62,15 @@ impl World {
         let (swapped, made, ids) = (Arc::clone(&host), Arc::clone(&host), Arc::clone(&swaps));
         let scripts = Scripts::load_with(Setup {
             bundled: vec![("backend.luau", code)],
-            swap: Some(Arc::new(move |id, _: &Session, backend, _| {
-                ids.lock().unwrap().push(id);
-                swapped.lock().unwrap().push(Did::Swap(backend));
-            })),
+            // As H7 lets its own copy.
+            swap: Some(SwapAccess {
+                allowed: Arc::new(|_| true),
+                allow: Arc::new(|_| {}),
+                start: Arc::new(move |id, _: &Session, backend, _| {
+                    ids.lock().unwrap().push(id);
+                    swapped.lock().unwrap().push(Did::Swap(backend));
+                }),
+            }),
             new_thread: Some(Arc::new(move |_: &Session, backend, name| {
                 let did = Did::New(backend, name.unwrap_or_default());
                 made.lock().unwrap().push(did);
