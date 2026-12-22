@@ -622,7 +622,7 @@ class LayoutTest(unittest.TestCase):
     def test_add_worktree_takes_a_starting_revision(self):
         # dispatch adds its worktree from origin/<base>, so local unpushed
         # commits stay out of the new branch.
-        self.assertIn('Git:AddWorktree(clone, branch, path, "origin/" .. issue.base)',
+        self.assertIn('Git:AddWorktree(clone.folder, branch, path, "origin/" .. issue.base)',
                       (ROOT / "plugins" / "dispatch" / "src" / "agent.luau").read_text(encoding="utf-8"))
         self.assertIn("\tfunction AddWorktree(self, folder: string, branch: string, path: string, from: string?): Future<Worktree>",
                       block("git/Git.d.luau", "declare extern type Git with"))
