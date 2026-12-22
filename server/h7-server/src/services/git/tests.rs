@@ -206,6 +206,25 @@ fn a_worktree_never_goes_in_a_git_folder() {
     assert!(!other.join(".git").join("y").exists());
 }
 
+#[test]
+fn a_worktree_never_goes_in_the_hooks_folder() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = repo(temp.path(), "r");
+    let hooks = dir.join(".githooks");
+    sh(&dir, &["config", "core.hooksPath", &text(&hooks)]);
+    let (h, _) = host(&[&dir]);
+    let folder = text(&dir);
+    for (i, bad) in [".githooks", ".githooks/x"].iter().enumerate() {
+        let err = h
+            .add_worktree(&me(), WRITE, &folder, &format!("h{i}"), bad)
+            .unwrap_err();
+        assert_eq!(err.code, BAD_ARGUMENT, "{bad:?}");
+    }
+    assert!(!hooks.exists());
+    h.add_worktree(&me(), WRITE, &folder, "ok", ".worktrees/ok")
+        .unwrap();
+}
+
 /// A link to the folder `to` at `at`; false where links are not allowed
 /// (Windows without developer mode).
 fn link(to: &Path, at: &Path) -> bool {

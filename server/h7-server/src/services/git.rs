@@ -24,7 +24,8 @@
 //!   runs an agent with their account in that repository.
 //! - A new worktree goes in the repository, beside it in
 //!   `<repo>.worktrees`, or in a thread's folder; nowhere else on disk,
-//!   and never in a `.git` folder (git would run the branch's hooks).
+//!   and never in a `.git` folder or the folder `core.hooksPath` names
+//!   (git would run the branch's hooks).
 //! - The methods that return a Future block: the Luau glue runs them off
 //!   the plugin's thread.
 
@@ -167,6 +168,19 @@ impl GitHost {
             .any(|root| inside(&key, root) || inside(&key, &format!("{root}.worktrees")))
     }
 
+    /// Whether `target` (resolved) is in the folder git takes hooks from,
+    /// which `core.hooksPath` can put in the worktree: a branch checked
+    /// out there would have its hooks run. A relative `core.hooksPath`
+    /// (husky) is taken from `repo.root` here; git reads it from each
+    /// worktree, which is the user's own config.
+    fn in_hooks(&self, repo: &Layout, target: &Path) -> Result<bool, H7Error> {
+        let args = ["rev-parse", "--git-path", "hooks"];
+        let hooks =
+            (self.git.ok(&repo.root, &args, SHORT_TIMEOUT)).map_err(|why| error(FAILED, why))?;
+        let hooks = layout::resolve(&repo.root.join(hooks.trim()));
+        Ok(inside(&layout::key(target), &layout::key(&hooks)))
+    }
+
     /// The repository `folder` is in, for the write methods.
     fn repo(&self, folder: &Path, method: &str) -> Result<Layout, H7Error> {
         if !self.git.available() {
@@ -250,6 +264,11 @@ impl GitHost {
         if !self.may_place(&repo, &target) {
             return Err(bad_argument(format!(
                 "{method}: {path:?} is in a .git folder, or outside the repository, its .worktrees folder and your threads' folders"
+            )));
+        }
+        if self.in_hooks(&repo, &target)? {
+            return Err(bad_argument(format!(
+                "{method}: {path:?} is in the repository's hooks folder (core.hooksPath)"
             )));
         }
         let target_text = target.to_string_lossy().into_owned();
