@@ -503,7 +503,8 @@ impl StoreBook {
     fn directory(&self, id: &PluginId) -> PathBuf {
         let mut dir = self.0.root.clone().unwrap_or_default();
         match &id.origin {
-            Origin::Home => {}
+            // A dev plugin keeps the data of the plugin it stands in for.
+            Origin::Home | Origin::Dev(_) => {}
             Origin::Builtin => dir.push("@builtin"),
             Origin::Folder(folder) => {
                 dir.push("@folders");

@@ -7,6 +7,7 @@ import { join } from "node:path"
 import {
   CANDIDATES,
   candidates,
+  endPlayground,
   handlerPath,
   NO_PYTHON,
   parsePlayground,
@@ -149,4 +150,32 @@ test("h7 plugin play opens a window on the playground h7-server made", () => {
   expect(parsePlayground(`${line}\n  check: ok\n`)).toEqual({ root: "/t/p", home: "/t/p/home", folder: "/t/p/chat" })
   expect(parsePlayground("not json")).toBeUndefined()
   expect(parsePlayground(JSON.stringify({ home: "/h" }))).toBeUndefined()
+})
+
+test("a playground is deleted only once its server is gone, and one that stays is said", async () => {
+  const ground = { root: "/tmp/h7-play-1", home: "/tmp/h7-play-1/home", folder: "/tmp/h7-play-1/chat" }
+  const steps: string[] = []
+  let up = 3
+  let locked = 2
+  const said: string[] = []
+  const end = {
+    stop: async () => {
+      steps.push("stop")
+      return { code: 0, text: "" }
+    },
+    listening: async () => up-- > 0,
+    remove: () => {
+      steps.push(up > 0 ? "remove while up" : "remove")
+      if (locked-- > 0) throw new Error("EBUSY")
+    },
+    sleep: async () => {},
+    say: (text: string) => void said.push(text),
+  }
+  await endPlayground(ground, end)
+  expect(steps).toEqual(["stop", "remove", "remove", "remove"])
+  expect(said).toEqual([])
+  // Never deletable: the user is told where it is left.
+  locked = Number.POSITIVE_INFINITY
+  await endPlayground(ground, end, 400)
+  expect(said).toEqual(["h7: could not delete the playground at /tmp/h7-play-1: EBUSY"])
 })

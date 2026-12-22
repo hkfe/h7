@@ -126,6 +126,43 @@ export interface Playground {
   folder: string
 }
 
+/** What ending a playground does, step by step (a test gives its own). */
+export interface PlaygroundEnd {
+  /** Asks its server to stop. */
+  stop: () => Promise<{ code: number; text: string }>
+  /** Whether a server still listens at its address. */
+  listening: () => Promise<boolean>
+  /** Deletes the playground's folder; throws when it cannot. */
+  remove: () => void
+  sleep: (ms: number) => Promise<void>
+  /** Tells the user, on stderr. */
+  say: (text: string) => void
+}
+
+/**
+ * Ends playground `ground` once its window closed: its server is stopped
+ * and waited for (on Windows a file it or fake-claude still holds cannot
+ * be deleted), then the folder is deleted, trying again for up to `waitMs`.
+ * A folder that stays is said, with where it is.
+ */
+export async function endPlayground(ground: Playground, end: PlaygroundEnd, waitMs = 10_000): Promise<void> {
+  const stopped = await end.stop()
+  if (stopped.code !== 0 && stopped.text) end.say(stopped.text)
+  for (let waited = 0; waited < waitMs && (await end.listening()); waited += 100) await end.sleep(100)
+  let error: unknown
+  for (let waited = 0; ; waited += 200) {
+    try {
+      end.remove()
+      return
+    } catch (e) {
+      error = e
+    }
+    if (waited >= waitMs) break
+    await end.sleep(200)
+  }
+  end.say(`h7: could not delete the playground at ${ground.root}: ${(error as Error).message}`)
+}
+
 /** Whether `h7 plugin play <argv>` opens a window: not to list the scenarios, record or show help. */
 export function playOpensWindow(argv: string[]): boolean {
   return !argv.some((a) => a === "--list" || a === "--record" || a === "--help" || a === "-h")

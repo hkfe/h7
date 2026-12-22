@@ -147,6 +147,19 @@ impl Core {
         home::folder_allow(&self.h7_home, dir, plugin, permission)
     }
 
+    /// Whether the user let plugin `plugin` loaded from dev folder `dir`
+    /// (`h7 plugin dev`) have `permission` (kept per dev folder in
+    /// `trusted.json`; `[plugins.allowed]` never covers a dev plugin).
+    pub fn dev_plugin_allowed(&self, dir: &Path, plugin: &str, permission: &str) -> bool {
+        home::dev_allowed(&self.h7_home, dir, plugin, permission)
+    }
+
+    /// Records that plugin `plugin` from dev folder `dir` may have
+    /// `permission`.
+    pub fn allow_dev_plugin(&self, dir: &Path, plugin: &str, permission: &str) -> io::Result<()> {
+        home::dev_allow(&self.h7_home, dir, plugin, permission)
+    }
+
     /// Whether folder `dir` has Claude settings of its own (`.claude/`
     /// settings, `.mcp.json`) that load only once the user trusts it.
     pub fn brings_claude_config(&self, dir: &Path) -> bool {

@@ -123,3 +123,24 @@ fn saving_adding_or_removing_a_file_changes_the_stamps() {
     fs::write(hello.join("init.luau"), "--!strict\nlocal x = 1\n").unwrap();
     assert_ne!(stamps(&hello), added);
 }
+
+// `plugin dev --off gone` with a relative path, after the folder was
+// deleted: it is made absolute from here, taken out, and a folder that
+// is not listed is an error rather than a quiet success.
+#[test]
+fn off_takes_out_a_deleted_folder_given_relative_and_fails_when_not_listed() {
+    let home = tempfile::tempdir().unwrap();
+    // Here: a relative path is read from the current folder.
+    let here = tempfile::tempdir_in(".").unwrap();
+    let hello = plugin(here.path(), "hello", "");
+    let hello = resolved(&hello).unwrap();
+    assert!(set_dev(home.path(), &hello, true).unwrap());
+    fs::remove_dir_all(&hello).unwrap();
+    let relative = Path::new(here.path().file_name().unwrap()).join("hello");
+    assert!(relative.is_relative());
+    let out = take_out(home.path(), &relative).unwrap();
+    assert_eq!(h7_core::folder_key(&out), h7_core::folder_key(&hello));
+    assert_eq!(dev_in(home.path()), Some(vec![]));
+    let again = take_out(home.path(), &relative).unwrap_err();
+    assert!(again.contains("nothing was taken out"), "{again}");
+}

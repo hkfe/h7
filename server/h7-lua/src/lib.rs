@@ -113,6 +113,10 @@ pub enum Origin {
     /// A trusted project folder's `.h7/scripts`; the folder, as
     /// `h7_core::folder_key` writes it.
     Folder(PathBuf),
+    /// A plugin folder an author works on (`[plugins] dev`), anywhere on
+    /// disk: the folder. Unverified: it is never trusted by its name, and
+    /// never holds `manage`.
+    Dev(PathBuf),
 }
 
 /// Which plugin a call comes from. Each plugin's `h7`, `ctx` and session
@@ -135,6 +139,7 @@ impl PluginId {
                 self.name,
                 folder.join(".h7").join("scripts").display()
             ),
+            Origin::Dev(dir) => format!("{} (dev, from {})", self.name, dir.display()),
             _ => self.name.clone(),
         }
     }
@@ -146,6 +151,7 @@ impl PluginId {
             Origin::Builtin => format!("builtin:{}", self.name),
             Origin::Home => format!("home:{}", self.name),
             Origin::Folder(folder) => format!("folder:{}:{}", folder.display(), self.name),
+            Origin::Dev(dir) => format!("dev:{}:{}", dir.display(), self.name),
         }
     }
 }
@@ -906,12 +912,16 @@ fn permissions_of(
             (wanted, runs)
         }
     };
-    if matches!(id.origin, Origin::Folder(_)) && wanted.remove("manage") {
+    let never = match id.origin {
+        Origin::Folder(_) => Some("a project folder's plugin"),
+        Origin::Dev(_) => Some("a dev plugin"),
+        _ => None,
+    };
+    if let Some(never) = never
+        && wanted.remove("manage")
+    {
         r.show(UiPiece::Notice {
-            text: format!(
-                "{} asks for manage, which a project folder's plugin never gets",
-                id.label()
-            ),
+            text: format!("{} asks for manage, which {never} never gets", id.label()),
             level: Level::Warn,
         });
     }
@@ -1605,6 +1615,7 @@ impl Scripts {
                 Origin::Builtin => h7_manifest::Origin::Builtin,
                 Origin::Home => h7_manifest::Origin::Home,
                 Origin::Folder(folder) => h7_manifest::Origin::Folder(folder.clone()),
+                Origin::Dev(dir) => h7_manifest::Origin::Dev(dir.clone()),
             };
             match read {
                 settings::Read::Nothing => {}
@@ -1670,6 +1681,7 @@ impl Scripts {
                     Origin::Builtin => h7_manifest::Origin::Builtin,
                     Origin::Home => h7_manifest::Origin::Home,
                     Origin::Folder(folder) => h7_manifest::Origin::Folder(folder.clone()),
+                    Origin::Dev(dir) => h7_manifest::Origin::Dev(dir.clone()),
                 };
                 let read = set.iter().find(|(m, _, _)| m.name == *name);
                 let member = match read {
@@ -4375,7 +4387,7 @@ fn scan(dirs: &[(PathBuf, Origin)], dev: &[PathBuf]) -> Vec<Found> {
         let folder = file_name(plugin);
         let inside = format!("{folder}/");
         all.retain(|f| f.name != folder && !f.name.starts_with(&inside));
-        plugin_files(plugin, &Origin::Home, &mut all);
+        plugin_files(plugin, &Origin::Dev(plugin.clone()), &mut all);
     }
     all
 }

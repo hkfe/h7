@@ -12,11 +12,11 @@ import { h7Home, serverAddress, serverKey } from "./connection/address"
 import { CLIENT_VERSION, Client } from "./connection/client"
 import { Link } from "./connection/link"
 import { connectOrStart } from "./connection/start"
-import { stopServer } from "./connection/stop"
+import { listening, stopServer } from "./connection/stop"
 import { installCrashHandlers, isCrashing } from "./crash"
 import { runDev } from "./dev"
 import { rememberChat, rememberedChat } from "./dev_window"
-import { makePlayground, playOpensWindow, runPlugin } from "./plugin"
+import { endPlayground, makePlayground, playOpensWindow, runPlugin } from "./plugin"
 import { runUpdate, stopWhenIdle } from "./update"
 import { SYSTEM_CLIPBOARD } from "./input/clipboard"
 import { fromTerminal } from "./input/terminal"
@@ -75,7 +75,7 @@ async function run(args: Extract<Args, { kind: "run" }>, after?: () => Promise<v
     if (message) process.stderr.write(`${message}\n`)
     if (draft) process.stderr.write(`h7: not sent:\n${draft}\n`)
     const id = app.session?.chat_id
-    if (after) await after().catch(() => {})
+    if (after) await after().catch((error) => void process.stderr.write(`h7: ${(error as Error).message}\n`))
     else if (code === 0 && id) process.stdout.write(`To continue this chat: h7 --resume ${id}\n`)
     process.exit(code)
   }
@@ -132,10 +132,16 @@ async function play(argv: string[]) {
   if (typeof ground === "number") return process.exit(ground)
   process.env.H7_HOME = ground.home
   process.chdir(ground.folder)
-  return run({ kind: "run", pick: false, continueNewest: false }, async () => {
-    await stopServer(serverAddress(ground.home))
-    rmSync(ground.root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
-  })
+  const address = serverAddress(ground.home)
+  return run({ kind: "run", pick: false, continueNewest: false }, () =>
+    endPlayground(ground, {
+      stop: () => stopServer(address),
+      listening: () => listening(address),
+      remove: () => rmSync(ground.root, { recursive: true, force: true }),
+      sleep: (ms) => Bun.sleep(ms),
+      say: (text) => void process.stderr.write(`${text}\n`),
+    }),
+  )
 }
 
 async function stop(args: Extract<Args, { kind: "stop" }>) {

@@ -15,7 +15,9 @@
 //! both are (`--json` for `h7 plugin play`, which opens the TUI there).
 //!
 //! A dev plugin can never hold `manage` (spec 15.8): such a folder is
-//! refused.
+//! refused here, and the scripts drop `manage` when one loads (its
+//! plugin.toml may gain it later). A dev plugin is never trusted or
+//! granted by its name: its answers are kept for its folder only.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -76,10 +78,8 @@ pub fn dev(args: &[OsString]) -> ExitCode {
         Err(e) => return fail(format!("cannot use the H7 home: {e}")),
     };
     if off {
-        // A folder that is gone can still be taken out.
-        let dir = resolved(&dir).unwrap_or(dir);
-        return match set_dev(&home, &dir, false) {
-            Ok(()) => {
+        return match take_out(&home, &dir) {
+            Ok(dir) => {
                 println!("{} is no longer loaded", dir.display());
                 ExitCode::SUCCESS
             }
@@ -372,12 +372,29 @@ fn resolved(dir: &Path) -> std::io::Result<PathBuf> {
     })
 }
 
-/// Adds `dir` to `plugins.dev` in `home`'s config.toml, or takes it out.
-fn set_dev(home: &Path, dir: &Path, on: bool) -> Result<(), String> {
+/// Takes `dir` out of `plugins.dev` in `home`'s config.toml: the folder
+/// taken out. A folder that is gone can still be taken out (a relative
+/// path is made absolute from here); one that is not listed is an error.
+pub(crate) fn take_out(home: &Path, dir: &Path) -> Result<PathBuf, String> {
+    let dir = resolved(dir)
+        .or_else(|_| std::path::absolute(dir))
+        .unwrap_or_else(|_| dir.to_path_buf());
+    if set_dev(home, &dir, false)? {
+        Ok(dir)
+    } else {
+        Err(format!(
+            "{} is not in plugins.dev in config.toml: nothing was taken out",
+            dir.display()
+        ))
+    }
+}
+
+/// Adds `dir` to `plugins.dev` in `home`'s config.toml, or takes it out;
+/// whether the list changed.
+fn set_dev(home: &Path, dir: &Path, on: bool) -> Result<bool, String> {
     let same =
         |a: &str, b: &str| h7_core::folder_key(Path::new(a)) == h7_core::folder_key(Path::new(b));
     h7_core::config::set_dev(home, &dir.to_string_lossy(), on, same)
-        .map(|_| ())
         .map_err(|e| format!("cannot change config.toml: {e}"))
 }
 

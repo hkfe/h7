@@ -1772,7 +1772,7 @@ export type Handler<T> = (event: T, ctx: Context) -> ()
 export type BusContext = Context & {
   from: {
     plugin: string,
-    origin: "builtin" | "home" | "folder",
+    origin: "builtin" | "home" | "folder" | "dev",
     folder: string?,
   },
   --- The first emit has depth 1. Each reply adds one.

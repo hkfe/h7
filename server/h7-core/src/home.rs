@@ -278,15 +278,43 @@ pub fn folder_allowed(home: &Path, dir: &Path, plugin: &str, permission: &str) -
 /// Records that plugin `plugin` from folder `dir`'s `.h7/scripts` may have
 /// `permission`, in `trusted.json`; other keys are kept.
 pub fn folder_allow(home: &Path, dir: &Path, plugin: &str, permission: &str) -> io::Result<()> {
+    allow_in(home, "allowed", dir, plugin, permission)
+}
+
+/// Whether the user let plugin `plugin`, loaded from dev folder `dir`
+/// (`h7 plugin dev`), have `permission`: `"dev_allowed": {"<dir>":
+/// {"<plugin>": [...]}}` in `trusted.json`. Kept by folder, never by name
+/// alone, so a dev folder never gets what an installed plugin of its name
+/// was given.
+pub fn dev_allowed(home: &Path, dir: &Path, plugin: &str, permission: &str) -> bool {
+    let value = read_trusted(home);
+    (value["dev_allowed"][folder_key(dir)][plugin].as_array())
+        .is_some_and(|list| list.iter().any(|p| p.as_str() == Some(permission)))
+}
+
+/// Records that plugin `plugin` from dev folder `dir` may have
+/// `permission`, in `trusted.json`; other keys are kept.
+pub fn dev_allow(home: &Path, dir: &Path, plugin: &str, permission: &str) -> io::Result<()> {
+    allow_in(home, "dev_allowed", dir, plugin, permission)
+}
+
+/// Adds `permission` to `<section>.<dir>.<plugin>` in `trusted.json`.
+fn allow_in(
+    home: &Path,
+    section: &str,
+    dir: &Path,
+    plugin: &str,
+    permission: &str,
+) -> io::Result<()> {
     let mut value = trusted_to_change(home)?;
     let key = folder_key(dir);
-    if !value["allowed"].is_object() {
-        value["allowed"] = serde_json::json!({});
+    if !value[section].is_object() {
+        value[section] = serde_json::json!({});
     }
-    if !value["allowed"][&key].is_object() {
-        value["allowed"][&key] = serde_json::json!({});
+    if !value[section][&key].is_object() {
+        value[section][&key] = serde_json::json!({});
     }
-    let list = &mut value["allowed"][&key][plugin];
+    let list = &mut value[section][&key][plugin];
     if !list.is_array() {
         *list = serde_json::json!([]);
     }
@@ -1624,6 +1652,21 @@ mod tests {
         // Gone: nothing.
         fs::remove_file(&config).unwrap();
         assert_eq!(id(), None);
+    }
+
+    #[test]
+    fn dev_allowances_are_kept_per_dev_folder_apart_from_folder_ones() {
+        let home = tempfile::tempdir().unwrap();
+        let a = home.path().join("code").join("git");
+        let b = home.path().join("other").join("git");
+        assert!(!dev_allowed(home.path(), &a, "git", "run:git"));
+        dev_allow(home.path(), &a, "git", "run:git").unwrap();
+        assert!(dev_allowed(home.path(), &a, "git", "run:git"));
+        assert!(!dev_allowed(home.path(), &b, "git", "run:git"));
+        assert!(!dev_allowed(home.path(), &a, "git", "network"));
+        // Not a project folder grant, even for the same folder.
+        trust(home.path(), &a).unwrap();
+        assert!(!folder_allowed(home.path(), &a, "git", "run:git"));
     }
 
     #[test]

@@ -709,14 +709,27 @@ pub fn set_disabled(home: &Path, name: &str, off: bool) -> Result<Rev, ConfigErr
 
 /// Puts plugin folder `dir` in `plugins.dev` (`on`), or takes it out
 /// (`h7 plugin dev`). `same` says whether two folders are one (case does
-/// not matter on Windows); the rest of the file stays as it is.
+/// not matter on Windows); the rest of the file stays as it is. Whether
+/// the list changed: `false` when `dir` was already in it, or was not
+/// there to take out (then nothing is written).
 pub fn set_dev(
     home: &Path,
     dir: &str,
     on: bool,
     same: impl Fn(&str, &str) -> bool,
-) -> Result<Rev, ConfigError> {
+) -> Result<bool, ConfigError> {
+    let mut changed = false;
     edit(home, None, |doc| {
+        let is = |v: &toml_edit::Value| v.as_str().is_some_and(|s| same(s, dir));
+        if !on {
+            let listed = doc.get("plugins").and_then(|p| p.get("dev"));
+            let there = listed
+                .and_then(Item::as_array)
+                .is_some_and(|list| list.iter().any(is));
+            if !there {
+                return Ok(());
+            }
+        }
         let plugins = table_at(doc, &["plugins"])?;
         let item = plugins
             .entry("dev")
@@ -724,17 +737,19 @@ pub fn set_dev(
         let Some(list) = item.as_array_mut() else {
             return Err(ConfigError::NotATable("plugins.dev".into()));
         };
-        let is = |v: &toml_edit::Value| v.as_str().is_some_and(|s| same(s, dir));
         let there = list.iter().any(is);
         if on && !there {
             list.push(dir);
+            changed = true;
         } else if !on && there {
             list.retain(|v| !is(v));
             // The first item left would keep the space after `[`.
             list.fmt();
+            changed = true;
         }
         Ok(())
-    })
+    })?;
+    Ok(changed)
 }
 
 /// One setting of a plugin to save: its key, the older names it was read
@@ -832,7 +847,10 @@ mod tests {
             get(home.path(), &["plugins", "dev"]).unwrap().unwrap(),
             toml::Value::Array(vec!["/code/Hello".into(), "/code/other".into()])
         );
-        set_dev(home.path(), "/CODE/HELLO", false, same).unwrap();
+        assert!(!set_dev(home.path(), "/code/hello", true, same).unwrap());
+        assert!(set_dev(home.path(), "/CODE/HELLO", false, same).unwrap());
+        // Nothing to take out: it says so, and the file stays.
+        assert!(!set_dev(home.path(), "/code/gone", false, same).unwrap());
         assert_eq!(
             text(&home),
             "model = \"opus\"\n\n[plugins]\ndev = [\"/code/other\"]\n"
