@@ -574,7 +574,7 @@ fn clients_table(state: &Value) -> String {
     out
 }
 
-trait Io: AsyncRead + AsyncWrite + Send + Unpin {}
+pub(crate) trait Io: AsyncRead + AsyncWrite + Send + Unpin {}
 impl<T: AsyncRead + AsyncWrite + Send + Unpin> Io for T {}
 
 /// One connection to the server, as a `debug` client.
@@ -705,8 +705,9 @@ impl Link {
     }
 }
 
+/// Connects to the server on `endpoint`.
 #[cfg(windows)]
-async fn open(endpoint: &Path) -> io::Result<Box<dyn Io>> {
+pub(crate) async fn open(endpoint: &Path) -> io::Result<Box<dyn Io>> {
     // ERROR_PIPE_BUSY: every instance is taken for a moment, until the
     // server makes the next one. Not a missing server: try again.
     const PIPE_BUSY: i32 = 231;
@@ -724,8 +725,9 @@ async fn open(endpoint: &Path) -> io::Result<Box<dyn Io>> {
     }
 }
 
+/// Connects to the server on `endpoint`.
 #[cfg(unix)]
-async fn open(endpoint: &Path) -> io::Result<Box<dyn Io>> {
+pub(crate) async fn open(endpoint: &Path) -> io::Result<Box<dyn Io>> {
     Ok(Box::new(tokio::net::UnixStream::connect(endpoint).await?))
 }
 
