@@ -24,9 +24,9 @@ use h7_core::gate::{GateRequest, Policy, Verdicts};
 use h7_core::{Completion, Core, Session};
 use h7_lua::{
     AgentStart, AgentsAccess, Budgets, BypassAccess, Check, ClientView, Consent, FaultBook,
-    FormAnswer, HistoryAccess, HistoryAnswer, HistoryJob, HttpRequest, HttpResponse, ModelAccess,
-    NetAccess, Origin, PluginId, Run, RunAccess, RunOutput, ScriptCommand, Scripts, SessionsAccess,
-    Setup, Size, StatsBook, StoreBook, Ui, UiPiece, next_ui_id,
+    FormAnswer, HistoryAccess, HistoryAnswer, HistoryJob, HttpRequest, HttpResponse, KeyBinding,
+    ModelAccess, NetAccess, Origin, PluginId, Run, RunAccess, RunOutput, ScriptCommand, Scripts,
+    SessionsAccess, Setup, Size, StatsBook, StoreBook, Ui, UiPiece, V2Folders, next_ui_id,
 };
 use h7_protocol::{ClientKind, Event, Level};
 
@@ -1019,11 +1019,14 @@ pub struct Plugins {
 }
 
 impl Plugins {
+    /// Starts the v1 runtime. `v2` is the plugin folders the v2 runtime
+    /// runs: v1 skips them.
     pub fn start(
         hub: Weak<Hub>,
         core: Arc<Core>,
         presence: Arc<dyn PresenceProvider>,
         store: StoreBook,
+        v2: V2Folders,
     ) -> Plugins {
         let (jobs, queue) = mpsc::channel();
         let later = jobs.clone();
@@ -1034,7 +1037,7 @@ impl Plugins {
         let listed = Listed::default();
         let lists = Arc::clone(&listed);
         thread::spawn(move || {
-            let mut host = Host::new(hub, core, presence, later, heard, store, lists);
+            let mut host = Host::new(hub, core, presence, later, heard, store, lists, v2);
             host.note_guards(&guarded);
             let mut checked = Instant::now();
             loop {
@@ -1365,6 +1368,21 @@ impl Plugins {
         }
     }
 
+    /// The keys bound for a window in `cwd` as its last load gave them
+    /// (none before one): what the v2 runtime's keys are resolved over.
+    pub fn keys(&self, cwd: &Path) -> Vec<KeyBinding> {
+        let loaded = self.loaded.lock().unwrap_or_else(|e| e.into_inner());
+        let folder = folder_of(cwd);
+        let pieces = (loaded.get(cwd))
+            .or_else(|| (loaded.iter()).find_map(|(at, p)| (folder_of(at) == folder).then_some(p)));
+        (pieces.into_iter().flatten())
+            .flat_map(|ui| match &ui.piece {
+                UiPiece::Keys { bindings } => bindings.clone(),
+                _ => Vec::new(),
+            })
+            .collect()
+    }
+
     /// Passes a key to the scripts: [`Call::NotFound`] if none took it. A
     /// key whose caller gave up still runs (a view's `close` must reach its
     /// plugin).
@@ -1432,6 +1450,8 @@ struct Host {
     /// The workers of every plugin's HTTP requests.
     net: Arc<Net>,
     defaults: DefaultCache,
+    /// The plugin folders the v2 runtime runs.
+    v2: V2Folders,
     /// The folder of the job that runs.
     here: Here,
     wanted: Arc<Wanted>,
@@ -1445,6 +1465,7 @@ fn folder_of(cwd: &Path) -> PathBuf {
 }
 
 impl Host {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         hub: Weak<Hub>,
         core: Arc<Core>,
@@ -1453,6 +1474,7 @@ impl Host {
         wanted: Arc<Wanted>,
         store: StoreBook,
         listed: Listed,
+        v2: V2Folders,
     ) -> Host {
         let disabled = disabled_plugins(&core).unwrap_or_default();
         let mut host = Host {
@@ -1474,6 +1496,7 @@ impl Host {
             store,
             net: Arc::new(Net::start()),
             defaults: DefaultCache::default(),
+            v2,
             here: Here::default(),
             wanted,
             listed,
@@ -2067,6 +2090,7 @@ impl Host {
                 let defaults = self.defaults.clone();
                 move |name: &str| defaults.intact(core.h7_home(), name)
             })),
+            v2: Some(Arc::clone(&self.v2)),
             core: Some(Arc::clone(core)),
             bundled: Vec::new(),
             manifests: Vec::new(),

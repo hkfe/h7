@@ -401,14 +401,17 @@ impl Hub {
             let teller = hub.clone();
             thread::spawn(move || tell(teller, woken));
             let presence = crate::presence::start(&core);
+            // v2 first: v1 skips the folders it runs.
+            let plugins_v2 = crate::plugins_v2::Runtime::start(hub.clone(), core.h7_home());
             Hub {
                 plugins: Plugins::start(
                     hub.clone(),
                     Arc::clone(&core),
                     Arc::clone(&presence),
                     stores,
+                    plugins_v2.folders(),
                 ),
-                plugins_v2: crate::plugins_v2::Runtime::start(hub.clone(), core.h7_home()),
+                plugins_v2,
                 presence,
                 surfaces: test_surfaces(),
                 core,

@@ -4,7 +4,8 @@
 //! are in `tests/fixtures/plugins-v2`: `hello` (eager) draws a status
 //! segment, adds `/hello`, `/soon`, `/boom` and the key f7, and uses Log
 //! and Tasks; `later` (lazy) loads on `/later`. A v1 loose script also
-//! named `hello` loses to the v2 plugin.
+//! named `hello` loses to the v2 plugin. A schema 3 folder with a bad
+//! manifest, `refused`, is not loaded and says so once.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -30,14 +31,23 @@ fn copy_dir(from: &Path, to: &Path) {
     }
 }
 
-/// A server whose plugin folder holds the test v2 plugins, and a v1 loose
-/// script named as one of them.
+/// A server whose plugin folder holds the test v2 plugins, a v1 loose
+/// script named as one of them, and a schema 3 folder v2 refuses.
 fn server() -> Server {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/plugins-v2");
     Server::start_prepared(&[], |home| {
         let scripts = home.join("scripts");
         copy_dir(&fixtures.join("hello"), &scripts.join("hello"));
         copy_dir(&fixtures.join("later"), &scripts.join("later"));
+        let refused = scripts.join("refused");
+        fs::create_dir_all(refused.join("src")).unwrap();
+        fs::write(
+            refused.join("plugin.toml"),
+            "schema = 3\nname = \"refused\"\nversion = \"0.5.0\"\ndescription = \"d\"\n\
+             [load]\non = [\"nope:x\"]\n",
+        )
+        .unwrap();
+        fs::write(refused.join("src/init.luau"), "").unwrap();
         fs::write(
             scripts.join("hello.luau"),
             r#"h7.command("hello", "v1", function(args, ctx) ctx.notify("v1 ran") end)"#,
@@ -154,11 +164,15 @@ async fn a_v2_plugins_command_key_and_status_segment_work_through_the_server() {
     assert!(text.contains("hellos is too many. Say fewer."), "{text}");
 
     // A `Run` that throws was still taken, so the client sends nothing to
-    // Claude; the window is told why.
+    // Claude; the window gets a short notice, and the error's text goes
+    // only to the log.
     let run = json!({"type":"command.run","cwd":here,"name":"boom","args":""});
     assert_eq!(client.request(run).await.unwrap(), json!({"handled": true}));
     let text = notice(&mut client, "/boom failed").await;
-    assert!(text.contains("boom went the plugin"), "{text}");
+    assert_eq!(
+        text,
+        "/boom failed: hello hit an error (details in server.log)"
+    );
 
     // The lazy plugin's command is listed before it loads; running it
     // loads the plugin, whose winbar segment shows the run.
@@ -180,6 +194,7 @@ async fn a_v2_plugins_command_key_and_status_segment_work_through_the_server() {
         log.contains("hello: the v2 plugin wins over the v1 one"),
         "{log}"
     );
+    assert!(log.contains("boom went the plugin"), "{log}");
 }
 
 #[tokio::test]
@@ -199,6 +214,21 @@ async fn v2_commands_and_keys_are_there_from_the_first_request() {
         .flat_map(|p| p["piece"]["bindings"].as_array().unwrap().iter())
         .any(|b| b["key"] == "f7" && b["action"] == "hello.bump");
     assert!(bound, "{load}");
+    // The refused folder is said once, to the first window that loads.
+    let refused = |load: &Value| {
+        (load["pieces"].as_array().unwrap().iter())
+            .filter(|p| p["piece"]["kind"] == "notice")
+            .filter(|p| {
+                (p["piece"]["text"].as_str()).is_some_and(|t| t.starts_with("plugin refused"))
+            })
+            .count()
+    };
+    assert_eq!(refused(&load), 1, "{load}");
+    let again = client
+        .request(json!({"type":"ui.load","cwd":here}))
+        .await
+        .unwrap();
+    assert_eq!(refused(&again), 0, "{again}");
     let list = client
         .request(json!({"type":"commands.list","cwd":here}))
         .await

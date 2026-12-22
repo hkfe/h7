@@ -10,13 +10,21 @@
 //! the runtime's thread; a lazy one when one of its `[load] on` triggers
 //! happens (spec 7.3): so far a command or a key. A v2 plugin wins over a
 //! v1 plugin or loose script of the same name (h7-lua skips those), with
-//! a log line.
+//! a log line. A schema 3 folder the runtime refuses, or an eager plugin
+//! that does not load, gives one notice.
+//!
+//! Faults follow spec 7.4, one [`FaultBook`] per plugin: an error's text
+//! goes only to `server.log`; a VM that runs out of memory or crashes is
+//! made again once, and a plugin that keeps failing is turned off (its
+//! segments go, and one notice says so).
 //!
 //! A command that names one of H7's built-ins is refused; of two plugins
 //! that declare one command, the first by name keeps it. Keys go through
 //! the same key map rules as v1's ([`h7_lua::keymap`]): written the way
 //! clients send them, never one of H7's own, and `config.toml [keys]`
-//! rebinds them.
+//! rebinds them. They are resolved in one map with the window's v1 keys,
+//! so a key goes to whoever wins it by that map's order (the user's own
+//! keys, then tier, then plugin name).
 //!
 //! The services wired so far are UI (segments, the simple components)
 //! and Input (commands and key maps), in [`views`], and the generated
@@ -30,19 +38,20 @@ mod views;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use h7_api::rt::faults::{FaultBook, Stamps, Verdict};
 use h7_api::rt::lazy::{self, Cause, Happening, Lazy};
 use h7_api::rt::{Budgets, Entry, Fault, Pool, VmConfig, VmHandle};
 use h7_api::{Grant, ServiceRegistry};
-use h7_lua::ScriptCommand;
 use h7_lua::keymap::{self, Action, Keymap, Mode, Overrides, Tier};
+use h7_lua::{ScriptCommand, V2Folders};
 use h7_manifest::Manifest;
-use h7_protocol::KeyBinding;
 use h7_protocol::view::Node;
+use h7_protocol::{KeyBinding, Level};
 
 use crate::hub::Hub;
 use crate::log;
@@ -81,6 +90,10 @@ struct Plugin {
     manifest: Manifest,
     grant: Grant,
     vm: Option<VmHandle>,
+    /// Its faults, across its VMs.
+    book: FaultBook,
+    /// Its VM died and a new one is loading.
+    reloading: bool,
 }
 
 /// A segment's latest tree, which the surface manager draws.
@@ -96,10 +109,17 @@ struct State {
     segments: BTreeMap<(String, String), Drawn>,
     /// The key map lines logged already, so each is said once.
     said: BTreeSet<String>,
+    /// Notices for the next window that loads: what went wrong at start,
+    /// before any window was there.
+    notices: Vec<String>,
+    /// Whether a plugin is H7's default as shipped, by name: its keys are
+    /// in the official tier.
+    official: BTreeMap<String, bool>,
 }
 
 struct Inner {
     hub: Weak<Hub>,
+    home: PathBuf,
     pool: Pool,
     registry: Arc<ServiceRegistry>,
     log: Arc<LogService>,
@@ -119,7 +139,8 @@ pub enum Ran {
     Done,
     /// The plugin registered no `Run` for it.
     Unhandled,
-    /// The plugin did not load, or its `Run` threw: why.
+    /// The plugin did not load, is off, or its `Run` failed: why, in
+    /// words safe to show (the error itself is only logged).
     Failed(String),
     /// No answer in time; it may still finish.
     Late,
@@ -136,6 +157,7 @@ impl Runtime {
             let wired = hosts::install(&mut registry, me);
             Inner {
                 hub: hub.clone(),
+                home: home.to_path_buf(),
                 pool: Pool::default(),
                 registry: Arc::new(registry),
                 log: wired.log,
@@ -143,7 +165,8 @@ impl Runtime {
                 state: Mutex::default(),
             }
         });
-        let eager = inner.add(discover(&home.join("scripts")));
+        let (found, refused) = discover(&home.join("scripts"));
+        let eager = inner.add(found, refused);
         let runner = Arc::downgrade(&inner);
         thread::Builder::new()
             .name("plugins-v2".into())
@@ -151,6 +174,17 @@ impl Runtime {
             .map_err(|e| log::write(format!("plugins v2: cannot start: {e}")))
             .ok();
         Runtime { inner }
+    }
+
+    /// The plugin folders this runtime runs: v1 skips them.
+    pub fn folders(&self) -> V2Folders {
+        let state = self.inner.state();
+        Arc::new(state.plugins.values().map(|p| p.dir.clone()).collect())
+    }
+
+    /// The notices kept for the next window that loads, once.
+    pub fn take_notices(&self) -> Vec<String> {
+        std::mem::take(&mut self.inner.state().notices)
     }
 
     /// The commands v2 plugins run, loaded or not, by name.
@@ -189,9 +223,10 @@ impl Runtime {
     }
 
     /// The keys v2 plugins bind, after the key map's rules: their
-    /// manifests' `[keys]`, or what `config.toml [keys]` binds instead.
-    pub fn bindings(&self) -> Vec<KeyBinding> {
-        let (map, owners) = self.inner.keymap();
+    /// manifests' `[keys]`, or what `config.toml [keys]` binds instead,
+    /// less those a window's v1 keys `v1` win.
+    pub fn bindings(&self, v1: &[KeyBinding]) -> Vec<KeyBinding> {
+        let (map, owners) = self.inner.keymap(v1);
         let mut out = Vec::new();
         for binding in map.bindings.iter().filter(|b| b.mode != Mode::Surface) {
             let after_ms = (owners.get(&binding.action))
@@ -209,10 +244,10 @@ impl Runtime {
         out
     }
 
-    /// Runs the action bound to `key`, if a v2 plugin binds it: `None`
-    /// when none does.
-    pub fn key(&self, key: &str, window: u64) -> Option<Ran> {
-        let (map, owners) = self.inner.keymap();
+    /// Runs the action bound to `key`, if a v2 plugin binds it, over the
+    /// window's v1 keys `v1`: `None` when none does.
+    pub fn key(&self, key: &str, v1: &[KeyBinding], window: u64) -> Option<Ran> {
+        let (map, owners) = self.inner.keymap(v1);
         let id = (map.bindings.iter())
             .filter(|b| b.mode != Mode::Surface)
             .find(|b| b.keys.iter().any(|k| k == key))
@@ -238,12 +273,17 @@ impl Inner {
 
     /// The plugin's VM, loading it first if `happening` is one of its
     /// triggers (or waiting for a load already under way). Otherwise why
-    /// there is none: it failed to load, or did not load in time.
+    /// there is none: it failed to load, is off, or did not load in time.
     fn ensure(&self, plugin: &str, happening: &Happening<'_>) -> Result<VmHandle, Ran> {
         let fired = {
             let mut state = self.state();
-            if let Some(vm) = state.plugins.get(plugin).and_then(|p| p.vm.clone()) {
-                return Ok(vm);
+            if let Some(p) = state.plugins.get(plugin) {
+                if p.book.is_off() {
+                    return Err(Ran::Failed(format!("{plugin} is turned off")));
+                }
+                if let Some(vm) = p.vm.clone() {
+                    return Ok(vm);
+                }
             }
             state.lazy.fire(happening)
         };
@@ -254,15 +294,20 @@ impl Inner {
         let since = Instant::now();
         loop {
             let state = self.state();
-            if let Some(vm) = state.plugins.get(plugin).and_then(|p| p.vm.clone()) {
+            let found = state.plugins.get(plugin);
+            if let Some(vm) = found.and_then(|p| p.vm.clone()) {
                 return Ok(vm);
             }
-            if !state.lazy.is_loading(plugin) {
-                let why = match state.lazy.failure(plugin) {
-                    Some(why) => format!("{plugin} did not load: {why}"),
-                    None => format!("{plugin} is not loaded"),
+            let reloading = found.is_some_and(|p| p.reloading);
+            if !state.lazy.is_loading(plugin) && !reloading {
+                let why = if found.is_some_and(|p| p.book.is_off()) {
+                    "is turned off"
+                } else if state.lazy.failure(plugin).is_some() {
+                    "did not load"
+                } else {
+                    "is not loaded"
                 };
-                return Err(Ran::Failed(why));
+                return Err(Ran::Failed(format!("{plugin} {why}")));
             }
             if since.elapsed() > ANSWER {
                 return Err(Ran::Late);
@@ -273,8 +318,9 @@ impl Inner {
     }
 
     /// Reads the plugins found, plans their loads and gives each command
-    /// its plugin: the eager plugins, to load once the hub is whole.
-    fn add(&self, found: Vec<Plugin>) -> Vec<String> {
+    /// its plugin: the eager plugins, to load once the hub is whole. Each
+    /// folder refused, here or in [`discover`], gets one notice.
+    fn add(&self, found: Vec<Plugin>, mut refused: Vec<String>) -> Vec<String> {
         let mut state = self.state();
         for plugin in found {
             let name = plugin.manifest.name.clone();
@@ -285,9 +331,18 @@ impl Inner {
             ) {
                 Ok(load) => state.lazy.add(name.clone(), load),
                 Err(why) => {
-                    log::write(format!("plugins v2: {name}: [load] {why}"));
+                    log::write(format!("plugins v2: {name}: [load] {why}; not loaded"));
+                    refused.push(name);
                     continue;
                 }
+            }
+            let v1 = (plugin.dir.parent())
+                .is_some_and(|scripts| scripts.join(format!("{name}.luau")).is_file())
+                || plugin.dir.join("init.luau").is_file();
+            if v1 {
+                log::write(format!(
+                    "plugins v2: {name}: the v2 plugin wins over the v1 one"
+                ));
             }
             for command in plugin.manifest.commands.keys() {
                 if builtin_commands().contains(command) {
@@ -307,47 +362,58 @@ impl Inner {
             }
             state.plugins.insert(name, plugin);
         }
+        refused.sort();
+        for folder in refused {
+            state.notices.push(format!(
+                "plugin {folder} did not load: its plugin.toml was refused (details in server.log)"
+            ));
+        }
         state.lazy.start()
     }
 
-    /// The v2 plugins' key map, with `config.toml [keys]`, and each
-    /// action's (plugin, action) by id. What is wrong in it is logged,
-    /// once.
-    fn keymap(&self) -> (Keymap, BTreeMap<String, (String, String)>) {
+    /// The key map over the v2 plugins' actions and a window's v1 keys
+    /// `v1`, with `config.toml [keys]`, keeping only v2's bindings, and
+    /// each v2 action's (plugin, action) by id. What is wrong in it for v2
+    /// is logged, once.
+    fn keymap(&self, v1: &[KeyBinding]) -> (Keymap, BTreeMap<String, (String, String)>) {
         let user = (self.hub.upgrade())
             .and_then(|hub| hub.core.setting("keys"))
             .map(|keys| Overrides::read(&keys).0)
             .unwrap_or_default();
-        let mut owners = BTreeMap::new();
-        let mut actions = Vec::new();
         let mut state = self.state();
-        for (name, plugin) in &state.plugins {
-            for (action, decl) in &plugin.manifest.keys {
-                let id = format!("{name}.{action}");
-                owners.insert(id.clone(), (name.clone(), action.clone()));
-                actions.push(Action {
-                    id,
-                    plugin: name.clone(),
-                    tier: Tier::Unverified,
-                    mode: (decl.mode.as_deref())
-                        .and_then(Mode::parse)
-                        .unwrap_or(Mode::Global),
-                    desc: decl.description.clone(),
-                    keys: decl.keys.clone(),
-                });
-            }
+        let names: Vec<String> = (state.plugins.keys().cloned())
+            .chain(
+                v1.iter()
+                    .filter_map(|b| Some(v1_plugin(b.action.as_deref()?).to_string())),
+            )
+            .collect();
+        for name in names {
+            let home = &self.home;
+            (state.official.entry(name.clone()))
+                .or_insert_with(|| crate::seed::default_intact(home, &name));
         }
-        let map = keymap::resolve(&actions, &user, &Overrides::default());
-        let lines = (map.problems.iter().cloned()).chain(
-            map.conflicts
-                .iter()
-                .map(|c| format!("{}: {} is {}'s, so it is not bound", c.lost, c.keys, c.kept)),
-        );
+        let (map, owners) = merged(&state, v1, &user);
+        let ours = |id: &str| owners.contains_key(id);
+        let lines: Vec<String> = (map.problems.iter())
+            .filter(|p| owners.keys().any(|id| p.starts_with(&format!("{id}:"))))
+            .cloned()
+            .chain(
+                (map.conflicts.iter())
+                    .filter(|c| ours(&c.lost) || ours(&c.kept))
+                    .map(|c| format!("{}: {} is {}'s, so it is not bound", c.lost, c.keys, c.kept)),
+            )
+            .collect();
         for line in lines {
             if state.said.insert(line.clone()) {
                 log::write(format!("plugins v2: keys: {line}"));
             }
         }
+        let map = Keymap {
+            bindings: (map.bindings.into_iter())
+                .filter(|b| owners.contains_key(&b.action))
+                .collect(),
+            ..map
+        };
         (map, owners)
     }
 
@@ -363,109 +429,233 @@ impl Inner {
             .cloned()
     }
 
-    /// Loads plugin `name`, which [`Lazy`] has marked as loading: a VM
-    /// with its grant, then `src/init.luau`.
+    /// Loads plugin `name`, which [`Lazy`] has marked as loading. An
+    /// eager plugin that does not load gets one notice; a lazy one is
+    /// told about by the command or key that loaded it.
     fn load(&self, name: &str) {
-        let (dir, grant, memory, cause) = {
+        let cause = (self.state().lazy.cause(name).cloned()).unwrap_or(Cause::Start);
+        match self.boot(name, &cause) {
+            Ok(vm) => {
+                let mut state = self.state();
+                state.lazy.done(name);
+                if let Some(plugin) = state.plugins.get_mut(name) {
+                    plugin.vm = Some(vm);
+                }
+                drop(state);
+                log::write(format!("plugins v2: {name} loaded ({cause})"));
+            }
+            Err(why) => {
+                log::write(format!("plugins v2: {name} did not load: {why}"));
+                let mut state = self.state();
+                state.lazy.fail(name, why);
+                if cause == Cause::Start {
+                    (state.notices).push(format!("{name} did not load (details in server.log)"));
+                }
+            }
+        }
+    }
+
+    /// A VM for plugin `name` with its grant, its `src/init.luau` run:
+    /// the VM, or why not, for the log. A fault as it loads is recorded.
+    fn boot(&self, name: &str, cause: &Cause) -> Result<VmHandle, String> {
+        let (dir, grant, memory) = {
             let state = self.state();
-            let Some(plugin) = state.plugins.get(name) else {
-                return;
-            };
-            let cause = state.lazy.cause(name).cloned().unwrap_or(Cause::Start);
-            (
-                plugin.dir.clone(),
-                plugin.grant.clone(),
-                plugin.manifest.load.memory,
-                cause,
-            )
+            let plugin = state.plugins.get(name).ok_or("it is gone")?;
+            let memory = plugin.manifest.load.memory;
+            (plugin.dir.clone(), plugin.grant.clone(), memory)
         };
         let mut budgets = Budgets::default();
         if let Some(memory) = memory {
             budgets.heap = usize::try_from(memory).unwrap_or(budgets.heap);
         }
         let config = VmConfig::new(budgets).with_services(Arc::clone(&self.registry), grant);
-        let vm = match self.pool.spawn(name, config) {
-            Ok(vm) => vm,
-            Err(why) => return self.failed(name, &why),
-        };
+        let vm = self.pool.spawn(name, config)?;
         vm.loaded_by(cause.clone());
-        let loaded = views::load(&vm, &dir.join("src"));
-        match wait(loaded) {
-            Ok(()) => {
-                let mut state = self.state();
-                state.lazy.done(name);
-                if let Some(plugin) = state.plugins.get_mut(name) {
-                    plugin.vm = Some(vm.clone());
-                }
-                drop(state);
-                log::write(format!("plugins v2: {name} loaded ({cause})"));
-                self.deliver(name, &vm);
-            }
+        match wait(views::load(&vm, &dir.join("src"))) {
+            Ok(()) => Ok(vm),
             Err(waited) => {
-                let why = match waited {
-                    Waited::Fault(why) => why,
-                    Waited::Late => "no answer in time".to_string(),
-                };
                 self.pool.remove(&vm);
                 self.unmount(name);
-                self.failed(name, &why);
+                Err(match waited {
+                    Waited::Fault(fault) => {
+                        // It did not load, so there is no VM to act on.
+                        self.record(name, &fault);
+                        fault.to_string()
+                    }
+                    Waited::Late => "no answer in time".to_string(),
+                })
             }
         }
     }
 
-    fn failed(&self, name: &str, why: &str) {
-        log::write(format!("plugins v2: {name} did not load: {why}"));
-        self.state().lazy.fail(name, why);
-    }
-
-    /// What an entry run for `plugin` came to, after its queued
-    /// handlers. A fault is logged; one Log:Fail showed already is not
-    /// told again.
+    /// What an entry run for `plugin` came to. A fault is logged and
+    /// recorded; one Log:Fail showed already, or one that turned the
+    /// plugin off (which has its own notice), is not told again.
     fn answer(&self, plugin: &str, vm: &VmHandle, ran: Receiver<Result<bool, Fault>>) -> Ran {
-        let out = match wait(ran) {
+        match wait(ran) {
             Ok(true) => Ran::Done,
             Ok(false) => Ran::Unhandled,
             Err(Waited::Late) => {
                 log::write(format!("plugins v2: {plugin}: no answer in time"));
                 Ran::Late
             }
-            Err(Waited::Fault(why)) => {
-                log::write(format!("plugins v2: {plugin}: {why}"));
-                if self.log.was_failing(plugin, &why) {
+            Err(Waited::Fault(fault)) => {
+                let shown = self.log.was_failing(plugin, &fault.to_string());
+                let verdict = self.fault(plugin, vm, &fault);
+                if shown || matches!(verdict, Verdict::Off(_)) {
                     Ran::Done
                 } else {
-                    Ran::Failed(why)
+                    Ran::Failed(format!("{plugin} hit an error"))
                 }
-            }
-        };
-        self.deliver(plugin, vm);
-        out
-    }
-
-    /// Runs the handlers queued on the VM, then its tasks that are due.
-    fn deliver(&self, plugin: &str, vm: &VmHandle) {
-        if let Ok(faults) = vm.deliver().recv_timeout(ANSWER) {
-            for fault in faults {
-                log::write(format!("plugins v2: {plugin}: a handler: {fault}"));
             }
         }
-        let tasks = Arc::clone(&self.tasks);
-        let pumped = vm.run_as(Entry::Event, "tasks", move |lua| {
-            let pump = tasks.pump(lua)?;
-            Ok(pump
-                .failed
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>())
-        });
-        match wait(pumped) {
-            Ok(failed) => {
-                for why in failed {
-                    log::write(format!("plugins v2: {plugin}: a task: {why}"));
+    }
+
+    /// Logs `fault` of `plugin`'s VM `vm`, records it in the plugin's
+    /// fault book and acts on the verdict (spec 7.4): a VM that died is
+    /// made again; a plugin turned off loses its VM and its segments, and
+    /// one notice says so. The verdict.
+    fn fault(&self, plugin: &str, vm: &VmHandle, fault: &Fault) -> Verdict {
+        log::write(format!("plugins v2: {plugin}: {fault}"));
+        let verdict = self.record(plugin, fault);
+        match &verdict {
+            Verdict::Reload => self.reload(plugin, vm),
+            Verdict::Off(notice) => {
+                log::write(format!("plugins v2: {notice}"));
+                self.stop(plugin, vm);
+                self.notice(notice.clone(), Level::Error);
+            }
+            Verdict::Logged | Verdict::Ignored => {}
+        }
+        verdict
+    }
+
+    /// Records `fault` in `plugin`'s fault book: the verdict.
+    fn record(&self, plugin: &str, fault: &Fault) -> Verdict {
+        let mut state = self.state();
+        let Some(found) = state.plugins.get_mut(plugin) else {
+            return Verdict::Ignored;
+        };
+        let dir = found.dir.clone();
+        found.book.record(fault, || stamps(&dir), Instant::now())
+    }
+
+    /// Takes `plugin`'s VM `vm` away, and its segments.
+    fn stop(&self, plugin: &str, vm: &VmHandle) {
+        self.pool.remove(vm);
+        if let Some(found) = self.state().plugins.get_mut(plugin) {
+            found.vm = None;
+        }
+        self.unmount(plugin);
+    }
+
+    /// Makes `plugin`'s VM again after `vm` died. Calls meanwhile wait
+    /// for it, as for a load.
+    fn reload(&self, plugin: &str, vm: &VmHandle) {
+        if let Some(found) = self.state().plugins.get_mut(plugin) {
+            found.reloading = true;
+        }
+        self.stop(plugin, vm);
+        let cause = (self.state().lazy.cause(plugin).cloned()).unwrap_or(Cause::Start);
+        let made = self.boot(plugin, &cause);
+        let mut state = self.state();
+        let Some(found) = state.plugins.get_mut(plugin) else {
+            return;
+        };
+        found.reloading = false;
+        match made {
+            Ok(vm) => {
+                found.vm = Some(vm);
+                drop(state);
+                log::write(format!("plugins v2: {plugin} reloaded"));
+            }
+            Err(why) => {
+                drop(state);
+                log::write(format!("plugins v2: {plugin} did not load again: {why}"));
+                self.notice(
+                    format!("{plugin} stopped and did not load again (details in server.log)"),
+                    Level::Error,
+                );
+            }
+        }
+    }
+
+    /// Shows `text` as a notice in every window.
+    fn notice(&self, text: String, level: Level) {
+        let Some(hub) = self.hub.upgrade() else {
+            return;
+        };
+        hub.deliver(
+            None,
+            crate::plugins::Shown {
+                session_id: None,
+                ui: vec![h7_lua::Ui {
+                    ui_id: h7_lua::next_ui_id(),
+                    piece: h7_lua::UiPiece::Notice { text, level },
+                    script: String::new(),
+                }],
+                windows: BTreeMap::new(),
+            },
+        );
+    }
+
+    /// Posts the handlers queued on each loaded VM, then its tasks that
+    /// are due, without waiting: each answer is taken on a later tick, so
+    /// a busy plugin holds up no other. `posted` is what is not answered
+    /// yet, by plugin.
+    fn pump(&self, posted: &mut BTreeMap<String, Posted>) {
+        posted.retain(|plugin, p| {
+            if let Some(answer) = &p.handlers {
+                match answer.try_recv() {
+                    Ok(faults) => {
+                        p.handlers = None;
+                        for fault in faults {
+                            self.fault(plugin, &p.vm, &fault);
+                        }
+                    }
+                    Err(TryRecvError::Empty) => {}
+                    Err(TryRecvError::Disconnected) => p.handlers = None,
                 }
             }
-            Err(Waited::Fault(why)) => log::write(format!("plugins v2: {plugin}: tasks: {why}")),
-            Err(Waited::Late) => {}
+            if let Some(answer) = &p.tasks {
+                match answer.try_recv() {
+                    Ok(Ok(failed)) => {
+                        p.tasks = None;
+                        for why in failed {
+                            self.fault(plugin, &p.vm, &Fault::Error(why));
+                        }
+                    }
+                    Ok(Err(fault)) => {
+                        p.tasks = None;
+                        self.fault(plugin, &p.vm, &fault);
+                    }
+                    Err(TryRecvError::Empty) => {}
+                    Err(TryRecvError::Disconnected) => p.tasks = None,
+                }
+            }
+            p.handlers.is_some() || p.tasks.is_some()
+        });
+        let loaded: Vec<(String, VmHandle)> = (self.state().plugins.iter())
+            .filter_map(|(name, p)| Some((name.clone(), p.vm.clone()?)))
+            .collect();
+        for (plugin, vm) in loaded {
+            if posted.contains_key(&plugin) {
+                continue;
+            }
+            let handlers = vm.deliver();
+            let tasks = Arc::clone(&self.tasks);
+            let pumped = vm.run_as(Entry::Event, "tasks", move |lua| {
+                let pump = tasks.pump(lua)?;
+                Ok((pump.failed.iter())
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>())
+            });
+            let jobs = Posted {
+                vm,
+                handlers: Some(handlers),
+                tasks: Some(pumped),
+            };
+            posted.insert(plugin, jobs);
         }
     }
 
@@ -507,7 +697,8 @@ impl Inner {
         }
     }
 
-    /// Takes every surface of `plugin` away (it failed to load).
+    /// Takes every surface of `plugin` away (it failed to load, or its VM
+    /// went).
     fn unmount(&self, plugin: &str) {
         self.state().segments.retain(|(p, _), _| p != plugin);
         if let Some(hub) = self.hub.upgrade() {
@@ -533,7 +724,7 @@ impl Inner {
 
 /// Why an entry gave no answer.
 enum Waited {
-    Fault(String),
+    Fault(Fault),
     Late,
 }
 
@@ -541,10 +732,105 @@ enum Waited {
 fn wait<T>(answer: Receiver<Result<T, Fault>>) -> Result<T, Waited> {
     match answer.recv_timeout(ANSWER) {
         Ok(Ok(out)) => Ok(out),
-        Ok(Err(fault)) => Err(Waited::Fault(fault.to_string())),
+        Ok(Err(fault)) => Err(Waited::Fault(fault)),
         Err(RecvTimeoutError::Timeout) => Err(Waited::Late),
-        Err(RecvTimeoutError::Disconnected) => Err(Waited::Fault("the VM is gone".to_string())),
+        Err(RecvTimeoutError::Disconnected) => Err(Waited::Fault(Fault::Dead)),
     }
+}
+
+/// The pump's jobs on one VM, not answered yet.
+struct Posted {
+    vm: VmHandle,
+    handlers: Option<Receiver<Vec<Fault>>>,
+    tasks: Option<Receiver<Result<Vec<String>, Fault>>>,
+}
+
+/// The files of the plugin at `dir` and when they changed: one that is
+/// off stays off until these differ.
+fn stamps(dir: &Path) -> Stamps {
+    let mut files = vec![dir.join("plugin.toml")];
+    let mut dirs = vec![dir.join("src")];
+    while let Some(at) = dirs.pop() {
+        let entries = fs::read_dir(&at).into_iter().flatten();
+        for path in entries.filter_map(|e| e.ok().map(|e| e.path())) {
+            if path.is_dir() {
+                dirs.push(path);
+            } else {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    (files.into_iter())
+        .map(|f| {
+            let time = fs::metadata(&f).and_then(|m| m.modified()).ok();
+            (f, time)
+        })
+        .collect()
+}
+
+/// The plugin of v1 action `id` (`agents.threads`).
+fn v1_plugin(id: &str) -> &str {
+    id.split('.').next().unwrap_or(id)
+}
+
+/// One key map over the v2 plugins' actions in `state` and a window's v1
+/// keys `v1`, with the user's `[keys]`, and each v2 action's (plugin,
+/// action) by id. Each action's tier comes from where it is from: H7's
+/// built-ins and its defaults as shipped are official, the rest are not.
+/// v1's keys come resolved already; the map's order then decides between
+/// the two.
+fn merged(
+    state: &State,
+    v1: &[KeyBinding],
+    user: &Overrides,
+) -> (Keymap, BTreeMap<String, (String, String)>) {
+    let tier = |name: &str| match name == "builtin" || state.official.get(name) == Some(&true) {
+        true => Tier::Official,
+        false => Tier::Unverified,
+    };
+    let mut owners = BTreeMap::new();
+    let mut actions: Vec<Action> = Vec::new();
+    for (name, plugin) in &state.plugins {
+        for (action, decl) in &plugin.manifest.keys {
+            let id = format!("{name}.{action}");
+            owners.insert(id.clone(), (name.clone(), action.clone()));
+            actions.push(Action {
+                id,
+                plugin: name.clone(),
+                tier: tier(name),
+                mode: (decl.mode.as_deref())
+                    .and_then(Mode::parse)
+                    .unwrap_or(Mode::Global),
+                desc: decl.description.clone(),
+                keys: decl.keys.clone(),
+            });
+        }
+    }
+    let v2 = actions.len();
+    for binding in v1.iter().filter(|b| b.after_ms.is_none()) {
+        let Some(id) = &binding.action else {
+            continue;
+        };
+        if owners.contains_key(id) {
+            continue;
+        }
+        match actions[v2..].iter_mut().find(|a| &a.id == id) {
+            Some(action) => action.keys.push(binding.key.clone()),
+            None => actions.push(Action {
+                id: id.clone(),
+                plugin: v1_plugin(id).to_string(),
+                tier: tier(v1_plugin(id)),
+                mode: Mode::Global,
+                desc: binding.description.clone(),
+                keys: vec![binding.key.clone()],
+            }),
+        }
+    }
+    // A folder's `.h7/config.toml [keys]` narrows neither runtime's keys
+    // yet: it comes with per-window bindings.
+    let map = keymap::resolve(&actions, user, &Overrides::default());
+    (map, owners)
 }
 
 /// The runtime's thread: loads the eager plugins once the hub is whole,
@@ -567,18 +853,14 @@ fn run(inner: Weak<Inner>, eager: Vec<String>) {
             me.load(&name);
         }
     }
+    let mut posted = BTreeMap::new();
     loop {
         thread::sleep(PUMP);
         let Some(me) = inner.upgrade() else { return };
         if me.hub.upgrade().is_none() {
             return;
         }
-        let loaded: Vec<(String, VmHandle)> = (me.state().plugins.iter())
-            .filter_map(|(name, p)| Some((name.clone(), p.vm.clone()?)))
-            .collect();
-        for (name, vm) in loaded {
-            me.deliver(&name, &vm);
-        }
+        me.pump(&mut posted);
     }
 }
 
@@ -587,8 +869,9 @@ fn on(manifest: &Manifest) -> Vec<&str> {
 }
 
 /// Every schema 3 plugin in `scripts`, its manifest read and its grant
-/// made. One that cannot be read is left out, with a log line.
-fn discover(scripts: &Path) -> Vec<Plugin> {
+/// made, and the folders left out because they cannot be read (each has
+/// its log lines).
+fn discover(scripts: &Path) -> (Vec<Plugin>, Vec<String>) {
     let mut dirs: Vec<PathBuf> = fs::read_dir(scripts)
         .into_iter()
         .flatten()
@@ -597,6 +880,7 @@ fn discover(scripts: &Path) -> Vec<Plugin> {
         .collect();
     dirs.sort();
     let mut out = Vec::new();
+    let mut refused = Vec::new();
     for dir in dirs {
         let folder = dir
             .file_name()
@@ -608,6 +892,7 @@ fn discover(scripts: &Path) -> Vec<Plugin> {
                 for problem in problems {
                     log::write(format!("plugins v2: {folder}: {problem}"));
                 }
+                refused.push(folder);
                 continue;
             }
         };
@@ -616,35 +901,34 @@ fn discover(scripts: &Path) -> Vec<Plugin> {
                 "plugins v2: {folder}: the manifest names it {:?}; not loaded",
                 manifest.name
             ));
+            refused.push(folder);
             continue;
         }
-        if scripts.join(format!("{folder}.luau")).is_file() || dir.join("init.luau").is_file() {
-            log::write(format!(
-                "plugins v2: {folder}: the v2 plugin wins over the v1 one"
-            ));
-        }
         let mut grant = Grant::new(folder.clone());
-        let mut refused = None;
+        let mut denied = None;
         for (key, decl) in &manifest.services {
             let scopes: Vec<&str> = decl.scopes.iter().map(String::as_str).collect();
             if let Err(why) = grant.declare(key, &decl.range.to_string(), &scopes) {
-                refused = Some(why);
+                denied = Some(why);
             }
         }
-        if let Some(why) = refused {
+        if let Some(why) = denied {
             log::write(format!(
                 "plugins v2: {folder}: [services] {why}; not loaded"
             ));
+            refused.push(folder);
             continue;
         }
         out.push(Plugin {
             dir,
+            book: FaultBook::new(&folder),
             manifest,
             grant,
             vm: None,
+            reloading: false,
         });
     }
-    out
+    (out, refused)
 }
 
 #[cfg(test)]
@@ -678,9 +962,10 @@ mod tests {
         // A v1 plugin is not v2's.
         fs::create_dir_all(scripts.join("old")).unwrap();
         fs::write(scripts.join("old/init.luau"), "").unwrap();
-        let found = discover(scripts);
+        let (found, refused) = discover(scripts);
         let names: Vec<&str> = found.iter().map(|p| p.manifest.name.as_str()).collect();
         assert_eq!(names, ["good"]);
+        assert_eq!(refused, ["broken", "other"]);
         let good = &found[0];
         assert!(good.grant.declares("UI") && good.grant.declares("Input"));
         assert!(!good.grant.declares("Sessions"));
@@ -734,7 +1019,7 @@ mod tests {
         plugin(&scripts, "j", &key("first", "\"ctrl+b\""));
         plugin(&scripts, "l", &key("chord", "\"ctrl+b x\""));
         let runtime = Runtime::start(Weak::new(), dir.path());
-        let mut bound: Vec<(String, String)> = (runtime.bindings().into_iter())
+        let mut bound: Vec<(String, String)> = (runtime.bindings(&[]).into_iter())
             .map(|b| (b.key, b.action.unwrap_or_default()))
             .collect();
         bound.sort();
@@ -747,5 +1032,141 @@ mod tests {
             .map(|(k, a)| (k.to_string(), a.to_string()))
             .collect();
         assert_eq!(bound, want);
+    }
+
+    /// A plugin `name` with `init` as its `src/init.luau`.
+    fn coded(scripts: &Path, name: &str, extra: &str, init: &str) {
+        plugin(scripts, name, extra);
+        fs::write(scripts.join(name).join("src/init.luau"), init).unwrap();
+    }
+
+    #[test]
+    fn a_refused_folder_and_an_eager_plugin_that_fails_each_leave_one_notice() {
+        let dir = tempfile::tempdir().unwrap();
+        let scripts = dir.path().join("scripts");
+        plugin(&scripts, "broken", "[load]\non = [\"nope:x\"]\n");
+        plugin(&scripts, "bad-load", "[load]\non = [\"command:none\"]\n");
+        coded(
+            &scripts,
+            "throws",
+            "[load]\neager = true\n",
+            "error('secret')",
+        );
+        let runtime = Runtime::start(Weak::new(), dir.path());
+        // The eager load runs once the hub is whole; load it here.
+        runtime.inner.load("throws");
+        let notices = runtime.take_notices();
+        assert_eq!(notices.len(), 3, "{notices:?}");
+        assert!(
+            notices
+                .iter()
+                .any(|n| n.starts_with("plugin broken did not load"))
+        );
+        assert!(notices.iter().any(|n| n.starts_with("throws did not load")));
+        assert!(notices.iter().all(|n| !n.contains("secret")), "{notices:?}");
+        assert!(runtime.take_notices().is_empty());
+        // v1 skips only the folders v2 runs.
+        let folders = runtime.folders();
+        assert!(folders.contains(&scripts.join("throws")));
+        assert!(!folders.contains(&scripts.join("broken")));
+    }
+
+    #[test]
+    fn a_failing_command_shows_no_error_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let scripts = dir.path().join("scripts");
+        let init = "local Input = h7:GetService(\"Input\")\n\
+             Input:Command({ Name = \"boom\", Run = function() error(\"the token is abc\") end })\n";
+        coded(
+            &scripts,
+            "loud",
+            "[load]\non = [\"command:boom\"]\n[commands.boom]\ndescription = \"b\"\n",
+            init,
+        );
+        let runtime = Runtime::start(Weak::new(), dir.path());
+        let ran = runtime.run_command("boom", "", 1);
+        assert_eq!(ran, Some(Ran::Failed("loud hit an error".to_string())));
+    }
+
+    #[test]
+    fn a_vm_that_runs_out_of_memory_is_made_again_then_turned_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let scripts = dir.path().join("scripts");
+        let init = "local Input = h7:GetService(\"Input\")\n\
+             Input:Command({ Name = \"eat\", Run = function()\n\
+               local t = {} for i = 1, 1e9 do t[i] = string.rep('x', 1024) .. i end\n\
+             end })\n\
+             Input:Command({ Name = \"ok\", Run = function() end })\n";
+        let manifest = "[load]\non = [\"command:eat\", \"command:ok\"]\nmemory = \"4MB\"\n\
+             [commands.eat]\ndescription = \"e\"\n[commands.ok]\ndescription = \"o\"\n";
+        coded(&scripts, "eater", manifest, init);
+        let runtime = Runtime::start(Weak::new(), dir.path());
+        assert_eq!(runtime.run_command("ok", "", 1), Some(Ran::Done));
+        // The first time, the VM is made again and works.
+        let first = runtime.run_command("eat", "", 1);
+        assert_eq!(first, Some(Ran::Failed("eater hit an error".to_string())));
+        assert_eq!(runtime.run_command("ok", "", 1), Some(Ran::Done));
+        // The second time soon after, the plugin is off, with its notice
+        // (shown to every window, none here) in place of the failure.
+        assert_eq!(runtime.run_command("eat", "", 1), Some(Ran::Done));
+        let state = runtime.inner.state();
+        let eater = &state.plugins["eater"];
+        assert!(eater.book.is_off() && eater.vm.is_none());
+        drop(state);
+        assert_eq!(
+            runtime.run_command("ok", "", 1),
+            Some(Ran::Failed("eater is turned off".to_string()))
+        );
+    }
+
+    #[test]
+    fn v1_keys_win_by_the_key_maps_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let scripts = dir.path().join("scripts");
+        let key = |action: &str, keys: &str| {
+            format!("[keys.{action}]\nkeys = \"{keys}\"\ndescription = \"{action}\"\n")
+        };
+        let keys = [
+            key("tiered", "ctrl+b"),
+            key("named", "ctrl+g"),
+            key("rebound", "ctrl+k"),
+        ]
+        .concat();
+        plugin(&scripts, "m", &keys);
+        let runtime = Runtime::start(Weak::new(), dir.path());
+        let v1 = |key: &str, action: &str| KeyBinding {
+            key: key.to_string(),
+            description: action.to_string(),
+            after_ms: None,
+            action: Some(action.to_string()),
+        };
+        let window = [
+            // H7's own built-in: official, so it keeps ctrl+b.
+            v1("ctrl+b", "builtin.top"),
+            // A plugin named after `m`: v2 keeps ctrl+g.
+            v1("ctrl+g", "zed.go"),
+            // A plugin named before `m`, but the user bound it there.
+            v1("ctrl+k", "zed.open"),
+        ];
+        let mut user = Overrides::default();
+        user.keys
+            .insert("zed.open".to_string(), vec!["ctrl+k".to_string()]);
+        let state = runtime.inner.state();
+        let (map, _) = merged(&state, &window, &user);
+        let holder = |key: &str| {
+            (map.bindings.iter())
+                .find(|b| b.keys.iter().any(|k| k == key))
+                .map(|b| b.action.clone())
+        };
+        assert_eq!(holder("ctrl+b").as_deref(), Some("builtin.top"));
+        assert_eq!(holder("ctrl+g").as_deref(), Some("m.named"));
+        assert_eq!(holder("ctrl+k").as_deref(), Some("zed.open"));
+        drop(state);
+        // What clients get and what `ui.key` runs follow it.
+        let bound: Vec<String> = (runtime.bindings(&window).into_iter())
+            .map(|b| b.key)
+            .collect();
+        assert_eq!(bound, ["ctrl+g", "ctrl+k"]);
+        assert!(runtime.key("ctrl+b", &window, 1).is_none());
     }
 }

@@ -212,7 +212,7 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
         } => form_reply(hub, conn, ui_id, rev, op, values),
         ClientMessage::UiLoad { cwd, .. } => {
             hub.loaded(conn.id, PathBuf::from(h7_core::folder_key(Path::new(&cwd))));
-            let pieces = with_v2_keys(hub, hub.plugins.load(PathBuf::from(cwd)))
+            let pieces = with_v2_load(hub, hub.plugins.load(PathBuf::from(cwd)))
                 .into_iter()
                 // What the client did not ask for is left out.
                 .filter(|ui| conn.wants(&ui.piece))
@@ -637,8 +637,9 @@ fn answered(
 }
 
 /// Whether a v2 plugin took a command or key, as [`answered`] says it
-/// for v1. One that failed (did not load, or its `Run` threw) was taken:
-/// the window gets a notice saying why, and nothing goes to Claude.
+/// for v1. One that failed (did not load, is off, or its `Run` threw) was
+/// taken: the window gets a short notice, and nothing goes to Claude. The
+/// error's own text and trace are only in `server.log` (spec 7.4).
 fn v2_answered(
     conn: &Conn,
     ran: crate::plugins_v2::Ran,
@@ -653,7 +654,7 @@ fn v2_answered(
                 ui_id: next_ui_id(),
                 session_id: None,
                 piece: UiPiece::Notice {
-                    text: format!("{} failed: {why}", what()),
+                    text: format!("{} failed: {why} (details in server.log)", what()),
                     level: Level::Warn,
                 },
             });
@@ -897,7 +898,9 @@ fn ui_key(
     }
     key.session = session;
     if key.view.is_none()
-        && let Some(ran) = hub.plugins_v2.key(&key.key, conn.id)
+        && let Some(ran) = hub
+            .plugins_v2
+            .key(&key.key, &hub.plugins.keys(&key.cwd), conn.id)
     {
         let handled = v2_answered(conn, ran, || format!("key {}", key.key))?;
         return Ok(json!(UiKeyResult { handled }));
@@ -1042,12 +1045,29 @@ mod info_tests {
     }
 }
 
-/// `ui.load`'s pieces with the v2 plugins' keys in the keys piece: a v2
-/// binding takes the place of a script's that is its key, or starts or
-/// is started by it (`ctrl+b` and `ctrl+b x`), as `ui.key` gives v2 the
-/// key first.
-fn with_v2_keys(hub: &Hub, mut pieces: Vec<Ui>) -> Vec<Ui> {
-    let v2 = hub.plugins_v2.bindings();
+/// `ui.load`'s pieces with the v2 runtime's notices kept for the next
+/// window, and the v2 plugins' keys in the keys piece. The two runtimes'
+/// keys are resolved in one map, so a v2 key here is one v2 won: it takes
+/// the place of a script's that is its key, or starts or is started by it
+/// (`ctrl+b` and `ctrl+b x`), as `ui.key` gives v2 the key first.
+fn with_v2_load(hub: &Hub, mut pieces: Vec<Ui>) -> Vec<Ui> {
+    for text in hub.plugins_v2.take_notices() {
+        pieces.push(Ui {
+            ui_id: next_ui_id(),
+            piece: UiPiece::Notice {
+                text,
+                level: Level::Warn,
+            },
+            script: String::new(),
+        });
+    }
+    let v1: Vec<_> = (pieces.iter())
+        .flat_map(|ui| match &ui.piece {
+            UiPiece::Keys { bindings } => bindings.clone(),
+            _ => Vec::new(),
+        })
+        .collect();
+    let v2 = hub.plugins_v2.bindings(&v1);
     if v2.is_empty() {
         return pieces;
     }

@@ -1912,8 +1912,9 @@ fn now_ms_is_the_wall_clock() {
 
 #[test]
 fn a_v2_plugin_of_the_same_name_keeps_the_v1_one_from_loading() {
-    // The v2 runtime runs schema 3 plugins; when one shares its name with
-    // a v1 plugin or loose script, v2 wins and v1 leaves it alone.
+    // The v2 runtime runs schema 3 plugins; when one it runs shares its
+    // name with a v1 plugin or loose script, v2 wins and v1 leaves it
+    // alone.
     let world = World::new();
     let v2 = |name: &str| {
         let dir = world.scripts_dir.join(name);
@@ -1934,12 +1935,24 @@ fn a_v2_plugin_of_the_same_name_keeps_the_v1_one_from_loading() {
     )
     .unwrap();
     // A loose script named as a v2 folder.
-    v2("loose");
+    let loose = v2("loose");
     world.script("loose.luau", r#"h7.command("loose", "v1", function() end)"#);
     world.script("other.luau", r#"h7.command("other", "v1", function() end)"#);
-    let mut scripts = world.scripts();
+    // A schema 3 folder the v2 runtime refused: v1 keeps its loose
+    // script.
+    v2("refused");
+    world.script(
+        "refused.luau",
+        r#"h7.command("refused", "v1", function() end)"#,
+    );
+    let mut scripts = Scripts::load_with(Setup {
+        dirs: vec![world.scripts_dir.clone()],
+        v2: Some(std::sync::Arc::new([both, loose].into_iter().collect())),
+        ..Setup::default()
+    });
     let names: Vec<String> = scripts.commands().into_iter().map(|c| c.name).collect();
     assert!(names.contains(&"other".to_string()), "{names:?}");
+    assert!(names.contains(&"refused".to_string()), "{names:?}");
     assert!(!names.contains(&"both".to_string()), "{names:?}");
     assert!(!names.contains(&"loose".to_string()), "{names:?}");
     assert!(
