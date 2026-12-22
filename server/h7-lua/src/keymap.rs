@@ -220,6 +220,31 @@ pub struct Keymap {
     pub problems: Vec<String>,
 }
 
+/// The keys with a name that clients send, besides `space` and `f1` to
+/// `f12`.
+const NAMED_KEYS: &[&str] = &[
+    "enter",
+    "esc",
+    "backspace",
+    "delete",
+    "tab",
+    "left",
+    "right",
+    "up",
+    "down",
+    "home",
+    "end",
+    "pageup",
+    "pagedown",
+];
+
+/// `f1` to `f12`.
+fn function_key(name: &str) -> bool {
+    (name.strip_prefix('f'))
+        .and_then(|n| n.parse::<u8>().ok().filter(|_| !n.starts_with('0')))
+        .is_some_and(|n| (1..=12).contains(&n))
+}
+
 /// One key as H7 names it: modifiers `ctrl+`, `alt+`, `shift+` in that
 /// order, named keys in lower case (`esc`, `pageup`, `f2`), a character
 /// as it is.
@@ -256,6 +281,24 @@ fn normalize_key(token: &str) -> Result<String, String> {
             other => other.to_string(),
         }
     };
+    let single = name.chars().count() == 1;
+    if !single && name != "space" && !NAMED_KEYS.contains(&name.as_str()) && !function_key(&name) {
+        return Err(format!(
+            "\"{token}\": {name} is not a key a client can send"
+        ));
+    }
+    // Clients send a shifted character as itself (`A`), and a space
+    // without ctrl or alt as a character.
+    if single && shift {
+        return Err(format!(
+            "\"{token}\": write the shifted character itself, without shift+"
+        ));
+    }
+    if name == "space" && (shift || !(ctrl || alt)) {
+        return Err(format!(
+            "\"{token}\": space is a key only with ctrl+ or alt+"
+        ));
+    }
     let mut out = String::new();
     if ctrl {
         out.push_str("ctrl+");
@@ -305,7 +348,7 @@ fn reserved(first: &str, mode: Mode) -> bool {
 }
 
 /// True if one chord is the other or starts it.
-fn overlaps(a: &str, b: &str) -> bool {
+pub fn overlaps(a: &str, b: &str) -> bool {
     let (short, long) = if a.len() <= b.len() { (a, b) } else { (b, a) };
     long == short || long.starts_with(&format!("{short} "))
 }
@@ -560,6 +603,36 @@ mod tests {
         assert!(normalize("hyper+k", "ctrl+space").is_err());
         assert_eq!(normalize("ctrl++", "ctrl+space").unwrap(), "ctrl++");
         assert_eq!(normalize("G", "ctrl+space").unwrap(), "G");
+        assert_eq!(normalize("F2", "ctrl+space").unwrap(), "f2");
+        assert_eq!(normalize("alt+space", "ctrl+space").unwrap(), "alt+space");
+    }
+
+    #[test]
+    fn a_key_no_client_sends_is_a_problem() {
+        for bad in [
+            "ctrl+spcae",
+            "f13",
+            "f0",
+            "shift+a",
+            "shift+space",
+            "space",
+            "ctrl+other",
+        ] {
+            assert!(normalize(bad, "ctrl+space").is_err(), "{bad}");
+        }
+        let actions = [action(
+            "git.status",
+            Tier::Official,
+            Mode::Global,
+            &["<leader>g"],
+        )];
+        let map = resolve(&actions, &user("leader = \"f1x\""), &none());
+        assert_eq!(map.leader, DEFAULT_LEADER);
+        assert!(
+            map.problems.iter().any(|p| p.contains("f1x")),
+            "{:?}",
+            map.problems
+        );
     }
 
     #[test]

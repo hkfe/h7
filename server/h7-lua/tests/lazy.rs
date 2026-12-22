@@ -406,3 +406,49 @@ fn a_folder_lazy_key_is_bound_over_the_home_keys() {
         .unwrap();
     assert!(keys.iter().any(|b| b.key == "ctrl+y"), "{keys:?}");
 }
+
+#[test]
+fn a_folder_key_drops_the_home_keys_it_overlaps() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let folder = dir.path().join("folder");
+    plugin(
+        &home,
+        "homed",
+        "",
+        "h7.key(\"ctrl+b\", \"threads\", function() end)\nh7.key(\"ctrl+g\", \"go\", function() end)\nh7.key(\"ctrl+n\", \"next\", function() end)",
+    );
+    plugin(
+        &folder.join(".h7").join("scripts"),
+        "local",
+        "",
+        "h7.key(\"ctrl+b x\", \"run\", function() end)\nh7.key(\"ctrl+g\", \"git\", function() end)",
+    );
+    let base = load(&home);
+    let over = Scripts::load_with(Setup {
+        dirs: vec![home.clone()],
+        folder: Some(folder.clone()),
+        folder_only: true,
+        ..Setup::default()
+    });
+    let keys = Scripts::lasting_over(&base, Some(&over))
+        .into_iter()
+        .find_map(|ui| match ui.piece {
+            UiPiece::Keys { bindings } => Some(bindings),
+            _ => None,
+        })
+        .unwrap();
+    let mut held: Vec<(String, String)> = (keys.into_iter())
+        .filter_map(|b| Some((b.key, b.action?)))
+        .collect();
+    held.sort();
+    let want = [
+        ("ctrl+b x", "local.run"),
+        ("ctrl+g", "local.git"),
+        ("ctrl+n", "homed.next"),
+    ];
+    let want: Vec<(String, String)> = (want.iter())
+        .map(|(k, a)| (k.to_string(), a.to_string()))
+        .collect();
+    assert_eq!(held, want);
+}

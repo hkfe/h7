@@ -1,11 +1,13 @@
 // The key map in the TUI: chords sent whole, which-key, help from the bindings.
 
 import { afterEach, expect, test } from "bun:test"
+import { KeyEvent, parseKeypress } from "@opentui/core"
 
 import type { Script } from "../mock/server"
 import type { KeyBinding } from "../src/protocol"
 import { keyName } from "../src/state/app"
 import { char } from "../src/input/key"
+import { fromTerminal } from "../src/input/terminal"
 import { keysFor, pluginRows, step, WHICH_KEY_MS, whichKey } from "../src/input/keymap"
 import { frameText, screen } from "../src/ui/screen"
 import { type World, demo, press, type, waitFor, world } from "./helpers"
@@ -31,6 +33,23 @@ const space = char(" ", { ctrl: true })
 test("ctrl+space is named so a leader chord can start with it", () => {
   expect(keyName(space)).toBe("ctrl+space")
   expect(keyName(char(" "))).toBe(" ")
+})
+
+/** What the TUI names the key a terminal sends as `bytes`. */
+function decoded(bytes: string, kitty = false): string {
+  const parsed = parseKeypress(bytes, { useKittyKeyboard: kitty })
+  if (!parsed) throw new Error(`no key in ${JSON.stringify(bytes)}`)
+  return keyName(fromTerminal(new KeyEvent(parsed)))
+}
+
+test("a terminal's ctrl+space is the leader, legacy and kitty", () => {
+  expect(decoded("\x00")).toBe("ctrl+space")
+  expect(decoded("\x1b[32;5u", true)).toBe("ctrl+space")
+})
+
+test("F keys reach the key map by name", () => {
+  expect(decoded("\x1bOP")).toBe("f1")
+  expect(decoded("\x1b[15~")).toBe("f5")
 })
 
 test("a key steps through the chords: run, wait or nothing", () => {

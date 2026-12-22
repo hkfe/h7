@@ -1339,10 +1339,12 @@ impl Registry {
     /// An id must not change when a lazy plugin loads, or the user's
     /// `[keys]` stops finding it: a key the manifest declares is named by
     /// the manifest's description, and a name two keys share gets `-2`,
-    /// `-3` in the order of the keys, not of registration.
+    /// `-3` in the order of the keys, not of registration. The manifest's
+    /// keys take their names first, so a key that only loading adds never
+    /// takes a name one of them had.
     fn keymap(&self) -> (keymap::Keymap, BTreeMap<String, String>) {
         let mut problems = Vec::new();
-        let mut named: Vec<(KeyBinding, Rc<PluginId>, String)> = Vec::new();
+        let mut named: Vec<(KeyBinding, Rc<PluginId>, String, bool)> = Vec::new();
         for (b, owner) in self.registered() {
             if b.after_ms.is_some() {
                 continue;
@@ -1350,6 +1352,7 @@ impl Registry {
             let declared = (self.settings.plugins.get(&owner.name))
                 .and_then(|(m, _)| m.keys.get(&b.key))
                 .map(|decl| decl.description.clone());
+            let in_manifest = declared.is_some();
             let name = match declared {
                 Some(declared) => {
                     if action_name(&declared) != action_name(&b.description) {
@@ -1362,13 +1365,13 @@ impl Registry {
                 }
                 None => action_name(&b.description),
             };
-            named.push((b, owner, name));
+            named.push((b, owner, name, in_manifest));
         }
         let mut ids = vec![String::new(); named.len()];
         let mut order: Vec<usize> = (0..named.len()).collect();
         order.sort_by(|&a, &b| {
             let (x, y) = (&named[a], &named[b]);
-            (&x.1.name, &x.0.key).cmp(&(&y.1.name, &y.0.key))
+            (&x.1.name, !x.3, &x.0.key).cmp(&(&y.1.name, !y.3, &y.0.key))
         });
         let mut used = BTreeSet::new();
         for i in order {
@@ -1384,7 +1387,7 @@ impl Registry {
         }
         let mut actions: Vec<keymap::Action> = Vec::new();
         let mut origins = BTreeMap::new();
-        for ((b, owner, _), id) in named.into_iter().zip(ids) {
+        for ((b, owner, ..), id) in named.into_iter().zip(ids) {
             let shipped =
                 (self.settings.about.get(&owner.name)).is_some_and(|(_, shipped)| *shipped);
             let tier = match owner.origin {
@@ -2914,7 +2917,8 @@ impl Scripts {
 
     /// [`Scripts::lasting`] of `base` with what `over` sets laid over it:
     /// its theme, motion and working words if it sets them, and its keys
-    /// in place of `base`'s same keys.
+    /// in place of `base`'s keys that are one of them or start or are
+    /// started by one (`ctrl+b` and `ctrl+b x`): the folder's keys win.
     pub fn lasting_over(base: &Scripts, over: Option<&Scripts>) -> Vec<Ui> {
         let Some(over) = over else {
             return base.lasting();
@@ -2940,7 +2944,7 @@ impl Scripts {
                 }
                 UiPiece::Keys { bindings } => {
                     let mine: Vec<KeyBinding> = top.bindings();
-                    bindings.retain(|b| !mine.iter().any(|m| m.key == b.key));
+                    bindings.retain(|b| !mine.iter().any(|m| keymap::overlaps(&m.key, &b.key)));
                     bindings.extend(mine);
                 }
                 _ => {}
