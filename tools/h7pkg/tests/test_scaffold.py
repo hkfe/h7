@@ -182,3 +182,18 @@ class ScaffoldTest(unittest.TestCase):
         )
         self.assertEqual(cli.run(["test"], self.env), (0, ["['.']", "details"]))
         self.assertEqual(cli.run(["test", "my plugin"], self.env), (17, ["['my plugin']", "details"]))
+
+    def test_runner_passes_update_and_a_pattern(self):
+        self.env["H7_SERVER"] = sys.executable
+        Path("plugin-test").write_text(
+            "import sys\nprint(sys.argv[1:], flush=True)\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(
+            cli.run(["test", "--update", "-k", "top bar"], self.env),
+            (0, [repr([".", "--update", "-k", "top bar"])]),
+        )
+        self.assertEqual(cli.run(["test", "p", "-k", "x"], self.env), (0, [repr(["p", "-k", "x"])]))
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual(cli.run(["check", "--update"], self.env)[0], 2)
+            self.assertEqual(cli.run(["types", "-k", "x"], self.env)[0], 2)
