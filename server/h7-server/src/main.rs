@@ -18,6 +18,9 @@
 //! started by a backend (see [`mcp`]).
 //! `h7-server plugin tools [--offline <dir>]` installs the Luau toolchain
 //! into `<home>/tools` (see [`toolchain`]).
+//! `h7-server plugin dev <dir>` loads a plugin folder an author works on,
+//! and `h7-server plugin play [dir]` makes a playground for one (see
+//! [`plugin_cmd`]).
 //! `h7-server plugin-migrate [--out <dir>] [dir]` rewrites a v1 plugin for
 //! API v2 (see [`migrate`]).
 
@@ -43,6 +46,7 @@ mod migrate;
 mod net;
 mod notify;
 mod pkg;
+mod plugin_cmd;
 mod plugin_test;
 mod plugins;
 mod presence;
@@ -77,8 +81,11 @@ fn main() -> ExitCode {
         Some(arg) if arg == "plugin-migrate" => return migrate::command(args),
         Some(arg) if arg == "plugin" => {
             let rest: Vec<std::ffi::OsString> = args.collect();
-            if rest.first().is_some_and(|verb| verb == "tools") {
-                return toolchain::command(&rest[1..]);
+            match rest.first().and_then(|verb| verb.to_str()) {
+                Some("tools") => return toolchain::command(&rest[1..]),
+                Some("dev") => return plugin_cmd::dev(&rest[1..]),
+                Some("play") => return plugin_cmd::play(&rest[1..]),
+                _ => {}
             }
         }
         Some(arg) if arg == "--self-test" => return self_test(args.next().map(PathBuf::from)),
@@ -466,7 +473,7 @@ fn plugin_check_command(args: impl Iterator<Item = std::ffi::OsString>) -> ExitC
 }
 
 fn plugin_command(args: &[String]) -> ExitCode {
-    let usage = "usage: h7-server plugin allow <name> <permission> | tools [--offline <dir>]";
+    let usage = "usage: h7-server plugin allow <name> <permission> | tools [--offline <dir>] | dev <dir> | play [dir]";
     let [verb, name, permission] = args else {
         eprintln!("{usage}");
         return ExitCode::from(2);
