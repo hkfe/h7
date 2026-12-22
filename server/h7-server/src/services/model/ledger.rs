@@ -5,8 +5,11 @@
 //!
 //! One line is appended per answer, with `calls` 1. Appending never
 //! rewrites what is there, so a full disk loses at most that one line and
-//! the health signal says so; the next line starts on a line of its own. [`Ledger::read`] sums the lines by day,
-//! plugin, backend and model, and skips a line it cannot read (a cut one).
+//! the health signal says so; the next line starts on a line of its own.
+//! [`Ledger::read`] sums the lines by day, plugin, backend and model, and
+//! skips a line it cannot read (a cut one). [`Ledger::compact`] (once, as
+//! the server starts) rewrites the file as those sums, so it grows by
+//! rows, not by calls.
 
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
@@ -101,9 +104,30 @@ impl Ledger {
     /// Every row, summed by day, plugin, origin, backend and model, in
     /// that order. No file is no rows.
     pub fn read(&self) -> io::Result<Vec<Row>> {
+        Ok(self.sums()?.0)
+    }
+
+    /// Rewrites the file as [`Ledger::read`]'s rows, atomically, when it
+    /// holds more lines than that.
+    pub fn compact(&self) -> io::Result<()> {
+        let _held = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let (rows, lines) = self.sums()?;
+        if lines <= rows.len() {
+            return Ok(());
+        }
+        let mut text = String::new();
+        for row in &rows {
+            text.push_str(&serde_json::to_string(row).map_err(io::Error::other)?);
+            text.push('\n');
+        }
+        h7_core::atomic::write(&self.path, text.as_bytes())
+    }
+
+    /// [`Ledger::read`]'s rows, and how many lines the file has.
+    fn sums(&self) -> io::Result<(Vec<Row>, usize)> {
         let text = match fs::read_to_string(&self.path) {
             Ok(text) => text,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((Vec::new(), 0)),
             Err(e) => return Err(e),
         };
         let mut rows: BTreeMap<_, Row> = BTreeMap::new();
@@ -118,7 +142,7 @@ impl Ledger {
                 }
             }
         }
-        Ok(rows.into_values().collect())
+        Ok((rows.into_values().collect(), text.lines().count()))
     }
 }
 

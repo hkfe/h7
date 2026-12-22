@@ -2,8 +2,10 @@
 //! any thread, run with the user's own backend CLI and no tools.
 //!
 //! - Any model, no cap (decision D11): the install prompt is the only
-//!   control. Every answer is recorded under the plugin in the
-//!   [`ledger`], shown only in `/usage` → Plugins.
+//!   control. Every call that ran is recorded under the plugin in the
+//!   [`ledger`], shown only in `/usage` → Plugins: an answer, an error
+//!   result with what it used, and a time-out (one call, nothing known
+//!   of its cost).
 //! - A backend answers through its [`Completer`]; today only Claude Code
 //!   has one ([`ClaudeCompleter`], h7-claude's headless `ask`). The default
 //!   backend is the invoking thread's, else Claude Code; the default model
@@ -83,13 +85,25 @@ pub struct Request {
     pub folder: PathBuf,
 }
 
+/// What a call that got no answer used, as the backend tells it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Spent {
+    pub model: Option<String>,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cost_usd: Option<f64>,
+}
+
 /// Why a [`Completer`] has no answer.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Failure {
     /// Too many calls run at once; nothing started.
     Busy(String),
     TimedOut(Duration),
+    /// The backend did not start, or told nothing of what it used.
     Failed(String),
+    /// The backend answered with an error, and what that used.
+    Billed(String, Spent),
 }
 
 /// How one backend answers a one-off question.
@@ -121,14 +135,23 @@ impl Completer for ClaudeCompleter {
         match ask(&self.program, &request.folder, &question, request.timeout) {
             Ok(reply) => Ok(Answer {
                 text: reply.text,
-                model: reply.model.unwrap_or_else(|| request.model.clone()),
-                input_tokens: reply.input_tokens,
-                output_tokens: reply.output_tokens,
-                cost_usd: reply.cost_usd,
+                model: (reply.usage.model).unwrap_or_else(|| request.model.clone()),
+                input_tokens: reply.usage.input_tokens,
+                output_tokens: reply.usage.output_tokens,
+                cost_usd: reply.usage.cost_usd,
             }),
             Err(e @ AskError::Busy) => Err(Failure::Busy(e.to_string())),
             Err(AskError::TimedOut(limit)) => Err(Failure::TimedOut(limit)),
             Err(AskError::Failed(why)) => Err(Failure::Failed(why)),
+            Err(AskError::Billed(why, usage)) => Err(Failure::Billed(
+                why,
+                Spent {
+                    model: usage.model,
+                    input_tokens: usage.input_tokens,
+                    output_tokens: usage.output_tokens,
+                    cost_usd: usage.cost_usd,
+                },
+            )),
         }
     }
 }
@@ -166,6 +189,10 @@ impl ModelHost {
             limited,
         };
         host.refresh();
+        // The ledger gains a line a call: fold the old ones into sums.
+        if let Err(e) = host.ledger.compact() {
+            crate::log::write(format!("plugin usage ledger: {e}"));
+        }
         host
     }
 
@@ -256,31 +283,49 @@ impl ModelHost {
             timeout,
             folder: caller.thread.clone().unwrap_or_else(|| self.home.clone()),
         };
-        let answer = completer
-            .complete(&request)
-            .map_err(|failure| match failure {
-                Failure::Busy(why) => error(TOO_MANY, why),
-                Failure::TimedOut(limit) => {
-                    error(TIMEOUT, format!("no answer in {:.1}s", limit.as_secs_f64()))
-                }
-                Failure::Failed(why) => error(FAILED, why),
-            })?;
+        let result = completer.complete(&request);
+        let spent = match &result {
+            Ok(answer) => Some(Spent {
+                model: Some(answer.model.clone()),
+                input_tokens: answer.input_tokens,
+                output_tokens: answer.output_tokens,
+                cost_usd: answer.cost_usd,
+            }),
+            Err(Failure::Billed(_, spent)) => Some(spent.clone()),
+            // It ran and may have cost something; how much is unknown.
+            Err(Failure::TimedOut(_)) => Some(Spent::default()),
+            Err(Failure::Busy(_) | Failure::Failed(_)) => None,
+        };
+        if let Some(spent) = spent {
+            self.record(caller, backend, &request.model, spent);
+        }
+        result.map_err(|failure| match failure {
+            Failure::Busy(why) => error(TOO_MANY, why),
+            Failure::TimedOut(limit) => {
+                error(TIMEOUT, format!("no answer in {:.1}s", limit.as_secs_f64()))
+            }
+            Failure::Failed(why) | Failure::Billed(why, _) => error(FAILED, why),
+        })
+    }
+
+    /// Records one call of `caller` in the ledger, under the model that
+    /// answered, else the one `asked`.
+    fn record(&self, caller: &Caller, backend: String, asked: &str, spent: Spent) {
         let row = Row {
             day: ledger::day(now_secs()),
             plugin: caller.plugin.clone(),
             origin: ledger::origin_name(&caller.origin),
             backend,
-            model: answer.model.clone(),
+            model: spent.model.unwrap_or_else(|| asked.to_string()),
             calls: 1,
-            input_tokens: answer.input_tokens,
-            output_tokens: answer.output_tokens,
-            cost_usd: answer.cost_usd,
+            input_tokens: spent.input_tokens,
+            output_tokens: spent.output_tokens,
+            cost_usd: spent.cost_usd,
         };
         // The answer is the plugin's either way; a full disk is in health.
         if let Err(e) = self.ledger.record(&row) {
             crate::log::write(format!("plugin usage ledger: {e}"));
         }
-        Ok(answer)
     }
 }
 

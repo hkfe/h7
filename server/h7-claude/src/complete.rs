@@ -10,7 +10,7 @@
 //! a phone push, injected context) must not fire for a call they never see.
 
 use std::io::{Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
@@ -92,8 +92,15 @@ pub fn complete(
     completion: &Completion,
     timeout: Duration,
 ) -> Result<String, String> {
-    let out = run(program, cwd, args(completion), &completion.prompt, timeout)
-        .map_err(|e| e.to_string())?;
+    let out = run(
+        program,
+        cwd,
+        args(completion),
+        &[],
+        &completion.prompt,
+        timeout,
+    )
+    .map_err(|e| e.to_string())?;
     let text = answer(&out)?;
     Ok(cut(text, completion.max_tokens))
 }
@@ -114,6 +121,12 @@ pub struct Ask {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Reply {
     pub text: String,
+    pub usage: Usage,
+}
+
+/// What one call used, as the CLI's result tells it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Usage {
     /// The model that answered, as the CLI reports it; `None` if it does
     /// not say.
     pub model: Option<String>,
@@ -124,14 +137,17 @@ pub struct Reply {
 }
 
 /// Why an [`Ask`] has no answer.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum AskError {
     /// [`MAX_IN_FLIGHT`] calls run already; nothing started.
     Busy,
     /// No answer within the time limit; the CLI was stopped.
     TimedOut(Duration),
-    /// The CLI did not start, or answered with an error.
+    /// The CLI did not start, or gave no result.
     Failed(String),
+    /// The CLI gave a result that is an error: the model may have run,
+    /// and this is what the result says it used.
+    Billed(String, Usage),
 }
 
 impl std::fmt::Display for AskError {
@@ -142,14 +158,17 @@ impl std::fmt::Display for AskError {
                 "too many model calls at once (at most {MAX_IN_FLIGHT}); try again later"
             ),
             AskError::TimedOut(limit) => write!(f, "no answer in {}s", limit.as_secs()),
-            AskError::Failed(why) => f.write_str(why),
+            AskError::Failed(why) | AskError::Billed(why, _) => f.write_str(why),
         }
     }
 }
 
+/// The variable that caps the tokens the model may write.
+pub const MAX_OUTPUT_TOKENS: &str = "CLAUDE_CODE_MAX_OUTPUT_TOKENS";
+
 /// The arguments for `ask`: those of [`args`] without the cost cap, and
-/// `--system-prompt` when it has one.
-pub fn ask_args(ask: &Ask) -> Vec<String> {
+/// `--system-prompt-file` when `system` holds its system prompt.
+pub fn ask_args(ask: &Ask, system: Option<&Path>) -> Vec<String> {
     let mut args: Vec<String> = [
         "-p",
         "--model",
@@ -167,19 +186,73 @@ pub fn ask_args(ask: &Ask) -> Vec<String> {
     ]
     .map(String::from)
     .into();
-    if let Some(system) = &ask.system {
-        args.extend(["--system-prompt".to_string(), system.clone()]);
+    if let Some(system) = system {
+        args.push("--system-prompt-file".to_string());
+        args.push(system.display().to_string());
     }
     args
 }
 
 /// Asks `program` (the `claude` executable) in `cwd`, as [`complete`]
-/// does, and tells what the answer cost.
+/// does, and tells what the answer cost. The model may write at most
+/// `max_tokens` ([`MAX_OUTPUT_TOKENS`]), and the text is cut to about
+/// that too.
+///
+/// The system prompt goes in a file: an npm install on Windows is a
+/// `claude.cmd`, run through cmd.exe, which takes no line break in an
+/// argument and at most 8191 characters in all.
 pub fn ask(program: &Path, cwd: &Path, ask: &Ask, timeout: Duration) -> Result<Reply, AskError> {
-    let out = run(program, cwd, ask_args(ask), &ask.prompt, timeout)?;
-    let mut reply = reply(&out).map_err(AskError::Failed)?;
+    let system = match &ask.system {
+        Some(text) => Some(
+            system_file(text)
+                .map_err(|e| AskError::Failed(format!("could not write the system prompt: {e}")))?,
+        ),
+        None => None,
+    };
+    let args = ask_args(ask, system.as_ref().map(SystemFile::path));
+    let env = [(MAX_OUTPUT_TOKENS, ask.max_tokens.max(1).to_string())];
+    let out = run(program, cwd, args, &env, &ask.prompt, timeout)?;
+    let mut reply = reply(&out)?;
     reply.text = cut(reply.text, ask.max_tokens);
     Ok(reply)
+}
+
+/// A file in the temp folder holding a system prompt, removed when it
+/// drops.
+struct SystemFile(PathBuf);
+
+impl SystemFile {
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for SystemFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// A new [`SystemFile`] holding `text`. A name left over from an
+/// earlier process with the same id is skipped.
+fn system_file(text: &str) -> std::io::Result<SystemFile> {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let mut tries = 0;
+    loop {
+        let n = NEXT.fetch_add(1, Ordering::SeqCst);
+        let path = std::env::temp_dir().join(format!("h7-system-{}-{n}.txt", std::process::id()));
+        let mut out = match (std::fs::OpenOptions::new().write(true).create_new(true)).open(&path) {
+            Ok(out) => out,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && tries < 100 => {
+                tries += 1;
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        let file = SystemFile(path);
+        out.write_all(text.as_bytes())?;
+        return Ok(file);
+    }
 }
 
 /// About `max_tokens` of `text`, at four characters a token.
@@ -188,12 +261,13 @@ fn cut(text: String, max_tokens: u32) -> String {
     text.chars().take(most).collect()
 }
 
-/// Runs `program` with `args` in `cwd`, `prompt` on its stdin: its
-/// stdout once it exits.
+/// Runs `program` with `args` and `env` in `cwd`, `prompt` on its stdin:
+/// its stdout once it exits.
 fn run(
     program: &Path,
     cwd: &Path,
     args: Vec<String>,
+    env: &[(&str, String)],
     prompt: &str,
     timeout: Duration,
 ) -> Result<String, AskError> {
@@ -207,6 +281,7 @@ fn run(
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     scrub_env(&mut command, std::env::vars_os().map(|(key, _)| key));
+    command.envs(env.iter().map(|(key, value)| (key, value)));
     hide_console(&mut command);
     tree::own_group(&mut command);
     let child =
@@ -244,13 +319,25 @@ fn run(
 /// settings turn on `verbose`) an array of every message, the result
 /// last. A result that is not a success, or has no text, is an error.
 fn answer(out: &str) -> Result<String, String> {
-    result(out).map(|(text, _)| text)
+    result(out).map(|(text, _)| text).map_err(|(why, _)| why)
 }
 
-/// [`answer`], with its usage: the tokens of `usage`, `total_cost_usd`,
-/// and the model of `modelUsage` that wrote the most.
-fn reply(out: &str) -> Result<Reply, String> {
-    let (text, result) = result(out)?;
+/// [`answer`], with its [`Usage`]. A result that is an error still tells
+/// what it used ([`AskError::Billed`]).
+fn reply(out: &str) -> Result<Reply, AskError> {
+    match result(out) {
+        Ok((text, result)) => Ok(Reply {
+            text,
+            usage: usage(&result),
+        }),
+        Err((why, Some(result))) => Err(AskError::Billed(why, usage(&result))),
+        Err((why, None)) => Err(AskError::Failed(why)),
+    }
+}
+
+/// The tokens of a result's `usage`, its `total_cost_usd`, and the model
+/// of `modelUsage` that wrote the most.
+fn usage(result: &Value) -> Usage {
     let usage = &result["usage"];
     let count = |key: &str| usage[key].as_u64().unwrap_or(0);
     let input_tokens = count("input_tokens")
@@ -261,42 +348,43 @@ fn reply(out: &str) -> Result<Reply, String> {
             .max_by_key(|(_, m)| m["outputTokens"].as_u64().unwrap_or(0))
             .map(|(id, _)| id.clone())
     });
-    Ok(Reply {
-        text,
+    Usage {
         model,
         input_tokens,
         output_tokens: count("output_tokens"),
         cost_usd: result["total_cost_usd"].as_f64(),
-    })
+    }
 }
 
-/// The answer's text and its result object.
-fn result(out: &str) -> Result<(String, Value), String> {
+/// The answer's text and its result object; or why there is none, with
+/// the result object when there is one.
+fn result(out: &str) -> Result<(String, Value), (String, Option<Value>)> {
+    let no_answer = || ("the model gave no answer".to_string(), None);
     let line = out
         .lines()
         .rev()
         .find(|l| !l.trim().is_empty())
         .unwrap_or("");
-    let value: Value =
-        serde_json::from_str(line).map_err(|_| "the model gave no answer".to_string())?;
+    let value: Value = serde_json::from_str(line).map_err(|_| no_answer())?;
     let result = match value {
-        Value::Array(messages) => messages
-            .into_iter()
-            .rev()
+        Value::Array(messages) => (messages.into_iter().rev())
             .find(|m| m["type"] == "result")
-            .ok_or("the model gave no answer")?,
+            .ok_or_else(no_answer)?,
         other => other,
     };
+    if result["type"] != "result" {
+        return Err(no_answer());
+    }
     let text = result["result"].as_str().map(|t| t.trim().to_string());
     let subtype = result["subtype"].as_str().unwrap_or_default().to_string();
     let failed = result["is_error"].as_bool().unwrap_or(false)
         || result["type"] != "result"
         || subtype != "success";
     match text {
-        Some(text) if failed && !text.is_empty() => Err(text),
+        Some(text) if failed && !text.is_empty() => Err((text, Some(result))),
         Some(text) if !failed => Ok((text, result)),
-        _ if !subtype.is_empty() && subtype != "success" => Err(subtype),
-        _ => Err("the model gave no answer".to_string()),
+        _ if !subtype.is_empty() && subtype != "success" => Err((subtype, Some(result))),
+        _ => Err(("the model gave no answer".to_string(), Some(result))),
     }
 }
 
@@ -385,25 +473,38 @@ mod tests {
             "usage":{"input_tokens":10,"cache_creation_input_tokens":5,"cache_read_input_tokens":100,"output_tokens":7},
             "modelUsage":{"claude-haiku-4-5":{"outputTokens":2},"claude-opus-5-5":{"outputTokens":7}}}"#;
         let out = out.replace('\n', "");
+        let spent = Usage {
+            model: Some("claude-opus-5-5".into()),
+            input_tokens: 115,
+            output_tokens: 7,
+            cost_usd: Some(0.0123),
+        };
         assert_eq!(
             reply(&out),
             Ok(Reply {
                 text: "Hi".into(),
-                model: Some("claude-opus-5-5".into()),
-                input_tokens: 115,
-                output_tokens: 7,
-                cost_usd: Some(0.0123),
+                usage: spent.clone(),
             })
         );
         // A CLI that tells nothing of its usage still answers.
         let bare = r#"{"type":"result","subtype":"success","is_error":false,"result":"Hi"}"#;
-        let bare = reply(bare).unwrap();
+        assert_eq!(reply(bare).unwrap().usage, Usage::default());
+        // A result that is an error still tells what it used.
+        let failed = out.replace(r#""is_error":false"#, r#""is_error":true"#);
+        assert_eq!(reply(&failed), Err(AskError::Billed("Hi".into(), spent)));
+        let budget = r#"{"type":"result","subtype":"error_max_budget_usd","total_cost_usd":0.5}"#;
+        let Err(AskError::Billed(why, used)) = reply(budget) else {
+            panic!("{:?}", reply(budget));
+        };
         assert_eq!(
-            (bare.model, bare.input_tokens, bare.cost_usd),
-            (None, 0, None)
+            (why.as_str(), used.cost_usd),
+            ("error_max_budget_usd", Some(0.5))
         );
-        let failed = r#"{"type":"result","subtype":"error_during_execution","is_error":true,"result":"boom"}"#;
-        assert_eq!(reply(failed), Err("boom".to_string()));
+        // No result at all: nothing to tell.
+        assert_eq!(
+            reply("not json"),
+            Err(AskError::Failed("the model gave no answer".into()))
+        );
     }
 
     #[test]
@@ -414,18 +515,18 @@ mod tests {
             system: None,
             max_tokens: 10,
         };
-        let args = ask_args(&ask);
+        let args = ask_args(&ask, None);
         assert!(!args.iter().any(|a| a == "--max-budget-usd"), "{args:?}");
-        assert!(!args.iter().any(|a| a == "--system-prompt"), "{args:?}");
+        assert!(
+            !args.iter().any(|a| a.starts_with("--system-prompt")),
+            "{args:?}"
+        );
         for flag in ["--strict-mcp-config", "--no-session-persistence", NO_HOOKS] {
             assert!(args.iter().any(|a| a == flag), "{flag}: {args:?}");
         }
         ask.system = Some("Answer in one word.".into());
-        let args = ask_args(&ask);
-        assert_eq!(
-            args[args.len() - 2..],
-            ["--system-prompt", "Answer in one word."]
-        );
+        let args = ask_args(&ask, Some(Path::new("sys.txt")));
+        assert_eq!(args[args.len() - 2..], ["--system-prompt-file", "sys.txt"]);
         assert_eq!(cut("abcdefgh".into(), 1), "abcd");
     }
 }

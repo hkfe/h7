@@ -76,7 +76,9 @@
 //!
 //! With `--output-format json` (a one-off headless call, as `h7.complete`
 //! makes) it reads the prompt from stdin, logs it as
-//! `{"prompt": ...}`, and prints one result: `fake-claude.control.json`'s
+//! `{"prompt": ...}` (with `"system"`, the text of `--system-prompt-file`,
+//! and `"max_output_tokens"`, `CLAUDE_CODE_MAX_OUTPUT_TOKENS`, when it
+//! has them), and prints one result: `fake-claude.control.json`'s
 //! `complete` text (default `Fake answer`), its `complete_error` as an
 //! error, or nothing for `complete_hang` seconds first. Without
 //! `--settings {"disableAllHooks":true}` it answers with an error instead:
@@ -264,8 +266,15 @@ fn answer_control(request: &Value) {
 fn headless(fake: &mut Fake, args: &[String]) {
     let prompt: Vec<String> = fake.stdin.by_ref().map_while(Result::ok).collect();
     let prompt = prompt.join("\n");
+    let mut logged = json!({"prompt": prompt});
+    if let Some(file) = args.windows(2).find(|w| w[0] == "--system-prompt-file") {
+        logged["system"] = json!(std::fs::read_to_string(&file[1]).unwrap_or_default());
+    }
+    if let Ok(most) = std::env::var("CLAUDE_CODE_MAX_OUTPUT_TOKENS") {
+        logged["max_output_tokens"] = json!(most);
+    }
     if let Some(log) = &mut fake.log {
-        let _ = writeln!(log, "{}", json!({"prompt": prompt}));
+        let _ = writeln!(log, "{logged}");
     }
     let setup: Value = std::fs::read_to_string("fake-claude.control.json")
         .ok()

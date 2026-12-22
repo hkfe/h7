@@ -242,19 +242,46 @@ fn a_hit_plan_limit_fails_limited_without_calling() {
 }
 
 #[test]
-fn failures_have_their_codes_and_are_not_recorded() {
+fn failures_have_their_codes_and_those_that_ran_are_recorded() {
     let w = world();
     let caller = Caller::new("p");
+    let billed = Spent {
+        model: Some("tiny-2026".into()),
+        input_tokens: 50,
+        output_tokens: 3,
+        cost_usd: Some(0.125),
+    };
     for (failure, code) in [
         (Failure::Failed("boom".into()), FAILED),
-        (Failure::TimedOut(Duration::from_millis(1500)), TIMEOUT),
         (Failure::Busy("too many".into()), TOO_MANY),
+        (Failure::Billed("overloaded".into(), billed), FAILED),
+        (Failure::TimedOut(Duration::from_millis(1500)), TIMEOUT),
     ] {
         *w.fake.fail.lock().unwrap() = Some(failure);
         let err = w.host.complete(&caller, None, spec("q")).unwrap_err();
         assert_eq!(err.code, code);
     }
-    assert!(w.host.ledger().read().unwrap().is_empty());
+    // Nothing started for Busy, and Failed told nothing of its use; the
+    // error result and the time-out each count as a call.
+    let rows = w.host.ledger().read().unwrap();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    let by = |model: &str| rows.iter().find(|r| r.model == model).unwrap();
+    let billed = by("tiny-2026");
+    assert_eq!(
+        (
+            billed.calls,
+            billed.input_tokens,
+            billed.output_tokens,
+            billed.cost_usd
+        ),
+        (1, 50, 3, Some(0.125))
+    );
+    // A time-out is one call under the model asked for, cost unknown.
+    let timed_out = by("tiny");
+    assert_eq!(
+        (timed_out.calls, timed_out.input_tokens, timed_out.cost_usd),
+        (1, 0, None)
+    );
 }
 
 #[test]
@@ -365,6 +392,19 @@ fn the_ledger_sums_by_day_and_skips_cut_lines() {
     assert_eq!((rows[0].day.as_str(), rows[0].calls), ("2026-12-20", 2));
     assert_eq!(rows[0].cost_usd, Some(0.5));
     assert_eq!((rows[1].calls, rows[1].cost_usd), (1, None));
+    // Compacting keeps the sums in one line each, and a new call still
+    // adds to them.
+    let before = std::fs::read_to_string(ledger.path()).unwrap();
+    assert_eq!(before.lines().count(), 4);
+    ledger.compact().unwrap();
+    let after = std::fs::read_to_string(ledger.path()).unwrap();
+    assert_eq!(after.lines().count(), 2, "{after}");
+    assert_eq!(ledger.read().unwrap(), rows);
+    ledger.compact().unwrap();
+    assert_eq!(std::fs::read_to_string(ledger.path()).unwrap(), after);
+    ledger.record(&row("2026-12-21", Some(1.0))).unwrap();
+    let rows = ledger.read().unwrap();
+    assert_eq!((rows[1].calls, rows[1].cost_usd), (2, Some(1.0)));
     assert_eq!(ledger::day(1_700_000_000), "2023-11-14");
     assert_eq!(ledger::origin_name(&Origin::Folder("/w".into())), "/w");
 }
