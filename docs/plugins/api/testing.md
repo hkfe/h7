@@ -74,6 +74,16 @@ OS notifications sent.
 
 Since 2.0.
 
+### `H7TestHarness.Presence`
+
+```luau
+Presence: PresenceMock
+```
+
+The Presence mock.
+
+Since 2.0.
+
 ### `H7TestHarness:SetSetting`
 
 ```luau
@@ -107,6 +117,36 @@ function Fire(self, signal: string, ...: any): ()
 ```
 
 Fire a service signal: h:Fire("Sessions.TurnEnded", s, { IsError = false, ... }). Runs the handlers and every task they start until all are done or parked on the clock; mock futures (Model, Exec, Net, Git) resolve at once. Sessions.ToolCalled/ThinkingFinished/TextFinished/UserSent also add the row to the thread's fake transcript.
+
+Since 2.0.
+
+### `H7TestHarness:Approval`
+
+```luau
+function Approval(self, session: Session, spec: FakeApprovalSpec?): PendingApproval
+```
+
+Add a request to Approvals.Pending and fire Approvals.Requested.
+
+Since 2.0.
+
+### `H7TestHarness:SeeApproval`
+
+```luau
+function SeeApproval(self, approval: PendingApproval): ()
+```
+
+Mark a pending approval Seen, as a window showing it on screen does.
+
+Since 2.0.
+
+### `H7TestHarness:ResolveApproval`
+
+```luau
+function ResolveApproval(self, approval: PendingApproval, how: ("allowed" | "denied" | "cancelled")?): ()
+```
+
+Take it out of Approvals.Pending and fire Approvals.Resolved.
 
 Since 2.0.
 
@@ -410,5 +450,37 @@ export type GitMock = {
 	SetStatus: (self: GitMock, folder: string, status: GitStatus?) -> (),
 }
 ```
+
+Since 2.0.
+
+### `PresenceMock`
+
+```luau
+export type PresenceMock = {
+	--- What the provider shows now: nil once cleared or disconnected.
+	Activity: Activity?,
+	--- Every Set (its Activity) and Clear ("clear"), in order.
+	Sent: { Activity | "clear" },
+	--- Each Connect's options, in order.
+	Connects: { { Provider: string, AppId: string? } },
+	--- Set every connection's Status, as the provider would.
+	SetStatus: (self: PresenceMock, state: "connecting" | "connected" | "unavailable" | "off", detail: string?) -> (),
+}
+```
+
+Since 2.0.
+
+### `FakeApprovalSpec`
+
+```luau
+export type FakeApprovalSpec = {
+	Id: string?,
+	Tool: { Name: string?, Kind: ToolKind?, Verb: string?, Target: string?, Subjects: { string }?, Input: any? }?,
+	AgentId: string?,
+	Seen: boolean?,
+}
+```
+
+An approval the test made with h:Approval: its Tool fields default to a Bash call ("run", "Run").
 
 Since 2.0.

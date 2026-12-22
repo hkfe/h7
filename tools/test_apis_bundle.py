@@ -1821,7 +1821,8 @@ class BundleTest(unittest.TestCase):
         self.assertEqual(sorted(probes), sorted([
             "describe", "it", "beforeEach", "expect", "H7Test",
             "Expectation", "FakeSessionSpec", "FakeSession", "FakeSubagent", "FakeWindow", "FakeClock",
-            "ModelMock", "ExecMock", "NetMock", "GitMock", "H7TestHarness",
+            "ModelMock", "ExecMock", "NetMock", "GitMock", "PresenceMock", "FakeApprovalSpec",
+            "H7TestHarness",
         ]))
         for name in ("describe", "it", "beforeEach", "expect", "H7Test"):
             self.assertEqual(probes[name], f"--!strict\nlocal _ = {name}\n")

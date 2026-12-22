@@ -128,6 +128,28 @@ export type GitMock = {
 	SetStatus: (self: GitMock, folder: string, status: GitStatus?) -> (),
 }
 
+--- @since 2.0
+export type PresenceMock = {
+	--- What the provider shows now: nil once cleared or disconnected.
+	Activity: Activity?,
+	--- Every Set (its Activity) and Clear ("clear"), in order.
+	Sent: { Activity | "clear" },
+	--- Each Connect's options, in order.
+	Connects: { { Provider: string, AppId: string? } },
+	--- Set every connection's Status, as the provider would.
+	SetStatus: (self: PresenceMock, state: "connecting" | "connected" | "unavailable" | "off", detail: string?) -> (),
+}
+
+--- An approval the test made with h:Approval: its Tool fields default to
+--- a Bash call ("run", "Run").
+--- @since 2.0
+export type FakeApprovalSpec = {
+	Id: string?,
+	Tool: { Name: string?, Kind: ToolKind?, Verb: string?, Target: string?, Subjects: { string }?, Input: any? }?,
+	AgentId: string?,
+	Seen: boolean?,
+}
+
 declare extern type H7TestHarness with
 	--- @since 2.0
 	Clock: FakeClock
@@ -147,6 +169,9 @@ declare extern type H7TestHarness with
 	--- OS notifications sent.
 	--- @since 2.0
 	Notes: { Note }
+	--- The Presence mock.
+	--- @since 2.0
+	Presence: PresenceMock
 	--- Settings, as config.toml would set them.
 	--- @since 2.0
 	function SetSetting(self, key: string, value: any): ()
@@ -161,6 +186,15 @@ declare extern type H7TestHarness with
 	--- add the row to the thread's fake transcript.
 	--- @since 2.0
 	function Fire(self, signal: string, ...: any): ()
+	--- Add a request to Approvals.Pending and fire Approvals.Requested.
+	--- @since 2.0
+	function Approval(self, session: Session, spec: FakeApprovalSpec?): PendingApproval
+	--- Mark a pending approval Seen, as a window showing it on screen does.
+	--- @since 2.0
+	function SeeApproval(self, approval: PendingApproval): ()
+	--- Take it out of Approvals.Pending and fire Approvals.Resolved.
+	--- @since 2.0
+	function ResolveApproval(self, approval: PendingApproval, how: ("allowed" | "denied" | "cancelled")?): ()
 	--- Rename a chat as the user would (Chat NamedBy = "user").
 	--- @since 2.0
 	function RenameAsUser(self, session: Session, name: string): ()

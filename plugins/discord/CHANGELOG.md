@@ -1,5 +1,15 @@
 # discord
 
+## 0.5.0
+
+- Ported to the plugin API v2 (schema 3). The card is one Computed over
+  the threads and the windows, sent by an Observer; the 16 v1 event
+  handlers are gone.
+- It connects with `Presence:Connect` and passes your `client_id` as the
+  app id, so H7 reads no discord settings itself. A new `client_id`
+  connects again at once.
+- The connection's state goes to the plugin's log.
+
 ## 0.3.1
 
 - The plugin passes `client_id` to H7 with each update (`app_id` in
