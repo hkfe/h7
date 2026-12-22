@@ -86,13 +86,14 @@ Only Claude Code and Codex can take over a thread from each other. For any other
 
 ### At a usage limit
 
-When the agent of a thread is near its plan's usage limit, or has reached it, H7 offers to carry on in the thread with the other one: Codex for a thread on Claude Code, Claude Code for one on Codex. The offer comes once the turn is over, and says when the limit resets and how much the other agent has left, as far as they say so. Nothing changes unless you choose it; then it is the same as `/backend <id>`, and the conversation goes to the other provider with your next message.
+When the agent of a thread is near its plan's usage limit, or has reached it, H7 offers to change the thread to the other one: Codex for a thread on Claude Code, Claude Code for one on Codex. The offer says which limit it is, when it resets and how much the other agent has left, as far as the agents say so, and to whom the conversation goes. Nothing changes unless you choose it; then it is the same as `/backend <id>`, and the conversation goes to the other provider with your next message.
 
-- **At most one offer when the limit is near and one when it is reached**, in each thread, until the limit resets. H7 may offer again after its server restarts.
+- **When it comes.** Once the turn is over and no approval, question or subagent is open, as a change is refused before that. With no window on the thread, it waits for the next one that opens it.
+- **At most one offer when the limit is near and one when it is reached**, until the limit resets. The limit is your account's, so this counts for all threads together: the first one that can asks, and the others stay quiet, whatever you answered. Use `/backend <id>` to change those too. H7 remembers it across restarts. If the agent gave no reset time, H7 may offer again after five hours.
 - **No offer** if the other agent is off or used up as well. If it cannot say how much is left (signed out, an old version, no answer within five seconds), the offer comes without a figure.
-- With no window on the thread, the offer waits for the next one that opens it.
+- **An offer left open.** If the limit has reset by the time you accept, nothing changes and H7 says so. If you have changed the agent by hand meanwhile, the answer does nothing. With two windows on the thread, both show the offer and the first answer counts.
 - To know what Codex has left, H7 starts its program for that one question, only if Codex is enabled. Claude Code cannot be asked: H7 goes by what it last said in any thread.
-- **No real limit has been recorded yet.** H7 reads the signals as both CLIs document them, and tests them with fakes only.
+- **No real limit event has been recorded yet, from either CLI.** H7 reads the fields that both document: `rate_limit_event` in the Claude Agent SDK's documentation, and `account/rateLimits/*` and `usageLimitExceeded` in Codex's app-server schema. The offer's wording is H7's own, made from those fields (the percentage, the window and the reset time), and does not quote a CLI. All of it is tested with fake agents only, so a real limit may look different or bring no offer.
 
 To turn the offer off, turn off the `backend` plugin (`plugins.disabled = ["backend"]`); `/backend` goes with it. Plugins get the events `limit_warning` and `limit_reached`, and `h7.backend_usage(id)`: see the [plugin API](plugins/api.md).
 

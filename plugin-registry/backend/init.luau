@@ -20,9 +20,11 @@
 -- saying what choosing it does, and those turned off saying why.
 --
 -- When Claude Code or Codex says that its plan's usage limit is near, or
--- reached, the plugin offers to carry on with the other one, between turns:
--- once for each, in a window of the limit. Nothing changes unless you choose
--- it. There is no offer if the other agent is off or used up as well.
+-- reached, the plugin offers to change the thread to the other one, between
+-- turns. The limit is the account's, so one thread asks for all: once when
+-- it is near and once when it is reached, until it resets. Nothing changes
+-- unless you choose it. There is no offer if the other agent is off or used
+-- up as well.
 --
 -- Agents are turned on in config.toml's [backends].
 --
@@ -240,11 +242,12 @@ h7.command("backend", "Carry on in this thread with another coding agent: " .. U
   end)
 end)
 
--- A limit a thread's agent spoke of, until it was offered to change it.
+-- A limit a thread's agent spoke of, until the other agent is offered.
 type Limit = {
   reached: boolean,
   backend: string,
   used: number?,
+  -- When it resets (Unix ms), if the agent said so.
   resets: number?,
   window: string?,
   -- The other agent is being asked how much it has left.
@@ -252,8 +255,63 @@ type Limit = {
 }
 -- By session:key().
 local limits: { [number]: Limit } = {}
+-- The threads with an offer that nobody answered yet, by session:key().
+local open: { [number]: boolean } = {}
+
+-- An offer that was made, in any thread. They are stored, so neither a
+-- restart nor a thread opened again brings the same one back.
+type Made = { backend: string, reached: boolean, resets: number?, window: string?, at: number }
+
+local MINUTE = 60 * 1000
+-- Reset times this close together are the same reset: they creep.
+local SAME_RESET = 5 * MINUTE
+-- How long an offer counts for a limit with no reset time: the shortest
+-- window of either agent's plans.
+local UNDATED = 5 * 60 * MINUTE
 
 local OTHER = { claude = "codex", codex = "claude" }
+-- Who gets the conversation.
+local PROVIDER = { claude = "Anthropic", codex = "OpenAI" }
+
+-- The offers made for limits that have not reset since.
+local function offers_made(): { Made }
+  local out = {}
+  for _, made in h7.store.get("offers") or {} do
+    local ends = if made.resets then made.resets + SAME_RESET else made.at + UNDATED
+    if h7.now_ms() < ends then
+      table.insert(out, made)
+    end
+  end
+  return out
+end
+
+-- Whether some thread offered this already. What an agent left out does not
+-- tell two limits apart. Once it is reached, that it is near is no news.
+local function was_offered(limit: Limit): boolean
+  for _, made in offers_made() do
+    if
+      made.backend == limit.backend
+      and (made.reached or not limit.reached)
+      and (not made.window or not limit.window or made.window == limit.window)
+      and (not made.resets or not limit.resets or math.abs(made.resets - limit.resets) < SAME_RESET)
+    then
+      return true
+    end
+  end
+  return false
+end
+
+local function note_offer(limit: Limit)
+  local all = offers_made()
+  table.insert(all, {
+    backend = limit.backend,
+    reached = limit.reached,
+    resets = limit.resets,
+    window = limit.window,
+    at = h7.now_ms(),
+  })
+  h7.store.set("offers", all)
+end
 
 local function percent(used: number): string
   return string.format("%d%%", math.floor(used + 0.5))
@@ -283,56 +341,93 @@ local function said(limit: Limit, name: string): string
   return text
 end
 
--- Whether the offer can be made now: a turn is over and somebody sees it.
+-- Whether the offer can be made now: somebody sees the thread, and H7 would
+-- not refuse the change because something still runs.
 local function ready(session): boolean
   local info = session:info()
-  return info ~= nil and info.attached_clients > 0 and not session:status().busy
+  if not info or info.attached_clients == 0 or info.waiting or session:status().busy then
+    return false
+  end
+  for _, agent in session:agents() do
+    if agent.state == "running" or agent.state == "waiting" then
+      return false
+    end
+  end
+  return true
 end
 
 -- Offers the other agent for a limit this thread heard of, if there is one.
--- One that cannot be offered yet stays for the end of the turn, or for the
--- next window that opens the thread.
+-- One that cannot be offered yet stays for the end of a turn, for the next
+-- window that opens the thread, or for the answer to the offer before it.
 local function offer(session)
   local key = session:key()
   local limit = limits[key]
-  if not limit or limit.asking or not ready(session) then
+  if not limit or limit.asking or open[key] or not ready(session) then
     return
   end
   local backends = h7.backends()
   local other = find(backends, OTHER[limit.backend] or "")
-  if over(limit) or session:status().backend ~= limit.backend or not other or not other.enabled then
+  -- Changed by hand meanwhile, reset, or another thread was quicker.
+  local function void(): boolean
+    return session:status().backend ~= limit.backend or over(limit) or was_offered(limit)
+  end
+  if void() or not other or not other.enabled or why_not(session, backends, other) then
     limits[key] = nil
     return
   end
   limit.asking = true
   local usage = h7.backend_usage(other.id):await()
   limit.asking = false
-  -- It said more meanwhile: that is offered instead. Or the user was
-  -- quicker, with a message or with /backend.
-  if limits[key] ~= limit or not ready(session) then
+  -- The agent said more meanwhile, which is offered instead, or the user
+  -- sent a message.
+  if limits[key] ~= limit or open[key] or not ready(session) then
     return
   end
   limits[key] = nil
-  if session:status().backend ~= limit.backend or (usage and usage.state == "reached") then
+  local left = if usage and usage.used_percent then 100 - usage.used_percent else nil
+  if void() or (usage and usage.state == "reached") or (left and left <= 0) then
     return
   end
-  local room = ""
-  if usage and usage.used_percent then
-    room = percent(math.max(0, 100 - usage.used_percent)) .. " of its limit left; "
-  end
+  note_offer(limit)
+  open[key] = true
   local name = name_of(backends, limit.backend)
+  -- The title is shown in full however long it is, a description is not:
+  -- where the conversation goes must be in the title.
+  local title = said(limit, name)
+    .. ". Switch this thread to "
+    .. other.name
+    .. "? Your next message then sends the conversation to "
+    .. PROVIDER[other.id]
+    .. "."
   h7.with(session, function(ctx)
     -- Staying comes first: a stray enter must change nothing.
-    ctx.pick(said(limit, name) .. ". Carry on with " .. other.name .. "?", {
+    ctx.pick(title, {
       { label = "Stay on " .. name },
       {
-        label = "Carry on with " .. other.name,
-        description = room .. "your next message sends it this conversation",
+        label = "Switch to " .. other.name,
+        description = if left then percent(left) .. " of its limit left" else nil,
       },
     }, function(index, ctx)
-      if index == 2 then
-        swap(session, h7.backends(), other, ctx)
+      open[key] = nil
+      -- The offer may have been open for long. Changed by hand since, there
+      -- is nothing left to do.
+      if index == 2 and session:status().backend == limit.backend then
+        if over(limit) then
+          ctx.notify(
+            "backend: "
+              .. name
+              .. "'s limit has reset meanwhile, so nothing was changed. /backend "
+              .. other.id
+              .. " changes the agent all the same"
+          )
+        else
+          limits[key] = nil
+          swap(session, h7.backends(), other, ctx)
+        end
+        return
       end
+      -- The limit may have been reached while the warning was open.
+      offer(session)
     end)
   end)
 end
@@ -359,14 +454,22 @@ if can_swap() and h7.backend_usage then
       offer(ctx.session)
     end)
   end
-  for _, kind in { "turn_ended", "attached" } do
-    h7.on(kind, function(_, ctx)
-      offer(ctx.session)
-    end)
-  end
+  h7.on("turn_ended", function(_, ctx)
+    offer(ctx.session)
+  end)
+  h7.on("attached", function(_, ctx)
+    local info = ctx.session:info()
+    -- The first window on the thread: an offer the last one left without an
+    -- answer is gone, and must not hold back the next.
+    if info and info.attached_clients <= 1 then
+      open[ctx.session:key()] = nil
+    end
+    offer(ctx.session)
+  end)
   h7.on("closed", function(_, ctx)
     if ctx.session then
       limits[ctx.session:key()] = nil
+      open[ctx.session:key()] = nil
     end
   end)
 end
