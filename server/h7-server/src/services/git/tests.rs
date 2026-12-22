@@ -180,6 +180,32 @@ fn a_worktree_goes_only_in_the_repository_or_beside_it() {
     host.add_worktree(&me(), WRITE, &folder, "t", &t).unwrap();
 }
 
+#[test]
+fn a_worktree_never_goes_in_a_git_folder() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = repo(temp.path(), "r");
+    // A thread folder that is another repository's root: its .git is
+    // inside the thread's folder.
+    let other = repo(temp.path(), "o");
+    let (h, _) = host(&[&dir, &other]);
+    let folder = text(&dir);
+    let nested = text(&other.join(".git").join("hooks"));
+    let mut bad = vec![".git/hooks".to_string(), ".git/x".to_string(), nested];
+    if cfg!(any(windows, target_os = "macos")) {
+        bad.push(text(&other.join(".GIT").join("y")));
+    }
+    for (i, bad) in bad.iter().enumerate() {
+        let err = h
+            .add_worktree(&me(), WRITE, &folder, &format!("g{i}"), bad)
+            .unwrap_err();
+        assert_eq!(err.code, BAD_ARGUMENT, "{bad:?}");
+    }
+    assert!(!dir.join(".git").join("hooks").join("a.txt").exists());
+    assert!(!dir.join(".git").join("x").exists());
+    assert!(!other.join(".git").join("hooks").join("a.txt").exists());
+    assert!(!other.join(".git").join("y").exists());
+}
+
 /// A link to the folder `to` at `at`; false where links are not allowed
 /// (Windows without developer mode).
 fn link(to: &Path, at: &Path) -> bool {

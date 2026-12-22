@@ -23,7 +23,8 @@
 //!   hooks. Trust from a thread's folder accepts this: the user already
 //!   runs an agent with their account in that repository.
 //! - A new worktree goes in the repository, beside it in
-//!   `<repo>.worktrees`, or in a thread's folder; nowhere else on disk.
+//!   `<repo>.worktrees`, or in a thread's folder; nowhere else on disk,
+//!   and never in a `.git` folder (git would run the branch's hooks).
 //! - The methods that return a Future block: the Luau glue runs them off
 //!   the plugin's thread.
 
@@ -151,9 +152,14 @@ impl GitHost {
 
     /// Whether a new worktree may go at `target` (resolved): in the
     /// repository, in `<repo>.worktrees` beside it, or in a thread's
-    /// folder.
+    /// folder; never in a git folder, where git would run hooks taken
+    /// from the branch.
     fn may_place(&self, repo: &Layout, target: &Path) -> bool {
         let key = layout::key(target);
+        let git_dirs = [&repo.git_dir, &repo.common_dir];
+        if in_git_folder(target) || git_dirs.iter().any(|d| inside(&key, &layout::key(d))) {
+            return false;
+        }
         let mut roots = vec![layout::key(&repo.main_root)];
         roots.extend((self.threads)().iter().map(|t| layout::key(&t.folder)));
         roots
@@ -243,7 +249,7 @@ impl GitHost {
         let target = layout::resolve(&target);
         if !self.may_place(&repo, &target) {
             return Err(bad_argument(format!(
-                "{method}: {path:?} is outside the repository, its .worktrees folder and your threads' folders"
+                "{method}: {path:?} is in a .git folder, or outside the repository, its .worktrees folder and your threads' folders"
             )));
         }
         let target_text = target.to_string_lossy().into_owned();
@@ -428,6 +434,24 @@ impl GitHost {
             Err(bad_argument(format!("{branch:?} is not a branch name")))
         }
     }
+}
+
+/// Whether `path` has a `.git` part: any repository's git folder, as a
+/// thread's folder can be another repository's root. Case is ignored
+/// where the file system ignores it, and on Windows the trailing dots
+/// and spaces it drops.
+fn in_git_folder(path: &Path) -> bool {
+    path.components().any(|part| {
+        let name = part.as_os_str().to_string_lossy();
+        if cfg!(windows) {
+            name.trim_end_matches(['.', ' '])
+                .eq_ignore_ascii_case(".git")
+        } else if cfg!(target_os = "macos") {
+            name.eq_ignore_ascii_case(".git")
+        } else {
+            name == ".git"
+        }
+    })
 }
 
 /// Whether folder key `a` is `b` or inside it.
