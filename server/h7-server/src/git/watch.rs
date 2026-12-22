@@ -128,18 +128,19 @@ pub fn key_of(dir: &Path, layout: Option<&Layout>) -> String {
 }
 
 impl Watchers {
-    /// A value of the repository `layout` (or of `dir`, not one yet), its
-    /// watcher made if needed under `key` (see [`key_of`]); and whether the
-    /// thread must start.
+    /// A value of the repository `found` names (or of `dir`, not one yet),
+    /// its watcher made if needed under `key` (see [`key_of`]); and whether
+    /// the thread must start. `found` carries the layout's first
+    /// fingerprint, taken by the caller without the lock.
     pub fn watch(
         &mut self,
         key: String,
         dir: PathBuf,
-        layout: Option<Layout>,
+        found: Option<(Layout, Fingerprint)>,
     ) -> (live::Receiver<Option<GitStatus>>, bool) {
         let now = Instant::now();
         let repo = self.repos.entry(key).or_insert_with(|| Repo {
-            dir: layout.as_ref().map_or(dir, |l| l.root.clone()),
+            dir: found.as_ref().map_or(dir, |(l, _)| l.root.clone()),
             layout: None,
             value: live::channel(None).0,
             schedule: Schedule::default(),
@@ -151,8 +152,8 @@ impl Watchers {
         if repo.layout.is_none() {
             // The first value as soon as the thread looks.
             repo.schedule.want(now);
-            if let Some(layout) = layout {
-                repo.fingerprint = layout.fingerprint(None);
+            if let Some((layout, print)) = found {
+                repo.fingerprint = print;
                 repo.layout = Some(layout);
             }
         }

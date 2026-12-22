@@ -46,6 +46,10 @@ impl Layout {
         let dir = resolve(dir);
         for folder in dir.ancestors().filter(|d| !d.as_os_str().is_empty()) {
             let dot_git = folder.join(".git");
+            // A `.git` linked to a network share is not followed.
+            if fs::read_link(&dot_git).is_ok_and(|to| !local(&to)) {
+                continue;
+            }
             let git_dir = if dot_git.is_dir() {
                 dot_git
             } else if dot_git.is_file() {
@@ -87,6 +91,19 @@ impl Layout {
     /// cover those.
     pub fn fingerprint(&self, upstream: Option<&str>) -> Fingerprint {
         let head = fs::read(self.git_dir.join("HEAD")).unwrap_or_default();
+        Fingerprint {
+            stats: self.files(&head).iter().map(|f| stat(f)).collect(),
+            head,
+            upstream: upstream.map(str::to_string),
+            remote: (self.remote_files(upstream).iter())
+                .map(|f| stat(f))
+                .collect(),
+        }
+    }
+
+    /// The files [`Layout::fingerprint`] stats for a `HEAD` reading
+    /// `head`.
+    pub(super) fn files(&self, head: &[u8]) -> Vec<PathBuf> {
         let mut files: Vec<PathBuf> = vec![
             self.git_dir.join("index"),
             self.git_dir.join("logs").join("HEAD"),
@@ -102,23 +119,35 @@ impl Layout {
             self.common_dir.join("reftable").join("tables.list"),
             self.git_dir.join("reftable").join("tables.list"),
         ];
-        let text = String::from_utf8_lossy(&head);
-        if let Some(branch) = text.trim().strip_prefix("ref: ") {
-            files.push(self.common_dir.join(branch));
-        }
-        // A push or fetch writes only the remote's loose ref. A local
-        // upstream (remote `.`) is a branch.
-        let mut remote = Vec::new();
-        if let Some(name) = upstream.filter(|u| !u.contains("..")) {
-            remote.push(self.common_dir.join("refs/remotes").join(name));
-            remote.push(self.common_dir.join("refs/heads").join(name));
-        }
-        Fingerprint {
-            head,
-            stats: files.iter().map(|f| stat(f)).collect(),
-            upstream: upstream.map(str::to_string),
-            remote: remote.iter().map(|f| stat(f)).collect(),
-        }
+        let text = String::from_utf8_lossy(head);
+        let branch = text.trim().strip_prefix("ref: ");
+        files.extend(branch.and_then(|b| self.ref_file(b)));
+        files
+    }
+
+    /// The refs [`Layout::fingerprint`] stats for `upstream`: a push or
+    /// fetch writes only the remote's loose ref. A local upstream (remote
+    /// `.`) is a branch.
+    pub(super) fn remote_files(&self, upstream: Option<&str>) -> Vec<PathBuf> {
+        let Some(name) = upstream else {
+            return Vec::new();
+        };
+        [format!("refs/remotes/{name}"), format!("refs/heads/{name}")]
+            .iter()
+            .filter_map(|r| self.ref_file(r))
+            .collect()
+    }
+
+    /// The loose file of ref `name` (`refs/heads/main`), read from the
+    /// repository and so not trusted: only a name under `refs/` made of
+    /// plain parts (no root, drive, share or `..`), so the file stays a
+    /// local one inside `common_dir`.
+    fn ref_file(&self, name: &str) -> Option<PathBuf> {
+        let name = Path::new(name);
+        let plain = (name.components()).all(|c| matches!(c, Component::Normal(_)));
+        let path = self.common_dir.join(name);
+        (plain && name.starts_with("refs") && local(&path) && path.starts_with(&self.common_dir))
+            .then_some(path)
     }
 }
 

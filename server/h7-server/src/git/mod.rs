@@ -191,6 +191,11 @@ impl Git {
         let found = Layout::find(dir);
         let key = watch::key_of(dir, found.as_ref());
         let dir = layout::resolve(dir);
+        // The first fingerprint is taken without the lock, as the thread's are.
+        let found = found.map(|l| {
+            let print = l.fingerprint(None);
+            (l, print)
+        });
         let (value, start) = self.lock().watch(key, dir, found);
         if start {
             let git = self.clone();

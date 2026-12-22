@@ -495,7 +495,8 @@ fn an_older_read_does_not_overwrite_a_newer_one() {
     let layout = Layout::find(&dir).unwrap();
     let mut watchers = watch::Watchers::default();
     let key = watch::key_of(&dir, Some(&layout));
-    let (value, _) = watchers.watch(key, dir.clone(), Some(layout.clone()));
+    let found = (layout.clone(), layout.fingerprint(None));
+    let (value, _) = watchers.watch(key, dir.clone(), Some(found));
     let clean = GitStatus::default();
     let dirty = GitStatus {
         dirty: true,
@@ -582,4 +583,49 @@ fn git_runs_no_program_the_repository_names() {
     std::thread::sleep(Duration::from_millis(100));
     assert_eq!(*value.borrow(), None);
     assert!(!marker.exists(), "the watcher ran git");
+}
+
+#[test]
+fn the_fingerprint_stats_only_refs_inside_the_repository() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = repo(temp.path(), "r");
+    let layout = Layout::find(&dir).unwrap();
+    let common = &layout.common_dir;
+    let base = layout.files(b"").len();
+
+    // A branch is followed.
+    let files = layout.files(b"ref: refs/heads/main\n");
+    assert_eq!(files.last(), Some(&common.join("refs/heads/main")));
+    // HEAD naming a share, a drive, a path out of the repository or no ref
+    // adds nothing: H7 never stats it.
+    for head in [
+        r"ref: \\host\share\x",
+        "ref: //host/share/x",
+        r"ref: C:\outside",
+        "ref: /outside",
+        "ref: ../../outside",
+        "ref: refs/../../outside",
+        "ref: HEAD",
+    ] {
+        assert_eq!(layout.files(head.as_bytes()).len(), base, "{head}");
+    }
+
+    // The upstream's refs: the remote's and a local branch's.
+    assert_eq!(
+        layout.remote_files(Some("origin/main")),
+        [
+            common.join("refs/remotes/origin/main"),
+            common.join("refs/heads/origin/main")
+        ]
+    );
+    for upstream in [r"\\host\share", "../../outside", r"C:\outside", "/outside"] {
+        let files = layout.remote_files(Some(upstream));
+        assert!(
+            files
+                .iter()
+                .all(|f| f.starts_with(common) && layout::local(f)),
+            "{upstream}: {files:?}"
+        );
+    }
+    assert!(layout.remote_files(Some("../../outside")).is_empty());
 }
