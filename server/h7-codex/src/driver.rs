@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, BufRead, BufReader, Read, Write};
+use std::path::PathBuf;
 use std::process::Child;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -17,6 +18,7 @@ use serde_json::{Map, Value, json};
 
 use crate::Mapper;
 use crate::map::{COMMAND_APPROVAL, FILE_APPROVAL, Prompt};
+use crate::models;
 
 const GRACE: Duration = Duration::from_secs(1);
 const REVIEWER: &str = "user";
@@ -39,6 +41,8 @@ pub struct CodexDriver {
     child: Arc<Mutex<Option<(Child, Tree)>>>,
     /// The stall timeout in milliseconds, read by the watchdog.
     stall: Arc<AtomicU64>,
+    /// The program whose models the chat learns.
+    learn_into: Option<PathBuf>,
 }
 
 /// The reader and the driver agree on open prompts, the active turn and
@@ -72,12 +76,14 @@ struct PendingReply {
 
 impl CodexDriver {
     /// Connect to stdio or an in-memory server. The child, when supplied,
-    /// still owns its stderr pipe and is reaped on stop or drop.
+    /// still owns its stderr pipe and is reaped on stop or drop. With
+    /// `learn_into`, Codex is asked for its models, kept for that program.
     pub fn over<R: Read + Send + 'static, W: Write + Send + 'static>(
         reader: R,
         writer: W,
         launch: &Launch,
         mut child: Option<(Child, Tree)>,
+        learn_into: Option<PathBuf>,
     ) -> io::Result<(Self, Receiver<Event>)> {
         let mode = launch_mode(launch);
         let stderr = child
@@ -115,7 +121,9 @@ impl CodexDriver {
         // Keep overriding the resumed thread's policy on subsequent turns.
         if launch.resume.is_some() {
             session.mode(mode);
-            if let Some(model) = &launch.model {
+            let model = (launch.model.as_deref())
+                .and_then(|model| models::resolve(model, learn_into.as_deref()));
+            if let Some(model) = model {
                 session.overrides.insert("model".into(), json!(model));
             }
         }
@@ -127,6 +135,7 @@ impl CodexDriver {
             session: Arc::clone(&session),
             child: Arc::clone(&child),
             stall: Arc::clone(&stall),
+            learn_into: learn_into.clone(),
         };
         listen(peer.clone(), Arc::clone(&session), incoming)?;
         let launch = launch.clone();
@@ -136,6 +145,11 @@ impl CodexDriver {
             let stuck = match handshake(&watch, &launch, mode) {
                 Ok(started) => {
                     lock(&session).started(peer, started);
+                    if let Some(program) = learn_into {
+                        // Not in answer_replies: a list that never comes
+                        // must not end the chat.
+                        let _ = models::learn(peer.clone(), program);
+                    }
                     answer_replies(&watch, &session, &pending).err()
                 }
                 // The reason goes with Ended.
@@ -338,7 +352,8 @@ fn handshake(watch: &Watch, launch: &Launch, mode: &str) -> io::Result<Event> {
         params["excludeTurns"] = json!(true);
         request("thread/resume", params)?
     } else {
-        if let Some(model) = &launch.model {
+        // Codex picks its own default when no model is named.
+        if let Some(model) = launch.model.as_deref().filter(|m| *m != "default") {
             params["model"] = json!(model);
         }
         request("thread/start", params)?
@@ -653,11 +668,15 @@ impl Driver for CodexDriver {
     }
 
     fn set_model(&mut self, model: &str) -> io::Result<()> {
+        let model = models::resolve(model, self.learn_into.as_deref()).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Codex has not said which model is its default: name one",
+            )
+        })?;
         let mut session = lock(&self.session);
         session.overrides.insert("model".into(), json!(model));
-        session.emit(Event::ModelChanged {
-            model: model.into(),
-        });
+        session.emit(Event::ModelChanged { model });
         Ok(())
     }
 
