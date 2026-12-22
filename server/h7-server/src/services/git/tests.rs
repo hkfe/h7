@@ -1,18 +1,26 @@
 #![allow(clippy::unwrap_used)]
 
 use std::fs;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use super::*;
 use crate::git::layout::plain;
-use crate::git::testing::{commit, repo, sh};
+use crate::git::testing::{commit, fsmonitor_marker, repo, sh};
 use crate::services::{BAD_ARGUMENT, Thread};
 
 const READ: &[&str] = &["read"];
 const WRITE: &[&str] = &["write"];
 
-/// A host whose threads are in `folders` (changeable).
+/// A host whose threads are in `folders` (changeable), trusting every
+/// repository.
 fn host(folders: &[&Path]) -> (GitHost, Arc<Mutex<Vec<PathBuf>>>) {
+    host_trusting(folders, Arc::new(|_: &Path| true))
+}
+
+/// A host whose threads are in `folders`, trusting what `trust` takes.
+fn host_trusting(folders: &[&Path], trust: Trust) -> (GitHost, Arc<Mutex<Vec<PathBuf>>>) {
     let live = Arc::new(Mutex::new(
         folders.iter().map(|f| f.to_path_buf()).collect::<Vec<_>>(),
     ));
@@ -27,7 +35,7 @@ fn host(folders: &[&Path]) -> (GitHost, Arc<Mutex<Vec<PathBuf>>>) {
     });
     let git = Git::from_env();
     assert!(git.available(), "these tests need git on PATH");
-    (GitHost::new(git, threads), live)
+    (GitHost::new(git, threads, trust), live)
 }
 
 fn text(path: &Path) -> String {
@@ -92,7 +100,7 @@ fn only_the_repositories_and_folders_of_threads() {
         err.message
             .contains("no repository or folder of your threads")
     );
-    // A folder in no repository: nothing to see, never refused.
+    // A folder in no repository, in a thread's folder: nothing to see.
     assert_eq!(
         host.status(&me(), READ, &text(&loose.join("deep")))
             .unwrap(),
@@ -383,7 +391,7 @@ fn without_git_reads_are_empty_and_writes_unavailable() {
             }]
         })
     };
-    let host = GitHost::new(Git::new(None), threads);
+    let host = GitHost::new(Git::new(None), threads, Arc::new(|_: &Path| true));
     let folder = text(&dir);
     assert_eq!(host.status(&me(), READ, &folder).unwrap(), None);
     assert_eq!(*host.watch(&me(), READ, &folder).unwrap().borrow(), None);
@@ -392,6 +400,86 @@ fn without_git_reads_are_empty_and_writes_unavailable() {
     let err = host.fetch(&me(), WRITE, &folder, None).unwrap_err();
     assert_eq!(err.code, UNAVAILABLE);
     assert!(host.git().health().is_some());
+}
+
+/// Waits up to 10 s for `value` to pass `ok`.
+fn wait_for(
+    value: &watch::Receiver<Option<GitStatus>>,
+    what: &str,
+    ok: impl Fn(&GitStatus) -> bool,
+) {
+    let until = Instant::now() + Duration::from_secs(10);
+    while !value.borrow().as_ref().is_some_and(&ok) {
+        assert!(Instant::now() < until, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn an_untrusted_repository_runs_no_git() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = repo(temp.path(), "r");
+    let marker = fsmonitor_marker(&dir);
+    let trusted = Arc::new(AtomicBool::new(false));
+    let seen = Arc::clone(&trusted);
+    let trust: Trust = Arc::new(move |_: &Path| seen.load(Ordering::SeqCst));
+    let (host, _) = host_trusting(&[&dir], trust);
+    let folder = text(&dir);
+
+    // Nil to read and to watch, even after a turn end.
+    assert_eq!(host.status(&me(), WRITE, &folder).unwrap(), None);
+    let value = host.watch(&me(), READ, &folder).unwrap();
+    host.git().turn_ended(&dir);
+    std::thread::sleep(Duration::from_millis(800));
+    assert_eq!(*value.borrow(), None);
+    // The rest is refused.
+    let refused = [
+        host.worktrees(&me(), WRITE, &folder).map(|_| ()),
+        (host.add_worktree(&me(), WRITE, &folder, "x", "../x")).map(|_| ()),
+        (host.remove_worktree(&me(), WRITE, &folder, "../x")).map(|_| ()),
+        (host.delete_branch(&me(), WRITE, &folder, "x", None)).map(|_| ()),
+        host.fetch(&me(), WRITE, &folder, None).map(|_| ()),
+    ];
+    for err in refused {
+        let err = err.unwrap_err();
+        assert_eq!(err.code, SCOPE_DENIED);
+        assert!(
+            err.message.contains("not a trusted folder"),
+            "{}",
+            err.message
+        );
+    }
+    assert!(!marker.exists(), "git ran in an untrusted repository");
+
+    // Trusted: read, with core.fsmonitor still off.
+    trusted.store(true, Ordering::SeqCst);
+    assert!(host.status(&me(), READ, &folder).unwrap().is_some());
+    host.git().turn_ended(&dir);
+    wait_for(&value, "the trusted repository", |_| true);
+    assert_eq!(host.worktrees(&me(), READ, &folder).unwrap().len(), 1);
+    assert!(!marker.exists(), "git ran core.fsmonitor");
+}
+
+#[test]
+fn a_folder_in_no_repository_must_be_in_a_threads() {
+    let temp = tempfile::tempdir().unwrap();
+    let mine = plain(temp.path()).join("mine");
+    let elsewhere = plain(temp.path()).join("elsewhere");
+    fs::create_dir_all(&mine).unwrap();
+    fs::create_dir_all(&elsewhere).unwrap();
+    let (host, _) = host(&[&mine]);
+
+    // Elsewhere: a repository made there later would be no thread's.
+    let err = host.watch(&me(), READ, &text(&elsewhere)).unwrap_err();
+    assert_eq!(err.code, SCOPE_DENIED);
+    let err = host.status(&me(), READ, &text(&elsewhere)).unwrap_err();
+    assert_eq!(err.code, SCOPE_DENIED);
+
+    // In a thread's folder: watched until a repository is made there.
+    let value = host.watch(&me(), READ, &text(&mine)).unwrap();
+    sh(&mine, &["init", "-q", "-b", "main"]);
+    host.git().turn_ended(&mine);
+    wait_for(&value, "the new repository", |s| s.root == mine);
 }
 
 #[test]

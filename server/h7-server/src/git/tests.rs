@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use super::layout::{key, plain, resolve};
 use super::status::{parse_status, parse_worktrees, scrub_remote};
-use super::testing::{commit, repo, sh};
+use super::testing::{commit, fsmonitor_marker, repo, sh};
 use super::watch::Schedule;
 use super::*;
 
@@ -145,8 +145,9 @@ fn a_change_is_debounced_and_the_poll_is_the_fallback() {
 
 // Against temporary repositories, with the real git.
 
+/// git, trusting every repository.
 fn git() -> Git {
-    let git = Git::from_env();
+    let git = Git::from_env().trusting(Arc::new(|_: &Path| true));
     assert!(git.available(), "these tests need git on PATH");
     git
 }
@@ -441,7 +442,7 @@ fn a_folder_watched_before_it_is_a_repository_follows_one_made_there() {
     wait_for(&value, "the first commit", |s| s.head == head);
 
     // Without a turn end, the poll finds one too.
-    let polled = Git::from_env().with_timing(Timing {
+    let polled = self::git().with_timing(Timing {
         poll: Duration::from_millis(200),
         ..fast()
     });
@@ -512,4 +513,35 @@ fn reading_the_status_leaves_the_index_alone() {
     std::thread::sleep(Duration::from_millis(50));
     git().status(&dir).unwrap().unwrap();
     assert_eq!(layout.fingerprint(None), before);
+}
+
+#[test]
+fn git_runs_no_program_the_repository_names() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = repo(temp.path(), "r");
+    let marker = fsmonitor_marker(&dir);
+    let layout = Layout::find(&dir).unwrap();
+
+    // Trusted: read with core.fsmonitor off.
+    assert!(git().status(&dir).unwrap().is_some());
+    assert!(!marker.exists(), "status ran core.fsmonitor");
+
+    // Untrusted (the default): no status, and the watcher runs no git.
+    let untrusted = Git::from_env().with_timing(fast());
+    assert!(!untrusted.trusted(&layout));
+    assert_eq!(untrusted.status(&dir).unwrap(), None);
+    let value = untrusted.watch(&dir);
+    let ran = |n: usize| {
+        let until = Instant::now() + Duration::from_secs(10);
+        while untrusted.lock().runs(&layout) < n {
+            assert!(Instant::now() < until, "the watcher did not run");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    ran(1);
+    untrusted.turn_ended(&dir);
+    ran(2);
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(*value.borrow(), None);
+    assert!(!marker.exists(), "the watcher ran git");
 }

@@ -10,7 +10,11 @@
 //!   (any of its worktrees), or inside a thread's folder: "your threads'
 //!   folders", as the install prompt says. It is resolved first (`..` and
 //!   links, even under a folder that does not exist yet), so neither leads
-//!   out. A folder in no repository just has no status.
+//!   out. A folder in no repository must be inside a thread's folder, so a
+//!   repository made there later is one the plugin may see.
+//! - git runs only in a repository whose root the user trusted: its config
+//!   can name programs (fsmonitor, filters, hooks). In an untrusted one,
+//!   `Watch` and `Status` give nil and the other methods are refused.
 //! - A new worktree goes in the repository, beside it in
 //!   `<repo>.worktrees`, or in a thread's folder; nowhere else on disk.
 //! - The methods that return a Future block: the Luau glue runs them off
@@ -23,7 +27,7 @@ use h7_lua::error::H7Error;
 use tokio::sync::watch;
 
 use super::{Caller, SCOPE_DENIED, Threads, UNAVAILABLE, bad_argument, error, need_scope};
-use crate::git::{Git, GitStatus, Layout, SHORT_TIMEOUT, Worktree, layout};
+use crate::git::{Git, GitStatus, Layout, SHORT_TIMEOUT, Trust, Worktree, layout};
 
 /// The service's key in plugin.toml.
 pub const SERVICE: &str = "git";
@@ -48,8 +52,12 @@ pub struct GitHost {
 }
 
 impl GitHost {
-    pub fn new(git: Git, threads: Threads) -> GitHost {
-        GitHost { git, threads }
+    /// git runs only in the repositories whose root `trust` takes.
+    pub fn new(git: Git, threads: Threads, trust: Trust) -> GitHost {
+        GitHost {
+            git: git.trusting(trust),
+            threads,
+        }
     }
 
     /// The primitive, for the hub (turn ends, health).
@@ -87,18 +95,30 @@ impl GitHost {
     }
 
     /// Whether `path` (resolved) is inside a thread's folder or in the
-    /// repository of one (any of its worktrees). A folder in no
-    /// repository has nothing to show, so it is never refused.
+    /// repository of one (any of its worktrees).
     fn reaches(&self, path: &Path) -> bool {
-        let Some(repo) = Layout::find(path) else {
-            return true;
-        };
-        let main = layout::key(&repo.main_root);
+        let main = Layout::find(path).map(|repo| layout::key(&repo.main_root));
         let key = layout::key(path);
         (self.threads)().iter().any(|thread| {
             inside(&key, &layout::key(&thread.folder))
-                || Layout::find(&thread.folder).is_some_and(|l| layout::key(&l.main_root) == main)
+                || main.as_ref().is_some_and(|main| {
+                    Layout::find(&thread.folder).is_some_and(|l| layout::key(&l.main_root) == *main)
+                })
         })
+    }
+
+    /// `h7/scope_denied` when the user did not trust `repo`'s root.
+    fn need_trust(&self, repo: &Layout, method: &str) -> Result<(), H7Error> {
+        if self.git.trusted(repo) {
+            return Ok(());
+        }
+        Err(error(
+            SCOPE_DENIED,
+            format!(
+                "{method}: {} is not a trusted folder, so H7 runs no git there",
+                repo.root.display()
+            ),
+        ))
     }
 
     /// Whether a new worktree may go at `target` (resolved): in the
@@ -118,15 +138,18 @@ impl GitHost {
         if !self.git.available() {
             return Err(error(UNAVAILABLE, "git was not found on PATH"));
         }
-        Layout::find(folder).ok_or_else(|| {
+        let repo = Layout::find(folder).ok_or_else(|| {
             bad_argument(format!(
                 "{method}: {} is in no git repository",
                 folder.display()
             ))
-        })
+        })?;
+        self.need_trust(&repo, method)?;
+        Ok(repo)
     }
 
-    /// `Git:Watch(folder)`: live, nil outside a repository or without git.
+    /// `Git:Watch(folder)`: live, nil outside a repository, in an untrusted
+    /// one or without git.
     pub fn watch(
         &self,
         caller: &Caller,
@@ -156,10 +179,15 @@ impl GitHost {
         scopes: &[&str],
         folder: &str,
     ) -> Result<Vec<Worktree>, H7Error> {
-        let path = self.folder(caller, scopes, "read", "Git:Worktrees", folder)?;
+        let method = "Git:Worktrees";
+        let path = self.folder(caller, scopes, "read", method, folder)?;
         if !self.git.available() {
             return Err(error(UNAVAILABLE, "git was not found on PATH"));
         }
+        let Some(repo) = Layout::find(&path) else {
+            return Ok(Vec::new());
+        };
+        self.need_trust(&repo, method)?;
         self.git.worktrees(&path).map_err(|why| error(FAILED, why))
     }
 
@@ -278,6 +306,8 @@ impl GitHost {
             &tree.path,
             &[
                 "--no-optional-locks",
+                "-c",
+                "core.fsmonitor=false",
                 "status",
                 "--porcelain",
                 "--untracked-files=normal",

@@ -37,6 +37,21 @@ pub fn repo(parent: &Path, name: &str) -> PathBuf {
     plain(&dir)
 }
 
+/// Sets `dir`'s `core.fsmonitor` to a command that writes a file, and
+/// gives that file's path once a plain `git status` showed it runs.
+pub fn fsmonitor_marker(dir: &Path) -> PathBuf {
+    let marker = dir.with_extension("fsmonitor-ran");
+    let text = marker.to_string_lossy().replace('\\', "/");
+    sh(
+        dir,
+        &["config", "core.fsmonitor", &format!("echo x > '{text}'")],
+    );
+    sh(dir, &["status", "--porcelain"]);
+    assert!(marker.exists(), "core.fsmonitor did not run");
+    fs::remove_file(&marker).unwrap();
+    marker
+}
+
 pub fn commit(dir: &Path, file: &str, text: &str) {
     fs::write(dir.join(file), text).unwrap();
     sh(dir, &["add", file]);

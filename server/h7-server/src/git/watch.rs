@@ -19,6 +19,9 @@
 //! A folder that is not in a repository yet is watched too, with no
 //! fingerprint: each turn end there and each poll look for a repository
 //! again, and the first found is watched from then on.
+//!
+//! A repository the user did not trust is never read: its value is None
+//! (see [`Git::trusting`]).
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -276,6 +279,8 @@ impl Git {
             Some(layout) => Layout::find(&layout.root).filter(|f| f == layout),
             None => Layout::find(&dir),
         };
+        // Untrusted: None, and no git run, until the user trusts it.
+        let found = found.filter(|layout| self.trusted(layout));
         let read = match &found {
             Some(layout) => self.read(layout).map(Some),
             None => Ok(None),

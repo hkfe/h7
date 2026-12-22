@@ -3,7 +3,12 @@
 //!
 //! - [`Git::status`] runs `git status --porcelain=v2 --branch -z` with
 //!   optional locks off, so reading never rewrites the index (which would
-//!   wake the watcher again).
+//!   wake the watcher again), and `core.fsmonitor` off, so it never runs a
+//!   program the repository names.
+//! - git runs only in a repository whose root the user trusted
+//!   ([`Git::trusting`]; none by default): its config can name programs
+//!   (filters, hooks). An untrusted one has no status, and its watcher
+//!   runs no git until it is trusted.
 //! - [`Git::watch`] shares one watcher per repository (a worktree's root):
 //!   it runs again when `HEAD`, the index or the refs change, when a turn
 //!   ends in a thread there ([`Git::turn_ended`]), and every 30 s as a
@@ -38,11 +43,16 @@ const STATUS_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long the other short commands may take.
 pub const SHORT_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Whether the user trusted a folder (the same as the Workspace
+/// service's `Trust`).
+pub type Trust = Arc<dyn Fn(&Path) -> bool + Send + Sync>;
+
 /// The git primitive: runs git and keeps the watchers.
 #[derive(Clone)]
 pub struct Git {
     program: Option<PathBuf>,
     timing: Timing,
+    trust: Trust,
     inner: Arc<Mutex<watch::Watchers>>,
 }
 
@@ -52,6 +62,7 @@ impl Git {
         Git {
             program,
             timing: Timing::default(),
+            trust: Arc::new(|_: &Path| false),
             inner: Arc::default(),
         }
     }
@@ -65,6 +76,17 @@ impl Git {
     pub fn with_timing(mut self, timing: Timing) -> Git {
         self.timing = timing;
         self
+    }
+
+    /// Which repositories git may run in: those whose root `trust` takes.
+    pub fn trusting(mut self, trust: Trust) -> Git {
+        self.trust = trust;
+        self
+    }
+
+    /// Whether git may run in `layout`'s repository.
+    pub fn trusted(&self, layout: &Layout) -> bool {
+        (self.trust)(&layout.root)
     }
 
     fn lock(&self) -> MutexGuard<'_, watch::Watchers> {
@@ -116,13 +138,14 @@ impl Git {
         }
     }
 
-    /// A fresh read of the repository containing `dir`: None outside one
-    /// or without git. Watchers of that repository get it too.
+    /// A fresh read of the repository containing `dir`: None outside one,
+    /// in an untrusted one or without git. Watchers of that repository get
+    /// it too.
     pub fn status(&self, dir: &Path) -> Result<Option<GitStatus>, String> {
         if !self.available() {
             return Ok(None);
         }
-        let Some(layout) = Layout::find(dir) else {
+        let Some(layout) = Layout::find(dir).filter(|l| self.trusted(l)) else {
             return Ok(None);
         };
         let status = self.read(&layout)?;
@@ -134,6 +157,8 @@ impl Git {
     fn read(&self, layout: &Layout) -> Result<GitStatus, String> {
         let args = [
             "--no-optional-locks",
+            "-c",
+            "core.fsmonitor=false",
             "status",
             "--porcelain=v2",
             "--branch",
