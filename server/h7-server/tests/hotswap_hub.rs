@@ -745,4 +745,36 @@ mod swapped {
             );
         }
     }
+
+    /// The status line names no model of the agent that left, also when it
+    /// has nothing else to show: the first turn failed and cost nothing.
+    #[tokio::test]
+    async fn testkit_the_status_line_forgets_the_old_agents_model() {
+        let server = Server::start();
+        let dir = ready(&server);
+        let control = json!({"chat_ids":true,"limit_turns":1}).to_string();
+        fs::write(dir.join("fake-claude.control.json"), control).unwrap();
+        let mut client = server.client().await;
+        let id = open(&mut client, &dir).await;
+        client
+            .request(json!({"type":"session.send","session_id":id,"text":"one"}))
+            .await
+            .unwrap();
+        status_line(&mut client, |text| text.contains("fable")).await;
+        swap(&mut client, &id, "codex").await.unwrap();
+        status_line(&mut client, str::is_empty).await;
+    }
+
+    /// Waits for the `status` plugin to show a line that is `right`.
+    async fn status_line(client: &mut Client, right: impl Fn(&str) -> bool) {
+        loop {
+            let piece = ui(client, "status").await["piece"].clone();
+            let ours = piece["key"]
+                .as_str()
+                .is_some_and(|key| key.contains("status"));
+            if ours && right(piece["text"].as_str().unwrap()) {
+                return;
+            }
+        }
+    }
 }

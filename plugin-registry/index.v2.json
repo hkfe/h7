@@ -1,7 +1,7 @@
 {
   "api": "1.0.0",
   "format": 2,
-  "generated_from": "5e8a0a154f91f6d6f37eb99334e0f7697121997d",
+  "generated_from": "bbb68be1cf68eba78b065d981781b55535f4069c",
   "plugins": {
     "agents": {
       "authors": [
@@ -1835,7 +1835,7 @@
                 "init.luau",
                 "plugin.toml"
               ],
-              "hash": "c2f7996df24e1c26f0988edb153ea91a5e0cfcfd61fbda7bee8e31b71db7db00"
+              "hash": "5feaaef3389d8942ac85bcb6639a1006a7a4179dc4e3bc11e352e56ca92283c3"
             }
           ],
           "conflicts": {},
