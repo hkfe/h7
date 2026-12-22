@@ -542,8 +542,8 @@ def publish(
     text = (json.dumps(index, indent=2, sort_keys=True, ensure_ascii=False) + "\n").encode()
     (out / "index.json").write_bytes(text)
     detached = {"key": key_id, "signature": sign(seed, INDEX_CONTEXT + text).hex()}
-    (out / "index.json.sig").write_text(json.dumps(detached) + "\n", encoding="utf-8")
-    (out / "pending.json").write_text(json.dumps(pending, indent=2) + "\n", encoding="utf-8")
+    (out / "index.json.sig").write_text(json.dumps(detached) + "\n", encoding="utf-8", newline="\n")
+    (out / "pending.json").write_text(json.dumps(pending, indent=2) + "\n", encoding="utf-8", newline="\n")
     problems = verify_dir(out, keys)
     if problems:
         raise SignError("the new index does not verify: " + "; ".join(problems))
@@ -587,7 +587,7 @@ def countersign(
     for _, record in sorted(records.items()):
         lines += ["", "[[build]]"]
         lines += [f'{k} = "{record[k]}"' for k in ("name", "version", "sha256", "key", "signature")]
-    signatures.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    signatures.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
     return done
 
 

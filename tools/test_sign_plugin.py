@@ -95,7 +95,7 @@ def add_packed(packed: Path, name: str, version: str, services=None, h7="*", bui
             }
         },
     }
-    (folder / "index.json").write_text(json.dumps(entry, indent=2) + "\n", encoding="utf-8")
+    (folder / "index.json").write_text(json.dumps(entry, indent=2) + "\n", encoding="utf-8", newline="\n")
     return sha
 
 
@@ -103,7 +103,7 @@ def apis(folder: Path, versions: dict[str, str]) -> Path:
     for key, version in versions.items():
         (folder / key).mkdir(parents=True, exist_ok=True)
         (folder / key / "service.toml").write_text(
-            f'name = "{key.upper()}"\nkey = "{key}"\nversion = "{version}"\n', encoding="utf-8"
+            f'name = "{key.upper()}"\nkey = "{key}"\nversion = "{version}"\n', encoding="utf-8", newline="\n"
         )
     return folder
 
@@ -170,7 +170,7 @@ class Registry:
         )
         self.signatures = self.dir / "signatures.toml"
         self.keys_path = self.dir / "keys.toml"
-        self.keys_path.write_text(keys_toml(), encoding="utf-8")
+        self.keys_path.write_text(keys_toml(), encoding="utf-8", newline="\n")
         self.stable = apis(self.dir / "stable-apis", {"ui": "2.0.0", "net": "2.0.0"})
         self.next = apis(self.dir / "next-apis", {"ui": "2.1.0", "net": "2.0.0"})
         self.runs = 0
@@ -235,7 +235,7 @@ class PublishTest(unittest.TestCase):
         self.assertIn("notes 1.0.0: the build does not match its hash", sp.verify_dir(out, r.keys()))
         out, _ = r.publish()
         text = (out / "index.json").read_text(encoding="utf-8").replace("The notes", "A notes")
-        (out / "index.json").write_text(text, encoding="utf-8")
+        (out / "index.json").write_text(text, encoding="utf-8", newline="\n")
         self.assertIn("index.json: the signature does not match", sp.verify_dir(out, r.keys()))
 
     def test_an_official_build_waits_for_its_counter_signature(self):
@@ -346,7 +346,7 @@ class PublishTest(unittest.TestCase):
         add_packed(r.packed, "notes", "1.0.0")
         out, _ = r.publish()
         (out / "index.json").write_text(
-            (out / "index.json").read_text(encoding="utf-8").replace("ci-test", "ci-tist"), encoding="utf-8"
+            (out / "index.json").read_text(encoding="utf-8").replace("ci-test", "ci-tist"), encoding="utf-8", newline="\n"
         )
         with self.assertRaisesRegex(sp.SignError, "the published index does not verify"):
             r.publish(previous=out)
@@ -358,7 +358,7 @@ class PublishTest(unittest.TestCase):
             r.publish(seed=bytes([9]) * 32)
         with self.assertRaisesRegex(sp.SignError, "key release-test may not sign the index"):
             r.publish(seed=RELEASE_SEED, key_id="release-test")
-        r.keys_path.write_text(keys_toml(revoked_ci=True), encoding="utf-8")
+        r.keys_path.write_text(keys_toml(revoked_ci=True), encoding="utf-8", newline="\n")
         with self.assertRaisesRegex(sp.SignError, "key ci-test is not in keys.toml or is revoked"):
             r.publish()
 
@@ -407,7 +407,7 @@ def make_fixture(folder: Path) -> None:
         sp.publish(previous=work / "first", out=folder / "published", **common)
     finally:
         shutil.rmtree(work, ignore_errors=True)
-    (folder / "keys.toml").write_text(keys_toml(), encoding="utf-8")
+    (folder / "keys.toml").write_text(keys_toml(), encoding="utf-8", newline="\n")
 
 
 class FixtureTest(unittest.TestCase):
