@@ -362,7 +362,11 @@ against the keys in `server/h7-server/src/pkg/keys.toml` (design spec 9.1).
   release*, daily, and by hand. It signs new community and verified builds
   and the index, and pushes them to the `plugin-index` branch, which h7.dev
   serves at `/plugins/`. A build whose services the latest stable H7 lacks
-  waits for that H7 (the run after *Tag release* picks it up).
+  waits for that H7 (the run after *Tag release* picks it up). A build
+  waits too while no published, unyanked version matches one of its
+  `[dependencies]`, and once one does, its H7 floor is raised to the
+  lowest one among them. A dependency missing from `registry.toml`, or
+  removed there, stops the run.
 - **Counter-signing Official builds**, at each release or when the run
   summary lists official builds waiting (also those held for the next
   H7, so they go out with the release). Download `pending.json` from the

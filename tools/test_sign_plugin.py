@@ -719,6 +719,9 @@ class SourceTest(unittest.TestCase):
 
     def test_the_index_entry_comes_from_plugin_toml_not_the_packed_index(self):
         r = Registry(self)
+        with r.registry.open("a", encoding="utf-8") as f:
+            f.write('\n[plugins.base]\ntier = "community"\n')
+        add_packed(r.packed, "base", "1.2.0")
         toml = manifest("notes", "1.0.0", {}) + (
             'keywords = ["git"]\n\n[h7]\nmin = "0.4.0"\n\n'
             '[dependencies]\nbase = "1.2"\nextra = { version = "^2", optional = true }\n'
@@ -736,6 +739,116 @@ class SourceTest(unittest.TestCase):
         self.assertEqual((plugin["description"], plugin["categories"]), ("The notes plugin", ["git"]))
         build = plugin["versions"]["1.0.0"]
         self.assertEqual((build["h7"], build["dependencies"]), (">=0.4.0", {"base": "^1.2"}))
+
+
+def add_needing(r: Registry, name: str, version: str, deps: dict[str, str], services=None) -> str:
+    """A packed build whose plugin.toml has ``[dependencies]``."""
+    toml = manifest(name, version, services or {})
+    toml += "\n[dependencies]\n" + "".join(f'{k} = "{v}"\n' for k, v in deps.items())
+    return add_packed(r.packed, name, version, build=tarball({"plugin.toml": toml}))
+
+
+class DependencyTest(unittest.TestCase):
+    """H7's resolver does not backtrack: a build whose dependency has no
+    installable version would be picked and fail the install."""
+
+    def test_a_build_waits_while_its_dependency_waits_for_counter_signing(self):
+        r = Registry(self)
+        sha = add_packed(r.packed, "hello", "1.0.0")
+        add_needing(r, "notes", "1.0.0", {"hello": "^1.0"})
+        out, report = r.publish()
+        index = index_of(out)
+        self.assertEqual(index["plugins"], {})
+        self.assertEqual(
+            index["held"]["notes"],
+            {"version": "1.0.0", "waits_for": "counter-signing", "dependencies": {"hello": "^1.0"}},
+        )
+        self.assertIn(
+            "notes 1.0.0: waits for counter-signing (needs hello ^1.0; hello 1.0.0 waits for counter-signing)",
+            report["held"],
+        )
+        self.assertEqual(report["published"], [])
+        pending = json.loads((out / "pending.json").read_text(encoding="utf-8"))
+        self.assertEqual(pending, [{"name": "hello", "version": "1.0.0", "tier": "official", "sha256": sha}])
+        self.assertEqual(sp.verify_dir(out, r.keys()), [])
+        r.countersign(out / "pending.json", r.packed / "hello" / "builds")
+        out, report = r.publish(previous=out)
+        self.assertEqual(sorted(report["published"]), ["hello 1.0.0", "notes 1.0.0"])
+        self.assertNotIn("held", index_of(out))
+        self.assertEqual(sp.verify_dir(out, r.keys()), [])
+
+    def test_a_build_waits_while_its_dependency_waits_for_an_h7_release(self):
+        r = Registry(self)
+        add_packed(r.packed, "boards", "1.0.0", {"ui": "^2.0"})
+        out, _ = r.publish()
+        shutil.rmtree(r.packed / "boards")
+        add_packed(r.packed, "boards", "1.1.0", {"ui": "^2.1"})
+        add_needing(r, "notes", "1.1.0", {"boards": "^1.1"})
+        out, report = r.publish(previous=out)
+        index = index_of(out)
+        self.assertNotIn("notes", index["plugins"])
+        self.assertEqual(index["held"]["notes"]["waits_for"], "H7 0.6")
+        self.assertIn(
+            "notes 1.1.0: waits for H7 0.6 (needs boards ^1.1; boards 1.1.0 waits for H7 0.6)", report["held"]
+        )
+        # H7 0.6 ships: notes 1.1.0 needs it too, or a 0.5 user would pick
+        # it over notes versions that work there and fail on boards.
+        r.released = [sp.Offer.read("0.5.0", r.stable)]
+        r.stable, r.stable_version = r.next, "0.6.0"
+        out, report = r.publish(previous=out)
+        self.assertEqual(sorted(report["published"]), ["boards 1.1.0", "notes 1.1.0"])
+        plugins = index_of(out)["plugins"]
+        self.assertEqual(plugins["boards"]["versions"]["1.1.0"]["h7"], ">=0.6.0")
+        self.assertEqual(plugins["notes"]["versions"]["1.1.0"]["h7"], ">=0.6.0")
+        self.assertEqual(sp.verify_dir(out, r.keys()), [])
+
+    def test_the_floor_is_the_lowest_among_matching_versions(self):
+        r = Registry(self)
+        r.released = [sp.Offer.read("0.5.0", r.stable)]
+        r.stable, r.stable_version = r.next, "0.6.0"
+        add_packed(r.packed, "boards", "1.0.0", {"ui": "^2.0"})
+        out, _ = r.publish()
+        shutil.rmtree(r.packed / "boards")
+        add_packed(r.packed, "boards", "1.1.0", {"ui": "^2.1"})
+        add_needing(r, "notes", "1.0.0", {"boards": "^1.0"})
+        out, _ = r.publish(previous=out)
+        plugins = index_of(out)["plugins"]
+        self.assertEqual(plugins["boards"]["versions"]["1.0.0"]["h7"], ">=0.5.0")
+        # boards 1.0.0 runs on 0.5, so notes may too.
+        self.assertEqual(plugins["notes"]["versions"]["1.0.0"]["h7"], ">=0.5.0")
+
+    def test_a_hold_strands_the_builds_that_need_it(self):
+        r = Registry(self)
+        add_needing(r, "boards", "1.0.0", {"notes": "^2.0"})
+        add_needing(r, "notes", "1.0.0", {"hello": "^1.0"})
+        add_packed(r.packed, "hello", "1.0.0")
+        out, report = r.publish()
+        held = index_of(out)["held"]
+        self.assertEqual(held["notes"]["waits_for"], "counter-signing")
+        # No notes 2.x exists, held or published.
+        self.assertEqual(held["boards"]["waits_for"], "notes ^2.0")
+        self.assertIn("boards 1.0.0: waits for notes ^2.0 (no published version of notes matches ^2.0)", report["held"])
+        self.assertEqual(index_of(out)["plugins"], {})
+
+    def test_a_yanked_dependency_does_not_count(self):
+        r = Registry(self)
+        add_packed(r.packed, "boards", "1.0.0")
+        out, _ = r.publish()
+        with r.registry.open("a", encoding="utf-8") as f:
+            f.write('\n[plugins.boards.yanked]\n"1.0.0" = "broken"\n')
+        add_needing(r, "notes", "1.0.0", {"boards": "^1.0"})
+        out, report = r.publish(previous=out)
+        self.assertNotIn("notes", index_of(out)["plugins"])
+        self.assertEqual(index_of(out)["held"]["notes"]["waits_for"], "boards ^1.0")
+
+    def test_a_dependency_without_a_registry_entry_is_refused(self):
+        for entry in ("", '\n[plugins.base]\nremoved = "unmaintained"\n'):
+            r = Registry(self)
+            with r.registry.open("a", encoding="utf-8") as f:
+                f.write(entry)
+            add_needing(r, "notes", "1.0.0", {"base": "^1.0"})
+            with self.assertRaisesRegex(sp.SignError, "notes 1.0.0 needs base, which has no entry in registry.toml"):
+                r.publish()
 
 
 class RepackTest(unittest.TestCase):

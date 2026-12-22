@@ -623,16 +623,34 @@ def h7_range(req: str, services: dict[str, str], stable: "Offer", what: str, rel
         return req
     if not stable.version:
         raise SignError(f"{what} uses services, so --stable-version is needed to set its h7 range")
-    floor = services_floor(services, stable, list(released))
+    return raise_floor(req, services_floor(services, stable, list(released)))
+
+
+def raise_floor(req: str, floor: semver.Version) -> str:
+    """``req`` with no H7 older than ``floor`` in range."""
     text = req.strip()
     if text in ("", "*"):
         return f">={floor}"
     m = re.fullmatch(r">=\s*(\S+)", text)
     if m:
         return text if semver.Version.parse(m.group(1)) >= floor else f">={floor}"
+    low = floor_of(text)
+    if low is not None and low >= floor:
+        return text
     out = f"{text}, >={floor}"
     semver.Req.parse(out)
     return out
+
+
+def floor_of(req: str) -> semver.Version | None:
+    """The oldest H7 an index ``h7`` range can allow, None for no floor.
+    A ``>`` bound counts as its version: close enough for a floor."""
+    low = None
+    for c in semver.Req.parse(req).comparators:
+        if c.op in (">=", ">", "=", "^", "~", "*"):
+            v = semver.Version.parse(f"{c.major}.{c.minor or 0}.{c.patch or 0}" + (f"-{c.pre}" if c.pre else ""))
+            low = v if low is None or v > low else low
+    return low
 
 
 # ---------------------------------------------------------------- publish
@@ -748,6 +766,7 @@ def publish(
 
     held: dict[str, dict] = {}
     pending: list[dict] = []
+    fresh: list[tuple[str, str, dict, bytes]] = []  # name, version, fields, build
     report: dict[str, list[str]] = {"published": [], "held": []}
 
     # What was published stays, as long as H7 still accepts it.
@@ -807,6 +826,10 @@ def publish(
             continue
         services = services_of(manifest, what)
         fields = index_fields(manifest, what)
+        for dep in fields["dependencies"]:
+            if dep not in plugins or "removed" in plugins[dep]:
+                # No later run can publish it: refused, not held.
+                raise SignError(f"{what} needs {dep}, which has no entry in {registry.name}")
         grants = grants_of(manifest, what)
         if build.get("grants") is not None and build["grants"] != grants:
             raise SignError(f"{what}: the packed index's grants differ from its plugin.toml")
@@ -872,8 +895,6 @@ def publish(
                 raise SignError(f"key {key_id} may not sign {tier} builds")
             key_used, signature = key_id, sign(seed, message).hex()
         plugin = index["plugins"].setdefault(name, {"versions": {}})
-        plugin["description"] = fields["description"]
-        plugin["categories"] = fields["categories"]
         plugin["versions"][version] = {
             "tier": tier,
             "sha256": sha,
@@ -884,8 +905,15 @@ def publish(
             "services": services,
             "grants": grants,
         }
-        (out / "builds" / f"{sha}.tar.gz").write_bytes(data)
-        report["published"].append(what)
+        fresh.append((name, version, fields, data))
+
+    _check_dependencies(index, fresh, plugins, held, report)
+    for name, version, fields, data in fresh:
+        plugin = index["plugins"][name]
+        plugin["description"] = fields["description"]
+        plugin["categories"] = fields["categories"]
+        (out / "builds" / f"{plugin['versions'][version]['sha256']}.tar.gz").write_bytes(data)
+        report["published"].append(f"{name} {version}")
 
     for name, plugin in index["plugins"].items():
         entry = plugins.get(name)
@@ -911,6 +939,57 @@ def publish(
     if problems:
         raise SignError("the new index does not verify: " + "; ".join(problems))
     return report
+
+
+def _check_dependencies(index: dict, fresh: list, plugins: dict, held: dict, report: dict) -> None:
+    """Holds each new build in ``fresh`` (removing it from ``index`` and
+    ``fresh``) while no unyanked version in ``index`` matches one of its
+    dependencies: H7's resolver does not backtrack, so it would pick the
+    build and fail. A build that stays gets the lowest h7 floor among the
+    versions that match each dependency, so an older H7 does not pick it
+    over a version it can install. Repeats until nothing changes, as one
+    hold can strand another build."""
+    changed = True
+    while changed:
+        changed = False
+        for item in list(fresh):
+            name, version, _, _ = item
+            build = index["plugins"][name]["versions"][version]
+            h7 = build["h7"]
+            lacking = None
+            for dep, req in build["dependencies"].items():
+                yanked = plugins[dep].get("yanked", {})
+                versions = index["plugins"].get(dep, {}).get("versions", {})
+                match = [
+                    v for v in versions
+                    if v not in yanked and semver.Req.parse(req).matches(semver.Version.parse(v))
+                ]
+                if not match:
+                    lacking = (dep, req)
+                    break
+                floors = [floor_of(versions[v]["h7"]) for v in match]
+                if all(f is not None for f in floors):
+                    h7 = raise_floor(h7, min(floors))
+            if lacking is None:
+                if h7 != build["h7"]:
+                    build["h7"] = h7
+                    changed = True
+                continue
+            dep, req = lacking
+            other = held.get(dep)
+            if other is not None and semver.Req.parse(req).matches(semver.Version.parse(other["version"])):
+                waits = other["waits_for"]
+                why = f"needs {dep} {req}; {dep} {other['version']} waits for {waits}"
+            else:
+                waits = f"{dep} {req}"
+                why = f"no published version of {dep} matches {req}"
+            held[name] = {"version": version, "waits_for": waits, "dependencies": {dep: req}}
+            report["held"].append(f"{name} {version}: waits for {waits} ({why})")
+            fresh.remove(item)
+            del index["plugins"][name]["versions"][version]
+            if not index["plugins"][name]["versions"]:
+                del index["plugins"][name]
+            changed = True
 
 
 def _unlisted(keys: dict[str, Key], key_id: object) -> str:
