@@ -46,6 +46,14 @@ Git: GitMock
 
 Since 2.0.
 
+### `H7TestHarness.History`
+
+```luau
+History: HistoryMock
+```
+
+Since 2.0.
+
 ### `H7TestHarness.Logs`
 
 ```luau
@@ -397,6 +405,22 @@ export type NetMock = {
 		method: ("GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD")?
 	) -> (),
 	Calls: { Request },
+}
+```
+
+Since 2.0.
+
+### `HistoryMock`
+
+```luau
+export type HistoryMock = {
+	--- What History:Usage returns. A row may add AtMs (Unix ms) to test
+	--- SinceMs: Usage leaves out a row with AtMs before it, and drops AtMs.
+	SetUsage: (self: HistoryMock, rows: { UsageRow }) -> (),
+	--- What History:PluginUsage returns, filtered the same way.
+	SetPluginUsage: (self: HistoryMock, rows: { PluginUsageRow }) -> (),
+	--- The methods called, in order: "Usage", "PluginUsage".
+	Calls: { string },
 }
 ```
 

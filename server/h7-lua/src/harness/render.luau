@@ -88,7 +88,7 @@ end
 function INLINE.Time(ctx, node): string
 	local at = prop(ctx, node, "AtMs") or 0
 	local format = prop(ctx, node, "Format") or "elapsed"
-	if format == "relative" then
+	if format == "relative" or format == "ago" then
 		return relative(ctx.now - at)
 	elseif format == "clock" then
 		local s = math.floor(at / 1000)
@@ -114,6 +114,14 @@ end
 
 function INLINE.KeyHint(ctx, node): string
 	local keys = prop(ctx, node, "Keys") or prop(ctx, node, "Key") or ""
+	if type(keys) == "table" and type(keys[1]) == "table" then
+		-- KeyHintProps: { { key, desc } }, as "enter open · esc back".
+		local parts = {}
+		for _, pair in keys do
+			table.insert(parts, table.concat(pair, " "))
+		end
+		return table.concat(parts, " · ")
+	end
 	if type(keys) == "table" then
 		keys = table.concat(keys, "/")
 	end
@@ -242,27 +250,56 @@ function BLOCK.Diff(ctx, node, _width): { string }
 	return string.split(tostring(prop(ctx, node, "Text") or ""), "\n")
 end
 
+-- One line for a cell or an item's content: a string, or a node's first line.
+local function oneLine(ctx, value): string
+	value = ctx.use(value)
+	if type(value) == "table" and value._node then
+		return lines(ctx, value, math.huge)[1] or ""
+	end
+	return if value == nil then "" else tostring(value)
+end
+
 function BLOCK.List(ctx, node, _width): { string }
 	local out = {}
 	local selected = prop(ctx, node, "Selected")
 	for _, item in ctx.use(node.props.Items) or {} do
 		item = ctx.use(item)
-		local text = tostring(ctx.use(item.Text) or item.Id or "")
+		local text = if item.Content ~= nil then oneLine(ctx, item.Content) else tostring(ctx.use(item.Text) or item.Id or "")
 		local mark = if selected ~= nil and selected == item.Id then "› " else "  "
 		table.insert(out, mark .. text)
+	end
+	if #out == 0 and prop(ctx, node, "Empty") then
+		return { tostring(prop(ctx, node, "Empty")) }
 	end
 	return out
 end
 
+-- Cells in Columns order when the table has Columns, a column's missing
+-- cell drawn empty; a node cell as its first line.
 function BLOCK.Table(ctx, node, _width): { string }
 	local out = {}
+	local columns = node.props.Columns
+	local selected = prop(ctx, node, "Selected")
 	for _, row in ctx.use(node.props.Rows) or {} do
 		row = ctx.use(row)
 		local cells = {}
-		for _, cell in ctx.use(row.Cells) or row do
-			table.insert(cells, tostring(ctx.use(cell)))
+		if columns then
+			for _, column in columns do
+				table.insert(cells, oneLine(ctx, (row.Cells or {})[column.Key]))
+			end
+		else
+			for _, cell in ctx.use(row.Cells) or row do
+				table.insert(cells, oneLine(ctx, cell))
+			end
 		end
-		table.insert(out, table.concat(cells, "  "))
+		local line = table.concat(cells, "  ")
+		if selected ~= nil then
+			line = (if selected == row.Id then "› " else "  ") .. line
+		end
+		table.insert(out, line)
+	end
+	if #out == 0 and prop(ctx, node, "Empty") then
+		return { tostring(prop(ctx, node, "Empty")) }
 	end
 	return out
 end
@@ -279,12 +316,23 @@ function BLOCK.Tree(ctx, node, _width): { string }
 	return out
 end
 
-function BLOCK.Tabs(ctx, node, _width): { string }
+-- The titles on one line, the selected one in brackets, then its content.
+function BLOCK.Tabs(ctx, node, width): { string }
 	local titles = {}
+	local selected = prop(ctx, node, "Selected")
 	for _, tab in ctx.use(node.props.Tabs) or {} do
-		table.insert(titles, tostring(tab.Title))
+		local title = tostring(tab.Title)
+		local badge = ctx.use(tab.Badge)
+		if badge then
+			title ..= " " .. tostring(badge)
+		end
+		table.insert(titles, if tab.Id == selected then "[" .. title .. "]" else title)
 	end
-	return { table.concat(titles, " │ ") }
+	local out = { table.concat(titles, " │ ") }
+	for _, line in lines(ctx, node.props.Content, width) do
+		table.insert(out, line)
+	end
+	return out
 end
 
 --- A node as lines, at most width cells wide where the node has a width.

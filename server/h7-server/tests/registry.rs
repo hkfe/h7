@@ -1,4 +1,4 @@
-//! Every plugin in `plugins/` loads, the defaults among them, every Luau
+//! Every v1 plugin in `plugins/` loads, the defaults among them, every Luau
 //! file in it loads, and its commands run without an error; and the server
 //! seeds exactly the ones `plugins/registry.toml` marks `default = true`,
 //! as their folders have them. (`scripts/registry.py check` checks names
@@ -53,7 +53,9 @@ fn every_registry_plugin_loads() {
     let mut probe = String::new();
     for entry in fs::read_dir(repo().join("plugins")).unwrap() {
         let dir = entry.unwrap().path();
-        if !dir.is_dir() {
+        // A ported (schema 3) plugin runs in the v2 harness instead:
+        // CI's plugin specs step runs `h7-server plugin-test` on it.
+        if !dir.is_dir() || h7_lua::harness::is_v2(&dir) {
             continue;
         }
         let name = dir.file_name().unwrap().to_string_lossy().into_owned();
