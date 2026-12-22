@@ -445,6 +445,21 @@ class PublishTest(unittest.TestCase):
             self.assertEqual(index_of(out)["plugins"]["notes"]["yanked"], ["1.0.0", "1.1.0"])
             self.assertEqual(sp.verify_dir(out, r.keys()), [])
 
+    def test_a_removed_plugin_whose_folder_is_kept_is_skipped_and_yanked(self):
+        # The pack job packs every plugins/*/ folder: a removal that keeps
+        # the folder must not stop the run before the yank pass.
+        for removed in ('[plugins.notes]\nremoved = "unmaintained"\n', ""):
+            r = Registry(self)
+            add_packed(r.packed, "notes", "1.0.0")
+            out, _ = r.publish()
+            r.registry.write_text('[plugins.hello]\ntier = "official"\n\n' + removed, encoding="utf-8")
+            out, report = r.publish(previous=out)
+            self.assertEqual(index_of(out)["plugins"]["notes"]["yanked"], ["1.0.0"])
+            why = "was removed from" if removed else "has no entry in"
+            self.assertEqual(report["skipped"], [f"notes 1.0.0: notes {why} registry.toml; delete plugins/notes"])
+            self.assertEqual(report["published"], [])
+            self.assertEqual(sp.verify_dir(out, r.keys()), [])
+
     def test_a_tampered_previous_index_stops_the_publish(self):
         r = Registry(self)
         add_packed(r.packed, "notes", "1.0.0")
@@ -512,6 +527,10 @@ class PublishTest(unittest.TestCase):
         r = Registry(self)
         add_packed(r.packed, "stray", "1.0.0")
         with self.assertRaisesRegex(sp.SignError, "stray has no entry in"):
+            r.publish()
+        with r.registry.open("a", encoding="utf-8") as f:
+            f.write('\n[plugins.stray]\nremoved = "unmaintained"\n')
+        with self.assertRaisesRegex(sp.SignError, "stray was removed from registry.toml and was never published"):
             r.publish()
 
 

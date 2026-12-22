@@ -774,7 +774,7 @@ def publish(
     held: dict[str, dict] = {}
     pending: list[dict] = []
     fresh: list[tuple[str, str, dict, bytes]] = []  # name, version, fields, build
-    report: dict[str, list[str]] = {"published": [], "held": [], "broken": []}
+    report: dict[str, list[str]] = {"published": [], "held": [], "broken": [], "skipped": []}
 
     # What was published stays, as long as H7 still accepts it.
     for name, plugin in index["plugins"].items():
@@ -804,6 +804,16 @@ def publish(
         if not NAME.match(name):
             raise SignError(f"{name!r} is not a plugin name")
         if name not in plugins or "removed" in plugins[name]:
+            removed = name in plugins
+            if name in index["plugins"]:
+                # The pack job packs every plugins/*/ folder, so a removed
+                # plugin's folder may still be there: skip it so the yank
+                # pass still yanks the published versions.
+                why = "was removed from" if removed else "has no entry in"
+                report["skipped"].append(f"{what}: {name} {why} {registry.name}; delete plugins/{name}")
+                continue
+            if removed:
+                raise SignError(f"{name} was removed from {registry.name} and was never published")
             raise SignError(f"{name} has no entry in {registry.name}")
         data = (folder / "builds" / f"{sha}.tar.gz").read_bytes()
         if hashlib.sha256(data).hexdigest() != sha:
@@ -1207,6 +1217,7 @@ def main(argv: list[str] | None = None, stdout: TextIO | None = None, stderr: Te
             lines = [f"- published {w}" for w in report["published"]]
             lines += [f"- held {w}" for w in report["held"]]
             lines += [f"- broken {w}" for w in report["broken"]]
+            lines += [f"- skipped {w}" for w in report["skipped"]]
             text = "\n".join(lines or ["- nothing new to publish"])
             print(text, file=stdout)
             if args.summary:

@@ -372,6 +372,9 @@ against the keys in `server/h7-server/src/pkg/keys.toml` (design spec 9.1).
   out; one that needs a plugin never published there stops the run. A
   published build left with no installable dependency is listed in the
   run summary as broken, not yanked: yank it or publish the dependency.
+  A removed plugin whose folder is still in `plugins/` is skipped and
+  listed in the run summary, so its yank still goes out; delete the
+  folder. If it was never published, the run stops.
 - **Counter-signing Official builds**, at each release or when the run
   summary lists official builds waiting (also those held for the next
   H7, so they go out with the release). Download `pending.json` from the
