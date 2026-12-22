@@ -676,4 +676,49 @@ mod swapped {
         assert!(why.contains("cannot be read"), "{refused}");
         assert!(!dir.join("fake-codex.log").exists());
     }
+
+    /// A list of models left open shows the old agent's: a choice in it does
+    /// not reach the new one.
+    #[tokio::test]
+    async fn testkit_a_model_chosen_for_the_old_agent_is_not_set_on_the_new_one() {
+        let server = Server::start();
+        let dir = ready(&server);
+        let mut client = server.client().await;
+        let id = open(&mut client, &dir).await;
+        turn(&mut client, &id, "one").await;
+        client
+            .request(
+                json!({"type":"command.run","cwd":dir,"session_id":id,"name":"model",
+                            "args":""}),
+            )
+            .await
+            .unwrap();
+        let pick = ui(&mut client, "pick").await;
+        let opus = (pick["piece"]["options"].as_array().unwrap().iter())
+            .position(|o| o["label"] == "opus")
+            .unwrap();
+        swap(&mut client, &id, "codex").await.unwrap();
+        let before = session(&mut client, &id).await["model"].clone();
+        client
+            .request(json!({"type":"ui.reply","ui_id":pick["ui_id"],"value":opus}))
+            .await
+            .unwrap();
+        loop {
+            let notice = ui(&mut client, "notice").await;
+            let text = notice["piece"]["text"].as_str().unwrap();
+            if text.contains("changed agent meanwhile") {
+                break;
+            }
+        }
+        assert_eq!(session(&mut client, &id).await["model"], before);
+    }
+
+    async fn ui(client: &mut Client, kind: &str) -> Value {
+        loop {
+            let message = client.next().await.expect("connection closed");
+            if message["type"] == "ui" && message["piece"]["kind"] == kind {
+                return message;
+            }
+        }
+    }
 }
