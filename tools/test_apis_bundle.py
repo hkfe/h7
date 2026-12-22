@@ -899,10 +899,12 @@ class LayoutTest(unittest.TestCase):
 
     def test_exec_programs_are_bare_and_exe_only(self):
         # v1 run.rs: a bare name, only <name>.exe on Windows (a .cmd or .bat
-        # runs through cmd.exe), WindowsApps skipped.
+        # runs through cmd.exe), WindowsApps skipped. The name starts with a
+        # letter, digit or _ (so never with . or -).
         run = (ROOT / "server" / "h7-core" / "src" / "run.rs").read_text(encoding="utf-8")
-        for words in ("&& cmd.len() <= 64", '.all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))',
-                      "&& !cmd.starts_with('.')", 'format!("{cmd}.exe")', 'eq_ignore_ascii_case("WindowsApps")',
+        for words in ("&& b.len() <= 64", "&& (b[0].is_ascii_alphanumeric() || b[0] == b'_')",
+                      ".all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-'))",
+                      'format!("{cmd}.exe")', 'eq_ignore_ascii_case("WindowsApps")',
                       ".filter(|dir| dir.is_absolute())"):
             self.assertIn(words, run)
         fields = block("exec/Exec.d.luau", "export type RunSpec = {")

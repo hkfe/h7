@@ -607,7 +607,14 @@ fn a_dormant_chat_keeps_its_dispatch_and_a_closed_one_lets_it_go() {
     fs::write(home.join("config.toml"), format!("claude = \"{fake}\"\n")).unwrap();
     let chat = temp.path().join("chat");
     fs::create_dir_all(&chat).unwrap();
-    let core = Arc::new(h7_core::Core::new(home.clone(), temp.path().join("claude")).unwrap());
+    let core = Arc::new(
+        h7_core::Core::new(
+            home.clone(),
+            temp.path().join("claude"),
+            std::sync::Arc::new(h7_claude::ClaudeOnly),
+        )
+        .unwrap(),
+    );
     let session = core.open(h7_core::Open::New(chat)).unwrap();
     // The model never answers: the first dispatch stays "being filed".
     let asked = Arc::new(Mutex::new(0));
@@ -667,7 +674,14 @@ fn a_long_message_in_japanese_still_reaches_the_model() {
     .unwrap();
     let chat = temp.path().join("chat");
     fs::create_dir_all(&chat).unwrap();
-    let core = Arc::new(h7_core::Core::new(home.clone(), temp.path().join("claude")).unwrap());
+    let core = Arc::new(
+        h7_core::Core::new(
+            home.clone(),
+            temp.path().join("claude"),
+            std::sync::Arc::new(h7_claude::ClaudeOnly),
+        )
+        .unwrap(),
+    );
     let session = core.open(h7_core::Open::New(chat)).unwrap();
     let prompts = Arc::new(Mutex::new(Vec::<String>::new()));
     let seen = Arc::clone(&prompts);
@@ -728,7 +742,14 @@ fn home(config: &str) -> Home {
         format!("claude = \"{fake}\"\n\n{config}"),
     )
     .unwrap();
-    let core = Arc::new(h7_core::Core::new(home.clone(), temp.path().join("claude")).unwrap());
+    let core = Arc::new(
+        h7_core::Core::new(
+            home.clone(),
+            temp.path().join("claude"),
+            std::sync::Arc::new(h7_claude::ClaudeOnly),
+        )
+        .unwrap(),
+    );
     let runs = Arc::new(Mutex::new(Vec::new()));
     let started = Arc::clone(&runs);
     let sessions = Arc::new(Mutex::new(Vec::new()));

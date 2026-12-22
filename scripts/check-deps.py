@@ -37,6 +37,13 @@ true` (through the root [workspace.dependencies]).
         except the root's
     R9  a leaf crate (LEAVES: the backend seam, server/h7-backend) depends
         on no internal crate, so every driver can use it without a cycle
+    R10 h7-core has no normal or build dependency on a driver crate
+        (DRIVERS, matched by package name wherever it lives), directly or
+        through other internal crates: h7-server builds the drivers
+        (BackendFactory); core's tests may still use one as a dev-dependency
+    R11 a provider crate (WIRED_ONLY_IN: server/h7-discord) is a dependency
+        of h7-server (and devtools) only: h7-server wires it behind a neutral
+        trait (PresenceProvider), so h7-lua and core never name a provider
 
 TypeScript rule.
 
@@ -95,6 +102,19 @@ PUBLIC_PATHS: tuple[str, ...] = (
 #: R9: crates that depend on no internal crate, -> why.
 LEAVES: dict[str, str] = {
     "server/h7-backend": "the backend seam: every driver (h7-claude, h7-codex, h7-acp) and h7-core use it",
+}
+#: R10: the driver crates by package name, one per agent CLI.
+DRIVERS: tuple[str, ...] = ("h7-claude", "h7-codex", "h7-acp")
+#: R10: crates (by package name) that build no driver themselves, -> who does.
+NO_DRIVERS: dict[str, str] = {
+    "h7-core": "h7-server builds the drivers through a BackendFactory",
+}
+#: R11: provider crates -> (the crates that may depend on them, why). Devtools may too.
+WIRED_ONLY_IN: dict[str, tuple[tuple[str, ...], str]] = {
+    "server/h7-discord": (
+        ("server/h7-server",),
+        "a presence provider: h7-server wires it behind PresenceProvider",
+    ),
 }
 #: (from_dir, to_dir) -> the reviewed reason the edge is allowed. Keep empty.
 ALLOW: dict[tuple[str, str], str] = {}
@@ -263,6 +283,13 @@ def rust_problems(root: Path, crates: list[Crate], files: list[str]) -> list[str
                     "or add an ALLOW entry with a reason."
                 )
                 continue
+            if crate.name in NO_DRIVERS and target.name in DRIVERS and dep.kind != "dev-dependencies":
+                problems.append(
+                    f"check-deps: {crate.dir} -> {target.dir} ({dep.kind}): R10: {crate.name} depends on no "
+                    f"driver crate ({NO_DRIVERS[crate.name]}). Take the driver as an `Arc<dyn Backend>`, "
+                    "or add an ALLOW entry with a reason."
+                )
+                continue
             to_zone = _base(target.zone)
             allowed = MAY_USE.get(zone or "", ())
             ok = (to_zone != "client") if allowed is None else (to_zone in allowed)
@@ -272,12 +299,20 @@ def rust_problems(root: Path, crates: list[Crate], files: list[str]) -> list[str
                     f"{SAYS.get(zone or '', 'this crate is in no zone')}. {FIX.get(zone or '', 'Move it')}, "
                     "or add an ALLOW entry with a reason."
                 )
+            elif target.dir in WIRED_ONLY_IN and zone != "devtools" and crate.dir not in WIRED_ONLY_IN[target.dir][0]:
+                users, why = WIRED_ONLY_IN[target.dir]
+                problems.append(
+                    f"check-deps: {crate.dir} -> {target.dir} ({dep.kind}): R11: {target.dir} is {why}; "
+                    f"only {', '.join(users)} may depend on it. Go through the neutral trait instead, "
+                    "or add an ALLOW entry with a reason."
+                )
             elif target.name == "h7-server" and zone != "devtools":
                 problems.append(
                     f"check-deps: {crate.dir} -> {target.dir} ({dep.kind}): R6: only devtools may depend on "
                     "h7-server. Move the shared code out of h7-server into another server crate, "
                     "or add an ALLOW entry with a reason."
                 )
+    problems += _indirect_drivers(by_dir)
     # R8: members against the tracked manifests.
     manifests = {posixpath.dirname(f) for f in files if posixpath.basename(f) == "Cargo.toml" and f != "Cargo.toml"}
     expected = {d for d in manifests if d.startswith(tuple(r.rstrip("/") + "/" for r in CRATE_ROOTS))}
@@ -296,6 +331,34 @@ def rust_problems(root: Path, crates: list[Crate], files: list[str]) -> list[str
             "under protocol/, server/, clients/ or devtools/. Fix the members entry."
         )
     return problems
+
+
+def _indirect_drivers(by_dir: dict[str, Crate]) -> list[str]:
+    """R10 through other internal crates: a NO_DRIVERS crate reaches no
+    driver along normal and build dependencies. The direct edge is
+    reported in rust_problems."""
+    problems = []
+    for start in sorted(d for d, c in by_dir.items() if c.name in NO_DRIVERS):
+        why = NO_DRIVERS[by_dir[start].name]
+        # The internal crates reached so far, -> the chain that reached them.
+        seen: dict[str, list[str]] = {}
+        todo = [(d.path, [start]) for d in by_dir[start].deps if d.kind != "dev-dependencies" and d.path in by_dir]
+        while todo:
+            here, chain = todo.pop()
+            if here in seen or by_dir[here].name in DRIVERS:
+                continue
+            seen[here] = chain + [here]
+            for dep in by_dir[here].deps:
+                if dep.kind == "dev-dependencies" or dep.path not in by_dir:
+                    continue
+                if by_dir[dep.path].name in DRIVERS and (start, dep.path) not in ALLOW:
+                    problems.append(
+                        f"check-deps: {start} -> {dep.path} (through {' -> '.join(seen[here][1:])}): R10: "
+                        f"{start} depends on no driver crate ({why}), not even through another "
+                        "internal crate. Take the driver as an `Arc<dyn Backend>`, or add an ALLOW entry with a reason."
+                    )
+                todo.append((dep.path, seen[here]))
+    return sorted(set(problems))
 
 
 def _strip_comments(text: str) -> str:

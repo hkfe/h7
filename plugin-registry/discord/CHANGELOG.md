@@ -1,5 +1,15 @@
 # discord
 
+## 0.3.1
+
+- The plugin passes `client_id` to H7 with each update (`app_id` in
+  `h7.presence.set`); the server no longer reads it from config.toml.
+- `client_id` may be a number (`client_id = 1234`) or have spaces
+  around it (Unicode spaces too), as before.
+- After an update or reload, a card a window already shows is drawn
+  again at once, so it moves to your own app without waiting for the
+  next event.
+
 ## 0.3.0
 
 - The plugin's settings are declared in `plugin.toml` (schema 2), so

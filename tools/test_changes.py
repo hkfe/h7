@@ -27,15 +27,15 @@ class PlanTest(unittest.TestCase):
 
     def test_qa_scenarios_run_rust_and_qa(self):
         self.assertEqual(runs(["qa/scenarios/smoke/open-send.toml"]), {"rust", "e2e", "qa", "snap"})
-        self.assertEqual(runs(["protocol/conformance/hello-v6.toml"]), {"rust", "e2e", "qa", "snap"})
+        self.assertEqual(runs(["protocol/conformance/hello-v6.toml"]), {"rust", "e2e", "qa", "snap", "luau"})
         # The manifest fixtures are the Python tools' and the server's, not h7-qa's.
         self.assertNotIn("qa", runs(["qa/fixtures/manifest/api-errors.toml"]))
 
     def test_a_crate_runs_rust_and_e2e(self):
-        self.assertEqual(runs(["server/h7-core/src/lib.rs"]), {"rust", "e2e", "qa", "snap"})
+        self.assertEqual(runs(["server/h7-core/src/lib.rs"]), {"rust", "e2e", "qa", "snap", "luau"})
 
     def test_the_protocol_runs_the_tui_too(self):
-        self.assertEqual(runs(["protocol/rust/src/message.rs"]), {"rust", "e2e", "qa", "snap", "tui"})
+        self.assertEqual(runs(["protocol/rust/src/message.rs"]), {"rust", "e2e", "qa", "snap", "tui", "luau"})
 
     def test_tui_source(self):
         self.assertEqual(runs(["clients/tui/src/view/app.tsx"]), {"tui", "e2e", "snap"})
@@ -63,8 +63,8 @@ class PlanTest(unittest.TestCase):
         # test_apis_bundle.py also reads these.
         self.assertIn("python", runs(["plugin-registry/approvals/init.luau"]))
         self.assertEqual(runs(["CONTRIBUTING.md"]), {"python"})
-        self.assertEqual(runs(["server/h7-lua/src/settings_form.rs"]), {"rust", "e2e", "qa", "snap", "python"})
-        self.assertEqual(runs(["server/h7-lua/src/http.rs"]), {"rust", "e2e", "qa", "snap", "python"})
+        self.assertEqual(runs(["server/h7-lua/src/settings_form.rs"]), {"rust", "e2e", "qa", "snap", "python", "luau"})
+        self.assertEqual(runs(["server/h7-lua/src/http.rs"]), {"rust", "e2e", "qa", "snap", "python", "luau"})
         # test_apis_bundle.py reads api.rs (v1 path rule) and store.rs (Storage's files).
         self.assertIn("python", runs(["server/h7-lua/src/api.rs"]))
         self.assertIn("python", runs(["server/h7-lua/src/store.rs"]))
@@ -129,26 +129,46 @@ class PlanTest(unittest.TestCase):
         for path in changes.GROUPS["python"]:
             if path.startswith("server/") and path.endswith(".rs"):
                 self.assertIn(f"`{path}`", table, path)
+    def test_the_luau_runtime_runs_the_plugin_specs(self):
+        for path in ("server/h7-lua/src/runtime.rs", "server/h7-server/src/plugin_test.rs", "Cargo.lock"):
+            self.assertIn("luau", runs([path]), path)
+        for path in ("clients/tui/src/view/app.tsx", "qa/scenarios/smoke/open-send.toml", "devtools/fake-claude/src/main.rs"):
+            self.assertNotIn("luau", runs([path]), path)
 
     def test_python_tools(self):
         self.assertEqual(runs(["tools/h7up/core.py"]), {"python"})
         self.assertEqual(runs(["install.py"]), {"python"})
         self.assertEqual(runs(["tools/h7pkg/core.py"]), {"python", "index", "rust"})
+        self.assertEqual(runs(["tools/plugin-toolchain.toml"]), {"python", "rust"})
+        self.assertEqual(runs(["tools/plugin-toolchain/stylua.toml"]), {"python", "rust"})
+        # The toolchain tests check the Luau line endings there.
+        self.assertEqual(runs([".gitattributes"]), {"rust"})
         self.assertEqual(runs(["qa/fixtures/manifest/api-storage.toml"]), {"python", "rust"})
         # The API reference is checked against the definitions.
         self.assertEqual(runs(["docs/plugins/api.md"]), {"python"})
         self.assertIn("python", runs(["server/h7-lua/types/h7.d.luau"]))
 
+    def test_the_parity_ledger_runs_python(self):
+        # tools/test_parity.py checks the ledger and its script.
+        self.assertEqual(runs(["qa/parity/ledger.toml"]), {"python"})
+        self.assertEqual(runs(["qa/parity/coverage.py"]), {"python"})
+        # It also runs parity.yml's step.
+        self.assertEqual(runs([".github/workflows/parity.yml"]), {"python", "actionlint"})
+
     def test_drift_and_its_fixtures(self):
         self.assertEqual(runs(["devtools/drift/drift.py"]), {"python"})
         self.assertEqual(runs(["devtools/drift/reads.toml"]), {"rust", "e2e", "qa", "snap", "python"})
         for name in ["text.jsonl", "shape.json"]:
-            self.assertEqual(runs([f"server/h7-claude/tests/fixtures/{name}"]), {"rust", "e2e", "qa", "snap", "python"})
+            self.assertEqual(runs([f"server/h7-claude/tests/fixtures/{name}"]), {"rust", "e2e", "qa", "snap", "python", "luau"})
 
     def test_the_manifest_checker_runs_the_index_job(self):
-        self.assertEqual(runs(["server/h7-manifest/src/lib.rs"]), {"rust", "e2e", "qa", "snap", "index"})
+        self.assertEqual(runs(["server/h7-manifest/src/lib.rs"]), {"rust", "e2e", "qa", "snap", "index", "luau"})
         # test_apis_bundle.py also reads parse.rs (the plugin name limit).
-        self.assertEqual(runs(["server/h7-manifest/src/parse.rs"]), {"rust", "e2e", "qa", "snap", "index", "python"})
+        self.assertEqual(runs(["server/h7-manifest/src/parse.rs"]), {"rust", "e2e", "qa", "snap", "index", "python", "luau"})
+        # scripts/registry.py reads the service registry.
+        self.assertEqual(
+            runs(["server/h7-manifest/src/services.rs"]), {"rust", "e2e", "qa", "snap", "index", "python", "luau"}
+        )
 
     def test_workflows_run_actionlint(self):
         self.assertEqual(runs([".github/workflows/site.yml"]), {"actionlint"})
@@ -216,7 +236,7 @@ class PlanTest(unittest.TestCase):
 
     def test_legacy_paths_still_plan(self):
         # Branches from before the move to layout C (check-deps fails them).
-        self.assertEqual(runs(["crates/x/src/lib.rs"]), {"rust", "e2e", "qa", "snap"})
+        self.assertEqual(runs(["crates/x/src/lib.rs"]), {"rust", "e2e", "qa", "snap", "luau"})
         self.assertEqual(runs(["tui/src/main.tsx"]), {"tui", "e2e"})
 
     def test_every_tracked_path_is_planned(self):

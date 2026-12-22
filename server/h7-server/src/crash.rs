@@ -9,11 +9,11 @@
 //! and the client gets an error.
 
 use std::cell::RefCell;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::UNIX_EPOCH;
+use std::sync::{Mutex, OnceLock, PoisonError};
+use std::time::{Duration, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
@@ -174,16 +174,25 @@ fn civil(secs: u64) -> (String, String) {
 /// but the newest [`KEEP`] records.
 pub fn record(home: &Path, crash: &Crash) -> io::Result<PathBuf> {
     let dir = home.join(DIR);
-    std::fs::create_dir_all(&dir)?;
     let path = dir.join(file_name(crash));
     let text = serde_json::to_vec_pretty(crash).map_err(io::Error::other)?;
+    // The name is taken first, empty (readers skip a record that does
+    // not parse, and [`prune`] removes one a killed writer left), then
+    // the record written whole over it: a full disk leaves no half
+    // record. A full disk here shows as for any write.
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(&path)?;
-    file.write_all(&text)?;
-    drop(file);
+    let reserved = std::fs::create_dir_all(&dir).and_then(|()| options.open(&path));
+    if reserved.is_err() {
+        h7_core::atomic::note(&path, &reserved);
+    }
+    drop(reserved?);
+    if let Err(e) = h7_core::atomic::write(&path, &text) {
+        let _ = std::fs::remove_file(&path);
+        return Err(e);
+    }
     prune(&dir, KEEP);
     Ok(path)
 }
@@ -218,12 +227,39 @@ fn records(dir: &Path) -> Vec<(String, PathBuf)> {
     found
 }
 
+/// Deletes all but the newest `keep` records. An empty one left for
+/// [`ABANDONED`] is a name a writer killed before writing its record
+/// took: it is no record, and goes. A younger one may be a name whose
+/// record is still being written (the server and the TUI each write a
+/// temporary file, then rename it over the name): it stays, and counts
+/// for nothing.
 fn prune(dir: &Path, keep: usize) {
-    let found = records(dir);
+    let mut found = records(dir);
+    found.retain(|(_, path)| {
+        let Ok(meta) = std::fs::metadata(path) else {
+            return true;
+        };
+        if meta.len() > 0 {
+            return true;
+        }
+        let old = meta
+            .modified()
+            .ok()
+            .and_then(|at| at.elapsed().ok())
+            .is_some_and(|age| age >= ABANDONED);
+        if old {
+            let _ = std::fs::remove_file(path);
+        }
+        false
+    });
     for (_, path) in &found[..found.len().saturating_sub(keep)] {
         let _ = std::fs::remove_file(path);
     }
 }
+
+/// How long an empty record must be left before [`prune`] takes it for
+/// one a killed writer left.
+const ABANDONED: Duration = Duration::from_secs(60);
 
 /// Every record in `home`, oldest first; unreadable ones are skipped.
 pub fn all(home: &Path) -> Vec<Crash> {
@@ -260,13 +296,70 @@ pub fn started(home: &Path) -> Option<PathBuf> {
     let since = h7_core::testkit::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    let _ = write_state(&path, &format!("running {} {since}\n", std::process::id()));
+    let running = format!("running {} {since}\n", std::process::id());
+    let mut waiting = held(&RUNNING_UNWRITTEN);
+    let written = write_or_remove(&path, &running, write_state);
+    *waiting = still_waiting(written).then_some((path, running));
     recorded
 }
 
-/// Called on a clean stop.
+/// Called on a clean stop. A `running` still waiting for room is no
+/// longer written.
 pub fn stopped(home: &Path) {
-    let _ = write_state(&home.join(RUN_STATE), "stopped\n");
+    let mut waiting = held(&RUNNING_UNWRITTEN);
+    *waiting = None;
+    let _ = write_or_remove(&home.join(RUN_STATE), "stopped\n", write_state);
+}
+
+/// The `running` a start could not write for lack of room, and where:
+/// tried again by [`retry_running`] until there is room, so a later
+/// unclean exit is still recorded. Held while run.state is written.
+static RUNNING_UNWRITTEN: Mutex<Option<(PathBuf, String)>> = Mutex::new(None);
+
+fn held<T>(lock: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    lock.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Whether a write that came to `written` waits for room.
+fn still_waiting(written: io::Result<()>) -> bool {
+    written.is_err_and(|e| h7_core::atomic::is_disk_full(&e))
+}
+
+/// Writes the `running` a start could not write for lack of room, if
+/// it still waits: called while the server serves, as other writes are
+/// tried again. It waits on while the disk is still full.
+pub fn retry_running() {
+    retry_running_with(&RUNNING_UNWRITTEN, write_state);
+}
+
+fn retry_running_with(
+    waiting: &Mutex<Option<(PathBuf, String)>>,
+    write: impl FnOnce(&Path, &str) -> io::Result<()>,
+) {
+    let mut waiting = held(waiting);
+    let Some((path, state)) = waiting.as_ref() else {
+        return;
+    };
+    if !still_waiting(write_or_remove(path, state, write)) {
+        *waiting = None;
+    }
+}
+
+/// Writes run.state `state` at `path`, with `write`. A write that fails
+/// (a full disk has no room for the new file) removes the file: what was
+/// there would be wrong. A `running` left at a clean stop would be an
+/// unclean exit; one of an earlier server left at a start would blame a
+/// later unclean exit on that server, and record it again.
+fn write_or_remove(
+    path: &Path,
+    state: &str,
+    write: impl FnOnce(&Path, &str) -> io::Result<()>,
+) -> io::Result<()> {
+    let written = write(path, state);
+    if written.is_err() {
+        let _ = std::fs::remove_file(path);
+    }
+    written
 }
 
 /// The pid and start (RFC 3339) of a server `state` says was running.
@@ -282,11 +375,7 @@ fn unclean(state: &str) -> Option<(u32, String)> {
 }
 
 fn write_state(path: &Path, text: &str) -> io::Result<()> {
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options.open(path)?.write_all(text.as_bytes())
+    h7_core::atomic::write(path, text.as_bytes())
 }
 
 /// Runs `f`; a panic in it is caught, its record marked `recovered`, and
@@ -311,18 +400,7 @@ fn recovered(home: &Path, id: &str) -> io::Result<()> {
         serde_json::from_slice(&std::fs::read(&path)?).map_err(io::Error::other)?;
     crash.recovered = true;
     let text = serde_json::to_vec_pretty(&crash).map_err(io::Error::other)?;
-    let temp = dir.join(format!(".{id}.tmp"));
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let written = options
-        .open(&temp)
-        .and_then(|mut file| file.write_all(&text));
-    let replaced = written.and_then(|()| std::fs::rename(&temp, &path));
-    if replaced.is_err() {
-        let _ = std::fs::remove_file(&temp);
-    }
+    let replaced = h7_core::atomic::write(&path, &text);
     // Newer records may have come meanwhile: this one is not brought back
     // past the limit.
     prune(&dir, KEEP);
@@ -409,11 +487,58 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_record_a_killed_writer_left_goes_and_counts_for_nothing() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join(DIR);
+        std::fs::create_dir_all(&dir).unwrap();
+        let empty = dir.join("server-20260101T000000Z-100000000-0000099999-000000.json");
+        std::fs::write(&empty, "").unwrap();
+        let long_ago = std::time::SystemTime::now() - ABANDONED * 2;
+        let file = std::fs::File::options().write(true).open(&empty).unwrap();
+        file.set_modified(long_ago).unwrap();
+        drop(file);
+        for i in 0..KEEP {
+            record(temp.path(), &new(Kind::Panic, format!("panic {i}"))).unwrap();
+        }
+        assert!(!empty.exists());
+        assert_eq!(all(temp.path()).len(), KEEP);
+        assert_eq!(all(temp.path())[0].message, "panic 0");
+    }
+
+    #[test]
+    fn an_empty_record_still_being_written_stays() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join(DIR);
+        std::fs::create_dir_all(&dir).unwrap();
+        // The TUI has made its record's name and not yet written it.
+        let fresh = dir.join("tui-20260101T000000Z-100000000-0000099999-000000.json");
+        std::fs::write(&fresh, "").unwrap();
+        for i in 0..KEEP + 2 {
+            record(temp.path(), &new(Kind::Panic, format!("panic {i}"))).unwrap();
+        }
+        assert!(fresh.exists());
+        assert_eq!(all(temp.path()).len(), KEEP);
+    }
+
+    #[test]
     fn a_record_is_never_written_over() {
         let temp = tempfile::tempdir().unwrap();
         let crash = new(Kind::Panic, "once".into());
         record(temp.path(), &crash).unwrap();
         assert!(record(temp.path(), &crash).is_err());
+    }
+
+    #[test]
+    fn a_record_is_written_whole_and_leaves_nothing_else() {
+        let temp = tempfile::tempdir().unwrap();
+        let crash = new(Kind::Panic, "whole".into());
+        let path = record(temp.path(), &crash).unwrap();
+        let names: Vec<_> = std::fs::read_dir(temp.path().join(DIR))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        assert_eq!(names, [path]);
+        assert_eq!(all(temp.path())[0].message, "whole");
     }
 
     #[test]
@@ -447,6 +572,53 @@ mod tests {
         stopped(home);
         assert!(started(home).is_none());
         assert_eq!(all(home).len(), 2);
+    }
+
+    #[test]
+    fn a_clean_stop_on_a_full_disk_is_no_unclean_exit_at_the_next_start() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        assert!(started(home).is_none());
+        let written = write_or_remove(&home.join(RUN_STATE), "stopped\n", |_, _| {
+            Err(io::ErrorKind::StorageFull.into())
+        });
+        assert!(written.is_err());
+        assert!(!home.join(RUN_STATE).exists());
+        assert!(started(home).is_none());
+        assert!(all(home).is_empty());
+    }
+
+    #[test]
+    fn a_start_that_cannot_say_running_leaves_no_earlier_server_to_blame() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join(RUN_STATE);
+        std::fs::write(&path, "running 42 0\n").unwrap();
+        let written = write_or_remove(&path, "running 43 1\n", |_, _| {
+            Err(io::ErrorKind::StorageFull.into())
+        });
+        assert!(written.is_err());
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_running_state_the_disk_had_no_room_for_is_written_once_it_has() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join(RUN_STATE);
+        // RUNNING_UNWRITTEN's stand-in: other tests start and stop.
+        static WAITING: Mutex<Option<(PathBuf, String)>> = Mutex::new(None);
+        *held(&WAITING) = Some((path.clone(), "running 43 1\n".into()));
+        // Still full: it waits on.
+        retry_running_with(&WAITING, |_, _| Err(io::ErrorKind::StorageFull.into()));
+        assert!(held(&WAITING).is_some());
+        assert!(!path.exists());
+        // Room again: written, and no longer waits.
+        retry_running_with(&WAITING, write_state);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "running 43 1\n");
+        assert!(held(&WAITING).is_none());
+        // Another error is not waited on for ever.
+        *held(&WAITING) = Some((path.clone(), "running 43 1\n".into()));
+        retry_running_with(&WAITING, |_, _| Err(io::ErrorKind::PermissionDenied.into()));
+        assert!(held(&WAITING).is_none());
     }
 
     #[test]

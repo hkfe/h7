@@ -259,13 +259,15 @@ node_modules\.bin\bun scripts\render-readme-images.tsx
 queue, and on pushes to `staging` and `master`. Its first job,
 `changes`, reads the pull request's changed paths
 (`.github/scripts/changes.py`) and the other jobs run only when the
-change needs them. Its last job, **`ci`**, is the one required check: it
-passes when every job that had to run passed. A job skipped as
-irrelevant counts as passed; a failed or cancelled one fails it.
+change needs them. Its last job, **`ci`**, is one of the two required
+checks (the other is `parity`, below): it passes when every job that had
+to run passed. A job skipped as irrelevant counts as passed; a failed or
+cancelled one fails it.
 
 | Change | Jobs that run |
 | --- | --- |
 | `protocol/`, `server/`, `devtools/fake-claude/`, `devtools/h7-qa/`, `devtools/h7-snap/`, `qa/scenarios/`, `qa/fixtures/*.jsonl`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `.cargo/`, `clippy.toml`, `.config/nextest.toml` | rust, e2e, qa, snap |
+| `protocol/`, `server/`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `.cargo/` (the server and Luau runtime the plugins run on) | luau too |
 | `devtools/h7-fuzz-targets/`, `devtools/fuzz/regressions/` | rust, e2e, qa, snap |
 | `protocol/rust/` | rust, e2e, qa, snap, tui |
 | `clients/tui/` | tui, e2e, snap (`clients/tui/src/protocol.ts`: rust too; `src/ui/theme.ts`: python too) |
@@ -274,9 +276,12 @@ irrelevant counts as passed; a failed or cancelled one fails it.
 | `.github/scripts/apis_bundle.py` | python, luau |
 | `devtools/apigen/` and what it writes (`gen.py --list`: `server/h7-api/src/gen/`, `server/h7-api/types/`, `server/h7-manifest/src/gen/`, the `components.json`/`.ts` pair, `docs/plugins/api/`) | apis (`gen.py --check`, and on pull requests and in the merge queue the semver gate `gen.py semver --base HEAD^1`, the merge commit's base), besides the jobs above |
 | `tools/h7pkg/` | python, index, rust |
-| `tools/`, `install.py`, `.github/scripts/`, `scripts/registry.py`, `devtools/dev/`, `devtools/apigen/`, `scripts/dev*`, `CONTRIBUTING.md` | python (`devtools/apigen/`: apis too) |
+| `tools/`, `install.py`, `.github/scripts/`, `scripts/registry.py`, `devtools/dev/`, `devtools/apigen/`, `scripts/dev*` | python (`devtools/apigen/`: apis too) |
+| `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`, the pull request template, `pr-hygiene.yml` (the co-author check's tests read them) | python |
 | `qa/fixtures/` (shared cases: h7-manifest's tests, the Python ones) | python, rust |
+| `qa/parity/` (the parity ledger and its gate) | python |
 | `server/h7-manifest/`, `server/h7-lua/src/api_version.rs` | rust, e2e, qa, snap, index (`server/h7-manifest/src/parse.rs`: python too) |
+| `server/h7-manifest/src/services.rs` (`scripts/registry.py` reads it) | rust, e2e, qa, snap, index, python |
 | `server/h7-lua/src/settings_form.rs`, `server/h7-lua/src/http.rs`, `server/h7-lua/src/api.rs`, `server/h7-lua/src/store.rs`, `server/h7-core/src/run.rs`, `server/h7-server/src/net/tests.rs`, `server/h7-claude/src/complete.rs`, `server/h7-server/src/notify.rs`, `server/h7-notify/src/lib.rs` | rust, e2e, qa, snap, python |
 | `.github/workflows/` | actionlint |
 | `Cargo.lock`, `build.rs`, `scripts/build*`, `.cargo/`, `rust-toolchain.toml`, `clients/tui/package.json`, `clients/tui/package-lock.json`, `clients/tui/scripts/`, the build and release workflows and `release.py` | build (the 4 release targets), besides the jobs above |
@@ -303,6 +308,16 @@ requests that change `scripts/build*`, `tools/h7up/`, `install.py`,
 `.gitignore`, `Cargo.toml` or the TUI's `package.json`, and from
 *Run workflow* with another `from` tag. It is not required and not part
 of `ci`: if your change touches those paths, check that it is green.
+
+*Parity* (`.github/workflows/parity.yml`) runs on every change, and its
+`parity` check is required next to `ci` on branches that hold it
+(`RELEASING.md` says when). It checks the parity ledger
+(`qa/parity/`): the rows a pull request ticks with `Parity:` lines in its
+description must be done in the ledger, with a test and the pull
+request's number, every row it marks done must be ticked, and v1 plugin
+code may be deleted (or renamed away) only once its area's rows are
+done. Editing the description starts a new Parity run (seconds), not a
+new CI run. `qa/parity/README.md` has the details.
 
 Reports:
 
@@ -335,8 +350,10 @@ Reports:
   or a squash is refused.
 - Releases, the branches and the version: see [RELEASING.md](RELEASING.md).
   Security reports: see [SECURITY.md](SECURITY.md).
-- No `Co-Authored-By` lines and no AI attribution in commits or pull
-  requests ([AGENTS.md](AGENTS.md)).
+- Commits and pull requests made by a coding agent end with the h7-agent
+  `Co-authored-by` line and carry no other AI attribution
+  ([AGENTS.md](AGENTS.md)). H7 Dispatch runs are the exception: their
+  prompt asks for no `Co-Authored-By` line.
 
 ## Writing a plugin
 
@@ -502,8 +519,8 @@ end)
   the user allows it, as for `model`. H7 keeps one connection to the
   local Discord: it sends at most one update every 5 s (the latest),
   retries quietly every 30 s when Discord is not running, and clears the
-  activity when H7 exits. The app id is `[discord] client_id` in
-  `config.toml`, else H7's own.
+  activity when H7 exits. The app id is the plugin's (`app_id` in the
+  table), else H7's own.
 - `h7.run({cmd, args, cwd, timeout, input}, fn(result, ctx))` runs a
   program: `cmd` is a bare name (`gh`, `git`) found on `PATH` (on Windows
   only an `.exe`), started with `args` as they are, never through a
@@ -535,11 +552,13 @@ end)
   default plugins may). Without the line it is an error. The first time,
   `session:set_mode` asks the user and changes the mode once they allow
   it; after "Don't allow" it is an error until H7 restarts.
-- Three permissions reach past a thread, so a plugin a folder's
+- Two permissions reach past a thread, so a plugin a folder's
   `.h7/scripts` brings never gets them: `notify` (OS notifications;
-  H7's defaults have it), `history` (read every Claude Code chat on the
-  computer; always asked, H7's defaults too) and `index` (a full-text
-  index of the plugin's own, in H7's home; every home plugin has it).
+  H7's defaults have it) and `history` (read every Claude Code chat on
+  the computer; always asked, H7's defaults too). `index` is not a
+  permission: the one full-text index is H7's shared chat index
+  (`index/chats.sqlite` in H7's home), which comes with `history`
+  (`h7.history.index` and `h7.history.search`). Do not declare `index`.
 - `h7.history.scan(cursor, fn(batch, ctx))`, with `history`: what was
   added to Claude's stored chats since `cursor` (nil: everything), at
   most 4 MiB of chat lines a call, read off the plugin thread. `batch` is
@@ -599,10 +618,10 @@ Plugins reach the registry by pull request to this repo:
    requires = ["motion", "sparkle"]   # registry or default plugins
    min_h7 = "0.2.0"            # the oldest H7 it works with
    permissions = ["model"]     # optional (model, presence, run, agents, bypass, sessions,
-                               # notify, history, index); must match init.luau's
-                               # `--! permissions:` line
+                               # notify, history, manage, guard); must match
+                               # the `--! permissions:` lines of its .luau files
    run = ["gh"]                # with the run permission: the programs, as in
-                               # init.luau's `--! run:` line
+                               # the `--! run:` lines of its .luau files
    ```
 
    H7's own plugins also say `default = true`: `h7-server` embeds them

@@ -13,21 +13,23 @@
 //! The sessions that have a chat are kept in the H7 home (see [`kept`]):
 //! the next server holds them again.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use h7_core::{Change, Core, Phase, Session, Snapshot, Update};
 use h7_lua::{ClientView, StoreBook, Ui, UiPiece};
-use h7_protocol::{Background, Chat, ErrorCode, Event, ServerMessage, SessionInfo, Slot};
+use h7_protocol::{Background, Chat, ErrorCode, Event, ServerMessage, SessionInfo, Slot, caps};
 
 use crate::conn::{self, Attach, ClientInfo, Conn};
 use crate::events::{self, Blocks, Status};
+use crate::health;
 use crate::kept::{self, Kept};
+use crate::lock_timing::{Timed, TimedMutex};
 use crate::log;
 use crate::plugins::{Plugins, RuntimeKey, Shown, TurnFacts, client_view};
 
@@ -53,25 +55,68 @@ pub const COALESCE: Duration = Duration::from_millis(50);
 pub struct Hub {
     pub core: Arc<Core>,
     pub plugins: Plugins,
-    /// The Discord activity plugins with the `presence` permission show.
-    pub presence: Arc<crate::presence::Presence>,
-    state: Mutex<State>,
+    /// Where plugins with the `presence` permission show what you do (Discord).
+    pub presence: Arc<dyn crate::presence::PresenceProvider>,
+    state: TimedMutex<State>,
     /// Held while opening a stored chat, so two clients get one session,
     /// and while a session ends, so its chat never has two `claude`s: a
     /// new session for it starts once the old `claude` has stopped.
-    opening: Mutex<()>,
+    opening: TimedMutex<()>,
     /// Wakes the thread that tells every client what changed.
     news: News,
     /// The threads as last kept. Taken before `state`, never while
     /// holding it.
-    memory: Mutex<Memory>,
+    memory: TimedMutex<Memory>,
     /// This server's epoch (see [`kept`]): its new threads' ids are
     /// `s{epoch}-{n}`.
     epoch: u64,
     /// A client asked the server to stop: no other request is served.
     stopping: AtomicBool,
-    /// Whether `claude` can fork at a message, once asked.
-    forks_at: OnceLock<bool>,
+    /// Whether each `claude` can fork at a message, once asked.
+    forks_at: ForksAt,
+    /// What the windows were last told of H7's health (a full disk, low
+    /// memory): taken after the hub's lock, never before it.
+    health: Mutex<health::Told>,
+    /// Why chats.json, kept in memory for lack of room, could not be
+    /// written last time, if it could not: said once.
+    chats_failed: Mutex<Option<String>>,
+    /// The same for a settings edit (config.toml).
+    config_failed: Mutex<Option<String>>,
+}
+
+/// Whether each `claude` program can fork at a message
+/// (`--resume-session-at`): `None` while it is being asked. Kept by
+/// program, as `[backends.claude].program` can change while H7 runs.
+#[derive(Default)]
+struct ForksAt(Mutex<BTreeMap<PathBuf, Option<bool>>>);
+
+/// What [`ForksAt::get`] knows of a program.
+#[derive(Debug, PartialEq)]
+enum Probe {
+    Known(bool),
+    /// Being asked.
+    Asking,
+    /// Not asked yet: the caller asks it, then [`ForksAt::set`]s.
+    Ask,
+}
+
+impl ForksAt {
+    fn get(&self, program: &Path) -> Probe {
+        let mut known = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        match known.get(program) {
+            Some(Some(answer)) => Probe::Known(*answer),
+            Some(None) => Probe::Asking,
+            None => {
+                known.insert(program.to_path_buf(), None);
+                Probe::Ask
+            }
+        }
+    }
+
+    fn set(&self, program: &Path, answer: bool) {
+        let mut known = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        known.insert(program.to_path_buf(), Some(answer));
+    }
 }
 
 /// What a fork is (see [`Hub::fork`]).
@@ -122,6 +167,9 @@ struct Memory {
     /// Threads are written: the last server's are all held again, and
     /// this one does not stop.
     serving: bool,
+    /// Why the last write failed, if it did: it is tried again, and the
+    /// same error is logged once.
+    failed: Option<String>,
 }
 
 /// Wakes the news thread; wakes that come while it waits are one.
@@ -152,9 +200,30 @@ struct State {
     /// Kept threads that could not be held again: the first window to
     /// say hello is told.
     unopened: Vec<String>,
+    /// Warnings a window not yet on a thread has not heard (its first
+    /// thread's transcript would replace them): sent once it is on one.
+    unheard: BTreeMap<u64, Vec<String>>,
+    /// Windows that heard the notice of the disk filling, until it has
+    /// room again: each hears it once an outage.
+    disk_heard: BTreeSet<u64>,
     /// Each client instance's last connection (protocol 7), oldest
     /// first: a reconnect names the connection it had.
     instances: VecDeque<(String, u64)>,
+    /// The version `h7 update` has ready, and its connection: it waits
+    /// for every thread to be idle (`server.update_ready`).
+    update: Option<(u64, String)>,
+}
+
+/// Tells every client that reads `update_ready` which version waits to
+/// be switched to (none: no update waits any more).
+fn update_ready(state: &State, version: Option<&str>) {
+    let message = ServerMessage::UpdateReady {
+        version: version.map(str::to_string),
+    };
+    let line = conn::line(&message);
+    for conn in state.conns.values().filter(|c| c.has(caps::UPDATE)) {
+        conn.send_line(Arc::clone(&line));
+    }
 }
 
 /// The most client instances [`Hub::note_instance`] remembers.
@@ -207,9 +276,14 @@ struct Live {
     asks: Vec<(String, String)>,
     /// Open approvals whose input was cut to send: they cannot be edited.
     cut: BTreeSet<String>,
+    /// Tool output as a client without `output.delta` takes it.
+    whole: events::WholeLines,
     /// Its record changed since every client last heard.
     announce: bool,
     news: News,
+    /// The thread that passes the session's events on (see
+    /// [`Hub::forward`]): the server's stop waits for it.
+    forward: Option<thread::JoinHandle<()>>,
 }
 
 /// A session's transcript, as the hub holds it.
@@ -284,10 +358,9 @@ impl Hub {
         let memory = Memory {
             written: held.threads.clone(),
             serving: false,
+            failed: None,
         };
-        Arc::new_cyclic(|hub| {
-            let sweeper = hub.clone();
-            thread::spawn(move || sweep(sweeper, idle_timeout()));
+        let hub = Arc::new_cyclic(|hub| {
             let teller = hub.clone();
             thread::spawn(move || tell(teller, woken));
             let presence = crate::presence::start(&core);
@@ -300,15 +373,22 @@ impl Hub {
                 ),
                 presence,
                 core,
-                state: Mutex::default(),
-                opening: Mutex::default(),
+                state: TimedMutex::new("hub.state", State::default()),
+                opening: TimedMutex::new("hub.opening", ()),
                 news: News(wake),
-                memory: Mutex::new(memory),
+                memory: TimedMutex::new("hub.memory", memory),
                 epoch: held.epoch,
                 stopping: AtomicBool::new(false),
-                forks_at: OnceLock::new(),
+                forks_at: ForksAt::default(),
+                health: Mutex::default(),
+                chats_failed: Mutex::default(),
+                config_failed: Mutex::default(),
             }
-        })
+        });
+        // Once the hub is whole: the sweeper looks at it at once.
+        let sweeper = Arc::downgrade(&hub);
+        thread::spawn(move || sweep(sweeper, idle_timeout()));
+        hub
     }
 
     /// Takes in a session and starts passing its events on. Its id.
@@ -459,8 +539,10 @@ impl Hub {
             action_id: None,
             asks: Vec::new(),
             cut: BTreeSet::new(),
+            whole: events::WholeLines::default(),
             announce: false,
             news: self.news.clone(),
+            forward: None,
         };
         state.sessions.insert(id.clone(), live);
         drop(state);
@@ -485,7 +567,10 @@ impl Hub {
         }
         let (hub, session_id) = (Arc::clone(self), id.clone());
         let facts = TurnFacts::new(snapshot_cost, snapshot_model, snapshot_chat, self.epoch);
-        thread::spawn(move || hub.forward(&session_id, events, status, facts));
+        let forward = thread::spawn(move || hub.forward(&session_id, events, status, facts));
+        if let Some(live) = self.state().sessions.get_mut(&id) {
+            live.forward = Some(forward);
+        }
         id
     }
 
@@ -497,15 +582,26 @@ impl Hub {
     /// settings. Nothing of a chat is read here, so it takes a moment
     /// however many there are; a thread whose chat or folder is surely
     /// gone is not held again (one that cannot be reached now is).
-    pub fn reopen(self: &Arc<Self>, threads: Vec<Kept>) {
+    pub fn reopen(self: &Arc<Self>, threads: Vec<Kept>, probe: bool) {
         // Asked now, off every other thread: a plugin's fork at a message
-        // then never waits for `claude --help`.
-        let prober = Arc::downgrade(self);
-        thread::spawn(move || {
-            if let Some(hub) = prober.upgrade() {
-                hub.probe_forks_at();
-            }
-        });
+        // then never waits for `claude --help`, and chats get the flags
+        // this `claude` lists. Finding `claude` (a PATH search on Windows)
+        // is on that thread too: clients are not served until this returns.
+        // Without `probe` (a self-test, which serves nobody) it is never
+        // asked.
+        if probe {
+            let prober = Arc::downgrade(self);
+            thread::spawn(move || {
+                if let Some(hub) = prober.upgrade() {
+                    // Asks `claude --help` what launches may add. Switched
+                    // off, it does nothing, not even look for `claude`.
+                    if h7_claude::ClaudeBackend::subagent_text_on() {
+                        h7_claude::ClaudeBackend::new(hub.core.claude_program()).start_probe();
+                    }
+                    hub.probe_forks_at(hub.core.claude_program());
+                }
+            });
+        }
         // Claude's chats cannot be listed (its folder is missing or not
         // readable, or this server looks in another one): every thread is
         // held again, unchecked, rather than all dropped from threads.json.
@@ -664,11 +760,12 @@ impl Hub {
     /// each as its session is now (its status read outside the hub's
     /// lock), so a change its events have not brought to the hub yet is
     /// kept too. Only the news thread calls it, after each change (see
-    /// [`tell`]), and [`Hub::shutdown`] once more.
-    fn save(&self) {
+    /// [`tell`]), and [`Hub::shutdown`] once more. False if the write
+    /// failed: the threads stay in memory, to be written again soon.
+    fn save(&self) -> bool {
         let mut memory = self.memory();
         if !memory.serving {
-            return;
+            return true;
         }
         let sessions: Vec<(String, Session)> = (self.state().sessions.iter())
             .map(|(id, live)| (id.clone(), live.session.clone()))
@@ -685,21 +782,261 @@ impl Hub {
             })
             .collect();
         if threads == memory.written {
-            return;
+            // Nothing left to write (a change undone, a thread closed):
+            // threads.json no longer waits for room.
+            if memory.failed.take().is_some() {
+                h7_core::atomic::note(&kept::path(self.core.h7_home()), &Ok(()));
+            }
+            return true;
         }
         match kept::write(self.core.h7_home(), self.epoch, &threads) {
-            Ok(()) => memory.written = threads,
-            Err(e) => log::write(format!("cannot keep the threads: {e}")),
+            Ok(()) => {
+                memory.written = threads;
+                memory.failed = None;
+                true
+            }
+            Err(e) => {
+                let why = e.to_string();
+                // Tried again soon: the same error is said once.
+                if memory.failed.as_ref() != Some(&why) {
+                    log::write(format!("cannot keep the threads: {why}"));
+                }
+                memory.failed = Some(why);
+                false
+            }
         }
     }
 
-    fn memory(&self) -> MutexGuard<'_, Memory> {
-        self.memory.lock().unwrap_or_else(|p| p.into_inner())
+    /// H7's writes started failing for lack of room, or got through
+    /// again (see [`h7_core::atomic::take_changes`]): the news thread
+    /// tells the windows. Called on whichever thread wrote, so it takes
+    /// no lock.
+    pub fn disk_changed(&self) {
+        self.news.wake();
+    }
+
+    /// Tells every window of the disk's changes it has not heard, in
+    /// order, each once: a notice, and the status line. A window that
+    /// comes later hears what holds: the status line when it says hello
+    /// (see [`Hub::greet`]), the notice on its first thread.
+    fn tell_disk(&self) {
+        let news = {
+            // The hub's lock first, as [`Hub::greet`] takes them.
+            let mut state = self.state();
+            let mut told = self.health();
+            let news = health::news(told.disk_full, &h7_core::atomic::take_changes());
+            let Some(&now) = news.last() else {
+                return;
+            };
+            let State {
+                conns,
+                attached,
+                disk_heard,
+                ..
+            } = &mut *state;
+            let windows: Vec<&Conn> = conns.values().filter(|c| c.is_window()).collect();
+            // Not yet on a thread, a window would lose the notice with
+            // what it shows: it hears what holds then (see [`Hub::attach`]).
+            let on_thread = |conn: &&&Conn| attached.contains_key(&conn.id);
+            for &full in &news {
+                for conn in windows.iter().filter(on_thread) {
+                    conn.send(health::disk_notice(full));
+                }
+            }
+            // Room again: the next outage is news to every window.
+            if news.contains(&false) {
+                disk_heard.clear();
+            }
+            if now {
+                disk_heard.extend(windows.iter().filter(on_thread).map(|c| c.id));
+            }
+            told.disk_full = now;
+            for conn in &windows {
+                conn.send(told.status());
+            }
+            news
+        };
+        // Logged once the locks are let go: no file I/O under them.
+        for full in news {
+            log::write(health::disk_text(full).to_string());
+        }
+    }
+
+    /// Notes whether memory is low now; every window's status line says
+    /// so while it is.
+    fn check_memory(&self) {
+        let was = self.health().memory_low;
+        let Some(low) = health::memory_low(was) else {
+            return;
+        };
+        if was == low {
+            return;
+        }
+        {
+            let state = self.state();
+            let mut told = self.health();
+            if told.memory_low == low {
+                return;
+            }
+            told.memory_low = low;
+            for conn in state.conns.values().filter(|c| c.is_window()) {
+                conn.send(told.status());
+            }
+        }
+        // Not under the locks: no file I/O there.
+        log::write(health::memory_text(low).to_string());
+    }
+
+    /// Writes config.toml if a settings edit waits in memory for room.
+    /// False while one still waits. One the file changed under (by hand)
+    /// is dropped: the later change wins.
+    fn write_config(&self) -> bool {
+        let written = self.core.write_unwritten_config();
+        let mut failed = self.config_failed.lock().unwrap_or_else(|p| p.into_inner());
+        match written {
+            Ok(()) => {
+                *failed = None;
+                true
+            }
+            // The windows hear of it (see [`Hub::tell_dropped`]).
+            Err(h7_core::config::ConfigError::Stale { .. }) => {
+                *failed = None;
+                true
+            }
+            Err(e) => {
+                let why = e.to_string();
+                if failed.as_ref() != Some(&why) {
+                    log::write(format!("cannot keep a settings change: {why}"));
+                }
+                *failed = Some(why);
+                false
+            }
+        }
+    }
+
+    /// Tells every window, and the log, of a change kept in memory for
+    /// lack of room that was dropped because its file changed on disk
+    /// meanwhile (by hand, or `h7-server config`): that later change
+    /// holds, and the user may want to make theirs again.
+    fn tell_dropped(&self) {
+        let home = self.core.h7_home();
+        let mut lost = Vec::new();
+        if h7_core::config::take_dropped(home) {
+            lost.push(health::dropped_text("config.toml", "a settings change"));
+        }
+        if let Some(shown) = self.core.take_dropped_chats() {
+            lost.push(health::dropped_text(
+                "chats.json",
+                "chat names, pins or plugin data",
+            ));
+            self.read_naming_again(&shown);
+        }
+        if lost.is_empty() {
+            return;
+        }
+        {
+            let mut state = self.state();
+            let State {
+                conns,
+                attached,
+                unheard,
+                ..
+            } = &mut *state;
+            for conn in conns.values().filter(|c| c.is_window()) {
+                // Not yet on a thread, a window would lose the warning
+                // with what it shows: it hears it on its first thread.
+                if !attached.contains_key(&conn.id) {
+                    unheard.entry(conn.id).or_default().extend(lost.clone());
+                    continue;
+                }
+                for text in &lost {
+                    conn.send(warning(text));
+                }
+            }
+        }
+        // Not under the lock: no file I/O there.
+        for text in lost {
+            log::write(text);
+        }
+    }
+
+    /// chats.json is read again (the change kept in memory, `shown`, was
+    /// dropped): the chats whose name or pin is no longer what a session
+    /// holds or what was shown are told, as for a rename, open or not.
+    fn read_naming_again(&self, shown: &h7_core::AllExtras) {
+        let extras = self.core.chat_extras();
+        let differs = |id: &String, name: &Option<String>, pinned: bool| {
+            let extra = extras.get(id).cloned().unwrap_or_default();
+            extra.name != *name || extra.pinned != pinned
+        };
+        let mut stale: BTreeSet<String> = (shown.iter())
+            .chain(extras.iter())
+            .filter(|(id, _)| {
+                let was = shown.get(*id).cloned().unwrap_or_default();
+                differs(id, &was.name, was.pinned)
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        {
+            let state = self.state();
+            stale.extend((state.sessions.values()).filter_map(|live| {
+                let id = live.naming.chat_id.as_ref()?;
+                differs(id, &live.naming.name, live.naming.pinned).then(|| id.clone())
+            }));
+        }
+        for id in stale {
+            self.chat_changed(&id);
+        }
+    }
+
+    /// Writes chats.json if a change to it waits in memory for room.
+    /// False while one still waits. The `last` try, at stop, first waits
+    /// for a write still at work (a chat moved on a forward thread), which
+    /// may yet keep a change.
+    fn write_chats(&self, last: bool) -> bool {
+        let written = if last {
+            self.core.write_unwritten_chats_last()
+        } else {
+            self.core.write_unwritten_chats()
+        };
+        let mut failed = self.chats_failed.lock().unwrap_or_else(|p| p.into_inner());
+        match written {
+            Ok(()) => {
+                *failed = None;
+                true
+            }
+            Err(e) => {
+                let why = e.to_string();
+                if failed.as_ref() != Some(&why) {
+                    log::write(format!("cannot keep chats.json: {why}"));
+                }
+                *failed = Some(why);
+                false
+            }
+        }
+    }
+
+    /// Sends window `conn` the health status line segment, if there is
+    /// something to say. Called under the hub's lock.
+    fn send_health(&self, conn: &Conn) {
+        let told = *self.health();
+        if conn.is_window() && !told.well() {
+            conn.send(told.status());
+        }
+    }
+
+    fn health(&self) -> MutexGuard<'_, health::Told> {
+        self.health.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    #[track_caller]
+    fn memory(&self) -> Timed<'_, Memory> {
+        self.memory.lock()
     }
 
     /// Opens the stored chat `chat_id`, or finds the session that has it.
     pub fn open_chat(self: &Arc<Self>, chat_id: &str) -> std::io::Result<String> {
-        let _opening = self.opening.lock().unwrap_or_else(|p| p.into_inner());
+        let _opening = self.opening.lock();
         if let Some(id) = self.find_chat(chat_id) {
             return Ok(id);
         }
@@ -727,12 +1064,15 @@ impl Hub {
         };
         let status = parent.status();
         let chat = status.session_id.clone().ok_or(ForkError::NoChat)?;
+        // Read once: the fork runs the `claude` that was checked.
+        let program = self.core.claude_program();
         if spec.at_entry.is_some() {
-            // Asked when the server started; never waited for here.
-            match self.forks_at.get() {
-                Some(true) => {}
-                Some(false) => return Err(ForkError::AtUnsupported),
-                None => {
+            // Asked when the server started, or for a `claude` set since
+            // in the background; never waited for here.
+            match self.probe_forks_at(program.clone()) {
+                Probe::Known(true) => {}
+                Probe::Known(false) => return Err(ForkError::AtUnsupported),
+                Probe::Asking | Probe::Ask => {
                     return Err(ForkError::Failed(
                         "still finding out what this claude can do: try again in a moment".into(),
                     ));
@@ -740,7 +1080,7 @@ impl Hub {
             }
         }
         let fork = (self.core)
-            .fork(&chat, spec.at_entry)
+            .fork(&chat, spec.at_entry, program)
             .map_err(|e| ForkError::Failed(e.to_string()))?;
         // Approvals turned off are not copied.
         let mode = if status.mode == BYPASS {
@@ -769,12 +1109,21 @@ impl Hub {
         Ok(self.add_with(fork, None, Some(naming), None, None))
     }
 
-    /// Whether this `claude` can fork at a message (`--resume-session-at`),
-    /// asked once.
-    fn probe_forks_at(&self) {
-        self.forks_at.get_or_init(|| {
-            h7_core::claude_help_has(&self.core.claude_program(), "--resume-session-at")
-        });
+    /// Whether `claude` program `program` can fork at a message
+    /// (`--resume-session-at`), as far as known. Not asked yet, it is
+    /// asked now, once, off every other thread.
+    fn probe_forks_at(self: &Arc<Self>, program: PathBuf) -> Probe {
+        let probe = self.forks_at.get(&program);
+        if probe == Probe::Ask {
+            let hub = Arc::downgrade(self);
+            thread::spawn(move || {
+                let answer = h7_claude::help_has(&program, "--resume-session-at");
+                if let Some(hub) = hub.upgrade() {
+                    hub.forks_at.set(&program, answer);
+                }
+            });
+        }
+        probe
     }
 
     /// The id chat `chat_id` has now: a thread that resumed it under a
@@ -826,7 +1175,7 @@ impl Hub {
     /// `if_empty`, only if it is empty (see [`empty`]) and no window is
     /// on it: what is left when the last window leaves. True if it ended.
     fn end(&self, session_id: &str, if_empty: bool) -> bool {
-        let _opening = self.opening.lock().unwrap_or_else(|p| p.into_inner());
+        let _opening = self.opening.lock();
         // Its status now, read outside the hub's lock: a message may have
         // just been sent.
         let Some(now) = self.session(session_id).map(|s| s.snapshot()) else {
@@ -853,7 +1202,7 @@ impl Hub {
         for conn in live.clients.values() {
             conn.send(ServerMessage::Event {
                 session_id: session_id.into(),
-                seq: live.seq,
+                seq: seq_for(&live, conn),
                 event: Event::Ended {
                     reason: "the thread was closed".into(),
                 },
@@ -905,7 +1254,15 @@ impl Hub {
     /// [`Session::transition`]): a sleeping one wakes and its chat is read
     /// into the log before the window is on it, and the idle sweep cannot
     /// put it to sleep in between.
-    pub fn attach(self: &Arc<Self>, conn: &Conn, target: Target, id: u64) -> Result<(), Failure> {
+    ///
+    /// `full`: the window has nothing of the thread, even if it is on it.
+    pub fn attach(
+        self: &Arc<Self>,
+        conn: &Conn,
+        target: Target,
+        id: u64,
+        full: bool,
+    ) -> Result<(), Failure> {
         let session_id = self.resolve(target)?;
         let not_found = || (ErrorCode::NotFound, format!("no session {session_id}"));
         let session = self.session(&session_id).ok_or_else(not_found)?;
@@ -937,7 +1294,7 @@ impl Hub {
             live.snapshot = now;
         }
         live.active = Instant::now();
-        if again {
+        if again && !full {
             // Already on it (the window opened its own thread again): its
             // record and seq, nothing it has already, and scripts hear of
             // no new window.
@@ -946,11 +1303,14 @@ impl Hub {
                 session_id: session_id.clone(),
                 session: update(&session_id, live, Some(conn.id)),
                 transcript: Vec::new(),
-                seq: live.seq,
+                seq: seq_for(live, conn),
             });
+            self.send_health(conn);
             return Ok(());
         }
-        live.clients.insert(conn.id, conn.clone());
+        if !again {
+            live.clients.insert(conn.id, conn.clone());
+        }
         // Queued under the lock, so live events come after it; the
         // connection turns it into lines.
         conn.attach(Attach {
@@ -958,10 +1318,31 @@ impl Hub {
             session_id: session_id.clone(),
             session: update(&session_id, live, Some(conn.id)),
             transcript: live.log.events().clone(),
-            seq: live.seq,
+            seq: seq_for(live, conn),
         });
         for ui in live.ui.values() {
             conn.send(ui_message(&session_id, ui));
+        }
+        // A window on a thread, once the disk filled: it hears what the
+        // others heard, after the transcript that replaces what it shows
+        // (a notice sent before would be lost, so none was: see
+        // [`Hub::tell_disk`]). Once an outage: not again when it leaves
+        // a thread and comes back. A change they have not heard yet, it
+        // hears with them.
+        if conn.is_window() && self.health().disk_full && state.disk_heard.insert(conn.id) {
+            conn.send(health::disk_notice(true));
+        }
+        // So with a dropped change it was told of before (see
+        // [`Hub::tell_dropped`]).
+        for text in state.unheard.remove(&conn.id).unwrap_or_default() {
+            conn.send(warning(&text));
+        }
+        // The window cleared its status line for the thread.
+        self.send_health(conn);
+        if again {
+            // `full` on the thread it is on: all of it again, but scripts
+            // hear of no new window.
+            return Ok(());
         }
         drop(state);
         drop(transition);
@@ -1073,6 +1454,13 @@ impl Hub {
             removed: Vec::new(),
             full: true,
         });
+        if let Some((_, version)) = &state.update
+            && conn.has(caps::UPDATE)
+        {
+            conn.send(ServerMessage::UpdateReady {
+                version: Some(version.clone()),
+            });
+        }
         for text in warnings {
             conn.send(ServerMessage::Ui {
                 ui_id: h7_lua::next_ui_id(),
@@ -1083,6 +1471,9 @@ impl Hub {
                 },
             });
         }
+        // The disk notice waits for the window's first thread (see
+        // [`Hub::attach`]): the thread's transcript replaces what it shows.
+        self.send_health(conn);
         drop(state);
         self.plugins.client_event("client_joined", conn, None);
     }
@@ -1141,6 +1532,15 @@ impl Hub {
         }
     }
 
+    /// `h7 update` on connection `conn_id` has `version` ready and waits
+    /// for every thread to be idle: every window that reads `update_ready`
+    /// hears it, now and when it says hello, until that connection closes.
+    pub fn update_ready(&self, conn_id: u64, version: String) {
+        let mut state = self.state();
+        update_ready(&state, Some(&version));
+        state.update = Some((conn_id, version));
+    }
+
     /// The server is stopping: a request now would meet threads being
     /// closed and look as if its thread was gone, so its connection ends
     /// instead (the window waits for a server, as after `h7 stop`).
@@ -1155,7 +1555,14 @@ impl Hub {
             // It never said hello.
             return;
         };
+        // The update that waited went away (stopped, or it was cancelled).
+        if state.update.as_ref().is_some_and(|(by, _)| *by == conn_id) {
+            state.update = None;
+            update_ready(&state, None);
+        }
         state.loaded.remove(&conn_id);
+        state.unheard.remove(&conn_id);
+        state.disk_heard.remove(&conn_id);
         let session = state.attached.remove(&conn_id);
         let left = session
             .as_deref()
@@ -1268,6 +1675,8 @@ impl Hub {
                 // The chat forked may have a new id by now.
                 let parent = self.current_chat(parent);
                 let parent = &parent;
+                // A full disk keeps these in memory (see
+                // [`Core::keep_unwritten_chats`]).
                 if let Err(e) = self.core.copy_inheritable(parent, new) {
                     log::write(format!("session {session_id}: fork of {parent}: {e}"));
                 }
@@ -1372,14 +1781,28 @@ impl Hub {
     /// subagent's own events are sent but not logged (`session.agent`
     /// returns them); an `agent` or `todos` event replaces the one before it.
     pub fn publish(&self, session_id: &str, events: Vec<Event>) {
-        // Every event the log keeps fits a line, cut outside the lock.
-        let events: Vec<Event> = events.into_iter().map(events::fit).collect();
+        // Every event the log keeps fits a line, cut outside the lock. An
+        // ask cut to send keeps its whole input for the tool call it revises.
+        let events: Vec<(Event, Option<Event>)> = (events.into_iter())
+            .map(|event| match event {
+                Event::ApprovalNeeded {
+                    tool_use_id: Some(_),
+                    agent_id: None,
+                    ..
+                } => {
+                    let fitted = events::fit(event.clone());
+                    let cut = matches!(fitted, Event::ApprovalNeeded { cut: true, .. });
+                    (fitted, cut.then_some(event))
+                }
+                event => (events::fit(event), None),
+            })
+            .collect();
         let mut state = self.state();
         let Some(live) = state.sessions.get_mut(session_id) else {
             return;
         };
         live.active = Instant::now();
-        for event in &events {
+        for (event, _) in &events {
             match event {
                 Event::ToolCall { id, name, input } => {
                     let cwd = &live.snapshot.status.cwd;
@@ -1406,7 +1829,7 @@ impl Hub {
                 } => {
                     let cwd = &live.snapshot.status.cwd;
                     let what = h7_core::one_line(&h7_core::agents::action(tool, input, cwd));
-                    live.asks.push((request_id.clone(), what));
+                    put_ask(&mut live.asks, request_id, what);
                 }
                 Event::Question {
                     request_id,
@@ -1415,7 +1838,7 @@ impl Hub {
                 } => {
                     let first = questions.first().map(|q| q.question.as_str());
                     let what = h7_core::one_line(first.unwrap_or("a question"));
-                    live.asks.push((request_id.clone(), what));
+                    put_ask(&mut live.asks, request_id, what);
                 }
                 Event::ApprovalResolved { request_id }
                 | Event::ApprovalCancelled { request_id } => {
@@ -1427,7 +1850,7 @@ impl Hub {
         }
         if let Some(background) = &mut live.background {
             let cwd = live.snapshot.status.cwd.clone();
-            for event in &events {
+            for (event, _) in &events {
                 match event {
                     Event::ToolCall { name, input, .. } => {
                         background.action = Some(h7_core::agents::action(name, input, &cwd));
@@ -1439,7 +1862,7 @@ impl Hub {
                 }
             }
         }
-        for event in events {
+        for (event, uncut) in events {
             live.seq += 1;
             let log = live.log.events_mut();
             if live.deltas && finishes_block(&event) {
@@ -1459,17 +1882,20 @@ impl Hub {
                     log.retain(|e| !asks(e, request_id));
                     live.cut.remove(request_id);
                 }
+                // An ask sent again with its id replaces the one before:
+                // it is cut, or not, as it is now.
                 Event::ApprovalNeeded {
-                    request_id,
-                    cut: true,
-                    ..
+                    request_id, cut, ..
                 }
                 | Event::Question {
-                    request_id,
-                    cut: true,
-                    ..
+                    request_id, cut, ..
                 } => {
-                    live.cut.insert(request_id.clone());
+                    if *cut {
+                        live.cut.insert(request_id.clone());
+                    } else {
+                        live.cut.remove(request_id);
+                    }
+                    revise_tool_call(log, uncut.as_ref().unwrap_or(&event));
                     log.push(Arc::new(event.clone()));
                 }
                 Event::Agent { agent } => {
@@ -1482,17 +1908,48 @@ impl Hub {
                 }
                 _ => log.push(Arc::new(event.clone())),
             }
+            // Followed with no client on it too: one may attach mid-line.
+            let whole = live.whole.event(&event);
             if live.clients.is_empty() {
                 continue;
             }
-            // Encoded once, under the lock, for every client on it.
+            // Encoded once, under the lock, for every client on it; tool
+            // output once more, as whole lines, for a client without
+            // `output.delta`, numbered as it has events (see
+            // [`events::WholeLines::seq`]).
+            let whole_seq = live.whole.seq(live.seq);
+            let shared = whole == events::Whole::Same && whole_seq == live.seq;
+            let legacy = live.clients.values().any(|c| !c.has(caps::OUTPUT_DELTA));
+            let other = match whole {
+                _ if !legacy => None,
+                events::Whole::As(event) => Some(*event),
+                events::Whole::Same if !shared => Some(event.clone()),
+                _ => None,
+            };
             let line = conn::line(&ServerMessage::Event {
                 session_id: session_id.into(),
                 seq: live.seq,
                 event,
             });
+            let whole = match shared {
+                true => Some(Arc::clone(&line)),
+                false => other.map(|event| {
+                    conn::line(&ServerMessage::Event {
+                        session_id: session_id.into(),
+                        seq: whole_seq,
+                        event,
+                    })
+                }),
+            };
             for conn in live.clients.values() {
-                conn.send_line(Arc::clone(&line));
+                let line = if conn.has(caps::OUTPUT_DELTA) {
+                    Some(&line)
+                } else {
+                    whole.as_ref()
+                };
+                if let Some(line) = line {
+                    conn.send_line(Arc::clone(line));
+                }
             }
         }
     }
@@ -1510,6 +1967,17 @@ impl Hub {
     /// Every session's id.
     pub fn all_session_ids(&self) -> Vec<String> {
         self.state().sessions.keys().cloned().collect()
+    }
+
+    /// The folders (as `h7_core::folder_key` writes them) with a session.
+    pub fn session_folders(&self) -> HashSet<PathBuf> {
+        let cwds: Vec<PathBuf> = (self.state().sessions.values())
+            .map(|live| live.snapshot.status.cwd.clone())
+            .collect();
+        // Worked out outside the lock: it reads the file system.
+        (cwds.iter())
+            .map(|cwd| PathBuf::from(h7_core::folder_key(cwd)))
+            .collect()
     }
 
     /// The sessions in `folder` (as `h7_core::folder_key` writes it).
@@ -1676,24 +2144,63 @@ impl Hub {
 
     /// Ends every session (their `claude` processes stop). They stay kept:
     /// the next server holds them again.
-    pub fn shutdown(&self) {
+    /// False if the threads, or a change to chats.json, could not be
+    /// kept.
+    pub fn shutdown(&self) -> bool {
+        // A change a session has made but its events have not passed on
+        // yet (a chat moved to a new id) is read now, while the session
+        // is still listed: once taken out below, its queued events
+        // change nothing.
+        self.settle();
         // The list as it is now: a change the news thread has not kept
         // yet, or a write that failed (a file held open by another
         // program), is kept now.
-        self.save();
+        let mut kept = true;
+        if !self.save() {
+            log::write("the threads could not be kept at shutdown");
+            kept = false;
+        }
         self.memory().serving = false;
         let sessions = std::mem::take(&mut self.state().sessions);
         // Side by side: each may take a moment to exit.
         let closing: Vec<_> = (sessions.into_values())
-            .map(|live| thread::spawn(move || live.session.close()))
+            .map(|mut live| {
+                thread::spawn(move || {
+                    live.session.close();
+                    live.forward.take()
+                })
+            })
             .collect();
-        for closed in closing {
-            let _ = closed.join();
+        let forwards: Vec<_> = (closing.into_iter())
+            .filter_map(|closed| closed.join().ok().flatten())
+            .collect();
+        // An event already being passed on may yet change chats.json (a
+        // chat moved): it ends before the last write below.
+        if !forwards_end(forwards, FORWARDS_WAIT) {
+            log::write("a session's last events were still passed on at shutdown");
+            kept = false;
         }
         // Finish queued plugin jobs before the server drains their stores.
-        self.plugins.stop();
+        // One still at work (a write held up) may be lost.
+        if !self.plugins.stop() {
+            kept = false;
+        }
+        // After them: a plugin's last rename or meta waits in memory if
+        // the disk is full.
+        if !self.write_chats(true) {
+            log::write("a change to chats.json could not be kept at shutdown");
+            kept = false;
+        }
+        if !self.write_config() {
+            log::write("a settings change could not be kept at shutdown");
+            kept = false;
+        }
+        // A change dropped by that last try (its file changed on disk) is
+        // logged, as while serving.
+        self.tell_dropped();
         // What shows on Discord goes with H7.
         self.presence.stop(Duration::from_secs(2));
+        kept
     }
 
     /// Puts the sessions idle for `timeout` to sleep: their `claude`
@@ -1769,7 +2276,7 @@ impl Hub {
         if now.is_empty() {
             return;
         }
-        let opening = self.opening.lock().unwrap_or_else(|p| p.into_inner());
+        let opening = self.opening.lock();
         let mut state = self.state();
         let mut ended: Vec<(String, Live)> = Vec::new();
         for (id, snapshot) in now {
@@ -1846,8 +2353,10 @@ impl Hub {
                     }
                     continue;
                 }
+                // An approval whole: publish cuts it, and keeps its whole
+                // input for the tool call it revises.
                 Update::Event(event) => [
-                    events::convert(&event),
+                    events::convert_keep_ask(&event),
                     blocks.follow(&event),
                     events::after(&event),
                     status.follow(&event),
@@ -1861,6 +2370,8 @@ impl Hub {
                 Update::Agent(Change::Todos(todos)) => vec![Event::Todos {
                     todos: events::todos(&todos),
                 }],
+                // The session sends it on as `ApprovalCancelled`.
+                Update::Agent(Change::Withdrawn(_)) => continue,
                 // A subagent's own event: its clients get it, and scripts
                 // that listen for `agent_event` (not `*`).
                 Update::Agent(Change::Event {
@@ -1952,6 +2463,11 @@ impl Hub {
                 .collect();
             if let Some(session) = session {
                 for event in out {
+                    // Scripts get an approval cut as clients do.
+                    let event = match event {
+                        Event::ApprovalNeeded { .. } => events::fit(event),
+                        event => event,
+                    };
                     let more = facts.follow(session_id, &event);
                     self.plugins
                         .event_with(session_id, session.clone(), event, more);
@@ -1963,8 +2479,21 @@ impl Hub {
         }
     }
 
-    fn state(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(|p| p.into_inner())
+    #[track_caller]
+    fn state(&self) -> Timed<'_, State> {
+        self.state.lock()
+    }
+}
+
+/// A warning notice saying `text`, for a window.
+fn warning(text: &str) -> ServerMessage {
+    ServerMessage::Ui {
+        ui_id: h7_lua::next_ui_id(),
+        session_id: None,
+        piece: UiPiece::Notice {
+            text: text.to_string(),
+            level: h7_protocol::Level::Warn,
+        },
     }
 }
 
@@ -1985,17 +2514,70 @@ fn idle_timeout_from(ms: Option<String>) -> Duration {
 /// threads for the next server, at most once each [`COALESCE`], until the
 /// hub is gone: the one place threads.json is written while serving.
 fn tell(hub: Weak<Hub>, woken: Receiver<()>) {
+    let mut retry = false;
     // The hub holds the sender: once it is gone, this ends.
-    while woken.recv().is_ok() {
+    while woken_or_retry(&woken, retry) {
         thread::sleep(COALESCE);
         let Some(hub) = hub.upgrade() else {
             return;
         };
         // Kept first: what a window has heard of survives a crash.
-        hub.save();
+        retry = !hub.save();
+        retry |= !hub.write_chats(false);
+        retry |= !hub.write_config();
+        // A start that found the disk full: a later unclean exit still
+        // shows.
+        crate::crash::retry_running();
+        hub.tell_dropped();
+        // A one-shot write (a crash record, trusted.json) is not tried
+        // again: once given up on, it no longer keeps the disk full, even
+        // if no write follows. Looked at again soon while it does.
+        h7_core::atomic::expire();
+        retry |= h7_core::atomic::disk_full();
         hub.tell();
+        hub.tell_disk();
     }
 }
+
+/// Waits for news, or, after a failed write, at most [`RETRY`]: false
+/// once the hub is gone.
+fn woken_or_retry(woken: &Receiver<()>, retry: bool) -> bool {
+    if !retry {
+        return woken.recv().is_ok();
+    }
+    !matches!(
+        woken.recv_timeout(RETRY),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+    )
+}
+
+/// How long the server's stop waits for the sessions' events to be
+/// passed on.
+const FORWARDS_WAIT: Duration = Duration::from_secs(2);
+
+/// Waits for `forwards` to end, `wait` at most in all: false if one is
+/// still at work then.
+fn forwards_end(forwards: Vec<thread::JoinHandle<()>>, wait: Duration) -> bool {
+    let deadline = Instant::now() + wait;
+    let mut ended = true;
+    for forward in forwards {
+        while !forward.is_finished() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        match forward.is_finished() {
+            true => _ = forward.join(),
+            false => ended = false,
+        }
+    }
+    ended
+}
+
+/// How often threads that could not be kept are tried again.
+const RETRY: Duration = if cfg!(test) {
+    Duration::from_millis(50)
+} else {
+    Duration::from_secs(5)
+};
 
 /// True for a thread nobody used: no chat yet, no message, idle (no
 /// turn, no question), and not started in the background. A new model,
@@ -2090,14 +2672,30 @@ fn kept_of(id: &str, live: &Live, snapshot: &Snapshot) -> Option<Kept> {
 /// Drops idle sessions now and then, until the hub is gone.
 fn sweep(hub: Weak<Hub>, timeout: Duration) {
     let every = (timeout / 4).clamp(Duration::from_millis(10), Duration::from_secs(60));
+    let mut slept = Duration::ZERO;
+    // Memory first, at once: low from the start, it says so then.
+    let mut memory_at: Option<Instant> = None;
     loop {
-        thread::sleep(every);
-        match hub.upgrade() {
-            Some(hub) => hub.sleep_idle(timeout),
-            None => return,
+        let Some(hub) = hub.upgrade() else {
+            return;
+        };
+        if slept >= every {
+            hub.sleep_idle(timeout);
+            slept = Duration::ZERO;
         }
+        if memory_at.is_none_or(|at| at.elapsed() >= MEMORY_EVERY) {
+            hub.check_memory();
+            memory_at = Some(Instant::now());
+        }
+        drop(hub);
+        let nap = every.min(MEMORY_EVERY);
+        thread::sleep(nap);
+        slept += nap;
     }
 }
+
+/// How often the sweeper looks at how much memory is free.
+const MEMORY_EVERY: Duration = Duration::from_secs(30);
 
 /// The session's record now, from what the hub knows (it reads nothing):
 /// its `rev` raised and sent to its clients (all but `except`) as
@@ -2150,21 +2748,21 @@ fn update(session_id: &str, live: &mut Live, except: Option<u64>) -> SessionInfo
     live.news.wake();
     // It takes no seq of its own: the transcript's events stay numbered
     // one after another, and `rev` orders records.
-    let to: Vec<&Conn> = (live.clients.iter())
-        .filter(|(id, _)| Some(**id) != except)
-        .map(|(_, conn)| conn)
-        .collect();
-    if !to.is_empty() {
-        let line = conn::line(&ServerMessage::Event {
-            session_id: session_id.into(),
-            seq: live.seq,
-            event: Event::SessionUpdated {
-                session: live.sent.clone(),
-            },
+    // Numbered as each client has events (see [`seq_for`]).
+    let mut lines: [Option<Arc<str>>; 2] = [None, None];
+    let to = (live.clients.iter()).filter(|(id, _)| Some(**id) != except);
+    for (_, conn) in to {
+        let seq = seq_for(live, conn);
+        let line = lines[usize::from(seq != live.seq)].get_or_insert_with(|| {
+            conn::line(&ServerMessage::Event {
+                session_id: session_id.into(),
+                seq,
+                event: Event::SessionUpdated {
+                    session: live.sent.clone(),
+                },
+            })
         });
-        for conn in to {
-            conn.send_line(Arc::clone(&line));
-        }
+        conn.send_line(Arc::clone(line));
     }
     live.sent.clone()
 }
@@ -2280,6 +2878,83 @@ fn streams(event: &Event) -> bool {
     )
 }
 
+/// The `seq` of the session's newest event as `conn` has it: a client
+/// without `output.delta` is not sent every event (see
+/// [`events::WholeLines::seq`]).
+fn seq_for(live: &Live, conn: &Conn) -> u64 {
+    match conn.has(caps::OUTPUT_DELTA) {
+        true => live.seq,
+        false => live.whole.seq(live.seq),
+    }
+}
+
+/// Adds an ask to the session's list. Sent again with its id, it replaces
+/// the one before where that one was: the first still describes the card
+/// a window shows on top.
+fn put_ask(asks: &mut Vec<(String, String)>, request_id: &str, what: String) {
+    match asks.iter_mut().find(|(id, _)| id == request_id) {
+        Some(ask) => ask.1 = what,
+        None => asks.push((request_id.to_owned(), what)),
+    }
+}
+
+/// Codex revises a patch before it asks, with no event of its own: the
+/// logged tool call takes what was asked, as a window shows it live, so a
+/// window that attaches later, after the ask is gone, shows the same. Only
+/// the call's own keys, and not once the tool has its result. `ask` is the
+/// whole ask: one cut to send is not what the tool was given, so the
+/// caller passes the ask before it was cut, and the call is cut as any is.
+fn revise_tool_call(log: &mut [Arc<Event>], ask: &Event) {
+    let Event::ApprovalNeeded {
+        tool,
+        input: serde_json::Value::Object(asked),
+        agent_id: None,
+        tool_use_id: Some(use_id),
+        cut: false,
+        ..
+    } = ask
+    else {
+        return;
+    };
+    // The latest call with that id: a result of an earlier call that used it does not count.
+    let Some(at) = log
+        .iter()
+        .rposition(|e| matches!(&**e, Event::ToolCall { id, .. } if id == use_id))
+    else {
+        return;
+    };
+    if log[at + 1..]
+        .iter()
+        .any(|e| matches!(&**e, Event::ToolResult { id, .. } if id == use_id))
+    {
+        return;
+    }
+    let call = &mut log[at];
+    let Event::ToolCall {
+        id,
+        name,
+        input: serde_json::Value::Object(first),
+    } = &**call
+    else {
+        return;
+    };
+    if name != tool {
+        return;
+    }
+    let input = (first.iter())
+        .map(|(k, v)| (k.clone(), asked.get(k).unwrap_or(v).clone()))
+        .collect();
+    let revised = events::fit(Event::ToolCall {
+        id: id.clone(),
+        name: name.clone(),
+        input: serde_json::Value::Object(input),
+    });
+    // One too large to show even cut stays as it was, not a notice.
+    if matches!(revised, Event::ToolCall { .. }) {
+        *call = Arc::new(revised);
+    }
+}
+
 fn is_delta(event: &Event) -> bool {
     matches!(event, Event::TextDelta { .. } | Event::ThinkingDelta { .. })
 }
@@ -2334,6 +3009,21 @@ mod tests {
     }
 
     #[test]
+    fn whether_claude_forks_at_a_message_is_kept_per_program() {
+        let forks_at = ForksAt::default();
+        let (a, b) = (Path::new("/a/claude"), Path::new("/b/claude"));
+        assert_eq!(forks_at.get(a), Probe::Ask);
+        assert_eq!(forks_at.get(a), Probe::Asking);
+        forks_at.set(a, true);
+        assert_eq!(forks_at.get(a), Probe::Known(true));
+        // Another program set since is asked on its own.
+        assert_eq!(forks_at.get(b), Probe::Ask);
+        forks_at.set(b, false);
+        assert_eq!(forks_at.get(b), Probe::Known(false));
+        assert_eq!(forks_at.get(a), Probe::Known(true));
+    }
+
+    #[test]
     fn a_reply_cut_short_stays_in_the_log_as_text() {
         let delta = |t: &str| Arc::new(Event::TextDelta { text: t.into() });
         let ended = Event::Ended {
@@ -2368,6 +3058,116 @@ mod tests {
             },
         );
         assert_eq!(texts(&log), [(*notice).clone()]);
+    }
+
+    #[test]
+    fn the_logged_tool_call_takes_the_patch_codex_asked_about() {
+        let call = |diff: &str| Event::ToolCall {
+            id: "p".into(),
+            name: "Patch".into(),
+            input: serde_json::json!({"changes": [{"path": "notes", "diff": diff}]}),
+        };
+        let ask = |input: serde_json::Value, cut: bool| Event::ApprovalNeeded {
+            request_id: "codex-n2".into(),
+            tool: "Patch".into(),
+            input,
+            always: None,
+            always_scopes: None,
+            agent_id: None,
+            tool_use_id: Some("p".into()),
+            cut,
+        };
+        let mut log = vec![Arc::new(call("first\n"))];
+        let revised = serde_json::json!({"changes": [{"path": "notes", "diff": "revised\n"}], "reason": "Add notes"});
+        revise_tool_call(&mut log, &ask(revised, false));
+        assert_eq!(texts(&log), [call("revised\n")]);
+        // A cut input is not what the tool was given.
+        revise_tool_call(
+            &mut log,
+            &ask(serde_json::json!({"changes": "[cut]"}), true),
+        );
+        assert_eq!(texts(&log), [call("revised\n")]);
+        // An id used before, by a call that has its result: the latest call is still revised.
+        let result = Event::ToolResult {
+            id: "p".into(),
+            output: "done".into(),
+            is_error: false,
+        };
+        let mut log = vec![
+            Arc::new(call("old\n")),
+            Arc::new(result.clone()),
+            Arc::new(call("first\n")),
+        ];
+        let revised = serde_json::json!({"changes": [{"path": "notes", "diff": "revised\n"}]});
+        revise_tool_call(&mut log, &ask(revised, false));
+        assert_eq!(texts(&log), [call("old\n"), result, call("revised\n")]);
+        // The whole ask of one cut to send: the call takes it, cut as any call is.
+        let mut log = vec![Arc::new(call("first\n"))];
+        let big = format!("revised\n{}", "x".repeat(2 * events::MAX_EVENT));
+        revise_tool_call(
+            &mut log,
+            &ask(
+                serde_json::json!({"changes": [{"path": "notes", "diff": big}]}),
+                false,
+            ),
+        );
+        let Event::ToolCall { input, .. } = &*log[0] else {
+            panic!("not a tool call: {:?}", log[0]);
+        };
+        let diff = input["changes"][0]["diff"].as_str().unwrap();
+        assert!(
+            diff.starts_with("revised\n") && diff.ends_with("more bytes cut]"),
+            "{}",
+            &diff[..20]
+        );
+        assert!(events::size(&*log[0]) <= events::MAX_EVENT);
+    }
+
+    #[test]
+    fn an_ask_sent_again_keeps_its_place() {
+        let mut asks = Vec::new();
+        put_ask(&mut asks, "a", "run ls".into());
+        put_ask(&mut asks, "b", "run pwd".into());
+        put_ask(&mut asks, "a", "run ls -la".into());
+        assert_eq!(
+            asks,
+            [
+                ("a".to_owned(), "run ls -la".to_owned()),
+                ("b".to_owned(), "run pwd".to_owned())
+            ]
+        );
+    }
+
+    #[test]
+    fn the_stop_waits_for_forwards_a_bounded_time() {
+        let quick = || thread::spawn(|| thread::sleep(Duration::from_millis(50)));
+        assert!(forwards_end(
+            vec![quick(), quick()],
+            Duration::from_secs(10)
+        ));
+        let (done, stuck) = sync_channel::<()>(0);
+        let slow = thread::spawn(move || _ = stuck.recv());
+        let started = Instant::now();
+        assert!(!forwards_end(
+            vec![quick(), slow],
+            Duration::from_millis(200)
+        ));
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the wait is bounded"
+        );
+        drop(done);
+    }
+
+    #[test]
+    fn after_a_failed_write_the_news_thread_wakes_to_try_again() {
+        let (wake, woken) = sync_channel(1);
+        assert!(woken_or_retry(&woken, true), "a retry is due");
+        wake.send(()).unwrap();
+        assert!(woken_or_retry(&woken, false));
+        drop(wake);
+        assert!(!woken_or_retry(&woken, true), "the hub is gone");
+        assert!(!woken_or_retry(&woken, false));
     }
 
     #[test]

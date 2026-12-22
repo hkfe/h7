@@ -30,7 +30,12 @@ fn load(answer: Result<String, String>) -> (Scripts, Forked) {
 }
 
 fn session(temp: &Path) -> Session {
-    let core = Core::new(temp.join("h7"), temp.join("claude")).unwrap();
+    let core = Core::new(
+        temp.join("h7"),
+        temp.join("claude"),
+        std::sync::Arc::new(h7_claude::ClaudeOnly),
+    )
+    .unwrap();
     let dir = temp.join("chat");
     fs::create_dir_all(&dir).unwrap();
     core.open(Open::New(dir)).unwrap()

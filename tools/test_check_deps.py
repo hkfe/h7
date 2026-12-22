@@ -171,6 +171,80 @@ class RustTest(Base):
         crates["server/h7-backend"] = crate("h7-backend", 'h7-protocol = { path = "../../protocol/rust" }\n')
         self.assertRule(self.tree(crates=crates).rust(), "R9")
 
+    def test_r10_h7_core_builds_no_driver(self):
+        crates = dict(BASE)
+        crates["server/h7-backend"] = crate("h7-backend")
+        crates["server/h7-claude"] = crate("h7-claude", 'h7-backend = { path = "../h7-backend" }\n')
+        # Its tests may run a real driver; the crate itself may not.
+        crates["server/h7-core"] = crate(
+            "h7-core",
+            'h7-backend = { path = "../h7-backend" }\n',
+            '\n[dev-dependencies]\nh7-claude = { path = "../h7-claude" }\n',
+        )
+        self.assertEqual(self.tree(crates=crates).rust(), [])
+        crates["server/h7-core"] = crate("h7-core", 'h7-claude = { path = "../h7-claude" }\n')
+        self.assertRule(self.tree(crates=crates).rust(), "R10")
+        crates["server/h7-codex"] = crate("h7-codex")
+        crates["server/h7-core"] = crate(
+            "h7-core", "", "\n[target.'cfg(windows)'.dependencies]\nh7-codex = { path = \"../h7-codex\" }\n"
+        )
+        self.assertRule(self.tree(crates=crates).rust(), "R10")
+
+    def test_r10_reaches_through_internal_crates(self):
+        crates = dict(BASE)
+        crates["server/h7-claude"] = crate("h7-claude")
+        crates["server/h7-history"] = crate("h7-history", 'h7-claude = { path = "../h7-claude" }\n')
+        crates["server/h7-core"] = crate("h7-core", 'h7-history = { path = "../h7-history" }\n')
+        problems = self.tree(crates=crates).rust()
+        self.assertRule(problems, "R10")
+        self.assertIn("through server/h7-history", problems[0])
+        # A dev-dependency on the way does not count.
+        crates["server/h7-history"] = crate(
+            "h7-history", "", '\n[dev-dependencies]\nh7-claude = { path = "../h7-claude" }\n'
+        )
+        self.assertEqual(self.tree(crates=crates).rust(), [])
+
+    def test_r10_reaches_through_a_target_build_dependency(self):
+        crates = dict(BASE)
+        crates["server/h7-claude"] = crate("h7-claude")
+        crates["server/h7-history"] = crate(
+            "h7-history", "", "\n[target.'cfg(windows)'.build-dependencies]\nh7-claude = { path = \"../h7-claude\" }\n"
+        )
+        crates["server/h7-core"] = crate("h7-core", 'h7-history = { path = "../h7-history" }\n')
+        problems = self.tree(crates=crates).rust()
+        self.assertRule(problems, "R10")
+        self.assertIn("through server/h7-history", problems[0])
+
+    def test_r10_matches_package_names_not_folders(self):
+        # A driver moved to another folder is still a driver.
+        crates = dict(BASE)
+        crates["server/drivers/claude"] = crate("h7-claude")
+        crates["server/h7-core"] = crate("h7-core", 'h7-claude = { path = "../drivers/claude" }\n')
+        self.assertRule(self.tree(crates=crates).rust(), "R10")
+        crates["server/h7-history"] = crate("h7-history", 'h7-claude = { path = "../drivers/claude" }\n')
+        crates["server/h7-core"] = crate("h7-core", 'h7-history = { path = "../h7-history" }\n')
+        problems = self.tree(crates=crates).rust()
+        self.assertRule(problems, "R10")
+        self.assertIn("through server/h7-history", problems[0])
+        # So is h7-core in another folder.
+        crates = dict(BASE)
+        del crates["server/h7-core"]
+        crates["server/core"] = crate("h7-core", 'h7-claude = { path = "../h7-claude" }\n')
+        crates["server/h7-claude"] = crate("h7-claude")
+        crates["server/h7-server"] = crate("h7-server", 'h7-core = { path = "../core" }\n')
+        self.assertRule(self.tree(crates=crates).rust(), "R10")
+
+    def test_r11_a_presence_provider_is_wired_only_in_h7_server(self):
+        crates = dict(BASE)
+        crates["server/h7-discord"] = crate("h7-discord")
+        crates["server/h7-server"] = crate(
+            "h7-server", 'h7-core = { path = "../h7-core" }\nh7-discord = { path = "../h7-discord" }\n'
+        )
+        crates["server/h7-lua"] = crate("h7-lua", 'h7-core = { path = "../h7-core" }\n')
+        self.assertEqual(self.tree(crates=crates).rust(), [])
+        crates["server/h7-lua"] = crate("h7-lua", 'h7-discord = { path = "../h7-discord", optional = true }\n')
+        self.assertRule(self.tree(crates=crates).rust(), "R11")
+
     def test_r7_h7_names_are_path_dependencies(self):
         crates = dict(BASE)
         crates["server/h7-core"] = crate("h7-core", 'h7-protocol = "0.2"\n')

@@ -98,10 +98,10 @@ Version ranges follow Cargo's rules: `^0.3` allows `0.3.x`, `^1.2` allows
 ### Permissions
 
 `model`, `presence`, `agents`, `bypass`, `sessions`, `manage` and the hook
-permissions `guard`, `context`, `prompt`, `alter` and `steer` each take
-the reason as text, or `true` for none (the prompt then says "no reason
-given"). `run` lists `programs` and `network` lists `hosts`, each with an
-optional `why`. A plugin with a hook permission loads eagerly.
+permission `guard` each take the reason as text, or `true` for none (the
+prompt then says "no reason given"). `run` lists `programs` and `network`
+lists `hosts`, each with an optional `why`. A plugin with `guard` loads
+eagerly.
 
 A schema-2 plugin's permissions are its `[permissions]`. Its `--!
 permissions:` and `--! run:` lines no longer count: when they disagree with
@@ -237,6 +237,15 @@ read, and a wrong value is a warning, not an error. The permissions are
 the `--! permissions:` and `--! run:` header lines of every `.luau` file
 in the folder. A folder without `plugin.toml` is read the same way, named
 after the folder.
+
+The names on a header line are separated by commas and ASCII whitespace
+(spaces, tabs). A name H7 does not take is left out, with a warning from
+`h7 plugin check` and a notice when the plugin loads: a permission the
+service registry does not back (`index`, or `network`, which needs a
+schema-2 `plugin.toml` with its hosts), and a `--! run:` name that is not
+a bare program name (it must start with a letter, digit or `_`, so
+`-helper` or `.tool` is left out). Earlier versions ran a program whose
+name starts with `-`; see the [contract](contract.md#program-names).
 
 ## Together
 

@@ -60,10 +60,20 @@ RUST_INPUTS = [
 
 GROUPS = {
     # Plugins are tested from Rust (h7-lua, h7-server's registry test), the
-    # server reads tools/h7pkg (pkg.rs), and h7-protocol checks the TUI's
-    # generated protocol.ts.
+    # server reads tools/h7pkg (pkg.rs) and embeds tools/plugin-toolchain*
+    # (toolchain.rs) and its tests read .gitattributes, and h7-protocol
+    # checks the TUI's generated protocol.ts.
     # apis/: h7-api's method-set test reads it (design spec 12.4).
-    "rust": RUST_INPUTS + ["plugin-registry/*", "tools/h7pkg/*", "clients/tui/src/protocol.ts", "qa/fixtures/*", "apis/*"],
+    "rust": RUST_INPUTS
+    + [
+        "plugin-registry/*",
+        "tools/h7pkg/*",
+        "tools/plugin-toolchain*",
+        ".gitattributes",
+        "clients/tui/src/protocol.ts",
+        "qa/fixtures/*",
+        "apis/*",
+    ],
     # The TUI, and the protocol it is generated from (ts-rs).
     # The snapshot corpus: the TUI's `.snap` writer must read and write it.
     # apis/ui: the generated components.ts (design spec 12.4).
@@ -87,6 +97,8 @@ GROUPS = {
         "server/h7-claude/tests/fixtures/shape.json",
         ".github/scripts/*",
         "scripts/registry.py",
+        # registry.py reads the schema-1 permissions from it.
+        "server/h7-manifest/src/services.rs",
         ".github/workflows/dispatch-bot.yml",
         ".github/dispatch-app.json",
         # Shared fixtures (tools/test_contract_fixtures.py checks them).
@@ -133,7 +145,17 @@ GROUPS = {
         "server/h7-server/src/net/tests.rs",
         "server/h7-server/src/notify.rs",
         "server/h7-manifest/src/parse.rs",
+        # The co-author check's tests read these (tools/test_coauthor_check.py).
+        "AGENTS.md",
+        "CLAUDE.md",
         "CONTRIBUTING.md",
+        ".github/pull_request_template.md",
+        ".github/workflows/pr-hygiene.yml",
+        # The parity ledger and its gate (tools/test_parity.py, which runs
+        # parity.yml's step). The `parity` check (parity.yml) runs on every
+        # change, so it is not planned.
+        "qa/parity/*",
+        ".github/workflows/parity.yml",
     ],
     # h7-qa's scenarios against the real server: any server code, h7-qa,
     # fake-claude, the scenarios, and the default plugins the server seeds.
@@ -144,8 +166,6 @@ GROUPS = {
         "plugin-registry/*", "scripts/registry.py", "tools/h7pkg/*",
         "server/h7-manifest/*", "server/h7-lua/src/api_version.rs", "apis/*",
     ],
-    # The plugin API v2 type bundle (apis/), checked by luau-lsp.
-    "luau": ["plugin-registry/*", "apis/*", ".github/scripts/apis_bundle.py"],
     # apigen's gates (design spec 12.4): `gen.py --check` (every output is
     # up to date) and `gen.py semver --base <the PR's base>` (each service's
     # version and CHANGELOG match its change). apis/ feeds the rust, tui,
@@ -160,6 +180,15 @@ GROUPS = {
         "protocol/rust/src/view/components.json",
         "clients/tui/src/view/components.ts",
         "docs/plugins/api/*",
+    ],
+    # The registry test and the plugin specs run the plugins on the server
+    # and its Luau runtime (h7-lua, h7-server's plugin-test): the server's
+    # crates and how they build, not the dev tools and scenarios. The plugin
+    # API v2 type bundle (apis/) is checked by luau-lsp here too.
+    "luau": [
+        "plugin-registry/*", "server/*", "protocol/*", "crates/*",
+        "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rust-toolchain", ".cargo/*",
+        "apis/*", ".github/scripts/apis_bundle.py",
     ],
     "actionlint": [".github/workflows/*", ".github/actions/*"],
     # Release archives (build.yml): what changes how they are built.
@@ -202,7 +231,6 @@ NO_JOB = [
     "HomebrewFormula/*",
     "LICENSE",
     ".gitignore",
-    ".gitattributes",
     "scripts/check-site-links.sh",
     "scripts/site-build.sh",
     "scripts/pr-label.sh",
