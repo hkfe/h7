@@ -140,14 +140,16 @@ local function clean(text: string?): string?
   return table.concat(words, " ")
 end
 
--- The chat's H7 name, if it has one.
-local function name_of(chat: string): string?
-  for _, info in h7.sessions() do
-    if info.chat_id == chat then
-      return info.name
-    end
+-- The thread's H7 name, if it has one. The thread knows it while a change
+-- of agent moves it to another chat. Once the thread is closed only the chat
+-- does: not to find it there would put the plugin's title over the user's.
+local function name_of(session, chat: string): string?
+  local info = session:info()
+  if info and info.name then
+    return info.name
   end
-  return nil
+  local kept = h7.chat(chat)
+  return if kept then kept.name else nil
 end
 
 h7.on("user", function(event, ctx)
@@ -172,7 +174,7 @@ h7.on("turn_ended", function(_, ctx)
   if not chat or state.asking or state.off or state.turns == 0 then
     return
   end
-  local name = name_of(chat)
+  local name = name_of(session, chat)
   if name ~= state.named then
     -- Named by the user, now or before this plugin saw the chat.
     state.off = true
@@ -208,7 +210,7 @@ h7.on("turn_ended", function(_, ctx)
     -- The thread may be on another chat by now: its agent was changed.
     local chat = session:status().session_id or chat
     -- The user may have renamed it while the model thought.
-    if name_of(chat) ~= state.named then
+    if name_of(session, chat) ~= state.named then
       state.off = true
       return
     end

@@ -1963,6 +1963,74 @@ fn autotitle_asks_again_after_a_call_that_failed_to_start() {
     assert_eq!(model.calls().len(), 1);
 }
 
+/// The default plugins over `session`, whose record is in `list` (a closed
+/// thread's is not).
+fn listed(
+    world: &World,
+    model: &Arc<FakeModel>,
+    list: &Arc<std::sync::Mutex<Vec<SessionInfo>>>,
+) -> Scripts {
+    let (all, ids) = (Arc::clone(list), Arc::clone(list));
+    let mut scripts = Scripts::load_with(Setup {
+        bundled: bundled(),
+        manifests: manifests(),
+        core: Some(Arc::clone(&world.core)),
+        sessions: Some(Arc::new(move || all.lock().unwrap().clone())),
+        id_of: Some(Arc::new(move |_: &Session| {
+            ids.lock().unwrap().first().map(|i| i.session_id.clone())
+        })),
+        model: Some(model.access()),
+        ..Setup::default()
+    });
+    assert_eq!(scripts.take_output(), []);
+    scripts
+}
+
+// The answer came once the thread was closed: the plugin did not find it in
+// the list, took it for one without a name, and put its title over the
+// user's.
+#[test]
+fn autotitle_keeps_the_users_name_of_a_thread_closed_before_the_answer() {
+    let world = World::new("");
+    let session = world.session("text.jsonl");
+    let chat = session.status().session_id.unwrap();
+    let model = Arc::new(FakeModel::default());
+    let list = Arc::new(std::sync::Mutex::new(vec![SessionInfo {
+        chat_id: Some(chat.clone()),
+        ..info("s", false, false, 1, 0)
+    }]));
+    let mut scripts = listed(&world, &model, &list);
+    exchange(&mut scripts, &session, "go", "pong");
+    let (id, _) = model.calls()[0].clone();
+
+    world.core.rename_chat(&chat, "Mine").unwrap();
+    list.lock().unwrap().clear();
+    assert!(scripts.completed(id, Ok("A title".into())));
+    assert_eq!(notices(&mut scripts), Vec::<String>::new());
+    assert_eq!(
+        world.core.chat_extras()[&chat].name.as_deref(),
+        Some("Mine")
+    );
+}
+
+// A change of agent moves the thread to another chat, and its name a moment
+// later: the plugin took it for one without a name.
+#[test]
+fn autotitle_knows_the_name_of_a_thread_that_moves_to_another_chat() {
+    let world = World::new("");
+    let session = world.session("text.jsonl");
+    let model = Arc::new(FakeModel::default());
+    let list = Arc::new(std::sync::Mutex::new(vec![SessionInfo {
+        chat_id: Some("the chat before".into()),
+        name: Some("Mine".into()),
+        ..info("s", false, false, 1, 0)
+    }]));
+    let mut scripts = listed(&world, &model, &list);
+    exchange(&mut scripts, &session, "go", "pong");
+    assert_eq!(notices(&mut scripts), Vec::<String>::new());
+    assert!(model.calls().is_empty());
+}
+
 #[test]
 fn thinking_summary_model_asks_a_small_model_and_falls_back_to_the_visible_words() {
     let world = World::new("[thinking]\nsummary = 'model'\n");

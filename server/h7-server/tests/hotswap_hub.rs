@@ -423,6 +423,9 @@ mod swapped {
         swap(&mut client, &id, "claude").await.unwrap();
         turn(&mut client, &id, "three").await;
         on_chat(&mut client, &id, FIRST).await;
+        // The title Claude's file has now is not the thread's.
+        let changed = fs::read_to_string(&file).unwrap();
+        fs::write(&file, changed.replace("Claude's title", "Not the thread's")).unwrap();
         client
             .request(json!({"type":"session.close","session_id":id}))
             .await
@@ -431,7 +434,7 @@ mod swapped {
         let listed = chats(&mut client, &dir).await;
         let rows: Vec<&Value> = listed.iter().filter(|c| c["id"] == FIRST).collect();
         assert_eq!(rows.len(), 1, "{listed:?}");
-        assert_ne!(rows[0]["title"], "Claude's title");
+        assert_ne!(rows[0]["title"], "Not the thread's");
 
         fs::remove_file(file).unwrap();
         let (id, texts) = said(&mut client, &dir, json!({"chat_id": FIRST})).await;
