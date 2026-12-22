@@ -13,6 +13,11 @@
 -- Lists are a convenience, not a sandbox: a command can reach the same
 -- thing in ways a glob does not see (a script, a variable, `$(...)`).
 
+local Probe = require("./probe")
+if not Probe.hosts({ "Settings", "Approvals" }, "the deny and ask lists are not applied") then
+	return
+end
+
 local Settings = h7:GetService("Settings")
 local Approvals = h7:GetService("Approvals")
 local Match = require("./match")
